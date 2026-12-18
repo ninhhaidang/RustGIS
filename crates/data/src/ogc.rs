@@ -3800,12 +3800,12 @@ pub fn max_paged_features() -> usize {
 const MAX_REASON: usize = 200;
 
 /// The note of a layer read in GeoJSON because its protocol buffer pages couldn't be read (`why`),
-/// before the reading's own `note`.
-fn read_in_geojson(why: &str, note: Option<String>) -> String {
+/// before the reading's own `note` (preserving any loss code on `note`).
+fn read_in_geojson(why: &str, note: Option<crate::loss::Note>) -> crate::loss::Note {
     let said = format!("its protocol buffer pages couldn't be read ({why}), so it is read in GeoJSON");
     match note {
-        Some(note) => format!("{said}; {note}"),
-        None => said,
+        Some(note) => note.map_text(|t| format!("{said}; {t}")),
+        None => crate::loss::Note::plain(said),
     }
 }
 
@@ -4273,7 +4273,7 @@ pub fn join_pages(
     url: &str,
     max: usize,
     mut get: impl FnMut(&str) -> Result<Vec<u8>, String>,
-) -> Result<(Vec<u8>, Option<String>), String> {
+) -> Result<(Vec<u8>, Option<crate::loss::Note>), String> {
     let mut step = begin(url, max);
     loop {
         match step {
@@ -4297,10 +4297,10 @@ pub enum Step {
     /// The collection as read (the pages joined, or the first page as it came) and a note when
     /// some features were left unread, or it was read in GeoJSON because its protocol buffer
     /// pages couldn't be read.
-    Done(Vec<u8>, Option<String>),
+    Done(Vec<u8>, Option<crate::loss::Note>),
     /// An ArcGIS layer read in protocol buffer pages (`f=pbf`, see [`begin_with_pbf`]): its
     /// features, what reading them said, and a note when some were left unread.
-    Decoded(Box<crate::Dataset>, Box<crate::ReadReport>, Option<String>),
+    Decoded(Box<crate::Dataset>, Box<crate::ReadReport>, Option<crate::loss::Note>),
     /// The features couldn't be fetched at all: why.
     Failed(String),
 }
@@ -4572,7 +4572,7 @@ fn read_first(url: &str, first: Vec<u8>, max: usize, paging: Option<ArcgisPaging
         (wfs_page_url(url, None, 0, None), Phase::WfsHits)
     } else {
         let total = doc.get("totalFeatures").and_then(serde_json::Value::as_u64);
-        let note = if legacy_wfs { wfs_short_note(url, total, features.len()) } else { None };
+        let note = if legacy_wfs { wfs_short_note(url, total, features.len()).map(crate::loss::Note::plain) } else { None };
         return Step::Done(first, note);
     };
     let pages = Pages {
@@ -4661,7 +4661,14 @@ impl Pages {
             },
         };
         let Some(why) = paging else { return step };
-        let join = |note: Option<String>| Some(note.map_or_else(|| why.clone(), |note| format!("{why}; {note}")));
+        // Preserve any loss code from the fallback read's terminal outcome, while keeping a
+        // fallback-only diagnostic plain (its unstripped answer's own `answer_cut` codes a cut).
+        let join = |note: Option<crate::loss::Note>| {
+            Some(match note {
+                Some(note) => note.map_text(|t| format!("{why}; {t}")),
+                None => crate::loss::Note::plain(why.clone()),
+            })
+        };
         match step {
             // Carried on until the read ends (the query as it is may lead to more pages).
             Step::Fetch(mut pages) => {
@@ -4695,7 +4702,11 @@ impl Pages {
             };
             let matched = match matched {
                 Ok(matched) => matched,
-                Err(why) => return self.stop(format!("the WFS total couldn't be read{why}; the features received may be incomplete")),
+                Err(why) => {
+                    return self.stop(crate::loss::Note::plain(format!(
+                        "the WFS total couldn't be read{why}; the features received may be incomplete"
+                    )));
+                }
             };
             let offset = self.features.len();
             if offset > self.max {
@@ -4705,10 +4716,13 @@ impl Pages {
                 return self.finish(None);
             }
             if matched < offset as u64 {
-                return self.stop("the WFS total changed; the features read may be incomplete".into());
+                return self.stop(crate::loss::Note::plain("the WFS total changed; the features read may be incomplete"));
             }
             if offset == 0 {
-                return self.stop(format!("the WFS sent no features of its {matched}; the rest aren't read"));
+                return self.stop(crate::loss::Note::loss(
+                    crate::loss::LossCode::DroppedFeature,
+                    format!("the WFS sent no features of its {matched}; the rest aren't read"),
+                ));
             }
             let mut ids = std::collections::HashSet::new();
             self.features.retain(|f| feature_id(f).is_none_or(|id| ids.insert(id)));
@@ -4732,7 +4746,10 @@ impl Pages {
                     Ok(bytes) => bytes,
                     Err(e) => {
                         let why = page_error_detail(&e);
-                        return self.stop(format!("the feature description couldn't be read{why}; the rest aren't read"));
+                        return self.stop(crate::loss::Note::loss(
+                            crate::loss::LossCode::DroppedFeature,
+                            format!("the feature description couldn't be read{why}; the rest aren't read"),
+                        ));
                     }
                 };
                 // Bound the XML tree while the original feature rows are still held.
@@ -4745,10 +4762,16 @@ impl Pages {
                         crate::xml::parse(text, ParsingOptions { nodes_limit: 4096, ..ParsingOptions::default() }).ok()
                     })
                 else {
-                    return self.stop("the feature description couldn't be parsed or is too large; the rest aren't read".into());
+                    return self.stop(crate::loss::Note::loss(
+                        crate::loss::LossCode::DroppedFeature,
+                        "the feature description couldn't be parsed or is too large; the rest aren't read",
+                    ));
                 };
                 let Some(key) = wfs_schema_order(&self.url, schema.root_element()) else {
-                    return self.stop("the feature description gave no usable sort key; the rest aren't read".into());
+                    return self.stop(crate::loss::Note::loss(
+                        crate::loss::LossCode::DroppedFeature,
+                        "the feature description gave no usable sort key; the rest aren't read",
+                    ));
                 };
                 // A server can send more than requested. Keep the sorted requests within our
                 // usual page size even if the original response was larger.
@@ -4851,8 +4874,18 @@ impl Pages {
         let restart = matches!(self.phase, Phase::WfsOffsets { order: WfsOrder::Sorted { last: None, .. }, .. });
         let (mut page, mut more) = match answer.and_then(|b| split_page(&b)) {
             Ok(Some(page)) => page,
-            Ok(None) if restart => return self.stop("the first sorted page isn't a feature collection; the rest aren't read".into()),
-            Ok(None) => return self.stop(format!("the page after feature {read} isn't a feature collection; the rest aren't read")),
+            Ok(None) if restart => {
+                return self.stop(crate::loss::Note::loss(
+                    crate::loss::LossCode::DroppedFeature,
+                    "the first sorted page isn't a feature collection; the rest aren't read",
+                ));
+            }
+            Ok(None) => {
+                return self.stop(crate::loss::Note::loss(
+                    crate::loss::LossCode::DroppedFeature,
+                    format!("the page after feature {read} isn't a feature collection; the rest aren't read"),
+                ));
+            }
             Err(e) => {
                 let why = if arcgis {
                     self.page_failure(&e)
@@ -4861,15 +4894,18 @@ impl Pages {
                 } else {
                     format!("the page after feature {read} couldn't be read{}; the rest aren't read", page_error_detail(&e))
                 };
-                return self.stop(why);
+                return self.stop(crate::loss::Note::loss(crate::loss::LossCode::DroppedFeature, why));
             }
         };
-        let mut linked_stop: Option<String> = None;
+        let mut linked_stop: Option<crate::loss::Note> = None;
         let following = match &mut self.phase {
             Phase::WfsOffsets { matched, offset, size, ids, unidentified, overlap, duplicates, order } => {
                 let returned = more.len();
                 if returned == 0 {
-                    return self.stop("the WFS sent an empty page before its reported total; the rest aren't read".into());
+                    return self.stop(crate::loss::Note::loss(
+                        crate::loss::LossCode::DroppedFeature,
+                        "the WFS sent an empty page before its reported total; the rest aren't read",
+                    ));
                 }
                 let sorted = if let WfsOrder::Sorted { key, last, .. } = order {
                     let Some(end) = wfs_page_last_key(&more, key, last.as_ref()) else {
@@ -4878,7 +4914,8 @@ impl Pages {
                         } else {
                             "a sorted page boundary had a missing, unusable or repeated sort value"
                         };
-                        return self.stop(format!("{why}; the rest aren't read"));
+                        return self
+                            .stop(crate::loss::Note::loss(crate::loss::LossCode::DroppedFeature, format!("{why}; the rest aren't read")));
                     };
                     Some((key.as_str(), last, end))
                 } else {
@@ -4892,8 +4929,9 @@ impl Pages {
                     more.retain(|f| feature_id(f).is_none_or(|id| replacement_ids.insert(id)));
                     if more.len() < read {
                         let distinct = more.len();
-                        return self.stop(format!(
-                            "the first sorted page returned only {distinct} distinct feature(s); the original rows are kept"
+                        return self.stop(crate::loss::Note::loss(
+                            crate::loss::LossCode::DroppedFeature,
+                            format!("the first sorted page returned only {distinct} distinct feature(s); the original rows are kept"),
                         ));
                     }
                     self.features.clear();
@@ -4914,14 +4952,20 @@ impl Pages {
                 unidentified.extend(hashes);
                 *duplicates = duplicates.saturating_add(returned.saturating_sub(more.len()));
                 if more.is_empty() {
-                    return self.stop("the WFS repeated an earlier page instead of advancing; the rest aren't read".into());
+                    return self.stop(crate::loss::Note::loss(
+                        crate::loss::LossCode::DroppedFeature,
+                        "the WFS repeated an earlier page instead of advancing; the rest aren't read",
+                    ));
                 }
                 *offset = offset.saturating_add(returned);
                 // Bound fetched rows too: overlapping pages cannot keep the browser downloading forever.
                 if *offset >= self.max && (*offset as u64) < *matched {
                     self.features.extend(more);
                     self.features.truncate(self.max);
-                    return self.stop("the WFS paging row limit was reached; the rest aren't read".into());
+                    return self.stop(crate::loss::Note::loss(
+                        crate::loss::LossCode::DroppedOverLimit,
+                        "the WFS paging row limit was reached; the rest aren't read",
+                    ));
                 }
                 if (*offset as u64) >= *matched {
                     let matched = *matched;
@@ -4931,12 +4975,14 @@ impl Pages {
                         return self.finish_at_max();
                     }
                     if self.features.len() as u64 != matched {
-                        return self.stop("the WFS pages overlap or its total changed; the features read may be incomplete".into());
+                        return self.stop(crate::loss::Note::plain(
+                            "the WFS pages overlap or its total changed; the features read may be incomplete",
+                        ));
                     }
                     if overlap {
-                        return self.stop(
-                            "possible overlap in rows without ids; all returned rows are kept and the read may be incomplete".into(),
-                        );
+                        return self.stop(crate::loss::Note::plain(
+                            "possible overlap in rows without ids; all returned rows are kept and the read may be incomplete",
+                        ));
                     }
                     return self.finish(None);
                 }
@@ -4945,7 +4991,10 @@ impl Pages {
             Phase::Offsets { size, order, start, first, .. } => {
                 // A server that doesn't honour `resultOffset` sends its first page again.
                 if start.is_some() && first_value(&more) == *start {
-                    return self.stop("the server sent its first features again instead of the next ones; the rest aren't read".into());
+                    return self.stop(crate::loss::Note::loss(
+                        crate::loss::LossCode::DroppedFeature,
+                        "the server sent its first features again instead of the next ones; the rest aren't read",
+                    ));
                 }
                 if start.is_none() && !more.is_empty() {
                     *start = first_value(&more);
@@ -4964,11 +5013,17 @@ impl Pages {
                 let next = next_page(&self.next, &page);
                 if next.is_some() {
                     if *empty_streak >= MAX_EMPTY_LINKED_PAGES {
-                        linked_stop = Some(format!(
-                            "the server sent {MAX_EMPTY_LINKED_PAGES} empty pages in a row while still giving a next link; the rest aren't read"
+                        linked_stop = Some(crate::loss::Note::loss(
+                            crate::loss::LossCode::DroppedFeature,
+                            format!(
+                                "the server sent {MAX_EMPTY_LINKED_PAGES} empty pages in a row while still giving a next link; the rest aren't read"
+                            ),
                         ));
                     } else if *pages >= MAX_LINKED_PAGES {
-                        linked_stop = Some(format!("the server's next links ran past {MAX_LINKED_PAGES} pages; the rest aren't read"));
+                        linked_stop = Some(crate::loss::Note::loss(
+                            crate::loss::LossCode::DroppedOverLimit,
+                            format!("the server's next links ran past {MAX_LINKED_PAGES} pages; the rest aren't read"),
+                        ));
                     }
                 }
                 next
@@ -5004,7 +5059,9 @@ impl Pages {
             {
                 let read = self.features.len();
                 let note = total.filter(|n| *n > read as u64).map(|total| {
-                    format!("{read} of {total} WFS features read: the server reported more features than it returned; the read may be incomplete")
+                    crate::loss::Note::plain(format!(
+                        "{read} of {total} WFS features read: the server reported more features than it returned; the read may be incomplete"
+                    ))
                 });
                 self.finish(note)
             }
@@ -5042,7 +5099,7 @@ impl Pages {
             }
             Err(e) => {
                 let why = self.page_failure(&e);
-                return self.stop(why);
+                return self.stop(crate::loss::Note::loss(crate::loss::LossCode::DroppedFeature, why));
             }
         };
         self.join_page(page)
@@ -5055,7 +5112,10 @@ impl Pages {
         // A server that doesn't honour `resultOffset` sends its first page again.
         let mark = first_mark(&page);
         if start.is_some() && mark == *start {
-            return self.stop("the server sent its first features again instead of the next ones; the rest aren't read".into());
+            return self.stop(crate::loss::Note::loss(
+                crate::loss::LossCode::DroppedFeature,
+                "the server sent its first features again instead of the next ones; the rest aren't read",
+            ));
         }
         if start.is_none() {
             *start = mark;
@@ -5065,7 +5125,10 @@ impl Pages {
         let bytes = self.decoded_bytes.saturating_add(page.memory);
         if self.decoded.is_some() && bytes > self.decoded_budget {
             let mb = self.decoded_budget >> 20;
-            return self.stop(format!("the page after feature {read} would take the layer past {mb} MB of memory; the rest aren't read"));
+            return self.stop(crate::loss::Note::loss(
+                crate::loss::LossCode::DroppedOverLimit,
+                format!("the page after feature {read} would take the layer past {mb} MB of memory; the rest aren't read"),
+            ));
         }
         self.decoded_bytes = bytes;
         let cut = page.left_out > 0;
@@ -5084,7 +5147,10 @@ impl Pages {
                 // By name and type: the first page's aliases are kept.
                 let same = |a: &crate::Field, b: &crate::Field| a.name == b.name && a.ty == b.ty;
                 if ds.fields.len() != page.dataset.fields.len() || !ds.fields.iter().zip(&page.dataset.fields).all(|(a, b)| same(a, b)) {
-                    return self.stop(format!("the page after feature {read} has other fields than the first; the rest aren't read"));
+                    return self.stop(crate::loss::Note::loss(
+                        crate::loss::LossCode::DroppedFeature,
+                        format!("the page after feature {read} has other fields than the first; the rest aren't read"),
+                    ));
                 }
                 // Each page's positions are read as it says: the pages joined say the same of their
                 // system (`placed_as`), or their positions would be taken for another's. A page
@@ -5097,7 +5163,10 @@ impl Pages {
                     ds.geometry_type != none && page.dataset.geometry_type != none && ds.geometry_type != page.dataset.geometry_type;
                 if other_crs || other_type {
                     let what = if other_crs { "coordinate system" } else { "geometry type" };
-                    return self.stop(format!("the page after feature {read} has another {what} than the first; the rest aren't read"));
+                    return self.stop(crate::loss::Note::loss(
+                        crate::loss::LossCode::DroppedFeature,
+                        format!("the page after feature {read} has another {what} than the first; the rest aren't read"),
+                    ));
                 }
                 // Joined: the first page with positions gives the system.
                 if self.placed_as.is_none() && page_as.is_some() {
@@ -5138,27 +5207,29 @@ impl Pages {
     /// Done early, with a note; or, when an ArcGIS layer's paged reading stops before any of its
     /// features are read, with the first page as it came (which says it was cut off), or the
     /// query fetched as it is when none was.
-    fn stop(mut self, note: String) -> Step {
+    fn stop(mut self, note: crate::loss::Note) -> Step {
         let note = match self.phase {
             Phase::WfsOffsets { matched, ref order, .. } => {
                 let read = self.features.len();
                 match order {
-                    WfsOrder::Describe { refusal } | WfsOrder::Sorted { last: None, refusal, .. } => {
-                        format!("{read} of {matched} WFS features read: the page after feature {read} couldn't be read{refusal}; {note}")
-                    }
-                    _ => format!("{read} of {matched} WFS features read: {note}"),
+                    WfsOrder::Describe { refusal } | WfsOrder::Sorted { last: None, refusal, .. } => note.map_text(|t| {
+                        format!("{read} of {matched} WFS features read: the page after feature {read} couldn't be read{refusal}; {t}")
+                    }),
+                    _ => note.map_text(|t| format!("{read} of {matched} WFS features read: {t}")),
                 }
             }
-            Phase::WfsHits => format!("{} WFS features read: {note}", self.features.len()),
+            Phase::WfsHits => note.map_text(|t| format!("{} WFS features read: {t}", self.features.len())),
             _ => note,
         };
         if let Phase::Offsets { first, start: None, smaller, .. } = &mut self.phase {
             // Why the pages failed, and the retries made, said with whatever is read instead.
+            // Both fallbacks return the unstripped server answer (`first` or the query as-is),
+            // whose own cut (`answer_cut` / `unread_pages`) codes `dropped.over-limit` if cut off.
             let retried =
                 if *smaller > 0 { format!("; {smaller} failed page request(s) retried with smaller pages") } else { String::new() };
-            let said = |what: &str| format!("the layer couldn't be read in pages from its start, so {what}: {note}{retried}");
+            let said = |what: &str| format!("the layer couldn't be read in pages from its start, so {what}: {}{retried}", note.text);
             return match first.take() {
-                Some(first) => Step::Done(first, Some(said("only its first page is read"))),
+                Some(first) => Step::Done(first, Some(crate::loss::Note::plain(said("only its first page is read")))),
                 None => {
                     self.paging_failed = Some(said("it is read as its query answers"));
                     self.ask_as_it_is(None)
@@ -5187,7 +5258,10 @@ impl Pages {
             return self.finish_at_max();
         }
         if !self.seen.insert(self.next.clone()) {
-            return self.stop("the service's pages lead back to an earlier page; the rest aren't read".into());
+            return self.stop(crate::loss::Note::loss(
+                crate::loss::LossCode::DroppedFeature,
+                "the service's pages lead back to an earlier page; the rest aren't read",
+            ));
         }
         Step::Fetch(Box::new(self))
     }
@@ -5200,34 +5274,32 @@ impl Pages {
             ds.features.truncate_rows(max);
         }
         // Not through `stop`, whose "N WFS features read:" would say the count twice.
-        let note = match self.phase {
+        let text = match self.phase {
             Phase::WfsOffsets { matched, .. } => format!("the first {max} of {matched} WFS features are read; the rest aren't"),
             _ => format!("the first {max} features are read; the rest aren't"),
         };
-        self.finish(Some(note))
+        self.finish(Some(crate::loss::Note::loss(crate::loss::LossCode::DroppedOverLimit, text)))
     }
 
     /// The pages' features in the first page's collection, without its paging members.
-    fn finish(mut self, note: Option<String>) -> Step {
+    fn finish(mut self, note: Option<crate::loss::Note>) -> Step {
+        let append = |note: Option<crate::loss::Note>, extra: String| {
+            Some(match note {
+                Some(note) => note.map_text(|t| format!("{t}; {extra}")),
+                None => crate::loss::Note::plain(extra),
+            })
+        };
         let note = if let Phase::Offsets { smaller, .. } = &self.phase
             && *smaller > 0
         {
-            let said = format!("{smaller} failed page request(s) retried with smaller pages");
-            Some(match note {
-                Some(note) => format!("{note}; {said}"),
-                None => said,
-            })
+            append(note, format!("{smaller} failed page request(s) retried with smaller pages"))
         } else {
             note
         };
         let note = if let Phase::WfsOffsets { duplicates, .. } = &self.phase
             && *duplicates > 0
         {
-            let removed = format!("{duplicates} repeated service-id rows ignored");
-            Some(match note {
-                Some(note) => format!("{note}; {removed}"),
-                None => removed,
-            })
+            append(note, format!("{duplicates} repeated service-id rows ignored"))
         } else {
             note
         };
@@ -6124,6 +6196,137 @@ mod document_tests;
 mod tests {
     use super::*;
 
+    /// Paged-read producers attach their loss codes directly to `Note`, so limits give
+    /// `dropped.over-limit`, failed/unfollowable pages give `dropped.feature`, "may be incomplete"
+    /// and fallback-only diagnostics stay plain, remote error text cannot alter the code, and a
+    /// query fallback whose later linked page fails still preserves `dropped.feature` (#4599).
+    #[test]
+    fn a_read_note_is_coded_by_what_it_left_out() {
+        use crate::loss::LossCode::{DroppedFeature, DroppedOverLimit};
+        let query = "https://x.org/rest/services/P/MapServer/28/query?where=1%3D1&f=geojson";
+        let desc_paged = br#"{"maxRecordCount":2,"advancedQueryCapabilities":{"supportsPagination":true}}"#;
+        let desc_no_size = br#"{"advancedQueryCapabilities":{"supportsPagination":true}}"#;
+        let page0 = br#"{"type":"FeatureCollection","exceededTransferLimit":true,"features":[{"id":0},{"id":1}]}"#;
+        let page1 = br#"{"type":"FeatureCollection","features":[{"id":2}]}"#;
+
+        // Clean read: no note.
+        let (_, note) = super::join_pages(query, 100, |u| match query_value(u, "resultOffset") {
+            None => Ok(desc_paged.to_vec()),
+            Some("0") => Ok(page0.to_vec()),
+            _ => Ok(page1.to_vec()),
+        })
+        .unwrap();
+        assert_eq!(note, None);
+
+        // Row limit reached: `DroppedOverLimit`.
+        let (_, note) = super::join_pages(query, 1, |u| match query_value(u, "resultOffset") {
+            None => Ok(desc_paged.to_vec()),
+            _ => Ok(page0.to_vec()),
+        })
+        .unwrap();
+        let note = note.unwrap();
+        assert_eq!(note.loss, Some(DroppedOverLimit), "{note:?}");
+        assert!(note.contains("first 1 features are read"), "{note:?}");
+
+        // Later ArcGIS page error containing hostile phrases: still `DroppedFeature`, never
+        // suppressed or reclassified by server error text.
+        let hostile_err =
+            br#"{"error":{"code":500,"message":"the layer couldn't be read in pages from its start; would take the layer past 512 MB"}}"#;
+        let (_, note) = super::join_pages(query, 100, |u| match query_value(u, "resultOffset") {
+            None => Ok(desc_paged.to_vec()),
+            Some("0") => Ok(page0.to_vec()),
+            _ => Ok(hostile_err.to_vec()),
+        })
+        .unwrap();
+        let note = note.unwrap();
+        assert_eq!(note.loss, Some(DroppedFeature), "{note:?}");
+        assert!(note.contains("the page after feature 2 couldn't be read"), "{note:?}");
+
+        // Query fallback after offset 0 fails, returning a single unstripped answer: fallback
+        // diagnostic is plain (its own `answer_cut` codes `DroppedOverLimit` if cut).
+        let (bytes, note) = super::join_pages(query, 100, |u| {
+            if !u.contains("/query") {
+                Ok(desc_paged.to_vec())
+            } else if u.contains("resultOffset") {
+                Err("http status: 500".into())
+            } else {
+                Ok(page0.to_vec())
+            }
+        })
+        .unwrap();
+        let note = note.unwrap();
+        assert_eq!(note.loss, None, "{note:?}");
+        assert!(note.contains("so it is read as its query answers"), "{note:?}");
+        assert!(answer_cut(query, &bytes).is_some(), "unstripped cut answer still triggers answer_cut");
+
+        // Query fallback whose first-page fallback (`only its first page is read`) is kept:
+        // fallback note is plain and the unstripped first page still triggers `answer_cut`.
+        let (bytes, note) = super::join_pages(query, 100, |u| {
+            if !u.contains("/query") {
+                Ok(desc_no_size.to_vec())
+            } else if u.contains("resultOffset") {
+                Err("http status: 500".into())
+            } else {
+                Ok(page0.to_vec())
+            }
+        })
+        .unwrap();
+        let note = note.unwrap();
+        assert_eq!(note.loss, None, "{note:?}");
+        assert!(note.contains("so only its first page is read"), "{note:?}");
+        assert!(answer_cut(query, &bytes).is_some(), "unstripped first page still triggers answer_cut");
+
+        // Query fallback returning a linked page whose later next link fails: fallback text is
+        // kept AND the terminal failure's `DroppedFeature` code is preserved.
+        let linked_first =
+            br#"{"type":"FeatureCollection","features":[{"id":0}],"links":[{"rel":"next","href":"https://x.org/rest/services/P/MapServer/28/query?page=2"}]}"#;
+        let (bytes, note) = super::join_pages(query, 100, |u| {
+            if !u.contains("/query") {
+                Ok(desc_paged.to_vec())
+            } else if u.contains("resultOffset") {
+                Err("http status: 500".into())
+            } else if u.contains("page=2") {
+                Err("http status: 502".into())
+            } else {
+                Ok(linked_first.to_vec())
+            }
+        })
+        .unwrap();
+        let note = note.unwrap();
+        assert_eq!(note.loss, Some(DroppedFeature), "{note:?}");
+        assert!(note.contains("so it is read as its query answers"), "{note:?}");
+        assert!(note.contains("the page after feature 1 couldn't be read"), "{note:?}");
+        assert!(answer_cut(query, &bytes).is_none(), "joined fallback strips links, so note must carry the code");
+
+        // WFS "may be incomplete" stays plain; WFS paging row limit gives `DroppedOverLimit`.
+        let wfs = "https://x.org/wfs?SERVICE=WFS&REQUEST=GetFeature&VERSION=2.0.0&TYPENAMES=a&outputFormat=json";
+        let (_, note) = super::join_pages(wfs, 100, |u| {
+            if query_value(u, "RESULTTYPE") == Some("hits") {
+                Ok(br#"<FeatureCollection numberMatched="1"/>"#.to_vec())
+            } else {
+                Ok(br#"{"type":"FeatureCollection","features":[{"id":"a.1"},{"id":"a.2"}]}"#.to_vec())
+            }
+        })
+        .unwrap();
+        let note = note.unwrap();
+        assert_eq!(note.loss, None, "{note:?}");
+        assert!(note.contains("may be incomplete"), "{note:?}");
+
+        let (_, note) = super::join_pages(wfs, 2, |u| {
+            if query_value(u, "RESULTTYPE") == Some("hits") {
+                Ok(br#"<FeatureCollection numberMatched="5"/>"#.to_vec())
+            } else if query_value(u, "STARTINDEX") == Some("1") {
+                Ok(br#"{"type":"FeatureCollection","features":[{"id":"a.2"}]}"#.to_vec())
+            } else {
+                Ok(br#"{"type":"FeatureCollection","features":[{"id":"a.1"}]}"#.to_vec())
+            }
+        })
+        .unwrap();
+        let note = note.unwrap();
+        assert_eq!(note.loss, Some(DroppedOverLimit), "{note:?}");
+        assert!(note.contains("WFS paging row limit"), "{note:?}");
+    }
+
     /// A tile cache's code is the first of latestWkid and wkid that RustGIS reads: one it can't
     /// read falls back to Web Mercator's wkid, and one it reads that isn't Web Mercator stays not.
     #[test]
@@ -6216,11 +6419,12 @@ mod tests {
         mut get: impl FnMut(&str) -> Result<Vec<u8>, String>,
     ) -> (Vec<u8>, Option<String>) {
         let mut first = Some(first);
-        super::join_pages(url, max, |u| match first.take_if(|_| u == url) {
+        let (bytes, note) = super::join_pages(url, max, |u| match first.take_if(|_| u == url) {
             Some(first) => Ok(first),
             None => get(u),
         })
-        .unwrap()
+        .unwrap();
+        (bytes, note.map(|n| n.text))
     }
 
     /// A layer's box names its system otherwise than its list (`EPSG:3035` for the URN): found by
@@ -7040,7 +7244,7 @@ mod tests {
                 }
             };
             assert_eq!(ds.features.len(), 1, "first named: {first_named}");
-            assert!(note.as_deref().is_some_and(|n| n.contains("another coordinate system")), "{note:?}");
+            assert!(note.as_ref().is_some_and(|n| n.contains("another coordinate system")), "{note:?}");
             let expected = if first_named { crate::raster::Crs::from_epsg(21781).unwrap() } else { lv95 };
             assert_eq!(ds.coord_crs(), expected, "first named: {first_named}");
         }
@@ -7110,7 +7314,7 @@ mod tests {
                 }
             };
             assert_eq!((ds.features.len(), ds.coord_crs(), ds.crs), (2, lv95, Some(lv95)), "first named: {first_named}: {note:?}");
-            assert!(note.as_deref().is_none_or(|n| !n.contains("another coordinate system")), "{note:?}");
+            assert!(note.as_ref().is_none_or(|n| !n.contains("another coordinate system")), "{note:?}");
             assert!(!report.messages.iter().any(|m| m.contains("longitude/latitude")), "{:?}", report.messages);
             for f in ds.features.iter() {
                 assert_eq!(f.geometry, Some(crate::Geometry::Point(crate::Coord::new(2_600_000.0, 1_200_000.0))));
@@ -7155,7 +7359,7 @@ mod tests {
                 }
             };
             assert_eq!((ds.features.len(), ds.coord_crs()), (1, expected), "{first:?} {second:?}");
-            assert!(note.as_deref().is_some_and(|n| n.contains("another coordinate system")), "{note:?}");
+            assert!(note.as_ref().is_some_and(|n| n.contains("another coordinate system")), "{note:?}");
         }
         // Pages read as each would be alone: two in degrees in different axis orders, asked in
         // LV95, don't join; and, asked in WGS 84, a page naming WGS 84 and one naming none join,
@@ -7184,7 +7388,7 @@ mod tests {
         // round, the first kept as it came.
         let (ds, note) = read_two(query, (None, 12_000, 4_500), (None, 4_500, 12_000));
         assert_eq!((ds.features.len(), ds.coord_crs()), (1, lonlat), "{note:?}");
-        assert!(note.as_deref().is_some_and(|n| n.contains("another coordinate system")), "{note:?}");
+        assert!(note.as_ref().is_some_and(|n| n.contains("another coordinate system")), "{note:?}");
         let Some(crate::Geometry::Point(c)) = ds.features.iter().next().unwrap().geometry.clone() else { panic!() };
         assert_eq!((c.x, c.y), (120.0, 45.0));
         let wgs84 = query.replace("outSR=2056", "outSR=4326");
@@ -7736,13 +7940,14 @@ mod tests {
             assert_eq!(features[0]["id"], if replaced { "sorted.0" } else { "original.0" });
             assert_eq!(asked[0], (0, original.min(50_000)));
             let note = note.unwrap();
-            assert!(note.contains(&format!("{original} of 90000 WFS features read")), "{note}");
+            assert!(note.contains(&format!("{original} of 90000 WFS features read")), "{note:?}");
+            assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedFeature), "{note:?}");
             if replaced {
                 assert_eq!(asked.len(), 2);
-                assert!(note.contains("cancelled while it was read"), "{note}");
+                assert!(note.contains("cancelled while it was read"), "{note:?}");
             } else {
                 assert_eq!(asked.len(), 1);
-                assert!(note.contains("the first sorted page returned only"), "{note}");
+                assert!(note.contains("the first sorted page returned only"), "{note:?}");
             }
         }
     }
@@ -7787,12 +7992,14 @@ mod tests {
             let note = note.unwrap();
             if new[0] == new[1] {
                 assert_eq!(ids, ["old.1", "old.2"]);
-                assert!(note.contains("the first sorted page returned only 1 distinct feature"), "{note}");
+                assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedFeature), "{note:?}");
+                assert!(note.contains("the first sorted page returned only 1 distinct feature"), "{note:?}");
             } else {
                 assert_eq!(ids, ["new.1", "new.2", "new.3"]);
-                assert!(note.contains("paging row limit"), "{note}");
+                assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedOverLimit), "{note:?}");
+                assert!(note.contains("paging row limit"), "{note:?}");
             }
-            assert!(note.contains("1 repeated service-id rows ignored"), "{note}");
+            assert!(note.contains("1 repeated service-id rows ignored"), "{note:?}");
         }
     }
 
@@ -8393,7 +8600,8 @@ mod tests {
             }
         });
         let Step::Done(joined, Some(note)) = step else { panic!("{step:?}") };
-        assert!(note.starts_with("its protocol buffer pages couldn't be read (") && note.ends_with("so it is read in GeoJSON"), "{note}");
+        assert_eq!(note.loss, None, "{note:?}");
+        assert!(note.starts_with("its protocol buffer pages couldn't be read (") && note.ends_with("so it is read in GeoJSON"), "{note:?}");
         let v: serde_json::Value = serde_json::from_slice(&joined).unwrap();
         assert_eq!(v["features"].as_array().map(Vec::len), Some(5));
         assert_eq!(asked.len(), 5, "the description, the refused page, then three in GeoJSON: {asked:?}");
@@ -8417,7 +8625,8 @@ mod tests {
             step = (*pages).land(a);
         }
         let Step::Done(joined, Some(note)) = step else { panic!("{step:?}") };
-        assert!(note.starts_with("its protocol buffer pages couldn't be read (") && note.ends_with("so it is read in GeoJSON"), "{note}");
+        assert_eq!(note.loss, None, "{note:?}");
+        assert!(note.starts_with("its protocol buffer pages couldn't be read (") && note.ends_with("so it is read in GeoJSON"), "{note:?}");
         let v: serde_json::Value = serde_json::from_slice(&joined).unwrap();
         assert_eq!(v["features"].as_array().map(Vec::len), Some(5));
         assert!(asked.len() == 5 && asked[2..].iter().all(|u| query_value(u, "f") == Some("geojson")), "{asked:?}");
@@ -8428,19 +8637,20 @@ mod tests {
             if query_value(u, "f") == Some("pbf") { Err("http status: 500".into()) } else { json_page(u).ok_or_else(|| "404".to_string()) }
         });
         let Step::Done(joined, Some(note)) = step else { panic!("{step:?}") };
-        assert!(note.starts_with("its protocol buffer pages couldn't be read (") && note.contains("so it is read in GeoJSON"), "{note}");
+        assert_eq!(note.loss, None, "{note:?}");
+        assert!(note.starts_with("its protocol buffer pages couldn't be read (") && note.contains("so it is read in GeoJSON"), "{note:?}");
         let v: serde_json::Value = serde_json::from_slice(&joined).unwrap();
         assert_eq!(v["features"].as_array().map(Vec::len), Some(5));
         assert!(asked.len() == 6 && asked[3..].iter().all(|u| query_value(u, "f") == Some("geojson")), "{asked:?}");
         assert!(asked[3..].iter().all(|u| query_value(u, "resultRecordCount") == Some("2")), "{asked:?}");
         assert!(!asked.iter().any(|u| u == query), "{asked:?}");
-        assert!(note.contains("(http status: 500)"), "{note}");
+        assert!(note.contains("(http status: 500)"), "{note:?}");
         // A long reason is said cut.
         let (step, _) = run(true, 100, &|u: &str| {
             if query_value(u, "f") == Some("pbf") { Err("x".repeat(1000)) } else { json_page(u).ok_or_else(|| "404".to_string()) }
         });
         let Step::Done(_, Some(note)) = step else { panic!("{step:?}") };
-        assert!(note.len() < 300 && note.contains("x…)"), "{note}");
+        assert!(note.text.len() < 300 && note.contains("x…)"), "{note:?}");
         // A credential in the reason isn't said (an address's query isn't, nor what follows it).
         let (step, _) = run(true, 100, &|u: &str| {
             if query_value(u, "f") == Some("pbf") {
@@ -8450,19 +8660,21 @@ mod tests {
             }
         });
         let Step::Done(_, Some(note)) = step else { panic!("{step:?}") };
-        assert!(!note.contains("hidden") && note.contains("(timed out: https://x.org/q"), "{note}");
+        assert!(!note.contains("hidden") && note.contains("(timed out: https://x.org/q"), "{note:?}");
 
         // A later page that fails: the pages read, said.
         let (step, _) = run(true, 100, &|u: &str| if offset(u) == Some(2) { Err("http status: 500".into()) } else { pbf_server(u) });
         let Step::Decoded(ds, _, Some(note)) = step else { panic!("{step:?}") };
         assert_eq!(ids(&ds), [0.0, 1.0]);
-        assert!(note.contains("after feature 2 couldn't be read"), "{note}");
+        assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedFeature), "{note:?}");
+        assert!(note.contains("after feature 2 couldn't be read"), "{note:?}");
 
         // A server that ignores the offset: its first page isn't read twice.
         let (step, _) = run(true, 100, &|u: &str| pbf_server(&u.replace("resultOffset=2&", "resultOffset=0&")));
         let Step::Decoded(ds, _, Some(note)) = step else { panic!("{step:?}") };
         assert_eq!(ids(&ds), [0.0, 1.0]);
-        assert!(note.contains("first features again"), "{note}");
+        assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedFeature), "{note:?}");
+        assert!(note.contains("first features again"), "{note:?}");
 
         // A page of other fields isn't joined.
         let (step, _) = run(true, 100, &|u: &str| {
@@ -8470,13 +8682,15 @@ mod tests {
         });
         let Step::Decoded(ds, _, Some(note)) = step else { panic!("{step:?}") };
         assert_eq!(ds.features.len(), 2);
-        assert!(note.contains("other fields"), "{note}");
+        assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedFeature), "{note:?}");
+        assert!(note.contains("other fields"), "{note:?}");
 
         // The limit cuts it short, with a note.
         let (step, _) = run(true, 3, &pbf_server);
         let Step::Decoded(ds, _, Some(note)) = step else { panic!("{step:?}") };
         assert_eq!(ids(&ds), [0.0, 1.0, 2.0]);
-        assert!(note.contains("first 3 features"), "{note}");
+        assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedOverLimit), "{note:?}");
+        assert!(note.contains("first 3 features"), "{note:?}");
         // A page cut at the limit: what the features left out lost isn't counted.
         let z_server = |u: &str| -> Result<Vec<u8>, String> {
             let o = offset(u).ok_or_else(|| "404".to_string())?;
@@ -8485,7 +8699,8 @@ mod tests {
         let (step, _) = run(true, 3, &z_server);
         let Step::Decoded(ds, report, Some(note)) = step else { panic!("{step:?}") };
         assert_eq!(ids(&ds), [0.0, 1.0, 2.0]);
-        assert!(note.contains("first 3 features"), "{note}");
+        assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedOverLimit), "{note:?}");
+        assert!(note.contains("first 3 features"), "{note:?}");
         assert_eq!(report.messages, [crate::loss::Note::loss(crate::loss::LossCode::DroppedZm, crate::zm_note(Some(3)))]);
 
         let fresh = || Pages {
@@ -8524,7 +8739,8 @@ mod tests {
             match ((*first).join_page(page(&[2, 3], crs, geometry_type)), stopped) {
                 (Step::Decoded(ds, _, Some(note)), Some(what)) => {
                     assert_eq!(ds.features.len(), 2);
-                    assert!(note.contains(what), "{note}");
+                    assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedFeature), "{note:?}");
+                    assert!(note.contains(what), "{note:?}");
                 }
                 (Step::Fetch(p), None) => assert_eq!(p.read(), 4),
                 (other, _) => panic!("{crs:?} {geometry_type:?}: {other:?}"),
@@ -8549,7 +8765,8 @@ mod tests {
         let Step::Fetch(first) = fresh().join_page(idless(usize::MAX)) else { panic!("the first page") };
         let Step::Decoded(ds, _, Some(note)) = (*first).join_page(idless(1)) else { panic!("a page sent again, cut, joined") };
         assert_eq!(ds.features.len(), 2);
-        assert!(note.contains("first features again"), "{note}");
+        assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedFeature), "{note:?}");
+        assert!(note.contains("first features again"), "{note:?}");
         // Pages are joined by their fields' names and types: another alias doesn't stop the read.
         let Step::Fetch(first) = fresh().join_page(page(&[0, 1], lonlat, point)) else { panic!("the first page") };
         let mut aliased = page(&[2, 3], lonlat, point);
@@ -8565,7 +8782,8 @@ mod tests {
         p.decoded_budget = budget;
         let Step::Decoded(ds, _, Some(note)) = (*p).join_page(page(&[2, 3], lonlat, point)) else { panic!("past the budget") };
         assert_eq!(ids(&ds), [0.0, 1.0]);
-        assert!(note.contains("after feature 2 would take the layer past 0 MB of memory"), "{note}");
+        assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedOverLimit), "{note:?}");
+        assert!(note.contains("after feature 2 would take the layer past 0 MB of memory"), "{note:?}");
         let mut p = fresh();
         p.decoded_budget = 0;
         let Step::Fetch(mut p) = p.join_page(page(&[0, 1], lonlat, point)) else { panic!("the first page, over the budget") };
@@ -8851,7 +9069,8 @@ mod tests {
                 if let Some(at) = fails_at {
                     assert!(asked.windows(3).any(|w| w == [(at, 8), (at, 4), (at, 2)]), "{asked:?}");
                     let note = note.unwrap();
-                    assert!(note.contains("2") && note.contains("smaller pages"), "{note}");
+                    assert_eq!(note.loss, None, "{note:?}");
+                    assert!(note.contains("2") && note.contains("smaller pages"), "{note:?}");
                 } else {
                     assert_eq!(note, None);
                 }
@@ -8893,8 +9112,9 @@ mod tests {
             let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(doc["features"].as_array().unwrap().len(), 2);
             let note = note.unwrap();
-            assert!(note.contains("MapServer/28") && note.contains("offset 2"), "{note}");
-            assert_eq!(note.contains("smaller pages"), sizes.len() > 1, "{note}");
+            assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedFeature), "{note:?}");
+            assert!(note.contains("MapServer/28") && note.contains("offset 2"), "{note:?}");
+            assert_eq!(note.contains("smaller pages"), sizes.len() > 1, "{note:?}");
         }
     }
 
@@ -8926,12 +9146,13 @@ mod tests {
                 assert_eq!(sizes, [8, 4, 2, 1]);
                 assert_eq!(bytes, first.to_vec());
                 let note = note.unwrap();
+                assert_eq!(note.loss, None, "{note:?}");
                 assert!(
                     note.starts_with("the layer couldn't be read in pages from its start, so it is read as its query answers"),
-                    "{note}"
+                    "{note:?}"
                 );
-                assert!(note.contains("MapServer/28") && note.contains("offset 0") && note.contains("http status: 503"), "{note}");
-                assert!(note.contains("3 failed page request(s) retried with smaller pages"), "{note}");
+                assert!(note.contains("MapServer/28") && note.contains("offset 0") && note.contains("http status: 503"), "{note:?}");
+                assert!(note.contains("3 failed page request(s) retried with smaller pages"), "{note:?}");
             } else {
                 assert_eq!(sizes, [8]);
                 assert_eq!(doc["features"].as_array().unwrap().len(), 3);

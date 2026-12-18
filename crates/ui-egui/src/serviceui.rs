@@ -684,17 +684,48 @@ pub(crate) fn go_on(app: &mut RustGisApp, mut landed: Landed, left: usize, reach
 }
 
 /// Says what was left unread of a service layer's features, by its name.
-fn noted(app: &mut RustGisApp, landed: &Landed, note: Option<String>) {
+fn noted(app: &mut RustGisApp, landed: &Landed, note: Option<rustgis_engine::data::loss::Note>) {
     if let Some(note) = note {
         let name = landed.params.get("name").and_then(Value::as_str).filter(|n| !n.is_empty());
         let shown = name.map(str::to_string).unwrap_or_else(|| rustgis_engine::sources::address_in_message(&landed.url));
-        app.session.notify(i18n::fmt("{name}: {note}", &[("name", &shown), ("note", &note)]), false);
+        // Coded as the command route codes it, so `--strict` and MCP see it there too (#4599).
+        app.session.say(note.map_text(|note| i18n::fmt("{name}: {note}", &[("name", &shown), ("note", &note)])));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A paged read's note is coded in the app as the command codes it: the features past a limit
+    /// as `dropped.over-limit`, the rest after a failed page as `dropped.feature`, and a read that
+    /// may be incomplete as a plain notice (#4599).
+    #[test]
+    fn a_paged_read_note_is_coded_in_the_app_too() {
+        use rustgis_engine::data::loss::{
+            LossCode::{DroppedFeature, DroppedOverLimit},
+            Note,
+        };
+        let mut app = RustGisApp::with_sample();
+        let landed = Landed { id: 1, url: "https://example.test/items".into(), params: json!({"name": "roads"}), origin: None };
+        for (note, code) in [
+            (Note::loss(DroppedOverLimit, "the first 100 features are read; the rest aren't"), Some(DroppedOverLimit)),
+            (
+                Note::loss(DroppedFeature, "the page after feature 10 couldn't be read (HTTP 500); the rest aren't read"),
+                Some(DroppedFeature),
+            ),
+            (Note::plain("the WFS total changed; the features read may be incomplete"), None),
+        ] {
+            let expected = format!("roads: {}", note.text);
+            let mark = app.session.notice_mark();
+            noted(&mut app, &landed, Some(note));
+            let said: Vec<_> = app.session.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
+            assert_eq!(said, [(expected, code)]);
+        }
+        let mark = app.session.notice_mark();
+        noted(&mut app, &landed, None);
+        assert!(app.session.notices_since(mark).is_empty());
+    }
 
     /// An import in flight that is given up because the map in view changed says so, once; one whose
     /// download is already over says nothing (#2987).

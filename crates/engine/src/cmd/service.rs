@@ -937,8 +937,10 @@ fn download_layer_with(
     if let Some(read) = timed_out {
         return Err(crate::sources::message_with_address(url, &cut_by_wait(read)));
     }
+    // A definite cut carries its loss code from `ogc`, so `--strict`, Python and MCP see it;
+    // "may be incomplete" and plain diagnostics stay plain notices (#4599).
     if let Some(note) = note {
-        s.notify(format!("{name}: {note}"), false);
+        s.say(note.prefixed(name));
     }
     Ok((downloaded, drawing))
 }
@@ -2703,7 +2705,13 @@ mod tests {
                 let Ok((Downloaded::Bytes(bytes), _)) = result else { panic!("a refused page keeps the read") };
                 let doc: Value = serde_json::from_slice(&bytes).unwrap();
                 assert_eq!(doc["features"].as_array().map(Vec::len), Some(1));
-                assert!(s.notices_since(0).iter().any(|n| n.text.starts_with("a: ")), "{:?}", s.notices_since(0));
+                // The rest not read is a coded loss, so `--strict`, Python and MCP see it (#4599).
+                let cut: Vec<_> =
+                    s.notices_since(0).iter().filter(|n| n.text.starts_with("a: ")).map(|n| (n.text.clone(), n.loss())).collect();
+                assert_eq!(cut.len(), 1, "{cut:?}");
+                assert!(cut[0].0.starts_with("a: the page after feature 1 couldn't be read"), "{cut:?}");
+                assert!(cut[0].0.ends_with("; the rest aren't read"), "{cut:?}");
+                assert_eq!(cut[0].1, Some(rustgis_data::loss::LossCode::DroppedFeature), "{cut:?}");
             }
             // The local address is refused before it is fetched.
             if link == local {
@@ -2845,8 +2853,10 @@ mod tests {
                 assert_eq!(ids, ["sorted.1", "sorted.2", "sorted.3"]);
                 assert!(exhausted);
             }
-            let note = &s.notices_since(0)[0].text;
-            assert!(note.contains("3 of 4 WFS features read"), "{note}");
+            let note = &s.notices_since(0)[0];
+            assert!(note.text.contains("3 of 4 WFS features read"), "{}", note.text);
+            // The page past the budget isn't read, nor what follows it: a coded loss (#4599).
+            assert_eq!(note.loss(), Some(rustgis_data::loss::LossCode::DroppedFeature), "{}", note.text);
         }
     }
 

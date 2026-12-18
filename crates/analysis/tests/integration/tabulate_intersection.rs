@@ -338,14 +338,50 @@ fn says_what_it_leaves_out() {
         result.messages,
         [
             "Tabulate Intersection: 1 row",
-            "2 zone features have no polygon and were left out",
-            "3 class features have no polygon and were left out",
             "2 zones overlap no class feature, so they have no rows",
             "1 class feature lies partly or wholly outside the zones: its value outside isn't shared out",
         ]
     );
+    let dropped: Vec<_> = result.losses.iter().map(|l| (l.code, l.text.as_str())).collect();
+    assert_eq!(
+        dropped,
+        [
+            (rustgis_data::loss::LossCode::DroppedFeature, "2 zone features have no polygon and were left out"),
+            (rustgis_data::loss::LossCode::DroppedFeature, "3 class features have no polygon and were left out"),
+        ]
+    );
     let got = rows(&table(result));
     assert_eq!(got.iter().map(|(t, n)| (t.join(""), n[1], n[2])).collect::<Vec<_>>(), [("B".into(), 50.0, 50.0)]);
+}
+
+#[test]
+fn dropped_features_and_overlay_approximations_keep_their_own_codes() {
+    let polar = |x0: f64, x1: f64, y0: f64, y1: f64| {
+        let ring = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)].map(|(x, y)| Coord::new(x, y)).to_vec();
+        Some(Geometry::Polygon(vec![vec![ring]]))
+    };
+    let mut z = Dataset::new("zones", GeometryType::Polygon, vec![Field::new("zone", FieldType::Text)]);
+    z.push_next(polar(0.0, 10.0, 86.0, 88.0), vec![Value::Text("A".into())]);
+    z.push_next(None, vec![Value::Text("B".into())]);
+    let mut c = Dataset::new("classes", GeometryType::Polygon, vec![Field::new("pop", FieldType::Integer)]);
+    c.push_next(polar(0.0, 10.0, 86.0, 88.0), vec![Value::Int(100)]);
+    c.push_next(None, vec![Value::Int(5)]);
+    let params = json!({"zones": "zones", "zoneFields": "zone", "classes": "classes", "sumFields": "pop"});
+    let result = rustgis_analysis::run("tabulateIntersection", &layers(z, c), &params).unwrap();
+    let codes: Vec<_> = result.losses.iter().map(|l| l.code).collect();
+    assert_eq!(
+        codes,
+        [
+            rustgis_data::loss::LossCode::DroppedFeature,
+            rustgis_data::loss::LossCode::DroppedFeature,
+            rustgis_data::loss::LossCode::ApproximatedOverlayShare,
+        ],
+        "{:?}",
+        result.losses
+    );
+    assert_eq!(result.losses[0].text, "1 zone feature has no polygon and was left out");
+    assert_eq!(result.losses[1].text, "1 class feature has no polygon and was left out");
+    assert!(result.losses[2].text.contains("beyond 85.05°"), "{:?}", result.losses[2]);
 }
 
 /// A class feature with a long slanted edge, cut by a meridian between two zones: the cut point lies

@@ -6042,11 +6042,13 @@ fn points_along_lines(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
             text: format!("{TOOL}: {without_geometry} feature(s) without geometry skipped"),
         });
     }
+    // Features left out of the output, coded as the features without geometry are (#4599).
+    let dropped = |text: String| rustgis_data::loss::LossMessage { code: rustgis_data::loss::LossCode::DroppedFeature, text };
     if point_features > 0 {
-        r.messages.push(format!("{TOOL}: {point_features} point feature(s) skipped; only lines and polygon rings produce points"));
+        r.losses.push(dropped(format!("{TOOL}: {point_features} point feature(s) skipped; only lines and polygon rings produce points")));
     }
     if without_segments > 0 {
-        r.messages.push(format!("{TOOL}: {without_segments} line or polygon feature(s) without measurable segments skipped"));
+        r.losses.push(dropped(format!("{TOOL}: {without_segments} line or polygon feature(s) without measurable segments skipped")));
     }
     Ok(r)
 }
@@ -10498,11 +10500,14 @@ fn tabulate_intersection(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, Strin
         1 => "Tabulate Intersection: 1 row".to_string(),
         n => format!("Tabulate Intersection: {n} rows"),
     }];
+    // Zone and class features without a polygon are left out, coded as the zonal tools code them (#4599).
+    let mut losses = Vec::new();
+    let dropped = |text: String| rustgis_data::loss::LossMessage { code: rustgis_data::loss::LossCode::DroppedFeature, text };
     for (n, layer) in [(zones_shapeless, "zone"), (classes_shapeless, "class")] {
         match n {
             0 => {}
-            1 => messages.push(format!("1 {layer} feature has no polygon and was left out")),
-            n => messages.push(format!("{n} {layer} features have no polygon and were left out")),
+            1 => losses.push(dropped(format!("1 {layer} feature has no polygon and was left out"))),
+            n => losses.push(dropped(format!("{n} {layer} features have no polygon and were left out"))),
         }
     }
     match omitted_zones {
@@ -10532,16 +10537,15 @@ fn tabulate_intersection(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, Strin
         .filter(|(n, _)| *n > 0)
         .map(|(n, layer)| features(n, layer))
         .collect();
-    // Shares taken from the map plane where the ground differs: approximations, said as losses.
-    let approximated =
-        |text: String| rustgis_data::loss::LossMessage { code: rustgis_data::loss::LossCode::ApproximatedOverlayShare, text };
-    let mut losses = Vec::new();
+    // Shares taken from the map plane where the ground differs: approximations, combined into one
+    // notice for the kind without touching the dropped-feature losses above.
+    let mut approximated: Vec<String> = Vec::new();
     if !unsplit.is_empty() {
         let verb = if zones_unsplit + classes_unsplit == 1 { "crosses" } else { "cross" };
-        losses.push(approximated(format!(
+        approximated.push(format!(
             "{} {verb} the antimeridian without being split there: the map draws them the long way round, and their percentages and shares follow the map, while {area_field} follows the ground",
             unsplit.join(" and ")
-        )));
+        ));
     }
     let polar: Vec<String> = [(zones_polar, "zone"), (classes_polar, "class")]
         .into_iter()
@@ -10550,33 +10554,32 @@ fn tabulate_intersection(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, Strin
         .collect();
     if !polar.is_empty() {
         let verb = if zones_polar + classes_polar == 1 { "has" } else { "have" };
-        losses.push(approximated(format!(
+        approximated.push(format!(
             "{} {verb} an edge beyond 85.05° running east or west: the analysis plane takes it straight in longitude and latitude beyond 85.05°, and their percentages and shares follow the plane, while {area_field} takes the shortest way on the ground, which near a pole can differ widely",
             polar.join(" and ")
-        )));
+        ));
     }
     match unresolved {
         0 => {}
-        1 => losses.push(approximated(
+        1 => approximated.push(
             "1 class feature is so narrow next to its zones that the overlay's rounding can move its area by more than 1%: its parts are measured only roughly"
                 .into(),
-        )),
-        n => losses.push(approximated(format!(
+        ),
+        n => approximated.push(format!(
             "{n} class features are so narrow next to their zones that the overlay's rounding can move their areas by more than 1%: their parts are measured only roughly"
-        ))),
+        )),
     }
     match outside {
         0 => {}
         1 => messages.push("1 class feature lies partly or wholly outside the zones: its value outside isn't shared out".into()),
         n => messages.push(format!("{n} class features lie partly or wholly outside the zones: their values outside aren't shared out")),
     }
-    // One notice for the kind, naming each case.
-    let losses = if losses.len() > 1 {
-        let text = losses.into_iter().map(|l| l.text).collect::<Vec<_>>().join("; ");
-        vec![rustgis_data::loss::LossMessage { code: rustgis_data::loss::LossCode::ApproximatedOverlayShare, text }]
-    } else {
-        losses
-    };
+    if !approximated.is_empty() {
+        losses.push(rustgis_data::loss::LossMessage {
+            code: rustgis_data::loss::LossCode::ApproximatedOverlayShare,
+            text: approximated.join("; "),
+        });
+    }
     Ok(ToolResult { losses, output: Output::Table(out), messages })
 }
 
@@ -14092,9 +14095,14 @@ mod tests {
             Geometry::Line(vec![vec![c(0.0, 0.0), c(1.0, 0.0), c(f64::INFINITY, 5.0)]]),
         ]);
         let r = crate::run("pointsAlongLines", &lossy, &serde_json::json!({"input": "lines", "distance": 10})).unwrap();
+        // The line left with a single vertex is also a feature without a measurable segment (#4599).
+        let notes = said(&r);
         assert_eq!(
-            said(&r).last().map(String::as_str),
-            Some("DroppedGeometry: Points Along Lines: 2 vertex(es) with a coordinate missing or infinite passed over")
+            notes[notes.len() - 2..],
+            [
+                "DroppedGeometry: Points Along Lines: 2 vertex(es) with a coordinate missing or infinite passed over",
+                "DroppedFeature: Points Along Lines: 1 line or polygon feature(s) without measurable segments skipped",
+            ]
         );
         assert!(!layer(r).features.is_empty());
         // A line whose ends are the same wild coordinate is a ring, closed without a geodesic.
@@ -14114,13 +14122,14 @@ mod tests {
         assert_eq!(
             said(&result)[1..],
             [
-                "Points Along Lines: 2 point feature(s) skipped; only lines and polygon rings produce points",
                 "DroppedFeature: Points Along Lines: 1 feature(s) without geometry skipped",
+                "DroppedFeature: Points Along Lines: 2 point feature(s) skipped; only lines and polygon rings produce points",
             ]
         );
         assert!(!layer(result).features.is_empty());
         inputs.0.get_mut("lines").unwrap().features.truncate_rows(1);
-        assert_eq!(crate::run("pointsAlongLines", &inputs, &params).unwrap().messages.len(), 1);
+        let clean = crate::run("pointsAlongLines", &inputs, &params).unwrap();
+        assert_eq!((clean.messages.len(), clean.losses.len()), (1, 0));
     }
 
     /// Degenerate features are reported once; usable parts and offset-only empty output are clean.
@@ -14136,12 +14145,15 @@ mod tests {
             Geometry::Line(vec![vec![c(3.0, 0.0)], vec![c(4.0, 0.0), c(4.1, 0.0)]]),
         ]);
         let result = crate::run("pointsAlongLines", &inputs, &serde_json::json!({"input":"lines", "distance":1})).unwrap();
-        assert_eq!(result.messages[1..], ["Points Along Lines: 5 line or polygon feature(s) without measurable segments skipped"]);
+        assert_eq!(
+            said(&result)[1..],
+            ["DroppedFeature: Points Along Lines: 5 line or polygon feature(s) without measurable segments skipped"]
+        );
         assert!(!layer(result).features.is_empty());
         let clean = along_inputs(vec![Geometry::Line(vec![vec![c(0.0, 0.0), c(0.1, 0.0)]])]);
         let result =
             crate::run("pointsAlongLines", &clean, &serde_json::json!({"input":"lines", "distance":1, "startOffset":100})).unwrap();
-        assert_eq!(result.messages.len(), 1, "offsets do not make a feature geometrically unusable");
+        assert_eq!((result.messages.len(), result.losses.len()), (1, 0), "offsets do not make a feature geometrically unusable");
         assert!(layer(result).features.is_empty());
     }
 
@@ -14151,10 +14163,10 @@ mod tests {
         let inputs = along_inputs(vec![Geometry::Line(vec![vec![Coord::new(0.0, 95.0)]])]);
         let result = crate::run("pointsAlongLines", &inputs, &serde_json::json!({"input":"lines", "distance":1})).unwrap();
         assert_eq!(
-            result.messages[1..],
+            said(&result)[1..],
             [
                 "Points Along Lines: 1 vertex(es) with a latitude past a pole found (latitudes limited to the poles when measuring segments)",
-                "Points Along Lines: 1 line or polygon feature(s) without measurable segments skipped",
+                "DroppedFeature: Points Along Lines: 1 line or polygon feature(s) without measurable segments skipped",
             ]
         );
         assert!(layer(result).features.is_empty());
@@ -20982,8 +20994,10 @@ mod tests {
             }
             let tabulate =
                 |zones: &str| crate::run("tabulateIntersection", &m, &serde_json::json!({"zones": zones, "classes": "b"})).unwrap();
-            let no_polygon = |r: &ToolResult| said(r).iter().any(|m| m.contains("feature has no polygon and was left out"));
-            assert!(no_polygon(&tabulate("input")) && !no_polygon(&tabulate("clean")), "{:?}", said(&tabulate("input")));
+            // Coded as the zonal tools code it, so `--strict`, Python and MCP see it (#4599).
+            let no_polygon = |r: &ToolResult| said(r).iter().filter(|m| m.contains("feature has no polygon")).cloned().collect::<Vec<_>>();
+            assert_eq!(no_polygon(&tabulate("input")), ["DroppedFeature: 1 zone feature has no polygon and was left out"]);
+            assert!(no_polygon(&tabulate("clean")).is_empty() && tabulate("clean").losses.is_empty(), "{:?}", said(&tabulate("clean")));
         }
     }
 
