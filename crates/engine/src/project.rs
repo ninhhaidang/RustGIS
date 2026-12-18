@@ -154,6 +154,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-profile",
     NATIVE_COORDINATES,
     CRS_BLOCK,
+    ENGINEERING_CRS,
     "layout-text-size",
     "layout-legend-fit",
     "layout-legend-class-labels",
@@ -257,6 +258,9 @@ pub(crate) const NATIVE_COORDINATES: &str = "native-coordinates";
 /// A layer or table with a coordinate system block (`Dataset::crs_block`, #1853 piece 7): the
 /// vertical system of its heights, which an older reader would save again without.
 pub(crate) const CRS_BLOCK: &str = "crs-block";
+/// A local engineering system (`Crs::Engineering`, `Projection::Engineering`, #1971): an older
+/// reader can't read it.
+pub(crate) const ENGINEERING_CRS: &str = "engineering-crs";
 /// A project with a coordinate system of its own, or taking one from its first layer
 /// (`Project::coordinate_system`, `Project::crs_from_first_layer`, #2032 C3a): an older reader
 /// would save it again without them.

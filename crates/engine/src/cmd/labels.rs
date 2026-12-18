@@ -1717,7 +1717,7 @@ fn placed_sites(
         rustgis_data::progress::check().err().map_or_else(|| "the labels couldn't be placed; try again".to_string(), |e| e.to_string())
     })?;
     let globe = map.projection.is_globe().then(|| rustgis_map::Globe::new(&camera, width, height));
-    let to = l.dataset.lonlat_conversion().map_err(|e| format!("{}: {e}", l.name))?;
+    let to = l.dataset.drawn_conversion().map_err(|e| format!("{}: {e}", l.name))?;
     let keyed: std::collections::HashSet<u64> = frame.keyed_labels().filter(|(k, _)| k.0 == l.id).map(|(k, _)| k.1).collect();
     // The label points of the features the view labelled, found in one pass.
     let count = l.dataset.features.len();
@@ -1952,7 +1952,7 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
     let system = (l.dataset.coord_crs(), l.dataset.crs);
     let own = rustgis_analysis::works_in(system.0);
     let mut moved = Vec::new();
-    let to = l.dataset.lonlat_conversion().map_err(|e| format!("{}: {e}", l.name))?;
+    let to = l.dataset.drawn_conversion().map_err(|e| format!("{}: {e}", l.name))?;
     // A moved label's place, kept in longitude/latitude, in the layer's own system.
     let to_own = if own { Some(rustgis_data::raster::Crs::LonLat.to(system.0).map_err(|e| format!("{}: {e}", l.name))?) } else { None };
     // A moved label is drawn where the map puts its place, by the direct operation into the

@@ -370,6 +370,11 @@ fn by_polygon(s: &mut Session, p: &Value) -> CmdResult {
 /// The centre and radius of a radius selection, or why the request can't run: checked before any
 /// feature is looked at, so a refused request prepares no search.
 fn radius_request(s: &Session, p: &Value) -> Result<(Coord, f64), String> {
+    // Its centre and radius are a place and a distance on the globe, where a local engineering
+    // drawing has none (#1971).
+    if s.map().projection == rustgis_map::Projection::Engineering {
+        return Err("Select by Radius works on the globe, where a local engineering drawing has no place; use Select Layer By Location with a buffer instead".into());
+    }
     let lon = f(p, "lon").ok_or("lon is required")?;
     let lat = f(p, "lat").ok_or("lat is required")?;
     let radius = f(p, "radius").ok_or("radius is required in metres")?;

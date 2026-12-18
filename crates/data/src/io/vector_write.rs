@@ -62,7 +62,7 @@ impl TextWriter {
 }
 
 fn geojson(input: TextInput<'_>, out: &mut dyn std::io::Write) -> Result<usize> {
-    write_geojson_of(input.ds, input.walk.rows(Some(input.tally)), false, out)?;
+    write_geojson_of(input.ds, input.walk.rows(Some(input.tally)), false, None, out)?;
     Ok(0)
 }
 

@@ -80,6 +80,15 @@ fn point_geojson(c: Coord) -> String {
     serde_json::to_string_pretty(&f).unwrap_or_default()
 }
 
+/// The place on a local engineering drawing's map (#1971) as a GeoJSON point feature in the
+/// drawing's own metres, named ENGINEERING as Add Data reads it back.
+fn engineering_point_geojson(c: Coord) -> String {
+    let m = rustgis_engine::geom::lonlat_to_merc_unclamped(c);
+    let f = json!({"type": "FeatureCollection", "crs": {"type": "name", "properties": {"name": "ENGINEERING"}},
+        "features": [{"type": "Feature", "geometry": {"type": "Point", "coordinates": [m.x, m.y]}, "properties": {}}]});
+    serde_json::to_string_pretty(&f).unwrap_or_default()
+}
+
 /// A longitude within ±180 (a view can run past the antimeridian).
 pub(crate) fn wrap_lon(lon: f64) -> f64 {
     (lon + 180.0).rem_euclid(360.0) - 180.0
@@ -132,6 +141,9 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, c: Coord) {
     ui.set_min_width(240.0);
     crate::shapeconvert::menu(app, ui);
     let format = app.map.coord_format;
+    // A local engineering drawing has no place on the globe for web maps, directions or the quick
+    // analysis that works on it (#1971).
+    let engineering = app.session.map().projection == rustgis_engine::map::Projection::Engineering;
     let earth = app.session.map().body().is_earth();
     let system = format.system(app.session.map(), app.session.active_layer);
     let (coords, fell_back) = coordinate_row(c, format, earth, system.as_ref());
@@ -165,7 +177,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, c: Coord) {
     }
     ui.label(egui::RichText::new(tl!("Quick actions")).small().weak());
     if menu_row(ui, "copy", tl!("Copy As GeoJSON"), "", true).clicked() {
-        ui.ctx().copy_text(point_geojson(c));
+        ui.ctx().copy_text(if engineering { engineering_point_geojson(c) } else { point_geojson(c) });
         ui.close();
     }
     if menu_row(ui, "goto_xy", tl!("Center Map Here"), "", true).clicked() {
@@ -176,6 +188,9 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, c: Coord) {
         let scale = app.session.map().scale() / 2.0;
         run(app, "map.goToXY", json!({"lon": c.x, "lat": c.y, "scale": scale}));
         ui.close();
+    }
+    if engineering {
+        return;
     }
     if menu_row(ui, "directions", tl!("Directions To Here"), "", true).clicked() {
         crate::navui::seed(app, None, c);

@@ -962,7 +962,15 @@ pub fn time_series(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     ui.horizontal_wrapped(|ui| {
         let active = app.workflow.pick.as_ref().is_some_and(|p| p.purpose == "ts_point");
         // One series read at a time: the next point is picked once it ends (or is cancelled).
-        if ui.add_enabled(!reading, egui::Button::selectable(active, tl!("Pick a Point"))).clicked() {
+        // A local engineering drawing's map has no place on the globe to read a series at (#1971).
+        let drawing = app.session.map().projection == rustgis_engine::map::Projection::Engineering;
+        let pick = ui.add_enabled(!reading && !drawing, egui::Button::selectable(active, tl!("Pick a Point")));
+        let pick = if drawing {
+            pick.on_disabled_hover_text(tl!("A local engineering drawing's map has no place on the globe to pick a point on"))
+        } else {
+            pick
+        };
+        if pick.clicked() {
             app.workflow.pick =
                 if active { None } else { Some(crate::analysispane::Pick { purpose: "ts_point", needed: 1, points: Vec::new() }) };
         }

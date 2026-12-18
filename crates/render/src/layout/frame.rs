@@ -1194,6 +1194,9 @@ pub(super) fn frame_viewport(
     if map.projection.is_globe() {
         return Err("it shows the globe");
     }
+    if map.projection == rustgis_map::Projection::Engineering {
+        return Err("it is a local engineering drawing, with no place on the globe");
+    }
     // Its coordinates are another body's, which an Earth system would misplace.
     if !map.body().is_earth() {
         return Err("it is on another body than the Earth");

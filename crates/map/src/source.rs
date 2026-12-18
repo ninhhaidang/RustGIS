@@ -1403,9 +1403,10 @@ impl SourceLayer {
         }
     }
 
-    /// Whether saving this source serializes a [`rustgis_data::raster::Crs`] requiring `crs-wkt`.
+    /// Whether saving this source serializes a [`rustgis_data::raster::Crs`] for which `pred`
+    /// holds (such as [`rustgis_data::raster::Crs::needs_wkt`], one requiring `crs-wkt`).
     /// Exhaustively destructured so any new `Crs`-bearing field forces an explicit decision.
-    pub fn needs_wkt(&self) -> bool {
+    pub fn any_saved_crs(&self, pred: impl Fn(rustgis_data::raster::Crs) -> bool + Copy) -> bool {
         let Self {
             path: _,
             file_name: _,
@@ -1470,7 +1471,7 @@ impl SourceLayer {
             mysql: _,
             sqlserver: _,
         } = self;
-        shapefile_crs.is_some_and(rustgis_data::raster::Crs::needs_wkt) || lidar_crs.is_some_and(rustgis_data::raster::Crs::needs_wkt)
+        shapefile_crs.is_some_and(pred) || lidar_crs.is_some_and(pred)
     }
 
     /// Counts for the installed read, or `None` if its features have since been changed.

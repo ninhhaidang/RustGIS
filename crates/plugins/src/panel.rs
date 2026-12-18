@@ -406,9 +406,24 @@ pub fn pick_value(item: &PanelItemDecl, v: &Value) -> Option<Value> {
         let a = o.get(k)?.as_array().filter(|a| a.len() == 4)?;
         Some([num(a.first())?, num(a.get(1))?, num(a.get(2))?, num(a.get(3))?])
     };
+    let crs = o.get("crs").and_then(Value::as_str).filter(|c| !c.trim().is_empty() && c.chars().count() <= MAX_PICK_CRS);
+    let mut out = Map::new();
+    // On a local engineering drawing's map, a pick holds local metres (`x`/`y` or `extent`) with
+    // `crs` `"ENGINEERING"`, and no geographic degrees (#1971).
+    if crs.is_some_and(|c| c.eq_ignore_ascii_case("ENGINEERING")) && !["lon", "lat", "bbox"].iter().any(|k| o.contains_key(*k)) {
+        if item.picks_box() {
+            let e = four("extent").filter(|e| e[0] <= e[2] && e[1] <= e[3])?;
+            out.insert("extent".into(), json!(e));
+        } else {
+            let (x, y) = (num(o.get("x"))?, num(o.get("y"))?);
+            out.insert("x".into(), json!(x));
+            out.insert("y".into(), json!(y));
+        }
+        out.insert("crs".into(), json!("ENGINEERING"));
+        return Some(Value::Object(out));
+    }
     let lon = |x: f64| (-180.0..=180.0).contains(&x);
     let lat = |y: f64| (-90.0..=90.0).contains(&y);
-    let mut out = Map::new();
     if item.picks_box() {
         let b = four("bbox")?;
         if !(lon(b[0]) && lon(b[2]) && lat(b[1]) && lat(b[3]) && b[1] <= b[3]) {
@@ -427,7 +442,7 @@ pub fn pick_value(item: &PanelItemDecl, v: &Value) -> Option<Value> {
             out.insert("y".into(), json!(y));
         }
     }
-    if let Some(crs) = o.get("crs").and_then(Value::as_str).filter(|c| !c.trim().is_empty() && c.chars().count() <= MAX_PICK_CRS) {
+    if let Some(crs) = crs {
         out.insert("crs".into(), json!(crs));
     }
     Some(Value::Object(out))
@@ -1530,5 +1545,64 @@ mod tests {
         // A whole number is bounded as it came, not after a float has rounded it.
         assert_eq!(number(&json!(9_007_199_254_740_993_i64), true), None);
         assert_eq!(number(&json!(9_007_199_254_740_992_i64), true), Some(json!(9_007_199_254_740_992_i64)));
+    }
+
+    #[test]
+    fn engineering_picks_round_trip_through_panel_validation() {
+        let decl = PanelDecl {
+            title: "P".into(),
+            icon: String::new(),
+            help: String::new(),
+            state: String::new(),
+            items: vec![
+                PanelItemDecl {
+                    kind: "pick".into(),
+                    id: "pt".into(),
+                    label: String::new(),
+                    help: String::new(),
+                    text: String::new(),
+                    command: String::new(),
+                    default: None,
+                    options: Vec::new(),
+                    min: 0,
+                    max: 0,
+                    steps: false,
+                    search: false,
+                    shape: "point".into(),
+                },
+                PanelItemDecl {
+                    kind: "pick".into(),
+                    id: "box".into(),
+                    label: String::new(),
+                    help: String::new(),
+                    text: String::new(),
+                    command: String::new(),
+                    default: None,
+                    options: Vec::new(),
+                    min: 0,
+                    max: 0,
+                    steps: false,
+                    search: false,
+                    shape: "box".into(),
+                },
+            ],
+        };
+        let mut s = PanelState::new(&decl);
+        let given = json!({
+            "pt": {"x": 12.5, "y": 40.0, "crs": "ENGINEERING"},
+            "box": {"extent": [0.0, 10.0, 100.0, 200.0], "crs": "ENGINEERING"}
+        });
+        let set = s.set_values(&decl, &given);
+        assert_eq!(set, vec!["pt".to_string(), "box".to_string()]);
+        assert_eq!(s.value_report(&decl, &given, &set).notice(), None);
+        assert_eq!(s.picked("pt").unwrap().get("x"), Some(&json!(12.5)));
+        assert_eq!(s.picked("box").unwrap().get("extent"), Some(&json!([0.0, 10.0, 100.0, 200.0])));
+        // A plugin returning its unchanged engineering picks is accepted; inventing a new one is refused.
+        assert_eq!(s.apply(&decl, &json!({"values": given})).notice(), None);
+        let forged = s.apply(&decl, &json!({"values": {"pt": {"x": 99.0, "y": 99.0, "crs": "ENGINEERING"}}})).notice();
+        assert!(forged.is_some(), "plugin cannot forge a new engineering pick");
+        // Geographic picks still require lon/lat or bbox.
+        assert!(pick_value(&decl.items[0], &json!({"x": 1.0, "y": 2.0, "crs": "EPSG:3857"})).is_none());
+        assert!(pick_value(&decl.items[1], &json!({"extent": [10.0, 0.0, 0.0, 10.0], "crs": "ENGINEERING"})).is_none());
     }
 }

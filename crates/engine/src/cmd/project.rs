@@ -22,7 +22,7 @@ pub fn commands() -> Vec<C> {
         C::new("project.rename", "Rename Project", "Project", rename).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"name": string}"#),
         C::new("project.coordinateSystem", "Project Coordinate System", "Project", coordinate_system).roles(&[]).effects(crate::policy::Effects::NONE)
             .on_a_copy(OnACopy::UnlessItTouchesFiles)
-            .params(r#"{"crs"?: the system new maps are drawn in and new empty layers are held in: EPSG:<code>, ESRI:<code>, WKT or a PROJ string ("" or null: none, as a project starts; omitted: kept), "fromFirstLayer"?: bool (while the project has none, the first layer added with a coordinate system gives it; omitted: kept)}"#),
+            .params(r#"{"crs"?: the system new maps are drawn in and new empty layers are held in: EPSG:<code>, ESRI:<code>, WKT, a PROJ string or ENGINEERING (a local engineering drawing in metres) ("" or null: none, as a project starts; omitted: kept), "fromFirstLayer"?: bool (while the project has none, the first layer added with a coordinate system gives it; omitted: kept)}"#),
         C::new("edit.undo", "Undo", "Quick Access Toolbar", |s, _| s.move_history(false)).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::History))
             .key("Mod+Z")
             .view()
@@ -1546,9 +1546,9 @@ fn coordinate_system(s: &mut Session, p: &Value) -> CmdResult {
         None => s.project.coordinate_system,
         Some(Value::Null) => None,
         Some(Value::String(t)) if t.trim().is_empty() => None,
-        Some(Value::String(t)) => {
-            Some(rustgis_data::raster::Crs::parse_coded(super::within("crs", "a coordinate system", t, 64 * 1024)?.as_str())?)
-        }
+        // What reading it assumed is said, as for any command's crs (a unitless LOCAL_CS read in
+        // metres, #1971).
+        Some(Value::String(t)) => Some(super::parse_crs(s, super::within("crs", "a coordinate system", t, 64 * 1024)?.as_str())?),
         Some(_) => {
             return Err(
                 rustgis_data::error::ErrorCode::InvalidParameter.message("crs is a coordinate system's code, WKT or PROJ string, or null")
@@ -1753,19 +1753,28 @@ pub fn layer_description(layer: &rustgis_map::Layer, include_fields: bool) -> Va
 
 /// Describe a layer with a caller-selected subset of its fields.
 pub fn layer_description_with_fields(layer: &rustgis_map::Layer, fields: Option<&[rustgis_data::Field]>) -> Value {
-    let extent = bbox(layer.extent());
-    if layer.is_raster() {
-        json!({"id": layer.id, "name": layer.name, "type": "Raster", "extent": extent})
+    let mut description = if layer.is_raster() {
+        json!({"id": layer.id, "name": layer.name, "type": "Raster", "extent": bbox(layer.extent())})
     } else {
         let mut description = json!({
             "id": layer.id, "name": layer.name, "type": layer.geometry_type().label(),
-            "features": layer.feature_count(), "extent": extent,
+            "features": layer.feature_count(), "extent": bbox(layer.extent()),
         });
         if let Some(fields) = fields {
             description["fields"] = field_list(fields);
         }
         description
+    };
+    // A local engineering drawing has no place on the globe (#1971): its box is in its own metres.
+    if super::navigate::placed_system(layer) == Some(rustgis_data::raster::Crs::Engineering) {
+        let own = match layer.raster.as_ref().and_then(|r| r.data.as_ref()) {
+            Some(d) => d.extent(),
+            None => layer.dataset.extent(),
+        };
+        description["extent"] = Value::Null;
+        description["localExtent"] = bbox(own);
     }
+    description
 }
 
 /// Everything about the open project in one call (the AI Assistant's and MCP's `list_layers`).
@@ -1777,7 +1786,9 @@ pub fn layer_description_with_fields(layer: &rustgis_map::Layer, fields: Option<
 /// longitude/latitude box (null when it lets none through), by the definition query alone, read
 /// with no map scale (`@map_scale` is null), time window or display filters, as `layer.zoomTo`
 /// frames (`features` and `extent` stay the table's); for a layer read in place `shown` counts the features loaded now (`shownOf: "loaded"`) and
-/// `shownExtent` is the source's whole extent, which a query doesn't narrow.
+/// `shownExtent` is the source's whole extent, which a query doesn't narrow. A local engineering
+/// drawing (#1971) has no longitude/latitude box: `extent` and `shownExtent` are null, and
+/// `localExtent` is its box in its own metres; so are the map's `center` and `extent` on its map.
 /// Project inventory; additive element addresses leave existing map-frame summaries intact.
 fn info(s: &mut Session, p: &Value) -> CmdResult {
     let filter = ps(p, "nameFilter").map(|f| f.trim().to_lowercase()).filter(|f| !f.is_empty());
@@ -1831,7 +1842,10 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
                     o.insert("shown".into(), json!(l.visible_rows().iter().filter(|v| **v).count()));
                     // Read in place: the source's whole extent, as the tool describes, not what a
                     // zoom measured last.
-                    o.insert("shownExtent".into(), bbox(if l.is_streamed() { l.extent() } else { l.shown_extent() }));
+                    // (None for a local engineering drawing, which has no place on the globe.)
+                    let placed = super::navigate::placed_system(l) != Some(rustgis_data::raster::Crs::Engineering);
+                    let shown = placed.then(|| bbox(if l.is_streamed() { l.extent() } else { l.shown_extent() }));
+                    o.insert("shownExtent".into(), json!(shown));
                     if l.is_streamed() {
                         o.insert("shownOf".into(), json!("loaded"));
                     }
@@ -1869,8 +1883,12 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
         "basemap": m.basemap.code(),
         "projection": m.projection.code(),
         "scale": m.scale().round(),
-        "center": {"lon": m.center_lonlat().x, "lat": m.center_lonlat().y},
-        "extent": bbox(extent),
+        // A local engineering drawing's map shows no place on the globe (#1971).
+        "center": (m.projection != rustgis_map::Projection::Engineering).then(|| {
+            let c = m.center_lonlat();
+            json!({"lon": c.x, "lat": c.y})
+        }),
+        "extent": (m.projection != rustgis_map::Projection::Engineering).then(|| bbox(extent)),
         "bearing": m.camera.bearing,
         "pitch": m.camera.pitch,
         "activeLayer": active,

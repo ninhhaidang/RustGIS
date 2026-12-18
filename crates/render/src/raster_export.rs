@@ -56,6 +56,13 @@ pub fn export_within(
     };
     let r = layer.data.as_deref().ok_or("the raster's pixels are not loaded")?;
     r.require_coordinates_coded()?;
+    // Web map tiles are places on the globe, where a local engineering drawing has none (#1971).
+    if r.crs == rustgis_data::raster::Crs::Engineering {
+        return Err(
+            "the raster is a local engineering drawing, with no place on the globe for web map tiles; Export Map (share.exportMap) writes what the map shows of it as an image"
+                .into(),
+        );
+    }
     if layer.style.dra || layer.style.rotation.rem_euclid(360.0) != 0.0 {
         return Err("turn off dynamic range adjustment and raster rotation before exporting tiles".into());
     }

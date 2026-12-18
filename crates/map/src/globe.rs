@@ -26,6 +26,9 @@ pub enum Projection {
     WebMercator,
     /// A 3D globe.
     Globe,
+    /// A local engineering drawing's plane (#1971): Web Mercator's flat map read as metres, with
+    /// no basemap or graticule.
+    Engineering,
     /// Another flat projection: a preset id (see [`crate::projection::PRESETS`]) with any
     /// parameters (`robinson +lon_0=150`), `EPSG:<code>`, `ESRI:<code>` or `local:lon,lat`.
     Custom(String),
@@ -36,6 +39,7 @@ impl Projection {
         match self {
             Projection::WebMercator => "mercator".into(),
             Projection::Globe => "globe".into(),
+            Projection::Engineering => "engineering".into(),
             Projection::Custom(c) => c.clone(),
         }
     }
@@ -45,6 +49,7 @@ impl Projection {
         match self {
             Projection::WebMercator => "Web Mercator".into(),
             Projection::Globe => "Globe".into(),
+            Projection::Engineering => "Engineering (local metres)".into(),
             Projection::Custom(c) => crate::projection::lookup(c).map(|(_, l)| l).unwrap_or_else(|_| c.clone()),
         }
     }
@@ -53,13 +58,14 @@ impl Projection {
         matches!(self, Projection::Globe)
     }
 
-    /// A projection by code: `mercator`, `globe`, a preset id or name, or an EPSG or ESRI code
-    /// (which must name a projected coordinate system the map can draw).
+    /// A projection by code: `mercator`, `globe`, `engineering`, a preset id or name, or an EPSG or
+    /// ESRI code (which must name a projected coordinate system the map can draw).
     pub fn from_code(s: &str) -> Result<Projection, String> {
         match s.trim().to_ascii_lowercase().replace([' ', '_', '-'], "").as_str() {
             // EPSG:900913, Web Mercator's unofficial code, is in no table.
             "mercator" | "webmercator" | "2d" | "map" | "epsg:900913" => return Ok(Projection::WebMercator),
             "globe" | "3d" | "scene" | "globalscene" => return Ok(Projection::Globe),
+            "engineering" => return Ok(Projection::Engineering),
             _ => {}
         }
         let s = s.trim();

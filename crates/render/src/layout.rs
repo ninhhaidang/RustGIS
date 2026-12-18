@@ -871,10 +871,14 @@ fn draw_page(
                 };
                 // Each indicator with its place in the list, the middle of what its frame shows and
                 // its outline, built once for the fill and the outline (#4019).
+                // A frame of a local engineering drawing and one with a place on the globe show
+                // nothing of each other (#1971).
+                let engineering = |m: &rustgis_map::Map| m.projection == rustgis_map::Projection::Engineering;
+                let here = maps.get(mi).is_some_and(engineering);
                 let outlines: Vec<_> = (e.kind.extent_indicators().into_iter().enumerate())
                     .filter_map(|(n, i)| {
                         let other = frame(i.of)?;
-                        let om = maps.get(other.1)?;
+                        let om = maps.get(other.1).filter(|om| engineering(om) == here)?;
                         let ring = frame_outline_lonlat(om, &other.2, other.3, other.4);
                         Some((n, i, om.to_lonlat(other.2.center), om.projection.is_globe(), ring))
                     })

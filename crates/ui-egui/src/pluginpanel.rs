@@ -452,6 +452,18 @@ fn typed_value(f: &FormField, text: &str) -> Option<Value> {
 /// corners.
 fn place_text(v: &serde_json::Map<String, Value>) -> Option<String> {
     let n = |v: Option<&Value>| v.and_then(Value::as_f64);
+    if v.get("crs").and_then(Value::as_str).is_some_and(|c| c.eq_ignore_ascii_case("ENGINEERING"))
+        && !v.contains_key("lon")
+        && !v.contains_key("bbox")
+    {
+        if let Some(e) = v.get("extent").and_then(Value::as_array) {
+            let (x0, y0, x1, y1) = (n(e.first())?, n(e.get(1))?, n(e.get(2))?, n(e.get(3))?);
+            let sw = format!("{x0:.2} m, {y0:.2} m");
+            let ne = format!("{x1:.2} m, {y1:.2} m");
+            return Some(crate::i18n::fmt("{southwest} to {northeast}", &[("southwest", &sw), ("northeast", &ne)]));
+        }
+        return Some(format!("{:.2} m, {:.2} m", n(v.get("x"))?, n(v.get("y"))?));
+    }
     if let Some(b) = v.get("bbox").and_then(Value::as_array) {
         let (w, s, e, north) = (n(b.first())?, n(b.get(1))?, n(b.get(2))?, n(b.get(3))?);
         let (sw, ne) = (rustgis_engine::geom::format_lonlat(Coord::new(w, s)), rustgis_engine::geom::format_lonlat(Coord::new(e, north)));

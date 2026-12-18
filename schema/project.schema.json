@@ -122,7 +122,8 @@
         {
           "enum": [
             "LonLat",
-            "WebMercator"
+            "WebMercator",
+            "Engineering"
           ],
           "type": "string"
         },
@@ -1374,6 +1375,7 @@
           "layout-profile",
           "native-coordinates",
           "crs-block",
+          "engineering-crs",
           "layout-text-size",
           "layout-legend-fit",
           "layout-legend-class-labels",
@@ -1598,6 +1600,7 @@
     "layout-profile",
     "native-coordinates",
     "crs-block",
+    "engineering-crs",
     "layout-text-size",
     "layout-legend-fit",
     "layout-legend-class-labels",

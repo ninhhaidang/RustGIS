@@ -137,8 +137,14 @@ impl Project {
         // A coordinate system whose PROJ definition, which an older reader reads, doesn't place
         // points as its WKT does (angles in grads, a datum transformation the definition can't
         // hold).
-        if project_needs_wkt(self) && !required.contains(&"crs-wkt") {
+        if project_any_saved_crs(self, rustgis_data::raster::Crs::needs_wkt) && !required.contains(&"crs-wkt") {
             required.push("crs-wkt");
+        }
+        // A local engineering drawing (#1971), which an older reader would put on the globe.
+        let engineering = self.maps.iter().chain(self.offline_areas.iter().map(|a| &a.data)).any(uses_engineering)
+            || project_any_saved_crs(self, |c| c == rustgis_data::raster::Crs::Engineering);
+        if engineering && !required.contains(&super::ENGINEERING_CRS) {
+            required.push(super::ENGINEERING_CRS);
         }
         required
     }
@@ -3586,15 +3592,16 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     .collect()
 }
 
-/// Whether saving `project` serializes any [`rustgis_data::raster::Crs`] requiring `crs-wkt`,
-/// inspected directly across all `Crs`-bearing fields without double-serializing the project.
+/// Whether saving `project` serializes any [`rustgis_data::raster::Crs`] for which `pred` holds
+/// (such as [`rustgis_data::raster::Crs::needs_wkt`], one requiring `crs-wkt`), inspected
+/// directly across all `Crs`-bearing fields without double-serializing the project.
 /// The project's own fields, and those of each `Layer` and `SourceLayer`, are destructured
 /// exhaustively, so a field added there is a compile error until it is looked at. The containers
 /// those match with `_` (layouts, reports, models, a layer's raster or database link, …) are
 /// assumed to hold no `Crs`-typed field: their coordinate systems are strings or
 /// `#[serde(skip)]`. `crs_wkt_direct_walk_matches_saves_wkt_across_all_fields` checks the walk
 /// against [`rustgis_data::raster::crs::saves_wkt`].
-fn project_needs_wkt(project: &Project) -> bool {
+fn project_any_saved_crs(project: &Project, pred: impl Fn(rustgis_data::raster::Crs) -> bool + Copy) -> bool {
     let Project {
         first_layer: _,
         removed_shared_keys: _,
@@ -3636,20 +3643,20 @@ fn project_needs_wkt(project: &Project) -> bool {
         crs_from_first_layer: _,
     } = project;
     let super::GpEnvironment { extent: _, cell_size: _, projected } = gp_env;
-    coordinate_system.is_some_and(rustgis_data::raster::Crs::needs_wkt)
+    coordinate_system.is_some_and(pred)
         || projected.is_some_and(|p| {
             let super::ProjectedCells { crs, cell_size: _ } = p;
-            crs.needs_wkt()
+            pred(crs)
         })
         || workspaces.iter().any(|w| {
             let crate::cmd::imagery::Workspace { name: _, kind: _, images: _, cell_size: _, crs, projected_cell_size: _, method: _ } = w;
-            crs.is_some_and(rustgis_data::raster::Crs::needs_wkt)
+            crs.is_some_and(pred)
         })
         || tables.iter().any(|t| {
             let super::Table { id: _, dataset, instance_id: _, selection: _ } = t;
-            dataset.needs_wkt()
+            dataset.any_saved_crs(pred)
         })
-        || maps.iter().any(Map::needs_wkt)
+        || maps.iter().any(|m| m.any_saved_crs(pred))
         || offline_areas.iter().any(|a| {
             let super::OfflineArea {
                 id: _,
@@ -3664,8 +3671,26 @@ fn project_needs_wkt(project: &Project) -> bool {
                 conflicts: _,
                 data,
             } = a;
-            data.needs_wkt()
+            data.any_saved_crs(pred)
         })
+}
+
+/// Whether `map` holds or shows a local engineering drawing (#1971), which an older reader can't
+/// read: its projection, a saved system of a layer, or a raster's system (read, or given as text
+/// to read it in again).
+fn uses_engineering(map: &Map) -> bool {
+    use rustgis_data::raster::Crs;
+    map.projection == rustgis_map::Projection::Engineering
+        || map.any_saved_crs(|c| c == Crs::Engineering)
+        || map.layers.iter().any(layer_raster_is_engineering)
+}
+
+/// Whether `layer` is a raster in a local engineering system, read or given as text.
+fn layer_raster_is_engineering(layer: &Layer) -> bool {
+    layer.raster.as_ref().is_some_and(|r| {
+        r.data.as_ref().is_some_and(|d| d.crs == rustgis_data::raster::Crs::Engineering)
+            || r.crs.as_deref().is_some_and(rustgis_data::raster::Crs::names_engineering)
+    })
 }
 
 #[derive(Serialize)]
@@ -3691,8 +3716,11 @@ pub(crate) fn map_file_within(map: &Map, out: Output<'_>) -> Result<Vec<u8>, Str
 /// What a map file's header requires for `map`.
 fn map_file_requires(map: &Map) -> Vec<&'static str> {
     let mut requires = map_capabilities([map]);
-    if map.needs_wkt() {
+    if map.any_saved_crs(rustgis_data::raster::Crs::needs_wkt) {
         requires.push("crs-wkt");
+    }
+    if uses_engineering(map) {
+        requires.push(super::ENGINEERING_CRS);
     }
     requires
 }
@@ -3833,8 +3861,11 @@ pub(crate) fn style_file_items(text: &str) -> Result<Vec<super::StyleItem>, Stri
 /// What a layer file's header requires for `layer`.
 fn layer_file_requires(layer: &Layer) -> Vec<&'static str> {
     let mut requires = layer_capabilities(layer);
-    if layer.needs_wkt() {
+    if layer.any_saved_crs(rustgis_data::raster::Crs::needs_wkt) {
         requires.push("crs-wkt");
+    }
+    if layer.any_saved_crs(|c| c == rustgis_data::raster::Crs::Engineering) || layer_raster_is_engineering(layer) {
+        requires.push(super::ENGINEERING_CRS);
     }
     requires
 }
@@ -8462,8 +8493,8 @@ mod tests {
         assert!(!plain_custom.needs_wkt());
 
         let base = populated_project();
-        assert!(!project_needs_wkt(&base));
-        assert_eq!(project_needs_wkt(&base), payload_saves_wkt(&base));
+        assert!(!project_any_saved_crs(&base, Crs::needs_wkt));
+        assert_eq!(project_any_saved_crs(&base, Crs::needs_wkt), payload_saves_wkt(&base));
 
         for (crs, expected) in [(wkt_crs, true), (plain_custom, false)] {
             let cases: Vec<(&str, Box<dyn FnOnce(&mut Project)>)> = vec![
@@ -8497,8 +8528,8 @@ mod tests {
             for (name, apply) in cases {
                 let mut p = populated_project();
                 apply(&mut p);
-                assert_eq!(project_needs_wkt(&p), expected, "{name}");
-                assert_eq!(project_needs_wkt(&p), payload_saves_wkt(&p), "{name}");
+                assert_eq!(project_any_saved_crs(&p, Crs::needs_wkt), expected, "{name}");
+                assert_eq!(project_any_saved_crs(&p, Crs::needs_wkt), payload_saves_wkt(&p), "{name}");
                 assert_eq!(p.required_capabilities().contains(&"crs-wkt"), expected, "{name}");
             }
 
@@ -8506,18 +8537,18 @@ mod tests {
             let mut p = populated_project();
             p.maps[0].layers[0].dataset.windowed = true;
             p.maps[0].layers[0].dataset.held_in = crs;
-            assert!(!project_needs_wkt(&p));
-            assert_eq!(project_needs_wkt(&p), payload_saves_wkt(&p));
+            assert!(!project_any_saved_crs(&p, Crs::needs_wkt));
+            assert_eq!(project_any_saved_crs(&p, Crs::needs_wkt), payload_saves_wkt(&p));
 
-            // Standalone Map::needs_wkt / Layer::needs_wkt agree with saves_wkt and bytes helpers.
+            // Standalone Map::any_saved_crs / Layer::any_saved_crs agree with saves_wkt and bytes helpers.
             let mut p = populated_project();
             p.maps[0].layers[0].dataset.crs = Some(crs);
             let map = &p.maps[0];
             let layer = &map.layers[0];
-            assert_eq!(map.needs_wkt(), expected);
-            assert_eq!(map.needs_wkt(), rustgis_data::raster::crs::saves_wkt(map));
-            assert_eq!(layer.needs_wkt(), expected);
-            assert_eq!(layer.needs_wkt(), rustgis_data::raster::crs::saves_wkt(layer));
+            assert_eq!(map.any_saved_crs(Crs::needs_wkt), expected);
+            assert_eq!(map.any_saved_crs(Crs::needs_wkt), rustgis_data::raster::crs::saves_wkt(map));
+            assert_eq!(layer.any_saved_crs(Crs::needs_wkt), expected);
+            assert_eq!(layer.any_saved_crs(Crs::needs_wkt), rustgis_data::raster::crs::saves_wkt(layer));
             let map_doc = json_bytes(&map_file_bytes(map).unwrap());
             let layer_doc = json_bytes(&layer_file_bytes(layer).unwrap());
             assert_eq!(map_doc.get("requires").and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|x| x == "crs-wkt")), expected);

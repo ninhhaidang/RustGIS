@@ -191,6 +191,17 @@ pub fn lonlat_to_merc(c: Coord) -> Coord {
     Coord::new(MERCATOR_R * c.x.to_radians(), MERCATOR_R * (std::f64::consts::FRAC_PI_4 + lat / 2.0).tan().ln())
 }
 
+/// Like [`lonlat_to_merc`], without clamping latitude to ±[`MAX_LAT`]: the exact inverse of
+/// [`merc_to_lonlat`] for any finite latitude strictly inside ±90°, used for local engineering
+/// drawings laid on Web Mercator's plane (#1971).
+pub fn lonlat_to_merc_unclamped(c: Coord) -> Coord {
+    if !c.is_finite() || c.y.abs() >= 90.0 {
+        return Coord::new(f64::NAN, f64::NAN);
+    }
+    let lat = c.y.to_radians();
+    Coord::new(MERCATOR_R * c.x.to_radians(), MERCATOR_R * (std::f64::consts::FRAC_PI_4 + lat / 2.0).tan().ln())
+}
+
 /// Like [`lonlat_to_merc`], but a longitude outside −180..180 folds into that range, so a single
 /// point projects onto the world, never metres past its edge. Do not project the vertices of a
 /// shape with it: an edge from 179.9° to 180.1° would become one across the whole map. A

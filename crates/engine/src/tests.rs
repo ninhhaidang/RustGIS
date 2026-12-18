@@ -162,6 +162,10 @@ mod crs_block;
 #[path = "tests/held_layers.rs"]
 mod held_layers;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/engineering_crs.rs"]
+mod engineering_crs;
+
 #[path = "tests/map_system_places.rs"]
 mod map_system_places;
 #[path = "tests/mercator_terrain.rs"]

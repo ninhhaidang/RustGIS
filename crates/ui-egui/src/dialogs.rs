@@ -1565,6 +1565,7 @@ fn map_crs(p: &rustgis_engine::map::Projection) -> String {
     match p {
         Projection::WebMercator => "EPSG:3857".into(),
         Projection::Globe => "EPSG:4326".into(),
+        Projection::Engineering => "ENGINEERING".into(),
         Projection::Custom(code) => {
             let up = code.trim().to_ascii_uppercase();
             if up.starts_with("EPSG:") {

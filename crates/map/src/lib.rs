@@ -555,9 +555,10 @@ impl Layer {
         }
     }
 
-    /// Whether saving this layer serializes a [`rustgis_data::raster::Crs`] requiring `crs-wkt`.
+    /// Whether saving this layer serializes a [`rustgis_data::raster::Crs`] for which `pred` holds
+    /// (such as [`rustgis_data::raster::Crs::needs_wkt`], one requiring `crs-wkt`).
     /// Exhaustively destructured so any new `Crs`-bearing field forces an explicit decision.
-    pub fn needs_wkt(&self) -> bool {
+    pub fn any_saved_crs(&self, pred: impl Fn(rustgis_data::raster::Crs) -> bool + Copy) -> bool {
         let Self {
             id: _,
             name: _,
@@ -634,7 +635,7 @@ impl Layer {
             levels_unread: _,
             stroke_reads: _,
         } = self;
-        dataset.needs_wkt() || source.as_ref().is_some_and(source::SourceLayer::needs_wkt)
+        dataset.any_saved_crs(pred) || source.as_ref().is_some_and(|s| s.any_saved_crs(pred))
     }
 
     /// Identifies this live layer, independently of its reusable map-local ID.
@@ -3436,9 +3437,10 @@ pub struct LabelDisplay {
 }
 
 impl Map {
-    /// Whether saving this map serializes a [`rustgis_data::raster::Crs`] requiring `crs-wkt`.
+    /// Whether saving this map serializes a [`rustgis_data::raster::Crs`] for which `pred` holds
+    /// (such as [`rustgis_data::raster::Crs::needs_wkt`], one requiring `crs-wkt`).
     /// Exhaustively destructured so any new `Crs`-bearing field forces an explicit decision.
-    pub fn needs_wkt(&self) -> bool {
+    pub fn any_saved_crs(&self, pred: impl Fn(rustgis_data::raster::Crs) -> bool + Copy) -> bool {
         let Self {
             name: _,
             offline_area_id: _,
@@ -3471,7 +3473,7 @@ impl Map {
             instance_id: _,
             reads_left: _,
         } = self;
-        layers.iter().any(Layer::needs_wkt)
+        layers.iter().any(|l| l.any_saved_crs(pred))
     }
 
     /// All local linked files and record-only provenance in serialization order.
@@ -4677,8 +4679,8 @@ impl Map {
 
     /// The system the map's coordinates are in, when geometry there is drawn as it is
     /// ([`projection::Flat::held`]): Web Mercator's on its map, and the one a map in a projected
-    /// system names ([`projection::Flat::direct_system`]). `None` for the globe and every other
-    /// map.
+    /// system names ([`projection::Flat::direct_system`]), and a local engineering drawing's on
+    /// its map. `None` for the globe and every other map.
     pub fn own_system(&self) -> Option<rustgis_data::raster::Crs> {
         Self::own_system_of(&self.flat(), &self.projection)
     }
@@ -4686,6 +4688,9 @@ impl Map {
     fn own_system_of(flat: &projection::Flat, projection: &Projection) -> Option<rustgis_data::raster::Crs> {
         if projection.is_globe() {
             return None;
+        }
+        if *projection == Projection::Engineering {
+            return Some(rustgis_data::raster::Crs::Engineering);
         }
         match flat {
             projection::Flat::Mercator => Some(rustgis_data::raster::Crs::WebMercator),
@@ -4791,16 +4796,26 @@ impl Map {
         camera.res * self.ground_per_unit(camera.center)
     }
 
-    /// The celestial body the map is on (the Earth for an unknown id).
+    /// The celestial body the map is on (the Earth for an unknown id, or on a local engineering
+    /// drawing's map, whose metres are never scaled by another body's radius).
     pub fn body(&self) -> &'static rustgis_geom::Body {
+        if self.projection == Projection::Engineering {
+            return rustgis_geom::Body::get("earth");
+        }
         rustgis_geom::Body::get(&self.body)
     }
 
     /// The built-in basemap's (background, land, land outline, graticule) colours. The world
     /// outline is the Earth's, so on another body the background is plain: the land's grey, with
     /// no land drawn on it (#223). A blank basemap's paper colour (#2532) is its background and its
-    /// land, on any body.
+    /// land, on any body. A local engineering drawing's map is always on the blank paper: it has
+    /// no place on the globe for land and water.
     pub fn palette(&self) -> (Rgba, Rgba, Rgba, Rgba) {
+        if self.projection == Projection::Engineering {
+            let (_, land, outline, grat) = Basemap::Blank.palette();
+            let paper = self.paper.map(|c| Rgba::rgb(c.r(), c.g(), c.b())).unwrap_or(land);
+            return (paper, paper, outline, grat);
+        }
         let (water, land, outline, grat) = self.basemap.palette();
         if let Some(paper) = self.blank_paper() {
             return (paper, paper, outline, grat);
@@ -4831,9 +4846,17 @@ impl Map {
         land != water
     }
 
-    /// Ground metres on the map's body per map unit at a point in map coordinates.
+    /// Ground metres on the map's body per map unit at a point in map coordinates: 1 on a local
+    /// engineering drawing's map, whose units are its metres.
     pub fn ground_per_unit(&self, at: Coord) -> f64 {
-        self.flat().ground_per_unit(at) * self.body().ratio()
+        self.plane_ground_per_unit(at) * self.body().ratio()
+    }
+
+    /// The flat projection's ground metres per map unit at `at` ([`projection::Flat::ground_per_unit`]),
+    /// before the body's size: 1 on a local engineering drawing's map, whose plane is laid on Web
+    /// Mercator's but whose units are its own metres (#1971).
+    pub fn plane_ground_per_unit(&self, at: Coord) -> f64 {
+        if self.projection == Projection::Engineering { 1.0 } else { self.flat().ground_per_unit(at) }
     }
 
     /// Map scale denominator at the centre of view.
@@ -4887,19 +4910,23 @@ impl Map {
         true
     }
 
-    /// Switches projection, keeping the centre and the ground scale.
+    /// Switches projection, keeping the centre and the ground scale (as the scale bar reads it: a
+    /// local engineering drawing's map in its own metres, #1971).
     /// Bookmarks move with it, so they still show the same place.
     pub fn set_projection(&mut self, p: Projection) {
         let old = self.flat().unnoted();
-        let ground_of = |c: &Camera| (old.inverse(c.center).unwrap_or(Coord::new(0.0, 0.0)), c.res * old.ground_per_unit(c.center));
+        let per_unit = |engineering: bool, flat: &projection::Flat, at: Coord| if engineering { 1.0 } else { flat.ground_per_unit(at) };
+        let was = self.projection == Projection::Engineering;
+        let ground_of = |c: &Camera| (old.inverse(c.center).unwrap_or(Coord::new(0.0, 0.0)), c.res * per_unit(was, &old, c.center));
         let camera = ground_of(&self.camera);
         let marks: Vec<_> = self.bookmarks.iter().map(|b| ground_of(&b.camera)).collect();
         self.projection = p;
         let flat = self.flat().unnoted();
+        let is = self.projection == Projection::Engineering;
         let place = |cam: &mut Camera, (center, ground): (Coord, f64)| {
             // A centre the new projection can't show moves to its origin.
             cam.center = flat.forward_checked(center).or_else(|| flat.forward(Coord::new(0.0, 0.0))).unwrap_or(Coord::new(0.0, 0.0));
-            cam.res = ground / flat.ground_per_unit(cam.center).max(1e-9);
+            cam.res = ground / per_unit(is, &flat, cam.center).max(1e-9);
             cam.clamp();
         };
         place(&mut self.camera, camera);
@@ -5124,9 +5151,25 @@ impl Map {
     reason = "View Clipping's draw distance, tested for each feature every frame: a cut-off, not a measurement, within 0.6% of the ellipsoid's at its edge; the renderer, the map's hit tests and the map view test it alike"
 )]
 pub fn within_view_distance(rows: &mut [bool], dataset: &rustgis_data::Dataset, centre: Coord, d: f64) {
+    // A local engineering drawing is clipped by planar metres on its own plane, never through a
+    // Mercator latitude cosine (#1971).
+    if dataset.coord_crs() == rustgis_data::raster::Crs::Engineering {
+        let local = rustgis_geom::lonlat_to_merc_unclamped(centre);
+        for (r, keep) in rows.iter_mut().enumerate() {
+            if *keep {
+                let e = dataset.features.geometry(r).map(rustgis_data::Geometry::extent).filter(|e| !e.is_empty());
+                *keep = local.is_finite()
+                    && e.is_some_and(|e| {
+                        let near = Coord::new(local.x.clamp(e.min_x, e.max_x), local.y.clamp(e.min_y, e.max_y));
+                        (local.x - near.x).hypot(local.y - near.y) <= d
+                    });
+            }
+        }
+        return;
+    }
     // Each box in longitude/latitude, from the dataset's own coordinates: none is drawn when they
     // can't be converted, as `Layer::projected_in` draws none.
-    let to = dataset.lonlat_conversion().ok();
+    let to = dataset.drawn_conversion().ok();
     for (r, keep) in rows.iter_mut().enumerate() {
         if *keep {
             let e = dataset.features.geometry(r).and_then(|g| to.as_ref().map(|t| t.feature_extent(&g.extent()))).filter(|e| !e.is_empty());
@@ -5797,6 +5840,46 @@ fn shapes_of<'a>(own: bool, rows: &'a rustgis_data::Features, copies: &'a [Optio
 
 #[cfg(test)]
 mod tests {
+    /// A local engineering drawing's map (#1971) is measured in its own metres, on the blank
+    /// paper, and is the system its layers are drawn in as they are.
+    #[test]
+    fn an_engineering_map_is_in_local_metres_on_blank_paper() {
+        use super::*;
+        assert_eq!(Projection::from_code("Engineering"), Ok(Projection::Engineering));
+        let mut map = Map::new("m");
+        map.set_projection(Projection::Engineering);
+        for at in [Coord::new(0.0, 0.0), Coord::new(0.0, 5_000_000.0)] {
+            assert_eq!(map.ground_per_unit(at), 1.0);
+        }
+        // Another body's radius never scales an engineering drawing's metres.
+        map.body = "mars".into();
+        assert_eq!(map.ground_per_unit(Coord::new(0.0, 5_000_000.0)), 1.0);
+        // View clipping on an engineering drawing measures planar metres, not Mercator-shrunk degrees.
+        let mut eng = rustgis_data::Dataset::new("P", rustgis_data::GeometryType::Point, vec![]);
+        eng.hold_in(rustgis_data::raster::Crs::Engineering).unwrap();
+        eng.push(Some(rustgis_data::Geometry::Point(Coord::new(100.0, 10_000_000.0))), vec![]);
+        let mut keep = vec![true];
+        let centre = rustgis_geom::merc_to_lonlat(Coord::new(0.0, 10_000_000.0));
+        within_view_distance(&mut keep, &eng, centre, 75.0);
+        assert_eq!(keep, vec![false], "100 m separation exceeds 75 m clip distance");
+        keep[0] = true;
+        within_view_distance(&mut keep, &eng, centre, 125.0);
+        assert_eq!(keep, vec![true], "100 m separation fits within 125 m clip distance");
+        assert!(!map.draws_world_outline());
+        assert_eq!(map.own_system(), Some(rustgis_data::raster::Crs::Engineering));
+        let flat = map.flat();
+        assert!(flat.held(rustgis_data::raster::Crs::Engineering).is_ok_and(|h| h.is_identity()));
+        // Switching to it and back keeps the scale the scale bar reads, away from the equator too.
+        let mut m = Map::new("s");
+        m.camera.center = m.flat().forward(Coord::new(10.0, 40.0)).unwrap();
+        let ground = |m: &Map| m.camera.res * m.ground_per_unit(m.camera.center);
+        let before = ground(&m);
+        for p in [Projection::Engineering, Projection::WebMercator] {
+            m.set_projection(p);
+            assert!((ground(&m) - before).abs() <= 1e-9 * before, "{} {before}", ground(&m));
+        }
+    }
+
     /// A frame's ground that holds the whole layer keeps every drawn row, as no ground does, and
     /// skips the walk over the shapes; one over part of the layer keeps that part (#4495).
     #[test]

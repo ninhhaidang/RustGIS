@@ -1804,7 +1804,13 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             let residuals = app.workflow.result.as_ref().filter(|_| fitted).and_then(|r| r["residuals"].as_array());
             georef_table(ui, &mut app.workflow.georef, residuals.map(Vec::as_slice));
             ui.horizontal_wrapped(|ui| {
-                pick_button(app, ui, GCP_PURPOSE, 2, "Pick on Map");
+                // A local engineering drawing's map has no longitude/latitude to pick (#1971).
+                if app.session.map().projection == rustgis_engine::map::Projection::Engineering {
+                    ui.add_enabled(false, egui::Button::new(tl!("Pick on Map")))
+                        .on_disabled_hover_text(tl!("A local engineering drawing's map has no place on the globe to pick points on"));
+                } else {
+                    pick_button(app, ui, GCP_PURPOSE, 2, "Pick on Map");
+                }
                 if ui.button(tl!("Add Row")).on_hover_text(tl!("Type the point's numbers yourself")).clicked() {
                     app.workflow.georef.push((true, Default::default()));
                 }
@@ -2082,12 +2088,22 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         "mensuration" => {
             heading(ui, "Measure with an elevation raster");
             combo(ui, "wf_me", "Layer", &mut app.workflow.layer, &rasters);
-            ui.horizontal_wrapped(|ui| {
-                pick_button(app, ui, "m_distance", 2, "Distance");
-                pick_button(app, ui, "m_height", 2, "Height");
-                pick_button(app, ui, "m_area", 100, "Area");
-                pick_button(app, ui, "m_volume", 100, "Volume");
+            // Its points are longitude/latitude on the ellipsoid, which a local engineering
+            // drawing's map has none of (#1971); the Measure tool measures a drawing in metres.
+            let drawing = app.session.map().projection == rustgis_engine::map::Projection::Engineering;
+            let buttons = ui.add_enabled_ui(!drawing, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    pick_button(app, ui, "m_distance", 2, "Distance");
+                    pick_button(app, ui, "m_height", 2, "Height");
+                    pick_button(app, ui, "m_area", 100, "Area");
+                    pick_button(app, ui, "m_volume", 100, "Volume");
+                });
             });
+            if drawing {
+                buttons.response.on_disabled_hover_text(tl!(
+                    "A local engineering drawing's map has no place on the globe to measure on: the Measure tool measures it in metres"
+                ));
+            }
             for (purpose, kind) in [("m_distance", "distance"), ("m_height", "height")] {
                 if let Some(p) = picked(app, purpose) {
                     let pts: Vec<[f64; 2]> = p.iter().map(|c| [c.x, c.y]).collect();

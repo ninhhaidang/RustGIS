@@ -454,6 +454,10 @@ pub(super) fn draw_grid(pm: &mut Canvas, map: &Map, view: &View, g: &Grid, comma
 /// [`draw_grid`] worked out for a frame `size` pixels, nothing drawn yet: `None` where the frame
 /// shows no place on the Earth or a measured grid has no coordinate system to draw in.
 pub(super) fn plan_grid(size: (f32, f32), map: &Map, view: &View, g: &Grid, comma: bool, taken: &mut Taken) -> Option<GridPlan> {
+    // A local engineering drawing's frame shows no place on the Earth (#1971).
+    if map.projection == rustgis_map::Projection::Engineering {
+        return None;
+    }
     let ppp = view.pixels_per_point as f32;
     // Its labels' size against the default (#2581): their room from the edge and between them,
     // and MGRS squares' names, follow in proportion, a point at the default being `unit` pixels.

@@ -737,6 +737,18 @@ fn read_features_order_by_prefers_an_expression_over_a_field_of_its_name() {
     assert_eq!(read["rows"][0]["_row"], 2);
 }
 
+/// A local engineering drawing's rows are read with no place on the globe given (#1971).
+#[test]
+fn read_features_reads_an_engineering_drawing_without_a_place() {
+    let mut s = Session::new(Project::default());
+    let text = r#"{"type":"FeatureCollection","crs":{"type":"name","properties":{"name":"ENGINEERING"}},"features":[{"type":"Feature","properties":{"n":7},"geometry":{"type":"Point","coordinates":[12.5,5000040]}}]}"#;
+    s.run("layer.addDataText", &json!({"fileName": "pegs.geojson", "text": text})).unwrap();
+    let call = ToolCall { id: "drawing".into(), name: "read_features".into(), args: json!({"layer": "pegs"}) };
+    let read: Value = serde_json::from_str(&run_tool_call(&mut s, &call).unwrap()).unwrap();
+    let row = &read["rows"][0];
+    assert_eq!((row["n"].clone(), row.get("_lon"), row.get("_lat")), (json!(7), None, None));
+}
+
 #[test]
 fn read_features_clips_stored_and_computed_text() {
     let mut s = Session::new(Project::default());

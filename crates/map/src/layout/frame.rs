@@ -183,7 +183,8 @@ pub fn fit_scale_plane(map: &Map, ext: &rustgis_geom::Extent, w_mm: f64, h_mm: f
     }
     let flat = map.flat();
     let center = flat.inverse(ext.center())?;
-    let per = (flat.ground_per_unit(ext.center()) * map.body().ratio()).max(1e-9);
+    // As the map measures it: a local engineering drawing's map in its own metres (#1971).
+    let per = map.ground_per_unit(ext.center()).max(1e-9);
     // A lone point gets a metre around it; anything larger fits as it is, down to a find a
     // millimetre across (#902). Ground metres, whatever the projection's units.
     let floor_m = if ext.width() > 0.0 || ext.height() > 0.0 { 1e-3 } else { 1.0 };

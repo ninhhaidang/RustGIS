@@ -915,7 +915,8 @@ impl Flat {
     /// An error when `crs` can't be converted to longitude/latitude, when none of it can be drawn.
     pub fn held(&self, crs: Crs) -> Result<HeldDrawing<'_>, String> {
         let map = self.direct_system();
-        if map == Some(crs) || (matches!(self, Flat::Mercator) && crs == Crs::WebMercator) {
+        // A local engineering drawing is laid on Web Mercator's plane, as it is.
+        if map == Some(crs) || (matches!(self, Flat::Mercator) && matches!(crs, Crs::WebMercator | Crs::Engineering)) {
             return Ok(HeldDrawing { flat: self, to_lonlat: None, to_map: None });
         }
         let to_lonlat = crs.to(Crs::LonLat)?;

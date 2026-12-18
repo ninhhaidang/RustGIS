@@ -64,8 +64,12 @@ use serde_json::Value;
 /// [`rustgis_data::raster::Crs::is_world_projection`]), and other geographic or geocentric
 /// systems, keep the longitude/latitude path, whose plane and geodesics their coordinates need. So
 /// does a system whose conversion can't be made or gives no parameters, whose unit and axes
-/// ([`rustgis_data::raster::Crs::unit_and_axes`]) aren't known.
+/// ([`rustgis_data::raster::Crs::unit_and_axes`]) aren't known. A local engineering system
+/// ([`rustgis_data::raster::Crs::Engineering`]) is a plane in metres, east and north.
 pub fn works_in(crs: rustgis_data::raster::Crs) -> bool {
+    if crs == rustgis_data::raster::Crs::Engineering {
+        return true;
+    }
     crs != rustgis_data::raster::Crs::LonLat
         && !crs.is_world_projection()
         && !crs.is_geographic()
@@ -374,6 +378,14 @@ impl ToolSpec {
     /// Distances in metres are measured flat there, in the system's unit (#2032 C2e-3).
     pub fn works_in_own_system(&self) -> bool {
         OWN_SYSTEM_TOOLS.contains(&self.id) && TOOLS.iter().any(|t| std::ptr::eq(t, self))
+    }
+
+    /// Whether the tool, though it works in its first input's own system, always measures lengths
+    /// and areas on the WGS 84 ellipsoid (the last of [`OWN_SYSTEM_TOOLS`]): a local engineering
+    /// drawing, with no place there, can't be measured by it. (`countPoints` measures on the
+    /// ellipsoid only when summarizing lines or polygons, which callers check from its input.)
+    pub fn measures_on_the_ground(&self) -> bool {
+        matches!(self.id, "calculateGeometry" | "serviceArea" | "odCostMatrix" | "traceNetwork")
     }
 
     /// Whether the tool crosses its inputs' edges with each other's (overlays and spatial

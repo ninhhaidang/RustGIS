@@ -266,6 +266,10 @@ pub enum Crs {
     /// A projection defined in the file (see [`Crs::custom`]); the number is its place in this
     /// run's table, so it is never saved (rasters are read again from their files).
     Custom(u32),
+    /// A local engineering system: Cartesian, in metres, with no datum and no place on the globe
+    /// (#1971). Laid on Web Mercator's plane to draw and index it; never converted to or from a
+    /// georeferenced system ([`Crs::engineering_mismatch`]).
+    Engineering,
 }
 
 /// How a [`Crs`] is saved: a custom system by its PROJ definition, never by its number in a run's
@@ -276,6 +280,7 @@ pub enum Crs {
 enum SavedCrs {
     LonLat,
     WebMercator,
+    Engineering,
     Epsg(u16),
     Proj {
         proj4: String,
@@ -290,6 +295,7 @@ impl From<Crs> for SavedCrs {
         match c {
             Crs::LonLat => SavedCrs::LonLat,
             Crs::WebMercator => SavedCrs::WebMercator,
+            Crs::Engineering => SavedCrs::Engineering,
             Crs::Epsg(e) => SavedCrs::Epsg(e),
             Crs::Custom(_) => match c.custom_def() {
                 Some(d) => {
@@ -331,6 +337,7 @@ impl TryFrom<SavedCrs> for Crs {
         Ok(match s {
             SavedCrs::LonLat => Crs::LonLat,
             SavedCrs::WebMercator => Crs::WebMercator,
+            SavedCrs::Engineering => Crs::Engineering,
             // A code another variant stands for (4326, 3857 and its aliases), as a file written
             // by hand or by another program may give it, is that variant, as `from_epsg` gives it.
             SavedCrs::Epsg(e) => Crs::from_epsg(u32::from(e)).unwrap_or(Crs::Epsg(e)),
@@ -523,9 +530,10 @@ impl Crs {
 
     /// A coordinate system given as text: `EPSG:2263`, `2263` (a number EPSG lacks and ESRI has,
     /// such as `102033`, is ESRI's: [`bare_number_is_esri`]), `ESRI:102033`, an OGC URN or URL
-    /// ending in the code, WKT, a PROJ string (`+proj=…`, naming no grid or definition files), or an explicit
+    /// ending in the code, WKT, a PROJ string (`+proj=…`, naming no grid or definition files), an explicit
     /// VN-2000 system: `VN-2000 / UTM zone 48N` (EPSG:3405), `… 49N` (EPSG:3406) or
-    /// `VN-2000 / TM-3` (EPSG:5897, central meridian 105°). A bare `VN-2000` is ambiguous.
+    /// `VN-2000 / TM-3` (EPSG:5897, central meridian 105°), or `ENGINEERING` (any case) for a
+    /// local engineering system in metres ([`Crs::Engineering`]). A bare `VN-2000` is ambiguous.
     pub fn parse(text: &str) -> Result<Crs, String> {
         Self::parse_impl(text, std::convert::identity)
     }
@@ -559,6 +567,9 @@ impl Crs {
                 true,
             );
         }
+        if squash(t) == "ENGINEERING" {
+            return Ok(Crs::Engineering);
+        }
         let up = t.to_ascii_uppercase();
         if up.ends_with("CRS84") {
             return Ok(Crs::LonLat);
@@ -590,37 +601,67 @@ impl Crs {
         }
     }
 
-    /// The EPSG code (0 for a custom system, which has none).
+    /// The EPSG code (0 for a custom or local engineering system, which has none).
     pub fn epsg(self) -> u16 {
         match self {
             Crs::LonLat => 4326,
             Crs::WebMercator => 3857,
             Crs::Epsg(c) => c,
-            Crs::Custom(_) => 0,
+            Crs::Custom(_) | Crs::Engineering => 0,
         }
     }
 
-    /// Text [`Crs::parse`] reads back as this system: `EPSG:32645`, or a custom one's definition.
+    /// Text [`Crs::parse`] reads back as this system: `EPSG:32645`, `ENGINEERING`, or a custom
+    /// one's definition.
     pub fn code(self) -> String {
+        if self == Crs::Engineering {
+            return "ENGINEERING".into();
+        }
         match self.custom_def() {
             Some(d) => d.proj4.clone(),
             None => format!("EPSG:{}", self.epsg()),
         }
     }
 
-    /// `EPSG:32645`, or a custom system's name.
+    /// `EPSG:32645`, `Engineering (local metres)`, or a custom system's name.
     pub fn label(self) -> String {
+        if self == Crs::Engineering {
+            return "Engineering (local metres)".into();
+        }
         match self.custom_def() {
             Some(d) => d.label.clone(),
             None => format!("EPSG:{}", self.epsg()),
         }
     }
 
+    /// Whether `text`, a system given as text, is one [`Crs::parse`] reads as [`Crs::Engineering`]:
+    /// `ENGINEERING`, or a local engineering system's WKT in metres or of no unit. Reads nothing
+    /// else and registers nothing.
+    pub fn names_engineering(text: &str) -> bool {
+        let t = text.trim();
+        if t.contains('[') { super::wkt::names_engineering(t) } else { squash(t) == "ENGINEERING" }
+    }
+
+    /// Why coordinates can't be converted between `self` and `other`: one is a local engineering
+    /// system, with no place on the globe, and the other isn't. `None` when both or neither are.
+    pub fn engineering_mismatch(self, other: Crs) -> Option<String> {
+        let (a, b) = match (self == Crs::Engineering, other == Crs::Engineering) {
+            (true, false) => (self, other),
+            (false, true) => (other, self),
+            _ => return None,
+        };
+        Some(format!(
+            "{} is a local engineering system, with no place on the globe, so its coordinates can't be converted to or from {}; Define Projection gives a layer a georeferenced system",
+            a.label(),
+            b.label()
+        ))
+    }
+
     /// Whether coordinates are in degrees.
     pub fn is_geographic(self) -> bool {
         match self {
             Crs::LonLat => true,
-            Crs::WebMercator => false,
+            Crs::WebMercator | Crs::Engineering => false,
             Crs::Epsg(c) => epsg_proj4(c).is_some_and(geographic_def),
             Crs::Custom(_) => self.custom_def().is_some_and(|d| geographic_def(&d.proj4)),
         }
@@ -737,7 +778,7 @@ impl Crs {
             "wink2",
         ];
         let proj4 = match self {
-            Crs::LonLat => return false,
+            Crs::LonLat | Crs::Engineering => return false,
             Crs::WebMercator => return true,
             Crs::Epsg(c) => epsg_proj4(c).map(|d| d.to_string()),
             Crs::Custom(_) => self.custom_def().map(|d| d.proj4.clone()),
@@ -760,7 +801,7 @@ impl Crs {
             return None;
         }
         let proj4 = match self {
-            Crs::LonLat => return None,
+            Crs::LonLat | Crs::Engineering => return None,
             Crs::WebMercator => return Some(cos),
             Crs::Epsg(c) => epsg_proj4(c).map(str::to_string)?,
             Crs::Custom(_) => self.custom_def()?.proj4.clone(),
@@ -782,7 +823,7 @@ impl Crs {
     /// Whether its coordinates are geocentric (X, Y and Z from the Earth's centre), not a map's.
     pub fn is_geocentric(self) -> bool {
         match self {
-            Crs::LonLat | Crs::WebMercator => false,
+            Crs::LonLat | Crs::WebMercator | Crs::Engineering => false,
             Crs::Epsg(c) => epsg_proj4(c).is_some_and(|d| d.contains("+proj=geocent")),
             Crs::Custom(_) => self.custom_def().is_some_and(|d| d.proj4.contains("+proj=geocent")),
         }
@@ -795,7 +836,7 @@ impl Crs {
     pub(crate) fn height_unit_not_metre(self) -> Option<String> {
         let custom;
         let definition = match self {
-            Crs::LonLat | Crs::WebMercator => return None,
+            Crs::LonLat | Crs::WebMercator | Crs::Engineering => return None,
             Crs::Epsg(c) => epsg_proj4(c)?,
             Crs::Custom(_) => {
                 custom = self.custom_def()?;
@@ -814,6 +855,9 @@ impl Crs {
     /// The system as text that [`Crs::parse`] reads back as this very system: a custom one by the
     /// WKT it was read from (or its PROJ definition, without one), else its name.
     pub fn definition_text(self) -> String {
+        if self == Crs::Engineering {
+            return "ENGINEERING".into();
+        }
         match self.custom_def() {
             Some(d) => d.wkt.clone().unwrap_or_else(|| d.proj4.clone()),
             None => self.label(),
@@ -916,7 +960,10 @@ impl Crs {
     pub fn transformer(self) -> Result<Transformer, String> {
         match self {
             Crs::LonLat => Ok(Transformer { kind: Kind::LonLat, mark: None }),
+            // Laid on Web Mercator's plane: one unit is one Web Mercator metre, its origin at 0°, 0°.
             Crs::WebMercator => Ok(Transformer { kind: Kind::Merc, mark: None }),
+            // Local engineering metres laid on Web Mercator's plane without the ±85.05° latitude clamp (#1971).
+            Crs::Engineering => Ok(Transformer { kind: Kind::Engineering, mark: None }),
             // From terrio-crs's EPSG catalog, as a WKT naming the same system is read: both put a
             // place at the same point, where PROJ 9.8.1 does. A code it can't build goes by its
             // bundled PROJ definition.
@@ -1624,7 +1671,7 @@ pub fn area_of_use(crs: Crs) -> Option<Coord> {
             };
             sr.geographic_code().and_then(|c| u16::try_from(c).ok()).and_then(area_centre)
         }
-        Crs::LonLat | Crs::WebMercator => None,
+        Crs::LonLat | Crs::WebMercator | Crs::Engineering => None,
     }
 }
 
@@ -1917,6 +1964,8 @@ fn comes_back(c: Coord, back: Coord, pole: f64) -> bool {
 enum Kind {
     LonLat,
     Merc,
+    /// Local engineering metres laid on Web Mercator's plane, reversible outside ±85.05° (#1971).
+    Engineering,
     /// Computed by terrio-crs, in both directions.
     Terrio(std::sync::Arc<Live>),
 }
@@ -2278,7 +2327,7 @@ pub fn definition_and_label(crs: Crs) -> Option<(String, String)> {
         Crs::Epsg(c) => Some((epsg_proj4(c)?.to_string(), format!("EPSG:{c}"))),
         // Under its transformer's key: a WKT's, else its PROJ definition ([`CustomCrs::grid_key`]).
         Crs::Custom(_) => crs.custom_def().map(|d| (d.grid_key(), d.label.clone())),
-        Crs::LonLat | Crs::WebMercator => None,
+        Crs::LonLat | Crs::WebMercator | Crs::Engineering => None,
     }
 }
 
@@ -2641,6 +2690,7 @@ impl std::fmt::Debug for Transformer {
         match &self.kind {
             Kind::LonLat => write!(f, "Transformer(lonlat)"),
             Kind::Merc => write!(f, "Transformer(mercator)"),
+            Kind::Engineering => write!(f, "Transformer(engineering)"),
             Kind::Terrio(live) => write!(f, "Transformer({})", live.first.params.as_ref().map_or("?", |p| p.method.as_str())),
         }
     }
@@ -2767,7 +2817,7 @@ impl Transformer {
     pub(crate) fn to_lonlat_unnoted(&self, c: Coord) -> Option<Coord> {
         let out = match &self.kind {
             Kind::LonLat => c,
-            Kind::Merc => merc_to_lonlat(c),
+            Kind::Merc | Kind::Engineering => merc_to_lonlat(c),
             Kind::Terrio(live) => {
                 let t = live.now();
                 // A latitude past a pole is no place (terrio-crs would fold it back to one): past
@@ -2848,6 +2898,7 @@ impl Transformer {
         let out = match &self.kind {
             Kind::LonLat => c,
             Kind::Merc => lonlat_to_merc(c),
+            Kind::Engineering => rustgis_geom::lonlat_to_merc_unclamped(c),
             Kind::Terrio(live) => {
                 if !c.is_finite() || c.y.abs() > 90.0 + 1e-9 {
                     return None;
@@ -2867,7 +2918,7 @@ impl Transformer {
     pub fn is_geographic(&self) -> bool {
         match &self.kind {
             Kind::LonLat => true,
-            Kind::Merc => false,
+            Kind::Merc | Kind::Engineering => false,
             Kind::Terrio(live) => live.first.geographic,
         }
     }
@@ -2916,7 +2967,7 @@ impl Transformer {
     /// Web Mercator to native coordinates (the renderer's direction).
     pub fn from_merc(&self, c: Coord) -> Option<Coord> {
         match &self.kind {
-            Kind::Merc => Some(c),
+            Kind::Merc | Kind::Engineering => Some(c),
             _ => self.from_lonlat(merc_to_lonlat(c)),
         }
     }

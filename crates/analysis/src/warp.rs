@@ -87,6 +87,10 @@ struct Reproject {
 
 impl Reproject {
     fn new(points: Crs, out: Crs) -> Result<Reproject, String> {
+        // A local engineering drawing has no place on the globe to warp it to, nor another grid in it (#1971).
+        if let Some(e) = points.engineering_mismatch(out) {
+            return Err(e);
+        }
         Ok(Reproject { from: points.transformer()?, to: out.transformer()?, same: points == out })
     }
 

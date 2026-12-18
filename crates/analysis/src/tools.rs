@@ -7496,6 +7496,9 @@ fn raster_crs_of(layer_crs: Option<Crs>, how: &str, name: &str, p: &Json, tool: 
 /// in degrees: a raster's cells are measured in a projected system's units.
 pub fn projected_crs(text: &str) -> Result<(Crs, Option<Note>), String> {
     let (crs, note) = crs_with_compatibility_note(text)?;
+    if crs == Crs::Engineering {
+        return Err("crs must be a georeferenced projected coordinate system; ENGINEERING is a local drawing's".into());
+    }
     if crs.is_geocentric() {
         return Err("crs must be a projected coordinate system, not a geocentric one (X, Y and Z from the Earth's centre)".into());
     }
@@ -7745,6 +7748,10 @@ pub(crate) struct ToGrid {
 
 impl ToGrid {
     pub(crate) fn new(from: Crs, crs: Crs) -> Result<Self, String> {
+        // A local engineering drawing has no place on the globe to grid it in another system (#1971).
+        if let Some(e) = from.engineering_mismatch(crs) {
+            return Err(e);
+        }
         let same = from == crs;
         let unproject = if same || from == Crs::LonLat { None } else { Some(from.transformer()?) };
         let direct = if unproject.is_some() { Some(from.to(crs)?) } else { None };
@@ -8289,6 +8296,12 @@ fn count_points_with_limit(inp: &dyn Inputs, p: &Json, threads: Option<usize>, m
 
     let feature_rows = each_once(rows(inp, p, "points", pts));
     // Points are only counted, so a work system with no way to longitude/latitude doesn't stop them.
+    // Lines and polygons are measured on the WGS 84 ellipsoid, where a local engineering drawing has no place (#1971).
+    if kind != SummaryKind::Points && inp.work_crs() == Crs::Engineering {
+        return Err(
+            "Summarize Within measures line lengths and polygon areas on the globe, where a local engineering drawing has no place".into(),
+        );
+    }
     let to_lonlat = if kind == SummaryKind::Points { None } else { Some(inp.work_crs().to(Crs::LonLat)?) };
     let own_plane = crate::convert::plane() == crate::convert::Plane::Own;
 

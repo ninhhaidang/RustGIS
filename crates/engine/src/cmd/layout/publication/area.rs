@@ -44,7 +44,7 @@ pub(super) fn in_map_system(s: &Session, extent: Option<&Value>, crs: Crs) -> Re
         .filter(|c| rustgis_map::layout::frame_center_placed(map, *c))
         .ok_or("the extent's centre has no place on the map")?;
     // Measured as the frame's fit measures it.
-    let per_unit = (map.flat().ground_per_unit(plane.center()) * map.body().ratio()).max(1e-9);
+    let per_unit = map.ground_per_unit(plane.center()).max(1e-9);
     if plane.width().max(plane.height()) * per_unit > LONGEST_SIDE_M {
         return Err("the extent is too large to frame: more than twice the Earth's circumference across".into());
     }

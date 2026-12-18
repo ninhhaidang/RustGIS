@@ -2081,7 +2081,7 @@ fn frame_place(m: &rustgis_map::Map, t: &rustgis_data::raster::crs::Transformer,
         return None;
     }
     let center = flat.inverse(e.center())?;
-    let per = (flat.ground_per_unit(e.center()) * m.body().ratio()).max(1e-9);
+    let per = m.ground_per_unit(e.center()).max(1e-9);
     let scale = e.width() * per / (w_mm / 1000.0);
     scale.is_finite().then_some((center, scale))
 }
@@ -2919,6 +2919,7 @@ fn map_code_of_definition(def: &str) -> Option<String> {
     use rustgis_data::raster::{Crs, wkt};
     match Crs::parse(def).ok()? {
         Crs::WebMercator => Some("mercator".to_string()),
+        Crs::Engineering => Some(rustgis_map::Projection::Engineering.code().to_string()),
         Crs::Epsg(n) => Some(format!("EPSG:{n}")),
         Crs::Custom(_) => wkt::esri_code(def).map(|n| format!("ESRI:{n}")),
         Crs::LonLat => None,

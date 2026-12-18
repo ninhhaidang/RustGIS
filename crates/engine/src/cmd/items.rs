@@ -1697,7 +1697,9 @@ fn layer_mesh(s: &Session, p: &Value, keep_lines: bool, out: Output<'_>) -> Resu
     let hf = ps(p, "heightField").map(|n| l.dataset.field_index(n).ok_or_else(|| format!("no field '{n}'"))).transpose()?;
     let base_h = f(p, "height").unwrap_or(1000.0).clamp(0.0, 1e7);
     let zs = f(p, "zScale").unwrap_or(1.0).clamp(0.0, 1e6);
-    let to = l.dataset.lonlat_conversion().map_err(|e| format!("{}: {e}", l.name))?;
+    // A local engineering drawing as its map draws it, its metres on Web Mercator's plane (#1971).
+    let engineering = l.dataset.coord_crs() == rustgis_data::raster::Crs::Engineering;
+    let to = l.dataset.drawn_conversion().map_err(|e| format!("{}: {e}", l.name))?;
     // Placed by the features it holds: a feature left out below (a place that can't be given in
     // longitude/latitude) doesn't move the origin or the scale, through a place of it that can.
     let e = match placed_extent(&l.dataset, &to)? {
@@ -1710,11 +1712,13 @@ fn layer_mesh(s: &Session, p: &Value, keep_lines: bool, out: Output<'_>) -> Resu
     if e.is_empty() {
         return Err("the layer has no geometry".into());
     }
-    let origin = rustgis_geom::lonlat_to_merc(rustgis_geom::Coord::new(e.min_x, e.min_y));
-    // Web Mercator stretches distances by 1/cos(latitude); shrink back at the layer's centre.
-    let k = e.center().y.to_radians().cos().abs().max(0.01);
+    let to_plane = if engineering { rustgis_geom::lonlat_to_merc_unclamped } else { rustgis_geom::lonlat_to_merc };
+    let origin = to_plane(rustgis_geom::Coord::new(e.min_x, e.min_y));
+    // Web Mercator stretches distances by 1/cos(latitude); shrink back at the layer's centre. A
+    // drawing's plane is its own metres.
+    let k = if engineering { 1.0 } else { e.center().y.to_radians().cos().abs().max(0.01) };
     let xy = |c: rustgis_geom::Coord| {
-        let m = rustgis_geom::lonlat_to_merc(c);
+        let m = to_plane(c);
         ((m.x - origin.x) * k, (m.y - origin.y) * k)
     };
     // A download's mesh is held to the most it can be estimated at when its file fits the room,

@@ -242,6 +242,32 @@ impl Geometry {
         }
     }
 
+    /// `m` of this geometry on the plane of its own coordinates: a polygon's area (holes subtract)
+    /// or the length of its rings, or a line's length; `None` for another kind of geometry. How a
+    /// projected system's or a local engineering drawing's shapes are measured.
+    pub fn planar_measure(&self, m: Measure) -> Option<f64> {
+        let length = |r: &Vec<Coord>| r.windows(2).map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y)).sum::<f64>();
+        // A ring's area by the shoelace formula, closed whether or not its last point repeats its
+        // first; taken from its first point, as grid coordinates in the millions would cancel
+        // digits away.
+        let area = |r: &Vec<Coord>| {
+            let o = r.first().copied().unwrap_or(Coord::new(0.0, 0.0));
+            let cross = |a: &Coord, b: &Coord| (a.x - o.x) * (b.y - o.y) - (b.x - o.x) * (a.y - o.y);
+            (r.iter().zip(r.iter().cycle().skip(1)).map(|(a, b)| cross(a, b)).sum::<f64>() / 2.0).abs()
+        };
+        Some(match (self, m) {
+            (Geometry::Polygon(polys), Measure::Area) => {
+                polys.iter().map(|rings| rings.iter().enumerate().map(|(i, r)| if i == 0 { area(r) } else { -area(r) }).sum::<f64>()).sum()
+            }
+            (Geometry::Polygon(polys), Measure::Perimeter) => {
+                // A ring left open is closed back to its first point, as its area is.
+                polys.iter().flatten().map(|r| length(r) + r.first().zip(r.last()).map_or(0.0, |(a, b)| (a.x - b.x).hypot(a.y - b.y))).sum()
+            }
+            (Geometry::Line(parts), Measure::Length) => parts.iter().map(length).sum(),
+            _ => return None,
+        })
+    }
+
     /// Upper bound for measuring this shape, including the transformed copy when needed.
     /// Rings are processed in sequence, so only the largest ring's scratch is needed.
     /// Uses the stored ring lengths and allows for full turns without scanning coordinates.

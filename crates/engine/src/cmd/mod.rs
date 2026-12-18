@@ -633,10 +633,19 @@ pub(crate) fn need_layers(s: &Session) -> Option<&'static str> {
 /// is framed; adding to a map that holds something leaves the view where the user put it.
 pub(crate) fn map_is_empty(s: &Session) -> bool {
     let m = s.map();
-    m.layers.is_empty()
-        && !m.tiles.iter().any(|t| {
-            t.overlay || matches!(t.kind, rustgis_map::TileKind::Cog | rustgis_map::TileKind::PmTiles | rustgis_map::TileKind::MbTiles)
-        })
+    m.layers.is_empty() && !holds_tile_data(m)
+}
+
+/// Why a grid isn't drawn in a local engineering system (#1971).
+pub(crate) const ENGINEERING_GRID: &str =
+    "crs: a grid is drawn on the globe, where a local engineering drawing has no place; a drawing's frame has no grid";
+
+/// Whether `m` has web tiles that are data rather than its basemap: an overlay, or tiles of a
+/// file or archive (COG, PMTiles, MBTiles).
+pub(crate) fn holds_tile_data(m: &rustgis_map::Map) -> bool {
+    m.tiles.iter().any(|t| {
+        t.overlay || matches!(t.kind, rustgis_map::TileKind::Cog | rustgis_map::TileKind::PmTiles | rustgis_map::TileKind::MbTiles)
+    })
 }
 
 pub(crate) fn need_selection(s: &Session) -> Option<&'static str> {

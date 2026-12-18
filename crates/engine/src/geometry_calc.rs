@@ -51,7 +51,24 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
     }
     // `null` is no code, as the dialog sends when it has none.
     let epsg = p.get("epsg").filter(|v| !v.is_null());
-    let transformer = if unit == "projected" {
+    // A local engineering drawing (#1971) is measured on its own plane, in its metres: it has no
+    // place on the globe for degrees or another system to give.
+    let engineering = l.dataset.coord_crs() == Crs::Engineering;
+    if engineering {
+        if unit == "deg" {
+            return Err(format!(
+                "{} is a local engineering drawing, with no place on the globe: calculate X and Y in \"projected\" units, its own metres",
+                l.dataset.name
+            ));
+        }
+        if let Some(code) = epsg {
+            let other = code.as_u64().and_then(|n| u32::try_from(n).ok()).and_then(Crs::from_epsg);
+            return Err(other.and_then(|o| Crs::Engineering.engineering_mismatch(o)).unwrap_or_else(|| {
+                format!("{} is a local engineering drawing, measured in its own metres: leave epsg out", l.dataset.name)
+            }));
+        }
+    }
+    let transformer = if unit == "projected" && !engineering {
         let code = epsg.and_then(Json::as_u64).and_then(|n| u32::try_from(n).ok()).ok_or("EPSG code is required")?;
         let crs = Crs::from_epsg(code).filter(|c| !c.is_geographic()).ok_or("choose a supported projected EPSG code")?;
         Some(crs.transformer()?)
@@ -62,6 +79,9 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
     // Area and QGIS's "None / Planimetric" ellipsoid; without it they stay on the WGS 84 ellipsoid
     // (#4050). Its transformer, metres per unit and label.
     let planar = match epsg {
+        _ if engineering && matches!(property, "area" | "perimeter" | "length") => {
+            Some((Crs::Engineering.transformer()?, 1.0, Crs::Engineering.label()))
+        }
         Some(code) if matches!(property, "area" | "perimeter" | "length") => Some(planar_system(code, property)?),
         _ => None,
     };
@@ -127,6 +147,22 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
             if g.kind() != l.geometry_type() {
                 return Err("feature geometry does not match the layer".into());
             }
+            // A local engineering drawing is measured and placed in its own coordinates, its
+            // metres, never through longitude/latitude.
+            if engineering {
+                let v = match (measure, g) {
+                    (Some(m), g) if g.coord_count() > 0 => Some(g.planar_measure(m).ok_or("invalid geometry measurement")? / divisor),
+                    (Some(_), _) => None,
+                    (None, Geometry::Point(c)) => Some(if property == "x" { c.x } else { c.y }),
+                    (None, Geometry::MultiPoint(v)) if !v.is_empty() => {
+                        let n = v.len() as f64;
+                        Some(v.iter().map(|c| if property == "x" { c.x } else { c.y }).sum::<f64>() / n)
+                    }
+                    (None, _) => None,
+                };
+                values.push((*row, calculated(v, property, ty, &mut nulls)?));
+                continue;
+            }
             // Measured and placed in longitude/latitude, from the layer's own coordinates through
             // WGS 84, whatever map it is shown on.
             let to = match &mut conversion {
@@ -188,7 +224,7 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
                     ));
                 }
                 let projected = project(g, t).ok_or_else(|| format!("feature {} cannot be projected into {label}", f.id()))?;
-                let on_plane = planar_measure(&projected, m).ok_or("invalid geometry measurement")?
+                let on_plane = projected.planar_measure(m).ok_or("invalid geometry measurement")?
                     * metres.powi(if m == Measure::Area { 2 } else { 1 });
                 // Far from where the system is true, the plane stretches the shape: counted, against
                 // the ellipsoid, so a code meant for somewhere else doesn't pass unseen.
@@ -203,24 +239,7 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
         } else {
             None
         };
-        let value = match value {
-            Some(v) if !v.is_finite() || (matches!(property, "area" | "length" | "perimeter") && v < 0.0) => {
-                return Err("invalid geometry measurement".into());
-            }
-            Some(v) if ty == FieldType::Integer => {
-                let n = v.round();
-                if !(-9223372036854775808.0..9223372036854775808.0).contains(&n) {
-                    return Err("result exceeds the integer field range".into());
-                }
-                Value::Int(n as i64)
-            }
-            Some(v) => Value::Float(v),
-            None => {
-                nulls += 1;
-                Value::Null
-            }
-        };
-        values.push((*row, value));
+        values.push((*row, calculated(value, property, ty, &mut nulls)?));
     }
     let l = s.map_mut().layer_mut(id).ok_or("no layer")?;
     let fi = if create { l.dataset.ensure_field(field, FieldType::Double) } else { existing.ok_or("no field")? };
@@ -273,6 +292,28 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
     Ok(json!({"rows": rows.len(), "nulls": nulls, "unplaced": unplaced, "field": written, "measured": measured}))
 }
 
+/// A calculated `value` of `property` as the cell written in a field of type `ty`, counting an
+/// empty one in `nulls`; refused when it isn't a number or doesn't fit.
+fn calculated(value: Option<f64>, property: &str, ty: FieldType, nulls: &mut usize) -> Result<Value, String> {
+    Ok(match value {
+        Some(v) if !v.is_finite() || (matches!(property, "area" | "length" | "perimeter") && v < 0.0) => {
+            return Err("invalid geometry measurement".into());
+        }
+        Some(v) if ty == FieldType::Integer => {
+            let n = v.round();
+            if !(-9223372036854775808.0..9223372036854775808.0).contains(&n) {
+                return Err("result exceeds the integer field range".into());
+            }
+            Value::Int(n as i64)
+        }
+        Some(v) => Value::Float(v),
+        None => {
+            *nulls += 1;
+            Value::Null
+        }
+    })
+}
+
 /// How far, as a fraction, a planar measure may be from the ellipsoid's before it is said: inside
 /// its zone, a UTM or State Plane system keeps areas well under 1% from it.
 const DISTORTED: f64 = 0.02;
@@ -308,28 +349,4 @@ fn project(g: &Geometry, t: &rustgis_data::raster::Transformer) -> Option<Geomet
         None => placed = false,
     });
     placed.then_some(out)
-}
-
-/// `m` of a geometry on the plane of its own coordinates: a polygon's area (holes subtract) or the
-/// length of its rings, or a line's length; `None` for another kind of geometry.
-fn planar_measure(g: &Geometry, m: Measure) -> Option<f64> {
-    let length = |r: &Vec<rustgis_geom::Coord>| r.windows(2).map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y)).sum::<f64>();
-    // A ring's area by the shoelace formula, closed whether or not its last point repeats its first;
-    // taken from its first point, as grid coordinates in the millions would cancel digits away.
-    let area = |r: &Vec<rustgis_geom::Coord>| {
-        let o = r.first().copied().unwrap_or(rustgis_geom::Coord::new(0.0, 0.0));
-        let cross = |a: &rustgis_geom::Coord, b: &rustgis_geom::Coord| (a.x - o.x) * (b.y - o.y) - (b.x - o.x) * (a.y - o.y);
-        (r.iter().zip(r.iter().cycle().skip(1)).map(|(a, b)| cross(a, b)).sum::<f64>() / 2.0).abs()
-    };
-    Some(match (g, m) {
-        (Geometry::Polygon(polys), Measure::Area) => {
-            polys.iter().map(|rings| rings.iter().enumerate().map(|(i, r)| if i == 0 { area(r) } else { -area(r) }).sum::<f64>()).sum()
-        }
-        (Geometry::Polygon(polys), Measure::Perimeter) => {
-            // A ring left open is closed back to its first point, as its area is.
-            polys.iter().flatten().map(|r| length(r) + r.first().zip(r.last()).map_or(0.0, |(a, b)| (a.x - b.x).hypot(a.y - b.y))).sum()
-        }
-        (Geometry::Line(parts), Measure::Length) => parts.iter().map(length).sum(),
-        _ => return None,
-    })
 }

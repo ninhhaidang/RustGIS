@@ -114,7 +114,11 @@ impl Seed {
         state.finish()
     }
 }
-pub(super) fn operations(from: Crs, own: Crs) -> Result<Vec<Reprojection>, String> {
+pub(crate) fn operations(from: Crs, own: Crs) -> Result<Vec<Reprojection>, String> {
+    // A local engineering drawing's features have no place on the globe, nor others in it (#1971).
+    if let Some(e) = from.engineering_mismatch(own) {
+        return Err(format!("Paste: {e}"));
+    }
     if from == own {
         Ok(Vec::new())
     } else if own == Crs::WebMercator && from != Crs::LonLat {

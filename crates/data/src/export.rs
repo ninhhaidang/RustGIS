@@ -259,6 +259,10 @@ fn write_chunks_as(
     if !src.visits_chunks() {
         return Err(DataError::Unsupported("a source that can't be read a chunk at a time".into()));
     }
+    // A local engineering drawing is written only in its own metres (#1971).
+    if let Some(e) = src.coord_crs().engineering_mismatch(crs) {
+        return Err(DataError::Format(format!("{}: {e}", layer.name)));
+    }
     if crs != Crs::LonLat {
         if !crate::io::holds_a_system(ext) {
             return Err(DataError::Unsupported(format!(".{ext} in {} (it holds longitude/latitude only)", crs.label())));

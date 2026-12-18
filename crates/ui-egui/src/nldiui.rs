@@ -135,7 +135,14 @@ pub fn click(app: &mut RustGisApp, c: Coord) -> bool {
 
 /// Traces the flowline at a point: the flowtrace, then (if it fails) the hydrolocation.
 fn trace(app: &mut RustGisApp, lon: f64, lat: f64) {
+    // A local engineering drawing's map has no place on the globe to trace a river from (#1971):
+    // neither a click on it nor its centre.
+    let drawing = app.session.map().projection == rustgis_engine::map::Projection::Engineering;
     let st = &mut app.ui.nldi;
+    if drawing {
+        st.error = Some(tl!("A local engineering drawing's map has no place on the globe to trace a river from").to_string());
+        return;
+    }
     st.error = None;
     st.info = None;
     if let Err(e) = nldi::point(lon, lat) {

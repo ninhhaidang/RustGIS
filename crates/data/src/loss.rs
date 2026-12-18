@@ -719,6 +719,12 @@ loss_codes! {
         "The file does not say which coordinate system its coordinates are in, or says one RustGIS cannot use, so RustGIS read them as longitude and latitude (WGS 84).",
         "Give the coordinate system the coordinates are in (\"crs\" when adding the data, or Define Projection)."
     ),
+    AssumedEngineeringCrs => (
+        "assumed.engineering-crs",
+        Assumed,
+        "The file says its coordinates are on a flat local plane without saying their unit, so RustGIS read them as a local engineering system in metres.",
+        "If the coordinates are in another unit, or have a place on the globe, give the coordinate system (\"crs\" when adding the data, or Define Projection)."
+    ),
     AssumedBandColours => (
         "assumed.band-colours",
         Assumed,

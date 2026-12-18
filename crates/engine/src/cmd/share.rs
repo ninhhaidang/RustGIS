@@ -792,6 +792,7 @@ fn map_crs(m: &rustgis_map::Map) -> Result<Crs, String> {
             Err("the globe can't be saved as a GeoTIFF: switch to a flat projection (View › Projection), or export a PNG".into())
         }
         rustgis_map::Projection::WebMercator => Ok(Crs::WebMercator),
+        rustgis_map::Projection::Engineering => Ok(Crs::Engineering),
         rustgis_map::Projection::Custom(code) => {
             let (proj4, label) = rustgis_map::projection::lookup(code)?;
             // An EPSG system is written by its code; any other by its definition.

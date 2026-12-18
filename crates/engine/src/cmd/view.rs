@@ -105,6 +105,10 @@ pub fn commands() -> Vec<C> {
                 m => return Err(format!("unknown view '{m}'")),
             };
             let m = s.map_mut();
+            // A local engineering drawing is shown only flat, on its own map (#1971).
+            if let Some(why) = super::navigate::projection_refused(m, &next) {
+                return Err(why);
+            }
             let before = m.projection.code();
             m.set_projection(next);
             let out = json!({"projection": m.projection.code(), "label": m.projection.label()});
@@ -187,8 +191,9 @@ fn camera(s: &mut Session, p: &Value) -> CmdResult {
         }
         super::navigate::go_to_xy(s, &q)?;
     }
-    let c = s.map().center_lonlat();
-    Ok(json!({"lon": c.x, "lat": c.y, "scale": s.scale(), "projection": s.map().projection.label()}))
+    // A local engineering drawing's map shows no place on the globe (#1971).
+    let c = (s.map().projection != rustgis_map::Projection::Engineering).then(|| s.map().center_lonlat());
+    Ok(json!({"lon": c.map(|c| c.x), "lat": c.map(|c| c.y), "scale": s.scale(), "projection": s.map().projection.label()}))
 }
 
 /// The most degrees an orbit export turns by: ten times round.
@@ -323,8 +328,9 @@ fn walk(s: &mut Session, p: &Value) -> CmdResult {
     if up != 0.0 {
         m.camera.zoom_at(0.8f64.powf(up), w / 2.0, h / 2.0, w, h);
     }
-    let c = m.center_lonlat();
-    Ok(json!({"lon": c.x, "lat": c.y}))
+    // A local engineering drawing's map shows no place on the globe (#1971).
+    let c = (m.projection != rustgis_map::Projection::Engineering).then(|| m.center_lonlat());
+    Ok(json!({"lon": c.map(|c| c.x), "lat": c.map(|c| c.y)}))
 }
 
 /// The keys of `map.terrain`'s `"block"` object, which its refusals list (and the help reads).

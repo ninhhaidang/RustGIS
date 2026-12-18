@@ -209,10 +209,18 @@ fn layer_geojson(inputs: &dyn Inputs, key: &str, name: &str, fields: &mut InputF
     }
     let ds = inputs.dataset(name).ok_or_else(|| format!("no layer named '{name}'"))?;
     let sel = inputs.selection(name);
-    // GeoJSON is longitude/latitude, whatever system the layer holds its coordinates in.
+    // GeoJSON is longitude/latitude, whatever system the layer holds its coordinates in; a local
+    // engineering drawing, with no place there, goes in its own metres, named so (#1971).
     let mut encode = |sent: &rustgis_data::Dataset| {
         if !sent.features.is_empty() && fields.counted.insert(std::ptr::from_ref(ds)) {
             fields.changes.add_geojson(sent);
+        }
+        if sent.coord_crs() == rustgis_data::raster::Crs::Engineering {
+            let mut gj = rustgis_data::io::to_geojson(sent);
+            if let Some(o) = gj.as_object_mut() {
+                o.insert("crs".into(), json!({"type": "name", "properties": {"name": "ENGINEERING"}}));
+            }
+            return Ok(gj);
         }
         Ok(rustgis_data::io::to_geojson(&*sent.in_lonlat()?))
     };

@@ -45,6 +45,36 @@ layer with no system of its own write in it ([Maps](maps.md#the-projects-coordin
 [Define Projection](data-formats.md#define-projection) keeps a layer's coordinate numbers and
 changes the system they are read in, so the layer moves to where those numbers belong.
 
+## Local engineering drawings
+
+A site plan, a building survey or a CAD drawing is often in a local engineering system: metres on
+a flat plane from an origin of the site's own, with no place on the globe. RustGIS reads such a
+layer in its own metres when its file says so: a WKT `LOCAL_CS` or `ENGCRS` with Cartesian axes in
+metres (a Shapefile's `.prj`, for one), or a GeoJSON `crs` named `ENGINEERING`. Typing
+`ENGINEERING` as the coordinate system when you add a layer, or as the project's system, does the
+same. A `LOCAL_CS` that names no unit is read in metres, and a notice with
+[`assumed.engineering-crs`](loss-codes.md#assumed.engineering-crs) says so; one in another unit,
+or with polar axes, or with axes pointing west or south, is refused.
+
+A drawing is never given a place on the globe:
+
+- It goes on a map of its own, drawn on plain paper in its metres, with no basemap, web tiles or
+  graticule. A georeferenced layer or web tiles added there go to another map, and the other way
+  round.
+- Lengths, areas and Calculate Geometry measure it on its plane, in metres. Tools that work in a
+  layer's own plane (buffers, overlays, clips and the like) run on it and their results stay in
+  its metres; tools that work on the globe, and a run that mixes a drawing with georeferenced
+  layers, are refused.
+- Exports keep its metres: GeoPackage, Shapefile, FlatGeobuf and CSV write it; GeoJSON, KML and
+  GPX, which hold longitude/latitude, are refused, as are GeoParquet (which needs an EPSG code),
+  web pages, and GeoTIFF for a raster drawing for now.
+- What answers in longitude/latitude has none to give on a drawing's map: its centre and a
+  drawing layer's extent are left out of the project's information (a layer gives its extent in
+  its own metres instead), and map links, bookmark files, Select by Radius, Neighborhood Explorer
+  and position conversion are refused there, as are Mensuration, Buffer Point, and placing a
+  raster there by longitude/latitude when georeferencing it. Profiles and Line Of Sight refuse a
+  raster drawing.
+
 ## Coordinate system definitions
 
 A system named by an EPSG or Esri code takes its definition from the catalog bundled with

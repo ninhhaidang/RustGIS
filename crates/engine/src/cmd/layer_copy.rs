@@ -180,6 +180,24 @@ pub(crate) fn place(s: &mut Session, mi: usize, clip: LayerClip, p: &Value) -> R
     if into.is_some() && clip.layers.is_empty() && clip.groups.is_empty() {
         return Err("nothing copied to paste into a group".into());
     }
+    // A local engineering drawing and a layer with a place on the globe never share a map
+    // (#1971): a map with no layer with a place takes the copies' kind.
+    let kinds =
+        || clip.layers.iter().filter_map(|l| super::navigate::placed_system(l).map(|c| (c == rustgis_data::raster::Crs::Engineering, l)));
+    let mut ready = None;
+    if let Some((engineering, first)) = kinds().next() {
+        if let Some((_, other)) = kinds().find(|(e, _)| *e != engineering) {
+            return Err(format!(
+                "{} and {} can't be pasted together: a local engineering drawing has no place on the globe, and a map shows one kind or the other",
+                first.name, other.name
+            ));
+        }
+        if !m.layers.iter().any(|l| super::navigate::placed_system(l).is_some()) && !super::holds_tile_data(m) {
+            ready = (engineering != (m.projection == rustgis_map::Projection::Engineering)).then_some(engineering);
+        } else if let Some(why) = super::navigate::kind_refused(m, engineering, &first.name) {
+            return Err(why);
+        }
+    }
     let groups = clip.groups;
     if m.groups.len().saturating_add(groups.len()) > MAX_GROUPS {
         return Err(format!("a map holds at most {MAX_GROUPS} groups"));
@@ -207,6 +225,10 @@ pub(crate) fn place(s: &mut Session, mi: usize, clip: LayerClip, p: &Value) -> R
         Some(g) => m.group_layers(g).first().copied(),
         None => m.layers.get(usize::try_from(to.unwrap_or(0)).unwrap_or(usize::MAX)).map(|l| l.id),
     };
+    let m = s.project.maps.get_mut(mi).ok_or("no such map")?;
+    let removed = ready.map_or(0, |engineering| super::navigate::ready_map(m, engineering));
+    let name = m.name.clone();
+    super::navigate::say_tiles_removed(s, &name, removed);
     let m = s.project.maps.get_mut(mi).ok_or("no such map")?;
     let mut new_ids: HashMap<u32, u32> = HashMap::new();
     // Each pasted layer's name as copied, in drawing order, to find masks by.

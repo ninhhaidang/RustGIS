@@ -211,7 +211,9 @@ fn hashes(ds: &crate::Dataset, lonlat: bool, native: bool, order: Option<&[usize
         put(&mut b, &("held in", &held));
     }
     // A digest, not data placed: not a missing grid's loss ([`crate::raster::Reprojection::unnoted`]).
-    let to = if lonlat {
+    // A local engineering drawing has no longitude/latitude (#1971), and no release before it
+    // held one: its rows as held.
+    let to = if lonlat && held != crate::raster::Crs::Engineering {
         Some(ds.lonlat_conversion().map(crate::raster::Reprojection::unnoted).map_err(crate::DataError::Format)?)
     } else {
         None

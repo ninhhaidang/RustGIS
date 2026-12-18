@@ -4395,7 +4395,10 @@ pub fn tilt_sky(map: &Map) -> (Rgba, Rgba) {
 /// Lifts the labels of extruded features onto their roofs in a tilted view (as MapLibre
 /// does), where the extrusions drawn over the ground would otherwise hide them.
 fn raise_labels(map: &Map, view: &View, candidates: &mut [Candidate]) {
-    let flat = map.flat();
+    // Built once: a custom projection's is looked up by its code. A local engineering drawing's
+    // map is in its own metres (#1971).
+    let (flat, body) = (map.flat(), map.body().ratio());
+    let engineering = map.projection == rustgis_map::Projection::Engineering;
     let cam = view.camera;
     let (w, h) = (view.width, view.height);
     // Each extruded layer's rows by feature id, the label keys naming features by id (#1046).
@@ -4421,7 +4424,8 @@ fn raise_labels(map: &Map, view: &View, candidates: &mut [Candidate]) {
         let metres = x.base_metres_at(&layer.dataset, row, columns) + x.metres_at(&layer.dataset, row, columns).max(0.0);
         let offset = |x: f32, y: f32| {
             let m = cam.try_to_map(f64::from(x), f64::from(y), w, h)?;
-            let up = (metres / (flat.ground_per_unit(m) * map.body().ratio()).max(1e-9) / cam.res.max(1e-9)).clamp(0.0, 1e7);
+            let per_unit = if engineering { 1.0 } else { flat.ground_per_unit(m) } * body;
+            let up = (metres / per_unit.max(1e-9) / cam.res.max(1e-9)).clamp(0.0, 1e7);
             let (u, v) = cam.ground_px(m);
             let (sx, sy) = cam.project_raised(u, v, up, w, h)?;
             let delta = (sx as f32 - x, sy as f32 - y);
@@ -4517,8 +4521,10 @@ fn extruded_shapes_with(map: &mut Map, view: &View, standing: &Standing, env: &E
     // Only the features on the ground the view shows (grown by a moving drape's margin).
     let cull = view.camera.extent(view.width, view.height).padded(TILT_DRAPE_MARGIN, 0.0);
     let (flat, key) = (map.flat(), map.projection.code());
-    // Extrusion heights are metres on the map's body.
+    // Extrusion heights are metres on the map's body; a local engineering drawing's map is in its
+    // own metres (#1971).
     let body = map.body().ratio();
+    let engineering = map.projection == rustgis_map::Projection::Engineering;
     // Preserve the tighter footprint tolerance used for extruded walls and roofs.
     let tol = view.camera.res * rustgis_map::lod::EXTRUSION_THIN_PX;
     let mut order: Vec<usize> = (0..map.layers.len()).rev().collect();
@@ -4565,7 +4571,7 @@ fn extruded_shapes_with(map: &mut Map, view: &View, standing: &Standing, env: &E
             let Some(origin) = polys.iter().flatten().flatten().find(|c| c.is_finite()).copied() else { continue };
             let metres = x.metres_at(&layer.dataset, row, columns);
             let base_metres = x.base_metres_at(&layer.dataset, row, columns);
-            let per_unit = (flat.ground_per_unit(origin) * body).max(1e-9);
+            let per_unit = (if engineering { 1.0 } else { flat.ground_per_unit(origin) } * body).max(1e-9);
             let height = metres / per_unit;
             let base_height = base_metres / per_unit;
             // Off the ground the view shows, even by its top: a tall building just off screen
@@ -4911,8 +4917,11 @@ fn upright_markers_with(map: &mut Map, view: &View, margin: f64, env: &Env) -> V
         let name: std::sync::Arc<str> = layer.name.as_str().into();
         let mut here: Vec<(f64, UprightMarker)> = Vec::new();
         // Boxes in longitude/latitude for the view distance, from the dataset's own coordinates:
-        // none is drawn when they can't be converted, as `within_view_distance` draws none.
-        let to_lonlat = clip.and_then(|_| layer.dataset.lonlat_conversion().ok());
+        // none is drawn when they can't be converted, as `within_view_distance` draws none. A
+        // local engineering drawing clips in planar metres instead (#1971).
+        let engineering = layer.dataset.coord_crs() == rustgis_data::raster::Crs::Engineering;
+        let to_lonlat = clip.filter(|_| !engineering).and_then(|_| layer.dataset.drawn_conversion().ok());
+        let local_clip = clip.filter(|_| engineering).map(|(c, d)| (rustgis_geom::lonlat_to_merc_unclamped(c), d));
         let selected_rows = layer.selection_mask();
         for (row, g) in layer.projected_cache().iter().enumerate() {
             if rows.get(row) != Some(&true) {
@@ -4923,18 +4932,30 @@ fn upright_markers_with(map: &mut Map, view: &View, margin: f64, env: &Env) -> V
                 Some(Geometry::MultiPoint(v)) => v,
                 _ => continue,
             };
-            let lonlat = clip.and_then(|_| {
-                let own = layer.dataset.features.geometry(row)?.extent();
-                Some(to_lonlat.as_ref().map_or(rustgis_geom::Extent::EMPTY, |t| t.feature_extent(&own)))
-            });
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "View Clipping's draw distance, tested for each feature every frame: a cut-off, not a measurement, within 0.6% of the ellipsoid's at its edge; the renderer and the map view test it alike"
-            )]
-            if let (Some((centre, d)), Some(e)) = (clip, lonlat) {
-                let near = Coord::new(centre.x.clamp(e.min_x, e.max_x), centre.y.clamp(e.min_y, e.max_y));
-                if e.is_empty() || rustgis_geom::haversine_m(centre, near) > d {
+            if let Some((local, d)) = local_clip {
+                let own = layer.dataset.features.geometry(row).map(Geometry::extent).filter(|e| !e.is_empty());
+                let keep = local.is_finite()
+                    && own.is_some_and(|e| {
+                        let near = Coord::new(local.x.clamp(e.min_x, e.max_x), local.y.clamp(e.min_y, e.max_y));
+                        (local.x - near.x).hypot(local.y - near.y) <= d
+                    });
+                if !keep {
                     continue;
+                }
+            } else {
+                let lonlat = clip.and_then(|_| {
+                    let own = layer.dataset.features.geometry(row)?.extent();
+                    Some(to_lonlat.as_ref().map_or(rustgis_geom::Extent::EMPTY, |t| t.feature_extent(&own)))
+                });
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "View Clipping's draw distance, tested for each feature every frame: a cut-off, not a measurement, within 0.6% of the ellipsoid's at its edge; the renderer and the map view test it alike"
+                )]
+                if let (Some((centre, d)), Some(e)) = (clip, lonlat) {
+                    let near = Coord::new(centre.x.clamp(e.min_x, e.max_x), centre.y.clamp(e.min_y, e.max_y));
+                    if e.is_empty() || rustgis_geom::haversine_m(centre, near) > d {
+                        continue;
+                    }
                 }
             }
             let mut symbol = styler.symbol(row);
@@ -5372,8 +5393,10 @@ fn extrusions_tilted(
     let held = map.held_by_group(scale);
     let group_opacity = map.group_opacities();
     let (flat, key) = (map.flat(), map.projection.code());
-    // Heights are metres on the map's body.
+    // Heights are metres on the map's body; a local engineering drawing's map is in its own
+    // metres (#1971).
     let body = map.body().ratio();
+    let engineering = map.projection == rustgis_map::Projection::Engineering;
     let (_, fog) = tilt_sky(map);
     let mut order: Vec<usize> = (0..map.layers.len()).rev().collect();
     order.sort_by_key(|i| map.layers.get(*i).map_or(0, |l| l.priority));
@@ -5418,7 +5441,7 @@ fn extrusions_tilted(
                 &geoms,
                 &rows,
                 &x,
-                |c| flat.ground_per_unit(c) * body,
+                |c| if engineering { 1.0 } else { flat.ground_per_unit(c) } * body,
                 fog,
                 |r| styler.symbol(r),
             )
@@ -6317,7 +6340,8 @@ fn render_frame_attempt(
     let grat = map.graticule_rgba();
     macro_rules! draw_graticule {
         () => {{
-            if map.graticule && grat.a() > 0 {
+            // A local engineering drawing has no latitudes and longitudes to draw.
+            if map.graticule && grat.a() > 0 && map.projection != rustgis_map::Projection::Engineering {
                 let p = paint(grat, 1.0);
                 // A measured, UTM or MGRS graticule's lines (#1042), else latitudes and longitudes; the
                 // MGRS grid's grid zone designations and 100 km lines (`major`) are drawn heavier.
@@ -6544,6 +6568,8 @@ fn render_frame_attempt(
     };
     // Extrusion heights are metres on the map's body.
     let body = map.body().ratio();
+    // Ground metres per point at the centre, in a drawing's own metres on its map (#1971).
+    let ground_res = map_ground_res(view, map);
     // The terrain's water, drawn flat by Shaded Relief.
     let (lake_light, lake_pending) = relief_water(map, view, &labels_to, scale).map_or((None, false), |(w, p)| (Some(w), p));
     // Shore tiles the water's levels wait for: the relief is drawn again once they land.
@@ -7846,7 +7872,7 @@ fn render_frame_attempt(
                 if let Some(a) = aggregate {
                     if let Some(heat) = &a.heat {
                         let radius_px = if heat.metres {
-                            heat.drawn_radius() * view.pixels_per_point / (map_ground_res(view, &flat) * body)
+                            heat.drawn_radius() * view.pixels_per_point / (ground_res * body)
                         } else {
                             heat.drawn_radius() * ctx.ppp as f64
                         };
@@ -7878,7 +7904,7 @@ fn render_frame_attempt(
                     // they still draw on the ground.
                     drawn_here = false;
                 } else if let Some(x) = extrude.filter(|_| !matches!(labels_to, Labels::Shared)) {
-                    let px_per_m = view.pixels_per_point / (map_ground_res(view, &flat) * body);
+                    let px_per_m = view.pixels_per_point / (ground_res * body);
                     // The diagrams go over the extruded polygons (#1596): after the spool draws them
                     // all, or straight after these.
                     if let Some(spool) = &mut extrusions {
@@ -8433,7 +8459,7 @@ fn render_frame_attempt(
                     .extrusion
                     .as_ref()
                     .filter(|_| globe.is_none() && layer.geometry_type() == GeometryType::Polygon && !matches!(labels_to, Labels::Shared))
-                    .map(|x| (x, x.columns(ds_ptr), view.pixels_per_point / (map_ground_res(view, &flat) * body)));
+                    .map(|x| (x, x.columns(ds_ptr), view.pixels_per_point / (ground_res * body)));
                 let tilted_roofs = matches!(labels_to, Labels::Tilted(..));
                 // As the drawing has it: a row is classed for its stacked fills only where there are any.
                 let has_fills = layer.has_fills();
@@ -10564,7 +10590,12 @@ fn render_frame_attempt(
     // with no layer of their own in a recording, in the graticule's color made opaque. A tilted
     // view's bands draw none: their places would repeat from band to band. Paused labels pause
     // them too (and so drapes and tilt patches, drawn paused, leave them out).
-    if map.graticule && grat.a() > 0 && !map.label_display.paused && matches!(labels_to, Labels::Own | Labels::Turned(_)) {
+    if map.graticule
+        && grat.a() > 0
+        && !map.label_display.paused
+        && map.projection != rustgis_map::Projection::Engineering
+        && matches!(labels_to, Labels::Own | Labels::Turned(_))
+    {
         let color = Rgba::rgb(grat.r(), grat.g(), grat.b());
         let measure = |t: &str| text::measure(t, mapgrid::LABEL_PT, false);
         for (text, x, y) in mapgrid::labels(map, view, measure) {
@@ -10692,8 +10723,8 @@ fn draw_icon(pm: &mut Canvas, icon: &PlacedIcon, ppp: f32) {
 }
 
 /// Metres on the ground per logical point at the view's centre.
-fn map_ground_res(view: &View, flat: &rustgis_map::projection::Flat) -> f64 {
-    (view.camera.res * flat.ground_per_unit(view.camera.center)).max(1e-9)
+fn map_ground_res(view: &View, map: &Map) -> f64 {
+    (view.camera.res * map.plane_ground_per_unit(view.camera.center)).max(1e-9)
 }
 
 pub(crate) fn blend_mode(b: rustgis_map::effects::Blend) -> tiny_skia::BlendMode {
@@ -11480,7 +11511,7 @@ fn guides_of(
     }
     // Read in longitude/latitude, as the lines labels are square to; those whose extent misses the
     // view's, in the layer's own system, aren't (the whole world on the globe).
-    let Ok(to) = layer.dataset.lonlat_conversion() else { return guides };
+    let Ok(to) = layer.dataset.drawn_conversion() else { return guides };
     let reach = layer.dataset.extent_from_lonlat(&view_lonlat(map, ctx.view)).padded(0.05, 0.0);
     for (row, r) in features.rows().enumerate() {
         let Some(g) = r.geometry().filter(|g| g.extent().intersects(&reach)) else { continue };

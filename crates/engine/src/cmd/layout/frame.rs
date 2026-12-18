@@ -202,6 +202,9 @@ pub(in crate::cmd::layout) fn grid_params(p: &Value, base: Grid) -> Result<Grid,
         Some(Value::String(c)) => {
             let crs =
                 rustgis_data::raster::Crs::parse_coded(c.trim()).map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, "crs"))?;
+            if crs == rustgis_data::raster::Crs::Engineering {
+                return Err(crate::cmd::ENGINEERING_GRID.into());
+            }
             if crs.is_geographic() {
                 return Err(format!(
                     "crs: {} is geographic; a measured grid needs a projected system (a graticule draws degrees)",
