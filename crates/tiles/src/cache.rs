@@ -2267,6 +2267,44 @@ pub fn download_blocking_with_origin_within(
     native::fetch_answer(&agent, &download_address(url, max), ceiling, true, omit).map_err(|f| f.text())
 }
 
+/// Downloads `url` into `out` a chunk at a time, never holding the body: up to `cap` bytes (not
+/// bound by [`MAX_DOWNLOAD`], which is for what is held in memory), giving up after `timeout`, and
+/// reaching no wider than `ceiling` (nor than [`ceiling_for`] the address). Returns the bytes
+/// written. `out` may hold part of a failed download: write to a file that is installed only on
+/// success. [`rustgis_data::progress::check`] is looked at before each chunk of 64 KiB, so Cancel
+/// stops it within one read; a stop is an error naming [`CANCELLED_READ`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn download_blocking_into(
+    url: &str,
+    cap: u64,
+    timeout: std::time::Duration,
+    ceiling: crate::address::Reach,
+    out: &mut dyn std::io::Write,
+) -> Result<u64, String> {
+    /// Counts what goes through to `out`.
+    struct Counted<'a> {
+        out: &'a mut dyn std::io::Write,
+        written: u64,
+    }
+    impl std::io::Write for Counted<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let n = self.out.write(buf)?;
+            self.written = self.written.saturating_add(n as u64);
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.out.flush()
+        }
+    }
+    let ceiling = ceiling.min(ceiling_for(url));
+    crate::address::check_reach(url, ceiling)?;
+    let agent = if ceiling == crate::address::Reach::Public { native::public_agent(timeout) } else { native::download_agent(timeout) };
+    let mut counted = Counted { out, written: 0 };
+    native::fetch_answer_into(&agent, &download_address(url, MAX_DOWNLOAD), ceiling, &mut native::Sink { out: &mut counted, cap })
+        .map_err(|f| f.text())?;
+    Ok(counted.written)
+}
+
 /// Like [`download_blocking`], keeping the final post-redirect [`crate::address::Origin`] and
 /// observed reach with the bytes: a caller that reads links in the answer resolves them against
 /// where it really came from, not the address it asked for.
@@ -3462,7 +3500,10 @@ mod native {
         let public = checked_agent(config_builder(std::time::Duration::from_secs(2)).build(), super::tests::LocalAnswer(address), true);
         let url = "http://first-public.example/style.json";
         assert!(
-            fetch_answer_with_public(&selected, &public, url, Reach::Local, false, &[]).unwrap_err().to_string().contains("resolves to")
+            fetch_answer_with_public(&selected, &public, url, Reach::Local, false, &[], None)
+                .unwrap_err()
+                .to_string()
+                .contains("resolves to")
         );
         assert!(head_with_public(&selected, &public, url).unwrap_err().contains("resolves to"));
         assert_eq!(target.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
@@ -4389,7 +4430,59 @@ mod native {
         detail: bool,
         omit: &'static [u16],
     ) -> Result<Fetched, Failure> {
-        fetch_answer_with_public(agent, shared_public_agent(), url, initial, detail, omit)
+        fetch_answer_with_public(agent, shared_public_agent(), url, initial, detail, omit, None)
+    }
+
+    /// Where [`fetch_answer_into`] puts a body, and the most bytes it may have.
+    pub(super) struct Sink<'a> {
+        pub(super) out: &'a mut dyn std::io::Write,
+        pub(super) cap: u64,
+    }
+
+    /// [`fetch_answer`] for a whole file kept on disk: the body goes to `sink` a chunk at a time and
+    /// the answer holds none of it. The cap is the sink's, not the marker's (which stops at
+    /// [`MAX_DOWNLOAD`]).
+    pub(super) fn fetch_answer_into(agent: &ureq::Agent, url: &str, initial: Reach, sink: &mut Sink<'_>) -> Result<Fetched, Failure> {
+        fetch_answer_with_public(agent, shared_public_agent(), url, initial, true, &[], Some(sink))
+    }
+
+    /// The bytes read from a body at a time when it is kept on disk.
+    const SAVE_CHUNK: usize = 64 << 10;
+
+    /// Copies a body to `sink`, looking at Cancel before each chunk, and refusing one past the cap
+    /// (before writing any when its length said so).
+    pub(super) fn save_body(
+        body: impl std::io::Read,
+        total: Option<u64>,
+        sink: &mut Sink<'_>,
+        cut: &dyn Fn(std::io::Error) -> Failure,
+    ) -> Result<(), Failure> {
+        use std::io::Read;
+        let cap = sink.cap;
+        if total.is_some_and(|n| n > cap) {
+            return Err(format!("larger than {cap} bytes").into());
+        }
+        // The decoded bytes are counted, so a compressed body can't expand past the cap.
+        let mut body = Wanted::new(body, total).take(cap.saturating_add(1));
+        let mut chunk = vec![0u8; SAVE_CHUNK];
+        let mut written = 0u64;
+        loop {
+            if rustgis_data::progress::check().is_err() {
+                return Err(super::CANCELLED_READ.into());
+            }
+            let n = match body.read(&mut chunk) {
+                Ok(n) => n,
+                // As `read_to_end` does: an interrupted read is tried again, not a failed download.
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(cut(e)),
+            };
+            let Some(part) = chunk.get(..n).filter(|p| !p.is_empty()) else { return Ok(()) };
+            written = written.saturating_add(n as u64);
+            if written > cap {
+                return Err(format!("larger than {cap} bytes").into());
+            }
+            sink.out.write_all(part).map_err(|e| Failure::from(e.to_string()))?;
+        }
     }
 
     /// The request path with both pools explicit, so redirect DNS is tested without live DNS.
@@ -4400,6 +4493,7 @@ mod native {
         initial: Reach,
         detail: bool,
         omit: &'static [u16],
+        mut sink: Option<&mut Sink<'_>>,
     ) -> Result<Fetched, Failure> {
         use std::io::Read;
         // Kept over the tries of a dropped range: once any try carried a login, what comes back is
@@ -4438,6 +4532,9 @@ mod native {
             let max = limit.unwrap_or(MAX_BYTES);
             let (url, mut tail) = super::split_tail(url);
             let (url, mut range) = super::split_range(url);
+            if sink.is_some() && (range.is_some() || tail.is_some()) {
+                return Err("a download kept on disk is of the whole file".into());
+            }
             if let Some((a, b)) = range
                 && super::range_len(a, b).is_none()
             {
@@ -4631,6 +4728,22 @@ mod native {
             let mut buf = Vec::new();
             if !resp.status().is_success() {
                 return Err(format!("HTTP {}", resp.status().as_u16()).into());
+            }
+            // A file kept on disk is the whole of it, never a part.
+            if let Some(sink) = sink.as_deref_mut() {
+                if range.is_some() || tail.is_some() {
+                    return Err("a download kept on disk is of the whole file".into());
+                }
+                if partial {
+                    return Err(rustgis_data::diagnostics::message_with_address(
+                        url,
+                        "the server answered with partial content (HTTP 206) when the whole file was asked for",
+                    )
+                    .into());
+                }
+                let total = body_length(&resp);
+                save_body(resp.body_mut().with_config().limit(sink.cap.saturating_add(2)).reader(), total, sink, &cut)?;
+                return Ok(Fetched { validators, bytes: buf, origin });
             }
             // The last bytes asked for and the whole file answered: fine when it is no longer.
             if let Some(n) = tail.filter(|_| resp.status().as_u16() != 206) {
@@ -5790,6 +5903,180 @@ mod tests {
         // not try to read the promised body (which would yield an unexpected EOF).
         let base = serve(vec!["HTTP/1.1 200 OK\r\nContent-Length: 999999999\r\nConnection: close\r\n\r\ntile".into()]);
         assert!(download_blocking_limited(&base, 3).unwrap_err().contains("larger than"));
+    }
+
+    /// What [`download_blocking_into`] gives `url` with `cap`: the bytes it wrote to a sink that
+    /// notes each write, and its answer.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn saved(url: &str, cap: u64) -> (Vec<usize>, Vec<u8>, Result<u64, String>) {
+        struct Sink(Vec<usize>, Vec<u8>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.push(buf.len());
+                self.1.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut sink = Sink(Vec::new(), Vec::new());
+        let answer = download_blocking_into(url, cap, std::time::Duration::from_secs(10), crate::address::Reach::Local, &mut sink);
+        (sink.0, sink.1, answer)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn answer_of(body: &[u8]) -> Vec<u8> {
+        let mut r = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
+        r.extend_from_slice(body);
+        r
+    }
+
+    /// A body bigger than a chunk reaches the sink in pieces, whole and in order, past what memory-bound
+    /// downloads take of a cap they were given.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn download_into_writes_a_body_in_chunks() {
+        let _turn = turn();
+        let body: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let (writes, got, answer) = saved(&serve_bytes(vec![answer_of(&body)]), 1 << 30);
+        assert_eq!(answer, Ok(body.len() as u64));
+        assert_eq!(got, body);
+        assert!(writes.len() >= 3 && writes.iter().all(|n| *n <= 64 << 10), "{writes:?}");
+        // A cap beyond the 512 MiB of a download held in memory is taken as given.
+        let (_, got, answer) = saved(&serve_bytes(vec![answer_of(b"abc")]), 1 << 40);
+        assert_eq!((got.as_slice(), answer), (&b"abc"[..], Ok(3)));
+    }
+
+    /// A body past the cap is refused: at once, writing nothing, when its length says so; as it is
+    /// read when it doesn't say; and counting what a compressed body expands to.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn download_into_refuses_a_body_past_its_cap() {
+        let _turn = turn();
+        let (writes, _, answer) = saved(&serve_bytes(vec![answer_of(b"abcd")]), 3);
+        assert_eq!(answer, Err("larger than 3 bytes".into()));
+        assert!(writes.is_empty(), "{writes:?}");
+        assert_eq!(saved(&serve_bytes(vec![answer_of(b"abc")]), 3).2, Ok(3));
+        assert_eq!(saved(&serve_bytes(vec![answer_of(b"")]), 3).2, Ok(0));
+        // No length: read to its end, including bodies well past the reader's cap + 2 limit.
+        let open = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nabcd".to_vec();
+        assert_eq!(saved(&serve_bytes(vec![open.clone()]), 3).2, Err("larger than 3 bytes".into()));
+        assert_eq!(saved(&serve_bytes(vec![open]), 4).2, Ok(4));
+        let mut long_open = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
+        long_open.extend_from_slice(&[b'z'; 100]);
+        assert_eq!(saved(&serve_bytes(vec![long_open]), 3).2, Err("larger than 3 bytes".into()));
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\na\r\n0123456789\r\n0\r\n\r\n".to_vec();
+        assert_eq!(saved(&serve_bytes(vec![chunked]), 3).2, Err("larger than 3 bytes".into()));
+        // A body a few bytes long that expands to 4096.
+        let data = vec![b'x'; 4096];
+        let zip = rustgis_data::zip::write(&[("body".into(), data.clone())]).unwrap();
+        let mut gzip = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255];
+        gzip.extend(miniz_oxide::deflate::compress_to_vec(&data, 6));
+        gzip.extend_from_slice(&zip[14..18]);
+        gzip.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        let mut response =
+            format!("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", gzip.len())
+                .into_bytes();
+        response.extend_from_slice(&gzip);
+        assert_eq!(saved(&serve_bytes(vec![response.clone()]), 64).2, Err("larger than 64 bytes".into()));
+        let (_, got, answer) = saved(&serve_bytes(vec![response]), 4096);
+        assert_eq!((got, answer), (data, Ok(4096)));
+    }
+
+    /// A body that ends before its length, and a sink that can't take it, are failures.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn download_into_fails_on_a_short_body_and_on_a_full_sink() {
+        let _turn = turn();
+        let short = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabcd".to_vec();
+        assert!(saved(&serve_bytes(vec![short]), 100).2.is_err());
+        struct Full;
+        impl std::io::Write for Full {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("no room"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let url = serve_bytes(vec![answer_of(b"abc")]);
+        let why = download_blocking_into(&url, 100, std::time::Duration::from_secs(10), crate::address::Reach::Local, &mut Full);
+        assert!(why.is_err_and(|e| e.contains("no room")));
+    }
+
+    /// An unsolicited HTTP 206 Partial Content response is refused and writes nothing, so a
+    /// partial answer is never saved as a whole file.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn download_into_refuses_an_unsolicited_partial_response() {
+        let _turn = turn();
+        let partial =
+            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/10\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd".to_vec();
+        let (writes, _, answer) = saved(&serve_bytes(vec![partial]), 100);
+        assert!(answer.is_err_and(|e| e.contains("HTTP 206")));
+        assert!(writes.is_empty(), "{writes:?}");
+    }
+
+    /// A range or tail address passed to [`download_blocking_into`] is refused before response
+    /// handling, even when the server answers HTTP 204.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn download_into_refuses_range_and_tail_even_on_204() {
+        let _turn = turn();
+        let empty = b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_vec();
+        let base = serve_bytes(vec![empty.clone(), empty]);
+        let range_url = format!("{base}{RANGE}0-3");
+        let tail_url = format!("{base}{TAIL}4");
+        assert_eq!(saved(&range_url, 100).2, Err("a download kept on disk is of the whole file".into()));
+        assert_eq!(saved(&tail_url, 100).2, Err("a download kept on disk is of the whole file".into()));
+    }
+
+    /// An interrupted read (`EINTR`) in `save_body` is retried rather than failing the download.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn save_body_retries_interrupted_reads() {
+        struct Flaky(u8);
+        impl std::io::Read for Flaky {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.0 += 1;
+                match self.0 {
+                    1 => Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "signal")),
+                    2 => {
+                        let data = b"hello";
+                        let n = data.len().min(buf.len());
+                        buf[..n].copy_from_slice(&data[..n]);
+                        Ok(n)
+                    }
+                    _ => Ok(0),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let mut sink = native::Sink { out: &mut out, cap: 64 };
+        native::save_body(Flaky(0), Some(5), &mut sink, &|e| Failure::from(e.to_string())).unwrap();
+        assert_eq!(out, b"hello");
+    }
+
+    /// Cancel is looked at before each chunk: a run stopped before the first writes nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn download_into_stops_when_cancelled() {
+        struct Stopped;
+        impl rustgis_data::progress::Probe for Stopped {
+            fn cancelled(&self) -> bool {
+                true
+            }
+            fn begin(&self, _: u64) {}
+            fn advance(&self, _: u64) {}
+        }
+        let _turn = turn();
+        let url = serve_bytes(vec![answer_of(b"abc")]);
+        let installed = rustgis_data::progress::install(Some(std::sync::Arc::new(Stopped)));
+        let (writes, _, answer) = saved(&url, 100);
+        drop(installed);
+        assert!(answer.is_err_and(|e| e.contains(CANCELLED_READ)));
+        assert!(writes.is_empty(), "{writes:?}");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

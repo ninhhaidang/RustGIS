@@ -1923,6 +1923,19 @@ pub fn write_atomic_with<T, E: From<std::io::Error>>(
     atomic_write_at(path, write)
 }
 
+/// [`write_atomic_with`], opening the temporary file owner-only (`0600`) on Unix even for a new
+/// destination, without calling `chmod`. A new destination keeps that owner-only mode when
+/// installed (a replaced file keeps its existing mode); on Windows it inherits the folder's access
+/// rules.
+pub fn write_atomic_private_with<T, E: From<std::io::Error>>(
+    path: &Path,
+    write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    crate::open_guard::check(path)?;
+    let path = link_target(path)?;
+    atomic_write_at_with(path, StagePrivacy::Always, write)
+}
+
 /// Opens an app-managed file used only to lock on, read and write, creating it empty when
 /// `create` is set: never through a symbolic link (on Unix the open itself refuses one, so none
 /// can be swapped in between a check and the open) and only a regular file; elsewhere a link or
@@ -2081,13 +2094,32 @@ fn unreserve(path: Option<std::path::PathBuf>, folder: Option<std::path::PathBuf
     }
 }
 
+/// When [`open_staged_with`] opens a temporary file with owner-only (`0600`) mode on Unix.
+#[derive(Clone, Copy)]
+enum StagePrivacy {
+    /// Use the process umask at open time.
+    Default,
+    /// Owner-only (`0600`) while replacing an existing file; [`StagedWrite::commit`] restores its mode.
+    ReplaceOnly,
+    /// Owner-only (`0600`) at open time for new files as well as replacements, with no `chmod` on new files.
+    Always,
+}
+
 /// Stages and installs a write, retaining the old file on error or cancellation.
 fn atomic_write_at<T, E: From<std::io::Error>>(
     path: std::path::PathBuf,
     write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::result::Result<T, E>,
 ) -> std::result::Result<T, E> {
     // Owner-only while written: [`StagedWrite::commit`] gives it the destination's mode.
-    let (staged, mut out) = open_staged_with(path, 8 << 10, true)?;
+    atomic_write_at_with(path, StagePrivacy::ReplaceOnly, write)
+}
+
+fn atomic_write_at_with<T, E: From<std::io::Error>>(
+    path: std::path::PathBuf,
+    privacy: StagePrivacy,
+    write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    let (staged, mut out) = open_staged_mode(path, 8 << 10, privacy)?;
     let value = write(&mut out)?;
     sync_staged(out)?;
     staged.commit()?;
@@ -2108,17 +2140,26 @@ fn stage_at<T, E: From<std::io::Error>>(
 }
 
 fn open_staged(path: std::path::PathBuf, buffer: usize) -> std::io::Result<(StagedWrite, std::io::BufWriter<std::fs::File>)> {
-    open_staged_with(path, buffer, false)
+    open_staged_mode(path, buffer, StagePrivacy::Default)
 }
 
 /// [`open_staged`]; `private` (for a write installed only by [`StagedWrite::commit`] or after
 /// [`StagedWrite::take_destination_mode`], which give it the destination's mode) makes a file
 /// replacing another owner-only (0600) while it is written, as a long write leaves time for the
 /// destination's mode to be narrowed meanwhile.
+#[cfg(not(target_arch = "wasm32"))]
 fn open_staged_with(
     path: std::path::PathBuf,
     buffer: usize,
     private: bool,
+) -> std::io::Result<(StagedWrite, std::io::BufWriter<std::fs::File>)> {
+    open_staged_mode(path, buffer, if private { StagePrivacy::ReplaceOnly } else { StagePrivacy::Default })
+}
+
+fn open_staged_mode(
+    path: std::path::PathBuf,
+    buffer: usize,
+    privacy: StagePrivacy,
 ) -> std::io::Result<(StagedWrite, std::io::BufWriter<std::fs::File>)> {
     #[cfg(unix)]
     let destination_permissions = destination_permissions(&path)?;
@@ -2126,9 +2167,13 @@ fn open_staged_with(
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(not(unix))]
-    let _ = private;
+    let _ = privacy;
     #[cfg(unix)]
-    let private = private && destination_permissions.is_some();
+    let private = match privacy {
+        StagePrivacy::Default => false,
+        StagePrivacy::ReplaceOnly => destination_permissions.is_some(),
+        StagePrivacy::Always => true,
+    };
     #[cfg(unix)]
     if private {
         use std::os::unix::fs::OpenOptionsExt;
@@ -10497,6 +10542,23 @@ mod tests {
         })
         .unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_private_opens_new_files_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fresh.tif");
+        write_atomic_private_with(&path, |out| {
+            let staged = std::fs::read_dir(dir.path())?.flatten().next().map(|e| e.path());
+            let staged = staged.ok_or_else(|| std::io::Error::other("no staged file"))?;
+            assert_eq!(std::fs::metadata(staged)?.permissions().mode() & 0o777, 0o600, "owner-only at creation");
+            out.write_all(b"secret")
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"secret");
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
