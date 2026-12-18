@@ -1382,11 +1382,11 @@ fn add_field(s: &mut Session, p: &Json) -> CmdResult {
         "boolean" | "bool" => FieldType::Boolean,
         "date" => FieldType::Date,
         "datetime" | "date-time" | "timestamp" => FieldType::DateTime,
-        other => return Err(format!("unknown field type '{other}'")),
+        other => return Err(rustgis_data::error::ErrorCode::InvalidParameter.message(format!("unknown field type '{other}'"))),
     };
     let ds = data_mut(s, t)?;
     if ds.field_index(name).is_some() {
-        return Err(format!("a field named '{name}' already exists"));
+        return Err(rustgis_data::error::ErrorCode::InvalidParameter.message(format!("a field named '{name}' already exists")));
     }
     ds.fields.push(Field::new(name, ty));
     rustgis_data::progress::begin(ds.features.len());
@@ -1420,7 +1420,10 @@ fn convert_field(s: &mut Session, p: &Json) -> CmdResult {
     let ty = match ps(p, "type").ok_or("type is required")?.to_ascii_lowercase().as_str() {
         "date" => FieldType::Date,
         "datetime" | "date-time" | "timestamp" => FieldType::DateTime,
-        other => return Err(format!("'{other}' isn't a type a field converts to: date or datetime")),
+        other => {
+            return Err(rustgis_data::error::ErrorCode::InvalidParameter
+                .message(format!("'{other}' isn't a type a field converts to: date or datetime")));
+        }
     };
     let format = match p.get("format") {
         None => "iso",
@@ -4323,7 +4326,7 @@ mod tests {
         assert_eq!(v("'a' || 'b'"), Value::Text("ab".into()));
         // What the earlier calculator couldn't do.
         assert_eq!(v("round(area * 2) || ' ' || upper(name)"), Value::Text("211 PARIS".into()));
-        assert!(Calculation::parse("nosuch * 2", &ds).is_err_and(|e| e == "no field named 'nosuch'"));
+        assert!(Calculation::parse("nosuch * 2", &ds).is_err_and(|e| e == "[error.field-not-found] no field named 'nosuch'"));
         // A number too large to represent is refused by both.
         assert!(Calculation::parse("1e999", &ds).is_err_and(|e| e.contains("too large")), "1e999");
         // A field named like a literal is still the field.

@@ -85,7 +85,7 @@ pub fn commands() -> Vec<C> {
         C::new("layer.rename", "Rename", "Layers", |s, p| {
             let n = s_req(p, "name")?.trim().to_string();
             if n.is_empty() {
-                return Err("name is required".into());
+                return Err(rustgis_data::error::ErrorCode::MissingParameter.message("name is required"));
             }
             // Refused rather than cut, so the name a script or the Rename… dialog gives is never
             // changed without a word (#1817).
@@ -3685,7 +3685,11 @@ fn read_shapefile_with(path: &str, name: &str, crs: Option<rustgis_data::raster:
         let mut read = rustgis_data::io::read_shapefile_with_encoding(Path::new(path), name, crs, encoding).map_err(|e| {
             if crs.is_some() {
                 // Keep the CRS reader's own diagnostics; typed I/O failures also name the path.
-                if matches!(&e, rustgis_data::DataError::Io(_)) { e.with_context(path) } else { e.to_string() }
+                if matches!(&e, rustgis_data::DataError::Io(_) | rustgis_data::DataError::NoReader(_)) {
+                    e.with_context(path)
+                } else {
+                    e.to_string()
+                }
             } else {
                 whole_read_error(path, e)
             }

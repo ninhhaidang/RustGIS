@@ -54,9 +54,12 @@ fn grammar_failures_keep_plain_detail_and_specific_primary() {
         assert_eq!(parse_with_diagnostics(input, &data).unwrap_err(), expected);
         assert_eq!(parse_fields_with_diagnostics(input, &data).unwrap_err(), expected);
     }
-    for input in ["nope", "unknown(1)", "1e999", "area()", "pop + 'x'"] {
+    for input in ["unknown(1)", "1e999", "area()", "pop + 'x'"] {
         assert_eq!(parse_with_diagnostics(input, &data).map(|_| ()), parse(input, &data).map(|_| ()));
     }
+    // A field the layer doesn't have is said with its code where codes are given.
+    assert_eq!(parse("nope", &data).unwrap_err(), "no field named 'nope'");
+    assert_eq!(parse_with_diagnostics("nope", &data).unwrap_err(), "[error.field-not-found] no field named 'nope'");
     for input in ["pop > 1", "(pop)", "pop IN (1, 2)", "CASE WHEN pop > 1 THEN 2 ELSE 3 END"] {
         assert!(parse_with_diagnostics(input, &data).is_ok(), "{input}");
     }
@@ -79,7 +82,7 @@ fn malformed_number_literals_keep_plain_detail_and_specific_primary() {
     for input in ["pop > .5", "pop > 1.", "pop > 1.2e+3", "pop > 9007199254740993"] {
         assert!(parse_with_diagnostics(input, &data).is_ok(), "{input}");
     }
-    for input in ["9223372036854775809", "9007199254740993.0", "2.99999999999999999", "1e999", "absent_field"] {
+    for input in ["9223372036854775809", "9007199254740993.0", "2.99999999999999999", "1e999"] {
         let plain = parse(input, &data).unwrap_err();
         assert_eq!(crate::error::ErrorCode::from_message(&plain), None);
         assert_eq!(parse_with_diagnostics(input, &data).unwrap_err(), plain);

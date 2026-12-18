@@ -251,8 +251,10 @@ impl ToolPin {
     }
     /// Resolves once, pairing plugin schema with its exact manifest owner before inputs are read.
     pub(super) fn resolve(name: &str) -> Result<Self, String> {
-        let resolved = rustgis_analysis::resolve_published(name)
-            .ok_or_else(|| format!("no tool '{name}' is published; locate or reload external tools from the native app first"))?;
+        let resolved = rustgis_analysis::resolve_published(name).ok_or_else(|| {
+            rustgis_data::error::ErrorCode::UnknownTool
+                .message(format!("no tool '{name}' is published; locate or reload external tools from the native app first"))
+        })?;
         let plugin = if resolved.source() == Some(rustgis_plugins::tools::SOURCE) {
             let (id, _) = rustgis_plugins::split_id(resolved.spec().id).ok_or("invalid plugin tool id")?;
             Some(PluginPin(rustgis_plugins::get(id).filter(|p| p.enabled).ok_or("the plugin is disabled or no longer loaded")?))
@@ -733,13 +735,19 @@ impl<'a> Builder<'a> {
         match id {
             "gp.bufferPoint" => n.fixed_tool = Some(ToolPin::resolve("buffer")?),
             "gp.run" => {
-                let tool = params.get("tool").and_then(Value::as_str).ok_or("tool is required")?;
+                let tool = params
+                    .get("tool")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| rustgis_data::error::ErrorCode::MissingParameter.message("tool is required"))?;
                 n.children.push(self.tool(tool, params.get("params").unwrap_or(&Value::Null))?);
             }
             // The batch's items aren't expanded here: it declares Files and Automation, and adds
             // what its tool reaches beyond a built-in's (a plugin's code, an unreviewed runner).
             "gp.batch" => {
-                let tool = params.get("tool").and_then(Value::as_str).ok_or("tool is required")?;
+                let tool = params
+                    .get("tool")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| rustgis_data::error::ErrorCode::MissingParameter.message("tool is required"))?;
                 n.effects = n.effects.union(batch_tool_effects(tool)?);
             }
             "gp.spatialJoin" => n.children.push(self.tool("spatialJoin", params)?),

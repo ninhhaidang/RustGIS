@@ -241,7 +241,13 @@ fn names_super_journal(journal: &std::ffi::OsStr) -> bool {
 
 pub(crate) fn open_db(path: &Path) -> Result<Connection> {
     crate::open_guard::check_sqlite(path)?;
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(err)?;
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|e| {
+        // SQLite says only that it couldn't open the file: one that isn't there is said as such.
+        match std::fs::metadata(path) {
+            Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => DataError::Io(missing),
+            _ => err(e),
+        }
+    })?;
     crate::provenance::sqlite(path);
     // A cap on SQLite's page cache, so a huge database can't take all the memory; and the file is
     // hostile: nothing it defines (views, triggers, generated columns) may call functions, and

@@ -662,7 +662,11 @@ fn read_features_computed_areas_are_sorted_without_editing() {
         assert!(error.contains("bad") && error.contains(reason), "{error}");
         assert_eq!(
             rustgis_engine::data::error::ErrorCode::from_message(&error),
-            matches!(expression, "area(" | "name = 'broken").then_some(rustgis_engine::data::error::ErrorCode::InvalidExpression),
+            match expression {
+                "area(" | "name = 'broken" => Some(rustgis_engine::data::error::ErrorCode::InvalidExpression),
+                "missing_field" => Some(rustgis_engine::data::error::ErrorCode::FieldNotFound),
+                _ => None,
+            },
             "{error}"
         );
     }
@@ -1591,7 +1595,12 @@ fn mcp_failures_say_their_code_layer_and_outcome() {
     assert_eq!(r["isError"], true);
     assert_eq!(
         r["structuredContent"],
-        json!({"message": r["content"][0]["text"], "subject": {"kind": "layer", "id": id}, "outcome": "unchanged"})
+        json!({
+            "message": r["content"][0]["text"],
+            "code": "error.missing-parameter",
+            "subject": {"kind": "layer", "id": id},
+            "outcome": "unchanged"
+        })
     );
     let r = call("run_command", json!({"command": "layer.rename", "params": {"layer": "Nowhere", "name": "x"}}));
     assert_eq!(r["structuredContent"]["code"], "error.layer-not-found");

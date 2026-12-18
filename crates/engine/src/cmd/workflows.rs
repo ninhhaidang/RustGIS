@@ -1833,7 +1833,7 @@ fn new_model(s: &mut Session, p: &Value) -> CmdResult {
     if graph.is_none() {
         for st in &steps {
             if super::gp::tool_id(&st.tool).is_none() {
-                return Err(format!("unknown tool '{}'", st.tool));
+                return Err(rustgis_data::error::ErrorCode::UnknownTool.message(format!("unknown tool '{}'", st.tool)));
             }
         }
     }

@@ -801,7 +801,10 @@ fn empty_layers_tables_and_unknown_layers() {
     let table = Layer { ds: Dataset::new("input", GeometryType::None, vec![]), selected: vec![] };
     let e = rustgis_analysis::run("repairGeometry", &table, &json!({"input": "input"})).unwrap_err();
     assert_eq!(e, "Repair Geometry needs a layer with geometry: 'input' is a table");
-    assert_eq!(rustgis_analysis::run("repairGeometry", &table, &json!({"input": "nope"})).unwrap_err(), "no layer named 'nope'");
+    assert_eq!(
+        rustgis_analysis::run("repairGeometry", &table, &json!({"input": "nope"})).unwrap_err(),
+        "[error.layer-not-found] no layer named 'nope'"
+    );
 }
 
 /// The distance from `c` to the segment `a`–`b`.

@@ -1222,7 +1222,10 @@ fn square_to(s: &Session, p: &Value) -> Result<Option<Option<SquareTo>>, String>
     };
     let name = to.get("layer").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty());
     let name = name.ok_or("to is {\"layer\": a line or polygon layer's name, \"within\"?: points}")?;
-    let layer = s.map().layer_by_name(name).ok_or_else(|| format!("no layer named '{name}'"))?;
+    let layer = s
+        .map()
+        .layer_by_name(name)
+        .ok_or_else(|| rustgis_data::error::ErrorCode::LayerNotFound.message(format!("no layer named '{name}'")))?;
     if !layer.has_geometry(GeometryType::Polyline) && !layer.has_geometry(GeometryType::Polygon) {
         return Err(format!("'{name}' has no lines or polygons to be square to"));
     }
@@ -1247,7 +1250,10 @@ fn label_guide(s: &Session, p: &Value, labelled: &Layer) -> Result<Option<Option
     }
     let name = g.get("layer").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty());
     let name = name.ok_or("guide is {\"layer\": a line layer's name, \"field\"?: a field both layers have}")?;
-    let layer = s.map().layer_by_name(name).ok_or_else(|| format!("no layer named '{name}'"))?;
+    let layer = s
+        .map()
+        .layer_by_name(name)
+        .ok_or_else(|| rustgis_data::error::ErrorCode::LayerNotFound.message(format!("no layer named '{name}'")))?;
     if !layer.has_geometry(GeometryType::Polyline) {
         return Err(format!("'{name}' has no lines to guide labels along"));
     }

@@ -2760,6 +2760,8 @@ impl Session {
             rustgis_data::error::ErrorCode::EditingDisabled.message(detail)
         } else if why == cmd::pg::NOT_CONNECTED {
             rustgis_data::error::ErrorCode::DatabaseNotConnected.message(detail)
+        } else if why == cmd::NOTHING_SELECTED {
+            rustgis_data::error::ErrorCode::NothingSelected.message(detail)
         } else {
             detail
         }

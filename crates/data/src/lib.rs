@@ -124,6 +124,10 @@ pub enum DataError {
     MissingGeoreferencing(String),
     #[error("unsupported file type: {0}")]
     Unsupported(String),
+    /// A file no reader takes, by its name or its first bytes: its extension, or what to add
+    /// instead (a Shapefile's part on its own).
+    #[error("unsupported file type: {0}")]
+    NoReader(String),
     /// A Zarr slice none of whose chunks is there (the array named): a step never written,
     /// which Zarr reads as its fill value, told apart from a slice that can't be read.
     #[error("{0}: none of the slice's chunks could be read")]
@@ -143,6 +147,7 @@ impl DataError {
             Self::Io(error) => error::ErrorCode::of_io(error),
             Self::Login(_) => Some(error::ErrorCode::SourceAccessDenied),
             Self::MissingGeoreferencing(_) => Some(error::ErrorCode::MissingGeoreferencing),
+            Self::NoReader(_) => Some(error::ErrorCode::UnsupportedFormat),
             _ => None,
         }
     }
@@ -223,6 +228,7 @@ impl DataError {
             DataError::Login(m) => DataError::Login(without_secret(m, secret)),
             DataError::MissingGeoreferencing(m) => DataError::MissingGeoreferencing(without_secret(m, secret)),
             DataError::Unsupported(m) => DataError::Unsupported(without_secret(m, secret)),
+            DataError::NoReader(m) => DataError::NoReader(without_secret(m, secret)),
             DataError::NoChunks(m) => DataError::NoChunks(without_secret(m, secret)),
             DataError::Io(e) if io_mentions(&e, secret) => {
                 DataError::Io(std::io::Error::new(e.kind(), without_secret(e.to_string(), secret)))

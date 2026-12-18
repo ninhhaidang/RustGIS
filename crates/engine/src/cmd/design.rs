@@ -1883,7 +1883,7 @@ fn selection_layer(s: &Session) -> Result<u32, String> {
     let ls: Vec<u32> = s.map().layers.iter().filter(|l| !l.selection.is_empty()).map(|l| l.id).collect();
     match ls.as_slice() {
         [id] => Ok(*id),
-        [] => Err("nothing is selected".into()),
+        [] => Err(rustgis_data::error::ErrorCode::NothingSelected.message(super::NOTHING_SELECTED)),
         _ => Err("select features in one layer only".into()),
     }
 }
@@ -1937,7 +1937,7 @@ fn merge(s: &mut Session, _: &Json) -> CmdResult {
         }
         l.dataset.edit_from_lonlat(merged, &held)?
     };
-    let keep = sel.first().copied().ok_or("nothing selected")?;
+    let keep = sel.first().copied().ok_or_else(|| rustgis_data::error::ErrorCode::NothingSelected.message(super::NOTHING_SELECTED))?;
     let mut changes = Vec::new();
     for r in sel.iter().skip(1).rev() {
         if let Some(before) = l.dataset.features.remove_row(*r) {

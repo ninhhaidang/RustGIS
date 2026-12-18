@@ -510,7 +510,7 @@ fn unusable_input_is_an_error() {
     let e = rustgis_analysis::run("checkGeometry", &table, &json!({"input": "input"})).unwrap_err();
     assert_eq!(e, "Check Geometry needs a layer with geometry: 'input' is a table");
     let e = rustgis_analysis::run("checkGeometry", &table, &json!({"input": "nope"})).unwrap_err();
-    assert_eq!(e, "no layer named 'nope'");
+    assert_eq!(e, "[error.layer-not-found] no layer named 'nope'");
     assert!(rustgis_analysis::run("checkGeometry", &table, &json!({})).is_err());
 }
 

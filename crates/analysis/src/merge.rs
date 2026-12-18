@@ -6,8 +6,12 @@ use std::collections::TryReserveError;
 
 pub(crate) fn run(inputs: &dyn Inputs, params: &Json) -> Result<ToolResult, String> {
     let names = crate::layer_list(params.get("inputs").unwrap_or(&Json::Null))?;
-    let layers =
-        names.iter().map(|name| inputs.dataset(name).ok_or_else(|| format!("no layer named '{name}'"))).collect::<Result<Vec<_>, _>>()?;
+    let layers = names
+        .iter()
+        .map(|name| {
+            inputs.dataset(name).ok_or_else(|| rustgis_data::error::ErrorCode::LayerNotFound.message(format!("no layer named '{name}'")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let first = layers.first().ok_or("Merge needs at least one vector layer")?;
     if first.geometry_type == GeometryType::None || layers.iter().any(|ds| ds.geometry_type != first.geometry_type) {
         return Err("Merge needs vector layers of the same geometry type".into());

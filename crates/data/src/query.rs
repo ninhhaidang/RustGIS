@@ -732,20 +732,26 @@ fn lex_first(s: &str, tolerant: bool, most: usize) -> Result<Lexed, String> {
 }
 
 enum ParseFailure {
-    Syntax { detail: String, summary: &'static str },
+    Syntax {
+        detail: String,
+        summary: &'static str,
+    },
+    /// A field the layer doesn't have.
+    NoField(String),
     Other(String),
 }
 
 impl ParseFailure {
     fn plain(self) -> String {
         match self {
-            Self::Syntax { detail, .. } | Self::Other(detail) => detail,
+            Self::Syntax { detail, .. } | Self::NoField(detail) | Self::Other(detail) => detail,
         }
     }
 
     fn diagnostic(self) -> String {
         match self {
             Self::Syntax { detail, summary } => crate::error::ErrorCode::InvalidExpression.message(format!("{summary}\n\n{detail}")),
+            Self::NoField(detail) => crate::error::ErrorCode::FieldNotFound.message(detail),
             Self::Other(detail) => detail,
         }
     }
@@ -1493,7 +1499,7 @@ impl Parser<'_> {
         match self.ds.field_index(name) {
             Some(i) => Ok(Expr::Field(i)),
             None if self.probing() => Ok(Expr::Lit(Value::Null)),
-            None => Err(format!("no field named '{name}'").into()),
+            None => Err(ParseFailure::NoField(format!("no field named '{name}'"))),
         }
     }
     /// `m` in units of `size`, on a layer of the kind it measures.

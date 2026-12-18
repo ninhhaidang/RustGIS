@@ -774,7 +774,9 @@ fn subreport(s: &mut Session, p: &Value) -> CmdResult {
     let r = relationships(s).find(|r| r.name.eq_ignore_ascii_case(rel)).ok_or_else(|| format!("no relationship '{rel}'"))?;
     let other = opposite(r, &layer).ok_or_else(|| format!("the relationship '{}' doesn't involve '{layer}'", r.name))?.to_string();
     let name = r.name.clone();
-    let ds = &find_layer(s, &other).ok_or_else(|| format!("no layer named '{other}'"))?.dataset;
+    let ds = &find_layer(s, &other)
+        .ok_or_else(|| rustgis_data::error::ErrorCode::LayerNotFound.message(format!("no layer named '{other}'")))?
+        .dataset;
     let given = p.get("fields").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
     if given.len() > MAX_ITEMS {
         return Err(format!("fields has {} entries: a subreport lists at most {MAX_ITEMS}", given.len()));

@@ -702,7 +702,12 @@ fn params_for(spec: &ToolSpec, params: &Value, built_in: bool) -> Result<Value, 
             p.insert(ps.name.to_string(), v);
         }
         if ps.required && p.get(ps.name).is_none_or(|v| v.is_null() || v.as_str() == Some("")) {
-            return Err(format!("{}: '{}' is required{}", spec.name, ps.label, unread(spec, params)));
+            return Err(rustgis_data::error::ErrorCode::MissingParameter.message(format!(
+                "{}: '{}' is required{}",
+                spec.name,
+                ps.label,
+                unread(spec, params)
+            )));
         }
         // The built-in tools' choices are the whole list. An external tool's (GeoLibre's, a
         // plugin's) can be looser, such as GeoLibre's comma-separated lists of options: its own
@@ -712,13 +717,15 @@ fn params_for(spec: &ToolSpec, params: &Value, built_in: bool) -> Result<Value, 
             && built_in
             && let Some(v) = p.get_mut(ps.name)
         {
-            *v = choice(spec, ps, choices, v).map_err(|e| format!("{e}{}", unread(spec, params)))?;
+            *v = choice(spec, ps, choices, v)
+                .map_err(|e| rustgis_data::error::ErrorCode::InvalidParameter.message(format!("{e}{}", unread(spec, params))))?;
         }
         if ps.kind == ParamKind::Bool
             && built_in
             && let Some(v) = p.get_mut(ps.name)
         {
-            *v = boolean(spec, ps, v).map_err(|e| format!("{e}{}", unread(spec, params)))?;
+            *v = boolean(spec, ps, v)
+                .map_err(|e| rustgis_data::error::ErrorCode::InvalidParameter.message(format!("{e}{}", unread(spec, params))))?;
         }
     }
     Ok(Value::Object(p))
@@ -838,7 +845,7 @@ pub fn layer_list(value: &Value) -> Result<Vec<&str>, String> {
 
 /// Runs a tool with JSON parameters, filling defaults and checking required ones.
 pub fn run(id: &str, inputs: &dyn Inputs, params: &Value) -> Result<ToolResult, String> {
-    let spec = tool(id).ok_or_else(|| format!("no tool '{id}'"))?;
+    let spec = tool(id).ok_or_else(|| rustgis_data::error::ErrorCode::UnknownTool.message(format!("no tool '{id}'")))?;
     let p = resolve_params(spec, params)?;
     // A bug in a tool must not take the app down.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

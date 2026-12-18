@@ -85,7 +85,7 @@ pub fn commands() -> Vec<C> {
             let id = s.layer_id(p)?;
             let l = s.map().layer(id).ok_or("no layer")?;
             if l.selection.is_empty() {
-                return Err("nothing is selected in this layer".into());
+                return Err(rustgis_data::error::ErrorCode::NothingSelected.message("nothing is selected in this layer"));
             }
             let mut ds = rustgis_data::Dataset::new(format!("{} selection", l.name), l.geometry_type(), l.dataset.fields.clone());
             // Its coordinates as they are, held in the layer's system, which it exports in.

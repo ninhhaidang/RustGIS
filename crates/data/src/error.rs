@@ -189,6 +189,21 @@ error_codes! {
         "A supplied command parameter has an unsupported type, value or size.",
         "Correct the parameter named in the diagnostic using the accepted type, range or choices in the command description.",
     ),
+    UnsupportedFormat => (
+        "error.unsupported-format",
+        "RustGIS has no reader for this kind of file.",
+        "Check that the file is in one of the formats listed in Data formats and that its extension says which. For a companion file (such as .shx, .prj, .cpg or .mid), add it together with its primary file; otherwise convert the file to a supported format, such as GeoPackage, and add it again.",
+    ),
+    UnknownTool => (
+        "error.unknown-tool",
+        "No published geoprocessing tool has this name or identifier.",
+        "Check the tool's name in the Geoprocessing pane or with rustgis-cli tools. A tool from an external suite or a plugin is listed only once its suite is located or its plugin loaded.",
+    ),
+    NothingSelected => (
+        "error.nothing-selected",
+        "The operation works on the selected features or rows, and none are selected.",
+        "Select the features or rows to work on, for example with Select by Attributes or by clicking them on the map, then run it again.",
+    ),
 }
 
 // Typed errors without a classified cause can contain arbitrary file or layer names.

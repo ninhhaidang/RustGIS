@@ -340,7 +340,7 @@ mod tests {
             assert_eq!(count(bad, &ds, &never), Some(Answer::Invalid(said.clone())), "{bad:?}");
             assert_eq!(now(bad, &ds), Answer::Invalid(said), "{bad:?} at once");
         }
-        assert_eq!(now("nope = 1", &ds), Answer::Invalid("no field named 'nope'".to_string()));
+        assert_eq!(now("nope = 1", &ds), Answer::Invalid("[error.field-not-found] no field named 'nope'".to_string()));
     }
 
     /// A stop that is set leaves no answer, even for a clause that doesn't read: nothing of a

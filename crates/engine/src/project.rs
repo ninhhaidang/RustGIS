@@ -2878,7 +2878,7 @@ fn read_file_and_handle(
     read: impl FnOnce(std::io::Take<&std::fs::File>, &mut Vec<u8>, u64) -> std::io::Result<usize>,
 ) -> Result<(Vec<u8>, std::fs::File, std::fs::Metadata), String> {
     use std::io::Read;
-    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let meta = std::fs::metadata(path).map_err(|e| rustgis_data::DataError::from(e).with_context(path.display()))?;
     if !meta.is_file() {
         return Err(format!("{} isn't a file", path.display()));
     }
@@ -2889,15 +2889,16 @@ fn read_file_and_handle(
         return Err(too_large());
     }
     let mut bytes = Vec::new();
-    let file = rustgis_data::provenance::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let meta = file.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+    let file = rustgis_data::provenance::open(path).map_err(|e| rustgis_data::DataError::from(e).with_context(path.display()))?;
+    let meta = file.metadata().map_err(|e| rustgis_data::DataError::from(e).with_context(path.display()))?;
     if !meta.is_file() {
         return Err(format!("{} isn't a file", path.display()));
     }
     if meta.len() > max {
         return Err(too_large());
     }
-    read((&file).take(max.saturating_add(1)), &mut bytes, meta.len()).map_err(|e| format!("{}: {e}", path.display()))?;
+    read((&file).take(max.saturating_add(1)), &mut bytes, meta.len())
+        .map_err(|e| rustgis_data::DataError::from(e).with_context(path.display()))?;
     if bytes.len() as u64 > max {
         return Err(too_large());
     }

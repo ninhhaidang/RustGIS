@@ -1054,7 +1054,7 @@ impl OpenPlace {
         let is_field = super::field::is_field_package(&path.to_string_lossy());
         let is_package = is_field || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("rgispkg"));
         let origin = if is_package { path.canonicalize() } else { std::path::absolute(path) }
-            .map_err(|error| format!("{}: {error}", path.display()))?;
+            .map_err(|error| rustgis_data::DataError::from(error).with_context(path.display()))?;
         Ok(Self { is_field, is_package, origin })
     }
 }
@@ -1158,16 +1158,18 @@ fn open_key(path: &std::path::Path) -> String {
 fn open_ahead(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
     // Refused here, before the queue cancels an open under way for it: a path it would refuse
     // as it lands, or no file it can read.
-    let path = super::ps(p, "path").map(PathBuf::from).ok_or("path is required")?;
+    let path = super::ps(p, "path")
+        .map(PathBuf::from)
+        .ok_or_else(|| rustgis_data::error::ErrorCode::MissingParameter.message("path is required"))?;
     let place = OpenPlace::of(&path)?;
     // A regular file, by its metadata, before it is opened: opening a named pipe would wait for a
     // writer on the window's thread. Then opened, so one it can't read is refused before it replaces
     // an open asked for earlier. Opening a regular file on a local disk doesn't wait; on a network
     // mount that doesn't answer it can, as asking for its metadata already can.
-    if !std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?.is_file() {
+    if !std::fs::metadata(&path).map_err(|e| rustgis_data::DataError::from(e).with_context(path.display()))?.is_file() {
         return Err(format!("{}: not a file", path.display()));
     }
-    std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::File::open(&path).map_err(|e| rustgis_data::DataError::from(e).with_context(path.display()))?;
     let key = open_key(&path);
     let read = OpenRead::new(s, p, path, &place);
     Ok(Some(super::reads::ahead("Open Project", key, move || read.read())).into())
@@ -1188,7 +1190,8 @@ fn open_ahead(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Resul
 /// A package is one read, and a field package's unpacking one write of each file it holds (its
 /// tile archives, up to its limit), with no Cancel between them.
 fn open(s: &mut Session, p: &Value) -> CmdResult {
-    let path = PathBuf::from(super::ps(p, "path").ok_or("path is required")?);
+    let path =
+        PathBuf::from(super::ps(p, "path").ok_or_else(|| rustgis_data::error::ErrorCode::MissingParameter.message("path is required"))?);
     let place = OpenPlace::of(&path)?;
     let read = match super::reads::take::<Result<Opened, String>>(s, &open_key(&path)) {
         Some(read) => read,
@@ -1336,7 +1339,11 @@ pub fn recovery_base_in(text: &str, package: bool, dir: Option<&std::path::Path>
 /// never goes over a data file, a package or any other kind of file, including when the
 /// project was opened from a file with another extension.
 fn write_work(s: &Session, p: &Value, rename: bool) -> Result<super::exports::Work, String> {
-    let path = if rename { PathBuf::from(ps(p, "path").ok_or("path is required")?) } else { save_path(s, p)? };
+    let path = if rename {
+        PathBuf::from(ps(p, "path").ok_or_else(|| rustgis_data::error::ErrorCode::MissingParameter.message("path is required"))?)
+    } else {
+        save_path(s, p)?
+    };
     let path = project_path(path)?;
     let destination = std::path::absolute(&path).map_err(|error| super::exports::io_error(&error, path.display()))?;
     let construction_notes = s.construction_output_notes()?;
@@ -1521,7 +1528,8 @@ fn save(s: &mut Session, p: &Value) -> CmdResult {
 
 /// Saves with the destination's name ([`write_work`]).
 fn save_as(s: &mut Session, p: &Value) -> CmdResult {
-    let path = PathBuf::from(super::ps(p, "path").ok_or("path is required")?);
+    let path =
+        PathBuf::from(super::ps(p, "path").ok_or_else(|| rustgis_data::error::ErrorCode::MissingParameter.message("path is required"))?);
     if s.downloads_files() {
         return download(s, "project.saveAs", path, true);
     }
@@ -2025,7 +2033,7 @@ fn save_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inpu
 /// Save As requires its explicit path; there is no stored-path fallback.
 fn save_as_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
     let mut inputs = super::items::project_inputs(input, p)?;
-    let path = ps(p, "path").ok_or("path is required")?;
+    let path = ps(p, "path").ok_or_else(|| rustgis_data::error::ErrorCode::MissingParameter.message("path is required"))?;
     inputs.state = json!({ "path": path });
     saved_place(input, &mut inputs, PathBuf::from(path));
     Ok(inputs)

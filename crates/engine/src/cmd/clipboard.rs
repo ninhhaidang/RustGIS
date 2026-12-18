@@ -65,7 +65,7 @@ fn source(s: &Session) -> Option<u32> {
 }
 
 fn copy(s: &mut Session) -> CmdResult {
-    let id = source(s).ok_or("nothing is selected")?;
+    let id = source(s).ok_or_else(|| rustgis_data::error::ErrorCode::NothingSelected.message(super::NOTHING_SELECTED))?;
     let l = s.map().layer(id).ok_or("no such layer")?;
     let mut data = Dataset::new(l.name.clone(), l.geometry_type(), l.dataset.fields.clone());
     // The clipboard holds them as the layer does, in its system; its GeoJSON is in
@@ -103,7 +103,7 @@ fn copy(s: &mut Session) -> CmdResult {
 }
 
 fn cut(s: &mut Session, _: &Value) -> CmdResult {
-    let id = source(s).ok_or("nothing is selected")?;
+    let id = source(s).ok_or_else(|| rustgis_data::error::ErrorCode::NothingSelected.message(super::NOTHING_SELECTED))?;
     let out = copy(s)?;
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     let copied = std::mem::take(&mut l.selection);
