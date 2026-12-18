@@ -2367,9 +2367,7 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
         Some(_) => Vec::new(),
         None => interface_legend(
             &l.renderer,
-            l.shown_legend(scale)
-                .or_else(|| (!l.in_scale_range(scale)).then(|| l.with_size_legend(l.renderer.legend_for(&l.dataset, &l.visible_rows()))))
-                .unwrap_or_default(),
+            l.shown_legend(scale).or_else(|| (!l.in_scale_range(scale)).then(|| l.query_legend())).unwrap_or_default(),
         ),
     };
     let has_legend = match &raster_legend {

@@ -21,6 +21,7 @@ pub mod graticule;
 pub mod ground;
 pub mod label_by;
 pub mod layout;
+mod legend_classes;
 pub mod lod;
 pub mod look;
 pub mod merge;
@@ -465,6 +466,10 @@ pub struct Layer {
     /// Geometry families in the current rows, invalidated by copy-on-write edits and window reads.
     #[serde(skip)]
     geometry_kinds: geometry_kinds::Cache,
+    /// The Unique Values classes its legend last found among its kept rows, kept until anything
+    /// they were found from changes, so a legend shown on every frame doesn't walk every row.
+    #[serde(skip)]
+    legend_classes: legend_classes::Cache,
     /// Bumped whenever geometry changes so caches rebuild.
     #[serde(default)]
     pub geometry_rev: u64,
@@ -631,6 +636,7 @@ impl Layer {
             drawn: _,
             view_memory: _,
             geometry_kinds: _,
+            legend_classes: _,
             geometry_rev: _,
             levels_unread: _,
             stroke_reads: _,
@@ -939,6 +945,7 @@ impl Layer {
             stroke_reads: StrokeReads::default(),
             view_memory: Default::default(),
             geometry_kinds: Default::default(),
+            legend_classes: Default::default(),
         }
     }
 
@@ -2597,6 +2604,7 @@ impl Layer {
         src.hold_read_notes();
         self.dataset.features = Vec::new().into();
         self.selection = Vec::new();
+        self.legend_classes = Default::default();
         self.touch_geometry();
     }
 
@@ -2664,6 +2672,7 @@ impl Layer {
         std::mem::swap(&mut self.drawn, &mut live.drawn);
         std::mem::swap(&mut self.view_memory, &mut live.view_memory);
         std::mem::swap(&mut self.geometry_kinds, &mut live.geometry_kinds);
+        std::mem::swap(&mut self.legend_classes, &mut live.legend_classes);
         // `live` holds this layer's source and rows now, emptied as an Undo step's layer: rows and
         // a window the restored layer held (an earlier step's, which couldn't take the rows then)
         // go too.
@@ -2785,7 +2794,7 @@ impl Layer {
     /// The legend rows of the classes `rows` (one entry per row, [`Layer::drawn_rows_on`]) hold at
     /// 1:`scale`, classed on the page `env`; `None` when they hold none.
     pub fn legend_of_rows(&self, scale: f64, env: &rustgis_data::query::Env, rows: &[bool]) -> Option<Vec<symbology::LegendEntry>> {
-        rows.contains(&true).then(|| self.with_size_legend(self.renderer.legend_with(&self.dataset, rows, env.at_scale(Some(scale)))))
+        rows.contains(&true).then(|| self.with_size_legend(self.classes_legend(rows, &env.at_scale(Some(scale)))))
     }
 
     /// Legend classes present in the drawn rows, using the page for filtering and classing.
@@ -2809,9 +2818,27 @@ impl Layer {
         let timed = self.time.as_ref().is_some_and(|t| t.window.is_some());
         if !query && !timed && self.display_filters.is_empty() && ground.is_none_or(|g| self.on_ground_whole(g)) {
             return (!self.dataset.features.is_empty())
-                .then(|| self.with_size_legend(self.renderer.legend_with(&self.dataset, &[], env.at_scale(Some(scale)))));
+                .then(|| self.with_size_legend(self.classes_legend(&[], &env.at_scale(Some(scale)))));
         }
         self.legend_of_rows(scale, env, &self.drawn_rows_on(scale, env, ground))
+    }
+
+    /// The legend rows of the features its definition query keeps, whatever the scale: what the
+    /// Layers pane lists for a layer out of its scale range, so it still shows its symbology.
+    pub fn query_legend(&self) -> Vec<symbology::LegendEntry> {
+        let rows = self.query_rows(&self.dataset);
+        self.with_size_legend(self.classes_legend(rows.as_deref().unwrap_or(&[]), &rustgis_data::query::Env::default()))
+    }
+
+    /// [`Renderer::legend_with`] of the rows `kept` keeps (one entry a row; none: every row), with
+    /// the classes they hold kept until anything they were found from changes (the rows, their
+    /// fields, the renderer's classes, `kept` or `env`), so a legend drawn on every frame walks
+    /// the rows once a change.
+    fn classes_legend(&self, kept: &[bool], env: &rustgis_data::query::Env) -> Vec<symbology::LegendEntry> {
+        if !matches!(self.renderer, Renderer::Unique { .. }) || self.renderer.too_many_to_class(self.dataset.features.len()) {
+            self.legend_classes.clear();
+        }
+        self.renderer.legend_of_used(&self.dataset, || self.legend_classes.used(&self.renderer, &self.dataset, kept, env))
     }
 
     /// [`Layer::shown_legend_with`] for a legend that counts features (#3237): its rows at 1:`scale`
@@ -6222,6 +6249,7 @@ impl Layer {
             drawn: _,
             view_memory: _,
             geometry_kinds: _,
+            legend_classes: _,
             geometry_rev: _,
             levels_unread: _,
             stroke_reads: _,
@@ -8976,6 +9004,97 @@ mod tests {
         l.min_scale = None;
         l.dataset.features.truncate_rows(0);
         assert_eq!(labels(l, 1e6), None);
+    }
+
+    /// The Layers pane asks for each legend on every frame (U5, #4678): the rows are walked for a
+    /// Unique Values legend's classes once after each change to what they are found from (a value,
+    /// the rows, the classes, the fields, the definition query, the scale an expression reads), not
+    /// on each frame, and the legend shown is the one worked out without keeping anything.
+    #[test]
+    fn a_legend_walks_the_rows_once_a_change() {
+        let mut m = Map::new("Map");
+        m.add_dataset(points());
+        let l = &mut m.layers[0];
+        let s = |c| Symbol::default_for(GeometryType::Point, c);
+        l.renderer = Renderer::Unique {
+            field: "n".into(),
+            classes: vec![("1".into(), s(0)), ("2".into(), s(1)), ("9".into(), s(2))],
+            other: s(3),
+            ramp: Ramp::Ember,
+            class_labels: Default::default(),
+            other_label: None,
+            class_strokes: Default::default(),
+            other_strokes: Vec::new(),
+            class_fills: Default::default(),
+            other_fills: Vec::new(),
+            expression: None,
+            keep_order: false,
+            off: Default::default(),
+            other_off: false,
+        };
+        let walks = || legend_classes::WALKS.with(|w| w.get());
+        let mut before: Vec<String> = Vec::new();
+        // Two frames after a change: one walk between them, the legend as worked out afresh, and
+        // not the one before the change.
+        let mut frames = |l: &Layer, scale: f64, what: &str| {
+            let at = walks();
+            let shown = |l: &Layer| l.shown_legend(scale).unwrap_or_default().into_iter().map(|e| e.label).collect::<Vec<_>>();
+            let first = shown(l);
+            assert_eq!(shown(l), first, "{what}: the same on the next frame");
+            assert_eq!(walks() - at, 1, "{what}: one walk over the rows");
+            let env = rustgis_data::query::Env::default().at_scale(Some(scale));
+            let fresh = l.renderer.used_classes(&l.dataset, &l.drawn_rows(scale), env.clone());
+            let afresh =
+                l.with_size_legend(l.renderer.legend_of_used(&l.dataset, || fresh)).into_iter().map(|e| e.label).collect::<Vec<_>>();
+            assert_eq!(first, afresh, "{what}: as worked out afresh");
+            assert_ne!(first, before, "{what}: changed");
+            before = first;
+        };
+        frames(l, 1e6, "first");
+        assert_eq!(l.dataset.features.set_value(1, 0, Value::Int(9)), Some(Value::Int(2)));
+        frames(l, 1e6, "a value set");
+        l.dataset.push(Some(Geometry::Point(Coord::new(5.0, 5.0))), vec![Value::Int(5)]);
+        frames(l, 1e6, "a row added");
+        if let Renderer::Unique { classes, .. } = &mut l.renderer {
+            classes.push(("5".into(), s(4)));
+        }
+        frames(l, 1e6, "a class added");
+        l.dataset.fields[0].name = "renamed".into();
+        frames(l, 1e6, "the field renamed");
+        l.dataset.fields[0].name = "n".into();
+        frames(l, 1e6, "the field named back");
+        l.definition_query = Some("n = 1".into());
+        frames(l, 1e6, "a definition query");
+        l.definition_query = None;
+        if let Renderer::Unique { expression, .. } = &mut l.renderer {
+            *expression = Some("CASE WHEN @map_scale < 10000 THEN '1' ELSE '2' END".into());
+        }
+        frames(l, 1e6, "classed by an expression");
+        frames(l, 1e3, "the scale it reads");
+
+        // Cloned copies share the cache; Layers pane and layout callers with different masks
+        // coexist without evicting each other; query_legend reuses the cache; leaving Unique clears it.
+        if let Renderer::Unique { expression, .. } = &mut l.renderer {
+            *expression = None;
+        }
+        let at = walks();
+        let pane = l.shown_legend(1e6).unwrap_or_default();
+        let copy = l.clone();
+        assert_eq!(copy.shown_legend(1e6).unwrap_or_default(), pane, "clone shares cache");
+        assert_eq!(copy.query_legend(), pane, "query_legend without query reuses full-row entry");
+        assert_eq!(walks() - at, 1, "one walk shared by shown_legend, clone, and query_legend");
+
+        let subset = vec![true, false, false, false];
+        let env = rustgis_data::query::Env::default();
+        let layout_a = l.legend_of_rows(1e6, &env, &subset).unwrap_or_default();
+        assert_eq!(walks() - at, 2, "layout subset walks once");
+        assert_eq!(l.shown_legend(1e6).unwrap_or_default(), pane, "pane entry survives layout entry");
+        assert_eq!(l.legend_of_rows(1e6, &env, &subset).unwrap_or_default(), layout_a, "layout entry survives pane entry");
+        assert_eq!(walks() - at, 2, "alternating pane and layout callers do not thrash");
+
+        l.renderer = Renderer::Single(s(0));
+        let _ = l.shown_legend(1e6);
+        assert_eq!(l.legend_classes.entry_count(), 0, "leaving Unique clears retained masks");
     }
 
     /// A Web Mercator map fits an extent reaching past its 85°, clamped, but not one wholly past

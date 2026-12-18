@@ -1200,6 +1200,14 @@ impl ClassMethod {
     }
 }
 
+/// Which of Unique Values' classes some kept row has, in the order of its classes, and whether
+/// some kept row has none of them ([`Renderer::used_classes`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct UsedClasses {
+    pub(crate) classes: Vec<bool>,
+    pub(crate) other: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Renderer {
     Single(Symbol),
@@ -2286,6 +2294,14 @@ impl Renderer {
 
     /// Classes present among the kept rows at the drawing scale and page.
     pub fn legend_with(&self, ds: &Dataset, rows: &[bool], env: rustgis_data::query::Env) -> Vec<LegendEntry> {
+        self.legend_of_used(ds, || self.used_classes(ds, rows, env))
+    }
+
+    /// [`Renderer::legend_with`], with `used` giving the classes the kept rows hold
+    /// ([`Renderer::used_classes`]), asked only of Unique Values that can class every row: a
+    /// [`crate::Layer`] gives the ones it kept from its last legend, as long as nothing they were
+    /// found from has changed.
+    pub(crate) fn legend_of_used(&self, ds: &Dataset, used: impl FnOnce() -> UsedClasses) -> Vec<LegendEntry> {
         let Renderer::Unique { classes, other, class_labels, other_label, other_fills, other_strokes, class_strokes, class_fills, .. } =
             self
         else {
@@ -2297,20 +2313,7 @@ impl Renderer {
             all.retain(|e| visible || !e.fallback);
             return all;
         }
-        let mut used = vec![false; classes.len()];
-        let mut other_used = false;
-        // Distinct classes still unseen: once every class and "other" are in, the rest can't add any.
-        let mut unseen = classes.iter().map(|(k, _)| k.as_str()).collect::<std::collections::HashSet<_>>().len() + 1;
-        self.visit_unique(ds, rows, env, |class| {
-            let seen = match class.and_then(|i| used.get_mut(i)) {
-                Some(u) => std::mem::replace(u, true),
-                None => std::mem::replace(&mut other_used, true),
-            };
-            if !seen {
-                unseen -= 1;
-            }
-            unseen > 0
-        });
+        let UsedClasses { classes: used, other: other_used } = used();
         let mut v: Vec<LegendEntry> = self
             .class_order()
             .into_iter()
@@ -2351,6 +2354,28 @@ impl Renderer {
         let fills = polygon && other_fills.iter().any(|f| f.draws(other.fill));
         let sized = ds.geometry_type != GeometryType::Point || other.size > 0.0;
         other.draws(ds.geometry_type) || (sized && (strokes || fills))
+    }
+
+    /// Which of Unique Values' classes the kept `rows` hold, and whether one matches none of them:
+    /// one walk over the rows, which stops once every class and `<all other values>` are seen.
+    /// Nothing for the other renderers.
+    pub(crate) fn used_classes(&self, ds: &Dataset, rows: &[bool], env: rustgis_data::query::Env) -> UsedClasses {
+        let Renderer::Unique { classes, .. } = self else { return UsedClasses::default() };
+        let mut used = vec![false; classes.len()];
+        let mut other_used = false;
+        // Distinct classes still unseen: once every class and "other" are in, the rest can't add any.
+        let mut unseen = classes.iter().map(|(k, _)| k.as_str()).collect::<std::collections::HashSet<_>>().len() + 1;
+        self.visit_unique(ds, rows, env, |class| {
+            let seen = match class.and_then(|i| used.get_mut(i)) {
+                Some(u) => std::mem::replace(u, true),
+                None => std::mem::replace(&mut other_used, true),
+            };
+            if !seen {
+                unseen -= 1;
+            }
+            unseen > 0
+        });
+        UsedClasses { classes: used, other: other_used }
     }
 
     /// Gives `visit` the class of each kept row of Unique Values, as an index into `classes`
