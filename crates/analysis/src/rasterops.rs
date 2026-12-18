@@ -395,6 +395,33 @@ fn terrain_counted_on(
                 }
                 return;
             };
+            // Three rows without a no-data or non-finite cell, over a known cell size: no cell
+            // needs its neighbours checked, so the interior is a straight pass over the rows. The
+            // rows are looked at here, on the thread that makes the row, so Cancel is looked at
+            // between rows as for any other. The arithmetic is the general path's below, cell for
+            // cell.
+            if let Some(cell) = row_cell
+                && [top, mid, bottom].iter().all(|s| s.iter().all(|v| r.is_valid(*v)))
+                && w >= 3
+            {
+                let (sx, sy) = (r.transform.pixel_width.signum(), -r.transform.pixel_height.signum());
+                let (dx, dy) = (8.0 * cell.0, 8.0 * cell.1);
+                if let Some(first) = line.first_mut() {
+                    *first = edge(0);
+                }
+                if let Some(last) = line.last_mut() {
+                    *last = edge(w - 1);
+                }
+                let inner = line.get_mut(1..w - 1).unwrap_or_default();
+                for (o, ((t, m), bw)) in inner.iter_mut().zip(top.windows(3).zip(mid.windows(3)).zip(bottom.windows(3))) {
+                    let ([a, b0, c], [d, _, f0], [g, hh, i]) = (t, m, bw) else { continue };
+                    let [a, b0, c, d, f0, g, hh, i] = [a, b0, c, d, f0, g, hh, i].map(|v| f64::from(*v) * zf);
+                    let x = ((c + 2.0 * f0 + i) - (a + 2.0 * d + g)) / dx * sx;
+                    let y = ((a + 2.0 * b0 + c) - (g + 2.0 * hh + i)) / dy * sy;
+                    *o = value(Some(f(x, y)));
+                }
+                return;
+            }
             for (col, o) in line.iter_mut().enumerate() {
                 *o = if col == 0 || col + 1 == w {
                     edge(col)
@@ -5476,6 +5503,66 @@ mod tests {
         assert_eq!((out.data_type.as_str(), out.nodata), ("UInt8", Some(0.0)));
         assert_eq!((out.value(0, 0, 0), out.value(0, 2, 2), out.bands[0].data[12]), (Some(1.0), None, 0.0));
         assert_eq!(out.bands[0].stats.count, 24);
+    }
+
+    /// Rows without a no-data or NaN cell are made in a straight pass over the three rows around
+    /// them; any other row goes cell by cell, checking each neighbour. Both give the same cells:
+    /// the same terrain with a no-data cell at the end of every row (so every row goes cell by
+    /// cell) and with that cell valid (so every row goes straight) agrees, bit for bit, wherever a
+    /// cell's neighbours don't reach that column.
+    #[test]
+    fn terrain_over_clean_rows_equals_terrain_cell_by_cell() {
+        let (w, h) = (37usize, 29usize);
+        let height =
+            |col: usize, row: usize| 100.0 + 40.0 * (col as f32 / 5.0).sin() + 25.0 * (row as f32 / 3.0).cos() + (col * row % 7) as f32;
+        let make = |hole: bool, crs: Crs, gt: GeoTransform| {
+            let mut cells: Vec<f32> = (0..w * h).map(|i| height(i % w, i / w)).collect();
+            if hole {
+                (0..h).for_each(|row| cells[row * w + w - 1] = -9999.0);
+            }
+            Raster::new("dem", w as u32, h as u32, vec![cells], gt, crs, Some(-9999.0), ColorHint::Gray, "Float32")
+                .unwrap_or_else(|e| panic!("{e}"))
+        };
+        let projected = GeoTransform { origin_x: 500_000.0, origin_y: 5_000_000.0, pixel_width: 30.0, pixel_height: -30.0 };
+        let degrees = GeoTransform { origin_x: 8.0, origin_y: 47.0, pixel_width: 0.0003, pixel_height: -0.0002 };
+        // A north-up grid, one whose rows run south to north, one whose columns run east to west, and
+        // one in degrees.
+        let flipped = GeoTransform { pixel_height: 30.0, origin_y: 4_999_000.0, ..projected };
+        let mirrored = GeoTransform { pixel_width: -30.0, origin_x: 501_000.0, ..projected };
+        // A Mercator grid measured on the ground has a cell size for each row.
+        let web = GeoTransform { origin_x: 0.0, origin_y: 8_399_737.0, pixel_width: 30_000.0, pixel_height: -30_000.0 };
+        let planar = TerrainMethod::Planar;
+        for (label, crs, gt, method) in [
+            ("projected", Crs::from_epsg(32632).unwrap(), projected, planar),
+            ("flipped", Crs::from_epsg(32632).unwrap(), flipped, planar),
+            ("mirrored", Crs::from_epsg(32632).unwrap(), mirrored, planar),
+            ("degrees", Crs::LonLat, degrees, planar),
+            ("mercator on the ground", Crs::WebMercator, web, TerrainMethod::Ground),
+        ] {
+            let (straight, by_cell) = (make(false, crs, gt), make(true, crs, gt));
+            let functions = [
+                ("slope", TerrainFunction::Slope),
+                ("slope percent", TerrainFunction::SlopePercent),
+                ("aspect", TerrainFunction::Aspect),
+                ("hillshade", TerrainFunction::Hillshade { azimuth: 315.0, altitude: 45.0 }),
+            ];
+            for (name, function) in functions {
+                let run =
+                    |r: &Raster| terrain_reported(r, 0, 1.3, None, None, method, function).map(|(pixels, _, _)| pixels).unwrap_or_default();
+                let (a, b) = (run(&straight), run(&by_cell));
+                assert_eq!((a.len(), b.len()), (w * h, w * h), "{label} {name}");
+                let mut compared = 0;
+                for row in 1..h - 1 {
+                    // Columns 1 to w - 3: a cell there has no neighbour in the last column.
+                    for col in 1..w - 2 {
+                        let i = row * w + col;
+                        assert_eq!(a[i].to_bits(), b[i].to_bits(), "{label} {name} at column {col}, row {row}: {} against {}", a[i], b[i]);
+                        compared += usize::from(a[i] != NODATA);
+                    }
+                }
+                assert_eq!(compared, (h - 2) * (w - 3), "{label} {name}: every cell compared has a value");
+            }
+        }
     }
 
     #[test]
