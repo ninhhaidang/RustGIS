@@ -132,8 +132,9 @@ a photo to a feature already on the map, pick it in **Edit** mode and tap **Add 
 ### Snapping
 
 **Snap** turns the map's snapping on and off (its settings are the computer's: **Edit ›
-Snapping**). With it on, the cross snaps to a vertex, a line's end or an edge within reach,
-marked with a green ring, when adding and editing alike.
+Snapping**). With it on, the cross snaps to a vertex, a line's end, an edge, a midpoint, a crossing
+of two edges, or a circle's center or quadrant point (a polygon's centroid too, when you turn it on)
+within reach, marked with a green ring, when adding and editing alike.
 
 ## Editing features
 

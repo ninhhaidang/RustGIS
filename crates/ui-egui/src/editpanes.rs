@@ -271,7 +271,16 @@ pub fn editing(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         if ui.checkbox(&mut on, tl!("On")).changed() {
             run(app, "edit.snapping", json!({"on": on}));
         }
-        for (label, key, v) in [("Vertex", "vertex", sn.vertex), ("Edge", "edge", sn.edge), ("End", "end", sn.end)] {
+        for (label, key, v) in [
+            ("Vertex", "vertex", sn.vertex),
+            ("Edge", "edge", sn.edge),
+            ("End", "end", sn.end),
+            ("Midpoint", "midpoint", sn.midpoint),
+            ("Intersection", "intersection", sn.intersection),
+            ("Circle Center", "center", sn.center),
+            ("Quadrant", "quadrant", sn.quadrant),
+            ("Centroid", "geometricCenter", sn.geometric_center),
+        ] {
             let mut x = v;
             if ui.checkbox(&mut x, tl!(label)).changed() {
                 run(app, "edit.snapping", json!({"on": sn.enabled, key: x}));

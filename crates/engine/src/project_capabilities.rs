@@ -530,6 +530,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("graticule-mgrs", command_draws_mgrs_graticule),
     ("graticule-on-top", command_puts_graticule_on_top),
     ("graticule-color", command_colors_graticule),
+    ("snapping-modes", command_sets_snapping_modes),
     ("layout-element-ink", command_uses_element_ink),
     ("layout-element-wrap", command_uses_element_wrap),
     ("layout-text-block", command_uses_text_block),
@@ -1288,6 +1289,16 @@ fn command_colors_graticule(id: &str, params: &Value) -> bool {
     match id {
         "map.graticule" => params.get("color").is_some(),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_colors_graticule)),
+        _ => false,
+    }
+}
+
+/// A saved `edit.snapping` that sets a target beyond vertex, edge and end (#4876): an older reader
+/// ignores the key, and without `on` it toggles snapping, so any value needs it.
+fn command_sets_snapping_modes(id: &str, params: &Value) -> bool {
+    match id {
+        "edit.snapping" => ["midpoint", "intersection", "center", "quadrant", "geometricCenter"].iter().any(|k| params.get(k).is_some()),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_snapping_modes)),
         _ => false,
     }
 }
@@ -3422,6 +3433,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     ) = (false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false);
     let (mut polygon, mut svg, mut raster_mask, mut class_order, mut shared, mut credit) = (false, false, false, false, false, false);
     let mut scaled = false;
+    let mut snap_modes = false;
     let mut classes_off = false;
     let mut fill_levels = false;
     let mut arrows = false;
@@ -3495,6 +3507,8 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         // Nor the graticule drawn over the layers or in a color of its own: it would save them away.
         on_top |= map.graticule_on_top;
         grid_color |= map.graticule_color.is_some();
+        // A snapping target saved other than as it starts (#4876), which an older reader would save away.
+        snap_modes |= map.editing.snapping.modes_changed();
         if let Some(t) = &map.view.terrain {
             block |= t.block.is_some();
             // A round block (#2318), which an older reader would draw and save as a box; one cut
@@ -3624,6 +3638,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (mgrs, "graticule-mgrs"),
         (on_top, "graticule-on-top"),
         (grid_color, "graticule-color"),
+        (snap_modes, "snapping-modes"),
         (shared, "raster-shared-files"),
         (ascii_crs, "ascii-grid-crs"),
         (tiff_crs, "geotiff-crs"),
@@ -4779,6 +4794,32 @@ mod tests {
         assert!(!command_scales_tiles("map.setTiles", &json!({"index": 0, "scaled": null})));
     }
 
+    /// Snapping targets saved other than as they start (#4876) are required by name, so an older
+    /// reader that would save them away refuses the project; a project with them as they start,
+    /// and one with only the older switches, tolerance or on/off changed, requires nothing.
+    #[test]
+    fn snapping_modes_are_required_only_when_changed() {
+        let saved = |change: &dyn Fn(&mut rustgis_map::design::Snapping)| {
+            let mut project = Project::default();
+            change(&mut project.maps[0].editing.snapping);
+            serde_json::to_value(&project).unwrap()
+        };
+        assert!(saved(&|_| {}).get("requires").is_none());
+        let older = saved(&|s| {
+            s.enabled = true;
+            s.tolerance_px = 25.0;
+            (s.vertex, s.edge, s.end) = (false, false, false);
+        });
+        assert!(older.get("requires").is_none(), "{older}");
+        let changes: [&dyn Fn(&mut rustgis_map::design::Snapping); 5] =
+            [&|s| s.midpoint = false, &|s| s.intersection = false, &|s| s.center = false, &|s| s.quadrant = false, &|s| {
+                s.geometric_center = true
+            }];
+        for change in changes {
+            assert_eq!(saved(&change)["requires"], json!(["snapping-modes"]));
+        }
+    }
+
     /// A saved MGRS graticule drawn on top in a color of its own (#1042 piece 8) reads back as it
     /// was, and saving names all three again; a map without them names none.
     #[test]
@@ -5262,6 +5303,7 @@ mod tests {
             (&["graticule-mgrs"], "map.graticule", json!({"type": "mgrs"})),
             (&["graticule-on-top"], "map.graticule", json!({"onTop": true})),
             (&["graticule-color"], "map.graticule", json!({"color": "#000000"})),
+            (&["snapping-modes"], "edit.snapping", json!({"on": true, "midpoint": false})),
             (&["layout-element-ink"], "layout.import", json!({"text": ink_layout})),
             (&["layout-element-wrap"], "layout.addElement", json!({"kind": "text", "wrap": true})),
             (&["layout-text-block"], "layout.update", json!({"element": 1, "lineSpacing": 1.5})),

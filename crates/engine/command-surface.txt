@@ -115,7 +115,7 @@ edit.setGeometry layer? row geometry
 edit.setValue layer? table? row field value classStyle?
 edit.settings showVertices?
 edit.snap lon lat
-edit.snapping on? tolerancePx? vertex? edge? end?
+edit.snapping on? tolerancePx? vertex? edge? end? midpoint? intersection? center? quadrant? geometricCenter?
 edit.split lon lat
 edit.status
 edit.template layer? name defaults? description? remove?

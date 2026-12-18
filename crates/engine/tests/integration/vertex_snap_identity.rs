@@ -20,7 +20,8 @@ fn fixture(g: Geometry) -> (Session, u32) {
     data.features = vec![Feature { id: 1, geometry: Some(g), attrs: vec![] }].into();
     let id = s.map_mut().add_dataset(data);
     s.map_mut().camera.res = 1.0;
-    s.map_mut().editing.snapping = Snapping { enabled: true, tolerance_px: 2.0, vertex: false, edge: true, end: false };
+    s.map_mut().editing.snapping =
+        Snapping { enabled: true, tolerance_px: 2.0, vertex: false, edge: true, end: false, ..Snapping::default() }.without_derived();
     (s, id)
 }
 
@@ -217,7 +218,8 @@ fn a_snapped_vertex_is_the_stored_place_exactly() {
             s.map_mut().projection = Projection::from_code(code).unwrap();
         }
         s.map_mut().camera.res = 1e-3;
-        s.map_mut().editing.snapping = Snapping { enabled: true, tolerance_px: 50.0, vertex: true, edge: true, end: true };
+        s.map_mut().editing.snapping =
+            Snapping { enabled: true, tolerance_px: 50.0, vertex: true, edge: true, end: true, ..Snapping::default() }.without_derived();
         let near = Coord::new(target.x + 1e-8, target.y - 1e-8);
         let (at, kind) = snap_except(&mut s, near, None).expect("snaps");
         assert_eq!(kind, "end", "{projection:?}");
@@ -241,7 +243,8 @@ fn a_vertex_past_the_antimeridian_is_snapped_to_as_stored() {
             s.map_mut().projection = Projection::from_code(code).unwrap();
         }
         s.map_mut().camera.res = 1e-3;
-        s.map_mut().editing.snapping = Snapping { enabled: true, tolerance_px: 50.0, vertex: true, edge: true, end: true };
+        s.map_mut().editing.snapping =
+            Snapping { enabled: true, tolerance_px: 50.0, vertex: true, edge: true, end: true, ..Snapping::default() }.without_derived();
         let hits: Vec<_> =
             [past.x, past.x - 360.0].into_iter().filter_map(|x| snap_except(&mut s, Coord::new(x + 1e-8, past.y), None)).collect();
         assert!(!hits.is_empty(), "{projection:?} {past:?}");
@@ -258,7 +261,8 @@ fn a_vertex_past_the_antimeridian_is_snapped_to_as_stored() {
 fn a_place_one_turn_away_is_another_vertex() {
     let (mut s, _) = fixture(Geometry::MultiPoint(vec![Coord::new(360.0, 0.0), Coord::new(0.0, 0.0)]));
     s.map_mut().camera.res = 1e-3;
-    s.map_mut().editing.snapping = Snapping { enabled: true, tolerance_px: 50.0, vertex: true, edge: true, end: true };
+    s.map_mut().editing.snapping =
+        Snapping { enabled: true, tolerance_px: 50.0, vertex: true, edge: true, end: true, ..Snapping::default() }.without_derived();
     let (at, kind) = snap_except(&mut s, Coord::new(1e-8, 1e-8), None).expect("snaps");
     assert_eq!((at, kind), (Coord::new(0.0, 0.0), "vertex"));
 }

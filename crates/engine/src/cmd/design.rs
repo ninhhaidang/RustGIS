@@ -20,6 +20,7 @@ use crate::{CmdResult, CommandSpec as C, OnACopy, Session};
 mod shared_vertex;
 mod sketch;
 pub use sketch::{MAX_LINE, trace_between};
+mod snap_derived;
 mod snap_vertex;
 
 /// One edited feature: its state before (none for an insert) and its row after (none for a
@@ -764,14 +765,29 @@ pub fn commands() -> Vec<C> {
             if let Some(t) = f(p, "tolerancePx") {
                 sn.tolerance_px = t.clamp(1.0, 100.0);
             }
-            for (k, slot) in [("vertex", &mut sn.vertex), ("edge", &mut sn.edge), ("end", &mut sn.end)] {
+            for (k, slot) in [
+                ("vertex", &mut sn.vertex),
+                ("edge", &mut sn.edge),
+                ("end", &mut sn.end),
+                ("midpoint", &mut sn.midpoint),
+                ("intersection", &mut sn.intersection),
+                ("center", &mut sn.center),
+                ("quadrant", &mut sn.quadrant),
+                ("geometricCenter", &mut sn.geometric_center),
+            ] {
                 if let Some(v) = b(p, k) {
                     *slot = v;
                 }
             }
-            Ok(json!({"enabled": sn.enabled, "tolerancePx": sn.tolerance_px, "vertex": sn.vertex, "edge": sn.edge, "end": sn.end}))
+            Ok(json!({
+                "enabled": sn.enabled, "tolerancePx": sn.tolerance_px, "vertex": sn.vertex, "edge": sn.edge, "end": sn.end,
+                "midpoint": sn.midpoint, "intersection": sn.intersection, "center": sn.center, "quadrant": sn.quadrant,
+                "geometricCenter": sn.geometric_center,
+            }))
         }).roles(&[]).effects(crate::policy::Effects::NONE)
-        .params(r#"{"on"?: bool, "tolerancePx"?: number, "vertex"?: bool, "edge"?: bool, "end"?: bool}"#),
+        .params(
+            r#"{"on"?: bool, "tolerancePx"?: number, "vertex"?: bool, "edge"?: bool, "end"?: bool, "midpoint"?: bool, "intersection"?: bool, "center"?: bool, "quadrant"?: bool, "geometricCenter"?: bool}"#,
+        ),
         C::new("edit.snap", "Snap Point", "Edit › Snapping", snap).roles(&[]).effects(crate::policy::Effects::NONE).view().params(r#"{"lon", "lat"}"#),
         // Modify features.
         C::new("edit.move", "Move", "Edit › Features › Modify", |s, p| {
@@ -2910,7 +2926,9 @@ fn template(s: &mut Session, p: &Json) -> CmdResult {
     Ok(answer)
 }
 
-/// The nearest vertex, line end or edge of a visible feature layer within the snapping tolerance.
+/// The nearest snap target of a visible feature layer within the snapping tolerance: a vertex, line
+/// end, edge midpoint, crossing of two edges, circle center or quadrant point, polygon centroid or,
+/// failing those, a place on an edge. `kind` says which.
 fn snap(s: &mut Session, p: &Json) -> CmdResult {
     let c = Coord::new(f(p, "lon").ok_or("lon is required")?, f(p, "lat").ok_or("lat is required")?);
     Ok(match snap_at(s, c) {
@@ -2923,8 +2941,11 @@ fn snap(s: &mut Session, p: &Json) -> CmdResult {
 /// drawing the snap marker without running a command (projected shapes are cached on the way).
 ///
 /// Point features and MultiPoint members are vertex targets only, never edges or line ends.
-/// Vertices and line ends take priority over edges. Equal distances keep the original layer,
-/// row and member order.
+/// The nearest of the points (every kind but an edge) wins, whatever its kind, and any of them beats
+/// an edge. Equal distances go to the first found: within each path the kinds come in the order end,
+/// vertex, midpoint, followed for polygons by circle center, quadrant, centroid; between features
+/// the original layer, row and member order decides; and crossings, found once every feature has
+/// been looked at, come last.
 pub fn snap_at(s: &mut Session, c: Coord) -> Option<(Coord, &'static str)> {
     snap_except(s, c, None)
 }
@@ -2963,7 +2984,8 @@ fn snap_excluding(
     let tol = sn.tolerance_px * s.map().camera.res;
     let scale = s.scale();
     let (flat, key) = (s.map().flat(), s.map().projection.code());
-    // Vertices and ends win over edges whenever one is within the tolerance.
+    // Points (vertices, ends and the places worked out from shapes) win over edges whenever one is
+    // within the tolerance, the nearest first.
     // Each with the feature (layer id, row) it is of.
     type Best = Option<(f64, Coord, &'static str, (u32, usize))>;
     let (mut best_point, mut best_edge): (Best, Best) = (None, None);
@@ -2974,6 +2996,8 @@ fn snap_excluding(
             *slot = Some((d2, at, kind, of.get()));
         }
     };
+    // The edges within reach, to find where two cross once every layer has been looked at.
+    let mut reach = snap_derived::Reach::new(m, tol);
     let held = s.map().held_by_group(scale);
     for l in s.map_mut().layers.iter_mut().filter(|l| l.visible && !l.is_raster() && !l.graphics) {
         if !l.in_scale_range(scale) || held.contains(&l.id) {
@@ -2985,14 +3009,21 @@ fn snap_excluding(
         for (row, g) in l.projected_cache().iter().enumerate() {
             let Some(g) = g.as_ref().filter(|_| skip != Some((id, row))) else { continue };
             // Its box as kept with the projected shape: a snap asks on every pointer move.
-            if !boxes.get(row).copied().unwrap_or_else(|| g.extent()).padded(0.0, tol).contains(m) {
+            // A circle's quadrant points can lie slightly outside its vertices' box.
+            let box_ = boxes.get(row).copied().unwrap_or_else(|| g.extent());
+            let pad = if sn.quadrant && matches!(g, Geometry::Polygon(_)) {
+                tol + snap_derived::quadrant_reach(box_.width(), box_.height())
+            } else {
+                tol
+            };
+            if !box_.padded(0.0, pad).contains(m) {
                 continue;
             }
             of.set((id, row));
             if let Some((_, _, v)) = vertex.filter(|(layer, source_row, _)| *layer == id && *source_row == row) {
                 // In longitude/latitude, from the layer's own coordinates, as the map projects it.
                 if let Some(source) = l.dataset.features.geometry(row).and_then(|g| l.dataset.geometry_to_lonlat(g).ok()) {
-                    snap_vertex::consider(&source, v, &flat, sn, m, &mut consider);
+                    snap_vertex::consider(&source, v, &flat, sn, m, &mut reach, &mut consider);
                 }
                 continue;
             }
@@ -3022,23 +3053,58 @@ fn snap_excluding(
                         consider((v.x - m.x).powi(2) + (v.y - m.y).powi(2), *v, "vertex");
                     }
                 }
-                if sn.edge {
+                if sn.edge || sn.midpoint || sn.intersection {
                     for w in path.windows(2) {
                         let (Some(a), Some(b2)) = (w.first(), w.get(1)) else { continue };
-                        let (dx, dy) = (b2.x - a.x, b2.y - a.y);
-                        let len2 = dx * dx + dy * dy;
-                        let t = if len2 > 0.0 { (((m.x - a.x) * dx + (m.y - a.y) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
-                        let q = Coord::new(a.x + t * dx, a.y + t * dy);
-                        consider((q.x - m.x).powi(2) + (q.y - m.y).powi(2), q, "edge");
+                        if sn.edge {
+                            let (dx, dy) = (b2.x - a.x, b2.y - a.y);
+                            let len2 = dx * dx + dy * dy;
+                            let t = if len2 > 0.0 { (((m.x - a.x) * dx + (m.y - a.y) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                            let q = Coord::new(a.x + t * dx, a.y + t * dy);
+                            consider((q.x - m.x).powi(2) + (q.y - m.y).powi(2), q, "edge");
+                        }
+                        if sn.midpoint {
+                            let q = snap_derived::middle(*a, *b2);
+                            consider(snap_derived::d2(q, m), q, "midpoint");
+                        }
+                        if sn.intersection {
+                            reach.add(*a, *b2);
+                        }
+                    }
+                }
+            }
+            // The center and quadrant points of a ring that is a circle on the map, and a polygon's
+            // centroid, each part by itself.
+            if let Geometry::Polygon(polys) = g {
+                for rings in polys {
+                    if sn.center || sn.quadrant {
+                        for (center, radius) in rings.iter().filter_map(|ring| snap_derived::circle(ring)) {
+                            if sn.center {
+                                consider(snap_derived::d2(center, m), center, "center");
+                            }
+                            if sn.quadrant {
+                                for q in snap_derived::quadrants(center, radius) {
+                                    consider(snap_derived::d2(q, m), q, "quadrant");
+                                }
+                            }
+                        }
+                    }
+                    if sn.geometric_center
+                        && let Some(q) = snap_derived::centroid(rings)
+                    {
+                        consider(snap_derived::d2(q, m), q, "geometricCenter");
                     }
                 }
             }
         }
     }
+    // Where two edges of the layers looked at cross; the vertex and end of a shared point come first.
+    reach.crossings(|at| consider(snap_derived::d2(at, m), at, "intersection"));
     // A vertex or a line end is the feature's own place, exactly as it reads in longitude/latitude,
     // not the map's place for it brought back (a hair off it): an edit snapped to it lands on it,
-    // and is written as it is stored.
+    // and is written as it is stored. The places worked out from shapes are not stored anywhere.
     if let Some((_, at, kind, (id, row))) = best_point
+        && matches!(kind, "vertex" | "end")
         && let Some(own) = stored_place(s, id, row, at)
     {
         return Some((own, kind));

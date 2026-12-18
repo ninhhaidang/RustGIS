@@ -158,7 +158,9 @@ fn snapping_finds_what_a_search_of_every_shape_finds() {
         let ia = s.map_mut().add_dataset(dataset("A", a));
         let ib = s.map_mut().add_dataset(dataset("B", b));
         s.map_mut().camera.res = 1.0;
-        s.map_mut().editing.snapping = Snapping { enabled: true, tolerance_px: TOLERANCE, vertex: true, edge: true, end: true };
+        s.map_mut().editing.snapping =
+            Snapping { enabled: true, tolerance_px: TOLERANCE, vertex: true, edge: true, end: true, ..Snapping::default() }
+                .without_derived();
         check_fixed(&mut s)?;
         check(&mut s, &places, None)?;
         // The fixed line is never the one left out.

@@ -166,7 +166,9 @@ pub struct Relationship {
     pub destination_key: String,
 }
 
-/// Where sketches snap to.
+/// Where sketches snap to. Of the targets beyond vertex, edge and line end, a project saves a switch
+/// only when it differs from its default (all on but the centroid), so older projects open and save
+/// as they were.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapping {
     pub enabled: bool,
@@ -174,11 +176,64 @@ pub struct Snapping {
     pub vertex: bool,
     pub edge: bool,
     pub end: bool,
+    /// The middle of an edge.
+    #[serde(default = "on", skip_serializing_if = "is_on")]
+    pub midpoint: bool,
+    /// Where two edges cross.
+    #[serde(default = "on", skip_serializing_if = "is_on")]
+    pub intersection: bool,
+    /// The center of a circle (a polygon ring that is round on the map).
+    #[serde(default = "on", skip_serializing_if = "is_on")]
+    pub center: bool,
+    /// The four points of a circle east, north, west and south of its center.
+    #[serde(default = "on", skip_serializing_if = "is_on")]
+    pub quadrant: bool,
+    /// The centroid of a polygon, which can lie outside a concave one; a target that starts off.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub geometric_center: bool,
+}
+
+fn on() -> bool {
+    true
+}
+
+fn is_on(v: &bool) -> bool {
+    *v
+}
+
+fn is_off(v: &bool) -> bool {
+    !*v
 }
 
 impl Default for Snapping {
     fn default() -> Self {
-        Snapping { enabled: false, tolerance_px: 10.0, vertex: true, edge: true, end: true }
+        Snapping {
+            enabled: false,
+            tolerance_px: 10.0,
+            vertex: true,
+            edge: true,
+            end: true,
+            midpoint: true,
+            intersection: true,
+            center: true,
+            quadrant: true,
+            geometric_center: false,
+        }
+    }
+}
+
+impl Snapping {
+    /// Whether any target beyond vertex, edge and end is set other than as it starts: what a project
+    /// then saves, and an older release would drop.
+    pub fn modes_changed(&self) -> bool {
+        let d = Snapping::default();
+        (self.midpoint, self.intersection, self.center, self.quadrant, self.geometric_center)
+            != (d.midpoint, d.intersection, d.center, d.quadrant, d.geometric_center)
+    }
+
+    /// These settings with every target beyond vertex, edge and end off.
+    pub fn without_derived(self) -> Snapping {
+        Snapping { midpoint: false, intersection: false, center: false, quadrant: false, geometric_center: false, ..self }
     }
 }
 
@@ -262,6 +317,20 @@ pub struct MapEditing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapping_reads_old_projects_and_saves_only_what_changed() {
+        let old: Snapping = serde_json::from_str(r#"{"enabled":true,"tolerance_px":10.0,"vertex":true,"edge":true,"end":true}"#).unwrap();
+        assert_eq!(old, Snapping { enabled: true, ..Snapping::default() });
+        assert!(old.midpoint && old.intersection && old.center && old.quadrant && !old.geometric_center);
+        let saved = serde_json::to_value(Snapping::default()).unwrap();
+        assert_eq!(saved.as_object().map(|o| o.len()), Some(5), "{saved}");
+        let changed = Snapping { midpoint: false, geometric_center: true, ..Snapping::default() };
+        let saved = serde_json::to_value(changed).unwrap();
+        assert_eq!((saved["midpoint"].as_bool(), saved["geometric_center"].as_bool()), (Some(false), Some(true)));
+        assert!(saved.get("quadrant").is_none());
+        assert_eq!(serde_json::from_value::<Snapping>(saved).unwrap(), changed);
+    }
 
     #[test]
     fn domains_allow_and_describe() {

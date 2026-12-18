@@ -190,9 +190,10 @@ layer already has stays in the form: the photos go after what is typed in it. A 
 `photos` that isn't text can't list them, and the sheet says so.
 
 **Snap** turns the map's snapping on and off (its settings are the desktop's: Edit › Snapping).
-With it on, the cross's place snaps to a vertex, a line's end or an edge in reach, for adding and
-editing alike: a green ring marks where, and the sheet says what it snapped to. A vertex being
-moved doesn't snap to itself or its own edges.
+With it on, the cross's place snaps to a vertex, a line's end, an edge, a midpoint, a crossing of
+two edges, or a circle's center or quadrant point (a polygon's centroid too, when turned on) in
+reach, for adding and editing alike: a green ring marks where, and the sheet says what it snapped
+to. A vertex being moved doesn't snap to itself or the edges meeting it.
 
 What it doesn't do yet: editing an existing feature's attributes, and a new layer to capture into.
 

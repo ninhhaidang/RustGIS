@@ -22,6 +22,7 @@ mod raster_crs_notices;
 mod read_routes;
 mod recovery_paths;
 mod snap_boxes;
+mod snapping_modes;
 mod snapping_point_types;
 mod table_selection;
 mod vertex_snap_identity;

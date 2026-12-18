@@ -146,6 +146,11 @@ pub(crate) fn snapped_to(kind: &str) -> &'static str {
     match kind {
         "vertex" => tl!("snapped to a vertex"),
         "end" => tl!("snapped to a line's end"),
+        "midpoint" => tl!("snapped to a midpoint"),
+        "intersection" => tl!("snapped to an intersection"),
+        "center" => tl!("snapped to a circle's center"),
+        "quadrant" => tl!("snapped to a circle's quadrant point"),
+        "geometricCenter" => tl!("snapped to a polygon's centroid"),
         _ => tl!("snapped to an edge"),
     }
 }
@@ -263,5 +268,32 @@ pub(crate) fn status(kind: GeometryType, shape: &Geometry, picked: Option<Vertex
             &[("n", &(n + 1).to_string()), ("all", &vertices.len().to_string())],
         ),
         None => tl!("Put the cross on a vertex and pick it.").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod snapped_to_tests {
+    use super::snapped_to;
+
+    /// The sheet says what each kind of snap target is, and an edge by default.
+    #[test]
+    fn the_sheet_names_every_kind_of_snap_target() {
+        let said: Vec<&str> = ["vertex", "end", "midpoint", "intersection", "center", "quadrant", "geometricCenter", "edge"]
+            .iter()
+            .map(|kind| snapped_to(kind))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "snapped to a vertex",
+                "snapped to a line's end",
+                "snapped to a midpoint",
+                "snapped to an intersection",
+                "snapped to a circle's center",
+                "snapped to a circle's quadrant point",
+                "snapped to a polygon's centroid",
+                "snapped to an edge",
+            ]
+        );
     }
 }

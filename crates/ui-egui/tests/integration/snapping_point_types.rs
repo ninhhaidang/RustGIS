@@ -34,7 +34,8 @@ fn harness(source: Geometry, target: Geometry, vertex: bool, bearing: f64) -> Ha
     session.map_mut().camera.center = Coord::new(100., 80.);
     session.map_mut().camera.res = 1.;
     session.map_mut().camera.set_bearing(bearing);
-    session.map_mut().editing.snapping = Snapping { enabled: true, tolerance_px: 8., vertex, edge: !vertex, end: false };
+    session.map_mut().editing.snapping =
+        Snapping { enabled: true, tolerance_px: 8., vertex, edge: !vertex, end: false, ..Snapping::default() }.without_derived();
     let mut app = RustGisApp::new(session);
     app.run("tool.set", json!({"tool":"editVertices"})).unwrap();
     app.ui.tab = "Edit".into();

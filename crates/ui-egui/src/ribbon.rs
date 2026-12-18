@@ -3126,7 +3126,7 @@ fn edit_tab(app: &mut RustGisApp, ui: &mut Ui) {
             app,
             "goto_xy",
             "Snapping",
-            "Snap new vertices to nearby vertices, edges and line ends.",
+            "Snap new vertices to nearby vertices, edges, line ends, midpoints, intersections, circle centers and quadrants, and polygon centroids.",
             "edit.snapping",
             Value::Null,
             editing.snapping.enabled,

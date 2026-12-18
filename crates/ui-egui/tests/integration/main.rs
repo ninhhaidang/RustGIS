@@ -21,6 +21,7 @@ mod recent_projects;
 mod reload_data;
 mod repair_source;
 mod shortcut_customization;
+mod snapping_modes_pane;
 mod snapping_point_types;
 mod tool_field_lists;
 mod vertex_drag_ownership;

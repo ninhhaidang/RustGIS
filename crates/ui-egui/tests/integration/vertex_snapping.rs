@@ -26,7 +26,8 @@ fn harness(bearing: f64) -> Harness<'static, RustGisApp> {
     session.map_mut().camera.center = Coord::new(90., 80.);
     session.map_mut().camera.res = 1.;
     session.map_mut().camera.set_bearing(bearing);
-    session.map_mut().editing.snapping = Snapping { enabled: true, tolerance_px: 8., vertex: true, edge: false, end: false };
+    session.map_mut().editing.snapping =
+        Snapping { enabled: true, tolerance_px: 8., vertex: true, edge: false, end: false, ..Snapping::default() }.without_derived();
     let mut app = RustGisApp::new(session);
     app.run("tool.set", json!({"tool":"editVertices"})).unwrap();
     app.ui.tab = "Edit".into();

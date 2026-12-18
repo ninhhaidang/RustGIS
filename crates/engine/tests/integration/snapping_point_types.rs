@@ -25,7 +25,8 @@ fn fixture(geometry: Geometry) -> (Session, u32) {
     let mut s = Session::new(Project::new("Point target types"));
     let id = add(&mut s, geometry);
     s.map_mut().camera.res = 1.;
-    s.map_mut().editing.snapping = Snapping { enabled: true, tolerance_px: 2., vertex: true, edge: false, end: false };
+    s.map_mut().editing.snapping =
+        Snapping { enabled: true, tolerance_px: 2., vertex: true, edge: false, end: false, ..Snapping::default() }.without_derived();
     (s, id)
 }
 
@@ -60,8 +61,15 @@ fn both_point_types_obey_every_switch_combination() {
         let (mut s, _) = fixture(geometry);
         for enabled in [false, true] {
             for bits in 0..8 {
-                s.map_mut().editing.snapping =
-                    Snapping { enabled, tolerance_px: 2., vertex: bits & 1 != 0, edge: bits & 2 != 0, end: bits & 4 != 0 };
+                s.map_mut().editing.snapping = Snapping {
+                    enabled,
+                    tolerance_px: 2.,
+                    vertex: bits & 1 != 0,
+                    edge: bits & 2 != 0,
+                    end: bits & 4 != 0,
+                    ..Snapping::default()
+                }
+                .without_derived();
                 assert_eq!(snap_at(&mut s, c(0.5, 0.)).is_some(), enabled && bits & 1 != 0, "enabled={enabled}, bits={bits}");
             }
         }
