@@ -2193,6 +2193,64 @@ fn volume_measurement_stops_when_cancelled() {
     assert_eq!(after, before, "cancelled volume measurement must not record a result");
 }
 
+/// Edit Pixels on a layer read in place is refused (#4928): it would make the edit on the overview
+/// the layer holds and replace the layer with it, a smaller raster that no longer says it is an
+/// overview. The layer is left as it was, and the same edit on a layer held whole is made.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn editing_pixels_of_a_layer_read_in_place_is_refused_and_leaves_it_as_it_was() {
+    let d = dir("4928");
+    const W: u32 = 1025;
+    const H: u32 = 1025;
+    let z = (0..W * H).map(|i| 100.0 + (i % W) as f32 * 0.05).collect();
+    let gt = GeoTransform { origin_x: 500_000.0, origin_y: 5_450_000.0, pixel_width: 10.0, pixel_height: -10.0 };
+    let r = Raster::new("dem", W, H, vec![z], gt, Crs::from_epsg(32631).unwrap(), None, ColorHint::Gray, "Float32").unwrap();
+    let ll = |x: f64, y: f64| {
+        let c = r.transformer().to_lonlat(rustgis_geom::Coord::new(x, y)).unwrap();
+        json!([c.x, c.y])
+    };
+    let path = d.join("dem.tif");
+    rustgis_data::raster::cogwrite::write_file(&r, 0, &path).unwrap();
+    let edit = json!({"layer": "dem", "value": 0, "polygon": [
+        ll(505_100.0, 5_445_000.0), ll(505_200.0, 5_445_000.0), ll(505_200.0, 5_444_900.0), ll(505_100.0, 5_444_900.0)]});
+    let open = || {
+        let mut s = Session::new(Project::default());
+        s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+        s
+    };
+    // Held whole: the edit is made.
+    {
+        let _held = HeldWhole::at(100_000_000);
+        let mut s = open();
+        assert_eq!(s.run("raster.editPixels", &edit).unwrap()["pixels"], 100);
+        let held = raster(&s, "dem").data.clone().unwrap();
+        assert_eq!((held.width, held.height, held.overview), (W, H, None));
+    }
+    // Read in place: refused, naming the layer, the overview and the raster, and how to go on.
+    let _held = HeldWhole::at(1000);
+    let mut s = open();
+    let before = raster(&s, "dem").data.clone().unwrap();
+    assert_eq!((before.width, before.overview), (513, Some((W, H))));
+    let mark = s.notice_mark();
+    let err = s.run("raster.editPixels", &edit).unwrap_err();
+    assert!(
+        err.contains("dem")
+            && err.contains("read in place")
+            && err.contains("513 × 513 overview")
+            && err.contains("1025 × 1025")
+            && err.contains("raster.process"),
+        "{err}"
+    );
+    let after = raster(&s, "dem").data.clone().unwrap();
+    assert_eq!((after.width, after.height, after.overview), (513, 513, Some((W, H))), "the layer is as it was");
+    // The refusal is all that is recorded: no loss notice, and nothing about an edit made.
+    assert!(
+        s.notices_since(mark).iter().all(|n| n.text == err && n.loss().is_none()),
+        "{:?}",
+        s.notices_since(mark).iter().map(|n| n.text.clone()).collect::<Vec<_>>()
+    );
+}
+
 /// A raster read in place that goes all the way round from 0° to 360°: a line in western
 /// longitudes, or across 180°, has the part of its file under it read, where its columns are; one
 /// across 0°, the grid's own edge, reads the overview the layer holds, and says so (#4597).

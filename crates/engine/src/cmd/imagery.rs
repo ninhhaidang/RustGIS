@@ -3535,6 +3535,14 @@ fn edit_pixels(s: &mut Session, p: &Value) -> CmdResult {
     let layer = raster_name(s.map(), p)?.to_string();
     let r = raster(s, p)?;
     r.require_coordinates_coded()?;
+    // A layer read in place holds an overview of its file: an edit made on it would replace the
+    // layer with that overview, smaller and no longer said to be one (#4928).
+    if let Some((fw, fh)) = r.overview {
+        return Err(format!(
+            "{layer}: read in place, it holds a {} × {} overview of its {fw} × {fh} raster, and editing it would replace the layer with that overview: clip it to the area first (raster.process with operation clip) so it can be held whole",
+            r.width, r.height
+        ));
+    }
     let ring: Vec<Coord> = p
         .get("polygon")
         .and_then(Value::as_array)
