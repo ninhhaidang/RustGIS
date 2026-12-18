@@ -625,7 +625,7 @@ impl Reader<'_> {
 
 /// Merges the members of a multi-geometry or collection into one geometry of the first member's
 /// kind; members of other kinds are dropped.
-fn merge(mut parts: Vec<Geometry>) -> Option<Geometry> {
+pub(crate) fn merge(mut parts: Vec<Geometry>) -> Option<Geometry> {
     if parts.len() == 1 {
         // A lone member needs no regrouping; a one-point multipoint still collapses.
         return match parts.pop()? {

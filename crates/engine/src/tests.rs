@@ -35224,6 +35224,118 @@ fn postgis_edits_live() {
     assert_eq!(n, 1);
 }
 
+/// Add Data and its upload command keep mixed collections, and clean files keep one layer.
+#[test]
+fn json_collection_imports_keep_each_geometry_type() {
+    use base64::Engine;
+    use rustgis_data::{Coord, Geometry, GeometryType, Value};
+
+    let point = json!({"type":"Point", "coordinates":[1,2]});
+    let line = json!({"type":"LineString", "coordinates":[[2,3],[3,4]]});
+    let polygon = json!({"type":"Polygon", "coordinates":[[[4,4],[5,4],[5,5],[4,4]]]});
+    let geojson = |geometry| {
+        json!({
+            "type":"FeatureCollection",
+            "features":[{"type":"Feature", "properties":{"label":"one"}, "geometry":geometry}]
+        })
+    };
+    let topojson = |geometry| {
+        json!({
+            "type":"Topology",
+            "objects":{"shape":{"type":"GeometryCollection", "geometries":[geometry]}},
+            "arcs":[[[2,3],[3,4]], [[4,4],[5,4],[5,5],[4,4]]]
+        })
+    };
+    let mixed = json!({"type":"GeometryCollection","geometries":[
+        polygon, {"type":"GeometryCollection","geometries":[point.clone(),line]}
+    ]});
+    let topo_mixed = json!({"type":"GeometryCollection","properties":{"label":"one"},"geometries":[
+        {"type":"Polygon","arcs":[[1]]},
+        {"type":"GeometryCollection","geometries":[point.clone(),{"type":"LineString","arcs":[0]}]}
+    ]});
+    let topo_clean = json!({"type":"Point","coordinates":[1,2],"properties":{"label":"one"}});
+    let point = Geometry::Point(Coord::new(1.0, 2.0));
+    for (ext, mixed, clean) in [
+        ("geojson", geojson(mixed), geojson(json!({"type":"Point","coordinates":[1,2]}))),
+        ("topojson", topojson(topo_mixed), topojson(topo_clean)),
+    ] {
+        let name = format!("shape.{ext}");
+        for (input, kinds) in
+            [(mixed, &[GeometryType::Polygon, GeometryType::Polyline, GeometryType::Point][..]), (clean, &[GeometryType::Point][..])]
+        {
+            let text = input.to_string();
+            let mut targets = vec![(
+                "layer.addDataBytes",
+                json!({"fileName":name,"data":base64::engine::general_purpose::STANDARD.encode(&text),"name":"sites"}),
+            )];
+            #[cfg(not(target_arch = "wasm32"))]
+            let file = {
+                struct Remove(String);
+                impl Drop for Remove {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_file(&self.0);
+                    }
+                }
+                let file = Remove(temp_path(&format!("json-collection-import-{}.{ext}", std::process::id())));
+                std::fs::write(&file.0, &text).unwrap();
+                targets.push(("layer.addData", json!({"path":file.0,"name":"sites","qgisStyle":false})));
+                file
+            };
+            for (command, params) in targets {
+                let mut s = Session::new(Project::new("t"));
+                let out = if command == "layer.addData" {
+                    let work = crate::cmd::reads::read_ahead(&mut s, command, &params).unwrap();
+                    assert!(work.reads(), "{ext} read ahead");
+                    let ready = work.run(&rustgis_analysis::control::Control::new()).unwrap();
+                    crate::cmd::reads::read_land(&mut s, ready).unwrap()
+                } else {
+                    s.run(command, &params).unwrap()
+                };
+                let ids: Vec<_> = match out["layers"].as_array() {
+                    Some(ids) => ids.iter().map(|id| u32::try_from(id.as_u64().unwrap()).unwrap()).collect(),
+                    None => vec![u32::try_from(out["layer"].as_u64().unwrap()).unwrap()],
+                };
+                let layers: Vec<_> = ids.iter().map(|id| s.map().layer(*id).unwrap()).collect();
+                assert_eq!(layers.iter().map(|l| l.dataset.geometry_type).collect::<Vec<_>>(), kinds, "{command} {ext}");
+                assert_eq!(out["features"], kinds.len());
+                assert!(s.losses_given().is_empty(), "{command} {name}: {:?}", s.notices);
+                let split = kinds.len() > 1;
+                for layer in layers {
+                    let expected =
+                        if split { rustgis_data::source::split::layer_name("sites", layer.dataset.geometry_type) } else { "sites".into() };
+                    assert_eq!(layer.name, expected);
+                    let row = layer.dataset.features.row(0).unwrap();
+                    assert_eq!(row.id(), 1);
+                    assert_eq!(row.value(0), &Value::Text("one".into()));
+                    if layer.dataset.geometry_type == GeometryType::Point {
+                        assert_eq!(row.geometry(), Some(&point));
+                    }
+                }
+                assert_eq!(s.notices.iter().any(|n| n.text.contains("1 feature mixes points, lines or polygons")), split);
+                if split {
+                    let ext_val = s.run("map.extent", &json!({})).unwrap();
+                    let bounds = ext_val["extent"].as_array().unwrap();
+                    let min_x = bounds[0].as_f64().unwrap();
+                    let min_y = bounds[1].as_f64().unwrap();
+                    let max_x = bounds[2].as_f64().unwrap();
+                    let max_y = bounds[3].as_f64().unwrap();
+                    assert!(
+                        min_x <= 1.0 && min_y <= 2.0 && max_x >= 5.0 && max_y >= 5.0,
+                        "{command} {ext}: view extent {ext_val} must cover all split layers"
+                    );
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if command == "layer.addData" && ext == "geojson" && split {
+                    assert!(s.run("source.publish", &json!({"layer":ids[0]})).is_err());
+                    assert_eq!(std::fs::read_to_string(&file.0).unwrap(), text);
+                }
+                s.run("edit.undo", &json!({})).unwrap();
+                assert!(s.map().layers.is_empty());
+            }
+        }
+    }
+}
+
 /// Writes one feature whose geometry collection contains a point and a polygon.
 #[cfg(not(target_arch = "wasm32"))]
 fn write_mixed_collection_gpkg(path: &std::path::Path) {

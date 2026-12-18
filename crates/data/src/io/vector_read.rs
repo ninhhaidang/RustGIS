@@ -22,6 +22,7 @@ pub struct ReadOptions<'a> {
     pub encoding: Option<&'a str>,
     pub layer: Option<&'a str>,
     pub csv: CsvOptions,
+    pub(super) split_collections: bool,
 }
 
 /// Input to the native vector reader.
@@ -44,6 +45,11 @@ impl<'a> ReadInput<'a> {
     /// File bytes that can be moved into the provider.
     pub fn owned(file_name: &'a str, bytes: Vec<u8>) -> Self {
         Self { source: ReadSource::Bytes { file_name, bytes: Cow::Owned(bytes) }, options: ReadOptions::default() }
+    }
+
+    pub(super) fn for_import(mut self) -> Self {
+        self.options.split_collections = true;
+        self
     }
 
     pub(super) fn with_encoding(mut self, encoding: Option<&'a str>) -> Self {
@@ -286,10 +292,12 @@ fn require_layers(layers: &[LayerRead], file_name: &str) -> Result<()> {
 fn finish(mut layers: Vec<LayerRead>, file_name: &str, replace_source: bool) -> Result<Vec<LayerRead>> {
     require_layers(&layers, file_name)?;
     for layer in &mut layers {
-        if replace_source {
-            layer.dataset.source = Some(file_name.to_string());
-        } else {
-            layer.dataset.source.get_or_insert_with(|| file_name.to_string());
+        for ds in std::iter::once(&mut layer.dataset).chain(&mut layer.report.split) {
+            if replace_source {
+                ds.source = Some(file_name.to_string());
+            } else {
+                ds.source.get_or_insert_with(|| file_name.to_string());
+            }
         }
     }
     Ok(layers)
@@ -328,13 +336,18 @@ fn plain(data: impl IntoIterator<Item = (Dataset, ReadReport)>) -> Vec<LayerRead
     data.into_iter().map(|(dataset, report)| LayerRead { dataset, report, styles: Vec::new(), group: None }).collect()
 }
 
-pub(crate) fn geojson(input: BytesInput<'_>) -> Result<Vec<LayerRead>> {
-    Ok(plain([super::read_geojson(input.text()?, input.stem())?]))
+fn read_geojson(text: &str, name: &str, options: &ReadOptions<'_>) -> Result<Vec<LayerRead>> {
+    let read = if options.split_collections { super::read_geojson_for_import } else { super::read_geojson };
+    Ok(plain([read(text, name)?]))
 }
 
-pub(crate) fn geojson_path(path: &Path, _: ReadOptions<'_>) -> Result<Vec<LayerRead>> {
+pub(crate) fn geojson(input: BytesInput<'_>) -> Result<Vec<LayerRead>> {
+    read_geojson(input.text()?, input.stem(), &input.options)
+}
+
+pub(crate) fn geojson_path(path: &Path, options: ReadOptions<'_>) -> Result<Vec<LayerRead>> {
     check_size(path)?;
-    Ok(plain([super::read_geojson(&crate::provenance::read_to_string(path)?, stem(path, "layer"))?]))
+    read_geojson(&crate::provenance::read_to_string(path)?, stem(path, "layer"), &options)
 }
 
 pub(crate) fn json_path(path: &Path, options: ReadOptions<'_>) -> Result<Vec<LayerRead>> {
@@ -353,7 +366,7 @@ pub(crate) fn json_path(path: &Path, options: ReadOptions<'_>) -> Result<Vec<Lay
         require_layers(&layers, leaf)?;
         Ok(layers)
     } else {
-        Ok(plain([super::read_geojson(&text, stem(path, "layer"))?]))
+        read_geojson(&text, stem(path, "layer"), &options)
     }
 }
 
@@ -535,14 +548,14 @@ pub(crate) fn json(input: BytesInput<'_>) -> Result<Vec<LayerRead>> {
     }
     let text = input.text()?;
     if crate::topojson::looks_like_topojson(text) {
-        return Ok(plain(crate::topojson::read(input.file_name, text)?));
+        return topojson(input);
     }
-    let name = Path::new(input.file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("layer");
-    Ok(plain([super::read_geojson(text, name)?]))
+    read_geojson(text, input.stem(), &input.options)
 }
 
 pub(crate) fn topojson(input: BytesInput<'_>) -> Result<Vec<LayerRead>> {
-    Ok(plain(crate::topojson::read(input.file_name, input.text()?)?))
+    let read = if input.options.split_collections { crate::topojson::read_for_import } else { crate::topojson::read };
+    Ok(plain(read(input.file_name, input.text()?)?))
 }
 
 #[cfg(test)]

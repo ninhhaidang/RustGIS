@@ -247,12 +247,12 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             Said("unreadable geometry"),
         ),
         case(
-            "GeoJSON: a geometry collection of two members",
+            "GeoJSON: an unreadable collection member",
             "a.geojson",
             geojson(&[point, point]),
             geojson(&[
                 point,
-                r#"{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]},{"type":"Point","coordinates":[3,4]}]}"#,
+                r#"{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]},{"type":"Point","coordinates":["x",4]}]}"#,
             ]),
             Expect::Classified(LossCode::DroppedFeature, "unreadable geometry"),
         ),

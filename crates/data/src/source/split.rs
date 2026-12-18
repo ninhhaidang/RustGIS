@@ -11,7 +11,7 @@ use crate::{DataError, Dataset, Feature, GeometryType, ReadReport, Result, Value
 use std::cell::Cell;
 
 /// The geometry types a source is split by, in the order their layers are given.
-const KINDS: [GeometryType; 3] = [GeometryType::Point, GeometryType::Polyline, GeometryType::Polygon];
+pub(crate) const KINDS: [GeometryType; 3] = [GeometryType::Point, GeometryType::Polyline, GeometryType::Polygon];
 
 /// The name of the layer of `name`'s features of type `kind` ("parcels polygons").
 pub fn layer_name(name: &str, kind: GeometryType) -> String {
@@ -36,6 +36,9 @@ pub fn layer_name(name: &str, kind: GeometryType) -> String {
 /// source; a third read, as before, when the split doesn't fit. Beside the dataset the split holds
 /// only the rows that go to the other types.
 pub fn materialize(src: &dyn FeatureSource) -> Result<(Dataset, ReadReport)> {
+    if let Some(read) = src.materialize_collections()? {
+        return Ok(read);
+    }
     let read = super::materialize(src)?;
     if !src.splits_kinds() || !read.1.messages.iter().any(|n| n.loss == Some(LossCode::DroppedGeometry)) {
         return Ok(read);
@@ -85,7 +88,7 @@ fn read_split(src: &dyn FeatureSource) -> Result<Option<(Dataset, ReadReport)>> 
 /// Moves the features of other types than `ds`'s commonest out of it, into a dataset for each, and
 /// names them all by type. `None`, with `ds` as it was, when their copies would take more than
 /// `budget` with the rows held.
-fn split(ds: &mut Dataset, budget: usize) -> Result<Option<Vec<Dataset>>> {
+pub(crate) fn split(ds: &mut Dataset, budget: usize) -> Result<Option<Vec<Dataset>>> {
     let width = ds.fields.len();
     let keep = crate::io::dominant_type(ds);
     // What keeping the other rows may take: which are kept, and their values, which a column held
@@ -156,7 +159,7 @@ fn row_bytes(row: crate::RowRef<'_>, width: usize) -> usize {
 
 /// What is said of the `features` whose geometry mixed types, each now in several layers: nothing
 /// is lost.
-fn mixed_note(features: usize) -> Note {
+pub(crate) fn mixed_note(features: usize) -> Note {
     Note::plain(if features == 1 {
         "1 feature mixes points, lines or polygons, so each type has a layer of its own, with the feature's attributes in each".to_string()
     } else {

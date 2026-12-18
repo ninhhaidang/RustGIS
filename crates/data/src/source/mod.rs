@@ -767,6 +767,13 @@ pub trait FeatureSource: Send + Sync {
     fn splits_kinds(&self) -> bool {
         false
     }
+    /// Whole-file collection import for sources (such as indexed GeoJSON) that skip multi-member
+    /// collections during open-time indexing. Returns `Ok(None)` when the ordinary
+    /// [`split::materialize`] path should run instead.
+    #[doc(hidden)]
+    fn materialize_collections(&self) -> Result<Option<(Dataset, ReadReport)>> {
+        Ok(None)
+    }
     /// For [`split::materialize`], where [`FeatureSource::splits_kinds`] says so: like
     /// `visit_whole_rows_with_workspace`, but a feature whose geometry mixes types (a collection of
     /// a point and a polygon) is given as a row for each type, next to each other, with its id and

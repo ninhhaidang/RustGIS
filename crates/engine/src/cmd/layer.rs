@@ -3687,7 +3687,11 @@ fn read_whole(p: &Value, path: &str) -> WholeRead {
         return Ok(read);
     }
     let encoding = dbf_encoding(p)?;
-    let read = || rustgis_data::io::read_path_with_encoding(Path::new(path), encoding.as_deref()).map_err(|e| whole_read_error(path, e));
+    let read = || {
+        let mut input = rustgis_data::io::ReadInput::path(Path::new(path));
+        input.options.encoding = encoding.as_deref();
+        rustgis_data::io::read_import(input).map_err(|e| whole_read_error(path, e))
+    };
     // A file its edits can be written back to: the files as read, to compare with before then.
     #[cfg(not(target_arch = "wasm32"))]
     if rustgis_data::sync::is_syncable(path) {
@@ -3743,6 +3747,14 @@ fn read_synced(path: &str, read: impl FnOnce() -> WholeRead) -> WholeRead {
         && let Ok(full) = std::path::absolute(path)
     {
         ds.source = Some(full.display().to_string());
+    }
+    // A split layer has only part of the source and cannot publish over it.
+    if !report.split.is_empty() {
+        for other in &mut report.split {
+            other.source.clone_from(&ds.source);
+        }
+        report.messages.push(format!("{path}: layers split by geometry type cannot publish edits back to the source file"));
+        return Ok((ds, report));
     }
     report.synced = match files {
         Some(files) => Some(rustgis_data::sync::Synced::record(files, &ds).map_err(|e| format!("{path}: {e}"))?),
@@ -3954,7 +3966,7 @@ impl Opened {
         let stamp = file_stamp(path);
         let source = open();
         let whole = match &source {
-            Ok(src) if may_load && !streams_by_count(src.info().count) => Some(rustgis_data::source::materialize(src.as_ref())),
+            Ok(src) if may_load && !streams_by_count(src.info().count) => Some(rustgis_data::source::split::materialize(src.as_ref())),
             _ => None,
         };
         Self { stamp, source, whole }
@@ -4481,14 +4493,56 @@ fn add_reads(
     overlays: Vec<(String, rustgis_data::raster::Raster)>,
     zoom: Option<bool>,
 ) -> CmdResult {
+    let mut q = p.clone();
+    let expanded = reads.iter().any(|read| !read.report.split.is_empty());
+    if expanded {
+        // Expand after picking objects by name, and before stacking their individual layers.
+        reads.sort_by_key(|r| {
+            r.report.split.iter().fold(stack_rank(r.dataset.geometry_type), |rank, ds| rank.min(stack_rank(ds.geometry_type)))
+        });
+        let mut expanded_reads = Vec::new();
+        for (index, mut read) in reads.into_iter().enumerate() {
+            let others = std::mem::take(&mut read.report.split);
+            if !others.is_empty() {
+                let base = if index == 0 { ps(p, "name").map(str::trim).filter(|s| !s.is_empty()) } else { None };
+                let base = base.unwrap_or(&read.dataset.name);
+                for mut dataset in others {
+                    dataset.name = rustgis_data::source::split::layer_name(base, dataset.geometry_type);
+                    expanded_reads.push(rustgis_data::io::LayerRead {
+                        dataset,
+                        report: Default::default(),
+                        styles: Vec::new(),
+                        group: None,
+                    });
+                }
+                read.report.messages = read.report.messages.prefixed(base);
+                read.dataset.name = rustgis_data::source::split::layer_name(base, read.dataset.geometry_type);
+                if index == 0
+                    && let Some(params) = q.as_object_mut()
+                {
+                    params.remove("name");
+                }
+            }
+            expanded_reads.push(read);
+        }
+        reads = expanded_reads;
+    }
+    let frame_expanded = expanded && !reads.is_empty() && zoom.unwrap_or_else(|| super::map_is_empty(s));
     let mut added: Vec<(Value, usize)> = Vec::new();
     let mut failed = Vec::new();
     // Listed after the layers in the result, as before they went in first. On an empty map the
     // first layer added is what is framed, as before, not the first image.
     let mut images: Vec<(Value, usize)> = Vec::new();
-    let frame_first = zoom.is_none() && !reads.is_empty() && super::map_is_empty(s);
-    let image_zoom = if frame_first { Some(false) } else { zoom };
-    let mut read_zoom = if frame_first { Some(true) } else { zoom };
+    let frame_first = !frame_expanded && zoom.is_none() && !reads.is_empty() && super::map_is_empty(s);
+    let image_zoom = if frame_first || frame_expanded { Some(false) } else { zoom };
+    let mut read_zoom = if frame_expanded {
+        Some(false)
+    } else if frame_first {
+        Some(true)
+    } else {
+        zoom
+    };
+    let mut expanded_ids: Vec<u32> = Vec::new();
     for (name, raster) in overlays {
         match super::raster::add_overlay(s, &name, raster, image_zoom) {
             Ok(r) => images.push((r, s.project.active_map)),
@@ -4517,7 +4571,6 @@ fn add_reads(
     let ungrouped = models.len().saturating_sub(room);
     models.truncate(room);
     let slot: std::collections::HashMap<String, usize> = models.iter().enumerate().map(|(i, (m, _))| (m.clone(), i)).collect();
-    let mut q = p.clone();
     // A name given names the group of a model added by itself; a zip's goes to its first layer.
     let group_name = ps(p, "name")
         .map(str::trim)
@@ -4539,12 +4592,15 @@ fn add_reads(
                 let map_idx = s.project.active_map;
                 if let Some(id) = r.get("layer").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok()) {
                     apply_styles(s, id, &styles);
+                    if frame_expanded && map_idx == s.project.active_map {
+                        expanded_ids.push(id);
+                    }
                     if let Some(at) = group.as_deref().and_then(|g| slot.get(g)) {
                         models[*at].1.push((map_idx, id));
                     }
                 }
                 // A standalone table isn't drawn, so it frames nothing.
-                if r.get("layer").is_some() {
+                if !frame_expanded && r.get("layer").is_some() {
                     read_zoom = zoom;
                 }
                 added.push((r, map_idx));
@@ -4555,8 +4611,11 @@ fn add_reads(
             Err(e) => failed.push(format!("{name}: {e}")),
         }
     }
-    // No layer was added to frame the empty map: the first image frames it, as it did before.
-    if read_zoom == Some(true)
+    // Frame all split layers together once; otherwise, if no layer was added to frame the empty
+    // map, the first image frames it, as it did before.
+    if frame_expanded && !expanded_ids.is_empty() {
+        s.zoom_to_layers(&expanded_ids, rustgis_map::ExtentOf::All);
+    } else if (read_zoom == Some(true) || (frame_expanded && expanded_ids.is_empty()))
         && let Some((first, first_map)) = images.first()
         && *first_map == s.project.active_map
     {
@@ -10815,7 +10874,8 @@ pub(crate) fn add_data_text_after(s: &mut Session, p: &Value, zoom: Option<bool>
     if let Some(read) = read_delimited(p, name, || Ok(text.as_bytes().to_vec()))? {
         return add_read(s, p, read, zoom);
     }
-    let read = rustgis_data::io::read_bytes(name, text.as_bytes()).map_err(|e| format!("{name}: {e}"))?;
+    let read =
+        rustgis_data::io::read_import(rustgis_data::io::ReadInput::bytes(name, text.as_bytes())).map_err(|e| format!("{name}: {e}"))?;
     add_read(s, p, read, zoom)
 }
 
@@ -10826,12 +10886,30 @@ pub(crate) fn add_read(
     read: (rustgis_data::Dataset, rustgis_data::ReadReport),
     zoom: Option<bool>,
 ) -> CmdResult {
-    let (mut ds, report) = read;
+    let (mut ds, mut report) = read;
     if let Some(n) = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()) {
         ds.name = n.to_string();
     }
     for m in report.messages {
-        s.say(m);
+        s.say(if report.split.is_empty() { m } else { m.prefixed(&ds.name) });
+    }
+    if !report.split.is_empty() {
+        let name = ds.name.clone();
+        let mut layers = std::mem::take(&mut report.split);
+        layers.push(ds);
+        layers.sort_by_key(|ds| stack_rank(ds.geometry_type));
+        let empty_before = super::map_is_empty(s);
+        let mut ids = Vec::new();
+        let mut features = 0usize;
+        for mut ds in layers {
+            ds.name = rustgis_data::source::split::layer_name(&name, ds.geometry_type);
+            features = features.saturating_add(ds.features.len());
+            ids.push(add_dataset(s, ds));
+        }
+        if zoom.unwrap_or(empty_before) {
+            s.zoom_to_layers(&ids, rustgis_map::ExtentOf::All);
+        }
+        return Ok(json!({"layer": ids.first(), "layers": ids, "features": features}));
     }
     if ds.geometry_type == GeometryType::None {
         let name = ds.name.clone();

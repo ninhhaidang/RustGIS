@@ -2621,16 +2621,17 @@ fn a_geometry_collection_of_several_is_refused_as_such() {
 fn geojson_collection_import_reports_loss_even_without_surviving_geometry() {
     let collection = json!({"type":"GeometryCollection", "geometries":[
         {"type":"Point", "coordinates":[1,2]},
-        {"type":"Polygon", "coordinates":[[[0,0],[4,0],[4,4],[0,0]]]}
+        {"type":"Polygon", "coordinates":[[[0,0],["x",0],[4,4],[0,0]]]}
     ]});
     let mut s = new_session(Project::default());
     s.run("layer.addDataText", &json!({"fileName":"collection.geojson", "text":collection.to_string()})).unwrap();
-    assert!(s.notices.iter().any(|n| n.text.contains("1 features had unreadable geometry")));
+    let dropped = rustgis_data::loss::LossCode::DroppedFeature;
+    assert_eq!(s.notices.iter().filter(|n| n.loss() == Some(dropped) && n.text.contains("1 features had unreadable geometry")).count(), 1);
     assert!(s.map().layers.is_empty(), "a partial geometry must never become a layer");
 
     let mut clean = new_session(Project::default());
     clean.run("layer.addDataText", &json!({"fileName":"point.geojson", "text":r#"{"type":"Point","coordinates":[1,2]}"#})).unwrap();
-    assert!(!clean.notices.iter().any(|n| n.text.contains("unreadable geometry")));
+    assert!(!clean.notices.iter().any(|n| n.loss() == Some(dropped)));
 }
 
 /// A PostGIS layer in a project names its connection without the password, and opening the

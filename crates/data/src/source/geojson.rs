@@ -80,6 +80,8 @@ pub struct GeoJsonSource {
     reproject: Reproject,
     /// Features left out when it was opened for geometry that couldn't be read.
     unreadable: usize,
+    /// Whether any feature skipped at open had a `GeometryCollection` geometry.
+    skipped_collection: bool,
     /// The features (by place) kept with a place that can't be given in longitude/latitude: in a
     /// whole read and a read of a box in its own system, but no read of a box in
     /// longitude/latitude, which they meet none of. Sorted.
@@ -98,6 +100,7 @@ struct Scan {
     /// Points, lines and polygons seen.
     kinds: [usize; 3],
     skipped: usize,
+    skipped_collection: bool,
     /// Features, as the file gives them, with a latitude past the poles.
     swapped: usize,
     /// The places of features whose heights reading drops.
@@ -151,6 +154,9 @@ impl Scan {
         }
         let Ok(geom) = geojson_geometry(f) else {
             self.skipped += 1;
+            if f.pointer("/geometry/type").and_then(Json::as_str) == Some("GeometryCollection") {
+                self.skipped_collection = true;
+            }
             return;
         };
         let Ok(len) = u32::try_from(len) else {
@@ -306,6 +312,7 @@ impl GeoJsonSource {
             info.drop_zm(Some(zm));
         }
         let unreadable = scan.skipped;
+        let skipped_collection = scan.skipped_collection;
         version.check(&file)?;
         Ok(GeoJsonSource {
             guard: crate::open_guard::Kept::now(),
@@ -316,6 +323,7 @@ impl GeoJsonSource {
             boxes: scan.boxes,
             reproject,
             unreadable,
+            skipped_collection,
             unplaced,
         })
     }
@@ -427,6 +435,36 @@ impl GeoJsonSource {
         self.version.check(f.get_ref())?;
         Ok(batch)
     }
+    /// Re-reads the verified opened file version through the bounded whole-file collection
+    /// importer when open-time indexing skipped a `GeometryCollection`, bounded by `budget`.
+    fn materialize_collections_within(&self, budget: usize) -> Result<Option<(crate::Dataset, crate::ReadReport)>> {
+        if !self.skipped_collection {
+            return Ok(None);
+        }
+        self.guard.check(&self.path)?;
+        let mut file = crate::provenance::open(&self.path)?;
+        self.version.check(&file)?;
+        let file_bytes = usize::try_from(self.version.len).ok().map(crate::memory::allocation_block);
+        let Some(remaining) = file_bytes.and_then(|bytes| budget.checked_sub(bytes)) else {
+            return Ok(None);
+        };
+        if self.version.len > crate::io::max_bytes() || remaining == 0 {
+            return Ok(None);
+        }
+        let mut text = String::new();
+        std::io::Read::by_ref(&mut file).take(self.version.len.saturating_add(1)).read_to_string(&mut text)?;
+        self.version.check(&file)?;
+        crate::provenance::buffer(&self.path, &file, text.as_bytes());
+        let remaining = budget.saturating_sub(crate::memory::allocation_block(text.capacity()));
+        if remaining == 0 {
+            return Ok(None);
+        }
+        match crate::io::read_geojson_collections_within(&text, &self.info.name, remaining) {
+            Err(DataError::Cancelled) => Err(DataError::Cancelled),
+            Ok((ds, report)) if report.skipped < self.unreadable => Ok(Some((ds, report))),
+            Ok(_) | Err(_) => Ok(None),
+        }
+    }
 }
 
 impl FeatureSource for GeoJsonSource {
@@ -451,6 +489,17 @@ impl FeatureSource for GeoJsonSource {
 
     fn skipped_at_open(&self) -> usize {
         self.unreadable
+    }
+
+    /// Re-reads the verified opened file version through the bounded whole-file collection
+    /// importer when open-time indexing skipped a `GeometryCollection`.
+    fn materialize_collections(&self) -> Result<Option<(crate::Dataset, crate::ReadReport)>> {
+        if !self.skipped_collection {
+            return Ok(None);
+        }
+        let reserved = super::read_budget::reserve();
+        let budget = usize::try_from(reserved.bytes()).unwrap_or(usize::MAX);
+        self.materialize_collections_within(budget)
     }
 
     /// Counted when it was opened, as a file read whole counts them.
@@ -1033,5 +1082,66 @@ mod tests {
         assert_eq!(source.read(&req).unwrap().features.len(), 1);
         let failed = source.read_sample(&req, |held| if held > 1 { Err(bad("sample attribute budget")) } else { Ok(()) });
         assert!(failed.is_err_and(|error| error.to_string().contains("sample attribute budget")));
+    }
+
+    #[test]
+    fn indexed_geojson_split_materialize_preserves_collections_and_checks_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mixed.geojson");
+        let text = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"label":"one"},"geometry":{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]},{"type":"LineString","coordinates":[[2,3],[3,4]]},{"type":"Polygon","coordinates":[[[4,4],[5,4],[5,5],[4,4]]]}]}}]}"#;
+        std::fs::write(&path, text).unwrap();
+
+        let source = GeoJsonSource::open_path(&path, "sites").unwrap();
+        assert_eq!(source.skipped_at_open(), 1);
+        assert!(source.skipped_collection);
+
+        // Whole materialization recovers the collection into 3 layers with shared ID and attributes.
+        let (ds, report) = super::super::split::materialize(&source).unwrap();
+        assert_eq!(report.split.len(), 2);
+        assert_eq!(report.skipped, 0);
+        assert!(report.messages.iter().all(|m| m.loss.is_none()), "{:?}", report.messages);
+        for layer in std::iter::once(&ds).chain(&report.split) {
+            let row = layer.features.row(0).unwrap();
+            assert_eq!(row.id(), 1);
+            assert_eq!(row.value(0), &crate::Value::Text("one".into()));
+        }
+
+        // A whole-read budget smaller than the decoded/split rows returns `None` so the ordinary
+        // bounded read path handles the file within its configured cap.
+        assert!(source.materialize_collections_within(text.len() + 64).unwrap().is_none());
+
+        // Below max_bytes, falls back cleanly to the indexed read with its DroppedFeature loss.
+        let (fallback_ds, fallback_report) =
+            crate::io::with_max_bytes(text.len() as u64 - 1, || super::super::split::materialize(&source)).unwrap();
+        assert!(fallback_report.split.is_empty());
+        assert_eq!(fallback_ds.features.len(), 0);
+        assert_eq!(
+            fallback_report.messages.iter().filter(|m| m.loss == Some(crate::loss::LossCode::DroppedFeature)).count(),
+            1,
+            "{:?}",
+            fallback_report.messages
+        );
+
+        // Replacing the file on disk (even with the same byte length) must be rejected rather than
+        // committing a dataset from a different file version.
+        let replacement = dir.path().join("replacement.geojson");
+        let alt = text.replace("\"one\"", "\"two\"");
+        assert_eq!(alt.len(), text.len());
+        std::fs::write(&replacement, &alt).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        let err = super::super::split::materialize(&source).unwrap_err().to_string();
+        assert!(err.contains("changed on disk"), "{err}");
+
+        // A file whose only skipped feature is not a GeometryCollection skips the whole-file retry.
+        let bad_path = dir.path().join("bad.geojson");
+        std::fs::write(
+            &bad_path,
+            r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":["x",2]}}]}"#,
+        )
+        .unwrap();
+        let bad_source = GeoJsonSource::open_path(&bad_path, "bad").unwrap();
+        assert_eq!(bad_source.skipped_at_open(), 1);
+        assert!(!bad_source.skipped_collection);
+        assert!(bad_source.materialize_collections().unwrap().is_none());
     }
 }
