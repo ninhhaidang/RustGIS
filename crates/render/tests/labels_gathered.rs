@@ -11,6 +11,8 @@ fn frame(d: Dataset) -> Vec<(String, f32, f32)> {
     let l = m.layer_mut(id).unwrap();
     l.labels.enabled = true;
     l.labels.default.field = "name".into();
+    // Keep the candidate ranks tied regardless of the platform's text metrics.
+    l.labels.default.by.size = Some(l.labels.default.size.to_string());
     let camera = Camera::new(rustgis_geom::lonlat_to_merc(Coord::new(5.0, 3.0)), 1200.0);
     m.camera = camera;
     let view = View { width: 1200.0, height: 800.0, pixels_per_point: 1.0, camera, sky: false };
