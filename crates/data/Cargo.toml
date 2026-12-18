@@ -125,6 +125,8 @@ proptest = { workspace = true }
 lerc-writer = "0.5"
 # Building FlatGeobuf geometries no writer makes (the version flatgeobuf uses).
 flatbuffers = "25.12"
+# A second Deflate decoder for the streams the raster writers make (the version already in the tree).
+zlib-rs = { version = "0.6", default-features = false, features = ["rust-allocator"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # Writing the 7z packages the unpack tests read (#4159).

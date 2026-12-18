@@ -12,6 +12,7 @@ pub mod cogwrite;
 pub mod crs;
 pub mod crs_search;
 mod decoded;
+mod deflate;
 pub mod dted;
 #[cfg(not(target_arch = "wasm32"))]
 mod file_revision;

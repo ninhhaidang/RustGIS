@@ -275,6 +275,7 @@ jobs:
           PROPERTY_CASES=100000 cargo test --locked -p rustgis-geom --test geodesic_identities
           cargo test --locked -p rustgis-data --test integration extent_query_properties::
           PROPERTY_CASES=20000 cargo test --locked -p rustgis-data --test integration date_properties::
+          PROPERTY_CASES=500 cargo test --locked -p rustgis-data --test integration raster_write_round_trip::
 
   # Use a fresh seed even when the commit is the same as last night.
   overlay:

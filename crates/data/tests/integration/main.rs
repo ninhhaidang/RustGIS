@@ -7,6 +7,7 @@ mod extent_query_properties;
 mod planetary_crs;
 #[cfg(not(target_arch = "wasm32"))]
 mod projection_methods;
+mod raster_write_round_trip;
 mod reprojection_round_trip;
 mod shapefile_encoding;
 mod utm_vs_proj;

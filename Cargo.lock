@@ -5397,6 +5397,7 @@ dependencies = [
  "url",
  "webpki-roots",
  "weezl 0.2.1",
+ "zlib-rs",
  "zstd 0.14.5",
 ]
 
