@@ -1323,15 +1323,28 @@ fn note_repeats(info: &mut Option<String>, dropped: usize) {
     });
 }
 
-/// Lists `items` in place of what was listed, keeping one card per `(collection, id)` so ticks
-/// and asset choices never conflict, each with its default asset chosen, and returning how many
-/// repeats were omitted. The ticks go with the old list: another one's item of the same
-/// collection and id wasn't ticked.
+/// Lists `items` in place of what was listed, keeping the first downloadable copy of each
+/// `(collection, id)`, or the first copy when none can be downloaded, so ticks and asset choices
+/// never conflict. Each keeps its first slot and has its default asset chosen. Returns how many
+/// repeats were omitted. The ticks go with the old list: another one's item of the same collection
+/// and id wasn't ticked.
 fn set_items(st: &mut State, items: Vec<stac::Item>) -> usize {
     st.ticked.clear();
     let received = items.len();
-    let mut seen = std::collections::HashSet::new();
-    st.items = items.into_iter().filter(|i| seen.insert((i.collection.clone(), i.id.clone()))).collect();
+    let mut seen = std::collections::HashMap::new();
+    let mut kept = Vec::new();
+    for item in items {
+        let key = (item.collection.clone(), item.id.clone());
+        if let Some(&index) = seen.get(&key) {
+            if !downloadable(&kept[index]) && downloadable(&item) {
+                kept[index] = item;
+            }
+        } else {
+            seen.insert(key, kept.len());
+            kept.push(item);
+        }
+    }
+    st.items = kept;
     st.chosen = st.items.iter().map(|i| i.pick(None).map(|a| a.key.clone()).unwrap_or_default()).collect();
     received - st.items.len()
 }
@@ -2575,7 +2588,6 @@ const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 
 /// Whether an item can be downloaded: one from a local or private network is read again from its
 /// address, so it needs one.
-#[cfg(not(target_arch = "wasm32"))]
 fn downloadable(item: &Item) -> bool {
     item.origin_reach == Reach::Public || item.url.is_some()
 }
@@ -3240,6 +3252,31 @@ mod tests {
         nameless.origin_reach = Reach::Local;
         nameless.url = None;
         assert!(!downloadable(&nameless) && downloadable(&public));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn repeated_items_prefer_the_first_downloadable_copy_in_the_first_slot() {
+        let mut local = json_test_item(false);
+        local.origin_reach = Reach::Local;
+        local.url = None;
+        let public = json_test_item(true);
+        let mut other = json_test_item(true);
+        other.id = "scene-2".into();
+        let mut st = State::default();
+
+        assert_eq!(set_items(&mut st, vec![local.clone(), public, other]), 1);
+        assert_eq!(st.items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["scene-1", "scene-2"]);
+        assert_eq!(st.items[0].origin_reach, Reach::Public);
+        assert_eq!(st.items[0].url.as_deref(), Some("https://stac.example/api/collections/c/items/scene-1"));
+
+        let mut later_local = local.clone();
+        later_local.assets[0].href = "https://stac.example/later.tif".into();
+        assert_eq!(set_items(&mut st, vec![local, later_local]), 1);
+        assert_eq!(st.items.len(), 1);
+        assert_eq!(st.items[0].assets[0].href, "https://stac.example/a.tif");
+        assert_eq!(st.items[0].origin_reach, Reach::Local);
+        assert_eq!(st.items[0].url, None);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
