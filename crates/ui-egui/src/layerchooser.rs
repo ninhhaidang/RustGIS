@@ -218,9 +218,11 @@ pub(crate) fn add(app: &mut RustGisApp, p: Value) -> Result<Value, String> {
     app.run("layer.addData", p)
 }
 
-/// Adds the layers ticked, each by name (a failure is told, by the command, and the rest still
-/// added), or the whole file when none are listed; `linked` as the user answered (#2350).
-fn add_chosen(app: &mut RustGisApp, path: &str, layers: &[String], linked: Option<bool>, encoding: &str) {
+/// The requests that add the layers ticked of `path` (none ticked: the whole file); `linked` as the
+/// user answered (#2350). Each is by name (a failure is told, by the command, and the rest still
+/// added), but for the datasets of a package, two or more of them in one request: its Undo step,
+/// its look through the package and its memory check are one for the selection (#4652).
+fn requests(path: &str, layers: &[String], linked: Option<bool>, encoding: &str) -> Vec<Value> {
     let with = |mut p: Value| {
         if let Some(linked) = linked {
             p["stream"] = json!(linked);
@@ -230,12 +232,20 @@ fn add_chosen(app: &mut RustGisApp, path: &str, layers: &[String], linked: Optio
         }
         p
     };
-    if layers.is_empty() {
-        let _ = add(app, with(json!({"path": path})));
+    #[cfg(not(target_arch = "wasm32"))]
+    if is_package(path) && layers.len() > 1 {
+        return vec![with(json!({"path": path, "layers": layers}))];
     }
-    // After any file read before them, in turn.
-    for layer in layers {
-        let _ = add(app, with(json!({"path": path, "layer": layer})));
+    if layers.is_empty() {
+        return vec![with(json!({"path": path}))];
+    }
+    layers.iter().map(|layer| with(json!({"path": path, "layer": layer}))).collect()
+}
+
+/// Adds the layers ticked ([`requests`]), after any file read before them, in turn.
+fn add_chosen(app: &mut RustGisApp, path: &str, layers: &[String], linked: Option<bool>, encoding: &str) {
+    for p in requests(path, layers, linked, encoding) {
+        let _ = add(app, p);
     }
     app.map.invalidate();
 }
@@ -962,5 +972,32 @@ mod tests {
             assert!(!lists_layers(p), "{p}");
         }
         assert!(is_package("C:/data/Chile.PPKX") && !is_package("Chile.ppkx.zip") && !is_package("ppkx"));
+    }
+
+    /// The datasets ticked of a package go in one request (one Undo step, one look through the
+    /// package, one memory check), one ticked by its name, as before; every other file keeps a
+    /// request for each layer (#4652).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_package_s_ticked_datasets_are_one_request() {
+        let ticked = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let two = ticked(&["p30/a.geojson", "p30/b.geojson"]);
+        assert_eq!(requests("C:/data/Chile.ppkx", &two, None, ""), [json!({"path": "C:/data/Chile.ppkx", "layers": two})]);
+        // The answers go with it.
+        assert_eq!(
+            requests("Chile.mpkx", &two, Some(true), "cp1252"),
+            [json!({"path": "Chile.mpkx", "layers": two, "stream": true, "encoding": "cp1252"})]
+        );
+        // One ticked is added by its name, as a layer of a package is exempt from the sizing of all of it.
+        let one = ticked(&["p30/a.geojson"]);
+        assert_eq!(requests("Chile.ppkx", &one, None, ""), [json!({"path": "Chile.ppkx", "layer": "p30/a.geojson"})]);
+        assert_eq!(requests("Chile.ppkx", &[], None, ""), [json!({"path": "Chile.ppkx"})]);
+        // A GeoPackage's tables, and what isn't a package, one request each.
+        let tables = ticked(&["roads", "rivers"]);
+        assert_eq!(
+            requests("two.gpkg", &tables, None, ""),
+            [json!({"path": "two.gpkg", "layer": "roads"}), json!({"path": "two.gpkg", "layer": "rivers"})]
+        );
+        assert_eq!(requests("Chile.ppkx.zip", &two, None, "").len(), 2);
     }
 }

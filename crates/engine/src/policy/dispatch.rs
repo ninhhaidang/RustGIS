@@ -363,8 +363,8 @@ impl Session {
                             Some(room) => room.landing(|| s.invoke(op, Txn::Own)),
                             None => s.invoke(op, Txn::Own),
                         };
-                        if result.is_ok()
-                            && let Some(source) = crate::sources::added_by(command, &params)
+                        if let Ok(added) = &result
+                            && let Some(source) = crate::sources::added_with_result(command, &params, added)
                         {
                             s.note_source(source);
                         }

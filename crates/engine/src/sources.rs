@@ -1383,6 +1383,30 @@ fn text<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
     p.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
 }
 
+/// The source a successful command added, using `result` when it refines what actually landed
+/// (for a package's `"layers"` request, the last dataset actually added rather than a trailing
+/// missing, failed or deduplicated name).
+pub(crate) fn added_with_result(id: &str, p: &Value, result: &Value) -> Option<Source> {
+    if id == "layer.addData"
+        && text(p, "layer").is_none()
+        && p.get("layers").is_some_and(Value::is_array)
+        && let Some(last) = result.get("added").and_then(Value::as_array).and_then(|a| a.last())
+        && let Some(item) = text(last, "item")
+    {
+        let pick = match text(last, "layer") {
+            Some(layer) => format!("{item}/{layer}"),
+            None => item.to_string(),
+        };
+        return Some(Source {
+            kind: "file".into(),
+            name: text(p, "name").unwrap_or_default().to_string(),
+            address: text(p, "path")?.to_string(),
+            extra: json!({"layer": pick}),
+        });
+    }
+    added_by(id, p)
+}
+
 /// The source a successful command added, if it adds one.
 pub fn added_by(id: &str, p: &Value) -> Option<Source> {
     let src = |kind: &str, address: &str, name: Option<&str>, extra: Value| Source {
@@ -1393,7 +1417,16 @@ pub fn added_by(id: &str, p: &Value) -> Option<Source> {
     };
     let layer = |k: &str| text(p, k).map(|l| json!({k: l})).unwrap_or(Value::Null);
     match id {
-        "layer.addData" => Some(src("file", text(p, "path")?, text(p, "name"), layer("layer"))),
+        "layer.addData" => {
+            // A source is one file, with the layer last added from it: a package's datasets named
+            // together in `"layers"` are recorded as the last, as a request for each recorded.
+            let last = p
+                .get("layers")
+                .and_then(Value::as_array)
+                .and_then(|l| l.iter().rev().filter_map(Value::as_str).map(str::trim).find(|l| !l.is_empty()));
+            let extra = if text(p, "layer").is_some() { layer("layer") } else { last.map_or(Value::Null, |l| json!({"layer": l})) };
+            Some(src("file", text(p, "path")?, text(p, "name"), extra))
+        }
         "layer.addUrl" | "layer.addDownload" => {
             let mut extra = serde_json::Map::new();
             if let Some(l) = text(p, "layer") {
@@ -2621,6 +2654,42 @@ MIIE
         assert_eq!(back.unread().len(), 2, "{:?}", back.unread());
         let unreadable = Sources::from_json("not json");
         assert!(unreadable.favourites.is_empty() && unreadable.recent.is_empty() && unreadable.saved.is_empty());
+    }
+
+    /// A source is one file: several datasets of a package added in one request are recorded as
+    /// the last of them, as the request for each had left it, so that opening it again adds that
+    /// dataset, not the whole package.
+    #[test]
+    fn a_package_s_datasets_added_together_are_recorded_as_the_last() {
+        let layers = |p: Value| added_by("layer.addData", &p).map(|s| s.extra);
+        assert_eq!(layers(json!({"path": "C.ppkx", "layers": ["p30/a", "p30/b"]})), Some(json!({"layer": "p30/b"})));
+        assert_eq!(layers(json!({"path": "C.ppkx", "layer": "p30/a"})), Some(json!({"layer": "p30/a"})));
+        assert_eq!(layers(json!({"path": "C.ppkx", "layers": []})), Some(Value::Null));
+        assert_eq!(layers(json!({"path": "C.ppkx"})), Some(Value::Null));
+        // With a command result, Recent records the last dataset actually added (ignoring trailing
+        // missing/failed names or deduplicated trailing duplicates, and keeping a sublayer name).
+        let with_res = |p: Value, res: Value| added_with_result("layer.addData", &p, &res).map(|s| s.extra);
+        assert_eq!(
+            with_res(
+                json!({"path": "C.ppkx", "layers": ["p30/a.geojson", "p30/missing.geojson"]}),
+                json!({"added": [{"item": "p30/a.geojson", "result": {}}]}),
+            ),
+            Some(json!({"layer": "p30/a.geojson"}))
+        );
+        assert_eq!(
+            with_res(
+                json!({"path": "C.ppkx", "layers": ["p30/a.geojson", "p30/b.geojson", "p30/a.geojson"]}),
+                json!({"added": [{"item": "p30/a.geojson", "result": {}}, {"item": "p30/b.geojson", "result": {}}]}),
+            ),
+            Some(json!({"layer": "p30/b.geojson"}))
+        );
+        assert_eq!(
+            with_res(
+                json!({"path": "C.ppkx", "layers": ["p30/m.gpkg/roads", "p30/m.gpkg/rivers"]}),
+                json!({"added": [{"item": "p30/m.gpkg", "layer": "roads", "result": {}}, {"item": "p30/m.gpkg", "layer": "rivers", "result": {}}]}),
+            ),
+            Some(json!({"layer": "p30/m.gpkg/rivers"}))
+        );
     }
 
     #[test]

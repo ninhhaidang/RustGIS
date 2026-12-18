@@ -117,6 +117,11 @@ over `p20`, `v107` over `v10`: ArcGIS keeps a copy of the data for each version 
 and says which folder it took. When Add Data asks which layers to add, it lists each dataset by its
 path inside the package (`p30/chile.gdb`), and a layer of one holding several by that path and its
 own name (`p30/chile.gdb/roads`); `"layer"` takes those names, and `info.fileLayers` lists them.
+**Add** sends two or more datasets ticked as one request, so one Undo takes them all away, and the
+package is looked through and sized once for them (one ticked by itself isn't sized with the rest).
+A script names several with `"layers"` instead of `"layer"`
+(`"layers": ["p30/a.geojson", "p30/b.geojson"]`): one that isn't found or fails is said and the
+others are added, and Cancel adds none.
 `"name"` names the layer when one dataset is added; when several are, they keep their own names and
 a notice says so.
 What isn't data is left out and said once, with its

@@ -2685,8 +2685,8 @@ impl Session {
             self.retire_import_history(token);
         }
         // What was added, for the Data Sources pane's Recent list.
-        if res.is_ok()
-            && let Some(src) = sources::added_by(id, params)
+        if let Ok(result) = &res
+            && let Some(src) = sources::added_with_result(id, params, result)
         {
             self.note_source(src);
         }
