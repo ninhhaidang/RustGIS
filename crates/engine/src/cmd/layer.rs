@@ -3242,9 +3242,10 @@ pub(crate) fn add_data_file(s: &mut Session, p: &Value) -> CmdResult {
         return add_layer_file(s, path);
     }
     if rustgis_data::source::is_source_name(path) {
-        // A Parquet file opened ahead in the desktop app, a table read whole there ([`in_place_ahead`]).
+        // A Parquet or FlatGeobuf file opened ahead in the desktop app, and read whole there when it
+        // is copied ([`in_place_ahead`]).
         #[cfg(not(target_arch = "wasm32"))]
-        if is_parquet_name(path)
+        if is_opened_ahead(path)
             && let Some(Opened { source, whole, .. }) = take_opened(s, path, None, None)
         {
             return add_source_read(s, p, Origin::Path(path), Some(source.map_err(|e| e.with_context(path))?), whole, None);
@@ -3766,25 +3767,62 @@ pub(crate) fn open_read(
     fields: Option<&[String]>,
     p: &Value,
 ) -> rustgis_data::Result<OpenedRead> {
+    let mut src = rustgis_data::source::open_shared(name, bytes, None)?;
+    let whole = copied_read(src.as_mut(), fields, p);
+    Ok((src, whole))
+}
+
+/// Whether `"columns"` asks for nested columns to read (a non-empty list, or an invalid value for
+/// the command to refuse). `null` and `[]` ask for none.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn columns_asked(p: &Value) -> bool {
+    p.get("columns").is_some_and(|c| !c.is_null() && c.as_array().is_none_or(|c| !c.is_empty()))
+}
+
+/// Whether `src` is read in place under `p`, and whether it is a local engineering drawing (#1971)
+/// forced to load whole. `None` when `src` names an engineering CRS it cannot serve in engineering
+/// coordinates, which [`add_source_read`] refuses with an error.
+fn streams_source(src: &dyn rustgis_data::source::FeatureSource, p: &Value) -> Option<(bool, bool)> {
+    let info = src.info();
+    let own = src.coord_crs() == rustgis_data::raster::Crs::Engineering || rustgis_data::raster::Crs::names_engineering(&info.crs);
+    if own && src.coord_crs() != rustgis_data::raster::Crs::Engineering {
+        return None;
+    }
+    let engineering = own || ps(p, "crs").is_some_and(rustgis_data::raster::Crs::names_engineering);
+    let lidar = info.format == "LiDAR";
+    let stream = !engineering && b(p, "stream").unwrap_or(lidar || streams_by_count(info.count));
+    Some((stream, engineering))
+}
+
+/// What [`add_source_read`] reads of the open `src` when it copies it into the project: a
+/// standalone Parquet table whole, with the columns `fields` names; a GeoPackage table, GeoParquet
+/// or FlatGeobuf whole unless it is read in place (`stream`, or by its count; engineering drawings
+/// are always read whole), a GeoParquet with its `columns` (`p`'s, #3889). `None` for what the
+/// command reads or refuses itself: one read in place, `fields` of anything but a Parquet table,
+/// an unservable engineering source, and `columns` it can't read here.
+#[cfg(not(target_arch = "wasm32"))]
+fn copied_read(
+    src: &mut dyn rustgis_data::source::FeatureSource,
+    fields: Option<&[String]>,
+    p: &Value,
+) -> Option<rustgis_data::Result<(rustgis_data::Dataset, rustgis_data::ReadReport)>> {
     use rustgis_data::source;
-    let mut src = source::open_shared(name, bytes, None)?;
     let table = src.info().format == source::parquet::TABLE_FORMAT;
-    let copy = fields.is_none() && !b(p, "stream").unwrap_or(streams_by_count(src.info().count));
-    let asked = p.get("columns").is_some_and(|c| !c.is_null() && c.as_array().is_none_or(|c| !c.is_empty()));
+    let copy = fields.is_none() && streams_source(src, p).is_some_and(|(stream, _)| !stream);
+    let asked = columns_asked(p);
     // A copied GeoParquet is read with its `columns` here, off the frame as without them (#3889).
     // One read in place, a file that has none to read, or `columns` that isn't a list of paths is
     // left to the command, which reads them or says why not.
     let mut with_columns = || copy && !table && chosen_columns(p).ok().flatten().is_some_and(|c| src.read_columns(&c));
-    let whole = if asked && !with_columns() {
+    if asked && !with_columns() {
         None
     } else if table {
-        Some(keep_chosen(src.as_mut(), fields).and_then(|()| source::materialize(src.as_ref())))
+        Some(keep_chosen(src, fields).and_then(|()| source::materialize(src)))
     } else if copy {
-        Some(source::materialize(src.as_ref()))
+        Some(source::materialize(src))
     } else {
         None
-    };
-    Ok((src, whole))
+    }
 }
 
 /// Whether Add Data asks whether to copy the file at `path` into the project or link to it
@@ -3900,6 +3938,12 @@ pub(crate) fn is_parquet_name(path: &str) -> bool {
     lower.ends_with(".parquet") || lower.ends_with(".geoparquet")
 }
 
+/// Whether Add Data opens the file at `path` ahead, and reads it there when it copies it: a
+/// Parquet or FlatGeobuf file ([`in_place_ahead`], [`super::raster::reads_bytes_ahead`]).
+pub(crate) fn is_opened_ahead(path: &str) -> bool {
+    is_parquet_name(path) || path.to_ascii_lowercase().ends_with(".fgb")
+}
+
 /// Why `"fields"` is refused for a file of another kind, which is read whole (#3539).
 pub(super) const ONLY_PARQUET_TABLES: &str = "\"fields\" reads chosen columns of a Parquet file with no geometry column only";
 
@@ -3982,7 +4026,8 @@ fn keep_chosen(src: &mut dyn rustgis_data::source::FeatureSource, fields: Option
 }
 
 /// The size and modification time (where the file system keeps one) of `path` and of the files
-/// beside it with the same name before the extension, in any case (a Shapefile's parts), by name.
+/// beside it with the same name before the extension, in any case (a Shapefile's parts, or a
+/// GeoPackage's SQLite WAL/SHM/journal sidecars), by name.
 /// One that names no file (a dangling link) is left out, as the opening can't read it either;
 /// `None` when the folder can't be listed or another can't be looked at.
 #[cfg(not(target_arch = "wasm32"))]
@@ -4038,20 +4083,15 @@ fn in_place_ahead(p: &Value, path: &str) -> Option<super::reads::ReadWork> {
     let lower = path.to_ascii_lowercase();
     let name = Path::new(path).file_stem().and_then(|n| n.to_str()).unwrap_or("layer").to_string();
     let given = |k: &str| ps(p, k).is_some_and(|v| !v.trim().is_empty());
-    // A Parquet file: one with no geometry column is a standalone table, read whole here (#3539);
-    // a GeoParquet is only opened, and add_data reads it as before.
-    if is_parquet_name(path) {
+    // A Parquet or FlatGeobuf file, opened, and read whole here when Add Data copies it into the
+    // project (#3539, #4901): a Parquet file with no geometry column is a standalone table.
+    if is_opened_ahead(path) {
         // A "fields" that isn't a list is refused by add_data, not here.
-        let (path, fields) = (path.to_string(), chosen_fields(p).ok()?);
+        let (path, fields, q) = (path.to_string(), chosen_fields(p).ok()?, p.clone());
         return Some(super::reads::ahead(NAME, in_place_key(&path, None, None), move || {
             let stamp = file_stamp(&path);
             let mut source = rustgis_data::source::open_path(Path::new(&path), None);
-            let whole = match &mut source {
-                Ok(src) if src.info().format == rustgis_data::source::parquet::TABLE_FORMAT => {
-                    Some(keep_chosen(src.as_mut(), fields.as_deref()).and_then(|()| rustgis_data::source::materialize(src.as_ref())))
-                }
-                _ => None,
-            };
+            let whole = source.as_mut().ok().and_then(|src| copied_read(src.as_mut(), fields.as_deref(), &q));
             Opened { stamp, source, whole }
         }));
     }
@@ -4108,8 +4148,8 @@ fn in_place_ahead(p: &Value, path: &str) -> Option<super::reads::ReadWork> {
 /// whole, opened as a desktop preview (`pending`, when `preview` is true) or converted by GDAL, a
 /// GeoJSON read whole, delimited text, a spreadsheet or a city model (CityJSON or CityGML) or DXF
 /// drawing read into its layers, a Shapefile read whole, a large Shapefile or GeoJSON file opened
-/// in place ([`in_place_ahead`]), a standalone dBASE table, or a GeoPackage's raster tables
-/// ([`gpkg_rasters_ahead`]). `None` for any other file, which
+/// in place ([`in_place_ahead`]), a standalone dBASE table, or a GeoPackage's raster and feature
+/// tables ([`gpkg_tables_ahead`]). `None` for any other file, which
 /// [`add_data`] reads as it adds it. Each is picked only where `add_data` takes that read, so a
 /// read made is never wasted; a few it makes whole are left to it (a possible CityJSON `.json`
 /// with a coordinate system or layer given, or a large GeoJSON that isn't a FeatureCollection).
@@ -4148,7 +4188,7 @@ pub(crate) fn add_data_ahead(p: &Value, preview: bool) -> Option<super::reads::R
         return Some(ahead(NAME, key, move || super::raster::read_raster(&path, page.as_deref(), scan, physical, preview, crs.as_deref())));
     }
     if rustgis_data::raster::is_gpkg_name(&path) {
-        return gpkg_rasters_ahead(p, &path);
+        return gpkg_tables_ahead(p, &path);
     }
     if rustgis_data::raster::zarr::is_store(Path::new(&path)) {
         return None;
@@ -4990,14 +5030,38 @@ pub(crate) enum Origin<'a> {
 const MAX_TABLES: usize = 32;
 
 /// The raster tables of a GeoPackage on disk read ahead of Add Data on the read thread
-/// ([`gpkg_rasters_ahead`]), each with its read, by table name.
+/// ([`gpkg_tables_ahead`]), each with its read, by table name.
 #[cfg(not(target_arch = "wasm32"))]
 type GpkgRasters = Vec<(String, rustgis_data::Result<rustgis_data::raster::Raster>)>;
 
-/// The key of a GeoPackage's raster tables read ahead: its path and the table `"layer"` names.
+/// A GeoPackage on disk read ahead of Add Data on the read thread ([`gpkg_tables_ahead`]).
 #[cfg(not(target_arch = "wasm32"))]
-fn gpkg_rasters_key(path: &str, selected: Option<&str>) -> String {
-    format!("gpkg-rasters:{path}\u{0}{}", selected.unwrap_or(""))
+#[derive(Default)]
+struct GpkgAhead {
+    /// The file as it was read ([`file_stamp`]): a read of a file changed since isn't taken.
+    stamp: Option<Vec<(std::ffi::OsString, u64, Option<std::time::SystemTime>)>>,
+    rasters: GpkgRasters,
+    /// The feature tables opened ahead on the read thread, with their whole read when Add Data
+    /// copies them into the project, by table name (#4901). Carrying the opened source avoids
+    /// reopening and rescanning the table (such as mandatory Z/M count scans) on the window thread.
+    features: Vec<(String, OpenedRead)>,
+}
+
+/// The feature tables Add Data adds from a GeoPackage on disk, as [`add_source_read`] picks them:
+/// the one `selected` names, or, with none selected, the first [`MAX_TABLES`].
+#[cfg(not(target_arch = "wasm32"))]
+fn gpkg_feature_plan(path: &str, selected: Option<&str>) -> rustgis_data::Result<Vec<String>> {
+    let features = rustgis_data::source::layers(Path::new(path))?;
+    Ok(match selected {
+        Some(wanted) => features.into_iter().filter(|t| t.eq_ignore_ascii_case(wanted)).take(1).collect(),
+        None => features.into_iter().take(MAX_TABLES).collect(),
+    })
+}
+
+/// The key of a GeoPackage's tables read ahead: its path and the table `"layer"` names.
+#[cfg(not(target_arch = "wasm32"))]
+fn gpkg_tables_key(path: &str, selected: Option<&str>) -> String {
+    format!("gpkg-tables:{path}\u{0}{}", selected.unwrap_or(""))
 }
 
 /// The raster tables Add Data adds from a GeoPackage on disk, as [`add_source_read`] picks them:
@@ -5017,27 +5081,106 @@ fn gpkg_raster_plan(path: &str, selected: Option<&str>) -> rustgis_data::Result<
     Ok(rustgis_data::raster::gpkg::list_tables(Path::new(path))?.into_iter().take(room).map(|t| t.table_name).collect())
 }
 
-/// Add Data's read of a GeoPackage's raster tables, made on the read thread so decoding their
-/// tiles doesn't hold the window; it looks at Cancel between tiles. Which tables it reads is
-/// looked up here, from the file's catalog. `None` for a GeoPackage with no raster table to add
-/// (or a catalog that can't be read), which [`add_source_read`] opens as it runs.
+/// A GeoPackage's stamp ([`file_stamp`]) without SQLite's `-shm` shared-memory WAL index, whose
+/// mtime updates on every read-only open. Real writes modify the main file, `-wal`, or `-journal`.
+/// On Unix, SQLite names `-wal` and `-journal` beside the resolved target when opened through a
+/// symlink, so resolved-target sidecars are observed too (matching [`crate::observe`]).
 #[cfg(not(target_arch = "wasm32"))]
-fn gpkg_rasters_ahead(p: &Value, path: &str) -> Option<super::reads::ReadWork> {
+fn gpkg_stamp(path: &str) -> Option<Vec<(std::ffi::OsString, u64, Option<std::time::SystemTime>)>> {
+    let mut stamp = file_stamp(path)?;
+    stamp.retain(|(name, _, _)| !name.to_string_lossy().to_ascii_lowercase().ends_with("-shm"));
+    let p = Path::new(path);
+    if let Ok(resolved) = std::fs::canonicalize(p)
+        && resolved != p
+    {
+        for suffix in ["-wal", "-journal"] {
+            let mut sidecar = resolved.as_os_str().to_owned();
+            sidecar.push(suffix);
+            match std::fs::metadata(&sidecar) {
+                Ok(m) if m.is_file() => stamp.push((sidecar, m.len(), m.modified().ok())),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+        }
+        stamp.sort();
+    }
+    Some(stamp)
+}
+
+/// Confirms `before` and `after` ([`gpkg_stamp`] taken before and after reading a GeoPackage on
+/// the read thread) match apart from an empty `-wal` that SQLite's own read-only open creates for
+/// a WAL-mode database, returning `after` as the steady-state stamp to check at landing.
+#[cfg(not(target_arch = "wasm32"))]
+fn gpkg_read_stamp(
+    before: Option<Vec<(std::ffi::OsString, u64, Option<std::time::SystemTime>)>>,
+    after: Option<Vec<(std::ffi::OsString, u64, Option<std::time::SystemTime>)>>,
+) -> Option<Vec<(std::ffi::OsString, u64, Option<std::time::SystemTime>)>> {
+    let (before, after) = (before?, after?);
+    for entry in &before {
+        if !after.contains(entry) {
+            return None;
+        }
+    }
+    for entry in &after {
+        if before.contains(entry) {
+            continue;
+        }
+        let lower = entry.0.to_string_lossy().to_ascii_lowercase();
+        let own_wal = lower.ends_with("-wal") && entry.1 == 0;
+        if !own_wal {
+            return None;
+        }
+    }
+    Some(after)
+}
+
+/// Add Data's read of a GeoPackage's raster and feature tables, made on the read thread so
+/// decoding tiles and opening or copying feature tables doesn't hold the window; it looks at
+/// Cancel between tiles, tables, and rows, but not inside one table's open (where counting rows
+/// or mandatory Z/M is one table scan). Which tables it reads is looked up here, from the
+/// file's catalog. `None` for a GeoPackage with no table to add (or a catalog that can't be read),
+/// which [`add_source_read`] opens as it runs.
+#[cfg(not(target_arch = "wasm32"))]
+fn gpkg_tables_ahead(p: &Value, path: &str) -> Option<super::reads::ReadWork> {
     let selected = ps(p, "layer").map(str::trim).filter(|t| !t.is_empty());
-    let names = gpkg_raster_plan(path, selected).ok().filter(|names| !names.is_empty())?;
-    let key = gpkg_rasters_key(path, selected);
-    let path = path.to_string();
-    Some(super::reads::ahead("Add Data", key, move || -> GpkgRasters {
-        let mut reads = Vec::with_capacity(names.len());
+    let names = gpkg_raster_plan(path, selected).unwrap_or_default();
+    // Its feature tables are opened here and read whole where Add Data copies them; `"fields"` and
+    // non-empty `"columns"` are for Parquet files, and the command refuses them.
+    let tables =
+        if fields_given(p).is_some() || columns_asked(p) { Vec::new() } else { gpkg_feature_plan(path, selected).unwrap_or_default() };
+    if names.is_empty() && tables.is_empty() {
+        return None;
+    }
+    let key = gpkg_tables_key(path, selected);
+    let (path, q) = (path.to_string(), p.clone());
+    Some(super::reads::ahead("Add Data", key, move || -> GpkgAhead {
+        let before = gpkg_stamp(&path);
+        let mut rasters = Vec::with_capacity(names.len());
         for name in names {
             let read = rustgis_data::raster::gpkg::read_path(Path::new(&path), Some(&name));
             let cancelled = matches!(read, Err(rustgis_data::DataError::Cancelled));
-            reads.push((name, read));
+            rasters.push((name, read));
+            if cancelled {
+                let stamp = gpkg_read_stamp(before, gpkg_stamp(&path));
+                return GpkgAhead { stamp, rasters, features: Vec::new() };
+            }
+        }
+        let mut features = Vec::new();
+        for table in tables {
+            if rustgis_data::progress::check().is_err() {
+                break;
+            }
+            let Ok(mut src) = rustgis_data::source::open_path(Path::new(&path), Some(&table)) else { continue };
+            let whole = copied_read(src.as_mut(), None, &q);
+            let cancelled = matches!(whole, Some(Err(rustgis_data::DataError::Cancelled)));
+            features.push((table, (src, whole)));
             if cancelled {
                 break;
             }
         }
-        reads
+        let stamp = gpkg_read_stamp(before, gpkg_stamp(&path));
+        GpkgAhead { stamp, rasters, features }
     }))
 }
 
@@ -5051,7 +5194,7 @@ fn gpkg_raster_crs_ignored(s: &mut Session, p: &Value, label: &str) {
 }
 
 /// One raster table of the GeoPackage at `path`: the read made ahead on the read thread when
-/// `ahead` holds it ([`gpkg_rasters_ahead`]), else read here.
+/// `ahead` holds it ([`gpkg_tables_ahead`]), else read here.
 #[cfg(not(target_arch = "wasm32"))]
 fn gpkg_raster_read(ahead: &mut GpkgRasters, path: &str, table: &str) -> rustgis_data::Result<rustgis_data::raster::Raster> {
     if let Some(i) = ahead.iter().position(|(name, _)| name == table) {
@@ -5085,11 +5228,12 @@ fn add_source_with(
 /// [`add_source_with`], with the open source's features already read whole (`whole`, made ahead
 /// on the read thread, #2446) when it is loaded rather than kept in place.
 ///
-/// A GeoPackage on disk has its raster tables read ahead on the read thread
-/// ([`gpkg_rasters_ahead`]). A desktop upload's raster tables are read here, as the command runs:
+/// A GeoPackage on disk has its raster and feature tables read ahead on the read thread
+/// ([`gpkg_tables_ahead`]). A desktop upload's raster tables are read here, as the command runs:
 /// an upload is a file's bytes the app already holds whole within the upload limit, as its feature
 /// tables are read here too, and the desktop opens a GeoPackage it can reach by its path.
-/// Each read looks at Cancel between tiles.
+/// Each read looks at Cancel between tiles, tables, and rows, but not inside one table's open
+/// (where counting rows or mandatory Z/M is one table scan).
 pub(crate) fn add_source_read(
     s: &mut Session,
     p: &Value,
@@ -5127,11 +5271,14 @@ pub(crate) fn add_source_read(
         }
         _ => None,
     };
-    // A GeoPackage's raster tables read ahead on the read thread ([`gpkg_rasters_ahead`]).
+    // A GeoPackage's tables read ahead on the read thread ([`gpkg_tables_ahead`]), while the file
+    // is as it was then.
     #[cfg(not(target_arch = "wasm32"))]
-    let mut gpkg_ahead: GpkgRasters = match &origin {
-        Origin::Path(path) if is_gpkg => super::reads::take::<GpkgRasters>(s, &gpkg_rasters_key(path, selected)).unwrap_or_default(),
-        _ => Vec::new(),
+    let GpkgAhead { rasters: mut gpkg_ahead, features: mut gpkg_features, .. } = match &origin {
+        Origin::Path(path) if is_gpkg => super::reads::take::<GpkgAhead>(s, &gpkg_tables_key(path, selected))
+            .filter(|ahead| ahead.stamp.is_some() && ahead.stamp == gpkg_stamp(path))
+            .unwrap_or_default(),
+        _ => GpkgAhead::default(),
     };
     // On desktop, when "layer" explicitly selects a GeoPackage raster table (or names neither a
     // feature nor a raster table), handle it directly before opening a feature source.
@@ -5327,6 +5474,19 @@ pub(crate) fn add_source_read(
     let fields = chosen_fields(p)?;
     let columns = chosen_columns(p)?;
     for table in tables {
+        let mut table_whole = whole.take();
+        // A GeoPackage feature table opened (and copied, if applicable) ahead on the read thread.
+        #[cfg(not(target_arch = "wasm32"))]
+        if opened.is_none()
+            && let Some(t) = &table
+            && let Some(i) = gpkg_features.iter().position(|(name, _)| name.eq_ignore_ascii_case(t))
+        {
+            let (src, read) = gpkg_features.swap_remove(i).1;
+            opened = Some(src);
+            if table_whole.is_none() {
+                table_whole = read;
+            }
+        }
         let mut src = match opened.take() {
             Some(src) => src,
             None => match &origin {
@@ -5348,7 +5508,7 @@ pub(crate) fn add_source_read(
         }
         // A Parquet file with no geometry column is a standalone table, read whole (#3539).
         if info.format == source::parquet::TABLE_FORMAT {
-            let read = whole
+            let read = table_whole
                 .take()
                 .unwrap_or_else(|| keep_chosen(src.as_mut(), fields.as_deref()).and_then(|()| source::materialize(src.as_ref())));
             let (mut ds, report) = read.map_err(err)?;
@@ -5363,18 +5523,14 @@ pub(crate) fn add_source_read(
         // A local engineering drawing (#1971) is read whole, in its own metres: a window read in
         // place is kept in longitude/latitude, where it has no place, as is a source that gives
         // its features there.
-        let own = src.coord_crs() == rustgis_data::raster::Crs::Engineering || rustgis_data::raster::Crs::names_engineering(&info.crs);
-        if own && src.coord_crs() != rustgis_data::raster::Crs::Engineering {
+        let Some((stream, engineering)) = streams_source(src.as_ref(), p) else {
             return Err(format!(
                 "{label}: a local engineering drawing, with no place on the globe, which this source gives only in longitude/latitude"
             ));
-        }
-        let engineering = own || ps(p, "crs").is_some_and(rustgis_data::raster::Crs::names_engineering);
-        let asked = b(p, "stream");
-        if engineering && asked == Some(true) {
+        };
+        if engineering && b(p, "stream") == Some(true) {
             s.notify(format!("{label}: read whole, as a local engineering drawing isn't read in place"), false);
         }
-        let stream = !engineering && asked.unwrap_or(lidar || streams_by_count(info.count));
         // A name given applies to a single table.
         let name = match ps(p, "name").map(str::trim).filter(|n| !n.is_empty()) {
             Some(n) if ids.is_empty() => n.to_string(),
@@ -5427,7 +5583,7 @@ pub(crate) fn add_source_read(
                 false,
             );
         } else {
-            let (mut ds, report) = whole.take().unwrap_or_else(|| source::materialize(src.as_ref())).map_err(err)?;
+            let (mut ds, report) = table_whole.take().unwrap_or_else(|| source::materialize(src.as_ref())).map_err(err)?;
             ds.name = name;
             ds.source = Some(label.clone());
             if info.format == "Shapefile" {
@@ -13905,5 +14061,74 @@ mod geodatabase_tests {
         assert_eq!(notices2.len(), 1, "{notices2:?}");
         assert_eq!(notices2[0].1, Some(LossCode::DroppedFeature));
         assert!(notices2[0].0.contains("2 raster datasets (int8, dem) couldn't be read"), "{notices2:?}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn wal_geopackage_read_ahead_keeps_matching_stamp() {
+        use rustgis_analysis::control::Control;
+        use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
+        let dir = std::env::temp_dir().join(format!("rustgis-wal-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wal_sites.gpkg");
+        let mut ds = Dataset::new("sites", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+        ds.push(Some(Geometry::Point(Coord::new(0.0, 1.0))), vec![V::Int(10)]);
+        rustgis_data::io::write_path(&ds, &path).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0)).unwrap();
+            assert_eq!(mode.to_ascii_lowercase(), "wal");
+        }
+        let path_str = path.display().to_string();
+        let mut s = crate::Session::new(crate::Project::default());
+        let ahead = super::super::reads::read_ahead(&mut s, "layer.addData", &serde_json::json!({"path": path_str})).unwrap();
+        assert!(ahead.reads());
+        let done = ahead.run(&Control::new()).unwrap();
+        let prepared = super::super::reads::prepared::<super::GpkgAhead>(&done).expect("GpkgAhead prepared");
+        assert!(prepared.stamp.is_some());
+        assert_eq!(prepared.stamp, super::gpkg_stamp(&path_str), "WAL open sidecars must not invalidate stamp");
+        assert_eq!(prepared.features.len(), 1);
+        drop(done);
+
+        // Through a symlink in another directory, a WAL commit beside the resolved target must
+        // invalidate the stamp so landing rereads the committed value.
+        #[cfg(unix)]
+        {
+            let link_dir = dir.join("links");
+            std::fs::create_dir_all(&link_dir).unwrap();
+            let link = link_dir.join("linked.gpkg");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            let link_str = link.display().to_string();
+            let mut s_link = crate::Session::new(crate::Project::default());
+            let ahead_link = super::super::reads::read_ahead(&mut s_link, "layer.addData", &serde_json::json!({"path": link_str})).unwrap();
+            let done_link = ahead_link.run(&Control::new()).unwrap();
+            let prep_link = super::super::reads::prepared::<super::GpkgAhead>(&done_link).expect("linked GpkgAhead");
+            assert_eq!(prep_link.stamp, super::gpkg_stamp(&link_str));
+            let writer = rusqlite::Connection::open(&path).unwrap();
+            let triggers: Vec<String> = writer
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            for t in triggers {
+                writer.execute(&format!("DROP TRIGGER \"{t}\""), []).unwrap();
+            }
+            writer.execute("UPDATE sites SET n = 88", []).unwrap();
+            assert_ne!(prep_link.stamp, super::gpkg_stamp(&link_str), "target WAL commit must invalidate symlink stamp");
+            super::super::reads::read_land(&mut s_link, done_link).unwrap();
+            let n_col = s_link.map().layers[0].dataset.fields.iter().position(|f| f.name == "n").unwrap();
+            assert_eq!(s_link.map().layers[0].dataset.features.value(0, n_col), &V::Int(88));
+            drop(writer);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+        // A non-empty `-wal` appearing during the read must invalidate the stamp.
+        let before = vec![(std::ffi::OsString::from("wal_sites.gpkg"), 4096, None)];
+        let after_dirty =
+            vec![(std::ffi::OsString::from("wal_sites.gpkg"), 4096, None), (std::ffi::OsString::from("wal_sites.gpkg-wal"), 4152, None)];
+        assert!(super::gpkg_read_stamp(Some(before), Some(after_dirty)).is_none());
     }
 }

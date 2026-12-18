@@ -1959,12 +1959,14 @@ fn add_bytes<const LIMIT: usize>(s: &mut Session, p: &Value) -> CmdResult {
             ByteRead { drawn: Some(DownloadRead::Page(raster)), encoding: encoding.as_deref(), ..Default::default() },
         );
     }
-    // A Parquet file or point cloud the desktop app read ahead: its bytes, opening and rows.
+    // A Parquet, FlatGeobuf, or point cloud upload the desktop app read ahead: its bytes, opening
+    // and rows.
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(read) = super::reads::take::<SourceBytes>(s, &bytes_key(&name, p)) {
         let (bytes, opened) = read?;
         super::layer::dbf_encoding_ignored(s, encoding.as_deref());
         wants_scan(p, &name)?;
+        super::layer::scaled_ignored(s, p, super::layer::scaled_ignored_because(&name));
         let (source, whole) = opened?;
         return super::layer::add_source_read(s, p, super::layer::Origin::Bytes(&name, bytes), Some(source), whole, b(p, "zoom"));
     }
@@ -2028,11 +2030,14 @@ pub(crate) fn add_bytes_ahead(p: &Value) -> Option<super::reads::ReadWork> {
     if !reads_bytes_ahead(p) || raster::is_ascii_name(&name) || decoded_len(data) > MAX_UPLOAD_BYTES {
         return None;
     }
+    if (super::layer::fields_given(p).is_some() || super::layer::columns_asked(p)) && !super::layer::is_parquet_name(&name) {
+        return None;
+    }
     let fields = super::layer::chosen_fields(p).ok()?;
     let lidar = rustgis_data::lidar::is_lidar_name(&name);
     let crs = if lidar { super::layer::parse_lidar_crs(p).ok()? } else { None };
     // What `open_read` reads of the command's parameters, not its data.
-    let asked = serde_json::json!({"stream": p.get("stream"), "columns": p.get("columns")});
+    let asked = serde_json::json!({"stream": p.get("stream"), "columns": p.get("columns"), "crs": p.get("crs")});
     let (data, stream, key) = (data.to_string(), b(p, "stream"), bytes_key(&name, p));
     Some(super::reads::ahead("Add Data", key, move || -> SourceBytes {
         use base64::Engine;
@@ -2062,13 +2067,13 @@ fn open_cloud(
     Ok((src, whole))
 }
 
-/// Whether the desktop app sends `layer.addDataBytes` with `p` to its read queue: a Parquet
-/// file, ASCII grid or point cloud, unless the command refuses them at once (a scan). The queue reads them ahead
-/// ([`add_bytes_ahead`]) unless they pass the upload limit or "fields" isn't a list, which the
-/// command then refuses as it runs.
+/// Whether the desktop app sends `layer.addDataBytes` with `p` to its read queue: a Parquet,
+/// FlatGeobuf, ASCII grid or point cloud, unless the command refuses them at once (a scan). The
+/// queue reads them ahead ([`add_bytes_ahead`]) unless they pass the upload limit or "fields" isn't
+/// a list, which the command then refuses as it runs.
 pub fn reads_bytes_ahead(p: &Value) -> bool {
     ps(p, "fileName").and_then(bytes_file_name).is_some_and(|name| {
-        (super::layer::is_parquet_name(name) || rustgis_data::lidar::is_lidar_name(name) || raster::is_ascii_name(name))
+        (super::layer::is_opened_ahead(name) || rustgis_data::lidar::is_lidar_name(name) || raster::is_ascii_name(name))
             && wants_scan(p, name).is_ok()
     })
 }
