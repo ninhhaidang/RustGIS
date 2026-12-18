@@ -2812,9 +2812,10 @@ impl Transformer {
         out
     }
 
-    /// [`Transformer::to_lonlat`], not noted ([`take_converted`]): for a check that keeps none of
-    /// the places (a reader's count of those it can't give in longitude/latitude).
-    pub(crate) fn to_lonlat_unnoted(&self, c: Coord) -> Option<Coord> {
+    /// [`Transformer::to_lonlat`], not noted ([`take_converted`]): for a check or a measure that keeps
+    /// none of the places (a reader's count of those it can't give in longitude/latitude, a raster's
+    /// extent, a map's scale and centre).
+    pub fn to_lonlat_unnoted(&self, c: Coord) -> Option<Coord> {
         let out = match &self.kind {
             Kind::LonLat => c,
             Kind::Merc | Kind::Engineering => merc_to_lonlat(c),
@@ -2845,7 +2846,7 @@ impl Transformer {
     /// Extent samples keep a geographic grid's winding without losing its prime meridian or
     /// datum shift. Only whole turns change; other consumers keep `to_lonlat`'s usual branch.
     pub(super) fn to_lonlat_for_extent(&self, c: Coord) -> Option<Coord> {
-        let mut out = self.to_lonlat(c)?;
+        let mut out = self.to_lonlat_unnoted(c)?;
         if let Kind::Terrio(live) = &self.kind
             && live.first.geographic
         {
@@ -2957,11 +2958,11 @@ impl Transformer {
 
     /// The WGS 84 longitude of its central meridian, when its projection is a world projection
     /// whose outline's east and west edges are the meridian opposite (Natural Earth, Winkel
-    /// Tripel, Eckert IV, #1701).
+    /// Tripel, Eckert IV, #1701): a measure, not noted (#4565).
     pub(super) fn world_central_meridian(&self) -> Option<f64> {
         let p = self.params().filter(|p| WORLD_METHODS.contains(&p.method.as_str()))?;
         let unit = if p.to_meter > 0.0 { p.to_meter } else { 1.0 };
-        self.to_lonlat(Coord::new(p.x_0 / unit, p.y_0 / unit)).map(|c| c.x).filter(|lon| lon.is_finite())
+        self.to_lonlat_unnoted(Coord::new(p.x_0 / unit, p.y_0 / unit)).map(|c| c.x).filter(|lon| lon.is_finite())
     }
 
     /// Web Mercator to native coordinates (the renderer's direction).

@@ -5190,6 +5190,63 @@ fn a_missing_datum_grid_is_a_loss_of_each_add_and_background_tool_converting_thr
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Measuring converts nothing, so it notes nothing (#4565): in systems without their grid, a raster
+/// added again (its extent measured in longitude/latitude), XY Table To Point's check of each place,
+/// and a layout's frame (the map's scale and centre) give no loss. An export that converts the
+/// points still does.
+#[test]
+fn measuring_through_a_system_without_its_grid_is_no_loss() {
+    use rustgis_data::loss::LossCode;
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+    let dir = std::env::temp_dir().join(format!("rustgis-engine-grid-measure-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).display().to_string();
+    let z: Vec<f32> = (0..100).map(|i| i as f32).collect();
+    let cells = [
+        ("nad27.tif", 4267, GeoTransform { origin_x: -81.2, origin_y: 28.3, pixel_width: 0.03, pixel_height: -0.03 }),
+        ("utm27.tif", 26717, GeoTransform { origin_x: 480_000.0, origin_y: 3_130_000.0, pixel_width: 2000.0, pixel_height: -2000.0 }),
+    ];
+    for (name, epsg, gt) in cells {
+        let crs = Crs::from_epsg(epsg).unwrap();
+        let r = Raster::new(name, 10, 10, vec![z.clone()], gt, crs, None, ColorHint::Gray, "Float32").unwrap();
+        std::fs::write(dir.join(name), geotiff::write(&r, 0).unwrap()).unwrap();
+    }
+    std::fs::write(dir.join("xy.csv"), "name,east,north\na,-100.5,40.2\nb,-99.1,41.0\n").unwrap();
+    let mut s = new_session(Project::default());
+    let run = |s: &mut Session, cmd: &str, p: Value| {
+        let mark = s.notice_mark();
+        s.run(cmd, &p).unwrap();
+        s.notices_since(mark)
+            .iter()
+            .filter(|n| n.loss() == Some(LossCode::ApproximatedTransformation))
+            .map(|n| n.text.clone())
+            .collect::<Vec<_>>()
+    };
+    let none = Vec::<String>::new();
+    // The first add says its system in full, as #4118 keeps it.
+    let first = run(&mut s, "layer.addData", json!({"path": path("nad27.tif"), "name": "nad27.tif"}));
+    assert!(first.len() == 1 && first[0].contains("EPSG:4267") && first[0].contains("needs a grid"), "nad27.tif: {first:?}");
+    // The second file's first add: its system said in full, or already said (writing the files
+    // above used it), never the short line of a conversion made again.
+    let utm = run(&mut s, "layer.addData", json!({"path": path("utm27.tif"), "name": "utm27.tif"}));
+    assert!(utm.iter().all(|t| t.contains("EPSG:26717") && t.contains("needs a grid")), "utm27.tif: {utm:?}");
+    for (file, _, _) in cells {
+        let again = run(&mut s, "layer.addData", json!({"path": path(file), "name": format!("{file} again")}));
+        assert_eq!(again, none, "{file} again");
+    }
+    run(&mut s, "layer.addData", json!({"path": path("xy.csv"), "name": "t"}));
+    let xy = json!({"tool": "xyTableToPoint", "params": {"input": "t", "x": "east", "y": "north", "crs": "EPSG:4267", "output": "p27"}});
+    assert_eq!(run(&mut s, "gp.run", xy), none, "xyTableToPoint");
+    let out = run(&mut s, "share.exportLayer", json!({"layer": "p27", "path": path("p27.gpkg"), "crs": "EPSG:4326"}));
+    assert!(out.len() == 1 && out[0].ends_with("as said before"), "export: {out:?}");
+    run(&mut s, "map.projection", json!({"type": "EPSG:26717"}));
+    assert_eq!(run(&mut s, "layout.new", json!({"name": "L", "template": "blank"})), none, "layout.new blank");
+    assert_eq!(run(&mut s, "layout.addFrame", json!({})), none, "layout.addFrame");
+    assert_eq!(run(&mut s, "layout.addFrame", json!({})), none, "layout.addFrame again");
+    assert_eq!(run(&mut s, "layout.new", json!({"name": "M", "template": "map"})), none, "layout.new map");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A Shaded Relief drawn from a band holding values outside the range of a land elevation (an
 /// undeclared no-data of -32768, a height of 65535, a depth of a bathymetry) says so and names
 /// them, without calling a depth a no-data, once: not again at a change of its light. A clean band,

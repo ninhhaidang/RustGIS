@@ -3380,8 +3380,10 @@ fn extent_of(transform: &GeoTransform, transformer: &Transformer, width: u32, he
     // it (its corners are off the outline): whatever of them is in the grid is in its extent
     // (#1701).
     if let Some(centre) = transformer.world_central_meridian().filter(|_| !e.is_empty()) {
+        // Probes that measure, not noted as conversions (#4565): `from_lonlat` takes its result back.
+        let probe = transformer.clone().unnoted();
         let inside = |lon: f64, lat: f64| {
-            transformer.from_lonlat(Coord::new(lon, lat)).is_some_and(|m| {
+            probe.from_lonlat(Coord::new(lon, lat)).is_some_and(|m| {
                 let (col, row) = transform.to_pixel(m);
                 (-1e-6..=w + 1e-6).contains(&col) && (-1e-6..=h + 1e-6).contains(&row)
             })

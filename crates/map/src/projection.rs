@@ -750,6 +750,16 @@ impl Projector {
         self.engine.to_lonlat(m).filter(|c| c.y.abs() <= 90.0 + 1e-9)
     }
 
+    /// [`Projector::inverse`], not noted
+    /// ([`rustgis_data::raster::Transformer::to_lonlat_unnoted`]): for a measure that places
+    /// nothing (the map's scale, its centre).
+    pub fn inverse_unnoted(&self, m: Coord) -> Option<Coord> {
+        if !m.is_finite() {
+            return None;
+        }
+        self.engine.to_lonlat_unnoted(m).filter(|c| c.y.abs() <= 90.0 + 1e-9)
+    }
+
     /// Which way its map coordinates point
     /// ([`rustgis_data::raster::Transformer::axis_directions`]): east, then north, for most.
     pub fn axis_directions(&self) -> [(f64, f64); 2] {
@@ -766,13 +776,13 @@ impl Projector {
     /// the unit size where no step stays in the projection.
     #[expect(clippy::disallowed_methods, reason = "Web Mercator's scale is the sphere's: with `MERCATOR_R` this matches its scale factor")]
     pub fn ground_per_unit(&self, at: Coord) -> f64 {
-        let Some(c) = self.inverse(at) else { return self.to_meter };
+        let Some(c) = self.inverse_unnoted(at) else { return self.to_meter };
         let step = 1000.0 / self.to_meter;
         let radius_ratio = rustgis_geom::MERCATOR_R / rustgis_geom::EARTH_RADIUS_M;
         let steps = [Coord::new(step, 0.0), Coord::new(-step, 0.0), Coord::new(0.0, step), Coord::new(0.0, -step)];
         steps
             .iter()
-            .filter_map(|s| self.inverse(Coord::new(at.x + s.x, at.y + s.y)))
+            .filter_map(|s| self.inverse_unnoted(Coord::new(at.x + s.x, at.y + s.y)))
             .map(|d| rustgis_geom::haversine_m(c, d) * radius_ratio / step)
             .find(|k| k.is_finite() && *k > 0.0)
             .unwrap_or(self.to_meter)
@@ -930,6 +940,14 @@ impl Flat {
         match self {
             Flat::Mercator => m.is_finite().then(|| merc_to_lonlat(m)),
             Flat::Custom(p) => p.inverse(m),
+        }
+    }
+
+    /// [`Flat::inverse`], not noted ([`Projector::inverse_unnoted`]).
+    pub fn inverse_unnoted(&self, m: Coord) -> Option<Coord> {
+        match self {
+            Flat::Mercator => m.is_finite().then(|| merc_to_lonlat(m)),
+            Flat::Custom(p) => p.inverse_unnoted(m),
         }
     }
 

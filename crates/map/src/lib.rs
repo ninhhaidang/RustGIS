@@ -4781,9 +4781,10 @@ impl Map {
         self.flat().inverse(m)
     }
 
-    /// The longitude/latitude at the centre of view.
+    /// The longitude/latitude at the centre of view: a measure, not noted as a conversion
+    /// ([`projection::Flat::inverse_unnoted`]).
     pub fn center_lonlat(&self) -> Coord {
-        self.to_lonlat(self.camera.center).unwrap_or(Coord::new(0.0, 0.0))
+        self.flat().inverse_unnoted(self.camera.center).unwrap_or(Coord::new(0.0, 0.0))
     }
 
     /// Ground metres per logical pixel at the centre of view.
