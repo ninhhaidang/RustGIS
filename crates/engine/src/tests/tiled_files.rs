@@ -1966,6 +1966,79 @@ fn line_of_sight_and_profiles_read_the_file_along_their_line() {
     assert!(losses(&s, mark).is_empty(), "{:?}", losses(&s, mark));
 }
 
+/// Each profile command run by the app has the part of the file under its line read on a thread of
+/// its own before it runs on the window's thread, as Line Of Sight does (#4740): the wall only the
+/// file has tops each profile, and no overview is said. Run there without that read, each reads the
+/// overview the layer holds, and says so under its own name.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn profiles_run_by_the_app_read_the_file_along_their_lines() {
+    let d = dir("4740-profiles");
+    // The ground at 100 m and a wall 150 m high down columns 513 and 514 of 10 m cells, which the
+    // layer's overview averages with the ground beside it.
+    const W: u32 = 1025;
+    const H: u32 = 1025;
+    let z = (0..W * H).map(|i| if matches!(i % W, 513 | 514) { 150.0 } else { 100.0 }).collect();
+    let gt = GeoTransform { origin_x: 500_000.0, origin_y: 5_450_000.0, pixel_width: 10.0, pixel_height: -10.0 };
+    let r = Raster::new("dem", W, H, vec![z], gt, Crs::from_epsg(32631).unwrap(), None, ColorHint::Gray, "Float32").unwrap();
+    let ll = |x: f64, y: f64| {
+        let c = r.transformer().to_lonlat(rustgis_geom::Coord::new(x, y)).unwrap();
+        json!([c.x, c.y])
+    };
+    let at = |col: u32| ll(500_005.0 + 10.0 * f64::from(col), 5_444_875.0);
+    let path = d.join("dem.tif");
+    rustgis_data::raster::cogwrite::write_file(&r, 0, &path).unwrap();
+    let route = d.join("route.geojson");
+    let line = json!({"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {},
+        "geometry": {"type": "LineString", "coordinates": [at(100), at(900)]}}]});
+    std::fs::write(&route, line.to_string()).unwrap();
+    let _held = HeldWhole::at(1000);
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    s.run("layer.addData", &json!({"path": route.display().to_string(), "name": "route"})).unwrap();
+    assert_eq!(raster(&s, "dem").data.as_ref().unwrap().overview, Some((W, H)), "the layer holds an overview");
+    s.map_mut().layers.iter_mut().find(|l| l.name == "route").unwrap().selection = vec![0];
+    let losses = |s: &Session, mark: u64| {
+        s.notices_since(mark)
+            .iter()
+            .filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedOverview))
+            .map(|n| n.text.clone())
+            .collect::<Vec<_>>()
+    };
+    // The wall's top in a profile, the first of those Profile Along Selected Lines answers.
+    let top = |out: &Value| out.get(0).unwrap_or(out)["max"].as_f64().unwrap();
+    let runs = [
+        ("profile.create", "Create Profile", json!({"layer": "dem", "points": [at(100), at(900)], "samples": 2048})),
+        ("profile.autoComplete", "Auto-complete Profile", json!({"layer": "dem", "points": [at(100), at(300)], "samples": 2048})),
+        // Across a line running north-south up the wall: 2 km east-west over it.
+        (
+            "profile.crossSection",
+            "Cross Section",
+            json!({"layer": "dem", "points": [ll(505_140.0, 5_446_000.0), ll(505_140.0, 5_444_000.0)], "width": 2000, "samples": 2048}),
+        ),
+        ("profile.alongLine", "Profile Along a Line", json!({"layer": "dem", "lines": "route", "samples": 2048})),
+        ("profile.alongSelected", "Profile Along Selected Lines", json!({"layer": "dem", "lines": "route", "samples": 2048})),
+    ];
+    // This is the window's thread, which doesn't wait for a file.
+    s.statistics_need_read_ahead(true);
+    for (command, name, p) in &runs {
+        let mark = s.notice_mark();
+        let read = crate::cmd::reads::read_ahead(&mut s, command, p).unwrap().run(&crate::analysis::control::Control::new()).unwrap();
+        let out = crate::cmd::reads::read_land(&mut s, read).unwrap();
+        assert!(top(&out) > 140.0, "{command}, read ahead: the file's wall tops it: {}", top(&out));
+        assert_eq!(losses(&s, mark), Vec::<String>::new(), "{command}, read ahead");
+        let mark = s.notice_mark();
+        let out = s.run(command, p).unwrap();
+        assert!(top(&out) < 140.0, "{command}, run here: {}", top(&out));
+        let said = losses(&s, mark);
+        let why = ", as the app's window doesn't wait for its file";
+        assert!(
+            said.len() == 1 && said[0].starts_with(&format!("{name}: dem read at the ")) && said[0].contains(why),
+            "{command}: {said:?}"
+        );
+    }
+}
+
 /// `raster.measure` on a layer read in place reads the file under its points, as Line Of Sight does
 /// (#4740): a distance, a height and a volume give what the same raster held whole gives, with
 /// nothing said. On the app's window thread, which doesn't wait for a file, each reads the overview

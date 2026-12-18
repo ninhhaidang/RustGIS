@@ -34,6 +34,8 @@ pub struct WorkspaceState {
     pub profile_layer: String,
     pub profile_lines: String,
     pub profile: Option<Value>,
+    /// The Profile pane's latest profile asked for: only its answer may be shown there (#4740).
+    pub profile_request: u64,
     /// The place of the profile sample the pointer is over on the Profile pane's chart, which the
     /// map marks (#2329). The pane sets it each time it is drawn and [`end_frame`] clears it when no
     /// frame drew the pane, so it is never kept past the pane's closing.
@@ -76,6 +78,49 @@ pub struct WorkspaceState {
     pub infographic: Option<([f64; 4], Value)>,
     /// The Infographics pane's charts (#3678), kept while the view moves.
     pub charts: crate::infocharts::InfoCharts,
+}
+
+/// Runs a profile from the Profile pane (#4740). On the desktop, over a raster read in place from a
+/// file, the part of the file under the line is read on a thread of its own first, with the reads'
+/// progress and Cancel, and the profile shown as it lands ([`profile_ran`]); any other runs here at
+/// once. Each is numbered, so an older one landing late doesn't replace a newer one.
+fn run_profile(app: &mut RustGisApp, command: &'static str, p: Value) {
+    app.ws.profile_request = app.ws.profile_request.wrapping_add(1);
+    #[cfg(not(target_arch = "wasm32"))]
+    if rustgis_engine::cmd::workspace::profile_reads_ahead(&app.session, command, &p) {
+        (app.ws.profile, app.ws.message) = (None, None);
+        // The answer here is only that it started (or why it didn't, which lands too).
+        let _ = crate::readjob::run_profile(app, command, p, app.ws.profile_request);
+        return;
+    }
+    app.ws.profile = run(app, command, p).and_then(first_profile);
+}
+
+/// The profile the pane draws of what a `profile.*` command answered: Profile Along Selected Lines
+/// answers one a line, and the pane draws the first.
+fn first_profile(v: Value) -> Option<Value> {
+    match v {
+        Value::Array(a) => a.into_iter().next(),
+        v => Some(v),
+    }
+}
+
+/// Shows the profile numbered `request` as its read lands, or why it didn't run, unless the pane
+/// has asked for another since.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn profile_ran(app: &mut RustGisApp, request: u64, landed: crate::Landed) {
+    app.map.invalidate();
+    if app.ws.profile_request != request {
+        return;
+    }
+    let r = match landed {
+        crate::Landed::Ran(r) => r,
+        crate::Landed::NotRun(why) => Err(why),
+    };
+    match r {
+        Ok(v) => (app.ws.profile, app.ws.message) = (first_profile(v), None),
+        Err(e) => (app.ws.profile, app.ws.message) = (None, Some((e, true))),
+    }
 }
 
 fn heading(ui: &mut Ui, text: &str) {
@@ -439,14 +484,14 @@ fn profile_pane(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     for (purpose, cmd) in [("p_auto", "profile.autoComplete"), ("p_cross", "profile.crossSection")] {
         if let Some(pts) = done(app, purpose, 2) {
             app.workflow.pick = None;
-            app.ws.profile = run(app, cmd, json!({"layer": layer, "points": pts}));
+            run_profile(app, cmd, json!({"layer": layer, "points": pts}));
         }
     }
     if let Some(pts) = done(app, "p_create", 2)
         && ui.button(tl!("Finish Profile")).clicked()
     {
         app.workflow.pick = None;
-        app.ws.profile = run(app, "profile.create", json!({"layer": layer, "points": pts}));
+        run_profile(app, "profile.create", json!({"layer": layer, "points": pts}));
     }
     ui.horizontal(|ui| {
         if !lines.contains(&app.ws.profile_lines) {
@@ -463,11 +508,12 @@ fn profile_pane(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             .response
             .on_hover_text(tl!("Layer"));
         if ui.button(tl!("Along Selected Line")).clicked() {
-            app.ws.profile = run(app, "profile.alongLine", json!({"layer": layer, "lines": app.ws.profile_lines}));
+            let p = json!({"layer": layer, "lines": app.ws.profile_lines});
+            run_profile(app, "profile.alongLine", p);
         }
         if ui.button(tl!("All Selected")).clicked() {
-            app.ws.profile = run(app, "profile.alongSelected", json!({"layer": layer, "lines": app.ws.profile_lines}))
-                .and_then(|v| v.as_array().and_then(|a| a.first().cloned()));
+            let p = json!({"layer": layer, "lines": app.ws.profile_lines});
+            run_profile(app, "profile.alongSelected", p);
         }
     });
     let Some(p) = app.ws.profile.clone() else { return };
@@ -1292,6 +1338,73 @@ pub fn catalog_view(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A profile from the Profile pane over a raster read in place reads the file on a thread of its
+    /// own, then shows it as it lands (#4740): a wall only the file has tops it, and no overview is
+    /// said. A newer profile answered at once isn't replaced by the older one landing late, and one
+    /// whose read can't start is refused, said in the pane.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_profile_from_the_pane_reads_the_file_first() {
+        use rustgis_engine::data::{loss::LossCode, raster};
+        const N: u32 = 256;
+        let grid = |n: u32, z: Vec<f32>| {
+            let cell = 2560.0 / f64::from(n);
+            let gt = raster::GeoTransform { origin_x: 500_000.0, origin_y: 5_450_000.0, pixel_width: cell, pixel_height: -cell };
+            raster::Raster::new("dem", n, n, vec![z], gt, raster::Crs::from_epsg(32631).unwrap(), None, raster::ColorHint::Gray, "Float32")
+                .unwrap()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dem.tif");
+        // The file has a wall two cells wide; the overview the layer holds is flat.
+        let file = grid(N, (0..N * N).map(|i| if matches!(i % N, 128 | 129) { 150.0 } else { 100.0 }).collect());
+        raster::cogwrite::write_file(&file, 0, &path).unwrap();
+        let mut held = grid(64, vec![100.0; 64 * 64]);
+        held.overview = Some((N, N));
+        held.set_embedded_source_revision(raster::FileRevision::of(&path).unwrap());
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.session.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+        let layer = app.session.map_mut().layers.iter_mut().find_map(|l| l.raster.as_mut()).unwrap();
+        (layer.tiled, layer.data) = (true, Some(std::sync::Arc::new(held)));
+        let flat = dir.path().join("flat.tif");
+        raster::cogwrite::write_file(&grid(64, vec![100.0; 64 * 64]), 0, &flat).unwrap();
+        app.session.run("layer.addData", &json!({"path": flat.display().to_string()})).unwrap();
+        app.reads_off_frame = true;
+        let at = |x: f64| {
+            let c = file.transformer().to_lonlat(rustgis_engine::geom::Coord::new(500_000.0 + x, 5_448_725.0)).unwrap();
+            json!([c.x, c.y])
+        };
+        let params = json!({"layer": "dem", "points": [at(105.0), at(2455.0)], "samples": 1000});
+        let on_flat = json!({"layer": "flat", "points": [at(105.0), at(2455.0)], "samples": 1000});
+        let landed = |app: &mut RustGisApp| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while crate::readjob::land(app) {
+                assert!(std::time::Instant::now() < end, "the profile never landed");
+                std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: polling for the read to land
+            }
+        };
+        let top = |app: &RustGisApp| app.ws.profile.as_ref().and_then(|p| p["max"].as_f64());
+        // This is the window's thread, as `run_inner` marks it: the command waits for no file here.
+        app.session.statistics_need_read_ahead(true);
+        run_profile(&mut app, "profile.create", params.clone());
+        assert_eq!(crate::readjob::under_way(&app), Some("Create Profile"), "read on its thread first");
+        assert!(app.ws.profile.is_none(), "the profile comes as it lands: {:?}", app.ws.profile);
+        landed(&mut app);
+        assert!(top(&app).is_some_and(|z| z > 140.0), "the file's wall tops it: {:?} {:?}", top(&app), app.ws.message);
+        // A newer profile over a raster held whole, answered at once while this one is read: it stays.
+        run_profile(&mut app, "profile.create", params.clone());
+        run_profile(&mut app, "profile.create", on_flat);
+        let flat_top = |app: &RustGisApp| top(app).is_some_and(|z| (z - 100.0).abs() < 1e-6);
+        assert!(flat_top(&app), "{:?} {:?}", top(&app), app.ws.message);
+        landed(&mut app);
+        assert!(flat_top(&app), "the older profile replaced it: {:?}", top(&app));
+        // A read whose thread can't start isn't made on the frame instead: refused, said in the pane.
+        app.reads.fail_spawn = true;
+        run_profile(&mut app, "profile.create", params);
+        let said = app.ws.message.clone().map(|(m, _)| m).unwrap_or_default();
+        assert!(said.contains("worker could not start") && app.ws.profile.is_none(), "{said:?} {:?}", app.ws.profile);
+        assert!(app.session.notices.iter().all(|n| n.loss() != Some(LossCode::ApproximatedOverview)), "{:?}", app.session.notices);
+    }
 
     /// The area under a profile is filled segment by segment: every triangle stays between two
     /// neighbouring samples and between the line and the base, however the line bends.

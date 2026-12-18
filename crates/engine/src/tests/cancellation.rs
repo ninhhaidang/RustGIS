@@ -339,14 +339,24 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
             read(&s, "layer.addData", &json!({"path": path}));
             limit.set(before);
         });
-        // Line Of Sight reads the part of a file read in place under its line ahead (#4597).
+        // Line Of Sight and the profile commands read the part of a file read in place under their
+        // line ahead (#4597, #4740).
         let mut sight = Session::new(s.project.clone());
         crate::cmd::raster::HELD_WHOLE.with(|limit| {
             let before = limit.replace(Some(1));
             sight.run("layer.addData", &json!({"path": path})).unwrap();
             limit.set(before);
         });
+        let route = json!({"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {},
+            "geometry": {"type": "LineString", "coordinates": [[10.1, 45.5], [10.9, 45.5]]}}]});
+        sight.run("layer.addDataText", &json!({"fileName": "route.geojson", "text": route.to_string()})).unwrap();
+        sight.map_mut().layers.iter_mut().find(|l| l.name == "route").unwrap().selection = vec![0];
         read(&sight, "analysis.lineOfSight", &json!({"layer": "tiled", "from": [10.1, 45.5], "to": [10.9, 45.5]}));
+        read(&sight, "profile.create", &json!({"layer": "tiled", "points": [[10.1, 45.5], [10.9, 45.5]]}));
+        read(&sight, "profile.autoComplete", &json!({"layer": "tiled", "points": [[10.1, 45.5], [10.3, 45.5]]}));
+        read(&sight, "profile.crossSection", &json!({"layer": "tiled", "points": [[10.5, 45.2], [10.5, 45.8]], "width": 5000}));
+        read(&sight, "profile.alongLine", &json!({"layer": "tiled", "lines": "route"}));
+        read(&sight, "profile.alongSelected", &json!({"layer": "tiled", "lines": "route"}));
     }
     {
         use base64::Engine;
