@@ -200,6 +200,10 @@ fn many_fields_notice_is_concise_and_command_is_read_only() {
     ));
 }
 
+/// What an exploration of the layer below says of the part of it that was read for the view (#4940).
+#[cfg(not(target_arch = "wasm32"))]
+const PART_READ: &str = "sites: only 2 of its 102 features read for the view were considered: Load All Features (layer.loadAll) to analyze all features the definition query keeps";
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn windowed_layer_row_number_matches_map_visibility() {
@@ -243,7 +247,9 @@ fn windowed_layer_row_number_matches_map_visibility() {
         (json!(2), json!(true), json!(0))
     );
     assert_eq!((kept_both["histograms"][0]["min"].clone(), kept_both["histograms"][0]["max"].clone()), (json!(101.0), json!(102.0)));
-    assert!(s.notices_since(mark).is_empty(), "all resident rows pass the query");
+    // Nothing hidden by the query, so only the part read for the view is said (#4940).
+    let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(said, [PART_READ], "all resident rows pass the query");
 
     // Only source record 102 passes `@row_number > 101`.
     s.run("layer.definitionQuery", &json!({"layer": id, "where": "@row_number > 101"})).unwrap();
@@ -257,7 +263,7 @@ fn windowed_layer_row_number_matches_map_visibility() {
     );
     assert_eq!((kept_one["histograms"][0]["min"].clone(), kept_one["histograms"][0]["max"].clone()), (json!(102.0), json!(102.0)));
     let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
-    assert_eq!(said, ["sites: the exploration of 'v' leaves out the 1 feature(s) its definition query hides"]);
+    assert_eq!(said, ["sites: the exploration of 'v' leaves out the 1 feature(s) its definition query hides", PART_READ]);
 
     // Neither resident row passes `@row_number <= 100`.
     s.run("layer.definitionQuery", &json!({"layer": id, "where": "@row_number <= 100"})).unwrap();
@@ -271,5 +277,5 @@ fn windowed_layer_row_number_matches_map_visibility() {
     );
     assert_eq!((kept_none["histograms"][0]["min"].clone(), kept_none["histograms"][0]["max"].clone()), (Value::Null, Value::Null));
     let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
-    assert_eq!(said, ["sites: the exploration of 'v' leaves out the 2 feature(s) its definition query hides"]);
+    assert_eq!(said, ["sites: the exploration of 'v' leaves out the 2 feature(s) its definition query hides", PART_READ]);
 }

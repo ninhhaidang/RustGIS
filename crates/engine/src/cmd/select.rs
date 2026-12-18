@@ -632,7 +632,7 @@ fn say_streamed_searched(s: &mut Session) {
 
 /// A layer read in place that holds only part of its features: its name, how many it holds and,
 /// when known, how many it has. `None` for a layer read whole or in full for the view.
-fn partly_read(l: &rustgis_map::Layer) -> Option<(String, u64, Option<u64>)> {
+pub(super) fn partly_read(l: &rustgis_map::Layer) -> Option<(String, u64, Option<u64>)> {
     let src = l.source.as_ref()?;
     let read = l.dataset.features.len() as u64;
     let total = src.exact_count();
@@ -674,6 +674,51 @@ fn say_streamed_covered(s: &mut Session, id: u32, what: Covered) {
         ),
         (Covered::Switched, None) => NoticeText::format(
             "{layer}: {read} features read for the view were switched; its total isn't known, so there may be more: Load All Features (layer.loadAll) to switch them all",
+            [("layer", layer), ("read", read)],
+        ),
+    };
+    s.notify_text(text, false);
+}
+
+/// What looked at the features of a layer read in place ([`say_streamed_checked`]).
+#[derive(Clone, Copy)]
+pub(super) enum Checked {
+    /// A domain's count of the values outside it.
+    Domain,
+    /// Data Engineering, or Exploratory Analysis without a definition query.
+    Analysis,
+    /// Exploratory Analysis when a definition query filters the layer.
+    FilteredAnalysis,
+}
+
+/// Says that a check or an analysis of layer `id`'s values looked only at the features read for the
+/// view (#4940); nothing for a layer read whole or in full.
+pub(super) fn say_streamed_checked(s: &mut Session, id: u32, what: Checked) {
+    let Some((layer, read, total)) = s.map().layer(id).and_then(partly_read) else { return };
+    let (layer, read) = (layer.into(), read.to_string().into());
+    let text = match (what, total) {
+        (Checked::Domain, Some(total)) => NoticeText::format(
+            "{layer}: only {read} of its {total} features read for the view were checked: Load All Features (layer.loadAll) to check them all",
+            [("layer", layer), ("read", read), ("total", total.to_string().into())],
+        ),
+        (Checked::Domain, None) => NoticeText::format(
+            "{layer}: {read} features read for the view were checked; its total isn't known, so there may be more: Load All Features (layer.loadAll) to check them all",
+            [("layer", layer), ("read", read)],
+        ),
+        (Checked::Analysis, Some(total)) => NoticeText::format(
+            "{layer}: only {read} of its {total} features read for the view were analyzed: Load All Features (layer.loadAll) to analyze them all",
+            [("layer", layer), ("read", read), ("total", total.to_string().into())],
+        ),
+        (Checked::Analysis, None) => NoticeText::format(
+            "{layer}: {read} features read for the view were analyzed; its total isn't known, so there may be more: Load All Features (layer.loadAll) to analyze them all",
+            [("layer", layer), ("read", read)],
+        ),
+        (Checked::FilteredAnalysis, Some(total)) => NoticeText::format(
+            "{layer}: only {read} of its {total} features read for the view were considered: Load All Features (layer.loadAll) to analyze all features the definition query keeps",
+            [("layer", layer), ("read", read), ("total", total.to_string().into())],
+        ),
+        (Checked::FilteredAnalysis, None) => NoticeText::format(
+            "{layer}: {read} features read for the view were considered; its total isn't known, so there may be more: Load All Features (layer.loadAll) to analyze all features the definition query keeps",
             [("layer", layer), ("read", read)],
         ),
     };

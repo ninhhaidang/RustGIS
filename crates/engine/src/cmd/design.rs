@@ -2531,6 +2531,8 @@ fn domain(s: &mut Session, p: &Json) -> CmdResult {
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     l.design.domains.retain(|x| !x.field.eq_ignore_ascii_case(&fname));
     l.design.domains.push(d);
+    // The values checked are the features read for the view of a layer read in place.
+    super::select::say_streamed_checked(s, id, super::select::Checked::Domain);
     Ok(json!({"field": fname, "outside": bad}))
 }
 
