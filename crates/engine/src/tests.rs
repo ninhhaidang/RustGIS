@@ -51488,3 +51488,19 @@ fn publication_legend_checks_each_graticule_interval() {
     check(json!({"step": 0.001, "stepY": 0.0009}), 225);
     std::fs::remove_file(path).unwrap();
 }
+
+/// The view's extent in longitude/latitude (what a tool's "Map Extent" and a publication of the
+/// view read) and the map link measure a map in a system whose datum needs a transformation
+/// without converting data: no conversion is noted (#4903).
+#[test]
+fn measuring_the_view_notes_no_conversion() {
+    use rustgis_data::raster::crs::take_converted;
+    let mut s = Session::new(Project::default());
+    s.run("map.projection", &json!({"type": "EPSG:26717"})).unwrap();
+    s.run("map.zoomToExtent", &json!({"extent": [-81.4, 27.9, -80.4, 28.4]})).unwrap();
+    let _ = take_converted();
+    let e = crate::cmd::workspace::view_extent(&s);
+    assert!(e.min_x < -81.0 && e.max_x > -80.8 && e.min_y < 28.0 && e.max_y > 28.3, "{e:?}");
+    assert!(crate::cmd::navigate::link_of(s.map()).is_some());
+    assert_eq!(take_converted(), Vec::<String>::new());
+}

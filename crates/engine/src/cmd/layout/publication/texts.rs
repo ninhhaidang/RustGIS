@@ -135,7 +135,7 @@ pub(in crate::cmd::layout) fn projected_extent(s: &Session, e: &Extent) -> Exten
         let t = f64::from(i) / 32.0;
         let (x, y) = (e.min_x + e.width() * t, e.min_y + e.height() * t);
         for c in [Coord::new(x, e.min_y), Coord::new(x, e.max_y), Coord::new(e.min_x, y), Coord::new(e.max_x, y)] {
-            if let Some(q) = flat.forward_checked(c) {
+            if let Some(q) = flat.forward_checked_unnoted(c) {
                 ext.expand(q);
             }
         }

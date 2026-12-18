@@ -7724,7 +7724,9 @@ fn in_projected(crs: Crs, to: &Transformer, c: Coord) -> Option<Coord> {
     // Web Mercator's limit is known exactly: the round trip alone would let a latitude a hair
     // past it through, onto the edge.
     let held = crs != Crs::WebMercator || c.y.abs() <= rustgis_geom::MAX_LAT;
-    held.then(|| to.from_lonlat(c)).flatten().filter(|p| p.is_finite() && to.to_lonlat(*p).is_some_and(|back| (back.y - c.y).abs() < 1e-4))
+    held.then(|| to.from_lonlat(c))
+        .flatten()
+        .filter(|p| p.is_finite() && to.to_lonlat_unnoted(*p).is_some_and(|back| (back.y - c.y).abs() < 1e-4))
 }
 
 /// Which system a place failed in ([`ToGrid::try_place`]).

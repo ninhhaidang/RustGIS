@@ -5408,9 +5408,21 @@ impl Map {
         self.flat().forward_checked(c)
     }
 
+    /// [`Map::to_map`] for a measure that places no data (where a frame's centre falls): not
+    /// noted as a conversion ([`projection::Flat::forward_checked_unnoted`]).
+    pub fn to_map_unnoted(&self, c: Coord) -> Option<Coord> {
+        self.flat().forward_checked_unnoted(c)
+    }
+
     /// The camera's coordinates to longitude/latitude.
     pub fn to_lonlat(&self, m: Coord) -> Option<Coord> {
         self.flat().inverse(m)
+    }
+
+    /// [`Map::to_lonlat`] for a measure that places no data (the view's extent, a frame's
+    /// centre): not noted as a conversion ([`projection::Flat::inverse_unnoted`]).
+    pub fn to_lonlat_unnoted(&self, m: Coord) -> Option<Coord> {
+        self.flat().inverse_unnoted(m)
     }
 
     /// The longitude/latitude at the centre of view: a measure, not noted as a conversion

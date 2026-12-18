@@ -81,7 +81,7 @@ pub(crate) fn unplaced_center(maps: &[rustgis_map::Map], l: &Layout, id: u32) ->
         return None;
     }
     let cam = rustgis_map::layout::frame_camera(m, *center, *scale, 0.0, 0.0);
-    let drawn = m.to_lonlat(cam.center).map(|c| (c.y * 100.0).round() / 100.0).filter(|y| y.is_finite());
+    let drawn = m.to_lonlat_unnoted(cam.center).map(|c| (c.y * 100.0).round() / 100.0).filter(|y| y.is_finite());
     Some((e.name.clone(), drawn))
 }
 

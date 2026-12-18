@@ -1186,7 +1186,7 @@ pub(crate) fn view_of(map: &Map) -> Option<(Coord, f64)> {
         return None;
     }
     let flat = map.flat();
-    let c = flat.inverse(map.camera.center)?;
+    let c = map.to_lonlat_unnoted(map.camera.center)?;
     let ground = map.camera.res * flat.ground_per_unit(map.camera.center);
     let merc = ground / c.y.clamp(-rustgis_geom::MAX_LAT, rustgis_geom::MAX_LAT).to_radians().cos().abs().max(1e-9);
     // Within what a link is read back with (a large window shows the world below zoom 0).

@@ -133,7 +133,7 @@ pub fn frame_camera(map: &Map, center: Coord, scale: f64, bearing: f64, pitch: f
     // globe nearer: the frame shows the same place, not one moved to the view's edge (#2711).
     let center = if center.x.abs() > 270.0 { Coord::new((center.x + 180.0).rem_euclid(360.0) - 180.0, center.y) } else { center };
     let at = if frame_center_placed(map, center) { center } else { Coord::new(center.x, center.y.clamp(-85.0, 85.0)) };
-    if let Some(c) = map.to_map(at) {
+    if let Some(c) = map.to_map_unnoted(at) {
         cam.center = c;
     }
     let per = map.ground_per_unit(cam.center).max(1e-9);
@@ -156,7 +156,7 @@ pub fn frame_camera(map: &Map, center: Coord, scale: f64, bearing: f64, pitch: f
 /// draws the frame at 85° instead); on a polar map it is (#2684). The longitude isn't compared:
 /// it may run past ±180°, and at a pole every longitude is the same point.
 pub fn frame_center_placed(map: &Map, center: Coord) -> bool {
-    map.to_map(center).and_then(|m| map.to_lonlat(m)).is_some_and(|back| (back.y - center.y).abs() < 1e-4)
+    map.to_map_unnoted(center).and_then(|m| map.to_lonlat_unnoted(m)).is_some_and(|back| (back.y - center.y).abs() < 1e-4)
 }
 
 /// The scale that fits a lon/lat extent into a frame `w_mm`×`h_mm` with a margin, and its centre.
@@ -169,7 +169,7 @@ pub fn fit_scale(map: &Map, e: &rustgis_geom::Extent, w_mm: f64, h_mm: f64) -> O
     for c in
         [Coord::new(e.min_x, e.min_y), Coord::new(e.max_x, e.min_y), Coord::new(e.max_x, e.max_y), Coord::new(e.min_x, e.max_y), e.center()]
     {
-        if let Some(p) = flat.forward_checked(c) {
+        if let Some(p) = flat.forward_checked_unnoted(c) {
             ext.expand(p);
         }
     }
@@ -182,7 +182,7 @@ pub fn fit_scale_plane(map: &Map, ext: &rustgis_geom::Extent, w_mm: f64, h_mm: f
         return None;
     }
     let flat = map.flat();
-    let center = flat.inverse(ext.center())?;
+    let center = flat.inverse_unnoted(ext.center())?;
     // As the map measures it: a local engineering drawing's map in its own metres (#1971).
     let per = map.ground_per_unit(ext.center()).max(1e-9);
     // A lone point gets a metre around it; anything larger fits as it is, down to a find a

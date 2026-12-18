@@ -525,7 +525,7 @@ pub(crate) fn places_in(m: &rustgis_map::Map, e: Extent, steps: u32) -> impl Ite
     let at = move |min: f64, side: f64, i: u32| min + side * f64::from(i) / f64::from(steps);
     (0..=steps)
         .flat_map(move |i| (0..=steps).map(move |j| Coord::new(at(e.min_x, e.width(), i), at(e.min_y, e.height(), j))))
-        .filter_map(move |c| m.to_lonlat(c))
+        .filter_map(move |c| m.to_lonlat_unnoted(c))
 }
 
 /// Connects active-map rendering to the common layer and raw tile route bindings.

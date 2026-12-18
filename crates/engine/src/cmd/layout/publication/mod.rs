@@ -1595,7 +1595,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     if let Some(known) = sizes.filter(|_| column.is_none() && content_h > 0.0) {
         let need = |room: (f64, f64)| known.iter().position(|size| whole(*size).0 <= room.0 && whole(*size).1 <= room.1);
         let flat = s.map().flat();
-        let at = flat.forward_checked(center).filter(|_| !plane.is_empty());
+        let at = flat.forward_checked_unnoted(center).filter(|_| !plane.is_empty());
         if let Some(at) = at.filter(|_| coverage.as_ref().is_some_and(|c| need(free_room(c)).is_none())) {
             let (centred, asked_scale) = (center, scale);
             let ground_at = s.map().plane_ground_per_unit(at);
@@ -1732,7 +1732,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                         continue;
                     }
                     let (cx, cy) = (at.x - dx / mm, at.y + dy / mm);
-                    let there = if still { Some(centred) } else { flat.inverse(Coord::new(cx, cy)) };
+                    let there = if still { Some(centred) } else { flat.inverse_unnoted(Coord::new(cx, cy)) };
                     let Some(there) = there else { continue };
                     // A frame is drawn at its own centre's ground scale, which a move changes where
                     // the projection stretches (Web Mercator's, with the latitude; a conic's, a
@@ -2654,14 +2654,16 @@ pub(in crate::cmd::layout) fn graticule_crosses(
 ) -> bool {
     const N: usize = 8;
     let flat = s.map().flat();
-    let Some(at) = flat.forward_checked(center) else { return true };
+    let Some(at) = flat.forward_checked_unnoted(center) else { return true };
     let paper_mm_per_unit = 1000.0 * s.map().plane_ground_per_unit(at) * s.map().body().ratio() / scale;
     let (mut lon, mut lat) = ((f64::INFINITY, f64::NEG_INFINITY), (f64::INFINITY, f64::NEG_INFINITY));
     for i in 0..=N {
         for j in 0..=N {
             let x = under.0 + under.2 * i as f64 / N as f64 - fw / 2.0;
             let y = under.1 + under.3 * j as f64 / N as f64 - fh / 2.0;
-            let Some(ll) = flat.inverse(Coord::new(at.x + x / paper_mm_per_unit, at.y - y / paper_mm_per_unit)) else { return true };
+            let Some(ll) = flat.inverse_unnoted(Coord::new(at.x + x / paper_mm_per_unit, at.y - y / paper_mm_per_unit)) else {
+                return true;
+            };
             (lon, lat) = ((lon.0.min(ll.x), lon.1.max(ll.x)), (lat.0.min(ll.y), lat.1.max(ll.y)));
         }
     }

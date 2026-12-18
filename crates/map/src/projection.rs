@@ -723,19 +723,40 @@ impl Projector {
         (m.is_finite() && m.x.abs() < LIMIT && m.y.abs() < LIMIT).then_some(m)
     }
 
+    /// [`Projector::forward`], not noted
+    /// ([`rustgis_data::raster::Transformer::from_lonlat_unchecked_unnoted`]).
+    fn forward_unnoted(&self, c: Coord) -> Option<Coord> {
+        if !c.is_finite() {
+            return None;
+        }
+        let m = self.engine.from_lonlat_unchecked_unnoted(Coord::new(c.x, c.y.clamp(-90.0, 90.0)))?;
+        (m.is_finite() && m.x.abs() < LIMIT && m.y.abs() < LIMIT).then_some(m)
+    }
+
     /// Like [`Projector::forward`], but also rejects points that don't map back to themselves
     /// (wrapped or folded parts of a projection, such as the far hemisphere of a polar one).
     pub fn forward_checked(&self, c: Coord) -> Option<Coord> {
+        self.forward_checked_with(c, true)
+    }
+
+    /// [`Projector::forward_checked`], not noted: for a measure that places nothing (a frame's
+    /// centre on its map, its scale there).
+    pub fn forward_checked_unnoted(&self, c: Coord) -> Option<Coord> {
+        self.forward_checked_with(c, false)
+    }
+
+    /// [`Projector::forward_checked`], its conversions noted or not.
+    fn forward_checked_with(&self, c: Coord, noted: bool) -> Option<Coord> {
         if !self.domain.contains(c) {
             return None;
         }
-        let m = self.forward(c)?;
+        let m = if noted { self.forward(c)? } else { self.forward_unnoted(c)? };
         // World projections don't fold, and on their edges (±180°) the inverse is too imprecise
         // to compare: only projections limited to an area of use need the round trip.
         if self.domain == Domain::World {
             return Some(m);
         }
-        let back = self.inverse(m)?;
+        let back = if noted { self.inverse(m)? } else { self.inverse_unnoted(m)? };
         let dlon = ((back.x - c.x + 540.0).rem_euclid(360.0) - 180.0).abs();
         // At a pole every longitude is the same point.
         let same = (dlon < 1e-3 && (back.y - c.y).abs() < 1e-3) || (c.y.abs() > 89.99 && (back.y - c.y).abs() < 1e-3);
@@ -821,6 +842,14 @@ impl Flat {
         match self {
             Flat::Mercator => self.forward(c),
             Flat::Custom(p) => p.forward_checked(c),
+        }
+    }
+
+    /// [`Flat::forward_checked`], not noted ([`Projector::forward_checked_unnoted`]).
+    pub fn forward_checked_unnoted(&self, c: Coord) -> Option<Coord> {
+        match self {
+            Flat::Mercator => self.forward(c),
+            Flat::Custom(p) => p.forward_checked_unnoted(c),
         }
     }
 

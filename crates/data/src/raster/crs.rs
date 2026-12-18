@@ -2903,6 +2903,16 @@ impl Transformer {
     /// Longitude/latitude to native coordinates as the projection gives them, without checking
     /// that they come back (a map's projection checks that itself, where it folds).
     pub fn from_lonlat_unchecked(&self, c: Coord) -> Option<Coord> {
+        let out = self.from_lonlat_unchecked_unnoted(c);
+        if out.is_some() && matches!(self.kind, Kind::Terrio(_)) {
+            self.converted();
+        }
+        out
+    }
+
+    /// [`Transformer::from_lonlat_unchecked`], not noted ([`take_converted`]): for a measure that
+    /// keeps none of the places (where a frame's centre falls on its map, its scale there).
+    pub fn from_lonlat_unchecked_unnoted(&self, c: Coord) -> Option<Coord> {
         let out = match &self.kind {
             Kind::LonLat => c,
             Kind::Merc => lonlat_to_merc(c),
@@ -2912,11 +2922,7 @@ impl Transformer {
                     return None;
                 }
                 let (x, y) = live.now().from_lonlat.transform(c.x, c.y).ok()?;
-                let out = Coord::new(x, y);
-                if out.is_finite() {
-                    self.converted();
-                }
-                out
+                Coord::new(x, y)
             }
         };
         out.is_finite().then_some(out)
