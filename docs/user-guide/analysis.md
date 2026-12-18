@@ -618,7 +618,12 @@ gp.run={"tool":"vectorToPmtiles","params":{"input":"Roads","minZoom":0,"maxZoom"
 least three different, non-collinear corners (plus the closing vertex), so a tolerance larger
 than a polygon produces a small ring instead of restoring its original vertices. Holes and
 multipart rings are retained. This is not a topology-preserving simplifier: check the result
-where holes or neighboring polygons must stay aligned. The default tolerance remains 25 km;
+where holes or neighboring polygons must stay aligned. A polygon feature that was valid and is
+invalid after simplifying (a part now covering another, say) is counted in the run's messages
+under `changed.invalid-geometry`, with the kinds of problem as Check Geometry names them; Repair
+Geometry can make it valid (its default Shells Minus Holes rule joins overlapping parts, while
+Even-Odd excludes the overlap), or use a smaller tolerance. Features too complex to check fully
+aren't counted. The default tolerance remains 25 km;
 use a smaller value for local boundaries. The tolerance is taken at each vertex's latitude (or,
 where the line runs nearer the equator, there), so a feature spanning many latitudes is never
 simplified more than asked: no vertex moves farther on the ground (on the WGS 84 ellipsoid) than

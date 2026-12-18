@@ -485,6 +485,12 @@ loss_codes! {
         "Polygons or lines were written as the boolean overlay gave them: coordinates rounded to its fine grid and vertices in the middle of straight edges left out, so a border or an end shared with a feature the tool left whole may no longer match.",
         "Where shared borders or ends must match, snap the output to the input layer's vertices, or check it with a topology tool."
     ),
+    ChangedInvalidGeometry => (
+        "changed.invalid-geometry",
+        Changed,
+        "A valid polygon feature became invalid after simplifying (for example, rings that cross or parts that overlap), because Douglas-Peucker simplification does not preserve topology.",
+        "Run Repair Geometry on the output (its default Shells Minus Holes rule joins overlapping parts; Even-Odd excludes the overlap), or simplify again with a smaller tolerance."
+    ),
     ChangedPosition => (
         "changed.position",
         Changed,

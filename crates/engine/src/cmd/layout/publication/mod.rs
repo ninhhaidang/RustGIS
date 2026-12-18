@@ -1281,6 +1281,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         None => (0.3 * fw.min(fh)).clamp(18.0, 45.0),
     };
     let mut locator_cut = None;
+    let mut locator_losses: Vec<rustgis_data::loss::Note> = Vec::new();
     let globe_locator = match locators.contains(&Locator::Globe) {
         false => None,
         true => {
@@ -1315,12 +1316,13 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
             // so the project keeps a sketch of the layers for it, not a second full copy of them.
             let tolerance_m = globe * 1e-4;
             // What Simplify left alone or changed beyond simplifying in what the sketch keeps (a
-            // latitude past a pole taken as the pole, a polygon left as it was): said in the
-            // warnings, one per kind (#1811).
+            // latitude past a pole taken as the pole, a polygon left as it was, a valid polygon made
+            // invalid, #4520): said in the warnings, one per kind (#1811).
             let notes = std::cell::Cell::new(rustgis_analysis::SimplifyNotes::default());
             // On the locator, sub-tolerance rings keep their outline rather than becoming triangles.
             let sketch = |g: &rustgis_data::Geometry| {
                 let (mut simple, mut said) = rustgis_analysis::simplify_geometry(g, tolerance_m);
+                let mut restored = false;
                 if let (rustgis_data::Geometry::Polygon(original), rustgis_data::Geometry::Polygon(reduced)) = (g, &mut simple) {
                     for (original, reduced) in original.iter().flatten().zip(reduced.iter_mut().flatten()) {
                         let mut extent = Extent::EMPTY;
@@ -1337,8 +1339,14 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                             // The ring as it was: its vertices past a pole stay where they were.
                             said.past_pole = said.past_pole.saturating_sub(rustgis_analysis::past_pole(original.iter()));
                             *reduced = original.clone();
+                            restored = true;
                         }
                     }
+                }
+                // What it keeps is counted again for validity (#4520): a ring put back may undo a
+                // problem, or meet a simplified one.
+                if restored {
+                    said.recount_invalid(g, &simple);
                 }
                 match &simple {
                     rustgis_data::Geometry::Polygon(polys) if polys.iter().flatten().all(|ring| ring.len() >= 4) => {
@@ -1389,7 +1397,15 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                 })
                 .collect::<Result<_, String>>()?;
             // All but reaching beyond 85.05°, which any world map does (`without_polar`).
-            warnings.extend(notes.get().without_polar().messages("the globe locator, simplifying its polygons"));
+            // Route coded losses through `Session::say` alone (not `warnings` too) so `--strict`,
+            // Python, MCP and desktop see each loss once with its code (#4520).
+            for note in notes.get().without_polar().notes("the globe locator, simplifying its polygons") {
+                if note.loss.is_some() {
+                    locator_losses.push(note);
+                } else {
+                    warnings.push(note.text);
+                }
+            }
             let name = m.name.clone();
             match orphan.and_then(|i| s.project.maps.get_mut(i)) {
                 Some(old) => {
@@ -2430,6 +2446,9 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     s.active_layout = Some(i);
     for cut in [name_cut, locator_cut].into_iter().flatten() {
         s.notify(cut, false);
+    }
+    for note in locator_losses {
+        s.say(note);
     }
     if mosaic {
         for said in panel_ignored_keys(p) {

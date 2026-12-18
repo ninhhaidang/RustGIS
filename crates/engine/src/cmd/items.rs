@@ -1200,8 +1200,9 @@ fn package_map(
         m = mobile_map(m);
     }
     // What Simplify left alone or changed beyond simplifying (a latitude past a pole taken as the
-    // pole, a one-vertex line part left out, a feature left as it was or too intricate), over all
-    // the layers: said once the package is made, one notice per kind (#1811).
+    // pole, a one-vertex line part left out, a feature left as it was or too intricate, a valid
+    // polygon made invalid, #4520), over all the layers: said once the package is made, one notice
+    // per kind (#1811).
     let mut notes = rustgis_analysis::SimplifyNotes::default();
     // Features with a place that can't be given in longitude/latitude, packaged without their
     // geometry: one notice for all the layers.
@@ -1247,8 +1248,8 @@ fn package_map(
     parts.push(format!("{}.rgismap", safe(&name)), bytes)?;
     parts.push("README.txt".into(), readme.into_bytes())?;
     let archive = parts.zip()?;
-    for said in notes.without_polar().messages("Mobile map package, simplifying") {
-        s.notify(said, false);
+    for said in notes.without_polar().notes("Mobile map package, simplifying") {
+        s.say(said);
     }
     if let Some(said) = rustgis_data::unplaced_note("Mobile map package", &unplaced.1.join(", "), unplaced.0) {
         s.say(said);

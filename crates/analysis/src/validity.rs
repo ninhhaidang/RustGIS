@@ -48,6 +48,9 @@ const RELATE_COST: u64 = 32;
 /// Work per pair of rings or parts found in contact, and per point where a ring touches another
 /// ring of its part: memory held until the sweep ends.
 const CONTACT_COST: u64 = 64;
+/// Upper bound on distinct contact entries a single [`check`] call can record before hitting
+/// [`MAX_WORK`], used by parallel callers to size per-worker scratch.
+pub(crate) const MAX_CONTACTS: usize = (MAX_WORK / CONTACT_COST) as usize;
 
 /// What is wrong, in the order the problems of a feature are listed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

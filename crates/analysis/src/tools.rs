@@ -6420,7 +6420,35 @@ pub fn simplify_geometry(g: &Geometry, tol_m: f64) -> (Geometry, SimplifyNotes) 
             (notes.past_pole, notes.short) = (0, 0);
         }
     }
+    // Douglas–Peucker doesn't keep topology: a valid polygon it made invalid (a notch's vertex
+    // taken out, so one part now covers another) is counted, by problem (#4520). One invalid
+    // already, or too complex to check, isn't.
+    notes.recount_invalid(g, &s.geometry);
     (s.geometry, notes)
+}
+
+/// The kinds of problem ([`crate::validity::Code`], counted 1 each) `after` has that a valid
+/// `before` didn't: none when `before` has a problem, or either is too complex to check fully
+/// within [`crate::validity::MAX_WORK`]. `validity::check` does not check Cancel while running, so
+/// cancellation waits for features currently in flight (bounded by `MAX_WORK`).
+fn made_invalid(before: &Geometry, after: &Geometry) -> [usize; INVALID_KINDS] {
+    made_invalid_within(before, after, crate::validity::MAX_WORK)
+}
+
+fn made_invalid_within(before: &Geometry, after: &Geometry, max_work: u64) -> [usize; INVALID_KINDS] {
+    use crate::validity::{Code, check};
+    let mut kinds = [0; INVALID_KINDS];
+    // Check `after` first: most simplified polygons stay valid, skipping the check on `before`.
+    let now = check(Some(after), max_work).codes();
+    if now.is_empty() || now.contains(&Code::TooComplex) || !check(Some(before), max_work).problems.is_empty() {
+        return kinds;
+    }
+    for code in now {
+        if let Some(i) = Code::ALL.iter().position(|c| *c == code) {
+            kinds[i] = 1;
+        }
+    }
+    kinds
 }
 
 /// The vertices with a latitude past a pole (bad data), infinite ones included: Simplify takes
@@ -6428,6 +6456,9 @@ pub fn simplify_geometry(g: &Geometry, tol_m: f64) -> (Geometry, SimplifyNotes) 
 pub fn past_pole<'a>(coords: impl IntoIterator<Item = &'a Coord>) -> usize {
     coords.into_iter().filter(|c| !c.y.is_nan() && c.y.abs() > 90.0).count()
 }
+
+/// How many kinds of geometry problem [`SimplifyNotes::invalid_kinds`] counts: Check Geometry's.
+pub const INVALID_KINDS: usize = crate::validity::Code::ALL.len();
 
 /// What Simplify left alone or changed beyond simplifying, counted over the geometries it was
 /// given ([`simplify_geometry`]); [`SimplifyNotes::messages`] says it, one notice per kind.
@@ -6444,6 +6475,10 @@ pub struct SimplifyNotes {
     pub short: usize,
     /// Vertices with a latitude past a pole, taken as that pole before simplifying.
     pub past_pole: usize,
+    /// Polygon features that were valid and aren't now (#4520).
+    pub invalid: usize,
+    /// Of those, how many have each kind of problem, in Check Geometry's order.
+    pub invalid_kinds: [usize; INVALID_KINDS],
 }
 
 impl SimplifyNotes {
@@ -6454,6 +6489,20 @@ impl SimplifyNotes {
         self.capped += other.capped;
         self.short += other.short;
         self.past_pole += other.past_pole;
+        self.invalid += other.invalid;
+        for (a, b) in self.invalid_kinds.iter_mut().zip(other.invalid_kinds) {
+            *a += b;
+        }
+    }
+
+    /// Sets [`SimplifyNotes::invalid`] (replacing what it held) to `after` counted if it's a polygon
+    /// `before` was, valid then and not now ([`made_invalid`]); else to none. For one feature's
+    /// notes: a caller that changes what [`simplify_geometry`] gave (the locator puts small rings
+    /// back) recounts what it keeps.
+    pub fn recount_invalid(&mut self, before: &Geometry, after: &Geometry) {
+        self.invalid_kinds =
+            if matches!(before, Geometry::Polygon(_)) && after != before { made_invalid(before, after) } else { [0; INVALID_KINDS] };
+        self.invalid = usize::from(self.invalid_kinds.iter().any(|&n| n > 0));
     }
 
     /// All but [`SimplifyNotes::polar`], for a caller that simplifies to its own tolerance (a
@@ -6464,34 +6513,56 @@ impl SimplifyNotes {
     }
 
     /// One notice per kind counted, each starting with `lead` (who simplified: "Simplify"); none
-    /// when nothing was.
-    pub fn messages(&self, lead: &str) -> Vec<String> {
-        let SimplifyNotes { polar, broken, capped, short, past_pole } = *self;
-        let mut said = Vec::new();
+    /// when nothing was. Invalid polygons carry [`rustgis_data::loss::LossCode::ChangedInvalidGeometry`].
+    pub fn notes(&self, lead: &str) -> rustgis_data::loss::Notes {
+        use rustgis_data::loss::{LossCode, Note, Notes};
+        let SimplifyNotes { polar, broken, capped, short, past_pole, invalid, invalid_kinds } = *self;
+        let mut said = Notes::new();
         if polar > 0 {
-            said.push(format!(
+            said.push(Note::plain(format!(
                 "{lead}: {polar} line or polygon feature(s) reach beyond 85.05°, where the tolerance is taken east–west at 85°'s scale: less is simplified away there than asked"
-            ));
+            )));
         }
         if broken > 0 {
-            said.push(format!(
+            said.push(Note::plain(format!(
                 "{lead}: {broken} line or polygon feature(s) have a coordinate missing, or a longitude too far out to place: they are left as they were"
-            ));
+            )));
         }
         if capped > 0 {
-            said.push(format!(
+            said.push(Note::plain(format!(
                 "{lead}: {capped} feature(s) were too intricate to simplify whole within the work allowed: parts of them keep more vertices than asked"
-            ));
+            )));
         }
         if short > 0 {
-            said.push(format!("{lead}: {short} line part(s) of fewer than 2 vertices left out"));
+            said.push(Note::plain(format!("{lead}: {short} line part(s) of fewer than 2 vertices left out")));
         }
         if past_pole > 0 {
-            said.push(format!(
+            said.push(Note::plain(format!(
                 "{lead}: {past_pole} vertex(es) with a latitude past a pole found (taken as that pole before simplifying, so some may then go)"
+            )));
+        }
+        if invalid > 0 {
+            let kinds: Vec<String> = crate::validity::Code::ALL
+                .iter()
+                .zip(invalid_kinds)
+                .filter(|(_, n)| *n > 0)
+                .map(|(code, n)| format!("{}: {n}", code.as_str()))
+                .collect();
+            said.push(Note::loss(
+                LossCode::ChangedInvalidGeometry,
+                format!(
+                    "{lead}: {invalid} polygon feature(s) that were valid are now invalid ({}): simplifying doesn't keep topology",
+                    kinds.join(", ")
+                ),
             ));
         }
         said
+    }
+
+    /// One notice per kind counted, each starting with `lead` (who simplified: "Simplify"); none
+    /// when nothing was.
+    pub fn messages(&self, lead: &str) -> Vec<String> {
+        self.notes(lead).into_vec().into_iter().map(|n| n.text).collect()
     }
 }
 
@@ -6570,13 +6641,40 @@ fn simplify(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     simplify_on(inp, p, None)
 }
 
+/// Worst-case per-worker scratch for simplifying a polygon feature and checking its validity:
+/// 10x coordinate bytes (160 B/coord for simplifier buffers or `s.geometry` plus one validity sweep
+/// and relate headroom) plus pairwise contact-set storage (bounded by [`crate::validity::MAX_CONTACTS`]).
+fn polygon_simplify_scratch(g: &Geometry) -> usize {
+    let base = coord_bytes(g).saturating_mul(10);
+    let pairs = match g {
+        Geometry::Polygon(parts) => parts.len().saturating_mul(parts.len().saturating_sub(1)) / 2,
+        _ => 0,
+    };
+    let contacts = pairs.min(crate::validity::MAX_CONTACTS).saturating_mul(32);
+    base.saturating_add(contacts)
+}
+
+/// Largest per-worker scratch estimate across selected polygon rows, cancellable between features.
+fn largest_polygon_simplify_bytes(ds: &Dataset, rows: &[usize]) -> Result<usize, String> {
+    crate::control::begin(rows.len());
+    let mut largest = 0;
+    for &row in rows {
+        crate::control::check()?;
+        if let Some(g) = ds.features.geometry(row) {
+            largest = largest.max(polygon_simplify_scratch(g));
+        }
+        crate::control::advance(1);
+    }
+    Ok(largest)
+}
+
 /// [`simplify`] on `threads` threads (by the number of features when `None`): each feature is
 /// simplified on its own (#1252), and the rows and vertex counts are made in input order, as on
 /// one thread. Cancel is looked at, and progress counted, between features, and within a feature
 /// as its work adds up across its parts ([`SimplifyRun`]). A feature's passes over all its
 /// vertices without a look (checking it and moving it into the plane and back, setting up a run's
-/// latitudes and scales, comparing and counting the result) each take about as long as one
-/// distance per vertex, so only a feature of tens of millions of vertices holds the run for long.
+/// latitudes and scales, comparing and counting the result, and the bounded [`made_invalid`]
+/// validity checks) do not poll Cancel mid-pass, so cancellation waits for features in flight.
 fn simplify_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolResult, String> {
     let ds = input(inp, p, "input")?;
     let tol =
@@ -6587,8 +6685,18 @@ fn simplify_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<Too
     let (mut before, mut after, mut without) = (0usize, 0usize, 0usize);
     let mut notes = SimplifyNotes::default();
     let input_rows = rows(inp, p, "input", ds);
-    // Converted coordinates, latitude/scale arrays, simplifier work and the rebuilt geometry.
-    let threads = geometry_threads(input_rows.len(), threads, || Ok(largest_geometry_bytes(ds, &input_rows)?.saturating_mul(8)))?;
+    // Per-worker scratch inside `try_map_on`: converted coordinates, latitude/scale arrays,
+    // simplifier work and the rebuilt geometry (~128 B/coord). On polygon layers, each worker then
+    // runs `made_invalid` after simplifier scratch is dropped: `s.geometry` plus one
+    // `validity::check` sweep (~120 B/coord, plus relate headroom and pairwise contact storage
+    // bounded by `validity::MAX_CONTACTS`).
+    let threads = geometry_threads(input_rows.len(), threads, || {
+        if ds.geometry_type == GeometryType::Polygon {
+            largest_polygon_simplify_bytes(ds, &input_rows)
+        } else {
+            Ok(largest_geometry_bytes(ds, &input_rows)?.saturating_mul(8))
+        }
+    })?;
     let simplified = crate::parallel::try_map_on(
         &input_rows,
         threads,
@@ -6616,7 +6724,20 @@ fn simplify_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<Too
     }
     let mut messages = vec![format!("Simplify: {before} → {after} vertices")];
     let mut losses: Vec<rustgis_data::loss::LossMessage> = Vec::new();
-    messages.extend(notes.messages("Simplify"));
+    // What the user can do about it is the tool's to say: the package and the locator simplify to
+    // their own tolerance, a copy the user doesn't repair.
+    for note in notes.notes("Simplify") {
+        if let Some(code) = note.loss {
+            let text = if code == rustgis_data::loss::LossCode::ChangedInvalidGeometry {
+                format!("{}. Repair Geometry can make them valid, or use a smaller tolerance", note.text)
+            } else {
+                note.text
+            };
+            losses.push(rustgis_data::loss::LossMessage { code, text });
+        } else {
+            messages.push(note.text);
+        }
+    }
     if without > 0 {
         losses.push(rustgis_data::loss::LossMessage {
             code: rustgis_data::loss::LossCode::DroppedFeature,
@@ -13123,6 +13244,66 @@ mod tests {
             assert_eq!(back, canceled_line);
             assert_eq!(notes, SimplifyNotes::default());
         }
+        // The issue's notch: a 10 m square with a 4 m notch in its top edge and a triangle in the
+        // notch. At 5 m the notch's vertex goes, and the square covers the triangle (#4520).
+        let m = |pts: &[(f64, f64)]| pts.iter().map(|&(x, y)| Coord::new(-45.0 + x / 111_320.0, y / 111_320.0)).collect::<Vec<_>>();
+        let square = m(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (5.0, 6.0), (0.0, 10.0), (0.0, 0.0)]);
+        let triangle = m(&[(4.0, 7.5), (6.0, 7.5), (5.0, 9.5), (4.0, 7.5)]);
+        let notch = Geometry::Polygon(vec![vec![square.clone()], vec![triangle.clone()]]);
+        let (simplified, made) = simplify_geometry(&notch, 5.0);
+        assert_ne!(simplified, notch);
+        let overlap = crate::validity::Code::ALL.iter().position(|c| *c == crate::validity::Code::PartsOverlap).unwrap();
+        let mut kinds = [0; INVALID_KINDS];
+        kinds[overlap] = 1;
+        assert_eq!((made.invalid, made.invalid_kinds), (1, kinds));
+        let mut two = SimplifyNotes::default();
+        two.add(&made);
+        two.add(&made);
+        assert_eq!(
+            two.messages("Simplify"),
+            ["Simplify: 2 polygon feature(s) that were valid are now invalid (parts_overlap: 2): simplifying doesn't keep topology"]
+        );
+        // The tool reports newly invalid polygons as a coded loss with advice, and nothing when clean.
+        let tool = |g: Geometry, tolerance: f64| {
+            let mut ds = Dataset::new("n", GeometryType::Polygon, vec![]);
+            ds.push(Some(g), vec![]);
+            let m = Map(HashMap::from([("n".to_string(), ds)]));
+            crate::run("simplify", &m, &serde_json::json!({"input": "n", "tolerance": tolerance})).unwrap()
+        };
+        let bad_run = tool(notch.clone(), 0.005);
+        assert_eq!(bad_run.messages, ["Simplify: 10 → 9 vertices"]);
+        assert_eq!(
+            bad_run.losses,
+            [rustgis_data::loss::LossMessage {
+                code: rustgis_data::loss::LossCode::ChangedInvalidGeometry,
+                text: "Simplify: 1 polygon feature(s) that were valid are now invalid (parts_overlap: 1): simplifying doesn't keep topology. Repair Geometry can make them valid, or use a smaller tolerance".to_string(),
+            }]
+        );
+        let clean_run = tool(notch.clone(), 0.0005);
+        assert_eq!(clean_run.messages, ["Simplify: 10 → 10 vertices"]);
+        assert!(clean_run.losses.is_empty(), "{:?}", clean_run.losses);
+        // The square alone stays valid; a feature invalid already (the triangle crossing the
+        // square's edge) isn't counted; a smaller tolerance keeps the notch; TooComplex on either
+        // side stays uncounted.
+        assert_eq!(simplify_geometry(&Geometry::Polygon(vec![vec![square.clone()]]), 5.0).1.invalid, 0);
+        let crossing = m(&[(8.0, 5.0), (12.0, 5.0), (10.0, 8.0), (8.0, 5.0)]);
+        assert_eq!(simplify_geometry(&Geometry::Polygon(vec![vec![square.clone()], vec![crossing]]), 5.0).1.invalid, 0);
+        assert_eq!(simplify_geometry(&notch, 0.5).1, SimplifyNotes::default());
+        // TooComplex on `after` (work budget 1) gives no count.
+        assert_eq!(made_invalid_within(&notch, &simplified, 1), [0; INVALID_KINDS]);
+        // TooComplex on `before` only: a valid input with extra vertices along the bottom edge
+        // exceeds a budget that `simplified` fits within.
+        let mut dense_square = m(&[(0.0, 0.0)]);
+        for i in 1..40 {
+            dense_square.push(Coord::new(-45.0 + (f64::from(i) * 0.25) / 111_320.0, 0.0));
+        }
+        dense_square.extend(m(&[(10.0, 0.0), (10.0, 10.0), (5.0, 6.0), (0.0, 10.0), (0.0, 0.0)]));
+        let dense_notch = Geometry::Polygon(vec![vec![dense_square], vec![triangle]]);
+        assert_eq!(made_invalid_within(&dense_notch, &simplified, 600), [0; INVALID_KINDS]);
+        assert_eq!(made_invalid_within(&dense_notch, &simplified, crate::validity::MAX_WORK), kinds);
+        // Many-part polygons include pairwise contact storage in the worker scratch estimate.
+        let many_parts = Geometry::Polygon((0..200).map(|_| vec![square.clone()]).collect());
+        assert!(polygon_simplify_scratch(&many_parts) > coord_bytes(&many_parts) * 10);
         let mut all = SimplifyNotes::default();
         all.add(&notes);
         all.add(&notes);
