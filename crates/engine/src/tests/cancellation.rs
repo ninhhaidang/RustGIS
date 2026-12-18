@@ -690,6 +690,10 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     read(&s, "labels.convert", &json!({"layer": "towns in place"}));
     // The same on a layer held in memory: its labels are placed on the thread too.
     read(&s, "labels.convert", &json!({"layer": "Cities"}));
+    // The report draws the same frame, and reads nothing it doesn't count.
+    s.run("labels.enable", &json!({"layer": "Cities", "on": true})).unwrap();
+    read(&s, "labels.report", &json!({"layer": "Cities"}));
+    s.run("labels.enable", &json!({"layer": "Cities", "on": false})).unwrap();
     read(&s, "layer.reloadData", &json!({"layer": "towns in place"}));
     read(&s, "source.syncState", &json!({"layer": "towns"}));
     let graph = json!({"nodes": [

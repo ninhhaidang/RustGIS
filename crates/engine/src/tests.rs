@@ -116,6 +116,7 @@ mod label_line_style;
 mod label_obstacles;
 mod label_priority;
 mod label_repel;
+mod label_report;
 mod label_shrink;
 mod label_stack;
 mod line_arrows;

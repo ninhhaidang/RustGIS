@@ -42,7 +42,7 @@ mod frame;
 #[cfg(test)]
 pub(crate) use frame::scale_box_auto;
 use frame::*;
-pub(crate) use frame::{frame_shape, frame_zoom_layers, frame_zoom_map, frame_zoom_target};
+pub(crate) use frame::{frame_for_labels, frame_shape, frame_zoom_layers, frame_zoom_map, frame_zoom_target};
 #[cfg(test)]
 pub(crate) use text::text_fit_losses;
 mod inputs;

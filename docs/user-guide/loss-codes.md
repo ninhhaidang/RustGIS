@@ -983,6 +983,14 @@ crowded names on; the names then keep the lines they have and go on being moved 
 
 **What to do:** Use a point or polygon layer's upright, straight labels for the names to move apart, with Show All and Remove Duplicates off; where many are crowded, zoom in, or filter the layer so that fewer of them are drawn.
 
+### `approximated.label-report` { #approximated.label-report }
+
+A label report placed names approximately: either the map also shows layers read in place whose features weren't read from their sources (only rows already in memory were drawn, so their names and obstacles may differ from the full layers), or the layout's map frame has a non-rectangular shape and the report counts pre-clip placement inside its bounding box.
+
+**Where you see it:** running `labels.report` when the map shows another visible vector layer that is read in place (not among the layers counted, since a counted layer read in place is refused), or when reporting a layout map frame with a non-rectangular shape (circle, ellipse, polygon, or layer shape).
+
+**What to do:** Load layers read in place whole first (`layer.loadAll`) or hide them before running `labels.report`; for a shaped map frame, check the rendered page to see which labels the frame's shape clips.
+
 ## Assumed
 
 Assumed means RustGIS had to guess something the data did not say, so the result may be wrong if the guess is.

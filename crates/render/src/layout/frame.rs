@@ -19,6 +19,34 @@ pub fn frame_map(map: &mut Map, camera: rustgis_map::Camera, w: f64, h: f64, ppp
     }
 }
 
+/// What the map frame `e` of `layout` does with the names of `map`'s layers (#4883), drawn as its page
+/// draws it (its centre, scale, turn and size, its grids' labels taking out the names they cover),
+/// but alone and at a point a pixel: which it placed, which it left out and which it moved, with the
+/// camera and size in points it was drawn at. `map` is the map `e` shows. A frame drawn as its page cannot is an error, as for an export.
+pub fn frame_labels(
+    layout: &Layout,
+    e: &rustgis_map::layout::Element,
+    map: &mut Map,
+) -> Result<(crate::LabelCensus, rustgis_map::Camera, (f64, f64)), String> {
+    let ElementKind::MapFrame { center, scale, bearing, pitch, .. } = &e.kind else {
+        return Err(format!("element {} isn't a map frame", e.id));
+    };
+    let (w, h) = (e.w * PT_PER_MM, e.h * PT_PER_MM);
+    if !(w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0) {
+        return Err("the frame is too small to draw".into());
+    }
+    let camera = frame_camera(map, *center, *scale, *bearing, *pitch);
+    let view = View { width: w, height: h, pixels_per_point: 1.0, camera, sky: false };
+    let grids: Vec<Grid> = drawn_grids(e).cloned().collect();
+    let over = FrameOver { grids: &grids, comma: layout.decimal_comma, hide_graticule: e.kind.hides_graticule(), ..FrameOver::default() };
+    let (drawn, census) =
+        crate::label_census(|| frame_canvas(map, &view, false, (&mut false, &mut false), over, &mut None, &Env::default()));
+    match drawn? {
+        Some(_) => Ok((census, camera, (w, h))),
+        None => Err("the frame could not be drawn".into()),
+    }
+}
+
 /// An extent indicator's fill on a frame (#4019): its ring, whether that was read on a globe, and
 /// the colour.
 pub(super) type ExtentFill<'a> = (&'a [Option<Coord>], bool, Rgba);

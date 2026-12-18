@@ -146,28 +146,57 @@ thread_local! {
 
 /// What there is to draw the frame that places labels with, asked on the app's thread (a worker
 /// is given the answer).
-fn place_limit() -> usize {
+pub(super) fn place_limit() -> usize {
     let limit = rustgis_data::memory::planned(PLACE_FLOOR, usize::MAX, 1);
     #[cfg(test)]
     let limit = PLACE_LIMIT.get().unwrap_or(limit);
     limit
 }
 
-/// Whether the frame placing layer `l`'s labels in `map` would hold more than `limit`. It looks at
-/// Cancel as it counts, and counts the features for the progress: between features, so one
-/// feature's vertex count is a step without a check.
-fn too_many_to_place(map: &rustgis_map::Map, l: &Layer, limit: usize) -> Result<bool, String> {
-    let others = map.layers.iter().filter(|o| o.id != l.id && o.visible && o.raster.is_none());
-    let total: usize = others.clone().chain([l]).map(|o| o.dataset.features.len()).sum();
+/// Whether the frame placing layer `l`'s labels in `map` (or, with none, the labels of the map's
+/// layers) would hold more than `limit`. It looks at Cancel as it counts, and counts the features
+/// for the progress: between features, so one feature's vertex count is a step without a check.
+pub(super) fn too_many_to_place(map: &rustgis_map::Map, l: Option<&Layer>, limit: usize) -> Result<bool, String> {
+    let others = map.layers.iter().filter(|o| l.is_none_or(|l| o.id != l.id) && o.visible && o.raster.is_none());
+    let total: usize = others.clone().chain(l).map(|o| o.dataset.features.len()).sum();
     rustgis_data::progress::begin(total);
     let mut bytes = 0usize;
-    for (i, f) in others.chain([l]).flat_map(|o| o.dataset.features.rows()).enumerate() {
+    for (i, f) in others.chain(l).flat_map(|o| o.dataset.features.rows()).enumerate() {
         if i % 1024 == 0 {
             rustgis_data::progress::step((total - i).min(1024)).map_err(|e| e.to_string())?;
         }
         bytes = bytes.saturating_add(PLACE_FEATURE_BYTES + f.geometry().map_or(0, |g| g.coord_count()) * PLACE_VERTEX_BYTES);
     }
     Ok(bytes > limit)
+}
+
+/// `map`, a copy of the live one, as a drawing that places labels may use it: nothing drawn here
+/// may be fetched, the command declaring no network of its own, so no tiles (their labels are
+/// placed after every layer's), no terrain (water's shore heights are read from its tiles, and it
+/// places no label), no rasters (no labels), and the layers as the map holds them, not read again
+/// (all but layer `keep`, whose source the caller has dealt with).
+pub(super) fn drawn_alone(map: &mut rustgis_map::Map, keep: Option<u32>) {
+    map.tiles.clear();
+    map.view.terrain = None;
+    for other in map.layers.iter_mut().filter(|o| Some(o.id) != keep) {
+        other.source = None;
+        other.visible &= other.raster.is_none();
+    }
+}
+
+/// Where a point of the picture `(x, y)` of a view `(width, height)` of `camera` is on the map in
+/// longitude/latitude (`globe`: the map drawn as a globe, whose picture is read as it is drawn).
+pub(super) fn screen_lonlat(
+    map: &rustgis_map::Map,
+    camera: &rustgis_map::Camera,
+    (width, height): (f64, f64),
+    globe: Option<&rustgis_map::Globe>,
+    (x, y): (f64, f64),
+) -> Option<Coord> {
+    match globe {
+        Some(globe) => globe.inverse(x, y),
+        None => map.to_lonlat(camera.to_map(x, y, width, height)),
+    }
 }
 
 /// Where the map puts layer `l`'s labels, as [`placed_sites`] finds them, unless they aren't
@@ -182,7 +211,7 @@ fn place(map: rustgis_map::Map, view_size: (f64, f64), l: &Layer, limit: usize) 
     if map.label_display.paused {
         return Ok(Placed { too_many: false, sites: Default::default() });
     }
-    if too_many_to_place(&map, l, limit)? {
+    if too_many_to_place(&map, Some(l), limit)? {
         return Ok(Placed { too_many: true, sites: Default::default() });
     }
     Ok(Placed { too_many: false, sites: placed_sites(map, view_size, l)? })
@@ -482,6 +511,7 @@ pub fn commands() -> Vec<C> {
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .view()
         .params(r#"{"on"?: bool}"#),
+        super::label_report::command(),
         C::new("labels.fonts", "Label Fonts", "View › Windows › Labeling", |_, p| {
             // The families a font picker lists, those containing `search` (in any case) if given.
             // While the app is still indexing them (commands run on its UI thread), none yet,
@@ -1694,16 +1724,7 @@ fn placed_sites(
     let copy = map.layer_mut(l.id).ok_or("no such layer")?;
     *copy = l.clone();
     copy.labels.enabled = true;
-    // Nothing drawn here may be fetched, the command declaring no network of its own: no tiles
-    // (their labels are placed after every layer's) or rasters (no labels), and the other layers
-    // as the map holds them, not read again.
-    map.tiles.clear();
-    // Nor terrain: water's shore heights are read from its tiles, and it places no label.
-    map.view.terrain = None;
-    for other in map.layers.iter_mut().filter(|o| o.id != l.id) {
-        other.source = None;
-        other.visible &= other.raster.is_none();
-    }
+    drawn_alone(&mut map, Some(l.id));
     // A lock holding none of the layer's labels (taken with them off or out of view) would place none.
     if map.label_lock.as_ref().is_some_and(|lock| lock.iter().all(|(k, _)| k.0 != l.id)) {
         map.label_lock = None;
@@ -1753,10 +1774,7 @@ fn placed_sites(
                 _ => (label.center_x(), label.y, label.angle),
             };
             let (x, y) = (f64::from(x), f64::from(y));
-            let at = match &globe {
-                Some(globe) => globe.inverse(x, y),
-                None => map.to_lonlat(camera.to_map(x, y, width, height)),
-            };
+            let at = screen_lonlat(&map, &camera, (width, height), globe.as_ref(), (x, y));
             // One whose middle is off the world (past the globe's edge) isn't a placed one.
             let at = at.filter(|c| c.is_finite())?;
             let mine = own.get(&k.1);
@@ -1776,12 +1794,8 @@ fn placed_sites(
                         && matches!(l.dataset.features.row(row).and_then(|f| f.geometry()), Some(Geometry::Line(_)))
                 });
             let from = label.collide.callout.and(label.collide.callout_anchor).and_then(|[ax, ay]| {
-                let (x, y) = (f64::from(label.x + ax), f64::from(label.y + ay));
-                match &globe {
-                    Some(globe) => globe.inverse(x, y),
-                    None => map.to_lonlat(camera.to_map(x, y, width, height)),
-                }
-                .filter(|c| c.is_finite())
+                let at = (f64::from(label.x + ax), f64::from(label.y + ay));
+                screen_lonlat(&map, &camera, (width, height), globe.as_ref(), at).filter(|c| c.is_finite())
             });
             Some((
                 (k.1, k.2),
