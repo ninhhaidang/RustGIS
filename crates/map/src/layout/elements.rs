@@ -592,7 +592,7 @@ pub struct TableListing<'a> {
     layer: &'a crate::Layer,
     look: TableRows<'a>,
     /// The definition query's answer, a byte a row; none when no query filters the rows.
-    kept: Option<Vec<bool>>,
+    kept: Option<std::sync::Arc<[bool]>>,
     /// The selected rows it keeps, each once, in the layer's order; none when not only those are
     /// listed.
     selected: Option<Vec<usize>>,
@@ -606,7 +606,7 @@ pub struct TableListing<'a> {
 /// set one.
 pub fn table_listing<'a>(layer: &'a crate::Layer, look: TableRows<'a>, env: &rustgis_data::query::Env) -> TableListing<'a> {
     // The frame's rows have passed the definition query already.
-    let kept = look.shown.map(<[bool]>::to_vec).or_else(|| layer.query_rows_with(&layer.dataset, env));
+    let kept = look.shown.map(std::sync::Arc::from).or_else(|| layer.query_rows_with(&layer.dataset, env));
     let selected = look.selected_only.then(|| {
         let listed = |r: &usize| *r < layer.dataset.features.len() && is_kept(kept.as_deref(), *r);
         let mut rows: Vec<usize> = layer.selection.iter().copied().filter(listed).collect();

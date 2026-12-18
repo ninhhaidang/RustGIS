@@ -31,6 +31,7 @@ pub mod planets;
 pub mod presentation;
 pub mod projection;
 pub mod qgis;
+mod query_mask;
 pub mod raster;
 pub mod report;
 mod row_boxes;
@@ -466,6 +467,10 @@ pub struct Layer {
     /// Geometry families in the current rows, invalidated by copy-on-write edits and window reads.
     #[serde(skip)]
     geometry_kinds: geometry_kinds::Cache,
+    /// The rows its definition query last kept, until anything they were found from changes
+    /// ([`Layer::query_rows_with`]).
+    #[serde(skip)]
+    query_mask: query_mask::Cache,
     /// The Unique Values classes its legend last found among its kept rows, kept until anything
     /// they were found from changes, so a legend shown on every frame doesn't walk every row.
     #[serde(skip)]
@@ -636,6 +641,7 @@ impl Layer {
             drawn: _,
             view_memory: _,
             geometry_kinds: _,
+            query_mask: _,
             legend_classes: _,
             geometry_rev: _,
             levels_unread: _,
@@ -945,6 +951,7 @@ impl Layer {
             stroke_reads: StrokeReads::default(),
             view_memory: Default::default(),
             geometry_kinds: Default::default(),
+            query_mask: Default::default(),
             legend_classes: Default::default(),
         }
     }
@@ -2604,6 +2611,7 @@ impl Layer {
         src.hold_read_notes();
         self.dataset.features = Vec::new().into();
         self.selection = Vec::new();
+        self.query_mask = Default::default();
         self.legend_classes = Default::default();
         self.touch_geometry();
     }
@@ -2672,6 +2680,7 @@ impl Layer {
         std::mem::swap(&mut self.drawn, &mut live.drawn);
         std::mem::swap(&mut self.view_memory, &mut live.view_memory);
         std::mem::swap(&mut self.geometry_kinds, &mut live.geometry_kinds);
+        std::mem::swap(&mut self.query_mask, &mut live.query_mask);
         std::mem::swap(&mut self.legend_classes, &mut live.legend_classes);
         // `live` holds this layer's source and rows now, emptied as an Undo step's layer: rows and
         // a window the restored layer held (an earlier step's, which couldn't take the rows then)
@@ -2731,7 +2740,8 @@ impl Layer {
 
     /// Filters drawn rows with the layout page available to both kinds of query.
     pub fn drawn_rows_with(&self, scale: f64, env: &rustgis_data::query::Env) -> Vec<bool> {
-        let mut rows = self.query_rows_with(&self.dataset, env).unwrap_or_else(|| vec![true; self.dataset.features.len()]);
+        let mut rows =
+            self.query_rows_with(&self.dataset, env).map(|k| k.to_vec()).unwrap_or_else(|| vec![true; self.dataset.features.len()]);
         if let Some(keep) = self.time.as_ref().and_then(|t| t.keeps(&self.dataset)) {
             for (r, k) in rows.iter_mut().zip(keep.iter()) {
                 *r = *r && *k;
@@ -2813,10 +2823,14 @@ impl Layer {
         if !self.in_scale_range(scale) {
             return None;
         }
-        // Nothing to filter: every feature is drawn, and no row list needs building.
-        let query = self.definition_query.as_deref().is_some_and(|q| !q.trim().is_empty());
+        // Without a time window, display filter or frame ground, reuse the shared definition-query
+        // mask directly (or skip building a row mask when every row is drawn).
         let timed = self.time.as_ref().is_some_and(|t| t.window.is_some());
-        if !query && !timed && self.display_filters.is_empty() && ground.is_none_or(|g| self.on_ground_whole(g)) {
+        let has_display_filters = self.display_filters.iter().any(|f| f.applies(scale));
+        if !timed && !has_display_filters && ground.is_none_or(|g| self.on_ground_whole(g)) {
+            if let Some(kept) = self.query_rows_with(&self.dataset, env) {
+                return self.legend_of_rows(scale, env, &kept);
+            }
             return (!self.dataset.features.is_empty())
                 .then(|| self.with_size_legend(self.classes_legend(&[], &env.at_scale(Some(scale)))));
         }
@@ -2951,40 +2965,48 @@ impl Layer {
 
     /// Rows passing the definition query (all rows when none or invalid).
     pub fn visible_rows(&self) -> Vec<bool> {
-        self.query_rows(&self.dataset).unwrap_or_else(|| vec![true; self.dataset.features.len()])
+        self.query_rows(&self.dataset).map(|k| k.to_vec()).unwrap_or_else(|| vec![true; self.dataset.features.len()])
     }
 
     /// Which rows of `dataset` (this layer's features, or the whole source it streams) its
     /// definition query keeps. `None` when it has no query, one that doesn't read, or a view whose
     /// source applied all of it exactly ([`source::SourceLayer::read_exactly`]): every feature is
     /// drawn then.
-    pub fn query_rows(&self, dataset: &Dataset) -> Option<Vec<bool>> {
+    pub fn query_rows(&self, dataset: &Dataset) -> Option<std::sync::Arc<[bool]>> {
         self.query_rows_with(dataset, &rustgis_data::query::Env::default())
     }
 
     /// Applies the definition query in the supplied drawing context.
-    pub fn query_rows_with(&self, dataset: &Dataset, env: &rustgis_data::query::Env) -> Option<Vec<bool>> {
+    pub fn query_rows_with(&self, dataset: &Dataset, env: &rustgis_data::query::Env) -> Option<std::sync::Arc<[bool]>> {
+        let own = std::ptr::eq(dataset, &self.dataset);
+        let Some(text) = self.definition_query.as_deref().filter(|q| !q.trim().is_empty()) else {
+            if own {
+                self.query_mask.clear();
+            }
+            return None;
+        };
         // The view of a source that applied the whole query exactly holds only its matches: not
         // evaluated again on each row, nor compiled again on each frame (a series page's query is,
         // as the page drawn may not be the one read).
-        if let Some(source) = self.source.as_ref().filter(|_| std::ptr::eq(dataset, &self.dataset))
-            && let Some(text) = self.definition_query.as_deref().filter(|q| !rustgis_data::query::reads_series_page(q))
+        if own
+            && let Some(source) = self.source.as_ref()
+            && !rustgis_data::query::reads_series_page(text)
             && source.read_exactly(&dataset.features, text, &dataset.fields)
         {
-            return None;
-        }
-        let query = rustgis_data::rows::Query::compile(self.definition_query.as_deref(), dataset).ok()?;
-        if !query.is_filtered() {
+            self.query_mask.clear();
             return None;
         }
         // A different dataset passed in by a whole-layer consumer has its own dense order.
-        if dataset.windowed
-            && let Some(source) = self.source.as_ref().filter(|_| std::ptr::eq(dataset, &self.dataset))
-            && self.definition_query.as_deref().is_some_and(rustgis_data::query::reads_row_number)
+        if own
+            && dataset.windowed
+            && let Some(source) = self.source.as_ref()
+            && rustgis_data::query::reads_row_number(text)
+            && !matches!(source.window().and(source.row_order), Some(rustgis_data::source::WindowRowOrder::WholeLayer))
         {
+            let query = rustgis_data::rows::Query::compile(Some(text), dataset).ok()?;
             // Hide unnumbered rows while the new query is pending or refused.
             let Some(order) = source.window().and(source.row_order) else {
-                return Some(vec![false; dataset.features.len()]);
+                return Some(std::sync::Arc::from(vec![false; dataset.features.len()]));
             };
             if let rustgis_data::source::WindowRowOrder::IdsStartingAt(origin) = order {
                 let matches = dataset.features.rows().enumerate().map(|(row, feature)| {
@@ -2994,7 +3016,18 @@ impl Layer {
                 return Some(matches.collect());
             }
         }
-        Some((0..dataset.features.len()).map(|row| query.matches(dataset, row, env)).collect())
+        let run = || {
+            let query = rustgis_data::rows::Query::compile(Some(text), dataset).ok()?;
+            if !query.is_filtered() {
+                return None;
+            }
+            Some((0..dataset.features.len()).map(|row| query.matches(dataset, row, env)).collect::<Vec<_>>().into())
+        };
+        // Its own rows: compile and run once after each change to what the query reads, not each
+        // time asked (each frame of the Layers pane, each hit test, each drawing). Another dataset
+        // passed in (a whole source) is run as given, so it neither stays nor replaces what the
+        // layer kept.
+        if own { self.query_mask.keeps(text, dataset, env, run) } else { run() }
     }
 
     /// The rows whose shape's box, in the layer's own coordinates ([`Dataset::coord_crs`]), may
@@ -6261,6 +6294,7 @@ impl Layer {
             drawn: _,
             view_memory: _,
             geometry_kinds: _,
+            query_mask: _,
             legend_classes: _,
             geometry_rev: _,
             levels_unread: _,
@@ -8184,7 +8218,7 @@ mod tests {
         let table = |layer: &Layer| layout::table_listing(layer, Default::default(), &Default::default()).first(5);
         assert!(table(&layer).is_empty(), "a layout table lists what the map draws (#3478)");
         layer.sync_source(&view, true);
-        assert_eq!(layer.query_rows(&whole).unwrap(), [true, false]);
+        assert_eq!(layer.query_rows(&whole).as_deref(), Some(&[true, false][..]));
         assert_eq!(layer.dataset.features[0].id, other.id);
         assert_eq!(layer.selection, [0]);
         assert!(layer.visible_rows().iter().all(|visible| !visible));
@@ -8206,7 +8240,7 @@ mod tests {
         let source = layer.source.as_ref().unwrap();
         assert_eq!(source.sampled(), Some((1, 2)));
         assert_eq!(layer.dataset.features[0].id, first.id);
-        assert_eq!(layer.query_rows(&whole).unwrap(), [false, true]);
+        assert_eq!(layer.query_rows(&whole).as_deref(), Some(&[false, true][..]));
         assert_eq!(layer.visible_rows(), [false]);
         assert!(source.read_error().is_some_and(|why| why.contains("@row_number") && why.contains("Use Load All Features")));
 
@@ -8245,7 +8279,7 @@ mod tests {
         layer.definition_query = Some("@ROW_NUMBER = 2".into());
         layer.sync_source(&view, true);
         assert_eq!(layer.visible_rows(), [true]);
-        assert_eq!(layer.query_rows(&layer.load_all().unwrap()).unwrap(), [false, true]);
+        assert_eq!(layer.query_rows(&layer.load_all().unwrap()).as_deref(), Some(&[false, true][..]));
         assert!(layer.source.as_ref().unwrap().read_error().is_none());
         std::fs::remove_file(path).unwrap();
     }
@@ -9016,6 +9050,122 @@ mod tests {
         l.min_scale = None;
         l.dataset.features.truncate_rows(0);
         assert_eq!(labels(l, 1e6), None);
+    }
+
+    /// A definition query runs over the rows once after each change to what it reads (U5, #4678):
+    /// its text, a value, the rows (an edit, a reload, a streamed layer's rows read again), the
+    /// scale for one reading `@map_scale`; not each time the Layers pane, a hit test or a drawing
+    /// asks. What it keeps is what running it afresh keeps, and the layer's copies (the pane's of
+    /// each frame, an Undo step, a drawing) share what any of them found.
+    #[test]
+    fn a_definition_query_runs_once_a_change() {
+        let mut m = Map::new("Map");
+        m.add_dataset(points());
+        let l = &mut m.layers[0];
+        let runs = || query_mask::RUNS.with(|r| r.get());
+        let far = rustgis_data::query::Env::default().at_scale(Some(1e6));
+        let near = rustgis_data::query::Env::default().at_scale(Some(1e3));
+        let mut before: Option<std::sync::Arc<[bool]>> = None;
+        // Asked twice after a change: one run, what a fresh run keeps, not what was kept before.
+        let mut asks = |l: &Layer, env: &rustgis_data::query::Env, what: &str| {
+            let at = runs();
+            let kept = l.query_rows_with(&l.dataset, env);
+            let again = l.query_rows_with(&l.dataset, env);
+            assert_eq!(again, kept, "{what}: the same when asked again");
+            if let (Some(a), Some(b)) = (&kept, &again) {
+                assert!(std::sync::Arc::ptr_eq(a, b), "{what}: cached hit shares the Arc slice");
+            }
+            assert_eq!(runs() - at, 1, "{what}: one run over the rows");
+            let query = rustgis_data::rows::Query::compile(l.definition_query.as_deref(), &l.dataset).unwrap();
+            let afresh = (0..l.dataset.features.len()).map(|r| query.matches(&l.dataset, r, env)).collect::<Vec<_>>();
+            assert_eq!(kept.as_deref(), Some(afresh.as_slice()), "{what}: as run afresh");
+            assert_ne!(kept, before, "{what}: changed");
+            before = kept;
+        };
+        l.definition_query = Some("n >= 2".into());
+        asks(l, &far, "a query set");
+        assert_eq!(l.dataset.features.set_value(0, 0, Value::Int(5)), Some(Value::Int(1)));
+        asks(l, &far, "a value set");
+        l.dataset.push(Some(Geometry::Point(Coord::new(5.0, 5.0))), vec![Value::Int(1)]);
+        asks(l, &far, "a row added");
+        l.dataset.features = points().features;
+        asks(l, &far, "the rows read again");
+        l.definition_query = Some("n = 1".into());
+        asks(l, &far, "another query");
+        // A query that reads no scale isn't run again at another.
+        let at = runs();
+        assert_eq!(l.query_rows_with(&l.dataset, &near).as_deref(), Some(&[true, false][..]));
+        assert_eq!(runs(), at, "the scale it doesn't read");
+        // A copy, as Undo keeps one, takes what was found.
+        let copy = l.clone();
+        assert_eq!(copy.query_rows_with(&copy.dataset, &far).as_deref(), Some(&[true, false][..]));
+        assert_eq!(runs(), at, "a copy of the layer");
+        // What a copy finds serves the layer too: the Layers pane asks of a copy made each frame.
+        l.dataset.features = points().features;
+        let copy = l.clone();
+        assert_eq!(copy.query_rows_with(&copy.dataset, &far).as_deref(), Some(&[true, false][..]));
+        assert_eq!(l.query_rows_with(&l.dataset, &far).as_deref(), Some(&[true, false][..]));
+        assert_eq!(runs(), at + 1, "one run, by the copy");
+        l.definition_query = Some("@map_scale < 10000".into());
+        asks(l, &far, "a query reading the scale");
+        asks(l, &near, "the scale it reads");
+        // Alternating two environments (such as default and scaled) does not evict either slot.
+        let default_env = rustgis_data::query::Env::default();
+        let at = runs();
+        let default_kept = l.query_rows_with(&l.dataset, &default_env);
+        let near_kept = l.query_rows_with(&l.dataset, &near);
+        assert_eq!(runs() - at, 1, "default env populates second slot while near stays cached");
+        assert_eq!(l.query_rows_with(&l.dataset, &default_env), default_kept);
+        assert_eq!(l.query_rows_with(&l.dataset, &near), near_kept);
+        assert_eq!(runs() - at, 1, "alternating default and scaled envs does not thrash");
+
+        // Changing fields, crs, held_in or windowed each invalidates the mask once.
+        l.definition_query = Some("n = 1".into());
+        let at = runs();
+        assert_eq!(l.query_rows_with(&l.dataset, &far).as_deref(), Some(&[true, false][..]));
+        assert_eq!(runs() - at, 1, "prime before schema/crs/windowed checks");
+        l.dataset.fields[0].name = "renamed".into();
+        let at = runs();
+        assert_eq!(l.query_rows_with(&l.dataset, &far), None, "field rename makes query invalid");
+        assert_eq!(runs() - at, 1, "field rename invalidates cache");
+        assert!(!l.query_mask.is_populated(), "invalid query clears retained mask");
+        l.dataset.fields[0].name = "n".into();
+        let at = runs();
+        assert_eq!(l.query_rows_with(&l.dataset, &far).as_deref(), Some(&[true, false][..]));
+        assert_eq!(runs() - at, 1, "field restored runs once");
+
+        l.dataset.crs = Some(rustgis_data::raster::Crs::WebMercator);
+        let at = runs();
+        let _ = l.query_rows_with(&l.dataset, &far);
+        let _ = l.query_rows_with(&l.dataset, &far);
+        assert_eq!(runs() - at, 1, "crs change invalidates cache once");
+
+        l.dataset.windowed = true;
+        let at = runs();
+        let _ = l.query_rows_with(&l.dataset, &far);
+        let _ = l.query_rows_with(&l.dataset, &far);
+        assert_eq!(runs() - at, 1, "windowed change invalidates cache once");
+
+        // held_in affects geometry measurements ($length): LonLat (~111 km) vs Engineering (1 m).
+        let mut lines = Dataset::new("lines", GeometryType::Polyline, vec![]);
+        lines.push(Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(1.0, 0.0)]])), vec![]);
+        let mut line_layer = Layer::new(99, lines);
+        line_layer.definition_query = Some("$length > 1000".into());
+        let at = runs();
+        assert_eq!(line_layer.query_rows_with(&line_layer.dataset, &far).as_deref(), Some(&[true][..]));
+        assert_eq!(line_layer.query_rows_with(&line_layer.dataset, &far).as_deref(), Some(&[true][..]));
+        assert_eq!(runs() - at, 1, "geometry query in LonLat runs once");
+        line_layer.dataset.held_in = rustgis_data::raster::Crs::Engineering;
+        let at = runs();
+        assert_eq!(line_layer.query_rows_with(&line_layer.dataset, &far).as_deref(), Some(&[false][..]));
+        assert_eq!(line_layer.query_rows_with(&line_layer.dataset, &far).as_deref(), Some(&[false][..]));
+        assert_eq!(runs() - at, 1, "held_in change invalidates cache and changes mask");
+
+        // Removing the definition query clears the retained mask.
+        assert!(line_layer.query_mask.is_populated());
+        line_layer.definition_query = None;
+        assert_eq!(line_layer.query_rows_with(&line_layer.dataset, &far), None);
+        assert!(!line_layer.query_mask.is_populated(), "clearing definition query drops mask");
     }
 
     /// The Layers pane asks for each legend on every frame (U5, #4678): the rows are walked for a

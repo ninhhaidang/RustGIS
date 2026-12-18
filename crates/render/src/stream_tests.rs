@@ -2909,7 +2909,7 @@ fn streamed_row_number_refusal_survives_whole_draw() {
         let layer = map.layer(id).unwrap();
         assert_eq!(layer.source.as_ref().unwrap().read_error(), Some(error));
         assert_eq!(layer.selection, vec![0]);
-        assert_eq!(layer.query_rows(&layer.dataset), Some(vec![false]));
+        assert_eq!(layer.query_rows(&layer.dataset).as_deref(), Some(&[false][..]));
     }
 }
 
