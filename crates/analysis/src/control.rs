@@ -325,15 +325,38 @@ mod tests {
             check()?;
             Ok::<_, String>(())
         });
-        assert!(looks.unwrap_err().contains("Looks was cancelled"));
+        let looks = looks.unwrap_err();
+        assert!(looks.contains("Looks was cancelled"));
         assert_eq!(control.looked(), 1);
         let blind = Control::cancelled_once_started();
         let res = crate::run_under("Blind", &blind, || Ok::<_, String>(()));
-        assert!(res.is_err(), "cancelled all the same, by whoever ran it");
+        let Err(blind_error) = res else { panic!("cancelled all the same, by whoever ran it") };
         assert_eq!(blind.looked(), 0, "but the work never looked");
         // An ordinary control isn't cancelled by starting.
         let plain = Control::new();
         assert!(crate::run_under("Plain", &plain, || Ok::<_, String>(())).is_ok());
+        assert_eq!(crate::run_under::<()>("Plain", &plain, || Err("ordinary failure".into())), Err("ordinary failure".into()));
+        let before = Control::new();
+        before.cancel();
+        let before = crate::run_under::<()>("Before", &before, || panic!("cancelled work started")).unwrap_err();
+        let counted = Control::cancelled_once_started();
+        let counted = crate::run_under::<()>("Counted", &counted, || {
+            begin(10);
+            advance(2);
+            check()?;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(counted.contains("20%"), "{counted}");
+        let revoked_control = Control::new();
+        revoked_control.cancel();
+        let revoked = rustgis_data::source::remote::with_still(Arc::new(|| false), || {
+            crate::run_under::<()>("Revoked", &revoked_control, || panic!("revoked work started"))
+        })
+        .unwrap_err();
+        let code = |text: &str| rustgis_data::error::ErrorCode::from_message(text).map(|c| c.spec().id);
+        assert_ne!(code(&revoked), Some("error.operation-cancelled"));
+        assert_eq!([code(&looks), code(&blind_error), code(&before), code(&counted)], [Some("error.operation-cancelled"); 4]);
     }
 
     /// A control cancelled at the `n`th look lets the looks before it pass, and `u64::MAX` only

@@ -216,3 +216,9 @@ This operation needs your approval, but this call cannot ask for or use it.
 This caller or imported item is not permitted to perform this operation.
 
 **What to do:** Follow the diagnostic's guidance for the caller or imported item. Use a permitted caller or recreate the imported steps as instructed; approval does not remove every restriction.
+
+### `error.operation-cancelled` { #error.operation-cancelled }
+
+The operation was stopped at the caller's request.
+
+**What to do:** Run the operation again when you are ready.

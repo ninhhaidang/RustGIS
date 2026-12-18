@@ -124,6 +124,11 @@ error_codes! {
         "This caller or imported item is not permitted to perform this operation.",
         "Follow the diagnostic's guidance for the caller or imported item. Use a permitted caller or recreate the imported steps as instructed; approval does not remove every restriction.",
     ),
+    OperationCancelled => (
+        "error.operation-cancelled",
+        "The operation was stopped at the caller's request.",
+        "Run the operation again when you are ready.",
+    ),
     ProjectPathRequired => (
         "error.project-path-required",
         "Choose where to save this project.",

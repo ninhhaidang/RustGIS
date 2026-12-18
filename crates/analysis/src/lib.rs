@@ -1099,7 +1099,7 @@ pub fn run_under<T>(name: &str, control: &std::sync::Arc<control::Control>, work
     let still = rustgis_data::source::remote::current_still();
     rustgis_data::source::remote::check_still(&still)?;
     if control.is_cancelled() {
-        return Err(format!("{name} was cancelled before it started"));
+        return Err(rustgis_data::error::ErrorCode::OperationCancelled.message(format!("{name} was cancelled before it started")));
     }
     let _current = control::install(Some(control.clone()));
     // A file the work writes or reads counts and stops with it too.
@@ -1117,10 +1117,10 @@ pub fn run_under<T>(name: &str, control: &std::sync::Arc<control::Control>, work
         }
         return res;
     }
-    Err(match control.progress() {
+    Err(rustgis_data::error::ErrorCode::OperationCancelled.message(match control.progress() {
         Some((done, total)) => {
             format!("{name} was cancelled {}% of the way through its current step", done.saturating_mul(100) / total.max(1))
         }
         None => format!("{name} was cancelled"),
-    })
+    }))
 }

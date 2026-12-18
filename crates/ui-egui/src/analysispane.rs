@@ -1003,7 +1003,10 @@ pub fn land_job(app: &mut RustGisApp) -> bool {
     let Some(job) = app.workflow.job.take() else { return false };
     // Cancelled once its work was done, before it landed (in the frame between): dropped, so
     // nothing is added, and a file it wrote beside its destination is removed.
-    let cancelled = || Err(crate::i18n::fmt("{tool} was cancelled", &[("tool", tl_raw!(job.name))]));
+    let cancelled = || {
+        Err(rustgis_engine::data::error::ErrorCode::OperationCancelled
+            .message(crate::i18n::fmt("{tool} was cancelled", &[("tool", tl_raw!(job.name))])))
+    };
     match job.kind {
         JobKind::Tool { id, slot } if job.control.is_cancelled() => {
             drop(take(&slot));
@@ -5918,6 +5921,10 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"before");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "a staged file was left");
         std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            app.workflow.error.as_deref().and_then(rustgis_engine::data::error::ErrorCode::from_message).map(|c| c.spec().id),
+            Some("error.operation-cancelled")
+        );
     }
 
     /// A raster whose relative `path` was read from the saved project's folder still lands when

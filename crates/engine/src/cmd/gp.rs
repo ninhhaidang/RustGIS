@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use rustgis_analysis::{Inputs, Output, OutputLayer, RasterInput};
 use rustgis_data::Dataset;
+use rustgis_data::error::ErrorCode;
 use rustgis_data::loss::{LossCode, LossMessage};
 use rustgis_data::raster::Crs;
 use serde_json::{Value, json};
@@ -766,7 +767,7 @@ impl ToolRun {
         if control.is_cancelled() {
             return ToolDone {
                 inputs: Vec::new(),
-                result: Err(format!("{name} was cancelled before it started")),
+                result: Err(ErrorCode::OperationCancelled.message(format!("{name} was cancelled before it started"))),
                 full_ids: FullIds::new(),
                 crs_converted: Vec::new(),
                 crs_used: Vec::new(),
@@ -787,7 +788,8 @@ impl ToolRun {
                         Ok(inputs) => MapInputs { waits: true, ..inputs },
                         // A Cancel while the inputs are read names the tool, as one while it runs does.
                         Err(_) if control.is_cancelled() => {
-                            let result = Err(format!("{name} was cancelled while it read its inputs"));
+                            let result =
+                                Err(ErrorCode::OperationCancelled.message(format!("{name} was cancelled while it read its inputs")));
                             return ToolDone {
                                 inputs: Vec::new(),
                                 result,
@@ -813,7 +815,7 @@ impl ToolRun {
                         r.losses.extend(losses);
                     }
                     if let Err(e) = result.as_mut().map_or(Ok(()), |r| inputs.hold_results(r)) {
-                        result = Err(e);
+                        result = Err(hold_error(name, control, e));
                     }
                     ToolDone {
                         inputs: Vec::new(),
@@ -4935,6 +4937,16 @@ pub fn run_tool_with(
     s.invoke_tool(op, control)
 }
 
+/// Codes a Cancel raised while holding a tool's outputs in the project's coordinate system;
+/// ordinary conversion or engineering-drawing refusals keep their own text.
+fn hold_error(name: &str, control: &rustgis_analysis::control::Control, e: String) -> String {
+    if control.is_cancelled() && e == rustgis_data::DataError::Cancelled.to_string() {
+        ErrorCode::OperationCancelled.message(format!("{name} was cancelled"))
+    } else {
+        e
+    }
+}
+
 /// Runs only the immutable tool/schema/load admitted by policy.
 pub(crate) fn execute(
     s: &mut Session,
@@ -4957,10 +4969,18 @@ pub(crate) fn execute(
     // A look at Cancel, counted as the work's own checks are (for a test's control): a model's or
     // script's tool on the copy stops here when cancelled between steps.
     if rustgis_data::progress::Probe::cancelled(control.as_ref()) {
-        let e = format!("{} was cancelled before it started", spec.name);
+        rustgis_data::source::remote::check_still(&rustgis_data::source::remote::current_still())?;
+        let e = ErrorCode::OperationCancelled.message(format!("{} was cancelled before it started", spec.name));
         return apply_with(s, run_of(t0), kept(), Err(e), 0, opts);
     }
     let continuation = s.tool_continuation(&op)?;
+    // A revoked or stale request is not reclassified as the user's Cancel.
+    let cancelled_here = || {
+        control.is_cancelled()
+            && pin.current().is_ok()
+            && continuation.check().is_ok()
+            && rustgis_data::source::remote::check_still(&rustgis_data::source::remote::current_still()).is_ok()
+    };
     #[cfg(not(target_arch = "wasm32"))]
     let output_slot = match &s.tools_ahead {
         Some(Ahead::Recording(recorded)) => Some(recorded.len()),
@@ -5007,9 +5027,18 @@ pub(crate) fn execute(
             let tiled = tiled_for(pin);
             let inputs = match map_inputs(s, Some(spec), params, tiled) {
                 Ok(inputs) => MapInputs { room, ..inputs },
-                // A batch item that can't read its input is kept in the history as a failed run.
-                Err(e) if opts.record.is_some() => return apply_with(s, run_of(t0), kept(), Err(e), now_ms().saturating_sub(t0), opts),
-                Err(e) => return Err(e),
+                Err(e) => {
+                    let e = if cancelled_here() {
+                        ErrorCode::OperationCancelled.message(format!("{} was cancelled while it read its inputs", spec.name))
+                    } else {
+                        e
+                    };
+                    // A batch item that can't read its input is kept in the history as a failed run.
+                    if opts.record.is_some() {
+                        return apply_with(s, run_of(t0), kept(), Err(e), now_ms().saturating_sub(t0), opts);
+                    }
+                    return Err(e);
+                }
             };
             let mut res = if let Some(plugin) = pin.plugin() {
                 let (_, tool) = rustgis_plugins::split_id(spec.id).ok_or("invalid plugin tool id")?;
@@ -5032,7 +5061,7 @@ pub(crate) fn execute(
                 res.as_mut().map_or(Ok(()), |r| inputs.hold_results(r))
             };
             if let Err(e) = held {
-                res = Err(e);
+                res = Err(if cancelled_here() { hold_error(spec.name, control, e) } else { e });
             }
             let ids = full_ids(&inputs.loaded);
             #[cfg(not(target_arch = "wasm32"))]
@@ -6935,6 +6964,31 @@ mod batch_tests {
         s
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn stale_direct_input_cancel_is_not_a_user_cancellation() {
+        let mut errors = Vec::new();
+        for look in [1, 2] {
+            let mut s = test_session();
+            s.run("gp.env", &json!({"extent":[0, 0, 30, 30]})).unwrap();
+            let before = serde_json::to_value(&s.map().layers).unwrap();
+            let depth = s.undo_depth();
+            let control = rustgis_analysis::control::Control::cancelled_at_look(look);
+            let request = control.clone();
+            let error = rustgis_data::source::remote::with_still(std::sync::Arc::new(move || request.looked() < look), || {
+                run_tool_with(&mut s, "buffer", &json!({"input":"Cities", "distance":1}), &control)
+            })
+            .unwrap_err();
+            assert!(control.is_cancelled());
+            assert_eq!(serde_json::to_value(&s.map().layers).unwrap(), before);
+            assert_eq!(s.undo_depth(), depth);
+            errors.push((look, error));
+        }
+        for (look, error) in errors {
+            assert_ne!(ErrorCode::from_message(&error), Some(ErrorCode::OperationCancelled), "check {look}: {error}");
+        }
+    }
+
     #[test]
     fn batch_run_over_multiple_layers() {
         let mut s = test_session();
@@ -7843,10 +7897,14 @@ mod batch_tests {
         assert_eq!(res["cancelled"], true);
         assert_eq!(res["errors"].as_array().unwrap().len(), 1);
         assert_eq!(res["errors"][0]["input"], "L1");
-        assert_eq!(res["errors"][0]["error"], "Cancel Item Tool was cancelled");
+        assert_eq!(res["errors"][0]["error"], "[error.operation-cancelled] Cancel Item Tool was cancelled");
         assert_eq!(res["errors"][0]["interrupted"], true);
         assert!(!s.notices.iter().any(|n| n.text.contains("failed")));
-        assert!(s.notices.iter().any(|n| n.text.contains("cancelled after 1 of 3 (Cancel Item Tool was cancelled)")));
+        assert!(
+            s.notices
+                .iter()
+                .any(|n| n.text.contains("cancelled after 1 of 3 ([error.operation-cancelled] Cancel Item Tool was cancelled)"))
+        );
     }
 
     static OUTER_CTL: std::sync::Mutex<Option<std::sync::Arc<rustgis_analysis::control::Control>>> = std::sync::Mutex::new(None);

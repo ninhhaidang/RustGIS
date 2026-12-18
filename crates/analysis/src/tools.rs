@@ -14206,7 +14206,7 @@ mod tests {
         control.cancel();
         assert_eq!(
             crate::run_with("pointsAlongLines", &m, &params, &control).err().as_deref(),
-            Some("Points Along Lines was cancelled before it started")
+            Some("[error.operation-cancelled] Points Along Lines was cancelled before it started")
         );
         // Asked once it has walked some lines: it stops within a line of where it was asked (not
         // at the end, where a run that only checked once it was done would stop).
@@ -14226,7 +14226,7 @@ mod tests {
         let r = crate::run_with("pointsAlongLines", &m, &params, &control);
         let asked = watcher.join().unwrap_or(0);
         let e = r.err().unwrap_or_default();
-        assert!(e.starts_with("Points Along Lines was cancelled "), "{e}");
+        assert!(e.starts_with("[error.operation-cancelled] Points Along Lines was cancelled "), "{e}");
         let (done, total) = control.progress().unwrap_or_default();
         assert!(total == 400 && done <= asked + 1 && done < total, "{done} of {total} lines, asked at {asked}");
     }
@@ -15673,7 +15673,7 @@ mod tests {
         control.cancel();
         assert_eq!(
             crate::run_with("idwInterpolation", &m, &params, &control).err().as_deref(),
-            Some("IDW Interpolation was cancelled before it started")
+            Some("[error.operation-cancelled] IDW Interpolation was cancelled before it started")
         );
         // Asked once it has made some rows: it stops well before the end.
         let control = crate::control::Control::new();
@@ -15690,7 +15690,7 @@ mod tests {
         let r = crate::run_with("idwInterpolation", &m, &params, &control);
         let _ = watcher.join();
         let e = r.err().unwrap_or_default();
-        assert!(e.starts_with("IDW Interpolation was cancelled "), "{e}");
+        assert!(e.starts_with("[error.operation-cancelled] IDW Interpolation was cancelled "), "{e}");
         let (done, total) = control.progress().unwrap_or_default();
         assert!(total == 400 && done < total, "{done} of {total} rows");
         // Without a control nothing changes.

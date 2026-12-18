@@ -533,7 +533,7 @@ fn the_query_is_matched_within_the_counts_progress_and_cancel() {
     s.run("layer.definitionQuery", &json!({"layer": "w", "where": "n >= 2000"})).unwrap();
     let control = Control::cancelled_at_look(2);
     let e = read_ahead(&mut s, "table.statistics", &json!({"layer": "w", "field": "n"})).unwrap().run(&control).err();
-    assert_eq!(e.as_deref(), Some("Column Statistics was cancelled 34% of the way through its current step"));
+    assert_eq!(e.as_deref(), Some("[error.operation-cancelled] Column Statistics was cancelled 34% of the way through its current step"));
     let mut s = stations();
     s.run("layer.definitionQuery", &json!({"layer": "pts", "where": "days >= 183"})).unwrap();
     let control = Control::stoppable();
