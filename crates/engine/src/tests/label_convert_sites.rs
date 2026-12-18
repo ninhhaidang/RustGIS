@@ -453,7 +453,7 @@ fn a_cancelled_preparation_changes_nothing() {
 
 #[test]
 fn a_map_or_view_changed_while_the_labels_were_placed_is_refused() {
-    let changes: [(&str, fn(&mut Session)); 9] = [
+    let changes: [(&str, fn(&mut Session)); 14] = [
         ("panned", |s| s.map_mut().camera.bearing = 25.0),
         ("resized", |s| s.view_size = (s.view_size.0 + 40.0, s.view_size.1)),
         ("edited", |s| {
@@ -465,6 +465,30 @@ fn a_map_or_view_changed_while_the_labels_were_placed_is_refused() {
         ("renamed", |s| s.map_mut().layers.iter_mut().filter(|l| l.name != "Cities").take(1).for_each(|l| l.name.push('2'))),
         ("timed", |s| s.map_mut().time = Some(rustgis_map::time::TimeSlider::default())),
         ("transparent", |s| s.map_mut().layers.iter_mut().filter(|l| l.name == "Cities").for_each(|l| l.transparency = 1.0)),
+        ("recolored", |s| {
+            s.run("layer.color", &json!({"layer": "Cities", "color": "#ff0000"})).unwrap();
+        }),
+        ("symbol_by", |s| {
+            s.run("layer.symbolBy", &json!({"layer": "Cities", "size": "12"})).unwrap();
+        }),
+        ("size_by", |s| {
+            s.map_mut().layers.iter_mut().filter(|l| l.name == "Cities").for_each(|l| {
+                l.size_by = Some(rustgis_map::symbol_by::SizeBy {
+                    field: "pop_max".into(),
+                    min: 1.0,
+                    max: 1e7,
+                    min_size: 4.0,
+                    max_size: 20.0,
+                    scaling: Default::default(),
+                });
+            });
+        }),
+        ("priority", |s| {
+            s.map_mut().layers.iter_mut().filter(|l| l.name == "Cities").for_each(|l| l.priority = 5);
+        }),
+        ("stroke_levels", |s| {
+            s.map_mut().layers.iter_mut().filter(|l| l.name == "Cities").for_each(|l| l.stroke_levels = true);
+        }),
         ("hidden", |s| {
             let other = s.map_mut().layers.iter_mut().find(|l| l.name != "Cities" && l.raster.is_none()).unwrap();
             other.visible = false;
@@ -580,6 +604,25 @@ fn a_conversion_prepared_tilted_and_landing_straight_down_is_refused() {
     let read = prepared_convert(&mut s, &json!({"layer": "Cities"}), &rustgis_analysis::control::Control::new()).unwrap();
     // Straight down again before it lands: placed then, it would be placed on the app's thread.
     s.map_mut().camera.pitch = 0.0;
+    let error = crate::cmd::reads::read_land(&mut s, read).unwrap_err().to_string();
+    assert!(error.contains("changed while the labels were placed"), "{error}");
+    assert!(s.map().layer_by_name("Cities Annotation").is_none());
+}
+
+#[test]
+fn a_conversion_prepared_without_label_text_and_landing_with_it_is_refused() {
+    let mut s = world();
+    let id = s.map().layer_by_name("Cities").unwrap().id;
+    s.map_mut().layer_mut(id).unwrap().labels.default.field.clear();
+    let read = prepared_convert(&mut s, &json!({"layer": "Cities"}), &rustgis_analysis::control::Control::new()).unwrap();
+    // Still no label text at landing: reports the missing label field.
+    let error = crate::cmd::reads::read_land(&mut s, read).unwrap_err().to_string();
+    assert!(error.contains("no label field"), "{error}");
+    assert!(s.map().layer_by_name("Cities Annotation").is_none());
+
+    // Label text configured before it lands: refused as changed rather than placing on the UI thread.
+    let read = prepared_convert(&mut s, &json!({"layer": "Cities"}), &rustgis_analysis::control::Control::new()).unwrap();
+    s.map_mut().layer_mut(id).unwrap().labels.default.field = "name".into();
     let error = crate::cmd::reads::read_land(&mut s, read).unwrap_err().to_string();
     assert!(error.contains("changed while the labels were placed"), "{error}");
     assert!(s.map().layer_by_name("Cities Annotation").is_none());

@@ -239,6 +239,63 @@ struct Stamp {
     layers: Vec<Drawn>,
 }
 
+/// The style and display settings of a vector layer that affect label placement or obstacle
+/// footprints in the drawn frame.
+#[derive(PartialEq)]
+struct DrawnStyle {
+    renderer: Renderer,
+    symbol_by: rustgis_map::symbol_by::SymbolBy,
+    size_by: Option<rustgis_map::symbol_by::SizeBy>,
+    line_strokes: Vec<rustgis_map::symbology::LineStroke>,
+    fill_layers: Vec<rustgis_map::fills::FillLayer>,
+    no_fill: Option<rustgis_map::NoFill>,
+    stroke_levels: bool,
+    fill_outline_level: Option<u8>,
+    marker_rotation: Option<rustgis_map::symbology::MarkerRotation>,
+    diagram: Option<rustgis_map::diagram::DiagramSettings>,
+    mask: Option<String>,
+    raster_mask: Option<rustgis_map::effects::ValueMask>,
+    blend: rustgis_map::effects::Blend,
+    shadow: Option<rustgis_map::effects::DropShadow>,
+    glow: Option<rustgis_map::effects::OuterGlow>,
+    display_filters: Vec<rustgis_map::effects::DisplayFilter>,
+    aggregation: Option<rustgis_map::effects::Aggregation>,
+    extrusion: Option<rustgis_map::effects::Extrusion>,
+    priority: i32,
+    merged: bool,
+    inverted: bool,
+    graphics: bool,
+}
+
+impl DrawnStyle {
+    fn of(l: &Layer) -> Self {
+        DrawnStyle {
+            renderer: l.renderer.clone(),
+            symbol_by: l.symbol_by.clone(),
+            size_by: l.size_by.clone(),
+            line_strokes: l.line_strokes.clone(),
+            fill_layers: l.fill_layers.clone(),
+            no_fill: l.no_fill,
+            stroke_levels: l.stroke_levels,
+            fill_outline_level: l.fill_outline_level,
+            marker_rotation: l.marker_rotation.clone(),
+            diagram: l.diagram.clone(),
+            mask: l.mask.clone(),
+            raster_mask: l.raster_mask.clone(),
+            blend: l.blend,
+            shadow: l.shadow,
+            glow: l.glow,
+            display_filters: l.display_filters.clone(),
+            aggregation: l.aggregation.clone(),
+            extrusion: l.extrusion.clone(),
+            priority: l.priority,
+            merged: l.merged,
+            inverted: l.inverted,
+            graphics: l.graphics,
+        }
+    }
+}
+
 /// A vector layer of the map, as it was when the placement was prepared: one the frame draws, or a
 /// hidden one, which can still guide labels along its lines (by its name).
 struct Drawn {
@@ -255,6 +312,7 @@ struct Drawn {
     time: Option<String>,
     visible: bool,
     scales: (Option<f64>, Option<f64>),
+    style: DrawnStyle,
     labels: Labeling,
     definition_query: Option<String>,
     /// `None` for the layer converted when it is read in place: its features are those of its
@@ -298,6 +356,7 @@ impl Stamp {
                     time: l.time.as_ref().and_then(|t| serde_json::to_string(t).ok()),
                     visible: l.visible,
                     scales: (l.min_scale, l.max_scale),
+                    style: DrawnStyle::of(l),
                     labels: l.labels.clone(),
                     definition_query: l.definition_query.clone(),
                     rows: (!in_place).then(|| (l.dataset.features.allocation_key(), l.geometry_rev)),
@@ -345,6 +404,7 @@ impl Stamp {
                 (a.id, a.instance, a.visible, a.scales) == (b.id, b.instance, b.visible, b.scales)
                     && (&a.name, a.reference_scale, &a.time) == (&b.name, b.reference_scale, &b.time)
                     && a.transparency.to_bits() == b.transparency.to_bits()
+                    && a.style == b.style
                     && a.labels == b.labels
                     && a.definition_query == b.definition_query
                     && rows(&a.rows, &b.rows)
@@ -444,11 +504,13 @@ fn prepare_placing(
     (id, given): (u32, Given),
     pending: Option<super::whole::Pending>,
     stamp: Stamp,
+    refused: Option<&'static str>,
 ) -> ConvertAhead {
-    // No map for a tilted view, refused where the command lands (or the view changed by then):
-    // nothing to read or place for it.
+    // No map when the layer had no label text or the view was tilted, refused where the command
+    // lands (or if the layer or view changed by then): nothing to read or place for it.
     let Some(map) = map else {
-        return ConvertAhead { stamp, asked: given.name, built: Err("the view is tilted".into()), approximated: Vec::new() };
+        let why = refused.unwrap_or("the view is tilted");
+        return ConvertAhead { stamp, asked: given.name, built: Err(why.into()), approximated: Vec::new() };
     };
     // What this thread converted before isn't this preparation's.
     let _ = rustgis_data::raster::crs::take_converted();
@@ -473,17 +535,20 @@ fn prepare_placing(
 fn prepare_convert(s: &mut Session, p: &Value, ctx: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
     let id = s.layer_id(p)?;
     let layer = s.map().layer(id).ok_or("no such layer")?;
-    // With no labels, the command can report that immediately. A tilted view prepares nothing
-    // either, but still goes through the thread: a queued command whose view is no longer tilted
-    // when it lands is refused as changed, rather than placing its labels on the app's thread.
-    let reads = has_label_text(layer, s.map().scale());
-    let work = reads.then(|| {
-        let tilted = refused_tilted(s);
-        let pending = if tilted { None } else { super::whole::Pending::of(layer) };
-        let (stamp, map) = (Stamp::of(s, id), (!tilted).then(|| s.map().detached()));
-        let given = Given::of(s, p);
-        super::reads::ahead(ctx.name, convert_key(layer), move || prepare_placing(map, (id, given), pending, stamp))
-    });
+    // A layer with no label text or a tilted view prepares nothing, but still goes through the
+    // thread: a queued command whose labels are configured or whose view is no longer tilted when
+    // it lands is refused as changed, rather than placing its labels on the app's thread.
+    let refused = if !has_label_text(layer, s.map().scale()) {
+        Some("the layer has no label field")
+    } else if refused_tilted(s) {
+        Some("the view is tilted")
+    } else {
+        None
+    };
+    let pending = if refused.is_some() { None } else { super::whole::Pending::of(layer) };
+    let (stamp, map) = (Stamp::of(s, id), refused.is_none().then(|| s.map().detached()));
+    let given = Given::of(s, p);
+    let work = Some(super::reads::ahead(ctx.name, convert_key(layer), move || prepare_placing(map, (id, given), pending, stamp, refused)));
     Ok(super::reads::Preparation { work, source: layer.source.clone(), ..Default::default() })
 }
 
@@ -525,7 +590,7 @@ pub fn commands() -> Vec<C> {
         .view()
         .params(r#"{"search"?: text in the family name} → {"fonts": [the installed font families, by name], "indexing"?: true (still being indexed: none listed yet)}"#),
         C::new("labels.convert", "Convert To Annotation", "Labeling › Map Labeling", convert).roles(&[]).effects(crate::policy::Effects::NONE)
-            .read_ahead("Convert To Annotation", false, prepare_convert)
+            .read_ahead("Convert To Annotation", true, prepare_convert)
             .inputs(super::Inputs::single_layer)
         .when(need_feature_layer)
             .params(r#"{"layer"?, "name"?: string}"#),

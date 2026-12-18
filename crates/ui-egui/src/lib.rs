@@ -5298,11 +5298,9 @@ impl RustGisApp {
                 let mark = self.session.notice_mark();
                 return analysispane::start_from_dispatch(self, command, name, params).inspect_err(|e| self.command_failed(id, e, mark));
             }
-            // Converting the labels of a layer read in place reads all of its source first, on a
-            // thread of its own, whoever asks (a click, the assistant).
-            if id == "labels.convert"
-                && self.session.layer_id(&params).ok().and_then(|l| self.session.map().layer(l)).is_some_and(|l| l.is_streamed())
-            {
+            // Placing labels and building annotations can hold the window even when all
+            // features are already in memory (#4601).
+            if id == "labels.convert" {
                 return readjob::run(self, "labels.convert", params);
             }
         }
