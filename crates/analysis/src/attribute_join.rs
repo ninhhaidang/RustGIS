@@ -162,7 +162,8 @@ pub struct JoinFieldReport {
     /// Unmatched target records whose key equals a source key once leading zeros are dropped
     /// (`"01001"` against `1001`): compared as written, they don't match.
     pub leading_zero_mismatches: usize,
-    /// The first such pair as written, target key then source key (`"01001"`, `1001`).
+    /// The first such pair as written, target key then source key (`"01001"`, `1001`); a text key
+    /// longer than [`SAMPLE_KEY_CHARS`] is cut to its start and its length.
     pub leading_zero_example: Option<(String, String)>,
     /// Rows of the join table (after any selection).
     pub source_records: usize,
@@ -371,9 +372,18 @@ fn without_leading_zeros(s: &str) -> Option<&str> {
     Some(if rest.is_empty() { "0" } else { rest })
 }
 
-/// A key value as the user wrote it: text quoted, numbers bare.
+/// A key value as the user wrote it: text quoted, numbers bare ([`written_key`]).
 fn written(v: &Value) -> String {
-    JoinKey::from_value(v).map(|k| k.display()).unwrap_or_default()
+    JoinKey::from_value(v).as_ref().map(written_key).unwrap_or_default()
+}
+
+/// A key as the user wrote it: text quoted and cut by [`sample_key`] past [`SAMPLE_KEY_CHARS`],
+/// other keys as [`JoinKey::display`] gives them.
+fn written_key(key: &JoinKey) -> String {
+    match key {
+        JoinKey::Text(s) => format!("\"{}\"", sample_key(s)),
+        other => other.display(),
+    }
 }
 
 /// A key value as a note lists it: the text itself (cut by [`sample_key`] past
@@ -562,7 +572,7 @@ pub(crate) fn join_field_prepared(
                         DuplicateStrategy::Error => {
                             return Err(format!(
                                 "duplicate key {} found in source table under Error duplicate strategy",
-                                occ.key().display()
+                                written_key(occ.key())
                             ));
                         }
                         DuplicateStrategy::First => {}
@@ -1184,6 +1194,38 @@ mod tests {
         assert_eq!(rep.duplicate_keys, 1);
         let err = join_field(&target, &source, &key_opts(DuplicateStrategy::Error)).unwrap_err();
         assert!(err.contains("duplicate key \"42\""), "{err}");
+    }
+
+    /// The leading-zero warning cuts a long key as the other notes do: its start and its length
+    /// (#4569).
+    #[test]
+    fn long_keys_are_cut_in_the_leading_zero_warning() {
+        let target = make_table("target", vec![("GEOID", FieldType::Text)], vec![vec![Value::Text(format!("{}1", "0".repeat(499)))]]);
+        let source = make_table(
+            "source",
+            vec![("GEOID", FieldType::Integer), ("tag", FieldType::Text)],
+            vec![vec![Value::Int(1), Value::Text("one".into())]],
+        );
+        let (_, rep) = join_field(&target, &source, &key_opts(DuplicateStrategy::First)).unwrap();
+        let cut = format!("\"{}… (500 characters)\"", "0".repeat(SAMPLE_KEY_CHARS));
+        assert_eq!(rep.leading_zero_example, Some((cut.clone(), "1".into())));
+        let notice = rep.leading_zero_notice().unwrap();
+        assert!(notice.contains(&format!("(first: target key {cut}, source key 1)")), "{notice}");
+    }
+
+    /// So does the duplicate-key error (#4569).
+    #[test]
+    fn long_keys_are_cut_in_the_duplicate_key_error() {
+        let long = "x".repeat(500);
+        let target = make_table("target", vec![("GEOID", FieldType::Text)], vec![vec![Value::Text("a".into())]]);
+        let source = make_table(
+            "source",
+            vec![("GEOID", FieldType::Text), ("tag", FieldType::Text)],
+            vec![vec![Value::Text(long.clone()), Value::Text("first".into())], vec![Value::Text(long), Value::Text("second".into())]],
+        );
+        let err = join_field(&target, &source, &key_opts(DuplicateStrategy::Error)).unwrap_err();
+        let cut = format!("\"{}… (500 characters)\"", "x".repeat(SAMPLE_KEY_CHARS));
+        assert_eq!(err, format!("duplicate key {cut} found in source table under Error duplicate strategy"));
     }
 
     #[test]
