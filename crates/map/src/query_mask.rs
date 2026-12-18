@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use rustgis_data::query::Env;
-use rustgis_data::raster::Crs;
+use rustgis_data::raster::{Crs, Reprojection};
 use rustgis_data::{Dataset, Field, GeometryType};
 
 /// Bounded entries per layer so callers alternating two drawing contexts (for example the Layers
@@ -36,6 +36,11 @@ struct Found {
     env: Option<Env>,
     /// One entry a row: whether the query keeps it, shared across callers without copying.
     keeps: Arc<[bool]>,
+    /// The conversion to longitude/latitude a query that measures rows (`$length`, `$area`)
+    /// measured them through, noted again each time the rows are kept
+    /// ([`Reprojection::note_converted`]): which rows it keeps went through any datum shift it
+    /// approximated, and the command or export that asks says so as the run did.
+    measured: Option<Reprojection>,
 }
 
 impl Found {
@@ -103,6 +108,9 @@ impl Cache {
             if let Some((pos, keeps)) =
                 entries.iter().enumerate().find_map(|(i, f)| f.of(query, ds, &rows, env, grids).then(|| (i, Arc::clone(&f.keeps))))
             {
+                if let Some(measured) = entries.get(pos).and_then(|f| f.measured.as_ref()) {
+                    measured.note_converted();
+                }
                 if pos > 0 && pos < entries.len() {
                     entries.swap(0, pos);
                 }
@@ -113,7 +121,8 @@ impl Cache {
         RUNS.with(|r| r.set(r.get() + 1));
         // Compiled and run without the lock, which a copy of the layer drawing on another thread
         // may want.
-        let Some(keeps) = find() else {
+        let (keeps, converted) = rustgis_data::raster::crs::converted_during(find);
+        let Some(keeps) = keeps else {
             self.clear();
             return None;
         };
@@ -128,6 +137,9 @@ impl Cache {
             grids,
             env: rustgis_data::query::reads_drawing_context(query).then(|| env.clone()),
             keeps: Arc::clone(&keeps),
+            // Kept only when evaluation actually converted a coordinate (not for short-circuited
+            // branches, empty/null geometries, longitude/latitude, or local drawings).
+            measured: if converted { ds.lonlat_conversion().ok().filter(|r| !r.is_identity()) } else { None },
         };
         let mut entries = self.0.entries.lock().unwrap_or_else(|e| e.into_inner());
         entries.retain(|f| f.same_layer(&found));
@@ -183,6 +195,7 @@ mod tests {
             grids: 1,
             env: None,
             keeps: Arc::from([true]),
+            measured: None,
         };
         assert!(found.of("$length > 0", &ds, &rows, &env, 1));
         assert!(!found.of("$length > 0", &ds, &rows, &env, 2));

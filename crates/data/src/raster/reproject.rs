@@ -112,6 +112,22 @@ impl Reprojection {
         }
     }
 
+    /// Notes its systems as converted through ([`super::crs::take_converted`]), as converting a
+    /// place through them does, without converting one: for a caller that reuses what an earlier
+    /// conversion found (a layer's kept definition query, whose rows were found from places
+    /// measured this way). Not the direct operation between two systems, which notes only the
+    /// places it converts.
+    pub fn note_converted(&self) {
+        if let Some(through) = &self.through {
+            through.0.note_converted();
+            through.1.note_converted();
+            return;
+        }
+        for t in [&self.unproject, &self.project].into_iter().flatten() {
+            t.converted();
+        }
+    }
+
     /// Whether it converts a system to itself, leaving coordinates as they are.
     pub fn is_identity(&self) -> bool {
         self.source == self.target

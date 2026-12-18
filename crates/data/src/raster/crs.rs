@@ -2473,6 +2473,10 @@ const NOTED_HERE: usize = 8;
 
 thread_local! {
     static CONVERTED: std::sync::Arc<Converted> = std::sync::Arc::default();
+    /// How many times this thread noted a conversion through a marked transformer
+    /// ([`ConvertMark::hit`]), so [`converted_during`] can tell whether a synchronous call
+    /// converted any place without draining [`CONVERTED`].
+    static CONVERT_HITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The marks made on another thread that this one has noted into its own [`CONVERTED`], by
     /// their number and the look they were noted for.
     static HERE: std::cell::RefCell<[(u64, u64); NOTED_HERE]> = const { std::cell::RefCell::new([(0, u64::MAX); NOTED_HERE]) };
@@ -2530,6 +2534,7 @@ impl ConvertMark {
 
     pub(crate) fn hit(&self) {
         use std::sync::atomic::Ordering::Relaxed;
+        let _ = CONVERT_HITS.try_with(|n| n.set(n.get().wrapping_add(1)));
         let worker = WORKER_SET.try_with(|w| w.borrow().clone()).ok().flatten();
         if let Some(target) = worker {
             let looked = target.looked.load(Relaxed);
@@ -2610,6 +2615,15 @@ pub fn with_worker_scope<R>(scope: &WorkerScope, f: impl FnOnce() -> R) -> R {
 pub fn on_worker<R>(f: impl FnOnce() -> R) -> R {
     let here = CONVERTED.try_with(std::sync::Arc::clone).ok();
     with_worker_scope(&WorkerScope(here), f)
+}
+
+/// Runs `f` on this thread and returns its result together with whether it converted any place
+/// through a marked system ([`take_converted`]), without draining what was already noted.
+pub fn converted_during<R>(f: impl FnOnce() -> R) -> (R, bool) {
+    let before = CONVERT_HITS.try_with(std::cell::Cell::get).unwrap_or(0);
+    let out = f();
+    let after = CONVERT_HITS.try_with(std::cell::Cell::get).unwrap_or(before);
+    (out, after != before)
 }
 
 /// The systems, by [`note_used`]'s key, that coordinates went through since this thread last
@@ -2796,7 +2810,7 @@ impl Transformer {
     }
 
     /// Notes a conversion through it ([`take_converted`]).
-    fn converted(&self) {
+    pub(super) fn converted(&self) {
         if let Some(mark) = &self.mark {
             mark.hit();
         }
