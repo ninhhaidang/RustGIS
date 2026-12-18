@@ -17066,6 +17066,66 @@ fn selecting_an_area_on_a_streamed_layer_says_how_much_it_searched() {
     );
 }
 
+/// Select All and Switch Selection on a layer read in place act on the part read for the view
+/// only, and say so, as the other selecting commands do (#4498, #4630). A layer fully read in view
+/// or loaded whole says nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn select_all_and_switch_on_a_streamed_layer_say_how_much_they_covered() {
+    let path = grid_fgb("selectall", 50);
+    let _file = scopeguard_remove(&path);
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true})).unwrap();
+    let layer = s.map().layers[0].id;
+    // Part of the layer read: a box over the eastern hemisphere's north.
+    let v = view_of(&mut s, rustgis_geom::Extent::new(0.0, 0.0, 60.0, 40.0));
+    crate::render::render_png(s.map_mut(), &v).unwrap();
+    let read = s.map().layer(layer).unwrap().dataset.features.len();
+    assert!(read > 0 && read < 2500, "part of the layer is read: {read}");
+    for command in ["select.all", "select.switch"] {
+        let mark = s.notice_mark();
+        s.run(command, &json!({"layer": layer})).unwrap();
+        let notices: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert_eq!(notices.len(), 1, "{command}: {notices:?}");
+        assert!(
+            notices[0].contains("selectall")
+                && notices[0].contains(&format!("only {read} of its 2500"))
+                && notices[0].contains("layer.loadAll"),
+            "{command}: {notices:?}"
+        );
+    }
+    // All of it read for the view: nothing to say.
+    let v = view_of(&mut s, rustgis_geom::Extent::new(-180.0, -80.0, 180.0, 80.0));
+    crate::render::render_png(s.map_mut(), &v).unwrap();
+    assert_eq!(s.map().layer(layer).unwrap().dataset.features.len(), 2500);
+    for command in ["select.all", "select.switch"] {
+        let mark = s.notice_mark();
+        s.run(command, &json!({"layer": layer})).unwrap();
+        let notices: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert!(notices.is_empty(), "{command} on a layer read in full: {notices:?}");
+    }
+    // Loaded whole: nothing to say.
+    s.run("layer.loadAll", &json!({"layer": layer})).unwrap();
+    for command in ["select.all", "select.switch"] {
+        let mark = s.notice_mark();
+        s.run(command, &json!({"layer": layer})).unwrap();
+        let notices: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert!(notices.is_empty(), "{command} on a loaded layer: {notices:?}");
+    }
+}
+
+/// Removes the file when dropped.
+#[cfg(not(target_arch = "wasm32"))]
+fn scopeguard_remove(path: &std::path::Path) -> impl Drop + use<'_> {
+    struct Remove(std::path::PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    Remove(path.to_path_buf())
+}
+
 /// Select By Attributes on a layer read in place tried the clause on the part read for the view
 /// only, and says so, instead of "0 features selected" alone (#4498).
 #[cfg(not(target_arch = "wasm32"))]

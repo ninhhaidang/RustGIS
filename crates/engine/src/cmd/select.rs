@@ -58,6 +58,7 @@ pub fn commands() -> Vec<C> {
             let id = s.layer_id(p)?;
             let n = s.map().layer(id).map(|l| l.dataset.features.len()).unwrap_or(0);
             set(s, id, (0..n).collect(), Mode::New);
+            say_streamed_covered(s, id, Covered::Selected);
             Ok(Value::Null)
         }).roles(&[]).effects(crate::policy::Effects::NONE).on_a_copy(OnACopy::UnlessItTouchesFiles).params(r#"{"layer"?: name|id (default: the active layer)}"#)
         .when(need_layer),
@@ -67,6 +68,7 @@ pub fn commands() -> Vec<C> {
             let selected = l.selection_mask();
             let rows: Vec<usize> = (0..l.dataset.features.len()).filter(|r| selected.get(*r) != Some(&true)).collect();
             set(s, id, rows, Mode::New);
+            say_streamed_covered(s, id, Covered::Switched);
             Ok(Value::Null)
         }).roles(&[]).effects(crate::policy::Effects::NONE).on_a_copy(OnACopy::UnlessItTouchesFiles).params(r#"{"layer"?: name|id (default: the active layer)}"#)
         .when(need_layer),
@@ -562,21 +564,7 @@ pub(crate) fn warn_bounded(s: &mut Session, bounded: &[(String, usize)]) {
 /// fully, and layers held back by a group, say nothing.
 fn say_streamed_searched(s: &mut Session) {
     let scale = s.scale();
-    let partly: Vec<(String, u64, Option<u64>)> = s
-        .map_mut()
-        .selectable_layers(scale)
-        .filter_map(|l| {
-            let src = l.source.as_ref()?;
-            let read = l.dataset.features.len() as u64;
-            let total = src.exact_count();
-            let partial = match src.window() {
-                Some(w) if w.whole && w.kept == l.dataset.features.len() => false,
-                Some(_) => true,
-                None => total.is_none_or(|t| t > read),
-            };
-            partial.then(|| (l.name.clone(), read, total.filter(|t| *t > read)))
-        })
-        .collect();
+    let partly: Vec<(String, u64, Option<u64>)> = s.map_mut().selectable_layers(scale).filter_map(|l| partly_read(l)).collect();
     let mut iter = partly.into_iter();
     let Some(first) = iter.next() else { return };
     let text = if iter.len() == 0 {
@@ -607,6 +595,56 @@ fn say_streamed_searched(s: &mut Session) {
             "{count} streamed layers were searched only in the part read for the view ({layers}): Load All Features (layer.loadAll) to search them all",
             [("count", count.to_string().into()), ("layers", crate::listed_text(entries))],
         )
+    };
+    s.notify_text(text, false);
+}
+
+/// A layer read in place that holds only part of its features: its name, how many it holds and,
+/// when known, how many it has. `None` for a layer read whole or in full for the view.
+fn partly_read(l: &rustgis_map::Layer) -> Option<(String, u64, Option<u64>)> {
+    let src = l.source.as_ref()?;
+    let read = l.dataset.features.len() as u64;
+    let total = src.exact_count();
+    let partial = match src.window() {
+        Some(w) if w.whole && w.kept == l.dataset.features.len() => false,
+        Some(_) => true,
+        None => total.is_none_or(|t| t > read),
+    };
+    partial.then(|| (l.name.clone(), read, total.filter(|t| *t > read)))
+}
+
+/// What a command did to the features of a layer read in place.
+#[derive(Clone, Copy)]
+enum Covered {
+    /// Select All.
+    Selected,
+    /// Switch Selection.
+    Switched,
+}
+
+/// Says that Select All or Switch Selection acted only on the features of layer `id` read for the
+/// view (#4919), as the other selecting commands say what they searched (#4498, #4630); nothing
+/// for a layer read whole or in full.
+fn say_streamed_covered(s: &mut Session, id: u32, what: Covered) {
+    let Some((layer, read, total)) = s.map().layer(id).and_then(partly_read) else { return };
+    let (layer, read) = (layer.into(), read.to_string().into());
+    let text = match (what, total) {
+        (Covered::Selected, Some(total)) => NoticeText::format(
+            "{layer}: only {read} of its {total} features read for the view were selected: Load All Features (layer.loadAll) to select them all",
+            [("layer", layer), ("read", read), ("total", total.to_string().into())],
+        ),
+        (Covered::Selected, None) => NoticeText::format(
+            "{layer}: {read} features read for the view were selected; its total isn't known, so there may be more: Load All Features (layer.loadAll) to select them all",
+            [("layer", layer), ("read", read)],
+        ),
+        (Covered::Switched, Some(total)) => NoticeText::format(
+            "{layer}: only {read} of its {total} features read for the view were switched: Load All Features (layer.loadAll) to switch them all",
+            [("layer", layer), ("read", read), ("total", total.to_string().into())],
+        ),
+        (Covered::Switched, None) => NoticeText::format(
+            "{layer}: {read} features read for the view were switched; its total isn't known, so there may be more: Load All Features (layer.loadAll) to switch them all",
+            [("layer", layer), ("read", read)],
+        ),
     };
     s.notify_text(text, false);
 }
