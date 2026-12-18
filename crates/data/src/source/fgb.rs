@@ -478,7 +478,7 @@ impl FgbSource {
         req: &Request,
         area: bool,
         filter: Option<&super::AreaQuery>,
-        chunks: &mut super::chunk_memory::Chunker<'_>,
+        rows: &mut super::chunk_memory::ReadRows<'_>,
     ) -> Result<Batch> {
         let reader = open_reader(open()?)?;
         let native = self.reproject.request_box(req);
@@ -532,13 +532,24 @@ impl FgbSource {
             }
             super::add_unread_dates(&mut out.unread_dates, &props.unread_dates);
             super::add_unread_dates(&mut out.rounded_dates, &props.rounded_dates);
-            part_kept += usize::from(part);
             out.matched += 1;
-            chunks.push(feature)?;
+            let body = match f.fbs_feature().geometry() {
+                Some(g) if part && rows.mixed().is_some() => {
+                    // Its encoding, made for the other types beside the feature read, is counted
+                    // before it is made.
+                    // It is written into a buffer that may grow to twice its length.
+                    let encoding = wkb_bound(&g, 0).saturating_mul(2);
+                    rows.check_workspace(encoding.saturating_add(super::split::feature_bytes(&feature)))?;
+                    f.to_wkb(CoordDimensions::xy()).ok()
+                }
+                _ => None,
+            };
+            let held = body.as_ref().map_or(0, Vec::capacity);
+            part_kept += usize::from(super::split::push(rows, feature, part, body.as_deref(), held)?);
         }
-        chunks.flush()?;
+        rows.finish()?;
         out.notes.extend(super::unlocated_area_note(unlocated));
-        out.notes.extend(super::part_kept_note(part_kept));
+        out.notes.extend(super::split::lost_note(rows, part_kept));
         Ok(out)
     }
 
@@ -979,8 +990,8 @@ impl FeatureSource for FgbSource {
             features.append(&mut chunk);
             Ok(())
         };
-        let mut chunks = super::chunk_memory::Chunker::new(64 << 10, &mut collect)?;
-        let mut batch = self.visit_with(&|| Ok(Cursor::new(input.clone())), req, true, filter, &mut chunks)?;
+        let mut rows = super::chunk_memory::ReadRows::Chunks(super::chunk_memory::Chunker::new(64 << 10, &mut collect)?);
+        let mut batch = self.visit_with(&|| Ok(Cursor::new(input.clone())), req, true, filter, &mut rows)?;
         batch.features = features;
         Ok(if self.info.indexed { unindexed_rows_note(batch) } else { batch })
     }
@@ -1033,7 +1044,29 @@ impl FeatureSource for FgbSource {
     /// In file order, or the index's order for an extent, as a read; one feature decoded at a
     /// time from the file or upload.
     fn visit_chunks(&self, extent: Option<Extent>, bytes: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
-        let mut chunks = super::chunk_memory::Chunker::new(bytes, visit)?;
+        let chunks = super::chunk_memory::Chunker::new(bytes, visit)?;
+        self.visit_file(extent, super::chunk_memory::ReadRows::Chunks(chunks))
+    }
+
+    fn splits_kinds(&self) -> bool {
+        // A conversion's output has the types its converter gave it.
+        !matches!(self.input, Input::Remote(_) | Input::Path(_, Some(_)))
+    }
+
+    fn visit_every_kind(
+        &self,
+        check_workspace: &dyn Fn(usize) -> Result<()>,
+        _workspace_left: &dyn Fn() -> usize,
+        mixed: &std::cell::Cell<usize>,
+        visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
+    ) -> Option<Result<Batch>> {
+        Some(self.visit_file(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit, mixed: Some(mixed) }))
+    }
+}
+
+impl FgbSource {
+    /// [`FeatureSource::visit_chunks`], into `rows`.
+    fn visit_file(&self, extent: Option<Extent>, mut rows: super::chunk_memory::ReadRows<'_>) -> Result<Batch> {
         let req = Request { extent, ..Request::all() };
         match &self.input {
             Input::Path(p, original) => self.visit_with(
@@ -1044,9 +1077,9 @@ impl FeatureSource for FgbSource {
                 &req,
                 false,
                 None,
-                &mut chunks,
+                &mut rows,
             ),
-            Input::Bytes(b) => self.visit_with(&|| Ok(Cursor::new(b.clone())), &req, false, None, &mut chunks),
+            Input::Bytes(b) => self.visit_with(&|| Ok(Cursor::new(b.clone())), &req, false, None, &mut rows),
             Input::Remote(_) => Err(DataError::Unsupported("a whole FlatGeobuf by its web address read a chunk at a time".into())),
         }
     }
@@ -1132,6 +1165,19 @@ fn area_geometry(feature: &flatgeobuf::FgbFeature, kind: GeometryKind) -> Option
 }
 
 type GeometryKind = flatgeobuf::GeometryType;
+
+/// The most the 2D WKB of `g`, nested `depth` deep, takes: a head and count for it and for each
+/// part, line and ring, and 21 bytes a coordinate (a multipoint's points each have a head). Deeper
+/// than [`geometry_part_fits`] reads is counted as nothing, as such a geometry isn't read.
+fn wkb_bound(g: &flatgeobuf::Geometry<'_>, depth: u32) -> usize {
+    if depth > 32 {
+        return 0;
+    }
+    let coords = g.xy().map_or(0, |xy| xy.len() / 2).saturating_mul(21);
+    let ends = g.ends().map_or(1, |e| e.len().max(1)).saturating_mul(18);
+    let parts = g.parts().map_or(0, |p| p.iter().fold(0usize, |n, part| n.saturating_add(wkb_bound(&part, depth + 1))));
+    crate::memory::allocation_block(coords.saturating_add(ends).saturating_add(parts).saturating_add(9))
+}
 
 /// Checks coordinate counts and ring or line ends before decoding geometry, including each
 /// nested part. The decoder follows the stored ends and takes only the first coordinate of a
@@ -1664,6 +1710,11 @@ mod geometry_fits_tests {
             };
             let source = open_bytes("c.fgb", bytes.clone(), None).unwrap();
             lost(&materialize(source.as_ref()).unwrap().1.messages);
+            // Split, the polygon has a layer of its own and nothing is lost.
+            let (points, report) = super::super::split::materialize(source.as_ref()).unwrap();
+            assert_eq!((points.features.len(), report.split.len()), (2, want));
+            assert!(report.split.iter().all(|l| l.name == "c polygons" && l.features[0].geometry.as_ref() == Some(&second)));
+            assert!(report.messages.iter().all(|n| n.loss.is_none()), "{:?}", report.messages);
             let extent = crate::Extent::new(0.0, 0.0, 5.0, 5.0);
             lost(&source.read(&Request { extent: None, limit: 10, own: None }).unwrap().notes);
             lost(&source.read(&Request { extent: Some(extent), limit: 10, own: None }).unwrap().notes);

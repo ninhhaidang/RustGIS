@@ -475,7 +475,7 @@ impl FeatureSource for GeoJsonSource {
         check_workspace: &dyn Fn(usize) -> Result<()>,
         visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
     ) -> Option<Result<Batch>> {
-        Some(self.visit_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit }))
+        Some(self.visit_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit, mixed: None }))
     }
 
     /// Reads a bounded sample; when native bounds are refused, filters geometry before sampling,

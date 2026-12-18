@@ -45,6 +45,21 @@ export names its feature.
 | ArcGIS package | `.ppkx`, `.mpkx`, `.lpkx`, `.mpk`, `.lpk` (desktop and command line) | Add Data, Open Project, the Browser, or drop it | Unpacked to its own folder in the [packages folder](../installation.md#settings-data-and-cache-folders) (reused on a second open) and the data in its `commondata/` and newest version folder added, the folder taken said; `"layer"` picks a dataset by its path inside the package (`p30/chile.gdb`) or a layer of one (`p30/chile.gdb/roads`), as `info.fileLayers` lists them, and `"layers"` several of them in one request (one Undo step). Its project, maps and layers (`.aprx`, `.mapx`, `.lyrx`) and its toolboxes and styles are left out, with a notice and its [loss code](loss-codes.md). Not in the web app: unpack it and add the data inside. |
 | Standalone tables | CSV, or any layer without geometry | Add Data | Listed under the map in Layers; join or relate them to layers. |
 
+### Features that mix geometry types
+
+A layer's feature has one geometry type, but a GeoPackage, GeoParquet or FlatGeobuf file can hold a
+collection of several in one feature (a point, a line and a polygon). When such a file is loaded
+whole, each type gets a layer of its own, named like `sites points`, `sites lines` and
+`sites polygons`. The feature is in the layer of each of its types, with the same attributes, so
+counts and sums over several of these layers count it more than once. A notice says how many
+features were split. A file whose features each have one type still loads as one layer, even when
+their types differ.
+
+Only the parts of a feature's first type are kept, with a notice counting the features, when the file
+is linked (read in place), is inside a zip, is read by a tool, or is too large to split in the memory
+for whole reads, and when the table comes from a database or is opened with
+[GeoPackage editing](data.md#editing-geopackage-tables).
+
 Text is read as the file has it: spaces around a value are kept, as GeoPackage, GeoParquet and
 FlatGeobuf keep them, in delimited text, spreadsheets, dBASE tables and Shapefiles, MapInfo and
 GML. Text of spaces only stays text, except in dBASE, which pads a value with spaces after it and

@@ -4532,6 +4532,7 @@ fn a_geoparquet_collection_of_several_kinds_says_what_it_loses() {
     let geo = r#"{"version":"1.1.0","primary_column":"geometry","columns":{"geometry":{"encoding":"WKB","geometry_types":[]}}}"#;
     let ring = vec![Coord::new(0.0, 0.0), Coord::new(1.0, 0.0), Coord::new(1.0, 1.0), Coord::new(0.0, 0.0)];
     let (point, polygon) = (Geometry::Point(Coord::new(2.0, 2.0)), Geometry::Polygon(vec![vec![ring]]));
+    let split = std::cell::RefCell::new(Vec::new());
     let said_raw = |root: u8, members: &[Vec<u8>]| {
         let collection = |b: &mut Vec<u8>| {
             *b = vec![1, root, 0, 0, 0];
@@ -4547,6 +4548,10 @@ fn a_geoparquet_collection_of_several_kinds_says_what_it_loses() {
             lost.map(|n| n.as_str().trim_start_matches("c: ").to_string()).collect::<Vec<_>>()
         };
         let whole = of(&report.messages);
+        // Split by type, only what can't be read is lost.
+        let (points, report) = crate::source::split::materialize(source.as_ref()).unwrap();
+        let shapes = report.split.iter().map(|l| l.features.len()).sum::<usize>();
+        split.borrow_mut().push((points.features.len(), shapes, of(&report.messages).len()));
         let area = Request { extent: Some(Extent::new(-180.0, -90.0, 180.0, 90.0)), limit: 1000, own: None };
         assert_eq!(of(&source.read(&Request { extent: None, ..area }).unwrap().notes), whole);
         assert_eq!(of(&source.read(&area).unwrap().notes), whole);
@@ -4569,6 +4574,26 @@ fn a_geoparquet_collection_of_several_kinds_says_what_it_loses() {
     };
     assert_eq!(said_raw(5, &[line(2), line(1)]), notes);
     assert!(said_raw(5, &[line(2), line(2)]).is_empty());
+    let n = points().len();
+    // Each read's rows kept, rows in the other types' layers, and loss notices, split by type.
+    let want = [(n, 1, 0), (n, 0, 0), (n, 0, 1), (n, 0, 1), (n, 1, 0), (n, 0, 1), (n, 0, 0)];
+    assert_eq!(split.into_inner(), want);
+    // A conversion's output stays one layer and says the loss.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let file = write_index_and_vectors_with(geo, None, |b| {
+            *b = vec![1, 7, 0, 0, 0, 2, 0, 0, 0];
+            b.extend(wkb::encode(&point));
+            b.extend(wkb::encode(&polygon));
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.parquet");
+        std::fs::write(&path, file).unwrap();
+        let source = parquet::ParquetSource::open_converted_path(&path, "c", None, None).unwrap();
+        let (_, report) = crate::source::split::materialize(&source).unwrap();
+        assert!(report.split.is_empty());
+        assert_eq!(report.messages.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedGeometry)).count(), 1);
+    }
 }
 
 /// A view that samples a GeoParquet says what the features it gives lost, not one it left out.

@@ -505,12 +505,26 @@ impl FeatureSource for GpkgMemSource {
         self.visit_rows(extent, super::chunk_memory::ReadRows::Chunks(chunks))
     }
 
+    fn splits_kinds(&self) -> bool {
+        true
+    }
+
+    fn visit_every_kind(
+        &self,
+        check_workspace: &dyn Fn(usize) -> Result<()>,
+        _workspace_left: &dyn Fn() -> usize,
+        mixed: &std::cell::Cell<usize>,
+        visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
+    ) -> Option<Result<Batch>> {
+        Some(self.visit_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit, mixed: Some(mixed) }))
+    }
+
     fn visit_whole_rows(
         &self,
         check_workspace: &dyn Fn(usize) -> Result<()>,
         visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
     ) -> Option<Result<Batch>> {
-        Some(self.visit_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit }))
+        Some(self.visit_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit, mixed: None }))
     }
 }
 
@@ -542,6 +556,8 @@ impl GpkgMemSource {
                 failed = Some(e);
                 return ControlFlow::Break(());
             }
+            // The stored geometry of a feature that kept only some of its parts.
+            let mut lossy = None;
             let geometry = match r.get(self.geom_col) {
                 Some(Val::Blob(b)) if !super::gpkg_blob::is_whole_empty_blob(b) => {
                     let Some((envelope, body)) = super::gpkg_blob::split_blob(b) else {
@@ -566,7 +582,7 @@ impl GpkgMemSource {
                     if !placed.inside {
                         return ControlFlow::Continue(());
                     }
-                    part_kept += usize::from(wkb::drops_members(body, &placed.geometry));
+                    lossy = wkb::drops_members(body, &placed.geometry).then_some(body);
                     Some(placed.geometry)
                 }
                 // Without geometry (NULL, or an empty one): kept unless an extent is asked for.
@@ -599,8 +615,11 @@ impl GpkgMemSource {
             self.fill_attrs(r, &mut out.unread_dates, &mut out.rounded_dates, &mut out.not_utf8, &mut attrs);
             out.matched += 1;
             let feature = Feature { id: rowid as u64, geometry, attrs };
-            match sink.push(feature, || live) {
-                Ok(()) => ControlFlow::Continue(()),
+            match super::split::push(&mut sink, feature, lossy.is_some(), lossy, live) {
+                Ok(lost) => {
+                    part_kept += usize::from(lost);
+                    ControlFlow::Continue(())
+                }
                 Err(e) => {
                     failed = Some(e);
                     ControlFlow::Break(())
@@ -615,7 +634,7 @@ impl GpkgMemSource {
             return Err(e);
         }
         sink.finish()?;
-        out.notes.extend(super::part_kept_note(part_kept));
+        out.notes.extend(super::split::lost_note(&sink, part_kept));
         Ok(out)
     }
 

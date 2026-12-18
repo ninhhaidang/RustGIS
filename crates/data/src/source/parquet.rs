@@ -161,6 +161,8 @@ pub struct ParquetSource {
     reproject: Reproject,
     /// The file, when it is read by its web address.
     remote: Option<Arc<Remote>>,
+    /// A conversion's output, whose geometry types its converter already separated.
+    converted: bool,
     /// What opening it said of its geometry column: the first of `info.notes`, of which there are
     /// this many.
     declared_notes: usize,
@@ -207,6 +209,7 @@ impl ParquetSource {
         let mut source = crate::provenance::without(|| Self::open_path(path, name))?;
         source.path =
             original.map(|original| Attributed::Original(Arc::new(crate::provenance::snapshot(|| crate::provenance::duckdb(original)).1)));
+        source.converted = true;
         source.attribute();
         source._workspace = workspace;
         Ok(source)
@@ -570,6 +573,7 @@ impl ParquetSource {
             group_rows: MAX_GROUP_ROWS,
             scan_bytes: MAX_SCAN_BYTES,
             decoded_bytes: None,
+            converted: false,
             #[cfg(not(target_arch = "wasm32"))]
             _workspace: None,
         };
@@ -887,6 +891,21 @@ impl FeatureSource for ParquetSource {
         self.visit_file_chunks(extent, bytes, visit)
     }
 
+    fn splits_kinds(&self) -> bool {
+        self.remote.is_none() && !self.converted
+    }
+
+    fn visit_every_kind(
+        &self,
+        check_workspace: &dyn Fn(usize) -> Result<()>,
+        _workspace_left: &dyn Fn() -> usize,
+        mixed: &std::cell::Cell<usize>,
+        visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
+    ) -> Option<Result<Batch>> {
+        self.attribute();
+        Some(self.visit_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit, mixed: Some(mixed) }))
+    }
+
     fn visit_whole_rows(
         &self,
         check_workspace: &dyn Fn(usize) -> Result<()>,
@@ -896,7 +915,7 @@ impl FeatureSource for ParquetSource {
             return None;
         }
         self.attribute();
-        Some(self.visit_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit }))
+        Some(self.visit_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit, mixed: None }))
     }
 }
 
@@ -1593,14 +1612,17 @@ impl ParquetSource {
             let slots = block(width.saturating_mul(size_of::<Value>()));
             for (k, (r, _)) in take.iter().enumerate().filter(|(_, t)| **t).enumerate() {
                 crate::progress::step(1)?;
+                // The stored geometry of a feature that kept only some of its parts.
+                let (mut part, mut lossy) = (false, None);
                 let geometry = if let Some(encoded) = geoms.get_mut(k).and_then(Option::take) {
                     if let Some(check) = workspace {
                         check(decoder.saturating_add(wkb::decode_workspace(&encoded)))?;
                         decoder = decoder.saturating_sub(block(encoded.capacity()));
                     }
                     let decoded = wkb::decode(&encoded).and_then(|geom| self.reproject.place(geom, &req));
-                    let part = decoded.as_ref().is_some_and(|g| wkb::drops_members(&encoded, &g.geometry));
-                    drop(encoded);
+                    part = decoded.as_ref().is_some_and(|g| wkb::drops_members(&encoded, &g.geometry));
+                    // Kept only for a read that takes the other types too.
+                    lossy = (part && sink.mixed().is_some()).then_some(encoded);
                     let Some(placed) = decoded else {
                         out.skipped += 1;
                         continue;
@@ -1608,13 +1630,13 @@ impl ParquetSource {
                     if !placed.inside {
                         continue;
                     }
-                    part_kept += usize::from(part);
                     Some(placed.geometry)
                 } else {
                     None
                 };
                 if let Some(check) = workspace {
-                    check(decoder.saturating_add(slots).saturating_add(geometry.heap_bytes(&block)))?;
+                    let encoded = lossy.as_ref().map_or(0, |b| block(b.capacity()));
+                    check(decoder.saturating_add(encoded).saturating_add(slots).saturating_add(geometry.heap_bytes(&block)))?;
                 }
                 let mut values = Vec::new();
                 values.try_reserve_exact(width).map_err(|_| DataError::Format("not enough memory for a Parquet row".into()))?;
@@ -1626,12 +1648,14 @@ impl ParquetSource {
                     }
                     values.push(cell);
                 }
+                let feature = Feature { id: start.saturating_add(r as u64 + 1), geometry, attrs: values };
                 out.matched += 1;
-                sink.push(Feature { id: start.saturating_add(r as u64 + 1), geometry, attrs: values }, || decoder)?;
+                let decoder = decoder.saturating_add(lossy.as_ref().map_or(0, |b| block(b.capacity())));
+                part_kept += usize::from(super::split::push(&mut sink, feature, part, lossy.as_deref(), decoder)?);
             }
         }
         sink.finish()?;
-        out.notes.extend(super::part_kept_note(part_kept));
+        out.notes.extend(super::split::lost_note(&sink, part_kept));
         Ok(out)
     }
 }

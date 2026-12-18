@@ -1197,6 +1197,9 @@ pub struct ReadReport {
     /// `WKT`, and its name): read without the columns given. Not in `messages`: the zip reader takes it
     /// and says it once for all its tables.
     pub columns_lacking: Option<Box<(&'static str, String)>>,
+    /// What a read that gives each geometry type its own layer moved out of the dataset: a dataset
+    /// for each other type ([`source::split::materialize`]). Empty for any other read.
+    pub split: Vec<Dataset>,
 }
 
 /// An extrusion a reader suggests for a layer of polygons: heights from one field, on a base from

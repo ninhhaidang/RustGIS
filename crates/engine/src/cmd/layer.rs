@@ -3827,7 +3827,7 @@ fn copied_read(
     } else if table {
         Some(keep_chosen(src, fields).and_then(|()| source::materialize(src)))
     } else if copy {
-        Some(source::materialize(src))
+        Some(source::split::materialize(src))
     } else {
         None
     }
@@ -5500,6 +5500,8 @@ pub(crate) fn add_source_read(
     let mut landed: Vec<usize> = Vec::new();
     let mut streamed = false;
     let mut features = 0u64;
+    // A table can give several layers, one for each geometry type.
+    let mut tables_added = 0usize;
     let fields = chosen_fields(p)?;
     let columns = chosen_columns(p)?;
     for table in tables {
@@ -5612,28 +5614,45 @@ pub(crate) fn add_source_read(
                 false,
             );
         } else {
-            let (mut ds, report) = table_whole.take().unwrap_or_else(|| source::materialize(src.as_ref())).map_err(err)?;
-            ds.name = name;
-            ds.source = Some(label.clone());
-            if info.format == "Shapefile" {
-                ds.dbf_encoding = dbf_encoding(p)?.map(std::borrow::Cow::into_owned);
+            let (ds, mut report) = table_whole.take().unwrap_or_else(|| source::split::materialize(src.as_ref())).map_err(err)?;
+            // A layer for each geometry type when a feature mixes them (#4837), the bottom one first.
+            let mut layers = std::mem::take(&mut report.split);
+            let split = !layers.is_empty();
+            layers.push(ds);
+            layers.sort_by_key(|ds| stack_rank(ds.geometry_type));
+            // The names the read gave them, with those they have here: its messages name them so.
+            let mut named = Vec::new();
+            for mut ds in layers {
+                let read_as = ds.name.clone();
+                ds.name = if split { source::split::layer_name(&name, ds.geometry_type) } else { name.clone() };
+                ds.source = Some(label.clone());
+                if info.format == "Shapefile" {
+                    ds.dbf_encoding = dbf_encoding(p)?.map(std::borrow::Cow::into_owned);
+                }
+                features = features.saturating_add(ds.features.len() as u64);
+                let id = add_dataset(s, ds);
+                if let (Some(r), Some(l)) = (style.clone(), s.map_mut().layer_mut(id)) {
+                    l.renderer = r;
+                }
+                named.push((format!("{read_as}: "), s.map().layer(id).map_or(read_as, |l| l.name.clone())));
+                ids.push(id);
+                landed.push(s.project.active_map);
             }
-            features = features.saturating_add(ds.features.len() as u64);
-            let id = add_dataset(s, ds);
-            if let (Some(r), Some(l)) = (style.clone(), s.map_mut().layer_mut(id)) {
-                l.renderer = r;
-            }
-            ids.push(id);
-            landed.push(s.project.active_map);
             // The source names itself by its file (a DuckDB result's cache file); the layer has the
-            // name the user knows.
-            let shown = s.map().layer(id).map_or_else(|| info.name.clone(), |l| l.name.clone());
-            let prefix = format!("{}: ", info.name);
+            // name the user knows. Layers split by type are said by the name they share.
+            if split {
+                named.push((format!("{}: ", info.name), name));
+            }
             for m in report.messages {
                 // As the layer is named: its name may differ from the source's.
-                s.say(m.map_text(|t| t.strip_prefix(&prefix).map_or_else(|| t.clone(), |rest| format!("{shown}: {rest}"))));
+                s.say(m.map_text(|t| {
+                    let shown =
+                        named.iter().find_map(|(read_as, shown)| t.strip_prefix(read_as.as_str()).map(|rest| format!("{shown}: {rest}")));
+                    shown.unwrap_or_else(|| t.clone())
+                }));
             }
         }
+        tables_added += 1;
     }
     #[cfg(not(target_arch = "wasm32"))]
     let (added_raster, added_coverage) = if has_rasters {
@@ -5670,6 +5689,7 @@ pub(crate) fn add_source_read(
                         // Gone to a map made for it (#1971): framed there.
                         moved |= s.project.active_map != before;
                     }
+                    tables_added += 1;
                     added_raster = true;
                     if data_type == RasterDataType::GriddedCoverage {
                         added_coverage = true;
@@ -5742,7 +5762,7 @@ pub(crate) fn add_source_read(
     if let Some(total) = total {
         // Fewer than the cap when some of the first tables couldn't be read (said above).
         let added =
-            if ids.len() < MAX_TABLES { format!("{} of the first {MAX_TABLES}", ids.len()) } else { format!("the first {MAX_TABLES}") };
+            if tables_added < MAX_TABLES { format!("{tables_added} of the first {MAX_TABLES}") } else { format!("the first {MAX_TABLES}") };
         s.notify(
             format!("{label}: added {added} of {total} tables; add others by name with \"layer\" (info.fileLayers lists them)"),
             false,

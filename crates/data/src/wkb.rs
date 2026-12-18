@@ -4,7 +4,7 @@
 //! The input is hostile: every count is checked against the bytes left, nesting is bounded and a
 //! malformed geometry is `None`, never a panic.
 
-use crate::Geometry;
+use crate::{Geometry, GeometryType};
 use rustgis_geom::{Coord, Extent};
 
 /// Deepest nesting accepted (a collection of collections of …).
@@ -163,6 +163,36 @@ pub(crate) fn decode_parts(bytes: &[u8]) -> Option<(Geometry, bool)> {
     })
 }
 
+/// The members of a geometry that [`decode`] leaves out as they aren't of the kind it kept (`kept`
+/// is what it kept), as one geometry of each other kind (points, lines, polygons), and whether any
+/// part is still left out: one that can't be used ([`UNUSABLE`]), or one a multipart geometry of
+/// another kind holds, counted by its parts. `None` when malformed.
+pub(crate) fn other_kinds(bytes: &[u8], kept: &Geometry) -> Option<(Vec<Geometry>, bool)> {
+    let mut members = Vec::new();
+    Reader { b: bytes, pos: 0 }.members(0, &mut members)?;
+    let mut others = Vec::new();
+    for kind in [GeometryType::Point, GeometryType::Polyline, GeometryType::Polygon] {
+        let (of_kind, rest) = members.into_iter().partition(|g| g.kind() == kind);
+        members = rest;
+        if kind != kept.kind() {
+            others.extend(merge(of_kind));
+        }
+    }
+    let given = others.iter().chain([kept]).map(part_count).sum::<usize>();
+    let unusable = Reader { b: bytes, pos: 0 }.kinds(0)? & UNUSABLE != 0;
+    Some((others, unusable || given < Reader { b: bytes, pos: 0 }.parts(0)?))
+}
+
+/// How many points, lines or polygons `g` holds.
+fn part_count(g: &Geometry) -> usize {
+    match g {
+        Geometry::Point(_) => 1,
+        Geometry::MultiPoint(v) => v.len(),
+        Geometry::Line(v) => v.len(),
+        Geometry::Polygon(v) => v.len(),
+    }
+}
+
 /// The box around every coordinate stored for a geometry [`decode`] reads, with those of the parts
 /// it doesn't keep ([`drops_members`]), as a spatial index of the stored geometry holds it.
 pub(crate) fn stored_extent(bytes: &[u8]) -> Option<Extent> {
@@ -293,6 +323,9 @@ impl Reader<'_> {
                 // Geometries that happen to be empty need no merge slots. Plan for all members
                 // being usable and include both allocations if the parts array has to grow.
                 let capacity = if n > 1 << 16 { n.next_power_of_two().saturating_mul(2) } else { n };
+                // A collection in another has its members join the outer one's, in an array that
+                // may hold its old and new allocations at once as it grows.
+                let capacity = if h.ty == 7 && depth > 0 { capacity.saturating_mul(3) } else { capacity };
                 add(capacity.saturating_mul(size_of::<Geometry>()));
                 let mut slots = 0usize;
                 for _ in 0..n {
@@ -434,6 +467,37 @@ impl Reader<'_> {
         Some(kinds)
     }
 
+    /// How many usable points, lines and polygons the next geometry holds, in whatever it nests them.
+    fn parts(&mut self, depth: usize) -> Option<usize> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let h = self.head()?;
+        match h.ty {
+            1 => Some(usize::from(self.coord(h)?.is_finite())),
+            2 => {
+                let (points, finite) = self.scan_coords(h)?;
+                Some(usize::from(finite && points >= 2))
+            }
+            3 => {
+                let mut exterior = false;
+                for i in 0..self.count(h, 4)? {
+                    let (points, finite) = self.scan_coords(h)?;
+                    exterior |= i == 0 && finite && points >= 3;
+                }
+                Some(usize::from(exterior))
+            }
+            4..=7 => {
+                let mut parts = 0usize;
+                for _ in 0..self.count(h, 5)? {
+                    parts = parts.saturating_add(self.parts(depth + 1)?);
+                }
+                Some(parts)
+            }
+            _ => None,
+        }
+    }
+
     /// Passes over a coordinate sequence, giving how many coordinates it held and whether every one
     /// is finite.
     fn scan_coords(&mut self, h: Head) -> Option<(usize, bool)> {
@@ -525,16 +589,37 @@ impl Reader<'_> {
                 let n = self.count(h, 5)?;
                 let mut parts = Vec::with_capacity(n.min(1 << 16));
                 for _ in 0..n {
-                    // An empty member is skipped; a malformed one makes the whole geometry
-                    // malformed, since where the next member starts is unknown.
-                    if let Some(g) = self.geometry(depth + 1)? {
-                        parts.push(g);
+                    if h.ty == 7 {
+                        self.members(depth + 1, &mut parts)?;
+                    } else {
+                        parts.extend(self.geometry(depth + 1)?);
                     }
                 }
                 Some(merge(parts))
             }
             _ => None,
         }
+    }
+
+    /// Adds the next geometry to `parts`, a collection's members one by one, so that a collection
+    /// in another loses none of them to its own first kind. An empty or unusable one is skipped; a
+    /// malformed one makes the whole geometry malformed (`None`), since where the next member starts
+    /// is unknown.
+    fn members(&mut self, depth: usize, parts: &mut Vec<Geometry>) -> Option<()> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let start = self.pos;
+        let h = self.head()?;
+        if h.ty == 7 {
+            for _ in 0..self.count(h, 5)? {
+                self.members(depth + 1, parts)?;
+            }
+        } else {
+            self.pos = start;
+            parts.extend(self.geometry(depth)?);
+        }
+        Some(())
     }
 }
 
@@ -743,5 +828,34 @@ mod tests {
         p.extend_from_slice(&f64::NAN.to_le_bytes());
         p.extend_from_slice(&f64::NAN.to_le_bytes());
         assert_eq!(decode(&p), None);
+    }
+
+    /// A multipoint that wrongly holds collections keeps its first member and is said to lose the
+    /// rest, by a read that takes every type too: the line inside is in none of its rows.
+    #[test]
+    fn a_multipoint_of_collections_says_what_it_loses() {
+        let multi = |ty: u8, members: &[Vec<u8>]| {
+            let mut body = vec![1, ty, 0, 0, 0, members.len() as u8, 0, 0, 0];
+            body.extend(members.concat());
+            body
+        };
+        let point = |x: f64| encode(&Geometry::Point(Coord::new(x, 1.0)));
+        let line = encode(&Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(1.0, 1.0)]]));
+        let body = multi(4, &[multi(7, &[point(1.0)]), multi(7, &[line, point(2.0)]), point(f64::NAN)]);
+        let (kept, part) = decode_parts(&body).unwrap();
+        assert_eq!(kept.kind(), GeometryType::Point);
+        assert!(part);
+        assert_eq!(other_kinds(&body, &kept), Some((Vec::new(), true)));
+        // A point lost in a multipoint is said, though another point and the line are kept.
+        let line_at = |y: f64| encode(&Geometry::Line(vec![vec![Coord::new(0.0, y), Coord::new(1.0, y)]]));
+        let body = multi(7, &[point(1.0), multi(4, &[multi(7, &[line_at(0.0), point(2.0)])]), line_at(3.0)]);
+        let (kept, part) = decode_parts(&body).unwrap();
+        assert!(part);
+        let (others, lost) = other_kinds(&body, &kept).unwrap();
+        assert_eq!((others.len(), lost), (1, true));
+        // A collection whose parts are all given loses nothing.
+        let body = multi(7, &[point(1.0), line_at(0.0), point(2.0)]);
+        let (kept, _) = decode_parts(&body).unwrap();
+        assert_eq!(other_kinds(&body, &kept).map(|(o, lost)| (o.len(), lost)), Some((1, false)));
     }
 }

@@ -124,12 +124,23 @@ pub fn clip_row(
 /// reader as they are decoded. Only the whole reader needs to measure its decoder's memory.
 pub(crate) enum ReadRows<'a> {
     Chunks(Chunker<'a>),
-    Whole { check_workspace: &'a dyn Fn(usize) -> crate::Result<()>, visit: &'a mut dyn FnMut(Feature, usize) -> crate::Result<()> },
+    Whole {
+        check_workspace: &'a dyn Fn(usize) -> crate::Result<()>,
+        visit: &'a mut dyn FnMut(Feature, usize) -> crate::Result<()>,
+        /// Given to take a feature whose geometry mixes types as a row for each type, counting the
+        /// feature here ([`super::FeatureSource::visit_every_kind`]).
+        mixed: Option<&'a std::cell::Cell<usize>>,
+    },
 }
 
 impl<'a> ReadRows<'a> {
     pub(crate) fn is_whole(&self) -> bool {
         matches!(self, ReadRows::Whole { .. })
+    }
+
+    /// The count of features whose geometry mixes types, for a read that takes their every type.
+    pub(crate) fn mixed(&self) -> Option<&'a std::cell::Cell<usize>> {
+        if let ReadRows::Whole { mixed, .. } = self { *mixed } else { None }
     }
 
     pub(crate) fn check_workspace(&self, bytes: usize) -> crate::Result<()> {
