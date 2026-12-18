@@ -162,6 +162,10 @@ const MAX_OUTPUT_NAME: usize = 200;
 const CALCULATOR: &str = "raster_calculator";
 /// GeoLibre's Define Projection for vector layers, which RustGIS refuses ([`prepare_with`]).
 const ASSIGN_PROJECTION_VECTOR: &str = "assign_projection_vector";
+/// The tools that read their vector input as longitude/latitude degrees, whatever system it
+/// declares: staged in UTM they refuse it or measure metres as degrees (#4505). They get their
+/// layers in WGS 84 longitude/latitude ([`takes_lonlat`]).
+const LONLAT_TOOLS: [&str; 3] = ["calculate_utm_zone", "calculate_grid_convergence_angle", "geodetic_densify"];
 /// Reproject Vector's id: never refused for data too wide for one UTM zone ([`staging_note`]).
 const REPROJECT_VECTOR: &str = "reproject_vector";
 /// How the Raster Calculator's inputs meet its expression, added to the `inputs` field's help.
@@ -511,7 +515,8 @@ fn safe(name: &str) -> String {
 }
 
 /// The coordinate system vector inputs are written in: the first raster input's, else the UTM
-/// zone around the vector data (metres), else longitude/latitude for data spanning the world.
+/// zone around the vector data (metres), else longitude/latitude for data spanning the world. A tool
+/// that reads longitude/latitude is staged in it instead ([`takes_lonlat`]).
 fn working_crs(rasters: &[Crs], vectors: &[Extent]) -> Crs {
     if let Some(c) = rasters.first() {
         return *c;
@@ -523,6 +528,14 @@ fn working_crs(rasters: &[Crs], vectors: &[Extent]) -> Crs {
     let c = e.center();
     let zone = (((c.x + 180.0) / 6.0).floor() as i64 + 1).clamp(1, 60) as u32;
     Crs::from_epsg(if c.y >= 0.0 { 32600 + zone } else { 32700 + zone }).unwrap_or(Crs::LonLat)
+}
+
+/// Whether tool `id` reads its vector input as longitude/latitude: one of [`LONLAT_TOOLS`], or Add
+/// Geometry Attributes measuring geodesically, which runs haversine on what it is given (#4505).
+fn takes_lonlat(id: &str, params: &Value) -> bool {
+    LONLAT_TOOLS.contains(&id)
+        || (id == "add_geometry_attributes"
+            && value_of(params, "measurement_mode").and_then(Value::as_str).is_some_and(|m| m.trim().eq_ignore_ascii_case("geodesic")))
 }
 
 /// Whether the runner's GeoJSON holds places of `crs` where they are: longitude/latitude and the
@@ -1219,7 +1232,8 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
     let value_of = |name: &str| value_of(params, name);
     let names = rustgis_analysis::layer_list;
 
-    // Rasters set the coordinate system; otherwise the UTM zone of the layers staged as features.
+    // Rasters set the coordinate system; otherwise the UTM zone of the layers staged as features
+    // (longitude/latitude for a tool that reads it, [`takes_lonlat`]).
     // A layer written as a table keeps longitude/latitude, so it takes no part.
     let mut raster_crs = Vec::new();
     let mut vector_extents = Vec::new();
@@ -1256,7 +1270,18 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
             }
         }
     }
-    let crs = working_crs(&raster_crs, &vector_extents);
+    // A tool that reads longitude/latitude gets its layers so, whatever their extent (#4505). An
+    // input in another system, a raster layer or a file named by its path (passed as it is), would
+    // meet them in two systems, so it is refused.
+    let lonlat = takes_lonlat(id, params) && !vector_extents.is_empty();
+    if lonlat && let Some(other) = systems.iter().flatten().find(|c| **c != Crs::LonLat) {
+        return Err(format!(
+            "{}: this tool reads its vector input as longitude/latitude, so its layers are staged in WGS 84, and another input is in {}; run it without that input, or with it in WGS 84 longitude/latitude",
+            spec.name,
+            other.label()
+        ));
+    }
+    let crs = if lonlat { Crs::LonLat } else { working_crs(&raster_crs, &vector_extents) };
     if !vector_extents.is_empty() {
         systems.push(Some(crs));
     }
@@ -1279,7 +1304,8 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
     // Refused here, before anything is staged or run, on every path: `gp.run` natively and the
     // browser's `external_start` both prepare through this. Reproject Vector converts rather than
     // measures, so it isn't refused.
-    let staging = if raster_crs.is_empty() {
+    // Longitude/latitude for a tool that reads it is the input it takes, not a fallback to say.
+    let staging = if raster_crs.is_empty() && !lonlat {
         let e = staged_extents.iter().fold(Extent::EMPTY, |a, b| a.union(b));
         staging_note(crs, &e, &tf, id != REPROJECT_VECTOR).map_err(|e| format!("{}: {e}", spec.name))?.map(|n| n.prefixed(spec.name))
     } else {

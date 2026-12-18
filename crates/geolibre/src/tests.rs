@@ -3399,3 +3399,62 @@ fn vector_outputs_come_back_in_place_in_systems_of_other_datums() {
         }
     }
 }
+
+/// The tools that read longitude/latitude get a map layer in WGS 84, with no staging note, where
+/// another tool gets it in the UTM zone around it; with a projected raster input they are refused
+/// rather than given the layer in the raster's system (#4505).
+#[test]
+fn tools_that_read_lonlat_get_layers_in_lonlat() {
+    let f = Fixture::new();
+    let tool = |id: &str, extra: Value| {
+        let mut params = vec![
+            json!({"name": "input", "io_role": "input", "data_kind": "vector", "required": true, "schema": {"kind": "input"}}),
+            json!({"name": "output", "io_role": "output", "data_kind": "vector", "required": false, "schema": {"kind": "output"}}),
+        ];
+        params.extend(extra.as_array().cloned().unwrap_or_default());
+        spec_of(&json!({"id": id, "display_name": id, "category": "Vector", "summary": "", "params": params})).unwrap()
+    };
+    let run = |id: &str, extra: Value, given: Value| {
+        let (spec, meta) = tool(id, extra);
+        let params = rustgis_analysis::resolve_params(&spec, &given)?;
+        prepare_with(&spec, &meta, &f, &params)
+    };
+    for id in LONLAT_TOOLS {
+        let job = run(id, json!([]), json!({"input": "pts"})).unwrap();
+        assert_eq!(job.crs, Crs::LonLat, "{id}");
+        assert!(job.staging.is_none(), "{id}: {:?}", job.staging);
+    }
+    // Another tool, as before: the UTM zone around the point, said.
+    let other = run("polygon_area", json!([]), json!({"input": "pts"})).unwrap();
+    assert_eq!(other.crs, Crs::from_epsg(32617).unwrap());
+    assert!(other.staging.is_some());
+    // Add Geometry Attributes only when it measures geodesically.
+    let mode = json!([{"name": "measurement_mode", "data_kind": "string", "required": false, "schema": {"kind": "string"}}]);
+    for (given, lonlat) in [("geodesic", true), (" Geodesic ", true), ("planar", false)] {
+        let job = run("add_geometry_attributes", mode.clone(), json!({"input": "pts", "measurement_mode": given})).unwrap();
+        assert_eq!(job.crs == Crs::LonLat, lonlat, "{given}");
+    }
+    // Left out or null: the runner's `auto`, which measures on the plane, so UTM as before.
+    for given in [json!({"input": "pts"}), json!({"input": "pts", "measurement_mode": null})] {
+        assert_eq!(run("add_geometry_attributes", mode.clone(), given.clone()).unwrap().crs, Crs::from_epsg(32617).unwrap(), "{given}");
+    }
+    // With the DEM (UTM 17N) as a second input: refused, naming its system.
+    let raster = json!([{"name": "raster", "io_role": "input", "data_kind": "raster", "required": false, "schema": {"kind": "input"}}]);
+    let refused = run("geodetic_densify", raster.clone(), json!({"input": "pts", "raster": "dem"})).unwrap_err();
+    assert_eq!(
+        refused,
+        format!(
+            "geodetic_densify: this tool reads its vector input as longitude/latitude, so its layers are staged in WGS 84, and another input is in {}; run it without that input, or with it in WGS 84 longitude/latitude",
+            Crs::from_epsg(32617).unwrap().label()
+        )
+    );
+    // The same raster as a file named by its path, which is passed as it is: refused too.
+    let file = std::env::temp_dir().join(format!("rustgis-4505-{}.tif", std::process::id()));
+    std::fs::write(&file, &f.tiff).unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let by_path = run("geodetic_densify", raster.clone(), json!({"input": "pts", "raster": path}));
+    std::fs::remove_file(&file).unwrap();
+    assert!(by_path.unwrap_err().contains(&format!("and another input is in {}", Crs::from_epsg(32617).unwrap().label())));
+    // Another tool with the same inputs is staged in the raster's system, as before.
+    assert_eq!(run("polygon_area", raster, json!({"input": "pts", "raster": "dem"})).unwrap().crs, Crs::from_epsg(32617).unwrap());
+}
