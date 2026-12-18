@@ -4257,7 +4257,8 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
     let field = ps(p, "field").ok_or("field is required")?;
     // Read once, not kept by name: the field named exactly, else the only one so named ignoring
     // case (an ambiguous name is refused).
-    let fi = super::edit::field_in(&ds.fields, field)?.ok_or_else(|| format!("no field named '{field}'"))?;
+    let fi =
+        super::edit::field_in(&ds.fields, field)?.ok_or_else(|| ErrorCode::FieldNotFound.message(format!("no field named '{field}'")))?;
     let name = out_name(p, format!("{}_{field}_idw", ds.name))?;
     // Features without a place or a number are left out, and said (by kind, with a count).
     let (mut no_point, mut no_value) = (0usize, 0usize);
@@ -4886,7 +4887,7 @@ fn simulate(s: &mut Session, p: &Value) -> CmdResult {
     let pts: Vec<(usize, Coord)> = match ps(p, "field") {
         Some(fname) => {
             // A count per polygon from a field (e.g. population × rate).
-            let fi = l.dataset.field_index(fname).ok_or_else(|| format!("no field named '{fname}'"))?;
+            let fi = l.dataset.field_index(fname).ok_or_else(|| ErrorCode::FieldNotFound.message(format!("no field named '{fname}'")))?;
             let rate = f(p, "rate").unwrap_or(1.0).max(0.0);
             let mut out = Vec::new();
             for r in &rows {
@@ -5498,6 +5499,64 @@ fn suitability_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<supe
 mod tests {
     use super::{ChainMemStep, Crs, GridMeta, chain_peak_samples, metres_apart, mode_scratch_samples_for_workers};
     use rustgis_data::raster::GeoTransform;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn missing_analysis_fields_keep_the_code_and_project_unchanged() {
+        use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Attr};
+        use rustgis_geom::Coord;
+        use serde_json::json;
+        let mut s = crate::Session::new(crate::Project::default());
+        let mut points = Dataset::new("Sites", GeometryType::Point, vec![Field::new("n", FieldType::Double)]);
+        for c in [Coord::new(0.0, 0.0), Coord::new(1.0, 0.0), Coord::new(0.0, 1.0)] {
+            points.push(Some(Geometry::Point(c)), vec![Attr::Float(2.0)]);
+        }
+        crate::cmd::layer::add_dataset(&mut s, points);
+        let mut areas = Dataset::new("Areas", GeometryType::Polygon, vec![Field::new("n", FieldType::Integer)]);
+        areas.push(
+            Some(Geometry::Polygon(vec![vec![vec![
+                Coord::new(0.0, 0.0),
+                Coord::new(1.0, 0.0),
+                Coord::new(1.0, 1.0),
+                Coord::new(0.0, 1.0),
+                Coord::new(0.0, 0.0),
+            ]]])),
+            vec![Attr::Int(2)],
+        );
+        crate::cmd::layer::add_dataset(&mut s, areas);
+        s.run("layer.rename", &json!({"layer":"Sites", "name":"Renamed"})).unwrap();
+        assert!(s.undo());
+        let before = serde_json::to_value(&s.project).unwrap();
+        let history = (s.undo.len(), s.redo.len(), s.dirty());
+        let mut errors = Vec::new();
+        for prepared in [false, true] {
+            let p = json!({"layer":"Sites", "field":"absent", "cellSize":1});
+            let error = if prepared {
+                match super::raster_start(&mut s, "analysis.interpolate", &p) {
+                    Err(error) => error,
+                    Ok(_) => panic!("a missing field started a raster run"),
+                }
+            } else {
+                s.run("analysis.interpolate", &p).unwrap_err()
+            };
+            errors.push(error);
+            assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+            assert_eq!((s.undo.len(), s.redo.len(), s.dirty()), history);
+        }
+        errors.push(s.run("analysis.simulate", &json!({"layer":"Areas", "field":"absent"})).unwrap_err());
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+        assert_eq!((s.undo.len(), s.redo.len(), s.dirty()), history);
+        // Correcting the name still runs both commands and each result can be undone.
+        s.run("analysis.interpolate", &json!({"layer":"Sites", "field":"N", "cellSize":1})).unwrap();
+        assert_eq!(s.map().layers.len(), 3);
+        assert!(s.undo());
+        let made = s.run("analysis.simulate", &json!({"layer":"Areas", "field":"n", "seed":3})).unwrap();
+        let id = made["layer"].as_u64().unwrap() as u32;
+        assert_eq!(s.map().layer(id).unwrap().dataset.features.len(), 2);
+        assert!(s.undo());
+        assert_eq!(s.map().layers.len(), 2);
+        assert_eq!(errors, ["[error.field-not-found] no field named 'absent'"; 3]);
+    }
 
     #[test]
     fn a_spacing_below_a_metre_is_not_said_as_zero() {
