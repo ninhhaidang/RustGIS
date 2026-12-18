@@ -746,18 +746,40 @@ pub(crate) fn expression_cause(original: &str) -> String {
 
 pub(crate) fn expression_details(ui: &mut Ui, original: &str) {
     if ErrorCode::from_message(original).is_some() {
-        egui::CollapsingHeader::new(tl!("Technical details")).show(ui, |ui| {
-            if ui.button(tl!("Copy diagnostics")).clicked() {
-                ui.ctx().copy_text(original.to_string());
-            }
-            egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() * 0.2).min(160.0)).auto_shrink([false, true]).show(
-                ui,
-                |ui| {
-                    ui.add(egui::Label::new(crate::i18n::shaped(original)).wrap().selectable(true));
-                },
-            );
-        });
+        message_details(ui, original);
     }
+}
+
+/// Complete diagnostics remain copyable beside a bounded, optionally abbreviated primary.
+pub(crate) fn message_details(ui: &mut Ui, original: &str) {
+    message_details_inner(ui, original, false);
+}
+
+/// [`message_details`] for a diagnostic that passed through secret redaction, saying explicitly
+/// when the redactor shortened or omitted the retained text.
+pub(crate) fn redacted_message_details(ui: &mut Ui, original: &str, shortened: bool) {
+    message_details_inner(ui, original, shortened);
+}
+
+fn message_details_inner(ui: &mut Ui, original: &str, shortened: bool) {
+    egui::CollapsingHeader::new(tl!("Technical details")).show(ui, |ui| {
+        if ui.button(tl!("Copy diagnostics")).clicked() {
+            ui.ctx().copy_text(original.to_string());
+        }
+        let mut chars = original.chars();
+        let shown: String = chars.by_ref().take(16_000).collect();
+        if shortened {
+            ui.label(tl!("Details were shortened to protect secrets; Copy diagnostics copies the shortened text."));
+        } else if chars.next().is_some() {
+            ui.label(tl!("Details shortened; Copy diagnostics includes the full message."));
+        }
+        egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() * 0.2).min(160.0)).auto_shrink([false, true]).show(
+            ui,
+            |ui| {
+                ui.add(egui::Label::new(crate::i18n::shaped(&shown)).wrap().selectable(true));
+            },
+        );
+    });
 }
 
 /// The entry's time of day (UTC) for its line; [`time`] gives the date with it, on hover.
@@ -839,5 +861,24 @@ edit.addPoint {"x":7.44,"y":46.95}"#,
         assert_eq!(super::time(951_868_799_999), "2000-02-29 23:59:59 UTC");
         assert_eq!(super::time(4_107_542_400_000), "2100-03-01 00:00:00 UTC");
         assert_eq!(super::clock(951_868_799_999), "23:59:59");
+    }
+    #[test]
+    fn long_details_shorten_the_display_but_copy_the_complete_message() {
+        use egui_kittest::kittest::Queryable;
+        let original = "diagnostic detail ".repeat(2_000);
+        let full = original.clone();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 560.0)).build_ui(move |ui| {
+            super::message_details(ui, &full);
+        });
+        h.run_steps(2);
+        h.get_by_label(crate::i18n::t("Technical details")).click();
+        h.run();
+        assert!(h.query_by_label(crate::i18n::t("Details shortened; Copy diagnostics includes the full message.")).is_some());
+        assert!(h.query_by_label(&original).is_none());
+        h.get_by_label(crate::i18n::t("Copy diagnostics")).click();
+        assert!((0..8).any(|_| {
+            h.step();
+            h.output().platform_output.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(s) if s == &original))
+        }));
     }
 }

@@ -2580,13 +2580,14 @@ fn notice_hover(notice: &rustgis_engine::Notice) -> String {
     crate::i18n::fmt("{message}\n{open}", &[("message", &message), ("open", tl_raw!("Open Messages"))])
 }
 
-/// An error notice's short form, in logical order: the command that said it, by name, and its
-/// cause in plain words; `None` for a notice that is shown whole (not an error, or without a
-/// leading code and a command). Its whole text stays in History, where the toast and the status
-/// bar lead.
+/// A notice's short form, in logical order: the command that said an error, by name, and its
+/// cause in plain words; a coded warning keeps only its plain cause so raw bracketed codes stay
+/// in Messages. `None` for a notice that is shown whole (an uncoded non-error, or an error
+/// without a leading code and a command). Its whole text stays in History, where the toast and
+/// the status bar lead.
 fn notice_brief(app: &RustGisApp, notice: &rustgis_engine::Notice) -> Option<(Option<String>, String)> {
     if !notice.error {
-        return None;
+        return crate::diagnosticlog::plain_cause(&notice.text).map(|cause| (None, cause));
     }
     let title = notice
         .command()
@@ -2725,9 +2726,10 @@ fn toast_mark(ui: &mut Ui, toast: &Toast, t: &Tokens) {
 /// **Technical details**. Returns whether those are open.
 fn toast_with_details(ui: &mut Ui, toast: &Toast, t: &Tokens) -> bool {
     if let Some(code) = toast.code {
+        let (kind, color) = if toast.error { (tl!("Error"), t.red) } else { (tl!("Warning"), t.amber) };
         ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(tl!("Error")).small().color(t.red));
-            ui.label(egui::RichText::new(format!("[{}]", code.spec().id)).small().monospace().color(t.red));
+            ui.label(egui::RichText::new(kind).small().color(color));
+            ui.label(egui::RichText::new(format!("[{}]", code.spec().id)).small().monospace().color(color));
         });
     }
     ui.horizontal(|ui| {
@@ -3344,6 +3346,33 @@ mod tests {
         assert!(h.query_by_label("Show in Messages").is_none());
         h.get_by_label("[error.memory-budget-exceeded]");
         h.get_by_label("Technical details");
+        h.get_by_label(primary);
+    }
+
+    #[test]
+    fn coded_warning_toasts_hide_the_raw_code_and_keep_it_in_messages() {
+        use egui_kittest::kittest::Queryable;
+        use rustgis_engine::data::error::ErrorCode;
+        let primary = "The database's table names for completion couldn't be read: Permission denied";
+        let original = ErrorCode::PermissionDenied.message(primary);
+        let mut app = RustGisApp::with_sample();
+        app.session.warn(original.clone());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app: &mut RustGisApp| super::notices(app, ui.ctx()), app);
+        h.run();
+        h.get_by_label(primary);
+        assert!(h.query_by_label_contains("[error.permission-denied]").is_none(), "the raw code stays in Messages");
+        let brief = notice_brief(h.state(), h.state().session.notices.last().unwrap());
+        assert_eq!(brief, Some((None, primary.to_string())));
+        assert!(h.state().session.diagnostics.records().iter().any(|r| r.message == original));
+        // On the phone, a coded warning is labelled as a warning, not an error.
+        h.state_mut().chrome = Some(|_, _| {});
+        h.state_mut().map.toasts.clear();
+        h.state_mut().session.warn(original);
+        h.run();
+        h.get_by_label("Warning");
+        h.get_by_label("[error.permission-denied]");
         h.get_by_label(primary);
     }
 
