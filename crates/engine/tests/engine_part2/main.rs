@@ -8985,7 +8985,7 @@ fn a_pdf_is_added_back_as_a_raster() {
         )
         .unwrap();
         let id = s.download_started();
-        assert!(s.download_landed_page(id, bytes, drawn));
+        assert!(s.download_landed_page(id, bytes, name, &asked, drawn));
         let r = s.run("layer.addDownload", &json!({"id": id, "url": url, "layer": "2"})).unwrap();
         let l = s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap();
         assert_eq!((l.name.as_str(), l.raster.as_ref().unwrap().data.as_ref().unwrap().extent()), ("atlas page 2", second));
@@ -9095,7 +9095,7 @@ fn an_uploaded_or_downloaded_pdf_with_layers_is_added_as_a_group_of_them() {
     .unwrap();
     let mut d = new_session(Project::default());
     let id = d.download_started();
-    assert!(d.download_landed_page(id, bytes.clone(), read));
+    assert!(d.download_landed_page(id, bytes.clone(), name, &asked, read));
     let r = d.run("layer.addDownload", &json!({"id": id, "url": url})).unwrap();
     let downloaded = ids(&r);
     assert_eq!(downloaded.len(), from_file.len(), "{r}");

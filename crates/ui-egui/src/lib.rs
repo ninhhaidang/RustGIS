@@ -745,9 +745,9 @@ pub(crate) struct UnderWay {
     pub rows: Option<(u64, u64)>,
 }
 
-/// Where a PDF download's bytes and drawn page land ([`UiState::page_reads`]).
+/// Where a download's shared bytes and worker read land ([`UiState::page_reads`]).
 #[cfg(not(target_arch = "wasm32"))]
-type PageRead = Slot<Result<(Vec<u8>, rustgis_engine::cmd::raster::DownloadRead), String>>;
+type PageRead = Slot<Result<(std::sync::Arc<Vec<u8>>, String, rustgis_engine::cmd::raster::DownloadRead), String>>;
 
 /// See [`UiState::window_reads`].
 type WindowRead = (
@@ -8908,8 +8908,7 @@ impl RustGisApp {
             match r {
                 Ok(bytes) => {
                     let landed = serviceui::Landed { id, url, params: p, origin };
-                    // A PDF's page is drawn, and a GRIB or ASCII file read, on a thread first, so a large one
-                    // doesn't hold the window.
+                    // Draw pages and read supported file formats off the window thread.
                     #[cfg(not(target_arch = "wasm32"))]
                     if let Some(page) = rustgis_engine::cmd::raster::download_page(&landed.url, &landed.params, &bytes) {
                         self.draw_page(landed, bytes, page);
@@ -8920,7 +8919,7 @@ impl RustGisApp {
                 Err(e) => self.landed_failed(id, &url, &p, e),
             }
         }
-        // PDF pages drawn (and GRIB/ASCII files read) on threads, added with their downloads' bytes.
+        // Worker reads, added with their downloads' bytes.
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut drawn = Vec::new();
@@ -8936,8 +8935,8 @@ impl RustGisApp {
             }
             for (landed, r) in drawn {
                 match r {
-                    Ok((bytes, page)) => {
-                        let current = self.session.download_landed_page(landed.id, bytes, page);
+                    Ok((bytes, name, page)) => {
+                        let current = self.session.download_landed_page(landed.id, bytes, name, &landed.params, page);
                         self.add_download(landed, current);
                     }
                     Err(e) => self.landed_failed(landed.id, &landed.url, &landed.params, e),
@@ -9391,7 +9390,7 @@ impl RustGisApp {
     /// past [`MAX_WINDOW_READS`] under way, or where the OS gives no thread, it waits in
     /// [`UiState::page_queue`] and is tried again each frame: held, listed under way and
     /// cancellable, until a thread can be had (never drawn on the frame, and the download isn't
-    /// lost). Whether it started now. Cancel takes it
+    /// lost). Returns false only while the read is waiting to retry. Cancel takes it
     /// off the list and gives up its turn; a GRIB file's read under way stops once the message or
     /// band it is on is done ([`read_download`]), and a drawing under way (one step the renderer
     /// can't stop) finishes, its page dropped.
@@ -9404,6 +9403,10 @@ impl RustGisApp {
         bytes: Vec<u8>,
         (name, page, place, layers): (String, Option<String>, bool, bool),
     ) -> bool {
+        if let Err(error) = self.session.download_continues(landed.id) {
+            self.landed_failed(landed.id, &landed.url, &landed.params, error);
+            return true;
+        }
         if self.windows_held() >= MAX_WINDOW_READS {
             self.ui.page_queue.push((landed, bytes, (name, page, place, layers)));
             return false;
@@ -9413,7 +9416,7 @@ impl RustGisApp {
         let land = slot.clone();
         let left = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let leaving = left.clone();
-        // A Parquet file's rows are read as its add asks ("fields", "stream").
+        // The worker reads the source as the add requests it.
         let params = landed.params.clone();
         // Kept here too, so a thread the OS refuses doesn't take the download with it.
         let bytes = std::sync::Arc::new(bytes);
@@ -9425,8 +9428,7 @@ impl RustGisApp {
                 Some(_) => read_download(&name, &bytes, (page.as_deref(), place, layers), &params, &leaving),
                 None => Err(tl!("given up before it was read: it was cancelled, or its project was closed").to_string()),
             };
-            let bytes = std::sync::Arc::try_unwrap(bytes).unwrap_or_else(|shared| (*shared).clone());
-            *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(read.map(|r| (bytes, r)));
+            *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(read.map(|r| (bytes, name, r)));
             // As a window's read: the next read waits for the frame to take this one (or for it to
             // be cancelled, or the app to be gone), so one read raster at most waits to be added.
             while std::sync::Arc::strong_count(&land) > 1 && land.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
@@ -12157,6 +12159,34 @@ mod record_tests {
             assert_eq!(omitted, usize::from(succeeded), "{outcome}: {notices:?}");
             assert_eq!(notices.iter().filter(|n| n.error).count(), usize::from(!succeeded), "{outcome}: {notices:?}");
         }
+    }
+
+    /// A download claimed on another map gives up before taking a worker slot.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_stale_geo_package_download_does_not_start_decoding() {
+        let mut app = RustGisApp::with_sample();
+        let url = "https://example.org/sites.gpkg";
+        let params = json!({"url": url});
+        app.session.request_url(&params).unwrap();
+        let request = app.session.take_url_requests().pop().unwrap();
+        let id = app.session.download_started_for(&request).unwrap();
+        app.session.run("map.new", &json!({"name": "Other"})).unwrap();
+
+        app.ui.downloads.push(crate::Download {
+            id,
+            url: url.to_string(),
+            params,
+            slot: std::sync::Arc::new(std::sync::Mutex::new(Some(Ok(vec![0; 16])))),
+            progress: Default::default(),
+            reach: Default::default(),
+        });
+        app.poll_data_downloads();
+
+        assert!(app.ui.page_reads.is_empty(), "the stale download should not start decoding");
+        assert!(app.ui.page_queue.is_empty());
+        assert!(!app.session.download_under_way(id));
+        assert!(app.session.notices.iter().any(|n| n.error && n.text.contains("another map")));
     }
 
     /// A WCS coverage's download keeps the system it was asked for in (`coverageCrs`, from

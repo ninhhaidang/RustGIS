@@ -102,7 +102,7 @@ fn a_wfs_type_whose_system_is_refused_is_asked_in_degrees() {
     let mut s = Session::new(Project::default());
     // Downloaded by the app (the browser, a plugin): the refusal is said, with the address in
     // degrees to add instead, not read as a broken file.
-    s.downloaded.push((21, refusal.as_bytes().to_vec()));
+    s.downloaded.push((21, refusal.as_bytes().to_vec().into()));
     let e = s.run("layer.addDownload", &json!({"id": 21, "url": url, "name": "Towns", "service": true})).unwrap_err();
     assert!(e.starts_with("Towns: asked in its own system (EPSG:2056), the server answered with an exception report"), "{e}");
     assert!(e.contains("may refuse that system") && e.contains("EPSG:4326 instead"), "{e}");
@@ -284,12 +284,12 @@ fn a_coverage_answer_without_its_system_is_read_in_the_one_asked_for() {
     assert!(notices(&s).iter().any(|n| n.contains("the system it was asked for in")), "{:?}", notices(&s));
     // As the app adds it.
     let get = c["url"].as_str().unwrap();
-    s.downloaded.push((7, tiff.clone()));
+    s.downloaded.push((7, tiff.clone().into()));
     let added =
         s.run("layer.addDownload", &json!({"id": 7, "url": get, "name": "Terrain", "coverage": true, "coverageCrs": "EPSG:2056"})).unwrap();
     assert_eq!(crs_of(&s, &added["layer"]), lv95);
     // The address says the system too: without coverageCrs, as a script adds it.
-    s.downloaded.push((13, tiff.clone()));
+    s.downloaded.push((13, tiff.clone().into()));
     let added = s.run("layer.addDownload", &json!({"id": 13, "url": get, "name": "Terrain", "coverage": true})).unwrap();
     assert_eq!(crs_of(&s, &added["layer"]), lv95);
     // An address that doesn't say it, without the system (or with one that isn't an EPSG code of
@@ -298,7 +298,7 @@ fn a_coverage_answer_without_its_system_is_read_in_the_one_asked_for() {
         get.replace("&SUBSETTINGCRS=http://www.opengis.net/def/crs/EPSG/0/2056&OUTPUTCRS=http://www.opengis.net/def/crs/EPSG/0/2056", "");
     assert_ne!(unsaid, get);
     for (id, crs) in [(8, None), (9, Some("EPSG:4326")), (10, Some("2056")), (11, Some("EPSG:x")), (12, Some("+proj=somerc"))] {
-        s.downloaded.push((id, tiff.clone()));
+        s.downloaded.push((id, tiff.clone().into()));
         let mut q = json!({"id": id, "url": unsaid, "name": "Terrain", "coverage": true});
         if let Some(c) = crs {
             q["coverageCrs"] = json!(c);
@@ -306,13 +306,13 @@ fn a_coverage_answer_without_its_system_is_read_in_the_one_asked_for() {
         assert!(s.run("layer.addDownload", &q).is_err(), "{crs:?}");
     }
     // A coverageCrs that isn't usable leaves it to the address too.
-    s.downloaded.push((14, tiff.clone()));
+    s.downloaded.push((14, tiff.clone().into()));
     let added = s
         .run("layer.addDownload", &json!({"id": 14, "url": get, "name": "Terrain", "coverage": true, "coverageCrs": "EPSG:4326"}))
         .unwrap();
     assert_eq!(crs_of(&s, &added["layer"]), lv95);
     // The address's system comes before another given: the answer is in the one asked for.
-    s.downloaded.push((15, tiff.clone()));
+    s.downloaded.push((15, tiff.clone().into()));
     let added = s
         .run("layer.addDownload", &json!({"id": 15, "url": get, "name": "Terrain", "coverage": true, "coverageCrs": "EPSG:21781"}))
         .unwrap();
@@ -325,7 +325,7 @@ fn a_coverage_answer_without_its_system_is_read_in_the_one_asked_for() {
     );
     assert_ne!(in_degrees, get);
     let mut q = Session::new(Project::default());
-    q.downloaded.push((16, tiff.clone()));
+    q.downloaded.push((16, tiff.clone().into()));
     let added =
         q.run("layer.addDownload", &json!({"id": 16, "url": in_degrees, "name": "Terrain", "coverage": true, "coverageCrs": "EPSG:2056"}));
     // Its metres can't be placed without a system: refused, never read in LV95.

@@ -21646,6 +21646,85 @@ fn add_data_copies_read_ahead() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Desktop downloads take their prepared rows and keep the same geometry layers and notices
+/// as the inline command, including a mixed GeoPackage's selected feature table.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn add_download_reads_copied_sources_ahead() {
+    use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
+    use std::sync::Arc;
+
+    let mut ds = Dataset::new("sites", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+    ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![V::Int(7)]);
+    let fgb = rustgis_data::source::fgb::write(&ds).unwrap();
+    let dir = scaled_dir("download-ahead");
+    let path = dir.0.join("sites.gpkg");
+    write_mixed_collection_gpkg(&path);
+    rustgis_data::source::gpkg::write_table_in(
+        &ds,
+        &path,
+        rustgis_data::raster::Crs::LonLat,
+        &rustgis_data::io::GpkgTable { mode: rustgis_data::io::GpkgMode::AddTable, name: Some("sites_two".into()) },
+    )
+    .unwrap();
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE notes (fid INTEGER PRIMARY KEY, note TEXT);
+             INSERT INTO gpkg_contents (table_name, data_type) VALUES ('notes', 'attributes');",
+        )
+        .unwrap();
+    }
+    let gpkg = std::fs::read(&path).unwrap();
+
+    for (name, bytes, extra, count, omitted, matches) in [
+        ("sites.fgb", &fgb, json!({}), 1, false, true),
+        ("sites.gpkg", &gpkg, json!({}), 2, true, true),
+        ("sites.gpkg", &gpkg, json!({"layer": "C"}), 2, false, true),
+        ("sites.gpkg", &gpkg, json!({"layer": "sites_two"}), 1, false, false),
+    ] {
+        let url = format!("https://example.org/{name}");
+        let outcome = |s: &Session| {
+            let layers: Vec<_> =
+                s.map().layers.iter().map(|l| (l.name.clone(), l.dataset.geometry_type, l.dataset.features.clone())).collect();
+            let notices: Vec<_> = s.notices_since(0).iter().map(|n| (n.text.clone(), n.loss())).collect();
+            (layers, notices)
+        };
+        let mut inline = Session::new(Project::default());
+        let id = inline.download_started();
+        assert!(inline.download_landed(id, bytes.clone()));
+        let mut p = extra;
+        p["id"] = json!(id);
+        p["url"] = json!(url);
+        p["name"] = json!("Downloaded");
+        let expected = inline.run("layer.addDownload", &p).unwrap();
+        assert_eq!(expected["features"], count, "{name}");
+        assert_eq!(inline.map().layers.len(), count as usize, "{name}");
+        assert_eq!(inline.notices_since(0).iter().any(|n| n.text.contains("1 attribute-only table(s) not added")), omitted, "{name}");
+
+        assert_eq!(
+            inline.notices_since(0).iter().any(|n| n.text.contains("the first of 2 feature tables (c, sites_two)")),
+            omitted,
+            "{name}"
+        );
+
+        let mut s = Session::new(Project::default());
+        let id = s.download_started();
+        p["id"] = json!(id);
+        let (file, ..) =
+            crate::cmd::raster::download_page(&url, &p, bytes).unwrap_or_else(|| panic!("{name}: desktop download should read ahead"));
+        let first_table = json!({"layer": "C"});
+        let read_params = if matches { &p } else { &first_table };
+        let read = crate::cmd::raster::read_download_rows(&file, Arc::new(bytes.clone()), read_params).unwrap();
+        // The filename still identifies the format. Landing must consume the prepared
+        // source and rows when they match, or reread the bytes for the requested table.
+        let landed_bytes = if matches { vec![0; bytes.len()] } else { bytes.clone() };
+        assert!(s.download_landed_page(id, landed_bytes, file, read_params, read));
+        assert_eq!(s.run("layer.addDownload", &p).unwrap(), expected, "{name} {p}");
+        assert_eq!(outcome(&s), outcome(&inline), "{name}");
+    }
+}
+
 /// A saved project's GeoPackage raster layer (an upload kept in the project, its table as the
 /// subdataset) reopens through the GeoPackage reader.
 #[cfg(not(target_arch = "wasm32"))]
@@ -35004,33 +35083,18 @@ fn postgis_edits_live() {
     assert_eq!(n, 1);
 }
 
-/// Adding a GeoPackage whose feature mixes geometry types gives a layer for each type, the polygons
-/// at the bottom, and one Undo takes them all out; read in place it stays one layer and says what it
-/// leaves out (#4837).
+/// Writes one feature whose geometry collection contains a point and a polygon.
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn a_collection_of_several_types_adds_a_layer_for_each() {
-    use rustgis_data::loss::LossCode;
+fn write_mixed_collection_gpkg(path: &std::path::Path) {
     use rustgis_data::{Coord, Dataset, Geometry, GeometryType, wkb};
-    let path = std::path::PathBuf::from(temp_path(&format!("collection_types_{}.gpkg", std::process::id())));
-    // Removed however the test ends.
-    struct Remove(std::path::PathBuf);
-    impl Drop for Remove {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-    let _remove = Remove(path.clone());
-    // One left by a run that was stopped.
-    let _ = std::fs::remove_file(&path);
     let c = Coord::new;
     let point = Geometry::Point(c(1.0, 2.0));
     let polygon = Geometry::Polygon(vec![vec![vec![c(3.0, 3.0), c(4.0, 3.0), c(4.0, 4.0), c(3.0, 3.0)]]]);
     let mut ds = Dataset::new("c", GeometryType::Point, Vec::new());
     ds.push(Some(point.clone()), Vec::new());
-    rustgis_data::source::gpkg::write(&ds, &path).unwrap();
+    rustgis_data::source::gpkg::write(&ds, path).unwrap();
     {
-        let db = rusqlite::Connection::open(&path).unwrap();
+        let db = rusqlite::Connection::open(path).unwrap();
         // The file's spatial index triggers call functions this connection lacks.
         let sql = "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'c'";
         let triggers: Vec<String> = db.prepare(sql).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
@@ -35044,6 +35108,29 @@ fn a_collection_of_several_types_adds_a_layer_for_each() {
         db.execute("UPDATE c SET geom = ?1", [blob]).unwrap();
         db.execute("UPDATE gpkg_geometry_columns SET geometry_type_name = 'GEOMETRYCOLLECTION'", []).unwrap();
     }
+}
+
+/// Adding a GeoPackage whose feature mixes geometry types gives a layer for each type, the polygons
+/// at the bottom, and one Undo takes them all out; read in place it stays one layer and says what it
+/// leaves out (#4837).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_collection_of_several_types_adds_a_layer_for_each() {
+    use rustgis_data::loss::LossCode;
+    use rustgis_data::{Coord, Dataset, Geometry, GeometryType, wkb};
+    let c = Coord::new;
+    let path = std::path::PathBuf::from(temp_path(&format!("collection_types_{}.gpkg", std::process::id())));
+    // Removed however the test ends.
+    struct Remove(std::path::PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _remove = Remove(path.clone());
+    // One left by a run that was stopped.
+    let _ = std::fs::remove_file(&path);
+    write_mixed_collection_gpkg(&path);
     let lost = |s: &Session| s.notices.iter().filter(|n| n.loss() == Some(LossCode::DroppedGeometry)).count();
     let path = path.display().to_string();
     for (name, base) in [(None, "c"), (Some("Sites"), "Sites")] {
@@ -47023,7 +47110,7 @@ fn a_parquet_table_reads_only_the_fields_named() {
     }
     assert_eq!(s.project.tables.len(), 1, "nothing more was added");
     // A download: a Parquet table reads the columns named, a CSV file refuses them.
-    s.downloaded.push((7, std::fs::read(&path).unwrap()));
+    s.downloaded.push((7, std::fs::read(&path).unwrap().into()));
     let r = s.run("layer.addDownload", &json!({"id": 7, "url": "https://example.com/INFLUD26.parquet", "fields": ["name", "CO_MUN_RES"]}));
     kept(&s, &r.unwrap());
     s.downloaded.push((
@@ -47031,7 +47118,8 @@ fn a_parquet_table_reads_only_the_fields_named() {
         b"a,b
 1,2
 "
-        .to_vec(),
+        .to_vec()
+        .into(),
     ));
     let e = s.run("layer.addDownload", &json!({"id": 8, "url": "https://example.com/t.csv", "fields": ["a"]})).unwrap_err();
     assert!(e.contains("\"fields\" reads chosen columns of a Parquet file with no geometry column only"), "{e}");

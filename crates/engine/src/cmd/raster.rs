@@ -1389,7 +1389,8 @@ pub(crate) fn pdf_page(path: &str, p: &Value) -> Result<Option<String>, String> 
 }
 
 /// Whether a whole file downloaded from `url` is read off the frame before it is added
-/// (`layer.addDownload` with `p`): a PDF page, GRIB raster, ASCII grid, Parquet file or point cloud.
+/// (`layer.addDownload` with `p`): a PDF page, GRIB raster, ASCII grid, Parquet, FlatGeobuf,
+/// GeoPackage or point cloud.
 /// Returns its file name, page, whether it is placed by its coordinates, and whether to read
 /// a PDF page as its layers (#3442).
 /// `None` for anything else, or a page that can't be read here, which `layer.addDownload` reads
@@ -1415,39 +1416,65 @@ pub fn download_page(url: &str, p: &Value, bytes: &[u8]) -> Option<(String, Opti
     Some((name, page, !scan, layers))
 }
 
-/// A downloaded file read off the frame ([`read_download_shared_page`]): a page as one picture
-/// (or a GRIB file's field), or a PDF page's layers (#3442); or a Parquet file's rows
-/// ([`read_download_rows`], #3539), `None` for a GeoParquet read in place.
+/// A downloaded file opened and, when copied, read off the frame.
 pub enum DownloadRead {
     Page(Raster),
     /// A GrADS descriptor's grid with the GeoTIFF written of it, both made off the frame, so the
     /// frame only adds them ([`add_grads_pack`]).
     Written(Raster, Vec<u8>),
     Layers(raster::PdfLayers),
-    Rows(Option<Box<rustgis_data::Result<(rustgis_data::Dataset, rustgis_data::ReadReport)>>>),
     #[cfg(not(target_arch = "wasm32"))]
-    Cloud(Box<super::layer::OpenedRead>),
+    Rows(Box<super::layer::OpenedRead>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Gpkg(Box<super::layer::GpkgBytesRead>),
 }
 
-/// Whether a download named `name` is read off the frame by [`read_download_rows`] rather than
-/// [`read_download_shared_page`]: a Parquet file or point cloud.
-pub fn reads_rows(name: &str) -> bool {
-    super::layer::is_parquet_name(name) || rustgis_data::lidar::is_lidar_name(name)
-}
-
-/// Reads a downloaded Parquet file or point cloud off the frame, as `layer.addDownload` would.
-/// Keeps the prepared point cloud so landing the download does not decode it again. Parquet
-/// keeps only any materialized rows, and landing reopens its footer from the bytes (#3539).
+/// Options used by download admission and by the worker to decode a whole file. The resolved
+/// file name identifies its format, while the layer title and zoom are applied when it lands.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn read_download_rows(name: &str, bytes: std::sync::Arc<Vec<u8>>, p: &Value) -> Result<DownloadRead, String> {
-    let fields = super::layer::chosen_fields(p)?;
-    if rustgis_data::lidar::is_lidar_name(name) {
-        return open_cloud(name, bytes, super::layer::parse_lidar_crs(p)?, b(p, "stream"))
-            .map(|opened| DownloadRead::Cloud(Box::new(opened)))
-            .map_err(|e| format!("{name}: {e}"));
+const DOWNLOAD_READ_OPTIONS: &[&str] =
+    &["as", "layer", "pdfLayers", "fields", "columns", "stream", "crs", "service", "coverage", "geolibreProject", "geolibreLayer"];
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PreparedDownload {
+    name: String,
+    options: serde_json::Map<String, Value>,
+    read: DownloadRead,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PreparedDownload {
+    pub(crate) fn new(name: String, p: &Value, read: DownloadRead) -> Self {
+        let options = DOWNLOAD_READ_OPTIONS.iter().filter_map(|&key| p.get(key).map(|value| (key.to_string(), value.clone()))).collect();
+        Self { name, options, read }
     }
-    let (_, whole) = super::layer::open_read(name, bytes, fields.as_deref(), p).map_err(|e| format!("{name}: {e}"))?;
-    Ok(DownloadRead::Rows(whole.map(Box::new)))
+
+    /// Use the prepared data only for the file name and read options it was opened with.
+    pub(super) fn for_request(self, name: &str, p: &Value) -> Option<DownloadRead> {
+        (self.name == name && DOWNLOAD_READ_OPTIONS.iter().all(|&key| self.options.get(key) == p.get(key))).then_some(self.read)
+    }
+}
+
+/// Whether a downloaded source is opened by [`read_download_rows`], including its rows if copied.
+pub fn reads_rows(name: &str) -> bool {
+    super::layer::is_opened_ahead(name) || raster::is_gpkg_name(name) || rustgis_data::lidar::is_lidar_name(name)
+}
+
+/// Opens a downloaded vector source off the frame as `layer.addDownload` would, keeping the
+/// source and any copied rows. GeoPackages also keep their requested raster reads.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_download_rows(name: &str, bytes: Arc<Vec<u8>>, p: &Value) -> Result<DownloadRead, String> {
+    bytes_source_options(p, name)?;
+    let fields = super::layer::chosen_fields(p)?;
+    if raster::is_gpkg_name(name) {
+        return super::layer::read_gpkg_bytes(name, &bytes, p, true).map(|read| DownloadRead::Gpkg(Box::new(read)));
+    }
+    let opened = if rustgis_data::lidar::is_lidar_name(name) {
+        open_cloud(name, bytes, super::layer::parse_lidar_crs(p)?, b(p, "stream"))
+    } else {
+        super::layer::open_read(name, bytes, fields.as_deref(), p)
+    };
+    opened.map(|read| DownloadRead::Rows(Box::new(read))).map_err(|e| e.with_context(name))
 }
 
 /// Draws a downloaded PDF's page (as its PDF layers when `layers`), or reads a downloaded GRIB
@@ -1494,10 +1521,16 @@ fn written_grads(name: &str, r: Raster) -> Result<(Raster, Vec<u8>), String> {
 /// the app read it and wrote its GeoTIFF off the frame), named `name`. It is kept in the project
 /// as a GeoTIFF written of the cells: the descriptor and its data file aren't kept, and an older
 /// release reads it as any GeoTIFF. Where the app didn't read it off the frame, the read and the
-/// write run here: the pack is let go once the grid is read, before the file is written. Where it
-/// did, the app's own copies of the pack (the download's, the session's) are held until the layer
-/// is added. The write doesn't look at Cancel.
-fn add_grads_pack(s: &mut Session, p: &Value, name: &str, pack: Vec<u8>, zoom: Option<bool>, drawn: Option<DownloadRead>) -> CmdResult {
+/// write run here: the pack is let go once the grid is read, before the file is written. A pack
+/// already read on the worker is let go on landing. The write doesn't look at Cancel.
+fn add_grads_pack(
+    s: &mut Session,
+    p: &Value,
+    name: &str,
+    pack: Arc<Vec<u8>>,
+    zoom: Option<bool>,
+    drawn: Option<DownloadRead>,
+) -> CmdResult {
     let (mut r, tiff) = match drawn {
         Some(DownloadRead::Written(r, tiff)) => {
             drop(pack);
@@ -2252,24 +2285,29 @@ pub(crate) fn add_zip_member(
     add_raster_after(s, &title, RasterLayer::from_shared(raster, member.file_name, member.bytes).with_scaled(scaled), zoom)
 }
 
+/// Validates the options that affect a byte-backed feature source before opening it.
+fn bytes_source_options(p: &Value, name: &str) -> Result<(), String> {
+    if super::layer::fields_given(p).is_some() && !super::layer::is_parquet_name(name) {
+        return Err(format!("{name}: {}", super::layer::ONLY_PARQUET_TABLES));
+    }
+    super::layer::columns_heard(p, name).map_err(|e| format!("{name}: {e}"))
+}
+
 /// Like [`add_named_bytes`], also accepts a PDF page drawn off the frame, a WCS coverage's
 /// requested CRS for an answer that doesn't say it, and an explicit dBASE encoding.
 pub(crate) fn add_named_bytes_read(
     s: &mut Session,
     p: &Value,
     name: String,
-    bytes: Vec<u8>,
+    bytes: impl Into<Arc<Vec<u8>>>,
     zoom: Option<bool>,
     ByteRead { drawn, asked, encoding, fetched }: ByteRead<'_>,
 ) -> CmdResult {
+    let bytes = bytes.into();
     if !super::layer::takes_dbf_encoding(&name) {
         super::layer::dbf_encoding_ignored(s, encoding);
     }
-    // A downloaded file of another kind would be read whole, its "fields" unheard (#3539).
-    if super::layer::fields_given(p).is_some() && !super::layer::is_parquet_name(&name) {
-        return Err(format!("{name}: {}", super::layer::ONLY_PARQUET_TABLES));
-    }
-    super::layer::columns_heard(p, &name).map_err(|e| format!("{name}: {e}"))?;
+    bytes_source_options(p, &name)?;
     // A geotagged photo (an upload, a drop): a point in the photo layer, so several uploads
     // gather in one.
     let scan = wants_scan(p, &name)?;
@@ -2297,13 +2335,12 @@ pub(crate) fn add_named_bytes_read(
     // JPEG 2000 (an upload or a download): through GDAL, on the desktop.
     if raster::is_jpeg2000_name(&name) {
         #[cfg(not(target_arch = "wasm32"))]
-        return add_jpeg2000_bytes(s, p, &name, bytes, zoom);
+        return add_jpeg2000_bytes(s, p, &name, Arc::unwrap_or_clone(bytes), zoom);
         #[cfg(target_arch = "wasm32")]
         return Err(JPEG2000_WEB_LIMITATION.into());
     }
     if raster::is_raster_name(&name) {
         let crs = given_crs(p, &name, scan)?;
-        let bytes = std::sync::Arc::new(bytes);
         // A PDF's page, kept so the project reads the same page from its copy again.
         let page = pdf_page(&name, p)?;
         // A PDF with layers: a group of them (#3442), read again from this copy.
@@ -2319,8 +2356,8 @@ pub(crate) fn add_named_bytes_read(
             }
             Some(DownloadRead::Page(r)) => Some(r),
             #[cfg(not(target_arch = "wasm32"))]
-            Some(DownloadRead::Cloud(_)) => None,
-            Some(DownloadRead::Rows(_) | DownloadRead::Written(..)) | None => None,
+            Some(DownloadRead::Rows(_) | DownloadRead::Gpkg(_)) => None,
+            Some(DownloadRead::Written(..)) | None => None,
         };
         let mut r = match drawn {
             Some(r) => r,
@@ -2370,18 +2407,16 @@ pub(crate) fn add_named_bytes_read(
         return super::layer::add_layers(s, p, &name, &bytes, zoom, false, encoding);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(DownloadRead::Cloud(opened)) = drawn {
-        let (source, whole) = *opened;
-        return super::layer::add_source_read(s, p, super::layer::Origin::Bytes(&name, Arc::new(bytes)), Some(source), whole, zoom);
+    match drawn {
+        Some(DownloadRead::Rows(opened)) => {
+            let (source, whole) = *opened;
+            return super::layer::add_source_read(s, p, super::layer::Origin::Bytes(&name, bytes), Some(source), whole, zoom);
+        }
+        Some(DownloadRead::Gpkg(read)) => return super::layer::add_gpkg_bytes_read(s, p, &name, bytes, *read, zoom),
+        _ => {}
     }
-    // A downloaded Parquet file read off the frame (#3539): added with its rows.
-    if let Some(DownloadRead::Rows(whole)) = drawn {
-        let whole = whole.map(|w| *w);
-        return super::layer::add_source_read(s, p, super::layer::Origin::Bytes(&name, std::sync::Arc::new(bytes)), None, whole, zoom);
-    }
-    // GeoParquet and FlatGeobuf uploads (binary vector files).
     if rustgis_data::source::is_source_name(&name) {
-        return super::layer::add_source(s, p, super::layer::Origin::Bytes(&name, std::sync::Arc::new(bytes)), zoom);
+        return super::layer::add_source(s, p, super::layer::Origin::Bytes(&name, bytes), zoom);
     }
     // A standalone dBASE table is binary too, and uses the usual non-spatial table path.
     if name.to_ascii_lowercase().ends_with(".dbf") {
@@ -2395,7 +2430,7 @@ pub(crate) fn add_named_bytes_read(
         let read = super::layer::read_delimited_bytes(p, &name, &bytes)?;
         return super::layer::add_read(s, p, read, zoom);
     }
-    let text = String::from_utf8(bytes).map_err(|_| format!("{name} is not a text file"))?;
+    let text = String::from_utf8(Arc::unwrap_or_clone(bytes)).map_err(|_| format!("{name} is not a text file"))?;
     // The delimited-text and naming parameters carry over (not the data, already decoded).
     let mut q = json!({"fileName": name, "text": text});
     for k in ["name", "x", "y", "wkt", "crs", "delimiter", "layer", "paperSpace", "blocks"] {

@@ -182,7 +182,7 @@ fn the_apps_download_of_a_grads_address_is_added_from_its_bytes() {
     // The GeoTIFF the project keeps is written there too, so the frame only adds it.
     assert!(matches!(page, crate::cmd::raster::DownloadRead::Written(..)));
     let id = s.download_started();
-    assert!(s.download_landed_page(id, pack.clone(), page));
+    assert!(s.download_landed_page(id, pack.clone(), name, &p, page));
     let r = s.run("layer.addDownload", &json!({"id": id, "url": url})).unwrap();
     check(&s, &r);
     // Bytes that end as such a pair are one only for a `.ctl` address: another address's aren't read off the frame as one.

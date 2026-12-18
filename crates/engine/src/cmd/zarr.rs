@@ -524,7 +524,7 @@ pub(crate) fn add(s: &mut Session, p: &Value) -> CmdResult {
         let mut r = raster::read_bytes("zarr.tif", &tif).map_err(|e| e.to_string())?;
         r.source = Some(root.clone());
         let name = ps(p, "name").map(str::to_string).unwrap_or_else(|| layer_name(&root, &sel, &[]));
-        let mut layer = RasterLayer::from_bytes(r, format!("{}.tif", store_name(&root)), tif);
+        let mut layer = RasterLayer::from_shared(r, format!("{}.tif", store_name(&root)), tif);
         // The layer is its GeoTIFF's bytes (`from_bytes`: no path), so it's never read again from
         // the store and `subdataset` only names it: a slice by its variable and steps, a summary
         // (said by the app that worked it out) by nothing, so it isn't taken for a slice.

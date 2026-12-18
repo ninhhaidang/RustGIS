@@ -549,8 +549,8 @@ fn non_user_scopes_cannot_consume_internal_ran_handoffs() {
     let geojson = br##"{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[0,0]},"properties":{"color":"#ff0000"}}]}"##.to_vec();
     let emb_id = 9101u64;
     let zarr_id = 9102u64;
-    s.downloaded.push((emb_id, geojson));
-    s.downloaded.push((zarr_id, vec![1, 2, 3, 4]));
+    s.downloaded.push((emb_id, geojson.into()));
+    s.downloaded.push((zarr_id, vec![1, 2, 3, 4].into()));
     let trend_id = crate::cmd::cube::land(&mut s, Vec::new(), 4);
     let sql_id = 9103u64;
     let sql_out = rustgis_data::source::duckdb::Output::default();
