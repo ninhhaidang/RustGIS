@@ -256,16 +256,51 @@ fn horizontal_text(text: &str) -> &str {
     parse_to(text).ok().and_then(|(_, end)| text.get(..end)).unwrap_or(text)
 }
 
-/// What a reader says of a vertical system after the system in `text` ([`parse_to`]), which
-/// isn't kept: a `dropped.vertical-crs` loss naming it. `None` when there is none.
-pub fn vertical_note(text: &str) -> Option<Note> {
+/// A vertical system after the system in `text` ([`parse_to`]), which only a reader that says it
+/// takes ([`read_wkt_noted`]).
+fn trailing_vertical(text: &str) -> Option<Node> {
     let text = text.trim_start_matches('\u{feff}').trim();
     let (_, end) = parse_to(text).ok()?;
     let rest = text.get(end..)?.trim_start().strip_prefix(',')?;
-    let vertical = parse(rest).ok()?;
+    parse(rest).ok()
+}
+
+/// The keywords of a vertical system, WKT1's and WKT2's.
+const VERTICAL: [&str; 4] = ["VERT_CS", "VERTCS", "VERTCRS", "VERTICALCRS"];
+
+/// The vertical part of a compound system (`COMPD_CS`, WKT2's `COMPOUNDCRS`), which is read as
+/// its horizontal part ([`wkt1`]): a child that is a vertical system, or a bound system around one.
+/// The compound system may itself be a bound system's source, as either part may be, through at
+/// least as many bound systems as [`wkt1`] reads; a loop, no recursion.
+fn compound_vertical(root: &Node) -> Option<&Node> {
+    /// `n` with the bound systems around it taken off, by their first source, `WKT1_DEPTH + 1` at most.
+    fn unbound(mut n: &Node) -> &Node {
+        for _ in 0..=WKT1_DEPTH {
+            match n.name.eq_ignore_ascii_case("BOUNDCRS").then(|| n.child("SOURCECRS").and_then(|s| s.nodes().next())).flatten() {
+                Some(source) => n = source,
+                None => break,
+            }
+        }
+        n
+    }
+    let is = |n: &Node, names: &[&str]| names.iter().any(|k| n.name.eq_ignore_ascii_case(k));
+    let root = Some(unbound(root)).filter(|n| is(n, &["COMPD_CS", "COMPOUNDCRS"]))?;
+    root.nodes().map(unbound).find(|c| is(c, &VERTICAL))
+}
+
+/// What a reader says of the vertical system in `text`, which isn't kept: a `dropped.vertical-crs`
+/// loss naming it. The system is one after the text's own ([`parse_to`]), or the vertical part of a
+/// compound system ([`compound_vertical`]), whichever system is kept: the heights' vertical system
+/// is recorded only in a layer's coordinate system block (#4753), which no reader writes yet.
+/// `None` when there is none.
+pub fn vertical_note(text: &str) -> Option<Note> {
+    let title = match trailing_vertical(text) {
+        Some(vertical) => vertical.title().to_string(),
+        None => compound_vertical(&parse(text.trim_start_matches('\u{feff}').trim()).ok()?)?.title().to_string(),
+    };
     Some(Note::loss(
         LossCode::DroppedVerticalCrs,
-        format!("its vertical system for heights ('{}') isn't kept; heights are read as they are", clip(vertical.title())),
+        format!("its vertical system for heights ('{}') isn't kept; heights are read as they are", clip(&title)),
     ))
 }
 
@@ -306,7 +341,7 @@ pub fn read_wkt(text: &str) -> Result<(Crs, Option<Note>), String> {
     // A vertical system after the text's own is refused here, as any text after it: only a
     // reader that says it, with its own loss code, takes it ([`read_wkt_noted`]).
     // Before the system is read, which keeps a custom one for the rest of the run.
-    if vertical_note(text).is_some() {
+    if trailing_vertical(text).is_some() {
         return Err(TEXT_FOLLOWS.into());
     }
     // As the parser reads it: without a byte order mark (a `.prj` saved on Windows) or the space
@@ -319,15 +354,15 @@ pub fn read_wkt(text: &str) -> Result<(Crs, Option<Note>), String> {
 }
 
 /// [`read_wkt`] for a reader that passes its notes on, which also takes a vertical system after the
-/// text's own ([`parse_to`]) and says it isn't kept, in a note of its own ([`vertical_note`]) so it
-/// keeps its loss code beside another. Not after another body's system, which is refused.
+/// text's own ([`parse_to`]). A vertical system that isn't kept, that one or a compound system's,
+/// is said in a note of its own ([`vertical_note`]) so it keeps its loss code beside another.
+/// A vertical system after another body's system is refused.
 pub fn read_wkt_noted(text: &str) -> Result<(Crs, Vec<Note>), String> {
-    let vertical = vertical_note(text);
-    if vertical.is_some() && planetary_datum(text).is_some() {
+    if trailing_vertical(text).is_some() && planetary_datum(text).is_some() {
         return Err(TEXT_FOLLOWS.into());
     }
     let (crs, note) = read_wkt(horizontal_text(text))?;
-    Ok((crs, note.into_iter().chain(vertical).collect()))
+    Ok((crs, note.into_iter().chain(vertical_note(text)).collect()))
 }
 
 /// What reading text with more after its coordinate system says.
@@ -405,8 +440,8 @@ fn engineering(root: &Node) -> Result<(Crs, Option<Note>), String> {
 /// The code stands in for the text's own `AUTHORITY`, and the same rule applies ([`read_root`]).
 /// EPSG's codes are the Earth's, so another body's system is read from its text whatever the code.
 ///
-/// A vertical system after the text's own isn't said here, whichever system is used: the caller
-/// says it with [`vertical_note`], so it keeps its own loss code. After another body's system it is
+/// A vertical system after the text's own, or a compound system's, isn't said here, whichever
+/// system is used: the caller says it with [`vertical_note`], so it keeps its own loss code. After another body's system it is
 /// refused, as by [`read_wkt_noted`].
 pub fn read_wkt_over_code(text: &str, code: u32) -> Option<Result<(Crs, Option<Note>), String>> {
     let whole = text.trim_start_matches('\u{feff}').trim();
@@ -972,10 +1007,13 @@ pub fn planetary_datum(text: &str) -> Option<String> {
     find(&parse(text).ok()?, 0)
 }
 
+/// How deeply [`wkt1`] reads systems inside systems (compound and bound ones).
+const WKT1_DEPTH: usize = 4;
+
 /// The WKT1 form of a coordinate system: WKT1 as it is, WKT2 rewritten. A compound system (a
 /// horizontal one with heights) gives its horizontal part.
 fn wkt1(n: Node, depth: usize) -> Result<Node, String> {
-    if depth > 4 {
+    if depth > WKT1_DEPTH {
         return Err("the coordinate system is nested too deeply".into());
     }
     match n.name.to_ascii_uppercase().as_str() {
@@ -5872,6 +5910,60 @@ pub(crate) mod tests {
         ] {
             assert_eq!(read_wkt_noted(&bad).unwrap_err(), TEXT_FOLLOWS, "{bad}");
         }
+    }
+
+    /// A compound system (`COMPD_CS`, WKT2's `COMPOUNDCRS`) is read as its horizontal part, and a
+    /// reader that passes its notes on says its vertical part isn't kept (#4859), as for a vertical
+    /// system after the text's own.
+    #[test]
+    fn a_compound_systems_vertical_part_is_said_to_be_dropped() {
+        let said = |name: &str| {
+            Note::loss(
+                LossCode::DroppedVerticalCrs,
+                format!("its vertical system for heights ('{name}') isn't kept; heights are read as they are"),
+            )
+        };
+        let utm = to_wkt(Crs::Epsg(32631)).unwrap();
+        let vert_cs = r#"VERT_CS["NAVD88 height",VERT_DATUM["North American Vertical Datum 1988",2005],UNIT["metre",1],AXIS["Up",UP]]"#;
+        let wkt1 = format!(r#"COMPD_CS["UTM 31N + NAVD88 height",{utm},{vert_cs}]"#);
+        let rows = corpus();
+        let utm2 = rows.iter().find(|r| r.0 == "EPSG:32631").map(|r| r.2).unwrap();
+        let vertcrs = r#"VERTCRS["EGM2008 height",VDATUM["EGM2008 geoid"],CS[vertical,1],AXIS["gravity-related height (H)",up,LENGTHUNIT["metre",1]]]"#;
+        let wkt2 = format!(r#"COMPOUNDCRS["UTM 31N + EGM2008 height",{utm2},{vertcrs}]"#);
+        for (text, name) in [(wkt1.as_str(), "NAVD88 height"), (wkt2.as_str(), "EGM2008 height")] {
+            // Read as before by a reader that keeps only the system.
+            assert_eq!(read_wkt(text), Ok((Crs::Epsg(32631), None)), "{text}");
+            assert_eq!(vertical_note(text), Some(said(name)), "{text}");
+            assert_eq!(read_wkt_noted(text), Ok((Crs::Epsg(32631), vec![said(name)])), "{text}");
+        }
+        // A vertical part in a bound system, or a compound system as a bound system's source.
+        let bound_vertical = format!(r#"COMPOUNDCRS["c",{utm2},BOUNDCRS[SOURCECRS[{vertcrs}],TARGETCRS[{WGS84_WKT2}]]]"#);
+        assert_eq!(vertical_note(&bound_vertical), Some(said("EGM2008 height")));
+        let bound_compound = format!(r#"BOUNDCRS[SOURCECRS[{wkt2}],TARGETCRS[{WGS84_WKT2}]]"#);
+        assert_eq!(vertical_note(&bound_compound), Some(said("EGM2008 height")));
+        // Through as many bound systems as are read: two around the compound system, and the read
+        // says it as the bare one does.
+        let twice = format!(r#"BOUNDCRS[SOURCECRS[{bound_compound}],TARGETCRS[{WGS84_WKT2}]]"#);
+        assert_eq!(vertical_note(&twice), Some(said("EGM2008 height")));
+        let (crs, notes) = read_wkt_noted(&twice).unwrap();
+        assert!(notes.iter().any(|n| n.loss == Some(LossCode::DroppedVerticalCrs)), "{crs:?} {notes:?}");
+        // Without a vertical part, nothing is said.
+        for plain in [utm.as_str(), utm2, &format!(r#"COMPOUNDCRS["no heights",{utm2}]"#), GEOG_4326] {
+            assert_eq!(vertical_note(plain), None, "{plain}");
+            assert!(read_wkt_noted(plain).is_ok_and(|(_, notes)| notes.is_empty()), "{plain}");
+        }
+        // A custom system says it too: its kept WKT names the heights, but they aren't recorded
+        // (#4753), as beside a compound code.
+        let unshifted = r#"GEOGCS["g",DATUM["Unheard_Of",SPHEROID["Clarke 1880",6378249.145,293.465]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]"#;
+        let custom = format!(r#"COMPD_CS["g + NAVD88 height",{unshifted},{vert_cs}]"#);
+        let (crs, notes) = read_wkt_noted(&custom).unwrap();
+        assert!(crs.custom_def().is_some(), "{crs:?}");
+        let losses: Vec<_> = notes.iter().map(|n| n.loss).collect();
+        assert_eq!(losses, vec![Some(LossCode::ApproximatedDatum), Some(LossCode::DroppedVerticalCrs)], "{notes:?}");
+        // Another body's compound system says it too, beside its own note.
+        let mars = r#"GEOGCS["Mars_2015_Ocentric",DATUM["D_Mars_2015",SPHEROID["Mars_2015",3396190.0,0]],PRIMEM["Reference_Meridian",0.0],UNIT["Degree",0.0174532925199433]]"#;
+        let (crs, notes) = read_wkt_noted(&format!(r#"COMPD_CS["m",{mars},{vert_cs}]"#)).unwrap();
+        assert!(crs.is_planetary() && notes.iter().any(|n| n.loss == Some(LossCode::DroppedVerticalCrs)), "{notes:?}");
     }
 
     #[test]

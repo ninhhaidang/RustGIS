@@ -329,3 +329,25 @@ fn a_strict_run_stops_at_a_legend_that_cuts_a_shadow_off() {
     let (code, err, wrote) = run(2.0, &["--strict"]);
     assert_eq!((code, wrote), (Some(0), true), "a shadow within its row: {err}");
 }
+
+/// A GeoPackage RustGIS writes in a compound system it writes as a `COMPD_CS` (EPSG:7400) reopens
+/// with `dropped.vertical-crs` (#4859), so a strict run stops on it: its heights' vertical system is
+/// named but not kept. The same layer written in a system without heights reopens clean.
+#[test]
+fn a_strict_run_stops_on_a_compound_system_rustgis_wrote() {
+    let dir = TempDir(std::env::temp_dir().join(format!("rustgis-cli-strict-compound-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let point = serde_json::json!({"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[2.35,48.85]}}]});
+    let add = format!("layer.addDataText={}", serde_json::json!({"fileName":"site.geojson","text":point.to_string()}));
+    for (crs, stops) in [("EPSG:7400", true), ("EPSG:4326", false)] {
+        let path = dir.0.join(format!("site-{}.gpkg", crs.replace(':', "-")));
+        let path = path.to_str().unwrap();
+        let export = format!("share.exportLayer={}", serde_json::json!({"layer":"site","path":path,"crs":crs}));
+        let out = cli(&["--cmd", &add, "--cmd", &export]);
+        assert_eq!(out.status.code(), Some(0), "{crs}: {}", String::from_utf8_lossy(&out.stderr));
+        let out = cli(&["--strict", "--data", path]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(if stops { 3 } else { 0 }), "{crs}: {err}");
+        assert_eq!(err.contains("dropped.vertical-crs"), stops, "{crs}: {err}");
+    }
+}

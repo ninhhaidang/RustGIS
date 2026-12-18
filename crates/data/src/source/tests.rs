@@ -1487,6 +1487,69 @@ fn a_gpkg_definition_with_heights_after_its_system_says_they_are_not_kept() {
     }
 }
 
+/// A compound definition (`COMPD_CS`) in a GeoPackage or a FlatGeobuf header says its heights
+/// aren't kept (#4859), beside a horizontal code, a compound one or none, as a vertical system after
+/// the definition's own does (#4815): they are recorded only in a layer's coordinate system block
+/// (#4753). Without heights, nothing is said.
+#[test]
+fn a_gpkg_compound_definition_says_its_heights_are_not_kept() {
+    let grid = r#"PROJCS["Hong_Kong_1980_Grid",GEOGCS["GCS_Hong_Kong_1980",DATUM["D_Hong_Kong_1980",SPHEROID["International_1924",6378388.0,297.0]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",836694.05],PARAMETER["False_Northing",819069.8],PARAMETER["Central_Meridian",114.1785555555556],PARAMETER["Scale_Factor",1.0],PARAMETER["Latitude_Of_Origin",22.31213333333334],UNIT["Meter",1.0]]"#;
+    let compound = format!(
+        r#"COMPD_CS["Hong Kong 1980 Grid + HKPD height",{grid},VERT_CS["HKPD height",VERT_DATUM["Hong Kong Principal Datum",2005],UNIT["metre",1]]]"#
+    );
+    // A compound code beside its own catalog WKT1, a `COMPD_CS` (EPSG:7410).
+    let compound_code = terrio_crs::SpatialRef::from_epsg(7410).ok().and_then(|sr| sr.to_wkt1_strict()).unwrap();
+    assert!(compound_code.starts_with("COMPD_CS["), "{compound_code}");
+    let p = dir().join("compound_definition.gpkg");
+    for (organization, code, definition, said) in [
+        ("EPSG", 2326, compound.as_str(), 1),
+        ("CUSTOM", 0, compound.as_str(), 1),
+        ("EPSG", 2326, grid, 0),
+        ("EPSG", 7410, compound_code.as_str(), 1),
+    ] {
+        write_custom_srs_gpkg(&p, organization, code, definition);
+        let desktop = open_path(&p, None).unwrap();
+        let browser = gpkg_mem::GpkgMemSource::open_shared(Shared(Arc::new(std::fs::read(&p).unwrap())), None).unwrap();
+        // A FlatGeobuf header with the same code and definition reads them as a GeoPackage does.
+        let fgb_path = dir().join("compound_definition.fgb");
+        let org = (organization == "EPSG").then_some("EPSG");
+        write_header_fgb(&fgb_path, org, i32::try_from(code).unwrap(), Some(definition), Coord::new(836_694.0, 819_070.0));
+        let fgb_desktop = open_path(&fgb_path, None).unwrap();
+        let fgb_browser = open_shared("point.fgb", Arc::new(std::fs::read(&fgb_path).unwrap()), None).unwrap();
+        for src in [desktop.as_ref(), &browser as &dyn FeatureSource, fgb_desktop.as_ref(), fgb_browser.as_ref()] {
+            let notes = &src.info().notes;
+            let dropped: Vec<_> = notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).collect();
+            assert_eq!(dropped.len(), said, "{organization} {code}: {:?}", notes.texts().collect::<Vec<_>>());
+        }
+    }
+}
+
+/// GDAL writes a compound system whose horizontal part is geographic as WKT2 alone, in
+/// `definition_12_063`, with `definition` left `undefined` (#4859): its heights are said not to be
+/// kept there too, beside its EPSG code; without heights, nothing is said.
+#[test]
+fn a_gpkg_wkt2_compound_definition_says_its_heights_are_not_kept() {
+    let wgs84 = r#"GEOGCRS["WGS 84",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563,LENGTHUNIT["metre",1]]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],CS[ellipsoidal,2],AXIS["geodetic latitude (Lat)",north,ORDER[1]],AXIS["geodetic longitude (Lon)",east,ORDER[2]],ANGLEUNIT["degree",0.0174532925199433]]"#;
+    let compound = format!(
+        r#"COMPOUNDCRS["WGS 84 + EGM2008 height",{wgs84},VERTCRS["EGM2008 height",VDATUM["EGM2008 geoid"],CS[vertical,1],AXIS["gravity-related height (H)",up,LENGTHUNIT["metre",1]]],ID["EPSG",9518]]"#
+    );
+    let p = dir().join("wkt2_compound_definition.gpkg");
+    for (code, wkt2, said) in [(9518, compound.as_str(), 1), (4326, wgs84, 0)] {
+        write_wkt2_srs_gpkg(&p, "undefined", Some(wkt2), Coord::new(-149.9, 61.2));
+        let c = rusqlite::Connection::open(&p).unwrap();
+        c.execute("UPDATE gpkg_spatial_ref_sys SET organization = 'EPSG', organization_coordsys_id = ?1", [code]).unwrap();
+        drop(c);
+        let desktop = open_path(&p, None).unwrap();
+        let browser = gpkg_mem::GpkgMemSource::open_shared(Shared(Arc::new(std::fs::read(&p).unwrap())), None).unwrap();
+        for src in [desktop.as_ref(), &browser as &dyn FeatureSource] {
+            let notes = &src.info().notes;
+            let dropped: Vec<_> = notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).collect();
+            assert_eq!(dropped.len(), said, "EPSG:{code}: {:?}", notes.texts().collect::<Vec<_>>());
+            assert!(dropped.iter().all(|n| n.text.contains("'EGM2008 height'")), "{dropped:?}");
+        }
+    }
+}
+
 #[test]
 fn a_gpkg_system_without_an_epsg_code_is_read_from_its_definition() {
     // #1476: a custom row (organization CUSTOM, code 0) with the WKT of Origen-Nacional.

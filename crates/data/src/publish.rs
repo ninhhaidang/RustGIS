@@ -1258,15 +1258,29 @@ mod tests {
         assert!(names.iter().all(|n| !n.starts_with('.') || n == ".parcels.shp.rustgis-lock"), "{names:?}");
     }
 
-    /// A `.prj` with a vertical system after its own (#4785) names the layer's system, so an edit
-    /// keeps the file's `.prj` as it is. One replaced by another system's says what it loses.
+    /// A `.prj` with a vertical system after its own (#4785), or a compound system (#4859), names
+    /// the layer's system, so an edit keeps the file's `.prj` as it is. One replaced by another
+    /// system's says what it loses.
     #[test]
     fn an_edit_keeps_a_prj_with_a_vertical_system_after_its_own() {
+        for compound in [false, true] {
+            an_edit_keeps_a_prj_with_heights(compound);
+        }
+    }
+
+    fn an_edit_keeps_a_prj_with_heights(compound: bool) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("parcels.shp");
         crate::io::write_path_in(&parcels(), &path, Crs::Epsg(32615)).unwrap();
         let mut prj = std::fs::read(path.with_extension("prj")).unwrap();
-        prj.extend_from_slice(br#",VERTCS["NAVD_1988",VDATUM["North_American_Vertical_Datum_1988"],UNIT["Meter",1.0]]"#);
+        if compound {
+            let mut whole = br#"COMPD_CS["UTM 15N + NAVD_1988","#.to_vec();
+            whole.extend_from_slice(&prj);
+            whole.extend_from_slice(br#",VERT_CS["NAVD_1988",VERT_DATUM["North_American_Vertical_Datum_1988",2005],UNIT["Meter",1.0]]]"#);
+            prj = whole;
+        } else {
+            prj.extend_from_slice(br#",VERTCS["NAVD_1988",VDATUM["North_American_Vertical_Datum_1988"],UNIT["Meter",1.0]]"#);
+        }
         std::fs::write(path.with_extension("prj"), &prj).unwrap();
         let (mut ds, sync) = read(&path);
         assert_eq!(ds.crs, Some(Crs::Epsg(32615)));

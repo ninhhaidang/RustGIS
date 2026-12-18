@@ -2130,15 +2130,18 @@ mod tests {
         }
     }
 
-    /// A vertical system after the coordinate system's text (#4785) is said as not kept, whether
-    /// the text or the code beside it places the page; without one, nothing is said.
+    /// A vertical system after the coordinate system's text (#4785), or a compound system's
+    /// (#4859), is said as not kept, whether the text or the code beside it places the page; without
+    /// one, nothing is said.
     #[test]
     fn a_vertical_system_after_the_coordinate_system_is_said() {
         let wgs84 = r#"GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]"#;
         let heights =
             r#",VERTCS["EGM96_Geoid",VDATUM["EGM96_Geoid"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["Meter",1.0]]"#;
         for code in ["", "/EPSG 4326 "] {
-            for (text, said) in [(format!("{wgs84}{heights}"), 1), (wgs84.to_string(), 0)] {
+            let compound =
+                format!(r#"COMPD_CS["WGS 84 + EGM96",{wgs84},VERT_CS["EGM96_Geoid",VERT_DATUM["EGM96_Geoid",2005],UNIT["Meter",1.0]]]"#);
+            for (text, said) in [(format!("{wgs84}{heights}"), 1), (compound, 1), (wgs84.to_string(), 0)] {
                 let r = read_bytes("geo", tiny_pdf("0 0 72 36", &geo(&format!("/Type /GEOGCS {code}/WKT ({text})"))), None, true).unwrap();
                 let dropped = r.lost.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).count();
                 assert!(r.georeferenced && dropped == said, "{code}{text}: {:?}", r.lost);
