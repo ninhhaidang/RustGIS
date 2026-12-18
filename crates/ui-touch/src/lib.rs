@@ -770,6 +770,10 @@ fn toggle_button(ui: &mut Ui, t: &Tokens, icon: &str, hint: &str, on: bool) -> b
     response.clicked()
 }
 
+/// How many replaced openings the Capture form and the Assistant sheet each keep, to say why their
+/// late text isn't kept: an opening further back is said without a cause.
+const MAX_OLDER: usize = 8;
+
 /// What the Capture sheet holds between frames: the layer captured into, what is typed for the
 /// next feature's fields (by field name), and the vertices placed so far of a line or polygon.
 #[derive(Clone, Default)]
@@ -815,6 +819,13 @@ struct Form {
     /// The opening [`Form::entering`] replaced while it was still open: its last text can arrive
     /// after the next field was opened, and still belongs in its own field.
     replaced: Option<Entering>,
+    /// Whether the opening that replaced [`Form::replaced`] was for the same field.
+    replaced_again: bool,
+    /// Openings pushed out of [`Form::replaced`] by a newer one, the last [`MAX_OLDER`] of them,
+    /// each with whether the opening that replaced it was for the same field and whether its late
+    /// text was already reported: their late text is kept out, and the notice names their field
+    /// and why once per opening (#4569).
+    older: Vec<Older>,
     /// Openings retired when a feature was saved: their late text stays out of the next feature,
     /// and a late change that missed the save is said once.
     retired: Vec<Retired>,
@@ -916,6 +927,15 @@ struct Entering {
     field: String,
 }
 
+/// An opening pushed out of [`Form::replaced`]: kept so its late text's notice names its field
+/// and why it wasn't kept, at most once per opening (#4569).
+#[derive(Clone, Debug, PartialEq)]
+struct Older {
+    entering: Entering,
+    again: bool,
+    said: bool,
+}
+
 /// A text-field opening retired when a feature was saved: its late text belongs to the saved
 /// feature and cannot enter the next one, and a change that missed the save is said once.
 #[derive(Clone, Debug, PartialEq)]
@@ -1004,38 +1024,74 @@ impl Form {
                             } else {
                                 i18n::fmt("What was typed for {field} wasn't kept: the field was opened again while it was typed.", &vars)
                             };
+                            Self::keep_older(&mut self.older, old, !elsewhere, true);
                             app.session.notify(said, true);
                         }
                     }
-                    Typed::Closed { .. } => self.replaced = None,
+                    Typed::Closed { .. } => {
+                        // Closed, it is kept with the older openings: text sent after its close is
+                        // said for its field too.
+                        if let Some(gone) = self.replaced.take() {
+                            Self::keep_older(&mut self.older, gone, self.replaced_again, false);
+                        }
+                    }
                 }
                 continue;
             }
-            let Some(open) = self.entering.clone() else { continue };
-            match typed {
-                Typed::Text { id, text } if id == open.id => {
-                    if self.has_field(app, &open) {
-                        self.values.insert(open.field, text);
-                    } else {
-                        self.entering = None;
-                        // What follows it is let go: not said again once another field is opened.
-                        self.late_said = Some(id);
-                        app.session.notify(
-                            i18n::fmt(
-                                "What was typed for {field} wasn't kept: Capture no longer adds to its layer, or the layer no longer has the field.",
-                                &[("field", &open.field)],
-                            ),
-                            true,
-                        );
-                    }
-                }
-                Typed::Closed { id, .. } if id == open.id => self.entering = None,
-                // An opening older than the one it replaced: which field it was is not kept.
-                Typed::Text { id, text } if !text.is_empty() && self.late_said.as_deref() != Some(id.as_str()) => {
-                    app.session.notify(tl!("What was typed wasn't kept: another field was opened while it was typed."), true);
+            // An opening older than the one replaced: its field is named while it is one of the
+            // last kept, as for the opening just replaced, whether a field is open or not (#4569).
+            if let Some(old) =
+                self.older.iter_mut().find(|o| matches!(&typed, Typed::Text { id, .. } | Typed::Closed { id, .. } if *id == o.entering.id))
+            {
+                if let Typed::Text { id, text } = typed
+                    && !text.is_empty()
+                    && !old.said
+                {
+                    old.said = true;
                     self.late_said = Some(id);
+                    let vars = [("field", old.entering.field.as_str())];
+                    let said = if old.again {
+                        i18n::fmt("What was typed for {field} wasn't kept: the field was opened again while it was typed.", &vars)
+                    } else {
+                        i18n::fmt("What was typed for {field} wasn't kept: another field was opened while it was typed.", &vars)
+                    };
+                    app.session.notify(said, true);
                 }
-                _ => {}
+                continue;
+            }
+            if let Some(open) =
+                self.entering.clone().filter(|e| matches!(&typed, Typed::Text { id, .. } | Typed::Closed { id, .. } if *id == e.id))
+            {
+                match typed {
+                    Typed::Text { id, text } => {
+                        if self.has_field(app, &open) {
+                            self.values.insert(open.field, text);
+                        } else {
+                            self.entering = None;
+                            // What follows it is let go: not said again once another field is opened.
+                            self.late_said = Some(id);
+                            app.session.notify(
+                                i18n::fmt(
+                                    "What was typed for {field} wasn't kept: Capture no longer adds to its layer, or the layer no longer has the field.",
+                                    &[("field", &open.field)],
+                                ),
+                                true,
+                            );
+                        }
+                    }
+                    Typed::Closed { .. } => self.entering = None,
+                }
+                continue;
+            }
+            // An opening further back than the ones kept: which field it was isn't known, and
+            // no cause is named, whether another field is open or not (#4569).
+            if let Typed::Text { id, text } = typed
+                && !text.is_empty()
+                && self.late_said.as_deref() != Some(id.as_str())
+            {
+                app.session
+                    .notify(tl!("What was typed wasn't kept: the field was opened again, or another field was, while it was typed."), true);
+                self.late_said = Some(id);
             }
         }
     }
@@ -1047,17 +1103,29 @@ impl Form {
         here.and_then(|t| app.session.map().layer(t.id)).is_some_and(|l| l.dataset.field_index(&opened.field).is_some())
     }
 
+    /// Keeps `entering`, an opening no longer open nor the one just replaced, among the last
+    /// [`MAX_OLDER`], with whether the opening after it was for the same field and whether its
+    /// late text was already reported.
+    fn keep_older(older: &mut Vec<Older>, entering: Entering, again: bool, said: bool) {
+        if older.len() == MAX_OLDER {
+            older.remove(0);
+        }
+        older.push(Older { entering, again, said });
+    }
+
     /// The form after a feature was saved, however the save was answered: nothing of the saved
-    /// feature stays for the next one. The field still open and the one it replaced are retired so
+    /// feature stays for the next one. The field still open and the ones it replaced are retired so
     /// their late text cannot enter the next feature, and a late change that missed the save is
     /// said once.
     fn saved(&mut self) {
-        const MAX_RETIRED: usize = 8;
-        for entry in [self.entering.take(), self.replaced.take()].into_iter().flatten() {
+        const MAX_RETIRED: usize = MAX_OLDER + 2;
+        let older = std::mem::take(&mut self.older).into_iter().map(|o| (o.entering, o.said));
+        let active = [self.entering.take(), self.replaced.take()].into_iter().flatten().map(|e| (e, false));
+        for (entry, said) in older.chain(active) {
             let saved =
                 if self.shown == Some(entry.instance) { self.values.get(&entry.field).cloned().unwrap_or_default() } else { String::new() };
             self.retired.retain(|r| r.id != entry.id);
-            self.retired.push(Retired { id: entry.id, field: entry.field, saved, said: false });
+            self.retired.push(Retired { id: entry.id, field: entry.field, saved, said });
         }
         if self.retired.len() > MAX_RETIRED {
             let drop_count = self.retired.len() - MAX_RETIRED;
@@ -1829,7 +1897,11 @@ fn capture_fields(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, target: &Target
                                     // With no field open, the opening replaced earlier is still the one whose text can come.
                                     let new = Entering { id, instance: target.instance, field: field.name.clone() };
                                     if let Some(old) = state.entering.replace(new) {
-                                        state.replaced = Some(old);
+                                        let again = old.instance == target.instance && old.field == field.name;
+                                        if let Some(gone) = state.replaced.replace(old) {
+                                            Form::keep_older(&mut state.older, gone, state.replaced_again, false);
+                                        }
+                                        state.replaced_again = again;
                                     }
                                 }
                                 Err(e) => app.session.notify(e, true),
@@ -3750,7 +3822,7 @@ mod tests {
         assert_eq!(form(&ctx).values.get("note").map(String::as_str), Some("Lantern"));
         let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
         assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].starts_with("What was typed wasn't kept: another field was opened"), "{said:?}");
+        assert!(said[0].starts_with("What was typed for note wasn't kept: another field was opened"), "{said:?}");
         // Note replaced by memo, memo closed, then size opened: note's late text still fills note.
         let replaced = form(&ctx).entering.map(|e| e.id).unwrap();
         tap(&mut app, "memo");
@@ -3773,6 +3845,99 @@ mod tests {
         let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].starts_with("What was typed for note wasn't kept: the field was opened again"), "{said:?}");
+        // Note opened three times in a row: the first opening, older than the one replaced, is
+        // said as the field opened again, not as another field (#4569).
+        let kept = form(&ctx).values.get("note").cloned();
+        tap(&mut app, "note");
+        let thrice = form(&ctx).entering.map(|e| e.id).unwrap();
+        tap(&mut app, "note");
+        tap(&mut app, "note");
+        let mark = app.session.notice_mark();
+        app.typed.push(Typed::Text { id: thrice.clone(), text: "Lampost".into() });
+        app.typed.push(Typed::Text { id: thrice, text: "Lamppost".into() });
+        draw(&mut app);
+        assert_eq!(form(&ctx).values.get("note").cloned(), kept);
+        let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert_eq!(
+            said,
+            ["What was typed for note wasn't kept: the field was opened again while it was typed."],
+            "said once, for its field"
+        );
+        // Note opened twice, the second closed, then the first: with no field open, the first's
+        // late text is still said, for its field, as opened again (not as another field).
+        tap(&mut app, "note");
+        let one = form(&ctx).entering.map(|e| e.id).unwrap();
+        tap(&mut app, "note");
+        let two = form(&ctx).entering.map(|e| e.id).unwrap();
+        app.typed.push(Typed::Closed { id: two, failed: None });
+        app.typed.push(Typed::Closed { id: one.clone(), failed: None });
+        draw(&mut app);
+        assert!(form(&ctx).entering.is_none());
+        let mark = app.session.notice_mark();
+        app.typed.push(Typed::Text { id: one, text: "Lamp post".into() });
+        draw(&mut app);
+        assert_eq!(form(&ctx).values.get("note").cloned(), kept);
+        let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert_eq!(said, ["What was typed for note wasn't kept: the field was opened again while it was typed."]);
+        // Interleaved late text for two retained older openings with no field open reports each
+        // at most once, without falling through to the generic notice.
+        tap(&mut app, "note");
+        let a = form(&ctx).entering.map(|e| e.id).unwrap();
+        tap(&mut app, "memo");
+        let b = form(&ctx).entering.map(|e| e.id).unwrap();
+        tap(&mut app, "size");
+        let c = form(&ctx).entering.map(|e| e.id).unwrap();
+        app.typed.push(Typed::Closed { id: c, failed: None });
+        app.typed.push(Typed::Closed { id: b.clone(), failed: None });
+        draw(&mut app);
+        assert!(form(&ctx).entering.is_none());
+        let mark = app.session.notice_mark();
+        app.typed.push(Typed::Text { id: a.clone(), text: "A1".into() });
+        app.typed.push(Typed::Text { id: b.clone(), text: "B1".into() });
+        app.typed.push(Typed::Text { id: a, text: "A2".into() });
+        draw(&mut app);
+        let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert_eq!(
+            said,
+            [
+                "What was typed for note wasn't kept: another field was opened while it was typed.",
+                "What was typed for memo wasn't kept: another field was opened while it was typed.",
+            ],
+            "each retained opening reported once"
+        );
+        // An opening pushed out beyond MAX_OLDER still gets the neutral notice with no field open.
+        let mut pushed = Vec::new();
+        for _ in 0..=MAX_OLDER + 2 {
+            tap(&mut app, "note");
+            pushed.push(form(&ctx).entering.map(|e| e.id).unwrap());
+        }
+        let last = pushed.last().unwrap().clone();
+        app.typed.push(Typed::Closed { id: last, failed: None });
+        draw(&mut app);
+        assert!(form(&ctx).entering.is_none());
+        let mark = app.session.notice_mark();
+        app.typed.push(Typed::Text { id: pushed[0].clone(), text: "Evicted".into() });
+        app.typed.push(Typed::Text { id: pushed[0].clone(), text: "Evicted again".into() });
+        draw(&mut app);
+        let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert_eq!(said, ["What was typed wasn't kept: the field was opened again, or another field was, while it was typed."]);
+        // Saving with MAX_OLDER older openings plus replaced and entering keeps all 10 retired.
+        let mut batch = Vec::new();
+        for _ in 0..MAX_OLDER + 2 {
+            tap(&mut app, "memo");
+            batch.push(form(&ctx).entering.map(|e| e.id).unwrap());
+        }
+        let mut state = form(&ctx);
+        assert_eq!(state.older.len(), MAX_OLDER);
+        assert!(state.replaced.is_some() && state.entering.is_some());
+        state.saved();
+        assert_eq!(state.retired.len(), MAX_OLDER + 2);
+        set_form(&ctx, state);
+        let mark = app.session.notice_mark();
+        app.typed.push(Typed::Text { id: batch[0].clone(), text: "Missed save".into() });
+        draw(&mut app);
+        let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert_eq!(said, ["What was typed for memo wasn't kept: the feature was saved while it was typed."]);
     }
 
     #[test]

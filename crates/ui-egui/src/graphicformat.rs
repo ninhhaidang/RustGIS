@@ -119,7 +119,25 @@ pub fn show(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
     let k = key(app, (layer, row));
     let opened = app.session.opened;
     app.graphic_format.drawn = Some(k);
-    let refused = app.graphic_format.refused.take().filter(|r| r.graphic == k && r.opened == opened && r.original == current);
+    let refused = match app.graphic_format.refused.take() {
+        // Another graphic selected (or another map or project shown): the pane stopped showing
+        // the graphic it was typed for, as when it closes (#4569).
+        Some(r) if r.graphic != k || r.opened != opened => {
+            say_refused_dropped(app);
+            None
+        }
+        // The same graphic's saved text changed elsewhere (Undo, a command): the refused text was
+        // typed over text it no longer holds, and the box shows the new text.
+        Some(r) if r.original != current => {
+            app.session.notify(
+                tl!("The refused text for the graphic wasn't kept: the graphic's text changed elsewhere before it was corrected.")
+                    .to_string(),
+                false,
+            );
+            None
+        }
+        r => r,
+    };
     // A draft for another text is left for `save_draft`.
     let (mut text, drafted) = match app.graphic_format.draft.take() {
         Some((dk, p, t)) if dk == k && p == opened => (t, true),
@@ -210,6 +228,15 @@ pub fn show(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
     }
 }
 
+/// Says that a refused text, already reported, was dropped as the pane stopped showing its graphic.
+fn say_refused_dropped(app: &mut RustGisApp) {
+    app.session.notify(
+        tl!("The refused text for the graphic wasn't kept: the Format pane stopped showing it (closed, hidden, or its selection cleared or changed) before it was corrected.")
+            .to_string(),
+        false,
+    );
+}
+
 /// Saves the text typed for a graphic the pane didn't draw this frame (the pane was closed or
 /// hidden, or the selection changed) before its field could say it lost focus. A draft for
 /// another project, or another map than the one shown, is dropped, and so is one whose graphic is
@@ -222,11 +249,7 @@ pub(crate) fn save_draft(app: &mut RustGisApp) {
         // already-reported failure, and says the refused text is gone. Valid text still being
         // typed follows the save path below.
         if app.graphic_format.refused.take().is_some() {
-            app.session.notify(
-                tl!("The refused text for the graphic wasn't kept: the Format pane stopped showing it (closed, hidden, or its selection cleared or changed) before it was corrected.")
-                    .to_string(),
-                false,
-            );
+            say_refused_dropped(app);
         }
     }
     let opened = app.session.opened;
@@ -436,7 +459,10 @@ mod tests {
             let expected = if changed { "Changed elsewhere" } else { long.as_str() };
             assert_eq!(h.get_by_role(Role::MultilineTextInput).value().as_deref(), Some(expected));
             assert_eq!(h.state().graphic_format.refused.is_some(), !changed);
-            assert!(h.state().session.notices_since(mark).iter().all(|n| !n.error));
+            let notices = h.state().session.notices_since(mark);
+            assert!(notices.iter().all(|n| !n.error));
+            let dropped = notices.iter().filter(|n| n.text.contains("refused text for the graphic wasn't kept")).count();
+            assert_eq!(dropped, usize::from(changed), "{notices:?}");
         }
     }
 
@@ -476,6 +502,49 @@ mod tests {
         assert_eq!(h.state().session.undo_depth(), depth);
         assert_eq!(h.state().session.notices_since(mark).iter().filter(|n| n.error).count(), 1);
         assert_eq!(dropped(&h), 1);
+    }
+
+    /// Selecting another text drops a refused edit as closing the pane does, and says so once
+    /// (#4569); with nothing refused, moving between texts says nothing.
+    #[test]
+    fn selecting_another_text_says_the_refused_edit_was_dropped() {
+        let mut app = RustGisApp::with_sample();
+        place(&mut app, 20.0, 50.0, Some("B")).unwrap();
+        let b = selected(&app).unwrap();
+        // Placed last, A is selected and its text field focused, to be typed over.
+        place(&mut app, 10.0, 50.0, Some("A")).unwrap();
+        let a = selected(&app).unwrap();
+        let mut h = harness(app);
+        h.run_steps(3);
+        let pick = |h: &mut egui_kittest::Harness<'_, RustGisApp>, (layer, row): (u32, usize)| {
+            h.state_mut().run("select.rows", json!({"layer": layer, "rows": [row]})).unwrap();
+            h.run_steps(3);
+        };
+        let mark = h.state().session.notice_mark();
+        let dropped = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+            let notices = h.state().session.notices_since(mark);
+            notices.iter().filter(|n| !n.error && n.text.contains("refused text for the graphic wasn't kept")).count()
+        };
+        h.get_by_role(Role::MultilineTextInput).type_text(&"x".repeat(2001));
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::CheckBox, "Bold").focus();
+        h.run_steps(3);
+        assert!(h.state().graphic_format.refused.is_some());
+        pick(&mut h, b);
+        assert_eq!(h.get_by_role(Role::MultilineTextInput).value().as_deref(), Some("B"));
+        assert!(h.state().graphic_format.refused.is_none());
+        assert_eq!(dropped(&h), 1);
+        assert_eq!(h.state().session.notices_since(mark).iter().filter(|n| n.error).count(), 1, "the refusal's own error, not repeated");
+        let label = |h: &egui_kittest::Harness<'_, RustGisApp>, (layer, row): (u32, usize)| {
+            graphics::label(&h.state().session.map().layer(layer).unwrap().dataset, row).map(str::to_string)
+        };
+        assert_eq!(label(&h, a).as_deref(), Some("A"));
+        // With nothing refused, moving between the texts says nothing more.
+        pick(&mut h, a);
+        assert_eq!(h.get_by_role(Role::MultilineTextInput).value().as_deref(), Some("A"));
+        pick(&mut h, b);
+        assert_eq!(h.get_by_role(Role::MultilineTextInput).value().as_deref(), Some("B"));
+        assert_eq!(dropped(&h), 1, "said once");
     }
 
     /// The map with the text being typed moves (its tab, Move Up, `map.move`) and stays in view: the
