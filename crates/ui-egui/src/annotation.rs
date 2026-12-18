@@ -1,6 +1,6 @@
 //! Session-only image/grid choices shared by Annotate and the ordinary Edit tools.
 use crate::{Landed, RightPane, RustGisApp};
-use rustgis_engine::data::GeometryType;
+use rustgis_engine::data::{GeometryType, raster::Crs};
 use rustgis_engine::{Tool, box_edit::Frame, image_grid::Source};
 use serde_json::{Value, json};
 
@@ -54,7 +54,7 @@ pub(crate) fn sync(app: &mut RustGisApp) {
         cancel(app);
         let pixels = app.annotation.pixels;
         let error = pixels.then(|| {
-            tl!("The project or map changed. Choose an image again, or the grid without an image (Web Mercator grid metres, or the layer's own grid), before drawing.").to_string()
+            tl!("The project or map changed. Choose an image again, or the grid without an image (Web Mercator grid metres, the layer's own grid, or the map's grid), before drawing.").to_string()
         });
         app.annotation =
             State { context: Some(context), next: app.annotation.next, pixels, image_chosen: pixels, error, ..State::default() };
@@ -197,17 +197,45 @@ pub(crate) fn show_grid_result(app: &mut RustGisApp, result: Landed) {
         Err(_) => app.session.notify(tl!("The original image grid result could not be displayed."), true),
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LayerFrameSource {
+    Layer,
+    Map,
+    WebMercator,
+}
+
 /// The grid new shapes use without an image: the target layer's own when it is held in a
-/// projected system (#2032 C2f-6), else Web Mercator grid metres.
+/// projected system (#2032 C2f-6); the map's projected system when the layer is geographic;
+/// else Web Mercator grid metres.
+fn layer_frame_source(app: &RustGisApp) -> (Frame, LayerFrameSource) {
+    let Some(crs) = app.session.active_layer.and_then(|id| app.session.map().layer(id)).map(|l| l.dataset.coord_crs()) else {
+        return (Frame::default(), LayerFrameSource::WebMercator);
+    };
+    let layer = Frame::for_crs(crs);
+    if layer.is_system_grid() {
+        return (layer, LayerFrameSource::Layer);
+    }
+    if crs.is_geographic()
+        && let Some(map_crs) = app.session.map().own_system().filter(|map_crs| *map_crs != Crs::WebMercator)
+    {
+        let map = Frame::for_crs(map_crs);
+        if map.is_system_grid() {
+            return (map, LayerFrameSource::Map);
+        }
+    }
+    (Frame::default(), LayerFrameSource::WebMercator)
+}
+
 pub(crate) fn layer_frame(app: &RustGisApp) -> Frame {
-    app.session.active_layer.and_then(|id| app.session.map().layer(id)).map(|l| Frame::for_crs(l.dataset.coord_crs())).unwrap_or_default()
+    layer_frame_source(app).0
 }
 
 /// The name of [`layer_frame`], for the grid choice.
 pub(crate) fn layer_grid_name(app: &RustGisApp) -> String {
-    let frame = layer_frame(app);
-    match frame.crs() {
-        Some(crs) if frame.is_system_grid() => crate::i18n::fmt("Layer's own grid ({system})", &[("system", &crs.label())]),
+    let (frame, source) = layer_frame_source(app);
+    match (frame.crs(), source) {
+        (Some(crs), LayerFrameSource::Layer) => crate::i18n::fmt("Layer's own grid ({system})", &[("system", &crs.label())]),
+        (Some(crs), LayerFrameSource::Map) => crate::i18n::fmt("Map's grid ({system})", &[("system", &crs.label())]),
         _ => tl!("Web Mercator grid metres").into(),
     }
 }
@@ -241,7 +269,7 @@ pub(crate) fn drawing_frame(app: &RustGisApp) -> Result<Frame, String> {
     }
     if app.annotation.image.is_none() {
         return Err(tl!(
-            "Choose an image, or the grid without an image (Web Mercator grid metres, or the layer's own grid), before drawing."
+            "Choose an image, or the grid without an image (Web Mercator grid metres, the layer's own grid, or the map's grid), before drawing."
         )
         .into());
     }
@@ -619,8 +647,82 @@ mod tests {
     use rustgis_engine::{
         Project, Session,
         data::{Dataset, GeometryType},
-        map::RasterLayer,
+        map::{Projection, RasterLayer},
     };
+
+    fn frame_app(layer_crs: Crs, projection: Projection) -> RustGisApp {
+        let mut dataset = Dataset::new("Objects", GeometryType::Polygon, vec![]);
+        if layer_crs != Crs::LonLat {
+            dataset.hold_in(layer_crs).unwrap();
+        }
+        let mut session = Session::new(Project::default());
+        session.map_mut().projection = projection;
+        let layer = session.map_mut().add_dataset(dataset);
+        session.active_layer = Some(layer);
+        session.run("edit.enable", &json!({"on":true})).unwrap();
+        RustGisApp::new(session)
+    }
+
+    #[test]
+    fn a_geographic_layer_uses_the_maps_supported_projected_grid() {
+        let mut app = frame_app(Crs::LonLat, Projection::from_code("EPSG:31983").unwrap());
+        let expected = Frame { epsg: 31983, width: 1, height: 1, affine: [0., 1., 0., 0., 0., -1.] };
+        assert_eq!(layer_frame(&app), expected);
+        assert_eq!(layer_grid_name(&app), "Map's grid (EPSG:31983)");
+        assert_eq!(
+            grid_units(&layer_frame(&app)).unwrap(),
+            "Grid units of EPSG:31983: grid x is its x, grid y minus its y; angle clockwise from grid x."
+        );
+
+        let b = rustgis_engine::box_edit::BoxSpec {
+            frame: expected,
+            center: [500_000., -7_500_000.],
+            width: 1_000.,
+            height: 1_000.,
+            angle: 0.,
+        };
+        app.run("edit.addBox", json!({"box":b})).unwrap();
+        let layer = app.session.active_layer.unwrap();
+        let geometry = app.session.map().layer(layer).unwrap().dataset.features.geometry(0).unwrap();
+        let to_grid = Crs::Epsg(31983).transformer().unwrap();
+        let mut actual = Vec::new();
+        geometry.for_each_coord(|c| actual.push(to_grid.from_lonlat(c).unwrap()));
+        let expected_corners = [[499_500., 7_500_500.], [500_500., 7_500_500.], [500_500., 7_499_500.], [499_500., 7_499_500.]];
+        assert_eq!(actual.len(), 5);
+        for [x, y] in expected_corners {
+            assert!(actual.iter().any(|c| (c.x - x).abs() < 1e-6 && (c.y - y).abs() < 1e-6), "missing fixed corner {x}, {y}: {actual:?}");
+        }
+    }
+
+    #[test]
+    fn a_projected_layer_keeps_its_own_grid_ahead_of_the_maps() {
+        let app = frame_app(Crs::Epsg(32632), Projection::from_code("EPSG:31983").unwrap());
+        assert_eq!(layer_frame(&app), Frame { epsg: 32632, ..Frame::default() });
+        assert_eq!(layer_grid_name(&app), "Layer's own grid (EPSG:32632)");
+    }
+
+    #[test]
+    fn a_map_grid_uses_the_same_units_label_as_any_system_grid() {
+        let app = frame_app(Crs::LonLat, Projection::from_code("EPSG:2263").unwrap());
+        assert_eq!(layer_frame(&app), Frame { epsg: 2263, ..Frame::default() });
+        assert_eq!(layer_grid_name(&app), "Map's grid (EPSG:2263)");
+        assert_eq!(
+            grid_units(&layer_frame(&app)).unwrap(),
+            "Grid units of EPSG:2263: grid x is its x, grid y minus its y; angle clockwise from grid x."
+        );
+    }
+
+    #[test]
+    fn maps_without_a_supported_non_mercator_system_keep_the_default_grid() {
+        for projection in [Projection::WebMercator, Projection::Globe, Projection::from_code("northPolar").unwrap()] {
+            let app = frame_app(Crs::LonLat, projection);
+            assert_eq!(layer_frame(&app), Frame::default());
+            assert_eq!(layer_grid_name(&app), "Web Mercator grid metres");
+        }
+        let mut app = frame_app(Crs::LonLat, Projection::from_code("EPSG:31983").unwrap());
+        app.session.active_layer = None;
+        assert_eq!(layer_frame(&app), Frame::default());
+    }
 
     #[test]
     fn annotation_classes_draw_assign_and_round_trip_without_losing_constructions() {
