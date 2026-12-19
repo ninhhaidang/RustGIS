@@ -2880,6 +2880,32 @@ fn panel_unknown_answer_fields_are_reported_but_echoed_changes_are_quiet() {
     assert!(state.apply(&decl, &json!({"changed":["product"]})).notice().is_none());
 }
 
+/// `open` asks for the panel to be shown: `true` and `false` are taken quietly (`null` is no
+/// answer), any other value is reported, and only `true` asks.
+#[test]
+fn panel_open_is_taken_and_a_wrong_value_reported() {
+    let decl = choice_date_range_panel();
+    let mut state = crate::PanelState::new(&decl);
+    for open in [json!(true), json!(false), Value::Null] {
+        let update = json!({"open": open});
+        assert!(state.apply(&decl, &update).notice().is_none(), "{update}");
+        assert_eq!(crate::panel::asks_to_open(&update), open == json!(true), "{update}");
+    }
+    for open in [json!("true"), json!(1), json!({"now": true})] {
+        let update = json!({"open": open});
+        let report = state.apply(&decl, &update);
+        assert_eq!(report.fields, ["panel.open"], "{update}");
+        assert_eq!(
+            report.notice().as_deref(),
+            Some("1 field(s) not taken (unknown, inapplicable, wrong type or invalid bounds): panel.open"),
+            "{update}"
+        );
+        assert!(!crate::panel::asks_to_open(&update), "{update}");
+    }
+    assert!(!crate::panel::asks_to_open(&json!({"values": {}})), "left out");
+    assert!(!crate::panel::asks_to_open(&json!(true)), "not an object");
+}
+
 #[test]
 fn panel_diagnostic_names_cannot_inject_controls() {
     let decl = choice_date_range_panel();

@@ -101,6 +101,7 @@ pub(crate) fn run_next(app: &mut RustGisApp, ctx: &egui::Context) {
     if dialog {
         crate::plugindialog::answered(app, &start.id, &answer);
     }
+    crate::pluginpanel::open_if_asked(app, &start.id, &answer);
     app.ui.plugin_start.clicks_stale = !held && began.elapsed() >= STALE_AFTER;
 }
 
@@ -119,6 +120,7 @@ pub(crate) fn run_again(app: &mut RustGisApp, ctx: &egui::Context) {
     let ran = app.session.poll_plugin_retries();
     for (id, answer) in &ran {
         crate::plugindialog::answered(app, id, answer);
+        crate::pluginpanel::not_opened_after_waiting(app, id, answer);
     }
     if !ran.is_empty() && !held && began.elapsed() >= STALE_AFTER {
         app.ui.plugin_start.clicks_stale = true;
@@ -673,6 +675,46 @@ mod tests {
         }
         plugins::unload("ui-again-net");
         plugins::unload("ui-again");
+    }
+
+    /// A command that adds data by address answers once its download lands, run again: an answer
+    /// asking for its panel then opens nothing (the run may not be the user's), and says so.
+    #[test]
+    fn a_command_run_again_asking_for_its_panel_says_it_did_not_open() {
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::isolate_account_test("pluginstart::tests::a_command_run_again_asking_for_its_panel_says_it_did_not_open") {
+            return;
+        }
+        let mut h = launch("ui-again-open-host");
+        let id = "ui-again-open";
+        let url = "https://x.org/open.csv";
+        let mut m: Value = serde_json::from_str(&plugins::testing::panel_manifest(id)).unwrap();
+        m["permissions"] = json!(["edit", "network"]);
+        m["commands"].as_array_mut().unwrap().push(json!({"id": "u", "label": "Show Panel"}));
+        let module = plugins::testing::wasm_calling_then_answering(
+            &json!({"op": "layer.addUrl", "params": {"url": url}}),
+            &json!({"panel": {"open": true}}),
+        );
+        let zip = plugins::testing::zip_of(&[("plugin.json", m.to_string().as_bytes()), ("plugin.wasm", &module)]);
+        plugins::load(plugins::Package::from_zip(&zip).unwrap(), "test").unwrap();
+        let first = h.state_mut().run(&plugins::command_id(id, "u"), json!({})).unwrap();
+        assert_eq!(first["pending"], true, "{first}");
+        // Taken before a frame would: it would start the download.
+        let taken = h.state_mut().session.take_url_requests();
+        let [request] = taken.as_slice() else { panic!("one download asked for: {}", taken.len()) };
+        let download = h.state_mut().session.download_started_for(request).unwrap();
+        h.step();
+        let mark = h.state().session.notice_mark();
+        let landed = crate::serviceui::Landed { id: download, url: url.into(), params: request.params().clone(), origin: None };
+        h.state_mut().add_landed(landed, b"name,lon,lat\nA,10,50\n".to_vec());
+        h.step();
+        assert!(!h.state().session.plugin_retries_waiting(), "it ran again");
+        let said: Vec<String> = h.state().session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        let text = "Test ui-again-open asked to show its panel, but a panel opens only for a command that answers at once, not after waiting for the web: open it from its ribbon button.";
+        assert_eq!(said.iter().filter(|t| t.as_str() == text).count(), 1, "{said:?}");
+        assert_ne!(h.state().ui.right, Some(crate::RightPane::Plugin), "nothing opened");
+        plugins::unload(id);
+        plugins::unload("ui-again-open-host");
     }
 
     /// The frame that runs a command drops the clicks held for it in the next one, which has to

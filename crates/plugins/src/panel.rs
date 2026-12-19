@@ -521,6 +521,12 @@ fn choice_options_reported(v: &[Value], dropped: &mut Dropped) -> Vec<TreeNode> 
 /// The most value ids a notice names.
 const MAX_NAMED: usize = 10;
 
+/// Whether a plugin's answer about its panel ([`PanelState::apply`]'s `update`) asks for the
+/// panel to be shown: `"open": true`, and nothing else.
+pub fn asks_to_open(update: &Value) -> bool {
+    update.get("open").and_then(Value::as_bool) == Some(true)
+}
+
 /// Counts and bounded name samples for what a panel update left out or changed. `values`,
 /// `fields`, `clipped` and `label_fields` retain at most ten names, each at most 200 characters.
 /// The unlisted counters retain the remaining totals; `labels` is the full clipped-label count;
@@ -1135,7 +1141,8 @@ impl PanelState {
         dropped
     }
 
-    /// Takes in a plugin's answer about its panel: `{"values": {...}, "items": {"id": {...}}}`.
+    /// Takes in a plugin's answer about its panel: `{"values": {...}, "items": {"id": {...}}}`,
+    /// and `"open"` (see [`asks_to_open`]; the desktop opens the panel for a command the user ran).
     /// An item may set `label` (`null` for the declared one), `text`, `enabled`, `visible`, for a
     /// slider or a range `min`, `max` and `labels`, for a tree `nodes`, for a dropdown `options`,
     /// and for a form `fields`. Unknown ids and fields, and values of the wrong type, aren't taken;
@@ -1151,8 +1158,12 @@ impl PanelState {
             return dropped;
         }
         if let Some(fields) = update.as_object() {
-            for key in fields.keys().filter(|key| !matches!(key.as_str(), "values" | "items" | "changed")) {
+            for key in fields.keys().filter(|key| !matches!(key.as_str(), "values" | "items" | "changed" | "open")) {
                 dropped.field(format!("panel.{key}"));
+            }
+            // `open` is `true` or `false` (`null` is no answer): anything else isn't taken.
+            if fields.get("open").is_some_and(|open| !open.is_boolean() && !open.is_null()) {
+                dropped.field("panel.open".to_string());
             }
         }
         if update.get("items").is_some_and(|items| !items.is_null() && !items.is_object()) {
