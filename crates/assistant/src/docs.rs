@@ -3,6 +3,13 @@
 
 use serde_json::{Value, json};
 
+use crate::skills::Skill;
+
+/// Where a skill is read as an MCP resource.
+fn skill_url(skill: &Skill) -> String {
+    format!("rustgis://skills/{}", skill.name)
+}
+
 /// Where the published documentation lives.
 pub const SITE: &str = "https://rustgis.app/";
 
@@ -202,14 +209,27 @@ fn words(query: &str) -> Vec<String> {
 /// The sections that best match `query`: page, heading, address and a snippet around the first
 /// match.
 pub fn search(query: &str, limit: usize) -> Result<Value, String> {
+    search_with(query, limit, &[])
+}
+
+/// The prefix of a skill's page path, `skills/<name>`.
+const SKILLS: &str = "skills/";
+
+/// [`search`] over the documentation and `skills`, the enabled skills, as pages `skills/<name>`.
+pub fn search_with(query: &str, limit: usize, skills: &[Skill]) -> Result<Value, String> {
     let words = words(query);
     if words.is_empty() {
         return Err("query needs at least one word of two or more letters, e.g. \"label field\"".into());
     }
+    // A skill is searched with its name and description before its body, as a model that hasn't
+    // read it knows it by what it is for.
+    let skill_texts: Vec<String> = skills.iter().map(|sk| format!("{}: {}\n\n{}", sk.name, sk.description, sk.body)).collect();
+    let pages = PAGES.iter().map(|pg| (pg.path.to_string(), pg.title(), pg.url(), pg.text));
+    let skills =
+        skills.iter().zip(&skill_texts).map(|(sk, text)| (format!("{SKILLS}{}", sk.name), sk.name.as_str(), skill_url(sk), text.as_str()));
     let mut hits: Vec<(usize, Value)> = Vec::new();
-    for pg in PAGES {
-        let title = pg.title();
-        for (heading, body) in sections(pg.text) {
+    for (path, title, page_url, text) in pages.chain(skills) {
+        for (heading, body) in sections(text) {
             let (h, b) = (heading.to_lowercase(), body.to_lowercase());
             let mut score = 0;
             let mut matched = 0;
@@ -226,8 +246,10 @@ pub fn search(query: &str, limit: usize) -> Result<Value, String> {
             }
             // Sections holding every word come first.
             let score = score + if matched == words.len() { 20 } else { 0 };
-            let url = if heading.is_empty() || heading == title { pg.url() } else { format!("{}#{}", pg.url(), slug(heading)) };
-            hits.push((score, json!({"page": pg.path, "title": title, "section": heading, "url": url, "snippet": snippet(body, &words)})));
+            // A skill's address is its resource's, which has no sections: `section` names the one hit.
+            let whole = heading.is_empty() || heading == title || path.starts_with(SKILLS);
+            let url = if whole { page_url.clone() } else { format!("{page_url}#{}", slug(heading)) };
+            hits.push((score, json!({"page": path, "title": title, "section": heading, "url": url, "snippet": snippet(body, &words)})));
         }
     }
     hits.sort_by_key(|h| std::cmp::Reverse(h.0));
@@ -267,21 +289,56 @@ pub fn read(path: &str, section: Option<&str>) -> Result<Value, String> {
 /// Read complete lines within a serialized JSON byte budget. `next_offset` resumes the
 /// same page/section without losing text. Offsets are 1-based, like Pi's file-read tool.
 pub fn read_with_budget(path: &str, section: Option<&str>, offset: u64, limit: usize, max_bytes: usize) -> Result<Value, String> {
+    read_with_skills(path, section, offset, limit, max_bytes, &[])
+}
+
+/// [`read_with_budget`], where a path `skills/<name>` (or `rustgis://skills/<name>`) reads one
+/// of `skills`, the enabled skills, as a page.
+pub fn read_with_skills(
+    path: &str,
+    section: Option<&str>,
+    offset: u64,
+    limit: usize,
+    max_bytes: usize,
+    skills: &[Skill],
+) -> Result<Value, String> {
     if offset == 0 {
         return Err("offset must be a positive integer (1-based line)".into());
     }
-    let pg = page(path).ok_or_else(|| {
-        let all: Vec<&str> = PAGES.iter().map(|p| p.path).collect();
-        format!("no page '{path}' (one of {})", all.join(", "))
-    })?;
-    let (text, url) = match section.map(str::trim).filter(|s| !s.is_empty()) {
-        None => (pg.text, pg.url()),
-        Some(want) => {
-            let (heading, text) = find_section(pg.text, want).ok_or_else(|| {
-                let hs: Vec<&str> = headings(pg.text).into_iter().map(|h| h.1).collect();
-                format!("{} has no section '{want}' (its sections: {})", pg.path, hs.join("; "))
+    let wanted = path.trim().trim_start_matches("rustgis://").trim_start_matches('/');
+    let (path, title, page_url, page_text) = match wanted.strip_prefix(SKILLS) {
+        Some(name) => {
+            let sk = skills.iter().find(|sk| sk.name == name.trim_end_matches('/')).ok_or_else(|| {
+                let names: Vec<&str> = skills.iter().take(20).map(|sk| sk.name.as_str()).collect();
+                let more = skills.len().saturating_sub(names.len());
+                let more = if more == 0 { String::new() } else { format!(" and {more} more") };
+                let short: String = name.chars().take(80).collect();
+                if names.is_empty() {
+                    format!("no skill '{short}': none is switched on")
+                } else {
+                    format!("no skill '{short}' (one of {}{more})", names.join(", "))
+                }
             })?;
-            (text, format!("{}#{}", pg.url(), slug(heading)))
+            (format!("{SKILLS}{}", sk.name), sk.name.as_str(), skill_url(sk), sk.body.as_str())
+        }
+        None => {
+            let pg = page(path).ok_or_else(|| {
+                let all: Vec<&str> = PAGES.iter().map(|p| p.path).collect();
+                let skills = if skills.is_empty() { "" } else { ", or skills/<name> for a skill" };
+                format!("no page '{path}' (one of {}{skills})", all.join(", "))
+            })?;
+            (pg.path.to_string(), pg.title(), pg.url(), pg.text)
+        }
+    };
+    let (text, url) = match section.map(str::trim).filter(|s| !s.is_empty()) {
+        None => (page_text, page_url),
+        Some(want) => {
+            let (heading, text) = find_section(page_text, want).ok_or_else(|| {
+                let hs: Vec<&str> = headings(page_text).into_iter().map(|h| h.1).collect();
+                format!("{path} has no section '{want}' (its sections: {})", hs.join("; "))
+            })?;
+            // A skill's resource has no sections: its address is the skill's, and the request names the section.
+            (text, if path.starts_with(SKILLS) { page_url } else { format!("{page_url}#{}", slug(heading)) })
         }
     };
     let lines: Vec<&str> = text.trim().split_inclusive('\n').collect();
@@ -289,7 +346,7 @@ pub fn read_with_budget(path: &str, section: Option<&str>, offset: u64, limit: u
     let available = lines.len().saturating_sub(start).min(limit.clamp(1, MAX_READ_LINES));
     let make = |count: usize| {
         let end = start + count;
-        let mut value = json!({"page": pg.path, "title": pg.title(), "url": url,
+        let mut value = json!({"page": path, "title": title, "url": url,
             "markdown": lines.iter().skip(start).take(count).copied().collect::<String>()});
         if end < lines.len() {
             value["truncated"] = json!(true);

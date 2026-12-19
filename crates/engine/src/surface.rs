@@ -26,23 +26,31 @@ pub fn text(commands: &[CommandSpec]) -> String {
 /// One command's line of the snapshot: every key the parameter object names, as `param_keys`
 /// reads them, so `"lon" | "x": degrees` records both.
 fn line(c: &CommandSpec) -> String {
-    let mut line = c.id.to_string();
+    let keys = keys(c);
+    if keys.is_empty() { c.id.to_string() } else { format!("{} {keys}", c.id) }
+}
+
+/// The keys a command's parameters name, as its line of the snapshot gives them (`layer? name`):
+/// the compact signature that command search shows, without the declared types or help.
+pub fn keys(c: &CommandSpec) -> String {
+    let mut out = String::new();
     param_entries(inputs(c.params), |key, optional| {
-        line.push(' ');
-        line.push_str(key);
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(key);
         if optional {
-            line.push('?');
+            out.push('?');
         }
     });
-    line
+    out
 }
 
 /// A command's parameter keys in brief, `{layer? frame?}`, for the "did you mean" of an unknown
 /// command; empty for a command that takes none.
 fn brief_keys(c: &CommandSpec) -> String {
-    let mut keys = Vec::new();
-    param_entries(inputs(c.params), |key, optional| keys.push(if optional { format!("{key}?") } else { key.to_string() }));
-    if keys.is_empty() { String::new() } else { format!("{{{}}}", keys.join(" ")) }
+    let keys = keys(c);
+    if keys.is_empty() { keys } else { format!("{{{keys}}}") }
 }
 
 impl crate::Session {

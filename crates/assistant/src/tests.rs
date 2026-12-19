@@ -974,6 +974,12 @@ fn hostile_arguments_never_panic() {
         json!({"table": -1, "fields": [{"a": 1}]}),
         json!({"query": "∑≈ç√ 🙂 a b c d e f g h i j k l m n o p", "limit": 100000}),
         json!({"tool": "buffer", "params": {"input": "Cities", "distance": "far"}}),
+        json!({"ids": "é".repeat(5000), "query": ""}),
+        json!({"ids": [1, null, {}], "query": "zoom"}),
+        json!({"ids": {"layer.zoomTo": true}, "limit": "8"}),
+        json!({"ids": ["", " ", "info.commands", "x".repeat(10_000)], "query": null}),
+        json!({"page": "skills/", "section": "#"}),
+        json!({"page": "skills/../cli.md", "offset": 0}),
     ];
     // A panic the session caught names its incident in the result, the error or a notice: listed, all of them.
     let mut panics = Vec::new();
@@ -1701,6 +1707,8 @@ fn mcp_initializes_and_lists_tools() {
         if t["name"] == "read_features" {
             assert_eq!(t["inputSchema"]["properties"]["expressions"]["items"]["required"], json!(["name", "expression"]));
         }
+        let core = matches!(t["name"].as_str(), Some("run_command" | "run" | "search_commands" | "list_layers" | "view_map"));
+        assert_eq!(t["_meta"]["anthropic/alwaysLoad"].as_bool(), core.then_some(true), "{}", t["name"]);
     }
 }
 
@@ -1824,26 +1832,179 @@ fn mcp_tells_relay_agents_the_user_is_watching() {
     assert!(text.starts_with(private["instructions"].as_str().unwrap()) && text.contains("watch the map"), "{text}");
 }
 
-/// The instructions explain command help, how to handle failures, and how to find enabled skills.
+/// The instructions say to run a command the model knows rather than look each one up first,
+/// list the command namespaces, keep the rules on notices, losses and paths, and point skills at
+/// `read_doc`; with the desktop relay's block they stay under the 4,096 characters some clients
+/// keep.
 #[test]
-fn mcp_instructions_teach_the_help_and_discover_skills() {
+fn mcp_instructions_steer_without_forcing_lookups() {
     let server = mcp::Server { skills: Vec::new(), ..mcp::Server::default() };
-    let text = rpc(&server, &mut sample(), "initialize", json!({}))["instructions"].as_str().unwrap().to_string();
+    let mut s = sample();
+    let text = rpc(&server, &mut s, "initialize", json!({}))["instructions"].as_str().unwrap().to_string();
     for rule in [
-        "read its params in search_commands",
-        "doesn't read is refused and changes nothing",
-        "correct the call and run it again",
+        "Run a command you know",
+        "An unknown id is refused with the closest ids",
+        "refused with the keys it reads",
+        "ignored means the call ran without it: apply only what remains",
+        "For an assumed.* loss code, ask the user",
         "After a failed call, check the project state",
         "~ (the home folder)",
         "relative to the saved project's folder",
-        "Discover enabled guides with resources/list",
-        "with prompts/get",
+        "gp.historyScript",
+        "read_doc reads one as page skills/<name>",
     ] {
         assert!(text.contains(rule), "{rule}: {text}");
     }
+    assert!(!text.contains("Before you use a command for the first time"), "{text}");
+    // The namespace index counts the registry's commands.
+    let layers = s.registry.commands.iter().filter(|c| c.id.starts_with("layer.") && tools::searchable(&s, c)).count();
+    assert!(text.contains(&format!("layer.* {layers},")), "{text}");
+    // Skills are found by search, not listed.
     for skill in crate::skills::built_in() {
-        assert!(!text.contains(&skill.name), "built-in skill name {} appears in the instructions: {text}", skill.name);
+        assert!(!text.contains(&skill.description), "built-in skill {} is listed in the instructions: {text}", skill.name);
     }
+    for server in [
+        mcp::Server { users_project: true, ..mcp::Server::default() },
+        mcp::Server { access_level: Some(rustgis_engine::policy::AssistantAccess::Ask), ..mcp::Server::default() },
+    ] {
+        let text = rpc(&server, &mut s, "initialize", json!({}))["instructions"].as_str().unwrap().to_string();
+        assert!(text.chars().count() < 3_500, "{} characters: {text}", text.chars().count());
+    }
+}
+
+/// Command search gives brief hits, ranked by the command's id and label before its parameter
+/// help: "zoom layer" finds `layer.zoomTo` first, not a command whose help mentions zooming.
+#[test]
+fn search_commands_gives_brief_hits_ranked_by_name() {
+    let mut s = sample();
+    let t = |args: Value| ToolCall { id: "x".into(), name: "search_commands".into(), args };
+    let found: Value = serde_json::from_str(&run_tool_call(&mut s, &t(json!({"query": "zoom layer"}))).unwrap()).unwrap();
+    let hits = found["commands"].as_array().unwrap();
+    let ids: Vec<&str> = hits.iter().map(|h| h["id"].as_str().unwrap()).collect();
+    assert_eq!(ids.first(), Some(&"layer.zoomTo"), "{found}");
+    assert!(!ids.iter().take(3).any(|id| *id == "layer.addUrl"), "{ids:?}");
+    assert_eq!(hits.len(), 8, "the default limit: {found}");
+    assert!(found["matches"].as_u64().is_some_and(|n| n > 8), "{found}");
+    let zoom = s.registry.commands.iter().find(|c| c.id == "layer.zoomTo").unwrap();
+    assert_eq!(hits[0], json!({"id": "layer.zoomTo", "label": zoom.label, "keys": "layer?", "changesProject": zoom.changes_project()}));
+    // Every hit is brief: its keys are cut at 160 characters, and no help is given.
+    let broad: Value = serde_json::from_str(&run_tool_call(&mut s, &t(json!({"query": "layer add", "limit": 40}))).unwrap()).unwrap();
+    for hit in broad["commands"].as_array().unwrap() {
+        assert!(hit["keys"].as_str().is_some_and(|k| k.chars().count() <= 160), "{hit}");
+        assert!(hit.get("params").is_none() && hit.get("location").is_none(), "{hit}");
+    }
+    let url = broad["commands"].as_array().unwrap().iter().find(|h| h["id"] == "layer.addUrl").unwrap();
+    assert!(
+        url["keys"].as_str().unwrap().starts_with("url bytes? format? name?") && url["keys"].as_str().unwrap().ends_with(" …"),
+        "{url}"
+    );
+}
+
+/// `ids` gives commands' full help, up to five a call, and names the ids that match no command.
+#[test]
+fn search_commands_gives_full_help_for_ids() {
+    let mut s = sample();
+    let t = |args: Value| ToolCall { id: "x".into(), name: "search_commands".into(), args };
+    let read = |s: &mut Session, args: Value| -> Value { serde_json::from_str(&run_tool_call(s, &t(args)).unwrap()).unwrap() };
+    let spec = |s: &Session, id: &str| *s.registry.commands.iter().find(|c| c.id == id).unwrap();
+    let r = read(&mut s, json!({"ids": ["layer.addUrl", "map.zoomToLayer", "layer.addUrl"]}));
+    let help = r["help"].as_array().unwrap();
+    assert_eq!(help.len(), 1, "{r}");
+    assert_eq!(help[0]["params"], json!(s.command_help(&spec(&s, "layer.addUrl"))), "{r}");
+    assert_eq!(help[0]["location"], json!(spec(&s, "layer.addUrl").location));
+    assert_eq!(r["unknown"], json!(["map.zoomToLayer"]), "{r}");
+    assert!(r.get("commands").is_none(), "no search without a query: {r}");
+    // One id as text, with a query too: both answers.
+    let r = read(&mut s, json!({"ids": "layer.zoomTo", "query": "basemap", "limit": 2}));
+    assert_eq!((r["help"][0]["id"].as_str(), r["commands"].as_array().map(Vec::len)), (Some("layer.zoomTo"), Some(2)), "{r}");
+    // Five at most; the rest are named as left for another call.
+    let many: Vec<&str> = s.registry.commands.iter().map(|c| c.id).filter(|id| id.starts_with("layer.add")).take(7).collect();
+    assert_eq!(many.len(), 7);
+    let r = read(&mut s, json!({"ids": many}));
+    assert_eq!(r["help"].as_array().map(Vec::len), Some(5), "{r}");
+    assert!(r["note"].as_str().is_some_and(|n| n.contains("other 2")), "{r}");
+    // An id named twice past the fifth is left once.
+    let mut twice = many[..6].to_vec();
+    twice.push(many[5]);
+    let r = read(&mut s, json!({"ids": twice}));
+    assert!(r["note"].as_str().is_some_and(|n| n.contains("other 1")), "{r}");
+    // A query of no usable word doesn't keep ids from being answered.
+    assert_eq!(read(&mut s, json!({"ids": ["layer.zoomTo"], "query": "a"}))["help"][0]["id"], "layer.zoomTo");
+    // Internal plumbing isn't offered by id either.
+    assert_eq!(read(&mut s, json!({"ids": ["gp.finish"]}))["unknown"], json!(["gp.finish"]));
+    for bad in [json!({"ids": [1]}), json!({"ids": {"a": 1}}), json!({"ids": []}), json!({})] {
+        assert!(run_tool_call(&mut s, &t(bad.clone())).is_err(), "{bad}");
+    }
+}
+
+/// Tool search lists each tool's parameters in brief, so describing it is needed only for help.
+#[test]
+fn search_tools_lists_parameters_in_brief() {
+    let mut s = sample();
+    let call = ToolCall { id: "x".into(), name: "search_tools".into(), args: json!({"query": "buffer"}) };
+    let found: Value = serde_json::from_str(&run_tool_call(&mut s, &call).unwrap()).unwrap();
+    // The tool named by the word comes before those that only mention it.
+    assert_eq!(found["tools"][0]["id"], "buffer", "{found}");
+    let buffer = found["tools"].as_array().unwrap().iter().find(|t| t["id"] == "buffer").unwrap();
+    let params = buffer["params"].as_str().unwrap();
+    assert!(params.starts_with("input:") && params.contains(" distance"), "{params}");
+    for t in found["tools"].as_array().unwrap() {
+        assert!(t["params"].as_str().is_some_and(|p| p.chars().count() <= 240), "{t}");
+    }
+}
+
+/// The enabled skills read through `read_doc` and `search_docs` too, for a client with tools but
+/// no resources or prompts; a skill not switched on is not there.
+#[test]
+fn mcp_docs_tools_reach_the_enabled_skills() {
+    let mine = crate::skills::parse("---\nname: mine\ndescription: d\n---\n# Mine\n\n## Steps\nzanzibarish steps\n").unwrap();
+    let server = mcp::Server { skills: crate::skills::with(crate::skills::built_in(), vec![mine]), ..mcp::Server::default() };
+    let mut s = sample();
+    let (err, text) = call_tool(&server, &mut s, "read_doc", json!({"page": "skills/mine"}));
+    assert!(!err, "{text}");
+    let read: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        (read["page"].as_str(), read["markdown"].as_str()),
+        (Some("skills/mine"), Some("# Mine\n\n## Steps\nzanzibarish steps")),
+        "{text}"
+    );
+    let (err, text) = call_tool(&server, &mut s, "read_doc", json!({"page": "rustgis://skills/mine", "section": "Steps"}));
+    assert!(!err && text.contains("zanzibarish") && !text.contains("# Mine"), "{text}");
+    // A section's address is the skill's, which reads back.
+    let section: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(section["url"], "rustgis://skills/mine", "{text}");
+    let (err, again) = call_tool(&server, &mut s, "read_doc", json!({"page": section["url"]}));
+    assert!(!err && again.contains("zanzibarish"), "{again}");
+    let (err, text) = call_tool(&server, &mut s, "search_docs", json!({"query": "zanzibarish"}));
+    assert!(!err, "{text}");
+    let found: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(found["results"][0]["page"], "skills/mine", "{text}");
+    // Its address reads as it is given: the section is a field of its own.
+    assert_eq!(
+        (found["results"][0]["url"].as_str(), found["results"][0]["section"].as_str()),
+        (Some("rustgis://skills/mine"), Some("Steps")),
+        "{text}"
+    );
+    let r = rpc(&server, &mut s, "resources/read", json!({"uri": found["results"][0]["url"]}));
+    assert!(r["contents"][0]["text"].as_str().is_some_and(|t| t.contains("zanzibarish")), "{r}");
+    for skill in crate::skills::built_in() {
+        let (err, text) = call_tool(&server, &mut s, "read_doc", json!({"page": format!("skills/{}", skill.name)}));
+        assert!(!err, "{}: {text}", skill.name);
+        let read: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(read["markdown"].as_str(), Some(skill.body.trim()), "{}", skill.name);
+    }
+    // A skill is found by its description too.
+    let (_, text) = call_tool(&server, &mut s, "search_docs", json!({"query": "spectral indices"}));
+    assert!(text.contains("skills/raster-analysis"), "{text}");
+    // Off: not readable, not found.
+    let off = mcp::Server { skills: crate::skills::built_in(), ..mcp::Server::default() };
+    let (err, text) = call_tool(&off, &mut s, "read_doc", json!({"page": "skills/mine"}));
+    assert!(err && text.contains("no skill 'mine'"), "{text}");
+    let (_, text) = call_tool(&off, &mut s, "search_docs", json!({"query": "zanzibarish"}));
+    assert!(!text.contains("skills/mine"), "{text}");
+    // Documentation pages read as before.
+    let (err, text) = call_tool(&server, &mut s, "read_doc", json!({"page": "cli.md", "limit": 3}));
+    assert!(!err && text.contains("\"page\":\"cli.md\""), "{text}");
 }
 
 /// Every skill is a resource, `rustgis://skills/<name>`, that a client can read for its model.
@@ -2358,6 +2519,10 @@ fn mcp_hostile_messages_never_panic() {
         json!({"name": "view_map", "arguments": {"width": "big"}}),
         json!({"name": "search_docs", "arguments": {"query": "é".repeat(5000), "limit": 1e30}}),
         json!({"name": "read_doc", "arguments": {"page": "", "section": "#"}}),
+        json!({"name": "read_doc", "arguments": {"page": "skills/\u{0}é", "offset": 1e30}}),
+        json!({"name": "search_docs", "arguments": {"query": "skills/", "limit": -3}}),
+        json!({"name": "search_commands", "arguments": {"ids": [[], 5, "layer.zoomTo"], "query": {}}}),
+        json!({"name": "search_commands", "arguments": {"ids": "x".repeat(100_000)}}),
         json!({"uri": 3}),
         json!({"uri": "rustgis://skills/"}),
         json!({"uri": "rustgis://skills/\u{0}é"}),
