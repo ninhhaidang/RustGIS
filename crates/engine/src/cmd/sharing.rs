@@ -609,6 +609,8 @@ fn share(s: &mut Session, p: &Value, kind: &str) -> CmdResult {
         if kind == "linkChart" { link_chart_item(s, p, Output::UNLIMITED)? } else { (share_bytes(s, kind, p)?, None) };
     let ext = KINDS.iter().find(|k| k.0 == kind).map_or("bin", |k| k.1);
     let path = target(s, p, &name, ext)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    reject_if_upload_active_sync(&path)?;
     // A share of another kind (or an uploaded file) at that path isn't replaced.
     if let Some(other) = s.project.shared.iter().find(|i| i.path == path && i.kind != kind) {
         return Err(format!("{path} already holds the shared {} '{}'; choose another name or path", other.kind, other.name));
@@ -704,6 +706,192 @@ fn share_name(s: &Session, p: &Value, kind: &str) -> Result<String, String> {
     }
 }
 
+/// Resolves the registered data store selected by `p` (named `store` or first store) when no
+/// explicit `path` is given, returning `(store_name, store_path)` so background landings can
+/// revalidate registration before committing (#5016).
+#[cfg(not(target_arch = "wasm32"))]
+fn selected_store(s: &Session, p: &Value) -> Option<(String, String)> {
+    if ps(p, "path").is_some() {
+        return None;
+    }
+    let store = match ps(p, "store") {
+        Some(n) => s.project.data_stores.iter().find(|d| d.name.eq_ignore_ascii_case(n))?,
+        None => s.project.data_stores.first()?,
+    };
+    Some((store.name.clone(), store.path.clone()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn revalidate_store(s: &Session, expected: Option<&(String, String)>) -> Result<(), String> {
+    let Some((name, path)) = expected else {
+        return Ok(());
+    };
+    if s.project.data_stores.iter().any(|d| d.this_session && d.name.eq_ignore_ascii_case(name) && d.path == *path) {
+        Ok(())
+    } else {
+        Err(format!("data store '{name}' was removed or changed before the operation finished"))
+    }
+}
+
+/// Process-wide set of normalized destination paths (lexical and, when known, canonical parent)
+/// with an active `share.upload`, guarded so concurrent uploads and shares to the same destination
+/// (including `..` and symlinked folder aliases) are refused without blocking filesystem
+/// resolution on the desktop window thread.
+#[cfg(not(target_arch = "wasm32"))]
+static ACTIVE_UPLOADS: std::sync::Mutex<Option<std::collections::HashSet<PathBuf>>> = std::sync::Mutex::new(None);
+
+/// Canonical folder paths cached when `share.dataStore` registers a store, so background upload
+/// preparation can reserve the canonical destination without probing the filesystem on the
+/// desktop window thread.
+#[cfg(not(target_arch = "wasm32"))]
+static STORE_CANONICAL: std::sync::Mutex<Option<HashMap<String, PathBuf>>> = std::sync::Mutex::new(None);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cache_store_canonical(store_path: &str) {
+    if let Ok(canon) = std::fs::canonicalize(store_path) {
+        let mut guard = STORE_CANONICAL.lock().unwrap_or_else(|e| e.into_inner());
+        let map = guard.get_or_insert_with(HashMap::new);
+        if map.len() >= MAX_ITEMS && !map.contains_key(store_path) {
+            map.clear();
+        }
+        map.insert(store_path.to_string(), canon);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cached_store_canonical_key(store_path: &str, dest: &Path) -> Option<PathBuf> {
+    let name = dest.file_name()?;
+    let guard = STORE_CANONICAL.lock().unwrap_or_else(|e| e.into_inner());
+    let canon = guard.as_ref()?.get(store_path)?;
+    Some(upload_lock_key(&canon.join(name)))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn canonical_parent_key(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let canon = std::fs::canonicalize(parent).ok()?;
+    Some(upload_lock_key(&canon.join(name)))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn upload_lock_key(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut out = PathBuf::new();
+    let mut has_root = false;
+    let mut normal_depth = 0usize;
+    for comp in abs.components() {
+        match comp {
+            Component::Prefix(p) => {
+                #[cfg(windows)]
+                out.push(p.as_os_str().to_string_lossy().to_lowercase());
+                #[cfg(not(windows))]
+                out.push(p.as_os_str());
+            }
+            Component::RootDir => {
+                out.push(comp.as_os_str());
+                has_root = true;
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if normal_depth > 0 {
+                    out.pop();
+                    normal_depth -= 1;
+                } else if !has_root {
+                    out.push(comp.as_os_str());
+                }
+            }
+            Component::Normal(c) => {
+                #[cfg(windows)]
+                out.push(c.to_string_lossy().to_lowercase());
+                #[cfg(not(windows))]
+                out.push(c);
+                normal_depth += 1;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn has_active_uploads() -> bool {
+    ACTIVE_UPLOADS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|set| !set.is_empty())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn reject_if_upload_active_sync(path: &str) -> Result<(), String> {
+    if !has_active_uploads() {
+        return Ok(());
+    }
+    reject_if_upload_active(path, canonical_parent_key(Path::new(path)))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn reject_if_upload_active(path: &str, extra_key: Option<PathBuf>) -> Result<(), String> {
+    let key = upload_lock_key(Path::new(path));
+    let active = ACTIVE_UPLOADS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|set| set.contains(&key) || extra_key.as_ref().is_some_and(|k| set.contains(k)));
+    if active {
+        return Err(format!("{path} has an upload in progress; wait for it, or cancel it, before sharing there"));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct UploadReservation(Vec<PathBuf>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl UploadReservation {
+    fn reserve(path: &Path, extra_key: Option<PathBuf>, store: &str, file: &str) -> Result<Self, String> {
+        let mut keys = vec![upload_lock_key(path)];
+        if let Some(extra) = extra_key
+            && !keys.contains(&extra)
+        {
+            keys.push(extra);
+        }
+        let mut guard = ACTIVE_UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
+        let set = guard.get_or_insert_with(std::collections::HashSet::new);
+        if keys.iter().any(|k| set.contains(k)) {
+            return Err(format!("{store} already has an upload in progress for {file}"));
+        }
+        for k in &keys {
+            set.insert(k.clone());
+        }
+        Ok(Self(keys))
+    }
+
+    fn add_key(&mut self, key: PathBuf, store: &str, file: &str) -> Result<(), String> {
+        if self.0.contains(&key) {
+            return Ok(());
+        }
+        let mut guard = ACTIVE_UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
+        let set = guard.get_or_insert_with(std::collections::HashSet::new);
+        if !set.insert(key.clone()) {
+            return Err(format!("{store} already has an upload in progress for {file}"));
+        }
+        self.0.push(key);
+        Ok(())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for UploadReservation {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            let mut guard = ACTIVE_UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(set) = guard.as_mut() {
+                for key in self.0.drain(..) {
+                    set.remove(&key);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn share_work(
     s: &Session,
@@ -718,6 +906,9 @@ fn share_work(
     let name_hint = share_name(s, p, kind)?;
     let ext = KINDS.iter().find(|k| k.0 == kind).map_or("bin", |k| k.1);
     let path = target(s, p, &name_hint, ext)?;
+    let store_snapshot = selected_store(s, p);
+    let cached_canon = store_snapshot.as_ref().and_then(|(_, sp)| cached_store_canonical_key(sp, Path::new(&path)));
+    reject_if_upload_active(&path, cached_canon)?;
     if let Some(other) = s.project.shared.iter().find(|i| i.path == path && i.kind != kind) {
         return Err(format!("{path} already holds the shared {} '{}'; choose another name or path", other.kind, other.name));
     }
@@ -763,6 +954,8 @@ fn share_work(
             ((name, bytes, source), None)
         };
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        let canonical_key = canonical_parent_key(Path::new(&path));
+        reject_if_upload_active(&path, canonical_key.clone())?;
         let byte_len = bytes.len();
         let file = rustgis_data::io::stage_atomic(Path::new(&path), &bytes).map_err(|e| super::exports::io_error(&e, &path))?;
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
@@ -788,6 +981,8 @@ fn share_work(
             {
                 return Err(format!("shared item {expected_id} was removed or replaced before the update finished"));
             }
+            revalidate_store(s, store_snapshot.as_ref())?;
+            reject_if_upload_active(&path, canonical_key)?;
             if let Some(other_item) = s.project.shared.iter().find(|i| i.path == path && i.kind != kind) {
                 return Err(format!(
                     "{path} already holds the shared {} '{}'; choose another name or path",
@@ -920,31 +1115,63 @@ fn save_web_link_chart_work(s: &Session, p: &Value) -> Result<super::exports::Wo
 }
 
 /// File created atomically with `create_new(true)` on the worker thread for `share.upload`:
-/// removes itself on drop if the worker fails, is cancelled, or delivery never runs/fails, and
-/// disarms with zero I/O on the window thread once the `SharedItem` is recorded.
+/// works on every filesystem (including FAT/exFAT/SMB/FUSE mounts without hard-link support),
+/// never overwrites an existing file or symbolic link, removes itself on drop if the worker fails,
+/// is cancelled, or landing fails/refuses (verifying `(dev, ino)` on Unix before unlinking and
+/// skipping removal if identity metadata could not be read), and disarms with zero I/O on the
+/// window thread once the `SharedItem` is recorded.
 #[cfg(not(target_arch = "wasm32"))]
-struct StagedUpload(Option<std::path::PathBuf>);
+struct StagedUpload {
+    path: Option<PathBuf>,
+    #[cfg(unix)]
+    id: Option<(u64, u64)>,
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 impl StagedUpload {
     fn create(dest: &Path, store: &str, file: &str) -> Result<(Self, std::fs::File), String> {
+        rustgis_data::open_guard::check(dest).map_err(|e| super::exports::io_error(&e, dest.display()))?;
         match std::fs::OpenOptions::new().write(true).create_new(true).open(dest) {
-            Ok(f) => Ok((Self(Some(dest.to_path_buf())), f)),
+            Ok(f) => {
+                #[cfg(unix)]
+                let id = {
+                    use std::os::unix::fs::MetadataExt;
+                    f.metadata().ok().map(|m| (m.dev(), m.ino()))
+                };
+                Ok((
+                    Self {
+                        path: Some(dest.to_path_buf()),
+                        #[cfg(unix)]
+                        id,
+                    },
+                    f,
+                ))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(format!("{store} already has a file named {file}")),
             Err(e) => Err(super::exports::io_error(&e, dest.display())),
         }
     }
 
-    /// Keeps the uploaded file once delivery succeeds.
+    /// Keeps the uploaded file once delivery succeeds, with zero filesystem I/O on the UI thread.
     fn disarm(mut self) {
-        self.0 = None;
+        self.path = None;
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for StagedUpload {
     fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
+        if let Some(path) = self.path.take() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let Some(expected) = self.id else {
+                    return;
+                };
+                if !std::fs::symlink_metadata(&path).is_ok_and(|m| (m.dev(), m.ino()) == expected) {
+                    return;
+                }
+            }
             let _ = std::fs::remove_file(path);
         }
     }
@@ -952,16 +1179,19 @@ impl Drop for StagedUpload {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn upload_work(s: &Session, p: &Value) -> Result<super::exports::Work, String> {
-    let (dest, store) = upload_target(&s.input_context(), p)?;
+    let UploadTarget { dest, store, store_path } = upload_target(&s.input_context(), p)?;
+    let cached_canon = cached_store_canonical_key(&store_path, &dest);
+    let store_snapshot = (store.clone(), store_path);
     let src = ps(p, "path").ok_or("path is required")?.to_string();
     let file = dest.file_name().ok_or("path must name a file")?.to_string_lossy().into_owned();
-    if dest.exists() {
-        return Err(format!("{store} already has a file named {file}"));
-    }
     check_shared_room(s)?;
+    let mut reservation = UploadReservation::reserve(&dest, cached_canon, &store, &file)?;
     Ok(Box::new(move || {
         use std::io::{Read, Write};
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        if let Some(canon_key) = canonical_parent_key(&dest) {
+            reservation.add_key(canon_key, &store, &file)?;
+        }
         let from = rustgis_data::provenance::open(&src).map_err(|e| rustgis_data::DataError::Io(e).with_context(&src))?;
         let len = from.metadata().map_err(|e| rustgis_data::DataError::Io(e).with_context(&src))?.len();
         if len > MAX_UPLOAD {
@@ -994,15 +1224,18 @@ fn upload_work(s: &Session, p: &Value) -> Result<super::exports::Work, String> {
                 }
             }
         }
+        to.sync_all().map_err(|e| super::exports::io_error(&e, dest.display()))?;
         drop(to);
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
         let path = dest.display().to_string();
         let control = rustgis_analysis::control::current();
         let then: super::exports::Then = Box::new(move |s, answer| {
+            let _reservation = reservation;
             {
                 let _probe = rustgis_analysis::control::install_progress(control);
                 rustgis_data::progress::check().map_err(|e| e.to_string())?;
             }
+            revalidate_store(s, Some(&store_snapshot))?;
             let t = now();
             let mut recorded_id = 0u32;
             let path_for_edit = path.clone();
@@ -1096,13 +1329,22 @@ fn data_store(s: &mut Session, p: &Value) -> CmdResult {
         if s.project.data_stores.len() >= MAX_ITEMS {
             return Err("too many data stores".into());
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        cache_store_canonical(path);
         s.project.data_stores.push(DataStore { name, path: path.to_string(), this_session: true });
     }
     Ok(json!({"stores": s.project.data_stores}))
 }
 
+struct UploadTarget {
+    dest: PathBuf,
+    store: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    store_path: String,
+}
+
 /// Resolves the same destination for approval and the upload itself.
-fn upload_target(input: &super::InputContext<'_>, p: &Value) -> Result<(PathBuf, String), String> {
+fn upload_target(input: &super::InputContext<'_>, p: &Value) -> Result<UploadTarget, String> {
     if input.downloads_files() {
         return Err("the web app can't copy files into a folder; upload files to a data store in the desktop app".into());
     }
@@ -1115,11 +1357,16 @@ fn upload_target(input: &super::InputContext<'_>, p: &Value) -> Result<(PathBuf,
         None => input.project.data_stores.first().ok_or("register a data store first (Publish › Manage › Data Stores)")?,
     };
     usable(store)?;
-    Ok((Path::new(&store.path).join(file.to_string_lossy().as_ref()), store.name.clone()))
+    Ok(UploadTarget {
+        dest: Path::new(&store.path).join(file.to_string_lossy().as_ref()),
+        store: store.name.clone(),
+        #[cfg(not(target_arch = "wasm32"))]
+        store_path: store.path.clone(),
+    })
 }
 
 fn upload_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
-    let (dest, name) = upload_target(input, p)?;
+    let UploadTarget { dest, store: name, .. } = upload_target(input, p)?;
     let mut inputs = super::Inputs::layers(std::iter::empty());
     inputs.review_places.push(dest.display().to_string());
     inputs.state = json!({"path": dest, "store": name});
@@ -1130,9 +1377,17 @@ fn upload_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::In
 
 /// `share.upload`: copies a file into a data store, never over a file there.
 fn upload(s: &mut Session, p: &Value) -> CmdResult {
-    let (dest, store) = upload_target(&s.input_context(), p)?;
+    let target = upload_target(&s.input_context(), p)?;
+    let (dest, store) = (target.dest, target.store);
     let src = ps(p, "path").ok_or("path is required")?;
     let file = dest.file_name().ok_or("path must name a file")?.to_string_lossy().into_owned();
+    #[cfg(not(target_arch = "wasm32"))]
+    let _reservation = {
+        let extra = cached_store_canonical_key(&target.store_path, &dest)
+            .or_else(|| has_active_uploads().then(|| canonical_parent_key(&dest)).flatten());
+        UploadReservation::reserve(&dest, extra, &store, &file)?
+    };
+    rustgis_data::open_guard::check(&dest).map_err(|e| super::exports::io_error(&e, dest.display()))?;
     // A file of that name in the store (another upload, or a share) is never overwritten.
     if dest.exists() {
         return Err(format!("{store} already has a file named {file}"));
@@ -1777,9 +2032,12 @@ fn web_layer_zip(
     ogc_entries(&mut parts, &l.name, &[&l.dataset], unplaced)?;
     parts.make("style.json".into(), |w| serde_json::to_writer_pretty(w, &web_style(l)).map_err(|e| e.to_string()))?;
     let src = safe(&l.name);
-    // The same features as the collection's items, counted there.
+    // The same features as the collection's items, counted there (suppress progress counting so
+    // the second GeoJSON pass does not overcount progress, #5016).
     parts.make(format!("{src}.geojson"), |w| {
-        rustgis_data::io::write_geojson_in_lonlat(&l.dataset, w).map(drop).map_err(|e| e.to_string())
+        rustgis_data::progress::without_counting(|| {
+            rustgis_data::io::write_geojson_in_lonlat(&l.dataset, w).map(drop).map_err(|e| e.to_string())
+        })
     })?;
     let mut m = s.map().clone();
     m.layers = vec![l.clone()];
@@ -2875,6 +3133,154 @@ mod tests {
         assert!(err.contains("removed or replaced"), "{err}");
         assert!(s.project.shared.is_empty());
         assert_eq!(std::fs::read(&out).unwrap(), b"original");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn upload_blocks_concurrent_sync_share_and_revalidates_store_before_commit() {
+        let mut ds = Dataset::new("Places", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![Attr::Text("A".into())]);
+        let mut s = Session::new(crate::Project::default());
+        s.map_mut().add_dataset(ds);
+        let dir = std::env::temp_dir().join(format!("rustgis-share-5016-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store_dir = dir.join("store");
+        std::fs::create_dir_all(&store_dir).unwrap();
+        let src = dir.join("Places.json");
+        std::fs::write(&src, b"payload").unwrap();
+        s.run("share.dataStore", &json!({"name": "Local", "path": store_dir.to_string_lossy().as_ref()})).unwrap();
+
+        // Start a background upload targeting store_dir/Places.json.
+        let run =
+            crate::cmd::exports::export_start(&mut s, "share.upload", &json!({"path": src.to_string_lossy().as_ref(), "store": "Local"}))
+                .unwrap();
+        let started = run.started();
+        // While upload is active, synchronous share.webStyle to the same destination (directly or
+        // via a non-normalized equivalent path) and synchronous share.upload must be refused.
+        let dest = store_dir.join("Places.json");
+        let conflict = s.run("share.webStyle", &json!({"layer": "Places", "path": dest.to_string_lossy().as_ref()})).unwrap_err();
+        assert!(conflict.contains("upload in progress"), "{conflict}");
+        let sub = store_dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let equiv_dest = sub.join("..").join("Places.json");
+        let equiv_conflict =
+            s.run("share.webStyle", &json!({"layer": "Places", "path": equiv_dest.to_string_lossy().as_ref()})).unwrap_err();
+        assert!(equiv_conflict.contains("upload in progress"), "{equiv_conflict}");
+        let sync_upload_conflict = s.run("share.upload", &json!({"path": src.to_string_lossy().as_ref(), "store": "Local"})).unwrap_err();
+        assert!(sync_upload_conflict.contains("upload in progress"), "{sync_upload_conflict}");
+        let _ = std::fs::remove_dir(&sub);
+        #[cfg(unix)]
+        {
+            let alias = dir.join("store_alias");
+            std::os::unix::fs::symlink(&store_dir, &alias).unwrap();
+            let alias_dest = alias.join("Places.json");
+            let alias_conflict =
+                s.run("share.webStyle", &json!({"layer": "Places", "path": alias_dest.to_string_lossy().as_ref()})).unwrap_err();
+            assert!(alias_conflict.contains("upload in progress"), "{alias_conflict}");
+            let _ = std::fs::remove_file(&alias);
+        }
+
+        // Complete the worker, then unregister the data store before landing: commit must refuse
+        // and clean up the staged file.
+        let wrote = run.run(&rustgis_analysis::control::Control::stoppable());
+        s.run("share.dataStore", &json!({"remove": "Local"})).unwrap();
+        let err = crate::cmd::exports::export_land(&mut s, started, wrote).unwrap_err();
+        assert!(err.contains("was removed or changed"), "{err}");
+        assert!(!dest.exists(), "removed-store upload must not leave file behind");
+
+        // Re-register store and verify an unconfirmed (project-loaded) store is also refused on
+        // landing, even when its name and path match.
+        s.run("share.dataStore", &json!({"name": "Local", "path": store_dir.to_string_lossy().as_ref()})).unwrap();
+        let unconfirmed_run =
+            crate::cmd::exports::export_start(&mut s, "share.upload", &json!({"path": src.to_string_lossy().as_ref(), "store": "Local"}))
+                .unwrap();
+        let unconfirmed_started = unconfirmed_run.started();
+        let unconfirmed_wrote = unconfirmed_run.run(&rustgis_analysis::control::Control::stoppable());
+        s.project.data_stores[0].this_session = false;
+        let unconfirmed_err = crate::cmd::exports::export_land(&mut s, unconfirmed_started, unconfirmed_wrote).unwrap_err();
+        assert!(unconfirmed_err.contains("was removed or changed"), "{unconfirmed_err}");
+        assert!(!dest.exists(), "unconfirmed-store upload must not leave file behind");
+        s.project.data_stores[0].this_session = true;
+
+        // If another writer creates `dest` before the worker runs, the worker refuses without
+        // overwriting that file.
+        let race_run =
+            crate::cmd::exports::export_start(&mut s, "share.upload", &json!({"path": src.to_string_lossy().as_ref(), "store": "Local"}))
+                .unwrap();
+        let race_started = race_run.started();
+        std::fs::write(&dest, b"external-owner").unwrap();
+        let race_wrote = race_run.run(&rustgis_analysis::control::Control::stoppable());
+        let race_err = crate::cmd::exports::export_land(&mut s, race_started, race_wrote).unwrap_err();
+        assert!(race_err.contains("already has a file named"), "{race_err}");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"external-owner");
+        std::fs::remove_file(&dest).unwrap();
+
+        // On Unix, if another process replaces `dest` with a different inode before a refused
+        // landing drops `StagedUpload`, cleanup must leave the replacement file intact.
+        #[cfg(unix)]
+        {
+            let replace_run = crate::cmd::exports::export_start(
+                &mut s,
+                "share.upload",
+                &json!({"path": src.to_string_lossy().as_ref(), "store": "Local"}),
+            )
+            .unwrap();
+            let replace_started = replace_run.started();
+            let replace_wrote = replace_run.run(&rustgis_analysis::control::Control::stoppable());
+            let replacement = store_dir.join("replacement.tmp");
+            std::fs::write(&replacement, b"external-replacement").unwrap();
+            std::fs::rename(&replacement, &dest).unwrap();
+            s.project.data_stores[0].this_session = false;
+            let replace_err = crate::cmd::exports::export_land(&mut s, replace_started, replace_wrote).unwrap_err();
+            assert!(replace_err.contains("was removed or changed"), "{replace_err}");
+            assert_eq!(std::fs::read(&dest).unwrap(), b"external-replacement");
+            std::fs::remove_file(&dest).unwrap();
+            s.project.data_stores[0].this_session = true;
+        }
+
+        // If recording is refused at landing (all MAX_ITEMS slots held by remote items), the
+        // store directory stays empty.
+        let full_run =
+            crate::cmd::exports::export_start(&mut s, "share.upload", &json!({"path": src.to_string_lossy().as_ref(), "store": "Local"}))
+                .unwrap();
+        let full_started = full_run.started();
+        let full_wrote = full_run.run(&rustgis_analysis::control::Control::stoppable());
+        s.project.shared = (1..=MAX_ITEMS as u32)
+            .map(|id| SharedItem {
+                id,
+                kind: "webLayer".into(),
+                name: format!("Remote {id}"),
+                source: "Places".into(),
+                path: String::new(),
+                created: 0.0,
+                updated: 0.0,
+                bytes: 0,
+                this_session: true,
+                remote: Some(RemoteItem {
+                    server: "https://example.test".into(),
+                    connection: "c".into(),
+                    dataset_key: format!("rustgis-{id}"),
+                    dataset_id: None,
+                    project: String::new(),
+                    map: String::new(),
+                    layer_id: None,
+                }),
+            })
+            .collect();
+        let full_err = crate::cmd::exports::export_land(&mut s, full_started, full_wrote).unwrap_err();
+        assert!(full_err.contains("already lists"), "{full_err}");
+        assert!(std::fs::read_dir(&store_dir).unwrap().next().is_none(), "store dir must stay empty after refused record");
+        s.project.shared.clear();
+
+        // Verify store-selected background share.webMap also revalidates.
+        let map_run = crate::cmd::exports::export_start(&mut s, "share.webMap", &json!({"store": "Local"})).unwrap();
+        let map_started = map_run.started();
+        let map_wrote = map_run.run(&rustgis_analysis::control::Control::stoppable());
+        s.run("share.dataStore", &json!({"remove": "Local"})).unwrap();
+        let map_err = crate::cmd::exports::export_land(&mut s, map_started, map_wrote).unwrap_err();
+        assert!(map_err.contains("was removed or changed"), "{map_err}");
+        assert!(std::fs::read_dir(&store_dir).unwrap().next().is_none(), "store dir must stay empty after refused commit");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
