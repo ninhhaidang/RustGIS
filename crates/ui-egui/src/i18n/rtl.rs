@@ -36,6 +36,25 @@
 use rustgis_engine::data::display_marks::{back_to_front, strong, visual_line};
 pub use rustgis_engine::data::display_marks::{has_rtl, has_rtl_letter, visual};
 
+/// Breaks `s` into display-form rows whose widths fit `max_width`. When `max_rows` is given,
+/// stops once `max_rows + 1` rows exist (enough to know truncation is needed) and splits oversized
+/// single words on back-to-front lines in logical character order so an early row cannot wrap
+/// across multiple physical rows in the toolkit.
+fn fit_rows(s: &str, max_width: f32, max_rows: Option<usize>, width: &dyn Fn(&str) -> f32) -> Vec<String> {
+    let mut rows = Vec::new();
+    for line in s.split('\n') {
+        if max_rows.is_some_and(|cap| rows.len() > cap) {
+            break;
+        }
+        if back_to_front(line) {
+            fit_line(line, max_width, max_rows, width, &mut rows);
+        } else {
+            rows.push(line.to_owned());
+        }
+    }
+    rows
+}
+
 /// `s` broken into lines whose display form is no wider than `max_width`, so the
 /// toolkit's own wrapping never has to: it fills rows from the start of a
 /// back-to-front line's glyph stream — the end of the sentence — so every row is
@@ -50,15 +69,7 @@ pub fn fit(s: &str, max_width: f32, width: &dyn Fn(&str) -> f32) -> String {
     if !has_rtl(s) || !max_width.is_finite() || max_width <= 0.0 {
         return s.to_owned();
     }
-    let mut rows = Vec::new();
-    for line in s.split('\n') {
-        if back_to_front(line) {
-            fit_line(line, max_width, width, &mut rows);
-        } else {
-            rows.push(line.to_owned());
-        }
-    }
-    rows.join("\n")
+    fit_rows(s, max_width, None, width).join("\n")
 }
 
 /// Like [`fit`], capped to at most `max_rows` rows. When more rows are needed, the last kept row
@@ -69,14 +80,7 @@ pub fn fit_max_rows(s: &str, max_width: f32, max_rows: usize, width: &dyn Fn(&st
     if max_rows == 0 || !has_rtl(s) || !max_width.is_finite() || max_width <= 0.0 {
         return fit(s, max_width, width);
     }
-    let mut rows = Vec::new();
-    for line in s.split('\n') {
-        if back_to_front(line) {
-            fit_line(line, max_width, width, &mut rows);
-        } else {
-            rows.push(line.to_owned());
-        }
-    }
+    let mut rows = fit_rows(s, max_width, Some(max_rows), width);
     if rows.len() <= max_rows {
         return rows.join("\n");
     }
@@ -119,16 +123,93 @@ fn ellipsize_row(logical: &str, max_width: f32, width: &dyn Fn(&str) -> f32) -> 
     "…".to_owned()
 }
 
-/// One line of [`fit`]: rows of whole words that fit, each in display form.
-fn fit_line(line: &str, max_width: f32, width: &dyn Fn(&str) -> f32, rows: &mut Vec<String>) {
+/// Splits one oversized word across rows in logical character order so each row fits `max_width`
+/// (taking at least one character per row), stopping once `max_rows` is exceeded. An LTR-start
+/// continuation slice is split before its first RTL letter so front-to-back rows never carry RTL
+/// letters.
+fn push_oversized_word(mut rest: &str, max_width: f32, max_rows: Option<usize>, width: &dyn Fn(&str) -> f32, rows: &mut Vec<String>) {
+    let shape = |chunk: &str| {
+        if back_to_front(chunk) { visual_line(chunk) } else { chunk.to_owned() }
+    };
+    while !rest.is_empty() {
+        if max_rows.is_some_and(|cap| rows.len() > cap) {
+            break;
+        }
+        let chunk = if !back_to_front(rest)
+            && let Some(rtl_pos) = rest
+                .char_indices()
+                .find(|&(_, c)| {
+                    let mut buf = [0u8; 4];
+                    has_rtl_letter(c.encode_utf8(&mut buf))
+                })
+                .map(|(i, _)| i)
+            && rtl_pos > 0
+        {
+            rest.get(..rtl_pos).unwrap_or(rest)
+        } else {
+            rest
+        };
+        let whole = shape(chunk);
+        if width(&whole) <= max_width {
+            rows.push(whole);
+            let Some(tail) = rest.get(chunk.len()..) else {
+                break;
+            };
+            rest = tail;
+            continue;
+        }
+        let ends: Vec<usize> = chunk.char_indices().skip(1).map(|(i, _)| i).chain(std::iter::once(chunk.len())).collect();
+        let mut lo = 0usize;
+        let mut hi = ends.len();
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            let Some(&byte_end) = ends.get(mid) else {
+                break;
+            };
+            let Some(prefix) = chunk.get(..byte_end) else {
+                break;
+            };
+            if width(&shape(prefix)) <= max_width {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let Some(&cut) = ends.get(lo) else {
+            break;
+        };
+        let (Some(head), Some(tail)) = (chunk.get(..cut), rest.get(cut..)) else {
+            break;
+        };
+        rows.push(shape(head));
+        rest = tail;
+    }
+}
+
+/// One line of [`fit`] or [`fit_max_rows`]: rows of whole words that fit (splitting oversized
+/// single words in logical character order when `max_rows` is given), each in display form.
+fn fit_line(line: &str, max_width: f32, max_rows: Option<usize>, width: &dyn Fn(&str) -> f32, rows: &mut Vec<String>) {
     let words: Vec<&str> = line.split(' ').collect();
     let mut start = 0;
     while start < words.len() {
+        if max_rows.is_some_and(|cap| rows.len() > cap) {
+            break;
+        }
         // The widest run of words that fits, always at least one word: a single
-        // word wider than the row goes on one of its own.
+        // word wider than the row goes on one of its own (or splits in logical
+        // character order when a row cap is active).
         let mut end = start + 1;
         while end < words.len() && width(&visual_line(&words[start..=end].join(" "))) <= max_width {
             end += 1;
+        }
+        if max_rows.is_some()
+            && end == start + 1
+            && let Some(&word) = words.get(start)
+            && width(&visual_line(word)) > max_width
+        {
+            push_oversized_word(word, max_width, max_rows, width, rows);
+            start += 1;
+            continue;
         }
         // A row whose first strong word is left-to-right is laid out front to
         // back, and the right-to-left words in it would read backwards: the row
@@ -219,6 +300,46 @@ mod tests {
         let row2_first_word = full_rows[1].split(' ').next().unwrap();
         assert!(rows[1].starts_with(row2_first_word), "{rows:?}");
         assert!(rows[1].ends_with('…'), "{rows:?}");
+    }
+
+    #[test]
+    fn fit_max_rows_splits_oversized_rtl_words_in_logical_order() {
+        let chars = |row: &str| painted(row).chars().count() as f32;
+        let long_word = "تهران".repeat(20);
+        for input in [long_word.clone(), format!("{long_word} بعدی پایان")] {
+            let fitted = painted(&super::fit_max_rows(&input, 10.0, 2, &chars));
+            let rows: Vec<&str> = fitted.split('\n').collect();
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            assert!(rows.iter().all(|row| chars(row) <= 10.0), "{rows:?}");
+            assert_eq!(rows[0], "تهرانتهران", "row 1 should keep logical prefix: {rows:?}");
+            assert!(rows[1].starts_with("تهران"), "row 2 should continue in logical order: {rows:?}");
+            assert!(rows[1].ends_with('…'), "row 2 should end with logical-end ellipsis: {rows:?}");
+        }
+
+        // An LTR-start continuation inside an oversized mixed-script word ends before its first RTL
+        // letter so no front-to-back row holds RTL letters (even when the LTR head itself wraps).
+        let mixed_short_ltr = "تهرانتهرانABسلام";
+        let fitted = painted(&super::fit_max_rows(mixed_short_ltr, 10.0, 3, &chars));
+        assert_eq!(fitted, "تهرانتهران\nAB\nسلام");
+
+        let mixed_long_ltr = "تهرانتهرانABCDEFGHIJKLMNOسلام";
+        let fitted = painted(&super::fit_max_rows(mixed_long_ltr, 10.0, 4, &chars));
+        assert_eq!(fitted, "تهرانتهران\nABCDEFGHIJ\nKLMNO\nسلام");
+    }
+
+    #[test]
+    fn fit_max_rows_stops_measuring_past_the_row_cap() {
+        let calls = std::cell::Cell::new(0usize);
+        let chars = |row: &str| {
+            calls.set(calls.get() + 1);
+            painted(row).chars().count() as f32
+        };
+        let long_notice = vec!["تهران"; 300].join(" ");
+        let fitted = painted(&super::fit_max_rows(&long_notice, 15.0, 2, &chars));
+        let rows: Vec<&str> = fitted.split('\n').collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows[1].ends_with('…'), "{rows:?}");
+        assert!(calls.get() < 40, "expected early stop past max_rows, measured {} times", calls.get());
     }
 
     #[test]

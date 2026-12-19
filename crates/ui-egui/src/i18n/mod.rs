@@ -704,12 +704,74 @@ fn fill_placeholders(template: &str, args: &[(&str, &str)]) -> String {
     out
 }
 
+/// Maximum entries kept in [`FITTED`].
+const FITTED_MAX_ENTRIES: usize = 64;
+/// Maximum total string bytes (keys + fitted values) kept in [`FITTED`].
+const FITTED_MAX_BYTES: usize = 256 * 1024;
+/// Strings longer than this use the single-entry oversized slot in [`FITTED`] (up to
+/// [`FITTED_MAX_BYTES`] total bytes) instead of the main map, so repeated repaints at the same
+/// width reuse the fitted rows while window resizing never accumulates megabytes across buckets.
+const FITTED_MAX_ENTRY_BYTES: usize = 16 * 1024;
+
+#[derive(Default)]
+struct FittedCache {
+    map: HashMap<(String, u64, u32, usize), String>,
+    bytes: usize,
+    last_oversized: Option<((String, u64, u32, usize), String)>,
+}
+
+impl FittedCache {
+    fn clear(&mut self) {
+        self.clear_map();
+        self.last_oversized = None;
+    }
+
+    fn clear_map(&mut self) {
+        self.map.clear();
+        self.bytes = 0;
+    }
+
+    fn get(&self, logical: &str, bucket: u64, font: u32, max_rows: usize) -> Option<&String> {
+        if logical.len() > FITTED_MAX_ENTRY_BYTES {
+            return self.last_oversized.as_ref().and_then(|((k_text, k_bucket, k_font, k_rows), v)| {
+                (*k_bucket == bucket && *k_font == font && *k_rows == max_rows && k_text == logical).then_some(v)
+            });
+        }
+        self.map.get(&(logical.to_owned(), bucket, font, max_rows))
+    }
+
+    fn insert(&mut self, key: (String, u64, u32, usize), value: String) {
+        let entry_bytes = key.0.len().saturating_add(value.len());
+        if entry_bytes > FITTED_MAX_BYTES {
+            return;
+        }
+        if key.0.len() > FITTED_MAX_ENTRY_BYTES {
+            self.last_oversized = Some((key, value));
+            return;
+        }
+        if let Some(prev) = self.map.get_mut(&key) {
+            let next_bytes = self.bytes.saturating_sub(prev.len()).saturating_add(value.len());
+            if next_bytes <= FITTED_MAX_BYTES {
+                *prev = value;
+                self.bytes = next_bytes;
+                return;
+            }
+            self.clear_map();
+        } else if self.map.len() >= FITTED_MAX_ENTRIES || self.bytes.saturating_add(entry_bytes) > FITTED_MAX_BYTES {
+            self.clear_map();
+        }
+        self.map.insert(key, value);
+        self.bytes = self.bytes.saturating_add(entry_bytes);
+    }
+}
+
 thread_local! {
     /// Rows fitted by [`paragraph`], [`fit_display_cached`], [`fit_display_to`] and
     /// [`fit_display_max_rows`], keyed by (text, width bucket, font, max_rows): a redrawing frame
     /// hands the same text, width and font back, and measuring every row again would be work for
-    /// nothing. Bounded: a handful of long paragraphs and toasts are on screen at a time.
-    static FITTED: std::cell::RefCell<HashMap<(String, u64, u32, usize), String>> = Default::default();
+    /// nothing. Bounded by both entry count and total bytes: a handful of long paragraphs and
+    /// toasts are on screen at a time.
+    static FITTED: std::cell::RefCell<FittedCache> = Default::default();
 }
 
 /// A hashable stand-in for the font a paragraph is fitted in.
@@ -726,7 +788,7 @@ fn font_key(font_id: &egui::FontId) -> u32 {
 
 /// Clears cached fitted rows after interface fonts change (e.g. a downloaded script face loads).
 pub(crate) fn clear_fitted() {
-    FITTED.with_borrow_mut(HashMap::clear);
+    FITTED.with_borrow_mut(FittedCache::clear);
 }
 
 /// Whether `text` contains any right-to-left characters.
@@ -757,22 +819,26 @@ fn fit_cached(ui: &egui::Ui, logical: &str, wrap: f32, max_rows: usize, font_id:
     // next redraw of the same width reuses them. Below the width of a single
     // word a row overflows anyway, and the toolkit's wrapping takes over.
     let bucket = (((wrap / 8.0).floor()).max(1.0) as u64).saturating_mul(8);
-    let font = font_key(font_id);
-    let key = (logical.to_owned(), bucket, font, max_rows);
-    FITTED.with_borrow_mut(|fitted| {
-        if fitted.len() > 64 {
-            fitted.clear();
-        }
-        if let Some(rows) = fitted.get(&key) {
-            return rows.clone();
-        }
+    let limit = (bucket as f32 - 2.0).max(50.0);
+    let measure_and_fit = || {
         let width = |t: &str| -> f32 {
             let job = egui::text::LayoutJob::simple(t.to_owned(), font_id.clone(), color, f32::INFINITY);
             ui.painter().layout_job(job).rect.width()
         };
-        let limit = (bucket as f32 - 2.0).max(50.0);
-        let rows = if max_rows > 0 { rtl::fit_max_rows(logical, limit, max_rows, &width) } else { rtl::fit(logical, limit, &width) };
-        fitted.insert(key, rows.clone());
+        if max_rows > 0 { rtl::fit_max_rows(logical, limit, max_rows, &width) } else { rtl::fit(logical, limit, &width) }
+    };
+    if logical.len() > FITTED_MAX_BYTES {
+        return measure_and_fit();
+    }
+    let font = font_key(font_id);
+    FITTED.with_borrow_mut(|fitted| {
+        if let Some(rows) = fitted.get(logical, bucket, font, max_rows) {
+            return rows.clone();
+        }
+        let rows = measure_and_fit();
+        if logical.len().saturating_add(rows.len()) <= FITTED_MAX_BYTES {
+            fitted.insert((logical.to_owned(), bucket, font, max_rows), rows.clone());
+        }
         rows
     })
 }

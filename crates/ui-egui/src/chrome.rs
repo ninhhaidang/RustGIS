@@ -2672,23 +2672,26 @@ fn toast_label(
     ui.push_id(id, |ui| add(ui, fitted)).inner
 }
 
-/// Adds a wrapped toast label capped to two rows with an ellipsis. In an Arabic-script interface,
-/// right-to-left text is capped in logical order before display conversion so the ellipsis sits at
-/// the logical end (visual left) instead of popping the logical start of row 2.
-fn toast_two_row_label(ui: &mut Ui, slot: &'static str, text: &str, size: f32, color: egui::Color32) -> egui::Response {
+/// Builds the wrapped two-row layout job for [`toast_two_row_label`]. In an Arabic-script
+/// interface, right-to-left text (including oversized single words) is capped in logical order
+/// before display conversion so the ellipsis sits at the logical end (visual left) without
+/// triggering egui's overflow truncation, while egui's two-row cap remains active for LTR-start
+/// mixed lines that `rtl::fit_max_rows` leaves unbroken.
+fn toast_two_row_job(ui: &Ui, text: &str, size: f32, color: egui::Color32) -> egui::text::LayoutJob {
     let font = egui::FontId::proportional(size);
     let rtl = crate::i18n::current().script() == crate::i18n::Script::Arabic && crate::i18n::has_rtl(text);
     let fitted = if rtl { crate::i18n::fit_display_max_rows(ui, text, &font, 2) } else { text.to_owned() };
-    let id = egui::IdSalt::new((slot, fitted.as_str()));
-    ui.push_id(id, |ui| {
-        let mut job = egui::text::LayoutJob::single_section(fitted, egui::TextFormat::simple(font, color));
-        if !rtl {
-            job.wrap.max_rows = 2;
-            job.wrap.overflow_character = Some('…');
-        }
-        ui.add(egui::Label::new(job).wrap())
-    })
-    .inner
+    let mut job = egui::text::LayoutJob::single_section(fitted, egui::TextFormat::simple(font, color));
+    job.wrap.max_rows = 2;
+    job.wrap.overflow_character = Some('…');
+    job
+}
+
+/// Adds a wrapped toast label capped to two rows with an ellipsis.
+fn toast_two_row_label(ui: &mut Ui, slot: &'static str, text: &str, size: f32, color: egui::Color32) -> egui::Response {
+    let job = toast_two_row_job(ui, text, size, color);
+    let id = egui::IdSalt::new((slot, job.text.as_str()));
+    ui.push_id(id, |ui| ui.add(egui::Label::new(job).wrap())).inner
 }
 
 /// The desktop's and browser's toast: what failed (the command that said it), the cause in plain
@@ -3667,6 +3670,75 @@ mod tests {
         assert!(phone_rows.len() >= 2, "expected phone wrapped rows, got: {phone_label:?}");
         assert!(phone_rows[0].starts_with("لایه انتخاب"), "phone row 1 should start with first words: {phone_rows:?}");
         assert_eq!(phone_rows.join(" "), logical);
+
+        // `toast_two_row_label` keeps the two-row cap in Persian UI for LTR-start mixed lines
+        // while pre-fitted multi-row RTL toasts and oversized single RTL words keep their logical
+        // prefix and logical-end ellipsis (painted at the visual left) without triggering egui's
+        // overflow truncation.
+        #[derive(Default)]
+        struct TwoRowCheck {
+            heights: Vec<f32>,
+            galleys: Vec<(bool, usize, Vec<String>, Option<char>)>,
+        }
+        let rtl_long = "لایه انتخاب شده هیچ ویژگی ندارد و خروجی خالی است و این پیام طولانی باید در دو سطر کوتاه شود";
+        let ltr_mixed_text =
+            "Export failed for layer تهران because the destination directory is read-only and has many extra words to wrap past two rows";
+        let long_word_text = "تهران".repeat(30);
+        let long_word_then_words = format!("{long_word_text} بعدی پایان");
+        let mut h2 = egui_kittest::Harness::builder().with_size(vec2(220.0, 240.0)).build_ui_state(
+            |ui, check: &mut TwoRowCheck| {
+                ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                check.heights.clear();
+                check.galleys.clear();
+                let single = super::toast_two_row_label(ui, "single", "کوتاه", 12.0, egui::Color32::WHITE);
+                check.heights.push(single.rect.height());
+                for (slot, sample) in [
+                    ("rtl_long", rtl_long),
+                    ("ltr_mixed", ltr_mixed_text),
+                    ("long_word", long_word_text.as_str()),
+                    ("long_word_then_words", long_word_then_words.as_str()),
+                ] {
+                    let mut job = super::toast_two_row_job(ui, sample, 12.0, egui::Color32::WHITE);
+                    job.wrap.max_width = ui.available_width();
+                    let galley = ui.painter().layout_job(job);
+                    let logical_rows: Vec<String> =
+                        galley.text().replace(rustgis_engine::data::display_marks::MARKS, "").split('\n').map(str::to_owned).collect();
+                    let row2_visual_left = galley
+                        .rows
+                        .get(1)
+                        .and_then(|r| r.row.glyphs.iter().map(|g| g.chr).find(|c| !rustgis_engine::data::display_marks::MARKS.contains(c)));
+                    check.galleys.push((galley.elided, galley.rows.len(), logical_rows, row2_visual_left));
+                    let resp = super::toast_two_row_label(ui, slot, sample, 12.0, egui::Color32::WHITE);
+                    check.heights.push(resp.rect.height());
+                }
+            },
+            TwoRowCheck::default(),
+        );
+        h2.run();
+        let check = h2.state();
+        let row_h = check.heights[0];
+        assert!(row_h > 0.0, "{:?}", check.heights);
+        for (idx, name) in [(1, "rtl_long"), (2, "ltr_mixed"), (3, "long_word"), (4, "long_word_then_words")] {
+            assert!(check.heights[idx] <= row_h * 2.5, "{name} toast exceeded two rows: {:?}", check.heights);
+        }
+        // Pre-fitted RTL cases must not trigger egui elision, and must keep logical prefix + logical-end ellipsis.
+        for (idx, name, expected_prefix) in [(0, "rtl_long", "لایه انتخاب"), (2, "long_word", "تهران"), (3, "long_word_then_words", "تهران")]
+        {
+            let (elided, row_count, logical_rows, row2_visual_left) = &check.galleys[idx];
+            assert!(!elided, "{name} should fit without egui elision: {logical_rows:?}");
+            assert_eq!(*row_count, 2, "{name} should render two rows: {logical_rows:?}");
+            assert_eq!(logical_rows.len(), 2, "{name} should carry two fitted rows: {logical_rows:?}");
+            assert!(logical_rows[0].starts_with(expected_prefix), "{name} row 1 lost logical start: {logical_rows:?}");
+            assert!(
+                logical_rows[1].ends_with('…') && !logical_rows[1].starts_with('…'),
+                "{name} row 2 should end with logical ellipsis: {logical_rows:?}"
+            );
+            assert_eq!(*row2_visual_left, Some('…'), "{name} row 2 ellipsis should paint at visual left: {logical_rows:?}");
+        }
+        // LTR-start mixed line relies on egui's two-row cap and elision.
+        let (ltr_elided, ltr_row_count, ltr_rows, _) = &check.galleys[1];
+        assert!(*ltr_elided, "ltr_mixed should be elided by egui two-row cap: {ltr_rows:?}");
+        assert_eq!(*ltr_row_count, 2, "ltr_mixed should render two rows: {ltr_rows:?}");
     }
 
     #[test]
