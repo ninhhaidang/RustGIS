@@ -1142,9 +1142,11 @@ impl Layer {
         }
         let Some(src) = &mut self.source else { return false };
         src.window_fields = Some(self.dataset.fields.len());
-        // The view keeps up to its limit of the features the query keeps (#1456). A table without a
-        // key whose rows the new query numbers anew gives its features other ids: the selection,
-        // by id, would land on other features, so it is let go, with a notice.
+        // The view keeps up to its limit of the features the query keeps (#1456). A table without
+        // a key whose rows the new query numbers anew gives its features other ids: the selection,
+        // by id, would land on other features, so it is let go, with a notice; `SourceLayer` also
+        // marks `renumber_pending` so `install` bumps `replacement_revision` atomically with the
+        // new rows (#5064).
         let selected = !self.selection.is_empty() || !src.saved_selection.is_empty();
         if src.set_query(self.definition_query.as_deref(), &self.dataset.fields, env) && selected {
             self.selection.clear();
@@ -1224,6 +1226,9 @@ impl Layer {
             self.dataset.features.rows().enumerate().filter(|(_, f)| ids.contains(&f.id())).map(|(i, _)| i).collect()
         };
         self.touch_geometry();
+        if self.source.as_mut().is_some_and(|s| std::mem::take(&mut s.renumber_pending)) {
+            self.touch_replacement();
+        }
         if let Some(cache) = self.source.as_mut().and_then(|s| s.ready_cache.take()) {
             self.projected = cache.projected;
             self.projected_own = cache.own;
@@ -2631,6 +2636,9 @@ impl Layer {
         self.query_mask = Default::default();
         self.legend_classes = Default::default();
         self.touch_geometry();
+        if self.source.as_mut().is_some_and(|s| std::mem::take(&mut s.renumber_pending)) {
+            self.touch_replacement();
+        }
     }
 
     /// After Undo or Redo puts this layer, read in place, back in place of `live` (the same layer

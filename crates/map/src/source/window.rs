@@ -877,6 +877,7 @@ mod tests {
             let id = map.add_streamed("weeks", super::super::SourceLayer::from_path("weeks.fgb", None, source));
             settle(&mut map, &extent);
             let layer = map.layer_mut(id).unwrap();
+            let rev_before = layer.replacement_revision();
             let rows = &layer.dataset.features;
             let row = (0..rows.len()).find(|&r| rows.value(r, 0) == Value::Int(1)).unwrap();
             layer.selection.push(row);
@@ -886,6 +887,23 @@ mod tests {
             let notes = layer.source.as_mut().unwrap().take_read_notes();
             let said = notes.iter().any(|n| n.text.contains("the selection was cleared"));
             assert_eq!((layer.selection.is_empty(), said), (numbered, numbered), "numbered: {numbered}");
+            assert_eq!(
+                layer.replacement_revision() != rev_before,
+                numbered,
+                "renumbered keyless view must bump replacement_revision: numbered={numbered}"
+            );
+            // Even without a selection, renumbering still bumps replacement_revision so open
+            // windowed Identify popups close instead of reusing an old fid (#5064).
+            let rev_after_first = layer.replacement_revision();
+            layer.selection.clear();
+            layer.definition_query = Some("week = 2".into());
+            settle(&mut map, &extent);
+            let layer = map.layer_mut(id).unwrap();
+            assert_eq!(
+                layer.replacement_revision() != rev_after_first,
+                numbered,
+                "renumbered keyless view without selection must still bump replacement_revision"
+            );
             // A second clearing, after the first notice was taken, is said again.
             let rows = &layer.dataset.features;
             if let Some(row) = (0..rows.len()).find(|&r| rows.value(r, 0) == Value::Int(1)) {

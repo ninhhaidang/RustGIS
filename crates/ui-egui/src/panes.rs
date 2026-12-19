@@ -8181,21 +8181,102 @@ impl SizeByDraft {
     }
 }
 
-fn scan_numeric_range(column: &rustgis_engine::data::ColumnSnapshot, cancel: Option<&std::sync::atomic::AtomicBool>) -> Option<(f64, f64)> {
+#[cfg(not(target_arch = "wasm32"))]
+const SIZE_BY_PARALLEL_MIN_ROWS: usize = 65_536;
+
+fn scan_numeric_chunk(column: &rustgis_engine::data::ColumnSnapshot, chunk: usize) -> (f64, f64) {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    let mut cancelled = false;
-    column.for_each_while(|i, v| {
-        if i.is_multiple_of(4096) && cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
-            cancelled = true;
-            return false;
-        }
+    column.for_each_in_chunk(chunk, |_, v| {
         if let Some(v) = v.as_f64().filter(|v| v.is_finite()) {
+            // Normalize -0.0 to +0.0 so min/max reduction across parallel chunks matches serial
+            // output bit for bit regardless of chunk completion order.
+            let v = if v == 0.0 { 0.0 } else { v };
             lo = lo.min(v);
             hi = hi.max(v);
         }
         true
     });
-    (!cancelled && lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
+    (lo, hi)
+}
+
+fn scan_numeric_range_with_threads(
+    column: &rustgis_engine::data::ColumnSnapshot,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    threads: usize,
+) -> Option<(f64, f64)> {
+    use std::sync::atomic::Ordering;
+    let chunks = column.chunk_count();
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut cancelled = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    let worker_count = if column.len() >= SIZE_BY_PARALLEL_MIN_ROWS && chunks > 1 { threads.min(chunks).max(1) } else { 1 };
+    #[cfg(target_arch = "wasm32")]
+    let worker_count = {
+        let _ = threads;
+        1usize
+    };
+    if worker_count <= 1 {
+        for chunk in 0..chunks {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                cancelled = true;
+                break;
+            }
+            let (c_lo, c_hi) = scan_numeric_chunk(column, chunk);
+            lo = lo.min(c_lo);
+            hi = hi.max(c_hi);
+        }
+    } else {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use std::sync::atomic::{AtomicBool, AtomicUsize};
+            let next = AtomicUsize::new(0);
+            let stopped = AtomicBool::new(false);
+            let run_worker = || -> (f64, f64) {
+                let (mut w_lo, mut w_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                loop {
+                    if stopped.load(Ordering::Relaxed) || cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                        stopped.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    let chunk = next.fetch_add(1, Ordering::Relaxed);
+                    if chunk >= chunks {
+                        break;
+                    }
+                    let (c_lo, c_hi) = scan_numeric_chunk(column, chunk);
+                    w_lo = w_lo.min(c_lo);
+                    w_hi = w_hi.max(c_hi);
+                }
+                (w_lo, w_hi)
+            };
+            let mut partials = Vec::with_capacity(worker_count);
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = (1..worker_count)
+                    .filter_map(|_| std::thread::Builder::new().name("size-by-chunk".into()).spawn_scoped(scope, run_worker).ok())
+                    .collect();
+                partials.push(run_worker());
+                for h in handles {
+                    match h.join() {
+                        Ok(part) => partials.push(part),
+                        // A panicked worker took its chunks' range with it: end the scan as
+                        // incomplete rather than returning a silently too-narrow range.
+                        Err(_) => stopped.store(true, Ordering::Relaxed),
+                    }
+                }
+            });
+            cancelled = stopped.load(Ordering::Relaxed) || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
+            for (c_lo, c_hi) in partials {
+                lo = lo.min(c_lo);
+                hi = hi.max(c_hi);
+            }
+        }
+    }
+    // Reject spans where `hi - lo` overflows to infinity (e.g. -1e308..1e308) so Size-by keeps
+    // usable 0..100 defaults rather than populating bounds `layer.sizeBy` rejects on Apply (#5064).
+    (!cancelled && lo.is_finite() && hi.is_finite() && hi > lo && (hi - lo).is_finite()).then_some((lo, hi))
+}
+
+fn scan_numeric_range(column: &rustgis_engine::data::ColumnSnapshot, cancel: Option<&std::sync::atomic::AtomicBool>) -> Option<(f64, f64)> {
+    scan_numeric_range_with_threads(column, cancel, rustgis_engine::data::threads::max())
 }
 
 type SizeByScan = (std::sync::Arc<std::sync::Mutex<Option<Option<(f64, f64)>>>>, Option<std::sync::Arc<std::sync::atomic::AtomicBool>>);
@@ -15884,6 +15965,40 @@ mod install_completion_tests {
         // Cancelled scan returns None cleanly.
         let cancel = std::sync::atomic::AtomicBool::new(true);
         assert!(scan_numeric_range(&snap, Some(&cancel)).is_none());
+        // Overflowing numeric span (e.g. -1e308..1e308 where `hi - lo` is infinite) is rejected
+        // so Size-by keeps usable 0..100 defaults (#5064).
+        let mut extreme = rustgis_engine::data::Dataset::new(
+            "Extreme",
+            rustgis_engine::data::GeometryType::Point,
+            vec![rustgis_engine::data::Field::new("v", rustgis_engine::data::FieldType::Double)],
+        );
+        extreme.push(None, vec![rustgis_engine::data::Value::Float(-1e308)]);
+        extreme.push(None, vec![rustgis_engine::data::Value::Float(1e308)]);
+        assert!(scan_numeric_range(&extreme.features.column_snapshot(0), None).is_none());
+        // Parallel chunk scan over >= SIZE_BY_PARALLEL_MIN_ROWS matches 1-thread output bit for
+        // bit, including signed-zero normalization when -0.0 and +0.0 appear in different chunks.
+        let mut big = rustgis_engine::data::Dataset::new(
+            "Big",
+            rustgis_engine::data::GeometryType::Point,
+            vec![rustgis_engine::data::Field::new("v", rustgis_engine::data::FieldType::Double)],
+        );
+        for i in 0..(SIZE_BY_PARALLEL_MIN_ROWS + 500) {
+            let v = match i {
+                0 => -0.0,
+                5000 => 0.0,
+                _ => (i as f64) * 0.5,
+            };
+            big.push(None, vec![rustgis_engine::data::Value::Float(v)]);
+        }
+        let big_snap = big.features.column_snapshot(0);
+        let serial = scan_numeric_range_with_threads(&big_snap, None, 1);
+        let parallel = scan_numeric_range_with_threads(&big_snap, None, 4);
+        assert_eq!(serial.map(|(a, b)| (a.to_bits(), b.to_bits())), parallel.map(|(a, b)| (a.to_bits(), b.to_bits())));
+        assert_eq!(
+            serial.map(|(a, b)| (a.to_bits(), b.to_bits())),
+            Some((0.0_f64.to_bits(), (((SIZE_BY_PARALLEL_MIN_ROWS + 499) as f64) * 0.5).to_bits()))
+        );
+        assert!(scan_numeric_range_with_threads(&big_snap, Some(&cancel), 4).is_none());
         // A pending SizeByDraft drops a stale scan result if the layer's features changed.
         let stale_rows = app.session.map().layer(cities_id).unwrap().dataset.features.allocation_key();
         let stale_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(Some((1.0, 2.0)))));

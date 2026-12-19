@@ -280,6 +280,10 @@ pub struct SourceLayer {
     /// explicit source reset discards them. Display-only resets preserve them in `sync_sources`.
     #[serde(skip)]
     pub(crate) saved_selection: Vec<u64>,
+    /// Set when `set_query` renumbers a keyless source; consumed in `Layer::install` so the
+    /// replacement revision bumps atomically with the new window's rows (#5064).
+    #[serde(skip)]
+    pub(crate) renumber_pending: bool,
     /// The datum grids this window was read with ([`rustgis_data::raster::crs::grid_generation`]):
     /// a window read before a grid arrived is read again, as after a change of projection.
     #[serde(skip)]
@@ -1483,6 +1487,7 @@ impl SourceLayer {
             row_order: _,
             row_order_refused: _,
             saved_selection: _,
+            renumber_pending: _,
             grids: _,
             window_fields: _,
             query: _,
@@ -2972,6 +2977,7 @@ impl SourceLayer {
             remeasure: _,
             full_read: _,
             saved_selection: _,
+            renumber_pending: _,
             grids: _,
             window_fields: _,
             query: _,
@@ -3183,6 +3189,7 @@ impl SourceLayer {
             }
             if renumbered {
                 self.saved_selection.clear();
+                self.renumber_pending = true;
             }
             return renumbered;
         }
@@ -3597,6 +3604,7 @@ impl SourceLayer {
             row_order: _,
             row_order_refused: _,
             saved_selection: _,
+            renumber_pending: _,
             grids: _,
             window_fields: _,
             query: _,

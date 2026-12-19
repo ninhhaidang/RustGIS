@@ -1108,6 +1108,22 @@ impl ColumnSnapshot {
         self.len() == 0
     }
 
+    /// Number of column chunks in this snapshot (each up to 4,096 rows).
+    pub fn chunk_count(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Visits each value in chunk `chunk` in row order until `visit` returns `false`.
+    pub fn for_each_in_chunk(&self, chunk: usize, mut visit: impl FnMut(usize, ValueRef<'_>) -> bool) {
+        let Some(part) = self.0.get(chunk) else { return };
+        for i in 0..part.len() {
+            let v = part.value(i).unwrap_or(ValueRef::Null);
+            if !visit(i, v) {
+                return;
+            }
+        }
+    }
+
     /// Visits each value in the column in row order until `visit` returns `false`.
     pub fn for_each_while(&self, mut visit: impl FnMut(usize, ValueRef<'_>) -> bool) {
         let mut row = 0;
