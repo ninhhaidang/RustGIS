@@ -431,4 +431,94 @@ mod tests {
         let missing = s.run_scoped(Scope::peer(), &Call::command("layer.rename", json!({"layer": "Nowhere", "name": "x"}))).unwrap_err();
         assert_eq!((existing.subject(), missing.subject()), (None, None));
     }
+
+    /// Explicit missing-field lookups keep their diagnostics across styling, inspection and export
+    /// preparation; a refused request changes neither data nor the pending way back.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn named_field_refusals_keep_their_code_and_leave_state_alone() {
+        use rustgis_data::error::ErrorCode;
+        use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as Cell};
+        let mut s = Session::new(crate::Project::default());
+        let fields = vec![Field::new("name", FieldType::Text), Field::new("n", FieldType::Double)];
+        let mut ds = Dataset::new("Fields", GeometryType::Point, fields.clone());
+        ds.push(Some(Geometry::Point(Coord::new(1.0, 1.0))), vec![Cell::Text("A".into()), Cell::Float(10.0)]);
+        ds.push(Some(Geometry::Point(Coord::new(2.0, 2.0))), vec![Cell::Text("B".into()), Cell::Float(20.0)]);
+        let id = s.map_mut().add_dataset(ds);
+        let mut table = Dataset::new("Rows", GeometryType::None, fields);
+        table.push(None, vec![Cell::Text("A".into()), Cell::Float(10.0)]);
+        s.project.tables.push(crate::project::Table::new(9001, table));
+        s.run("layer.symbology", &json!({"layer": id, "type": "unique", "field": "name"})).unwrap();
+        s.run("layer.rename", &json!({"layer": id, "name": "Temporary"})).unwrap();
+        assert!(s.undo());
+        let project = serde_json::to_value(&s.project).unwrap();
+        let history = (s.undo_depth(), s.redo_labels().collect::<Vec<_>>(), s.dirty());
+        let mut errors = Vec::new();
+        for (command, params) in [
+            ("layer.markerRotation", json!({"layer": id, "field": "gone"})),
+            ("labels.field", json!({"layer": id, "field": "gone"})),
+            ("layer.sizeBy", json!({"layer": id, "field": "gone"})),
+            ("layer.diagram", json!({"layer": id, "kind": "pie", "fields": ["gone"], "size": 8})),
+            ("layer.classStyle", json!({"layer": id, "create": true, "field": "gone", "value": "C", "color": "#123456"})),
+            ("table.statistics", json!({"layer": id, "field": " gone "})),
+            ("info.chart", json!({"layer": id, "group": " gone "})),
+            ("info.chart", json!({"layer": id, "group": "name", "statistic": "sum", "field": "gone"})),
+            ("info.chart", json!({"layer": id, "form": "scatter", "x": "gone", "y": "n"})),
+        ] {
+            let error = s.run(command, &params).unwrap_err();
+            assert!(error.ends_with("no field named 'gone'"), "{command}: {error}");
+            errors.push(ErrorCode::from_message(&error));
+            assert_eq!(serde_json::to_value(&s.project).unwrap(), project, "{command}");
+            assert_eq!((s.undo_depth(), s.redo_labels().collect::<Vec<_>>(), s.dirty()), history, "{command}");
+        }
+        for (command, params) in [
+            ("table.statistics", json!({"layer": id, "field": "gone"})),
+            ("info.chart", json!({"layer": id, "group": "gone"})),
+            ("layer.sizeBy", json!({"layer": id, "field": "gone"})),
+        ] {
+            let ahead = crate::cmd::reads::read_ahead(&mut s, command, &params).unwrap();
+            assert!(!ahead.reads(), "{command}: a missing field needs no worker");
+            let read = ahead.run(&rustgis_analysis::control::Control::new()).unwrap();
+            let error = crate::cmd::reads::read_land(&mut s, read).unwrap_err();
+            assert!(error.ends_with("no field named 'gone'"), "{command}: {error}");
+            errors.push(ErrorCode::from_message(&error));
+            assert_eq!(serde_json::to_value(&s.project).unwrap(), project);
+            assert_eq!((s.undo_depth(), s.redo_labels().collect::<Vec<_>>(), s.dirty()), history);
+        }
+        let path = std::env::temp_dir().join(format!("rustgis-named-field-{}.csv", std::process::id()));
+        assert!(!path.exists(), "the test owns a new output path");
+        let params = json!({"table": "Rows", "path": path, "sort": [{"field": "gone"}]});
+        for ahead in [false, true] {
+            let error = if ahead {
+                crate::cmd::exports::export_start(&mut s, "share.exportTable", &params).err().unwrap()
+            } else {
+                s.run("share.exportTable", &params).unwrap_err()
+            };
+            assert!(error.ends_with("no field named 'gone'"), "{error}");
+            errors.push(ErrorCode::from_message(&error));
+            assert!(!path.exists());
+            assert_eq!(serde_json::to_value(&s.project).unwrap(), project);
+            assert_eq!((s.undo_depth(), s.redo_labels().collect::<Vec<_>>(), s.dirty()), history);
+        }
+        // Existing field names still work, including the inspectors' surrounding-space fallback.
+        assert_eq!(s.run("table.statistics", &json!({"layer": id, "field": " n "})).unwrap()["mean"], 15.0);
+        assert!(s.run("info.chart", &json!({"layer": id, "group": " name "})).is_ok());
+        for (command, params) in [
+            ("layer.markerRotation", json!({"layer": id, "field": "n"})),
+            ("labels.field", json!({"layer": id, "field": "name"})),
+            ("layer.sizeBy", json!({"layer": id, "field": "n"})),
+            ("layer.diagram", json!({"layer": id, "kind": "pie", "fields": ["n"], "size": 8})),
+            ("layer.classStyle", json!({"layer": id, "create": true, "field": "name", "value": "C", "color": "#123456"})),
+        ] {
+            let depth = s.undo_depth();
+            s.run(command, &params).unwrap();
+            assert_eq!(s.undo_depth(), depth + 1, "{command}");
+            assert!(s.undo());
+        }
+        let params = json!({"table": "Rows", "path": path, "sort": [{"field": "name"}]});
+        s.run("share.exportTable", &params).unwrap();
+        assert!(path.is_file());
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(errors, vec![Some(ErrorCode::FieldNotFound); 14]);
+    }
 }

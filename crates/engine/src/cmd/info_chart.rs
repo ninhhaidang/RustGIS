@@ -71,7 +71,7 @@ fn resolve(s: &Session, p: &Value) -> Result<Target, String> {
         ds.field_index(name)
             .or_else(|| ds.field_index(name.trim()))
             .and_then(|i| ds.fields.get(i))
-            .ok_or_else(|| format!("{}: no field named '{}'", l.name, name.trim()))
+            .ok_or_else(|| rustgis_data::error::ErrorCode::FieldNotFound.message(format!("{}: no field named '{}'", l.name, name.trim())))
     };
     let axes = match p.get("form").and_then(Value::as_str) {
         Some("scatter") => {

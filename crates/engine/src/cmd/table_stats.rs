@@ -269,7 +269,9 @@ fn column_of(ds: &Dataset, layer: &str, p: &Value) -> Result<usize, String> {
         return if ds.fields.get(i).is_some() { Ok(i) } else { Err(format!("{layer}: no column {i}")) };
     }
     let field = ps(p, "field").filter(|f| !f.trim().is_empty()).ok_or("give the field to describe (\"field\")")?;
-    ds.field_index(field).or_else(|| ds.field_index(field.trim())).ok_or_else(|| format!("{layer}: no field named '{}'", field.trim()))
+    ds.field_index(field)
+        .or_else(|| ds.field_index(field.trim()))
+        .ok_or_else(|| rustgis_data::error::ErrorCode::FieldNotFound.message(format!("{layer}: no field named '{}'", field.trim())))
 }
 
 fn resolve(s: &Session, p: &Value) -> Result<Target, String> {

@@ -430,7 +430,7 @@ pub fn commands() -> Vec<C> {
                 // name refused, as it would read the first twin; #1955).
                 let own = l.marker_rotation.as_ref().is_some_and(|r| r.field == *f);
                 let fi = if own { l.dataset.field_index(f) } else { super::edit::kept_field(&l.dataset, f, "marker rotation")? }
-                    .ok_or_else(|| format!("no field named '{f}'"))?;
+                    .ok_or_else(|| rustgis_data::error::ErrorCode::FieldNotFound.message(format!("no field named '{f}'")))?;
                 if !l.dataset.fields.get(fi).is_some_and(|fd| fd.ty.is_numeric()) {
                     return Err(format!("'{f}' is not a numeric field"));
                 }
@@ -717,7 +717,7 @@ pub fn commands() -> Vec<C> {
             } else {
                 super::edit::kept_field(&l.dataset, &name, "a label class")?.and_then(|i| l.dataset.fields.get(i)).map(|f| f.name.clone())
             };
-            let fname = fname.ok_or_else(|| format!("no field named '{name}'"))?;
+            let fname = fname.ok_or_else(|| rustgis_data::error::ErrorCode::FieldNotFound.message(format!("no field named '{name}'")))?;
             let mut was_on = false;
             let done = super::labels::with_labels(s, p, |labels| {
                 was_on = labels.enabled;
@@ -1089,7 +1089,7 @@ fn size_by(s: &mut Session, p: &Value) -> CmdResult {
     // A name given with a case twin is refused; the mapping's own, already there, goes on reading
     // the field it reads (#1955).
     let fi = if given { super::edit::kept_field(&l.dataset, &field, "a size by field")? } else { l.dataset.field_index(&field) }
-        .ok_or_else(|| format!("no field named '{field}'"))?;
+        .ok_or_else(|| rustgis_data::error::ErrorCode::FieldNotFound.message(format!("no field named '{field}'")))?;
     if !l.dataset.fields.get(fi).is_some_and(|fd| fd.ty.is_numeric()) {
         return Err(format!("'{field}' is not a numeric field"));
     }
@@ -12365,7 +12365,10 @@ fn class_ref(p: &Value) -> Result<Option<ClassRef>, String> {
 pub(super) fn ensure_unique_class(l: &mut rustgis_map::Layer, field: &str, value: &str) -> Result<(), String> {
     use rustgis_map::symbology::MAX_UNIQUE;
     rustgis_map::symbology::validate_class_name(value)?;
-    let fi = l.dataset.field_index(field).ok_or_else(|| format!("no field named '{field}'"))?;
+    let fi = l
+        .dataset
+        .field_index(field)
+        .ok_or_else(|| rustgis_data::error::ErrorCode::FieldNotFound.message(format!("no field named '{field}'")))?;
     let field = l.dataset.fields.get(fi).map(|f| f.name.clone()).ok_or("no such field")?;
     let g = l.geometry_type();
     let single = match &l.renderer {

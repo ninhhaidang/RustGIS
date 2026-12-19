@@ -157,7 +157,7 @@ fn set(s: &mut Session, p: &Value) -> CmdResult {
     for (field, _) in &asked {
         let fi =
             if current.contains(field) { l.dataset.field_index(field) } else { super::edit::kept_field(&l.dataset, field, "a diagram")? }
-                .ok_or_else(|| format!("no field named '{field}'"))?;
+                .ok_or_else(|| rustgis_data::error::ErrorCode::FieldNotFound.message(format!("no field named '{field}'")))?;
         if !l.dataset.fields.get(fi).is_some_and(|fd| fd.ty.is_numeric()) {
             return Err(format!("'{field}' is not a numeric field"));
         }

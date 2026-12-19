@@ -17,7 +17,9 @@ fn options(ds: &Dataset, p: &Value) -> Result<(Vec<(usize, bool)>, Option<usize>
     if let Some(raw) = p.get("sort").filter(|v| !v.is_null()) {
         for key in raw.as_array().ok_or("sort must be an array of {field, descending?} objects")? {
             let name = key.get("field").and_then(Value::as_str).ok_or("each sort key needs a field name")?;
-            let field = ds.field_index(name).ok_or_else(|| format!("no field named '{name}'"))?;
+            let field = ds
+                .field_index(name)
+                .ok_or_else(|| rustgis_data::error::ErrorCode::FieldNotFound.message(format!("no field named '{name}'")))?;
             let descending = match key.get("descending") {
                 None => false,
                 Some(v) => v.as_bool().ok_or("descending must be true or false")?,
