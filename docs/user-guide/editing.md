@@ -329,12 +329,14 @@ A geographic layer on a supported projected map other than Web Mercator uses **M
 A geographic layer on a map in Web Mercator or longitude/latitude uses **Ground metres**: the WGS
 84 UTM zone (EPSG 326xx or 327xx) around the centre of the view, so a typed size is ground metres,
 within about 0.1% for a shape inside that zone; farther away the error grows, to about 0.5% at 6°
-of longitude from the zone's middle and about 3% at 14°, on the equator. A drawn shape keeps its zone; a new shape still being
-dragged is cancelled, with a notice, if a zoom or pan moves the view's centre into another zone. A
-shape drawn far from the view's zone (zoomed out over many degrees) is measured in it all the same,
-and the grid's name says which zone it is. On a globe, a polar or another projected preset, with no
-view yet, or with a view centred north of 84° N or south of 80° S, it uses **Web Mercator grid
-metres**, which are not ground metres.
+of longitude from the zone's middle on the equator and about 2% near the edge of the widest view
+that uses UTM. A drawn shape keeps its zone; a new shape still being dragged is cancelled, with a
+notice, if a zoom or pan changes the active zone or switches between UTM and Web Mercator. When the
+view is wider than about 2,000 km east-west (18° of longitude scaled by cos(latitude), or more than
+60° of longitude near the poles, where shapes near the edge would sit far outside the central UTM
+zone), or on a globe, a polar or another projected preset, with no view yet, or with a view centred
+north of 84° N or south of 80° S, it uses **Web Mercator grid metres**, which are not ground
+metres.
 When **Layer's own grid**, **Map's grid** or **Ground metres** applies, the grid dropdown offers
 only that non-image choice, not Web Mercator grid metres; a
 command can still request Web Mercator with `"frame": {"epsg": 3857}`. Under Edit, the same choices
@@ -758,10 +760,14 @@ keep their current selection when opening the map menu.
 
 1. Choose Circle or Rotated Box and a construction grid. The shape defaults to the active Circle or
    Rotated Box tool when opening conversion; other tools default to Circle. The app uses the first
-   supported grid in this order: the layer's projected grid; for a geographic layer, the map's
-   projected EPSG grid other than Web Mercator; Web Mercator grid metres. These are not ground
-   metres. A direct `edit.previewShapeConversion` call without `frame` uses the layer's supported
-   projected grid, then Web Mercator. `"frame": {"epsg": 3857}` requests Web Mercator. Choose an open
+   supported grid in this order: the layer's supported projected EPSG grid; for a geographic layer,
+   the map's supported projected EPSG grid other than Web Mercator; for a geographic layer on a Web
+   Mercator or longitude/latitude map whose view is at most about 2,000 km wide (18° of longitude at
+   the equator, scaled by cos(latitude) up to 60° of longitude, within 80° S to 84° N), the WGS 84
+   UTM zone around the centre of the view (**Ground metres**); Web Mercator grid metres otherwise,
+   which are not ground metres. A direct `edit.previewShapeConversion` call without `frame` uses the
+   layer's supported projected grid, then Web Mercator. `"frame": {"epsg": 3857}` requests Web
+   Mercator. Choose an open
    GeoTIFF to fit in its **original image pixels**,
    preserving the source affine transform, including rotation and shear, rather than using a display
    overview. Local GeoTIFFs and embedded/browser-uploaded GeoTIFFs are supported; remote original
