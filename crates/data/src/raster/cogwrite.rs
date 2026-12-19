@@ -1895,7 +1895,7 @@ fn write_file_with<T>(path: &Path, encode: impl FnOnce(&mut std::io::BufWriter<s
         // A cancel that came while it was written leaves the file there before as it was. This is
         // the last look: the rename commits the file, and a Cancel after it finds it written.
         crate::progress::check()?;
-        std::fs::rename(&tmp, path)?;
+        crate::io::rename_file(&tmp, path)?;
         crate::io::sync_folder(path);
         Ok(info)
     })();

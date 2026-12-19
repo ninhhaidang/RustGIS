@@ -1680,12 +1680,14 @@ pub(crate) fn place_shapefile(
             }
             if let Err(e) = std::fs::rename(target, &bak) {
                 let _ = std::fs::remove_file(&bak);
+                #[cfg(windows)]
+                let e = classify_windows_directory_replace_error(e, target);
                 result = Err(e);
                 break;
             }
             backups.push((bak, target.clone()));
         }
-        if let Err(e) = std::fs::rename(tmp, target) {
+        if let Err(e) = rename_file(tmp, target) {
             result = Err(e);
             break;
         }
@@ -2301,13 +2303,31 @@ impl StagedWrite {
             {
                 std::fs::set_permissions(tmp, mode)?;
             }
-            std::fs::rename(tmp, &self.path)?;
+            rename_file(tmp, &self.path)?;
             self.tmp = None;
             (self.reserved, self.folder) = (None, None);
             sync_folder(&self.path);
         }
         Ok(())
     }
+}
+
+/// Installs a staged regular file at `to`. On Windows, renaming a file over an existing directory
+/// fails with `ERROR_ACCESS_DENIED` (`PermissionDenied`); reclassify that case as
+/// [`std::io::ErrorKind::IsADirectory`] so callers do not report it as a permission refusal.
+pub(crate) fn rename_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    let result = std::fs::rename(from, to);
+    #[cfg(windows)]
+    let result = result.map_err(|error| classify_windows_directory_replace_error(error, to));
+    result
+}
+
+#[cfg(any(windows, test))]
+fn classify_windows_directory_replace_error(error: std::io::Error, path: &Path) -> std::io::Error {
+    if error.kind() == std::io::ErrorKind::PermissionDenied && std::fs::metadata(path).is_ok_and(|meta| meta.is_dir()) {
+        return std::io::Error::new(std::io::ErrorKind::IsADirectory, format!("destination is a directory ({error})"));
+    }
+    error
 }
 
 impl Drop for StagedWrite {
@@ -11825,9 +11845,48 @@ mod tests {
         std::fs::create_dir(&destination)?;
         let marker = destination.join("keep.txt");
         std::fs::write(&marker, b"keep destination contents")?;
-        assert!(write_atomic(&destination, b"must not replace directory").is_err());
+        let error = write_atomic(&destination, b"must not replace directory").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::IsADirectory, "{error}");
+        assert_eq!(crate::error::ErrorCode::of_io(&error), None, "{error}");
         assert_eq!(std::fs::read(marker)?, b"keep destination contents");
         assert_eq!(std::fs::read_dir(&root)?.count(), 1, "failed install left a staging file");
+        std::fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn windows_directory_replace_permission_denied_is_reclassified_as_is_a_directory() -> std::io::Result<()> {
+        use crate::error::ErrorCode;
+        use std::io::{Error, ErrorKind};
+
+        let root = temp_beside(&std::env::temp_dir().join("rustgis-win-dir-replace"))?;
+        std::fs::create_dir(&root)?;
+        let directory = root.join("folder.tif");
+        std::fs::create_dir(&directory)?;
+        let file = root.join("file.tif");
+        std::fs::write(&file, b"kept")?;
+        let missing = root.join("missing.tif");
+
+        let denied = || Error::new(ErrorKind::PermissionDenied, "Access is denied. (os error 5)");
+
+        let dir_err = classify_windows_directory_replace_error(denied(), &directory);
+        assert_eq!(dir_err.kind(), ErrorKind::IsADirectory, "{dir_err}");
+        assert_eq!(ErrorCode::of_io(&dir_err), None, "{dir_err}");
+        assert!(dir_err.to_string().contains("directory"), "{dir_err}");
+        assert!(dir_err.to_string().contains("Access is denied"), "{dir_err}");
+
+        let file_err = classify_windows_directory_replace_error(denied(), &file);
+        assert_eq!(file_err.kind(), ErrorKind::PermissionDenied, "{file_err}");
+        assert_eq!(ErrorCode::of_io(&file_err), Some(ErrorCode::PermissionDenied), "{file_err}");
+
+        let missing_err = classify_windows_directory_replace_error(denied(), &missing);
+        assert_eq!(missing_err.kind(), ErrorKind::PermissionDenied, "{missing_err}");
+        assert_eq!(ErrorCode::of_io(&missing_err), Some(ErrorCode::PermissionDenied), "{missing_err}");
+
+        let full = Error::new(ErrorKind::StorageFull, "disk full");
+        let full_err = classify_windows_directory_replace_error(full, &directory);
+        assert_eq!(full_err.kind(), ErrorKind::StorageFull, "{full_err}");
+        assert_eq!(ErrorCode::of_io(&full_err), Some(ErrorCode::StorageFull), "{full_err}");
+
         std::fs::remove_dir_all(root)
     }
 

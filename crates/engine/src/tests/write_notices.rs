@@ -1390,8 +1390,7 @@ fn native_file_output_retains_storage_code_and_history() {
     let mut blocked = params.clone();
     blocked["params"]["output"] = json!(directory);
     let error = s.run("gp.run", &blocked).unwrap_err();
-    // Linux reports directory replacement as an unclassified write refusal.
-    #[cfg(target_os = "linux")]
+    // Directory replacement is an unclassified write refusal on every platform.
     assert_eq!(ErrorCode::from_message(&error), None, "{error}");
     assert_eq!(error.matches(directory.to_str().unwrap()).count(), 1, "{error}");
     assert_eq!(s.project.gp_history.last().unwrap().messages.last().unwrap(), &error);
