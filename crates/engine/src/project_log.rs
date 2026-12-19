@@ -797,22 +797,32 @@ impl LogEntry {
     ///
     /// [`Fingerprint::incomplete`]: rustgis_data::provenance::Fingerprint::incomplete
     fn bound_inputs(&mut self) {
+        self.bound_inputs_into(None);
+    }
+
+    /// Bounds `self.inputs` to [`LOG_LIST_ITEMS`] (keeping incomplete marks first) and, when `cut`
+    /// is provided, moves any non-mark fingerprints evicted past the limit into `cut`.
+    fn bound_inputs_into(&mut self, mut cut: Option<&mut Vec<rustgis_data::provenance::Fingerprint>>) {
         let omitted = self.inputs.len().saturating_sub(LOG_LIST_ITEMS);
         if omitted > 0 {
             let marks = self.inputs.iter().filter(|i| i.incomplete.is_some()).count().min(LOG_LIST_ITEMS);
             let mut others = LOG_LIST_ITEMS - marks;
             let mut kept_marks = marks;
-            self.inputs.retain(|i| {
-                if i.incomplete.is_some() && kept_marks > 0 {
+            let mut kept = Vec::with_capacity(LOG_LIST_ITEMS);
+            for item in self.inputs.drain(..) {
+                if item.incomplete.is_some() && kept_marks > 0 {
                     kept_marks -= 1;
-                    true
-                } else if i.incomplete.is_none() && others > 0 {
+                    kept.push(item);
+                } else if item.incomplete.is_none() && others > 0 {
                     others -= 1;
-                    true
-                } else {
-                    false
+                    kept.push(item);
+                } else if item.incomplete.is_none()
+                    && let Some(evicted) = cut.as_deref_mut()
+                {
+                    evicted.push(item);
                 }
-            });
+            }
+            self.inputs = kept;
         }
         self.inputs.truncate(LOG_LIST_ITEMS);
         self.inputs_omitted = self.inputs_omitted.saturating_add(u64::try_from(omitted).unwrap_or(u64::MAX));
@@ -951,7 +961,20 @@ impl SessionLog {
     /// `inputs_omitted`, and goes from that count instead. Nothing changes, and `false` is given,
     /// when the entry is gone (cleared, dropped past the limit) or failed. The fingerprints are as
     /// the log keeps them (paths redacted).
+    #[cfg(test)]
     pub(crate) fn amend_open_inputs(&mut self, seq: u64, path: &str, landing: Landing) -> bool {
+        self.amend_open_inputs_into(seq, path, landing, None)
+    }
+
+    /// Like [`Self::amend_open_inputs`], moving any non-mark fingerprints evicted past
+    /// [`LOG_LIST_ITEMS`] into `cut`.
+    pub(crate) fn amend_open_inputs_into(
+        &mut self,
+        seq: u64,
+        path: &str,
+        landing: Landing,
+        cut: Option<&mut Vec<rustgis_data::provenance::Fingerprint>>,
+    ) -> bool {
         let Some(at) = self.index_of_seq(seq) else { return false };
         let Some(entry) = self.entries.get_mut(at).filter(|e| e.ok) else { return false };
         let before = (entry.inputs.clone(), entry.inputs_omitted);
@@ -980,7 +1003,7 @@ impl SessionLog {
         entry.inputs.extend(landing.prints);
         entry.inputs.sort();
         entry.inputs.dedup();
-        entry.bound_inputs();
+        entry.bound_inputs_into(cut);
         if (&entry.inputs, entry.inputs_omitted) != (&before.0, before.1) {
             self.changes = self.changes.wrapping_add(1);
         }
@@ -1139,9 +1162,6 @@ pub(crate) struct OpenRead {
     /// Distinct reads of this file still to land (by [`rustgis_map::raster::RasterLayer::read_inputs_id`]):
     /// copies of the same layer (a duplicated map, a clipboard paste) share one id and consume it once.
     outstanding: std::collections::BTreeSet<u64>,
-    /// Fingerprints already landed for this file while other reads of it are still outstanding:
-    /// avoids counting an identical observation twice when the entry's input list is already full.
-    seen: std::collections::BTreeSet<rustgis_data::provenance::Fingerprint>,
     /// One of them didn't land.
     failed: bool,
     /// The log entry of the open, once it is written ([`LogEntry::seq`]).
@@ -1169,12 +1189,7 @@ impl Session {
             if let (Some(id), Some(path)) = (rl.read_inputs_id(), rl.path.as_deref()) {
                 self.open_reads
                     .entry((opened, logged_path(path)))
-                    .or_insert_with(|| OpenRead {
-                        outstanding: std::collections::BTreeSet::new(),
-                        seen: std::collections::BTreeSet::new(),
-                        failed: false,
-                        entry: None,
-                    })
+                    .or_insert_with(|| OpenRead { outstanding: std::collections::BTreeSet::new(), failed: false, entry: None })
                     .outstanding
                     .insert(id);
             }
@@ -1184,6 +1199,7 @@ impl Session {
     /// Lets go of the reads noted for the project opened as `opened`: the project is replaced.
     pub(crate) fn forget_open_reads(&mut self, opened: u64) {
         self.open_reads.retain(|(o, _), _| *o != opened);
+        self.open_read_seen.remove(&opened);
         self.landed_open_inputs.retain(|item| item.opened != opened);
     }
 
@@ -1191,7 +1207,44 @@ impl Session {
     /// that opened them failed, and is rolled back to that one.
     pub(crate) fn forget_open_reads_after(&mut self, opened: u64) {
         self.open_reads.retain(|(o, _), _| *o <= opened);
+        self.open_read_seen.retain(|o, _| *o <= opened);
         self.landed_open_inputs.retain(|item| item.opened <= opened);
+    }
+
+    /// Settles an outgoing raster layer's landed or pending deferred open-read inputs when it is
+    /// replaced in place (e.g. via `relinked` during Reload Data or Repair Data Source) or removed
+    /// from the map, so the original open's log mark records why it did not land (#4872). Skips
+    /// abandonment if another raster (e.g. from a duplicated map) still holds the same read id.
+    pub(crate) fn settle_replaced_raster(&mut self, mut old: rustgis_map::RasterLayer, why: &str) {
+        let Some(path) = old.path.clone() else { return };
+        if let Some((read_id, landed)) = old.take_landed_inputs() {
+            self.landed_open_inputs.push(LandedOpenInput::new(self.opened, read_id, path, landed));
+            self.apply_landed_open_inputs(false);
+        } else if let Some(read_id) = old.abandon_read_inputs() {
+            let shared = self
+                .project
+                .maps
+                .iter()
+                .flat_map(|m| m.layers.iter())
+                .filter_map(|l| l.raster.as_ref())
+                .any(|r| r.read_inputs_id() == Some(read_id));
+            if !shared {
+                self.landed_open_inputs.push(LandedOpenInput::new(self.opened, read_id, path, Err(why.to_string())));
+                self.apply_landed_open_inputs(false);
+            }
+        }
+    }
+
+    /// Whether any deferred open reads are still pending for open generation `opened`.
+    fn has_open_reads_for(&self, opened: u64) -> bool {
+        self.open_reads.range((opened, String::new())..).next().is_some_and(|((o, _), _)| *o == opened)
+    }
+
+    /// Drops the evicted-input deduplication set for `opened` once no deferred reads remain for it.
+    fn release_open_read_seen(&mut self, opened: u64) {
+        if !self.has_open_reads_for(opened) {
+            self.open_read_seen.remove(&opened);
+        }
     }
 
     /// Applies the abandoned reads of replaced project `opened` to its log entry and forgets its
@@ -1214,6 +1267,7 @@ impl Session {
         if !self.log.on() {
             self.landed_open_inputs.clear();
             self.open_reads.clear();
+            self.open_read_seen.clear();
             return;
         }
         for mut item in std::mem::take(&mut self.landed_open_inputs) {
@@ -1230,6 +1284,7 @@ impl Session {
                     read.outstanding.remove(&item.read_id);
                     if read.outstanding.is_empty() {
                         self.open_reads.remove(&key);
+                        self.release_open_read_seen(item.opened);
                     }
                 }
                 continue;
@@ -1249,21 +1304,25 @@ impl Session {
                 ),
                 Err(why) => (Vec::new(), Some(Session::redacted(&why).into_string())),
             };
-            // Deduplicate repeated identical observations across layers reading the same file, even
-            // when earlier observations were cut by the 100-item limit.
-            if !read.seen.is_empty() {
-                prints.retain(|print| !read.seen.contains(print));
-            }
-            if !read.outstanding.is_empty() {
-                read.seen.extend(prints.iter().cloned());
-            }
             read.failed |= why.is_some();
-            let landing = Landing { prints, why, finished: read.outstanding.is_empty(), failed: read.failed };
-            let finished = landing.finished;
+            let landing_finished = read.outstanding.is_empty();
+            let landing_failed = read.failed;
+            // Skip observations already evicted past the 100-item limit in an earlier step of this
+            // open generation (including shared sidecars such as `.wld` read by distinct rasters)
+            // so `inputs_omitted` counts each distinct file once (#4872).
+            if let Some(seen) = self.open_read_seen.get(&item.opened) {
+                prints.retain(|print| !seen.contains(print));
+            }
+            let landing = Landing { prints, why, finished: landing_finished, failed: landing_failed };
             let omitted = self.log.entry_with_seq(seq).map_or(0, |e| e.inputs_omitted);
-            let found = self.log.amend_open_inputs(seq, &key.1, landing);
-            if finished || !found {
+            let mut cut = Vec::new();
+            let found = self.log.amend_open_inputs_into(seq, &key.1, landing, Some(&mut cut));
+            if landing_finished || !found {
                 self.open_reads.remove(&key);
+                self.release_open_read_seen(item.opened);
+            }
+            if !cut.is_empty() && self.has_open_reads_for(item.opened) {
+                self.open_read_seen.entry(item.opened).or_default().extend(cut);
             }
             if found
                 && let Some(index) = self.log.index_of_seq(seq)
@@ -1275,8 +1334,25 @@ impl Session {
     }
 
     /// Records a command's entry and says when its input list could not be kept in full.
-    pub(crate) fn log_entry(&mut self, entry: LogEntry, joins: bool) {
+    pub(crate) fn log_entry(&mut self, mut entry: LogEntry, joins: bool) {
         let before = self.log.changes();
+        // Record only fingerprints evicted past the 100-item limit by the open's own entry (the
+        // one logged while its deferred reads still have `entry: None`), so later commands during a
+        // pending open never seed the set and opens within the limit allocate nothing.
+        let is_open_entry = !joins
+            && self.log.on()
+            && self
+                .open_reads
+                .range((entry.opened, String::new())..)
+                .take_while(|((o, _), _)| *o == entry.opened)
+                .any(|(_, r)| r.entry.is_none());
+        if is_open_entry {
+            let mut cut = Vec::new();
+            entry.bound_inputs_into(Some(&mut cut));
+            if !cut.is_empty() {
+                self.open_read_seen.entry(entry.opened).or_default().extend(cut);
+            }
+        }
         if joins {
             self.log.join_last(entry)
         } else {

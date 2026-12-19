@@ -248,7 +248,10 @@ fn replace_layer(s: &mut Session, layer: &str, mut new: rustgis_map::RasterLayer
     if let Some(old) = &l.raster {
         new.style = old.style.clone();
     }
-    l.raster = Some(new);
+    let old = l.raster.replace(new);
+    if let Some(old) = old {
+        s.settle_replaced_raster(old, "replaced before it landed");
+    }
     Ok(json!({"layer": id}))
 }
 

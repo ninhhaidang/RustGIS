@@ -923,7 +923,8 @@ fn saved_project_of_many(dir: &Dir, n: usize) -> std::path::PathBuf {
 /// Draws frames until none of the project's rasters is being read.
 fn frames_until_all_landed(s: &mut Session) {
     let deadline = web_time::Instant::now() + std::time::Duration::from_secs(60);
-    let reading = |s: &Session| s.map().layers.iter().filter_map(|l| l.raster.as_ref()).any(|r| r.is_reading());
+    let reading =
+        |s: &Session| s.project.maps.iter().flat_map(|m| m.layers.iter()).filter_map(|l| l.raster.as_ref()).any(|r| r.is_reading());
     while reading(s) {
         assert!(web_time::Instant::now() < deadline, "the rasters never landed");
         s.notice_landed_rasters();
@@ -1341,4 +1342,121 @@ fn a_login_wrapped_raster_does_not_get_the_deferred_open_mark() {
         "login-wrapped raster should not carry the local deferred-open mark: {:?}",
         open.inputs
     );
+}
+
+/// Two distinct raster files (`z_scene.tif` and `z_scene.tiff`) sharing a sidecar (`z_scene.wld`)
+/// that sorts past the 100-item input limit count the shared sidecar once in `inputs_omitted`,
+/// matching a waiting open (#4872).
+#[test]
+fn distinct_rasters_sharing_an_omitted_sidecar_count_it_once() {
+    let dir = dir("log-limit-shared-sidecar");
+    let mut builder = Session::new(Project::default());
+    for i in 0..100 {
+        let tif = dir.0.join(format!("r{i:03}.tif"));
+        std::fs::write(&tif, geotiff::write(&dem(), 0).unwrap()).unwrap();
+        builder.run("layer.addData", &json!({"path": tif})).unwrap();
+    }
+    // Two distinct GeoTIFF files (`z_scene.tif` and `z_scene.tiff`) sharing a world-file sidecar
+    // (`z_scene.wld`), all sorting past the 100-item limit after `r000.tif`..`r099.tif`.
+    let raw_tif = geotiff::write(&dem(), 0).unwrap();
+    let tif = dir.0.join("z_scene.tif");
+    let tiff = dir.0.join("z_scene.tiff");
+    let wld = dir.0.join("z_scene.wld");
+    std::fs::write(&tif, &raw_tif).unwrap();
+    std::fs::write(&tiff, &raw_tif).unwrap();
+    std::fs::write(&wld, "1.0\n0.0\n0.0\n-1.0\n0.5\n3.5\n").unwrap();
+    builder.run("layer.addData", &json!({"path": tif})).unwrap();
+    builder.run("layer.addData", &json!({"path": tiff})).unwrap();
+    let path = dir.0.join("project.rgis");
+    builder.run("project.save", &json!({"path": path})).unwrap();
+
+    let mut waiting = Session::new(Project::default());
+    waiting.run("project.open", &json!({"path": path})).unwrap();
+    let omitted = waiting.log.entries().filter(|e| e.command == "project.open").last().unwrap().inputs_omitted;
+    // 1 project + 100 r*.tif + z_scene.tif + z_scene.tiff + z_scene.wld = 104 distinct inputs -> 4 omitted.
+    assert_eq!(omitted, 4, "premise: z_scene.wld is counted once in synchronous open");
+
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    release.send(()).unwrap();
+    frames_until_all_landed(&mut s);
+    let open = s.log.entries().filter(|e| e.command == "project.open").last().unwrap();
+    assert_eq!(open.inputs_omitted, omitted);
+    assert!(open.inputs.iter().all(|i| i.incomplete.is_none()));
+}
+
+/// Reloading a pending deferred raster via `layer.reloadData` (which installs a freshly `relinked`
+/// `RasterLayer`) settles the outgoing layer's pending `read_inputs` with `reloaded before it landed`
+/// so the open's log mark records why it did not land (#4872).
+#[test]
+fn reloading_a_pending_raster_via_relinked_records_reason_in_open_log() {
+    let dir = dir("log-reload-relinked");
+    let (path, _) = saved_project(&dir);
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    let id = s.map().layers.iter().find(|l| l.raster.is_some()).unwrap().id;
+    s.run("layer.reloadData", &json!({"layer": id})).unwrap();
+    let named = logged_dem(&s);
+    let marks: Vec<_> = named.iter().filter_map(|i| i.incomplete.as_deref()).collect();
+    assert_eq!(marks, ["read after the project showed: not listed (reloaded before it landed)"], "{named:?}");
+    assert!(s.open_reads.is_empty() && s.open_read_seen.is_empty(), "settled open read leaves nothing pending");
+    release.send(()).unwrap();
+    frames_until_landed(&mut s);
+}
+
+/// A synchronous command (e.g. `layer.addData`) reading the same file while a project open's
+/// deferred read is still pending must not suppress the open's own landed fingerprint (#4872).
+#[test]
+fn sync_command_on_same_file_during_pending_open_keeps_open_input() {
+    let dir = dir("log-sync-same-file-during-pending-open");
+    let (path, tif) = saved_project(&dir);
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    assert!(s.open_read_seen.is_empty(), "an open within the 100-item limit holds no evicted-input set");
+    s.run("layer.addData", &json!({"path": tif})).unwrap();
+    assert!(s.open_read_seen.is_empty(), "a later command during a pending open must not seed open_read_seen");
+    release.send(()).unwrap();
+    frames_until_all_landed(&mut s);
+    let open = s.log.entries().filter(|e| e.command == "project.open").last().unwrap();
+    let named = logged_dem(&s);
+    assert_eq!(open.inputs_omitted, 0);
+    assert!(
+        named.iter().any(|i| i.incomplete.is_none() && i.size.is_some()),
+        "open entry must still record the landed raster's fingerprint: {named:?}"
+    );
+    assert!(named.iter().all(|i| i.incomplete.is_none()), "open mark must clear once landed: {named:?}");
+    assert!(s.open_read_seen.is_empty());
+}
+
+/// Removing a pending deferred raster records `removed before it landed` in the open's log mark,
+/// while removing one copy of a duplicated map keeps the shared read alive for the surviving copy
+/// (#4872).
+#[test]
+fn removing_a_pending_raster_records_reason_and_preserves_shared_copy() {
+    let dir = dir("log-remove-pending");
+    let (path, _) = saved_project(&dir);
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    let id = s.map().layers.iter().find(|l| l.raster.is_some()).unwrap().id;
+    s.run("layer.remove", &json!({"layer": id})).unwrap();
+    let named = logged_dem(&s);
+    let marks: Vec<_> = named.iter().filter_map(|i| i.incomplete.as_deref()).collect();
+    assert_eq!(marks, ["read after the project showed: not listed (removed before it landed)"], "{named:?}");
+    assert!(s.open_reads.is_empty());
+    release.send(()).unwrap();
+    frames_until_all_landed(&mut s);
+
+    // Duplicating a map shares the pending read id; removing one copy must not settle it while the
+    // surviving copy still owns it.
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    s.run("map.duplicate", &json!({})).unwrap();
+    let id = s.map().layers.iter().find(|l| l.raster.is_some()).unwrap().id;
+    s.run("layer.remove", &json!({"layer": id})).unwrap();
+    assert!(!s.open_reads.is_empty(), "surviving copy still owns the pending read");
+    release.send(()).unwrap();
+    frames_until_all_landed(&mut s);
+    let named = logged_dem(&s);
+    assert!(named.iter().any(|i| i.incomplete.is_none() && i.size.is_some()), "{named:?}");
+    assert!(named.iter().all(|i| i.incomplete.is_none()), "{named:?}");
 }

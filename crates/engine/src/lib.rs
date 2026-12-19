@@ -1022,6 +1022,11 @@ pub struct Session {
     pub(crate) landed_open_inputs: Vec<project_log::LandedOpenInput>,
     /// The reads of that kind still to land, by the open and the file ([`Session::note_open_reads`]).
     pub(crate) open_reads: std::collections::BTreeMap<(u64, String), project_log::OpenRead>,
+    /// Non-mark fingerprints already evicted past [`project_log::LOG_LIST_ITEMS`] for an open
+    /// generation while deferred reads for that open are still outstanding, so a shared sidecar
+    /// (e.g. `scene.wld` shared by `scene.tif` and `scene.tiff`) past the 100-item limit is
+    /// counted once in `inputs_omitted` (#4872). Empty for opens that stay within the limit.
+    pub(crate) open_read_seen: std::collections::BTreeMap<u64, std::collections::BTreeSet<rustgis_data::provenance::Fingerprint>>,
     /// Package this project was opened from, protected as an input without making it the save
     /// destination. Kept after Save As; cleared when a different project starts.
     opened_package: Option<PathBuf>,
@@ -1806,6 +1811,7 @@ impl Session {
             log: project_log::SessionLog::default(),
             landed_open_inputs: Vec::new(),
             open_reads: std::collections::BTreeMap::new(),
+            open_read_seen: std::collections::BTreeMap::new(),
             opened_package: None,
             file_identity: 0,
             state: 0,

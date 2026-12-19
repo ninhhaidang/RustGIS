@@ -11552,8 +11552,13 @@ fn references_follow_layer(s: &mut Session, old: &str, new: &str) {
 pub(crate) fn drop_layers(s: &mut Session, ids: &[u32]) {
     let m = s.map_mut();
     let names: Vec<String> = m.layers.iter().filter(|l| ids.contains(&l.id)).map(|l| l.name.clone()).collect();
+    let outgoing_rasters: Vec<rustgis_map::RasterLayer> =
+        m.layers.iter_mut().filter(|l| ids.contains(&l.id)).filter_map(|l| l.raster.take()).collect();
     // The tile layers drawn over them and any empty-group outline anchors keep their place.
     m.remove_layers(ids);
+    for old in outgoing_rasters {
+        s.settle_replaced_raster(old, "removed before it landed");
+    }
     follow_removal(s, &names);
 }
 
@@ -11811,9 +11816,14 @@ fn remove(s: &mut Session, p: &Value) -> CmdResult {
     // The layer that takes the place of the topmost one removed becomes the active layer.
     let at = ids.iter().filter_map(|id| m.layer_index(*id)).min().ok_or("no such layer")?;
     let names: Vec<String> = ids.iter().filter_map(|id| m.layer(*id).map(|l| l.name.clone())).collect();
+    let outgoing_rasters: Vec<rustgis_map::RasterLayer> =
+        m.layers.iter_mut().filter(|l| ids.contains(&l.id)).filter_map(|l| l.raster.take()).collect();
     // The tile layers drawn over them and any empty-group outline anchors keep their place.
     m.remove_layers(&ids);
     let next = m.layers.get(at.min(m.layers.len().saturating_sub(1))).map(|l| l.id);
+    for old in outgoing_rasters {
+        s.settle_replaced_raster(old, "removed before it landed");
+    }
     s.set_layer_selection(next.into_iter().collect(), next);
     follow_removal(s, &names);
     Ok(Value::Null)

@@ -371,9 +371,12 @@ fn install(s: &mut Session, prepared: Prepared) -> Result<(), String> {
                 s.zarr_reads.forget_shared(Some(&zt.store));
             }
             let l = s.map_mut().layer_mut(id).ok_or("the layer no longer exists")?;
-            l.raster = Some(*new);
+            let old = l.raster.replace(*new);
             l.selection.clear();
             l.touch_geometry();
+            if let Some(old) = old {
+                s.settle_replaced_raster(old, "reloaded before it landed");
+            }
         }
         Candidate::Vector(new) => {
             let (Some(current), Snapshot::Vector { source: prior, fields }) = (&l.source, &input.source) else { return Err(stale()) };
