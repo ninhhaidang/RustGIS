@@ -20,6 +20,7 @@ mod project_save;
 mod project_save_roundtrip;
 mod raster_crs_notices;
 mod read_routes;
+mod reading_loss_gdal;
 mod reading_loss_table;
 mod recovery_paths;
 mod snap_boxes;

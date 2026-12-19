@@ -96,7 +96,7 @@ pub(super) struct Case {
     extra_notices: &'static [&'static str],
 }
 
-fn case(name: &'static str, file: &'static str, clean: impl AsRef<[u8]>, lossy: impl AsRef<[u8]>, expect: Expect) -> Case {
+pub(super) fn case(name: &'static str, file: &'static str, clean: impl AsRef<[u8]>, lossy: impl AsRef<[u8]>, expect: Expect) -> Case {
     Case {
         name,
         file,
@@ -139,6 +139,27 @@ fn gml(geometry: &str) -> String {
     format!(
         r#"<wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs/2.0" xmlns:gml="http://www.opengis.net/gml/3.2" xmlns:app="http://example.com/app"><wfs:member><app:roads gml:id="r.1"><app:name>Main</app:name><app:geom>{geometry}</app:geom></app:roads></wfs:member></wfs:FeatureCollection>"#
     )
+}
+
+/// A GML curve of a straight segment, then these segments.
+fn gml_curve(more: &str) -> String {
+    format!(
+        r#"<gml:Curve srsName="urn:ogc:def:crs:EPSG::4326"><gml:segments><gml:LineStringSegment><gml:posList>48 10 49 11</gml:posList></gml:LineStringSegment>{more}</gml:segments></gml:Curve>"#
+    )
+}
+
+/// A GML multi-curve of a line, and a second of this position list.
+fn gml_multi(second: &str) -> String {
+    format!(
+        r#"<gml:MultiCurve srsName="urn:ogc:def:crs:EPSG::4326"><gml:curveMember><gml:LineString><gml:posList>48 10 49 11</gml:posList></gml:LineString></gml:curveMember><gml:curveMember><gml:LineString><gml:posList>{second}</gml:posList></gml:LineString></gml:curveMember></gml:MultiCurve>"#
+    )
+}
+
+/// A GML road of `n` properties, each of its own name.
+fn gml_properties(n: usize) -> String {
+    let properties: String = (0..n).map(|i| format!("<app:p{i}>{i}</app:p{i}>")).collect();
+    gml(r#"<gml:Point srsName="urn:ogc:def:crs:EPSG::4326"><gml:pos>48 10</gml:pos></gml:Point>"#)
+        .replace("<app:name>Main</app:name>", &properties)
 }
 
 /// An ASCII DXF drawing of these entities, each written as group codes and values separated by
@@ -559,6 +580,67 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             gml(gml_line),
             gml(gml_line).replace("EPSG::4326", "EPSG::999999"),
             Expect::Classified(LossCode::AssumedCrs, "unknown coordinate system"),
+        ),
+        case(
+            "GML: a curve given by a centre point",
+            "a.gml",
+            gml(&gml_curve("")),
+            gml(&gml_curve(
+                r#"<gml:ArcByCenterPoint numArc="1"><gml:pos>50 12</gml:pos><gml:radius uom="m">1000</gml:radius><gml:startAngle uom="deg">0</gml:startAngle><gml:endAngle uom="deg">90</gml:endAngle></gml:ArcByCenterPoint>"#,
+            )),
+            Expect::Classified(LossCode::ApproximatedCurve, "given by a centre point"),
+        ),
+        case(
+            "GML: a part of a multi-geometry that can't be read",
+            "a.gml",
+            gml(&gml_multi("50 12 51 13")),
+            gml(&gml_multi("50 12 51 x")),
+            Expect::Classified(LossCode::DroppedGeometry, "of multi-geometries not read"),
+        ),
+        case(
+            "GML: a nested record",
+            "a.gml",
+            gml(gml_line),
+            gml(gml_line).replace("<app:name>Main</app:name>", "<app:name>Main</app:name><app:owner><app:Person><app:n>Ann</app:n></app:Person></app:owner>"),
+            Expect::Classified(LossCode::DroppedValue, "nested records"),
+        ),
+        case(
+            "GML: an application member beside standard ones",
+            "a.gml",
+            gml(gml_line),
+            gml(gml_line).replace(
+                "</wfs:FeatureCollection>",
+                &format!(r#"<app:roadMembers><app:roads gml:id="r.2"><app:name>Side</app:name><app:geom>{gml_line}</app:geom></app:roads></app:roadMembers></wfs:FeatureCollection>"#),
+            ),
+            Expect::Classified(LossCode::DroppedValue, "not read beside standard members"),
+        ),
+        case(
+            "GML: more than 500 property names",
+            "a.gml",
+            gml_properties(500),
+            gml_properties(501),
+            Expect::Classified(LossCode::DroppedOverLimit, "past the first 500 names"),
+        ),
+        case(
+            "GML: no srsName, with coordinates that aren't longitude/latitude",
+            "a.gml",
+            gml(r#"<gml:LineString><gml:posList>48 10 49 11</gml:posList></gml:LineString>"#),
+            gml(r#"<gml:LineString><gml:posList>500000 4649776 500100 4649776</gml:posList></gml:LineString>"#),
+            Expect::Classified(LossCode::AssumedCrs, "doesn't say its coordinate system"),
+        ),
+        case(
+            "GML: text written as Null",
+            "a.gml",
+            gml(gml_line),
+            gml(gml_line).replace("<app:name>Main</app:name>", "<app:name>&lt;Null&gt;</app:name>"),
+            Expect::Classified(LossCode::AssumedNullMarker, "written as Null"),
+        ),
+        case(
+            "GML: a feature with no place in longitude/latitude",
+            "a.gml",
+            gml(r#"<gml:LineString srsName="EPSG:32633"><gml:posList>500000 4649776 500100 4649776</gml:posList></gml:LineString>"#),
+            gml(r#"<gml:LineString srsName="EPSG:32633"><gml:posList>500000 4649776 1e15 4649776</gml:posList></gml:LineString>"#),
+            Expect::Classified(LossCode::DroppedGeometry, "has a place in longitude/latitude"),
         ),
         // GeoRSS.
         case(
@@ -1053,6 +1135,17 @@ pub(super) type Reading = Result<(SaidNotices, bool), String>;
 /// A `.gdb` fixture is stored as a ZIP of its table files, extracted and checked with the native
 /// reader before the command opens it, so an optional GDAL fallback cannot mask a regression.
 pub(super) fn read(dir: &std::path::Path, file: &str, content: &[u8], beside: &[(&str, Vec<u8>)]) -> std::io::Result<Reading> {
+    read_keeping(dir, file, content, beside, &mut None)
+}
+
+/// [`read`], putting in `kept` the layer it added when it added exactly one.
+pub(super) fn read_keeping(
+    dir: &std::path::Path,
+    file: &str,
+    content: &[u8],
+    beside: &[(&str, Vec<u8>)],
+    kept: &mut Option<rustgis_engine::data::Dataset>,
+) -> std::io::Result<Reading> {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir)?;
     for (name, bytes) in beside {
@@ -1060,6 +1153,9 @@ pub(super) fn read(dir: &std::path::Path, file: &str, content: &[u8], beside: &[
     }
     let path = dir.join(file);
     let short_cells = content == include_bytes!("../../testdata/reading-losses/book-short.xlsb");
+    // The committed shapes, whose one point or line and ID are checked; GDAL writes others.
+    let shp_fixture = file.ends_with(".shp")
+        && beside.iter().any(|(name, bytes)| *name == "a.dbf" && bytes == include_bytes!("../../testdata/reading-losses/shp-row.dbf"));
     if file.ends_with(".gdb") {
         // The archive is fixture storage only: RustGIS opens the extracted folder. Its ZIP
         // importer deliberately refuses FileGDB folders, so do not test that refusal as a loss.
@@ -1124,7 +1220,7 @@ pub(super) fn read(dir: &std::path::Path, file: &str, content: &[u8], beside: &[
             return Err(std::io::Error::other(format!("tabular native report: {report:?}")));
         }
     }
-    if file.ends_with(".shp") {
+    if shp_fixture {
         let (native, report) =
             rustgis_engine::data::io::read_path(&path).map_err(|e| std::io::Error::other(format!("native Shapefile fixture: {e}")))?;
         check_shapefile_xy(&native, content.get(32).copied())?;
@@ -1238,7 +1334,7 @@ pub(super) fn read(dir: &std::path::Path, file: &str, content: &[u8], beside: &[
             check_dbf_date(&s.project.tables[0].dataset, dbf_invalid)?;
         }
     }
-    if file.ends_with(".shp") {
+    if shp_fixture {
         if s.map().layers.len() != 1 {
             return Err(std::io::Error::other("Shapefile fixture didn't add exactly one layer"));
         }
@@ -1313,6 +1409,9 @@ pub(super) fn read(dir: &std::path::Path, file: &str, content: &[u8], beside: &[
             return Err(std::io::Error::other(format!("DXF height command notices: {said:?}")));
         }
     }
+    if let [layer] = s.map().layers.as_slice() {
+        *kept = Some(layer.dataset.clone());
+    }
     let said = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
     Ok(Ok((said, held(&s) > before)))
 }
@@ -1321,68 +1420,53 @@ pub(super) fn read(dir: &std::path::Path, file: &str, content: &[u8], beside: &[
 fn a_reading_that_loses_something_says_so() {
     let root = std::env::temp_dir().join(format!("rustgis-never-silent-reading-{}", std::process::id()));
     let dir = root.join("case");
-    let mut failures = Vec::new();
-    for c in cases(&root.join("fixtures")) {
-        let name = format!("{} [{}]", c.name, c.file);
-        let clean = match read(&dir, c.file, &c.clean, &c.beside[0]) {
-            Err(e) => {
-                failures.push(format!("{name}: the clean file couldn't be written: {e}"));
-                continue;
-            }
-            Ok(Err(e)) => {
-                failures.push(format!("{name}: the clean file was refused: {e}"));
-                continue;
-            }
-            Ok(Ok((said, false))) => {
-                failures.push(format!("{name}: the clean file added no layer; said: {said:?}"));
-                continue;
-            }
-            Ok(Ok((said, true))) => said,
-        };
-        // What the lossy file says that the clean one doesn't, and whether it added a layer.
-        let (new, added): (SaidNotices, bool) = match read(&dir, c.file, &c.lossy, &c.beside[1]) {
-            Err(e) => {
-                failures.push(format!("{name}: the lossy file couldn't be written: {e}"));
-                continue;
-            }
-            // A refusal says why, but a crash caught by `Session::run` is a bug.
-            Ok(Err(e)) if e.contains("failed unexpectedly") || e.contains("stopped unexpectedly") => {
-                failures.push(format!("{name}: reading crashed: {e}"));
-                continue;
-            }
-            Ok(Err(e)) => (vec![(e, None)], false),
-            Ok(Ok((said, added))) => (said.into_iter().filter(|n| !clean.contains(n)).collect(), added),
-        };
-        if c.expect == Expect::Kept {
-            if !added || !new.is_empty() {
-                failures.push(format!("{name}: expected an import that says nothing new; added: {added}, new: {new:?}"));
-            }
-            continue;
+    let failures: Vec<String> = cases(&root.join("fixtures")).iter().filter_map(|c| check(&dir, c)).collect();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(failures.is_empty(), "{} of the cases failed:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Reads a case's two files from `dir` and says how it failed: the clean file not read, or the
+/// lossy one not saying its loss as `expect` asks.
+pub(super) fn check(dir: &std::path::Path, c: &Case) -> Option<String> {
+    let name = format!("{} [{}]", c.name, c.file);
+    let clean = match read(dir, c.file, &c.clean, &c.beside[0]) {
+        Err(e) => return Some(format!("{name}: the clean file couldn't be written: {e}")),
+        Ok(Err(e)) => return Some(format!("{name}: the clean file was refused: {e}")),
+        Ok(Ok((said, false))) => return Some(format!("{name}: the clean file added no layer; said: {said:?}")),
+        Ok(Ok((said, true))) => said,
+    };
+    // What the lossy file says that the clean one doesn't, and whether it added a layer.
+    let (new, added): (SaidNotices, bool) = match read(dir, c.file, &c.lossy, &c.beside[1]) {
+        Err(e) => return Some(format!("{name}: the lossy file couldn't be written: {e}")),
+        // A refusal says why, but a crash caught by `Session::run` is a bug.
+        Ok(Err(e)) if e.contains("failed unexpectedly") || e.contains("stopped unexpectedly") => {
+            return Some(format!("{name}: reading crashed: {e}"));
         }
-        if let Expect::Classified(code, words) = c.expect {
+        Ok(Err(e)) => (vec![(e, None)], false),
+        Ok(Ok((said, added))) => (said.into_iter().filter(|n| !clean.contains(n)).collect(), added),
+    };
+    match c.expect {
+        Expect::Kept if !added || !new.is_empty() => {
+            Some(format!("{name}: expected an import that says nothing new; added: {added}, new: {new:?}"))
+        }
+        Expect::Classified(code, words)
             if !added
                 || new.iter().filter(|(text, loss)| *loss == Some(code) && text.contains(words)).count() != 1
                 || new.iter().filter(|(_, loss)| *loss == Some(code)).count() != 1
-                || clean.iter().any(|(_, loss)| *loss == Some(code))
-            {
-                failures.push(format!("{name}: expected one {code:?} only for the lossy import; clean: {clean:?}, new: {new:?}"));
-            }
-            continue;
+                || clean.iter().any(|(_, loss)| *loss == Some(code)) =>
+        {
+            Some(format!("{name}: expected one {code:?} only for the lossy import; clean: {clean:?}, new: {new:?}"))
         }
-        match c.expect {
-            // Both ways (AGENTS.md, Never silent): the clean file doesn't say the loss.
-            Said(words) | Imported(words) if clean.iter().any(|(text, _)| text.contains(words)) => {
-                failures.push(format!("{name}: the clean file says the loss it doesn't have ({words:?}): {clean:?}"))
-            }
-            Imported(_) if !added => failures.push(format!("{name}: the valid lossy fixture was refused instead of imported: {new:?}")),
-            Said(words) | Imported(words) if !new.iter().any(|(text, _)| text.contains(words)) => {
-                failures.push(format!("{name}: not said: nothing new holds {words:?}; new: {new:?}; the clean file said {clean:?}"))
-            }
-            _ => {}
+        // Both ways (AGENTS.md, Never silent): the clean file doesn't say the loss.
+        Said(words) | Imported(words) if clean.iter().any(|(text, _)| text.contains(words)) => {
+            Some(format!("{name}: the clean file says the loss it doesn't have ({words:?}): {clean:?}"))
         }
+        Imported(_) if !added => Some(format!("{name}: the valid lossy fixture was refused instead of imported: {new:?}")),
+        Said(words) | Imported(words) if !new.iter().any(|(text, _)| text.contains(words)) => {
+            Some(format!("{name}: not said: nothing new holds {words:?}; new: {new:?}; the clean file said {clean:?}"))
+        }
+        _ => None,
     }
-    let _ = std::fs::remove_dir_all(&root);
-    assert!(failures.is_empty(), "{} of the cases failed:\n{}", failures.len(), failures.join("\n"));
 }
 
 /// The pinned XML losses keep their native data and deliver exactly those notices at command ingress.

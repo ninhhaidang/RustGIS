@@ -146,7 +146,12 @@ fn unprepared(file: &str, route: Route, e: &dyn std::fmt::Display) -> ! {
 
 /// Whether a refusal is a crash `Session::run` caught, which is a bug on any route.
 fn crashed(read: &Result<Read, String>) -> bool {
-    read.as_ref().err().is_some_and(|e| e.contains("failed unexpectedly") || e.contains("stopped unexpectedly"))
+    read.as_ref().err().is_some_and(|e| crash_text(e))
+}
+
+/// Whether an error says the reader failed or stopped unexpectedly: a bug, never a refusal.
+pub(super) fn crash_text(e: &str) -> bool {
+    e.contains("failed unexpectedly") || e.contains("stopped unexpectedly")
 }
 
 /// What differs between the path's read and another route's, or `None` when they agree.

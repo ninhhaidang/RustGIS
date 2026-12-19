@@ -7,13 +7,16 @@
 //! give its row's code, or a row that says a value is kept shows it changed; and when a code the
 //! reader's code can report has no row. Rows without a case yet say why, and [`UNCHECKED`] counts
 //! them: adding a case takes a row off it, so the count only goes down unless a row is added.
+//! Cases GDAL writes (`reading_loss_gdal.rs`) are read in `the_rows_gdal_writes_cases_for_are_checked`,
+//! only where GDAL runs (CI's GDAL step requires it); here their rows are checked to name them.
 //!
 //! The codes a reader can report are the `LossCode::` names in its code ([`SOURCES`]): the files
 //! only its read path uses, whole, and the functions of shared files it calls. A new loss said in
 //! those needs a row; one said in a shared function not listed here goes unseen until it is.
-use super::never_silent_reading::{Expect, cases, read, rows};
+use super::never_silent_reading::{Case, Expect, cases, check, read, read_keeping, rows};
+use super::read_routes::crash_text;
+use super::reading_loss_gdal;
 use rustgis_engine::data::loss::LossCode::{self, *};
-use rustgis_engine::{Project, Session};
 use std::collections::BTreeSet;
 
 /// What reading does with something a format holds.
@@ -28,20 +31,26 @@ enum Does {
 }
 use Does::{Keeps, Loses, Refuses};
 
-/// The cases in `never_silent_reading.rs` that show a row, or why none does yet.
+/// The cases that show a row, or why none does yet.
 enum Check {
+    /// In `never_silent_reading.rs`.
     Cases(&'static [&'static str]),
+    /// Written by GDAL (`reading_loss_gdal.rs`): checked only where it runs, as CI's GDAL step does.
+    Gdal(&'static [&'static str]),
     Unchecked(&'static str),
 }
-use Check::{Cases, Unchecked};
+use Check::{Cases, Gdal, Unchecked};
 
 /// Rows still without a case.
-const UNCHECKED: usize = 50;
+const UNCHECKED: usize = 17;
 
 /// Why rows have no case yet.
-const BINARY: &str = "needs a binary fixture RustGIS can't write";
+const PARQUET: &str = "needs a binary fixture: RustGIS doesn't write it, and the GDAL CI installs has no Parquet driver";
+const INVALID: &str = "needs a binary fixture: GDAL writes only values it can read";
 const LARGE: &str = "needs a fixture past the limit";
-const NONE_YET: &str = "no case yet";
+const ZIP_LAYERS: &str = "a case would pass the 32 layers a ZIP reads, so `read_routes.rs` would fail it";
+const AREA: &str = "only a read of an area loses it, and `layer.addData` reads the whole file";
+const CASE: &str = "needs a file system that tells upper from lower case, which Windows' and macOS's don't";
 
 /// (reader, what its format can hold, what reading does, the cases that show it).
 #[rustfmt::skip]
@@ -53,67 +62,67 @@ const TABLE: &[(&str, &str, Does, Check)] = &[
         "Shapefile: line heights and measures",
     ])),
     ("Shapefile", "text that isn't valid in the code page it is read with", Loses(ChangedEncoding), Cases(&["Shapefile: text in a code page it doesn't name"])),
-    ("Shapefile", "field names that aren't valid in that code page", Loses(ChangedEncoding), Unchecked(NONE_YET)),
-    ("Shapefile", "a .cpg or code page RustGIS doesn't read", Loses(AssumedEncoding), Unchecked(NONE_YET)),
-    ("Shapefile", "dates that aren't dates", Loses(DroppedValue), Unchecked(NONE_YET)),
-    ("Shapefile", "numbers that aren't finite", Loses(DroppedValue), Unchecked(NONE_YET)),
-    ("Shapefile", "text written as Null", Loses(AssumedNullMarker), Unchecked(NONE_YET)),
-    ("Shapefile", "shapes that can't be read", Loses(DroppedFeature), Unchecked(NONE_YET)),
-    ("Shapefile", "shapes past the .dbf's records, or records past the shapes", Loses(DroppedFeature), Unchecked(NONE_YET)),
-    ("Shapefile", "coordinates that aren't numbers", Loses(DroppedGeometry), Unchecked(NONE_YET)),
-    ("Shapefile", "such shapes in a read of a box", Loses(DroppedFeature), Unchecked(NONE_YET)),
-    ("Shapefile", "a .prj RustGIS can't read, or none, with coordinates that aren't longitude/latitude", Loses(AssumedCrs), Unchecked(NONE_YET)),
-    ("Shapefile", "a companion file under two spellings", Loses(DroppedShapefileCompanion), Unchecked(NONE_YET)),
-    ("Shapefile", "shapes with no place in longitude/latitude", Loses(DroppedGeometry), Unchecked(NONE_YET)),
+    ("Shapefile", "field names that aren't valid in that code page", Loses(ChangedEncoding), Gdal(&["Shapefile: a field name that isn't valid in its code page"])),
+    ("Shapefile", "a .cpg or code page RustGIS doesn't read", Loses(AssumedEncoding), Gdal(&["Shapefile: a .cpg RustGIS doesn't read"])),
+    ("Shapefile", "dates that aren't dates", Loses(DroppedValue), Gdal(&["Shapefile: a date that isn't one"])),
+    ("Shapefile", "numbers that aren't finite", Loses(DroppedValue), Gdal(&["Shapefile: a number that isn't finite"])),
+    ("Shapefile", "text written as Null", Loses(AssumedNullMarker), Gdal(&["Shapefile: text written as Null"])),
+    ("Shapefile", "shapes that can't be read", Loses(DroppedFeature), Gdal(&["Shapefile: a shape that can't be read"])),
+    ("Shapefile", "shapes past the .dbf's records, or records past the shapes", Loses(DroppedFeature), Gdal(&["Shapefile: more shapes than the .dbf has records"])),
+    ("Shapefile", "coordinates that aren't numbers", Loses(DroppedGeometry), Gdal(&["Shapefile: a coordinate that isn't a number"])),
+    ("Shapefile", "such shapes in a read of a box", Loses(DroppedFeature), Unchecked(AREA)),
+    ("Shapefile", "a .prj RustGIS can't read, or none, with coordinates that aren't longitude/latitude", Loses(AssumedCrs), Gdal(&["Shapefile: projected coordinates without a .prj"])),
+    ("Shapefile", "a companion file under two spellings", Loses(DroppedShapefileCompanion), Unchecked(CASE)),
+    ("Shapefile", "shapes with no place in longitude/latitude", Loses(DroppedGeometry), Gdal(&["Shapefile: a shape with no place in longitude/latitude"])),
     ("FileGDB", "heights or measures", Loses(DroppedZm), Cases(&["FileGDB: a height"])),
-    ("FileGDB", "curved segments", Loses(ApproximatedCurve), Unchecked(BINARY)),
-    ("FileGDB", "multipatches", Loses(ApproximatedMultipatch), Unchecked(BINARY)),
-    ("FileGDB", "multipatches without a footprint, and geometry that can't be read", Loses(DroppedGeometry), Unchecked(BINARY)),
-    ("FileGDB", "area and length fields", Loses(DroppedShapeMeasure), Unchecked(BINARY)),
+    ("FileGDB", "curved segments", Loses(ApproximatedCurve), Gdal(&["FileGDB: a curved segment"])),
+    ("FileGDB", "multipatches", Loses(ApproximatedMultipatch), Gdal(&["FileGDB: a multipatch"])),
+    ("FileGDB", "multipatches without a footprint, and geometry that can't be read", Loses(DroppedGeometry), Gdal(&["FileGDB: a multipatch without a footprint"])),
+    ("FileGDB", "area and length fields", Loses(DroppedShapeMeasure), Gdal(&["FileGDB: area and length fields"])),
     ("FileGDB", "more than 512 tables", Loses(DroppedOverLimit), Unchecked(LARGE)),
-    ("FileGDB", "text that can't be decoded", Loses(ChangedEncoding), Unchecked(BINARY)),
-    ("FileGDB", "a coordinate system RustGIS can't read", Loses(AssumedCrs), Unchecked(BINARY)),
-    ("FileGDB", "fields of types RustGIS doesn't read", Loses(DroppedColumn), Unchecked(BINARY)),
-    ("FileGDB", "dates that can't be read", Loses(DroppedValue), Unchecked(BINARY)),
-    ("FileGDB", "date-times past the microsecond", Loses(ChangedRounded), Unchecked(BINARY)),
-    ("FileGDB", "a vertical coordinate system", Loses(DroppedVerticalCrs), Unchecked(BINARY)),
-    ("FileGDB", "features with no place in longitude/latitude", Loses(DroppedGeometry), Unchecked(BINARY)),
+    ("FileGDB", "text that can't be decoded", Loses(ChangedEncoding), Unchecked(INVALID)),
+    ("FileGDB", "a coordinate system RustGIS can't read", Loses(AssumedCrs), Gdal(&["FileGDB: a coordinate system RustGIS can't read"])),
+    ("FileGDB", "fields of types RustGIS doesn't read", Loses(DroppedColumn), Gdal(&["FileGDB: a field of a type RustGIS doesn't read"])),
+    ("FileGDB", "dates that can't be read", Loses(DroppedValue), Unchecked(INVALID)),
+    ("FileGDB", "date-times past the microsecond", Loses(ChangedRounded), Unchecked(INVALID)),
+    ("FileGDB", "a vertical coordinate system", Loses(DroppedVerticalCrs), Gdal(&["FileGDB: a vertical coordinate system"])),
+    ("FileGDB", "features with no place in longitude/latitude", Loses(DroppedGeometry), Gdal(&["FileGDB: a feature with no place in longitude/latitude"])),
     ("GeoParquet", "heights or measures", Loses(DroppedZm), Cases(&["GeoParquet: a height"])),
-    ("GeoParquet", "edges that follow the Earth's curve", Loses(ApproximatedCurve), Unchecked(BINARY)),
-    ("GeoParquet", "a coordinate epoch", Loses(DroppedEpoch), Unchecked(BINARY)),
-    ("GeoParquet", "a coordinate system RustGIS can't read, or none known", Loses(AssumedCrs), Unchecked(BINARY)),
-    ("GeoParquet", "decimals past 2^53", Loses(ChangedRounded), Unchecked(BINARY)),
-    ("GeoParquet", "columns of types RustGIS doesn't read", Loses(DroppedColumn), Unchecked(BINARY)),
-    ("GeoParquet", "geometry collections of several kinds", Loses(DroppedGeometry), Unchecked(BINARY)),
-    ("GeoParquet", "features without a location, in a read of an area", Loses(DroppedFeature), Unchecked(NONE_YET)),
-    ("GeoParquet", "dates that can't be read", Loses(DroppedValue), Unchecked(BINARY)),
-    ("GeoParquet", "date-times past the microsecond", Loses(ChangedRounded), Unchecked(BINARY)),
-    ("GeoParquet", "geometry in GeoArrow's native encodings, or Brotli compression", Refuses, Unchecked(BINARY)),
+    ("GeoParquet", "edges that follow the Earth's curve", Loses(ApproximatedCurve), Unchecked(PARQUET)),
+    ("GeoParquet", "a coordinate epoch", Loses(DroppedEpoch), Unchecked(PARQUET)),
+    ("GeoParquet", "a coordinate system RustGIS can't read, or none known", Loses(AssumedCrs), Unchecked(PARQUET)),
+    ("GeoParquet", "decimals past 2^53", Loses(ChangedRounded), Unchecked(PARQUET)),
+    ("GeoParquet", "columns of types RustGIS doesn't read", Loses(DroppedColumn), Unchecked(PARQUET)),
+    ("GeoParquet", "geometry collections of several kinds", Loses(DroppedGeometry), Unchecked(PARQUET)),
+    ("GeoParquet", "features without a location, in a read of an area", Loses(DroppedFeature), Unchecked(AREA)),
+    ("GeoParquet", "dates that can't be read", Loses(DroppedValue), Unchecked(PARQUET)),
+    ("GeoParquet", "date-times past the microsecond", Loses(ChangedRounded), Unchecked(PARQUET)),
+    ("GeoParquet", "geometry in GeoArrow's native encodings, or Brotli compression", Refuses, Unchecked(PARQUET)),
     ("GeoParquet", "rows without geometry", Keeps, Cases(&["GeoParquet: a row without geometry"])),
     ("GeoPackage", "heights or measures", Loses(DroppedZm), Cases(&["GeoPackage: a height"])),
-    ("GeoPackage", "geometry collections of several kinds", Loses(DroppedGeometry), Unchecked(NONE_YET)),
-    ("GeoPackage", "a coordinate epoch", Loses(DroppedEpoch), Unchecked(NONE_YET)),
-    ("GeoPackage", "a coordinate system RustGIS can't use", Loses(AssumedCrs), Unchecked(NONE_YET)),
-    ("GeoPackage", "BLOB columns", Loses(DroppedColumn), Unchecked(NONE_YET)),
-    ("GeoPackage", "dates that aren't dates", Loses(DroppedValue), Unchecked(NONE_YET)),
-    ("GeoPackage", "date-times past the microsecond, whole numbers past 2^53", Loses(ChangedRounded), Unchecked(NONE_YET)),
-    ("GeoPackage", "text that isn't UTF-8", Loses(ChangedEncoding), Unchecked(NONE_YET)),
+    ("GeoPackage", "parts of geometries that can't be read, such as a line of one point", Loses(DroppedGeometry), Gdal(&["GeoPackage: a part that can't be read"])),
+    ("GeoPackage", "a coordinate epoch", Loses(DroppedEpoch), Gdal(&["GeoPackage: a coordinate epoch"])),
+    ("GeoPackage", "a coordinate system RustGIS can't use", Loses(AssumedCrs), Gdal(&["GeoPackage: a coordinate system RustGIS can't use"])),
+    ("GeoPackage", "BLOB columns", Loses(DroppedColumn), Gdal(&["GeoPackage: a BLOB column"])),
+    ("GeoPackage", "dates that aren't dates", Loses(DroppedValue), Gdal(&["GeoPackage: a date that isn't one"])),
+    ("GeoPackage", "date-times past the microsecond", Loses(ChangedRounded), Gdal(&["GeoPackage: a date-time past the microsecond"])),
+    ("GeoPackage", "text that isn't UTF-8", Loses(ChangedEncoding), Gdal(&["GeoPackage: text that isn't UTF-8"])),
     ("GeoPackage", "rows without geometry", Keeps, Cases(&["GeoPackage: a row without geometry"])),
     ("GML", "heights or measures", Loses(DroppedZm), Cases(&["GML: a height", "GML: a measure"])),
     ("GML", "curve segments", Loses(ApproximatedCurve), Cases(&["GML: an arc"])),
-    ("GML", "curves given by a centre point", Loses(ApproximatedCurve), Unchecked(NONE_YET)),
+    ("GML", "curves given by a centre point", Loses(ApproximatedCurve), Cases(&["GML: a curve given by a centre point"])),
     ("GML", "geometry that can't be read", Loses(DroppedGeometry), Cases(&["GML: an unreadable geometry"])),
     ("GML", "rings or surface patches with too few points or of a kind not read", Loses(DroppedRing), Cases(&["GML: a hole of two points"])),
-    ("GML", "parts of multi-geometries that can't be read", Loses(DroppedGeometry), Unchecked(NONE_YET)),
+    ("GML", "parts of multi-geometries that can't be read", Loses(DroppedGeometry), Cases(&["GML: a part of a multi-geometry that can't be read"])),
     ("GML", "repeated properties", Loses(DroppedValue), Cases(&["GML: a repeated property"])),
-    ("GML", "nested records and other GML values as properties", Loses(DroppedValue), Unchecked(NONE_YET)),
-    ("GML", "application members beside standard ones", Loses(DroppedValue), Unchecked(NONE_YET)),
-    ("GML", "more than 500 property names", Loses(DroppedOverLimit), Unchecked(LARGE)),
-    ("GML", "more than 64 feature types", Loses(DroppedOverLimit), Unchecked(LARGE)),
+    ("GML", "nested records and other GML values as properties", Loses(DroppedValue), Cases(&["GML: a nested record"])),
+    ("GML", "application members beside standard ones", Loses(DroppedValue), Cases(&["GML: an application member beside standard ones"])),
+    ("GML", "more than 500 property names", Loses(DroppedOverLimit), Cases(&["GML: more than 500 property names"])),
+    ("GML", "more than 64 feature types", Loses(DroppedOverLimit), Unchecked(ZIP_LAYERS)),
     ("GML", "a coordinate system RustGIS doesn't know", Loses(AssumedCrs), Cases(&["GML: a coordinate system RustGIS doesn't know"])),
-    ("GML", "no srsName, with coordinates that aren't longitude/latitude", Loses(AssumedCrs), Unchecked(NONE_YET)),
-    ("GML", "text written as Null", Loses(AssumedNullMarker), Unchecked(NONE_YET)),
-    ("GML", "features with no place in longitude/latitude", Loses(DroppedGeometry), Unchecked(NONE_YET)),
+    ("GML", "no srsName, with coordinates that aren't longitude/latitude", Loses(AssumedCrs), Cases(&["GML: no srsName, with coordinates that aren't longitude/latitude"])),
+    ("GML", "text written as Null", Loses(AssumedNullMarker), Cases(&["GML: text written as Null"])),
+    ("GML", "features with no place in longitude/latitude", Loses(DroppedGeometry), Cases(&["GML: a feature with no place in longitude/latitude"])),
 ];
 
 /// A source file of `rustgis-data`, by its path under `crates/data/src`, and its text.
@@ -214,26 +223,53 @@ fn codes_in(text: &str) -> BTreeSet<String> {
         .filter_map(|(i, m)| {
             let rest = &text[i + m.len()..];
             let name = &rest[..rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len())];
-            name.starts_with(|c: char| c.is_ascii_uppercase()).then(|| name.to_string())
+            // `LossCode::ALL` lists the codes; it isn't one.
+            (name.starts_with(|c: char| c.is_ascii_uppercase()) && name != "ALL").then(|| name.to_string())
         })
         .collect()
 }
 
-/// The layer `layer.addData` adds from a case's second file.
-fn read_second(dir: &std::path::Path, c: &super::never_silent_reading::Case) -> Result<rustgis_engine::data::Dataset, String> {
-    let _ = std::fs::remove_dir_all(dir);
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    for (name, bytes) in &c.beside[1] {
-        std::fs::write(dir.join(name), bytes).map_err(|e| e.to_string())?;
+/// How the case `c` fails its row, which says reading `does` this.
+fn check_row(dir: &std::path::Path, row: &str, does: Does, c: &Case) -> Vec<String> {
+    let mut failures = Vec::new();
+    let clean = match read(dir, c.file, &c.clean, &c.beside[0]) {
+        Ok(Ok((said, true))) => said,
+        other => return vec![format!("{row}: the clean file didn't read: {other:?}")],
+    };
+    let mut kept = None;
+    let second = read_keeping(dir, c.file, &c.lossy, &c.beside[1], &mut kept);
+    match (does, second) {
+        (Loses(code), Ok(Ok((said, true)))) => {
+            if !said.iter().any(|(text, loss)| *loss == Some(code) && !clean.iter().any(|(t, _)| t == text)) {
+                failures.push(format!("{row}: no new notice with {code:?}; said {said:?}"));
+            }
+        }
+        // A refusal says why; a reader that failed or stopped unexpectedly is a bug, as in
+        // `never_silent_reading.rs`.
+        (Refuses, Ok(Err(e))) if !e.trim().is_empty() && !crash_text(&e) => {}
+        (Keeps, Ok(Ok((said, true)))) => {
+            let new: Vec<_> = said.iter().filter(|n| !clean.contains(n)).collect();
+            if c.expect != Expect::Kept || !new.is_empty() {
+                failures.push(format!("{row}: a value kept is said as a loss, or the case isn't Kept; new: {new:?}"));
+            }
+            match (KEPT.iter().find(|(n, _)| *n == c.name), kept) {
+                (Some((_, value)), Some(ds)) => {
+                    let want = value();
+                    let fields = |ds: &rustgis_engine::data::Dataset| ds.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+                    let held = |ds: &rustgis_engine::data::Dataset| {
+                        ds.features.rows().map(|r| r.to_feature().into_parts()).map(|(_, g, a)| (g, a)).collect::<Vec<_>>()
+                    };
+                    if fields(&ds) != fields(&want) || held(&ds) != held(&want) {
+                        failures.push(format!("{row}: said kept, but read back changed: {:?}", held(&ds)));
+                    }
+                }
+                (None, _) => failures.push(format!("{row}: the value kept isn't in KEPT")),
+                (_, None) => failures.push(format!("{row}: reading didn't add exactly one layer")),
+            }
+        }
+        (_, other) => failures.push(format!("{row}: reading didn't do what the row says: {other:?}")),
     }
-    let path = dir.join(c.file);
-    std::fs::write(&path, &c.lossy).map_err(|e| e.to_string())?;
-    let mut s = Session::new(Project::default());
-    s.run("layer.addData", &serde_json::json!({"path": path}))?;
-    match s.map().layers.as_slice() {
-        [layer] => Ok(layer.dataset.clone()),
-        layers => Err(format!("{} layers added", layers.len())),
-    }
+    failures
 }
 
 #[test]
@@ -244,82 +280,63 @@ fn the_reading_loss_table_is_checked() {
     let readers: BTreeSet<&str> = TABLE.iter().map(|row| row.0).collect();
     let mut failures = Vec::new();
 
-    // A row without a case says why, and the count of them is kept.
-    let unchecked = TABLE.iter().filter(|row| matches!(row.3, Unchecked(_))).count();
-    for (reader, holds, _, check) in TABLE {
-        if let Unchecked(why) = check
-            && why.is_empty()
-        {
-            failures.push(format!("{reader}, {holds}: say why it has no case"));
-        }
-    }
-    if unchecked != UNCHECKED {
-        failures.push(format!("{unchecked} rows have no case, but UNCHECKED says {UNCHECKED}: set it to the count"));
+    // The count of rows without a case is kept.
+    let unchecked: Vec<String> = TABLE
+        .iter()
+        .filter_map(|(reader, holds, _, check)| match check {
+            Unchecked(why) => Some(format!("{reader}, {holds}: {why}")),
+            _ => None,
+        })
+        .collect();
+    if unchecked.len() != UNCHECKED {
+        failures.push(format!(
+            "{} rows have no case, but UNCHECKED says {UNCHECKED}: set it to the count. They are:\n{}",
+            unchecked.len(),
+            unchecked.join("\n")
+        ));
     }
 
     // Every case of these readers is a row's, and every row's case is there and does what the row says.
-    let named: Vec<&str> =
-        TABLE.iter().filter_map(|row| if let Cases(names) = row.3 { Some(names.iter().copied()) } else { None }).flatten().collect();
-    for c in &all {
-        let reader = c.name.split(':').next().unwrap_or_default();
-        if readers.contains(reader) && !named.contains(&c.name) {
-            failures.push(format!("{}: no row names this case", c.name));
+    let named = |gdal: bool| -> Vec<&str> {
+        let names = TABLE.iter().filter_map(|row| match row.3 {
+            Cases(names) if !gdal => Some(names),
+            Gdal(names) if gdal => Some(names),
+            _ => None,
+        });
+        names.flatten().copied().collect()
+    };
+    for (name, gdal) in all.iter().map(|c| (c.name, false)).chain(reading_loss_gdal::NAMES.iter().map(|n| (*n, true))) {
+        let reader = name.split(':').next().unwrap_or_default();
+        if readers.contains(reader) && !named(gdal).contains(&name) {
+            failures.push(format!("{name}: no row names this case as {}", if gdal { "Gdal" } else { "Cases" }));
         }
     }
+    let mut gdal_rows = 0;
     for (reader, holds, does, check) in TABLE {
-        let Cases(names) = check else { continue };
+        let (names, gdal) = match check {
+            Cases(names) => (names, false),
+            Gdal(names) => (names, true),
+            Unchecked(_) => continue,
+        };
         if names.is_empty() {
             failures.push(format!("{reader}, {holds}: no case; say why with Unchecked"));
         }
         for name in *names {
             let row = format!("{reader}, {holds} ({name})");
-            let Some(c) = all.iter().find(|c| c.name == *name && c.name.starts_with(&format!("{reader}:"))) else {
-                failures.push(format!("{row}: no such case for this reader in never_silent_reading.rs"));
-                continue;
-            };
-            let clean = match read(&dir, c.file, &c.clean, &c.beside[0]) {
-                Ok(Ok((said, true))) => said,
-                other => {
-                    failures.push(format!("{row}: the clean file didn't read: {other:?}"));
-                    continue;
-                }
-            };
-            let second = read(&dir, c.file, &c.lossy, &c.beside[1]);
-            match (does, second) {
-                (Loses(code), Ok(Ok((said, true)))) => {
-                    if !said.iter().any(|(text, loss)| *loss == Some(*code) && !clean.iter().any(|(t, _)| t == text)) {
-                        failures.push(format!("{row}: no new notice with {code:?}; said {said:?}"));
-                    }
-                }
-                // A refusal says why; a reader that failed or stopped unexpectedly is a bug, as in
-                // `never_silent_reading.rs`.
-                (Refuses, Ok(Err(e))) if !e.contains("failed unexpectedly") && !e.contains("stopped unexpectedly") => {}
-                (Keeps, Ok(Ok((said, true)))) => {
-                    let new: Vec<_> = said.iter().filter(|n| !clean.contains(n)).collect();
-                    if c.expect != Expect::Kept || !new.is_empty() {
-                        failures.push(format!("{row}: a value kept is said as a loss, or the case isn't Kept; new: {new:?}"));
-                    }
-                    match (KEPT.iter().find(|(n, _)| n == name), read_second(&dir, c)) {
-                        (Some((_, value)), Ok(ds)) => {
-                            let want = value();
-                            let fields = |ds: &rustgis_engine::data::Dataset| ds.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
-                            let held = |ds: &rustgis_engine::data::Dataset| {
-                                (0..ds.features.len())
-                                    .map(|i| (ds.features[i].geometry.clone(), ds.features[i].attrs.clone()))
-                                    .collect::<Vec<_>>()
-                            };
-                            if fields(&ds) != fields(&want) || held(&ds) != held(&want) {
-                                failures.push(format!("{row}: said kept, but read back changed: {:?}", held(&ds)));
-                            }
-                        }
-                        (None, _) => failures.push(format!("{row}: the value kept isn't in KEPT")),
-                        (_, Err(e)) => failures.push(format!("{row}: {e}")),
-                    }
-                }
-                (_, other) => failures.push(format!("{row}: reading didn't do what the row says: {other:?}")),
+            if !name.starts_with(&format!("{reader}:")) {
+                failures.push(format!("{row}: the case is another reader's"));
+            } else if gdal && !reading_loss_gdal::NAMES.contains(name) {
+                failures.push(format!("{row}: no such case in reading_loss_gdal.rs"));
+            } else if gdal {
+                gdal_rows += 1;
+            } else if let Some(c) = all.iter().find(|c| c.name == *name) {
+                failures.extend(check_row(&dir, &row, *does, c));
+            } else {
+                failures.push(format!("{row}: no such case in never_silent_reading.rs"));
             }
         }
     }
+    eprintln!("{gdal_rows} cases GDAL writes are checked by the_rows_gdal_writes_cases_for_are_checked, where GDAL runs");
 
     // Every code a reader's code can report has a row.
     for reader in &readers {
@@ -353,4 +370,26 @@ fn the_reading_loss_table_is_checked() {
     }
     let _ = std::fs::remove_dir_all(&root);
     assert!(failures.is_empty(), "{} problems with the reading loss table:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// The rows whose cases GDAL writes: each case says its loss as the hand-written ones must
+/// (`never_silent_reading::check`), and as its row says.
+#[test]
+fn the_rows_gdal_writes_cases_for_are_checked() {
+    if !rustgis_engine::data::source::gdal::test_runs().unwrap() {
+        eprintln!("skipped: GDAL doesn't run here, so the rows whose cases it writes aren't checked");
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("rustgis-reading-loss-gdal-{}", std::process::id()));
+    let dir = root.join("case");
+    let (all, mut failures) = reading_loss_gdal::cases(&root.join("fixtures"));
+    for (reader, holds, does, kind) in TABLE {
+        let Gdal(names) = kind else { continue };
+        for c in all.iter().filter(|c| names.contains(&c.name)) {
+            failures.extend(check(&dir, c));
+            failures.extend(check_row(&dir, &format!("{reader}, {holds} ({})", c.name), *does, c));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(failures.is_empty(), "{} problems with the cases GDAL writes:\n{}", failures.len(), failures.join("\n"));
 }
