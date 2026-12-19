@@ -217,6 +217,16 @@ fn check_version(ogrinfo: &Path) -> Result<()> {
     }
 }
 
+/// Keeps every version-probe I/O cause typed, including timeouts and output limits, with input context.
+/// Cancellation passes through; other non-I/O refusals keep their historical Format text.
+fn check_source_version(ogrinfo: &Path, src: &Path) -> Result<()> {
+    check_version(ogrinfo).map_err(|e| match e {
+        DataError::Io(cause) => DataError::Io(crate::error::io_with_context(cause, src.display())),
+        DataError::Cancelled => DataError::Cancelled,
+        other => DataError::Format(format!("{}: {other}", src.display())),
+    })
+}
+
 /// GDAL's major and minor version, from `--version` (`GDAL 3.8.5, released 2024/04/02`).
 pub(crate) fn version(text: &str) -> Option<(u32, u32)> {
     let v = text.trim().strip_prefix("GDAL ")?.split([',', ' ']).next()?;
@@ -233,7 +243,7 @@ fn list(src: &Path) -> Result<Vec<LayerInfo>> {
     // Its type first, so a type that isn't read through GDAL says so whether GDAL is installed or not.
     let drivers = drivers(&src)?;
     let ogrinfo = program("ogrinfo").ok_or_else(missing)?;
-    check_version(&ogrinfo).map_err(|e| DataError::Format(format!("{}: {e}", src.display())))?;
+    check_source_version(&ogrinfo, &src)?;
     let mut c = command(ogrinfo, drivers);
     c.args(["-json", "-ro", "-so", "-nomd", "-noextent"]).arg(&src);
     let out = output(c, LIST_TIMEOUT, &format!("GDAL listing {}", src.display()))?;
@@ -945,6 +955,38 @@ fn ours(name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::GeometryType;
+
+    #[test]
+    fn a_version_check_keeps_the_launch_cause_and_input_context() {
+        use crate::error::ErrorCode;
+        let dir = tempfile::tempdir().unwrap();
+        let absent = dir.path().join("absent-ogrinfo");
+        let input = dir.path().join("roads.tab");
+        let error = check_source_version(&absent, &input).unwrap_err();
+        assert!(error.to_string().starts_with(&format!("{}: i/o: ", input.display())), "{error}");
+        assert_eq!(error.code(), Some(ErrorCode::MissingProgram));
+        let DataError::Io(error) = error else { panic!("the launch cause was flattened") };
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        assert!(std::error::Error::source(&error).is_some());
+        #[cfg(unix)]
+        {
+            let program = dir.path().join("ogrinfo");
+            std::fs::write(&program, b"not executable").unwrap();
+            let error = check_source_version(&program, &input).unwrap_err();
+            let said = error.to_string();
+            assert!(said.contains(&input.display().to_string()), "{said}");
+            let DataError::Io(cause) = &error else { panic!("the launch cause was flattened") };
+            assert_eq!(cause.kind(), std::io::ErrorKind::PermissionDenied);
+            assert_eq!(
+                (
+                    error.code().map(|code| code.spec().id),
+                    said.contains("ogrinfo") && !said.contains(&program.display().to_string()),
+                    said.contains("file or folder")
+                ),
+                (Some("error.program-launch-denied"), true, false)
+            );
+        }
+    }
 
     /// A GDAL program is told the drivers it may open its input with, each as `-if`: without them a
     /// VRT renamed `.tab` would open whatever files it names. Needs no GDAL, so CI runs it.

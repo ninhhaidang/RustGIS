@@ -172,6 +172,12 @@ impl DataError {
 /// `i/o: …` for any other.
 pub fn io_text(e: &std::io::Error) -> String {
     use std::io::ErrorKind as K;
+    if let Some(context) = e.get_ref().and_then(|inner| inner.downcast_ref::<error::IoContext>()) {
+        return context.to_string();
+    }
+    if e.get_ref().is_some_and(|inner| inner.is::<error::ProgramLaunchDenied>()) {
+        return format!("i/o: {e}");
+    }
     // A file a run's guard refused says why in its own words ([`open_guard::check`]).
     if let Some(refused) = e.get_ref().and_then(|inner| inner.downcast_ref::<open_guard::Refused>()) {
         return refused.to_string();
@@ -213,6 +219,31 @@ fn io_mentions(e: &std::io::Error, secret: &str) -> bool {
     e.get_ref().is_some() && e.to_string().contains(secret)
 }
 
+fn redact_io(e: std::io::Error, secret: &str) -> std::io::Error {
+    if !io_mentions(&e, secret) {
+        return e;
+    }
+    let kind = e.kind();
+    // io_mentions found a custom error; keep its kind defensively if that invariant changes.
+    let Some(inner) = e.into_inner() else { return std::io::Error::from(kind) };
+    let inner = match inner.downcast::<error::IoContext>() {
+        Ok(context) => return std::io::Error::new(kind, context.redact(secret)),
+        Err(inner) => inner,
+    };
+    let inner = match inner.downcast::<error::MissingProgram>() {
+        Ok(missing) => {
+            let source = missing.0;
+            let source = std::io::Error::new(source.kind(), without_secret(source.to_string(), secret));
+            return std::io::Error::new(kind, error::MissingProgram(source));
+        }
+        Err(inner) => inner,
+    };
+    match inner.downcast::<error::ProgramLaunchDenied>() {
+        Ok(launch) => std::io::Error::new(kind, launch.redact(secret)),
+        Err(inner) => std::io::Error::new(kind, without_secret(inner.to_string(), secret)),
+    }
+}
+
 impl DataError {
     /// The error with `secret` (a password the driver sent) taken out of its message, whatever a
     /// server or driver echoes, keeping the kind: a refused login stays [`DataError::Login`].
@@ -230,10 +261,7 @@ impl DataError {
             DataError::Unsupported(m) => DataError::Unsupported(without_secret(m, secret)),
             DataError::NoReader(m) => DataError::NoReader(without_secret(m, secret)),
             DataError::NoChunks(m) => DataError::NoChunks(without_secret(m, secret)),
-            DataError::Io(e) if io_mentions(&e, secret) => {
-                DataError::Io(std::io::Error::new(e.kind(), without_secret(e.to_string(), secret)))
-            }
-            DataError::Io(e) => DataError::Io(e),
+            DataError::Io(e) => DataError::Io(redact_io(e, secret)),
             DataError::Cancelled => DataError::Cancelled,
         }
     }
@@ -292,6 +320,53 @@ mod io_text_tests {
         }
         // Explicit string diagnostics still preserve their code through a wrapper.
         assert_eq!(C::from_message(&C::with_context(detail, "input.geojsonl")), Some(C::FileNotFound));
+    }
+
+    #[test]
+    fn owned_io_context_keeps_classification_display_and_redaction() {
+        use crate::error::{ErrorCode as C, MissingProgram, ProgramLaunchDenied, io_with_context};
+        use std::io::{Error, ErrorKind as K};
+        for (source, expected) in [
+            (Error::new(K::NotFound, MissingProgram(Error::new(K::NotFound, "launch detail"))), Some(C::MissingProgram)),
+            (Error::new(K::PermissionDenied, "permission detail"), Some(C::PermissionDenied)),
+            (
+                Error::new(K::PermissionDenied, ProgramLaunchDenied { program: "launch".into(), source: Error::from(K::PermissionDenied) }),
+                Some(C::ProgramLaunchDenied),
+            ),
+            (Error::other("[error.file-too-large] unclassified detail"), None),
+        ] {
+            let original = io_text(&source);
+            let kind = source.kind();
+            let raw = source.to_string();
+            let contextual = DataError::Io(io_with_context(source, "private-input.tab"));
+            assert_eq!(contextual.code(), expected);
+            assert_eq!(contextual.to_string(), format!("private-input.tab: {original}"));
+            let DataError::Io(io) = &contextual else { panic!("the system cause was flattened") };
+            let cause = std::error::Error::source(io).and_then(|cause| cause.downcast_ref::<std::io::Error>()).unwrap();
+            assert_eq!((cause.kind(), cause.to_string()), (kind, raw));
+            let redacted = contextual.redact_secret("private-input");
+            assert_eq!(redacted.code(), expected);
+            assert_eq!(redacted.to_string(), format!("********.tab: {original}"));
+        }
+        let mut retained = Vec::new();
+        for raw in [false, true] {
+            for contextual in [false, true] {
+                let source = if raw { Error::from_raw_os_error(2) } else { Error::new(K::NotFound, "sentinel launch") };
+                let secret = source.to_string();
+                let source = Error::new(K::NotFound, MissingProgram(source));
+                let error = DataError::Io(if contextual { io_with_context(source, "input.tab") } else { source });
+                let redacted = error.redact_secret(&secret);
+                assert!(!redacted.to_string().contains(&secret));
+                assert_eq!(C::from_message(&redacted.with_context("input.tab")), redacted.code());
+                let DataError::Io(io) = &redacted else { panic!("the I/O cause changed variant") };
+                let cause =
+                    if contextual { std::error::Error::source(io).and_then(|cause| cause.downcast_ref::<Error>()).unwrap() } else { io };
+                assert_eq!(cause.kind(), K::NotFound);
+                let marker = cause.get_ref().and_then(|inner| inner.downcast_ref::<MissingProgram>());
+                retained.push((redacted.code(), marker.is_some_and(|m| m.0.kind() == K::NotFound && !m.0.to_string().contains(&secret))));
+            }
+        }
+        assert_eq!(retained, [(Some(C::MissingProgram), true); 4]);
     }
 
     #[test]

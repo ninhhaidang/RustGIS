@@ -181,11 +181,23 @@ fn run(
     use std::io::Read;
     use std::process::Stdio;
     let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
-    // With a custom working directory, NotFound could name that directory instead.
+    // With a custom working directory, a launch refusal may name that folder rather than the program.
     let launch_only = c.get_current_dir().is_none();
     let mut child = c.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|error| {
         if launch_only && error.kind() == std::io::ErrorKind::NotFound {
             std::io::Error::new(error.kind(), crate::error::MissingProgram(error))
+        } else if launch_only && error.kind() == std::io::ErrorKind::PermissionDenied {
+            std::io::Error::new(
+                error.kind(),
+                crate::error::ProgramLaunchDenied {
+                    program: Path::new(c.get_program())
+                        .file_name()
+                        .unwrap_or(std::ffi::OsStr::new("external program"))
+                        .to_string_lossy()
+                        .into_owned(),
+                    source: error,
+                },
+            )
         } else {
             error
         }
@@ -430,7 +442,15 @@ mod tests {
         let program = dir.path().join("not-executable");
         std::fs::write(&program, "exit 0").unwrap();
         let error = crate::DataError::from(output(Command::new(program), std::time::Duration::from_secs(10), "test").unwrap_err());
-        assert_eq!(error.code(), Some(crate::error::ErrorCode::PermissionDenied));
+        let said = error.to_string();
+        let code = error.code().map(|code| code.spec().id);
+        let redacted = error.redact_secret("not-executable");
+        assert_eq!(
+            (code, redacted.code().map(|code| code.spec().id), said.contains("not-executable"), said.contains("file or folder")),
+            (Some("error.program-launch-denied"), Some("error.program-launch-denied"), true, false)
+        );
+        assert!(!redacted.to_string().contains("not-executable"));
+        assert!(!said.contains(&dir.path().display().to_string()), "{said}");
     }
 
     /// A durable cache folder that is only named as a workspace keeps its conversions; a real

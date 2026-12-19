@@ -205,6 +205,12 @@ A required external program or its launch dependency could not be found when sta
 
 **What to do:** Check that the external program used by this operation and its runtime dependencies are installed. Check its configured program folder and PATH, then retry.
 
+### `error.program-launch-denied` { #error.program-launch-denied }
+
+The operating system refused to start a required external program.
+
+**What to do:** Check execution permissions and security settings for the program, its folder and runtime dependencies. Check the configured program folder and PATH, or reinstall the program, then retry.
+
 ### `error.approval-required` { #error.approval-required }
 
 This operation needs your approval, but this call cannot ask for or use it.

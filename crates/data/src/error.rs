@@ -104,6 +104,11 @@ error_codes! {
         "A required external program or its launch dependency could not be found when starting it.",
         "Check that the external program used by this operation and its runtime dependencies are installed. Check its configured program folder and PATH, then retry.",
     ),
+    ProgramLaunchDenied => (
+        "error.program-launch-denied",
+        "The operating system refused to start a required external program.",
+        "Check execution permissions and security settings for the program, its folder and runtime dependencies. Check the configured program folder and PATH, or reinstall the program, then retry.",
+    ),
     FileNotFound => (
         "error.file-not-found",
         "A requested file, folder or program could not be found.",
@@ -222,10 +227,54 @@ pub(crate) fn uncoded_with_context(message: &str, context: impl std::fmt::Displa
 #[error("{0}")]
 pub(crate) struct MissingProgram(#[source] pub(crate) std::io::Error);
 
+/// A known failed launch, retaining the program and the operating system's owned cause.
+#[derive(Debug, thiserror::Error)]
+#[error("the operating system refused to start external program '{program}': {source}")]
+pub(crate) struct ProgramLaunchDenied {
+    pub(crate) program: String,
+    #[source]
+    pub(crate) source: std::io::Error,
+}
+
+impl ProgramLaunchDenied {
+    pub(crate) fn redact(self, secret: &str) -> Self {
+        Self { program: crate::without_secret(self.program, secret), source: crate::redact_io(self.source, secret) }
+    }
+}
+
+/// Caller context retaining an owned system error's display, source and captured diagnostic code.
+#[derive(Debug, thiserror::Error)]
+#[error("{context}: {}", crate::io_text(.source))]
+pub(crate) struct IoContext {
+    context: String,
+    code: Option<ErrorCode>,
+    #[source]
+    source: std::io::Error,
+}
+
+impl IoContext {
+    pub(crate) fn redact(self, secret: &str) -> Self {
+        Self { context: crate::without_secret(self.context, secret), code: self.code, source: crate::redact_io(self.source, secret) }
+    }
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(crate) fn io_with_context(source: std::io::Error, context: impl std::fmt::Display) -> std::io::Error {
+    // Readers recognise a guard refusal's concrete marker, rather than its I/O kind.
+    if crate::open_guard::refusal(&source) {
+        return source;
+    }
+    let code = ErrorCode::of_io(&source);
+    std::io::Error::new(source.kind(), IoContext { context: context.to_string(), code, source })
+}
+
 impl ErrorCode {
     /// A typed terminal I/O failure; guard refusals and carried cancellation retain their own
     /// meaning instead of becoming generic filesystem errors.
     pub fn of_io(error: &std::io::Error) -> Option<Self> {
+        if let Some(context) = error.get_ref().and_then(|inner| inner.downcast_ref::<IoContext>()) {
+            return context.code;
+        }
         if crate::open_guard::refusal(error)
             || error
                 .get_ref()
@@ -236,6 +285,9 @@ impl ErrorCode {
         }
         if error.get_ref().is_some_and(|inner| inner.is::<MissingProgram>()) {
             return Some(Self::MissingProgram);
+        }
+        if error.get_ref().is_some_and(|inner| inner.is::<ProgramLaunchDenied>()) {
+            return Some(Self::ProgramLaunchDenied);
         }
         Self::from_io_kind(error.kind())
     }
