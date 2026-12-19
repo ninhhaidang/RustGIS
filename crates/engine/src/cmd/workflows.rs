@@ -1837,7 +1837,11 @@ fn new_model(s: &mut Session, p: &Value) -> CmdResult {
     if graph.is_none() {
         for st in &steps {
             if super::gp::tool_id(&st.tool).is_none() {
-                return Err(rustgis_data::error::ErrorCode::UnknownTool.message(format!("unknown tool '{}'", st.tool)));
+                return Err(rustgis_data::error::ErrorCode::UnknownTool.message(format!(
+                    "unknown tool '{}'{}",
+                    crate::project_log::log_identifier(&st.tool),
+                    rustgis_analysis::tool_suggestions(&st.tool)
+                )));
             }
         }
     }
@@ -2297,7 +2301,11 @@ fn run_script_here(s: &mut Session, p: &Value, prepared: bool, asked: bool) -> C
     let mut out = Vec::new();
     for (n, id, params) in lines {
         let spec = *s.registry.get(&id).ok_or_else(|| {
-            ErrorCode::UnknownCommand.message(format!("line {n}: unknown command '{}'", crate::project_log::log_identifier(&id)))
+            ErrorCode::UnknownCommand.message(format!(
+                "line {n}: unknown command '{}'{}",
+                crate::project_log::log_identifier(&id),
+                s.command_suggestions(&id)
+            ))
         })?;
         // On a copy of the session ([`ahead_on_copy`]): from a line that may reach outside it,
         // the run here runs the rest.

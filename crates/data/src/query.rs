@@ -1586,7 +1586,14 @@ impl Parser<'_> {
     fn call(&mut self, name: &str) -> Result<Expr, ParseFailure> {
         let spec = functions().find(|s| s.name.eq_ignore_ascii_case(name));
         if spec.is_none() && !self.probing() {
-            return Err(format!("unknown function '{name}'").into());
+            // The closest functions, the first written as it is called: `round(x[, places])`.
+            let mut ids = crate::suggest::closest(name, functions().map(|s| (s.name, s.description)), crate::suggest::MAX);
+            if let Some(first) = ids.first_mut()
+                && let Some(spec) = functions().find(|s| s.name == *first)
+            {
+                *first = spec.signature;
+            }
+            return Err(format!("unknown function '{name}'{}", crate::suggest::did_you_mean(&ids, "")).into());
         }
         self.calls.push((spec.map(|s| s.func), 0, self.pos));
         self.pos += 1; // '('

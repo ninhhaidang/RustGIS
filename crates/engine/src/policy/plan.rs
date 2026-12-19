@@ -252,8 +252,11 @@ impl ToolPin {
     /// Resolves once, pairing plugin schema with its exact manifest owner before inputs are read.
     pub(super) fn resolve(name: &str) -> Result<Self, String> {
         let resolved = rustgis_analysis::resolve_published(name).ok_or_else(|| {
-            rustgis_data::error::ErrorCode::UnknownTool
-                .message(format!("no tool '{name}' is published; locate or reload external tools from the native app first"))
+            rustgis_data::error::ErrorCode::UnknownTool.message(format!(
+                "no tool '{}' is published{}; locate or reload external tools from the native app first",
+                crate::project_log::log_identifier(name),
+                rustgis_analysis::tool_suggestions(name)
+            ))
         })?;
         let plugin = if resolved.source() == Some(rustgis_plugins::tools::SOURCE) {
             let (id, _) = rustgis_plugins::split_id(resolved.spec().id).ok_or("invalid plugin tool id")?;
@@ -714,11 +717,7 @@ impl<'a> Builder<'a> {
             self.bind(&mut n, params, None)?;
             return Ok(n);
         }
-        let spec = *self
-            .s
-            .registry
-            .get(id)
-            .ok_or_else(|| rustgis_data::error::ErrorCode::UnknownCommand.message(format!("unknown command '{id}'")))?;
+        let spec = *self.s.registry.get(id).ok_or_else(|| self.s.unknown_command(id))?;
         // `~` and a relative path are resolved first, so the node's effects, its bound files and
         // the access check all see the file the command will use (#3390).
         let resolved = self.s.given_paths(self.agent, id, params)?;

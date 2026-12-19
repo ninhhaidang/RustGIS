@@ -1344,9 +1344,13 @@ fn search_tools(a: &Value) -> Result<Value, String> {
 
 fn describe_tool(a: &Value) -> Result<Value, String> {
     let id = str_arg(a, "tool").ok_or("tool is required")?;
-    let t = analysis::resolve_published(&id)
-        .map(|r| r.spec())
-        .ok_or_else(|| format!("no published tool '{id}'; open the tools or load the suite first"))?;
+    let t = analysis::resolve_published(&id).map(|r| r.spec()).ok_or_else(|| {
+        format!(
+            "no published tool '{}'{}; open the tools or load the suite first",
+            rustgis_engine::log_identifier(&id),
+            analysis::tool_suggestions(&id)
+        )
+    })?;
     let params: Vec<Value> = t
         .params
         .iter()

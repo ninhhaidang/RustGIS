@@ -37,6 +37,43 @@ fn line(c: &CommandSpec) -> String {
     line
 }
 
+/// A command's parameter keys in brief, `{layer? frame?}`, for the "did you mean" of an unknown
+/// command; empty for a command that takes none.
+fn brief_keys(c: &CommandSpec) -> String {
+    let mut keys = Vec::new();
+    param_entries(inputs(c.params), |key, optional| keys.push(if optional { format!("{key}?") } else { key.to_string() }));
+    if keys.is_empty() { String::new() } else { format!("{{{}}}", keys.join(" ")) }
+}
+
+impl crate::Session {
+    /// The error for a command id that no command has: the id (clipped as the log clips it) and
+    /// up to three registered commands closest to it, the first with its parameter keys. Internal
+    /// plumbing and the commands of an extension that is off aren't suggested, as in command
+    /// search. The suggestions are text only: nothing runs in place of the id asked for.
+    pub(crate) fn unknown_command(&self, id: &str) -> String {
+        rustgis_data::error::ErrorCode::UnknownCommand.message(format!(
+            "unknown command '{}'{}",
+            crate::project_log::log_identifier(id),
+            self.command_suggestions(id)
+        ))
+    }
+
+    /// The "; did you mean …?" ending for an unknown command id, or nothing when no command is
+    /// close ([`unknown_command`](Self::unknown_command)).
+    pub(crate) fn command_suggestions(&self, id: &str) -> String {
+        let candidates = self
+            .registry
+            .commands
+            .iter()
+            .filter(|c| !matches!(c.id, "gp.finish" | "info.commands"))
+            .filter(|c| self.extensions().blocks(c.id).is_none())
+            .map(|c| (c.id, c.label));
+        let ids = rustgis_data::suggest::closest(id, candidates, rustgis_data::suggest::MAX);
+        let first = ids.first().and_then(|top| self.registry.get(top)).map(brief_keys).unwrap_or_default();
+        rustgis_data::suggest::did_you_mean(&ids, &first)
+    }
+}
+
 /// The parameter object at the start of a description, up to its closing brace: the result that
 /// some descriptions give after it (`{"layer"?: name} → {"kind": …}`) is not parameters. A
 /// description that isn't an object is returned as it is.
@@ -84,6 +121,48 @@ pub fn differences(saved: &str, current: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustgis_data::error::ErrorCode;
+    use serde_json::json;
+
+    /// Ids that agents invented in a benchmark run get the real ones in the error, the first with
+    /// its parameter keys; the error keeps its code and nothing else runs.
+    #[test]
+    fn unknown_commands_suggest_the_closest_ids() {
+        let mut s = crate::Session::new(crate::Project::default());
+        let err = s.run("map.zoomToLayer", &json!({"layer": "Cities"})).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&err), Some(ErrorCode::UnknownCommand), "{err}");
+        assert!(err.contains("unknown command 'map.zoomToLayer'; did you mean layer.zoomTo {layer?}, "), "{err}");
+        for (invented, real) in [("tool.run", "gp.run"), ("layout.delete", "layout.remove"), ("layer.zomTo", "layer.zoomTo")] {
+            let err = s.run(invented, &json!({})).unwrap_err();
+            assert!(err.contains(&format!("did you mean {real}")), "{invented}: {err}");
+        }
+        assert!(!s.can_undo(), "a suggestion never runs");
+        let err = s.run("qqqq", &json!({})).unwrap_err();
+        assert!(err.ends_with("unknown command 'qqqq'"), "nothing close, nothing suggested: {err}");
+        // A script's line says the same.
+        let err = s.run("script.run", &json!({"script": "map.zoomToLayer {}"})).unwrap_err();
+        assert!(err.contains("line 1: unknown command 'map.zoomToLayer'; did you mean layer.zoomTo"), "{err}");
+    }
+
+    /// A command of an extension that is off isn't suggested, as command search leaves it out.
+    #[test]
+    fn suggestions_leave_out_commands_of_an_extension_that_is_off() {
+        let mut s = crate::Session::new(crate::Project::default());
+        s.run("extension.disable", &json!({"id": "imagery"})).unwrap();
+        let off = s.run("imagery.workspac", &json!({})).unwrap_err();
+        assert!(!off.contains("imagery.workspace"), "{off}");
+        s.run("extension.enable", &json!({"id": "imagery"})).unwrap();
+        let on = s.run("imagery.workspac", &json!({})).unwrap_err();
+        assert!(on.contains("did you mean imagery.workspace"), "{on}");
+    }
+
+    #[test]
+    fn unknown_tools_suggest_the_closest_published_tools() {
+        let mut s = crate::Session::new(crate::Project::default());
+        let err = s.run("gp.run", &json!({"tool": "bufer", "params": {}})).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&err), Some(ErrorCode::UnknownTool), "{err}");
+        assert!(err.contains("no tool 'bufer' is published; did you mean buffer"), "{err}");
+    }
 
     /// A removed, renamed or reshaped command or parameter fails here, so it is a decision in the
     /// pull request that makes it: the command line, Python, MCP, saved scripts and plugins call

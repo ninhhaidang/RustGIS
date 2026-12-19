@@ -788,11 +788,7 @@ impl<'a> Bridge<'a> {
         {
             return Err(format!("plugins can't use a saved web-service connection's login ('{id}')"));
         }
-        let spec = *self
-            .s
-            .registry
-            .get(id)
-            .ok_or_else(|| rustgis_data::error::ErrorCode::UnknownCommand.message(format!("unknown command '{id}'")))?;
+        let spec = *self.s.registry.get(id).ok_or_else(|| self.s.unknown_command(id))?;
         let label = spec.label;
         let (blocked, _, _) = self.s.conditions(&spec, params);
         if let Some(why) = blocked {

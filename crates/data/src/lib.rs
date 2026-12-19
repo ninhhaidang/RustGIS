@@ -71,6 +71,7 @@ pub mod source;
 pub mod source_layers;
 pub mod sqlite;
 pub mod subject;
+pub mod suggest;
 pub mod sync;
 pub mod threads;
 pub mod time;

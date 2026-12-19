@@ -3968,7 +3968,13 @@ pub fn run_batch_with(s: &mut Session, p: &Value, control: &std::sync::Arc<rustg
     #[cfg(not(target_arch = "wasm32"))]
     let _reads = BatchReads::start();
     let tool_name = ps(p, "tool").ok_or_else(|| rustgis_data::error::ErrorCode::MissingParameter.message("tool is required"))?;
-    let unknown = || rustgis_data::error::ErrorCode::UnknownTool.message(format!("no tool '{tool_name}'"));
+    let unknown = || {
+        rustgis_data::error::ErrorCode::UnknownTool.message(format!(
+            "no tool '{}'{}",
+            crate::project_log::log_identifier(tool_name),
+            rustgis_analysis::tool_suggestions(tool_name)
+        ))
+    };
     let tool_id = tool_id(tool_name).ok_or_else(unknown)?;
     let spec = rustgis_analysis::tool(tool_id).ok_or_else(unknown)?;
 

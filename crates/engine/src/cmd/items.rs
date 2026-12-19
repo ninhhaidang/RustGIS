@@ -287,7 +287,12 @@ pub fn commands() -> Vec<C> {
             };
             for st in &steps {
                 if s.registry.get(&st.command).is_none() {
-                    return Err(ErrorCode::UnknownCommand.message(format!("step '{}' runs an unknown command '{}'", st.title, crate::project_log::log_identifier(&st.command))));
+                    return Err(ErrorCode::UnknownCommand.message(format!(
+                        "step '{}' runs an unknown command '{}'{}",
+                        st.title,
+                        crate::project_log::log_identifier(&st.command),
+                        s.command_suggestions(&st.command)
+                    )));
                 }
             }
             // A task from the history leaves out the runs it can't replay, and keeps its first
@@ -1431,9 +1436,10 @@ fn run_task_steps(s: &mut Session, p: &Value) -> CmdResult {
         }
         let spec = *s.registry.get(&st.command).ok_or_else(|| {
             ErrorCode::UnknownCommand.message(format!(
-                "step {} runs an unknown command '{}'",
+                "step {} runs an unknown command '{}'{}",
                 i + 1,
-                crate::project_log::log_identifier(&st.command)
+                crate::project_log::log_identifier(&st.command),
+                s.command_suggestions(&st.command)
             ))
         })?;
         s.composite_conditions(&spec, &st.params)

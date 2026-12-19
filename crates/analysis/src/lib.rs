@@ -607,6 +607,15 @@ pub fn published_tools() -> impl Iterator<Item = &'static ToolSpec> {
     TOOLS.iter().chain(external)
 }
 
+/// The "; did you mean …?" ending for a tool name that no published tool has: up to three
+/// published tools closest to it by id and name, or nothing when none is close. Text only:
+/// nothing runs in place of the tool asked for.
+pub fn tool_suggestions(name: &str) -> String {
+    let tools: Vec<&ToolSpec> = published_tools().collect();
+    let ids = rustgis_data::suggest::closest(name, tools.iter().map(|t| (t.id, t.name)), rustgis_data::suggest::MAX);
+    rustgis_data::suggest::did_you_mean(&ids, "")
+}
+
 /// Resolves only published schemas and captures the same publication's runner and generation.
 /// IDs precede names; builtin display names, then a built-in tool's former name
 /// ([`FORMER_NAMES`]), precede external display names. Missing publication
