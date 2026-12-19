@@ -4430,6 +4430,52 @@ fn raster_tone_curve_is_set_saved_and_read_back() {
     }
 }
 
+/// A Shaded Relief's lights given outside their range are brought into it and said, once each, with
+/// the layer and both values, as a repaired value (#4564); in range, nothing is said.
+#[test]
+fn shaded_relief_says_the_lights_it_brings_into_range() {
+    let mut s = with_raster();
+    let relief = |s: &Session| match s.map().layers.iter().find_map(|l| l.raster.as_ref()).map(|r| &r.style.renderer) {
+        Some(rustgis_map::RasterRenderer::ShadedRelief { z_factor, altitude, .. }) => (*z_factor, *altitude),
+        other => panic!("{other:?}"),
+    };
+    let layer = s.map().layers.iter().find(|l| l.raster.is_some()).unwrap().name.clone();
+    let mark = s.notice_mark();
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "zFactor": 1000, "altitude": 90})).unwrap();
+    assert!(s.notices_since(mark).is_empty(), "in range: {:?}", s.notices_since(mark));
+    for (given, kept) in [(5000.0, 1000.0), (0.0001, 0.001)] {
+        let mark = s.notice_mark();
+        s.run("raster.symbology", &json!({"type": "shadedRelief", "zFactor": given})).unwrap();
+        assert_eq!(relief(&s).0, kept);
+        let said: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
+        let text = format!("{layer}: the Shaded Relief's zFactor {given} is outside 0.001 to 1000, so it is set to {kept}");
+        assert_eq!(said, [(text, Some(rustgis_data::loss::LossCode::ChangedRepaired))]);
+    }
+    // One notice per light, when a request repeats every key, as #4564's step 1b does.
+    let mark = s.notice_mark();
+    let p = json!({"type": "shadedRelief", "azimuth": 300, "altitude": 120, "zFactor": 5000, "shadow": 0, "sky": 0, "fill": 0});
+    s.run("raster.symbology", &p).unwrap();
+    assert_eq!(relief(&s), (1000.0, 90.0));
+    let said: Vec<_> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said.iter().any(|t| t.contains("altitude 120 is outside 0 to 90, so it is set to 90")), "{said:?}");
+    // A huge value is shown in exponent form.
+    let mark = s.notice_mark();
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "zFactor": 1e20})).unwrap();
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("zFactor 1e20 is outside")), "{:?}", s.notices_since(mark));
+    let mark = s.notice_mark();
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "zFactor": 1e-7})).unwrap();
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("zFactor 1e-7 is outside")), "{:?}", s.notices_since(mark));
+    // A refused run says only its error.
+    let mark = s.notice_mark();
+    assert!(s.run("raster.symbology", &json!({"type": "shadedRelief", "zFactor": 5000, "texture": 2})).is_err());
+    assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("Shaded Relief's")), "{:?}", s.notices_since(mark));
+    // Another renderer takes no light: nothing said.
+    let mark = s.notice_mark();
+    s.run("raster.symbology", &json!({"type": "stretch", "zFactor": 5000})).unwrap();
+    assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("Shaded Relief's")), "{:?}", s.notices_since(mark));
+}
+
 /// Shaded Relief's Z factor adjusted to the scale (#4000) is set (with ArcGIS Pro's defaults),
 /// kept when left out, changed by `zPower` and `zPixelFactor`, refused by name for another text,
 /// a value outside its range or a power or factor without `"adjusted"`, saved only when set (with

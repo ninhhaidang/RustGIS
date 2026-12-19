@@ -221,7 +221,7 @@ const NUMBERS: &[&str] = &[
 ];
 
 /// The lights `raster.symbology` clamps into a range, with it: a preset outside it is refused.
-const CLAMPED: &[(&str, f64, f64)] = &[
+pub(crate) const CLAMPED: &[(&str, f64, f64)] = &[
     ("altitude", 0.0, 90.0),
     ("zFactor", 0.001, 1000.0),
     ("shadow", 0.0, 1.0),
