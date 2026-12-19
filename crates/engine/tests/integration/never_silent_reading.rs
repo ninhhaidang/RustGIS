@@ -7,8 +7,10 @@
 //! drawing without a coordinate system, say) cancel out, so a case asks only about its loss.
 //!
 //! Each pinned loss is imported with a notice or refused with an explanation. The roadmap
-//! lists other known losses and coverage gaps; this corpus does not certify completeness. Exports have
-//! their own test, `never_silent_roundtrip.rs`; `read_routes.rs` reads these files by every route.
+//! lists other known losses and coverage gaps; this corpus does not certify completeness.
+//! `reading_loss_table.rs` declares, for five readers, what their formats hold that reading loses
+//! and which of these cases checks each. Exports have their own test, `never_silent_roundtrip.rs`;
+//! `read_routes.rs` reads these files by every route.
 //!
 //! The table includes text, CityJSON, CityGML, KMZ, GeoPackage, FlatGeobuf, GeoParquet, FileGDB,
 //! Shapefile, XLSX, ODS, XLS, XLSB, OSM PBF and feature-service PBF. More formats and loss kinds remain to add (ROADMAP.md); one loss
@@ -19,13 +21,16 @@ use serde_json::json;
 
 /// What reading a case's lossy file does.
 #[derive(Clone, Copy, PartialEq)]
-enum Expect {
+pub(super) enum Expect {
     /// Says the loss: a notice the clean file doesn't give, or a refusal, holding these words.
     Said(&'static str),
     /// Imports the layer and says the loss in a notice; refusing this valid fixture is a failure.
     Imported(&'static str),
     /// Imports successfully and identifies the loss with a code, in a notice holding these words.
     Classified(LossCode, &'static str),
+    /// Not a loss: the second file holds something reading keeps, so it imports and says nothing
+    /// the clean one doesn't. `reading_loss_table.rs` checks the value came through.
+    Kept,
 }
 use Expect::{Imported, Said};
 
@@ -86,7 +91,7 @@ pub(super) struct Case {
     pub(super) lossy: Vec<u8>,
     /// Files beside the clean and lossy inputs (binary indexes can differ).
     pub(super) beside: [Vec<(&'static str, Vec<u8>)>; 2],
-    expect: Expect,
+    pub(super) expect: Expect,
     /// Additional exact notices for this case's lossy input, in report order before its primary notice.
     extra_notices: &'static [&'static str],
 }
@@ -213,6 +218,12 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
         format!(r#"<gx:Track xmlns:gx="http://www.google.com/kml/ext/2.2">{body}</gx:Track>"#)
     };
     let parcel = r#"<Parcels><Parcel name="Lot"><CoordGeom><Line><Start>0 0</Start><End>0 10</End></Line><Line><Start>0 10</Start><End>10 10</End></Line><Line><Start>10 10</Start><End>0 0</End></Line></CoordGeom></Parcel></Parcels>"#;
+    let gml_line = r#"<gml:LineString srsName="urn:ogc:def:crs:EPSG::4326"><gml:posList>48 10 49 11</gml:posList></gml:LineString>"#;
+    let gml_polygon = |hole: &str| {
+        format!(
+            r#"<gml:Polygon srsName="urn:ogc:def:crs:EPSG::4326"><gml:exterior><gml:LinearRing><gml:posList>0 0 0 4 4 4 0 0</gml:posList></gml:LinearRing></gml:exterior><gml:interior><gml:LinearRing><gml:posList>{hole}</gml:posList></gml:LinearRing></gml:interior></gml:Polygon>"#
+        )
+    };
     let cg_points = |second: &str| format!(r#"<CgPoints><CgPoint name="a">0 0</CgPoint><CgPoint name="b">{second}</CgPoint></CgPoints>"#);
 
     let mut out = vec![
@@ -512,6 +523,43 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             ),
             Expect::Classified(LossCode::DroppedZm, "Z or M"),
         ),
+        case(
+            "GML: an arc",
+            "a.gml",
+            gml(gml_line),
+            gml(
+                r#"<gml:Curve srsName="urn:ogc:def:crs:EPSG::4326"><gml:segments><gml:Arc><gml:posList>48 10 48.5 10.5 49 11</gml:posList></gml:Arc></gml:segments></gml:Curve>"#,
+            ),
+            Expect::Classified(LossCode::ApproximatedCurve, "approximated by their control points"),
+        ),
+        case(
+            "GML: an unreadable geometry",
+            "a.gml",
+            gml(gml_line),
+            gml(r#"<gml:LineString srsName="urn:ogc:def:crs:EPSG::4326"><gml:posList>48 10 49 x</gml:posList></gml:LineString>"#),
+            Expect::Classified(LossCode::DroppedGeometry, "had geometry that couldn't be read"),
+        ),
+        case(
+            "GML: a hole of two points",
+            "a.gml",
+            gml(&gml_polygon("1 1 1 2 2 2 1 1")),
+            gml(&gml_polygon("1 1 2 2")),
+            Expect::Classified(LossCode::DroppedRing, "left out: too few points"),
+        ),
+        case(
+            "GML: a repeated property",
+            "a.gml",
+            gml(gml_line),
+            gml(gml_line).replace("<app:name>Main</app:name>", "<app:name>Old</app:name><app:name>Main</app:name>"),
+            Expect::Classified(LossCode::DroppedValue, "only the last is kept"),
+        ),
+        case(
+            "GML: a coordinate system RustGIS doesn't know",
+            "a.gml",
+            gml(gml_line),
+            gml(gml_line).replace("EPSG::4326", "EPSG::999999"),
+            Expect::Classified(LossCode::AssumedCrs, "unknown coordinate system"),
+        ),
         // GeoRSS.
         case(
             "GeoRSS: an unreadable place",
@@ -752,6 +800,8 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             include_bytes!("../../testdata/reading-losses/xyz.gdb.zip"),
             Imported("Z or M"),
         ),
+        case("GeoPackage: a row without geometry", "a.gpkg", gpkg_rows(fixture_dir, false), gpkg_rows(fixture_dir, true), Expect::Kept),
+        case("GeoParquet: a row without geometry", "a.parquet", parquet_rows(false), parquet_rows(true), Expect::Kept),
     ]);
     // Independently encoded shapes: scalar Z, scalar M, and arrays with/without optional M.
     for (name, clean, lossy, clean_index, lossy_index) in [
@@ -852,6 +902,30 @@ fn gpkg(dir: &std::path::Path, z: bool) -> Vec<u8> {
     c.execute("INSERT INTO points VALUES (1, ?1)", [&blob]).unwrap();
     c.close().unwrap();
     std::fs::read(path).unwrap()
+}
+
+/// A point with `n` = 1 and, with `unplaced`, a row without geometry with `n` = 2.
+pub(super) fn rows(unplaced: bool) -> rustgis_engine::data::Dataset {
+    use rustgis_engine::data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value};
+    let mut ds = Dataset::new("a", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+    ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Value::Int(1)]);
+    if unplaced {
+        ds.push(None, vec![Value::Int(2)]);
+    }
+    ds
+}
+
+/// [`rows`] as a GeoPackage written by RustGIS.
+fn gpkg_rows(dir: &std::path::Path, unplaced: bool) -> Vec<u8> {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(if unplaced { "unplaced.gpkg" } else { "placed.gpkg" });
+    rustgis_engine::data::source::gpkg::write(&rows(unplaced), &path).unwrap();
+    std::fs::read(path).unwrap()
+}
+
+/// [`rows`] as a GeoParquet file written by RustGIS.
+fn parquet_rows(unplaced: bool) -> Vec<u8> {
+    rustgis_engine::data::source::parquet::write(&rows(unplaced)).unwrap()
 }
 
 /// Both Shapefile inputs must retain the one attribute row and every XY vertex, through
@@ -970,15 +1044,15 @@ fn check_feature_pbf(ds: &rustgis_engine::data::Dataset, lossy: bool) -> std::io
 
 /// What `layer.addData` did with a file: the notices it gave and whether it added a layer or table,
 /// or why it refused the file.
-type SaidNotices = Vec<(String, Option<LossCode>)>;
-type Reading = Result<(SaidNotices, bool), String>;
+pub(super) type SaidNotices = Vec<(String, Option<LossCode>)>;
+pub(super) type Reading = Result<(SaidNotices, bool), String>;
 
 /// Writes `file` with `content`, and `beside`, into `dir` (emptied first) and reads it. `Err` when
 /// the fixture can't be prepared: a failure of the test, never taken for a refusal. Each file of a
 /// case is read from the same `dir`, so notices naming its path are the same for both.
 /// A `.gdb` fixture is stored as a ZIP of its table files, extracted and checked with the native
 /// reader before the command opens it, so an optional GDAL fallback cannot mask a regression.
-fn read(dir: &std::path::Path, file: &str, content: &[u8], beside: &[(&str, Vec<u8>)]) -> std::io::Result<Reading> {
+pub(super) fn read(dir: &std::path::Path, file: &str, content: &[u8], beside: &[(&str, Vec<u8>)]) -> std::io::Result<Reading> {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir)?;
     for (name, bytes) in beside {
@@ -1279,6 +1353,12 @@ fn a_reading_that_loses_something_says_so() {
             Ok(Err(e)) => (vec![(e, None)], false),
             Ok(Ok((said, added))) => (said.into_iter().filter(|n| !clean.contains(n)).collect(), added),
         };
+        if c.expect == Expect::Kept {
+            if !added || !new.is_empty() {
+                failures.push(format!("{name}: expected an import that says nothing new; added: {added}, new: {new:?}"));
+            }
+            continue;
+        }
         if let Expect::Classified(code, words) = c.expect {
             if !added
                 || new.iter().filter(|(text, loss)| *loss == Some(code) && text.contains(words)).count() != 1
