@@ -1031,6 +1031,7 @@ pub fn install_fonts(
     extra: &[(String, Arc<FontData>, Option<rustgis_engine::render::fonts::ScriptFont>)],
     current: Option<rustgis_engine::render::fonts::ScriptFont>,
 ) {
+    crate::i18n::clear_fitted();
     // Layout tests measure with egui's own faces: an installed face differs from machine to machine.
     #[cfg(all(any(test, feature = "testing"), target_os = "linux"))]
     if crate::i18n::pseudo::on() {

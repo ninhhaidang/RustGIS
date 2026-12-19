@@ -2658,6 +2658,39 @@ struct ToastClicks {
     fix: bool,
 }
 
+/// Adds a wrapped toast label keyed on its fitted text so a resize that changes line breaks drops
+/// any prior selection instead of shifting its character offsets.
+fn toast_label(
+    ui: &mut Ui,
+    slot: &'static str,
+    text: &str,
+    font: egui::FontId,
+    add: impl FnOnce(&mut Ui, String) -> egui::Response,
+) -> egui::Response {
+    let fitted = crate::i18n::fit_display_cached(ui, text, &font);
+    let id = egui::IdSalt::new((slot, fitted.as_str()));
+    ui.push_id(id, |ui| add(ui, fitted)).inner
+}
+
+/// Adds a wrapped toast label capped to two rows with an ellipsis. In an Arabic-script interface,
+/// right-to-left text is capped in logical order before display conversion so the ellipsis sits at
+/// the logical end (visual left) instead of popping the logical start of row 2.
+fn toast_two_row_label(ui: &mut Ui, slot: &'static str, text: &str, size: f32, color: egui::Color32) -> egui::Response {
+    let font = egui::FontId::proportional(size);
+    let rtl = crate::i18n::current().script() == crate::i18n::Script::Arabic && crate::i18n::has_rtl(text);
+    let fitted = if rtl { crate::i18n::fit_display_max_rows(ui, text, &font, 2) } else { text.to_owned() };
+    let id = egui::IdSalt::new((slot, fitted.as_str()));
+    ui.push_id(id, |ui| {
+        let mut job = egui::text::LayoutJob::single_section(fitted, egui::TextFormat::simple(font, color));
+        if !rtl {
+            job.wrap.max_rows = 2;
+            job.wrap.overflow_character = Some('…');
+        }
+        ui.add(egui::Label::new(job).wrap())
+    })
+    .inner
+}
+
 /// The desktop's and browser's toast: what failed (the command that said it), the cause in plain
 /// words, at most two lines, with the whole notice on hover, then what a failed command left when
 /// that is known, and its fix, when it has one, beside **Show in Messages**.
@@ -2669,21 +2702,17 @@ fn toast_brief(ui: &mut Ui, toast: &Toast, fix: Option<&crate::diagnosticlog::Fi
             if let Some(title) = &toast.title {
                 // A sentence that names the command and its layer: on two lines in a narrow window
                 // rather than cut before the layer.
-                let format = egui::TextFormat::simple(egui::FontId::proportional(12.5), t.text);
-                let mut job = egui::text::LayoutJob::single_section(title.clone(), format);
-                job.wrap.max_rows = 2;
-                job.wrap.overflow_character = Some('…');
-                ui.add(egui::Label::new(job).wrap());
+                toast_two_row_label(ui, "toast_title", title, 12.5, t.text);
             }
             let Some(details) = &toast.details else {
-                ui.add(egui::Label::new(egui::RichText::new(toast.text.as_str()).size(12.0)).wrap().selectable(true));
+                toast_label(ui, "toast_text", &toast.text, egui::FontId::proportional(12.0), |ui, fitted| {
+                    ui.add(egui::Label::new(egui::RichText::new(fitted).size(12.0)).wrap().selectable(true))
+                });
                 return ToastClicks { show: toast.error && show_in_messages(ui, toast), fix: false };
             };
-            let format = egui::TextFormat::simple(egui::FontId::proportional(12.0), t.text);
-            let mut job = egui::text::LayoutJob::single_section(toast.text.clone(), format);
-            job.wrap.max_rows = 2;
-            job.wrap.overflow_character = Some('…');
-            ui.add(egui::Label::new(job).wrap()).on_hover_text(crate::i18n::shaped(details));
+            let tooltip_font = egui::TextStyle::Body.resolve(ui.style());
+            let hover = crate::i18n::fit_display_to(ui, details, ui.spacing().tooltip_width, &tooltip_font);
+            toast_two_row_label(ui, "toast_text", &toast.text, 12.0, t.text).on_hover_text(hover);
             if let Some(outcome) = toast.failed.as_ref().and_then(|failed| crate::diagnosticlog::outcome_line(failed.outcome)) {
                 ui.label(egui::RichText::new(outcome).size(11.5).color(t.text_dim));
             }
@@ -2736,7 +2765,9 @@ fn toast_with_details(ui: &mut Ui, toast: &Toast, t: &Tokens) -> bool {
     }
     ui.horizontal(|ui| {
         toast_mark(ui, toast, t);
-        ui.add(egui::Label::new(egui::RichText::new(toast.text.as_str()).size(12.0)).wrap().selectable(true));
+        toast_label(ui, "toast_text", &toast.text, egui::FontId::proportional(12.0), |ui, fitted| {
+            ui.add(egui::Label::new(egui::RichText::new(fitted).size(12.0)).wrap().selectable(true))
+        });
     });
     let Some(details) = &toast.details else { return false };
     ui.scope(|ui| {
@@ -2745,9 +2776,10 @@ fn toast_with_details(ui: &mut Ui, toast: &Toast, t: &Tokens) -> bool {
             if ui.button(tl!("Copy diagnostics")).clicked() {
                 ui.ctx().copy_text(details.clone());
             }
-            let kept = egui::RichText::new(tl!("Only the three newest expanded messages stay available.")).small().color(t.text_dim);
-            ui.add(egui::Label::new(kept).wrap());
-            ui.add(egui::Label::new(crate::i18n::shaped(details)).wrap().selectable(true));
+            let small = egui::TextStyle::Small.resolve(ui.style());
+            crate::i18n::paragraph(ui, "Only the three newest expanded messages stay available.", small, t.text_dim);
+            let body = egui::TextStyle::Body.resolve(ui.style());
+            toast_label(ui, "toast_details", details, body, |ui, fitted| ui.add(egui::Label::new(fitted).wrap().selectable(true)));
         });
         shown.body_returned.is_some()
     })
@@ -3518,6 +3550,123 @@ mod tests {
         let texts: Vec<&str> = app.map.toasts.iter().map(|t| t.text.as_str()).collect();
         assert_eq!(texts, ["batch 0", "batch 1", "batch 2"]);
         assert!(app.map.toasts.iter().all(|t| t.error));
+    }
+
+    #[test]
+    fn rtl_toasts_wrap_in_reading_order_and_english_ui_leaves_persian_names_alone() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        struct ResetLang;
+        impl Drop for ResetLang {
+            fn drop(&mut self) {
+                crate::i18n::set_current(crate::i18n::Lang::EN);
+            }
+        }
+        let _reset = ResetLang;
+
+        // In English UI, a notice starting with a Persian layer name stays untouched (not reversed
+        // or marked), matching `i18n::shaped`.
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        let mixed = "تهران (1) could not be exported";
+        let mut app = RustGisApp::with_sample();
+        app.session.notify(mixed, true);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(520.0, 400.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                super::notices(app, ui.ctx());
+            },
+            app,
+        );
+        h.run();
+        h.get_by_label(mixed);
+
+        // In Persian UI, a wrapped toast breaks in logical reading order on both desktop and phone
+        // (`toast_brief` and `toast_with_details`), and changing width clears any prior selection.
+        let fa = crate::i18n::Lang::from_code("fa").unwrap();
+        crate::i18n::set_current(fa);
+        let logical = "لایه انتخاب شده هیچ ویژگی ندارد و خروجی خالی است و باید بررسی شود";
+        let mut fa_app = RustGisApp::with_sample();
+        fa_app.session.notify(logical, false);
+        let mut fh = egui_kittest::Harness::builder().with_size(vec2(300.0, 400.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                super::notices(app, ui.ctx());
+            },
+            fa_app,
+        );
+        fh.run();
+        let node = fh.get_by_label_contains("لایه انتخاب");
+        let label = node.accesskit_node().value().or_else(|| node.accesskit_node().label()).unwrap_or_default().to_string();
+        let rows: Vec<&str> = label.split('\n').collect();
+        assert!(rows.len() >= 2, "expected wrapped rows, got: {label:?}");
+        assert!(rows[0].starts_with("لایه انتخاب"), "row 1 should start with first words: {rows:?}");
+        assert_eq!(rows.join(" "), logical);
+
+        // Selecting text in the toast works while the width stays put, and resizing to a width
+        // with different wraps drops the stale selection so Copy does not slice shifted offsets.
+        let rect = node.rect();
+        let start = pos2(rect.left() + 4.0, rect.top() + 6.0);
+        let end = pos2(rect.right() - 4.0, rect.top() + 6.0);
+        fh.input_mut().events.push(egui::Event::PointerMoved(start));
+        fh.input_mut().events.push(egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        fh.step();
+        fh.input_mut().events.push(egui::Event::PointerMoved(end));
+        fh.step();
+        fh.input_mut().events.push(egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        fh.step();
+        fh.input_mut().events.push(egui::Event::Copy);
+        fh.step();
+        let copied_before: Vec<String> = fh
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(!copied_before.is_empty(), "expected text selection to copy before resize");
+
+        fh.set_size(vec2(520.0, 400.0));
+        fh.step();
+        fh.input_mut().events.push(egui::Event::Copy);
+        fh.step();
+        let copied_after: Vec<String> = fh
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(copied_after.is_empty(), "resize that changes wrapping should clear stale selection: {copied_after:?}");
+
+        // Phone toast (`toast_with_details`) wraps in reading order too (`has_messages` reads
+        // `chrome.is_none()`, so installing a shell callback switches to the phone path).
+        fh.state_mut().chrome = Some(|_, _| {});
+        fh.state_mut().map.toasts.clear();
+        fh.state_mut().session.notify(logical, false);
+        fh.set_size(vec2(300.0, 400.0));
+        fh.run();
+        let phone_node = fh.get_by_label_contains("لایه انتخاب");
+        let phone_label =
+            phone_node.accesskit_node().value().or_else(|| phone_node.accesskit_node().label()).unwrap_or_default().to_string();
+        let phone_rows: Vec<&str> = phone_label.split('\n').collect();
+        assert!(phone_rows.len() >= 2, "expected phone wrapped rows, got: {phone_label:?}");
+        assert!(phone_rows[0].starts_with("لایه انتخاب"), "phone row 1 should start with first words: {phone_rows:?}");
+        assert_eq!(phone_rows.join(" "), logical);
     }
 
     #[test]
