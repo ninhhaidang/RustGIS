@@ -22,6 +22,7 @@ pub fn commands() -> Vec<C> {
             .roles(&[crate::ParamRole {key:"preview",role:crate::Role::Opaque}]).effects(crate::policy::Effects::NONE).atomic()
             .when(crate::shape_conversion::need_editing).params(r#"{"preview":result of edit.previewShapeConversion,"confirm":true}"#),
         C::new("edit.calculateGeometry", "Calculate Geometry", "Attribute Table", crate::geometry_calc::run).inputs(super::Inputs::single_layer).roles(&[]).effects(crate::policy::Effects::NONE)
+            .read_ahead("Calculate Geometry", true, crate::geometry_calc::ahead)
             .when(super::design::need_editable)
             .params(r#"{"layer"?, "field": string (the exact name first; a name matching several fields only ignoring case is refused), "create": bool, "overwrite": bool, "property": string, "unit": string, "epsg"?: number (x/y with unit projected: the system they are given in; area, perimeter, length: measured planar in this projected system, a geographic one refused; left out: on the WGS 84 ellipsoid), "scope": "all"|"selected"}"#),
         C::new("edit.addPoint", "Create Point by Coordinates", "Edit › Features", add_point).inputs(point_inputs).roles(&[]).effects(crate::policy::Effects::NONE)

@@ -2376,6 +2376,12 @@ pub struct RustGisApp {
     seen_project: Option<std::path::PathBuf>,
 }
 
+/// Says how many features Calculate Geometry wrote, as it ran here or once it lands (#4568).
+fn geometry_said(app: &mut RustGisApp, landed: Landed) {
+    let Landed::Ran(Ok(v)) = landed else { return };
+    app.session.notify(i18n::fmt("Calculated {rows} features", &[("rows", &v["rows"].to_string())]), false);
+}
+
 /// Says what `source.syncState` found, once its check lands: whether the layer and its file are
 /// in step, and which parts of the file changed. A check that failed was said already.
 #[cfg(not(target_arch = "wasm32"))]
@@ -5001,6 +5007,21 @@ impl RustGisApp {
         if id.starts_with(rustgis_engine::plugins::PREFIX) {
             return self.ask_plugin(id, params).map(|()| Value::Null);
         }
+        // Calculate Geometry's work grows with the features: on a thread of its own on the desktop,
+        // with progress and Cancel; its count said once it lands, or at once where it runs here (#4568).
+        if id == "edit.calculateGeometry" {
+            // While a project opens, the run below refuses it at once, as before, so the dialog keeps
+            // what was entered.
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.reads_off_frame && !readjob::opening(self) {
+                let mut params = params;
+                i18n::logical_params(&mut params);
+                return readjob::run_then(self, "edit.calculateGeometry", params, Some(geometry_said));
+            }
+            let result = self.run(id, params);
+            geometry_said(self, Landed::Ran(result.clone()));
+            return result;
+        }
         if id == "raster.imageGrid" {
             #[cfg(not(target_arch = "wasm32"))]
             if self.reads_off_frame {
@@ -5271,6 +5292,11 @@ impl RustGisApp {
                 && let Some((command, _)) = rustgis_engine::cmd::edit::table_edit_in_background(id)
             {
                 return readjob::run(self, command, params);
+            }
+            // Calculate Geometry asked by the Assistant or an attached agent: on a thread of its own
+            // as well (#4568). Its reply is theirs; only the user's run says the count, as before.
+            if id == "edit.calculateGeometry" {
+                return readjob::run(self, "edit.calculateGeometry", params);
             }
             // The topology check's work grows with the layers: on a thread of its own (#1291).
             if id == "topology.validate" {

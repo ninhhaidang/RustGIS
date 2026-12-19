@@ -721,6 +721,12 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     .unwrap();
     let params = json!({"layer":"dated", "field":"day", "type":"date", "format":"%m/%d/%Y"});
     read(&s, "edit.convertField", &params);
+    // Calculate Geometry measures the layer's features on the worker (#4568).
+    read(
+        &s,
+        "edit.calculateGeometry",
+        &json!({"layer":"dated", "field":"lon", "create":true, "property":"x", "unit":"deg", "scope":"all"}),
+    );
 
     // Replacement validation can now scan temporal fields as well as probing geometry.
     let mut dates = rustgis_data::Dataset::new(
