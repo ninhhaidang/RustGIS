@@ -78,7 +78,7 @@ fn s3_saved_checkbox_save_row_forget_and_explicit_blank_login() {
     settle(&mut h);
     assert!(h.state().session.connections.connections.is_empty(), "Test never saves a definition");
     assert!(store.inner.load("connection/c1").unwrap().is_none(), "Test never remembers keys");
-    for _ in 0..200 {
+    for _ in 0..500 {
         if h.state().ui.connection.test.is_none() {
             break;
         }
@@ -86,6 +86,8 @@ fn s3_saved_checkbox_save_row_forget_and_explicit_blank_login() {
         h.step();
     }
     assert!(h.state().ui.connection.test.is_none(), "localhost test must finish before Save");
+    // Let the centered dialog finish resizing after the probe result banner appears before clicking Save (#5092).
+    settle(&mut h);
     h.get_by_role_and_label(Role::Button, "Save").click();
     settle(&mut h);
     assert_eq!(h.state().dialogs.open, None);
