@@ -205,6 +205,7 @@ impl ArchiveBatch {
                                 | "labels.report"
                                 | "style.apply"
                                 | "layer.pasteSymbology"
+                                | "edit.calculateGeometry"
                         )
                     )
                 {

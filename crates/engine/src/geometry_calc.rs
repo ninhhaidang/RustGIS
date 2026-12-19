@@ -415,12 +415,21 @@ fn land(s: &mut Session, plan: Plan, measured: Measured) -> CmdResult {
     // The reply names the field written as it is named, not as it was asked for.
     let written = l.dataset.fields.get(fi).map(|f| f.name.clone()).ok_or("no field")?;
     let mut changes = Vec::with_capacity(values.len());
+    let archiving = l.design.archive.is_some();
     for (row, value) in values {
-        let before = l.dataset.features.row(row).ok_or("no feature")?.to_feature();
-        l.dataset.features.set_value(row, fi, value).ok_or("missing attribute cell")?;
+        let before_row = l.dataset.features.row(row).ok_or("no feature")?;
+        // An archive records each edit's whole immediate preimage; other checks need only the
+        // changed cell, avoiding full-feature clones on landing.
+        let whole = archiving.then(|| before_row.to_feature());
+        let old = l.dataset.features.set_value(row, fi, value).ok_or("missing attribute cell")?;
+        let before = match whole {
+            Some(row) => crate::cmd::design::Before::Row(row),
+            None => crate::cmd::design::Before::Cell { field: fi, value: old },
+        };
         changes.push(crate::cmd::design::Change { before: Some(before), row: Some(row) });
     }
-    crate::cmd::design::apply(s, id, changes)?;
+    // Only added rows take subtype defaults (`new_defaults`); every change here edits an existing row.
+    crate::cmd::design::apply_with(s, id, changes, false)?;
     if unplaced > 0 {
         let name = s.map().layer(id).map(|l| l.name.clone()).unwrap_or_default();
         s.say(rustgis_data::loss::Note::loss(

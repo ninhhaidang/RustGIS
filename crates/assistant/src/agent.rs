@@ -1259,11 +1259,29 @@ impl Agent {
         let spectral = command == Some("raster.spectral") && rustgis_engine::cmd::imagery::spectral_reads_in_place(s, params);
         let raster_read = (identify || spectral || command.is_some_and(|c| rustgis_engine::cmd::surface::reads_in_place(s, c, params)))
             && s.map().layers.iter().any(|l| l.raster.as_ref().is_some_and(|r| r.reads_in_place()));
-        let background_read =
-            cfg!(not(target_arch = "wasm32")) && matches!(command, Some("analysis.route" | "labels.convert" | "labels.report"));
+        let background_read = cfg!(not(target_arch = "wasm32"))
+            && matches!(
+                command,
+                Some(
+                    "analysis.route"
+                        | "labels.convert"
+                        | "labels.report"
+                        | "edit.calculateGeometry"
+                        | "table.statistics"
+                        | "info.chart"
+                        | "data.similar"
+                        | "topology.validate"
+                        | "edit.previewShapeConversion"
+                        | "raster.imageGrid"
+                        | "layer.sizeBy"
+                        | "map.reloadTiles"
+                        | "map.repairTiles"
+                )
+            );
         let area_read = cfg!(not(target_arch = "wasm32"))
             && command.is_some_and(|c| rustgis_engine::cmd::design::measures_ambiguous_areas(s, c, params));
         if allow && call.name == "run_command" && (raster_read || background_read || area_read) {
+            self.turn_touched_files = self.turn_touched_files || tools::may_touch_files(s, &call);
             let mut completion = tools::CommandCompletion::capture(s);
             let ahead = tools::policy_call(&call)
                 .and_then(|c| c.ok_or_else(|| "missing point read call".to_string()))
@@ -2425,5 +2443,154 @@ mod tests {
         let step = a.finish_read(a.generation(), done, &mut s);
         assert!(matches!(step, Step::Send(_)), "{step:?}");
         assert_eq!(s.map().layer(id).unwrap().labels.default.by.text.as_deref(), Some("$area"));
+    }
+
+    /// On the desktop, Assistant `edit.calculateGeometry` pauses for the scoped background worker
+    /// via `Step::Read`, lands the calculated field on completion, and delivers the terminal JSON
+    /// payload back to the model (#5058).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn assistant_calculate_geometry_pauses_for_background_read_and_lands() {
+        use rustgis_engine::data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Cell};
+        use rustgis_engine::geom::Coord;
+        let mut s = Session::new(Project::default());
+        let mut ds = Dataset::new("Cities", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        ds.push(Some(Geometry::Point(Coord::new(10.0, 20.0))), vec![Cell::Text("Alpha".into())]);
+        let id = s.map_mut().add_dataset(ds);
+        let mut a = Agent::new(test_cfg(), &s);
+        assert!(matches!(a.ask("calculate x for Cities", &s), Step::Send(_)));
+        let response = json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "cg1",
+                        "type": "function",
+                        "function": {
+                            "name": "run_command",
+                            "arguments": json!({
+                                "command": "edit.calculateGeometry",
+                                "params": {
+                                    "layer": "Cities",
+                                    "field": "lon_x",
+                                    "create": true,
+                                    "property": "x",
+                                    "unit": "deg",
+                                    "scope": "all"
+                                }
+                            }).to_string()
+                        }
+                    }]
+                }
+            }]
+        });
+        let reply = Ok(HttpResponse { status: 200, body: response.to_string().into_bytes(), headers: vec![] });
+        assert_eq!(a.receive(a.generation(), reply, &mut s), Step::Read, "must pause for background read worker");
+        assert!(s.map().layer(id).unwrap().dataset.field_index("lon_x").is_none(), "must not land before worker finishes");
+        let ahead = a.take_read().expect("pending read prepared");
+        let done = ahead.run(&rustgis_engine::analysis::control::Control::stoppable());
+        let step = a.finish_read(a.generation(), done, &mut s);
+        assert!(matches!(step, Step::Send(_)), "{step:?}");
+        let ds = &s.map().layer(id).unwrap().dataset;
+        let fi = ds.field_index("lon_x").expect("calculated field landed");
+        assert_eq!(ds.value(0, fi).to_string().parse::<f64>().unwrap(), 10.0);
+        assert!(
+            a.transcript.iter().any(|entry| matches!(
+                entry,
+                Entry::Tool { name, result, error: false, .. } if name == "run_command" && result.contains("\"lon_x\"")
+            )),
+            "terminal result delivered to transcript: {:?}",
+            a.transcript
+        );
+
+        // Renaming or shadowing the target layer before landing must refuse cleanly without
+        // writing to either layer (`geometry_calc::land_computed` re-resolves `layer`).
+        let mut ds2 = Dataset::new("Other", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        ds2.push(Some(Geometry::Point(Coord::new(30.0, 40.0))), vec![Cell::Text("Beta".into())]);
+        let id2 = s.map_mut().add_dataset(ds2);
+        let reply2 = json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "cg2",
+                        "type": "function",
+                        "function": {
+                            "name": "run_command",
+                            "arguments": json!({
+                                "command": "edit.calculateGeometry",
+                                "params": {
+                                    "layer": "Cities",
+                                    "field": "lat_y",
+                                    "create": true,
+                                    "property": "y",
+                                    "unit": "deg",
+                                    "scope": "all"
+                                }
+                            }).to_string()
+                        }
+                    }]
+                }
+            }]
+        });
+        assert_eq!(
+            a.receive(a.generation(), Ok(HttpResponse { status: 200, body: reply2.to_string().into_bytes(), headers: vec![] }), &mut s),
+            Step::Read
+        );
+        let ahead2 = a.take_read().expect("second pending read");
+        let done2 = ahead2.run(&rustgis_engine::analysis::control::Control::stoppable());
+        // Rename original Cities and rename Other -> Cities before landing.
+        s.map_mut().layer_mut(id).unwrap().name = "OldCities".into();
+        s.map_mut().layer_mut(id2).unwrap().name = "Cities".into();
+        let step2 = a.finish_read(a.generation(), done2, &mut s);
+        assert!(matches!(step2, Step::Send(_)), "{step2:?}");
+        assert!(s.map().layer(id).unwrap().dataset.field_index("lat_y").is_none(), "renamed original must stay untouched");
+        assert!(s.map().layer(id2).unwrap().dataset.field_index("lat_y").is_none(), "shadowing layer must stay untouched");
+
+        // A file-effect background read (`map.reloadTiles`) still requires approval before
+        // entering `Step::Read`, and once approved records file access on the turn.
+        s.map_mut().tiles.push(rustgis_engine::map::TileLayer::new(
+            "Local",
+            rustgis_engine::map::TileKind::PmTiles,
+            std::env::temp_dir().join("nonexistent-reload-tiles.pmtiles").display().to_string(),
+        ));
+        assert!(!a.turn_touched_files(), "non-file reads must not mark turn_touched_files");
+        let reload_reply = json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "rt1",
+                        "type": "function",
+                        "function": {
+                            "name": "run_command",
+                            "arguments": json!({"command": "map.reloadTiles", "params": {"index": 0}}).to_string()
+                        }
+                    }]
+                }
+            }]
+        });
+        assert_eq!(
+            a.receive(
+                a.generation(),
+                Ok(HttpResponse { status: 200, body: reload_reply.to_string().into_bytes(), headers: vec![] }),
+                &mut s
+            ),
+            Step::Confirm,
+            "map.reloadTiles must require approval before background dispatch"
+        );
+        assert!(!a.turn_touched_files(), "unapproved call must not mark turn_touched_files");
+        let asked = a.asking().expect("pending approval for map.reloadTiles");
+        let step3 = a.decide(&asked, true, false, &mut s).expect("approval handled");
+        assert_eq!(step3, Step::Read, "approved map.reloadTiles must enter Step::Read");
+        assert!(a.turn_touched_files(), "approved map.reloadTiles must mark turn_touched_files on the background path");
+        let ahead3 = a.take_read().expect("pending reloadTiles read");
+        let done3 = ahead3.run(&rustgis_engine::analysis::control::Control::stoppable());
+        let step4 = a.finish_read(a.generation(), done3, &mut s);
+        assert!(matches!(step4, Step::Send(_)), "{step4:?}");
+        assert!(a.turn_touched_files(), "turn_touched_files must remain set after finish_read");
     }
 }

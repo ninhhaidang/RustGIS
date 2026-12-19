@@ -138,7 +138,7 @@ impl Session {
         }
         let CallKind::Command { id, params } = &call.kind else {
             return Err(
-                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, size-by-field, routing, label-conversion, label-report, style-apply or paste-symbology commands can prepare a scoped read".into()
+                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, size-by-field, routing, label-conversion, label-report, style-apply, paste-symbology or calculate-geometry commands can prepare a scoped read".into()
             );
         };
         if !matches!(
@@ -165,9 +165,10 @@ impl Session {
                 | "labels.report"
                 | "style.apply"
                 | "layer.pasteSymbology"
+                | "edit.calculateGeometry"
         ) {
             return Err(
-                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, size-by-field, routing, label-conversion, label-report, style-apply or paste-symbology commands can prepare a scoped read".into()
+                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, size-by-field, routing, label-conversion, label-report, style-apply, paste-symbology or calculate-geometry commands can prepare a scoped read".into()
             );
         }
         let capture = |s: &mut Session| s.capture_read(id, params);
@@ -208,11 +209,14 @@ impl Session {
         } else {
             params.as_object().cloned().ok_or("read parameters must be an object")?
         };
-        // Scoped image reads and previews retain the raw invocation that was approved. Their admitted owner
-        // pins the resolved target; landing rechecks that these selectors still name it.
-        let keeps_approved_selector = (matches!(command, "edit.previewShapeConversion" | "raster.imageGrid" | "raster.spectral")
-            || crate::cmd::surface::COMMANDS.contains(&command))
-            && !self.policy_user();
+        // Scoped image reads, previews, and geometry calculations retain the raw invocation that
+        // was approved. Their admitted owner pins the resolved target; landing rechecks that these
+        // selectors still name it (for `edit.calculateGeometry`, `geometry_calc::land_computed`
+        // re-resolves `s.layer_id(p)` and requires `id == c.plan.id && layer.instance_id() == c.instance`).
+        let keeps_approved_selector =
+            (matches!(command, "edit.previewShapeConversion" | "raster.imageGrid" | "raster.spectral" | "edit.calculateGeometry")
+                || crate::cmd::surface::COMMANDS.contains(&command))
+                && !self.policy_user();
         let pins_layer = matches!(
             command,
             "layer.loadAll"

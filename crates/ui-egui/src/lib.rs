@@ -5903,10 +5903,46 @@ impl RustGisApp {
         }
     }
 
+    /// Whether `id` with `params` will append a step to an active task recording when it succeeds.
+    /// Keep aligned with the skip rules in [`Self::record_step`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn records_command(&self, id: &str, params: &Value) -> bool {
+        if id.starts_with("ui.")
+            || id.starts_with("task.")
+            || id.starts_with("project.")
+            || matches!(
+                id,
+                "edit.undo"
+                    | "edit.redo"
+                    | "layer.select"
+                    | "edit.applyShapeConversion"
+                    | "layer.pasteSymbology"
+                    | "layer.paste"
+                    | "layer.addDownload"
+            )
+        {
+            return false;
+        }
+        if !self.session.registry.get(id).is_some_and(|c| c.mutates || id == "share.exportTable") {
+            return false;
+        }
+        if self.ui.landing_summary && matches!(id, "cube.trend" | "cube.reduce") {
+            return false;
+        }
+        if matches!(id, "layer.addZarr" | "cube.trend" | "cube.reduce") && params.get("ran").is_some_and(|r| !r.is_null()) {
+            return false;
+        }
+        let private_filter = id == "layer.addUrl" && params.get("where").is_some_and(rustgis_engine::sources::private_filter);
+        if private_filter || rustgis_engine::sources::holds_secret(params) {
+            return false;
+        }
+        serde_json::to_vec(params).map_or(0, |b| b.len()) <= MAX_STEP_BYTES
+    }
+
     /// Record Task: adds a command that changed the project or exported a table as a step. Not
     /// panes and dialogs (`ui.*`), tasks themselves, or what only moves the view. A colour, outline
     /// or transparency set again on the same layer (dragged in its picker) updates the step it just
-    /// made.
+    /// made. Keep the skip rules aligned with `records_command` (desktop Stop Recording guard).
     /// `active` is the active layer's name from [`Self::layer_acted_on`], read before it ran.
     fn record_step(&mut self, id: &str, params: &Value, active: Option<(String, bool)>) {
         if self.ws.recording.is_none() {
@@ -7664,7 +7700,8 @@ impl RustGisApp {
             "ui.taskRecord" => {
                 #[cfg(not(target_arch = "wasm32"))]
                 if self.ws.recording.is_some()
-                    && let Some(tool) = crate::exportjob::recorded_running_name(self)
+                    && let Some(tool) =
+                        crate::exportjob::recorded_running_name(self).or_else(|| crate::readjob::recorded_running_name(self))
                 {
                     return Err(crate::i18n::fmt(
                         "{tool} is still running: wait for it, or cancel it, before stopping recording.",
