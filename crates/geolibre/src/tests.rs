@@ -710,7 +710,7 @@ fn staging_refuses_a_missing_preview_source_instead_of_writing_its_placeholder()
         notes: Vec::new(),
         staging: None,
     };
-    let error = stage(&inputs, "preview", Data::Raster, &tf, &mut job, &mut Default::default()).unwrap_err();
+    let error = stage(&inputs, "preview", Data::Raster, Crs::LonLat, &tf, &mut job, &mut Default::default()).unwrap_err();
     assert!(error.contains("no longer there"), "{error}");
     assert!(job.files.is_empty(), "placeholder must not be staged as a TIFF");
 }
@@ -782,7 +782,7 @@ fn staging_refuses_a_raster_where_features_are_taken_or_its_pixels_are_missing()
             notes: Vec::new(),
             staging: None,
         };
-        let staged = stage(&inputs, layer, data, &tf, &mut job, &mut Default::default());
+        let staged = stage(&inputs, layer, data, Crs::LonLat, &tf, &mut job, &mut Default::default());
         let names: Vec<&str> = job.files.iter().map(|(name, _)| name.as_str()).collect();
         match expected {
             Ok(file) => {
@@ -1830,7 +1830,7 @@ fn features_passed_without_geometry_keep_their_code_to_the_result() {
         notes: Vec::new(),
         staging: None,
     };
-    stage(&f, "pts", Data::Vector, &tf, &mut job, &mut Default::default()).unwrap();
+    stage(&f, "pts", Data::Vector, crs, &tf, &mut job, &mut Default::default()).unwrap();
     assert!(job.notes.is_empty(), "a clean layer says nothing: {:?}", job.notes);
     // A point with no place in the zone (no coordinates to give it).
     f.points.features.push_row(Feature {
@@ -1838,7 +1838,7 @@ fn features_passed_without_geometry_keep_their_code_to_the_result() {
         geometry: Some(Geometry::Point(Coord::new(f64::NAN, f64::NAN))),
         attrs: vec![rustgis_data::Value::Int(2)],
     });
-    stage(&f, "pts", Data::Vector, &tf, &mut job, &mut Default::default()).unwrap();
+    stage(&f, "pts", Data::Vector, crs, &tf, &mut job, &mut Default::default()).unwrap();
     let [note] = &job.notes[..] else { panic!("one notice: {:?}", job.notes) };
     assert_eq!(note.loss, Some(LossCode::DroppedGeometry));
     assert!(note.text.starts_with("pts: 1 features lie outside the working coordinate system"), "{note:?}");
@@ -3676,3 +3676,107 @@ fn a_table_held_in_a_projected_system_is_written_in_longitude_latitude() {
     let (_, csv) = job.files.iter().find(|(n, _)| n.ends_with(".csv")).expect("staged as CSV");
     assert!(String::from_utf8_lossy(csv).contains("12,34,1"), "{}", String::from_utf8_lossy(csv));
 }
+
+/// A raster whose system has no EPSG code (a custom Albers, read from its WKT) can't be declared in
+/// the GeoJSON, which said EPSG:0, a system the runner refuses (#5030): the vector layers go in
+/// longitude/latitude, which the runner reprojects to the raster's system, where its datum is
+/// WGS 84's; on another datum or an unshifted non-WGS 84 ellipsoid the run is refused.
+#[test]
+fn layers_with_a_raster_in_a_system_without_a_code_go_in_longitude_latitude() {
+    let spec_json = json!({
+        "id": "clip_raster_to_polygon", "display_name": "Clip Raster To Polygon", "category": "Raster", "summary": "",
+        "params": [
+            {"name": "input", "io_role": "input", "data_kind": "raster", "required": true, "schema": {"kind": "input"}},
+            {"name": "polygons", "io_role": "input", "data_kind": "vector", "required": true, "schema": {"kind": "input"}},
+            {"name": "output", "io_role": "output", "data_kind": "raster", "required": true, "schema": {"kind": "output"}}
+        ]
+    });
+    let (spec, meta) = spec_of(&spec_json).unwrap();
+    let mut f = Fixture::new();
+    let Some(Geometry::Point(near)) = f.points.features.first().and_then(|f| f.geometry.clone()) else { panic!() };
+    let assert_staged_lonlat = |job: &Job, expected_crs: Crs| {
+        let (_, staged) = job.files.iter().find(|(n, _)| n.ends_with(".geojson")).expect("the layer is staged");
+        let text = String::from_utf8_lossy(staged);
+        assert!(!text.contains("EPSG::0") && !text.contains("\"crs\""), "{text}");
+        let v: Value = serde_json::from_slice(staged).unwrap();
+        assert_eq!(v["features"][0]["geometry"]["coordinates"], json!([near.x, near.y]), "as held, in longitude/latitude");
+        assert_eq!((job.crs, job.own), (expected_crs, Some(expected_crs)), "outputs keep the raster's system");
+    };
+    f.dem.crs = Crs::parse("+proj=aea +lat_1=-2 +lat_2=-22 +lat_0=-12 +lon_0=-54 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs").unwrap();
+    assert!(matches!(f.dem.crs, Crs::Custom(_)), "{:?}", f.dem.crs);
+    let job = prepare_with(&spec, &meta, &f, &json!({"input": "dem", "polygons": "pts"})).unwrap();
+    assert_staged_lonlat(&job, f.dem.crs);
+    // The same read from the raster's `.prj`, as in the issue: a WKT on WGS 84.
+    f.dem.crs = rustgis_data::raster::wkt::crs_from_wkt(WKT_ALBERS).unwrap();
+    assert!(f.dem.crs.custom_def().is_some_and(|d| d.wkt.is_some()), "{:?}", f.dem.crs);
+    let job = prepare_with(&spec, &meta, &f, &json!({"input": "dem", "polygons": "pts"})).unwrap();
+    assert_staged_lonlat(&job, f.dem.crs);
+    // A vector layer with no geometry has an empty extent: nothing is placed, so it stages in
+    // longitude/latitude rather than failing on a NaN extent centre.
+    let mut empty = Fixture::new();
+    empty.dem.crs = f.dem.crs;
+    empty.points = Dataset::new("pts", rustgis_data::GeometryType::Point, vec![Field::new("id", FieldType::Integer)]);
+    empty.points.push(None, vec![rustgis_data::Value::Int(1)]);
+    let job = prepare_with(&spec, &meta, &empty, &json!({"input": "dem", "polygons": "pts"})).unwrap();
+    let (_, staged) = job.files.iter().find(|(n, _)| n.ends_with(".geojson")).expect("empty layer is staged");
+    let text = String::from_utf8_lossy(staged);
+    assert!(!text.contains("EPSG::0") && !text.contains("\"crs\""), "{text}");
+    assert_eq!((job.crs, job.own), (empty.dem.crs, Some(empty.dem.crs)));
+    // On another datum (explicit shift, unshifted non-WGS 84 ellipsoid / ballpark identity, WKT
+    // with no datum shift, or another body), refused, naming it.
+    let refused_systems = [
+        Crs::parse(
+            "+proj=aea +lat_1=-2 +lat_2=-22 +lat_0=-12 +lon_0=-54 +x_0=0 +y_0=0 +ellps=intl +towgs84=-206,172,-6,0,0,0,0 +units=m +no_defs",
+        )
+        .unwrap(),
+        Crs::parse("+proj=aea +lat_1=-2 +lat_2=-22 +lat_0=-12 +lon_0=-54 +x_0=0 +y_0=0 +ellps=intl +units=m +no_defs").unwrap(),
+        rustgis_data::raster::wkt::crs_from_wkt(WKT_ALBERS_INTL_NO_SHIFT).unwrap(),
+        Crs::parse("+proj=eqc +R=3396190 +units=m +no_defs").unwrap(),
+    ];
+    for crs in refused_systems {
+        f.dem.crs = crs;
+        let e = prepare_with(&spec, &meta, &f, &json!({"input": "dem", "polygons": "pts"})).unwrap_err();
+        assert!(
+            e.starts_with("Clip Raster To Polygon: the raster's coordinate system (")
+                && e.contains("has no EPSG code, and RustGIS can't confirm its datum is WGS 84's"),
+            "{crs:?}: {e}"
+        );
+    }
+    // When another input (a path-given file in EPSG:4326) makes `job.own` None, `job.crs` still
+    // holds the raster's custom system so an unsaid projected vector output reads back in it.
+    let multi_spec_json = json!({
+        "id": "custom_raster_vector_out", "display_name": "Custom Raster Vector Out", "category": "Raster", "summary": "",
+        "params": [
+            {"name": "input", "io_role": "input", "data_kind": "raster", "required": true, "schema": {"kind": "input"}},
+            {"name": "polygons", "io_role": "input", "data_kind": "vector", "required": true, "schema": {"kind": "input"}},
+            {"name": "mask", "io_role": "input", "data_kind": "vector", "required": false, "schema": {"kind": "input"}},
+            {"name": "output", "io_role": "output", "data_kind": "vector", "required": true, "schema": {"kind": "output"}}
+        ]
+    });
+    let (multi_spec, multi_meta) = spec_of(&multi_spec_json).unwrap();
+    let dir = Scratch::new("5030");
+    let mask_path = dir.0.join("mask.geojson");
+    std::fs::write(&mask_path, r#"{"type":"FeatureCollection","features":[]}"#).unwrap();
+    f.dem.crs = rustgis_data::raster::wkt::crs_from_wkt(WKT_ALBERS).unwrap();
+    let job = prepare_with(&multi_spec, &multi_meta, &f, &json!({"input": "dem", "polygons": "pts", "mask": mask_path.to_str().unwrap()}))
+        .unwrap();
+    assert_eq!((job.crs, job.own), (f.dem.crs, None));
+    let (_, staged) = job.files.iter().find(|(n, _)| n.ends_with(".geojson")).expect("the layer is staged");
+    assert!(!String::from_utf8_lossy(staged).contains("EPSG::0"));
+    let projected = f.dem.crs.transformer().unwrap().from_lonlat(Coord::new(-54.0, -12.0)).unwrap();
+    let out_geojson = json!({
+        "type": "FeatureCollection",
+        "features": [{"type": "Feature", "properties": {"id": 1}, "geometry": {"type": "Point", "coordinates": [projected.x + 1000.0, projected.y + 1000.0]}}]
+    });
+    let out_name = job.outputs[0].0.clone();
+    let r = finish(&job, &mut [(out_name, out_geojson.to_string().into_bytes())], &[], None);
+    let Output::Layers(layers) = r.output else { panic!("expected layers") };
+    let [OutputLayer::Vector(ds)] = layers.as_slice() else { panic!("{layers:?}") };
+    assert_eq!(ds.coord_crs(), f.dem.crs, "projected output without a CRS is relabelled to the raster's custom CRS");
+}
+
+/// The custom Albers of #4506 and #5030, as its `.prj` holds it: no EPSG code, on WGS 84.
+const WKT_ALBERS: &str = r#"PROJCS["Albers_custom",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Albers"],PARAMETER["False_Easting",0.0],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",-54.0],PARAMETER["Standard_Parallel_1",-2.0],PARAMETER["Standard_Parallel_2",-22.0],PARAMETER["Latitude_Of_Origin",-12.0],UNIT["Meter",1.0]]"#;
+
+/// A custom Albers on the International 1924 ellipsoid with no TOWGS84 shift (ballpark identity).
+const WKT_ALBERS_INTL_NO_SHIFT: &str = r#"PROJCS["Albers_intl",GEOGCS["GCS_Unknown",DATUM["D_Unknown",SPHEROID["International_1924",6378388.0,297.0]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Albers"],PARAMETER["False_Easting",0.0],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",-54.0],PARAMETER["Standard_Parallel_1",-2.0],PARAMETER["Standard_Parallel_2",-22.0],PARAMETER["Latitude_Of_Origin",-12.0],UNIT["Meter",1.0]]"#;
