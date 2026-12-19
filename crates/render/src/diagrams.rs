@@ -3,6 +3,8 @@
 //! symbology and QGIS's Diagrams draw them. Sizes are in points, scaled by `Ctx::ppp` as a
 //! marker's are; arcs are cubic Béziers, at most a quarter turn each, as tiny-skia has no arc.
 
+use std::sync::{Mutex, Weak};
+
 use rustgis_data::Geometry;
 use rustgis_geom::Coord;
 #[cfg(doc)]
@@ -13,6 +15,140 @@ use tiny_skia::{FillRule, LineJoin, PathBuilder, Stroke, Transform};
 use crate::Canvas;
 
 use crate::paint;
+
+/// Cached per-feature diagram anchors for a layer in one map projection and simplification level,
+/// invalidated automatically when the layer's table, geometry revision, projection key, CRS,
+/// datum grids or thinning tolerance change (#2640).
+struct AnchorEntry {
+    table: Weak<rustgis_data::Table>,
+    globe: bool,
+    proj_key: String,
+    crs: rustgis_data::raster::Crs,
+    geometry_rev: u64,
+    grid_gen: u64,
+    cache_gen: u64,
+    lod_bits: u64,
+    /// Sparse map of cached row anchors, bounded to `MAX_ANCHORS_PER_LAYER` so large layers never
+    /// allocate a slot per feature.
+    anchors: std::collections::HashMap<usize, Option<Coord>>,
+}
+
+static ANCHOR_CACHE: Mutex<Vec<AnchorEntry>> = Mutex::new(Vec::new());
+const MAX_ANCHOR_CACHES: usize = 8;
+const MAX_ANCHORS_PER_LAYER: usize = 16_384;
+
+/// Per-layer handle that checks out a layer's cached anchor map once per frame (avoiding per-row
+/// `Mutex` locks, `allocation_key`, and `coord_crs` work) and returns it to [`ANCHOR_CACHE`] on drop.
+/// Uses bounded two-generation admission (`fresh` capped at [`MAX_ANCHORS_PER_LAYER`], topped up
+/// from the previous frame's anchors on drop when room remains) so scans with more than
+/// `MAX_ANCHORS_PER_LAYER` visible rows keep reusing the first `MAX_ANCHORS_PER_LAYER` anchors
+/// instead of thrashing, while panning still replaces stale anchors with the newly visible rows.
+pub(crate) struct LayerAnchors {
+    entry: std::cell::RefCell<Option<AnchorEntry>>,
+    fresh: std::cell::RefCell<std::collections::HashMap<usize, Option<Coord>>>,
+    len: usize,
+}
+
+impl LayerAnchors {
+    pub(crate) fn open(
+        ds: &rustgis_data::Dataset,
+        geometry_rev: u64,
+        grid_gen: u64,
+        cache_gen: u64,
+        globe: bool,
+        proj_key: &str,
+        lod_bits: u64,
+    ) -> Self {
+        let table = ds.features.allocation_key();
+        let crs = ds.coord_crs();
+        let len = ds.features.len();
+        let existing = ANCHOR_CACHE.lock().ok().and_then(|mut cache| {
+            cache.retain(|e| e.table.strong_count() > 0);
+            cache
+                .iter()
+                .position(|e| {
+                    e.table.ptr_eq(&table)
+                        && e.globe == globe
+                        && e.crs == crs
+                        && e.geometry_rev == geometry_rev
+                        && e.grid_gen == grid_gen
+                        && e.cache_gen == cache_gen
+                        && e.lod_bits == lod_bits
+                        && e.proj_key == proj_key
+                })
+                .map(|i| cache.remove(i))
+        });
+        let entry = existing.unwrap_or_else(|| AnchorEntry {
+            table,
+            globe,
+            proj_key: proj_key.to_string(),
+            crs,
+            geometry_rev,
+            grid_gen,
+            cache_gen,
+            lod_bits,
+            anchors: std::collections::HashMap::new(),
+        });
+        Self { entry: std::cell::RefCell::new(Some(entry)), fresh: std::cell::RefCell::new(std::collections::HashMap::new()), len }
+    }
+
+    pub(crate) fn get_or_compute(&self, row: usize, g: &Geometry) -> Option<Coord> {
+        if row >= self.len {
+            return anchor(g);
+        }
+        let mut fresh = self.fresh.borrow_mut();
+        if let Some(&cached) = fresh.get(&row) {
+            return cached;
+        }
+        let slot = self.entry.borrow();
+        let value = match slot.as_ref().and_then(|entry| entry.anchors.get(&row).copied()) {
+            Some(cached) => cached,
+            None => anchor(g),
+        };
+        if fresh.len() < MAX_ANCHORS_PER_LAYER {
+            fresh.insert(row, value);
+        }
+        value
+    }
+}
+
+impl Drop for LayerAnchors {
+    fn drop(&mut self) {
+        let Some(mut entry) = self.entry.get_mut().take() else { return };
+        let mut fresh = std::mem::take(self.fresh.get_mut());
+        if !fresh.is_empty() {
+            if fresh.len() < MAX_ANCHORS_PER_LAYER {
+                for (row, coord) in entry.anchors {
+                    if fresh.len() >= MAX_ANCHORS_PER_LAYER {
+                        break;
+                    }
+                    fresh.entry(row).or_insert(coord);
+                }
+            }
+            entry.anchors = fresh;
+        }
+        if entry.anchors.is_empty() {
+            return;
+        }
+        if let Ok(mut cache) = ANCHOR_CACHE.lock() {
+            cache.retain(|e| {
+                e.table.strong_count() > 0
+                    && !(e.table.ptr_eq(&entry.table)
+                        && e.globe == entry.globe
+                        && e.crs == entry.crs
+                        && e.geometry_rev == entry.geometry_rev
+                        && e.grid_gen == entry.grid_gen
+                        && e.cache_gen == entry.cache_gen
+                        && e.lod_bits == entry.lod_bits
+                        && e.proj_key == entry.proj_key)
+            });
+            if cache.len() >= MAX_ANCHOR_CACHES {
+                cache.remove(0);
+            }
+            cache.push(entry);
+        }
+    }
+}
 
 /// Draws the diagram `d` for one feature at device pixel (`x`, `y`), whose category values
 /// `values` sum to `total` ([`DiagramSettings::values`]): a pie's slices clockwise from its
@@ -495,5 +631,39 @@ mod tests {
             Coord::new(0.0, 0.0),
         ]]]);
         assert!(anchor(&u).is_some_and(|c| c.y > 1.0 && (c.x < 1.0 || c.x > 2.0)), "the point sits in one of the arms, not the gap");
+    }
+
+    #[test]
+    fn cached_diagram_anchor_matches_and_invalidates_on_edit() {
+        let mut ds = rustgis_data::Dataset::new("polys", rustgis_data::GeometryType::Polygon, vec![]);
+        let sq = |x0: f64| {
+            Geometry::Polygon(vec![vec![vec![
+                Coord::new(x0, 0.0),
+                Coord::new(x0 + 2.0, 0.0),
+                Coord::new(x0 + 2.0, 2.0),
+                Coord::new(x0, 2.0),
+                Coord::new(x0, 0.0),
+            ]]])
+        };
+        ds.push(Some(sq(0.0)), vec![]);
+        let g0 = ds.features.geometry(0).unwrap().clone();
+        let a1 = LayerAnchors::open(&ds, 1, 0, 0, false, "merc", 0).get_or_compute(0, &g0).unwrap();
+        let a2 = LayerAnchors::open(&ds, 1, 0, 0, false, "merc", 0).get_or_compute(0, &g0).unwrap();
+        assert_eq!(a1, a2);
+        assert!((a1.x - 1.0).abs() < 1e-9 && (a1.y - 1.0).abs() < 1e-9);
+        // Changing thinning tolerance (LOD) invalidates the cache entry.
+        let a_lod = LayerAnchors::open(&ds, 1, 0, 0, false, "merc", 4.0_f64.to_bits()).get_or_compute(0, &sq(2.0)).unwrap();
+        assert!((a_lod.x - 3.0).abs() < 1e-9 && (a_lod.y - 1.0).abs() < 1e-9);
+        // Bumping cache_gen (e.g. Layer::clear_cache) invalidates the cache entry.
+        let a_clear = LayerAnchors::open(&ds, 1, 0, 1, false, "merc", 0).get_or_compute(0, &sq(6.0)).unwrap();
+        assert!((a_clear.x - 7.0).abs() < 1e-9 && (a_clear.y - 1.0).abs() < 1e-9);
+        // Bumping geometry_rev invalidates even before table allocation changes.
+        let a_rev = LayerAnchors::open(&ds, 2, 0, 0, false, "merc", 0).get_or_compute(0, &sq(4.0)).unwrap();
+        assert!((a_rev.x - 5.0).abs() < 1e-9 && (a_rev.y - 1.0).abs() < 1e-9);
+        // Editing the table replaces its allocation key, so the next lookup computes the new anchor.
+        ds.features.edit_rows(|rows| rows[0].geometry = Some(sq(10.0)));
+        let g1 = ds.features.geometry(0).unwrap().clone();
+        let a3 = LayerAnchors::open(&ds, 2, 0, 0, false, "merc", 0).get_or_compute(0, &g1).unwrap();
+        assert!((a3.x - 11.0).abs() < 1e-9 && (a3.y - 1.0).abs() < 1e-9);
     }
 }

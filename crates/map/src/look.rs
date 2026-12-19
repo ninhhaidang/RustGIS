@@ -119,6 +119,7 @@ fn bare(layer: &Layer) -> Layer {
         query_mask: _,
         legend_classes: _,
         geometry_rev,
+        cache_gen: _,
         levels_unread: _,
         stroke_reads: _,
     } = layer;
@@ -212,6 +213,7 @@ fn bare(layer: &Layer) -> Layer {
         query_mask: Default::default(),
         legend_classes: Default::default(),
         geometry_rev: *geometry_rev,
+        cache_gen: 0,
         levels_unread: crate::LevelsUnread::default(),
         stroke_reads: Default::default(),
     };
@@ -328,6 +330,7 @@ impl LayerLook {
             query_mask: _,
             legend_classes: _,
             geometry_rev,
+            cache_gen: _,
             levels_unread: _,
             stroke_reads: _,
         } = &self.layer;

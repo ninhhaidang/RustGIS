@@ -478,6 +478,10 @@ pub struct Layer {
     /// Bumped whenever geometry changes so caches rebuild.
     #[serde(default)]
     pub geometry_rev: u64,
+    /// Per-layer counter bumped by [`Layer::clear_cache`] so downstream render caches invalidate
+    /// entries for this layer without affecting other layers or temporary copies.
+    #[serde(skip)]
+    cache_gen: u64,
     /// Its fill and outline levels read with other than saved, to be said where it was read
     /// ([`fills::de_level`]); none for a layer not read from a file.
     #[serde(skip)]
@@ -644,6 +648,7 @@ impl Layer {
             query_mask: _,
             legend_classes: _,
             geometry_rev: _,
+            cache_gen: _,
             levels_unread: _,
             stroke_reads: _,
         } = self;
@@ -947,6 +952,7 @@ impl Layer {
             row_boxes: Default::default(),
             drawn: DrawnBy::default(),
             geometry_rev: 0,
+            cache_gen: 0,
             levels_unread: LevelsUnread::default(),
             stroke_reads: StrokeReads::default(),
             view_memory: Default::default(),
@@ -2458,6 +2464,10 @@ impl Layer {
 
     /// Drops the projected geometry cache (the feature cache).
     pub fn clear_cache(&mut self) {
+        // Monotonic token per clear: keeps invalidation per-layer while ensuring independently
+        // cleared clones of the same layer never share a cache generation.
+        static NEXT_CACHE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.cache_gen = NEXT_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.display = None;
         self.display_levels.clear();
         self.display_rejected.clear();
@@ -2594,6 +2604,13 @@ impl Layer {
     /// version of the geometry is keyed by.
     pub fn geometry_rev(&self) -> u64 {
         self.geometry_rev
+    }
+
+    /// Per-layer generation bumped by [`Layer::clear_cache`] so downstream render caches
+    /// invalidate pre-clear entries for this layer without disturbing other layers or temporary
+    /// copies.
+    pub fn cache_gen(&self) -> u64 {
+        self.cache_gen
     }
 
     /// Whether features are selected that no row read holds, parked by their ids for the next read
@@ -6344,6 +6361,7 @@ impl Layer {
             query_mask: _,
             legend_classes: _,
             geometry_rev: _,
+            cache_gen: _,
             levels_unread: _,
             stroke_reads: _,
             replacement_rev: _,

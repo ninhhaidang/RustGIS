@@ -1303,7 +1303,12 @@ pub fn tilted_shadow_quads(
 /// there). Features and walls are drawn far to near; walls facing away from the eye are culled,
 /// walls are lit by the way they face the light and shade darker toward their base, and
 /// features fade into `fog` with distance as the ground does.
-pub(crate) fn extrude_tilted(
+///
+/// When `opacity < 1.0`, draws onto an offscreen pixmap sized to the layer's clamped screen box
+/// instead of the full viewport, so back walls do not show through roofs without paying for a
+/// full-viewport buffer (#2640).
+#[expect(clippy::too_many_arguments, reason = "matches extrude_tilted render inputs plus layer opacity")]
+pub(crate) fn extrude_tilted_with_opacity(
     pm: &mut Pixmap,
     view: &View,
     ds: &Dataset,
@@ -1312,6 +1317,7 @@ pub(crate) fn extrude_tilted(
     x: &Extrusion,
     m_per_unit: impl Fn(rustgis_geom::Coord) -> f64,
     fog: Rgba,
+    opacity: f32,
     symbol: impl Fn(usize) -> Symbol,
 ) {
     let cam = view.camera;
@@ -1381,9 +1387,78 @@ pub(crate) fn extrude_tilted(
         let t = ((depth - far * 0.5) / (far * 0.5)).clamp(0.0, 1.0);
         shapes.push((depth_y, rings, holes, base, up, t * t * (3.0 - 2.0 * t), row));
     }
+    if shapes.is_empty() {
+        return;
+    }
     // Far (up the screen) first.
     shapes.sort_by(|a, b| a.0.total_cmp(&b.0));
     let at = |u: f64, v: f64, up: f64| cam.project_raised(u, v, up, w, h).map(|(x, y)| (x as f32 * ppp, y as f32 * ppp));
+    let px = |p: (f64, f64)| (p.0 as f32 * ppp, p.1 as f32 * ppp);
+    // Compute a tight clamped screen pixel box when an offscreen translucent buffer is needed so
+    // we allocate only the pixels this extruded layer can touch, not the entire viewport.
+    let (mut own_pm, origin_x, origin_y) = if opacity < 1.0 {
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        let mut grow_pt = |p: (f32, f32)| {
+            if p.0.is_finite() && p.1.is_finite() {
+                min_x = min_x.min(p.0);
+                min_y = min_y.min(p.1);
+                max_x = max_x.max(p.0);
+                max_y = max_y.max(p.1);
+            }
+        };
+        for (_, rings, holes, base, up, _, _) in &shapes {
+            let top = *base + *up;
+            for r in rings.iter().chain(holes) {
+                for &(u, v) in clip_near(r, cam.near_v(*base, h)).iter() {
+                    if let Some(p) = at(u, v, *base) {
+                        grow_pt(p);
+                    }
+                }
+                for &(u, v) in clip_near(r, cam.near_v(top, h)).iter() {
+                    if let Some(p) = at(u, v, top) {
+                        grow_pt(p);
+                    }
+                }
+            }
+            if x.shadows {
+                for q in tilted_shadow_quads(&cam, w, h, rings, *base, *up) {
+                    for pt in q {
+                        grow_pt(px(pt));
+                    }
+                }
+                let (du, dv) = shadow_shift(top);
+                for r in rings {
+                    let moved: Vec<_> = r.iter().map(|&(u, v)| (u + du, v + dv)).collect();
+                    for &(u, v) in clip_near(&moved, cam.near_v(0.0, h)).iter() {
+                        if let Some(p) = at(u, v, 0.0) {
+                            grow_pt(p);
+                        }
+                    }
+                }
+            }
+        }
+        if !(min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite()) {
+            return;
+        }
+        let pad = (2.0 * ppp).ceil();
+        let x0 = (min_x - pad).floor().max(0.0) as i32;
+        let y0 = (min_y - pad).floor().max(0.0) as i32;
+        let x1 = (max_x + pad).ceil().min(pm.width() as f32) as i32;
+        let y1 = (max_y + pad).ceil().min(pm.height() as f32) as i32;
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let (bw, bh) = ((x1 - x0) as u32, (y1 - y0) as u32);
+        let Some(buf) = Pixmap::new(bw, bh) else { return };
+        (Some(buf), x0, y0)
+    } else {
+        (None, 0, 0)
+    };
+    let target: &mut Pixmap = match &mut own_pm {
+        Some(buf) => buf,
+        None => pm,
+    };
+    let xf = Transform::from_translate(-origin_x as f32, -origin_y as f32);
     let path = |pts: &[(f32, f32)]| {
         let mut pb = PathBuilder::new();
         for (i, p) in pts.iter().enumerate() {
@@ -1392,9 +1467,8 @@ pub(crate) fn extrude_tilted(
         pb.close();
         pb.finish()
     };
-    let px = |p: (f64, f64)| (p.0 as f32 * ppp, p.1 as f32 * ppp);
     if x.shadows
-        && let Some(mut shade_layer) = Pixmap::new(pm.width(), pm.height())
+        && let Some(mut shade_layer) = Pixmap::new(target.width(), target.height())
     {
         // Cast on the ground away from the light: every piece opaque on a layer of its own, laid
         // over the map once, so where pieces (or neighbours' shadows) overlap it is no darker.
@@ -1403,7 +1477,7 @@ pub(crate) fn extrude_tilted(
             for q in tilted_shadow_quads(&cam, w, h, rings, *base, *up) {
                 let q: Vec<_> = q.into_iter().map(px).collect();
                 if let Some(p) = path(&q) {
-                    shade_layer.fill_path(&p, &shade, FillRule::Winding, Transform::identity(), None);
+                    shade_layer.fill_path(&p, &shade, FillRule::Winding, xf, None);
                 }
             }
             let (du, dv) = shadow_shift(*base + *up);
@@ -1411,12 +1485,12 @@ pub(crate) fn extrude_tilted(
                 let moved: Vec<_> = r.iter().map(|&(u, v)| (u + du, v + dv)).collect();
                 let shifted: Option<Vec<_>> = clip_near(&moved, cam.near_v(0.0, h)).into_iter().map(|(u, v)| at(u, v, 0.0)).collect();
                 if let Some(p) = shifted.as_deref().and_then(path) {
-                    shade_layer.fill_path(&p, &shade, FillRule::Winding, Transform::identity(), None);
+                    shade_layer.fill_path(&p, &shade, FillRule::Winding, xf, None);
                 }
             }
         }
         let over = PixmapPaint { opacity: 60.0 / 255.0, ..PixmapPaint::default() };
-        pm.draw_pixmap(0, 0, shade_layer.as_ref(), &over, Transform::identity(), None);
+        target.draw_pixmap(0, 0, shade_layer.as_ref(), &over, Transform::identity(), None);
     }
     for (_, rings, holes, base, up, fogged, row) in &shapes {
         let sym = symbol(*row);
@@ -1445,7 +1519,7 @@ pub(crate) fn extrude_tilted(
                 Some(shader) => Paint { shader, anti_alias: true, ..Paint::default() },
                 None => paint(top, 1.0),
             };
-            pm.fill_path(&p, &paint_wall, FillRule::Winding, Transform::identity(), None);
+            target.fill_path(&p, &paint_wall, FillRule::Winding, xf, None);
         }
         // The roof, over its walls, open over its holes.
         let mut pb = PathBuilder::new();
@@ -1461,11 +1535,31 @@ pub(crate) fn extrude_tilted(
             pb.close();
         }
         if let Some(p) = pb.finish() {
-            pm.fill_path(&p, &paint(fill, 1.0), FillRule::EvenOdd, Transform::identity(), None);
+            target.fill_path(&p, &paint(fill, 1.0), FillRule::EvenOdd, xf, None);
             let edge = sym.stroke.lerp(fog, *fogged).with_alpha(110);
-            pm.stroke_path(&p, &paint(edge, 1.0), &Stroke { width: 0.6 * ppp, ..Stroke::default() }, Transform::identity(), None);
+            target.stroke_path(&p, &paint(edge, 1.0), &Stroke { width: 0.6 * ppp, ..Stroke::default() }, xf, None);
         }
     }
+    if let Some(own) = own_pm {
+        let over = PixmapPaint { opacity, ..PixmapPaint::default() };
+        pm.draw_pixmap(origin_x, origin_y, own.as_ref(), &over, Transform::identity(), None);
+    }
+}
+
+/// [`extrude_tilted_with_opacity`] at full opacity (used by unit tests).
+#[cfg(test)]
+pub(crate) fn extrude_tilted(
+    pm: &mut Pixmap,
+    view: &View,
+    ds: &Dataset,
+    geoms: &[Option<&Geometry>],
+    rows: &[bool],
+    x: &Extrusion,
+    m_per_unit: impl Fn(rustgis_geom::Coord) -> f64,
+    fog: Rgba,
+    symbol: impl Fn(usize) -> Symbol,
+) {
+    extrude_tilted_with_opacity(pm, view, ds, geoms, rows, x, m_per_unit, fog, 1.0, symbol);
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -1705,5 +1799,65 @@ mod spool_tests {
         extrude_tilted(&mut pm_clean, &view, &ds, &[Some(&clean)], &[true], &x, |_| 1.0, Rgba::rgb(255, 255, 255), |_| symbol);
         extrude_tilted(&mut pm_dirty, &view, &ds, &[Some(&dirty)], &[true], &x, |_| 1.0, Rgba::rgb(255, 255, 255), |_| symbol);
         assert!(pm_dirty.data() == pm_clean.data(), "skipping NaN vertex matches clean polygon");
+    }
+
+    #[test]
+    fn extrude_tilted_with_opacity_matches_full_viewport_composite_and_skips_offscreen() {
+        let symbol = Symbol::default_for(rustgis_data::GeometryType::Polygon, 1);
+        let mut camera = rustgis_map::Camera::new(rustgis_geom::Coord::new(0.0, 0.0), 1.0);
+        camera.pitch = 45.0;
+        let view = View { width: 120.0, height: 120.0, pixels_per_point: 1.0, camera, sky: false };
+        let c = rustgis_geom::Coord::new;
+        let poly = Geometry::Polygon(vec![vec![vec![c(-15.0, -10.0), c(15.0, -10.0), c(10.0, 12.0), c(-12.0, 12.0), c(-15.0, -10.0)]]]);
+        let ds = Dataset::new("tilt", rustgis_data::GeometryType::Polygon, vec![]);
+        let x = Extrusion { height: 14.0, shadows: true, ..Extrusion::default() };
+
+        // Tight translucent buffer path under test.
+        let mut tight = Pixmap::new(120, 120).unwrap();
+        extrude_tilted_with_opacity(
+            &mut tight,
+            &view,
+            &ds,
+            &[Some(&poly)],
+            &[true],
+            &x,
+            |_| 1.0,
+            Rgba::rgb(255, 255, 255),
+            0.5,
+            |_| symbol,
+        );
+
+        // Reference: render opaque onto a full-viewport pixmap, then composite at opacity 0.5.
+        let mut full_opaque = Pixmap::new(120, 120).unwrap();
+        extrude_tilted(&mut full_opaque, &view, &ds, &[Some(&poly)], &[true], &x, |_| 1.0, Rgba::rgb(255, 255, 255), |_| symbol);
+        let mut expected = Pixmap::new(120, 120).unwrap();
+        expected.draw_pixmap(
+            0,
+            0,
+            full_opaque.as_ref(),
+            &PixmapPaint { opacity: 0.5, ..PixmapPaint::default() },
+            Transform::identity(),
+            None,
+        );
+        assert!(tight.pixels().iter().any(|px| px.alpha() > 0));
+        assert_eq!(tight.data(), expected.data(), "tight translucent buffer must match full-viewport composite");
+
+        // Offscreen polygon hits the early-return path cleanly and draws nothing.
+        let offscreen =
+            Geometry::Polygon(vec![vec![vec![c(500.0, 500.0), c(520.0, 500.0), c(520.0, 520.0), c(500.0, 520.0), c(500.0, 500.0)]]]);
+        let mut off_pm = Pixmap::new(120, 120).unwrap();
+        extrude_tilted_with_opacity(
+            &mut off_pm,
+            &view,
+            &ds,
+            &[Some(&offscreen)],
+            &[true],
+            &x,
+            |_| 1.0,
+            Rgba::rgb(255, 255, 255),
+            0.5,
+            |_| symbol,
+        );
+        assert!(off_pm.pixels().iter().all(|px| px.alpha() == 0), "offscreen polygon must not paint pixels");
     }
 }

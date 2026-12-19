@@ -5440,29 +5440,20 @@ fn extrusions_tilted(
         let layer: &rustgis_map::Layer = layer;
         let styler = layer.styler_with(env.at_scale(Some(scale)));
         let geoms: Vec<Option<&Geometry>> = layer.projected_cache().iter().collect();
-        let draw = |target: &mut Pixmap| {
-            effects::extrude_tilted(
-                target,
-                view,
-                &layer.dataset,
-                &geoms,
-                &rows,
-                &x,
-                |c| if engineering { 1.0 } else { flat.ground_per_unit(c) } * body,
-                fog,
-                |r| styler.symbol(r),
-            )
-        };
-        // Below 1, on a pixmap of its own laid over the map once, so the layer's back walls don't
-        // show through its roofs.
-        if opacity < 1.0 {
-            let mut own = Pixmap::new(pm.width(), pm.height())?;
-            draw(&mut own);
-            let over = PixmapPaint { opacity, ..PixmapPaint::default() };
-            pm.draw_pixmap(0, 0, own.as_ref(), &over, Transform::identity(), None);
-        } else {
-            draw(pm);
-        }
+        // Below 1, `extrude_tilted_with_opacity` renders onto a pixmap sized to the layer's
+        // clamped screen box and composites it once so back walls don't show through roofs.
+        effects::extrude_tilted_with_opacity(
+            pm,
+            view,
+            &layer.dataset,
+            &geoms,
+            &rows,
+            &x,
+            |c| if engineering { 1.0 } else { flat.ground_per_unit(c) } * body,
+            fog,
+            opacity,
+            |r| styler.symbol(r),
+        );
     }
     Some(())
 }
@@ -7446,6 +7437,7 @@ fn render_frame_attempt(
                 // A copy for the map it was drawn on before is of no use here.
                 layer.release_projected_other_than(&key);
             }
+            let anchor_grids = rustgis_data::raster::crs::grid_generation();
             if globe.is_none() && !display_only {
                 if complete_source {
                     layer.projected_in(&flat, &key);
@@ -7846,6 +7838,17 @@ fn render_frame_attempt(
                 // Grown by the largest diagram, as a point's marks are.
                 (d, d.field_indices(ds_ptr), f64::from(diagrams::reach(d) * ctx.ppp) * map_per_px)
             });
+            let anchor_lod: u64 = if globe.is_some() || display_only {
+                0
+            } else if thin_complete || !layer.thinned_cache(thin_tol).same(layer.projected_cache()) {
+                rustgis_map::lod::level(thin_tol).map_or(thin_tol, rustgis_map::lod::tolerance).to_bits()
+            } else {
+                0
+            };
+            let anchor_cache_gen = layer.cache_gen();
+            let layer_anchors = (diagram.is_some() && !display_only).then(|| {
+                diagrams::LayerAnchors::open(ds_ptr, layer.geometry_rev, anchor_grids, anchor_cache_gen, globe.is_some(), &key, anchor_lod)
+            });
             // Where row's chart goes in the view, and what it shows; `None` when it has none there.
             let chart_at = |row: usize| -> Option<(f32, f32, Vec<(f64, rustgis_map::Rgba)>, f64)> {
                 let (d, fields, r) = diagram.as_ref()?;
@@ -7857,7 +7860,11 @@ fn render_frame_attempt(
                 if !visible(&Extent::new(e.min_x - r, e.min_y - r, e.max_x + r, e.max_y + r)) {
                     return None;
                 }
-                let (x, y) = ctx.px(diagrams::anchor(g)?);
+                let anchor = match layer_anchors.as_ref() {
+                    Some(anchors) => anchors.get_or_compute(row, g)?,
+                    None => diagrams::anchor(g)?,
+                };
+                let (x, y) = ctx.px(anchor);
                 let (values, total) = d.values_at(ds_ptr, row, fields)?;
                 Some((x, y, values, total))
             };

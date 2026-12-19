@@ -685,7 +685,10 @@ fn layer_cut(
     };
     let kept = LAST.lock().ok().and_then(|last| last.iter().find(|(k, _)| k.same(&key)).map(|(_, u)| u.clone()));
     kept.unwrap_or_else(|| {
-        let mut cut = units(layer, b, water, env);
+        let Some(mut cut) = units_checked(layer, b, water, env) else {
+            // Cancelled partway: return an empty uncached cut so the next draw computes cleanly.
+            return Arc::new(Cut { units: vec![Vec::new(); b.sides()], parts: Vec::new(), beds: Vec::new() });
+        };
         if let Some((_, raster)) = bed {
             cut.beds = bed_heights(raster, b, &cut.units);
         }
@@ -934,12 +937,99 @@ fn grown(pattern: FillPattern, k: f32) -> FillPattern {
 /// taken as one: far below anything drawn, far above the rounding of any conversion.
 const SEAM: f64 = 1e-3;
 
+/// Grid over the block's box indexing polygon parts by cell so side-crossing and midpoint lookups
+/// stay local instead of scanning every part quadratically on a miss (#2640).
+struct PartGrid {
+    x0: f64,
+    y0: f64,
+    w: f64,
+    h: f64,
+    side: usize,
+    cells: Vec<Vec<usize>>,
+}
+
+impl PartGrid {
+    const MAX_SIDE: usize = 64;
+    /// Cap total indexed part references (~2 MiB on 64-bit) so overlapping whole-block polygons
+    /// fall back to direct scan instead of allocating unbounded grid entries (#2640).
+    const MAX_ENTRIES: usize = 262_144;
+
+    fn build(parts: &[Part], b: &Block) -> Option<Self> {
+        let side = ((parts.len() as f64).sqrt().ceil() as usize).clamp(1, Self::MAX_SIDE);
+        let x0 = b.x0;
+        let y0 = b.y0;
+        let w = (b.x1 - b.x0).max(f64::MIN_POSITIVE);
+        let h = (b.y1 - b.y0).max(f64::MIN_POSITIVE);
+        let mut cells = vec![Vec::new(); side * side];
+        let to_cell = |v: f64, lo: f64, span: f64| -> usize { (((v - lo) / span * side as f64).floor().max(0.0) as usize).min(side - 1) };
+        let mut total = 0usize;
+        for (idx, (_, _, e)) in parts.iter().enumerate() {
+            if e.is_empty() {
+                continue;
+            }
+            let cx0 = to_cell(e.min_x, x0, w);
+            let cx1 = to_cell(e.max_x, x0, w);
+            let cy0 = to_cell(e.min_y, y0, h);
+            let cy1 = to_cell(e.max_y, y0, h);
+            let span = (cx1 - cx0 + 1).saturating_mul(cy1 - cy0 + 1);
+            total = total.saturating_add(span);
+            if total > Self::MAX_ENTRIES {
+                return None;
+            }
+            for cy in cy0..=cy1 {
+                for cx in cx0..=cx1 {
+                    if let Some(cell) = cells.get_mut(cy * side + cx) {
+                        cell.push(idx);
+                    }
+                }
+            }
+        }
+        Some(Self { x0, y0, w, h, side, cells })
+    }
+
+    fn cell_index(&self, c: Coord) -> usize {
+        let cx = (((c.x - self.x0) / self.w * self.side as f64).floor().max(0.0) as usize).min(self.side - 1);
+        let cy = (((c.y - self.y0) / self.h * self.side as f64).floor().max(0.0) as usize).min(self.side - 1);
+        cy * self.side + cx
+    }
+
+    fn at(&self, c: Coord) -> &[usize] {
+        self.cells.get(self.cell_index(c)).map_or(&[], Vec::as_slice)
+    }
+
+    fn in_extent(&self, e: &Extent, out: &mut Vec<usize>) {
+        out.clear();
+        let to_cell =
+            |v: f64, lo: f64, span: f64| -> usize { (((v - lo) / span * self.side as f64).floor().max(0.0) as usize).min(self.side - 1) };
+        let cx0 = to_cell(e.min_x, self.x0, self.w);
+        let cx1 = to_cell(e.max_x, self.x0, self.w);
+        let cy0 = to_cell(e.min_y, self.y0, self.h);
+        let cy1 = to_cell(e.max_y, self.y0, self.h);
+        for cy in cy0..=cy1 {
+            for cx in cx0..=cx1 {
+                if let Some(cell) = self.cells.get(cy * self.side + cx) {
+                    out.extend_from_slice(cell);
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+    }
+}
+
 /// Each side of block `b`'s outline cut where `layer`'s polygons cross it, with the row of the
 /// topmost polygon over each piece, found at its middle: the contacts go straight down. For the
 /// water (`water`), the first polygon in row order instead, as the ground's level takes it, given
 /// as its place in the polygons reaching the box (each part of a multipolygon on its own), which
 /// are kept by row and part.
+#[cfg(test)]
 fn units(layer: &rustgis_map::Layer, b: &Block, water: bool, env: &rustgis_data::query::Env) -> Cut {
+    units_checked(layer, b, water, env).unwrap_or_else(|| Cut { units: vec![Vec::new(); b.sides()], parts: Vec::new(), beds: Vec::new() })
+}
+
+/// [`units`], checking `rustgis_data::progress::check()` across features, sides and cuts, and
+/// returning `None` if cancelled so callers do not cache an incomplete cut (#2640).
+fn units_checked(layer: &rustgis_map::Layer, b: &Block, water: bool, env: &rustgis_data::query::Env) -> Option<Cut> {
     let keep = layer.query_rows_with(&layer.dataset, env);
     // The box in longitude and latitude (Web Mercator keeps north-up boxes north-up), so a part
     // off it is left before its rings are put in Web Mercator.
@@ -951,6 +1041,9 @@ fn units(layer: &rustgis_map::Layer, b: &Block, water: bool, env: &rustgis_data:
     // be converted, of which the map draws nothing either).
     let to = layer.dataset.shown_conversion().ok();
     for (row, ft) in layer.dataset.features.rows().enumerate() {
+        if row.is_multiple_of(64) && (rustgis_data::progress::check().is_err() || crate::cancel::requested()) {
+            return None;
+        }
         if keep.as_ref().is_some_and(|k| !k.get(row).copied().unwrap_or(false)) {
             continue;
         }
@@ -973,7 +1066,14 @@ fn units(layer: &rustgis_map::Layer, b: &Block, water: bool, env: &rustgis_data:
             ids.push((row, k));
         }
     }
-    let side_units = |i: usize| {
+    let grid = PartGrid::build(&parts, b);
+    let all_ids: Vec<usize> = if grid.is_none() { (0..parts.len()).collect() } else { Vec::new() };
+    let mut near_ids = Vec::new();
+    let mut units = Vec::with_capacity(b.sides());
+    for i in 0..b.sides() {
+        if i.is_multiple_of(16) && (rustgis_data::progress::check().is_err() || crate::cancel::requested()) {
+            return None;
+        }
         // The side as a line: across it as `beyond` tells, along it from `lo` to `hi`.
         let (side, p, z) = b.side(i);
         let (lo, hi) = (b.along(side, p).min(b.along(side, z)), b.along(side, p).max(b.along(side, z)));
@@ -982,16 +1082,29 @@ fn units(layer: &rustgis_map::Layer, b: &Block, water: bool, env: &rustgis_data:
         reach.expand(p);
         reach.expand(z);
         let near = |e: &Extent| e.max_x >= reach.min_x && e.min_x <= reach.max_x && e.max_y >= reach.min_y && e.min_y <= reach.max_y;
+        let side_candidates: &[usize] = match &grid {
+            Some(g) => {
+                g.in_extent(&reach, &mut near_ids);
+                &near_ids
+            }
+            None => &all_ids,
+        };
         // Where the polygons cross the side, away from its ends.
         let mut cuts = Vec::new();
-        for r in parts.iter().filter(|(_, _, e)| near(e)).flat_map(|(_, rings, _)| rings) {
-            for (j, a) in r.iter().enumerate() {
-                let Some(&q) = r.get((j + 1) % r.len()) else { continue };
-                let (da, dq) = (b.beyond(side, *a), b.beyond(side, q));
-                if (da > 0.0) != (dq > 0.0) {
-                    let t = b.along(side, *a) + da / (da - dq) * (b.along(side, q) - b.along(side, *a));
-                    if t > lo + SEAM && t < hi - SEAM {
-                        cuts.push(t);
+        for &part_idx in side_candidates {
+            let Some((_, rings, e)) = parts.get(part_idx) else { continue };
+            if !near(e) {
+                continue;
+            }
+            for r in rings {
+                for (j, a) in r.iter().enumerate() {
+                    let Some(&q) = r.get((j + 1) % r.len()) else { continue };
+                    let (da, dq) = (b.beyond(side, *a), b.beyond(side, q));
+                    if (da > 0.0) != (dq > 0.0) {
+                        let t = b.along(side, *a) + da / (da - dq) * (b.along(side, q) - b.along(side, *a));
+                        if t > lo + SEAM && t < hi - SEAM {
+                            cuts.push(t);
+                        }
                     }
                 }
             }
@@ -1004,20 +1117,30 @@ fn units(layer: &rustgis_map::Layer, b: &Block, water: bool, env: &rustgis_data:
         cuts.insert(0, lo);
         cuts.push(hi);
         let mut out: Vec<(f64, f64, Option<usize>)> = Vec::new();
-        for w in cuts.windows(2) {
+        for (ci, w) in cuts.windows(2).enumerate() {
+            if ci.is_multiple_of(64) && (rustgis_data::progress::check().is_err() || crate::cancel::requested()) {
+                return None;
+            }
             let mid = b.point(side, (w[0] + w[1]) / 2.0);
-            let over = |p: &Part| p.2.contains(mid) && inside(&p.1, mid);
+            let cell: &[usize] = match &grid {
+                Some(g) => g.at(mid),
+                None => &all_ids,
+            };
+            let over = |idx: usize| parts.get(idx).is_some_and(|p| p.2.contains(mid) && inside(&p.1, mid));
             // The water's pieces keep their part, so each part's shore shapes its own floor.
-            let row = if water { parts.iter().position(over) } else { parts.iter().rev().find(|p| over(p)).map(|p| p.0) };
+            let row = if water {
+                cell.iter().copied().find(|&idx| over(idx))
+            } else {
+                cell.iter().rev().copied().find(|&idx| over(idx)).and_then(|idx| parts.get(idx).map(|p| p.0))
+            };
             match out.last_mut() {
                 Some(last) if last.2 == row => last.1 = w[1],
                 _ => out.push((w[0], w[1], row)),
             }
         }
-        out
-    };
-    let units = (0..b.sides()).map(side_units).collect();
-    Cut { units, parts: if water { ids } else { Vec::new() }, beds: Vec::new() }
+        units.push(out);
+    }
+    Some(Cut { units, parts: if water { ids } else { Vec::new() }, beds: Vec::new() })
 }
 
 /// The heights of `bed` (#2434, [`crate::terrain::dem_height`]: bilinear, NaN off it or at its
@@ -4385,5 +4508,42 @@ mod tests {
         m.view.terrain.as_mut().and_then(|t| t.block.as_mut()).unwrap().walls_top.as_mut().unwrap().layer = "solos".into();
         let flat = flat_walls(&m, &g, &b, res, g.per_unit(Coord::new(0.0, 0.0)), [1000.0; 4]);
         assert!(flat.gaps.iter().any(|t| t.contains("top band from 'solos'")), "{:?}", flat.gaps);
+    }
+
+    #[test]
+    fn units_checked_stops_when_cancelled_and_never_caches_partial_cut() {
+        struct AlwaysCancel;
+        impl rustgis_data::progress::Probe for AlwaysCancel {
+            fn cancelled(&self) -> bool {
+                true
+            }
+            fn begin(&self, _: u64) {}
+            fn advance(&self, _: u64) {}
+        }
+        let (m, b) = walls_by_units();
+        let layer = m.layer_by_name("geo").unwrap();
+        let probe: Arc<dyn rustgis_data::progress::Probe> = Arc::new(AlwaysCancel);
+        let (cancelled, cancelled_cut) = {
+            let _guard = rustgis_data::progress::install(Some(probe));
+            (units_checked(layer, &b, false, &Default::default()), layer_cut(layer, &b, false, None, &Default::default()))
+        };
+        assert!(cancelled.is_none(), "cancelled unit search must abort early");
+        assert!(cancelled_cut.units.iter().all(Vec::is_empty), "cancelled layer_cut must return an empty cut");
+        let full = layer_cut(layer, &b, false, None, &Default::default());
+        assert!(full.units.iter().any(|side| side.iter().any(|u| u.2.is_some())), "cancelled cut must not be cached");
+        // An out-of-range longitude part produces an empty projected extent; PartGrid::build must
+        // skip it without underflowing cell coordinates even alongside valid parts.
+        let mut with_oob = layer.clone();
+        with_oob.dataset.push(
+            Some(Geometry::Polygon(vec![vec![vec![
+                Coord::new(-1e308, -10.0),
+                Coord::new(1e308, -10.0),
+                Coord::new(1e308, 10.0),
+                Coord::new(-1e308, 10.0),
+            ]]])),
+            vec![rustgis_data::Value::Text("oob".into())],
+        );
+        let oob_cut = units_checked(&with_oob, &b, false, &Default::default()).unwrap();
+        assert!(oob_cut.units.iter().any(|side| side.iter().any(|u| u.2.is_some())));
     }
 }
