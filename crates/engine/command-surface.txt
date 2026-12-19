@@ -144,8 +144,8 @@ gp.fileDelivered id error?
 gp.finish id
 gp.gallery kind
 gp.geolibre
-gp.historyCode run as?
-gp.historyScript
+gp.historyCode run as? path?
+gp.historyScript path?
 gp.importGeolibreLanguage path
 gp.installGeolibre
 gp.installGeolibreLanguage locale

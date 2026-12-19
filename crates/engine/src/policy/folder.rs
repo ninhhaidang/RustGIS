@@ -45,6 +45,7 @@ fn file_command(id: &str) -> Option<(Use, &'static [&'static str])> {
         "layer.addData" | "info.fileLayers" | "info.fileColumns" => (Use::Read, READ),
         "share.exportMap" => (Use::Create, PICTURES),
         "share.exportLayer" | "share.exportTable" => (Use::Create, DATA),
+        "gp.historyScript" | "gp.historyCode" => (Use::Create, crate::cmd::history::CODE_FILES),
         _ => return None,
     })
 }

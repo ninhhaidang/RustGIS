@@ -388,6 +388,11 @@ the project isn't saved. The access level is checked against the full path. Used
 give them in full: other file parameters (a mosaic's `inputs`, a tool's `output`). Not paths to
 resolve, and used as given: `sourcecoop.list`'s `path` (a prefix in the bucket),
 `gp.setGeolibre`'s `path` (a program) and a plugin command's parameters.
+For a script that does again what the agent did, `gp.historyScript` with a `path` writes the
+geoprocessing history as a Python script for the [`rustgis` package](python.md), and
+`gp.historyCode` writes one run as Python, a Script pane line or a `rustgis-cli` command. Writing
+it is a file write, so the access level applies. A notebook (`notebook.open`, `notebook.editCell`,
+`notebook.save`) holds code the agent writes itself.
 An “ignores” notice says which keys the command reads, if any. After a successful call,
 check the result and apply any remaining changes, passing the keys it reads. A failed call also
 returns `structuredContent` with its `message` and, when they are known, its `code` (an

@@ -13,20 +13,85 @@ use crate::{CmdResult, CommandSpec as C, GpRecord, Session};
 
 pub fn commands() -> Vec<C> {
     vec![
+        // A `path` writes the text to a file too: the file-write effect then comes with the path
+        // (`policy::effects::declared`), so the access level and protected files apply to it.
         C::new("gp.historyCode", "Copy Run As Code", "Analyze › Geoprocessing", code)
+            .inputs(written_file)
             .roles(&[])
             .effects(crate::policy::Effects::NONE)
             .view()
-            .params(r#"{"run": index in the history (0 = the first run), "as"?: "python" (default)|"command" (a Script pane line)|"cli"}"#),
+            .params(r#"{"run": index in the history (0 = the first run), "as"?: "python" (default)|"command" (a Script pane line)|"cli", "path"?: ".py, .sh or .txt file to write the code to as well (replaced when it is there)"}"#),
         C::new("gp.historyScript", "Save History As Python Script", "Analyze › Geoprocessing", script)
+            .inputs(written_file)
             .roles(&[])
             .effects(crate::policy::Effects::NONE)
-            .view(),
+            .view()
+            .params(r#"{"path"?: ".py, .sh or .txt file to write the script to as well (replaced when it is there)"} → {fileName, text, path?: the file written}"#),
     ]
+}
+
+/// The extensions a history's code is written to, so it never replaces a project or a data
+/// format RustGIS writes. A `.txt` can be delimited data: Project folder access writes only new
+/// files, and Full access and the user write where they say.
+pub(crate) const CODE_FILES: &[&str] = &["py", "sh", "txt"];
+
+/// The one file a `path` names, bound for the access check, which the command writes and reads
+/// nothing else. A path it would refuse is refused here, before anyone is asked to approve it.
+fn written_file(_: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
+    let path = code_path(p)?.map(std::path::PathBuf::from);
+    let mut inputs = super::Inputs::layers(std::iter::empty());
+    inputs.file_given = path.clone();
+    inputs.file_places = Some(path.into_iter().collect());
+    Ok(inputs)
+}
+
+/// The file `p`'s `path` names, when it names one: a .py, .sh or .txt file.
+fn code_path(p: &Value) -> Result<Option<&str>, String> {
+    use rustgis_data::error::ErrorCode;
+    let Some(given) = p.get("path").filter(|v| !v.is_null()) else { return Ok(None) };
+    let path = given
+        .as_str()
+        .filter(|t| !t.trim().is_empty())
+        .ok_or_else(|| ErrorCode::InvalidParameter.message("path is the .py, .sh or .txt file to write, or left out"))?;
+    code_file(std::path::Path::new(path))?;
+    Ok(Some(path))
+}
+
+/// Refuses `path` unless it is a .py, .sh or .txt file.
+fn code_file(path: &std::path::Path) -> Result<(), String> {
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    if !ext.as_deref().is_some_and(|e| CODE_FILES.contains(&e)) {
+        let kind = ext.map_or_else(|| "a file with no extension".to_string(), |e| format!("a .{e} one"));
+        return Err(
+            rustgis_data::error::ErrorCode::InvalidParameter.message(format!("code is written to a .py, .sh or .txt file, not {kind}"))
+        );
+    }
+    Ok(())
+}
+
+/// Writes `text` to the file `p`'s `path` names, when it names one, and adds that path to the
+/// answer. Where files are downloaded (the browser) the text is offered as a download instead.
+fn written(s: &mut Session, command: &str, p: &Value, text: &str, mut answer: Value) -> CmdResult {
+    let Some(path) = code_path(p)? else { return Ok(answer) };
+    // A write replaces the file a link leads to: that file has to be a code file too, or a
+    // `.py` link could replace a project.
+    if !s.downloads_files() {
+        let target = rustgis_data::io::link_target(std::path::Path::new(path)).map_err(|e| super::exports::io_error(&e, path))?;
+        code_file(&target).map_err(|e| format!("{path} leads to {}: {e}", target.display()))?;
+    }
+    let bytes = text.as_bytes().to_vec();
+    super::exports::file_command(s, command, p, move |_, out| {
+        if let Some(o) = answer.as_object_mut() {
+            o.insert("path".into(), json!(out.path));
+        }
+        let done = Some(format!("Saved {}", out.path));
+        Ok(super::exports::Made { done, ..super::exports::Made::new(bytes, answer) })
+    })
 }
 
 /// Formats a replayable code fragment inside the guarded history projection.
 fn code(s: &mut Session, p: &Value) -> CmdResult {
+    code_path(p)?;
     let i = uint(p, "run").and_then(|i| usize::try_from(i).ok()).ok_or("run is required: a run's place in the history, from 0")?;
     let project = project_file(s);
     let r = s.project.gp_history.get_mut(i).ok_or("no run there in the history")?;
@@ -40,12 +105,13 @@ fn code(s: &mut Session, p: &Value) -> CmdResult {
         }
     })?;
     crate::durable::notify(s, &report);
-    Ok(json!({"code": text}))
+    written(s, "gp.historyCode", p, &text, json!({"code": text}))
 }
 
 /// The history as a Python script that opens the project and runs each tool again, in order. A
-/// run that failed, or can't be run again, is there as a comment.
-fn script(s: &mut Session, _: &Value) -> CmdResult {
+/// run that failed, or can't be run again, is there as a comment. With a `path`, written there too.
+fn script(s: &mut Session, p: &Value) -> CmdResult {
+    code_path(p)?;
     if s.project.gp_history.is_empty() {
         return Err("the history is empty: run a tool first".into());
     }
@@ -93,7 +159,8 @@ fn script(s: &mut Session, _: &Value) -> CmdResult {
         Ok(json!({"fileName": file, "text": text}))
     })?;
     crate::durable::notify(s, &report);
-    Ok(result)
+    let text = result.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
+    written(s, "gp.historyScript", p, &text, result)
 }
 
 /// The commands other than `gp.run` a run is copied as. The history comes from the project file,

@@ -398,7 +398,8 @@ saved as, so save it there first; and a project changed since it was saved needs
 or the script opens it without those changes (a layer added since, say). What gives access is
 taken out of the code: addresses lose their keys, tokens and passwords, a connection its
 password, a pasted private key goes, and a parameter named as a password, key, secret or token
-is left empty (`gp.historyCode` and `gp.historyScript` do the same from a script). A secret
+is left empty (`gp.historyCode` and `gp.historyScript` do the same from a script, and with a
+`path` also write the code to a `.py`, `.sh` or `.txt` file, replacing one that is there). A secret
 written some other way (a token typed into a SQL query, say) can still be there: read the code
 before sharing it. A point buffered where the
 map was clicked is copied as the command that buffered it, with the point.
