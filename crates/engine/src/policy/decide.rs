@@ -169,7 +169,7 @@ fn kind<'n>(s: &Session, k: &Kind, node: &'n Node, context: &DecisionContext) ->
                     }
                     (Ask, Why::Level(e))
                 }
-                AgentAccess::CliYes if full_access_asks(node.id()) => (Ask, Why::LogOrSql),
+                AgentAccess::CliYes if full_access_asks(node.id(), !users_project) => (Ask, Why::LogOrSql),
                 AgentAccess::CliYes if e == Files => match context.held(node) {
                     Held::No => runs,
                     held => (Ask, Why::Files(held)),
@@ -247,7 +247,7 @@ fn at_level<'n>(s: &Session, access: AssistantAccess, node: &'n Node, context: &
     let by_effect = strictest(node.effects.iter().map(|e| match e {
         Edits | History => (Allow, Why::Runs),
         Files if in_folder => (Allow, Why::Runs),
-        Files | Network | Plugin | Automation if full && !full_access_asks(node.id()) => (Allow, Why::Runs),
+        Files | Network | Plugin | Automation if full && !full_access_asks(node.id(), private_project) => (Allow, Why::Runs),
         Files | Network if full => (Ask, Why::LogOrSql),
         Reserved if full && full_access_runs(node.id()) => (Allow, Why::Runs),
         Files | Network => (Remember, Why::Level(e)),
@@ -265,7 +265,7 @@ fn at_level<'n>(s: &Session, access: AssistantAccess, node: &'n Node, context: &
         return by_effect;
     }
     if (full || folder.is_some()) && node.effects.contains(Files) && !node.effects.contains(Unreviewed) {
-        if full_access_asks(node.id()) {
+        if full_access_asks(node.id(), private_project) {
             // Its files are still checked, so a run the user approves keeps the guard on them (#4005).
             context.check_for_guard(node);
             return (Ask, Why::LogOrSql);
@@ -454,12 +454,14 @@ fn refusal(s: &Session, k: &Kind, n: &Node) -> String {
 }
 
 /// File effects targeting the log or settings, or SQL whose sources cannot be inferred from
-/// a database parameter.
-fn full_access_asks(id: &str) -> bool {
+/// a database parameter. The session script reads the log too, but in an agent's own session (a
+/// standalone server's, `private`) the log holds only the agent's commands: there it is an
+/// ordinary file command.
+fn full_access_asks(id: &str, private: bool) -> bool {
     matches!(
         id,
         "project.log" | "project.exportLog" | "sources.save" | "sources.favourite" | "sources.remove" | "sql.query" | "layer.addSql"
-    )
+    ) || (id == "project.sessionScript" && !private)
 }
 
 /// The `Reserved` commands the assistant's Full access runs without asking: they work with data,

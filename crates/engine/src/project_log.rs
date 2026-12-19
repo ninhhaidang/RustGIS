@@ -883,6 +883,9 @@ pub struct SessionLog {
     input_notices: Vec<(u64, u64, Option<u64>)>,
     /// How many entries were pushed, for [`LogEntry::seq`].
     pushes: u64,
+    /// How many times logging was turned off since the log was last cleared (one when it was off
+    /// then), however it was turned off: a script's line leaves no entry of its own.
+    turned_off: u64,
 }
 
 /// Most entries' omission notices the log remembers to update ([`SessionLog::input_notices`]).
@@ -894,7 +897,16 @@ impl SessionLog {
     }
 
     pub fn set_on(&mut self, on: bool) {
+        if !on && !self.off {
+            self.turned_off = self.turned_off.saturating_add(1);
+        }
         self.off = !on;
+    }
+
+    /// How many times logging was turned off since the log was last cleared, counting once when
+    /// it was off then: what ran while it was off isn't in it.
+    pub fn turned_off(&self) -> u64 {
+        self.turned_off
     }
 
     /// Adds `e` when logging is on, the oldest entries dropped past [`LOG_LIMIT`], and a plugin's
@@ -1085,6 +1097,7 @@ impl SessionLog {
         self.plugin_entries = 0;
         self.dropped = 0;
         self.dropped_plugin = 0;
+        self.turned_off = u64::from(self.off);
         self.changes = self.changes.wrapping_add(1);
         std::mem::take(&mut self.entries).len()
     }

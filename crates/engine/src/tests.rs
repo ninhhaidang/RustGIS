@@ -131,6 +131,8 @@ mod scan_gps;
 
 #[path = "tests/permission_policy.rs"]
 mod permission_policy;
+#[path = "tests/session_script.rs"]
+mod session_script;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/open_guard.rs"]

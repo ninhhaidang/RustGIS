@@ -248,6 +248,27 @@ any other extension (a `.json`, a project) is refused, whatever `format` is give
 `project.clearLog` empties it (leaving its own entry) and `project.logCommands {"on": false}` stops
 it (what is there stays).
 
+`project.sessionScript {"format"?, "path"?}` writes the log as a script that does the session's
+work again in a new session: Python for the [`rustgis` package](../python.md) (`"format":
+"python"`, the default), or one `command-id {json}` line each (`"format": "command"`), which the
+Script pane, `script.run` and the MCP `run` tool take. Each entry is a numbered comment with its
+time, then its command. An entry the script can't run as it ran is a comment saying why: one that
+failed, one whose parameters were cut or had a secret taken out, one a plugin asked for while it
+ran, one that read a file that is no longer there, an undo or redo after a step the script
+doesn't make as it was made (it would take back another), any undo or redo in the command format
+(a script is one undo step), and the commands that read or write
+the log and the history's code. The log doesn't keep the view or which map and layer were active:
+a map export notes that it drew the view of the time, and a command that leaves out its layer acts
+on the one active when the script runs. In the command format, a script the session ran
+(`script.run`, the `run` tool) is written as its own lines, since a script can't run a script, and
+a script past 10,000 lines says to run it in parts. A log that starts in a project already open
+starts the script by opening its file, when that is known (not saved elsewhere since). What the
+log no longer holds, cleared or turned off, is said at the top, and with a
+[`dropped.session-commands`](loss-codes.md#dropped.session-commands) notice. With a `path` (a
+`.py`, `.sh` or `.txt` file) it is written there too. History's **Save as Python Script…**
+covers geoprocessing runs only; a [notebook](layouts.md#presentations-and-notebooks) (`notebook.save`) holds code you write
+yourself.
+
 ### GeoLibre projects
 
 **Open** on desktop or **Project › New › GeoLibre Project…** opens a `.geolibre` or legacy

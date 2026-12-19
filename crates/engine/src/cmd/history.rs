@@ -39,7 +39,7 @@ pub(crate) const CODE_FILES: &[&str] = &["py", "sh", "txt"];
 
 /// The one file a `path` names, bound for the access check, which the command writes and reads
 /// nothing else. A path it would refuse is refused here, before anyone is asked to approve it.
-fn written_file(_: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
+pub(crate) fn written_file(_: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
     let path = code_path(p)?.map(std::path::PathBuf::from);
     let mut inputs = super::Inputs::layers(std::iter::empty());
     inputs.file_given = path.clone();
@@ -48,7 +48,7 @@ fn written_file(_: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs,
 }
 
 /// The file `p`'s `path` names, when it names one: a .py, .sh or .txt file.
-fn code_path(p: &Value) -> Result<Option<&str>, String> {
+pub(crate) fn code_path(p: &Value) -> Result<Option<&str>, String> {
     use rustgis_data::error::ErrorCode;
     let Some(given) = p.get("path").filter(|v| !v.is_null()) else { return Ok(None) };
     let path = given
@@ -73,7 +73,7 @@ fn code_file(path: &std::path::Path) -> Result<(), String> {
 
 /// Writes `text` to the file `p`'s `path` names, when it names one, and adds that path to the
 /// answer. Where files are downloaded (the browser) the text is offered as a download instead.
-fn written(s: &mut Session, command: &str, p: &Value, text: &str, mut answer: Value) -> CmdResult {
+pub(crate) fn written(s: &mut Session, command: &str, p: &Value, text: &str, mut answer: Value) -> CmdResult {
     let Some(path) = code_path(p)? else { return Ok(answer) };
     // A write replaces the file a link leads to: that file has to be a code file too, or a
     // `.py` link could replace a project.
@@ -496,7 +496,7 @@ fn project_file(s: &Session) -> String {
 /// `name` as a file name on every system: letters, digits, spaces, `-` and `_` kept (so a
 /// project saved under its own name, "World Atlas.rgis", is the file the script opens), anything
 /// else (a separator, `* ? " < > |`, a control character) `_`.
-fn file_stem(name: &str) -> String {
+pub(crate) fn file_stem(name: &str) -> String {
     let stem: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') { c } else { '_' }).collect();
     let stem = stem.trim();
     if stem.is_empty() { "project".into() } else { stem.to_string() }
@@ -542,7 +542,7 @@ fn py(v: &Value, indent: usize) -> String {
 }
 
 /// A string literal Python reads back as `t`: JSON's escapes are Python's too.
-fn quoted(t: &str) -> String {
+pub(crate) fn quoted(t: &str) -> String {
     serde_json::to_string(t).unwrap_or_else(|_| "\"\"".into())
 }
 
@@ -567,7 +567,7 @@ fn shell(t: &str) -> String {
 /// `t` on one line, for a comment. What may end a line (a lone `\r` does, for Python), or any
 /// other control character, becomes a space: the text comes from the project file, and a line
 /// break in it would leave the rest of it outside the comment, as code.
-fn line(t: &str) -> String {
+pub(crate) fn line(t: &str) -> String {
     t.chars().map(|c| if c.is_control() || c == '\u{2028}' || c == '\u{2029}' { ' ' } else { c }).take(300).collect()
 }
 

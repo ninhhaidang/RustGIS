@@ -438,6 +438,14 @@ Some unsaved changes couldn't be restored after RustGIS closed unexpectedly. Cop
 
 **What to do:** Do the step the message names, and any after it, again. If no step is named, do your last changes again. If the copy needs a newer version, update RustGIS to restore it.
 
+### `dropped.session-commands` { #dropped.session-commands }
+
+A session script leaves out commands, or has them only as comments: the session log no longer held them (past its limit, cleared, or run while it was off), or they can't be run as they ran (they failed, their parameters were cut or had secrets taken out, or a file they read is gone).
+
+**Where you see it:** `project.sessionScript`, which writes the session as a script.
+
+**What to do:** Read the comments in the script: fill in what was taken out, or do the steps it names again by hand. Turn the session log on before work you want a script of.
+
 ### `dropped.source-details` { #dropped.source-details }
 
 Unsupported details of a saved data source were left out when this session replaced its configuration.

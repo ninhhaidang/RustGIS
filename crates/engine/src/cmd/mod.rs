@@ -66,6 +66,7 @@ pub mod search;
 pub mod select;
 pub mod service;
 pub mod service_added;
+pub mod session_script;
 pub mod share;
 pub mod sharing;
 pub mod shown;
@@ -145,6 +146,7 @@ pub fn all() -> Vec<CommandSpec> {
     v.extend(workspace::commands());
     v.extend(gp::commands());
     v.extend(history::commands());
+    v.extend(session_script::commands());
     v.extend(share::commands());
     v.extend(sql::commands());
     v.extend(pg::commands());

@@ -473,6 +473,7 @@ project.sample
 project.save path?
 project.saveAs path
 project.saveTemplate path name?
+project.sessionScript format? path?
 project.thumbnail create? image? path? clear?
 ramp.add path? text? data? file? format? name? kind?
 ramp.remove name
