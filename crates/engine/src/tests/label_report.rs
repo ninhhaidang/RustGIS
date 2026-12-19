@@ -375,28 +375,53 @@ fn a_named_hidden_layer_emits_a_notice() {
 }
 
 #[test]
-fn render_notices_keep_obstacles_repel_and_grid_step_but_drop_other_styling() {
+fn render_notices_keep_layout_losses_but_drop_glyphs_time_and_styling() {
     use rustgis_data::loss::{LossCode, Note};
     let said = rustgis_render::ShadowsSaid {
         notices: vec![
             Note::loss(LossCode::ApproximatedLabelRepel, "crowded labels fell back"),
+            Note::loss(LossCode::ApproximatedGrouping, "points were left ungrouped"),
+            Note::loss(LossCode::DroppedGlyph, "a label character was left out"),
             Note::plain("Roads: 5 points, lines or polygons in view aren't kept off by labels"),
             Note::loss(LossCode::ChangedGridStep, "grid step widened"),
+            Note::loss(LossCode::AssumedTimeZone, "graphic text used UTC"),
+            Note::loss(LossCode::ApproximatedLevels, "symbol levels were approximated"),
+            Note::loss(LossCode::ApproximatedPolygonsInverted, "polygons were drawn filled"),
+            Note::loss(LossCode::ApproximatedMergedFeatures, "features were drawn apart"),
+            Note::loss(LossCode::ApproximatedTextHatch, "hatched text was drawn filled"),
+            Note::loss(LossCode::DroppedEffect, "a shadow was left out"),
+            Note::loss(LossCode::DroppedCopyright, "some attribution was left out"),
             Note::plain("Roads: dashed lines drawn solid"),
         ],
-        keys: vec![
-            "approximated\0repel_bounded".into(),
-            "approximated\0Roads\0obstacles".into(),
-            "approximated\0\0graticule step widened false ".into(),
-            "approximated\0Roads\0dashes".into(),
-        ],
+        keys: [
+            "repel_bounded",
+            "Roads\0grouping",
+            "\0layer\0Roads\0missing-glyphs",
+            "Roads\0obstacles",
+            "\0graticule step widened false ",
+            "\0clock in UTC",
+            "Roads\0levels memory",
+            "Roads\0inverted past memory",
+            "Roads\0merged past memory",
+            "\0text hatch filled",
+            "Roads\0shadow",
+            "\0credits left out of a frame",
+            "Roads\0dashes",
+        ]
+        .into_iter()
+        .map(rustgis_render::notice_key)
+        .collect(),
         ..Default::default()
     };
     let kept = crate::cmd::label_report::label_notices(said);
-    assert_eq!(kept.len(), 3, "{kept:?}");
-    assert!(kept[0].loss == Some(LossCode::ApproximatedLabelRepel) && kept[0].text.starts_with("The labels: "));
-    assert!(kept[1].loss.is_none() && kept[1].text.contains("aren't kept off by labels") && kept[1].text.starts_with("The labels: "));
-    assert!(kept[2].loss == Some(LossCode::ChangedGridStep) && kept[2].text.starts_with("The labels: "));
+    let codes: Vec<_> = kept.iter().map(|note| note.loss).collect();
+    assert_eq!(
+        codes,
+        [Some(LossCode::ApproximatedLabelRepel), Some(LossCode::ApproximatedGrouping), None, Some(LossCode::ChangedGridStep),],
+        "{kept:?}"
+    );
+    assert!(kept.iter().all(|note| note.text.starts_with("The labels: ")), "{kept:?}");
+    assert!(kept[2].text.contains("aren't kept off by labels"), "{kept:?}");
 }
 
 #[test]
