@@ -341,6 +341,17 @@ impl ParquetSource {
         self.field_cols.iter().copied().chain(self.nested.iter().flat_map(|(_, n)| n.leaves.clone().skip(1)))
     }
 
+    /// [`ParquetSource::field_leaves`] of the fields at `fields` alone.
+    fn field_leaves_of<'a>(&'a self, fields: &'a [usize]) -> impl Iterator<Item = usize> + 'a {
+        fields.iter().flat_map(move |&k| match self.nested.iter().find(|(i, _)| *i == k) {
+            Some((_, n)) => n.leaves.clone(),
+            None => {
+                let col = self.field_cols.get(k).copied();
+                col.map_or(0..0, |c| c..c + 1)
+            }
+        })
+    }
+
     /// The values of field `k` in the rows `take` marks.
     fn field_values(&self, rg: &dyn RowGroupReader, k: usize, take: &[bool], budget: &Budget<'_>) -> Result<ColumnValues> {
         if let Some((_, n)) = self.nested.iter().find(|(i, _)| *i == k) {
@@ -904,7 +915,7 @@ impl FeatureSource for ParquetSource {
     ) -> Option<Result<Batch>> {
         self.attribute();
         let rows = super::chunk_memory::ReadRows::Whole { check_workspace, workspace_left: None, visit, split: Some(split) };
-        Some(self.visit_rows(None, rows))
+        Some(self.visit_rows(None, rows, None))
     }
 
     fn visit_whole_rows(
@@ -916,7 +927,37 @@ impl FeatureSource for ParquetSource {
             return None;
         }
         self.attribute();
-        Some(self.visit_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, workspace_left: None, visit, split: None }))
+        Some(self.visit_rows(
+            None,
+            super::chunk_memory::ReadRows::Whole { check_workspace, workspace_left: None, visit, split: None },
+            None,
+        ))
+    }
+
+    /// A file or an upload, as [`FeatureSource::visit_whole_rows`] reads it: a column chunk is
+    /// read by itself, so the fields left out are never read or decoded.
+    fn reads_fields_alone(&self) -> bool {
+        self.remote.is_none()
+    }
+
+    /// Reads only the geometry column and the columns of the fields at `keep`. The geometry is
+    /// decoded only to leave out the rows a whole read can't read, as it does, and isn't kept.
+    fn visit_whole_fields_with_workspace(
+        &self,
+        keep: &[usize],
+        check_workspace: &dyn Fn(usize) -> Result<()>,
+        _workspace_left: &dyn Fn() -> usize,
+        visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
+    ) -> Option<Result<Batch>> {
+        if !self.reads_fields_alone() || keep.iter().any(|&k| k >= self.field_cols.len()) {
+            return None;
+        }
+        self.attribute();
+        Some(self.visit_rows(
+            None,
+            super::chunk_memory::ReadRows::Whole { check_workspace, workspace_left: None, visit, split: None },
+            Some(keep),
+        ))
     }
 }
 
@@ -1448,12 +1489,15 @@ impl ParquetSource {
     fn visit_file_chunks(&self, extent: Option<Extent>, bytes: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
         self.attribute();
         let chunks = super::chunk_memory::Chunker::new(bytes, visit)?;
-        self.visit_rows(extent, super::chunk_memory::ReadRows::Chunks(chunks))
+        self.visit_rows(extent, super::chunk_memory::ReadRows::Chunks(chunks), None)
     }
 }
 
 impl ParquetSource {
-    fn visit_rows(&self, extent: Option<Extent>, mut sink: super::chunk_memory::ReadRows<'_>) -> Result<Batch> {
+    /// With `only`, the rows hold just the fields at those places (in [`SourceInfo::fields`]) and
+    /// no geometry, and only their columns and the geometry's are read; the same rows are read and
+    /// left out.
+    fn visit_rows(&self, extent: Option<Extent>, mut sink: super::chunk_memory::ReadRows<'_>, only: Option<&[usize]>) -> Result<Batch> {
         let decoded = std::cell::LazyCell::new(|| self.decoded_limit());
         if self.remote.is_some() {
             return Err(DataError::Unsupported("a whole GeoParquet by its web address read a chunk at a time".into()));
@@ -1467,7 +1511,15 @@ impl ParquetSource {
         use crate::columns::CellBytes;
         use crate::memory::allocation_block as block;
 
-        let width = self.field_cols.len();
+        let all: Vec<usize>;
+        let fields = match only {
+            Some(keep) => keep,
+            None => {
+                all = (0..self.field_cols.len()).collect();
+                &all
+            }
+        };
+        let width = fields.len();
         let counts = sink.reserve_counts(width, [&mut out.unread_dates, &mut out.rounded_dates], 0)?;
         let workspace = sink.workspace_check();
 
@@ -1514,7 +1566,7 @@ impl ParquetSource {
                 // buffers, one temporary value array, and the read batch's levels and values.
                 let pages = [self.geom_col]
                     .into_iter()
-                    .chain(self.field_leaves())
+                    .chain(self.field_leaves_of(fields))
                     .filter_map(|i| md.row_group(g).columns().get(i))
                     .map(|col| {
                         let size = |bytes| usize::try_from(bytes).unwrap_or(usize::MAX);
@@ -1584,7 +1636,8 @@ impl ParquetSource {
                 // The last row's step passed before it was counted as cancelled; Cancel comes before
                 // attributes whose decoding might be refused.
                 crate::progress::check()?;
-                let attrs: Vec<ColumnValues> = self.fields_values(rg.as_ref(), &chosen, &budget)?;
+                let attrs: Vec<ColumnValues> =
+                    fields.iter().map(|&k| self.field_values(rg.as_ref(), k, &chosen, &budget)).collect::<Result<_>>()?;
                 if attrs.iter().any(|a| a.values.len() != found.len()) {
                     return Err(DataError::Format(format!("GeoParquet: row group {g} has columns shorter than its rows")));
                 }
@@ -1603,7 +1656,7 @@ impl ParquetSource {
             }
             let mut attrs = Vec::new();
             attrs.try_reserve_exact(width).map_err(|_| DataError::Format("not enough memory for the Parquet columns".into()))?;
-            for k in 0..width {
+            for &k in fields {
                 attrs.push(self.field_values(rg.as_ref(), k, &take, &budget)?);
             }
             if geoms.len() != wanted || attrs.iter().any(|a| a.values.len() != wanted) {
@@ -1631,7 +1684,8 @@ impl ParquetSource {
                     if !placed.inside {
                         continue;
                     }
-                    Some(placed.geometry)
+                    // A read of some fields keeps none.
+                    only.is_none().then_some(placed.geometry)
                 } else {
                     None
                 };

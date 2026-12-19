@@ -7638,6 +7638,70 @@ fn a_geopackage_reads_some_fields_alone() {
     assert!(materialize_fields(src.as_ref(), &[3]).is_none());
 }
 
+/// A GeoParquet read of some fields reads only their columns besides the geometry, as the
+/// GeoPackage's does: their values for the rows a whole read gives, in its order, leaving out and
+/// counting the same unreadable rows, with no geometry. Places out of order or past the fields are
+/// read whole instead.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_geoparquet_reads_some_fields_alone() {
+    use arrow_array::{BinaryArray, Int64Array, RecordBatch, StringArray};
+    use arrow_schema::{DataType, Field as AField, Schema};
+    let pts = points();
+    // Two rows a whole read can't read: a geometry that isn't WKB, and a point that isn't a number.
+    let wkbs: Vec<Vec<u8>> = pts
+        .iter()
+        .enumerate()
+        .map(|(i, (c, ..))| match i {
+            2 => vec![0],
+            6 => wkb::encode(&Geometry::Point(Coord::new(f64::NAN, 0.0))),
+            _ => wkb::encode(&Geometry::Point(*c)),
+        })
+        .collect();
+    let schema = Arc::new(Schema::new(vec![
+        AField::new("name", DataType::Utf8, false),
+        AField::new("geometry", DataType::Binary, false),
+        AField::new("value", DataType::Int64, false),
+        AField::new("note", DataType::Utf8, true),
+    ]));
+    let cols: Vec<arrow_array::ArrayRef> = vec![
+        Arc::new(StringArray::from(pts.iter().map(|p| p.1.clone()).collect::<Vec<_>>())),
+        Arc::new(BinaryArray::from(wkbs.iter().map(|w| w.as_slice()).collect::<Vec<_>>())),
+        Arc::new(Int64Array::from(pts.iter().map(|p| p.2).collect::<Vec<_>>())),
+        Arc::new(StringArray::from(pts.iter().map(|p| (p.2 % 3 != 0).then(|| format!("n{}", p.2))).collect::<Vec<_>>())),
+    ];
+    let geo = r#"{"version":"1.0.0","primary_column":"geometry","columns":{"geometry":{"encoding":"WKB","geometry_types":["Point"]}}}"#;
+    let props = ::parquet::file::properties::WriterProperties::builder()
+        .set_max_row_group_row_count(Some(50))
+        .set_key_value_metadata(Some(vec![::parquet::file::metadata::KeyValue::new("geo".to_string(), geo.to_string())]))
+        .build();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("grid.parquet");
+    let mut w = ::parquet::arrow::ArrowWriter::try_new(std::fs::File::create(&path).unwrap(), schema.clone(), Some(props)).unwrap();
+    w.write(&RecordBatch::try_new(schema, cols).unwrap()).unwrap();
+    w.close().unwrap();
+
+    let src = open_path(&path, None).unwrap();
+    let (whole, whole_report) = materialize(src.as_ref()).unwrap();
+    assert_eq!(whole_report.skipped, 2);
+    let names: Vec<&str> = src.info().fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["name", "value", "note"]);
+    let (some, report) = materialize_fields(src.as_ref(), &[0, 2]).unwrap().unwrap();
+    let kept: Vec<&str> = some.fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(kept, ["name", "note"]);
+    assert_eq!(report.skipped, 2);
+    assert_eq!(report.messages, whole_report.messages);
+    assert_eq!(some.features.len(), pts.len() - 2);
+    assert_eq!(some.features.len(), whole.features.len());
+    for r in 0..some.features.len() {
+        assert!(some.features.geometry(r).is_none());
+        assert_eq!(some.features.row(r).map(|f| f.id()), whole.features.row(r).map(|f| f.id()));
+        assert_eq!((some.value(r, 0), some.value(r, 1)), (whole.value(r, 0), whole.value(r, 2)));
+    }
+    assert!(materialize_fields(src.as_ref(), &[2, 0]).is_none());
+    assert!(materialize_fields(src.as_ref(), &[3]).is_none());
+}
+
 /// Which error a failed Clip area read gives when the whole read tried after it fails too.
 #[test]
 fn a_failed_area_read_keeps_the_error_that_says_why() {
