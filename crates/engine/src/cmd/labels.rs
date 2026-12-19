@@ -221,6 +221,41 @@ fn place(map: rustgis_map::Map, view_size: (f64, f64), l: &Layer, limit: usize) 
 /// geometry revision.
 type DrawnRows = Option<(std::sync::Weak<rustgis_data::Table>, u64)>;
 
+/// A layer group's state that affects whether and how its vector children draw as obstacles.
+struct DrawnGroup {
+    /// The group's stable map-local identity, so replacement or reordering is not mistaken for it.
+    id: u32,
+    /// Hidden groups do not contribute their children's obstacle footprints.
+    visible: bool,
+    /// Group opacity changes how strongly its children's obstacle footprints are drawn.
+    transparency: f32,
+    /// The group's scale bounds decide whether its children contribute obstacles in this view.
+    scales: (Option<f64>, Option<f64>),
+    /// Direct layer membership decides which obstacle layers inherit the group's drawing state.
+    children: Vec<u32>,
+    /// Parent membership makes every ancestor's drawing state apply to the group's children.
+    parent: Option<u32>,
+}
+
+impl DrawnGroup {
+    fn of(group: &rustgis_map::LayerGroup) -> Self {
+        DrawnGroup {
+            id: group.id,
+            visible: group.visible,
+            transparency: group.transparency,
+            scales: (group.min_scale, group.max_scale),
+            children: group.children.clone(),
+            parent: group.parent,
+        }
+    }
+
+    fn same(&self, other: &DrawnGroup) -> bool {
+        (self.id, self.visible, self.scales, &self.children, self.parent)
+            == (other.id, other.visible, other.scales, &other.children, other.parent)
+            && self.transparency.to_bits() == other.transparency.to_bits()
+    }
+}
+
 /// What a label placement is made for: the map and the view it was prepared for. The conversion is
 /// applied only while they are the same, as drawing them again here would hold the window.
 struct Stamp {
@@ -236,6 +271,8 @@ struct Stamp {
     project_crs: Option<rustgis_data::raster::Crs>,
     /// The time slider, whose window filters the rows of the layers bound to it.
     time: Option<rustgis_map::time::TimeSlider>,
+    /// The groups whose drawing settings decide which vector obstacles the frame contains.
+    groups: Vec<DrawnGroup>,
     layers: Vec<Drawn>,
 }
 
@@ -296,6 +333,54 @@ impl DrawnStyle {
     }
 }
 
+/// The raster a vector layer's value mask resolved and the parts of it that the mask renderer
+/// reads while making obstacle footprints.
+struct DrawnRasterMask {
+    /// The resolved layer's map-local identity distinguishes same-named raster layers.
+    id: u32,
+    /// The live layer identity detects removing and replacing a raster under a reused layer id.
+    instance: u64,
+    /// A wholesale data replacement changes the values used to cut obstacle footprints.
+    replacement: u64,
+    /// The shared raster allocation identifies the exact pixels and georeferencing the mask read.
+    data: Option<std::sync::Weak<rustgis_data::raster::Raster>>,
+    /// Resampling changes which raster values cover pixels along obstacle edges.
+    resampling: rustgis_map::raster::Resampling,
+    /// Rotation changes where the raster mask cuts the layer's obstacle footprints.
+    rotation: f64,
+    /// Values hidden by the raster's own mask have no value in the layer's value mask.
+    mask: rustgis_map::raster::RasterMask,
+}
+
+impl DrawnRasterMask {
+    fn of(map: &rustgis_map::Map, target: &Layer) -> Option<Self> {
+        let name = &target.raster_mask.as_ref()?.raster;
+        let layer = rustgis_render::value_mask_layer(map, target.id, name)?;
+        let raster = layer.raster.as_ref()?;
+        Some(DrawnRasterMask {
+            id: layer.id,
+            instance: layer.instance_id(),
+            replacement: layer.replacement_revision(),
+            data: raster.data.as_ref().map(std::sync::Arc::downgrade),
+            resampling: raster.style.resampling,
+            rotation: raster.style.rotation,
+            mask: raster.style.mask.clone(),
+        })
+    }
+
+    fn same(&self, other: &DrawnRasterMask) -> bool {
+        let data = match (&self.data, &other.data) {
+            (Some(a), Some(b)) => std::sync::Weak::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        (self.id, self.instance, self.replacement, self.resampling, &self.mask)
+            == (other.id, other.instance, other.replacement, other.resampling, &other.mask)
+            && self.rotation.to_bits() == other.rotation.to_bits()
+            && data
+    }
+}
+
 /// A vector layer of the map, as it was when the placement was prepared: one the frame draws, or a
 /// hidden one, which can still guide labels along its lines (by its name).
 struct Drawn {
@@ -313,6 +398,8 @@ struct Drawn {
     visible: bool,
     scales: (Option<f64>, Option<f64>),
     style: DrawnStyle,
+    /// The raster its value mask resolved, because its pixels and mask style cut obstacle footprints.
+    raster_mask: Option<DrawnRasterMask>,
     labels: Labeling,
     definition_query: Option<String>,
     /// `None` for the layer converted when it is read in place: its features are those of its
@@ -357,6 +444,7 @@ impl Stamp {
                     visible: l.visible,
                     scales: (l.min_scale, l.max_scale),
                     style: DrawnStyle::of(l),
+                    raster_mask: DrawnRasterMask::of(map, l),
                     labels: l.labels.clone(),
                     definition_query: l.definition_query.clone(),
                     rows: (!in_place).then(|| (l.dataset.features.allocation_key(), l.geometry_rev)),
@@ -373,6 +461,7 @@ impl Stamp {
             lock: lock_fingerprint(map.label_lock.as_deref()),
             project_crs: s.project.coordinate_system,
             time: map.time.clone(),
+            groups: map.groups.iter().map(DrawnGroup::of).collect(),
             layers,
         }
     }
@@ -391,6 +480,11 @@ impl Stamp {
                 _ => false,
             }
         };
+        let raster_mask = |a: &Option<DrawnRasterMask>, b: &Option<DrawnRasterMask>| match (a, b) {
+            (Some(a), Some(b)) => a.same(b),
+            (None, None) => true,
+            _ => false,
+        };
         self.opened == now.opened
             && self.map == now.map
             && self.view == now.view
@@ -399,12 +493,15 @@ impl Stamp {
             && self.lock == now.lock
             && self.project_crs == now.project_crs
             && self.time == now.time
+            && self.groups.len() == now.groups.len()
+            && self.groups.iter().zip(&now.groups).all(|(a, b)| a.same(b))
             && self.layers.len() == now.layers.len()
             && self.layers.iter().zip(&now.layers).all(|(a, b)| {
                 (a.id, a.instance, a.visible, a.scales) == (b.id, b.instance, b.visible, b.scales)
                     && (&a.name, a.reference_scale, &a.time) == (&b.name, b.reference_scale, &b.time)
                     && a.transparency.to_bits() == b.transparency.to_bits()
                     && a.style == b.style
+                    && raster_mask(&a.raster_mask, &b.raster_mask)
                     && a.labels == b.labels
                     && a.definition_query == b.definition_query
                     && rows(&a.rows, &b.rows)

@@ -10914,7 +10914,9 @@ pub fn in_place_address(layer: &rustgis_map::Layer) -> Option<std::borrow::Cow<'
     })
 }
 
-fn value_mask_layer<'a>(map: &'a Map, target: u32, name: &str) -> Option<&'a rustgis_map::Layer> {
+/// The raster layer a value mask named `name` reads for layer `target`: another raster layer of
+/// that name, matched without regard to case.
+pub fn value_mask_layer<'a>(map: &'a Map, target: u32, name: &str) -> Option<&'a rustgis_map::Layer> {
     map.layers.iter().find(|l| l.id != target && l.is_raster() && l.name.eq_ignore_ascii_case(name))
 }
 
