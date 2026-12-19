@@ -747,6 +747,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("update", json!({"input": "Countries", "update": "Lakes"})),
         ("split", json!({"input": "Rivers", "split": "Countries"})),
         ("simplify", json!({"input": "Countries", "tolerance": 1})),
+        ("simplify", json!({"input": "Countries", "tolerance": 1, "preserveTopology": true})),
         ("countPoints", json!({"polygons": "Countries", "points": "Cities"})),
         // Case fields alone: no statistic, so only the group loop looks at Cancel.
         ("summaryStatistics", json!({"input": "Cities", "case": "featurecla"})),

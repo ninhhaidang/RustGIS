@@ -619,8 +619,20 @@ gp.run={"tool":"vectorToPmtiles","params":{"input":"Roads","minZoom":0,"maxZoom"
 **Simplify** uses Douglas–Peucker with a tolerance in kilometres. Each polygon ring keeps at
 least three different, non-collinear corners (plus the closing vertex), so a tolerance larger
 than a polygon produces a small ring instead of restoring its original vertices. Holes and
-multipart rings are retained. This is not a topology-preserving simplifier: check the result
-where holes or neighboring polygons must stay aligned. A polygon feature that was valid and is
+multipart rings are retained. Without **Preserve Topology** (`preserveTopology`), this is not a
+topology-preserving simplifier: check the result where holes or neighboring polygons must stay
+aligned. With it, a polygon's vertex is put back where its simplified edge would cross another of
+its rings or of a feature whose extent touches its own, or come to cover one of their vertices (the
+vertex farthest from the edge, again until none does, as JTS's TopologyPreservingSimplifier does),
+and a vertex at exactly the same place as one of another ring, as along a border two features
+share, is kept; the run says how many vertices it kept. A shared border keeps its vertices rather
+than being simplified once for both, and the vertices kept are the input's own (but for latitudes
+past a pole, taken as the pole). Borders whose vertices are only near each other aren't shared:
+they keep vertices where they would cross. Where parts or features already cross or overlap
+before simplifying, the vertices around that are kept and they still cross. The work grows with
+the square of a ring's kept vertices: in a script, the Assistant or the web app, a layer that needs
+more than those take is refused, and the desktop app shows its progress and can cancel it. Lines
+are simplified as without it. A polygon feature that was valid and is
 invalid after simplifying (a part now covering another, say) is counted in the run's messages
 under `changed.invalid-geometry`, with the kinds of problem as Check Geometry names them; Repair
 Geometry can make it valid (its default Shells Minus Holes rule joins overlapping parts, while

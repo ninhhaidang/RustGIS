@@ -691,6 +691,14 @@ pub static TOOLS: &[ToolSpec] = &[
                 default: "25",
                 help: "How far a vertex may move, on the ground, or flat for a layer in a projected system.",
             },
+            P {
+                name: "preserveTopology",
+                label: "Preserve Topology",
+                kind: K::Bool,
+                required: false,
+                default: "false",
+                help: "Polygons: put back a vertex where a simplified edge would cross another ring of the feature or of a neighbouring feature, or come to cover one of their vertices, and keep a vertex at the same place as one of another ring.",
+            },
             P { name: "output", label: "Output Name", kind: K::Text, required: false, default: "", help: "" },
         ],
         run: simplify,
@@ -6724,7 +6732,7 @@ fn simplify_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<Too
             Ok(largest_geometry_bytes(ds, &input_rows)?.saturating_mul(8))
         }
     })?;
-    let simplified = crate::parallel::try_map_on(
+    let mut simplified = crate::parallel::try_map_on(
         &input_rows,
         threads,
         || (),
@@ -6737,6 +6745,8 @@ fn simplify_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<Too
             Ok::<_, String>(made)
         },
     )?;
+    let preserve = p.get("preserveTopology").and_then(Json::as_bool).unwrap_or(false);
+    let apart = if preserve { keep_features_apart(ds, &input_rows, &mut simplified)? } else { Apart::default() };
     for (r, made) in input_rows.into_iter().zip(simplified) {
         let Some(f) = ds.features.row(r) else { continue };
         // A feature without geometry has nothing to simplify: left out, and counted.
@@ -6765,6 +6775,21 @@ fn simplify_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<Too
             messages.push(note.text);
         }
     }
+    if apart.put_back > 0 {
+        messages.push(format!(
+            "Simplify: {} vertex(es) kept where an edge would cross or cover another ring, or at a place two rings share ({} feature(s))",
+            apart.put_back, apart.features
+        ));
+    }
+    if apart.unmatched > 0 {
+        messages.push(format!(
+            "Simplify: {} polygon feature(s) left as they were: Preserve Topology couldn't match their simplified rings to their own vertices",
+            apart.unmatched
+        ));
+    }
+    if preserve && ds.geometry_type != GeometryType::Polygon {
+        messages.push("Simplify: Preserve Topology applies to polygons; this layer's features are simplified as without it".to_string());
+    }
     if without > 0 {
         losses.push(rustgis_data::loss::LossMessage {
             code: rustgis_data::loss::LossCode::DroppedFeature,
@@ -6772,6 +6797,194 @@ fn simplify_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<Too
         });
     }
     Ok(ToolResult { losses, output: Output::Layer(out), messages })
+}
+
+/// What Preserve Topology did ([`keep_features_apart`]).
+#[derive(Default)]
+struct Apart {
+    /// Vertices put back, shared ones included.
+    put_back: usize,
+    /// Features that got some back.
+    features: usize,
+    /// Features left as they were: their simplified rings not matched to their own vertices.
+    unmatched: usize,
+}
+
+/// The work units (vertices and boxes looked at) Preserve Topology takes in a run that can't be
+/// stopped ([`crate::control::uncapped`]): a second or two.
+const APART_WORK: usize = 1 << 28;
+
+/// Simplify's Preserve Topology (#4522): each polygon feature's vertices are kept where they are at
+/// the same place as another ring's, and put back where a simplified edge would cross another of
+/// its rings or of a feature whose box touches its own, or sweep over one of their vertices
+/// ([`crate::apart`]). Run after Douglas–Peucker on the calling thread, feature by feature until
+/// none changes: a vertex put back in one can call for one in a neighbour. Each polygon feature's
+/// output is then its own input vertices that are kept, so a border two features share has the
+/// same coordinates on both. Holds each polygon feature's vertices in the analysis plane (about 25
+/// bytes a vertex), one entry per distinct place while shared ones are found (about 40 bytes), and
+/// two indices (16 bytes) for each two features whose boxes touch. A run that can't be stopped is
+/// refused past [`APART_WORK`].
+fn keep_features_apart(ds: &Dataset, rows: &[usize], made: &mut [Option<(usize, (Geometry, SimplifyNotes))>]) -> Result<Apart, String> {
+    use crate::apart::{Budget, Halt, Shape, keep_apart, keep_shared, touch};
+    let cap = crate::parallel::work_cap(APART_WORK, 1);
+    let mut budget = Budget::new(cap);
+    let halted = |h: Halt| -> String {
+        match h {
+            Halt::Work => format!(
+                "Simplify: keeping parts and features apart is more work than a run that can't be cancelled takes ({cap} steps); turn Preserve Topology off, or simplify fewer features at a time{}",
+                crate::parallel::UNCAPPED_HINT
+            ),
+            Halt::Cancelled => crate::control::Cancelled.into(),
+            Halt::Memory => {
+                "Simplify: not enough memory to keep parts and features apart; turn Preserve Topology off, or simplify fewer features at a time"
+                    .to_string()
+            }
+        }
+    };
+    let mut apart = Apart::default();
+    let mut shapes: Vec<Option<Shape>> = Vec::new();
+    shapes.try_reserve_exact(rows.len()).map_err(|_| halted(Halt::Memory))?;
+    let mut unmatched = vec![false; rows.len()];
+    for (n, (&r, m)) in rows.iter().zip(made.iter()).enumerate() {
+        if n % 1024 == 0 {
+            crate::control::check()?;
+        }
+        let shape = match (ds.features.geometry(r), m) {
+            (Some(g @ Geometry::Polygon(_)), Some((_, (s @ Geometry::Polygon(_), said)))) => {
+                let Some(before) = to_multipolygon(g) else {
+                    shapes.push(None);
+                    continue;
+                };
+                // Left exactly as it was (a coordinate the plane can't hold): all its vertices kept.
+                let matched = if said.broken > 0 {
+                    Some(Shape::whole(&before).map_err(halted)?)
+                } else {
+                    match to_multipolygon(s) {
+                        Some(a) => Shape::new(&before, &a).map_err(halted)?,
+                        None => None,
+                    }
+                };
+                // Not matched to its own vertices: left as it was, and in the way of its neighbours.
+                unmatched[n] = matched.is_none();
+                let shape = match matched {
+                    Some(shape) => shape,
+                    None => Shape::whole(&before).map_err(halted)?,
+                };
+                budget.spend(shape.vertices()).map_err(halted)?;
+                Some(shape)
+            }
+            _ => None,
+        };
+        shapes.push(shape);
+    }
+    // The features whose boxes touch, found along x.
+    let mut order: Vec<usize> = (0..shapes.len()).filter(|&i| shapes[i].is_some()).collect();
+    let bbox = |i: usize| shapes[i].as_ref().map_or([0.0; 4], |s| s.bbox);
+    order.sort_unstable_by(|&a, &b| bbox(a)[0].total_cmp(&bbox(b)[0]));
+    let mut near: Vec<Vec<usize>> = vec![Vec::new(); shapes.len()];
+    for (x, &i) in order.iter().enumerate() {
+        for &j in &order[x + 1..] {
+            budget.spend(1).map_err(halted)?;
+            if bbox(j)[0] > bbox(i)[2] {
+                break;
+            }
+            if touch(bbox(i), bbox(j)) {
+                for (a, b) in [(i, j), (j, i)] {
+                    near[a].try_reserve(1).map_err(|_| halted(Halt::Memory))?;
+                    near[a].push(b);
+                }
+            }
+        }
+    }
+    let mut added = keep_shared(&mut shapes, &mut budget).map_err(halted)?;
+    // Each feature is looked at again only once a neighbour got a vertex back.
+    let mut dirty = vec![true; shapes.len()];
+    // Its progress: the features looked at in the first pass, which looks at them all.
+    crate::control::begin(shapes.len());
+    let mut first = true;
+    loop {
+        let mut changed = false;
+        for i in 0..shapes.len() {
+            if first {
+                crate::control::reached(i);
+            }
+            if !std::mem::replace(&mut dirty[i], false) {
+                continue;
+            }
+            let Some(mut shape) = shapes[i].take() else { continue };
+            let others: Vec<&Shape> = near[i].iter().filter_map(|&j| shapes[j].as_ref()).collect();
+            let put = keep_apart(&mut shape, &others, &mut budget);
+            shapes[i] = Some(shape);
+            let put = put.map_err(halted)?;
+            if put > 0 {
+                added[i] += put;
+                changed = true;
+                near[i].iter().for_each(|&j| dirty[j] = true);
+            }
+        }
+        if first {
+            crate::control::finish();
+            first = false;
+        }
+        if !changed {
+            break;
+        }
+    }
+    for (n, (&r, m)) in rows.iter().zip(made.iter_mut()).enumerate() {
+        if n % 1024 == 0 {
+            crate::control::check()?;
+        }
+        let (Some(g), Some((_, (geometry, said)))) = (ds.features.geometry(r), m.as_mut()) else { continue };
+        let Some(shape) = shapes[n].as_ref() else { continue };
+        // A latitude past a pole was taken as the pole: the vertices kept as simplified, through the
+        // plane, not the input's own.
+        let kept = if unmatched[n] {
+            None
+        } else if said.past_pole > 0 {
+            if added[n] == 0 {
+                continue;
+            }
+            from_multipolygon(&shape.kept_plane())
+        } else {
+            kept_vertices(g, shape)
+        };
+        let Some(kept) = kept else {
+            apart.unmatched += 1;
+            *geometry = g.clone();
+            said.recount_invalid(g, geometry);
+            continue;
+        };
+        *geometry = kept;
+        if added[n] > 0 {
+            apart.put_back += added[n];
+            apart.features += 1;
+            said.recount_invalid(g, geometry);
+        }
+    }
+    Ok(apart)
+}
+
+/// `g`'s own vertices that `shape` keeps ([`crate::apart::Shape::masks`]); `None` when its rings
+/// aren't `shape`'s.
+fn kept_vertices(g: &Geometry, shape: &crate::apart::Shape) -> Option<Geometry> {
+    let Geometry::Polygon(parts) = g else { return None };
+    let mut masks = shape.masks();
+    let mut out = Vec::with_capacity(parts.len());
+    // A part with no ring isn't in the plane's polygon ([`to_multipolygon`]).
+    for part in parts.iter().filter(|p| !p.is_empty()) {
+        let mut rings = Vec::with_capacity(part.len());
+        for ring in part {
+            let mask = masks.next()?;
+            // A ring left open (or opening on a missing coordinate) is closed in the plane: its
+            // closing vertex is the plane's own.
+            if mask.len() != ring.len() && mask.len() != ring.len() + 1 {
+                return None;
+            }
+            rings.push(ring.iter().zip(mask).filter(|(_, k)| **k).map(|(c, _)| *c).collect());
+        }
+        out.push(rings);
+    }
+    masks.next().is_none().then_some(Geometry::Polygon(out))
 }
 
 /// A Select by Location selector: its shape and extent in the analysis plane, and the poles it
@@ -13245,6 +13458,74 @@ mod tests {
         let m = Map(HashMap::from([("d".to_string(), ds)]));
         let res = crate::run("simplify", &m, &serde_json::json!({"input": "d", "tolerance": 1.0})).unwrap();
         assert!(res.messages.iter().all(|m| !m.contains("beyond 85.05°")), "{:?}", res.messages);
+    }
+
+    /// #4522: with Preserve Topology, a square's notch vertex stays where taking it away would have
+    /// the square cover the triangle in the notch, as two features and as one MultiPolygon; a
+    /// border two features share keeps its vertices; features far apart, and a line layer, are
+    /// simplified as without it.
+    #[test]
+    fn simplify_preserving_topology_keeps_parts_and_features_apart() {
+        let m = |pts: &[(f64, f64)]| pts.iter().map(|&(x, y)| Coord::new(-45.0 + x / 111_320.0, y / 111_320.0)).collect::<Vec<_>>();
+        let square = m(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (5.0, 6.0), (0.0, 10.0), (0.0, 0.0)]);
+        let triangle = m(&[(4.0, 7.5), (6.0, 7.5), (5.0, 9.5), (4.0, 7.5)]);
+        let run = |geometries: Vec<Geometry>, preserve: bool| {
+            let mut ds = Dataset::new("n", GeometryType::Polygon, vec![]);
+            geometries.into_iter().for_each(|g| ds.push(Some(g), vec![]));
+            let map = Map(HashMap::from([("n".to_string(), ds)]));
+            let r =
+                crate::run("simplify", &map, &serde_json::json!({"input": "n", "tolerance": 0.005, "preserveTopology": preserve})).unwrap();
+            let Output::Layer(out) = r.output else { panic!("expected a layer") };
+            ((0..out.features.len()).filter_map(|i| out.features.geometry(i).cloned()).collect::<Vec<_>>(), r.messages, r.losses)
+        };
+        let two = vec![Geometry::Polygon(vec![vec![square.clone()]]), Geometry::Polygon(vec![vec![triangle.clone()]])];
+        let (plain, said, _) = run(two.clone(), false);
+        assert_eq!(said, ["Simplify: 10 → 9 vertices"]);
+        assert_eq!(plain[0].coord_count(), 5);
+        let (kept, said, _) = run(two, true);
+        let kept_one =
+            "Simplify: 1 vertex(es) kept where an edge would cross or cover another ring, or at a place two rings share (1 feature(s))";
+        assert_eq!(said, ["Simplify: 10 → 10 vertices", kept_one]);
+        // The input's own vertices, to the bit.
+        assert_eq!(kept[0], Geometry::Polygon(vec![vec![square.clone()]]));
+        // One MultiPolygon: no part covers another, and nothing is said to be invalid.
+        let one = vec![Geometry::Polygon(vec![vec![square.clone()], vec![triangle.clone()]])];
+        let (_, _, losses) = run(one.clone(), false);
+        assert!(losses.iter().any(|l| l.code == rustgis_data::loss::LossCode::ChangedInvalidGeometry), "{losses:?}");
+        let (kept, said, losses) = run(one, true);
+        assert!(losses.is_empty(), "{losses:?}");
+        assert!(crate::validity::check(kept.first(), crate::validity::MAX_WORK).problems.is_empty(), "{kept:?}");
+        assert_eq!(said, ["Simplify: 10 → 10 vertices", kept_one]);
+        // A border two features share, bent by less than the tolerance: kept on both sides.
+        let left = m(&[(0.0, 0.0), (10.0, 0.0), (10.5, 5.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)]);
+        let right = m(&[(10.0, 0.0), (20.0, 0.0), (20.0, 10.0), (10.0, 10.0), (10.5, 5.0), (10.0, 0.0)]);
+        let (kept, said, _) = run(vec![Geometry::Polygon(vec![vec![left]]), Geometry::Polygon(vec![vec![right]])], true);
+        assert_eq!(kept.iter().map(Geometry::coord_count).collect::<Vec<_>>(), [6, 6]);
+        assert_eq!(
+            said,
+            [
+                "Simplify: 12 → 12 vertices",
+                "Simplify: 2 vertex(es) kept where an edge would cross or cover another ring, or at a place two rings share (2 feature(s))"
+            ]
+        );
+        // Apart, nothing to keep: as without it.
+        let far = vec![
+            Geometry::Polygon(vec![vec![square.clone()]]),
+            Geometry::Polygon(vec![vec![m(&[(40.0, 0.0), (42.0, 0.0), (41.0, 2.0), (40.0, 0.0)])]]),
+        ];
+        let (with, said, _) = run(far.clone(), true);
+        assert_eq!(said, ["Simplify: 10 → 9 vertices"]);
+        let counts = |g: &[Geometry]| g.iter().map(Geometry::coord_count).collect::<Vec<_>>();
+        assert_eq!(counts(&with), counts(&run(far, false).0));
+        // A line layer: said, and simplified as without it.
+        let mut lines = Dataset::new("l", GeometryType::Polyline, vec![]);
+        lines.push(Some(Geometry::Line(vec![square.clone()])), vec![]);
+        let map = Map(HashMap::from([("l".to_string(), lines)]));
+        let r = crate::run("simplify", &map, &serde_json::json!({"input": "l", "tolerance": 0.005, "preserveTopology": true})).unwrap();
+        assert_eq!(
+            r.messages.last().map(String::as_str),
+            Some("Simplify: Preserve Topology applies to polygons; this layer's features are simplified as without it")
+        );
     }
 
     /// [`simplify_geometry`] gives what Simplify says with the geometry, for callers outside the
