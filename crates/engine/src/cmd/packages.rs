@@ -849,7 +849,8 @@ pub(crate) fn say_unremoved(s: &mut Session, (named, total): &(Vec<PathBuf>, usi
 }
 
 /// `info.fileLayers` of a package: unpacks it (or finds its folder) and lists its datasets, a
-/// file holding several layers by each of them (`p30/chile.gdb/roads`).
+/// file holding several layers, and a geodatabase holding one, by each of them
+/// (`p30/chile.gdb/roads`).
 pub(crate) fn list(s: &mut Session, p: &Value) -> CmdResult {
     let path = super::layer::s_req(p, "path")?;
     let packages = folder(s, path)?;
@@ -883,7 +884,10 @@ pub(crate) fn list(s: &mut Session, p: &Value) -> CmdResult {
             .and_then(|v| v.get("layers").and_then(Value::as_array))
             .map(|names| names.iter().filter_map(Value::as_str).map(str::to_string).collect())
             .unwrap_or_default();
-        if own.len() > 1 {
+        // A geodatabase of one entry (a feature class, a table or a raster) is listed by that entry
+        // as well (#4687): picked, it is added as that layer, which isn't sized as the whole
+        // geodatabase is.
+        if own.len() > 1 || (own.len() == 1 && rustgis_data::filegdb::is_geodatabase(&unpacked.folder.join(item))) {
             layers.extend(own.iter().map(|layer| format!("{name}/{layer}")));
             let own_rasters = listing.as_ref().ok().and_then(|v| v.get("rasters").and_then(Value::as_array)).into_iter().flatten();
             rasters.extend(own_rasters.filter_map(Value::as_str).map(|r| format!("{name}/{r}")));
@@ -1292,6 +1296,45 @@ mod tests {
         let one = add(&mut s, &json!({"path": path.display().to_string(), "layer": "p30/data.gdb/roads"})).unwrap_err();
         assert!(!one.contains("dataset(s) take"), "{one}");
         PLANNED.with(|planned| planned.set(None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A geodatabase of one feature class is listed by that class, and added by it, that layer alone,
+    /// isn't sized as the whole geodatabase is (#4687); added with no `"layer"`, it still is.
+    #[test]
+    fn a_package_of_a_one_class_geodatabase_lists_the_class() {
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderMethod};
+        let dir = std::env::temp_dir().join(format!("rustgis-package-one-class-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let zipped = include_bytes!("../../testdata/reading-losses/xy.gdb.zip");
+        let mut w = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+        w.set_content_methods(vec![EncoderMethod::LZMA.into()]);
+        let info = "<pkinfo><name>G</name><version>3.1</version><type>Map Package</type></pkinfo>";
+        w.push_archive_entry(ArchiveEntry::new_file("esriinfo/item.pkinfo"), Some(std::io::Cursor::new(info.as_bytes().to_vec()))).unwrap();
+        for (name, bytes) in rustgis_data::zip::read(zipped).unwrap() {
+            w.push_archive_entry(ArchiveEntry::new_file(&format!("p30/xy.gdb/{name}")), Some(std::io::Cursor::new(bytes))).unwrap();
+        }
+        let path = dir.join("G.mpkx");
+        std::fs::write(&path, w.finish().unwrap().into_inner()).unwrap();
+        let mut s = Session::new(crate::Project::default());
+        s.set_packages_folder(Some(dir.join("Packages")));
+        let listed = list(&mut s, &json!({"path": path.display().to_string()})).unwrap();
+        let layers: Vec<&str> = listed["layers"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(layers.len(), 1, "{listed}");
+        assert!(layers[0].starts_with("p30/xy.gdb/") && layers[0].len() > "p30/xy.gdb/".len(), "{listed}");
+        PLANNED.with(|planned| planned.set(Some(Some(16))));
+        let whole = add(&mut s, &json!({"path": path.display().to_string()})).unwrap_err();
+        assert!(whole.contains("its 1 dataset(s) take") && whole.contains("\"layer\""), "{whole}");
+        let one = add(&mut s, &json!({"path": path.display().to_string(), "layer": layers[0]}));
+        PLANNED.with(|planned| planned.set(None));
+        let one = one.unwrap();
+        let class = rustgis_data::filegdb::list(&s.packages_folder().unwrap().join("G/p30/xy.gdb")).unwrap();
+        let class = &class.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(class.len(), 1, "{class:?}");
+        assert_eq!(layers[0], format!("p30/xy.gdb/{}", class[0]));
+        assert_eq!(s.map().layers.len(), 1, "{one}");
+        assert!(s.map().layers[0].name.contains(class[0]), "{} {class:?}", s.map().layers[0].name);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

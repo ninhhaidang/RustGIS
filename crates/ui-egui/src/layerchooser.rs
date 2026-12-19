@@ -250,6 +250,29 @@ fn add_chosen(app: &mut RustGisApp, path: &str, layers: &[String], linked: Optio
     app.map.invalidate();
 }
 
+/// The Add Data request for a file whose listing (`listed`) gave one layer, or failed: the whole
+/// file, but a package's one entry of a geodatabase in it by that entry ([`one_class`], #4687),
+/// as the whole geodatabase would be sized, and refused if over the memory budget.
+fn one_layer_request(path: &str, listed: Result<Value, String>) -> Value {
+    match listed.ok().and_then(|v| one_class(path, &v)) {
+        Some(layer) => json!({"path": path, "layer": layer}),
+        None => json!({"path": path}),
+    }
+}
+
+/// The one layer a package's listing gives when its name is under a geodatabase in it
+/// (`p30/a.gdb/roads`: a feature class, a table or a raster), which Add Data takes as `"layer"`.
+fn one_class(path: &str, listing: &Value) -> Option<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if is_package(path) && listing["count"].as_u64() == Some(1) {
+        let layer = listing["layers"][0].as_str()?;
+        let lower = layer.to_ascii_lowercase();
+        return lower.find(".gdb/").is_some_and(|at| at + 5 < layer.len()).then(|| layer.to_string());
+    }
+    let _ = (path, listing);
+    None
+}
+
 /// Whether a listing found several layers in the file.
 fn several(listing: &Value) -> bool {
     listing["count"].as_u64().is_some_and(|n| n > 1)
@@ -326,11 +349,11 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 c.listing = None;
             }
             // One layer, or a listing error: layer.addData adds it, or says what is wrong.
-            Some(_) => {
+            Some(listed) => {
                 let path = c.path.clone();
                 app.ui.choosing.remove(0);
                 // A failure is told by the command.
-                let _ = add(app, json!({"path": path}));
+                let _ = add(app, one_layer_request(&path, listed));
                 app.map.invalidate();
                 return;
             }
@@ -490,6 +513,24 @@ fn link_choice(ui: &mut egui::Ui, link: &mut Link, t: &Tokens) {
 mod tests {
     use super::*;
     use rustgis_engine::{Project, Session};
+
+    /// A package's one listed layer under a geodatabase is added by it (#4687); one that is a
+    /// dataset, a file, a listing of several, or a failed listing isn't.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_packages_one_feature_class_is_added_by_it() {
+        let one = |layer: &str| json!({"count": 1, "layers": [layer]});
+        assert_eq!(one_class("G.mpkx", &one("p30/a.gdb/roads")).as_deref(), Some("p30/a.gdb/roads"));
+        assert_eq!(one_class("G.MPKX", &one("p30/A.GDB/roads")).as_deref(), Some("p30/A.GDB/roads"));
+        assert_eq!(one_class("G.mpkx", &one("p30/a.gdb")), None);
+        assert_eq!(one_class("G.mpkx", &one("p30/towns.geojson")), None);
+        assert_eq!(one_class("G.mpkx", &json!({"count": 2, "layers": ["p30/a.gdb/roads", "p30/a.gdb/rivers"]})), None);
+        assert_eq!(one_class("data.gdb", &one("roads")), None);
+        // The request the chooser sends for its one layer.
+        assert_eq!(one_layer_request("G.mpkx", Ok(one("p30/a.gdb/roads"))), json!({"path": "G.mpkx", "layer": "p30/a.gdb/roads"}));
+        assert_eq!(one_layer_request("G.mpkx", Ok(one("p30/towns.geojson"))), json!({"path": "G.mpkx"}));
+        assert_eq!(one_layer_request("G.mpkx", Err("unreadable".into())), json!({"path": "G.mpkx"}));
+    }
 
     /// A `.sde` file dropped or added opens the geodatabase form filled from it, and adds no layer.
     #[test]
