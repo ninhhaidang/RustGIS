@@ -888,6 +888,24 @@ when fewer than two points are left, the error says how many were left out. The
 **Geostatistical Wizard** is a separate IDW workflow, with its coordinate system from Environments
 (below): it uses 12 nearest neighbours by default (`neighbors`), rather than every point.
 
+**Ordinary Kriging** fits its variogram to the points when `nugget`, `sill` or `range` is left
+empty (`fit`, on by default): it takes the empirical semivariogram over `lags` lags (12 by
+default) of `lagSize` (by default the mean distance to the nearest point were the points spread
+evenly over the extent, at most what has the lags reach half its diagonal), and fits the chosen
+`model` to it by weighted least squares with Cressie's weights, holding any value given (a sill
+given below the nugget given is refused). When finding the pairs would take more than 50 million
+look-ups, it takes 1 point in n, and says so; it also says when the range fitted is the longest it
+searches, which values with a trend give (not for a range given). With `fit: false`, or when too
+few lags hold pairs, the values don't vary, or no model fits the values given, a value left empty
+takes the fixed rule it always had: nugget 0, the sample variance for the sill (1 when the values
+don't vary), a third of the extent's diagonal for the range. Every run says the model and its numbers, and how they were found.
+`crossValidation: true` predicts each point from the others with the same model and neighbours,
+adds the table `<output>_cv` (the point's number, its x and y in the raster's system, the measured
+and predicted values, the error, the standard error and the standardized error), and says the
+mean error, RMS, mean and RMS standardized error and average standard error. The points are the
+ones kriging takes: points at one place are one, with their values averaged. It counts as
+kriging's work, and a run too large for it is refused before the rasters are made.
+
 IDW Interpolation and Ordinary Kriging make their raster in the projected coordinate system given
 as `crs` (such as `EPSG:32616` for UTM zone 16N, or a State Plane code), and then take the
 extent, pixel size and Kriging's `range` in its units, usually metres or feet. Without `crs`

@@ -140,6 +140,347 @@ pub fn auto_variogram(points: &[(Coord, f64)], extent: &Extent, model: Variogram
     VariogramParams { model, nugget: 0.0, sill, range }
 }
 
+/// How many lags [`default_lag_size`] spreads the empirical semivariogram over.
+pub const DEFAULT_LAGS: usize = 12;
+
+/// The most lags [`empirical_semivariogram`] takes.
+pub const MAX_LAGS: usize = 100;
+
+/// The most point pairs [`empirical_semivariogram`] looks at; past it, it takes every `n`-th point.
+pub const MAX_PAIR_WORK: usize = 50_000_000;
+
+/// The lag for [`empirical_semivariogram`] when none is given: the mean distance to the nearest
+/// point were `n` points spread evenly over `extent` (half the square root of the area per point),
+/// at most what has `lags` lags reach half the extent's diagonal, past which few pairs are left to
+/// average. `kx` scales east-west distances (the cosine of the latitude for
+/// longitude/latitude, 1 in a projected system).
+pub fn default_lag_size(extent: &Extent, n: usize, kx: f64, lags: usize) -> f64 {
+    let (w, h) = (extent.width() * kx, extent.height());
+    let reach = 0.5 * w.hypot(h) / lags.max(1) as f64;
+    let even = 0.5 * (w * h / n.max(1) as f64).sqrt();
+    if even.is_finite() && even > 0.0 && even < reach { even } else { reach }
+}
+
+/// One lag of the empirical semivariogram: the point pairs whose distance falls in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lag {
+    /// The mean distance of its pairs.
+    pub distance: f64,
+    /// Half the mean squared difference of their values (Matheron's estimator).
+    pub semivariance: f64,
+    /// How many pairs it holds.
+    pub pairs: usize,
+}
+
+/// What [`empirical_semivariogram`] found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Empirical {
+    /// The lags holding at least one pair, nearest first.
+    pub lags: Vec<Lag>,
+    /// It took every `every`-th point (1: all of them), so as not to look at more than
+    /// [`MAX_PAIR_WORK`] pairs.
+    pub every: usize,
+}
+
+/// The empirical semivariogram of `points` over `lags` lags of `lag_size`, in the points' units
+/// (east-west distances scaled by the cosine of the latitude when `geographic`). Pairs are found
+/// through cells as wide as the lags reach, each point looking in its own and the eight around it;
+/// with more than [`MAX_PAIR_WORK`] points to look at that way, every `n`-th point is taken
+/// instead, which [`Empirical::every`] says. Looks at Cancel every 4,096 points.
+pub fn empirical_semivariogram(points: &[(Coord, f64)], lag_size: f64, lags: usize, geographic: bool) -> Result<Empirical, String> {
+    if !(lag_size.is_finite() && lag_size > 0.0) || lags == 0 {
+        return Err("the lag size must be more than zero, with at least one lag".into());
+    }
+    let reach = lag_size * lags as f64;
+    // East-west degrees shrink with latitude: the cells are as wide as the reach where they shrink
+    // the most.
+    let kx_min =
+        if geographic { points.iter().map(|(c, _)| c.y.abs().min(90.0).to_radians().cos()).fold(1.0_f64, f64::min).max(1e-6) } else { 1.0 };
+    let (cell_x, cell_y) = (reach / kx_min, reach);
+    let cell = |c: Coord| ((c.x / cell_x).floor() as i64, (c.y / cell_y).floor() as i64);
+    // The cells filed hold one record a point taken: as many points as the scratch allowed holds.
+    let per_point = std::mem::size_of::<((i64, i64), usize)>();
+    let mut every = points.len().saturating_mul(per_point).div_ceil(crate::parallel::scratch_budget().max(1)).max(1);
+    loop {
+        let mut cells: Vec<((i64, i64), usize)> = Vec::new();
+        cells
+            .try_reserve_exact(points.len().div_ceil(every))
+            .map_err(|_| "not enough memory to file the points for the semivariogram".to_string())?;
+        cells.extend((0..points.len()).step_by(every).map(|i| (cell(points[i].0), i)));
+        cells.sort_unstable();
+        let (mut sum_d, mut sum_sq, mut count) = (vec![0.0; lags], vec![0.0; lags], vec![0_usize; lags]);
+        let mut work = 0_usize;
+        let mut over = None;
+        for (at, &((cx, cy), i)) in cells.iter().enumerate() {
+            if at % 4096 == 0 {
+                crate::control::check()?;
+            }
+            let (pi, vi) = points[i];
+            // The cells of one column next to each other are one run of the sorted cells.
+            for column in cx.saturating_sub(1)..=cx.saturating_add(1) {
+                let from = cells.partition_point(|&(c, _)| c < (column, cy.saturating_sub(1)));
+                let to = cells.partition_point(|&(c, _)| c <= (column, cy.saturating_add(1)));
+                for &(_, j) in &cells[from..to] {
+                    work += 1;
+                    if j <= i {
+                        continue;
+                    }
+                    let (pj, vj) = points[j];
+                    let kx = if geographic { (0.5 * (pi.y + pj.y)).to_radians().cos().abs().max(kx_min) } else { 1.0 };
+                    let d = ((pj.x - pi.x) * kx).hypot(pj.y - pi.y);
+                    if d > 0.0 && d < reach {
+                        let bin = ((d / lag_size) as usize).min(lags - 1);
+                        sum_d[bin] += d;
+                        sum_sq[bin] += (vi - vj) * (vi - vj);
+                        count[bin] += 1;
+                    }
+                }
+            }
+            if work > MAX_PAIR_WORK {
+                over = Some((at + 1) as f64 / cells.len() as f64);
+                break;
+            }
+        }
+        if let Some(done) = over {
+            // Pairs grow as the square of the points taken: take few enough for the rest to fit.
+            let estimate = work as f64 / done.max(1e-9);
+            let more = (estimate / MAX_PAIR_WORK as f64).sqrt().ceil().max(2.0);
+            every = every.saturating_mul(more as usize);
+            continue;
+        }
+        let lags = (0..lags)
+            .filter(|&k| count[k] > 0)
+            .map(|k| Lag { distance: sum_d[k] / count[k] as f64, semivariance: sum_sq[k] / (2.0 * count[k] as f64), pairs: count[k] })
+            .collect();
+        return Ok(Empirical { lags, every });
+    }
+}
+
+/// What the user gave of a variogram: held as given while [`fit_variogram`] fits the rest.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Held {
+    pub nugget: Option<f64>,
+    pub sill: Option<f64>,
+    pub range: Option<f64>,
+}
+
+/// Cressie's weighted least-squares criterion: each lag's pairs times the squared relative misfit,
+/// `Σ N(h) (γ̂(h) / γ(h) − 1)²`. Infinite where the model is zero at a lag.
+fn cressie(lags: &[Lag], params: &VariogramParams) -> f64 {
+    lags.iter()
+        .map(|l| {
+            let g = params.semivariance(l.distance);
+            if g > 0.0 { l.pairs as f64 * (l.semivariance / g - 1.0).powi(2) } else { f64::INFINITY }
+        })
+        .sum()
+}
+
+/// The nugget and sill that best fit `lags` at range `range` under [`cressie`], with what `held`
+/// gives held: the model is `nugget (1 − f) + sill f` with `f` the unit model at the range, linear
+/// in both, so each step is a weighted linear fit, its weights taken again from the last fit.
+/// `None` when no nugget and sill fit (nugget at least 0, sill above 0 and at least the nugget),
+/// as when the weights aren't finite numbers.
+fn fit_at_range(lags: &[Lag], model: VariogramModel, held: Held, range: f64) -> Option<VariogramParams> {
+    let unit = VariogramParams { model, nugget: 0.0, sill: 1.0, range };
+    let f: Vec<f64> = lags.iter().map(|l| unit.semivariance(l.distance)).collect();
+    // A lag whose pairs all hold equal values (quantised values, a short lag of a pair or two) has a
+    // semivariance of 0: its first weight is taken as a tenth of the largest lag's, so it doesn't
+    // outweigh the others and pin the fit there.
+    let tiny = lags.iter().map(|l| l.semivariance).fold(0.0_f64, f64::max) * 0.1 + f64::MIN_POSITIVE;
+    let mut w: Vec<f64> = lags.iter().map(|l| l.pairs as f64 / l.semivariance.max(tiny).powi(2)).collect();
+    let mut best = None;
+    for _ in 0..6 {
+        let sums = |g: &dyn Fn(usize) -> f64| (0..lags.len()).map(|k| w[k] * g(k)).sum::<f64>();
+        let (y, u, v) = (|k: usize| lags[k].semivariance, |k: usize| 1.0 - f[k], |k: usize| f[k]);
+        let alone = |basis: &dyn Fn(usize) -> f64, rest: &dyn Fn(usize) -> f64| {
+            let den = sums(&|k| basis(k) * basis(k));
+            if den > 0.0 { sums(&|k| basis(k) * (y(k) - rest(k))) / den } else { f64::NAN }
+        };
+        let mut candidates: Vec<(f64, f64)> = Vec::with_capacity(3);
+        match (held.nugget, held.sill) {
+            (Some(c0), Some(s)) => candidates.push((c0, s)),
+            (Some(c0), None) => {
+                candidates.push((c0, alone(&v, &|k| c0 * u(k))));
+                candidates.push((c0, c0));
+            }
+            (None, Some(s)) => {
+                candidates.push((alone(&u, &|k| s * v(k)), s));
+                candidates.push((0.0, s));
+                candidates.push((s, s));
+            }
+            (None, None) => {
+                let (uu, uv, vv) = (sums(&|k| u(k) * u(k)), sums(&|k| u(k) * v(k)), sums(&|k| v(k) * v(k)));
+                let (uy, vy) = (sums(&|k| u(k) * y(k)), sums(&|k| v(k) * y(k)));
+                let det = uu * vv - uv * uv;
+                if det.abs() > f64::EPSILON * (uu * vv).abs() {
+                    candidates.push(((uy * vv - vy * uv) / det, (vy * uu - uy * uv) / det));
+                }
+                candidates.push((0.0, alone(&v, &|_| 0.0)));
+                // A pure nugget: the same at every lag.
+                let flat = sums(&y) / sums(&|_| 1.0);
+                candidates.push((flat, flat));
+            }
+        }
+        let feasible = candidates
+            .into_iter()
+            .filter(|&(c0, s)| c0.is_finite() && s.is_finite() && c0 >= 0.0 && s > 0.0 && s >= c0)
+            .map(|(nugget, sill)| VariogramParams { model, nugget, sill, range })
+            .filter(|p| cressie(lags, p).is_finite())
+            .min_by(|a, b| cressie(lags, a).total_cmp(&cressie(lags, b)));
+        let Some(fit) = feasible else { break };
+        best = Some(fit);
+        w = lags.iter().map(|l| l.pairs as f64 / fit.semivariance(l.distance).max(tiny).powi(2)).collect();
+    }
+    best
+}
+
+/// Fits `model` to `lags` by weighted least squares with Cressie's weights (each lag's pairs over
+/// the squared model value), holding what `held` gives. The range is searched from a quarter of
+/// the nearest lag to `max_range`. `None` when fewer than three lags hold pairs, the values don't
+/// vary, or no nugget and sill fit, so there is nothing to fit.
+pub fn fit_variogram(lags: &[Lag], model: VariogramModel, held: Held, max_range: f64) -> Option<VariogramParams> {
+    let lags: Vec<Lag> =
+        lags.iter().copied().filter(|l| l.pairs > 0 && l.distance.is_finite() && l.distance > 0.0 && l.semivariance.is_finite()).collect();
+    if lags.len() < 3 || lags.iter().all(|l| l.semivariance <= 0.0) {
+        return None;
+    }
+    let score = |range: f64| match fit_at_range(&lags, model, held, range) {
+        Some(p) => (cressie(&lags, &p), Some(p)),
+        None => (f64::INFINITY, None),
+    };
+    match held.range {
+        Some(range) => score(range).1,
+        None => {
+            let low = lags[0].distance * 0.25;
+            let high = max_range.max(low * 2.0);
+            const STEPS: usize = 160;
+            let at = |i: usize| low * (high / low).powf(i as f64 / (STEPS - 1) as f64);
+            let scores: Vec<(f64, Option<VariogramParams>)> = (0..STEPS).map(|i| score(at(i))).collect();
+            let i = (0..STEPS).min_by(|&a, &b| scores[a].0.total_cmp(&scores[b].0)).unwrap_or(0);
+            // Narrowed down between the steps on either side (golden section, on the log scale).
+            let (mut a, mut b) = (at(i.saturating_sub(1)).ln(), at((i + 1).min(STEPS - 1)).ln());
+            let golden = (5.0_f64.sqrt() - 1.0) / 2.0;
+            for _ in 0..40 {
+                let (c, d) = (b - golden * (b - a), a + golden * (b - a));
+                if score(c.exp()).0 <= score(d.exp()).0 {
+                    b = d;
+                } else {
+                    a = c;
+                }
+            }
+            let refined = score((0.5 * (a + b)).exp());
+            if refined.1.is_some() && refined.0 <= scores[i].0 { refined.1 } else { scores[i].1 }
+        }
+    }
+}
+
+/// One point of a leave-one-out cross-validation: predicted from its neighbours without it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Validated {
+    pub at: Coord,
+    pub measured: f64,
+    pub predicted: f64,
+    /// The kriging variance of the prediction.
+    pub variance: f64,
+}
+
+/// The summary ArcGIS's Cross Validation gives of a [`cross_validate`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrossValidation {
+    pub mean: f64,
+    pub rms: f64,
+    pub mean_standardized: f64,
+    pub rms_standardized: f64,
+    pub average_standard_error: f64,
+    /// Points whose variance is above zero, which the standardized errors are taken over.
+    pub standardized: usize,
+}
+
+/// Leave-one-out cross-validation: each point predicted, by ordinary kriging with `params` and up
+/// to `neighbours` nearest points, from the others. `points` must be finite and apart (as
+/// [`kriging`] takes them). Looks at Cancel as it goes.
+pub fn cross_validate(
+    points: &[(Coord, f64)],
+    params: &VariogramParams,
+    neighbours: usize,
+    geographic: bool,
+) -> Result<Vec<Validated>, String> {
+    if points.len() < 2 {
+        return Err("cross-validation needs at least two points with values".into());
+    }
+    let k = cross_validation_fits(points.len(), neighbours)?;
+    // The rows made are held with the index, in the scratch allowed: each with its position up to
+    // three times while the threads' rows are put in order (`parallel::try_map_by`): a thread's
+    // rows grown by push (up to twice their count), and the rows in order beside them.
+    let budget = crate::parallel::scratch_budget();
+    let rows = points.len().saturating_mul(3 * std::mem::size_of::<(usize, Validated)>());
+    if rows >= budget {
+        return Err(rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(format!(
+            "cross-validating {} points needs more than the {budget} bytes of memory this computer allows; run it without crossValidation",
+            points.len()
+        )));
+    }
+    let index = crate::knn::KnnIndex::build_with_budget(points, budget - rows)?;
+    crate::parallel::try_map_indices(
+        points.len(),
+        256,
+        || (Vec::with_capacity(k + 1), Vec::with_capacity(k + 1), KrigingBuffers::new()),
+        |(candidates, near, buffers), i| {
+            if i % 256 == 0 {
+                crate::control::check()?;
+            }
+            let (at, measured) = points[i];
+            let kx = if geographic { at.y.to_radians().cos().abs().max(1e-6) } else { 1.0 };
+            index.nearest(at, kx, k + 1, candidates);
+            near.clear();
+            near.extend(
+                candidates.iter().filter(|c| c.index != i).take(k).filter_map(|c| points.get(c.index).map(|(p, v)| (c.d2.sqrt(), *v, *p))),
+            );
+            let (predicted, variance) = ordinary_kriging_point(at, near, params, kx, buffers);
+            Ok::<_, String>(Validated { at, measured, predicted, variance })
+        },
+    )
+}
+
+/// The neighbours [`cross_validate`] takes for `n` points; refused when predicting each of them is
+/// more work than kriging takes on one thread (none for a run that can be cancelled), so a run can
+/// say so before it makes its rasters.
+pub fn cross_validation_fits(n: usize, neighbours: usize) -> Result<usize, String> {
+    // None given takes kriging's 12.
+    let k = if neighbours == 0 { 12 } else { neighbours }.clamp(2, MAX_NEIGHBOURS).min(n.saturating_sub(1)).max(1);
+    let work = n.saturating_mul(crate::knn::query_work(n, k + 1).saturating_add(k * k * k / 3));
+    let cap = crate::parallel::work_cap(MAX_KRIGING_WORK, 1);
+    if work > cap {
+        return Err(format!(
+            "cross-validating {n} points with {k} neighbours is too much work, more than the {cap} this computer takes on; run it without crossValidation, or with fewer neighbours{}",
+            crate::parallel::UNCAPPED_HINT
+        ));
+    }
+    Ok(k)
+}
+
+/// Mean error, root-mean-square error, their standardized forms (each error over its standard
+/// error, for the points whose variance is above zero) and the average standard error (the root
+/// of the mean variance).
+pub fn summarize(rows: &[Validated]) -> CrossValidation {
+    let n = rows.len().max(1) as f64;
+    let errors = || rows.iter().map(|r| r.predicted - r.measured);
+    let (mut standardized, mut sum, mut squares) = (0_usize, 0.0, 0.0);
+    for r in rows.iter().filter(|r| r.variance > 0.0) {
+        let e = (r.predicted - r.measured) / r.variance.sqrt();
+        (standardized, sum, squares) = (standardized + 1, sum + e, squares + e * e);
+    }
+    let m = standardized.max(1) as f64;
+    CrossValidation {
+        mean: errors().sum::<f64>() / n,
+        rms: (errors().map(|e| e * e).sum::<f64>() / n).sqrt(),
+        mean_standardized: sum / m,
+        rms_standardized: (squares / m).sqrt(),
+        average_standard_error: (rows.iter().map(|r| r.variance.max(0.0)).sum::<f64>() / n).sqrt(),
+        standardized,
+    }
+}
+
 /// Solves a linear system A * x = b of size `n` with Gaussian elimination and partial pivoting.
 /// `a` is stored row-major with size `n * n`.
 /// Returns false if the matrix is singular or ill-conditioned.
@@ -462,6 +803,187 @@ fn kriging_on(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 150 points over 50 × 50 km with values drawn from a spherical variogram (nugget 1, partial
+    /// sill 4, range 15 km), as in #4523: from a fixed seed, the covariance's Cholesky factor times
+    /// standard normal draws, around 10.
+    fn drawn(seed: u64) -> (Vec<(Coord, f64)>, VariogramParams) {
+        let truth = VariogramParams { model: VariogramModel::Spherical, nugget: 1.0, sill: 5.0, range: 15_000.0 };
+        let mut state = seed;
+        let mut uniform = move || {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            ((state >> 11) as f64 + 0.5) / (1_u64 << 53) as f64
+        };
+        let n = 150;
+        let at: Vec<Coord> = (0..n).map(|_| Coord::new(uniform() * 50_000.0, uniform() * 50_000.0)).collect();
+        let mut l = vec![0.0; n * n];
+        for i in 0..n {
+            for j in 0..=i {
+                let c = if i == j { truth.sill } else { truth.sill - truth.semivariance((at[i].x - at[j].x).hypot(at[i].y - at[j].y)) };
+                let s = c - (0..j).map(|k| l[i * n + k] * l[j * n + k]).sum::<f64>();
+                l[i * n + j] = if i == j { s.max(0.0).sqrt() } else { s / l[j * n + j] };
+            }
+        }
+        let z: Vec<f64> = (0..n).map(|_| (-2.0 * uniform().ln()).sqrt() * (std::f64::consts::TAU * uniform()).cos()).collect();
+        ((0..n).map(|i| (at[i], 10.0 + (0..=i).map(|k| l[i * n + k] * z[k]).sum::<f64>())).collect(), truth)
+    }
+
+    /// `model` fitted to `points` as the tool fits it: the default lags over the points' extent.
+    fn fit_of(points: &[(Coord, f64)], model: VariogramModel, held: Held) -> Option<VariogramParams> {
+        let mut extent = Extent::EMPTY;
+        points.iter().for_each(|(c, _)| extent.expand(*c));
+        let lag = default_lag_size(&extent, points.len(), 1.0, DEFAULT_LAGS);
+        let found = empirical_semivariogram(points, lag, DEFAULT_LAGS, false).unwrap();
+        assert_eq!(found.every, 1);
+        fit_variogram(&found.lags, model, held, 3.0 * lag * DEFAULT_LAGS as f64)
+    }
+
+    /// The seed [`drawn`] draws the case of #4523 with: one realization, picked so its empirical
+    /// semivariogram is a fair sample of the variogram it was drawn from.
+    const SEED: u64 = 6;
+
+    /// #4523: fitted to the points' empirical semivariogram, the variogram is near the one the
+    /// values were drawn from (nugget 1, sill 5, range 15 km), not the fixed rules'.
+    #[test]
+    fn the_fitted_variogram_is_near_the_one_the_values_were_drawn_from() {
+        let (points, truth) = drawn(SEED);
+        let fit = fit_of(&points, VariogramModel::Spherical, Held::default()).unwrap();
+        assert!((0.5..=1.5).contains(&fit.nugget), "{fit:?}");
+        assert!((fit.sill / truth.sill - 1.0).abs() <= 0.3, "{fit:?}");
+        assert!((fit.range / truth.range - 1.0).abs() <= 0.3, "{fit:?}");
+        let mut extent = Extent::EMPTY;
+        points.iter().for_each(|(c, _)| extent.expand(*c));
+        let rule = auto_variogram(&points, &extent, VariogramModel::Spherical);
+        assert!(rule.nugget == 0.0 && (rule.range / truth.range - 1.0).abs() > 0.3, "{rule:?}");
+    }
+
+    /// #4523: leave-one-out with the fitted variogram gives standardized errors near 1 and an RMS
+    /// within 0.02 of the true variogram's.
+    #[test]
+    fn cross_validation_with_the_fitted_variogram_is_calibrated() {
+        let (points, truth) = drawn(SEED);
+        let fit = fit_of(&points, VariogramModel::Spherical, Held::default()).unwrap();
+        let rows = cross_validate(&points, &fit, 12, false).unwrap();
+        assert_eq!(rows.len(), 150);
+        assert!(rows.iter().zip(&points).all(|(r, p)| r.at == p.0 && r.measured == p.1 && r.variance > 0.0));
+        let cv = summarize(&rows);
+        assert_eq!(cv.standardized, 150);
+        assert!((0.9..=1.1).contains(&cv.rms_standardized), "{cv:?}");
+        let true_cv = summarize(&cross_validate(&points, &truth, 12, false).unwrap());
+        assert!((cv.rms - true_cv.rms).abs() <= 0.02, "{cv:?} {true_cv:?}");
+        // A point is never its own neighbour: one far from the rest is predicted from them.
+        let mut lone = points.clone();
+        lone.push((Coord::new(1e7, 1e7), 1000.0));
+        let last = *cross_validate(&lone, &fit, 12, false).unwrap().last().unwrap();
+        assert!(last.predicted < 100.0, "{last:?}");
+    }
+
+    /// #4523: values the user gave are held as given; the rest is fitted.
+    #[test]
+    fn values_given_are_held_and_the_rest_fitted() {
+        let (points, _) = drawn(SEED);
+        let all = Held { nugget: Some(0.25), sill: Some(7.0), range: Some(9_000.0) };
+        let held = fit_of(&points, VariogramModel::Exponential, all).unwrap();
+        assert_eq!((held.model, held.nugget, held.sill, held.range), (VariogramModel::Exponential, 0.25, 7.0, 9_000.0));
+        let nugget = fit_of(&points, VariogramModel::Spherical, Held { nugget: Some(2.0), ..Held::default() }).unwrap();
+        assert_eq!(nugget.nugget, 2.0);
+        assert!(nugget.sill > 2.0 && nugget.range > 0.0, "{nugget:?}");
+        let range = fit_of(&points, VariogramModel::Spherical, Held { range: Some(20_000.0), ..Held::default() }).unwrap();
+        assert_eq!(range.range, 20_000.0);
+    }
+
+    /// #4523: nothing to fit, so `None`: fewer than three lags holding pairs, or values that don't
+    /// vary.
+    /// A short lag whose pairs all hold equal values has a semivariance of 0: its first weight doesn't
+    /// pin the fit there (claude-review on #4977). With it at 250 m, of 200 pairs, under a Gaussian
+    /// model of nugget 1, sill 5 and range 15 km, the fit had nugget 0 and range 3.6 km.
+    #[test]
+    fn a_lag_of_equal_values_does_not_pin_the_nugget() {
+        let truth = VariogramParams { model: VariogramModel::Gaussian, nugget: 1.0, sill: 5.0, range: 15_000.0 };
+        let mut lags: Vec<Lag> = (1..=12)
+            .map(|k| {
+                let distance = 2_000.0 * k as f64 - 1_000.0;
+                let noise = 1.0 + 0.05 * ((k * 7 % 5) as f64 - 2.0);
+                Lag { distance, semivariance: truth.semivariance(distance) * noise, pairs: 100 + 30 * k }
+            })
+            .collect();
+        lags.insert(0, Lag { distance: 250.0, semivariance: 0.0, pairs: 200 });
+        let fitted = fit_variogram(&lags, VariogramModel::Gaussian, Held::default(), 72_000.0);
+        assert!(fitted.is_some_and(|f| f.nugget > 0.2 && (f.range / 15_000.0 - 1.0).abs() < 0.1), "{fitted:?}");
+        // No neighbours given takes kriging's 12.
+        assert_eq!(cross_validation_fits(100, 0), Ok(12));
+        assert_eq!(cross_validation_fits(5, 0), Ok(4));
+    }
+
+    #[test]
+    fn nothing_to_fit_gives_none() {
+        let lag = |distance: f64, semivariance: f64| Lag { distance, semivariance, pairs: 4 };
+        assert!(fit_variogram(&[lag(1.0, 1.0), lag(2.0, 2.0)], VariogramModel::Spherical, Held::default(), 10.0).is_none());
+        assert!(fit_variogram(&[lag(1.0, 1.0), lag(2.0, 2.0), lag(3.0, 2.5)], VariogramModel::Spherical, Held::default(), 10.0).is_some());
+        let flat: Vec<(Coord, f64)> = (0..40).map(|i| (Coord::new(f64::from(i % 7) * 10.0, f64::from(i / 7) * 10.0), 5.0)).collect();
+        assert!(fit_of(&flat, VariogramModel::Spherical, Held::default()).is_none());
+    }
+
+    /// The cells find every pair a full comparison of the points finds: negative coordinates, pairs
+    /// across the cells' edges, and degrees, where east-west distances shrink with latitude.
+    #[test]
+    fn the_cells_find_the_pairs_a_full_comparison_finds() {
+        let mut state = 7_u64;
+        let mut uniform = move || {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            ((state >> 11) as f64 + 0.5) / (1_u64 << 53) as f64
+        };
+        for geographic in [false, true] {
+            let points: Vec<(Coord, f64)> = (0..400)
+                .map(|_| {
+                    let c = if geographic {
+                        Coord::new(uniform() * 40.0 - 20.0, uniform() * 150.0 - 75.0)
+                    } else {
+                        Coord::new(uniform() * 200.0 - 100.0, uniform() * 200.0 - 100.0)
+                    };
+                    (c, uniform() * 10.0)
+                })
+                .collect();
+            let (lag, lags) = if geographic { (1.5, 5) } else { (7.0, 4) };
+            let (mut count, mut squares) = (vec![0_usize; lags], vec![0.0; lags]);
+            for (i, a) in points.iter().enumerate() {
+                for b in &points[i + 1..] {
+                    let kx = if geographic { (0.5 * (a.0.y + b.0.y)).to_radians().cos().abs() } else { 1.0 };
+                    let d = ((b.0.x - a.0.x) * kx).hypot(b.0.y - a.0.y);
+                    if d > 0.0 && d < lag * lags as f64 {
+                        let k = ((d / lag) as usize).min(lags - 1);
+                        count[k] += 1;
+                        squares[k] += (a.1 - b.1).powi(2);
+                    }
+                }
+            }
+            let found = empirical_semivariogram(&points, lag, lags, geographic).unwrap();
+            let expected: Vec<(usize, f64)> =
+                (0..lags).filter(|&k| count[k] > 0).map(|k| (count[k], squares[k] / (2.0 * count[k] as f64))).collect();
+            assert_eq!(found.lags.len(), expected.len(), "{geographic}");
+            assert!(count.iter().sum::<usize>() > 1000, "{count:?}");
+            for (l, (pairs, semivariance)) in found.lags.iter().zip(expected) {
+                assert_eq!(l.pairs, pairs, "{geographic}");
+                assert!((l.semivariance - semivariance).abs() < 1e-9 * semivariance.max(1.0), "{geographic}");
+            }
+        }
+    }
+
+    /// The empirical semivariogram's lags: Matheron's estimator, each pair in the lag its distance
+    /// falls in, none past the last.
+    #[test]
+    fn the_empirical_semivariogram_bins_pairs_by_distance() {
+        let points = [(Coord::new(0.0, 0.0), 0.0), (Coord::new(1.5, 0.0), 2.0), (Coord::new(0.0, 2.5), 4.0)];
+        let found = empirical_semivariogram(&points, 1.0, 3, false).unwrap();
+        // Pairs 1.5 apart (in lag 1) and 2.5 apart (in lag 2); the third is √8.5 ≈ 2.92 apart (lag 2).
+        assert_eq!(found.every, 1);
+        assert_eq!(found.lags.len(), 2);
+        assert_eq!((found.lags[0].pairs, found.lags[0].semivariance), (1, 2.0));
+        assert_eq!(found.lags[1].pairs, 2);
+        assert!((found.lags[1].semivariance - (16.0 + 4.0) / 4.0).abs() < 1e-12);
+        assert!((found.lags[1].distance - (2.5 + 8.5_f64.sqrt()) / 2.0).abs() < 1e-12);
+        assert!(empirical_semivariogram(&points, 0.0, 3, false).is_err());
+    }
 
     /// A run past one thread's work is refused where nothing can stop it, and taken on by a run
     /// that can be cancelled (#1291 step 2).
