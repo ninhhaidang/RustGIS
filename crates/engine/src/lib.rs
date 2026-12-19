@@ -1592,6 +1592,17 @@ pub struct Session {
     /// ([`rustgis_analysis::control::Control::stoppable`]). A program that calls it (an agent, a
     /// CI job) may wait with a timeout, so there they keep their caps.
     pub stoppable: bool,
+    /// Declared last so `project`, `undo`, `redo`, and `put_aside` drop before pruning dead
+    /// network-graph cache entries (#2640), without preventing partial moves out of `Session`.
+    _network_cache_purge: NetworkCachePurgeGuard,
+}
+
+struct NetworkCachePurgeGuard;
+
+impl Drop for NetworkCachePurgeGuard {
+    fn drop(&mut self) {
+        rustgis_analysis::network::purge_dead_cache();
+    }
 }
 
 /// The most `layer.addUrl` requests kept for the front end at a time.
@@ -2076,6 +2087,7 @@ impl Session {
             #[cfg(test)]
             zones_taken: 0,
             stoppable: false,
+            _network_cache_purge: NetworkCachePurgeGuard,
         };
         for notice in label_notices {
             session.say_read(notice);
@@ -3554,11 +3566,17 @@ impl Session {
         }
         // The command, and those it ran, are done: a replaced project stays replaced.
         if self.depth == 0 {
-            if let Some(replaced) = self.put_aside.take() {
+            let had_replaced = if let Some(replaced) = self.put_aside.take() {
                 self.say_dropped_downloads(&replaced.file_outputs, "as another project replaced theirs first");
                 // Its summaries being read for plugin commands stop: their project won't come back.
                 replaced.url_waits.stop_every_summary();
                 self.finalize_abandoned_open_reads(replaced.opened, replaced.abandoned_open_reads);
+                true
+            } else {
+                false
+            };
+            if had_replaced {
+                rustgis_analysis::network::purge_dead_cache();
             }
             self.published_syncs.clear();
             // Frame maintenance and some policy adapters run a guard without command dispatch.

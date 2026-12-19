@@ -182,7 +182,7 @@ pub(crate) fn try_map_on<T: Sync, S, R: Send, E: Send + From<Cancelled>>(
     scratch: impl Fn() -> S + Sync,
     f: impl Fn(&mut S, usize, &T) -> Result<R, E> + Sync,
 ) -> Result<Vec<R>, E> {
-    try_map_by(items.len(), threads, BATCH, scratch, |state, i| f(state, i, &items[i]))
+    try_map_by(items.len(), threads, BATCH, true, scratch, |state, i| f(state, i, &items[i]))
 }
 
 /// [`try_map_on`] with each thread taking one item at a time: for a few long items (a union of
@@ -193,7 +193,18 @@ pub(crate) fn try_map_each_on<T: Sync, S, R: Send, E: Send + From<Cancelled>>(
     scratch: impl Fn() -> S + Sync,
     f: impl Fn(&mut S, usize, &T) -> Result<R, E> + Sync,
 ) -> Result<Vec<R>, E> {
-    try_map_by(items.len(), threads, 1, scratch, |state, i| f(state, i, &items[i]))
+    try_map_by(items.len(), threads, 1, true, scratch, |state, i| f(state, i, &items[i]))
+}
+
+/// Like [`try_map_each_on`], for callers whose chunks report their own finer-grained progress via
+/// [`control::advance`] instead of advancing once per chunk.
+pub(crate) fn try_map_chunks_on<T: Sync, S, R: Send, E: Send + From<Cancelled>>(
+    items: &[T],
+    threads: usize,
+    scratch: impl Fn() -> S + Sync,
+    f: impl Fn(&mut S, usize, &T) -> Result<R, E> + Sync,
+) -> Result<Vec<R>, E> {
+    try_map_by(items.len(), threads, 1, false, scratch, |state, i| f(state, i, &items[i]))
 }
 
 /// [`try_map`] over positions, for callers whose items are read by index rather than held in a slice.
@@ -203,7 +214,7 @@ pub(crate) fn try_map_indices<S, R: Send, E: Send + From<Cancelled>>(
     scratch: impl Fn() -> S + Sync,
     f: impl Fn(&mut S, usize) -> Result<R, E> + Sync,
 ) -> Result<Vec<R>, E> {
-    try_map_by(len, threads_for(len, min_items), BATCH, scratch, f)
+    try_map_by(len, threads_for(len, min_items), BATCH, true, scratch, f)
 }
 
 /// Maps by position, each thread taking `take` items at a time.
@@ -211,6 +222,7 @@ fn try_map_by<S, R: Send, E: Send + From<Cancelled>>(
     len: usize,
     threads: usize,
     take: usize,
+    report_progress: bool,
     scratch: impl Fn() -> S + Sync,
     f: impl Fn(&mut S, usize) -> Result<R, E> + Sync,
 ) -> Result<Vec<R>, E> {
@@ -222,7 +234,9 @@ fn try_map_by<S, R: Send, E: Send + From<Cancelled>>(
             .map(|i| {
                 control::check()?;
                 let r = f(&mut s, i);
-                control::advance(1);
+                if report_progress {
+                    control::advance(1);
+                }
                 r
             })
             .collect();
@@ -258,7 +272,9 @@ fn try_map_by<S, R: Send, E: Send + From<Cancelled>>(
                             return Err((i, e));
                         }
                     }
-                    control::advance(1);
+                    if report_progress {
+                        control::advance(1);
+                    }
                 }
             }
             Ok(made)

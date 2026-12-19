@@ -67,6 +67,215 @@ pub(crate) fn collapsed(a: Coord, b: Coord) -> bool {
     a.y == b.y && (a.y.abs() == 90.0 || (a.x - b.x) % 360.0 == 0.0)
 }
 
+/// Static flat binary AABB tree over network segments, cached inside [`Network`] so snapping
+/// queries only segments whose lon/lat boxes overlap the snap window (#2640).
+struct SegIndex {
+    /// Internal and leaf nodes; root is index 0 when non-empty.
+    nodes: Vec<SegNode>,
+    /// Segment indices grouped by leaf.
+    order: Vec<u32>,
+    /// Segments that cross ±180° or have endpoints outside ±180°; always checked alongside the tree.
+    wrapped: Vec<u32>,
+}
+
+#[derive(Clone, Copy)]
+struct SegNode {
+    /// `[min_x, max_x, min_y, max_y]` rounded outward to `f32`.
+    bbox: [f32; 4],
+    /// Leaf (high bit of `right_or_count` clear): covers `order[first..first + right_or_count]`.
+    /// Internal (high bit set): left child is `first`, right child is `right_or_count & !SEG_INTERNAL_BIT`.
+    first: u32,
+    right_or_count: u32,
+}
+
+const SEG_LEAF_MAX: usize = 16;
+const SEG_INTERNAL_BIT: u32 = 1 << 31;
+
+impl SegIndex {
+    fn outward_down(v: f64) -> f32 {
+        let f = v as f32;
+        if f64::from(f) > v { f.next_down() } else { f }
+    }
+
+    fn outward_up(v: f64) -> f32 {
+        let f = v as f32;
+        if f64::from(f) < v { f.next_up() } else { f }
+    }
+
+    fn build(segs: &[Segment], nodes_coord: &[Coord]) -> Result<Self, String> {
+        let mut items: Vec<(u32, [f32; 4])> = Vec::with_capacity(segs.len());
+        let mut wrapped = Vec::new();
+        let mut pace = crate::control::Pace::default();
+        for (i, seg) in segs.iter().enumerate() {
+            if pace.stop(4096) {
+                return Err(crate::control::Cancelled.into());
+            }
+            let (Some(&a), Some(&b)) = (nodes_coord.get(seg.a as usize), nodes_coord.get(seg.b as usize)) else { continue };
+            let si = i as u32;
+            if (b.x - a.x).abs() > 180.0 || a.x.abs() > 180.0 || b.x.abs() > 180.0 {
+                wrapped.push(si);
+                continue;
+            }
+            let bbox = [
+                Self::outward_down(a.x.min(b.x)),
+                Self::outward_up(a.x.max(b.x)),
+                Self::outward_down(a.y.min(b.y)),
+                Self::outward_up(a.y.max(b.y)),
+            ];
+            items.push((si, bbox));
+        }
+        wrapped.shrink_to_fit();
+        if items.is_empty() {
+            return Ok(Self { nodes: Vec::new(), order: Vec::new(), wrapped });
+        }
+        let max_nodes = (items.len() / (SEG_LEAF_MAX / 2).max(1)).saturating_mul(2).saturating_add(4);
+        let mut tree_nodes = Vec::with_capacity(max_nodes);
+        // Iterative top-down build with median split on the widest axis (zero recursion).
+        let mut order = Vec::with_capacity(items.len());
+        struct Task {
+            node_idx: usize,
+            start: usize,
+            end: usize,
+        }
+        tree_nodes.push(SegNode { bbox: [0.0; 4], first: 0, right_or_count: 0 });
+        let mut stack = vec![Task { node_idx: 0, start: 0, end: items.len() }];
+        while let Some(task) = stack.pop() {
+            if pace.stop(256) {
+                return Err(crate::control::Cancelled.into());
+            }
+            let slice = items.get_mut(task.start..task.end).unwrap_or(&mut []);
+            let mut bbox = [f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY];
+            for &(_, b) in slice.iter() {
+                if pace.stop(4096) {
+                    return Err(crate::control::Cancelled.into());
+                }
+                bbox[0] = bbox[0].min(b[0]);
+                bbox[1] = bbox[1].max(b[1]);
+                bbox[2] = bbox[2].min(b[2]);
+                bbox[3] = bbox[3].max(b[3]);
+            }
+            if slice.len() <= SEG_LEAF_MAX {
+                let first = order.len() as u32;
+                let count = slice.len() as u32;
+                for &(si, _) in slice.iter() {
+                    order.push(si);
+                }
+                if let Some(node) = tree_nodes.get_mut(task.node_idx) {
+                    *node = SegNode { bbox, first, right_or_count: count };
+                }
+                continue;
+            }
+            let mid = slice.len() / 2;
+            let split_x = (bbox[1] - bbox[0]) >= (bbox[3] - bbox[2]);
+            if split_x {
+                slice.select_nth_unstable_by(mid, |a, b| (a.1[0] + a.1[1]).total_cmp(&(b.1[0] + b.1[1])));
+            } else {
+                slice.select_nth_unstable_by(mid, |a, b| (a.1[2] + a.1[3]).total_cmp(&(b.1[2] + b.1[3])));
+            }
+            let left_idx = tree_nodes.len();
+            tree_nodes.push(SegNode { bbox: [0.0; 4], first: 0, right_or_count: 0 });
+            let right_idx = tree_nodes.len();
+            tree_nodes.push(SegNode { bbox: [0.0; 4], first: 0, right_or_count: 0 });
+            if let Some(node) = tree_nodes.get_mut(task.node_idx) {
+                *node = SegNode { bbox, first: left_idx as u32, right_or_count: (right_idx as u32) | SEG_INTERNAL_BIT };
+            }
+            let split = task.start + mid;
+            stack.push(Task { node_idx: right_idx, start: split, end: task.end });
+            stack.push(Task { node_idx: left_idx, start: task.start, end: split });
+        }
+        tree_nodes.shrink_to_fit();
+        order.shrink_to_fit();
+        Ok(Self { nodes: tree_nodes, order, wrapped })
+    }
+
+    fn bytes(&self) -> usize {
+        self.nodes
+            .capacity()
+            .saturating_mul(size_of::<SegNode>())
+            .saturating_add(self.order.capacity().saturating_mul(size_of::<u32>()))
+            .saturating_add(self.wrapped.capacity().saturating_mul(size_of::<u32>()))
+    }
+
+    /// Visits every segment whose lon/lat box intersects `[x0, x1, y0, y1]`, plus all antimeridian-
+    /// wrapped segments.
+    fn query(&self, window: [f64; 4], mut visit: impl FnMut(usize) -> Result<(), String>) -> Result<(), String> {
+        let q = [Self::outward_down(window[0]), Self::outward_up(window[1]), Self::outward_down(window[2]), Self::outward_up(window[3])];
+        if !self.nodes.is_empty() {
+            let mut stack = Vec::with_capacity(64);
+            stack.push(0usize);
+            let mut visited = 0usize;
+            while let Some(idx) = stack.pop() {
+                let Some(node) = self.nodes.get(idx) else { continue };
+                if node.bbox[1] < q[0] || node.bbox[0] > q[1] || node.bbox[3] < q[2] || node.bbox[2] > q[3] {
+                    continue;
+                }
+                if node.right_or_count & SEG_INTERNAL_BIT != 0 {
+                    stack.push((node.right_or_count & !SEG_INTERNAL_BIT) as usize);
+                    stack.push(node.first as usize);
+                } else {
+                    let start = node.first as usize;
+                    let end = start.saturating_add(node.right_or_count as usize);
+                    if let Some(slice) = self.order.get(start..end) {
+                        for &si in slice {
+                            visited = visited.saturating_add(1);
+                            if visited.is_multiple_of(4096) {
+                                crate::control::check()?;
+                            }
+                            visit(si as usize)?;
+                        }
+                    }
+                }
+            }
+        }
+        for (i, &si) in self.wrapped.iter().enumerate() {
+            if i.is_multiple_of(4096) {
+                crate::control::check()?;
+            }
+            visit(si as usize)?;
+        }
+        Ok(())
+    }
+}
+
+/// Computes connected component labels for every node in `adj_offsets`/`adj_edges` in O(V + E).
+fn compute_components(node_count: usize, adj_offsets: &[u32], adj_edges: &[AdjEdge]) -> Result<Vec<u32>, String> {
+    let mut comp = vec![u32::MAX; node_count];
+    let mut queue = Vec::with_capacity(node_count);
+    let mut next_id = 0u32;
+    let mut pace = crate::control::Pace::default();
+    for start in 0..node_count {
+        if comp.get(start).copied().unwrap_or(0) != u32::MAX {
+            continue;
+        }
+        let id = next_id;
+        next_id = next_id.saturating_add(1);
+        if let Some(slot) = comp.get_mut(start) {
+            *slot = id;
+        }
+        queue.clear();
+        queue.push(start);
+        while let Some(u) = queue.pop() {
+            if pace.stop(4096) {
+                return Err(crate::control::Cancelled.into());
+            }
+            let (Some(&s), Some(&e)) = (adj_offsets.get(u), adj_offsets.get(u + 1)) else { continue };
+            for edge in adj_edges.get(s as usize..e as usize).unwrap_or(&[]) {
+                if pace.stop(4096) {
+                    return Err(crate::control::Cancelled.into());
+                }
+                let v = edge.to as usize;
+                if let Some(slot) = comp.get_mut(v)
+                    && *slot == u32::MAX
+                {
+                    *slot = id;
+                    queue.push(v);
+                }
+            }
+        }
+    }
+    Ok(comp)
+}
+
 /// Immutable topology in compact CSR layout: snapped route ends belong only to each query's
 /// working overlay.
 struct Network {
@@ -78,6 +287,14 @@ struct Network {
     segs: Vec<Segment>,
     /// `(dataset_row, weight)` for each line that contributed at least one segment.
     lines: Vec<(usize, f64)>,
+    /// Connected component id for each node, used by OD Cost Matrix to skip unreachable
+    /// destinations and stop searches early (#2640).
+    components: Vec<u32>,
+    /// Cached spatial index of segments for bounded point snapping (#2640).
+    seg_index: SegIndex,
+    /// True when the sum of every segment's cost is finite, which guarantees every simple path
+    /// within a connected component has finite cost (used by OD Cost Matrix count early-stop).
+    finite_total_cost: bool,
     skipped_segments: usize,
     /// Lines whose cost times a segment's length is past the largest number: closed, as a
     /// search would never take an edge of infinite cost.
@@ -543,6 +760,8 @@ impl Network {
 
         let mut adj_edges = vec![AdjEdge { to: 0, seg: 0, cost: 0.0 }; total_edges as usize];
         let seg_total = segs.len().max(1);
+        let mut total_edge_cost = 0.0f64;
+        let mut max_edge_cost = 0.0f64;
         for (si, seg) in segs.iter().enumerate() {
             if pace.stop(4096) {
                 return Err(crate::control::Cancelled.into());
@@ -554,6 +773,8 @@ impl Network {
             let si_u32 = si as u32;
             let weight = lines.get(seg.line as usize).map_or(1.0, |&(_, w)| w);
             let cost = seg.len * weight;
+            total_edge_cost += cost;
+            max_edge_cost = max_edge_cost.max(cost);
             if let Some(pos) = cursor.get_mut(seg.a as usize) {
                 let idx = *pos as usize;
                 *pos = pos.saturating_add(1);
@@ -569,8 +790,56 @@ impl Network {
                 }
             }
         }
+        drop(cursor);
+        // Budget the component traversal and spatial index buffers while the CSR remains allocated
+        // so a very large network refuses cleanly instead of exhausting memory mid-build.
+        let csr_bytes = nodes
+            .capacity()
+            .saturating_mul(size_of::<Coord>())
+            .saturating_add(adj_offsets.capacity().saturating_mul(size_of::<u32>()))
+            .saturating_add(adj_edges.capacity().saturating_mul(size_of::<AdjEdge>()))
+            .saturating_add(segs.capacity().saturating_mul(size_of::<Segment>()))
+            .saturating_add(lines.capacity().saturating_mul(size_of::<(usize, f64)>()));
+        let comp_retained = nodes.len().saturating_mul(size_of::<u32>());
+        // `compute_components` pre-reserves `queue` to `nodes.len()`, so no growth slack occurs.
+        let comp_peak = comp_retained.saturating_add(nodes.len().saturating_mul(size_of::<usize>()));
+        // Median splits produce leaves of at least `SEG_LEAF_MAX / 2` items; reserve the exact
+        // upper bound and budget 2x for worst-case Vec growth slack if unbalanced.
+        let index_nodes_cap = (segs.len() / (SEG_LEAF_MAX / 2).max(1)).saturating_mul(2).saturating_add(4);
+        let index_peak = segs
+            .len()
+            .saturating_mul(size_of::<(u32, [f32; 4])>())
+            .saturating_add(index_nodes_cap.saturating_mul(2).saturating_mul(size_of::<SegNode>()))
+            .saturating_add(segs.len().saturating_mul(size_of::<u32>()));
+        let build_peak = csr_bytes.saturating_add(comp_peak.max(comp_retained.saturating_add(index_peak)));
+        let budget = rustgis_data::memory::planned(256 << 20, usize::MAX, 1);
+        if build_peak > budget {
+            return Err(route_error(
+                "the network exceeds the memory budget while building its routing index; filter or clip the network first".into(),
+                skipped_segments,
+                overflowing,
+            ));
+        }
+        let components = compute_components(nodes.len(), &adj_offsets, &adj_edges)?;
+        let seg_index = SegIndex::build(&segs, &nodes)?;
         crate::control::finish();
-        Ok(Self { nodes, adj_offsets, adj_edges, segs, lines, skipped_segments, overflowing })
+        Ok(Self {
+            nodes,
+            adj_offsets,
+            adj_edges,
+            segs,
+            lines,
+            components,
+            seg_index,
+            // Require headroom well below `f64::MAX` after accounting for both placed-end pieces
+            // so neither off-geodesic placement pieces nor path-order floating-point rounding can
+            // overflow `f64::MAX` while OD early-stop assumes every same-component path is finite.
+            finite_total_cost: total_edge_cost.is_finite()
+                && max_edge_cost.is_finite()
+                && (total_edge_cost + 2.0 * max_edge_cost) < f64::MAX / 2.0,
+            skipped_segments,
+            overflowing,
+        })
     }
 
     /// Heap storage retained by the cache.
@@ -582,6 +851,8 @@ impl Network {
             .saturating_add(self.adj_edges.capacity().saturating_mul(size_of::<AdjEdge>()))
             .saturating_add(self.segs.capacity().saturating_mul(size_of::<Segment>()))
             .saturating_add(self.lines.capacity().saturating_mul(size_of::<(usize, f64)>()))
+            .saturating_add(self.components.capacity().saturating_mul(size_of::<u32>()))
+            .saturating_add(self.seg_index.bytes())
     }
 }
 
@@ -599,6 +870,19 @@ struct CachedNetwork {
 }
 
 static NETWORK: Mutex<Option<CachedNetwork>> = Mutex::new(None);
+
+/// Drops the cached network graph if its owning layer's table has already been dropped (e.g.
+/// after a project closes or is replaced), without disturbing any graph whose layer is still live.
+pub fn purge_dead_cache() {
+    purge_dead_cache_in(&NETWORK);
+}
+
+fn purge_dead_cache_in(cache: &Mutex<Option<CachedNetwork>>) {
+    let mut cached = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if cached.as_ref().is_some_and(|c| c.features.strong_count() == 0) {
+        *cached = None;
+    }
+}
 
 /// Reuses one bounded graph across calls and workers, without retaining the source features.
 /// Mutable feature access invalidates the weak allocation identity, including in-place edits.
@@ -624,6 +908,17 @@ fn network_keyed(
     cost_field: Option<usize>,
     build: impl FnOnce() -> Result<Network, String>,
 ) -> Result<Arc<Network>, String> {
+    network_keyed_with_cap(cache, ds, rows, cost_field, GRAPH_CACHE_BYTES, build)
+}
+
+fn network_keyed_with_cap(
+    cache: &Mutex<Option<CachedNetwork>>,
+    ds: &Dataset,
+    rows: &[usize],
+    cost_field: Option<usize>,
+    max_cache_bytes: usize,
+    build: impl FnOnce() -> Result<Network, String>,
+) -> Result<Arc<Network>, String> {
     crate::control::check()?;
     let features = ds.features.allocation_key();
     let held = (ds.coord_crs(), rustgis_data::raster::crs::grid_generation());
@@ -640,7 +935,7 @@ fn network_keyed(
     let bytes = graph.bytes().saturating_add(rows.len().saturating_mul(size_of::<usize>()));
     crate::control::check()?;
     let mut cached = cache.lock().unwrap_or_else(|e| e.into_inner());
-    *cached = (bytes <= GRAPH_CACHE_BYTES).then(|| CachedNetwork { features, held, rows: rows.to_vec(), cost_field, graph: graph.clone() });
+    *cached = (bytes <= max_cache_bytes).then(|| CachedNetwork { features, held, rows: rows.to_vec(), cost_field, graph: graph.clone() });
     Ok(graph)
 }
 
@@ -720,77 +1015,90 @@ fn shortest_route_with(
     route_on(&graph, ds, from, to, snap_m)
 }
 
-/// The closest point on any of `segs` to `p`: (segment, fraction along it, the point, metres
-/// away). With `within`, only segments whose box comes within about that many metres of `p` are
-/// measured; one farther can't be within it, so a nearer one is never missed.
+/// The closest point on any segment of `graph` to `p`: (segment, fraction along it, the point,
+/// metres away). With `within`, uses the cached spatial index [`SegIndex`] to visit only segments
+/// whose box comes within about that many metres of `p`, falling back to a full scan near the
+/// poles or antimeridian; ties break deterministically by lowest segment index.
 #[expect(
     clippy::disallowed_methods,
     reason = "a lower bound that skips candidates, scaled to the ellipsoid's smallest radius; the distance kept is the ellipsoid's"
 )]
 fn nearest_segment(
-    segs: &[Segment],
-    nodes: &[Coord],
+    graph: &Network,
     p: Coord,
     within: Option<f64>,
     skip_collapsed: bool,
 ) -> Result<Option<(usize, f64, Coord, f64)>, String> {
     crate::control::check()?;
+    let segs = &graph.segs;
+    let nodes = &graph.nodes;
     let window = within.and_then(|m| snap_window(p, m));
     let k = p.y.to_radians().cos().max(0.01);
     let mut best: Option<(usize, f64, Coord, f64)> = None;
-    for (chunk_idx, chunk) in segs.chunks(4096).enumerate() {
-        if chunk_idx > 0 {
-            crate::control::check()?;
+    let mut consider = |seg_idx: usize| {
+        let Some(seg) = segs.get(seg_idx) else { return };
+        let (Some(&a), Some(&b)) = (nodes.get(seg.a as usize), nodes.get(seg.b as usize)) else { return };
+        // Latitude never wraps around ±180°, so testing y first skips almost every segment
+        // before computing longitude wrapping or rounding.
+        if let Some([_, _, y0, y1]) = window
+            && (a.y.max(b.y) < y0 || a.y.min(b.y) > y1)
+        {
+            return;
         }
-        let base = chunk_idx * 4096;
-        for (offset, seg) in chunk.iter().enumerate() {
-            let (Some(&a), Some(&b)) = (nodes.get(seg.a as usize), nodes.get(seg.b as usize)) else { continue };
-            // Latitude never wraps around ±180°, so testing y first skips almost every segment
-            // before computing longitude wrapping or rounding.
-            if let Some([_, _, y0, y1]) = window
-                && (a.y.max(b.y) < y0 || a.y.min(b.y) > y1)
-            {
-                continue;
+        if skip_collapsed && collapsed(a, b) {
+            return;
+        }
+        // A segment runs the short way, as it is measured: an end stored across ±180° from the
+        // other is moved by a whole turn beside it. Unchanged within 180° of each other.
+        let gap = b.x - a.x;
+        let b = if gap.abs() > 180.0 { Coord::new(a.x + (gap + 180.0).rem_euclid(360.0) - 180.0, b.y) } else { b };
+        // The whole turns between the point and the segment's middle: none within 180° of it,
+        // so only a segment near the antimeridian (or stored past ±180°) sees the point moved
+        // to its side, for the window test as for the projection.
+        let mid_diff = 0.5 * (a.x + b.x) - p.x;
+        let turn = if mid_diff.abs() < 180.0 { 0.0 } else { 360.0 * (mid_diff / 360.0).round() };
+        if let Some([x0, x1, _, _]) = window
+            && (a.x.max(b.x) - turn < x0 || a.x.min(b.x) - turn > x1)
+        {
+            return;
+        }
+        let px = p.x + turn;
+        let (dx, dy) = ((b.x - a.x) * k, b.y - a.y);
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0.0 { (((px - a.x) * k * dx + (p.y - a.y) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        let x = a.x + t * (b.x - a.x);
+        // Written within −180° to 180°, as a line's vertices are; unchanged when it is.
+        let x = if (-180.0..=180.0).contains(&x) { x } else { (x + 180.0).rem_euclid(360.0) - 180.0 };
+        let q = Coord::new(x, a.y + t * (b.y - a.y));
+        let sphere = haversine_m(q, p);
+        // The minimum WGS 84 radius gives a lower bound, so a farther spherical
+        // candidate cannot be discarded merely because the two metrics rank it differently.
+        let lower = if (-90.0..=90.0).contains(&p.y) && (-90.0..=90.0).contains(&q.y) {
+            sphere * WGS84_MIN_RADIUS_M / EARTH_RADIUS_M
+        } else {
+            0.0 // The inverse solver clamps latitudes; the spherical bound would not apply.
+        };
+        if best.as_ref().is_some_and(|cur| lower > cur.3) {
+            return;
+        }
+        let distance = wgs84_distance_m(q, p);
+        if distance.is_finite() && best.as_ref().is_none_or(|cur| distance < cur.3 || (distance == cur.3 && seg_idx < cur.0)) {
+            best = Some((seg_idx, t, q, distance));
+        }
+    };
+    if let Some(w) = window {
+        graph.seg_index.query(w, |seg_idx| {
+            consider(seg_idx);
+            Ok(())
+        })?;
+    } else {
+        for (chunk_idx, chunk) in segs.chunks(4096).enumerate() {
+            if chunk_idx > 0 {
+                crate::control::check()?;
             }
-            if skip_collapsed && collapsed(a, b) {
-                continue;
-            }
-            // A segment runs the short way, as it is measured: an end stored across ±180° from the
-            // other is moved by a whole turn beside it. Unchanged within 180° of each other.
-            let gap = b.x - a.x;
-            let b = if gap.abs() > 180.0 { Coord::new(a.x + (gap + 180.0).rem_euclid(360.0) - 180.0, b.y) } else { b };
-            // The whole turns between the point and the segment's middle: none within 180° of it,
-            // so only a segment near the antimeridian (or stored past ±180°) sees the point moved
-            // to its side, for the window test as for the projection.
-            let mid_diff = 0.5 * (a.x + b.x) - p.x;
-            let turn = if mid_diff.abs() < 180.0 { 0.0 } else { 360.0 * (mid_diff / 360.0).round() };
-            if let Some([x0, x1, _, _]) = window
-                && (a.x.max(b.x) - turn < x0 || a.x.min(b.x) - turn > x1)
-            {
-                continue;
-            }
-            let px = p.x + turn;
-            let (dx, dy) = ((b.x - a.x) * k, b.y - a.y);
-            let len2 = dx * dx + dy * dy;
-            let t = if len2 > 0.0 { (((px - a.x) * k * dx + (p.y - a.y) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
-            let x = a.x + t * (b.x - a.x);
-            // Written within −180° to 180°, as a line's vertices are; unchanged when it is.
-            let x = if (-180.0..=180.0).contains(&x) { x } else { (x + 180.0).rem_euclid(360.0) - 180.0 };
-            let q = Coord::new(x, a.y + t * (b.y - a.y));
-            let sphere = haversine_m(q, p);
-            // The minimum WGS 84 radius gives a lower bound, so a farther spherical
-            // candidate cannot be discarded merely because the two metrics rank it differently.
-            let lower = if (-90.0..=90.0).contains(&p.y) && (-90.0..=90.0).contains(&q.y) {
-                sphere * WGS84_MIN_RADIUS_M / EARTH_RADIUS_M
-            } else {
-                0.0 // The inverse solver clamps latitudes; the spherical bound would not apply.
-            };
-            if best.as_ref().is_some_and(|cur| lower > cur.3) {
-                continue;
-            }
-            let distance = wgs84_distance_m(q, p);
-            if distance.is_finite() && best.as_ref().is_none_or(|cur| distance < cur.3) {
-                best = Some((base + offset, t, q, distance));
+            let base = chunk_idx * 4096;
+            for offset in 0..chunk.len() {
+                consider(base + offset);
             }
         }
     }
@@ -957,7 +1265,7 @@ fn route_on(graph: &Network, ds: &Dataset, from: Coord, to: Coord, snap_m: f64) 
     let mut extra = ExtraGraph::new(graph.nodes.len());
     // Each end becomes a node on its segment, joined to the segment's two ends.
     let mut attach = |p: Coord| -> Result<(usize, usize, f64), String> {
-        let (si, t, q, d) = nearest_segment(segs, &graph.nodes, p, Some(snap_m), false)?.ok_or_else(too_far)?;
+        let (si, t, q, d) = nearest_segment(graph, p, Some(snap_m), false)?.ok_or_else(too_far)?;
         if d > snap_m {
             return Err(too_far());
         }
@@ -1128,6 +1436,16 @@ impl Graph {
         self.0.segs.len()
     }
 
+    /// Connected component id of `node`, used to skip searches for unreachable destinations.
+    pub(crate) fn component(&self, node: usize) -> u32 {
+        self.0.components.get(node).copied().unwrap_or(u32::MAX)
+    }
+
+    /// Heap bytes retained by the underlying graph.
+    pub(crate) fn bytes(&self) -> usize {
+        self.0.bytes()
+    }
+
     /// Segments left out of the network for invalid coordinates.
     pub(crate) fn skipped_segments(&self) -> usize {
         self.0.skipped_segments
@@ -1137,6 +1455,12 @@ impl Graph {
     /// number.
     pub(crate) fn overflowing(&self) -> usize {
         self.0.overflowing
+    }
+
+    /// True when the sum of every segment's cost is finite, so every simple path within a
+    /// connected component is guaranteed to have finite cost.
+    pub(crate) fn paths_always_finite(&self) -> bool {
+        self.0.finite_total_cost
     }
 
     /// Segment `i`, in the order the lines and their vertices were read; None past the last.
@@ -1153,7 +1477,7 @@ impl Graph {
         if !p.is_finite() || p.y.abs() > 90.0 {
             return Ok(None);
         }
-        let Some((seg, fraction, at, moved_m)) = nearest_segment(&self.0.segs, &self.0.nodes, p, Some(snap_m), skip_collapsed)? else {
+        let Some((seg, fraction, at, moved_m)) = nearest_segment(&self.0, p, Some(snap_m), skip_collapsed)? else {
             return Ok(None);
         };
         if moved_m > snap_m {
@@ -1274,7 +1598,7 @@ impl Search {
         starts: &[Start],
         limit: f64,
         progress: bool,
-        mut settled: impl FnMut(usize) -> bool,
+        mut settled: impl FnMut(usize, f64) -> bool,
     ) -> Result<(), String> {
         for &n in &self.touched {
             if let Some(c) = self.cost.get_mut(n) {
@@ -1318,7 +1642,7 @@ impl Search {
             if progress {
                 crate::control::reached(visited);
             }
-            if settled(u) {
+            if settled(u, d) {
                 break;
             }
             let (length, source) = (self.length(u), self.source.get(u).copied().unwrap_or(usize::MAX));
@@ -2633,8 +2957,8 @@ mod tests {
             })
             .collect();
         for &p in &stops {
-            let unculled = nearest_segment(&graph.segs, &graph.nodes, p, None, false).unwrap().unwrap();
-            let culled = nearest_segment(&graph.segs, &graph.nodes, p, Some(50.0), false).unwrap().unwrap();
+            let unculled = nearest_segment(&graph, p, None, false).unwrap().unwrap();
+            let culled = nearest_segment(&graph, p, Some(50.0), false).unwrap().unwrap();
             assert_eq!(unculled.0, culled.0);
             assert_eq!(unculled.1.to_bits(), culled.1.to_bits());
             assert_eq!(unculled.2.x.to_bits(), culled.2.x.to_bits());
@@ -2837,5 +3161,69 @@ mod tests {
         assert!(
             one.adj_edges.iter().zip(&four.adj_edges).all(|(a, b)| a.to == b.to && a.seg == b.seg && a.cost.to_bits() == b.cost.to_bits())
         );
+    }
+
+    #[test]
+    fn over_cap_graph_rebuilds_without_retaining_and_dead_cache_purges_with_dataset() {
+        let mut ds = Dataset::new("roads", GeometryType::Polyline, vec![]);
+        for i in 0..40usize {
+            let x = -90.0 + (i as f64) * 0.01;
+            ds.push(Some(Geometry::Line(vec![vec![Coord::new(x, 35.0), Coord::new(x + 0.01, 35.0)]])), vec![]);
+        }
+        let rows: Vec<usize> = (0..ds.features.len()).collect();
+        let cache = Mutex::new(None);
+        let mut builds = 0usize;
+        // Over-cap graph is not retained in the cache, so a second call rebuilds it cleanly.
+        let first = network_keyed_with_cap(&cache, &ds, &rows, None, 1, || {
+            builds += 1;
+            Network::build(&ds, &rows, None)
+        })
+        .unwrap();
+        assert_eq!(builds, 1);
+        assert!(cache.lock().unwrap().is_none(), "graph larger than cap must not stay cached");
+        let second = network_keyed_with_cap(&cache, &ds, &rows, None, 1, || {
+            builds += 1;
+            Network::build(&ds, &rows, None)
+        })
+        .unwrap();
+        assert_eq!(builds, 2);
+        assert!(!Arc::ptr_eq(&first, &second));
+
+        // Within cap, the cached graph is dropped by purge_dead_cache_in once its owning dataset drops.
+        let local_cache = Mutex::new(None);
+        let weak_graph = {
+            let mut owned = Dataset::new("owned", GeometryType::Polyline, vec![]);
+            owned.push(Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(0.01, 0.0)]])), vec![]);
+            let g = network_for(&local_cache, &owned, &[0], None).unwrap();
+            let weak = Arc::downgrade(&g);
+            drop(g);
+            purge_dead_cache_in(&local_cache);
+            assert!(weak.upgrade().is_some(), "cache stays live while dataset still exists");
+            weak
+        };
+        purge_dead_cache_in(&local_cache);
+        assert!(weak_graph.upgrade().is_none(), "cache must drop once its owning dataset drops");
+    }
+
+    #[test]
+    fn segment_index_matches_full_scan_including_ties_and_antimeridian() {
+        let mut ds = Dataset::new("grid", GeometryType::Polyline, vec![]);
+        for i in 0..60usize {
+            let y = -10.0 + (i as f64) * 0.2;
+            ds.push(Some(Geometry::Line(vec![vec![Coord::new(-5.0, y), Coord::new(5.0, y)]])), vec![]);
+        }
+        // Symmetric tie around (0.0, 0.1), a near-edge non-wrapping segment (hits SegIndex::query),
+        // and an antimeridian-crossing segment (hits wrapped fallback).
+        ds.push(Some(Geometry::Line(vec![vec![Coord::new(179.0, 1.0), Coord::new(179.5, 1.0)]])), vec![]);
+        ds.push(Some(Geometry::Line(vec![vec![Coord::new(179.9, 1.0), Coord::new(-179.9, 1.0)]])), vec![]);
+        let rows: Vec<usize> = (0..ds.features.len()).collect();
+        let net = Network::build(&ds, &rows, None).unwrap();
+        for probe in
+            [Coord::new(0.0, 0.1), Coord::new(2.5, -4.3), Coord::new(178.9, 1.001), Coord::new(179.95, 1.001), Coord::new(-179.95, 1.001)]
+        {
+            let indexed = nearest_segment(&net, probe, Some(50_000.0), false).unwrap();
+            let full = nearest_segment(&net, probe, None, false).unwrap();
+            assert_eq!(indexed.map(|r| r.0), full.map(|r| r.0), "probe {probe:?}");
+        }
     }
 }
