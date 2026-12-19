@@ -1,5 +1,10 @@
 # ka interface catalog: English<TAB>translation
+ ({n} more slow frames or commands since the last warning)	 (ბოლო გაფრთხილების შემდეგ კიდევ {n} ნელი კადრი ან ბრძანება)
  by 	 ×
+ · rows of the index left out, as their date, address or footprint can't be read: {n}	 · ინდექსის სტრიქონები, რომლებიც გამოტოვებულია, რადგან მათი თარიღი, მისამართი ან კონტური ვერ იკითხება: {n}
+ · rows of the index left out, as their date, address or footprint can't be read: {n} of those read	 · ინდექსის სტრიქონები, რომლებიც გამოტოვებულია, რადგან მათი თარიღი, მისამართი ან კონტური ვერ იკითხება: {n} წაკითხულთაგან
+ · {n} more left out: zoom in for them	 · გამოტოვებულია კიდევ {n}: სანახავად მიაახლოეთ
+ · {n} tile-years had a second file; the first was taken	 · ფილა-წლები მეორე ფაილით: {n}; აღებულია პირველი
 "detached" is true or false	"detached" არის true ან false
 "instance" must be a layer's instance number, not {value}	"instance" უნდა იყოს ფენის ეგზემპლარის ნომერი და არა {value}
 "instance" must be a table's instance number, not {value}	„instance“ უნდა იყოს ცხრილის ეგზემპლარის ნომერი და არა {value}
@@ -46,12 +51,16 @@
 1 line isn't drawn: a text draws 200 at most	1 ხაზი არ იხატება: ტექსტი მაქსიმუმ 200 ხაზს ხატავს
 1 more class isn't listed: the list's limit doesn't change how it's drawn	კიდევ 1 კლასი არ არის სიაში: სიის ლიმიტი არ ცვლის მის დახატვას
 1 more is not shown: see JSON	კიდევ 1 არ არის ნაჩვენები: იხილეთ JSON
+1 needs attention	1 საყურადღებო
 1 number has more digits than are kept and is shown rounded.	1 რიცხვს შენახულზე მეტი ციფრი აქვს და დამრგვალებულად არის ნაჩვენები.
+1 repeated result was shown once	1 განმეორებული შედეგი ერთხელ არის ნაჩვენები
 1 system	1 სისტემა
+1. Click the point on the image	1. დააწკაპუნეთ წერტილზე გამოსახულებაში
 12:00 UTC	12:00 UTC
 16 imported Zarr stores are already queued	16 იმპორტირებული Zarr საცავი უკვე რიგშია
 18:00 UTC	18:00 UTC
 18TWL8395907350 · 2600000 mE 1200000 mN EPSG:2056	18TWL8395907350 · 2600000 mE 1200000 mN EPSG:2056
+2. Click where it belongs on the map	2. დააწკაპუნეთ მის შესაბამის ადგილზე რუკაზე
 3010, lv95	3010, lv95
 3D mesh	3D მესი
 40.7128 · 40°42′46″N	40.7128 · 40°42′46″N
@@ -94,7 +103,9 @@ a field of the associated input holding coordinates	დაკავშირე�
 A field package opens on a computer or a phone, which have a folder for its basemaps: open it there. Bring Back (Data › Offline) takes its edits into the project here.	საველე პაკეტი იხსნება კომპიუტერზე ან ტელეფონზე, სადაც მის საბაზისო რუკებს საქაღალდე აქვს: გახსენით იქ. „დაბრუნება“ (მონაცემები › ოფლაინ) მის ცვლილებებს აქ, პროექტში შემოიტანს.
 A figure draws no locator.	ილუსტრაცია ლოკატორს არ ხატავს.
 A figure is the map edge to edge: its title, texts and style go in its caption.	ილუსტრაცია არის რუკა კიდიდან კიდემდე: მისი სათაური, ტექსტები და სტილი მის წარწერაში გადადის.
+A file chosen for a project that was replaced wasn't added: add it again.	უკვე ჩანაცვლებული პროექტისთვის არჩეული ფაილი არ დაემატა: დაამატეთ ის ხელახლა.
 A file from the host page has no usable name, so it was left out	მასპინძელი გვერდიდან მიღებულ ფაილს გამოსადეგი სახელი არ აქვს, ამიტომ გამოტოვებულია
+A file picker is already open.	ფაილის ამრჩევი უკვე გახსნილია.
 A flat scene centred on the view (azimuthal equidistant).	ბრტყელი სცენა ხედზე ცენტრირებული (აზიმუტული ტოლმანძილიანი).
 A GeoLens server's datasets, read as features.	GeoLens სერვერის მონაცემთა ნაკრებები, წაკითხული ობიექტებად.
 A globe scene.	გლობუსის სცენა.
@@ -106,6 +117,7 @@ A label along a line isn't moved.	ხაზის გასწვრივ წ�
 A label every so far along the line.	წარწერა ხაზის გასწვრივ ყოველ გარკვეულ მანძილზე.
 A label whose class's weight isn't above this isn't placed over one of this layer's points, lines or polygons, their outlines and drawn fills (an extruded roof counts until it is raised further than its edge reaches), except its own feature's. 0: they are no obstacle.	წარწერა, რომლის კლასის წონა ამაზე მეტი არ არის, არ თავსდება ამ ფენის წერტილებზე, ხაზებზე ან პოლიგონებზე, მათ კონტურებსა და დახატულ შევსებებზე, გარდა საკუთარი ობიექტისა (ამოწეული სახურავი ითვლება, სანამ მისი კიდის მიღწევაზე მაღლა არ აიწევა). 0: ისინი დაბრკოლებას არ ქმნის.
 A large serif title; the note, the locator and the legend in a column at the right.	დიდი სერიფიანი სათაური; შენიშვნა, ლოკატორი და ლეგენდა მარჯვენა სვეტში.
+A later read succeeded.	მოგვიანებით წაკითხვა წარმატებით შესრულდა.
 A latitude and longitude (40.7, -74.0 or 40°42'N 74°0'W), a layer, a bookmark or a value in a layer's table. Enter picks the highlighted row; Search places looks the text up as a place	განედი და გრძედი (40.7, -74.0 ან 40°42'N 74°0'W), ფენა, სანიშნე ან მნიშვნელობა ფენის ცხრილში. Enter ირჩევს მონიშნულ სტრიქონს; „ადგილების ძიება“ ეძებს ტექსტს როგორც ადგილს
 a layer isn't cut: copy it, then remove it with Delete	ფენა არ იჭრება: დააკოპირეთ, შემდეგ წაშალეთ Delete-ით
 A layer keeps at most {max} label classes besides Default.	ფენას ნაგულისხმევი კლასის გარდა მაქსიმუმ {max} წარწერის კლასი შეიძლება ჰქონდეს.
@@ -117,8 +129,13 @@ A line across the frame through its centre's place, named at both ends.	ხა�
 A line along the edge of each letter	ხაზი თითოეული ასოს კიდის გასწვრივ
 A line break wherever this occurs, left out (a space puts each word on its own line).	სადაც ეს გვხვდება, იქ ახალი ხაზი იწყება და თავად ის გამოტოვებულია (ჰარი თითო სიტყვას ცალკე ხაზზე დასვამს).
 A line for the Script pane	სტრიქონი სკრიპტის პანელისთვის
+A line joins a moved label to its point (a polygon's label point) when it ends farther from it than this. With Callouts on, the line is drawn from 1 point away.	ხაზი აერთებს გადაადგილებულ წარწერას თავის წერტილთან (პოლიგონის შემთხვევაში — წარწერის წერტილთან), როცა ის მისგან ამაზე შორს აღმოჩნდება. თუ „მიმთითებელი ხაზები“ ჩართულია, ხაზი 1 პუნქტის მანძილიდანვე იხატება.
 A line or polygon can't cross the 180° meridian: draw it in two parts, one on each side	ხაზი ან პოლიგონი ვერ გადაკვეთს 180° მერიდიანს: დახატეთ ორ ნაწილად, თითო თითოეულ მხარეს
-A line, or markers or hash marks along it	ხაზი, ან მარკერები თუ ნიშნულები მის გასწვრივ
+A line, markers or hash marks along it, or an arrow	ხაზი, მარკერები ან ნიშნულები მის გასწვრივ, ან ისარი
+A local engineering drawing's map has no place on the globe to measure on: the Measure tool measures it in metres	ლოკალური საინჟინრო ნახაზის რუკას გლობუსზე გასაზომი ადგილი არ აქვს: მას მეტრებში ზომავს ხელსაწყო „გაზომვა“
+A local engineering drawing's map has no place on the globe to pick a point on	ლოკალური საინჟინრო ნახაზის რუკას გლობუსზე წერტილის ასარჩევი ადგილი არ აქვს
+A local engineering drawing's map has no place on the globe to pick points on	ლოკალური საინჟინრო ნახაზის რუკას გლობუსზე წერტილების ასარჩევი ადგილი არ აქვს
+A local engineering drawing's map has no place on the globe to trace a river from	ლოკალური საინჟინრო ნახაზის რუკას გლობუსზე არ აქვს ადგილი, საიდანაც მდინარის ტრასირებაა შესაძლებელი
 A lone point of weight 1 gives 1 at its centre.	1 წონის მქონე ცალკეული წერტილი თავის ცენტრში 1-ს იძლევა.
 A magnifying lens that follows the pointer.	გამადიდებელი შუშა, რომელიც კურსორს მიჰყვება.
 A map frame outlines at most {max} other frames	რუკის ჩარჩო მაქსიმუმ {max} სხვა ჩარჩოს კონტურს აჩვენებს
@@ -127,6 +144,7 @@ A map on the globe takes no coordinates: pick another map extent.	გლობ�
 A map, feature or coverage service's address: WMS, WMTS, WFS, WCS, OGC API Features or Tiles, or an ArcGIS FeatureServer, MapServer, ImageServer or VectorTileServer (or a services directory, to browse).	რუკის, ობიექტების ან დაფარვის სერვისის მისამართი: WMS, WMTS, WFS, WCS, OGC API Features ან Tiles, ან ArcGIS FeatureServer, MapServer, ImageServer ან VectorTileServer (ან სერვისების კატალოგი დასათვალიერებლად).
 A MapLibre style (.json) on this computer.	MapLibre სტილი (.json) ამ კომპიუტერში.
 A message takes at most {n} pictures	შეტყობინებაში მაქსიმუმ {n} სურათია დასაშვები
+A model file picked before another project opened wasn't imported: import it again.	სხვა პროექტის გახსნამდე არჩეული მოდელის ფაილი არ იმპორტირებულა: შეასრულეთ იმპორტი ხელახლა.
 A model from a file can't become a script.	ფაილიდან აღებული მოდელი სკრიპტად ვერ გადაიქცევა.
 A mosaic takes at least one panel.	მოზაიკას სჭირდება მინიმუმ ერთი პანელი.
 A mosaic takes at most {max} panels.	მოზაიკას აქვს მაქსიმუმ {max} პანელი.
@@ -152,7 +170,9 @@ a picture of the wrong size	არასწორი ზომის სურ�
 A place or an address	ადგილი ან მისამართი
 A PNG, JPEG or SVG file as the marker	PNG, JPEG ან SVG ფაილი მარკერად
 A polygon layer of the frame's map gives the frame its outline, following the map.	ჩარჩოს რუკის პოლიგონური ფენა ჩარჩოს აძლევს კონტურს, რომელიც რუკას მიჰყვება.
+A PostgreSQL/PostGIS connection (host=… port=… dbname=… user=…, or a postgresql:// address), a MySQL or MariaDB address (mysql://user@host:3306/database), a SQL Server address (mssql://user@host:1433/database) or a DuckDB file. PostGIS, MySQL, MariaDB and SQL Server tables are read live, large ones a view at a time; the password is kept until RustGIS closes, never in the project.	PostgreSQL/PostGIS კავშირი (host=… port=… dbname=… user=…, ან postgresql:// მისამართი), MySQL ან MariaDB მისამართი (mysql://user@host:3306/database), SQL Server მისამართი (mssql://user@host:1433/database) ან DuckDB ფაილი. PostGIS, MySQL, MariaDB და SQL Server ცხრილები პირდაპირ იკითხება, დიდი ცხრილები — ხედ-ხედად; პაროლი ინახება RustGIS-ის დახურვამდე და არასოდეს პროექტში.
 A previously saved key is still kept unencrypted in the app's preferences until it can be moved to the system keychain.	ადრე შენახული გასაღები ჯერ კიდევ დაუშიფრავად ინახება აპის პარამეტრებში, სანამ მისი სისტემის გასაღებების საცავში გადატანა შესაძლებელი გახდება.
+A project is opening: wait for it, or cancel it, then try again.	პროექტი იხსნება: დაელოდეთ ან გააუქმეთ, შემდეგ სცადეთ ხელახლა.
 A project keeps at least one map	პროექტში ყოველთვის რჩება მინიმუმ ერთი რუკა
 A project save is already in progress.	პროექტის შენახვა უკვე მიმდინარეობს.
 A projected coordinate system.	დაპროექტებული კოორდინატთა სისტემა.
@@ -166,6 +186,7 @@ A report listing the selected layer's records, page after page.	ანგარ�
 A result that only feeds other tools is removed once the model has run; add an output to keep it.	შედეგი, რომელიც მხოლოდ სხვა ხელსაწყოებს გადაეცემა, მოდელის გაშვების შემდეგ იშლება; მის შესანარჩუნებლად დაამატეთ გამოსავალი.
 A result the model keeps, under a name	შედეგი, რომელსაც მოდელი სახელით ინახავს
 A rustgis-cli command, for a POSIX shell (macOS, Linux, WSL, Git Bash)	rustgis-cli ბრძანება POSIX გარსისთვის (macOS, Linux, WSL, Git Bash)
+A Save As picker is already open.	ამრჩევი „შენახვა როგორც“ უკვე გახსნილია.
 A saved key could not be read. A key entered now will be kept for this session only.	შენახული გასაღების წაკითხვა ვერ მოხერხდა. ახლა შეყვანილი გასაღები შეინახება მხოლოდ ამ სესიისთვის.
 A search area holds at most {n} shapes: Clear it to start again	ძიების არეალი შეიცავს მაქსიმუმ {n} ფიგურას: თავიდან დასაწყებად გაასუფთავეთ
 A service import or refresh is already running.	სერვისის იმპორტი ან განახლება უკვე მიმდინარეობს.
@@ -332,8 +353,10 @@ Add Point	წერტილის დამატება
 Add Point Here	წერტილის დამატება აქ
 Add points	წერტილების დამატება
 Add PostGIS Layer	PostGIS ფენის დამატება
+Add Raster Mosaic	რასტრული მოზაიკის დამატება
 Add raster tiles, vector tiles or a map style by address.	რასტრული ფილების, ვექტორული ფილების ან რუკის სტილის დამატება მისამართით.
 Add Rotated Box	მობრუნებული მართკუთხედის დამატება
+Add Row	სტრიქონის დამატება
 Add row	სტრიქონის დამატება
 Add Rule	წესის დამატება
 Add rule	წესის დამატება
@@ -359,6 +382,7 @@ Add Text	ტექსტის დამატება
 Add text that updates: page, date, scale, map and more.	ტექსტის დამატება, რომელიც თავად განახლდება: გვერდი, თარიღი, მასშტაბი, რუკა და სხვა.
 Add the attribute table of a layer in the map frame.	ფენის ატრიბუტების ცხრილის დამატება რუკის ჩარჩოში.
 Add the current view as a keyframe.	მიმდინარე ხედის დამატება საკვანძო კადრად.
+Add the file again with Add Data in the browser.	ბრაუზერში ფაილი ხელახლა დაამატეთ ბრძანებით „მონაცემების დამატება“.
 Add the item's bands as one image, for the part of the map in view	ელემენტის არხების დამატება ერთ გამოსახულებად რუკის ხილული ნაწილისთვის
 Add The National Map Service	The National Map-ის სერვისის დამატება
 Add this asset to the map	ამ აქტივის რუკაზე დამატება
@@ -422,6 +446,7 @@ Administrative Boundaries	ადმინისტრაციული სა�
 Advanced	დამატებითი
 Advanced ({count})	დამატებითი ({count})
 Aerial perspective	საჰაერო პერსპექტივა
+Affine	აფინური
 After	შემდეგ
 After the event	მოვლენის შემდეგ
 Agent access	აგენტის წვდომა
@@ -460,6 +485,7 @@ all of it	მთლიანად
 All Selected	ყველა მონიშნული
 All steps done.	ყველა საფეხური შესრულდა.
 All tables with geometry	ყველა ცხრილი გეომეტრიით
+All weights…	ყველა წონა…
 All years, on the time slider	ყველა წელი, დროის სლაიდერზე
 All {n} rows	ყველა {n} სტრიქონი
 Allow	დაშვება
@@ -484,6 +510,7 @@ Altitude	სიმაღლე
 Always	ყოველთვის
 Always allow	ყოველთვის დაშვება
 Always on a box	ყოველთვის ყუთზე
+Amazon Bedrock	Amazon Bedrock
 Amazon S3	Amazon S3
 Amazon S3, or an S3-compatible service (MinIO, Cloudflare R2, Wasabi…) by its endpoint. Keys are kept until RustGIS closes; a saved connection keeps its name, endpoint and region, never its secret.	Amazon S3 ან S3-თან თავსებადი სერვისი (MinIO, Cloudflare R2, Wasabi…) მისი ბოლო წერტილით. გასაღებები ინახება RustGIS-ის დახურვამდე; შენახული კავშირი ინახავს სახელს, ბოლო წერტილსა და რეგიონს, მაგრამ არასდროს საიდუმლო გასაღებს.
 Ambient	გაბნეული განათება
@@ -528,9 +555,11 @@ Another file wasn't opened: open it again once you've answered about the unsaved
 Another layer has a listed layer's name: rename one of them	სხვა ფენას აქვს ჩამოთვლილი ფენის სახელი: გადაარქვით სახელი ერთ-ერთს
 Another map has that name: open the map and use Reload Data from the Layers pane.	სხვა რუკას აქვს ეს სახელი: გახსენით რუკა და გამოიყენეთ „მონაცემების გადატვირთვა“ ფენების პანელიდან.
 Another project is open now: open the dialog again from its table.	ახლა სხვა პროექტია გახსნილი: დიალოგი ხელახლა გახსენით მისი ცხრილიდან.
+another project was asked for	მოთხოვნილ იქნა სხვა პროექტის გახსნა
 another project was opened	გაიხსნა სხვა პროექტი
 Another run is under way.	სხვა გაშვება უკვე მიმდინარეობს.
 Any	ნებისმიერი
+any	ნებისმიერი
 Any files this reply touched stay where they are.	ფაილები, რომლებსაც ეს პასუხი შეეხო, თავის ადგილზე რჩება.
 anywhere in the records	ჩანაწერებში ნებისმიერ ადგილას
 API key	API გასაღები
@@ -605,7 +634,9 @@ Asking the catalog…	კატალოგთან მიმართვა…
 Asking the map service…	რუკის სერვისთან მოთხოვნა…
 Asking the NLDI…	NLDI-სთან მიმართვა…
 Asks before opening or writing files until the project is saved.	სანამ პროექტი შენახული არ არის, ფაილების გახსნამდე ან ჩაწერამდე კითხულობს.
+Asks this server for a token, over https:// only, and keeps the token and its expiry, never the password.	ამ სერვერს ტოკენს სთხოვს მხოლოდ https://-ით და ინახავს ტოკენსა და მის ვადას, პაროლს კი არასოდეს.
 Asset	აქტივი
+asset	რესურსი
 Assets	აქტივები
 Assign Escape	Escape-ის მინიჭება
 Assign to selected annotation	მინიჭება არჩეულ ანოტაციაზე
@@ -698,6 +729,7 @@ Bar	სვეტი
 Bar Chart	სვეტოვანი დიაგრამა
 Bar color	სვეტის ფერი
 Bar outline	სვეტის კონტური
+Barrier Points	ბარიერის წერტილები
 Bars	სვეტები
 Base	ფუძე
 Base (m)	ფუძე (მ)
@@ -709,6 +741,8 @@ Basins	აუზები
 Batch Run	პაკეტური გაშვება
 Bathymetric	ბათიმეტრიული
 Bearing	აზიმუტი
+Bedrock Mantle	Bedrock Mantle
+Bedrock Runtime	Bedrock Runtime
 Before	მანამდე
 Before sending, set an approval mode in OpenCode. Its default Build mode cannot confirm Ask or Project folder permissions.	გაგზავნამდე დააყენეთ დამტკიცების რეჟიმი OpenCode-ში. მისი ნაგულისხმევი Build რეჟიმი ვერ ადასტურებს Ask ან Project folder ნებართვებს.
 Before the event	მოვლენამდე
@@ -716,6 +750,7 @@ Below	ქვემოთ
 Below 1:5,000,000 show everything; beyond it only what matches:	1:5 000 000-ზე უფრო წვრილ მასშტაბში ყველაფერი ჩანს; მასზე უფრო მსხვილში მხოლოდ ის, რაც შეესაბამება:
 Below Left	ქვემოთ მარცხნივ
 Below Right	ქვემოთ მარჯვნივ
+Bend the arrow along a circle through the line's vertices; otherwise it runs straight. The preview above draws it straight, on one segment	ისრის მოღუნვა ხაზის წვეროებზე გამავალი წრეწირის გასწვრივ; სხვა შემთხვევაში ის სწორია. ზემოთ, წინასწარ ხედში, ის სწორად იხატება, ერთ სეგმენტზე
 Bengali	ბენგალური
 Best	საუკეთესო
 Between cells (bilinear)	უჯრედებს შორის (ბილინეარული)
@@ -730,6 +765,8 @@ Blank Letter page	ცარიელი Letter გვერდი
 Blank Map	ცარიელი რუკა
 Blank Page	ცარიელი გვერდი
 Blend: {mode}	შერევა: {mode}
+Block Diagram	ბლოკ-დიაგრამა
+Block Extent	ბლოკის ფარგლები
 Block Feature Selection	ობიექტების მონიშვნის აკრძალვა
 Blue	ლურჯი
 Blur	გაბუნდოვნება
@@ -740,9 +777,12 @@ Bookmark "{name}"	სანიშნე „{name}“
 Bookmark Description	სანიშნის აღწერა
 Bookmarks	სანიშნეები
 Bookmarks Pane	სანიშნეების პანელი
+bool	ლოგიკური
 Boolean	ლოგიკური
+Border	ჩარჩოს ხაზი
 Borders at 1:110m, a small download (about 250 KB)	საზღვრები 1:110m-ზე, მცირე ჩამოტვირთვა (დაახლოებით 250 KB)
 Both ends	ორივე ბოლო
+Both ways	ორივე მიმართულებით
 Bottom	ქვედა
 Bottom left	ქვედა მარცხენა
 Bottom right	ქვედა მარჯვენა
@@ -778,6 +818,7 @@ Browser\nPane	ბრაუზერის\nპანელი
 Browser View	ბრაუზერის ხედი
 Browse…	დათვალიერება…
 Bucket	ბაკეტი
+bucket	ბაკეტი
 Bucket {bucket} at {endpoint}	ბაკეტი {bucket} — {endpoint}
 Buckets	ბაკეტები
 Buffer	ბუფერი
@@ -788,6 +829,7 @@ Buffer {distance} Here	ბუფერი {distance} აქ
 Build	აგება
 Build a surface model and mesh from elevation rasters	ზედაპირის მოდელისა და მესის აგება სიმაღლის რასტრებიდან
 Build Mosaic	მოზაიკის აგება
+Builds aligned terrain and surface rasters from classified points in a projected coordinate system.	ქმნის რელიეფისა და ზედაპირის ერთმანეთთან გასწორებულ რასტრებს კლასიფიცირებული წერტილებიდან დაპროექტებულ კოორდინატთა სისტემაში.
 Built in	ჩაშენებული
 Bundle the active map and its data.	აქტიური რუკისა და მისი მონაცემების შეფუთვა.
 Bundle the geoprocessing history with the layers it made.	გეოდამუშავების ისტორიის შეფუთვა მის მიერ შექმნილ ფენებთან ერთად.
@@ -827,6 +869,7 @@ Calculated {rows} features	გამოთვლილი ობიექტე�
 Calculates a magnitude-per-unit-area surface from point features using a kernel function.	წერტილოვანი ობიექტებიდან ბირთვის ფუნქციით ითვლის ფართობის ერთეულზე სიდიდის ზედაპირს.
 Calculates raster summary statistics for each polygon feature.	ითვლის რასტრის შემაჯამებელ სტატისტიკას თითოეული პოლიგონური ობიექტისთვის.
 Calculation	გამოთვლა
+Callout line	მიმთითებელი ხაზი
 Callouts	მიმთითებელი ხაზები
 Camera	კამერა
 Camera Effect	კამერის ეფექტი
@@ -840,6 +883,7 @@ Cancel Grid Read	ბადის წაკითხვის გაუქმე�
 Cancel preview	გადახედვის გაუქმება
 Cancel token request	ტოკენის მოთხოვნის გაუქმება
 Cancelled	გაუქმდა
+cancelled	გაუქმდა
 Cancelling the preview…	გადახედვა უქმდება…
 Cancelling… {size}	უქმდება… {size}
 Cap	ბოლო
@@ -854,6 +898,7 @@ Case Fields	დაჯგუფების ველები
 Cast Shadow	ჩრდილის დაცემა
 Cast shadows	ჩრდილების დაცემა
 Catalog	კატალოგი
+catalog	კატალოგი
 catalog is a static STAC catalog's catalog.json or collection.json	catalog არის სტატიკური STAC კატალოგის catalog.json ან collection.json
 catalog view	კატალოგის ხედი
 Catalogue (CSW)	კატალოგი (CSW)
@@ -862,6 +907,7 @@ Category	კატეგორია
 Celestial Bodies	ციური სხეულები
 Celestial Body	ციური სხეული
 Celestial body: {body}	ციური სხეული: {body}
+Cell Size	უჯრედის ზომა
 Cell size	უჯრედის ზომა
 cell size	უჯრედის ზომა
 cell size °	უჯრედის ზომა °
@@ -878,6 +924,7 @@ Center X	ცენტრი X
 Center Y	ცენტრი Y
 Centered	ცენტრში
 Central meridian	ცენტრალური მერიდიანი
+Centroid	ცენტროიდი
 Chain functions	ფუნქციების ჯაჭვი
 Chain raster functions.	რასტრული ფუნქციების ჯაჭვი.
 Change class	კლასის შეცვლა
@@ -915,6 +962,7 @@ CHE	CHE
 Check	შემოწმება
 Check Again	ხელახლა შემოწმება
 Check DEM	DEM-ის შემოწმება
+Check Fit	მორგების შემოწმება
 Check for\nUpdates	განახლებების\nშემოწმება
 Check for Updates	განახლებების შემოწმება
 Check for Updates…	განახლებების შემოწმება…
@@ -955,6 +1003,7 @@ Choose a point or polygon layer	აირჩიეთ წერტილოვ�
 Choose a point or polygon layer that is visible at this scale.	აირჩიეთ წერტილოვანი ან პოლიგონური ფენა, რომელიც ამ მასშტაბზე ჩანს.
 Choose a position within the supported map and construction grid.	აირჩიეთ პოზიცია მხარდაჭერილ რუკასა და აგების ბადეში.
 Choose a PostGIS layer	აირჩიეთ PostGIS ფენა
+Choose a raster layer	აირჩიეთ რასტრული ფენა
 Choose a resampling type for the raster layer.	აირჩიეთ რესემპლირების ტიპი რასტრული ფენისთვის.
 Choose a saved S3 connection before opening this source.	ამ წყაროს გახსნამდე აირჩიეთ შენახული S3 კავშირი.
 Choose a shortcut file in the browser.	აირჩიეთ მალსახმობების ფაილი ბრაუზერში.
@@ -969,7 +1018,7 @@ Choose an active class first.	ჯერ აირჩიეთ აქტიურ
 Choose an existing text field for classes.	აირჩიეთ არსებული ტექსტური ველი კლასებისთვის.
 Choose an image and target layer, then draw in the original image grid.	აირჩიეთ გამოსახულება და სამიზნე ფენა, შემდეგ ხატეთ ორიგინალი გამოსახულების ბადეზე.
 Choose an image before using original-image pixels.	ორიგინალი გამოსახულების პიქსელების გამოყენებამდე აირჩიეთ გამოსახულება.
-Choose an image, or the grid without an image (Web Mercator grid metres, or the layer's own grid), before drawing.	ხატვამდე აირჩიეთ გამოსახულება ან ბადე გამოსახულების გარეშე (Web Mercator-ის ბადის მეტრები ან ფენის საკუთარი ბადე).
+Choose an image, or the grid without an image (Web Mercator grid metres, the layer's own grid, or the map's grid), before drawing.	ხატვამდე აირჩიეთ გამოსახულება ან ბადე გამოსახულების გარეშე (Web Mercator-ის ბადის მეტრები, ფენის საკუთარი ბადე ან რუკის ბადე).
 Choose Circle or Rotated Box.	აირჩიეთ წრე ან მობრუნებული მართკუთხედი.
 Choose Connection	კავშირის არჩევა
 Choose Connection…	კავშირის არჩევა…
@@ -1005,6 +1054,7 @@ CIgreen	CIgreen
 CIgreen (chlorophyll)	CIgreen (ქლოროფილი)
 Circle	წრე
 Circle and rotated box drawing requires editing enabled, a loaded polygon layer and a flat Earth map with zero pitch.	წრისა და მობრუნებული მართკუთხედის ხატვას სჭირდება ჩართული რედაქტირება, ჩატვირთული პოლიგონური ფენა და ბრტყელი დედამიწის რუკა ნულოვანი დახრით.
+Circle Center	წრის ცენტრი
 Circle Construction	წრის აგება
 Circle Radius (km)	წრის რადიუსი (კმ)
 Cities	ქალაქები
@@ -1024,6 +1074,7 @@ Class {n}	კლასი {n}
 Class {n} more than {bound}	კლასი {n}: {bound}-ზე მეტი
 Class {n} up to	კლასი {n} — მდე
 Classes	კლასები
+classes	კლასები
 Classes from training polygons.	კლასები სასწავლო პოლიგონებიდან.
 Classic	კლასიკური
 Classic arrow	კლასიკური ისარი
@@ -1031,6 +1082,7 @@ Classification\nTools	კლასიფიკაციის\nხელსა�
 Classification\nWizard	კლასიფიკაციის\nოსტატი
 Classification Tools	კლასიფიკაციის ხელსაწყოები
 Classification Wizard	კლასიფიკაციის ოსტატი
+Classified Points	კლასიფიცირებული წერტილები
 Classify	კლასიფიკაცია
 Classify from training polygons	კლასიფიკაცია სასწავლო პოლიგონებიდან
 Claude	Claude
@@ -1043,6 +1095,7 @@ Clear Diagram	დიაგრამის გასუფთავება
 Clear Filters	ფილტრების გასუფთავება
 Clear Guides	დამხმარე ხაზების გასუფთავება
 Clear History	ისტორიის გასუფთავება
+Clear history	ისტორიის გასუფთავება
 Clear Limits	ლიმიტების გასუფთავება
 Clear Log	ჟურნალის გასუფთავება
 Clear mask	ნიღბის გასუფთავება
@@ -1064,6 +1117,7 @@ Click a field, or put the cursor in one, to list its values	დააწკა�
 Click a point on the map	დააწკაპუნეთ წერტილზე რუკაზე
 Click a source to add it, or to open its browser connected. Right-click for favourites.	დააწკაპუნეთ წყაროზე მის დასამატებლად ან ბრაუზერში დაკავშირებულად გასახსნელად. მარჯვენა წკაპით — რჩეულები.
 Click an annotation to select it. Known circles and boxes show their editing handles.	ასარჩევად დააწკაპუნეთ ანოტაციაზე. ცნობილი წრეები და მართკუთხედები თავიანთ რედაქტირების სახელურებს აჩვენებს.
+Click inside the image of the layer	დააწკაპუნეთ ფენის გამოსახულების შიგნით
 Click or drag a box to select features. Shift adds, Ctrl removes.	დააწკაპუნეთ ან გაავლეთ ჩარჩო ობიექტების მოსანიშნად. Shift ამატებს, Ctrl აკლებს.
 Click or drag a box · Shift adds · Ctrl removes	დააწკაპუნეთ ან გაავლეთ ჩარჩო · Shift ამატებს · Ctrl აკლებს
 Click points a smooth curve passes through; double-click to finish.	დააწკაპუნეთ წერტილებზე, რომლებზეც გლუვი მრუდი გაივლის; დასასრულებლად ორჯერ დააწკაპუნეთ.
@@ -1129,6 +1183,7 @@ Collapse long lines	გრძელი ხაზების აკეცვა
 Collapse or Expand the Ribbon	ლენტის აკეცვა ან გაშლა
 Collapse the ribbon	ლენტის ჩაკეცვა
 Collection	კოლექცია
+collection	კოლექცია
 Collection {id}: choose dates and Find Items	კოლექცია {id}: აირჩიეთ თარიღები და დააჭირეთ „ელემენტების პოვნა“
 Collections	კოლექციები
 Color	ფერი
@@ -1149,6 +1204,7 @@ Colour ramps (RustGIS, QGIS, GDAL, GMT)	ფერთა შკალები (R
 Colour up to a density of your own, so maps of several places compare. Off: up to the densest place in the view.	გაფერადება თქვენ მიერ მითითებულ სიმჭიდროვემდე, რათა რამდენიმე ადგილის რუკები შედარებადი იყოს. გამორთული: ხედში ყველაზე მჭიდრო ადგილამდე.
 Coloured light	ფერადი შუქი
 Colours	ფერები
+Column	სვეტი
 Column heading	სვეტის სათაური
 Column Statistics	სვეტის სტატისტიკა
 Columns	სვეტები
@@ -1172,6 +1228,7 @@ Common scales	გავრცელებული მასშტაბებ�
 Compact	შეკუმშვა
 Compacted the earlier conversation.	წინა საუბარი შეიკუმშა.
 Compare	შედარება
+Compare All	ყველას შედარება
 Compare two rasters	ორი რასტრის შედარება
 Compass rose	ქარების ვარდი
 Completed	დასრულდა
@@ -1320,6 +1377,7 @@ Copy this element	ამ ელემენტის კოპირება
 Copy this element (Ctrl+D, ⌘D on a Mac)	ამ ელემენტის კოპირება (Ctrl+D, Mac-ზე ⌘D)
 Copy this run as code, or open it in its tool	ამ გაშვების კოპირება კოდად ან მისი გახსნა მის ხელსაწყოში
 Copy Value	მნიშვნელობის კოპირება
+Copy whole message	მთელი შეტყობინების კოპირება
 Copy {n} Rows	{n} სტრიქონის კოპირება
 Copy, Cut and Paste keys cannot be reassigned.	კოპირების, ამოჭრისა და ჩასმის კლავიშების შეცვლა შეუძლებელია.
 Corner radius	კუთხის რადიუსი
@@ -1340,7 +1398,11 @@ Couldn't download the {view} worldview ({error}); the map keeps the {current} bo
 Couldn't install the update: {error}	განახლების ინსტალაცია ვერ მოხერხდა: {error}
 Couldn't load the plugin registry: {error}	დანამატების რეესტრის ჩატვირთვა ვერ მოხერხდა: {error}
 couldn't reach the provider (offline, or it doesn't accept requests from web pages)	პროვაიდერს ვერ დაუკავშირდა (ოფლაინ, ან ის ვებგვერდებიდან მოთხოვნებს არ იღებს)
+Couldn't read {layer} in {map}.	ფენის „{layer}“ წაკითხვა ვერ მოხერხდა რუკაში „{map}“.
+Couldn't read {layer}.	ფენის „{layer}“ წაკითხვა ვერ მოხერხდა.
 Couldn't restore: {error}	აღდგენა ვერ მოხერხდა: {error}
+Couldn't run {command} on {layer}.	ბრძანება „{command}“ ვერ შესრულდა ფენაზე „{layer}“.
+Couldn't run {command}.	ბრძანება „{command}“ ვერ შესრულდა.
 couldn't start reading it: {error}	მისი წაკითხვის დაწყება ვერ მოხერხდა: {error}
 Couldn't start reading: {e}	წაკითხვის დაწყება ვერ მოხერხდა: {e}
 Couldn't start the search: {e}	ძიების დაწყება ვერ მოხერხდა: {e}
@@ -1353,6 +1415,7 @@ Country	ქვეყანა
 Counts a layer's points by the cell of a grid system (H3, S2, A5 or anchored hexagons) holding them, with the density by each cell's area and a field's sum and mean.	ითვლის ფენის წერტილებს ბადის სისტემის (H3, S2, A5 ან მიმაგრებული ექვსკუთხედები) იმ უჯრედის მიხედვით, რომელშიც ისინი მდებარეობს, თითოეული უჯრედის ფართობით სიმჭიდროვითა და ველის ჯამითა და საშუალოთი.
 Counts, totals and top categories of what's in view.	ხედში მოხვედრილის რაოდენობა, ჯამები და ყველაზე გავრცელებული კატეგორიები.
 Cover the center of the map	რუკის ცენტრის დაფარვა
+coverage	დაფარვა
 CPU	CPU
 Create	შექმნა
 Create (click points)	შექმნა (წერტილებზე დაწკაპუნებით)
@@ -1396,6 +1459,7 @@ Ctrl+Z	Ctrl+Z
 Cumulative	კუმულაციური
 Current date	მიმდინარე თარიღი
 Current extent	მიმდინარე ფარგლები
+Current map view	რუკის მიმდინარე ხედი
 Current Project	მიმდინარე პროექტი
 Current scale ({scale})	მიმდინარე მასშტაბი ({scale})
 Current time	მიმდინარე დრო
@@ -1425,6 +1489,7 @@ Dashed	შტრიხიანი
 Data	მონაცემები
 Data\nSources	მონაცემთა\nწყაროები
 data approximated	მონაცემები მიახლოებულია
+Data asked for while a project was opening wasn't added, as the project didn't open: add it again.	პროექტის გახსნისას მოთხოვნილი მონაცემები არ დაემატა, რადგან პროექტი არ გაიხსნა: დაამატეთ ისინი ხელახლა.
 data changed	მონაცემები შეიცვალა
 Data Cube Catalog	მონაცემთა კუბების კატალოგი
 Data cube: {name}, read whole	მონაცემთა კუბი: {name}, მთლიანად წაკითხული
@@ -1465,6 +1530,7 @@ Datum Grids	დატუმის ბადეები
 Day	დღე
 Day and night shading for a time.	დღისა და ღამის დაჩრდილვა მოცემული დროისთვის.
 dBASE encoding	dBASE კოდირება
+decade	ათწლეული
 December	დეკემბერი
 Decimal	ათწილადი
 Decimal comma	ათწილადი მძიმე
@@ -1534,7 +1600,9 @@ Delimited Text	გამყოფიანი ტექსტი
 Delimited text and spreadsheets	გამყოფიანი ტექსტი და ცხრილები
 Delimited Text…	გამყოფიანი ტექსტი…
 Delimiter	გამყოფი
+DEM extent	DEM-ის ფარგლები
 Density	სიმჭიდროვე
+Depth	სიღრმე
 Depth Priority	სიღრმის პრიორიტეტი
 Depth priority	სიღრმის პრიორიტეტი
 Descending	კლებადობით
@@ -1551,6 +1619,8 @@ Detail	დეტალურობა
 Detail (Alpha)	დეტალურობა (ალფა)
 Details	დეტალები
 Details of the selected layer, on the Source tab of its properties.	მონიშნული ფენის დეტალები, მისი თვისებების „წყაროს“ ჩანართზე.
+Details shortened; Copy diagnostics includes the full message.	დეტალები შემოკლებულია; „დიაგნოსტიკის კოპირება“ სრულ შეტყობინებას მოიცავს.
+Details were shortened to protect secrets; Copy diagnostics copies the shortened text.	დეტალები შემოკლდა საიდუმლო მონაცემების დასაცავად; „დიაგნოსტიკის კოპირება“ შემოკლებულ ტექსტს აკოპირებს.
 Details…	დეტალები…
 Deviations	გადახრები
 DGGS	DGGS
@@ -1561,6 +1631,7 @@ Diagonal ↗	დიაგონალი ↗
 Diagonal ↘	დიაგონალი ↘
 Diagram	დიაგრამა
 Diagram Settings	დიაგრამის პარამეტრები
+dialogs	დიალოგები
 Diamond	რომბი
 Difference, ratio or percent change between two rasters.	სხვაობა, ფარდობა ან პროცენტული ცვლილება ორ რასტრს შორის.
 Direction	მიმართულება
@@ -1619,8 +1690,10 @@ Double-click to add	დასამატებლად ორჯერ და�
 Down	ვერტიკალურად
 down to	შემცირდება:
 Download	ჩამოტვირთვა
+download	ჩამოტვირთვა
 Download\nMap	რუკის\nჩამოტვირთვა
 Download and Install	ჩამოტვირთვა და ინსტალაცია
+Download as mosaic ({n})…	მოზაიკად ჩამოტვირთვა ({n})…
 Download Datum Grids	დატუმის ბადეების ჩამოტვირთვა
 Download GeoLibre Tool Translations	GeoLibre-ის ხელსაწყოების თარგმანების ჩამოტვირთვა
 Download GeoLibre's translations of these tools into {language} (about 2 MB, from languages.geolibre.app)	ამ ხელსაწყოების GeoLibre-ის {language} თარგმანების ჩამოტვირთვა (დაახლოებით 2 MB, languages.geolibre.app-დან)
@@ -1630,6 +1703,8 @@ Download Map	რუკის ჩამოტვირთვა
 Download offered: {name}	შემოთავაზებულია ჩამოტვირთვა: {name}
 Download offered: {name}. The browser doesn't say whether it saved the file.	შემოთავაზებულია ჩამოტვირთვა: {name}. ბრაუზერი არ აცხადებს, შეინახა თუ არა ფაილი.
 Download OpenStreetMap Data	OpenStreetMap-ის მონაცემების ჩამოტვირთვა
+Download selected ({n})…	მონიშნულის ჩამოტვირთვა ({n})…
+Download STAC Assets	STAC რესურსების ჩამოტვირთვა
 Download the GeoLibre runner	GeoLibre-ის გამშვების ჩამოტვირთვა
 downloaded font cannot draw its script	ჩამოტვირთულ შრიფტს არ შეუძლია თავისი დამწერლობის დახატვა
 Downloading a fallback font for {script} text. That text may be missing until the font arrives.	{script} ტექსტისთვის სათადარიგო შრიფტი იტვირთება. ეს ტექსტი შეიძლება არ ჩანდეს შრიფტის ჩამოსვლამდე.
@@ -1728,6 +1803,7 @@ Draw strokes in levels	შტრიხების დახატვა დო�
 Draw the grid lines over the map's layers, under the labels; off: under the layers	ბადის ხაზების დახატვა რუკის ფენების თავზე, წარწერების ქვეშ; გამორთულისას: ფენების ქვეშ
 Draw the layer at every scale.	ფენის დახატვა ყველა მასშტაბში.
 Draw the map on the GPU (beta; the globe, view effects and colour-vision simulation stay on the CPU renderer).	რუკის დახატვა GPU-ზე (ბეტა; გლობუსი, ხედის ეფექტები და ფერთა აღქმის სიმულაცია რჩება CPU რენდერერზე).
+Draw the polygons of each class as one shape, without the outlines between neighbours; selection, labels and editing keep the features	თითოეული კლასის პოლიგონების ერთ ფორმად დახატვა, მეზობლებს შორის კონტურების გარეშე; მონიშვნა, წარწერები და რედაქტირება კვლავ ცალკეულ ობიექტებს ეხება
 Draw the ring, or a grid's lines, joining the points.	წერტილების დამაკავშირებელი რგოლის ან ბადის ხაზების დახატვა.
 Draw the selected layer above others.	არჩეული ფენის დახატვა სხვებზე ზემოთ.
 Draw the selected layer below others.	არჩეული ფენის დახატვა სხვებზე ქვემოთ.
@@ -1736,6 +1812,7 @@ Drawing cancelled because the map, image or construction grid changed. Check the
 Drawing Effects	ხატვის ეფექტები
 Drawing Mode	ხატვის რეჟიმი
 Drawing Order	ხატვის რიგითობა
+Drawn	დახატული ნაწილი
 drawn by the server	დახატულია სერვერის მიერ
 Drawn in upper or lower case once its dynamic text is filled in; the text is kept as typed	იხატება დიდი ან პატარა ასოებით მისი დინამიკური ტექსტის შევსების შემდეგ; ტექსტი ინახება ისე, როგორც აკრიფეთ
 Drawn when the map's top raster has a colour scale.	იხატება, როცა რუკის ზედა რასტრს ფერთა შკალა აქვს.
@@ -1763,6 +1840,7 @@ Dynamic range adjustment (stretch the pixels in view)	დინამიკუ�
 Dynamic range adjustment: stretch using the pixels in view.	დინამიკური დიაპაზონის რეგულირება: გაჭიმვა ხედში მოხვედრილი პიქსელებით.
 Dynamical	Dynamical
 Dynamical…	Dynamical…
+E	აღმ.
 e.g.  pop_est / 1000000   or   upper(name) || ' ' || round(area, 1)	მაგ.  pop_est / 1000000   ან   upper(name) || ' ' || round(area, 1)
 e.g. 0, 255, -9999	მაგ. 0, 255, -9999
 e.g. continent = 'Europe'	მაგ. continent = 'Europe'
@@ -1791,6 +1869,7 @@ Earthdata Login: no token	Earthdata Login: ტოკენი არ არი�
 Earthdata Login: token expired	Earthdata Login: ტოკენს ვადა გაუვიდა
 Earthdata Login: token set	Earthdata Login: ტოკენი დაყენებულია
 East	აღმოსავლეთი
+east	აღმოსავლეთი
 Easting (X)	აღმოსავლეთის კოორდინატა (X)
 Easting and northing in {crs}	აღმოსავლეთის და ჩრდილოეთის კოორდინატები {crs}-ში
 Easting and northing in {crs} ({unit})	აღმოსავლეთის და ჩრდილოეთის კოორდინატები {crs}-ში ({unit})
@@ -1837,9 +1916,11 @@ Effects	ეფექტები
 Effort	ძალისხმევა
 Egypt	ეგვიპტე
 Element	ელემენტი
+element must be an element's id or name	element უნდა იყოს ელემენტის id ან სახელი
 Element Properties	ელემენტის თვისებები
 Elements	ელემენტები
 Elevation	სიმაღლე
+Elevation From Tiles	სიმაღლე ფილებიდან
 Elevation model	სიმაღლის მოდელი
 Elevation profile	სიმაღლის პროფილი
 Elevation profiles along lines, cross sections and more.	სიმაღლის პროფილები ხაზების გასწვრივ, განივი ჭრილები და სხვა.
@@ -1852,6 +1933,7 @@ Embeddings	ემბედინგები
 Ember	ნაკვერჩხალი
 Empty	ცარიელი
 Empty Cache	ქეშის გასუფთავება
+empty for AWS; https://… for others	ცარიელი AWS-ისთვის; სხვებისთვის https://…
 Empty Index Cache	ინდექსის ქეშის დაცლა
 Empty the script and its results ({keys} brings the script back)	სკრიპტისა და მისი შედეგების დაცლა ({keys} სკრიპტს დააბრუნებს)
 Enable Editing	რედაქტირების ჩართვა
@@ -1866,6 +1948,7 @@ Encoded polyline	კოდირებული პოლიხაზი
 End	დასასრული
 End date	დასრულების თარიღი
 End Offset	ბოლოს წანაცვლება
+End width	ბოლოს სისქე
 Endpoint	ბოლო წერტილი
 Enhancement	გაუმჯობესება
 Enter	Enter
@@ -1880,6 +1963,7 @@ Enter the expiry as a Unix time in milliseconds, or leave it blank.	შეიყ
 Enter the password or key for this connection. Remember on this computer is optional.	შეიყვანეთ ამ კავშირის პაროლი ან გასაღები. „დამახსოვრება ამ კომპიუტერში“ არასავალდებულოა.
 Enter the password to generate a token.	ტოკენის შესაქმნელად შეიყვანეთ პაროლი.
 Enter the provider's address.	შეიყვანეთ პროვაიდერის მისამართი.
+Enter the token endpoint (https://host/arcgis/tokens/generateToken).	შეიყვანეთ ტოკენის ბოლო წერტილი (https://host/arcgis/tokens/generateToken).
 Enter the user to generate a token for.	შეიყვანეთ მომხმარებელი, ვისთვისაც ტოკენი შეიქმნება.
 Enter this connection's password, API key or token to log in.	შესასვლელად შეიყვანეთ ამ კავშირის პაროლი, API გასაღები ან ტოკენი.
 Enter to send, Shift+Enter for a new line	გასაგზავნად Enter, ახალი ხაზისთვის Shift+Enter
@@ -1889,6 +1973,7 @@ Enterprise Geodatabase…	Enterprise გეომონაცემთა ბა
 EnviroAtlas	EnviroAtlas
 EnviroAtlas…	EnviroAtlas…
 Environments	გარემოები
+epochs	ეპოქები
 EPSG	EPSG
 EPSG code	EPSG კოდი
 EPSG:2263	EPSG:2263
@@ -1903,6 +1988,7 @@ Equirectangular (Plate Carrée)	ბრტყელი კვადრატუ�
 Erase	წაშლა
 Erase Features	ობიექტების წაშლა
 Error	შეცდომა
+Error code: {code}	შეცდომის კოდი: {code}
 Error Inspector	შეცდომების ინსპექტორი
 Error Inspector (validate)	შეცდომების ინსპექტორი (ვალიდაცია)
 Errors	შეცდომები
@@ -1915,6 +2001,7 @@ Every channel back to a straight line	ყველა არხი სწორ 
 Every editing tool.	ყველა რედაქტირების ხელსაწყო.
 Every entry side by side in one row, the layers' names over their classes	ყველა ჩანაწერი გვერდიგვერდ ერთ რიგში, ფენების სახელები მათი კლასების ზემოთ
 Every group stays open while you search	ძიებისას ყველა ჯგუფი ღია რჩება
+Every label and obstacle weight of the map, in one window.	რუკის ყველა წარწერისა და დაბრკოლების წონა ერთ ფანჯარაში.
 Every label setting of this layer, in the Labeling pane.	ამ ფენის წარწერის ყველა პარამეტრი წარწერების პანელში.
 Every layer is left out of the legend.	ყველა ფენა ლეგენდიდან გამოტოვებულია.
 Every layer, as FEMA draws them	ყველა ფენა, ისე როგორც FEMA ხატავს
@@ -1926,6 +2013,7 @@ Everything done in this session, from the app, scripts, the AI Assistant or plug
 Everywhere	ყველგან
 EVI (enhanced vegetation)	EVI (გაუმჯობესებული მცენარეულობა)
 Exact request	ზუსტი მოთხოვნა
+Exaggeration	გაზვიადება
 Existing field	არსებული ველი
 Existing Template	არსებული შაბლონი
 exit rotary	გამოდით წრიული მოძრაობიდან
@@ -1988,6 +2076,7 @@ Export the steps as an animated GIF.	ნაბიჯების ექსპო
 Export Time Animation	დროის ანიმაციის ექსპორტი
 Export To 3D	3D-ში ექსპორტი
 Export To 3D File	3D ფაილში ექსპორტი
+Export to PostGIS	ექსპორტი PostGIS-ში
 Exported to {path}.	ექსპორტირებულია: {path}.
 exporting an orbit needs the desktop app	ორბიტის ექსპორტს სჭირდება დესკტოპის აპლიკაცია
 exporting animations needs the desktop app	ანიმაციების ექსპორტისთვის საჭიროა დესკტოპ აპლიკაცია
@@ -1996,6 +2085,7 @@ Exports a styled raster layer as Web Mercator PNG tiles in a PMTiles archive.	�
 Exports a vector layer as a Web Mercator vector-tile PMTiles archive.	ვექტორულ ფენას აექსპორტებს ვებ მერკატორის ვექტორული ფილების PMTiles არქივად.
 Export…	ექსპორტი…
 Expression	გამოსახულება
+expression	გამოსახულება
 Extensions	გაფართოებები
 Extensions are optional parts of RustGIS: nothing to download. Turn one off to hide its buttons and commands.	გაფართოებები RustGIS-ის არჩევითი ნაწილებია: ჩამოსატვირთი არაფერია. გამორთეთ ერთი, რომ დაიმალოს მისი ღილაკები და ბრძანებები.
 Extensions…	გაფართოებები…
@@ -2016,6 +2106,7 @@ Face Culling	წახნაგების გამორიცხვა
 Faces	წახნაგები
 Facilities	მომსახურების ობიექტები
 Factor	კოეფიციენტი
+factor	კოეფიციენტი
 Failed	ჩავარდა
 Failed only	მხოლოდ წარუმატებელი
 Failed replacement export	ჩანაცვლებითი ექსპორტი ვერ მოხერხდა
@@ -2050,6 +2141,7 @@ Feature To Point	ობიექტი წერტილად
 Feature Vertices To Points	ობიექტის წვეროები წერტილებად
 featured products	რეკომენდებული პროდუქტები
 Features	ობიექტები
+features	ობიექტები
 Features most like the selected one	არჩეულის მსგავსი ობიექტები
 February	თებერვალი
 Feet	ფუტი
@@ -2087,6 +2179,7 @@ Figure {n} label	მაჩვენებელი {n}: წარწერა
 Figure {n} value	მაჩვენებელი {n}: მნიშვნელობა
 Figures	მაჩვენებლები
 File	ფაილი
+file	ფაილი
 File bridge only	მხოლოდ ფაილური ხიდი
 File bridge: the script ran	ფაილური ხიდი: სკრიპტი შესრულდა
 File bridge: {error}	ფაილური ხიდი: {error}
@@ -2101,8 +2194,11 @@ Fill each cluster with its points' colour where they share one, else the layer's
 Fill in: {fields}	შეავსეთ: {fields}
 Fill Layers	შევსების ფენები
 Fill light	შემავსებელი სინათლე
+Fill outside	გარეთ შევსება
+Fill Outside Polygons	პოლიგონების გარეთ შევსება
 Fill the cache whenever the projection changes.	ქეშის შევსება ყოველ ჯერზე, როცა პროექცია იცვლება.
 Fill the form from an ArcGIS Pro connection file	ფორმის შევსება ArcGIS Pro-ს კავშირის ფაილიდან
+Fill the map outside the polygons with each class's symbol, for a mask around a study area; with Merge features, outlined along the merged edges only	პოლიგონების გარეთ რუკის შევსება თითოეული კლასის სიმბოლოთი, საკვლევი არეალის ირგვლივ ნიღბისთვის; თუ „ობიექტების გაერთიანება“ ჩართულია, კონტური მხოლოდ გაერთიანებულ კიდეებს მიუყვება
 Fill {n}	შევსება {n}
 Fills	შევსებები
 Fills for	შევსებები:
@@ -2137,6 +2233,7 @@ Finished: {tool}	დასრულდა: {tool}
 Firewall	ფაიერვოლი
 First raster	პირველი რასტრი
 First standard parallel	პირველი სტანდარტული პარალელი
+First weight	პირველი წონა
 First year of 100-year window	100-წლიანი ფანჯრის პირველი წელი
 First-Person	პირველი პირი
 First-Person Navigation	პირველი პირის ნავიგაცია
@@ -2146,8 +2243,10 @@ Fit To Map View	მორგება რუკის ხედზე
 Fit: centre of the vertex bounds, radius enclosing all vertices. This is not recovery of the original circle.	მორგება: წვეროების საზღვრების ცენტრი, რადიუსი, რომელიც ყველა წვეროს მოიცავს. ეს არ არის ორიგინალი წრის აღდგენა.
 Fit: minimum-area enclosing rectangle of the vertices in the chosen grid.	მორგება: წვეროების შემომფარგლავი მინიმალური ფართობის მართკუთხედი არჩეულ ბადეში.
 Fitting in progress. Cancel is also available in the status bar.	მიმდინარეობს მორგება. გაუქმება სტატუსის ზოლშიც არის ხელმისაწვდომი.
+Five bands at most: blue green red NIR SWIR	მაქსიმუმ ხუთი არხი: ლურჯი მწვანე წითელი NIR SWIR
 Fix the problems listed below first	ჯერ გამოასწორეთ ქვემოთ ჩამოთვლილი პრობლემები
 Fixed	ფიქსირებული
+Fixed by updating the source location.	გამოსწორდა წყაროს მდებარეობის განახლებით.
 Fixed division length	დაყოფის ფიქსირებული სიგრძე
 Fixed maximum	ფიქსირებული მაქსიმუმი
 Fixed Zoom In	ფიქსირებული გადიდება
@@ -2164,6 +2263,7 @@ Flowpath Characteristics	დინების გზის მახასი�
 FocusAtPassStart	FocusAtPassStart
 Fog	ნისლი
 Folder	საქაღალდე
+folder	საქაღალდე
 Folder Connections	საქაღალდის კავშირები
 folder connections need the desktop app	საქაღალდის კავშირებისთვის საჭიროა დესკტოპ აპლიკაცია
 folder path	საქაღალდის გზა
@@ -2173,6 +2273,7 @@ Folders reload only when you choose Reload Data; they are not watched.	საქ
 Folder…	საქაღალდე…
 Follow the System	სისტემის მიხედვით
 Follow the time slider	დროის სლაიდერის მიყოლა
+Follows lines upstream, downstream or both ways from points, stopping at barriers or a distance.	წერტილებიდან მიუყვება ხაზებს დინების აღმა, დაღმა ან ორივე მიმართულებით და ჩერდება ბარიერებთან ან მითითებულ მანძილზე.
 Font	შრიფტი
 font URL has no file name	შრიფტის URL-ს ფაილის სახელი არ აქვს
 Footprint	კვალი
@@ -2362,6 +2463,7 @@ Grid {n}	ბადე {n}
 Ground	მიწა
 Ground\nTo Grid	მიწიდან\nბადეზე
 Ground heights	მიწის სიმაღლეები
+Ground Search Radius	მიწის ძიების რადიუსი
 Ground To Grid	მიწიდან ბადეზე
 Group	ჯგუფი
 Group as	დაჯგუფება როგორც
@@ -2376,6 +2478,7 @@ Group Visibility Range	ჯგუფის ხილვადობის დი�
 Groups	ჯგუფები
 Guided analysis: suitability, visibility, networks, interpolation and more.	ხელმძღვანელობითი ანალიზი: ვარგისიანობა, ხილვადობა, ქსელები, ინტერპოლაცია და სხვა.
 Guides	დამხმარე ხაზები
+half	ნახევარი
 Halo	შუქის შარავანდედი
 Halo color	შარავანდედის ფერი
 Halo width	შარავანდედის სისქე
@@ -2393,10 +2496,13 @@ Hazards	საფრთხეები
 Haze	ნისლი
 Haze, fog, rain or snow over the map.	ნისლი, ბურუსი, წვიმა ან თოვლი რუკაზე.
 HEAD	HEAD
+Head length	წვერის სიგრძე
+Head thickness	წვერის სისქე
 Head/Tail Breaks	თავი/კუდის წყვეტები
 Header	თავსართი
 Header name	სათაურის სახელი
 Headline figures	მთავარი მაჩვენებლები
+Heads	წვერები
 Heat Map	სითბური რუკა
 HEIC	HEIC
 HEIF	HEIF
@@ -2462,10 +2568,12 @@ Hour	საათი
 How a point layer's marker sizes are drawn: a row each, or one inside another on a common base	როგორ იხატება წერტილოვანი ფენის მარკერების ზომები: თითოეული ცალკე რიგში, ან ერთი მეორის შიგნით საერთო საფუძველზე
 How close two labels of one text may be before the one placed later is left out.	რამდენად ახლოს შეიძლება იყოს ერთი ტექსტის ორი წარწერა, სანამ მოგვიანებით განთავსებული გამოტოვდება.
 How dark the shadows the terrain casts are, from 0 (none) to 1, for the sun set above	რამდენად მუქია რელიეფით დაცემული ჩრდილები, 0-დან (არ არის) 1-მდე, დაყენებული მზისთვის
+How far the head reaches from the line, on each side	რამდენად სცდება წვერი ხაზს თითოეულ მხარეს
 How far the label sits from the line, to the text's nearest edge; 0 is on the line.	რამდენად შორს არის ეტიკეტი ხაზიდან, ტექსტის უახლოეს კიდემდე; 0 ხაზზეა.
 How far the text may run past each end of its line. Off: about three quarters of the text size.	რამდენად შეიძლება ტექსტი გასცდეს თავისი ხაზის თითოეულ ბოლოს. გამორთული: ტექსტის ზომის დაახლოებით სამი მეოთხედი.
 How it answers	როგორ პასუხობს
 How large the level is drawn, in percent of its usual size	რა ზომით იხატება დონე, მისი ჩვეული ზომის პროცენტებში
+How long the head is, along the line	წვერის სიგრძე ხაზის გასწვრივ
 How many cells around each cell its height is compared with, from 1 to 32	თითოეული უჯრედის გარშემო რამდენ უჯრედს შეედრება მისი სიმაღლე, 1-დან 32-მდე
 How many values become classes; the rest are drawn as <all other values>	რამდენი მნიშვნელობა იქცევა კლასად; დანარჩენი გამოისახება როგორც <all other values>
 How much of each zone each class of polygons covers, with the classes' totals shared out to the zones by area.	რა ნაწილს ფარავს პოლიგონების თითოეული კლასი თითოეულ ზონაში; კლასების ჯამები ზონებზე ნაწილდება ფართობის მიხედვით.
@@ -2579,12 +2687,14 @@ In the coordinate system's units: metres for UTM.	კოორდინატთ
 In the legend	ლეგენდაში
 In the middle	შუაში
 In the web app, give a CORS-enabled proxy server; direct Census access needs the desktop app or CLI.	ვებ-აპლიკაციაში მიუთითეთ CORS-ის მხარდამჭერი პროქსი სერვერი; Census-თან პირდაპირ წვდომას სჭირდება დესკტოპის აპლიკაცია ან CLI.
+In the web app, give the store's web address (https://…)	ვებ-აპლიკაციაში მიუთითეთ საცავის ვებ-მისამართი (https://…)
 In this style the legend has a box of its own.	ამ სტილში ლეგენდას საკუთარი ყუთი აქვს.
 In this style the map isn't veiled.	ამ სტილში რუკა საფარით არ იფარება.
 In use	გამოიყენება
 In view	ხედში
 In view · {n} features	ხედში · {n} ობიექტი
 In {place}.	{place}-ში.
+Include Barrier Lines	ბარიერის ხაზების ჩართვა
 Include Empty Zones	ცარიელი ზონების ჩართვა
 Include End Point	ბოლო წერტილის ჩართვა
 Include two-digit years	ორნიშნა წლების ჩართვა
@@ -2654,6 +2764,7 @@ Interpolation	ინტერპოლაცია
 Interpolation Attribute	ინტერპოლაციის ატრიბუტი
 Interpret the layer's native coordinates in this coordinate system. This changes where it draws; the source file is unchanged.	ფენის საკუთარი კოორდინატების ინტერპრეტაცია ამ კოორდინატთა სისტემაში. ეს ცვლის მისი დახატვის ადგილს; წყაროს ფაილი უცვლელი რჩება.
 Intersect	კვეთა
+Intersection	გადაკვეთა
 Interval	ინტერვალი
 Interval across	ინტერვალი განივად
 Into	სად
@@ -2696,6 +2807,7 @@ It's too large to keep in the browser: install it again on your next visit.	ბ�
 Italic	დახრილი
 Italy	იტალია
 Item	ელემენტი
+item	ელემენტი
 Item Pop-ups	ელემენტის ამომხტარი ფანჯრები
 Item {id}	ელემენტი {id}
 its copy kept in the browser is damaged: {error}	ბრაუზერში შენახული ასლი დაზიანებულია: {error}
@@ -2726,6 +2838,7 @@ Join	შეერთება
 Join Features	მისაერთებელი ობიექტები
 Join Field	შეერთების ველი
 Join Operation	შეერთების ოპერაცია
+Join the lines of each class end to end where two meet, so dashes and markers run on; selection, labels and editing keep the features	თითოეული კლასის ხაზების ბოლოებით შეერთება იქ, სადაც ორი ხვდება, რათა შტრიხები და მარკერები უწყვეტად გაგრძელდეს; მონიშვნა, წარწერები და რედაქტირება კვლავ ცალკეულ ობიექტებს ეხება
 Join tiles of one grid into one raster	ერთი ბადის ფილების გაერთიანება ერთ რასტრად
 Joins	შეერთებები
 Joins a line layer's lines at exact endpoint matches through degree-two nodes when all attributes agree. Branches stay separate.	აერთებს ხაზოვანი ფენის ხაზებს ზუსტად დამთხვეულ ბოლო წერტილებში მეორე ხარისხის კვანძებით, როცა ყველა ატრიბუტი ემთხვევა. განშტოებები ცალ-ცალკე რჩება.
@@ -2795,13 +2908,19 @@ Label only the features that match.	წარწერები მხოლო�
 Label Placement	წარწერის განთავსება
 Label position	წარწერის მდებარეობა
 Label Range	წარწერის დიაპაზონი
+Label Report	წარწერების ანგარიში
+Label Report: no labels placed or unplaced	წარწერების ანგარიში: არცერთი წარწერა არ არის განთავსებული ან განუთავსებელი
+Label Report: {placed} placed ({moved} moved), {unplaced} unplaced	წარწერების ანგარიში: განთავსდა {placed} (გადაადგილდა {moved}), ვერ განთავსდა {unplaced}
+Label Report: {placed} placed, {unplaced} unplaced	წარწერების ანგარიში: განთავსდა {placed}, ვერ განთავსდა {unplaced}
 Label size	წარწერის ზომა
 Label style	წარწერის სტილი
 Label the cities with their names	ქალაქების წარწერა სახელებით
 Label Visibility Range	წარწერის ხილვადობის დიაპაზონი
 Label weight	წარწერის სისქე
+Label Weights	წარწერების წონები
 Labeling	წარწერები
 Labeling Pane	წარწერების პანელი
+Labeling Pane › Position	წარწერების პანელი › მდებარეობა
 Labeling Properties…	წარწერების თვისებები…
 Labels	წარწერები
 labels are drawn for feature layers, not rasters	წარწერები იხატება ვექტორული ფენებისთვის და არა რასტრებისთვის
@@ -2810,6 +2929,7 @@ Labels are off for this layer: the clause applies once they are on.	ამ ფ�
 Labels at	წარწერები:
 Labels by Expression	წარწერები გამოსახულებით
 Labels keep off this layer: weight	წარწერები ამ ფენას ერიდება: წონა
+Labels left out or put elsewhere for want of room are moved apart together, with those round them of classes that do the same, where that shows more of them; a line joins one moved far to its feature. It can be used with trying other places, stacking and callouts, but a label stacked or made smaller to fit stays where it is. Not for a label turned, curved or moved by hand, nor for a class that shows all labels or removes duplicates. Turning it off sets its settings back to the usual ones.	ადგილის უქონლობის გამო გამოტოვებული ან სხვაგან განთავსებული წარწერები ერთად დაშორდება ერთმანეთს, მათ ირგვლივ მყოფ იმ კლასების წარწერებთან ერთად, რომლებიც იმავეს აკეთებს, თუ ასე მეტი წარწერა გამოჩნდება; შორს გადაადგილებულ წარწერას ხაზი აერთებს თავის ობიექტთან. მისი გამოყენება შესაძლებელია სხვა ადგილების ცდასთან, ხაზებად დაყოფასთან და მიმთითებელ ხაზებთან ერთად, მაგრამ ჩასატევად ხაზებად დაყოფილი ან დაპატარავებული წარწერა თავის ადგილზე რჩება. არ ვრცელდება მობრუნებულ, მოღუნულ ან ხელით გადაადგილებულ წარწერაზე, არც კლასზე, რომელიც ყველა წარწერას აჩვენებს ან დუბლიკატებს შლის. გამორთვისას მისი პარამეტრები ჩვეულ მნიშვნელობებს უბრუნდება.
 Lagoon	ლაგუნა
 Lambert Conformal Conic	ლამბერტის კონფორმული კონუსური
 Lambert Cylindrical Equal Area	ლამბერტის ცილინდრული ტოლფართობიანი
@@ -2824,12 +2944,16 @@ Last agent call failed: {call} ({secs} s ago)	აგენტის ბოლო
 Last agent call: {call} ({secs} s ago)	აგენტის ბოლო გამოძახება: {call} ({secs} წმ-ის წინ)
 Last map render time	რუკის ბოლო დახატვის დრო
 Last Project	ბოლო პროექტი
+Lat	განედი
+lat	განედი
 Later	მოგვიანებით
+latest	უახლესი
 Latin	ლათინური
 Latitude	განედი
 Latitude (Y)	განედი (Y)
 Lay the nodes out along the flow	კვანძების განლაგება ნაკადის გასწვრივ
 Layer	ფენა
+layer	ფენა
 Layer\nTemplates	ფენის\nშაბლონები
 Layer Blend	ფენების შერევა
 layer coordinates	ფენის კოორდინატები
@@ -2880,6 +3004,7 @@ Layout Wizard…	განლაგების ოსტატი…
 Layout: {kind}	განლაგება: {kind}
 Layouts	განლაგებები
 Learn	სწავლა
+Learn more	გაიგეთ მეტი
 Learning\nResources	სასწავლო\nმასალები
 Least	უმცირესი
 Least cloud first	ჯერ ყველაზე ნაკლებად ღრუბლიანი
@@ -2890,6 +3015,8 @@ Leave out of the legend	ლეგენდიდან გამოტოვე�
 Leave the keys blank to log in with the keys saved on this computer, or type others, then Save.	დატოვეთ გასაღებები ცარიელი, რომ შეხვიდეთ ამ კომპიუტერში შენახული გასაღებებით, ან შეიყვანეთ სხვები, შემდეგ დააჭირეთ „შენახვას“.
 Left	მარცხენა
 left and right panes	მარცხენა და მარჯვენა პანელები
+Left half	მარცხენა ნახევარი
+Left out	გამორიცხვით
 Left out: {layers}	გამოტოვებულია: {layers}
 Leftarrow	Leftarrow
 Leftrightarrow	Leftrightarrow
@@ -2914,6 +3041,8 @@ Levels	დონეები
 Library	ბიბლიოთეკა
 Licence	ლიცენზია
 Licence…	ლიცენზია…
+LiDAR	LiDAR
+LiDAR Terrain and Surface	LiDAR რელიეფი და ზედაპირი
 Light	ღია
 Light and Shadow	სინათლე და ჩრდილი
 Light the extruded shapes from the north-west.	ამოზნექილი ფორმების განათება ჩრდილო-დასავლეთიდან.
@@ -2922,6 +3051,7 @@ Lights the relief from its heights smoothed over this many metres, so gullies fa
 Lights the relief with a preset's sun, Z factor, shadows, sky and other light settings; its colours stay	რელიეფს ანათებს შაბლონის მზით, Z კოეფიციენტით, ჩრდილებით, ცით და სხვა განათების პარამეტრებით; მისი ფერები რჩება
 LIKE	LIKE
 LIMIT	LIMIT
+Limit	ზღვარი
 Limit a field to coded values or a range.	ველის შეზღუდვა კოდირებული მნიშვნელობებით ან დიაპაზონით.
 Limit to map view	რუკის ხედით შეზღუდვა
 Limit where tools work, and the cell size of new rasters.	იმის შეზღუდვა, სად მუშაობს ხელსაწყოები და როგორია ახალი რასტრების უჯრედის ზომა.
@@ -2930,6 +3060,7 @@ Limits	შეზღუდვები
 Line	ხაზი
 Line alignment	ხაზის განლაგება
 Line color	ხაზის ფერი
+Line from	ხაზი მანძილიდან
 Line layer	ხაზოვანი ფენა
 Line Of Sight	ხედვის ხაზი
 Line of sight between two points	ხედვის ხაზი ორ წერტილს შორის
@@ -2938,7 +3069,6 @@ Line spacing	სტრიქონთაშორისი ინტერვა
 Line Strokes	ხაზის შტრიხები
 Line width	ხაზის სისქე
 line {line} ({command})	სტრიქონი {line} ({command})
-Line {n} isn't four numbers (column row lon lat)	ხაზი {n} ოთხი რიცხვი არ არის (სვეტი სტრიქონი გრძედი განედი)
 line {n}: {command}	სტრიქონი {n}: {command}
 Linear	წრფივი
 Lines	ხაზები
@@ -3039,6 +3169,8 @@ Logged in for this session	შესული ხართ ამ სესი�
 Logged out. Log in explicitly to use this connection again.	გამოსულია. ამ კავშირის ხელახლა გამოსაყენებლად ცალსახად შედით.
 Logging is off: commands run now aren't recorded.	ჟურნალი გამორთულია: ახლა გაშვებული ბრძანებები არ ჩაიწერება.
 Login	შესვლა
+Lon	გრძედი
+lon	გრძედი
 Long	გრძელი
 Long dash	გრძელი შტრიხი
 Longest Flowpath	ყველაზე გრძელი დინების გზა
@@ -3057,6 +3189,7 @@ Low ground, by its height on the stretch, lit with less contrast and hazed, so t
 Low Percentile	დაბალი პროცენტილი
 Lower Priority	პრიორიტეტის დაწევა
 Lowest Elevation	უდაბლესი სიმაღლე
+Lowest value first	ჯერ უმცირესი მნიშვნელობა
 m / km	m / km
 Made in RustGIS: samples, drawings and tool outputs	შექმნილია RustGIS-ში: ნიმუშები, ნახაზები და ხელსაწყოების შედეგები
 Made with RustGIS · {date}	შექმნილია RustGIS-ით · {date}
@@ -3080,6 +3213,7 @@ Mann–Kendall	მან–კენდალი
 Manual	ხელით
 Manually reread this archive from disk without changing its presentation. Undo cannot restore overwritten file contents.	ხელით ხელახლა წაიკითხეთ ეს არქივი დისკიდან მისი წარმოდგენის შეცვლის გარეშე. გაუქმებას არ შეუძლია გადაწერილი ფაილის შიგთავსის აღდგენა.
 Map	რუკა
+map	რუკა
 Map\nFrame	რუკის\nჩარჩო
 Map (the current view)	რუკა (მიმდინარე ხედი)
 map by date	რუკა თარიღის მიხედვით
@@ -3092,6 +3226,7 @@ Map File	რუკის ფაილი
 Map Frame	რუკის ჩარჩო
 Map Frames	რუკის ჩარჩოები
 Map frames per second (live while the map moves)	რუკის კადრები წამში (ცოცხლად, რუკის მოძრაობისას)
+Map graticule	რუკის გრატიკულა
 Map Labeling	რუკის წარწერები
 Map Link	რუკის ბმული
 Map name	რუკის სახელი
@@ -3110,6 +3245,7 @@ Map tiles of the whole world	მთელი მსოფლიოს რუკ�
 Map Tool: {tool}	რუკის ხელსაწყო: {tool}
 Map View	რუკის ხედი
 map view	რუკის ხედი
+Map's grid ({system})	რუკის ბადე ({system})
 map.goToXY {"lon": 2.35, "lat": 48.85, "scale": 5000000}\nselect.byAttributes {"layer": "Cities", "where": "pop_max > 1000000"}	map.goToXY {"lon": 2.35, "lat": 48.85, "scale": 5000000}\nselect.byAttributes {"layer": "Cities", "where": "pop_max > 1000000"}
 Map: {kind}	რუკა: {kind}
 Map: {name}	რუკა: {name}
@@ -3125,6 +3261,7 @@ Marker Rotation	მარკერის მობრუნება
 Markers	მარკერები
 Marks	ნიშნები
 Marks for	ნიშნები:
+Mask	ნიღაბი
 Mask by a raster's values	ნიღაბი რასტრის მნიშვნელობებით
 Mask by Values	ნიღაბი მნიშვნელობებით
 Mask Values	მნიშვნელობების ნიღაბი
@@ -3174,13 +3311,15 @@ Mensuration	მენსურაცია
 Mensuration Tools	მენსურაციის ხელსაწყოები
 Merge	გაერთიანება
 Merge elevation rasters into a surface model and export a 3D mesh.	სიმაღლის რასტრების გაერთიანება ზედაპირის მოდელად და 3D მესის ექსპორტი.
+Merge Features	ობიექტების გაერთიანება
+Merge features	ობიექტების გაერთიანება
 Merge Rules	გაერთიანების წესები
 Merges polygons or lines that share a field value into one feature per value.	აერთიანებს მრავალკუთხედებს ან ხაზებს, რომლებსაც ველის ერთი და იგივე მნიშვნელობა აქვს, თითო ობიექტად თითო მნიშვნელობაზე.
 Message to the agent	შეტყობინება აგენტს
 Message to the Assistant	შეტყობინება ასისტენტს
 Messages	შეტყობინებები
-Messages and failed requests from this session. Oldest entries are discarded when the history is full.	ამ სესიის შეტყობინებები და წარუმატებელი მოთხოვნები. ისტორიის შევსებისას უძველესი ჩანაწერები იშლება.
 Messages appear here.	შეტყობინებები აქ გამოჩნდება.
+Messages keeps only the start of a message this long	ასეთი გრძელი შეტყობინებიდან „შეტყობინებები“ მხოლოდ დასაწყისს ინახავს
 Meters	მეტრი
 Method	მეთოდი
 Metres	მეტრები
@@ -3188,6 +3327,7 @@ Metric	მეტრული
 MGRS	MGRS
 MGRS labels	MGRS წარწერები
 Midnight	შუაღამე
+Midpoint	შუა წერტილი
 Miles	მილი
 Miller Cylindrical	მილერის ცილინდრული
 Min	მინ.
@@ -3254,7 +3394,6 @@ Months	თვეები
 Months are numbers from 1 to 12 (12, 1, 2 for December to February)	თვეები რიცხვებია 1-დან 12-მდე (12, 1, 2 დეკემბრიდან თებერვლამდე)
 More	მეტი
 More basemaps:	მეტი საბაზისო რუკა:
-More in the guide	მეტი სახელმძღვანელოში
 More Quick Access commands	სწრაფი წვდომის სხვა ბრძანებები
 More room between the middle and the ring, or between a grid's places.	მეტი სივრცე შუასა და რგოლს შორის, ან ბადის ადგილებს შორის.
 More than one saved connection could read these buckets. Choose the one that reads each; the project's sources that read it stay closed until you do.	ამ ბაკეტების წაკითხვა ერთზე მეტ შენახულ კავშირს შეუძლია. აირჩიეთ ის, რომელიც თითოეულს კითხულობს; პროექტის წყაროები, რომლებიც მას კითხულობს, დახურული დარჩება, სანამ ამას არ გააკეთებთ.
@@ -3267,12 +3406,14 @@ Mosaic images into an orthomosaic	სურათების მოზაიკ
 Mosaic Rasters	რასტრების მოზაიკა
 Mosaic the visible rasters into an orthomosaic.	ხილული რასტრების მოზაიკა ორთომოზაიკად.
 Most cloud cover (%)	მაქს. ღრუბლიანობა (%)
+Most lines	მაქს. ხაზები
 Most rows	მაქს. სტრიქონები
 Most rows: a whole number	მაქს. სტრიქონები: მთელი რიცხვი
 Mouse wheel	თაგვის ბორბალი
 Move	გადაადგილება
 Move a label crowded off its spot to a free one nearby, with a line back to its feature. Labels along lines stay.	სიმჭიდროვის გამო ადგილიდან გამოდევნილი წარწერის გადატანა ახლომდებარე თავისუფალ ადგილზე, მის ობიექტამდე ხაზით. ხაზების გასწვრივ წარწერები ადგილზე რჩება.
 Move Bookmark	სანიშნის გადატანა
+Move crowded labels apart	შეჯგუფებული წარწერების დაშორება
 Move Down	ქვემოთ ჩამოწევა
 Move down	ქვემოთ ჩამოწევა
 Move down: labels of the classes listed first are placed first when they compete for room.	ქვემოთ ჩამოწევა: ადგილისთვის კონკურენციისას სიაში პირველი კლასების წარწერები პირველ რიგში განთავსდება.
@@ -3307,6 +3448,7 @@ MultiPolygon	MultiPolygon
 My Buckets	ჩემი ბაკეტები
 My OGC Layer	ჩემი OGC ფენა
 MySQL/MariaDB	MySQL/MariaDB
+N	ჩრდ.
 N/S/E/W	N/S/E/W
 Name	სახელი
 Name (optional)	სახელი (არასავალდებულო)
@@ -3347,6 +3489,9 @@ Nearest cell	უახლოესი უჯრედი
 Nearest Neighbor	უახლოესი მეზობელი
 Neatline	შემომსაზღვრელი ჩარჩო
 Needed to make a token from a password	საჭიროა პაროლიდან ტოკენის შესაქმნელად
+Needs a Web Mercator map and a view of at least {side} m inside the world; not for a block cut to polygons	საჭიროა Web Mercator რუკა და სამყაროს ფარგლებში მინიმუმ {side} მ სიგანის ხედი; არ ვრცელდება პოლიგონებით მოჭრილ ბლოკზე
+Needs Attention	საყურადღებო
+Needs attention ({count})	საყურადღებო ({count})
 Needs RustGIS {min}	საჭიროა RustGIS {min}
 Needs three or more bands.	საჭიროა სამი ან მეტი არხი.
 Needs two or more numeric fields.	საჭიროა ორი ან მეტი რიცხვითი ველი.
@@ -3435,6 +3580,7 @@ No COMID was returned for this point.	ამ წერტილისთვი�
 no command	ბრძანება არ არის
 No command matches	შესაბამისი ბრძანება არ არის
 No conflicts are kept for the offline area '{area}'.	ოფლაინ არეალისთვის „{area}“ კონფლიქტები არ არის შენახული.
+No control points yet.	საკონტროლო წერტილები ჯერ არ არის.
 No coordinate system matches; a code or PROJ string is used as typed.	შესაბამისი კოორდინატთა სისტემა არ არის; კოდი ან PROJ სტრიქონი გამოიყენება ისე, როგორც აკრიფეთ.
 No copies of picked files are unused: the project names every one.	არჩეული ფაილების გამოუყენებელი ასლები არ არის: პროექტი ყველას ასახელებს.
 No credit line	ავტორობის სტრიქონის გარეშე
@@ -3448,6 +3594,7 @@ No diagnostic entries match this filter.	ამ ფილტრს დიაგ�
 no document	დოკუმენტი არ არის
 No edits since the project was saved	პროექტის შენახვის შემდეგ რედაქტირება არ ყოფილა
 no element is selected	არცერთი ელემენტი არ არის მონიშნული
+no element {id}	ელემენტი {id} არ არსებობს
 No favourite matches.	არცერთი რჩეული არ ემთხვევა.
 No favourites yet. Star a system to keep it here.	რჩეულები ჯერ არ არის. მონიშნეთ სისტემა ვარსკვლავით, რომ აქ შეინახოთ.
 No feature of {layer} is under the cross.	{layer}-ის არცერთი ობიექტი ჯვრის ქვეშ არ არის.
@@ -3466,13 +3613,16 @@ No granules in this view and date range.	ამ ხედსა და თარ
 no home folder	საწყისი საქაღალდე არ არის
 No image	გამოსახულების გარეშე
 no layer	ფენა არ არის
+No layer can be an obstacle.	დაბრკოლება ვერცერთი ფენა ვერ იქნება.
 No layer has a field of dates.	არცერთ ფენას არ აქვს თარიღების ველი.
 no layer has a field of dates: add one that has, or a tile layer whose address has a date (map.addTiles)	არცერთ ფენას არ აქვს თარიღების ველი: დაამატეთ ასეთი ველის მქონე ფენა ან ფილების ფენა, რომლის მისამართიც თარიღს შეიცავს (map.addTiles)
+No layer has labels on.	წარწერები არცერთ ფენაზე არ არის ჩართული.
 No layer of the map has a coordinate system of its own	რუკის არცერთ ფენას საკუთარი კოორდინატთა სისტემა არ აქვს
 No layer selected	ფენა არ არის მონიშნული
 No layers match	შესაბამისი ფენები არ არის
 No layers match your search.	თქვენს ძიებას არცერთი ფენა არ შეესაბამება.
 No legend at this scale.	ამ მასშტაბზე ლეგენდა არ არის.
+No map graticule	რუკის გრატიკულის გარეშე
 No mask	მასკის გარეშე
 no model '{name}'	მოდელი '{name}' არ არის
 No models are available for this account.	ამ ანგარიშისთვის მოდელები ხელმისაწვდომი არ არის.
@@ -3504,6 +3654,7 @@ no raster layer	რასტრული ფენა არ არის
 No relationships (Data Design › Relationships)	კავშირები არ არის (მონაცემთა დიზაინი › კავშირები)
 No relationships yet	კავშირები ჯერ არ არის
 No reports yet. Publish › New Report lists the selected layer's records.	ანგარიშები ჯერ არ არის. გამოქვეყნება › ახალი ანგარიში არჩეული ფენის ჩანაწერებს ჩამოთვლის.
+No residual: the fit can't map this point	ნარჩენი ცდომილება არ არის: მორგება ამ წერტილს ვერ ასახავს
 No results	შედეგები არ არის
 no row	სტრიქონი არ არის
 No saved login for this connection. Enter it again.	ამ კავშირისთვის შენახული შესვლა არ არის. ხელახლა შეიყვანეთ.
@@ -3540,6 +3691,7 @@ NoData	NoData
 NoData at full resolution	NoData სრული გარჩევადობით
 Nominatim	Nominatim
 None	არცერთი
+none	არცერთი
 None (1 each)	არცერთი (თითო 1)
 None (public buckets)	არცერთი (საჯარო ბაკეტები)
 None of these layers are polygon layers.	ამ ფენებიდან არცერთი არ არის პოლიგონური ფენა.
@@ -3550,6 +3702,7 @@ none, or from PGPASSWORD, MYSQL_PWD or SQLCMDPASSWORD	არცერთი, ა
 None. Add one by address, or from a basemap plugin.	არცერთი. დაამატეთ მისამართით ან საბაზისო რუკის დანამატიდან.
 None: new maps in Web Mercator	არცერთი: ახალი რუკები Web Mercator-ში
 North	ჩრდილოეთი
+north	ჩრდილოეთი
 North\nArrow	ჩრდილოეთის\nისარი
 North arrow	ჩრდილოეთის ისარი
 north of 84° N and south of 80° S the grid is UPS, which has no zone number: write north 2000000 2444268, south 2000000 1555732, or polar MGRS such as Z AM 00000 44268	84° ჩ-ის ჩრდილოეთით და 80° სამხ-ის სამხრეთით ბადე UPS-ია, რომელსაც ზონის ნომერი არ აქვს: დაწერეთ north 2000000 2444268, south 2000000 1555732 ან პოლარული MGRS, მაგალითად Z AM 00000 44268
@@ -3579,10 +3732,18 @@ Not applied yet.	ჯერ არ არის გამოყენებულ
 Not available for {platform}	მიუწვდომელია {platform}-ისთვის
 Not bound	არ არის მიბმული
 Not drawn: {why}	არ დაიხატა: {why}
+Not filled outside on the globe: the flat map fills outside them	გლობუსზე გარეთ არ ივსება: გარეთ ბრტყელი რუკა ავსებს
+Not filled outside while features are styled one by one (by expression, by field or proportional) or extruded	გარეთ არ ივსება, სანამ ობიექტებს ცალ-ცალკე აქვს სტილი (გამოსახულებით, ველით ან პროპორციულად) ან ამოწეულია
+Not filled outside while read in place from its file: Load All Features fills outside them	გარეთ არ ივსება, სანამ ადგილზე იკითხება თავისი ფაილიდან: გარეთ შეავსებს „ყველა ობიექტის ჩატვირთვა“
+Not for elevation tiles or a block cut to polygons	არ ვრცელდება სიმაღლის ფილებზე ან პოლიგონებით მოჭრილ ბლოკზე
 Not for texts: a text is edited in the Format pane.	არა ტექსტებისთვის: ტექსტი ფორმატის პანელში რედაქტირდება.
 not JSON: {e}	არ არის JSON: {e}
 Not listed in the legend	ლეგენდაში არ არის ჩამოთვლილი
 Not loaded	არ არის ჩატვირთული
+Not merged on the globe: the flat map merges them	გლობუსზე არ ერთიანდება: მათ ბრტყელი რუკა აერთიანებს
+Not merged while features are styled one by one (by expression, by field or proportional) or extruded	არ ერთიანდება, სანამ ობიექტებს ცალ-ცალკე აქვს სტილი (გამოსახულებით, ველით ან პროპორციულად) ან ამოწეულია
+Not merged while read in place from its file and on the globe: Load All Features and the flat map merge them	არ ერთიანდება, სანამ ადგილზე იკითხება თავისი ფაილიდან და გლობუსზეა: მათ აერთიანებს „ყველა ობიექტის ჩატვირთვა“ და ბრტყელი რუკა
+Not merged while read in place from its file: Load All Features merges them	არ ერთიანდება, სანამ ადგილზე იკითხება თავისი ფაილიდან: მათ აერთიანებს „ყველა ობიექტის ჩატვირთვა“
 not needed	საჭირო არ არის
 Not Now	ახლა არა
 Not now	ახლა არა
@@ -3597,6 +3758,8 @@ Not Selectable	არამოსანიშნი
 not shown	არ ჩანს
 Not signed in.	არ ხართ შესული.
 Not traced: a drawn line holds at most 10,000 points	ვერ გამოიკვლია: დახატული ხაზი მაქსიმუმ 10 000 წერტილს იტევს
+Not used with heads at both ends: the body is its end width throughout	არ გამოიყენება, როცა წვერი ორივე ბოლოშია: ისრის ტანს მთელ სიგრძეზე ბოლოს სისქე აქვს
+Not used: {what} changed while the picker was open. Choose it again.	არ გამოყენებულა: სანამ ამრჩევი გახსნილი იყო, შეიცვალა {what}. აირჩიეთ ხელახლა.
 Note	შენიშვნა
 Notebook	რვეული
 Notebook Pane	რვეულის პანელი
@@ -3608,6 +3771,7 @@ Nothing is selected in the map.	რუკაზე არაფერია მ�
 Nothing is selected: pick the map extent again.	არაფერია მონიშნული: ხელახლა აირჩიეთ რუკის ფარგლები.
 Nothing matches.	შესაბამისი არაფერია.
 Nothing named {name} to rename	გადასარქმევად {name} სახელით არაფერია
+Nothing needs attention in this project.	ამ პროექტში საყურადღებო არაფერია.
 Nothing ran: the script has no commands.	არაფერი გაეშვა: სკრიპტში ბრძანებები არ არის.
 Nothing shared yet. Publish › Share As makes web maps, layers, styles, scenes and more.	გაზიარებული ჯერ არაფერია. გამოქვეყნება › გაზიარება როგორც ქმნის ვებ რუკებს, ფენებს, სტილებს, სცენებს და სხვას.
 Nothing to add here	აქ დასამატებელი არაფერია
@@ -3617,6 +3781,7 @@ Nothing was added or attached: {layer}'s field {field} isn't a text field to lis
 Nothing was added. Fill in: {fields}.	არაფერი დაემატა. შეავსეთ: {fields}.
 Nothing was added. Not a value the field can hold, in: {fields}.	არაფერი დაემატა. მნიშვნელობა, რომელსაც ველი ვერ შეინახავს, აქ: {fields}.
 Nothing was added: the cross is off the map. Move the map under it.	არაფერი დაემატა: ჯვარი რუკის გარეთაა. გადაადგილეთ რუკა მის ქვეშ.
+Nothing was changed.	არაფერი შეცვლილა.
 Nothing was changed: the cross is off the map. Move the map under it.	არაფერი შეიცვალა: ჯვარი რუკის გარეთაა. გადაადგილეთ რუკა მის ქვეშ.
 Nothing was changed: the cross is on the vertex next to it, and two in one place make an edge of no length. Move the map.	არაფერი შეიცვალა: ჯვარი მეზობელ წვეროზეა, და ერთ ადგილას ორი წვერო ნულოვანი სიგრძის წიბოს ქმნის. გადაადგილეთ რუკა.
 Nothing was found at this address.	ამ მისამართზე არაფერი მოიძებნა.
@@ -3629,16 +3794,19 @@ Now: {crs}	ახლა: {crs}
 Nugget	ნაგეტი
 NULL	NULL
 Nulls	Null-ები
+number	რიცხვი
 number out of range	რიცხვი დიაპაზონს გარეთაა
 Number them	დანომვრა
 Observations (observer, date, species, count)	დაკვირვებები (დამკვირვებელი, თარიღი, სახეობა, რაოდენობა)
 observer height m	დამკვირვებლის სიმაღლე მ
+Obstacles	დაბრკოლებები
 Ocean	ოკეანე
 Ocean Data Platform	Ocean Data Platform
 Ocean Data Platform…	Ocean Data Platform…
 octets {first} to {last}	ოქტეტები {first}-დან {last}-მდე
 October	ოქტომბერი
 OD Cost Matrix	საწყისი-დანიშნულების ღირებულების მატრიცა
+of	ველი:
 of a geometry that doesn't say	გეომეტრიისთვის, რომელიც ამას არ უთითებს
 Off	გამორთული
 Off, the commands run aren't recorded; what is in the log stays	გამორთული: გაშვებული ბრძანებები არ ჩაიწერება; ჟურნალში არსებული რჩება
@@ -3670,6 +3838,7 @@ On the map	რუკაზე
 On the Plugins tab.	„დანამატების“ ჩანართზე.
 on {target}	{target}-ზე
 On-screen compass, zoom slider and pan pad.	ეკრანზე კომპასი, გადიდების სლაიდერი და გადაწევის პანელი.
+One arrow per segment (curved, per two segments); otherwise one per part of the line, from its start to its end	თითო ისარი თითო სეგმენტზე (მრუდის შემთხვევაში — ორ სეგმენტზე); სხვა შემთხვევაში თითო ხაზის თითოეულ ნაწილზე, მისი დასაწყისიდან ბოლომდე
 One command per line: id {json}. Lines starting with # are comments.	თითო ბრძანება თითო ხაზზე: id {json}. # ნიშნით დაწყებული ხაზები კომენტარებია.
 One DuckDB SELECT: DuckDB Spatial's ST_ functions, files and web addresses (read_parquet('…')), and the tables of the database below. Ctrl+Enter runs it.	ერთი DuckDB SELECT: DuckDB Spatial-ის ST_ ფუნქციები, ფაილები და ვებ მისამართები (read_parquet('…')) და ქვემოთ მოცემული მონაცემთა ბაზის ცხრილები. Ctrl+Enter უშვებს მას.
 One fill, from the symbol. Add fills to stack colours, hatch lines and markers.	ერთი შევსება, სიმბოლოდან. დაამატეთ შევსებები ფერების, დაშტრიხვის ხაზებისა და მარკერების ერთმანეთზე დასაწყობად.
@@ -3700,6 +3869,7 @@ Only the hue counts on a grey relief: its brightness is kept. A grey or black co
 only the last autosave was restored	აღდგა მხოლოდ ბოლო ავტოშენახვა
 Only the layer's selected features	მხოლოდ ფენის არჩეული ობიექტები
 Only the map's area	მხოლოდ რუკის არეალი
+Only the three newest expanded messages stay available.	ხელმისაწვდომი რჩება მხოლოდ სამი უახლესი გაშლილი შეტყობინება.
 Only where the map is	მხოლოდ რუკის არეალში
 Only with two-factor authentication	მხოლოდ ორფაქტორიანი ავთენტიფიკაციით
 only {each} controls were read on a surface, on average	ზედაპირზე საშუალოდ მხოლოდ {each} მართვის ელემენტი წაიკითხა
@@ -3716,6 +3886,7 @@ Open a RustGIS or Jupyter notebook.	RustGIS-ის ან Jupyter-ის რვ�
 open a standalone table first	ჯერ გახსენით დამოუკიდებელი ცხრილი
 Open an attribute table first.	ჯერ გახსენით ატრიბუტების ცხრილი.
 Open an offline area to edit.	ოფლაინ არეალის გახსნა სარედაქტიროდ.
+Open Attribute Table	ატრიბუტების ცხრილის გახსნა
 Open browser again	ბრაუზერის ხელახლა გახსნა
 Open Custom Template	მორგებული შაბლონის გახსნა
 Open data catalogs registered with Portolan: pick a publisher's catalog, then Find Items for its collections.	Portolan-ში რეგისტრირებული ღია მონაცემების კატალოგები: აირჩიეთ გამომცემლის კატალოგი, შემდეგ „ელემენტების პოვნა“ მისი კოლექციებისთვის.
@@ -3821,6 +3992,7 @@ Outline	კონტური
 Outline another frame's extent in this map frame.	სხვა ჩარჩოს ფარგლების კონტურის დახატვა ამ რუკის ჩარჩოში.
 Outline color	კონტურის ფერი
 Outline level	კონტურის დონე
+Outline the arrow, as wide as the stroke	ისრის კონტურის დახატვა შტრიხის სისქით
 Outline the center circle. A clear center with none draws nothing but keeps its room.	ცენტრალური წრის კონტურის დახატვა. გამჭვირვალე ცენტრი ამის გარეშე არაფერს ხატავს, მაგრამ თავის ადგილს ინარჩუნებს.
 Outline width	კონტურის სისქე
 Outlines {frame}	{frame}-ის კონტური
@@ -3833,6 +4005,7 @@ Outside	გარეთ
 outside the timed steps {ms}	დროით გაზომილი ნაბიჯების გარეთ {ms}
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools that run in the browser, from a one-time download of about 25 MB.	1000-ზე მეტი რასტრის, ვექტორის, LiDAR-ის, ჰიდროლოგიისა და რელიეფის ხელსაწყო, რომელიც ბრაუზერში მუშაობს; ერთჯერადი ჩამოტვირთვა დაახლოებით 25 მბ.
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools, from an optional download of about 20 MB.	1000-ზე მეტი რასტრის, ვექტორის, LiDAR-ის, ჰიდროლოგიისა და რელიეფის ხელსაწყო; არასავალდებულო ჩამოტვირთვა დაახლოებით 20 მბ.
+Over elevation tiles, a block needs a Web Mercator map and a view of at least {side} m inside the world	სიმაღლის ფილებზე ბლოკს სჭირდება Web Mercator რუკა და სამყაროს ფარგლებში მინიმუმ {side} მ სიგანის ხედი
 over the limit	ლიმიტს აჭარბებს
 Overlapping	გადაფარული
 Overlay	გადაფარვა
@@ -3861,6 +4034,7 @@ Page	გვერდი
 Page\nSize	გვერდის\nზომა
 Page after: {name}	გვერდი მის შემდეგ: {name}
 Page before: {name}	გვერდი მის წინ: {name}
+Page color	გვერდის ფერი
 Page number	გვერდის ნომერი
 Page Properties	გვერდის თვისებები
 Page Setup	გვერდის გამართვა
@@ -3886,6 +4060,7 @@ Panel {n}	პანელი {n}
 Panel {n}: {reason}	პანელი {n}: {reason}
 Panels	პანელები
 Paper	ქაღალდი
+Paper color	ქაღალდის ფერი
 Parallel	პარალელური
 Parameter name	პარამეტრის სახელი
 parameters are an object	პარამეტრები ობიექტია
@@ -3925,6 +4100,7 @@ PDF	PDF
 PDF or PNG	PDF ან PNG
 PDF, PNG or SVG	PDF, PNG ან SVG
 PDOK's public server	PDOK-ის საჯარო სერვერი
+Per segment	თითო სეგმენტზე
 Percent	პროცენტი
 Percent Clip	პროცენტული მოჭრა
 Perceptually Uniform	აღქმით თანაბარი
@@ -3944,13 +4120,16 @@ Pick a single layer.	აირჩიეთ ერთი ფენა.
 Pick a system to see its card.	აირჩიეთ სისტემა მისი ბარათის სანახავად.
 Pick Feature at Cross	ობიექტის არჩევა ჯვარზე
 Pick it on the map	რუკაზე არჩევა
+Pick on Map	რუკაზე არჩევა
 Pick one…	აირჩიეთ…
 Pick Points	წერტილების არჩევა
 Pick points on the map, or click a pixel with Explore and press Spectral Profile in its pop-up, to chart every band there.	აირჩიეთ წერტილები რუკაზე ან დააწკაპუნეთ პიქსელზე „შესწავლით“ და დააჭირეთ „სპექტრულ პროფილს“ მის ამომხტარ ფანჯარაში, რომ იქ ყველა არხის დიაგრამა ნახოთ.
 Pick the GeoPackage next. Its other tables are kept.	შემდეგ აირჩიეთ GeoPackage. მისი სხვა ცხრილები შენარჩუნდება.
 Pick Vertex at Cross	წვეროს არჩევა ჯვარზე
 Picture	სურათი
+picture	სურათი
 Picture unavailable: not a picture	სურათი მიუწვდომელია: ეს არ არის სურათი
+Picture unavailable: only https:// pictures are fetched	სურათი მიუწვდომელია: ჩამოიტვირთება მხოლოდ https:// სურათები
 Picture unavailable: pictures aren't fetched from this computer or the local network	სურათი მიუწვდომელია: სურათები არ მოიძიება ამ კომპიუტერიდან ან ლოკალური ქსელიდან
 Picture unavailable: that address is never fetched	სურათი მიუწვდომელია: ამ მისამართიდან არასდროს ხდება მოძიება
 Picture unavailable: {format} pictures aren't supported	სურათი მიუწვდომელია: {format} სურათები არ არის მხარდაჭერილი
@@ -4016,9 +4195,12 @@ point layer	წერტილოვანი ფენა
 Point Scale	წერტილის მასშტაბი
 point scale	წერტილის მასშტაბი
 Point the selected layer at its file after the file moved or was renamed.	მონიშნული ფენის მიმართვა თავის ფაილზე, ფაილის გადატანის ან გადარქმევის შემდეგ.
+Point {n}: {field} isn't a number	წერტილი {n}: {field} რიცხვი არ არის
 Points	წერტილები
 Points Along Lines	წერტილები ხაზების გასწვრივ
+Points each	წერტილები თითოზე
 points each	წერტილი თითოეულში
+Points of 1/96 inch, 3/4 of a text point	პუნქტი 1/96 დუიმია, ტექსტის პუნქტის 3/4
 Points' colour	წერტილების ფერი
 Poland	პოლონეთი
 Polar, conformal: Antarctica and the Southern Ocean.	პოლარული, კონფორმული: ანტარქტიდა და სამხრეთის ოკეანე.
@@ -4033,6 +4215,8 @@ Polygons	პოლიგონები
 Polygons of {layer}	{layer}-ის პოლიგონები
 Polygons to Raster	პოლიგონები რასტრად
 Polyline	პოლილაინი
+Polynomial 2	პოლინომი 2
+Polynomial 3	პოლინომი 3
 Pop-up Mode	ამომხტარი ფანჯრის რეჟიმი
 pop_max > 1000000	pop_max > 1000000
 Popular datasets…	პოპულარული მონაცემთა ნაკრებები…
@@ -4051,6 +4235,7 @@ PostGIS Edits	PostGIS-ის რედაქტირებები
 PostGIS tables are edited in the desktop app	PostGIS ცხრილები დესკტოპ აპლიკაციაში რედაქტირდება
 PostgreSQL/PostGIS	PostgreSQL/PostGIS
 Postprocessing	პოსტდამუშავება
+Power	ხარისხი
 power 2	ხარისხი 2
 Precision	სიზუსტე
 Precision 6 (OSRM, Valhalla)	სიზუსტე 6 (OSRM, Valhalla)
@@ -4088,6 +4273,7 @@ Print the layout.	განლაგების ბეჭდვა.
 Print the map view (through the system's PDF viewer).	რუკის ხედის ბეჭდვა (სისტემის PDF მნახველით).
 Print the open layout (through the system's PDF viewer).	ღია განლაგების ბეჭდვა (სისტემის PDF მნახველით).
 printing needs the desktop app	ბეჭდვისთვის საჭიროა დესკტოპ აპლიკაცია
+Priority field	პრიორიტეტის ველი
 Private routing	პირადი მარშრუტიზაცია
 Process	დამუშავება
 Products	პროდუქტები
@@ -4116,7 +4302,9 @@ projected system (EPSG:32616), or degrees	დაპროექტებულ�
 Projected, on a map projection	დაპროექტებული, რუკის პროექციაზე
 Projection	პროექცია
 Projections	პროექციები
+Projective	პროექციული
 Projects and JSON data (RustGIS, QGIS, GeoLibre)	პროექტები და JSON მონაცემები (RustGIS, QGIS, GeoLibre)
+Projects, ArcGIS packages and JSON data (RustGIS, QGIS, ArcGIS, GeoLibre)	პროექტები, ArcGIS პაკეტები და JSON მონაცემები (RustGIS, QGIS, ArcGIS, GeoLibre)
 Properties	თვისებები
 Properties…	თვისებები…
 Property	თვისება
@@ -4153,6 +4341,7 @@ Python script	Python სკრიპტი
 QGIS layer style	QGIS ფენის სტილი
 QGIS project	QGIS პროექტი
 QGIS Project…	QGIS პროექტი…
+Quadrant	კვადრანტი
 Qualitative	თვისობრივი
 Quantile	კვანტილი
 Query	მოთხოვნა
@@ -4163,6 +4352,7 @@ Quick actions	სწრაფი მოქმედებები
 Quick Analysis	სწრაფი ანალიზი
 Radial	რადიალური
 Radius	რადიუსი
+Radius (km)	რადიუსი (კმ)
 radius km	რადიუსი კმ
 radius m	რადიუსი მ
 Radius must be at most 5,000 km (approximate).	რადიუსი უნდა იყოს მაქსიმუმ 5 000 კმ (მიახლოებით).
@@ -4228,9 +4418,11 @@ Reading raster overviews…	რასტრის მიმოხილვებ
 Reading the Assistant's settings…	ასისტენტის პარამეტრების წაკითხვა…
 Reading the catalog: {n} documents read, {m} items found…	კატალოგის კითხვა: წაკითხულია {n} დოკუმენტი, ნაპოვნია {m} ელემენტი…
 Reading the catalog…	კატალოგის კითხვა…
+Reading the collection's dates: the status bar shows the progress and Cancel.	იკითხება კოლექციის თარიღები: მიმდინარეობა და „გაუქმება“ სტატუსის ზოლშია.
 Reading the download	ჩამოტვირთულის წაკითხვა
 Reading the embeddings…	ემბედინგების კითხვა…
 Reading the file's layers…	ფაილის ფენების კითხვა…
+Reading the file…	ფაილი იკითხება…
 Reading the installed fonts…	დაინსტალირებული შრიფტების წაკითხვა…
 Reading the item…	ელემენტის წაკითხვა…
 Reading the store… ({n} files to go)	საცავის კითხვა… (დარჩა {n} ფაილი)
@@ -4250,6 +4442,7 @@ Received tile {z}/0/0.	მიღებულია ფილა {z}/0/0.
 Recent	ბოლოდროინდელი
 Recent Projects	ბოლოდროინდელი პროექტები
 Recently used	ბოლოს გამოყენებული
+record	ჩანაწერი
 Record a Track	ტრეკის ჩაწერა
 Record Task	ამოცანის ჩაწერა
 Recorded Task	ჩაწერილი ამოცანა
@@ -4271,6 +4464,7 @@ Redo {action}	გამეორება: {action}
 Red–Blue	წითელი–ლურჯი
 Reference	მითითება
 Reference heading	მითითების სათაური
+Reference Raster	საცნობარო რასტრი
 Reference Scale	საორიენტაციო მასშტაბი
 Reference scale	საორიენტაციო მასშტაბი
 Refine the search to see {n} more	დააზუსტეთ ძიება, რომ კიდევ {n} ნახოთ
@@ -4331,6 +4525,7 @@ Remove Keyframe	საკვანძო კადრის ამოშლა
 Remove Label Class	წარწერის კლასის ამოშლა
 Remove leading or trailing whitespace from the class name.	წაშალეთ კლასის სახელის დასაწყისსა ან ბოლოში არსებული ჰარები.
 Remove panel {n}	პანელი {n}-ის ამოშლა
+Remove point {n}	წერტილი {n}: წაშლა
 Remove Preset	შაბლონის ამოშლა
 Remove Section	სექციის ამოშლა
 Remove Section Line	ჭრილის ხაზის ამოშლა
@@ -4395,6 +4590,7 @@ Replay the route as a drive the map follows	მარშრუტის გა�
 Report	ანგარიში
 Report a\nProblem	პრობლემის\nშეტყობინება
 Report a Problem	პრობლემის შეტყობინება
+Report a Problem…	პრობლემის შეტყობინება…
 Report File	ანგარიშის ფაილი
 Report on GitHub…	შეტყობინება GitHub-ზე…
 Report Pane	ანგარიშის პანელი
@@ -4423,7 +4619,10 @@ Reset north	ჩრდილოეთის აღდგენა
 Reset unreadable saved shortcuts before importing.	იმპორტამდე საწყისზე დააბრუნეთ შენახული მალსახმობები, რომელთა წაკითხვა შეუძლებელია.
 Reset {key}	{key}-ის საწყისზე დაბრუნება
 Reshape	ფორმის შეცვლა
+Residual	ნარჩენი ცდომილება
+Residual in the file's pixels	ნარჩენი ცდომილება ფაილის პიქსელებში
 Resolution	გარჩევადობა
+Resolved ({count})	მოგვარებული ({count})
 Response	პასუხი
 Restore	აღდგენა
 Restore Fill	შევსების აღდგენა
@@ -4449,9 +4648,11 @@ Review errors, warnings, information and failed network requests from this sessi
 Review it	გადახედვა
 Review messages and failed network requests	შეტყობინებებისა და წარუმატებელი ქსელური მოთხოვნების გადახედვა
 Review this request	ამ მოთხოვნის გადახედვა
+Review what needs attention in this project	ამ პროექტში საყურადღებო საკითხების ნახვა
 RGB	RGB
 Ribbon	ლენტი
 Right	მარჯვენა
+Right half	მარჯვენა ნახევარი
 Right-click a source to add it here	დააწკაპუნეთ წყაროზე მარჯვენა ღილაკით, რომ აქ დაამატოთ
 Right-click for more	მეტისთვის დააწკაპუნეთ მარჯვენა ღილაკით
 Right-click to copy a link address	ბმულის მისამართის დასაკოპირებლად დააწკაპუნეთ მარჯვენა ღილაკით
@@ -4459,6 +4660,7 @@ Rightarrow	Rightarrow
 Ring	რგოლი
 Ring color	რგოლის ფერი
 Ring width	რგოლის სისქე
+RMSE	RMSE
 Robinson	რობინსონი
 Rock on steep slopes	კლდე ციცაბო ფერდობებზე
 Rolling hills (humid tropics)	ტალღოვანი ბორცვები (ნოტიო ტროპიკები)
@@ -4473,8 +4675,10 @@ Rotation Type	მობრუნების ტიპი
 rotation °	მობრუნება °
 Round	მომრგვალებული
 roundabout turn	მოუხვიეთ წრიულ მოძრაობაზე
+rounded	დამრგვალებულია
 Routes (name, surface, length)	მარშრუტები (სახელი, საფარი, სიგრძე)
 Routes by Valhalla (FOSSGIS) on OpenStreetMap data. Travel times don't include live traffic.	მარშრუტები Valhalla-სგან (FOSSGIS) OpenStreetMap-ის მონაცემებზე. მგზავრობის დრო არ ითვალისწინებს მიმდინარე საცობებს.
+Row	სტრიქონი
 Row Fields	სტრიქონის ველები
 Rows	სტრიქონები
 Rows shifted	გადაადგილებული სტრიქონები
@@ -4545,12 +4749,16 @@ RustGIS {latest} is available.	ხელმისაწვდომია RustGI
 RustGIS {version} installs when RustGIS closes.	RustGIS {version} დაინსტალირდება RustGIS-ის დახურვისას.
 RustGIS {version} is the latest version.	RustGIS {version} უახლესი ვერსიაა.
 RustGIS {version} wasn't installed: try again from Help › Check for Updates, or install it from the release page.	RustGIS {version} არ დაინსტალირდა: ხელახლა სცადეთ დახმარება › განახლებების შემოწმება, ან დააინსტალირეთ გამოშვების გვერდიდან.
+rustgis-cli isn't beside RustGIS	rustgis-cli RustGIS-ის გვერდით არ არის
+rustgis-cli isn't beside RustGIS or where the macOS installs put it	rustgis-cli არ არის არც RustGIS-ის გვერდით, არც იქ, სადაც მას macOS-ის ინსტალაცია ათავსებს
 RUSTGIS_ASSISTANT_MODEL	RUSTGIS_ASSISTANT_MODEL
 RUSTGIS_ASSISTANT_PROVIDER	RUSTGIS_ASSISTANT_PROVIDER
 RUSTGIS_GPU	RUSTGIS_GPU
 RUSTGIS_UI_HOLD_MS={value} is ignored: it takes a whole number of milliseconds	RUSTGIS_UI_HOLD_MS={value} იგნორირებულია: ის მილიწამების მთელ რიცხვს იღებს
 RUSTGIS_UI_HOLD_MS={value} is over the most, {most} ms, which is used	RUSTGIS_UI_HOLD_MS={value} აღემატება მაქსიმუმს, {most} ms, რომელიც გამოიყენება
 RUSTGIS_UPDATE_RELEASE	RUSTGIS_UPDATE_RELEASE
+rustgisHost.onReady failed: {reason}	rustgisHost.onReady ვერ შესრულდა: {reason}
+S	სამხ.
 S after the zone is latitude band S; for the southern hemisphere write the zone, then south (33 south 412345 3768000)	ზონის შემდეგ S არის S განედური სარტყელი; სამხრეთ ნახევარსფეროსთვის დაწერეთ ზონა, შემდეგ south (33 south 412345 3768000)
 S3	S3
 S3 Buckets	S3 ბაკეტები
@@ -4590,6 +4798,7 @@ Save changes to {name}?	შევინახოთ ცვლილებებ�
 Save Color Ramps	ფერთა შკალების შენახვა
 Save Curve	მრუდის შენახვა
 Save Data Source	მონაცემთა წყაროს შენახვა
+Save each selected item's asset to a folder	თითოეული მონიშნული ელემენტის რესურსის შენახვა საქაღალდეში
 Save Group File…	ჯგუფის ფაილის შენახვა…
 Save History As Python Script	ისტორიის შენახვა Python სკრიპტად
 Save Layer File	ფენის ფაილის შენახვა
@@ -4613,6 +4822,7 @@ Save the connection before generating a token.	ტოკენის შექ�
 Save the connection first: a login belongs to a saved connection.	ჯერ შეინახეთ კავშირი: შესვლა შენახულ კავშირს ეკუთვნის.
 Save the curves as a Photoshop curves file (.acv)	მრუდების შენახვა Photoshop-ის მრუდების ფაილად (.acv)
 Save the data in view, with the map's MBTiles and PMTiles basemaps, as a field package to open on a phone.	ხედში არსებული მონაცემების შენახვა რუკის MBTiles და PMTiles საბაზისო რუკებთან ერთად საველე პაკეტად, ტელეფონზე გასახსნელად.
+Save the files with a mosaic.json list, then add their GeoTIFF tiles to the map as one raster layer, read at the detail a screen needs	ფაილების შენახვა mosaic.json სიასთან ერთად, შემდეგ მათი GeoTIFF ფილების დამატება რუკაზე ერთ რასტრულ ფენად, რომელიც ეკრანისთვის საჭირო დეტალურობით იკითხება
 Save the last task as a task file.	ბოლო ამოცანის შენახვა ამოცანის ფაილად.
 Save the layout as a layout file.	განლაგების შენახვა განლაგების ფაილად.
 Save the model as a file (*.model.json)	მოდელის შენახვა ფაილად (*.model.json)
@@ -4691,6 +4901,7 @@ Scaled by sum	ჯამის მიხედვით მასშტაბი�
 Scaling	მასშტაბირება
 Scatter	გაფანტვის დიაგრამა
 Scene	სცენა
+schema	სქემა
 Scope	არეალი
 Score threshold	ქულის ზღვარი
 Score two rasters 1–10 and weight them	ორი რასტრის შეფასება 1–10 ქულით და მათი აწონვა
@@ -4752,9 +4963,11 @@ Second color	მეორე ფერი
 Second Map	მეორე რუკა
 Second raster	მეორე რასტრი
 Second standard parallel	მეორე სტანდარტული პარალელი
+Second weight	მეორე წონა
 Seconds	წამი
 Secret access key	საიდუმლო წვდომის გასაღები
 Secret values are hidden here, but the request runs with them.	საიდუმლო მნიშვნელობები აქ დამალულია, მაგრამ მოთხოვნა მათით სრულდება.
+Section Lines	კვეთის ხაზები
 Sections	სექციები
 See and set the camera's position and scale.	კამერის პოზიციისა და მასშტაბის ნახვა და დაყენება.
 See the diagnostics a bug report needs, then copy them or open a bug report on GitHub	შეცდომის ანგარიშისთვის საჭირო დიაგნოსტიკის ნახვა, შემდეგ მისი კოპირება ან GitHub-ზე შეცდომის ანგარიშის გახსნა
@@ -4762,6 +4975,8 @@ See the diagnostics a bug report needs, then copy them or open a bug report on G
 See the map as people with colour vision deficiencies do.	რუკის ნახვა ისე, როგორც ფერთა აღქმის დარღვევის მქონე ადამიანები ხედავენ.
 See the tools you've run.	თქვენ მიერ გაშვებული ხელსაწყოების ნახვა.
 See whether a newer RustGIS has been released.	შემოწმება, გამოვიდა თუ არა RustGIS-ის უფრო ახალი ვერსია.
+Seed	საწყისი რიცხვი
+seed	საწყისი რიცხვი
 SELECT	SELECT
 Select	მონიშვნა
 Select (click)	მონიშვნა (დაწკაპუნებით)
@@ -4781,11 +4996,13 @@ Select a layer linked to a local file or folder, or an editable GeoPackage layer
 Select a navigation method after tracing a point.	წერტილის კვლევის შემდეგ აირჩიეთ ნავიგაციის მეთოდი.
 Select a raster or tile layer in the Layers pane first	ჯერ აირჩიეთ რასტრული ან ფილების ფენა ფენების პანელში
 Select All	ყველას მონიშვნა
+Select all	ყველას მონიშვნა
 Select an element to format it.	დასაფორმატებლად აირჩიეთ ელემენტი.
 Select an image with an available filename, or uncheck Use image filename.	აირჩიეთ გამოსახულება ხელმისაწვდომი ფაილის სახელით, ან მოხსენით მონიშვნა „გამოსახულების ფაილის სახელის გამოყენებას“.
 Select By\nAttributes	მონიშვნა\nატრიბუტებით
 Select By\nLocation	მონიშვნა\nადგილმდებარეობით
 Select By Attributes	მონიშვნა ატრიბუტებით
+Select By Attributes…	მონიშვნა ატრიბუტებით…
 Select by Lasso	მონიშვნა ლასოთი
 Select by Polygon	მონიშვნა პოლიგონით
 Select by Radius	მონიშვნა რადიუსით
@@ -4794,10 +5011,13 @@ Select exactly one annotation to change its class.	მისი კლასი�
 Select features by their spatial relationship.	ობიექტების მონიშვნა სივრცითი კავშირით.
 Select features that intersect another layer.	იმ ობიექტების მონიშვნა, რომლებიც სხვა ფენას კვეთს.
 Select features with a SQL expression.	ობიექტების მონიშვნა SQL გამოსახულებით.
+Select for download	ჩამოსატვირთად მონიშვნა
 Select Layer	ფენის არჩევა
+Select layer	ფენის მონიშვნა
 Select Layer By Attribute	ფენის არჩევა ატრიბუტით
 Select Layer By Location	ფენის არჩევა ადგილმდებარეობით
 Select None	არცერთის მონიშვნა
+Select none	მონიშვნის მოხსნა
 Select one polygon to convert.	აირჩიეთ ერთი პოლიგონი გარდასაქმნელად.
 Select one text on the map to format it. The layout's elements are formatted in its window.	რუკაზე აირჩიეთ ერთი ტექსტი მის დასაფორმატებლად. განლაგების ელემენტები მის ფანჯარაში ფორმატდება.
 Select one text on the map, or a layout element, to format it.	დასაფორმატებლად აირჩიეთ ერთი ტექსტი რუკაზე ან განლაგების ელემენტი.
@@ -4809,6 +5029,7 @@ Select Subset From Current Selection	ქვეჯგუფის მონიშ
 Select the feature in the map and zoom to it.	ობიექტის მონიშვნა რუკაზე და მასზე მასშტაბირება.
 Select the rows related to the selection.	მონიშვნასთან დაკავშირებული სტრიქონების მონიშვნა.
 Select Tile Layer	ფილების ფენის არჩევა
+Select {id} for download	{id}: ჩამოსატვირთად მონიშვნა
 Selectable	მოსანიშნი
 Selectable Layers	მოსანიშნი ფენები
 Selectable on the map: the Select tool picks its features	მოსანიშნია რუკაზე: მონიშვნის ხელსაწყო მის ობიექტებს ირჩევს
@@ -4832,11 +5053,13 @@ Send	გაგზავნა
 Send Backward	ერთით უკან
 Send Field Package	საველე პაკეტის გაგზავნა
 Send offline edits back and refresh.	ოფლაინ რედაქტირებების უკან გაგზავნა და განახლება.
+Send the login over unencrypted http://	შესვლის მონაცემების გაგზავნა დაუშიფრავი http://-ით
 Send to Back	ყველაზე უკან
 Sent as	გაიგზავნა როგორც
 Sentinel-2 Explorer	Sentinel-2 Explorer
 Sentinel-2 Explorer…	Sentinel-2 Explorer…
 Sentinel-2 scenes (Collection 1, Level-2A) from Earth Search, clearest first: add the true colour image (visual) or a band.	Sentinel-2-ის სცენები (Collection 1, Level-2A) Earth Search-იდან, ჯერ ყველაზე მოწმენდილი: დაამატეთ ბუნებრივი ფერების გამოსახულება (visual) ან არხი.
+Separate Starts	საწყისები ცალ-ცალკე
 Separator	გამყოფი
 Sepia	სეპია
 September	სექტემბერი
@@ -4846,6 +5069,7 @@ Server	სერვერი
 Server or server\\instance	სერვერი ან სერვერი\\ინსტანსი
 Server reachable, but no tile at {z}/0/0. Check the address and the layer's zoom range.	სერვერი ხელმისაწვდომია, მაგრამ {z}/0/0-ზე ფილა არ არის. შეამოწმეთ მისამართი და ფენის მასშტაბის დიაპაზონი.
 Service	სერვისი
+service	სერვისი
 Service Area	მომსახურების არეალი
 Service discovery was cancelled	სერვისების აღმოჩენა გაუქმდა
 Service Group	სერვისის ჯგუფი
@@ -4892,6 +5116,7 @@ Shadow softness	ჩრდილის სირბილე
 Shape	ფორმა
 Shape conversion isn't recorded: its preview belongs to this session. Convert the polygon explicitly after reopening the project.	ფორმად გარდაქმნა არ ჩაიწერება: მისი წინასწარი ხედი ამ სესიას ეკუთვნის. პროექტის ხელახლა გახსნის შემდეგ პოლიგონი აშკარად გარდაქმენით.
 Shape conversion requires a flat Earth map with zero pitch.	ფორმად გარდაქმნას სჭირდება ბრტყელი დედამიწის რუკა ნულოვანი დახრით.
+Shape details	ფორმის დეტალები
 shape filter	ფორმის ფილტრი
 Shapeburst	კიდიდან დაჩრდილვა
 Shapefile	Shapefile
@@ -4915,6 +5140,8 @@ Shares made, with Manage tools to update them.	შექმნილი გა�
 sharp left	მკვეთრად მოუხვიეთ მარცხნივ
 sharp right	მკვეთრად მოუხვიეთ მარჯვნივ
 Sharp Tiles on HiDPI Displays	მკვეთრი ფილები HiDPI ეკრანებზე
+Shells	გარსები
+Shift and scale only	მხოლოდ წანაცვლება და მასშტაბი
 Shift+	Shift+
 Shift+drag	Shift+გადათრევა
 Shift+Enter starts a new line.	Shift+Enter ახალ ხაზს იწყებს.
@@ -4945,6 +5172,7 @@ Show every step	ყველა ნაბიჯის ჩვენება
 Show grid	ბადის ჩვენება
 Show Group	ჯგუფის ჩვენება
 Show how to connect	დაკავშირების ჩვენება
+Show in Messages	ჩვენება შეტყობინებებში
 Show it outside the range	ჩვენება დიაპაზონის გარეთ
 Show labels	წარწერების ჩვენება
 Show Layers	ფენების ჩვენება
@@ -4956,6 +5184,7 @@ Show Map	რუკის ჩვენება
 Show Me	მაჩვენე
 Show My Position	ჩემი მდებარეობის ჩვენება
 Show no data	„მონაცემები არ არის“ მნიშვნელობის ჩვენება
+Show only some of the messages	მხოლოდ ზოგიერთი შეტყობინების ჩვენება
 Show or hide	ჩვენება ან დამალვა
 Show or hide the AI Assistant.	AI ასისტენტის ჩვენება ან დამალვა.
 Show or hide the Annotate pane.	ანოტირების პანელის ჩვენება ან დამალვა.
@@ -5031,6 +5260,7 @@ Side by Side	გვერდიგვერდ
 Side labels	გვერდითი წარწერები
 Sign in	შესვლა
 Sign In to ArcGIS	ArcGIS-ში შესვლა
+Sign in to ArcGIS	ArcGIS-ში შესვლა
 Sign in to choose a model.	მოდელის ასარჩევად შედით ანგარიშში.
 Sign In to Copernicus Data Space	Copernicus Data Space-ში შესვლა
 Sign in with your ChatGPT account.	შედით თქვენი ChatGPT ანგარიშით.
@@ -5054,6 +5284,9 @@ Signing in…	შესვლა…
 Signing the asset (Planetary Computer)…	რესურსის ხელმოწერა (Planetary Computer)…
 Signs this account out and forgets it on this computer, with its saved sign-in.	ამ ანგარიშიდან გადის და ამ კომპიუტერზე ივიწყებს მას, შენახულ შესვლის მონაცემებთან ერთად.
 Sill	ზღურბლი
+Similarity	მსგავსება
+Simple	მარტივი
+Simple: the line back to the feature ends by the name's letters. Underline: the name is underlined and the line ends at the underline; a name whose feature is above it keeps the simple line.	მარტივი: ობიექტისკენ მიმავალი ხაზი სახელის ასოებთან მთავრდება. ხაზგასმა: სახელი ხაზგასმულია და ხაზი ხაზგასმასთან მთავრდება; სახელს, რომლის ობიექტი მის ზემოთაა, მარტივი ხაზი რჩება.
 Simplified	გამარტივებული
 Simplify	გამარტივება
 Simulate the drive, or save the route as a layer.	მგზავრობის სიმულაცია ან მარშრუტის ფენად შენახვა.
@@ -5089,11 +5322,16 @@ Smallest first	ჯერ ყველაზე პატარა
 Snap	მიმაგრება
 Snap Distance (m)	მიმაგრების მანძილი (მ)
 Snap elements to guides, the page and each other as you move or resize them. Hold Alt to place one freely.	ელემენტების მიმაგრება დამხმარე ხაზებზე, გვერდზე და ერთმანეთზე გადაადგილებისას ან ზომის შეცვლისას. თავისუფლად განსათავსებლად დააჭირეთ Alt-ს.
-Snap new vertices to nearby vertices, edges and line ends.	ახალი წვეროების მიმაგრება ახლომდებარე წვეროებზე, წიბოებზე და ხაზების ბოლოებზე.
+Snap new vertices to nearby vertices, edges, line ends, midpoints, intersections, circle centers and quadrants, and polygon centroids.	ახალი წვეროების მიმაგრება ახლომდებარე წვეროებზე, წიბოებზე, ხაზების ბოლოებზე, შუა წერტილებზე, გადაკვეთებზე, წრეების ცენტრებსა და კვადრანტებზე და პოლიგონების ცენტროიდებზე.
 Snap Point	წერტილის მიმაგრება
+snapped to a circle's center	მიმაგრებულია წრის ცენტრზე
+snapped to a circle's quadrant point	მიმაგრებულია წრის კვადრანტის წერტილზე
 snapped to a line's end	მიმაგრებულია ხაზის ბოლოზე
+snapped to a midpoint	მიმაგრებულია შუა წერტილზე
+snapped to a polygon's centroid	მიმაგრებულია პოლიგონის ცენტროიდზე
 snapped to a vertex	მიმაგრებულია წვეროზე
 snapped to an edge	მიმაგრებულია წიბოზე
+snapped to an intersection	მიმაგრებულია გადაკვეთაზე
 Snapping	მიმაგრება
 Snow	თოვლი
 Socrata	Socrata
@@ -5121,6 +5359,7 @@ Source File State	წყარო ფაილის მდგომარეო
 Source Key Field	წყაროს გასაღების ველი
 Source Table / Layer	წყარო ცხრილი / ფენა
 Source-layer Name	წყარო ფენის სახელი
+Source: {path}	წყარო: {path}
 Sources	წყაროები
 Sources and reference	წყაროები და მითითება
 Sources heading	წყაროების სათაური
@@ -5226,6 +5465,8 @@ Start date	დაწყების თარიღი
 Start Offset	დასაწყისში წანაცვლება
 Start Over	თავიდან დაწყება
 Start over at the end while playing.	დაკვრისას ბოლოს თავიდან დაწყება.
+Start Points	საწყისი წერტილები
+Start width	დასაწყისის სისქე
 Start With	დასაწყისი
 Start-up	გაშვებისას
 Starting active layer: {active}; selected layers: [{selected}]	საწყისი აქტიური ფენა: {active}; არჩეული ფენები: [{selected}]
@@ -5274,7 +5515,8 @@ Street Trees	ქუჩის ხეები
 street, city, country	ქუჩა, ქალაქი, ქვეყანა
 Stretch	გაჭიმვა
 Stretch\nType	გაჭიმვის\nტიპი
-Stretch it over the map view, or give control points (one per line: column row lon lat).	გაჭიმეთ რუკის ხედზე ან მიუთითეთ საკონტროლო წერტილები (თითო ხაზზე: სვეტი სტრიქონი გრძედი განედი).
+Stretch it over the map view, or give control points: the column and row in the raster, and the longitude and latitude (WGS 84, whatever the map uses) where it belongs.	გაჭიმეთ რუკის ხედზე ან მიუთითეთ საკონტროლო წერტილები: სვეტი და სტრიქონი რასტრში, და მისი შესაბამისი ადგილის გრძედი და განედი (WGS 84, რუკის სისტემის მიუხედავად).
+Stretch the heights, or cut the relief into a block diagram with walls.	სიმაღლეების გაზრდა ან რელიეფის ამოჭრა კედლებიან ბლოკ-დიაგრამად.
 Stretch Type	გაჭიმვის ტიპი
 Stretch type	გაჭიმვის ტიპი
 Stroke Levels	შტრიხების დონეები
@@ -5282,6 +5524,7 @@ Stroke {n}	შტრიხი {n}
 Strokes	შტრიხები
 Strokes for	შტრიხები კლასისთვის
 Style	სტილი
+style	სტილი
 Style File…	სტილის ფაილი…
 Style Items	სტილის ელემენტები
 Style this layer as a QGIS layer style file (.qml) does	ამ ფენის სტილიზება ისე, როგორც ამას QGIS ფენის სტილის ფაილი (.qml) აკეთებს
@@ -5341,6 +5584,7 @@ Tab	ტაბულაცია
 tab is required	საჭიროა ჩანართი
 Tab, Enter, Space and arrow key bindings can override keyboard navigation.	Tab, Enter, Space და ისრიანი კლავიშების მინიჭებამ შეიძლება კლავიატურით ნავიგაცია გადაფაროს.
 Table	ცხრილი
+table	ცხრილი
 Table Frame	ცხრილის ჩარჩო
 Table name	ცხრილის სახელი
 Table or layer	ცხრილი ან ფენა
@@ -5381,6 +5625,7 @@ Tennessee GIS	Tennessee GIS
 Tennessee GIS…	Tennessee GIS…
 Tennessee's public GIS data (Tennessee GeoData, geodata.tn.gov): property boundaries, transportation, health, hydrology and more.	ტენესის საჯარო GIS მონაცემები (Tennessee GeoData, geodata.tn.gov): საკუთრების საზღვრები, ტრანსპორტი, ჯანდაცვა, ჰიდროლოგია და სხვა.
 Terrain	რელიეფი
+Terrain options	რელიეფის პარამეტრები
 Terrain type	რელიეფის ტიპი
 Test	Test
 Test Connection	კავშირის შემოწმება
@@ -5389,6 +5634,7 @@ Test failed: {error}	შემოწმება ვერ მოხერხდ
 Test passed: rustgis-cli reached this app.	შემოწმება წარმატებულია: rustgis-cli ამ აპს მიწვდა.
 Testing…	მოწმდება…
 Text	ტექსტი
+text	ტექსტი
 Text size	ტექსტის ზომა
 Text Symbol	ტექსტის სიმბოლო
 Text typed for a graphic on another map or project was not saved.	სხვა რუკის ან პროექტის გრაფიკისთვის აკრეფილი ტექსტი არ შეინახა.
@@ -5442,6 +5688,8 @@ The area is where the system is meant to be used, as its registry gives it, not 
 The area typed crosses ±180°: it is cut there.	აკრეფილი არეალი ±180°-ს კვეთს: ის იქ იჭრება.
 The arrangement picked is no longer saved: pick the placement again.	არჩეული განლაგება აღარ არის შენახული: ხელახლა აირჩიეთ განთავსება.
 The arrangement that moves the surrounds least off their corners and covers the map least.	განლაგება, რომელიც გარემომცველ ელემენტებს თავიანთი კუთხეებიდან ყველაზე ნაკლებად გადაწევს და რუკას ყველაზე ნაკლებად ფარავს.
+The arrow's width at its tail	ისრის სისქე მის კუდთან
+The arrow's width where it meets the head	ისრის სისქე იქ, სადაც ის წვერს უერთდება
 The assistant can use files, the internet, scripts and installed plugins without asking. It still asks about protected or unidentified file paths, SQL queries, plugin installs, connections, sign-ins, saved credentials, app settings and replacing the project. It lasts until RustGIS closes.	ასისტენტს შეუძლია შეკითხვის გარეშე გამოიყენოს ფაილები, ინტერნეტი, სკრიპტები და დაყენებული დანამატები. ის მაინც გკითხავთ დაცულ ან ამოუცნობ ფაილის მისამართებზე, SQL მოთხოვნებზე, დანამატების დაყენებაზე, კავშირებზე, შესვლებზე, შენახულ ავტორიზაციის მონაცემებზე, აპის პარამეტრებსა და პროექტის ჩანაცვლებაზე. მოქმედებს RustGIS-ის დახურვამდე.
 The assistant follows a skill's instructions when it uses it. Whatever they say, its commands that need your approval still ask.	ასისტენტი უნარის გამოყენებისას მის ინსტრუქციებს მიჰყვება. რაც არ უნდა ეწეროს მათში, ბრძანებები, რომლებსაც თქვენი თანხმობა სჭირდება, მაინც გკითხავთ.
 The assistant is busy; stop it or wait for it to finish.	ასისტენტი დაკავებულია; შეაჩერეთ ან დაელოდეთ დასრულებას.
@@ -5462,6 +5710,7 @@ the browser blocked the sign-in window: allow pop-ups for this site, then Sign i
 The browser cannot verify this redirect's destination. Use the final service address.	ბრაუზერს ამ გადამისამართების დანიშნულების გადამოწმება არ შეუძლია. გამოიყენეთ სერვისის საბოლოო მისამართი.
 the browser could not schedule a timer	ბრაუზერმა ტაიმერის დაგეგმვა ვერ შეძლო
 the browser could not schedule the next part of the read	ბრაუზერმა წაკითხვის შემდეგი ნაწილის დაგეგმვა ვერ შეძლო
+the browser couldn't make a request it can stop, so this read, which is held to a time limit, isn't sent	ბრაუზერმა ვერ შექმნა მოთხოვნა, რომლის შეჩერებაც შეუძლია, ამიტომ დროის ლიმიტით შეზღუდული ეს წაკითხვა არ იგზავნება
 the browser couldn't process the authenticated request	ბრაუზერმა ავთენტიფიცირებული მოთხოვნის დამუშავება ვერ შეძლო
 The browser didn't give RustGIS the clipboard ({why}): paste with {keys}.	ბრაუზერმა RustGIS-ს გაცვლის ბუფერი არ მისცა ({why}): ჩასვით {keys}-ით.
 the browser kept neither a copy of it nor where to download it	ბრაუზერმა არ შეინახა არც მისი ასლი და არც ჩამოტვირთვის მისამართი
@@ -5475,6 +5724,7 @@ The center symbol's diameter.	ცენტრალური სიმბოლ�
 The certificate choice and the options were for the previous server, and were cleared. {next}	სერტიფიკატის არჩევანი და პარამეტრები წინა სერვერისთვის იყო და გასუფთავდა. {next}
 The certificate option in Options has a value SQL Server doesn't take: delete it from Options, and tick Trust the server's certificate if you want it	Options-ში სერტიფიკატის პარამეტრს აქვს მნიშვნელობა, რომელსაც SQL Server არ იღებს: წაშალეთ ის Options-დან და, თუ გსურთ, მონიშნეთ „სერვერის სერტიფიკატის ნდობა“
 The ChatGPT sign-in under way was cancelled.	მიმდინარე ChatGPT-ში შესვლა გაუქმდა.
+the chosen file	არჩეული ფაილი
 The class field is missing or is no longer text. Choose another class field.	კლასის ველი აკლია ან აღარ არის ტექსტური. აირჩიეთ კლასის სხვა ველი.
 The class these label groups and the Labeling pane edit.	კლასი, რომელსაც ეს წარწერის ჯგუფები და წარწერების პანელი არედაქტირებს.
 The clipboard came after you moved on, so nothing was pasted: paste with {keys}.	გაცვლის ბუფერი თქვენი გადასვლის შემდეგ მოვიდა, ამიტომ არაფერი ჩაისვა: ჩასვით {keys}-ით.
@@ -5483,10 +5733,13 @@ The collection's own licence wasn't read: {why}	კოლექციის ს�
 The columns its rows are laid in; a fit that adds columns starts from these	სვეტები, რომლებშიც მისი სტრიქონები ლაგდება; სვეტების დამატებით მორგება ამათგან იწყება
 the columns read are more than one read takes	წაკითხული სვეტები ერთ წაკითხვაზე მეტია
 The connection changed while its token was being generated. Generate it again.	ტოკენის შექმნისას კავშირი შეიცვალა. ხელახლა შექმენით.
+the connection dialog	კავშირის დიალოგი
 The connection failed; trying again in {seconds} s.	კავშირი ვერ დამყარდა; ხელახალი ცდა {seconds} წმ-ში.
 the connection has no id	კავშირს არ აქვს id
 The connection test's token file path isn't valid text	კავშირის შემოწმების ტოკენის ფაილის ბილიკი სწორი ტექსტი არ არის
+The connection's address has no http:// or https:// origin a login can go to.	კავშირის მისამართს არ აქვს http:// ან https:// წყარო, სადაც შესვლის მონაცემების გაგზავნა შეიძლება.
 The constant base: used where no field is chosen, or the field holds no number.	მუდმივი ფუძე: გამოიყენება, როცა ველი არ არის არჩეული ან ველში რიცხვი არ არის.
+The construction grid changed. Preview the conversion again.	სამშენებლო ბადე შეიცვალა. ხელახლა ნახეთ გარდაქმნის წინასწარი ხედი.
 The coordinate format must be map, layer, decimal, dms, utm or mgrs	კოორდინატების ფორმატი უნდა იყოს map, layer, decimal, dms, utm ან mgrs
 The coordinates typed were out of order and can't be converted: they start again on the view.	აკრეფილი კოორდინატები არასწორი თანმიმდევრობით იყო და ვერ გარდაიქმნება: ისინი ხედიდან თავიდან იწყება.
 The Copernicus Data Space Ecosystem publishes the Copernicus Land Monitoring Service's global products (NDVI, LAI, Burnt Area, Water Bodies, Land Cover…) and the Sentinel-1 and Sentinel-2 mosaics as COGs. Its STAC catalog is open, but reading its files needs a sign-in with a free account.	Copernicus Data Space Ecosystem აქვეყნებს Copernicus-ის ხმელეთის მონიტორინგის სამსახურის გლობალურ პროდუქტებს (NDVI, LAI, დამწვარი ფართობი, წყლის ობიექტები, მიწის საფარი…) და Sentinel-1 და Sentinel-2 მოზაიკებს COG-ებად. მისი STAC კატალოგი ღიაა, მაგრამ მისი ფაილების წასაკითხად საჭიროა შესვლა უფასო ანგარიშით.
@@ -5498,14 +5751,17 @@ The cursor's line and column, and how many characters are selected	კურს�
 The data sources aren't saved yet: another copy of RustGIS keeps its preferences busy. Trying again.	მონაცემთა წყაროები ჯერ არ შენახულა: RustGIS-ის სხვა ასლს მისი პარამეტრები დაკავებული აქვს. ხელახლა ვცდილობთ.
 The data sources aren't saved: a newer RustGIS saved them in a form this version can't read, so they are kept as they are.	მონაცემთა წყაროები არ შეინახა: RustGIS-ის უფრო ახალმა ვერსიამ ისინი ისეთი ფორმით შეინახა, რომელსაც ეს ვერსია ვერ კითხულობს, ამიტომ ისინი უცვლელად რჩება.
 The data sources changed in this session weren't saved as RustGIS closed: {why}.	ამ სესიაში შეცვლილი მონაცემთა წყაროები RustGIS-ის დახურვისას არ შეინახა: {why}.
+the data store	მონაცემთა საცავი
 The database's table names for completion couldn't be read: {reason}	მონაცემთა ბაზის ცხრილების სახელების წაკითხვა ავტოშევსებისთვის ვერ მოხერხდა: {reason}
 The dataset has nothing RustGIS can add	მონაცემთა ნაკრებში არაფერია, რისი დამატებაც RustGIS-ს შეუძლია
 The default: projection and datum, filled in on the sheet	ნაგულისხმევი: პროექცია და დატუმი, ფურცელზე შევსებული
 The default: projection, datum and graticule, filled in on the sheet	ნაგულისხმევი: პროექცია, დატუმი და გრატიკულა, ფურცელზე შევსებული
 the deletion	წაშლა
 The desktop app adds data cubes	მონაცემთა კუბებს დესკტოპ აპლიკაცია ამატებს
+The desktop app works out a Zarr cube's trend	Zarr კუბის ტრენდს დესკტოპის აპლიკაცია ითვლის
 The desktop interface is on. View › Touch Interface brings this one back.	დესკტოპის ინტერფეისი ჩართულია. ხედი › სენსორული ინტერფეისი ამას დააბრუნებს.
 The device is low on memory: RustGIS dropped the map tiles and drawings it kept to draw faster. They are made or downloaded again when needed.	მოწყობილობას მეხსიერება ეწურება: RustGIS-მა გადაყარა რუკის ფილები და ნახაზები, რომლებსაც სწრაფი ხატვისთვის ინახავდა. საჭიროებისას ისინი ხელახლა შეიქმნება ან ჩამოიტვირთება.
+the dialog	დიალოგი
 The distance between lines, as a multiple of the usual	მანძილი სტრიქონებს შორის, ჩვეულებრივის ჯერადად
 The distance between two marks along the line	მანძილი ორ ნიშანს შორის ხაზის გასწვრივ
 The distance to widen by is a number, 0 or more	გაფართოების მანძილი არის რიცხვი, 0 ან მეტი
@@ -5521,6 +5777,7 @@ The effort {effort} isn't offered for {model}; {used} is used.	ძალის�
 The element's map frame shows no place there: it stays where it is	ელემენტის რუკის ჩარჩო იქ ადგილს არ აჩვენებს: ის ადგილზე რჩება
 The environment (AWS_ACCESS_KEY_ID…)	გარემო (AWS_ACCESS_KEY_ID…)
 The existing class field is not text. Add a text field in Data, or rename the existing field first.	არსებული კლასის ველი ტექსტური არ არის. დაამატეთ ტექსტური ველი „მონაცემებში“ ან ჯერ გადაარქვით სახელი არსებულ ველს.
+the export dialog	ექსპორტის დიალოგი
 The feature was deleted from the map.	ობიექტი წაიშალა რუკიდან.
 The feature's {field} field lists the photo(s) already.	ობიექტის {field} ველი უკვე ჩამოთვლის ფოტოს/ფოტოებს.
 The features where the map is	ობიექტები რუკის არეალში
@@ -5564,6 +5821,7 @@ The image changed. Reload its grid before drawing.	გამოსახულ�
 The image context changed. Select the image again before drawing.	გამოსახულების კონტექსტი შეიცვალა. ხატვამდე ხელახლა აირჩიეთ გამოსახულება.
 the images' projected system, else degrees	გამოსახულებების დაპროექტებული სისტემა, სხვა შემთხვევაში გრადუსები
 The index was started, but the formula was not remembered: {why}	ინდექსი დაიწყო, მაგრამ ფორმულა არ დაიმახსოვრა: {why}
+the input layer or table	შემავალი ფენა ან ცხრილი
 The installed GeoLibre runner lists no tools.	დაინსტალირებული GeoLibre-ის გამშვები ხელსაწყოებს არ ჩამოთვლის.
 The installer is downloaded and checked. RustGIS closes, installs the update and opens again.	ინსტალატორი ჩამოტვირთულია და შემოწმებულია. RustGIS დაიხურება, დააინსტალირებს განახლებას და ხელახლა გაიხსნება.
 The instance after the backslash is empty: name it, or take the backslash out	უკუდახრილი ხაზის შემდეგ ინსტანსი ცარიელია: მიუთითეთ მისი სახელი ან წაშალეთ უკუდახრილი ხაზი
@@ -5589,16 +5847,21 @@ The last changes weren't restored: {reason}. Changes made after the last autosav
 The last changes weren't restored: {reason}. Do your last changes again.	ბოლო ცვლილებები არ აღდგა: {reason}. გაიმეორეთ თქვენი ბოლო ცვლილებები.
 The latest changes couldn't be recorded. {error}	ბოლო ცვლილებები ვერ ჩაიწერა. {error}
 the latitude band must be a letter from C to X (not I or O)	განედური სარტყელი უნდა იყოს ასო C-დან X-მდე (არა I ან O)
+the layer	ფენა
 the layer being defined	განსაზღვრადი ფენა
 the layer Export Features was opened on is gone	ფენა, რომელზეც „ობიექტების ექსპორტი“ გაიხსნა, აღარ არსებობს
 The layer or archive is no longer in the project.	ფენა ან არქივი აღარ არის პროექტში.
+The layer or map changed, so the image point was dropped; pick it again	ფენა ან რუკა შეიცვალა, ამიტომ გამოსახულების წერტილი მოცილდა; აირჩიეთ ის ხელახლა
+the layer or tile layer	ფენა ან ფილების ფენა
 The layer picked is no longer in the map: pick the map extent again.	არჩეული ფენა აღარ არის რუკაში: ხელახლა აირჩიეთ რუკის ფარგლები.
 The layer shows the step the time slider is at, and turns the slider on over the variable's dates.	ფენა აჩვენებს ბიჯს, რომელზეც დროის სლაიდერი დგას, და რთავს სლაიდერს ცვლადის თარიღებზე.
 The layer's file couldn't be read: {error}	ფენის ფაილის წაკითხვა ვერ მოხერხდა: {error}
 The layer's fills	ფენის შევსებები
+The layer's pixels aren't read yet	ფენის პიქსელები ჯერ არ არის წაკითხული
 the layer's projected system, else degrees	ფენის დაპროექტებული სისტემა, სხვა შემთხვევაში გრადუსები
 The layer's strokes	ფენის შტრიხები
 the layout export	განლაგების ექსპორტი
+The layout the picture was for is no longer open: choose the picture again.	განლაგება, რომლისთვისაც სურათი იყო განკუთვნილი, აღარ არის გახსნილი: აირჩიეთ სურათი ხელახლა.
 The legend couldn't be loaded.	ლეგენდა ვერ ჩაიტვირთა.
 The level every feature's outline draws at, over that level's fills	დონე, რომელზეც თითოეული ობიექტის კონტური იხატება, ამ დონის შევსებების ზემოთ
 The link doesn't say its STAC API: Find Items searches {api}	ბმული არ მიუთითებს თავის STAC API-ს: „ელემენტების პოვნა“ ეძებს {api}-ში
@@ -5607,6 +5870,7 @@ The locator and legend sit in this style's column: only the north arrow and scal
 The log cut it short or took its secrets out: it would run only in part	ჟურნალმა ის შეამოკლა ან საიდუმლოებები ამოიღო: ის მხოლოდ ნაწილობრივ გაეშვება
 The login is available for this session but was not remembered on this computer.	შესვლა ხელმისაწვდომია ამ სესიისთვის, მაგრამ ამ კომპიუტერში არ დამახსოვრებულა.
 The longest a callout's line may be.	მიმთითებელი ხაზის მაქსიმალური სიგრძე.
+The lower value wins instead, as for a road class where 1 is the main road.	ამის ნაცვლად იმარჯვებს უფრო მცირე მნიშვნელობა, მაგალითად, გზის კლასისთვის, სადაც 1 მთავარი გზაა.
 the map	რუკა
 The map at the left; the title, locator, legend, sources and reference in a panel at the right.	რუკა მარცხნივ; სათაური, ლოკატორი, ლეგენდა, წყაროები და მითითება მარჯვენა პანელში.
 The map frame shows no place there: the element is not anchored	რუკის ჩარჩო იქ ადგილს არ აჩვენებს: ელემენტი არ არის მიმაგრებული
@@ -5625,10 +5889,12 @@ The map is tilted. Circle and box editing requires zero pitch.	რუკა დ�
 the map isn't on screen in RustGIS (a layout or the catalog is shown), so it was drawn offscreen	რუკა RustGIS-ში ეკრანზე არ არის (ნაჩვენებია განლაგება ან კატალოგი), ამიტომ ის ეკრანის გარეთ დაიხატა
 the map it was asked for isn't open	მოთხოვნილი რუკა არ არის გახსნილი
 The map view as it is now	რუკის ხედი ახლა როგორიც არის
+The map view doesn't overlap the DEM	რუკის ხედი DEM-ს არ ფარავს
 The map was switched or renamed since the bookmark was picked: pick it again.	სანიშნის არჩევის შემდეგ რუკა გადაირთო ან გადაერქვა: ხელახლა აირჩიეთ.
 The map was switched or renamed since the map extent was picked: pick it again.	რუკის ფარგლების არჩევის შემდეგ რუკა გადაირთო ან გადაერქვა: ხელახლა აირჩიეთ.
 The map's coordinate system changed since the coordinates were typed: go back to the Map step	კოორდინატების აკრეფის შემდეგ რუკის კოორდინატთა სისტემა შეიცვალა: დაბრუნდით „რუკის“ ნაბიჯზე
 The map's extent isn't known yet	რუკის ფარგლები ჯერ უცნობია
+The map's own graticule, where the map view has it on.	რუკის საკუთარი გრატიკულა, თუ ის რუკის ხედში ჩართულია.
 The map's system ({system})	რუკის სისტემა ({system})
 The map's UTM zone, else the frame's	რუკის UTM ზონა, სხვა შემთხვევაში ჩარჩოსი
 The map's view takes {n} of Overture's {ty} files (up to {max}): zoom in, or add the theme as map tiles	რუკის ხედი მოიცავს Overture-ის {n} {ty} ფაილს (მაქს. {max}): გაადიდეთ ან დაამატეთ თემა რუკის ფილებად
@@ -5648,6 +5914,7 @@ The model sent an empty reply; ask again, or try another model.	მოდელ�
 The model's name	მოდელის სახელი
 the model's name	მოდელის სახელი
 The most cloud cover is a number from 0 to 100	მაქსიმალური ღრუბლიანობა არის რიცხვი 0-დან 100-მდე
+The most lines a crowded name may be broken into, at its spaces. 1: none is broken.	მაქსიმუმ რამდენ ხაზად შეიძლება გაიყოს სივიწროვეში მოქცეული სახელი ინტერვალებზე. 1: არცერთი არ იყოფა.
 The most threads a tool, a raster read or a map drawing uses: fewer keep cores free for other work.	ინსტრუმენტის, რასტრის წაკითხვის ან რუკის დახატვის მიერ გამოყენებული ნაკადების მაქსიმალური რაოდენობა: ნაკლები ტოვებს ბირთვებს სხვა სამუშაოსთვის თავისუფალს.
 The name is longer than {n} characters	სახელი {n} სიმბოლოზე გრძელია
 The name over each layer's classes; a layer drawn in one symbol keeps its name	სახელი თითოეული ფენის კლასების ზემოთ; ერთი სიმბოლოთი დახატული ფენა თავის სახელს ინარჩუნებს
@@ -5661,6 +5928,7 @@ The notes are cut here: the release page has all of them.	შენიშვნ�
 The number of features after each class, and after the name of a layer drawn in one symbol	ობიექტების რაოდენობა თითოეული კლასის შემდეგ და ერთი სიმბოლოთი დახატული ფენის სახელის შემდეგ
 The old automatic approval setting for agent windows has been retired, and agent windows now start at Project folder. To use automatic approval, choose Full access under Agent access in the Assistant settings.	აგენტის ფანჯრების ავტომატური თანხმობის ძველი პარამეტრი გაუქმდა და აგენტის ფანჯრები ახლა „პროექტის საქაღალდით“ იწყება. ავტომატური თანხმობისთვის ასისტენტის პარამეტრებში, „აგენტის წვდომაში“, აირჩიეთ „სრული წვდომა“.
 The one waiting after it was left too	მის შემდეგ მომლოდინეც მიტოვებულია
+the open project changed after the open was asked for; open it again to save those changes first	გახსნილი პროექტი შეიცვალა გახსნის მოთხოვნის შემდეგ; ჯერ ამ ცვლილებების შესანახად გახსენით ის ხელახლა
 The order by {sort} could not be checked: it is the API's own order	{sort}-ის მიხედვით დალაგების შემოწმება ვერ მოხერხდა: ეს API-ის საკუთარი რიგია
 The original image grid result could not be displayed.	ორიგინალი გამოსახულების ბადის შედეგის ჩვენება ვერ მოხერხდა.
 The original project file couldn't be checked.	თავდაპირველი პროექტის ფაილის შემოწმება ვერ მოხერხდა.
@@ -5683,6 +5951,7 @@ the place lies outside the zone given	ადგილი მოცემულ�
 The places leave this device for the public Valhalla server at {server}, run by FOSSGIS. Don't continue if your project is bound by data privacy or data sovereignty rules.	ადგილები ამ მოწყობილობიდან გაიგზავნება საჯარო Valhalla სერვერზე მისამართით {server}, რომელსაც FOSSGIS მართავს. ნუ გააგრძელებთ, თუ თქვენს პროექტზე მონაცემთა კონფიდენციალურობის ან მონაცემთა სუვერენიტეტის წესები ვრცელდება.
 The plugin blocklist couldn't be downloaded ({error}); the last one read, if any, stays in force.	დანამატების შავი სიის ჩამოტვირთვა ვერ მოხერხდა ({error}); ბოლოს წაკითხული სია, თუ არსებობს, ძალაში რჩება.
 The plugin blocklist couldn't be read ({error}); the last one read, if any, stays in force.	დანამატების შავი სიის წაკითხვა ვერ მოხერხდა ({error}); ბოლოს წაკითხული სია, თუ არსებობს, ძალაში რჩება.
+the plugin dialog	დანამატის დიალოგი
 The plugin {id} wasn't loaded (open Plugins › Plugin Manager to see it): {reason}.	დანამატი {id} არ ჩაიტვირთა (სანახავად გახსენით დანამატები › დანამატების მენეჯერი): {reason}.
 The plugin {id} wasn't loaded. Open Plugins › Plugin Manager to see it.	დანამატი {id} არ ჩაიტვირთა. სანახავად გახსენით დანამატები › დანამატების მენეჯერი.
 The plugins installed in this browser can't be read, so this change isn't remembered: fix or remove "plugins_web" in the browser's saved preferences.	ამ ბრაუზერში დაყენებული დანამატების წაკითხვა შეუძლებელია, ამიტომ ეს ცვლილება არ დამახსოვრდება: გაასწორეთ ან წაშალეთ „plugins_web“ ბრაუზერის შენახულ პარამეტრებში.
@@ -5703,11 +5972,24 @@ The project has no coordinate system (Project Properties)	პროექტს 
 the project has no standalone tables	პროექტს დამოუკიდებელი ცხრილები არ აქვს
 The project is saved in your home folder or above it, so the assistant asks, as at Ask.	პროექტი შენახულია თქვენს საწყის საქაღალდეში ან მასზე მაღლა, ამიტომ ასისტენტი გკითხავთ, როგორც „შეკითხვის“ რეჟიმში.
 The project keeps where the file is. Read in place, a view at a time: to edit it or define its projection, Load All Features first.	პროექტი ინახავს, სად არის ფაილი. იკითხება ადგილზე, თითო ხედი ერთდროულად: მისი რედაქტირებისთვის ან პროექციის განსაზღვრისთვის ჯერ გამოიყენეთ „ყველა ობიექტის ჩატვირთვა“.
-The project or map changed. Choose an image again, or the grid without an image (Web Mercator grid metres, or the layer's own grid), before drawing.	პროექტი ან რუკა შეიცვალა. ხატვამდე ხელახლა აირჩიეთ გამოსახულება ან ბადე გამოსახულების გარეშე (Web Mercator-ის ბადის მეტრები ან ფენის საკუთარი ბადე).
+the project or layout	პროექტი ან განლაგება
+the project or map	პროექტი ან რუკა
+The project or map changed. Choose an image again, or the grid without an image (Web Mercator grid metres, the layer's own grid, or the map's grid), before drawing.	პროექტი ან რუკა შეიცვალა. ხატვამდე ხელახლა აირჩიეთ გამოსახულება ან ბადე გამოსახულების გარეშე (Web Mercator-ის ბადის მეტრები, ფენის საკუთარი ბადე ან რუკის ბადე).
+the project or mosaic output	პროექტი ან მოზაიკის გამოსავალი
+the project or presentation	პროექტი ან პრეზენტაცია
+the project or report	პროექტი ან ანგარიში
+the project or search area	პროექტი ან ძიების არეალი
+the project or table	პროექტი ან ცხრილი
+The project wasn't changed.	პროექტი არ შეცვლილა.
 The project's items in place of the map.	პროექტის ელემენტები რუკის ადგილას.
 The project's thumbnail, from an image.	პროექტის მინიატურა სურათიდან.
 The project's thumbnail, from the map view.	პროექტის მინიატურა რუკის ხედიდან.
+the project, map or Export Orbit dialog	პროექტი, რუკა ან დიალოგი „ორბიტის ექსპორტი“
+the project, map or layer	პროექტი, რუკა ან ფენა
+the project, map or tool	პროექტი, რუკა ან ხელსაწყო
+the project, map or tool form	პროექტი, რუკა ან ხელსაწყოს ფორმა
 The project, map, layer or data source changed. Reopen Reload Data for the intended layer.	პროექტი, რუკა, ფენა ან მონაცემთა წყარო შეიცვალა. გახსენით „მონაცემების გადატვირთვა“ ხელახლა სასურველი ფენისთვის.
+the project, map, layer or format	პროექტი, რუკა, ფენა ან ფორმატი
 The projection the map opens in.	პროექცია, რომელშიც რუკა იხსნება.
 The provider's address	პროვაიდერის მისამართი
 the provider's address	პროვაიდერის მისამართი
@@ -5732,9 +6014,11 @@ the recovery copy is too large (maximum {mib} MiB on this computer)	აღდგ
 the recovery copy isn't text	აღდგენის ასლი ტექსტი არ არის
 the recovery journal is not a regular file	აღდგენის ჟურნალი ჩვეულებრივი ფაილი არ არის
 The refused text for the graphic wasn't kept: the Format pane stopped showing it (closed, hidden, or its selection cleared or changed) before it was corrected.	გრაფიკისთვის უარყოფილი ტექსტი არ შენარჩუნდა: ფორმატის პანელმა მისი ჩვენება შეწყვიტა (დაიხურა, დაიმალა, ან მისი მონიშვნა გასუფთავდა ან შეიცვალა) მის შესწორებამდე.
+The refused text for the graphic wasn't kept: the graphic's text changed elsewhere before it was corrected.	გრაფიკის უარყოფილი ტექსტი არ შენარჩუნდა: გრაფიკის ტექსტი სხვაგან შეიცვალა, სანამ გასწორდებოდა.
 the release isn't known	გამოშვება უცნობია
 The release's checksums aren't text.	გამოშვების საკონტროლო ჯამები ტექსტი არ არის.
 The release's checksums don't list {name}.	გამოშვების საკონტროლო ჯამებში {name} არ არის.
+the repair dialog	შეკეთების დიალოგი
 The Replace field takes {max} characters: {n} left out	ჩანაცვლების ველი იღებს {max} სიმბოლოს: {n} გამოტოვებულია
 The reply reached its length limit.	პასუხმა სიგრძის ლიმიტს მიაღწია.
 The reply stopped before completion; no actions were run.	პასუხი დასრულებამდე შეწყდა; მოქმედებები არ შესრულებულა.
@@ -5779,6 +6063,7 @@ The scale the map zooms to when it goes to one point: a search result (a feature
 The script is in a window of its own.	სკრიპტი ცალკე ფანჯარაშია.
 The script, for the Script pane	სკრიპტი, სკრიპტის პანელისთვის
 The search area has no point, line or polygon to search with	ძიების არეალს არ აქვს წერტილი, ხაზი ან პოლიგონი საძიებლად
+The search area is still loading: clear or cancel it first	ძიების არეალი ჯერ კიდევ იტვირთება: ჯერ გაასუფთავეთ ან გააუქმეთ
 The search area is still loading: search when it has finished	ძიების არეალი ჯერ კიდევ იტვირთება: მოძებნეთ, როცა დასრულდება
 The second map goes to a window of its own only in the desktop interface.	მეორე რუკა ცალკე ფანჯარაში მხოლოდ დესკტოპის ინტერფეისში გადადის.
 The second map is the active map: name another one with "map".	მეორე რუკა აქტიური რუკაა: დაასახელეთ სხვა „map“-ით.
@@ -5856,6 +6141,7 @@ The time series was stopped: another project was opened	დროითი მ�
 the time slider is off	დროის სლაიდერი გამორთულია
 The title and subtitle in a band of colour across the top.	სათაური და ქვესათაური ფერად ზოლში ზემოთ.
 The title over the map, the sources and the reference in boxes under it.	სათაური რუკაზე, წყაროები და მითითება ყუთებში მის ქვემოთ.
+The token endpoint must be an https:// address at this connection's own origin, without user information, a query or a fragment.	ტოკენის ბოლო წერტილი უნდა იყოს https:// მისამართი ამ კავშირის საკუთარ წყაროზე, მომხმარებლის მონაცემების, მოთხოვნისა და ფრაგმენტის გარეშე.
 The token expired and was forgotten. Paste a new one.	ტოკენს ვადა გაუვიდა და დავიწყებულია. ჩასვით ახალი.
 The token expires on {date}.	ტოკენს ვადა გასდის {date}.
 The token is added to each request to this address as its token parameter. With no expiry it is used until the server refuses it.	ტოკენი ემატება ამ მისამართზე გაგზავნილ თითოეულ მოთხოვნას, როგორც მისი token პარამეტრი. ვადის გარეშე ის გამოიყენება, სანამ სერვერი უარს არ იტყვის.
@@ -5865,6 +6151,7 @@ The token is renewed until {date}.	ტოკენი განახლდე�
 The token request couldn't be started.	ტოკენის მოთხოვნის დაწყება ვერ მოხერხდა.
 The token request failed.	ტოკენის მოთხოვნა ვერ შესრულდა.
 The token request was cancelled.	ტოკენის მოთხოვნა გაუქმდა.
+the tool form	ხელსაწყოს ფორმა
 the tool stopped unexpectedly	ხელსაწყო მოულოდნელად შეჩერდა
 the tool's own	ინსტრუმენტის საკუთარი
 the tool's own; {d}	ხელსაწყოს საკუთარი; {d}
@@ -5896,11 +6183,14 @@ The way the map comes out larger.	მიმართულება, საი�
 the web app	ვებაპლიკაცია
 The web app always runs the latest release: reload the page to get it.	ვებ აპლიკაცია ყოველთვის უახლეს რელიზს უშვებს: განახლებისთვის გადატვირთეთ გვერდი.
 The web app can't link to files on this computer: add the file again with Add Data.	ვებ აპს ამ კომპიუტერის ფაილებზე ბმული არ შეუძლია: ისევ დაამატეთ ფაილი მონაცემების დამატებით.
+The whole arrow, or only its half left or right of the line's direction	მთელი ისარი ან მხოლოდ მისი ნახევარი ხაზის მიმართულების მარცხნივ ან მარჯვნივ
 The whole log, as CSV or JSON Lines (.jsonl): it may name files and addresses, so look at it before sharing it	მთელი ჟურნალი, CSV ან JSON Lines (.jsonl) ფორმატში: შეიძლება შეიცავდეს ფაილებისა და მისამართების სახელებს, ამიტომ გაზიარებამდე გადახედეთ
+The whole message, its code and technical details	მთელი შეტყობინება, მისი კოდი და ტექნიკური დეტალები
 The whole-read memory cap changed for this run. The saved value is kept because this version can't read it.	მთლიანი წაკითხვის მეხსიერების ლიმიტი ამ გაშვებისთვის შეიცვალა. შენახული მნიშვნელობა რჩება, რადგან ამ ვერსიას მისი წაკითხვა არ შეუძლია.
 the window's screenshot didn't come back in time, so the map was drawn offscreen	ფანჯრის ეკრანის ანაბეჭდი დროულად არ დაბრუნდა, ამიტომ რუკა ეკრანის გარეთ დაიხატა
 the window's screenshot didn't hold the map, so it was drawn offscreen	ფანჯრის ეკრანის ანაბეჭდი რუკას არ შეიცავდა, ამიტომ ის ეკრანის გარეთ დაიხატა
 The windows of their own saved last time can't be read: they are left as they are, and where windows are put now lasts only until the app closes.	ბოლოს შენახული ცალკე ფანჯრები ვერ იკითხება: ისინი ისე რჩება, როგორც არის, და ფანჯრების ახლანდელი განთავსება მხოლოდ აპის დახურვამდე იარსებებს.
+the Zarr dialog	Zarr-ის დიალოგი
 The {field} field added for it was taken away again.	მისთვის დამატებული {field} ველი ისევ მოიხსნა.
 The {n} selected rows	{n} არჩეული სტრიქონი
 The {n} waiting after it were left too	მის შემდეგ მომლოდინე {n} ასევე მიტოვებულია
@@ -5928,12 +6218,14 @@ Thesis figure, full page (160 × 225 mm)	დისერტაციის ფ�
 Thesis figure, half page (160 × 110 mm)	დისერტაციის ფიგურა, ნახევარი გვერდი (160 × 110 მმ)
 they couldn't be written	მათი ჩაწერა ვერ მოხერხდა
 Thin	გაიშვიათება
+Thin Plate Spline	თხელი ფირფიტის სპლაინი
 Thinking…	მიმდინარეობს ფიქრი…
 Third-party licences	მესამე მხარის ლიცენზიები
 THIRD-PARTY-LICENSES.txt	THIRD-PARTY-LICENSES.txt
 This addition needs a map layer, not a table.	ამ დამატებას რუკის ფენა სჭირდება და არა ცხრილი.
 This address has a password or key in it, which the form doesn't show: take it out of the address and type the password in the Password box, or keep using the address.	ამ მისამართში არის პაროლი ან გასაღები, რომელსაც ფორმა არ აჩვენებს: ამოიღეთ ის მისამართიდან და აკრიფეთ პაროლი Password ველში, ან განაგრძეთ მისამართის გამოყენება.
 This address has no advanced options.	ამ მისამართს გაფართოებული პარამეტრები არ აქვს.
+This address isn't a SQL Server address (mssql://…), so the form can't be filled from it. Fix it, or keep using the address.	ეს არ არის SQL Server-ის მისამართი (mssql://…), ამიტომ ფორმის შევსება მისგან შეუძლებელია. გაასწორეთ ის ან განაგრძეთ მისამართის გამოყენება.
 This address names an empty instance, which the form can't show: name the instance or take it out, or keep using the address.	ეს მისამართი ასახელებს ცარიელ ინსტანსს, რომელსაც ფორმა ვერ აჩვენებს: დაასახელეთ ინსტანსი ან ამოიღეთ, ან განაგრძეთ მისამართის გამოყენება.
 This app can't request ArcGIS tokens.	ამ აპს არ შეუძლია ArcGIS-ის ტოკენების მოთხოვნა.
 This box can't take this system.	ეს ველი ამ სისტემას ვერ იღებს.
@@ -5956,6 +6248,7 @@ This computer keeps this connection's keys: logging in reads them.	ეს კო
 This computer's clock can't be read, so an expiring ArcGIS token can't be used.	ამ კომპიუტერის საათის წაკითხვა შეუძლებელია, ამიტომ ვადიანი ArcGIS-ის ტოკენის გამოყენება შეუძლებელია.
 This connection has no user: set user (connection.edit) to generate a token.	ამ კავშირს მომხმარებელი არ აქვს: ტოკენის შესაქმნელად მიუთითეთ user (connection.edit).
 This connection is logged out. Log in explicitly to use it again.	ამ კავშირიდან გამოსულია. ხელახლა გამოსაყენებლად ცალსახად შედით.
+This connection uses unencrypted http://. Tick the confirmation before sending its password or key.	ეს კავშირი დაუშიფრავ http://-ს იყენებს. პაროლის ან გასაღების გაგზავნამდე მონიშნეთ დასტური.
 This device's position isn't known yet.	ამ მოწყობილობის მდებარეობა ჯერ უცნობია.
 This file signs in as the Windows user: Save, or Test to check the connection.	ეს ფაილი შედის Windows-ის მომხმარებლის სახელით: შეინახეთ, ან კავშირის შესამოწმებლად გამოიყენეთ Test.
 This font isn't installed here, so the text is drawn in the sans-serif	ეს შრიფტი აქ დაყენებული არ არის, ამიტომ ტექსტი უსერიფო შრიფტით იხატება
@@ -5978,6 +6271,7 @@ This is an ordinary polygon. To edit it as an exact shape, right-click it and ch
 This item has no address of its own to read, so this is what RustGIS read of it: the first 100 plain properties, long text cut.	ამ ელემენტს არ აქვს წასაკითხი საკუთარი მისამართი, ამიტომ RustGIS-მა მისგან ეს წაიკითხა: პირველი 100 მარტივი თვისება, გრძელი ტექსტი შემოკლებულია.
 This item has no band {names}	ამ ელემენტს არ აქვს არხი {names}
 This item is from a local or private network, whose files Bands and Index don't read yet	ეს ელემენტი ლოკალური ან კერძო ქსელიდანაა, რომლის ფაილებსაც „არხები“ და „ინდექსი“ ჯერ ვერ კითხულობს
+This item is on a private network and has no address to read it from again: add it instead	ეს ელემენტი კერძო ქსელშია და არ აქვს მისამართი, საიდანაც ხელახლა წაიკითხება: ამის ნაცვლად დაამატეთ ის
 This item's own address is too long to read (over 2,000 characters), so this is what RustGIS read of it: the first 100 plain properties, long text cut.	ამ ელემენტის საკუთარი მისამართი წასაკითხად ძალიან გრძელია (2,000 სიმბოლოზე მეტი), ამიტომ RustGIS-მა მისგან ეს წაიკითხა: პირველი 100 მარტივი თვისება, გრძელი ტექსტი შემოკლებულია.
 This layer has edits its file doesn't have yet. Publish to Source writes them to the file.	ამ ფენას აქვს ცვლილებები, რომლებიც მის ფაილში ჯერ არ არის. „წყაროში გამოქვეყნება“ მათ ფაილში ჩაწერს.
 This layer has edits its file doesn't have, and the file changed on disk since it was read. Publish to Source refuses rather than overwrite that change; Export Features keeps the edits in a new file.	ამ ფენას აქვს ცვლილებები, რომლებიც მის ფაილში არ არის, და ფაილი წაკითხვის შემდეგ დისკზე შეიცვალა. „წყაროში გამოქვეყნება“ უარს ამბობს, ნაცვლად იმისა, რომ ეს ცვლილება გადააწეროს; „ობიექტების ექსპორტი“ ცვლილებებს ახალ ფაილში ინახავს.
@@ -6037,6 +6331,7 @@ Tilt Map	რუკის დახრა
 Tilt-shift	ტილტ-შიფტი
 Tilt-shift blur and film grain.	ტილტ-შიფტის გაფუჭება და ფირის მარცვალი.
 Time	დრო
+time	დრო
 Time\nSeries	დროითი\nმწკრივი
 Time\nSlider	დროის\nსლაიდერი
 time bar	დროის ზოლი
@@ -6062,6 +6357,7 @@ Title style	სათაურის სტილი
 Title text	სათაურის ტექსტი
 Title weight	სათაურის სისქე
 To	მდე
+to	–
 Today	დღეს
 today's date	დღევანდელი თარიღი
 Toggle Dark Mode	მუქი რეჟიმის გადართვა
@@ -6113,6 +6409,7 @@ Trace	კვლევა
 Trace a point first: click the map.	ჯერ გამოიკვლიეთ წერტილი: დააწკაპუნეთ რუკაზე.
 Trace Edge Path	წიბოს გზის კვლევა
 Trace must be on or off	კვლევა უნდა იყოს ჩართული ან გამორთული
+Trace Network	ქსელის ტრასირება
 Track	ტრეკი
 Track jobs and their status.	სამუშაოებისა და მათი სტატუსის თვალყურის დევნება.
 Track paused: this device's position is off.	ტრეკი შეჩერებულია: ამ მოწყობილობის მდებარეობა გამორთულია.
@@ -6125,6 +6422,7 @@ Train Deep Learning Model	ღრმა სწავლების მოდე�
 Trained models	გაწვრთნილი მოდელები
 Training polygons	სასწავლო პოლიგონები
 Transfer Fields	ველების გადატანა
+Transformation	ტრანსფორმაცია
 Translate tools	ხელსაწყოების თარგმნა
 Transparency	გამჭვირვალობა
 Traverse	გავლა
@@ -6157,6 +6455,8 @@ Turn Labels Off	წარწერების გამორთვა
 Turn labels on or off.	წარწერების ჩართვა ან გამორთვა.
 Turn Off	გამორთვა
 Turn off for collections without eo:cloud_cover	გამორთეთ eo:cloud_cover-ის არმქონე კოლექციებისთვის
+Turn on Callouts or Move crowded labels apart first.	ჯერ ჩართეთ „მიმთითებელი ხაზები“ ან „შეჯგუფებული წარწერების დაშორება“.
+Turn On Editing	რედაქტირების ჩართვა
 Turn on or off the optional parts of RustGIS, such as Imagery.	ჩართეთ ან გამორთეთ RustGIS-ის არჩევითი ნაწილები, როგორიცაა Imagery.
 Turn on the Basemaps plugin	საბაზისო რუკების დანამატის ჩართვა
 Turn the mark by the layer's rotation field, its offset with it	ნიშნის მობრუნება ფენის მობრუნების ველით, მის წანაცვლებასთან ერთად
@@ -6168,6 +6468,7 @@ Turns the light, at most this many degrees, toward the faces of the major landfo
 Turns the view about its centre, keeping its scale and pitch, and writes a frame a step: a .gif loops, a .zip holds the frames as PNGs.	ატრიალებს ხედს მისი ცენტრის გარშემო, ინარჩუნებს მასშტაბსა და დახრას, და ყოველ ბიჯზე წერს კადრს: .gif ციკლურად მეორდება, .zip კადრებს PNG-ებად შეიცავს.
 Two layers are named {name}: the step names it, so it replays on the first of them. Rename one to tell them apart.	ორ ფენას ჰქვია {name}: საფეხური ამ სახელს ასახელებს, ამიტომ პირველ მათგანზე გადათამაშდება. გასარჩევად ერთ-ერთს გადაარქვით სახელი.
 Two layers are named {name}: the step names this one by its number, which may be another layer's when it replays on another map. Rename one to tell them apart.	ორ ფენას ჰქვია {name}: ნაბიჯი ამას თავისი ნომრით ასახელებს, რომელიც სხვა რუკაზე გამეორებისას შეიძლება სხვა ფენისა იყოს. გადაარქვით ერთს სახელი, რომ განასხვაოთ.
+Two maps are named {map}. Rename one of them, then try again.	ორ რუკას ერთი სახელი აქვს: {map}. გადაარქვით ერთ-ერთს, შემდეგ სცადეთ ხელახლა.
 two surfaces share a name	ორ ზედაპირს ერთი სახელი აქვს
 Type	ტიპი
 type a file name	შეიყვანეთ ფაილის სახელი
@@ -6184,6 +6485,7 @@ Type the password or key, or leave it blank to use this connection's session or 
 Type the password to remember it on this computer.	შეიყვანეთ პაროლი, რომ ის ამ კომპიუტერში დაიმახსოვროთ.
 Type the password, then Save.	აკრიფეთ პაროლი, შემდეგ შეინახეთ.
 Type the password, then Save. Remember on this computer is optional.	შეიყვანეთ პაროლი, შემდეგ დააჭირეთ „შენახვას“. „დამახსოვრება ამ კომპიუტერში“ არასავალდებულოა.
+Type the point's numbers yourself	წერტილის რიცხვების ხელით შეყვანა
 Type the server	აკრიფეთ სერვერი
 Type the token this expiry is for.	აკრიფეთ ტოკენი, რომელსაც ეს ვადა ეკუთვნის.
 Type the token, or the password to generate one, to remember it on this computer.	აკრიფეთ ტოკენი, ან პაროლი მის შესაქმნელად, რომ ამ კომპიუტერში დაიმახსოვროთ.
@@ -6191,6 +6493,15 @@ Type the user and the password, then Save.	აკრიფეთ მომხმ
 Type the user name, or choose Windows sign-in	აკრიფეთ მომხმარებლის სახელი ან აირჩიეთ Windows-ით შესვლა
 Typed below	ქვემოთ შეყვანილი
 U.S. Census (addresses)	აშშ-ის აღწერა (მისამართები)
+ui.mcpRelay: port {port} is not a port number (0 to 65535)	ui.mcpRelay: {port} არ არის პორტის ნომერი (0-დან 65535-მდე)
+ui.pane.assistant takes ask or connect, not both	ui.pane.assistant იღებს ask-ს ან connect-ს, არა ორივეს
+ui.pane.assistant's connect is true or false	ui.pane.assistant-ის connect არის true ან false
+ui.scale accepts only the factor parameter	ui.scale იღებს მხოლოდ factor პარამეტრს
+ui.scale needs a number at factor	ui.scale-ს factor-ში რიცხვი სჭირდება
+ui.theme accepts only the dark parameter	ui.theme იღებს მხოლოდ dark პარამეტრს
+ui.theme needs true or false at dark	ui.theme-ს dark-ში true ან false სჭირდება
+ui.themeFile accepts only the name parameter	ui.themeFile იღებს მხოლოდ name პარამეტრს
+ui.themeFile needs a name string	ui.themeFile-ს name-ში ტექსტი სჭირდება
 Uint8Array	Uint8Array
 Ukraine	უკრაინა
 UM	UM
@@ -6198,6 +6509,7 @@ Unavailable image	მიუწვდომელი გამოსახულ�
 Unavailable image: {name}	მიუწვდომელი გამოსახულება: {name}
 Unavailable: {reason}	მიუწვდომელია: {reason}
 Unbind from Time Slider	დროის სლაიდერიდან მოხსნა
+Underline	ხაზგასმა
 Undo	გაუქმება
 Undo (Ctrl+Z)	გაუქმება (Ctrl+Z)
 Undo doesn't remove the recorded step: delete it in Edit Steps once you stop recording.	გაუქმება ჩაწერილ საფეხურს არ შლის: ჩაწერის შეჩერების შემდეგ წაშალეთ ის „საფეხურების რედაქტირებაში“.
@@ -6245,6 +6557,7 @@ Untitled	უსახელო
 Untitled model	უსახელო მოდელი
 Up	ზემოთ
 Up a level	ერთი დონით ზემოთ
+Up and down	ვერტიკალურად
 Up to 16 surface edits can wait: let one finish or press Cancel.	მაქსიმუმ 16 ზედაპირის რედაქტირებას შეუძლია ლოდინი: დაელოდეთ ერთის დასრულებას ან დააჭირეთ გაუქმებას.
 up to {bound}	{bound}-მდე
 Up to {n} points are compared: the oldest one was taken off.	შედარდება მაქსიმუმ {n} წერტილი: ყველაზე ძველი მოიხსნა.
@@ -6287,6 +6600,7 @@ Use field range	ველის დიაპაზონის გამოყ�
 Use image filename	გამოსახულების ფაილის სახელის გამოყენება
 Use layers instead	სანაცვლოდ ფენების გამოყენება
 Use Load All Features to preview the match count.	დამთხვევების რაოდენობის წინასწარ სანახავად გამოიყენეთ „ყველა ობიექტის ჩატვირთვა“.
+Use point {n}	წერტილი {n}: გამოყენება
 Use Restore to recover these changes from the project file.	ამ ცვლილებების პროექტის ფაილიდან აღსადგენად გამოიყენეთ „აღდგენა“.
 Use System	სისტემურის გამოყენება
 Use the Desktop Interface	დესკტოპის ინტერფეისის გამოყენება
@@ -6329,6 +6643,7 @@ Valid: {n} of {of} features match	სწორია: შეესაბამ�
 Validate	ვალიდაცია
 Validate Model	მოდელის შემოწმება
 Value	მნიშვნელობა
+value	მნიშვნელობა
 value (empty: no-data)	მნიშვნელობა (ცარიელი: მონაცემების გარეშე)
 Value Field	მნიშვნელობის ველი
 Values	მნიშვნელობები
@@ -6393,6 +6708,7 @@ VN-2000 / TM-3 (Vietnam)	VN-2000 / TM-3 (ვიეტნამი)
 VN-2000 / UTM zone 48N	VN-2000 / UTM zone 48N
 VN-2000 / UTM zone 49N	VN-2000 / UTM zone 49N
 Volume	მოცულობა
+W	დას.
 Wait for the Assistant to finish.	დაელოდეთ ასისტენტის დასრულებას.
 Wait for the class field before drawing.	ხატვამდე დაელოდეთ კლასის ველს.
 Wait for the current history jump to finish.	დაელოდეთ ისტორიაში მიმდინარე გადასვლის დასრულებას.
@@ -6407,6 +6723,7 @@ Waiting for your answer	ელოდება თქვენს პასუხ
 Waiting for your approval: tap to see it.	ელოდება თქვენს დამტკიცებას: შეეხეთ სანახავად.
 Waiting to send: the key or a picture is still being read…	გაგზავნის მოლოდინი: გასაღები ან სურათი ჯერ კიდევ იკითხება…
 Walk	სიარული
+Wall Color	კედლის ფერი
 Want more basemaps?	გსურთ მეტი საბაზისო რუკა?
 Warning	გაფრთხილება
 Warnings	გაფრთხილებები
@@ -6458,26 +6775,31 @@ What to do	რა უნდა გააკეთოთ
 What to do, where to find it and why	რა გავაკეთოთ, სად ვიპოვოთ და რატომ
 What was typed for {field} wasn't kept: another field was opened while it was typed.	{field}-ისთვის აკრეფილი არ შენარჩუნდა: აკრეფისას სხვა ველი გაიხსნა.
 What was typed for {field} wasn't kept: Capture no longer adds to its layer, or the layer no longer has the field.	{field}-ისთვის აკრეფილი არ შენარჩუნდა: „ჩაწერა“ მის ფენას აღარ ამატებს, ან ფენას ეს ველი აღარ აქვს.
+What was typed for {field} wasn't kept: the feature was saved while it was typed.	{field}-ისთვის აკრეფილი არ შენარჩუნდა: აკრეფისას ობიექტი შეინახა.
 What was typed for {field} wasn't kept: the field was opened again while it was typed.	{field}-ისთვის აკრეფილი არ შენარჩუნდა: აკრეფისას ველი ხელახლა გაიხსნა.
 What was typed wasn't kept: another field was opened while it was typed.	აკრეფილი არ შენარჩუნდა: აკრეფისას სხვა ველი გაიხსნა.
 What was typed wasn't kept: the AI Assistant was turned off while it was typed.	აკრეფილი არ შენარჩუნდა: აკრეფისას AI ასისტენტი გამოირთო.
 What was typed wasn't kept: the Assistant's provider changed while it was typed.	აკრეფილი არ შენარჩუნდა: აკრეფისას ასისტენტის პროვაიდერი შეიცვალა.
+What was typed wasn't kept: the field was opened again while it was typed.	აკრეფილი არ შენარჩუნდა: აკრეფისას ველი ხელახლა გაიხსნა.
+What was typed wasn't kept: the field was opened again, or another field was, while it was typed.	აკრეფილი არ შენარჩუნდა: აკრეფისას ველი ხელახლა ან სხვა ველი გაიხსნა.
 What was typed wasn't kept: the message was sent while it was typed.	აკრეფილი არ შენარჩუნდა: აკრეფისას შეტყობინება გაიგზავნა.
 What's near a point	რა არის წერტილის ახლოს
 What's new	რა არის ახალი
 When a coordinate system's most accurate datum transformation needs a grid RustGIS doesn't have, download it from PROJ's grid server (cdn.proj.org). Grids already downloaded stay in use for this session when this is off.	როცა კოორდინატთა სისტემის ყველაზე ზუსტ დატუმის გარდაქმნას სჭირდება ბადე, რომელიც RustGIS-ს არ აქვს, ის ჩამოიტვირთება PROJ-ის ბადეების სერვერიდან (cdn.proj.org). გამორთულისას უკვე ჩამოტვირთული ბადეები ამ სესიაში კვლავ გამოიყენება.
 When a coordinate system's most accurate datum transformation needs a grid RustGIS doesn't have, download it from PROJ's grid server (cdn.proj.org). Grids already downloaded stay in use when this is off: to stop using them, delete the datum-grids folder in RustGIS's app data and start RustGIS again (grids installed for PROJ are still used).	როცა კოორდინატთა სისტემის ყველაზე ზუსტ დატუმის გარდაქმნას სჭირდება ბადე, რომელიც RustGIS-ს არ აქვს, ის ჩამოიტვირთება PROJ-ის ბადეების სერვერიდან (cdn.proj.org). გამორთულისას უკვე ჩამოტვირთული ბადეები კვლავ გამოიყენება: მათი გამოყენების შესაწყვეტად წაშალეთ datum-grids საქაღალდე RustGIS-ის აპის მონაცემებში და ხელახლა გაუშვით RustGIS (PROJ-ისთვის დაინსტალირებული ბადეები მაინც გამოიყენება).
 When a file holds several layers, choose the ones to add instead of adding them all.	როცა ფაილს რამდენიმე ფენა აქვს, აირჩიეთ დასამატებელი ფენები ყველას ნაცვლად.
+When a label doesn't fit	როცა წარწერა არ ეტევა
 When its place is taken, the label tries the other places round the point, corners first.	როცა ადგილი დაკავებულია, წარწერა ცდის სხვა ადგილებს წერტილის გარშემო, ჯერ კუთხეებს.
 When the label fits nowhere at its size, it tries every place again at up to three smaller sizes, down to this one. Not for a label moved by hand or a class showing all labels; nor for a label square to a line or along a guide where it finds one.	როცა წარწერა თავის ზომაზე არსად ეტევა, ის ყველა ადგილს ხელახლა სცდის სამ უფრო მცირე ზომაზე, ამ ზომამდე. არ ვრცელდება ხელით გადაადგილებულ წარწერაზე ან კლასზე, რომელიც ყველა წარწერას აჩვენებს; არც ხაზის მართკუთხა ან მეგზურის გასწვრივ წარწერაზე, სადაც ის მას პოულობს.
 When the label fits nowhere at its size, it tries every place again at up to three smaller sizes, down to this one. Not for a label moved by hand or turned by its angle expression, or a class showing all labels; nor for a label along a curve or a guide where it finds one.	როცა წარწერა თავის ზომაზე არსად ეტევა, ის ყველა ადგილს ხელახლა სცდის სამ უფრო მცირე ზომაზე, ამ ზომამდე. არ ვრცელდება ხელით გადაადგილებულ ან კუთხის გამოსახულებით შებრუნებულ წარწერაზე, ან კლასზე, რომელიც ყველა წარწერას აჩვენებს; არც მრუდის ან მეგზურის გასწვრივ წარწერაზე, სადაც ის მას პოულობს.
-When the label fits nowhere on one line, it tries the same places with its text on two, broken at a space. Not for one word, text already on lines, a label moved by hand or turned by its angle expression, or a class showing all labels; nor for a label along a curve or a guide where it finds one.	როცა წარწერა ერთ ხაზზე არსად ეტევა, ის იმავე ადგილებს სცდის ტექსტით ორ ხაზზე, ინტერვალზე გატეხილით. არ ვრცელდება ერთ სიტყვაზე, უკვე ხაზებად დაყოფილ ტექსტზე, ხელით გადაადგილებულ ან კუთხის გამოსახულებით შებრუნებულ წარწერაზე, ან კლასზე, რომელიც ყველა წარწერას აჩვენებს; არც მრუდის ან მეგზურის გასწვრივ წარწერაზე, სადაც ის მას პოულობს.
 When the label fits nowhere on one line, it tries the same places with its text on two, broken at a space. Not for one word, text already on lines, a label moved by hand, or a class showing all labels; nor for a label square to a line or along a guide where it finds one.	როცა წარწერა ერთ ხაზზე არსად ეტევა, იგივე ადგილებს ცდის ორ ხაზად, ჰარზე გაყოფილი ტექსტით. არ ეხება ერთ სიტყვას, უკვე ხაზებად დაყოფილ ტექსტს, ხელით გადატანილ წარწერას ან კლასს, რომელიც ყველა წარწერას აჩვენებს; არც ხაზის პერპენდიკულარულ წარწერას ან დამხმარე ხაზის გასწვრივ წარწერას, სადაც ის მოიძებნება.
+When the label is whole inside its polygon only on two lines, or fits nowhere on one, its text goes on two, broken at a space. Not for one word, text already on lines, a label moved by hand or turned by its angle expression, or a class showing all labels; nor for a label along a curve or a guide where it finds one.	როცა წარწერა თავის პოლიგონში მთლიანად მხოლოდ ორ ხაზად ეტევა, ან ერთ ხაზზე არსად ეტევა, მისი ტექსტი ორ ხაზად ნაწილდება, ინტერვალზე გაყოფილი. არ ვრცელდება ერთ სიტყვაზე, უკვე ხაზებად დაყოფილ ტექსტზე, ხელით გადაადგილებულ ან კუთხის გამოსახულებით შებრუნებულ წარწერაზე, ან კლასზე, რომელიც ყველა წარწერას აჩვენებს; არც მრუდის ან დამხმარე ხაზის გასწვრივ წარწერაზე, სადაც ის მას პოულობს.
 WHERE	WHERE
 Where	სად
 Where a raster's values are in a range:	სადაც რასტრის მნიშვნელობები დიაპაზონშია:
 Where Clause	Where პირობა
 Where labels compete for a place, the heavier class's label wins, whatever its layer's place.	სადაც წარწერები ადგილისთვის ეჯიბრებიან, იმარჯვებს უფრო მძიმე კლასის წარწერა, მიუხედავად მისი ფენის ადგილისა.
+Where labels of this class compete, the feature with the higher value wins; one without a number comes last. It leaves no label out.	სადაც ამ კლასის წარწერები ერთმანეთს ეჯიბრება, იმარჯვებს უფრო მაღალი მნიშვნელობის ობიექტი; ობიექტი, რომელსაც რიცხვი არ აქვს, ბოლოა. ეს არცერთ წარწერას არ გამოტოვებს.
 Where labels sit relative to their features.	სად მდებარეობს წარწერები თავიანთი ობიექტების მიმართ.
 Where new features get their elevation (the z field).	საიდან იღებს ახალი ობიექტები სიმაღლეს (z ველი).
 Where the font isn't installed, the text is drawn in this family	სადაც შრიფტი არ არის დაყენებული, ტექსტი ამ ოჯახით იხატება
@@ -6499,6 +6821,7 @@ White behind dark text, dark behind light.	თეთრი მუქი ტე�
 Whitebox and GeoLibre tools	Whitebox-ისა და GeoLibre-ის ხელსაწყოები
 Who answers	ვინ პასუხობს
 Who the data is from, shown in the map's credits	ვისგან არის მონაცემები; ნაჩვენებია რუკის ავტორების ჩამონათვალში
+Whole	მთლიანი
 Whole layer	მთელი ფენა
 Whole layer · {n} features	მთელი ფენა · {n} ობიექტი
 Whole map	მთელი რუკა
@@ -6509,6 +6832,7 @@ Whose borders the sample countries and the basemap outline show.	ვისი �
 Wide (±1 step)	ფართო (±1 ნაბიჯი)
 Widen each line by a number field, such as a stream's order, keeping its colours	თითოეული ხაზის გასქელება რიცხვითი ველის მიხედვით, მაგალითად ნაკადის რიგით, მისი ფერების შენარჩუნებით
 Widen points and lines by ({unit})	წერტილებისა და ხაზების გაფართოება ({unit})
+Widens the outline by this much on the page, or narrows it when negative.	გვერდზე კონტურს ამ სიდიდით აფართოებს, უარყოფითის შემთხვევაში კი ავიწროებს.
 Wider (±3 steps)	უფრო ფართო (±3 ნაბიჯი)
 Width	სისქე
 Width (mm)	სიგანე (მმ)
@@ -6527,6 +6851,7 @@ With the field	ველით
 With the fills	შევსებებთან ერთად
 With the line	ხაზით
 Withdrawn	გაუქმებულია
+within	მაქს. მანძილი
 WKT column	WKT სვეტი
 WMS	WMS
 WMTS	WMTS
@@ -6574,7 +6899,7 @@ Writes a separate two-vertex line for each consecutive vertex pair of a line lay
 Writes every feature with its geometry made valid where it can be: rings closed, repeated vertices and degenerate parts dropped, self-intersections, overlapping parts and holes outside their shell resolved by the chosen rule (Shells Minus Holes merges overlapping parts; Even-Odd keeps what lies inside an odd number of rings). Features with a missing or non-finite coordinate anywhere, even in a hole, or left with no usable points or, for polygons, no area once repaired, are written without geometry. Other features too complex to check, or whose repair fails, are written unchanged. Says what was repaired in each.	წერს ყველა ობიექტს ვალიდური გეომეტრიით, სადაც ეს შესაძლებელია: რგოლები იკვრება, განმეორებადი წვეროები და გადაგვარებული ნაწილები ცილდება, თვითგადაკვეთები, გადაფარული ნაწილები და გარსის გარეთ მდებარე ხვრელები სწორდება არჩეული წესით („Shells Minus Holes“ აერთიანებს გადაფარულ ნაწილებს; „Even-Odd“ ინარჩუნებს იმას, რაც კენტი რაოდენობის რგოლის შიგნითაა). ობიექტები, რომელთაც სადმე, თუნდაც ხვრელში, აკლიათ კოორდინატი ან აქვთ არასასრული კოორდინატი, ან შეკეთების შემდეგ არ რჩებათ გამოსადეგი წერტილები ან, პოლიგონების შემთხვევაში, ფართობი, ჩაიწერება გეომეტრიის გარეშე. სხვა ობიექტები, რომლებიც შესამოწმებლად ზედმეტად რთულია ან რომელთა შეკეთებაც ვერ ხერხდება, ჩაიწერება უცვლელად. თითოეულში აღნიშნავს, რა შეკეთდა.
 Writes one axis-aligned bounding rectangle per feature in the layer's own coordinates when it is held in a projected system other than Web Mercator and the other world projections (Robinson, Plate Carrée and the like), else in longitude/latitude. Zero-area envelopes are skipped.	წერს ღერძების პარალელურ ერთ მომცველ მართკუთხედს თითოეული ობიექტისთვის ფენის საკუთარ კოორდინატებში, როცა ის ინახება დაპროექტებულ სისტემაში, გარდა Web Mercator-ისა და სხვა მსოფლიო პროექციებისა (რობინსონი, Plate Carrée და მსგავსი), სხვა შემთხვევაში გრძედ/განედში. ნულოვანი ფართობის მომცველები გამოტოვებულია.
 Writes Sen's slope, the test's Z and p-value, and the slope where the trend is significant.	ჩაწერს სენის დახრილობას, ტესტის Z-სა და p-მნიშვნელობას, და დახრილობას იქ, სადაც ტრენდი მნიშვნელოვანია.
-Writes the contour lines of a raster band, or contour polygons: the bands between two levels, with the lower and upper value of each. Lines and bands come from the same marching squares on the cell centres, so a band's edges are the lines. Squares with a cell with no value are left out.	წერს რასტრის არხის იზოხაზებს, ან იზოხაზების მრავალკუთხედებს: ორ დონეს შორის არხებს, თითოეულის ქვედა და ზედა მნიშვნელობით. ხაზები და არხები ერთი და იგივე მარშირებული კვადრატებიდან მოდის უჯრედების ცენტრებზე, ამიტომ არხის კიდეები ხაზებია. კვადრატები, რომელთა უჯრედს მნიშვნელობა არ აქვს, გამოტოვებულია.
+Writes the contour lines of a raster band, contour polygons (the bands between two levels), or contour shells (everything at or above each level), optionally clipped to a mask polygon layer. Lines, bands and shells come from the same marching squares on the cell centres, so a band's or shell's edges are the lines. Squares with a cell with no value are left out.	წერს რასტრის არხის იზოხაზებს, იზოხაზების პოლიგონებს (ზოლებს ორ დონეს შორის) ან იზოხაზების გარსებს (ყველაფერს თითოეულ დონეზე ან მის ზემოთ), სურვილისამებრ ნიღბის პოლიგონური ფენით მოჭრილს. ხაზები, ზოლები და გარსები უჯრედების ცენტრებზე აგებული ერთი და იმავე მარშირებადი კვადრატებიდან მოდის, ამიტომ ზოლის ან გარსის კიდეები სწორედ ეს ხაზებია. კვადრატები, რომელთა რომელიმე უჯრედს მნიშვნელობა არ აქვს, გამოტოვებულია.
 Writes the features with invalid geometry, such as self-intersecting or unclosed rings, holes outside their shell or overlapping parts, and says what is wrong with each.	წერს არავალიდური გეომეტრიის მქონე ობიექტებს, მაგალითად თვითგადამკვეთი ან შეუკრავი რგოლებით, გარსის გარეთ ხვრელებით ან გადაფარული ნაწილებით, და აღნიშნავს, რა არის თითოეულში არასწორი.
 Writes the texture of an elevation model (Leland Brown's texture shading, a fractional Laplacian): ridges light and valleys dark at every scale, with no light direction, stretched to 0–1.	წერს სიმაღლის მოდელის ტექსტურას (Leland Brown-ის ტექსტურული დაჩრდილვა, წილადი ლაპლასიანი): ქედები ნათელი და ხეობები მუქი ყველა მასშტაბზე, სინათლის მიმართულების გარეშე, გაჭიმული 0–1-მდე.
 Writing its reply…	პასუხს წერს…
@@ -6595,6 +6920,7 @@ Y Field	Y ველი
 Y field	Y ველი
 Y · {field}	Y · {field}
 Year	წელი
+year	წელი
 Yes	დიახ
 You can undo this with {shortcut}.	ამის გაუქმება შეგიძლიათ {shortcut}-ით.
 you cancelled	თქვენ გააუქმეთ
@@ -6614,6 +6940,7 @@ Your skills are kept in the skills folder of the app's settings folder. Shared s
 Yours	თქვენი
 YYYY-MM-DD	წწწწ-თთ-დდ
 YYYY-MM-DD, for time layers	წწწწ-თთ-დდ, დროის ფენებისთვის
+z	z
 Z Factor	Z კოეფიციენტი
 Z factor	Z კოეფიციენტი
 Zarr	Zarr
@@ -6661,20 +6988,288 @@ Zoom To World	გადიდება მსოფლიოზე
 Zoom To {n} Rows	გადიდება {n} სტრიქონზე
 Zoom {z} · Bearing {b}° · Pitch {p}°	მასშტაბი {z} · აზიმუტი {b}° · დახრა {p}°
 Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top of the map faces, clockwise from north. Pitch: the tilt from looking straight down. Click to reset bearing and pitch.	მასშტაბი: რუკის მასშტაბის დონე, როგორც მას ვებრუკები ითვლის. აზიმუტი: მიმართულება, საითაც რუკის ზედა მხარეა, საათის ისრის მიმართულებით ჩრდილოეთიდან. დახრა: გადახრა პირდაპირ ქვემოთ ხედვიდან. დააწკაპუნეთ აზიმუტისა და დახრის აღსადგენად.
+{actions} · 1 project edit	{actions} · პროექტის 1 ცვლილება
+{actions} · {count} project edits	{actions} · პროექტის {count} ცვლილება
+{action} {done} of {total}	{action}: {done} / {total}
+{added} Its {n} photo(s) are named in its {field} field.	{added} მისი ფოტოები ({n}) დასახელებულია ველში „{field}“.
+{agent} did not finish starting. Check that it can run in a terminal, then try again.	{agent}: გაშვება არ დასრულდა. შეამოწმეთ, მუშაობს თუ არა ტერმინალში, შემდეგ სცადეთ ხელახლა.
 {agent} was stopped by you.	{agent} თქვენ შეაჩერეთ.
+{agent}: the system refused a thread to talk to it on ({error})	{agent}: სისტემამ უარი თქვა მასთან სასაუბრო ნაკადის შექმნაზე ({error})
+{alias}: field {field} ({type}) · click to sort, right-click for columns	{alias}: ველი {field} ({type}) · დააწკაპუნეთ დასალაგებლად, მარჯვენა ღილაკით — სვეტებისთვის
+{area} acres	{area} აკრი
+{area} ft²	{area} კვ. ფუტი
+{area} mi²	{area} კვ. მილი
+{box}: '{text}' is too large	{box}: „{text}“ ძალიან დიდია
+{box}: '{text}' isn't a number	{box}: „{text}“ რიცხვი არ არის
+{command} failed: {error}	{command} ვერ შესრულდა: {error}
+{command} isn't recorded: its parameters are over 4 MB, too much for a task to keep. Add that data to the project before recording.	{command} არ ჩაიწერა: მისი პარამეტრები 4 MB-ს აღემატება, რაც ამოცანაში შესანახად ძალიან ბევრია. ჩაწერამდე დაამატეთ ეს მონაცემები პროექტში.
+{command} isn't recorded: its parameters may hold a password, key or token (one is named like it, an address carries one, or they nest too deep to check), and a task would keep it.	{command} არ ჩაიწერა: მისი პარამეტრები შეიძლება შეიცავდეს პაროლს, გასაღებს ან ტოკენს (ერთ-ერთს ასეთი სახელი აქვს, მისამართი შეიცავს მას, ან ისინი შესამოწმებლად ძალიან ღრმადაა ჩადგმული), ამოცანა კი მას შეინახავდა.
+{command} isn't recorded: the downloaded data is kept for this session only, so a task couldn't add it again.	{command} არ ჩაიწერა: ჩამოტვირთული მონაცემები მხოლოდ ამ სესიისთვის ინახება, ამიტომ ამოცანა მათ ხელახლა ვერ დაამატებდა.
+{command} isn't recorded: what was copied belongs to this session. Apply a saved style or add the layer again instead.	{command} არ ჩაიწერა: რაც დაკოპირდა, ამ სესიას ეკუთვნის. ამის ნაცვლად გამოიყენეთ შენახული სტილი ან ხელახლა დაამატეთ ფენა.
+{command} was cancelled.	{command}: გაუქმდა.
+{command}'s step keeps its key parameter. If that is an access key, delete the step (Edit Steps) before sharing the task.	ბრძანების „{command}“ საფეხური ინახავს მის key პარამეტრს. თუ ეს წვდომის გასაღებია, ამოცანის გაზიარებამდე წაშალეთ საფეხური („საფეხურების რედაქტირება“).
+{count} actions so far	ჯერჯერობით {count} მოქმედება
+{count} declined	უარყოფილია {count}
+{count} directory entry error(s)	საქაღალდის ჩანაწერების შეცდომები: {count}
+{count} entries	{count} ჩანაწერი
+{count} failed	ვერ შესრულდა {count}
+{count} folder(s) reached the scan limit	საქაღალდეები, რომლებმაც სკანირების ლიმიტს მიაღწია: {count}
+{count} more: type part of a name	კიდევ {count}: აკრიფეთ სახელის ნაწილი
+{count} need attention	{count} საყურადღებო
+{count} of {total} entries	{count} / {total} ჩანაწერი
+{count} requests waiting	{count} მოთხოვნა ელოდება
+{count} sets of unsaved changes are damaged.	შეუნახავი ცვლილებების {count} ნაკრები დაზიანებულია.
+{count} sets of unsaved changes need a newer version of RustGIS.	შეუნახავი ცვლილებების {count} ნაკრები RustGIS-ის უფრო ახალ ვერსიას საჭიროებს.
+{count} systems	{count} სისტემა
+{count} unreadable folder(s)	წაუკითხავი საქაღალდეები: {count}
+{c}° (in degrees only)	{c}° (მხოლოდ გრადუსებში)
+{date}: {n} features	{date}: {n} ობიექტი
+{distance} ft	{distance} ფუტი
+{distance} m	{distance} მ
+{distance} mi	{distance} მილი
+{done} of {total} pieces read	წაკითხულია {done} / {total} ნაწილი
+{done} of {total} steps	{done} / {total} ნაბიჯი
+{done} of {total} steps read	წაკითხულია {done} / {total} ნაბიჯი
+{done} of {total} · {size}	{done} / {total} · {size}
+{dpi} dpi	{dpi} dpi
+{d} repeated results were shown once	{d} განმეორებული შედეგი ერთხელ არის ნაჩვენები
+{error}; the file bridge couldn't start either: {why}	{error}; ვერც ფაილური ხიდი დაიწყო: {why}
+{e}: access denied (check the connection's keys, region and the bucket's name)	{e}: წვდომა აკრძალულია (შეამოწმეთ კავშირის გასაღებები, რეგიონი და ბაკეტის სახელი)
+{field} ({type}) · click to sort, right-click for columns	{field} ({type}) · დააწკაპუნეთ დასალაგებლად, მარჯვენა ღილაკით — სვეტებისთვის
+{field} has no values to list	{field}: ჩამოსათვლელი მნიშვნელობები არ არის
+{field}: total {sum}	{field}: სულ {sum}
+{file} changed since {layer} was read from it ({parts})	{file} შეიცვალა მას შემდეგ, რაც მისგან წაიკითხა ფენა „{layer}“ ({parts})
+{file} has been changed since. Saving will replace it.	{file} მას შემდეგ შეიცვალა. შენახვა მას ჩაანაცვლებს.
+{file} is larger than 1 MB	{file} 1 MB-ზე დიდია
+{file} is too large to open here, so your changes up to the last autosave will open as a separate copy.	{file} აქ გასახსნელად ძალიან დიდია, ამიტომ თქვენი ცვლილებები ბოლო ავტოშენახვამდე ცალკე ასლად გაიხსნება.
+{file} is too large to open on this computer.	{file} ამ კომპიუტერზე გასახსნელად ძალიან დიდია.
+{file} isn't UTF-8 text	{file} UTF-8 ტექსტი არ არის
+{file} was changed since, so your changes up to the last autosave will open as a separate copy.	{file} მას შემდეგ შეიცვალა, ამიტომ თქვენი ცვლილებები ბოლო ავტოშენახვამდე ცალკე ასლად გაიხსნება.
+{from}–{to} of {count}	{from}–{to} / {count}
+{id} wasn't loaded: {error}	{id} არ ჩაიტვირთა: {error}
+{id} wasn't removed: {error}	{id} არ წაიშალა: {error}
+{id}: RMSE {rmse}	{id}: RMSE {rmse}
+{key} is used by {command}.	{key} უკვე გამოიყენება: {command}.
+{key}: {takes} — {label}, default {default}	{key}: {takes} — {label}, ნაგულისხმევად {default}
+{kind} {title}: {count} layers	{kind} {title}: {count} ფენა
+{kind} · {res} · {dims} values · {years}	{kind} · {res} · {dims} მნიშვნელობა · {years}
+{label} (label without a value isn't used)	{label} (წარწერა მნიშვნელობის გარეშე არ გამოიყენება)
+{language} cells don't run here: open this notebook in Jupyter to run them.	{language}-ის უჯრედები აქ არ სრულდება: შესასრულებლად გახსენით ეს რვეული Jupyter-ში.
+{layers} tiles, {dates} dates from {start} to {end}: the time slider steps through them	{layers} ფილა, {dates} თარიღი ({start} – {end}): დროის სლაიდერი მათ რიგრიგობით აჩვენებს
+{layers} tiles, {dates} dates: the time slider steps through them	{layers} ფილა, {dates} თარიღი: დროის სლაიდერი მათ რიგრიგობით აჩვენებს
+{layers}: at least {count} of the selected features have a place that can't be given in longitude/latitude, so their vertices can't be edited there	{layers}: მონიშნული ობიექტებიდან მინიმუმ {count} შეიცავს ადგილს, რომელიც გრძედით/განედით ვერ გამოისახება, ამიტომ მათი წვეროების რედაქტირება იქ შეუძლებელია
+{layers}: {count} of the selected features have a place that can't be given in longitude/latitude, so their vertices can't be edited there	{layers}: მონიშნული ობიექტებიდან {count} შეიცავს ადგილს, რომელიც გრძედით/განედით ვერ გამოისახება, ამიტომ მათი წვეროების რედაქტირება იქ შეუძლებელია
+{layer} (first rows only)	{layer} (მხოლოდ პირველი სტრიქონები)
+{layer} has no fields to chart	{layer}: დიაგრამისთვის ველები არ არის
+{layer} is in step with {file}	ფენა „{layer}“ და ფაილი „{file}“ ერთმანეთს ემთხვევა
+{layer} was edited since it was read from {file}	ფენა „{layer}“ რედაქტირდა მას შემდეგ, რაც წაიკითხა ფაილიდან „{file}“
+{layer} was edited, and {file} changed, since the layer was read from it ({parts})	ფენა „{layer}“ რედაქტირდა, ფაილი „{file}“ კი შეიცვალა მას შემდეგ, რაც ფენა მისგან წაიკითხა ({parts})
+{layer}: count by {group}	{layer}: რაოდენობა {group}-ის მიხედვით
+{layer}: feature {id} has a place in {system} that can't be given in longitude/latitude, so its vertices can't be edited there	{layer}: ობიექტ {id}-ს აქვს ადგილი სისტემაში {system}, რომელიც გრძედით/განედით ვერ გამოისახება, ამიტომ მისი წვეროების რედაქტირება იქ შეუძლებელია
+{layer}: {added} added, {modified} changed, {deleted} deleted	{layer}: დამატებულია {added}, შეცვლილია {modified}, წაშლილია {deleted}
+{layer}: {statistic} of {field} by {group}	{layer}: {statistic} ({field}) {group}-ის მიხედვით
+{layer}: {y} vs {x}	{layer}: {y} და {x}
+{map} in map units	{map} რუკის ერთეულებში
+{map} time.gif	{map} დრო.gif
+{ms} ms	{ms} ms
+{names} weren't attached: a message takes at most {n} pictures	{names}: არ მიმაგრდა, რადგან შეტყობინება მაქსიმუმ {n} სურათს იღებს
+{names}, and {n} more	{names} და კიდევ {n}
 {names}: needs Node.js (npx) for its ACP adapter.	{names}: მის ACP ადაპტერს Node.js (npx) სჭირდება.
+{name} (built-in fallback)	{name} (ჩაშენებული სათადარიგო)
+{name} (dated tiles)	{name} (დათარიღებული ფილები)
+{name} (download)	{name} (ჩამოტვირთვა)
+{name} (downloading…)	{name} (იტვირთება…)
+{name} (not in the layer)	{name} (ფენაში არ არის)
+{name} (not installed)	{name} (დაყენებული არ არის)
+{name} (numbered: a layout has that name)	{name} (დაინომრება: განლაგებას ეს სახელი უკვე აქვს)
+{name} (panel)	{name} (პანელი)
+{name} (recovered)	{name} (აღდგენილი)
+{name} (tool)	{name} (ხელსაწყო)
+{name} ({acc}% accurate)	{name} ({acc}% სიზუსტე)
+{name} ({k} of {n})	{name} ({k} / {n})
+{name} ({n} images)	{name} ({n} გამოსახულება)
+{name} ({n} nodes)	{name} ({n} კვანძი)
+{name} ({n} steps)	{name} ({n} ნაბიჯი)
+{name} changed after it was checked: download it again.	{name} შეიცვალა შემოწმების შემდეგ: ჩამოტვირთეთ ხელახლა.
+{name} doesn't match the release's checksum: the download is damaged.	{name} არ ემთხვევა გამოშვების საკონტროლო ჯამს: ჩამოტვირთული ფაილი დაზიანებულია.
+{name} has changes that weren't saved.	{name}: არის შეუნახავი ცვლილებები.
 {name} has no package for {platform}. It is available for: {platforms}.	{name}-ს არ აქვს პაკეტი {platform}-ისთვის. ხელმისაწვდომია: {platforms}.
+{name} is a QGIS style: pick it together with its data file, or apply it to a layer with Import QGIS Style	{name} QGIS სტილია: აირჩიეთ ის თავის მონაცემთა ფაილთან ერთად ან გამოიყენეთ ფენაზე ბრძანებით „QGIS სტილის იმპორტი“
 {name} is larger than {mb} MB	{name} {mb} მბ-ზე დიდია
+{name} is not a text file: RustGIS opens GeoJSON, CSV, GeoTIFF and .rgis here	{name} ტექსტური ფაილი არ არის: RustGIS აქ ხსნის GeoJSON, CSV, GeoTIFF და .rgis ფაილებს
+{name} is off: its buttons and commands are hidden.	{name} გამორთულია: მისი ღილაკები და ბრძანებები დამალულია.
+{name} is off: its tab and commands are hidden.	{name} გამორთულია: მისი ჩანართი და ბრძანებები დამალულია.
+{name} is on.	{name} ჩართულია.
+{name} is {value}, not a number of steps from 1 to {max} or off: the default is used.	{name} არის {value} და არა ნაბიჯების რაოდენობა 1-დან {max}-მდე ან off: გამოიყენება ნაგულისხმევი.
+{name} now reads {n} project sources	{name} ახლა კითხულობს პროექტის {n} წყაროს
+{name} now reads {n} project sources; {failed} could not be read	{name} ახლა კითხულობს პროექტის {n} წყაროს; ვერ წაიკითხა {failed}
+{name} now reads {n} project sources; {reading} still being read	{name} ახლა კითხულობს პროექტის {n} წყაროს; ჯერ კიდევ იკითხება {reading}
+{name} now reads {n} project sources; {reading} still being read and {failed} could not be read	{name} ახლა კითხულობს პროექტის {n} წყაროს; ჯერ კიდევ იკითხება {reading}, ვერ წაიკითხა {failed}
 {name} runs as a program on your computer: it needs the desktop app or rustgis-cli.	{name} მუშაობს როგორც პროგრამა თქვენს კომპიუტერზე: საჭიროა დესკტოპ აპლიკაცია ან rustgis-cli.
+{name} starts a column	{name} სვეტს იწყებს
 {name} was withdrawn from the plugin registry: {reason}	{name} დანამატების რეესტრიდან გაუქმდა: {reason}
+{name} {version} needs RustGIS {min} or newer; this is {this}.	{name} {version} საჭიროებს RustGIS {min}-ს ან უფრო ახალს; ეს არის {this}.
+{name}: another layer has this name, and the mosaic reads the first layer with it: rename one of them	{name}: სხვა ფენას იგივე სახელი აქვს, მოზაიკა კი ამ სახელის პირველ ფენას კითხულობს: გადაარქვით ერთ-ერთს
+{name}: another layer has this name, so its profile would be read from that one: rename one of them	{name}: სხვა ფენას იგივე სახელი აქვს, ამიტომ პროფილი იმ ფენიდან წაიკითხებოდა: გადაარქვით ერთ-ერთს
+{name}: its request can't carry an area, so the whole layer is asked for	{name}: მოთხოვნაში არეალის მითითება შეუძლებელია, ამიტომ მთელი ფენა მოითხოვება
+{name}: not in it: {said}	{name}: მასში არ არის: {said}
 {name}: the download doesn't match the registry; it wasn't installed.	{name}: ჩამოტვირთული რეესტრს არ ემთხვევა; არ დაყენებულა.
 {name}: the download is a different plugin; it wasn't installed.	{name}: ჩამოტვირთული სხვა დანამატია; არ დაყენებულა.
+{newer} sets of unsaved changes need a newer version of RustGIS. One set of unsaved changes is damaged.	შეუნახავი ცვლილებების {newer} ნაკრები RustGIS-ის უფრო ახალ ვერსიას საჭიროებს. ერთი ნაკრები შეუნახავი ცვლილება დაზიანებულია.
+{newer} sets of unsaved changes need a newer version of RustGIS. {damaged} sets of unsaved changes are damaged.	შეუნახავი ცვლილებების {newer} ნაკრები RustGIS-ის უფრო ახალ ვერსიას საჭიროებს. შეუნახავი ცვლილებების {damaged} ნაკრები დაზიანებულია.
+{n} additional geocoding candidates were not used; the first match was kept for each address.	გეოკოდირების დამატებითი {n} კანდიდატი არ გამოყენებულა; თითოეული მისამართისთვის შენარჩუნდა პირველი დამთხვევა.
+{n} additions asked for while a project was opening weren't added, as the project didn't open: add them again.	პროექტის გახსნისას მოთხოვნილი {n} დამატება არ შესრულდა, რადგან პროექტი არ გაიხსნა: დაამატეთ ისინი ხელახლა.
+{n} addresses couldn't be looked up ({why}); run again later for them	{n} მისამართი ვერ მოიძებნა ({why}); მათთვის მოგვიანებით გაუშვით ხელახლა
+{n} bars past a number's range are left out.	გამოტოვებულია {n} სვეტი, რომელიც რიცხვის დიაპაზონს სცდება.
+{n} buckets	{n} ბაკეტი
+{n} catalog links were left out because the listing limit was reached	კატალოგის {n} ბმული გამოტოვებულია, რადგან ჩამონათვალის ლიმიტი ამოიწურა
+{n} catalog links were left out because their addresses are missing, invalid or not HTTP(S)	კატალოგის {n} ბმული გამოტოვებულია, რადგან მათი მისამართები აკლია, არასწორია ან HTTP(S) არ არის
+{n} catalog links were refused by the document's network reach	კატალოგის {n} ბმული უარყო დოკუმენტის ქსელურმა წვდომამ
+{n} catalogs and collections	{n} კატალოგი და კოლექცია
+{n} characters	{n} სიმბოლო
+{n} classes	{n} კლასი
+{n} collections	{n} კოლექცია
+{n} colors between	{n} ფერი შუაში
+{n} connected	დაკავშირებულია {n}
+{n} couldn't be removed, the first: {first}	{n} ვერ წაიშალა, პირველი: {first}
+{n} datasets on {portal}	{n} მონაცემთა ნაკრები პორტალზე „{portal}“
+{n} downloads	{n} ჩამოტვირთვა
+{n} earlier profile(s) not charted: up to {max} points are compared.	დიაგრამაზე არ არის ადრინდელი პროფილები: {n}. შედარდება მაქსიმუმ {max} წერტილი.
+{n} edits	{n} ცვლილება
+{n} errors	{n} შეცდომა
+{n} features in view	{n} ობიექტი ხედში
+{n} features with no number in the field are left out.	გამოტოვებულია {n} ობიექტი, რომელსაც ველში რიცხვი არ აქვს.
+{n} files	{n} ფაილი
+{n} files chosen for a project that was replaced weren't added: add them again.	უკვე ჩანაცვლებული პროექტისთვის არჩეული {n} ფაილი არ დაემატა: დაამატეთ ისინი ხელახლა.
+{n} found where the map is	რუკის არეში ნაპოვნია {n}
+{n} found; the map holds more than one search reads: zoom in for the rest	ნაპოვნია {n}; რუკა იმაზე მეტს მოიცავს, რასაც ერთი ძიება კითხულობს: დანარჩენისთვის მიაახლოეთ
+{n} installed plugins couldn't be read (from a newer RustGIS, or damaged): they aren't loaded, and are kept as they were.	დაყენებული დანამატებიდან {n} ვერ წაიკითხა (უფრო ახალი RustGIS-იდანაა ან დაზიანებულია): ისინი არ ჩატვირთულა და უცვლელად შენარჩუნდა.
+{n} items in {bucket}	{n} ელემენტი ბაკეტში „{bucket}“
+{n} KB	{n} KB
+{n} kept: the project names them now.	შენარჩუნდა {n}: მათ ახლა პროექტი ასახელებს.
+{n} layers	{n} ფენა
+{n} layers in {k} categories	{n} ფენა {k} კატეგორიაში
+{n} layers: choose the ones to add.	{n} ფენა: აირჩიეთ დასამატებლები.
+{n} lines aren't drawn: a text draws 200 at most	{n} ხაზი არ იხატება: ტექსტი მაქსიმუმ 200 ხაზს ხატავს
+{n} lines don't fit the box	{n} ხაზი ყუთში არ ეტევა
+{n} lines don't fit the box or the 200 a text draws	{n} ხაზი არ ეტევა ყუთში ან იმ 200 ხაზში, რომელსაც ტექსტი ხატავს
+{n} MB	{n} MB
+{n} MiB	{n} MiB
+{n} model files picked before another project opened weren't imported: import them again.	სხვა პროექტის გახსნამდე არჩეული მოდელის {n} ფაილი არ იმპორტირებულა: შეასრულეთ მათი იმპორტი ხელახლა.
+{n} more are not shown: see JSON	კიდევ {n} არ არის ნაჩვენები: იხილეთ JSON
+{n} more bookmarks aren't listed. Type in the filter to narrow the list.	კიდევ {n} სანიშნე არ არის სიაში. სიის შესამცირებლად აკრიფეთ ფილტრში.
+{n} more classes aren't listed: the list's limit doesn't change how they're drawn	კიდევ {n} კლასი არ არის სიაში: სიის ლიმიტი არ ცვლის მათ დახატვას
+{n} more panes	კიდევ {n} პანელი
+{n} more systems of layers not listed; map.goToXY takes any by its layer's name	ფენების კიდევ {n} სისტემა არ არის სიაში; map.goToXY ნებისმიერს იღებს მისი ფენის სახელით
+{n} ms	{n} ms
+{n} nodes need attention (marked !).	{n} კვანძი საყურადღებოა (მონიშნულია !-ით).
+{n} numbers have more digits than are kept and are shown rounded.	{n} რიცხვს შენახულზე მეტი ციფრი აქვს და დამრგვალებულად არის ნაჩვენები.
+{n} of the geocoder's places had no usable position (no coordinate, or an unreadable one) and were left out	გეოკოდერის ადგილებიდან {n} გამოტოვებულია, რადგან გამოსადეგი მდებარეობა არ ჰქონდა (კოორდინატი აკლია ან ვერ იკითხება)
+{n} of the oldest positions were dropped before they could be taken: at most {kept} are kept between looks.	{n} უძველესი მდებარეობა დაიკარგა, სანამ აიღებდნენ: შემოწმებებს შორის ინახება მაქსიმუმ {kept}.
+{n} of {all}	{n} / {all}
+{n} of {count}	{n} / {count}
+{n} of {m} are listed.	ჩამოთვლილია {n} / {m}.
+{n} of {total}	{n} / {total}
+{n} of {total} features match	ემთხვევა {n} / {total} ობიექტი
+{n} of {total} selected	მონიშნულია {n} / {total}
+{n} or more lines aren't drawn: a text draws 200 at most	{n} ან მეტი ხაზი არ იხატება: ტექსტი მაქსიმუმ 200 ხაზს ხატავს
+{n} or more lines don't fit the box	{n} ან მეტი ხაზი ყუთში არ ეტევა
+{n} or more lines don't fit the box or the 200 a text draws	{n} ან მეტი ხაზი არ ეტევა ყუთში ან იმ 200 ხაზში, რომელსაც ტექსტი ხატავს
+{n} other dropped files weren't opened: drop them again once you've answered about the unsaved changes.	კიდევ {n} ჩაგდებული ფაილი არ გაიხსნა: ჩააგდეთ ისინი ხელახლა, როცა შეუნახავი ცვლილებების შესახებ კითხვას უპასუხებთ.
+{n} other files weren't opened: open them again once you've answered about the unsaved changes.	კიდევ {n} ფაილი არ გაიხსნა: გახსენით ისინი ხელახლა, როცა შეუნახავი ცვლილებების შესახებ კითხვას უპასუხებთ.
+{n} picks are still being copied into and were kept.	{n} არჩეულ ფაილში კოპირება ჯერ კიდევ მიმდინარეობს, ამიტომ ისინი შენარჩუნდა.
+{n} picks couldn't be read in full and were kept.	{n} არჩეული ფაილი სრულად ვერ წაიკითხა და შენარჩუნდა.
+{n} pictures of the results are left out, such as {first}	შედეგების {n} სურათი გამოტოვებულია, მაგალითად {first}
+{n} pictures weren't attached, such as {first}	{n} სურათი არ მიმაგრდა, მაგალითად {first}
+{n} plugin(s) were withdrawn from the plugin registry and turned off: {names}	დანამატების რეესტრიდან ამოღებული და გამორთულია {n}: {names}
+{n} plugins weren't loaded: {ids}. Open Plugins › Plugin Manager to see them.	{n} დანამატი არ ჩაიტვირთა: {ids}. სანახავად გახსენით დანამატები › დანამატების მენეჯერი.
+{n} point(s) taken off: they were read on {old} on another map.	მოხსნილია {n} წერტილი: ისინი წაკითხული იყო {old}-ზე სხვა რუკაში.
+{n} point(s) taken off: they were read on {old}, not on {now}.	მოხსნილია {n} წერტილი: ისინი წაკითხული იყო {old}-ზე და არა {now}-ზე.
+{n} point(s) taken off: {old} has changed or gone since they were read.	მოხსნილია {n} წერტილი: მათი წაკითხვის შემდეგ {old} შეიცვალა ან აღარ არის.
+{n} positions	{n} მდებარეობა
+{n} positions over {m} min	{n} მდებარეობა {m} წუთში
+{n} positions were left out of the track: each came after a later one.	ტრეკიდან გამოტოვებულია {n} მდებარეობა: თითოეული უფრო გვიანდელის შემდეგ მოვიდა.
+{n} positions were left out of the track: each was alone between two breaks, too few for a line.	ტრეკიდან გამოტოვებულია {n} მდებარეობა: თითოეული მარტო იყო ორ წყვეტას შორის, რაც ხაზისთვის საკმარისი არ არის.
+{n} positions were left out of the track: each was less exact than {m} m.	ტრეკიდან გამოტოვებულია {n} მდებარეობა: თითოეულის ცდომილება {m} მ-ს აღემატებოდა.
+{n} preview links were refused by the document's network reach	წინასწარი ხედის {n} ბმული უარყო დოკუმენტის ქსელურმა წვდომამ
+{n} raster(s) couldn't be read, so they are left out.	{n} რასტრი ვერ წაიკითხა, ამიტომ გამოტოვებულია.
+{n} raster(s) left out: another layer has the same name. Rename them to chart them.	გამოტოვებულია {n} რასტრი: სხვა ფენას იგივე სახელი აქვს. დიაგრამაზე გამოსატანად გადაარქვით მათ.
+{n} reads were left, the first {what}: {why}	გამოტოვებულია {n} წაკითხვა, პირველი {what}: {why}
+{n} records in the catalogue	{n} ჩანაწერი კატალოგში
+{n} row(s) counted; {hidden} hidden by the definition query	დათვლილია {n} სტრიქონი; განსაზღვრის მოთხოვნით დამალულია {hidden}
+{n} rows	{n} სტრიქონი
+{n} selected	მონიშნულია {n}
+{n} selected row(s) counted; {hidden} hidden by the definition query	დათვლილია {n} მონიშნული სტრიქონი; განსაზღვრის მოთხოვნით დამალულია {hidden}
+{n} shown, more in the folder	ნაჩვენებია {n}, საქაღალდეში მეტია
+{n} surface edit cancelled.	ზედაპირის {n} რედაქტირება გაუქმდა.
+{n} tables with geometry	{n} ცხრილი გეომეტრიით
+{n} theme adjustment notice(s): {details}. Open Settings > Theme for all details.	თემის კორექტირების შეტყობინებები ({n}): {details}. ყველა დეტალისთვის გახსენით პარამეტრები > თემა.
+{n} theme files were refused. Open Settings > Theme for the reason.	თემის {n} ფაილი უარყოფილია. მიზეზის სანახავად გახსენით პარამეტრები > თემა.
+{n} waiting	ელოდება {n}
+{path} is no longer there, so it was taken off Recent Projects.	{path} იქ აღარ არის, ამიტომ ამოიშალა სიიდან „ბოლოდროინდელი პროექტები“.
+{pick}: click the map · Esc cancels	{pick}: დააწკაპუნეთ რუკაზე · Esc აუქმებს
+{pick}: drag a box on the map · Esc cancels	{pick}: გაავლეთ ჩარჩო რუკაზე · Esc აუქმებს
+{place} {count} commands.	{place} {count} ბრძანება.
+{px} px	{px} px
+{px} px / {map}	{px} px / {map}
+{raster} values	რასტრის „{raster}“ მნიშვნელობები
+{read} is queued or running: wait for it, or cancel it, then export.	{read} რიგშია ან სრულდება: დაელოდეთ ან გააუქმეთ, შემდეგ შეასრულეთ ექსპორტი.
+{section} is part of the {name} extension, which is off; turn it on in Plugins › Extensions	{section} გაფართოების „{name}“ ნაწილია, რომელიც გამორთულია; ჩართეთ აქ: დანამატები › გაფართოებები
+{shown} of {matched} records	{shown} / {matched} ჩანაწერი
 {shown} of {total} plugins	{shown} / {total} დანამატი
+{southwest} to {northeast}	{southwest} – {northeast}
+{start} – to date	{start} – დღემდე
+{step} · thinking…	{step} · მიმდინარეობს ფიქრი…
+{style}: outline	{style}: მონახაზი
+{text} (not used: no reference)	{text} (არ გამოიყენება: მითითება არ არის)
+{text} (not used: no sources)	{text} (არ გამოიყენება: წყაროები არ არის)
+{text} (not used: not an edge or panel sheet)	{text} (არ გამოიყენება: არ არის კიდის ან პანელის ფურცელი)
+{text} (not used: not an edge sheet)	{text} (არ გამოიყენება: არ არის კიდის ფურცელი)
+{text} (not used: not an editorial sheet)	{text} (არ გამოიყენება: არ არის სარედაქციო ფურცელი)
+{time} UTC	{time} UTC
+{time} UTC · {project}	{time} UTC · {project}
+{time} · {distance} to go	{time} · დარჩა {distance}
+{tool} didn't start	{tool}: არ დაიწყო
+{tool} is still running: wait for it, or cancel it, before stopping recording.	{tool} ჯერ კიდევ სრულდება: ჩაწერის შეჩერებამდე დაელოდეთ ან გააუქმეთ.
+{tool} is still running: wait for it, or cancel it, then save.	{tool} ჯერ კიდევ სრულდება: დაელოდეთ ან გააუქმეთ, შემდეგ შეინახეთ.
+{tool} is still running: wait for it, or cancel it.	{tool} ჯერ კიდევ სრულდება: დაელოდეთ ან გააუქმეთ.
+{tool} made {layer}	{tool}: შეიქმნა {layer}
+{tool} of {what} was cancelled	{tool} ({what}): გაუქმდა
+{tool} ran	{tool}: შესრულდა
+{tool} tool active · Esc to stop	აქტიურია ხელსაწყო „{tool}“ · Esc აჩერებს
+{tool} was cancelled	{tool}: გაუქმდა
+{tool} was stopped: its project was closed while it ran.	{tool}: შეჩერდა, რადგან მისი პროექტი შესრულებისას დაიხურა.
 {total} plugins	{total} დანამატი
 {type} · {format}, read in place · a sample of {n} of the {matched} features in view (zoom in to see them all) · {renderer}	{type} · {format}, წაკითხულია ადგილზე · ხედში მოხვედრილი {matched} ობიექტიდან ნიმუში: {n} (ყველას სანახავად გაადიდეთ) · {renderer}
+{type} · {format}, read in place · a sample of {n} of the {matched} features in view matching part of the definition query (zoom in to see them all) · {renderer}	{type} · {format}, წაკითხულია ადგილზე · ნიმუში: {n} / {matched} ობიექტი ხედში, რომლებიც განსაზღვრის მოთხოვნის ნაწილს ემთხვევა (ყველას სანახავად მიაახლოეთ) · {renderer}
+{type} · {format}, read in place · a sample of {n} of the {matched} features in view matching the definition query (zoom in to see them all) · {renderer}	{type} · {format}, წაკითხულია ადგილზე · ნიმუში: {n} / {matched} ობიექტი ხედში, რომლებიც განსაზღვრის მოთხოვნას ემთხვევა (ყველას სანახავად მიაახლოეთ) · {renderer}
+{type} · {format}, read in place · a sample of {n} of the {matched} features in view that the database matched against the definition query, each checked again here (zoom in to see them all) · {renderer}	{type} · {format}, წაკითხულია ადგილზე · ნიმუში: {n} / {matched} ობიექტი ხედში, რომლებიც მონაცემთა ბაზამ განსაზღვრის მოთხოვნას შეუსაბამა, თითოეული აქ ხელახლა შემოწმებული (ყველას სანახავად მიაახლოეთ) · {renderer}
 {type} · {format}, read in place · {n} of {total} features in view · {renderer}	{type} · {format}, წაკითხულია ადგილზე · ხედში {n} / {total} ობიექტი · {renderer}
+{type} · {n} features · {fields} fields	{type} · {n} ობიექტი · {fields} ველი
+{type} · {n} features · {renderer}	{type} · {n} ობიექტი · {renderer}
+{url} was not read: {e}. This is what RustGIS read of the item instead: the first 100 plain properties, long text cut.	{url} არ წაიკითხა: {e}. ამის ნაცვლად, ეს არის ის, რაც RustGIS-მა ელემენტიდან წაიკითხა: პირველი 100 მარტივი თვისება, გრძელი ტექსტი შემოკლებულია.
+{url}: access denied (HTTP 403)	{url}: წვდომა აკრძალულია (HTTP 403)
+{url}: access denied (HTTP 403) to {count} of the slice’s chunks	{url}: წვდომა აკრძალულია (HTTP 403) ჭრილის {count} ნაწილზე
 {url}: downloaded after another project was opened, so it wasn't opened	{url}: ჩამოიტვირთა სხვა პროექტის გახსნის შემდეგ, ამიტომ არ გაიხსნა
+{url}: downloaded after its project was closed, so it wasn't added	{url}: ჩამოიტვირთა მისი პროექტის დახურვის შემდეგ, ამიტომ არ დაემატა
+{url}: its project was closed while it was read, so it wasn't added	{url}: მისი პროექტი კითხვისას დაიხურა, ამიტომ არ დაემატა
+{url}: its read didn't start: {error}	{url}: წაკითხვა არ დაიწყო: {error}
+{url}: not a STAC item or collection	{url}: არ არის STAC ელემენტი ან კოლექცია
+{url}: only HTTPS addresses are allowed	{url}: დაშვებულია მხოლოდ HTTPS მისამართები
 {url}: only HTTPS addresses, or plain HTTP on this computer or network, are allowed	{url}: დაშვებულია მხოლოდ HTTPS მისამართები ან უბრალო HTTP ამ კომპიუტერზე თუ ქსელში
+{url}: {count} windows are being read already: ask again once one has been added	{url}: უკვე იკითხება {count} ფანჯარა: მოითხოვეთ ხელახლა, როცა ერთ-ერთი დაემატება
+{value} (refused: {why})	{value} (უარყოფილია: {why})
+{value} has a % or _, which matches more than itself after LIKE: use = for it	{value} შეიცავს % ან _ ნიშანს, რომელიც LIKE-ის შემდეგ საკუთარ თავზე მეტს ემთხვევა: გამოიყენეთ მისთვის =
+{value}% cloud	{value}% ღრუბელი
+{what} failed unexpectedly, a bug in RustGIS (incident {id}). The details are in Messages; please include them in a bug report	{what} მოულოდნელად ვერ შესრულდა, ეს RustGIS-ის შეცდომაა (ინციდენტი {id}). დეტალები „შეტყობინებებშია“; გთხოვთ, დაურთოთ ისინი შეცდომის ანგარიშს
+{what} is a whole number from 0 to {max}	{what} არის მთელი რიცხვი 0-დან {max}-მდე
+{what} must be a number	{what} უნდა იყოს რიცხვი
+{what} was cancelled before starting	{what}: გაუქმდა დაწყებამდე
+{what} was cancelled before starting ({n} requests)	{what}: გაუქმდა დაწყებამდე ({n} მოთხოვნა)
+{what} was left: {why}	{what}: გამოტოვებულია: {why}
+{width} × {height} mm	{width} × {height} მმ
+{width} × {height} pixels · EPSG:{epsg}	{width} × {height} პიქსელი · EPSG:{epsg}
+{w} × {h} mm · {zoom}% · drag to move (Alt: no snapping), Shift-drag a map frame to pan it, wheel to zoom	{w} × {h} მმ · {zoom}% · გადასაადგილებლად გადაათრიეთ (Alt: მიმაგრების გარეშე), რუკის ჩარჩოს გადასაწევად — Shift-ით გადათრევა, მასშტაბისთვის — ბორბალი
 © OpenStreetMap contributors	© OpenStreetMap contributors
 ±, dequantised	±, დეკვანტებული
 — fps	— კადრი/წმ

@@ -466,10 +466,9 @@ mod tests {
         h.run_steps(4);
         let raw = tl_raw!("Classic");
         let name = i18n::fmt_raw("{style}: outline", &[("style", raw)]);
-        let shown = i18n::fmt("{style}: outline", &[("style", raw)]);
         let found = h.query_by_role_and_label(Role::Image, &name).is_some();
         crate::i18n::set_current(previous);
-        assert!(raw != "Classic" && name != shown, "the display form differs");
+        assert!(raw != "Classic" && !name.contains("outline"), "the name is in Persian");
         assert!(found, "no outline named {name:?}");
     }
 }

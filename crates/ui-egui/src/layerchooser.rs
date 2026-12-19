@@ -284,10 +284,10 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     app.ui.choosing.retain(|c| c.opened == opened);
     let dropped = before - app.ui.choosing.len();
     if dropped == 1 {
-        app.session.notify(tl!("A file chosen from for a project that was replaced wasn't added: add it again.").to_string(), false);
+        app.session.notify(tl!("A file chosen for a project that was replaced wasn't added: add it again.").to_string(), false);
     } else if dropped > 1 {
         let text = crate::i18n::fmt(
-            "{n} files chosen from for a project that was replaced weren't added: add them again.",
+            "{n} files chosen for a project that was replaced weren't added: add them again.",
             &[("n", &dropped.to_string())],
         );
         app.session.notify(text, false);

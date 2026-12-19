@@ -414,3 +414,29 @@ fn catalog_coverage_keeps_script_marks_punctuation_and_numerals() {
         }
     }
 }
+
+/// A message that puts a name first in English starts with Persian text, so a Latin name in it
+/// doesn't turn the line left to right, which would lay its Persian out backwards.
+#[test]
+fn persian_messages_with_a_latin_name_first_are_laid_out_right_to_left() {
+    let previous = current();
+    set_current(Lang::from_code("fa").unwrap());
+    let said: Vec<(&str, String)> = [
+        ("{tool} was cancelled", "tool"),
+        ("{what} was left: {why}", "what"),
+        ("{what} failed unexpectedly, a bug in RustGIS (incident {id}). The details are in Messages; please include them in a bug report", "what"),
+        ("{layer}: {added} added, {modified} changed, {deleted} deleted", "layer"),
+        ("{name} (download)", "name"),
+        ("{name} is off: its tab and commands are hidden.", "name"),
+        ("{id} wasn't loaded: {error}", "id"),
+        ("{url}: only HTTPS addresses are allowed", "url"),
+        ("{box}: '{text}' isn't a number", "box"),
+    ]
+    .map(|(template, name)| (template, fmt_raw(template, &[(name, "Buffer")])))
+    .to_vec();
+    set_current(previous);
+    for (template, text) in said {
+        assert!(text.contains("Buffer"), "{template}: {text}");
+        assert!(rustgis_engine::data::display_marks::back_to_front(&text), "{template}: {text}");
+    }
+}

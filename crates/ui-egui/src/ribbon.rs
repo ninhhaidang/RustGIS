@@ -6992,7 +6992,7 @@ mod tests {
         let shown = crate::i18n::fmt("{tool} tool active · Esc to stop", &[("tool", tl_raw!(Tool::Measure.label()))]);
         let found = h.query_by_role_and_label(egui::accesskit::Role::Button, &name).is_some();
         crate::i18n::set_current(previous);
-        assert!(name.contains("Esc to stop") && name != shown, "the display form reverses the Latin run");
+        assert!(name.contains("Esc") && name != shown, "the display form reverses the Latin run");
         assert!(found, "no button named {name:?}");
     }
 

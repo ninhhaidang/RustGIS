@@ -1639,7 +1639,8 @@ mod tests {
         // Its logical string must not be pre-shaped by `i18n::fmt`.
         let slot = fetch(&app, "http://example.com/registry.json", 1024, None);
         let err = slot.lock().unwrap().take().unwrap().unwrap_err();
-        assert_eq!(err, "http://example.com/registry.json: only HTTPS addresses are allowed");
+        assert_eq!(err, "نشانی http://example.com/registry.json: فقط نشانی\u{200c}های HTTPS مجازند");
+        assert_ne!(err, crate::i18n::fmt("{url}: only HTTPS addresses are allowed", &[("url", "http://example.com/registry.json")]));
 
         // `thread_refused_raw` feeds `i18n::fmt("Python environment failed: {error}", ...)` and
         // `fetch`'s error slot. The Persian template starts with RTL text and embeds a Latin

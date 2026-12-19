@@ -2918,11 +2918,7 @@ mod tests {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| crate::layerchooser::show(&mut app, ui.ctx()));
         output.textures_delta.clear();
         assert!(app.ui.choosing.is_empty());
-        assert!(
-            app.session.notices.iter().any(|n| n.text.contains("chosen from for a project that was replaced")),
-            "{:?}",
-            app.session.notices
-        );
+        assert!(app.session.notices.iter().any(|n| n.text.contains("chosen for a project that was replaced")), "{:?}", app.session.notices);
     }
 
     /// The Start With project is read on its thread and opens: the start-up project's history is
