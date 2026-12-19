@@ -667,6 +667,29 @@ impl Crs {
         }
     }
 
+    /// Whether this CRS is Web Mercator (EPSG:3857) or a custom definition equivalent to it
+    /// (for example a GeoTIFF Mercator that arrived as `Crs::Custom`) (#2643).
+    pub fn is_web_mercator(self) -> bool {
+        match self {
+            Crs::WebMercator => true,
+            Crs::LonLat | Crs::Engineering => false,
+            Crs::Epsg(code) => Self::from_epsg(u32::from(code)) == Some(Crs::WebMercator),
+            Crs::Custom(_) => {
+                let Ok(t) = self.transformer().map(Transformer::unnoted) else { return false };
+                if t.is_geographic() {
+                    return false;
+                }
+                let Ok(wm) = Crs::WebMercator.transformer().map(Transformer::unnoted) else { return false };
+                const CHECKS: [(f64, f64); 4] = [(0.0, 0.0), (10.0, 45.0), (-120.0, -30.0), (150.0, 60.0)];
+                CHECKS.iter().all(|&(lon, lat)| {
+                    let c = Coord::new(lon, lat);
+                    let (Some(a), Some(b)) = (t.from_lonlat(c), wm.from_lonlat(c)) else { return false };
+                    a.is_finite() && b.is_finite() && (a.x - b.x).hypot(a.y - b.y) <= 1.0
+                })
+            }
+        }
+    }
+
     /// Degrees per unit of a geographic system's coordinates: 1 for one in degrees, 0.9 for one
     /// held in grads (100 to a right angle); 1 for a system that isn't geographic or whose
     /// conversion can't be made.
@@ -2948,6 +2971,21 @@ impl Transformer {
             Kind::LonLat => true,
             Kind::Merc | Kind::Engineering => false,
             Kind::Terrio(live) => live.first.geographic,
+        }
+    }
+
+    /// For a geographic coordinate system, `(lat_first, longitude_period)` where `longitude_period`
+    /// is one full turn in the CRS's native angular units (360 for degrees, 400 for grads) and
+    /// `lat_first` is true when longitude sits on the second axis (#2643).
+    pub fn geographic_longitude_turn(&self) -> Option<(bool, f64)> {
+        match &self.kind {
+            Kind::LonLat => Some((false, 360.0)),
+            Kind::Merc | Kind::Engineering => None,
+            Kind::Terrio(live) => live.first.geographic.then(|| {
+                let unit = live.first.unit;
+                let turn = if unit.is_finite() && unit > 0.0 { 360.0 / unit } else { 360.0 };
+                (live.first.lat_first, turn)
+            }),
         }
     }
 

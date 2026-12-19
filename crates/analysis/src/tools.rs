@@ -8356,6 +8356,10 @@ impl ToGrid {
         Ok(Self { crs, same, from: unproject, to: crs.transformer()?, direct })
     }
 
+    pub(crate) fn geographic_longitude_turn(&self) -> Option<(bool, f64)> {
+        self.to.geographic_longitude_turn()
+    }
+
     pub(crate) fn place(&self, c: Coord) -> Option<Coord> {
         self.try_place(c).ok()
     }

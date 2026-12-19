@@ -249,9 +249,10 @@ fn summarize(
     Ok(total)
 }
 
-/// Geographic and Web Mercator grids use ground area; other projections retain their grid area.
+/// Geographic and Web Mercator (including custom Web Mercator equivalents) grids use ground area;
+/// other projections retain their grid area (#2643).
 fn ellipsoidal_area(r: &Raster) -> bool {
-    r.transformer().is_geographic() || r.crs == Crs::WebMercator
+    r.transformer().is_geographic() || r.crs.is_web_mercator()
 }
 
 /// Ground area cached by row for WGS 84 lon/lat and Web Mercator. A fixed first-column cell
@@ -277,7 +278,7 @@ impl<'a> CellAreas<'a> {
             let metres = r.transformer().params().map_or(1.0, |p| p.to_meter);
             Some((r.transform.pixel_width * r.transform.pixel_height).abs() * metres * metres)
         };
-        let by_row = matches!(r.crs, Crs::LonLat | Crs::WebMercator);
+        let by_row = r.crs == Crs::LonLat || r.crs.is_web_mercator();
         let mut rows = Vec::new();
         if constant.is_none() && by_row {
             let n = (r.height as usize).min(crate::parallel::scratch_budget() / size_of::<Option<f64>>());
