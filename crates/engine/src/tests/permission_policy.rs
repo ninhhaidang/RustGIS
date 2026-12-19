@@ -343,13 +343,13 @@ fn permission_policy_consent_binds_raw_params_and_default_targets() {
     let (scope, _) = assistant(127);
     let nested = Call::command(
         "layer.addUrl",
-        json!({"url":"https://example.invalid/clean.csv", "token":"RGSYNTH_direct",
-        "note":format!("message {}", json!({"script":format!("layer.addUrl {}", json!({"password":"RGSYNTH_nested","url":"https://example.invalid/x?token=RGSYNTH_url"}))}))}),
+        json!({"url":"https://example.invalid/clean.csv?token=RGSYNTH_direct",
+        "name":format!("message {}", json!({"script":format!("layer.addUrl {}", json!({"password":"RGSYNTH_nested","url":"https://example.invalid/x?token=RGSYNTH_url"}))}))}),
     );
     let shown = pending(&s, &scope, &nested);
     assert!(shown.review().what.contains("clean.csv"));
     assert!(!shown.review().what.contains("RGSYNTH_"));
-    let long = Call::command("layer.addUrl", json!({"url":"https://example.invalid/clean.csv","note":"safe".repeat(1500)}));
+    let long = Call::command("layer.addUrl", json!({"url":"https://example.invalid/clean.csv","name":"safe".repeat(1500)}));
     assert!(matches!(s.review(&scope, &long), Outcome::Refused(e) if e.contains("too long")));
 
     // A single-layer owner falls back to the active layer for a non-scalar selector.
@@ -1561,7 +1561,7 @@ fn permission_policy_effects_follow_saved_locator_streamed_and_time_sources() {
             dates: vec![0., 1.],
             ..Default::default()
         });
-    assert!(matches!(s.review(&scope, &Call::command("time.step", json!({"direction":"next"}))), Outcome::NeedsApproval(_)));
+    assert!(matches!(s.review(&scope, &Call::command("time.step", json!({"by":1}))), Outcome::NeedsApproval(_)));
 }
 
 /// An approval of a layout command is of that layout: one removed and replaced by another with the
@@ -2916,6 +2916,7 @@ fn permission_policy_assistant_full_access_asks_about_unbound_file_operations() 
     let mut s = world();
     s.registry.commands.push(
         crate::CommandSpec::new("test.fileLeaves", "File leaves", "Test", |_, _| Ok(Value::Null))
+            .params(r#"{"path"?: path, "title"?: text}"#)
             .effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .view(),
     );

@@ -111,6 +111,11 @@ impl Kind {
             Kind::User | Kind::Peer => false,
         }
     }
+    /// Whether a model wrote this caller's calls itself: the Assistant's or an MCP agent's (any
+    /// access level), not a plugin or saved item it runs, whose calls their authors wrote.
+    pub(super) fn model_written(&self) -> bool {
+        matches!(self, Kind::Assistant(_) | Kind::Agent { .. })
+    }
     /// Whether a scope of this kind may exercise reserved connection/account authority in the
     /// operation `node` it is running (an Assistant or an agent below full access only in one it
     /// was approved for it).

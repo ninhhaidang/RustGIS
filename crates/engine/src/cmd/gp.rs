@@ -4850,8 +4850,7 @@ fn batch_item_params(spec: &rustgis_analysis::ToolSpec, base: &Value, batch_para
 /// would otherwise leave the tool at its default without a word: `"unit": "Miles"` buffers in
 /// kilometers.
 pub(crate) fn ignored_params(spec: &rustgis_analysis::ToolSpec, params: &Value) -> Option<String> {
-    let unknown: Vec<&str> =
-        params.as_object()?.keys().map(String::as_str).filter(|k| !rustgis_analysis::is_expected_key(spec, params, k)).collect();
+    let unknown = unread_params(spec, params);
     if unknown.is_empty() {
         return None;
     }
@@ -4859,8 +4858,27 @@ pub(crate) fn ignored_params(spec: &rustgis_analysis::ToolSpec, params: &Value) 
     crate::ignored_keys(spec.name, unknown, &reads)
 }
 
+/// The keys of `params` that tool `spec` doesn't read.
+fn unread_params<'a>(spec: &rustgis_analysis::ToolSpec, params: &'a Value) -> Vec<&'a str> {
+    let Some(given) = params.as_object() else { return Vec::new() };
+    given.keys().map(String::as_str).filter(|k| !rustgis_analysis::is_expected_key(spec, params, k)).collect()
+}
+
+/// The refusal of a model's run of tool `spec` with keys of `params` it doesn't read, naming them
+/// and the tool's parameters ([`crate::unread_refusal_text`]); None when it reads them all.
+pub(crate) fn unread_tool_refusal(spec: &rustgis_analysis::ToolSpec, params: &Value) -> Option<String> {
+    let unknown = unread_params(spec, params);
+    if unknown.is_empty() {
+        return None;
+    }
+    let reads: Vec<&str> = spec.params.iter().map(|p| p.name).collect();
+    let reads = if reads.is_empty() { "none".to_string() } else { reads.join(", ") };
+    Some(crate::unread_refusal_text(spec.name, unknown, &reads))
+}
+
 /// The run of `tool` admitted, as [`Session::authorize_tool`] admits it, warning which of
-/// `params` it ignores ([`ignored_params`]). A refused run's error says them itself when a
+/// `params` it ignores ([`ignored_params`]). (A model's own `gp.run` with such keys is refused
+/// before it starts: [`Session::unread_refusal`].) A refused run's error says them itself when a
 /// required parameter is missing, the likely reason (a failed command takes its warnings back).
 /// For the runs started from what a caller wrote (`gp.run`, the app's runs). A command that runs a
 /// tool with its own parameters (`gp.spatialJoin`, `gp.zonalStats`) declares the tool's keys as

@@ -381,7 +381,8 @@ A parameter the tool doesn't have is said, not dropped without a word, since the
 its default: `"unit": "Miles"` for `units` gives *Buffer ignores 'unit' (it reads input, distance,
 units, dissolve, output)*, and the buffers are in kilometers. `gp.run`, a model's steps and
 `gp.batch` all say so, and `model.validate` lists it under `warnings`, which don't keep the model
-from running.
+from running. A run the AI Assistant or an MCP agent asks for is refused instead, with the tool's
+parameters, so it changes nothing ([MCP](../mcp.md)).
 Buffer and Select Layer By Location accept **Kilometers**, **Meters**, **Miles** and **Feet**. Feet are international feet
 (exactly 0.3048 metres): a 500-foot notification radius is 152.4 metres on the ground.
 

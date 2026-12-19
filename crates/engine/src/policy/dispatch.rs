@@ -493,6 +493,16 @@ impl Session {
     pub(crate) fn policy_agent(&self) -> bool {
         self.policy.scopes.last().is_some_and(|s| s.kind.is_agent())
     }
+    /// Whether the active scope's calls are a model's own ([`Kind::model_written`]): refused,
+    /// rather than run without them, when they give keys a command or tool doesn't read.
+    pub(crate) fn policy_model_written(&self) -> bool {
+        self.policy.scopes.last().is_some_and(|s| s.kind.model_written())
+    }
+    /// Whether the command running now is the root operation (not a step of a task, script,
+    /// notebook or plugin, and not a nested call made by another command's code).
+    pub(crate) fn policy_top_level(&self) -> bool {
+        self.policy.nodes.len() == 1 && self.depth == 1 && !self.task_running
+    }
     /// Only the native user scope may record executable-content provenance.
     pub(crate) fn policy_user(&self) -> bool {
         self.policy.scopes.last().is_none_or(|s| matches!(s.kind, Kind::User))
@@ -565,6 +575,18 @@ impl Session {
     /// Read-only planning and the one engine decision for this call.
     pub fn review(&self, scope: &Scope, call: &Call) -> Outcome {
         let result = (|| {
+            // A model's call or script with keys it doesn't read is refused before anyone is asked
+            // about it.
+            if scope.kind.model_written() {
+                let refused = match &call.kind {
+                    CallKind::Command { id, params } => self.unread_refusal(id, params),
+                    CallKind::Script(script) => self.unread_script_refusal(script),
+                    CallKind::Adapter { .. } => None,
+                };
+                if let Some(refused) = refused {
+                    return Err(refused);
+                }
+            }
             let node = self.call_node(scope, call)?;
             let context = DecisionContext::default();
             let full_access = scope.access_level() == Some(AssistantAccess::Full);
@@ -721,6 +743,12 @@ impl Session {
         match &call.kind {
             CallKind::Command { .. } => Err("a command runs by its id".into()),
             CallKind::Script(script) => {
+                // A model's script is refused whole before policy or line 1 runs, matching commands.
+                if self.policy_model_written()
+                    && let Some(why) = self.unread_script_refusal(script)
+                {
+                    return Err(why);
+                }
                 // The MCP vehicle is not the reserved script.run command; its lines use the seam.
                 let node = self.call_node(&self.scope(), call)?;
                 let decision = node.decision(self, &self.scope())?;
@@ -731,7 +759,7 @@ impl Session {
                 // Its lines run nested: what they couldn't read as true or false is said here (#1600).
                 let result = self.with_unread_bools(Some("script.run"), |s| {
                     s.with_node(node, |s| {
-                        s.guarded("Run Script", true, |s| crate::cmd::workflows::run_script(s, &json!({"script":script})))
+                        s.guarded("Run Script", true, |s| crate::cmd::workflows::run_script_as(s, &json!({"script":script}), true))
                     })
                 });
                 // Not a command, so no `command_epilogue`: its lines' declaration check is raised here.

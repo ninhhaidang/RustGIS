@@ -301,7 +301,8 @@ fn connection_commands_require_fresh_approval_before_login_or_scripts() {
                 )
                 .unwrap();
             // Probes need no network, but browse/test still log in before returning the fetch address.
-            let params = json!({"id": c["id"], "probe": true});
+            // A login takes no probe: an agent's call with a key a command doesn't read is refused.
+            let params = if command == "connection.login" { json!({"id": c["id"]}) } else { json!({"id": c["id"], "probe": true}) };
             let (tool, args) = if scripted {
                 ("run", json!({"script": format!("map.rename {{\"name\":\"Approved map\"}}\n{command} {params}")}))
             } else {
@@ -1830,9 +1831,8 @@ fn mcp_instructions_teach_the_help_and_discover_skills() {
     let text = rpc(&server, &mut sample(), "initialize", json!({}))["instructions"].as_str().unwrap().to_string();
     for rule in [
         "read its params in search_commands",
-        "ignores",
-        "A successful call ran without those keys",
-        "apply only the remaining work",
+        "doesn't read is refused and changes nothing",
+        "correct the call and run it again",
         "After a failed call, check the project state",
         "~ (the home folder)",
         "relative to the saved project's folder",
@@ -1972,7 +1972,7 @@ fn mcp_run_checks_every_line_before_running() {
     assert!(err && text.contains("line 2") && text.contains("--yes"), "{text}");
     assert_eq!(s.map().layers.len(), layers, "a refused script runs no line");
     assert!(!out.exists());
-    for reserved in ["task.run {\"name\": \"x\"}", "plugin.install {}"] {
+    for reserved in ["task.run {\"task\": \"x\"}", "plugin.install {}"] {
         let (err, text) = call_tool(&server, &mut s, "run", json!({"script": format!("map.zoomIn\n{reserved}")}));
         assert!(err && text.contains("line 2") && text.contains("reserved"), "{reserved}: {text}");
     }
@@ -2176,7 +2176,7 @@ fn mcp_limits_what_the_agent_may_do() {
     // The user's own automation never runs, even when allowed.
     let allowed = mcp::Server::new(true);
     for server in [&server, &allowed] {
-        let (err, text) = call_tool(server, &mut s, "run_command", json!({"command": "script.run", "params": {"code": "x"}}));
+        let (err, text) = call_tool(server, &mut s, "run_command", json!({"command": "script.run", "params": {"script": "x"}}));
         assert!(err && text.contains("reserved"), "{text}");
         let (err, _) = call_tool(server, &mut s, "run_command", json!({"command": "plugin.uninstall", "params": {"id": "x"}}));
         assert!(err);
@@ -5915,7 +5915,7 @@ fn permission_policy_pending_effective_share_and_nested_sql() {
     assert!(a.pending_review().unwrap().defaults.is_none());
     answer(&mut a, false, false, &mut s);
     let params = json!({"sql":"FROM t","database":"/data/x.duckdb", "password":"RGSYNTH_direct_review_secret",
-        "metadata":{"script":format!("layer.addUrl {}", json!({"url":"https://example.invalid/data?token=RGSYNTH_url_review_secret","token":"RGSYNTH_nested_review_secret"}))}});
+        "name":{"script":format!("layer.addUrl {}", json!({"url":"https://example.invalid/data?token=RGSYNTH_url_review_secret","token":"RGSYNTH_nested_review_secret"}))}});
     let script = format!("layer.addSql {params}");
     s.run("task.new", &json!({"name":"SQL child","steps":[{"title":"Query","command":"layer.addSql","params":{"sql":"FROM t","database":"/data/x.duckdb"}}]})).unwrap();
     s.run("notebook.new", &json!({"name":"SQL notebook"})).unwrap();

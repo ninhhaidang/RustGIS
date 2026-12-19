@@ -2587,6 +2587,114 @@ fn unknown_params_are_said() {
     assert!(said.len() < 500 && said.contains("995 more"), "{said}");
 }
 
+/// A model's call with a key the command or tool doesn't read is refused and changes nothing, at
+/// any access level; a script's lines are checked whole before line 1 runs, so an earlier file
+/// write or Undo never runs. Saved tasks and the user's own scripts still run without the key and
+/// say so.
+#[test]
+fn a_models_unknown_params_are_refused() {
+    use rustgis_engine::policy::{AgentAccess, AssistantAccess, Call, Effects, Outcome, Revocation, Scope};
+    struct Live;
+    impl Revocation for Live {
+        fn allows(&self, _: Effects) -> bool {
+            true
+        }
+    }
+    let live = || std::sync::Arc::new(Live);
+    let mut s = world();
+    let order = |s: &Session| s.map().layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+    let (before, depth, layers) = (order(&s), s.undo_depth(), s.map().layers.len());
+    let move_down = Call::command("layer.moveDown", json!({"layer": "Cities", "steps": 13}));
+    let dir = std::env::temp_dir().join(format!("rustgis-strict-keys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let saved = dir.join("should-not-write.rgis");
+    let script =
+        format!("project.saveAs {}\nlayer.rename {{\"layer\": \"Rivers\", \"name\": \"Streams\", \"colour\": 1}}", json!({"path": saved}));
+    let batch = Call::command("gp.batch", json!({"tool": "buffer", "inputs": ["Cities"], "params": {"distance": 20, "unit": "Miles"}}));
+    // One that would ask before an edit or file write is refused before it would ask.
+    let review = Scope::agent(AgentAccess::Review, false, "strict-review", None, live());
+    assert!(matches!(s.review(&review, &move_down), Outcome::Refused(why) if why.contains("doesn't read 'steps'")));
+    assert!(matches!(
+        s.review(&review, &Call::script(&script)),
+        Outcome::Refused(why) if why.contains("line 2") && why.contains("layer.rename doesn't read 'colour'")
+    ));
+    assert!(matches!(
+        s.review(&review, &batch),
+        Outcome::Refused(why) if why.contains("Buffer doesn't read 'unit'")
+    ));
+    let ask_assistant = Scope::assistant(6, live()).with_access(AssistantAccess::Ask);
+    let script_cmd = Call::command("script.run", json!({"script": &script}));
+    assert!(matches!(
+        s.review(&ask_assistant, &script_cmd),
+        Outcome::Refused(why) if why.contains("line 2") && why.contains("layer.rename doesn't read 'colour'")
+    ));
+    let full_assistant_script = Scope::assistant(6, live()).with_access(AssistantAccess::Full);
+    let e = s.run_scoped(full_assistant_script, &script_cmd).unwrap_err().to_string();
+    assert!(e.contains("line 2") && e.contains("layer.rename doesn't read 'colour'"), "{e}");
+    assert!(!saved.exists(), "script.run line 1 wrote {} before line 2 was refused", saved.display());
+    let scopes = [
+        Scope::agent(AgentAccess::Full, false, "strict", None, live()),
+        Scope::agent(AgentAccess::Level(AssistantAccess::Full), true, "strict-relay", None, live()),
+        Scope::assistant(7, live()).with_access(AssistantAccess::Full),
+    ];
+    for scope in scopes {
+        // Refused before anyone would be asked about it.
+        let Outcome::Refused(why) = s.review(&scope, &move_down) else { panic!("not refused in review") };
+        assert!(why.contains("doesn't read 'steps'") && why.contains("its parameters:"), "{why}");
+        let e = s.run_scoped(scope.clone(), &move_down).unwrap_err().to_string();
+        assert!(e.starts_with("[error.invalid-parameter] layer.moveDown doesn't read 'steps', so nothing was run"), "{e}");
+        assert!(e.contains("its parameters: {"), "{e}");
+        // A script is checked whole before line 1 runs: the file on line 1 is never written.
+        let Outcome::Refused(why) = s.review(&scope, &Call::script(&script)) else { panic!("script not refused in review") };
+        assert!(why.contains("line 2") && why.contains("layer.rename doesn't read 'colour'"), "{why}");
+        let e = s.run_scoped(scope.clone(), &Call::script(&script)).unwrap_err().to_string();
+        assert!(e.contains("line 2") && e.contains("layer.rename doesn't read 'colour'"), "{e}");
+        assert!(!saved.exists(), "line 1 wrote {} before line 2 was refused", saved.display());
+        // A batch tool run with an unread tool key is refused before it runs.
+        let Outcome::Refused(why) = s.review(&scope, &batch) else { panic!("batch not refused in review") };
+        assert!(why.contains("Buffer doesn't read 'unit'"), "{why}");
+        let e = s.run_scoped(scope.clone(), &batch).unwrap_err().to_string();
+        assert!(e.contains("Buffer doesn't read 'unit', so nothing was run; its parameters: input, distance, units"), "{e}");
+        // A tool's parameter it doesn't read: no buffer is made in kilometers.
+        let buffer = Call::tool("buffer", json!({"input": "Cities", "distance": 20, "unit": "Miles"}));
+        let e = s.run_scoped(scope, &buffer).unwrap_err().to_string();
+        assert!(e.contains("Buffer doesn't read 'unit', so nothing was run; its parameters: input, distance, units"), "{e}");
+        assert_eq!((order(&s), s.undo_depth(), s.map().layers.len()), (before.clone(), depth, layers));
+    }
+    // Line 1 edit.undo + line 2 unread key leaves both Undo and Redo untouched.
+    s.run("layer.moveDown", &json!({"layer": "Cities"})).unwrap();
+    let (depth_after_edit, redo_before) = (s.undo_depth(), s.redo_label());
+    let undo_script = "edit.undo {}\nlayer.rename {\"layer\": \"Rivers\", \"name\": \"Streams\", \"colour\": 1}";
+    let full_agent = Scope::agent(AgentAccess::Full, false, "strict-undo", None, live());
+    let e = s.run_scoped(full_agent, &Call::script(undo_script)).unwrap_err().to_string();
+    assert!(e.contains("line 2") && e.contains("layer.rename doesn't read 'colour'"), "{e}");
+    assert_eq!((s.undo_depth(), s.redo_label()), (depth_after_edit, redo_before));
+    // A trusted user-authored task whose step runs script.run keeps warning behaviour, even when
+    // started by a Full Assistant.
+    s.run(
+        "task.new",
+        &json!({
+            "name": "Saved rename",
+            "steps": [{"title": "Run", "command": "script.run", "params": {"script": "layer.rename {\"layer\": \"Rivers\", \"name\": \"Streams\", \"colour\": 1}"}}]
+        }),
+    )
+    .unwrap();
+    let mark = s.notice_mark();
+    let full_assistant = Scope::assistant(8, live()).with_access(AssistantAccess::Full);
+    s.run_scoped(full_assistant, &Call::command("task.run", json!({"task": "Saved rename"}))).unwrap();
+    let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+    assert!(said.contains(&"layer.rename ignores 'colour' (it reads layer, name)"), "{said:?}");
+    assert!(s.map().layer_by_name("Streams").is_some());
+    // The user's own script runs its line without the key, and says so.
+    let mark = s.notice_mark();
+    s.run("script.run", &json!({"script": "layer.rename {\"layer\": \"Streams\", \"name\": \"Rivers\", \"colour\": 1}"})).unwrap();
+    let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+    assert!(said.contains(&"layer.rename ignores 'colour' (it reads layer, name)"), "{said:?}");
+    assert!(s.map().layer_by_name("Rivers").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A GeometryCollection of several members is refused by what is wrong with it.
 #[test]
 fn a_geometry_collection_of_several_is_refused_as_such() {

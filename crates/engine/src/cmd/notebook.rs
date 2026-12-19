@@ -352,7 +352,7 @@ fn run_cells(s: &mut Session, p: &Value) -> CmdResult {
             (false, Some(n)) => Err(format!(
                 "line {n} reads or writes files, uses the network or runs other software or reserved actions, which a notebook from a file can't do; copy it into a new notebook to run it"
             )),
-            _ => super::workflows::run_script(s, &json!({"script": script})),
+            _ => super::workflows::run_script_as(s, &json!({"script": script}), false),
         };
         let failed = r.is_err();
         let text = match r {

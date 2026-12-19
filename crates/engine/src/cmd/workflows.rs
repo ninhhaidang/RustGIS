@@ -2260,19 +2260,36 @@ fn wire(v: &mut Value, outputs: &[String], step: usize, depth: usize) -> Result<
 /// ([`Session::shared_step`]): its lines only read the project, moved the view, wrote files
 /// elsewhere, left a request, or said they changed nothing.
 pub(crate) fn run_script(s: &mut Session, p: &Value) -> CmdResult {
+    // Run by itself (not as a step of a task or another command), its lines are its caller's own.
+    let asked = s.policy_top_level();
+    run_script_as(s, p, asked)
+}
+
+/// [`run_script`], whose lines are the caller's own when `asked`: a model's line with a key its
+/// command doesn't read is then refused ([`Session::unread_keys`]). A notebook's cells, saved by
+/// whoever wrote them, are not.
+pub(crate) fn run_script_as(s: &mut Session, p: &Value, asked: bool) -> CmdResult {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(ran) = super::reads::take::<super::gp::RanAheads>(s, SCRIPT_AHEAD) {
-        return super::gp::taking(s, ran, |s| run_script_here(s, p, true));
+        return super::gp::taking(s, ran, |s| run_script_here(s, p, true, asked));
     }
-    run_script_here(s, p, false)
+    run_script_here(s, p, false, asked)
 }
 
 /// Runs a script's lines in order ([`run_script`]); a prepared desktop run requires every table
 /// write to consume its recorded worker result under the live line's ordinary authorization.
-fn run_script_here(s: &mut Session, p: &Value, prepared: bool) -> CmdResult {
+fn run_script_here(s: &mut Session, p: &Value, prepared: bool, asked: bool) -> CmdResult {
     let _ = prepared;
     let script = ps(p, "script").ok_or("script is required")?;
     let lines = script_commands(script)?;
+    // A model's script is refused whole before its first line runs: an earlier line could
+    // otherwise write a file, send a request or move Undo before a later line is refused.
+    if asked
+        && s.policy_model_written()
+        && let Some(why) = s.unread_script_lines_refusal(&lines)
+    {
+        return Err(why);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if prepared {
         check_prepared_prefix(s, &lines)?;
@@ -2288,6 +2305,9 @@ fn run_script_here(s: &mut Session, p: &Value, prepared: bool) -> CmdResult {
         if matches!(s.tools_ahead, Some(super::gp::Ahead::Recording(_))) && !runs_on_a_copy(s, &id, &params) {
             return Err(super::gp::NOT_AHEAD.into());
         }
+        // Keys it doesn't read: a model's script stops here, anyone else's line runs without them.
+        s.unread_keys(&spec, &params, asked)
+            .map_err(|error| ErrorCode::with_context(&error, format!("line {n}: {}", crate::project_log::log_identifier(&id))))?;
         s.composite_conditions(&spec, &params)
             .map_err(|error| ErrorCode::with_context(&error, format!("line {n}: {}", crate::project_log::log_identifier(&id))))?;
         let op = s

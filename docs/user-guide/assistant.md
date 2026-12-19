@@ -23,6 +23,9 @@ to see what changed, or tap the arrow on a phone to open the details and confirm
 changes first. If Undo History no longer reaches the whole reply, the details explain why the
 action is unavailable. Once the whole reply is undone, the Redo arrow restores its edits.
 The details for a reply that uses files say “Any files this reply touched stay where they are.”
+A step that gives a command or tool a parameter it doesn't take is refused and changes nothing,
+so a misspelt key never leaves part of a change to undo; the assistant sees the parameters it
+takes and tries again.
 
 At the [**Ask** access level](#access), choose **Allow** or **Decline**
 when a command would read or write files, connect to an address on the internet, run a plugin,

@@ -2091,7 +2091,7 @@ mod tests {
         let calls = [
             ("project.new", json!({})),
             ("project.sample", json!({})),
-            ("project.fromTemplate", json!({"template": "blank"})),
+            ("project.fromTemplate", json!({"name": "blank"})),
             ("project.openText", json!({"text": project})),
             ("project.open", json!({"path": std::env::temp_dir().join("elsewhere.rgis")})),
         ];
@@ -3134,9 +3134,10 @@ mod tests {
         };
         let scope = Scope::agent(AgentAccess::Review, true, "review-fixture", None, std::sync::Arc::new(crate::tools::Live::default()));
         let summary = |line: &str| approval_plans(&s, line, &scope, "request").map(|(text, _)| text);
-        let padded = summary(&call(json!({"a": "a".repeat(400), "path": "/home/u/.profile"}))).unwrap();
+        // `fit` sorts before `path` (an agent's call with a key the command doesn't read is refused).
+        let padded = summary(&call(json!({"fit": "a".repeat(400), "path": "/home/u/.profile"}))).unwrap();
         assert!(padded.contains("/home/u/.profile"), "{padded}");
-        let huge = call(json!({"a": "a".repeat(5000), "path": "/home/u/.profile"}));
+        let huge = call(json!({"fit": "a".repeat(5000), "path": "/home/u/.profile"}));
         assert!(summary(&huge).is_none(), "an unshowable request is refused before approval");
         let raw: Value = serde_json::from_str(&huge).unwrap();
         let engine = crate::tools::policy_call(&crate::provider::ToolCall {
