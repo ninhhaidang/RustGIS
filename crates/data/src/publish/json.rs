@@ -2,21 +2,19 @@
 
 use super::{Published, refuse_link, refused, source_lock};
 use crate::sync::{FileSync, Synced};
-use crate::{Dataset, Result};
+use crate::{DataError, Dataset, Result};
 use serde_json::{Value as Json, json};
 use std::path::Path;
 
 /// Publishes a whole-read GeoJSON layer. Checks source bytes and the original read's digest,
-/// then proves that both the original and the edits survive a round trip. Foreign members,
-/// duplicate keys and noncanonical number text are refused. A legacy `crs` member is kept, and
-/// the layer is written back in the system it declares, which the layer must still be held in. A file
-/// with feature ids permits value/geometry edits, but not row changes: the reader doesn't keep
-/// those external ids as layer ids. Parsing, JSON equality and serialization are single steps
-/// that finish before Cancel is seen;
-/// rendering, source hashing and number-text validation check Cancel between features or blocks.
-/// Rendering one feature, hashing prepared bytes or writing/syncing a stage runs to completion
-/// before Cancel is seen.
-/// The source lock covers every check through the final atomic rename.
+/// then proves that both the original and the edits survive a round trip without retaining whole
+/// `serde_json::Value` trees beside the datasets. Foreign members, duplicate keys and noncanonical
+/// number text are refused. A legacy `crs` member is kept, and the layer is written back in the
+/// system it declares, which the layer must still be held in. A file with feature ids permits
+/// value/geometry edits, but not row changes: the reader doesn't keep those external ids as layer
+/// ids. Parsing one feature, JSON equality and serialization finish per feature before Cancel is
+/// seen; rendering, source hashing and number-text validation check Cancel between features or
+/// blocks. The source lock covers every check through the final atomic rename.
 pub fn geojson(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published> {
     let _lock = source_lock(path)?;
     let unchanged = || -> Result<()> {
@@ -27,11 +25,12 @@ pub fn geojson(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published> 
     unchanged()?;
     let bytes = super::read_part(path, crate::io::file_size_error)?.ok_or_else(|| refused(path, "the source file is missing"))?;
     let text = std::str::from_utf8(&bytes).map_err(|e| refused(path, format!("its text isn't UTF-8: {e}")))?;
-    // Parse with serde's depth limit before the raw duplicate-key traversal below.
-    let original: Json = serde_json::from_str(text).map_err(|e| refused(path, e))?;
+    // Validate JSON syntax, serde's depth limit, unique keys and canonical numbers while indexing
+    // FeatureCollection feature slices instead of retaining a whole `serde_json::Value` tree.
     let valid = unique_keys(text).and_then(|()| canonical_numbers(text));
     crate::progress::check()?;
     valid.map_err(|e| refused(path, e))?;
+    let mut source = SourceDoc::scan(text).map_err(|e| map_publish_err(path, e))?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (mut as_read, report) = crate::io::read_geojson(text, &name)?;
     // What the read skipped or said can't be rewritten: refused with what it said, rather than
@@ -71,24 +70,34 @@ pub fn geojson(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published> 
     }
     as_read.crs = ds.crs;
     if synced.digest_of(&as_read)? != synced.digest()
-        && as_read_before_order(&as_read, &original).map(|order| synced.digest_of_in(&as_read, &order)).transpose()?
+        && source
+            .before_order(&as_read, text)
+            .map_err(|e| map_publish_err(path, e))?
+            .map(|order| synced.digest_of_in(&as_read, &order))
+            .transpose()?
             != Some(synced.digest())
     {
         return Err(refused(path, "it reads otherwise now than when the layer was read; add the file again to compare it"));
     }
-    {
-        let rebuilt = document(&as_read, &original).map_err(|e| refused(path, e))?;
-        if let Some(at) = difference(&original, &rebuilt) {
-            return Err(refused(
-                path,
-                format!(
-                    "reading and rewriting it would change {at}; its geometry, properties, numbers or foreign members aren't fully retained"
-                ),
-            ));
-        }
+    if let Some(at) = source.verify_round_trip(&as_read, text).map_err(|e| map_publish_err(path, e))? {
+        return Err(refused(
+            path,
+            format!(
+                "reading and rewriting it would change {at}; its geometry, properties, numbers or foreign members aren't fully retained"
+            ),
+        ));
     }
-    let edited = document(ds, &original).map_err(|e| refused(path, e))?;
-    let written = serde_json::to_vec(&InFieldOrder { doc: &edited, fields: &ds.fields }).map_err(|e| refused(path, e))?;
+    let as_read_fields: Vec<String> = as_read.fields.iter().map(|f| f.name.clone()).collect();
+    drop(as_read);
+    let (written, written_ranges, written_top_bbox) = source.write_edited(ds, text).map_err(|e| map_publish_err(path, e))?;
+    let single_edited = match &source {
+        SourceDoc::Collection(_) => None,
+        SourceDoc::Single(_) => Some(serde_json::from_slice::<Json>(&written).map_err(|e| refused(path, e))?),
+    };
+    // Drop the source text and index before parsing the written output back into `read`.
+    drop(source);
+    drop(bytes);
+
     let output = std::str::from_utf8(&written).map_err(|e| refused(path, e))?;
     let (mut read, _) = crate::io::read_geojson(output, &name)?;
     read.crs = ds.crs;
@@ -96,10 +105,22 @@ pub fn geojson(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published> 
     if ds.fields.len() != names.len() || ds.fields.iter().any(|f| !names.contains(f.name.as_str())) {
         return Err(refused(path, "the edited file wouldn't retain the layer's fields (an empty collection has no schema)"));
     }
-    if document(&read, &edited).map_err(|e| refused(path, e))? != edited {
-        return Err(refused(path, "the file couldn't hold the edited layer's geometry and values"));
+    match single_edited {
+        Some(edited) => {
+            crate::progress::check()?;
+            if document(&read, &edited).map_err(|e| map_publish_err(path, e))? != edited {
+                return Err(refused(path, "the file couldn't hold the edited layer's geometry and values"));
+            }
+        }
+        None => {
+            if !verify_written_collection(&read, output, &written_ranges, written_top_bbox.as_ref())
+                .map_err(|e| map_publish_err(path, e))?
+            {
+                return Err(refused(path, "the file couldn't hold the edited layer's geometry and values"));
+            }
+        }
     }
-    let removed: Vec<&str> = as_read.fields.iter().filter(|f| !names.contains(f.name.as_str())).map(|f| f.name.as_str()).collect();
+    let removed: Vec<&str> = as_read_fields.iter().map(String::as_str).filter(|n| !names.contains(n)).collect();
     let notes = if removed.is_empty() {
         Vec::new()
     } else {
@@ -128,6 +149,458 @@ pub fn geojson(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published> 
     crate::io::unstage(&staged);
     placed?;
     Ok(Published { files, read, rows, native, features: ds.features.len(), notes: notes.into() })
+}
+
+/// Lightweight index of a `FeatureCollection` source document without holding a whole `Json` tree.
+struct CollectionDoc {
+    /// Non-`features` top-level members kept (`name`, `bbox`, `crs`) and any foreign key names.
+    name: Option<Json>,
+    bbox: Option<Json>,
+    crs: Option<Json>,
+    /// First foreign top-level key (in sorted order, matching `serde_json::Map`).
+    foreign_top: Option<String>,
+    /// Byte ranges in the original UTF-8 text for each element of `"features"`.
+    ranges: Vec<(usize, usize)>,
+    has_ids: bool,
+    feature_boxes: bool,
+    mixed_prop_shapes: bool,
+}
+
+enum SourceDoc {
+    Collection(CollectionDoc),
+    /// A single `Feature` or bare `Geometry` (at most one feature, so a small `Json` value).
+    Single(Json),
+}
+
+/// Preserves `DataError::Cancelled` so a user Cancel is never flattened into a publish refusal.
+fn map_publish_err(path: &Path, e: DataError) -> DataError {
+    match e {
+        DataError::Cancelled => DataError::Cancelled,
+        other => refused(path, other.to_string()),
+    }
+}
+
+fn fmt_err(e: impl std::fmt::Display) -> DataError {
+    DataError::Format(e.to_string())
+}
+
+impl SourceDoc {
+    fn scan(text: &str) -> Result<Self> {
+        use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
+
+        struct RangeList<'a> {
+            base: usize,
+            ranges: &'a mut Vec<(usize, usize)>,
+        }
+        impl<'de> DeserializeSeed<'de> for RangeList<'_> {
+            type Value = ();
+            fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<(), D::Error> {
+                struct Seq<'a> {
+                    base: usize,
+                    ranges: &'a mut Vec<(usize, usize)>,
+                }
+                impl<'de> Visitor<'de> for Seq<'_> {
+                    type Value = ();
+                    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        f.write_str("a features array")
+                    }
+                    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<(), A::Error> {
+                        while let Some(raw) = seq.next_element::<&serde_json::value::RawValue>()? {
+                            crate::progress::check().map_err(serde::de::Error::custom)?;
+                            let s = raw.get();
+                            let start = (s.as_ptr() as usize).saturating_sub(self.base);
+                            self.ranges.push((start, start.saturating_add(s.len())));
+                        }
+                        Ok(())
+                    }
+                }
+                d.deserialize_seq(Seq { base: self.base, ranges: self.ranges })
+            }
+        }
+
+        struct TopScan {
+            base: usize,
+        }
+        impl<'de> DeserializeSeed<'de> for TopScan {
+            type Value = Option<CollectionDoc>;
+            fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<Self::Value, D::Error> {
+                struct TopVisitor {
+                    base: usize,
+                }
+                impl<'de> Visitor<'de> for TopVisitor {
+                    type Value = Option<CollectionDoc>;
+                    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        f.write_str("a GeoJSON object")
+                    }
+                    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Self::Value, A::Error> {
+                        let mut is_collection = false;
+                        let mut saw_features = false;
+                        let mut features_is_array = false;
+                        let mut name = None;
+                        let mut bbox = None;
+                        let mut crs = None;
+                        let mut foreign_top: Option<String> = None;
+                        let mut ranges = Vec::new();
+                        while let Some(key) = map.next_key::<String>()? {
+                            crate::progress::check().map_err(serde::de::Error::custom)?;
+                            match key.as_str() {
+                                "type" => {
+                                    let val: Json = map.next_value()?;
+                                    is_collection = val.as_str() == Some("FeatureCollection");
+                                }
+                                "features" => {
+                                    saw_features = true;
+                                    let raw: &serde_json::value::RawValue = map.next_value()?;
+                                    if raw.get().trim_start().starts_with('[') {
+                                        features_is_array = true;
+                                        let mut de = serde_json::Deserializer::from_str(raw.get());
+                                        RangeList { base: self.base, ranges: &mut ranges }
+                                            .deserialize(&mut de)
+                                            .map_err(serde::de::Error::custom)?;
+                                    }
+                                }
+                                "name" => name = Some(map.next_value()?),
+                                "bbox" => bbox = Some(map.next_value()?),
+                                "crs" => crs = Some(map.next_value()?),
+                                _ => {
+                                    let _: &serde_json::value::RawValue = map.next_value()?;
+                                    if foreign_top.as_ref().is_none_or(|cur| key < *cur) {
+                                        foreign_top = Some(key);
+                                    }
+                                }
+                            }
+                        }
+                        if !is_collection || !saw_features || !features_is_array {
+                            return Ok(None);
+                        }
+                        // `has_ids`, `feature_boxes` and `mixed_prop_shapes` are populated during
+                        // `verify_round_trip` (which already parses every feature), avoiding an
+                        // extra full-file JSON parse pass.
+                        Ok(Some(CollectionDoc {
+                            name,
+                            bbox,
+                            crs,
+                            foreign_top,
+                            ranges,
+                            has_ids: false,
+                            feature_boxes: false,
+                            mixed_prop_shapes: false,
+                        }))
+                    }
+                }
+                d.deserialize_map(TopVisitor { base: self.base })
+            }
+        }
+
+        let mut de = serde_json::Deserializer::from_str(text);
+        if text.trim_start().starts_with('{') {
+            match (TopScan { base: text.as_ptr() as usize }).deserialize(&mut de) {
+                Ok(Some(collection)) => return Ok(Self::Collection(collection)),
+                Ok(None) => {}
+                Err(e) => {
+                    crate::progress::check()?;
+                    return Err(fmt_err(e));
+                }
+            }
+        }
+        let doc: Json = serde_json::from_str(text).map_err(fmt_err)?;
+        Ok(Self::Single(doc))
+    }
+
+    fn before_order(&self, as_read: &Dataset, text: &str) -> Result<Option<Vec<usize>>> {
+        match self {
+            Self::Single(doc) => Ok(as_read_before_order(as_read, doc)),
+            Self::Collection(col) => {
+                let mut seen = std::collections::HashSet::new();
+                let mut order = Vec::with_capacity(as_read.fields.len());
+                crate::progress::begin(col.ranges.len());
+                for &(start, end) in &col.ranges {
+                    crate::progress::step(1)?;
+                    let Some(slice) = text.get(start..end) else { return Ok(None) };
+                    let Ok(feat) = serde_json::from_str::<Json>(slice) else { return Ok(None) };
+                    if let Some(props) = feat.get("properties").and_then(Json::as_object) {
+                        for key in props.keys() {
+                            if seen.insert(key.clone()) {
+                                let Some(pos) = as_read.fields.iter().position(|f| f.name == *key) else {
+                                    return Ok(None);
+                                };
+                                order.push(pos);
+                            }
+                        }
+                    }
+                }
+                let moved = order.len() == as_read.fields.len() && order.iter().enumerate().any(|(i, &at)| i != at);
+                Ok(moved.then_some(order))
+            }
+        }
+    }
+
+    fn verify_round_trip(&mut self, as_read: &Dataset, text: &str) -> Result<Option<String>> {
+        match self {
+            Self::Single(doc) => {
+                crate::progress::check()?;
+                let rebuilt = document(as_read, doc)?;
+                Ok(difference(doc, &rebuilt))
+            }
+            Self::Collection(col) => {
+                // Report differences in the same sorted top-level key order as `serde_json::Map`:
+                // `bbox`, `crs`, `features`, `name`, `type`, and any foreign keys interleaved alphabetically.
+                let mut total = None;
+                let mut feature_diff: Option<String> = None;
+                let mut has_ids = false;
+                let mut has_boxes = false;
+                let mut shapes = std::collections::HashSet::new();
+                if as_read.features.len() != col.ranges.len() {
+                    feature_diff = Some("features, whose length changes".into());
+                } else {
+                    crate::progress::begin(as_read.features.len());
+                    for (i, (f, &(start, end))) in as_read.features.rows().zip(&col.ranges).enumerate() {
+                        crate::progress::step(1)?;
+                        let slice = text.get(start..end).ok_or_else(|| fmt_err("feature slice out of bounds"))?;
+                        let orig: Json = serde_json::from_str(slice).map_err(fmt_err)?;
+                        has_ids |= orig.get("id").is_some();
+                        let orig_has_box = orig.get("bbox").is_some();
+                        has_boxes |= orig_has_box;
+                        shapes.insert(orig.get("properties").map(Json::is_null));
+                        let mut rebuilt = build_feature(as_read, f, Some(&orig), false, orig_has_box, &mut total).map_err(fmt_err)?;
+                        keep_numbers(&mut rebuilt, &orig)?;
+                        if feature_diff.is_none()
+                            && let Some(at) = difference(&orig, &rebuilt)
+                        {
+                            feature_diff = Some(format!("features.[{i}].{at}"));
+                        }
+                    }
+                }
+                col.has_ids = has_ids;
+                col.feature_boxes = has_boxes;
+                col.mixed_prop_shapes = shapes.len() > 1;
+                // Check top-level keys in BTreeMap order (`bbox`, foreign < "features", `features`, foreign > "features").
+                // When feature count changed, `total` was never accumulated; skip the bbox error so
+                // `feature_diff` ("features, whose length changes") is reported cleanly.
+                let bbox_diff = match &col.bbox {
+                    Some(orig_bbox) if as_read.features.len() == col.ranges.len() => {
+                        let total =
+                            total.ok_or_else(|| fmt_err("its bbox can't be kept: no geometry is left to bound; export a copy instead"))?;
+                        let mut rebuilt_bbox = json!(total);
+                        keep_numbers(&mut rebuilt_bbox, orig_bbox)?;
+                        difference(orig_bbox, &rebuilt_bbox).map(|at| {
+                            if at == "the document" {
+                                "bbox".to_string()
+                            } else if at.starts_with("the document, ") {
+                                format!("bbox{}", at.trim_start_matches("the document"))
+                            } else {
+                                format!("bbox.{at}")
+                            }
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(d) = bbox_diff {
+                    if col.foreign_top.as_deref().is_some_and(|k| k < "bbox") {
+                        return Ok(col.foreign_top.as_deref().map(|k| k.chars().take(80).collect()));
+                    }
+                    return Ok(Some(d));
+                }
+                if let Some(k) = col.foreign_top.as_deref().filter(|k| *k < "features") {
+                    return Ok(Some(k.chars().take(80).collect()));
+                }
+                if let Some(d) = feature_diff {
+                    return Ok(Some(d));
+                }
+                if let Some(k) = col.foreign_top.as_deref() {
+                    return Ok(Some(k.chars().take(80).collect()));
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// Streams the edited layer directly to UTF-8 JSON bytes without holding an `edited: Json` tree,
+    /// preserving the exact sorted top-level key order (`bbox`, `crs`, `features`, `name`, `type`).
+    fn write_edited(&self, ds: &Dataset, text: &str) -> Result<(Vec<u8>, Vec<(usize, usize)>, Option<Json>)> {
+        match self {
+            Self::Single(doc) => {
+                crate::progress::check()?;
+                let edited = document(ds, doc)?;
+                let written = serde_json::to_vec(&InFieldOrder { doc: &edited, fields: &ds.fields }).map_err(fmt_err)?;
+                Ok((written, Vec::new(), None))
+            }
+            Self::Collection(col) => {
+                let rows_changed =
+                    ds.features.len() != col.ranges.len() || ds.features.rows().enumerate().any(|(i, f)| f.id() != i as u64 + 1);
+                if col.has_ids && rows_changed {
+                    return Err(fmt_err(
+                        "it has feature ids; publishing added, removed or reordered rows couldn't preserve their identities; export a copy instead",
+                    ));
+                }
+                if ds.fields.is_empty() && col.mixed_prop_shapes && rows_changed {
+                    return Err(fmt_err(
+                        "its features mix absent, null and empty properties; publishing added, removed or reordered rows couldn't keep each one's; export a copy instead",
+                    ));
+                }
+                let mut out = Vec::with_capacity(text.len().min(64 * 1024));
+                out.push(b'{');
+                let mut need_comma = false;
+                let top_bbox = match &col.bbox {
+                    Some(orig_bbox) => {
+                        let mut pre_total: Option<[f64; 4]> = None;
+                        for f in ds.features.rows() {
+                            crate::progress::check()?;
+                            if let Some(g) = f.geometry() {
+                                let e = g.extent();
+                                if !e.is_empty() {
+                                    grow(&mut pre_total, [e.min_x, e.min_y, e.max_x, e.max_y]);
+                                }
+                            }
+                        }
+                        let pre_total = pre_total
+                            .ok_or_else(|| fmt_err("its bbox can't be kept: no geometry is left to bound; export a copy instead"))?;
+                        let mut bbox = json!(pre_total);
+                        keep_numbers(&mut bbox, orig_bbox)?;
+                        out.extend_from_slice(br#""bbox":"#);
+                        serde_json::to_writer(&mut out, &bbox).map_err(fmt_err)?;
+                        need_comma = true;
+                        Some(bbox)
+                    }
+                    None => None,
+                };
+                if let Some(crs) = &col.crs {
+                    if need_comma {
+                        out.push(b',');
+                    }
+                    out.extend_from_slice(br#""crs":"#);
+                    serde_json::to_writer(&mut out, crs).map_err(fmt_err)?;
+                    need_comma = true;
+                }
+                if need_comma {
+                    out.push(b',');
+                }
+                out.extend_from_slice(br#""features":["#);
+                let mut total = None;
+                let mut written_ranges = Vec::with_capacity(ds.features.len());
+                crate::progress::begin(ds.features.len());
+                for (i, f) in ds.features.rows().enumerate() {
+                    crate::progress::step(1)?;
+                    if i > 0 {
+                        out.push(b',');
+                    }
+                    let orig = match col.ranges.get(i) {
+                        Some(&(start, end)) => {
+                            let slice = text.get(start..end).ok_or_else(|| fmt_err("feature slice out of bounds"))?;
+                            Some(serde_json::from_str::<Json>(slice).map_err(fmt_err)?)
+                        }
+                        None => None,
+                    };
+                    let mut feat = build_feature(ds, f, orig.as_ref(), rows_changed, col.feature_boxes, &mut total).map_err(fmt_err)?;
+                    if let Some(orig) = &orig {
+                        keep_numbers(&mut feat, orig)?;
+                    }
+                    let start = out.len();
+                    serde_json::to_writer(&mut out, &InFieldOrder { doc: &feat, fields: &ds.fields }).map_err(fmt_err)?;
+                    written_ranges.push((start, out.len()));
+                }
+                out.push(b']');
+                if let Some(name) = &col.name {
+                    out.extend_from_slice(br#","name":"#);
+                    serde_json::to_writer(&mut out, name).map_err(fmt_err)?;
+                }
+                out.extend_from_slice(br#","type":"FeatureCollection"}"#);
+                Ok((out, written_ranges, top_bbox))
+            }
+        }
+    }
+}
+
+/// Builds a single GeoJSON Feature object from one dataset row and its optional source template.
+fn build_feature(
+    ds: &Dataset,
+    f: crate::RowRef<'_>,
+    template: Option<&Json>,
+    rows_changed: bool,
+    feature_boxes: bool,
+    total: &mut Option<[f64; 4]>,
+) -> std::result::Result<Json, String> {
+    let mut properties = serde_json::Map::new();
+    if f.values().len() != ds.fields.len() {
+        return Err("a row doesn't have one value per field".into());
+    }
+    for (field, value) in ds.fields.iter().zip(f.values()) {
+        if value.is_non_finite() {
+            return Err(format!("field '{}' has a number JSON can't hold", field.name));
+        }
+        if properties.insert(field.name.clone(), value.to_json()).is_some() {
+            return Err(format!("field name '{}' occurs more than once", field.name));
+        }
+    }
+    let mut feature = json!({"type": "Feature", "properties": properties, "geometry": f.geometry().map(crate::io::geometry_to_geojson)});
+    if let Some(id) = template.and_then(|f| f.get("id")) {
+        feature["id"] = id.clone();
+    }
+    // Null and absent properties are distinct from an empty object in the source document.
+    if ds.fields.is_empty()
+        && let Some(template) = template
+        && let Some(object) = feature.as_object_mut()
+    {
+        match template.get("properties") {
+            Some(Json::Null) => {
+                object.insert("properties".into(), Json::Null);
+            }
+            None => {
+                object.remove("properties");
+            }
+            _ => {}
+        }
+    }
+    let mut own = None;
+    if let Some(geometry) = feature.get("geometry") {
+        extent(geometry, &mut own);
+    }
+    if let Some(own) = own {
+        grow(total, own);
+        // A row in its place keeps its own choice; after rows change, any box means boxes for all.
+        let boxed = match template {
+            Some(template) if !rows_changed => template.get("bbox").is_some(),
+            _ => feature_boxes,
+        };
+        if boxed {
+            feature["bbox"] = json!(own);
+        }
+    }
+    Ok(feature)
+}
+
+/// Proves that `read` (re-read from `output`) rebuilds each written feature identically, one
+/// feature at a time without constructing a whole `Json` tree.
+fn verify_written_collection(
+    read: &Dataset,
+    output: &str,
+    written_ranges: &[(usize, usize)],
+    written_top_bbox: Option<&Json>,
+) -> Result<bool> {
+    if read.features.len() != written_ranges.len() {
+        return Ok(false);
+    }
+    let mut total = None;
+    crate::progress::begin(read.features.len());
+    for (f, &(start, end)) in read.features.rows().zip(written_ranges) {
+        crate::progress::step(1)?;
+        let slice = output.get(start..end).ok_or_else(|| fmt_err("written feature slice out of bounds"))?;
+        let expected: Json = serde_json::from_str(slice).map_err(fmt_err)?;
+        let mut rebuilt = build_feature(read, f, Some(&expected), false, expected.get("bbox").is_some(), &mut total).map_err(fmt_err)?;
+        keep_numbers(&mut rebuilt, &expected)?;
+        if rebuilt != expected {
+            return Ok(false);
+        }
+    }
+    if let Some(expected_bbox) = written_top_bbox {
+        let Some(total) = total else { return Ok(false) };
+        let mut rebuilt_bbox = json!(total);
+        keep_numbers(&mut rebuilt_bbox, expected_bbox)?;
+        if rebuilt_bbox != *expected_bbox {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The order a reader before #4196 gave the file's fields in, as indices of `as_read`'s: each
@@ -224,29 +697,29 @@ impl serde::Serialize for PropertiesInFieldOrder<'_> {
 /// Builds only the members RustGIS understands. Comparing the original with its rebuild catches
 /// anything the reader lost. Keeps a collection's name and a feature's external id; ids require
 /// the original one-based row order, since the reader assigns layer ids independently.
-fn document(ds: &Dataset, original: &Json) -> std::result::Result<Json, String> {
-    let kind = original.get("type").and_then(Json::as_str).ok_or("its type is missing")?;
+fn document(ds: &Dataset, original: &Json) -> Result<Json> {
+    let kind = original.get("type").and_then(Json::as_str).ok_or_else(|| fmt_err("its type is missing"))?;
     let originals: Vec<&Json> = match kind {
-        "FeatureCollection" => original.get("features").and_then(Json::as_array).ok_or("its features aren't an array")?.iter().collect(),
+        "FeatureCollection" => {
+            original.get("features").and_then(Json::as_array).ok_or_else(|| fmt_err("its features aren't an array"))?.iter().collect()
+        }
         "Feature" => vec![original],
         _ => Vec::new(),
     };
     let has_ids = originals.iter().any(|f| f.get("id").is_some());
     let rows_changed = ds.features.len() != originals.len() || ds.features.rows().enumerate().any(|(i, f)| f.id() != i as u64 + 1);
     if has_ids && rows_changed {
-        return Err(
-            "it has feature ids; publishing added, removed or reordered rows couldn't preserve their identities; export a copy instead"
-                .into(),
-        );
+        return Err(fmt_err(
+            "it has feature ids; publishing added, removed or reordered rows couldn't preserve their identities; export a copy instead",
+        ));
     }
     // Without fields, each row keeps its original's absent, null or object `properties`, found by
     // position; a changed row set would move those onto other rows.
     let shapes: std::collections::HashSet<Option<bool>> = originals.iter().map(|f| f.get("properties").map(Json::is_null)).collect();
     if ds.fields.is_empty() && shapes.len() > 1 && rows_changed {
-        return Err(
-            "its features mix absent, null and empty properties; publishing added, removed or reordered rows couldn't keep each one's; export a copy instead"
-                .into(),
-        );
+        return Err(fmt_err(
+            "its features mix absent, null and empty properties; publishing added, removed or reordered rows couldn't keep each one's; export a copy instead",
+        ));
     }
     // A bbox describes the coordinates, so it is recomputed from what is written; a source box
     // that doesn't match its own coordinates fails the round trip and is refused.
@@ -255,17 +728,17 @@ fn document(ds: &Dataset, original: &Json) -> std::result::Result<Json, String> 
     crate::progress::begin(ds.features.len());
     let mut features = Vec::with_capacity(ds.features.len());
     for (i, f) in ds.features.rows().enumerate() {
-        crate::progress::step(1).map_err(|e| e.to_string())?;
+        crate::progress::step(1)?;
         let mut properties = serde_json::Map::new();
         if f.values().len() != ds.fields.len() {
-            return Err("a row doesn't have one value per field".into());
+            return Err(fmt_err("a row doesn't have one value per field"));
         }
         for (field, value) in ds.fields.iter().zip(f.values()) {
             if value.is_non_finite() {
-                return Err(format!("field '{}' has a number JSON can't hold", field.name));
+                return Err(fmt_err(format!("field '{}' has a number JSON can't hold", field.name)));
             }
             if properties.insert(field.name.clone(), value.to_json()).is_some() {
-                return Err(format!("field name '{}' occurs more than once", field.name));
+                return Err(fmt_err(format!("field name '{}' occurs more than once", field.name)));
             }
         }
         let mut feature =
@@ -312,17 +785,17 @@ fn document(ds: &Dataset, original: &Json) -> std::result::Result<Json, String> 
                 out["name"] = name.clone();
             }
             if original.get("bbox").is_some() {
-                let total = total.ok_or("its bbox can't be kept: no geometry is left to bound; export a copy instead")?;
+                let total = total.ok_or_else(|| fmt_err("its bbox can't be kept: no geometry is left to bound; export a copy instead"))?;
                 out["bbox"] = json!(total);
             }
             out
         }
-        "Feature" if features.len() == 1 => features.pop().ok_or("the feature is missing")?,
-        "Feature" => return Err("a single Feature can't hold added or removed rows; export a collection instead".into()),
+        "Feature" if features.len() == 1 => features.pop().ok_or_else(|| fmt_err("the feature is missing"))?,
+        "Feature" => return Err(fmt_err("a single Feature can't hold added or removed rows; export a collection instead")),
         _ if ds.fields.is_empty() && features.len() == 1 => {
-            features.first().and_then(|f| f.get("geometry")).cloned().ok_or("the geometry is missing")?
+            features.first().and_then(|f| f.get("geometry")).cloned().ok_or_else(|| fmt_err("the geometry is missing"))?
         }
-        _ => return Err("a bare geometry can't hold attributes or a different number of rows; export a collection instead".into()),
+        _ => return Err(fmt_err("a bare geometry can't hold attributes or a different number of rows; export a collection instead")),
     };
     // A legacy `crs` member says the system the coordinates are in, which they're written in.
     if let (Some(crs), Some(object)) = (original.get("crs"), out.as_object_mut())
@@ -367,8 +840,8 @@ fn grow(acc: &mut Option<[f64; 4]>, [w, s, e, n]: [f64; 4]) {
 /// coordinates are held as f64, but an untouched source `1` need not become `1.0`. Decimal text
 /// is compared as the decimal it says, without rounding through f64, in fixed-point or exponent
 /// form alike (`1e16` and `10000000000000000` match).
-fn keep_numbers(out: &mut Json, original: &Json) -> std::result::Result<(), String> {
-    crate::progress::check().map_err(|e| e.to_string())?;
+fn keep_numbers(out: &mut Json, original: &Json) -> Result<()> {
+    crate::progress::check()?;
     match (out, original) {
         (Json::Number(a), Json::Number(b)) => {
             if a == b {
@@ -452,8 +925,10 @@ fn differs(a: &Json, b: &Json) -> Option<(Vec<String>, Option<String>)> {
 /// decimal zeros and noncanonical exponent notation). Quotes and escapes are skipped, so numbers inside a
 /// text attribute are untouched. JSON validity is checked separately by the deserializer.
 fn canonical_numbers(text: &str) -> std::result::Result<(), String> {
+    use std::fmt::Write as _;
     let b = text.as_bytes();
     let (mut i, mut quoted, mut checked) = (0usize, false, 0usize);
+    let mut spelled = String::with_capacity(64);
     while let Some(&c) = b.get(i) {
         if i.saturating_sub(checked) >= 65536 {
             crate::progress::check().map_err(|e| e.to_string())?;
@@ -477,7 +952,8 @@ fn canonical_numbers(text: &str) -> std::result::Result<(), String> {
             }
             let raw = text.get(start..i).ok_or("a number's text isn't valid")?;
             let number: serde_json::Number = serde_json::from_str(raw).map_err(|e| e.to_string())?;
-            let spelled = number.to_string();
+            spelled.clear();
+            let _ = write!(&mut spelled, "{number}");
             if spelled != raw {
                 let clip = |t: &str| if t.len() > 40 { format!("{}…", t.chars().take(40).collect::<String>()) } else { t.to_string() };
                 return Err(format!("a number at byte {} ({}) would be spelled {} by a rewrite", start + 1, clip(raw), clip(&spelled)));
@@ -489,11 +965,14 @@ fn canonical_numbers(text: &str) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// Rejects duplicate decoded keys at every depth without allocating a second JSON tree. The
-/// caller first parses `text` as a Value with serde's depth limit, which bounds this traversal;
-/// recursively borrowed RawValues are already valid JSON. Containers check Cancel per member.
+/// Rejects duplicate decoded keys and deeply nested containers at every depth without allocating a
+/// JSON tree. Containers check Cancel per member and bound recursion to serde's 128-level limit.
 fn unique_keys(text: &str) -> std::result::Result<(), String> {
-    struct Keys;
+    unique_keys_depth(text, 0)
+}
+
+fn unique_keys_depth(text: &str, depth: usize) -> std::result::Result<(), String> {
+    struct Keys(usize);
     impl<'de> serde::de::Visitor<'de> for Keys {
         type Value = ();
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -508,7 +987,7 @@ fn unique_keys(text: &str) -> std::result::Result<(), String> {
                     return Err(serde::de::Error::custom(format!("duplicate key '{}'", key.chars().take(80).collect::<String>())));
                 }
                 let raw: &serde_json::value::RawValue = map.next_value()?;
-                unique_keys(raw.get()).map_err(serde::de::Error::custom)?;
+                unique_keys_depth(raw.get(), self.0 + 1).map_err(serde::de::Error::custom)?;
             }
             Ok(())
         }
@@ -516,15 +995,23 @@ fn unique_keys(text: &str) -> std::result::Result<(), String> {
         fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<(), A::Error> {
             while let Some(raw) = seq.next_element::<&serde_json::value::RawValue>()? {
                 crate::progress::check().map_err(serde::de::Error::custom)?;
-                unique_keys(raw.get()).map_err(serde::de::Error::custom)?;
+                unique_keys_depth(raw.get(), self.0 + 1).map_err(serde::de::Error::custom)?;
             }
             Ok(())
         }
     }
     if matches!(text.trim_start().as_bytes().first(), Some(b'{' | b'[')) {
-        serde::de::Deserializer::deserialize_any(&mut serde_json::Deserializer::from_str(text), Keys).map_err(|e| e.to_string())
+        // Match serde_json's whole-document nesting limit: up to 127 open containers from the
+        // document root (a scalar inside the 127th is accepted; opening the 128th is rejected).
+        if depth >= 127 {
+            return Err("recursion limit exceeded".into());
+        }
+        serde::de::Deserializer::deserialize_any(&mut serde_json::Deserializer::from_str(text), Keys(depth)).map_err(|e| e.to_string())
     } else {
-        Ok(())
+        // Still validate primitive JSON syntax at root or leaves.
+        let mut de = serde_json::Deserializer::from_str(text);
+        let _: serde::de::IgnoredAny = serde::Deserialize::deserialize(&mut de).map_err(|e| e.to_string())?;
+        de.end().map_err(|e| e.to_string())
     }
 }
 
@@ -896,5 +1383,12 @@ mod tests {
             let written: Json = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
             assert_eq!(written.get("type"), original.get("type"));
         }
+    }
+
+    #[test]
+    fn unique_keys_matches_serde_whole_document_nesting_limit() {
+        let nested = |depth: usize| format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+        assert!(unique_keys(&nested(127)).is_ok());
+        assert!(unique_keys(&nested(128)).is_err());
     }
 }

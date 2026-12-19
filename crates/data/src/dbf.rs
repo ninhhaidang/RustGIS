@@ -388,6 +388,31 @@ pub(crate) struct RawTable<'a> {
     pub deleted: usize,
 }
 
+/// Scans only the 1-byte deletion flag of each declared record without allocating a [`RawTable`].
+/// Returns `true` when the header is structurally valid and at least one declared record is marked
+/// deleted (`b'*'`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn has_deleted_records(dbf: &[u8]) -> bool {
+    let le16 = |at: usize| Some(usize::from(u16::from_le_bytes([*dbf.get(at)?, *dbf.get(at + 1)?])));
+    let Some(count) = dbf.get(4..8).and_then(|b| b.try_into().ok()).and_then(|b| usize::try_from(u32::from_le_bytes(b)).ok()) else {
+        return false;
+    };
+    let (Some(header_len), Some(record_len)) = (le16(8), le16(10)) else {
+        return false;
+    };
+    if record_len == 0 {
+        return false;
+    }
+    let Some(body) = dbf.get(header_len..) else {
+        return false;
+    };
+    let end = count.saturating_mul(record_len);
+    // A truncated body is scanned as far as it goes: a deleted record that starts inside the
+    // available bytes is still deleted even if its body is cut short.
+    let present = body.get(..end.min(body.len())).unwrap_or_default();
+    present.chunks(record_len).any(|record| record.first() == Some(&b'*'))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 /// Reads `dbf` as a [`RawTable`]: what a rewrite is compared with, byte for byte, where a
 /// decoded value would hide a difference (text with leading spaces, which a read trims; a code

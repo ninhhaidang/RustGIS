@@ -138,7 +138,7 @@ macro_rules! data_src {
 const SOURCES: &[(&str, (&str, &str), &[&str])] = &[
     ("Shapefile", data_src!("source/shp.rs"), &[]),
     ("Shapefile", data_src!("dbf.rs"), &[]),
-    ("Shapefile", data_src!("io.rs"), &["read_shapefile_parts_with_encoding", "shapefile_crs", "kept_unplaced_note", "nonfinite_note"]),
+    ("Shapefile", data_src!("io.rs"), &["read_shapefile_readers_with_encoding", "shapefile_crs", "kept_unplaced_note", "nonfinite_note"]),
     ("Shapefile", data_src!("lib.rs"), &["drop_zm"]),
     ("Shapefile", data_src!("source/mod.rs"), &["drop_zm", "unread_dates_note", "null_text_note", "not_utf8_note"]),
     ("Shapefile", data_src!("sidecar.rs"), &["duplicates_read_note"]),

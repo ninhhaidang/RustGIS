@@ -336,18 +336,17 @@ pub(super) fn dbf_header(names: &[String], specs: &[Spec], style: Option<&DbfSty
 }
 
 /// What the rows written lose in each field.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "the browser counts a file's losses apart from writing it"))]
 pub(super) struct RowLosses {
     pub(super) dbf: Vec<DbfLosses>,
     pub(super) text: Vec<FieldText>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl RowLosses {
     pub(super) fn new(fields: &[Field]) -> Self {
         Self { dbf: vec![DbfLosses::default(); fields.len()], text: vec![FieldText::default(); fields.len()] }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn add(&mut self, other: &Self) {
         for (to, from) in self.dbf.iter_mut().zip(&other.dbf) {
             to.text += from.text;

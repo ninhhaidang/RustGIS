@@ -26,7 +26,7 @@
 //! `.prj` and `.cpg` where the edits allow; sidecars RustGIS doesn't write (`.shp.xml`) are left.
 
 use crate::dbf::{Column, RawTable};
-use crate::io::{DbfStyle, ShapefileParts};
+use crate::io::DbfStyle;
 use crate::raster::Crs;
 use crate::sidecar::Sidecars;
 use crate::sync::{FileSync, Synced};
@@ -170,15 +170,18 @@ impl Original {
         Ok(Original { shp, shx, dbf, prj, cpg })
     }
 
-    /// Its parts as the reader takes them.
-    fn parts(&self) -> ShapefileParts {
-        ShapefileParts {
-            shp: self.shp.clone(),
-            shx: self.shx.clone(),
-            dbf: self.dbf.clone(),
-            prj: self.prj.as_ref().and_then(|p| String::from_utf8(p.clone()).ok()),
-            cpg: self.cpg.as_ref().map(|(_, b)| b.clone()),
-        }
+    /// Reads the original parts directly from borrowed slices without cloning `.shp`/`.shx`/`.dbf`.
+    fn read_as(&self, name: &str, crs: Option<Crs>, override_name: Option<&str>) -> Result<(Dataset, crate::ReadReport)> {
+        crate::io::read_shapefile_slices_with_encoding(
+            &self.shp,
+            self.shx.as_deref(),
+            &self.dbf,
+            self.prj_text(),
+            self.cpg.as_ref().map(|(_, b)| b.as_slice()),
+            name,
+            crs,
+            override_name,
+        )
     }
 
     fn prj_text(&self) -> Option<&str> {
@@ -239,7 +242,7 @@ pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published
     // A `.prj` a record from an older RustGIS couldn't speak for.
     let unverified_prj: Vec<String> =
         synced.files.unverified_among(&now).into_iter().filter(|n| n.to_ascii_lowercase().ends_with(".prj")).collect();
-    let original = Original::read(&files)?;
+    let mut original = Original::read(&files)?;
     let crs = ds.crs.filter(|c| *c != Crs::LonLat);
     let written_crs = crs.unwrap_or(Crs::LonLat);
     let mut notes = crate::loss::Notes::default();
@@ -255,25 +258,22 @@ pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published
             format!("{} of its records are marked deleted, and writing it again would remove them from the file", table.deleted),
         ));
     }
-    let mut encoding_notes = crate::loss::Notes::new();
     let ldid = original.dbf.get(29).copied().unwrap_or(0);
-    let style = DbfStyle {
-        encoding: match ds.dbf_encoding.as_deref() {
-            Some(label) => crate::dbf::DbfEncoding::parse(label)?,
-            None => crate::dbf::encoding(original.cpg.as_ref().map(|(_, b)| b.as_slice()), ldid, &mut encoding_notes),
-        },
-        ldid,
-        columns: table.columns.clone(),
+    let mut encoding_notes = crate::loss::Notes::new();
+    let encoding = match ds.dbf_encoding.as_deref() {
+        Some(label) => crate::dbf::DbfEncoding::parse(label)?,
+        None => crate::dbf::encoding(original.cpg.as_ref().map(|(_, b)| b.as_slice()), ldid, &mut encoding_notes),
     };
     // A code page RustGIS can't write (one it reads as UTF-8 for want of a decoder): edited text
     // would be written in UTF-8 under the file's language driver.
     if let Some(note) = encoding_notes.first() {
         return Err(refused(path, format!("{}, so its text can't be written in its own code page", note.as_str())));
     }
+    let style = DbfStyle { encoding, ldid, columns: table.columns.clone() };
 
     // 1. It reads as the layer was read: in the layer's system, and in the file's own
     // coordinates (the system taken for longitude/latitude, which converts nothing).
-    let (as_read, _) = crate::io::read_shapefile_parts_with_encoding(original.parts(), &name, ds.crs, ds.dbf_encoding.as_deref())?;
+    let (as_read, _) = original.read_as(&name, ds.crs, ds.dbf_encoding.as_deref())?;
     let reads_as_recorded = synced.digest_of(&as_read)? == synced.digest();
     if !reads_as_recorded || !unverified_prj.is_empty() {
         // The reader preserves native coordinates even with an override. Interpret the same
@@ -296,42 +296,54 @@ pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published
         }
     }
     let raw = match crs {
-        Some(_) => {
-            Some(crate::io::read_shapefile_parts_with_encoding(original.parts(), &name, Some(Crs::LonLat), ds.dbf_encoding.as_deref())?.0)
-        }
+        Some(_) => Some(original.read_as(&name, Some(Crs::LonLat), ds.dbf_encoding.as_deref())?.0),
         None => None,
     };
-    let as_held = raw.as_ref().map(|raw| (&as_read, raw));
+    fn part_slice<'a>(parts: &'a [(&str, Vec<u8>)], ext: &str) -> &'a [u8] {
+        parts.iter().find(|(e, _)| *e == ext).map(|(_, b)| b.as_slice()).unwrap_or(&[])
+    }
 
     // 2. The file as read, written again, is the file.
-    crate::progress::begin(as_read.features.len());
-    let file_read = in_file(&as_read, crs, as_held)?;
-    let (mut again, _, _) = crate::io::shapefile_parts_styled(&file_read, written_crs, Some(&style))?;
-    retain_source_numbers(&mut again, &table, raw.as_ref().unwrap_or(&as_read), &file_read)?;
-    drop(file_read);
-    let part = |parts: &[(&str, Vec<u8>)], ext: &str| parts.iter().find(|(e, _)| *e == ext).map(|(_, b)| b.clone()).unwrap_or_default();
-    if let Some(why) = same_shapes(&original.shp, &part(&again, "shp"), 0.0) {
-        return Err(refused(path, format!("written again, its shapes wouldn't be the same: {why}")));
+    {
+        let as_held = raw.as_ref().map(|raw| (&as_read, raw));
+        crate::progress::begin(as_read.features.len());
+        let file_read = in_file(&as_read, crs, as_held)?;
+        let (mut again, _, _) = crate::io::shapefile_parts_styled(&file_read, written_crs, Some(&style))?;
+        retain_source_numbers(&mut again, &table, raw.as_ref().unwrap_or(&as_read), &file_read)?;
+        drop(file_read);
+        if let Some(why) = same_shapes(&original.shp, part_slice(&again, "shp"), 0.0) {
+            return Err(refused(path, format!("written again, its shapes wouldn't be the same: {why}")));
+        }
+        if let Some(why) = same_table(&table, part_slice(&again, "dbf")) {
+            return Err(refused(path, format!("written again, its table wouldn't be the same: {why}")));
+        }
     }
-    if let Some(why) = same_table(&table, &part(&again, "dbf")) {
-        return Err(refused(path, format!("written again, its table wouldn't be the same: {why}")));
-    }
+    // `.shp` and `.shx` are no longer needed once step 2 proves the original shapes round-trip.
+    original.shp = Vec::new();
+    original.shx = None;
 
     // 3. The layer, written, reads back as the layer.
     if let Some(note) = crate::io::shapefile_names_note(&ds.fields, &name) {
         return Err(refused(path, note.text));
     }
-    crate::progress::begin(ds.features.len());
-    let file_layer = in_file(ds, crs, as_held)?;
-    let (mut parts, left_out, widened) = crate::io::shapefile_parts_styled(&file_layer, written_crs, Some(&style))?;
-    if left_out > 0 {
-        return Err(refused(
-            path,
-            format!("{left_out} of the layer's features have no shape a Shapefile of its kind holds (none, or one of another kind)"),
-        ));
-    }
-    retain_source_numbers(&mut parts, &table, raw.as_ref().unwrap_or(&as_read), &file_layer)?;
-    drop(file_layer);
+    let (mut parts, widened) = {
+        let as_held = raw.as_ref().map(|raw| (&as_read, raw));
+        crate::progress::begin(ds.features.len());
+        let file_layer = in_file(ds, crs, as_held)?;
+        let (mut parts, left_out, widened) = crate::io::shapefile_parts_styled(&file_layer, written_crs, Some(&style))?;
+        if left_out > 0 {
+            return Err(refused(
+                path,
+                format!("{left_out} of the layer's features have no shape a Shapefile of its kind holds (none, or one of another kind)"),
+            ));
+        }
+        retain_source_numbers(&mut parts, &table, raw.as_ref().unwrap_or(&as_read), &file_layer)?;
+        (parts, widened)
+    };
+    // Release the original `.dbf` and read datasets before allocating the read-back dataset.
+    original.dbf = Vec::new();
+    drop(raw);
+    drop(as_read);
     // The `.cpg` as the file had it, unless the layer was read with an encoding given for it: the
     // `.dbf` is written in that one, so the `.cpg` names it (one is added if the file had none),
     // and the file reads back as it was written without the encoding given again.
@@ -344,14 +356,16 @@ pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published
         }
         _ => original.cpg.clone(),
     };
-    let back = ShapefileParts {
-        shp: part(&parts, "shp"),
-        shx: Some(part(&parts, "shx")),
-        dbf: part(&parts, "dbf"),
-        prj: None,
-        cpg: cpg.as_ref().map(|(_, b)| b.clone()),
-    };
-    let (read_back, _) = crate::io::read_shapefile_parts_with_encoding(back, &name, crs, ds.dbf_encoding.as_deref())?;
+    let (read_back, _) = crate::io::read_shapefile_slices_with_encoding(
+        part_slice(&parts, "shp"),
+        Some(part_slice(&parts, "shx")),
+        part_slice(&parts, "dbf"),
+        None,
+        cpg.as_ref().map(|(_, b)| b.as_slice()),
+        &name,
+        crs,
+        ds.dbf_encoding.as_deref(),
+    )?;
     // Compared as they are when the layer holds its coordinates in the system the file is read
     // back in (its own): written unconverted, they read back exactly. Otherwise both in
     // longitude/latitude, so compared alike whatever systems the two hold them in.
@@ -379,7 +393,7 @@ pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published
     // The file's columns no field of the layer has now (deleted or renamed): left out, and said.
     let kept_names = crate::io::shapefile_column_names(&ds.fields);
     let gone: Vec<String> =
-        table.columns.iter().filter(|c| !kept_names.iter().any(|n| n.as_bytes() == c.name.as_slice())).map(column).collect();
+        style.columns.iter().filter(|c| !kept_names.iter().any(|n| n.as_bytes() == c.name.as_slice())).map(column).collect();
     if !gone.is_empty() {
         let shown: Vec<&str> = gone.iter().take(5).map(String::as_str).collect();
         let more = if gone.len() > 5 { format!(" and {} more", gone.len() - 5) } else { String::new() };
@@ -566,26 +580,63 @@ fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<(&Dataset, &Da
         _ => (Vec::new(), Vec::new()),
     };
     // File reads number rows anew; persistent layer ids can have gaps after a deletion.
-    // Exact geometry keys retain correspondence without trusting those regenerated ids.
-    let key = |f: crate::RowRef<'_>| serde_json::to_vec(&f.geometry()).map_err(|e| DataError::Format(e.to_string()));
-    let mut at: std::collections::HashMap<Vec<u8>, (usize, bool)> = std::collections::HashMap::new();
+    // Hash-keyed buckets with exact geometry verification retain correspondence without storing a
+    // full serialized copy of every geometry. The single-entry variant stays inline so distinct
+    // geometries need no per-row heap allocation.
+    enum RowBucket {
+        One {
+            first: usize,
+            ambiguous: bool,
+        },
+        #[expect(clippy::box_collection, reason = "keeps RowBucket at 16 bytes so non-colliding entries stay inline")]
+        Many(Box<Vec<(usize, bool)>>),
+    }
+    let mut at: std::collections::HashMap<u64, RowBucket> = std::collections::HashMap::with_capacity(read.len());
     for (i, f) in read.iter().enumerate() {
         crate::progress::check()?;
-        at.entry(key(*f)?)
-            .and_modify(|(first, ambiguous)| {
-                *ambiguous |= raw.get(*first).zip(raw.get(i)).is_some_and(|(a, b)| a.geometry() != b.geometry())
-            })
-            .or_insert((i, false));
+        let hash = number_geometry_key(f.geometry())?;
+        match at.entry(hash) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(RowBucket::One { first: i, ambiguous: false });
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => match slot.get_mut() {
+                RowBucket::One { first, ambiguous } => {
+                    if read.get(*first).is_some_and(|r| r.geometry() == f.geometry()) {
+                        *ambiguous |= raw.get(*first).zip(raw.get(i)).is_some_and(|(a, b)| a.geometry() != b.geometry());
+                    } else {
+                        let existing = (*first, *ambiguous);
+                        *slot.get_mut() = RowBucket::Many(Box::new(vec![existing, (i, false)]));
+                    }
+                }
+                RowBucket::Many(bucket) => {
+                    if let Some((first, ambiguous)) =
+                        bucket.iter_mut().find(|(first, _)| read.get(*first).is_some_and(|r| r.geometry() == f.geometry()))
+                    {
+                        *ambiguous |= raw.get(*first).zip(raw.get(i)).is_some_and(|(a, b)| a.geometry() != b.geometry());
+                    } else {
+                        bucket.push((i, false));
+                    }
+                }
+            },
+        }
     }
     let mut rows = Vec::with_capacity(ds.features.len());
     for f in ds.features.rows() {
         // A shape taken as the file holds it is quick, but a layer of many is not.
         crate::progress::check()?;
-        let matched = at.get(&key(f)?);
-        if matched.is_some_and(|(_, ambiguous)| *ambiguous) {
+        let hash = number_geometry_key(f.geometry())?;
+        let matched = at.get(&hash).and_then(|bucket| match bucket {
+            RowBucket::One { first, ambiguous } => {
+                read.get(*first).is_some_and(|r| r.geometry() == f.geometry()).then_some((*first, *ambiguous))
+            }
+            RowBucket::Many(items) => {
+                items.iter().copied().find(|(first, _)| read.get(*first).is_some_and(|r| r.geometry() == f.geometry()))
+            }
+        });
+        if matched.is_some_and(|(_, ambiguous)| ambiguous) {
             return Err(DataError::Format("several source shapes read as the same geometry but have different native coordinates; their correspondence is ambiguous, so nothing was written".into()));
         }
-        let held = matched.and_then(|&(i, _)| raw.get(i));
+        let held = matched.and_then(|(i, _)| raw.get(i));
         let mut row = f.to_feature();
         match held {
             Some(h) => row.geometry = h.geometry().cloned(),

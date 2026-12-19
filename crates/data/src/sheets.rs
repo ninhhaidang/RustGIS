@@ -496,10 +496,12 @@ fn check_compound(bytes: &[u8]) -> Result<()> {
                         crate::io::BYTES_FLOOR >> 20
                     )));
                 }
-                // Read only the chosen stream. In the mini stream a 64-byte sector is a slice
-                // of the root's sector chain, which may itself be fragmented.
-                let workbook: Vec<u8> = if *len < 4096 {
-                    ids.iter()
+                // Read only the chosen stream. Small streams (< 4096 bytes) sit in the mini stream
+                // (at most 4 KiB copied); larger Workbook streams (up to 256 MiB) are checked in
+                // place through a sector-chain view without copying the whole stream.
+                let checked = if *len < 4096 {
+                    let workbook: Vec<u8> = ids
+                        .iter()
                         .flat_map(|id| {
                             let from = (*id as usize).saturating_mul(64);
                             root_sectors.get(from / size).map_or(&[][..], |root| {
@@ -510,12 +512,13 @@ fn check_compound(bytes: &[u8]) -> Result<()> {
                         })
                         .copied()
                         .take(*len)
-                        .collect()
+                        .collect();
+                    biff::check_stream(&biff::Stream::Slice(&workbook), MAX_CELLS)
                 } else {
-                    ids.iter().flat_map(|id| sector(*id)).copied().take(*len).collect()
+                    let stream = biff::Stream::from_sectors(body, &ids, size, *len);
+                    biff::check_stream(&stream, MAX_CELLS)
                 };
-                biff::check(&workbook, MAX_CELLS)
-                    .map_err(|e| DataError::Format(format!("spreadsheet: the .xls file cannot be read safely ({e})")))?;
+                checked.map_err(|e| DataError::Format(format!("spreadsheet: the .xls file cannot be read safely ({e})")))?;
             }
         }
     }

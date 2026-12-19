@@ -908,8 +908,7 @@ pub fn write_bytes_noted_within(
         check_projected(&ext, crs)?;
     }
     if crs == ds.coord_crs() {
-        let (bytes, left_out) = projected_bytes_within(ds, &ext, crs, limit)?;
-        let notes = shapefile_export_values_notes(ds, &ext, name, crate::progress::check)?;
+        let (bytes, left_out, notes) = projected_bytes_within(ds, &ext, crs, limit, Some(name))?;
         return Ok((bytes, left_out, notes, ds.lonlat_extent()));
     }
     // A local engineering drawing is written only in its own metres (#1971).
@@ -928,11 +927,8 @@ pub fn write_bytes_noted_within(
         copy_fits(ds, crs, limit)?;
     }
     let (projected, unplaced, placed) = project_leaving_out_placed(ds, crs)?;
-    let (bytes, left_out) = projected_bytes_within(&projected, &ext, crs, limit)?;
-    let notes = unplaced_export_note(name, &ds.name, unplaced, crs)
-        .into_iter()
-        .chain(shapefile_export_values_notes(&projected, &ext, name, crate::progress::check)?)
-        .collect();
+    let (bytes, left_out, dbf_notes) = projected_bytes_within(&projected, &ext, crs, limit, Some(name))?;
+    let notes = unplaced_export_note(name, &ds.name, unplaced, crs).into_iter().chain(dbf_notes).collect();
     Ok((bytes, left_out, notes, lonlat_extent_placed(ds, crs, placed)))
 }
 
@@ -947,20 +943,37 @@ fn lonlat_extent_placed(ds: &Dataset, crs: Crs, placed: Option<rustgis_geom::Ext
 
 /// [`write_bytes_in`] for a dataset already in `crs`'s coordinates.
 fn projected_bytes(ds: &Dataset, ext: &str, crs: Crs) -> Result<(Vec<u8>, usize)> {
-    projected_bytes_within(ds, ext, crs, &Limit::none())
+    projected_bytes_within(ds, ext, crs, &Limit::none(), None).map(|(bytes, left_out, _)| (bytes, left_out))
 }
 
-/// [`projected_bytes`] within `limit` ([`write_bytes_noted_within`]).
-fn projected_bytes_within(ds: &Dataset, ext: &str, crs: Crs, limit: &Limit) -> Result<(Vec<u8>, usize)> {
+/// [`projected_bytes`] within `limit` ([`write_bytes_noted_within`]); when `loss_target` is
+/// given, dBase value losses for zipped Shapefiles are counted inside the writer loop without a
+/// second full pass.
+fn projected_bytes_within(
+    ds: &Dataset,
+    ext: &str,
+    crs: Crs,
+    limit: &Limit,
+    loss_target: Option<&str>,
+) -> Result<(Vec<u8>, usize, Vec<crate::loss::Note>)> {
     match write_spec(ext).map(|write| write.bytes) {
-        Some(ByteWriter::Text(writer)) => walked_bytes_within(ds, writer, crs, Walk::held(ds), &Cell::default(), limit),
+        Some(ByteWriter::Text(writer)) => {
+            walked_bytes_within(ds, writer, crs, Walk::held(ds), &Cell::default(), limit).map(|(b, l)| (b, l, Vec::new()))
+        }
         writer => {
             crate::progress::begin(ds.features.len());
+            // `export_loss_kind(ext) == Losses::Dbf` is paired exclusively with `ZIPPED_SHAPEFILE`
+            // (`.zip`); if another DBF-backed format is added to `Losses::Dbf`, pair its writer here.
+            if export_loss_kind(ext) == Losses::Dbf
+                && let Some(target) = loss_target
+            {
+                return limit.whole(vector_write::zipped_shapefile_noted(ds, crs, limit, target));
+            }
             let made = match writer {
                 Some(ByteWriter::Binary(write)) => write(ds, crs, limit),
                 _ => Err(DataError::Unsupported(ext.to_string())),
             };
-            limit.whole(made)
+            limit.whole(made).map(|(b, l)| (b, l, Vec::new()))
         }
     }
 }
@@ -1344,14 +1357,8 @@ fn write_path_as(
     };
     let target = path.to_string_lossy();
     let notes = || {
-        let mut notes: Vec<_> = unplaced_export_note(&target, &ds.name, unplaced, crs).into_iter().collect();
-        // A desktop `.shp` export counts its dBase value losses as it writes the rows.
-        let counted_in_writer = !cfg!(target_arch = "wasm32") && ext == "shp";
-        if leaving_out && !counted_in_writer {
-            // The file is in place: Cancel can't take it back, nor its notices.
-            notes.extend(shapefile_export_values_notes(ds, &ext, &target, || Ok(())).unwrap_or_default());
-        }
-        notes
+        // Both `.shp` (desktop and wasm) and `.zip` count dBase value losses inside their writer loops.
+        unplaced_export_note(&target, &ds.name, unplaced, crs).into_iter().collect::<Vec<_>>()
     };
     let writer = write_spec(&ext).map_or(PathWriter::Atomic, |write| write.path);
     // A text file goes to its staged file as it is made (CSV, GeoJSON, KML, GPX), never held
@@ -1372,14 +1379,15 @@ fn write_path_as(
             PathWritten { left_out, table: None, notes: Vec::new(), declaration_changes: DeclarationChanges::Unchanged }
         }
         _ => {
-            let (bytes, left_out) = projected_bytes(ds, &ext, crs)?;
+            let loss_target = leaving_out.then_some(target.as_ref());
+            let (bytes, left_out, value_notes) = projected_bytes_within(ds, &ext, crs, &Limit::none(), loss_target)?;
             let declaration_changes = if compare && matches!(writer, PathWriter::Archive) && path.try_exists().unwrap_or(true) {
                 DeclarationChanges::Unavailable
             } else {
                 DeclarationChanges::Unchanged
             };
             write_atomic(path, &bytes)?;
-            PathWritten { left_out, table: None, notes: Vec::new(), declaration_changes }
+            PathWritten { left_out, table: None, notes: value_notes, declaration_changes }
         }
     };
     written.notes.splice(..0, notes());
@@ -7983,9 +7991,62 @@ fn retained_cost(ds: &Dataset) -> usize {
     })
 }
 
+/// Views a borrowed byte slice with an owned patched prefix (e.g. a `.shp` or `.dbf` header)
+/// without copying the rest of the file.
+#[cfg(not(target_arch = "wasm32"))]
+struct PatchedSlice<'a> {
+    prefix: Vec<u8>,
+    tail: &'a [u8],
+    pos: usize,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> PatchedSlice<'a> {
+    fn new(prefix: Vec<u8>, tail: &'a [u8]) -> Self {
+        Self { prefix, tail, pos: 0 }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::io::Read for PatchedSlice<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let src = if let Some(rest) = self.prefix.get(self.pos..)
+            && !rest.is_empty()
+        {
+            rest
+        } else {
+            let tail_pos = self.pos.saturating_sub(self.prefix.len());
+            self.tail.get(tail_pos..).unwrap_or(&[])
+        };
+        let n = src.len().min(buf.len());
+        if let (Some(dst), Some(slice)) = (buf.get_mut(..n), src.get(..n)) {
+            dst.copy_from_slice(slice);
+        }
+        self.pos = self.pos.saturating_add(n);
+        Ok(n)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::io::Seek for PatchedSlice<'_> {
+    fn seek(&mut self, from: std::io::SeekFrom) -> std::io::Result<u64> {
+        let len = self.prefix.len().saturating_add(self.tail.len());
+        let target: i128 = match from {
+            std::io::SeekFrom::Start(n) => i128::from(n),
+            std::io::SeekFrom::Current(d) => i128::try_from(self.pos).unwrap_or(i128::MAX) + i128::from(d),
+            std::io::SeekFrom::End(d) => i128::try_from(len).unwrap_or(i128::MAX) + i128::from(d),
+        };
+        if target < 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid seek to a negative position"));
+        }
+        self.pos = usize::try_from(target).unwrap_or(usize::MAX);
+        Ok(u64::try_from(target).unwrap_or(u64::MAX))
+    }
+}
+
 /// The same schema, decoder and numeric declarations for loose tables and Shapefile attributes.
-struct DbfRead {
-    reader: shapefile::dbase::Reader<std::io::Cursor<Vec<u8>>>,
+struct DbfRead<R: std::io::Read + std::io::Seek = std::io::Cursor<Vec<u8>>> {
+    reader: shapefile::dbase::Reader<R>,
     fields: Vec<Field>,
     decimals: Vec<u8>,
     report: ReadReport,
@@ -7997,6 +8058,53 @@ struct DbfRead {
     deleted: Vec<usize>,
     /// The name of that encoding ([`crate::dbf::DbfEncoding::name`]), for the notice.
     encoding: &'static str,
+}
+
+/// Opens dBASE attributes from a borrowed slice without copying the record body when no record is
+/// marked deleted (the case for Shapefile publish).
+#[cfg(not(target_arch = "wasm32"))]
+fn dbf_reader_slice<'a>(bytes: &'a [u8], cpg: Option<&[u8]>, name: &str, override_name: Option<&str>) -> Result<DbfRead<PatchedSlice<'a>>> {
+    let mut declared = crate::loss::Notes::new();
+    let encoding = match override_name {
+        Some(label) => crate::dbf::DbfEncoding::parse(label)?,
+        None => crate::dbf::encoding(cpg, bytes.get(29).copied().unwrap_or(0), &mut declared),
+    };
+    let mut encoding_notes = declared;
+    let (names, not_utf8) = crate::dbf::not_utf8(bytes, &encoding);
+    encoding_notes.extend(crate::dbf::not_utf8_names_note(&names, encoding.name()));
+    let header_len =
+        usize::from(u16::from_le_bytes([bytes.get(8).copied().unwrap_or(0), bytes.get(9).copied().unwrap_or(0)])).min(bytes.len());
+    let mut prefix = bytes.get(..header_len).unwrap_or(bytes).to_vec();
+    let tail = bytes.get(header_len..).unwrap_or(&[]);
+    crate::dbf::readable_header_date(&mut prefix);
+    let date_columns = crate::dbf::dates_as_text(&mut prefix);
+    crate::dbf::floats_as_numeric(&mut prefix);
+    let decimals = crate::dbf::field_decimals(&prefix);
+    let dbf = shapefile::dbase::ReaderBuilder::new()
+        .with_encoding(encoding.decoder())
+        .with_options(shapefile::dbase::ReadingOptions::default().character_trim(shapefile::dbase::TrimOption::End))
+        .build(PatchedSlice::new(prefix, tail))
+        .map_err(|e| DataError::Format(format!("{name}: the .dbf: {e}")))?;
+    let order: Vec<(String, FieldType)> = dbf
+        .fields()
+        .iter()
+        .filter(|f| f.name() != "DeletionFlag")
+        .enumerate()
+        .map(|(k, f)| {
+            use shapefile::dbase::FieldType as D;
+            let ty = match f.field_type() {
+                _ if date_columns.contains(&k) => FieldType::Date,
+                D::Numeric | D::Float | D::Double | D::Currency => FieldType::Double,
+                D::Integer => FieldType::Integer,
+                D::Logical => FieldType::Boolean,
+                _ => FieldType::Text,
+            };
+            (f.name().to_string(), ty)
+        })
+        .collect();
+    let fields = order.into_iter().map(|(n, t)| Field::new(n, t)).collect();
+    let report = ReadReport { messages: encoding_notes.prefixed(name), ..Default::default() };
+    Ok(DbfRead { reader: dbf, fields, decimals, report, not_utf8, deleted: Vec::new(), encoding: encoding.name() })
 }
 
 /// Opens dBASE attributes with the Shapefile reader's code-page and date/number handling.
@@ -8349,6 +8457,38 @@ fn shapefile_header_geometry_type(shape_type: shapefile::ShapeType) -> GeometryT
     }
 }
 
+/// Decodes attributes and shapes from borrowed slices without cloning the `.shp`, `.shx` or
+/// `.dbf` bodies. Callers guarantee the `.dbf` has no deleted records (as Publish verifies).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_shapefile_slices_with_encoding(
+    shp: &[u8],
+    shx: Option<&[u8]>,
+    dbf: &[u8],
+    prj: Option<&str>,
+    cpg: Option<&[u8]>,
+    name: &str,
+    crs: Option<Crs>,
+    override_name: Option<&str>,
+) -> Result<(Dataset, ReadReport)> {
+    use std::io::Cursor;
+    let fmt = |e: shapefile::Error| DataError::Format(format!("Shapefile: {e}"));
+    if crate::dbf::has_deleted_records(dbf) {
+        return Err(DataError::Format(format!("{name}: .dbf contains deleted records")));
+    }
+    let dbf_read = dbf_reader_slice(dbf, cpg, name, override_name)?;
+    let orig_header: Option<[u8; 100]> = shp.get(..100).and_then(|h| h.try_into().ok());
+    let actual_shp_len = shp.len();
+    let mut header = shp.get(..100.min(shp.len())).unwrap_or(shp).to_vec();
+    let stale_header = patch_shp_header_length(&mut header, actual_shp_len);
+    let shp_reader = PatchedSlice::new(header, shp.get(100.min(shp.len())..).unwrap_or(&[]));
+    let shapes = match shx {
+        Some(shx) => shapefile::ShapeReader::with_shx(shp_reader, Cursor::new(shx)),
+        None => shapefile::ShapeReader::new(shp_reader),
+    }
+    .map_err(fmt)?;
+    read_shapefile_readers_with_encoding(dbf_read, shapes, stale_header, orig_header, actual_shp_len, prj, name, crs, override_name)
+}
+
 /// Decodes attributes and shapes together, tracking geometry lost during CRS conversion so
 /// a later projection definition cannot silently repair an incomplete layer.
 pub(crate) fn read_shapefile_parts_with_encoding(
@@ -8357,8 +8497,50 @@ pub(crate) fn read_shapefile_parts_with_encoding(
     crs: Option<Crs>,
     override_name: Option<&str>,
 ) -> Result<(Dataset, ReadReport)> {
-    use shapefile::Shape;
     use std::io::Cursor;
+    let fmt = |e: shapefile::Error| DataError::Format(format!("Shapefile: {e}"));
+    let dbf_read = dbf_reader(parts.dbf, parts.cpg.as_deref(), name, override_name, usize::MAX, || {
+        DataError::Format(format!("{name}: the Shapefile's deleted records are too large"))
+    })?;
+    let mut shp_bytes = parts.shp;
+    let orig_header: Option<[u8; 100]> = shp_bytes.get(..100).and_then(|h| h.try_into().ok());
+    let actual_shp_len = shp_bytes.len();
+    let stale_header = patch_shp_header_length(&mut shp_bytes, actual_shp_len);
+    let shapes = match parts.shx {
+        Some(shx) => shapefile::ShapeReader::with_shx(Cursor::new(shp_bytes), Cursor::new(shx)),
+        None => shapefile::ShapeReader::new(Cursor::new(shp_bytes)),
+    }
+    .map_err(fmt)?;
+    read_shapefile_readers_with_encoding(
+        dbf_read,
+        shapes,
+        stale_header,
+        orig_header,
+        actual_shp_len,
+        parts.prj.as_deref(),
+        name,
+        crs,
+        override_name,
+    )
+}
+
+#[expect(clippy::too_many_arguments, reason = "internal reader takes opened .shp/.dbf readers plus shapefile metadata")]
+fn read_shapefile_readers_with_encoding<RS, RD>(
+    dbf_read: DbfRead<RD>,
+    mut shapes: shapefile::ShapeReader<RS>,
+    stale_header: bool,
+    orig_header: Option<[u8; 100]>,
+    actual_shp_len: usize,
+    prj: Option<&str>,
+    name: &str,
+    crs: Option<Crs>,
+    override_name: Option<&str>,
+) -> Result<(Dataset, ReadReport)>
+where
+    RS: std::io::Read + std::io::Seek,
+    RD: std::io::Read + std::io::Seek,
+{
+    use shapefile::Shape;
     enum ShpShapes<'a, R: std::io::Read + std::io::Seek> {
         /// Indexed by `.shx`: reads each shape at its `.shx` offset so neither a stale `.shp`
         /// header length nor out-of-order `.shx` offsets stop iteration early.
@@ -8381,20 +8563,7 @@ pub(crate) fn read_shapefile_parts_with_encoding(
             }
         }
     }
-    let fmt = |e: shapefile::Error| DataError::Format(format!("Shapefile: {e}"));
-    let DbfRead { reader: mut dbf, fields, decimals, mut report, not_utf8, deleted, encoding } =
-        dbf_reader(parts.dbf, parts.cpg.as_deref(), name, override_name, usize::MAX, || {
-            DataError::Format(format!("{name}: the Shapefile's deleted records are too large"))
-        })?;
-    let mut shp_bytes = parts.shp;
-    let orig_header: Option<[u8; 100]> = shp_bytes.get(..100).and_then(|h| h.try_into().ok());
-    let actual_shp_len = shp_bytes.len();
-    let stale_header = patch_shp_header_length(&mut shp_bytes, actual_shp_len);
-    let mut shapes = match parts.shx {
-        Some(shx) => shapefile::ShapeReader::with_shx(Cursor::new(shp_bytes), Cursor::new(shx)),
-        None => shapefile::ShapeReader::new(Cursor::new(shp_bytes)),
-    }
-    .map_err(fmt)?;
+    let DbfRead { reader: mut dbf, fields, decimals, mut report, not_utf8, deleted, encoding } = dbf_read;
     let indexed_count = shapes.shape_count().ok();
     let indexed = indexed_count.is_some();
     if stale_header
@@ -8408,13 +8577,13 @@ pub(crate) fn read_shapefile_parts_with_encoding(
     ds.dbf_encoding = override_name.map(str::to_owned);
     // A system given or in a `.prj` (even one that can't be used, said on its own) isn't one
     // RustGIS assumed.
-    let declared = crs.is_some() || parts.prj.is_some();
+    let declared = crs.is_some() || prj.is_some();
     let to_lonlat = match crs {
         Some(c) => {
             ds.crs = Some(c);
             Some(c.transformer().map_err(DataError::Format)?)
         }
-        None => shapefile_crs(parts.prj.as_deref(), &mut report)?.map(|(crs, t)| {
+        None => shapefile_crs(prj, &mut report)?.map(|(crs, t)| {
             ds.crs = Some(crs);
             t
         }),
@@ -9114,11 +9283,6 @@ struct DbfLosses {
     text: usize,
     empty: usize,
     rounded: usize,
-}
-
-/// Shapefile value losses are counted on the dataset the writer sees after any reprojection.
-fn shapefile_export_values_notes(ds: &Dataset, ext: &str, target: &str, check: fn() -> Result<()>) -> Result<Vec<crate::loss::Note>> {
-    if export_loss_kind(ext) == Losses::Dbf { shapefile_values_notes_checked(ds, target, check) } else { Ok(Vec::new()) }
 }
 
 /// Counts text cut to 254 bytes, non-null values left empty, and numbers rounded to the field's
@@ -10429,12 +10593,13 @@ fn kept_column(ds: &Dataset, k: usize, name: &str, style: &DbfStyle, new: Spec) 
     let ty = was.ty.to_ascii_uppercase();
     let kept = Spec { ty, len: was.len, decimals: was.decimals };
     let encoding = style.encoding.decoder();
-    // Bytes of a value's text in the file's code page.
+    // Bytes of a value's text in the file's code page, borrowing Text directly without copying.
     let encoded_len = |v: ValueRef<'_>| {
         use shapefile::dbase::encoding::Encoding;
-        let text = v.to_string();
+        let text = v.shown_text();
         encoding.encode(&text).map_or(text.len(), |b| b.len())
     };
+    let mut longest_text = None;
     let fits = match (field.ty, ty) {
         (FieldType::Integer, b'N' | b'F') if was.decimals > 0 => false,
         (FieldType::Integer | FieldType::Double, b'N' | b'F') => values().all(|v| {
@@ -10446,7 +10611,13 @@ fn kept_column(ds: &Dataset, k: usize, name: &str, style: &DbfStyle, new: Spec) 
         }),
         // A width these kinds don't have isn't kept: the header gives their own.
         (FieldType::Boolean, b'L') | (FieldType::Date, b'D') => return (new, None),
-        (FieldType::Text | FieldType::DateTime, b'C') => values().all(|v| encoded_len(v) <= usize::from(was.len)),
+        (FieldType::Text | FieldType::DateTime, b'C') => {
+            // Single pass computes the maximum encoded length so a widening column does not scan
+            // and re-encode every cell a second time.
+            let longest = values().map(encoded_len).max().unwrap_or(0);
+            longest_text = Some(longest);
+            longest <= usize::from(was.len)
+        }
         // Another kind of field now: say how its physical column changes too.
         _ => return (new, Some(format!("'{}' {kept} to {new}", dbf_notice_name(&field.name)))),
     };
@@ -10456,7 +10627,7 @@ fn kept_column(ds: &Dataset, k: usize, name: &str, style: &DbfStyle, new: Spec) 
     let spec = if new.ty == b'C' {
         // Text wider than the file's column: as wide as its longest value, in the file's code
         // page, up to the 254 bytes written (a longer value is cut, which publishing refuses).
-        let longest = values().map(encoded_len).max().unwrap_or(0).min(254);
+        let longest = longest_text.unwrap_or_else(|| values().map(encoded_len).max().unwrap_or(0)).min(254);
         Spec { len: u8::try_from(longest).unwrap_or(254), ..new }
     } else {
         // A number with more digits or decimals: never narrower than the file's column.
@@ -10473,15 +10644,17 @@ pub(crate) fn shapefile_parts_styled(
     crs: Crs,
     style: Option<&DbfStyle>,
 ) -> Result<(Vec<(&'static str, Vec<u8>)>, usize, Vec<String>)> {
-    shapefile_parts_within(ds, crs, style, &Limit::none())
+    shapefile_parts_within(ds, crs, style, &Limit::none(), None)
 }
 
-/// [`shapefile_parts_styled`], the `.shp`, `.shx` and `.dbf` together within `limit`.
+/// [`shapefile_parts_styled`], the `.shp`, `.shx` and `.dbf` together within `limit`, optionally
+/// counting dBase value losses in the same pass as the rows are written.
 fn shapefile_parts_within(
     ds: &Dataset,
     crs: Crs,
     style: Option<&DbfStyle>,
     limit: &Limit,
+    mut losses: Option<&mut shapefile_encode::RowLosses>,
 ) -> Result<(Vec<(&'static str, Vec<u8>)>, usize, Vec<String>)> {
     use shapefile_encode as encode;
     use std::io::Write as _;
@@ -10544,7 +10717,7 @@ fn shapefile_parts_within(
         shx_bytes = shx_bytes.saturating_add(SHX_RECORD);
         bounds.add_box(encoded.bounds);
         record.clear();
-        encode::encode_dbf_record(&mut record, f, &layout, encoding.as_ref(), None)?;
+        encode::encode_dbf_record(&mut record, f, &layout, encoding.as_ref(), losses.as_deref_mut())?;
         dbf.write_all(&record)?;
     }
     check_shapes_written(written, ds.geometry_type)?;
@@ -10962,7 +11135,7 @@ mod tests {
             (layer(short(12).chain([line(900)]).chain(short(18)).collect(), 0, 1), 18_000),
         ] {
             let unlimited = shapefile_parts_in(&ds, Crs::LonLat).unwrap().0;
-            let (parts, ..) = shapefile_parts_within(&ds, Crs::LonLat, None, &Limit::new(max)).unwrap();
+            let (parts, ..) = shapefile_parts_within(&ds, Crs::LonLat, None, &Limit::new(max), None).unwrap();
             assert_eq!(parts, unlimited, "{max}");
         }
     }
@@ -16262,6 +16435,41 @@ mod tests {
         );
         use crate::loss::LossCode::{ChangedCut, DroppedValue};
         assert_eq!(shapefile_values_notes(&ds, "a.shp").iter().map(|n| n.loss).collect::<Vec<_>>(), [Some(ChangedCut), Some(DroppedValue)]);
+    }
+
+    #[test]
+    fn zipped_shapefile_write_bytes_noted_reports_dbase_value_losses() {
+        use crate::loss::LossCode::{ChangedCut, DroppedValue};
+        let fields = vec![Field::new("note", FieldType::Text), Field::new("issued", FieldType::Date)];
+        let mut lossy = Dataset::new("d", GeometryType::Point, fields.clone());
+        lossy.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Value::Text("x".repeat(300)), Value::Text("soon".into())]);
+        let (_, left_out, notes, _) = write_bytes_noted(&lossy, "zip", Crs::LonLat, "a.zip").unwrap();
+        assert_eq!(left_out, 0);
+        let codes: Vec<_> = notes.iter().filter_map(|n| n.loss).collect();
+        assert!(codes.contains(&ChangedCut), "expected ChangedCut in {notes:?}");
+        assert!(codes.contains(&DroppedValue), "expected DroppedValue in {notes:?}");
+
+        let mut clean = Dataset::new("d", GeometryType::Point, fields);
+        clean
+            .push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Value::Text("ok".into()), Value::parse("2026-03-05", FieldType::Date)]);
+        let (_, left_out, notes, _) = write_bytes_noted(&clean, "zip", Crs::LonLat, "a.zip").unwrap();
+        assert_eq!(left_out, 0);
+        assert!(notes.is_empty(), "expected no notes for clean input: {notes:?}");
+
+        // Also cover the file-path route (`write_path_to` -> `write_path_as` -> `projected_bytes_within`).
+        let dir = std::env::temp_dir().join(format!("rustgis-zip-notes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path_left_out, _, path_notes) = write_path_to(&lossy, &dir.join("lossy.zip"), Crs::LonLat, &GpkgTable::default()).unwrap();
+        assert_eq!(path_left_out, 0);
+        let path_codes: Vec<_> = path_notes.iter().filter_map(|n| n.loss).collect();
+        assert!(path_codes.contains(&ChangedCut), "expected ChangedCut on path route in {path_notes:?}");
+        assert!(path_codes.contains(&DroppedValue), "expected DroppedValue on path route in {path_notes:?}");
+        let (path_left_out, _, path_clean_notes) =
+            write_path_to(&clean, &dir.join("clean.zip"), Crs::LonLat, &GpkgTable::default()).unwrap();
+        assert_eq!(path_left_out, 0);
+        assert!(path_clean_notes.is_empty(), "expected no notes for clean zip path: {path_clean_notes:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A Shapefile's date fields are written as `.dbf` dates and read back as dates, whole and

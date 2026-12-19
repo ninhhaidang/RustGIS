@@ -10,6 +10,161 @@ fn short() -> String {
     "a BIFF record or formula token is cut short".into()
 }
 
+/// A random-access view of a BIFF Workbook stream, either as a contiguous slice or directly
+/// across Compound File sectors without copying the whole stream.
+pub(super) enum Stream<'a> {
+    Slice(&'a [u8]),
+    Sectors {
+        body: &'a [u8],
+        ids: &'a [u32],
+        sector_size: usize,
+        /// Exact stream byte length (clamped to the bytes actually present in `ids`).
+        len: usize,
+        /// Non-empty only when a non-final sector in `ids` is cut short by EOF; holds cumulative
+        /// byte ends so every offset matches `ids.iter().flat_map(sector).take(len)`.
+        ends: Vec<usize>,
+    },
+}
+
+impl<'a> Stream<'a> {
+    pub(super) fn from_sectors(body: &'a [u8], ids: &'a [u32], sector_size: usize, declared_len: usize) -> Self {
+        let sector_len = |id: u32| -> usize {
+            let start = (id as usize).saturating_mul(sector_size);
+            body.len().saturating_sub(start).min(sector_size)
+        };
+        let mut total = 0usize;
+        let mut ragged = false;
+        for (i, &id) in ids.iter().enumerate() {
+            let n = sector_len(id);
+            if i + 1 < ids.len() && n < sector_size && total < declared_len {
+                ragged = true;
+            }
+            total = total.saturating_add(n);
+            if total >= declared_len {
+                total = declared_len;
+                break;
+            }
+        }
+        let ends = if ragged {
+            let mut out = Vec::with_capacity(ids.len());
+            let mut acc = 0usize;
+            for &id in ids {
+                let n = sector_len(id).min(total.saturating_sub(acc));
+                acc = acc.saturating_add(n);
+                out.push(acc);
+            }
+            out
+        } else {
+            Vec::new()
+        };
+        Self::Sectors { body, ids, sector_size, len: total, ends }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Slice(s) => s.len(),
+            Self::Sectors { len, .. } => *len,
+        }
+    }
+
+    fn sector_slice(body: &'a [u8], id: u32, sector_size: usize) -> &'a [u8] {
+        let start = (id as usize).saturating_mul(sector_size);
+        body.get(start..start.saturating_add(sector_size).min(body.len())).unwrap_or(&[])
+    }
+
+    /// Reads `len` bytes starting at `at` into `buf` (replacing `buf`), returning `Err` if the
+    /// range runs past the stream's end.
+    fn read_into(&self, at: usize, len: usize, buf: &mut Vec<u8>) -> Result<()> {
+        let end = at.checked_add(len).ok_or_else(short)?;
+        if end > self.len() {
+            return Err(short());
+        }
+        buf.clear();
+        buf.reserve(len);
+        match self {
+            Self::Slice(s) => {
+                buf.extend_from_slice(s.get(at..end).ok_or_else(short)?);
+                Ok(())
+            }
+            Self::Sectors { body, ids, sector_size, ends, .. } => {
+                let mut cur = at;
+                let mut rem = len;
+                while rem > 0 {
+                    let (idx, in_sec) = if ends.is_empty() {
+                        (cur / *sector_size, cur % *sector_size)
+                    } else {
+                        let idx = ends.partition_point(|&e| e <= cur);
+                        let prev = idx.checked_sub(1).and_then(|p| ends.get(p).copied()).unwrap_or(0);
+                        (idx, cur.saturating_sub(prev))
+                    };
+                    let &id = ids.get(idx).ok_or_else(short)?;
+                    let sec = Self::sector_slice(body, id, *sector_size);
+                    let avail = sec.get(in_sec..).ok_or_else(short)?;
+                    if avail.is_empty() {
+                        return Err(short());
+                    }
+                    let take = rem.min(avail.len());
+                    buf.extend_from_slice(avail.get(..take).ok_or_else(short)?);
+                    cur = cur.saturating_add(take);
+                    rem -= take;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Copies `dst.len()` bytes starting at `at` into `dst` without heap allocation.
+    fn read_exact_slice(&self, at: usize, dst: &mut [u8]) -> Result<()> {
+        let len = dst.len();
+        let end = at.checked_add(len).ok_or_else(short)?;
+        if end > self.len() {
+            return Err(short());
+        }
+        match self {
+            Self::Slice(s) => {
+                dst.copy_from_slice(s.get(at..end).ok_or_else(short)?);
+                Ok(())
+            }
+            Self::Sectors { body, ids, sector_size, ends, .. } => {
+                let mut cur = at;
+                let mut written = 0usize;
+                while written < len {
+                    let (idx, in_sec) = if ends.is_empty() {
+                        (cur / *sector_size, cur % *sector_size)
+                    } else {
+                        let idx = ends.partition_point(|&e| e <= cur);
+                        let prev = idx.checked_sub(1).and_then(|p| ends.get(p).copied()).unwrap_or(0);
+                        (idx, cur.saturating_sub(prev))
+                    };
+                    let &id = ids.get(idx).ok_or_else(short)?;
+                    let sec = Self::sector_slice(body, id, *sector_size);
+                    let avail = sec.get(in_sec..).ok_or_else(short)?;
+                    if avail.is_empty() {
+                        return Err(short());
+                    }
+                    let take = (len - written).min(avail.len());
+                    dst.get_mut(written..written + take).ok_or_else(short)?.copy_from_slice(avail.get(..take).ok_or_else(short)?);
+                    cur = cur.saturating_add(take);
+                    written += take;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn word_at(&self, at: usize) -> Result<u16> {
+        let mut tmp = [0u8; 2];
+        self.read_exact_slice(at, &mut tmp)?;
+        Ok(u16::from_le_bytes(tmp))
+    }
+
+    fn header_at(&self, at: usize) -> Result<(u16, usize)> {
+        let mut tmp = [0u8; 4];
+        self.read_exact_slice(at, &mut tmp)?;
+        Ok((u16::from_le_bytes([tmp[0], tmp[1]]), usize::from(u16::from_le_bytes([tmp[2], tmp[3]]))))
+    }
+}
+
 fn bytes(data: &[u8], at: usize, len: usize) -> Result<&[u8]> {
     data.get(at..at.saturating_add(len)).ok_or_else(short)
 }
@@ -26,28 +181,30 @@ fn dword(data: &[u8], at: usize) -> Result<u32> {
     bytes(data, at, 4)?.try_into().map(u32::from_le_bytes).map_err(|_| short())
 }
 
-struct Record<'a> {
+struct Record {
     kind: u16,
-    data: &'a [u8],
-    /// Encoded CONTINUE records following this record.
-    cont: &'a [u8],
+    /// Offset range in the stream of any encoded CONTINUE records following this record.
+    cont_start: usize,
+    cont_end: usize,
     next: usize,
 }
 
-fn record(stream: &[u8], at: usize) -> Result<Record<'_>> {
-    let kind = word(stream, at)?;
-    let len = usize::from(word(stream, at.saturating_add(2))?);
+fn record(stream: &Stream<'_>, at: usize, data: &mut Vec<u8>) -> Result<Record> {
+    let (kind, len) = stream.header_at(at)?;
     let start = at.saturating_add(4);
-    let data = bytes(stream, start, len)?;
+    stream.read_into(start, len, data)?;
     let end = start + len;
     let mut next = end;
     // Match the reader: a final four-byte CONTINUE header is an independent record.
-    while stream.len().saturating_sub(next) > 4 && word(stream, next)? == 0x003c {
-        let len = usize::from(word(stream, next + 2)?);
-        bytes(stream, next + 4, len)?;
-        next += 4 + len;
+    while stream.len().saturating_sub(next) > 4 && stream.word_at(next)? == 0x003c {
+        let cont_len = usize::from(stream.word_at(next + 2)?);
+        let cont_end = next.checked_add(4).and_then(|v| v.checked_add(cont_len)).ok_or_else(short)?;
+        if cont_end > stream.len() {
+            return Err(short());
+        }
+        next = cont_end;
     }
-    Ok(Record { kind, data, cont: bytes(stream, end, next - end)?, next })
+    Ok(Record { kind, cont_start: end, cont_end: next, next })
 }
 
 /// Text and dense cells allocated while opening the whole workbook, not just the chosen sheet.
@@ -104,48 +261,55 @@ impl Span {
 }
 
 /// Refuse malformed records and excessive allocations before the XLS reader is entered.
+#[cfg(test)]
 pub(crate) fn check(stream: &[u8], max_cells: usize) -> Result<()> {
+    check_stream(&Stream::Slice(stream), max_cells)
+}
+
+/// [`check`] over a [`Stream`] (slice or sector chain) without copying the full Workbook stream.
+pub(super) fn check_stream(stream: &Stream<'_>, max_cells: usize) -> Result<()> {
     let mut at = 0;
     let mut biff8 = true;
     let mut sheets = Vec::new();
     let mut strings = Vec::new();
     let mut budget = Budget { max_cells, cells: 0, text: 0, work: stream.len() };
+    let mut buf = Vec::new();
     while at < stream.len() {
-        let r = record(stream, at)?;
+        let r = record(stream, at, &mut buf)?;
         at = r.next;
         match r.kind {
             0x000a => break,
             0x0809 => {
-                let version = word(r.data, 0)?;
+                let version = word(&buf, 0)?;
                 biff8 = !matches!(version, 0x0002 | 0x0007 | 0x0200 | 0x0300 | 0x0400 | 0x0500)
-                    && !(version == 0 && word(r.data, 2).unwrap_or(0) == 0x1000);
+                    && !(version == 0 && word(&buf, 2).unwrap_or(0) == 0x1000);
             }
             0x002f => {
-                word(r.data, 0)?;
+                word(&buf, 0)?;
                 return Err("the XLS workbook is encrypted or obfuscated and cannot be read".into());
             }
             0x0042 | 0x0022 => {
-                word(r.data, 0)?;
+                word(&buf, 0)?;
             }
             0x0017 if biff8 => {
-                let count = usize::from(word(r.data, 0)?);
-                bytes(r.data, 2, count * 6)?;
+                let count = usize::from(word(&buf, 0)?);
+                bytes(&buf, 2, count * 6)?;
                 budget.cells(count)?;
             }
             0x00e0 => {
                 // The reader retains each XF, then allocates its resolved format table.
-                bytes(r.data, 0, 4)?;
+                bytes(&buf, 0, 4)?;
                 budget.cells(1)?;
             }
             0x0085 => {
-                let offset = usize::try_from(dword(r.data, 0)?).map_err(|_| "a sheet offset cannot be addressed")?;
+                let offset = usize::try_from(dword(&buf, 0)?).map_err(|_| "a sheet offset cannot be addressed")?;
                 if offset > stream.len() {
                     return Err("a sheet starts past the end of the Workbook stream".into());
                 }
-                let chars = usize::from(byte(r.data, 6)?);
+                let chars = usize::from(byte(&buf, 6)?);
                 let prefix = if biff8 { 8 } else { 7 };
-                let width = if biff8 && byte(r.data, 7)? & 1 != 0 { 2 } else { 1 };
-                bytes(r.data, prefix, chars * width)?;
+                let width = if biff8 && byte(&buf, 7)? & 1 != 0 { 2 } else { 1 };
+                bytes(&buf, prefix, chars * width)?;
                 // Two sheet-name collections and the empty sheet's state are retained too.
                 budget.text(512 + chars * 8)?;
                 if sheets.len() >= max_cells {
@@ -154,11 +318,11 @@ pub(crate) fn check(stream: &[u8], max_cells: usize) -> Result<()> {
                 sheets.push(offset);
             }
             0x0018 => {
-                defined_name(r.data, biff8)?;
+                defined_name(&buf, biff8)?;
                 // Bound both copies of the name and its rendered reference, plus object storage.
-                budget.text(256 + usize::from(byte(r.data, 3)?) * 8)?;
+                budget.text(256 + usize::from(byte(&buf, 3)?) * 8)?;
             }
-            0x00fc => strings = shared_strings(&r, &mut budget)?,
+            0x00fc => strings = shared_strings(stream, &buf, r.cont_start, r.cont_end, &mut budget)?,
             _ => {}
         }
     }
@@ -167,7 +331,7 @@ pub(crate) fn check(stream: &[u8], max_cells: usize) -> Result<()> {
         return Err("XLS sheets share a Workbook stream offset".into());
     }
     for start in sheets {
-        worksheet(stream, start, biff8, &strings, &mut budget)?;
+        worksheet(stream, start, biff8, &strings, &mut budget, &mut buf)?;
     }
     Ok(())
 }
@@ -210,58 +374,73 @@ fn defined_name(data: &[u8], biff8: bool) -> Result<()> {
     Ok(())
 }
 
-/// Remaining pieces of an SST, preserving the character encoding flag on each continuation.
+/// Remaining pieces of an SST, preserving the character encoding flag on each continuation,
+/// loading one CONTINUE record at a time into a single scratch buffer.
 struct Parts<'a> {
-    data: &'a [u8],
-    cont: &'a [u8],
+    stream: &'a Stream<'a>,
+    buf: Vec<u8>,
+    pos: usize,
+    cont_at: usize,
+    cont_end: usize,
 }
 
 impl Parts<'_> {
+    fn rest(&self) -> &[u8] {
+        self.buf.get(self.pos..).unwrap_or(&[])
+    }
+
     fn advance(&mut self) -> Result<bool> {
-        if self.cont.is_empty() {
+        if self.cont_at >= self.cont_end {
             return Ok(false);
         }
-        let len = usize::from(word(self.cont, 2)?);
-        self.data = bytes(self.cont, 4, len)?;
-        self.cont = self.cont.get(4 + len..).ok_or_else(short)?;
+        let len = usize::from(self.stream.word_at(self.cont_at + 2)?);
+        let data_start = self.cont_at.checked_add(4).ok_or_else(short)?;
+        let next = data_start.checked_add(len).ok_or_else(short)?;
+        if next > self.cont_end {
+            return Err(short());
+        }
+        self.stream.read_into(data_start, len, &mut self.buf)?;
+        self.pos = 0;
+        self.cont_at = next;
         Ok(true)
     }
 
     fn skip(&mut self, mut count: usize) -> Result<()> {
         while count > 0 {
-            if self.data.is_empty() && !self.advance()? {
+            if self.rest().is_empty() && !self.advance()? {
                 return Err(short());
             }
-            let n = count.min(self.data.len());
-            self.data = self.data.get(n..).ok_or_else(short)?;
+            let n = count.min(self.rest().len());
+            self.pos = self.pos.saturating_add(n);
             count -= n;
         }
         Ok(())
     }
 }
 
-fn shared_strings(record: &Record<'_>, budget: &mut Budget) -> Result<Vec<usize>> {
-    let mut parts = Parts { data: record.data.get(8..).ok_or_else(short)?, cont: record.cont };
+fn shared_strings(stream: &Stream<'_>, data: &[u8], cont_start: usize, cont_end: usize, budget: &mut Budget) -> Result<Vec<usize>> {
+    let mut parts = Parts { stream, buf: data.get(8..).ok_or_else(short)?.to_vec(), pos: 0, cont_at: cont_start, cont_end };
     let mut lengths = Vec::new();
     loop {
-        if parts.data.is_empty() && !parts.advance()? {
+        if parts.rest().is_empty() && !parts.advance()? {
             break;
         }
         // An empty continuation at a string boundary is harmless to the reader.
-        if parts.data.is_empty() {
+        if parts.rest().is_empty() {
             continue;
         }
-        let chars = usize::from(word(parts.data, 0)?);
-        let flags = byte(parts.data, 2)?;
+        let cur = parts.rest();
+        let chars = usize::from(word(cur, 0)?);
+        let flags = byte(cur, 2)?;
         let mut prefix = 3;
         let runs = if flags & 8 != 0 {
             prefix += 2;
-            usize::from(word(parts.data, 3)?)
+            usize::from(word(cur, 3)?)
         } else {
             0
         };
         let extension = if flags & 4 != 0 {
-            let size = dword(parts.data, prefix)?;
+            let size = dword(cur, prefix)?;
             prefix += 4;
             if size > i32::MAX as u32 {
                 return Err("a BIFF string has a negative extension length".into());
@@ -270,20 +449,23 @@ fn shared_strings(record: &Record<'_>, budget: &mut Budget) -> Result<Vec<usize>
         } else {
             0
         };
-        parts.data = parts.data.get(prefix..).ok_or_else(short)?;
+        if prefix > cur.len() {
+            return Err(short());
+        }
+        parts.pos += prefix;
         let mut left = chars;
         let mut wide = flags & 1 != 0;
         while left > 0 {
             let width = if wide { 2 } else { 1 };
-            let n = left.min(parts.data.len() / width);
-            parts.data = parts.data.get(n * width..).ok_or_else(short)?;
+            let n = left.min(parts.rest().len() / width);
+            parts.pos += n * width;
             left -= n;
             if left > 0 {
                 if !parts.advance()? {
                     return Err(short());
                 }
-                wide = byte(parts.data, 0)? & 1 != 0;
-                parts.data = parts.data.get(1..).ok_or_else(short)?;
+                wide = byte(parts.rest(), 0)? & 1 != 0;
+                parts.pos += 1;
             }
         }
         parts.skip(runs * 4)?;
@@ -334,7 +516,7 @@ fn dimensions(data: &[u8]) -> Result<usize> {
     Ok(rows.saturating_mul(cols.max(1)))
 }
 
-fn worksheet(stream: &[u8], start: usize, biff8: bool, strings: &[usize], budget: &mut Budget) -> Result<()> {
+fn worksheet(stream: &Stream<'_>, start: usize, biff8: bool, strings: &[usize], budget: &mut Budget, buf: &mut Vec<u8>) -> Result<()> {
     let mut at = start;
     let mut formula_position = (0u16, 0u16);
     let mut seen_bof = false;
@@ -343,7 +525,7 @@ fn worksheet(stream: &[u8], start: usize, biff8: bool, strings: &[usize], budget
     let mut formulas = Span::default();
     let mut declared = 0;
     while at < stream.len() {
-        let r = record(stream, at)?;
+        let r = record(stream, at, buf)?;
         budget.work = budget.work.checked_sub(r.next - at).ok_or("XLS sheet scans overlap or exceed the Workbook stream size")?;
         at = r.next;
         if depth > 0 {
@@ -363,19 +545,19 @@ fn worksheet(stream: &[u8], start: usize, biff8: bool, strings: &[usize], budget
                     seen_bof = true;
                 }
             }
-            0x0200 => declared = declared.max(dimensions(r.data)?),
+            0x0200 => declared = declared.max(dimensions(buf)?),
             0x00e5 => {
-                let n = usize::from(word(r.data, 0)?);
-                bytes(r.data, 2, n * 8)?;
+                let n = usize::from(word(buf, 0)?);
+                bytes(buf, 2, n * 8)?;
                 budget.cells(n)?;
             }
             0x00bd => {
-                bytes(r.data, 0, 6)?;
-                let row = word(r.data, 0)?;
-                let first = word(r.data, 2)?;
-                let last = word(r.data, r.data.len() - 2)?;
+                bytes(buf, 0, 6)?;
+                let row = word(buf, 0)?;
+                let first = word(buf, 2)?;
+                let last = word(buf, buf.len() - 2)?;
                 let count = last.checked_sub(first).and_then(|n| n.checked_add(1)).ok_or_else(short)?;
-                if r.data.len() != 6 + usize::from(count) * 6 {
+                if buf.len() != 6 + usize::from(count) * 6 {
                     return Err("a BIFF MulRk record has inconsistent columns".into());
                 }
                 for col in first..=last {
@@ -390,27 +572,27 @@ fn worksheet(stream: &[u8], start: usize, biff8: bool, strings: &[usize], budget
                     0x0006 => 22,
                     _ => 10,
                 };
-                bytes(r.data, 0, min)?;
-                let (row, col) = (word(r.data, 0)?, word(r.data, 2)?);
+                bytes(buf, 0, min)?;
+                let (row, col) = (word(buf, 0)?, word(buf, 2)?);
                 // A cached string is materialized by its following STRING record, not FORMULA.
-                let cached_string = r.kind == 0x0006 && byte(r.data, 6)? == 0 && bytes(r.data, 12, 2)? == [0xff, 0xff];
+                let cached_string = r.kind == 0x0006 && byte(buf, 6)? == 0 && bytes(buf, 12, 2)? == [0xff, 0xff];
                 if !cached_string {
                     cells.add(row, col)?;
                 }
                 if r.kind == 0x0006 {
-                    formula_position = (word(r.data, 0)?, word(r.data, 2)?);
+                    formula_position = (word(buf, 0)?, word(buf, 2)?);
                     formulas.add(row, col)?;
-                    formula(r.data.get(20..).ok_or_else(short)?, biff8, budget)?;
+                    formula(buf.get(20..).ok_or_else(short)?, biff8, budget)?;
                 } else if r.kind == 0x00fd {
-                    if let Some(len) = strings.get(dword(r.data, 6)? as usize) {
+                    if let Some(len) = strings.get(dword(buf, 6)? as usize) {
                         budget.text(*len)?;
                     }
                 } else if matches!(r.kind, 0x0204 | 0x00d6) {
-                    budget.text(inline_string(r.data, 6, biff8)?)?;
+                    budget.text(inline_string(buf, 6, biff8)?)?;
                 }
             }
             0x0207 => {
-                budget.text(inline_string(r.data, 0, biff8)?)?;
+                budget.text(inline_string(buf, 0, biff8)?)?;
                 cells.add(formula_position.0, formula_position.1)?;
             }
             _ => {}
@@ -508,7 +690,7 @@ mod tests {
         }
         stream.extend([10, 0, 0, 0]);
         let mut budget = Budget { max_cells: 6, cells: 0, text: 0, work: stream.len() };
-        assert_eq!(worksheet(&stream, 0, true, &[], &mut budget), Ok(()));
+        assert_eq!(worksheet(&Stream::Slice(&stream), 0, true, &[], &mut budget, &mut Vec::new()), Ok(()));
     }
 
     #[test]
@@ -522,7 +704,7 @@ mod tests {
         let mut stream = [0x07, 0x02, 3, 0, 0, 0, 0].repeat(20);
         stream.extend([0x0a, 0, 0, 0]);
         let mut budget = Budget { max_cells: 8, cells: 0, text: 0, work: stream.len() };
-        assert!(worksheet(&stream, 0, true, &[], &mut budget).is_err());
+        assert!(worksheet(&Stream::Slice(&stream), 0, true, &[], &mut budget, &mut Vec::new()).is_err());
     }
 
     #[test]
@@ -539,7 +721,7 @@ mod tests {
                     stream.extend([0x0a, 0, 0, 0]);
                     let mut budget = Budget { max_cells: 64, cells: 0, text: 0, work: stream.len() };
                     assert_eq!(
-                        worksheet(&stream, 0, biff8, &[], &mut budget).is_ok(),
+                        worksheet(&Stream::Slice(&stream), 0, biff8, &[], &mut budget, &mut Vec::new()).is_ok(),
                         chars == 1,
                         "kind={kind:x}, biff8={biff8}, chars={chars}"
                     );
@@ -622,5 +804,44 @@ mod tests {
             stream[i * 13 + 4..i * 13 + 8].copy_from_slice(&(offset + i as u32 * 4).to_le_bytes());
         }
         assert!(check(&stream, 1_000_000).is_err_and(|e| e.contains("overlap")));
+    }
+
+    #[test]
+    fn sector_stream_matches_slice_across_boundaries_and_ragged_eof() {
+        // Build a valid BIFF workbook spanning multiple 512-byte sectors with a CONTINUE SST.
+        let mut raw = Vec::new();
+        raw.extend([0x09, 0x08, 16, 0]);
+        raw.extend([0u8; 16]);
+        let mut sst = 2u32.to_le_bytes().repeat(2);
+        // First string (300 ASCII chars) in SST body, second string (300 ASCII chars) in CONTINUE.
+        sst.extend(300u16.to_le_bytes());
+        sst.push(0);
+        sst.extend([b'a'; 300]);
+        raw.extend([0xfc, 0]);
+        raw.extend((sst.len() as u16).to_le_bytes());
+        raw.extend(sst);
+        let mut cont = Vec::new();
+        cont.extend(300u16.to_le_bytes());
+        cont.push(0);
+        cont.extend([b'b'; 300]);
+        raw.extend([0x3c, 0]);
+        raw.extend((cont.len() as u16).to_le_bytes());
+        raw.extend(cont);
+        raw.extend([0x0a, 0, 0, 0]);
+        assert!(raw.len() > 512);
+        // Lay out across scrambled sectors (sector 2, then sector 0) with no full copy.
+        let mut body = vec![0u8; 3 * 512];
+        body[2 * 512..2 * 512 + 512].copy_from_slice(&raw[..512]);
+        let tail_len = raw.len() - 512;
+        body[..tail_len].copy_from_slice(&raw[512..]);
+        let sectors = Stream::from_sectors(&body, &[2, 0], 512, raw.len());
+        assert_eq!(check(&raw, 100_000), check_stream(&sectors, 100_000));
+        assert!(check_stream(&sectors, 100_000).is_ok());
+
+        // Ragged EOF sector reused mid-chain: still matches flat_map behavior without copying.
+        let mut ragged_body = vec![0u8; 512 + 10];
+        ragged_body[512..512 + 10].copy_from_slice(&[0x2f, 0, 2, 0, 0, 0, 0x0a, 0, 0, 0]);
+        let ragged = Stream::from_sectors(&ragged_body, &[1, 0], 512, 20);
+        assert!(check_stream(&ragged, 64).is_err_and(|e| e.contains("encrypted")));
     }
 }
