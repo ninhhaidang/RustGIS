@@ -750,6 +750,21 @@ pub(crate) fn expression_details(ui: &mut Ui, original: &str) {
     }
 }
 
+/// An error said where it happened (a pane's or a form's error line): its cause in plain words,
+/// and, for a coded message, the whole message under Technical details. Uncoded text is shown as
+/// it is.
+pub(crate) fn error_line(ui: &mut Ui, message: &str, style: impl FnOnce(RichText) -> RichText) {
+    match plain_cause(message) {
+        Some(cause) => {
+            ui.label(style(RichText::new(crate::i18n::shaped(&cause))));
+            ui.push_id("error_line", |ui| message_details(ui, message));
+        }
+        None => {
+            ui.label(style(RichText::new(message)));
+        }
+    }
+}
+
 /// Complete diagnostics remain copyable beside a bounded, optionally abbreviated primary.
 pub(crate) fn message_details(ui: &mut Ui, original: &str) {
     message_details_inner(ui, original, false);

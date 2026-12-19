@@ -2411,7 +2411,7 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     #[cfg(not(target_arch = "wasm32"))]
     job_running(app, ui);
     if let Some(e) = &app.workflow.error {
-        ui.label(egui::RichText::new(e.as_str()).color(egui::Color32::from_rgb(0xC0, 0x30, 0x30)).small());
+        crate::diagnosticlog::error_line(ui, e, |text| text.color(egui::Color32::from_rgb(0xC0, 0x30, 0x30)).small());
     }
     if let Some(r) = app.workflow.result.clone() {
         result_view(ui, &r, t);

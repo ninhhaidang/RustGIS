@@ -1081,8 +1081,14 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
             }
         }
         if let Some(e) = &app.dialogs.error {
-            let translated = i18n::file_size_error(e, i18n::fmt);
-            ui.label(egui::RichText::new(translated.as_deref().unwrap_or(e)).color(t.red));
+            match i18n::file_size_error(e, i18n::fmt) {
+                Some(translated) => {
+                    ui.label(egui::RichText::new(translated).color(t.red));
+                }
+                None => {
+                    ui.push_id("dialog_error", |ui| crate::diagnosticlog::error_line(ui, e, |text| text.color(t.red)));
+                }
+            }
         }
         if let Some(i) = &app.dialogs.info {
             ui.label(egui::RichText::new(i).color(t.green));
@@ -4833,6 +4839,29 @@ mod tests {
         let input = h.get_by_role(Role::TextInput).rect();
         assert!(!signature.intersects(error), "the signature {signature:?} covers the error {error:?}");
         assert!(signature.bottom() <= input.top(), "the signature {signature:?} floats over the box {input:?}");
+    }
+
+    /// Live validation and the stored submission error in Calculate Field keep separate
+    /// Technical details disclosures so toggling one does not toggle the other.
+    #[test]
+    fn calculate_field_live_and_stored_diagnostics_toggle_independently() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::new(Session::new(rustgis_engine::Project::default()));
+        app.run("layer.addDataText", json!({"fileName": "pops.csv", "text": "pop_est,name\n1,a\n"})).unwrap();
+        app.run("edit.enable", json!({"on": true})).unwrap();
+        let id = app.session.project.tables[0].id;
+        app.run("ui.dialog", json!({"name": "calculateField", "table": id})).unwrap();
+        app.dialogs.text = "1 +".into();
+        app.dialogs.error = Some("[error.memory-budget-exceeded] Trace Network: too many points. Select fewer points".into());
+        let mut h = app_harness(app);
+        h.run_steps(3);
+        assert_eq!(h.query_all_by_label("Technical details").count(), 2, "live validation and stored error each show Technical details");
+        assert!(h.query_by_label("Trace Network: too many points. Select fewer points").is_some());
+        assert!(h.query_by_label_contains("[error.").is_none());
+        h.query_all_by_label("Technical details").nth(1).unwrap().click();
+        h.run();
+        assert_eq!(h.query_all_by_label("Copy diagnostics").count(), 1, "only the clicked disclosure opens");
+        assert!(h.query_by_label_contains("[error.memory-budget-exceeded]").is_some());
     }
 
     /// Select By Attributes' box of several lines suggests as it is typed: Enter takes the field

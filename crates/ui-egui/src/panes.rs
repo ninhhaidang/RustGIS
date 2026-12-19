@@ -5038,8 +5038,12 @@ fn geoprocessing(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(egui::RichText::new(tl!(head)).font(semibold(12.5)).color(stroke));
-                for m in msgs {
-                    ui.label(egui::RichText::new(m).size(11.5));
+                for (i, m) in msgs.iter().enumerate() {
+                    if *ok {
+                        ui.label(egui::RichText::new(m).size(11.5));
+                    } else {
+                        ui.push_id(i, |ui| crate::diagnosticlog::error_line(ui, m, |text| text.size(11.5)));
+                    }
                 }
             });
     }
@@ -11620,6 +11624,38 @@ pub(crate) mod tests {
         let steps = app.ws.recording.as_deref().unwrap_or_default();
         assert_eq!(steps.iter().map(|s| s.command.as_str()).collect::<Vec<_>>(), ["gp.run"]);
         assert_eq!((&steps[0].params["tool"], &steps[0].params["params"]["input"]), (&json!("buffer"), &json!("Cities")));
+    }
+
+    /// A tool's coded failure says its cause in plain words in the Failed box, the whole message
+    /// under Technical details; an uncoded failure is shown as it is.
+    #[test]
+    fn a_coded_tool_failure_says_its_cause_without_the_code() {
+        use egui_kittest::kittest::Queryable;
+        let coded = "[error.memory-budget-exceeded] Trace Network: too many points. Select fewer points";
+        for (message, shown, details) in [
+            (coded, "Trace Network: too many points. Select fewer points", true),
+            ("Buffer: no layer named Rivers", "Buffer: no layer named Rivers", false),
+        ] {
+            let mut app = RustGisApp::with_sample();
+            let _ = app.run("ui.gp.open", json!({"tool": "buffer"}));
+            app.gp.last = Some((false, vec![message.to_string()]));
+            let mut fonts = false;
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(420.0, 1000.0)).build_ui_state(
+                move |ui, app: &mut RustGisApp| {
+                    if !fonts {
+                        crate::theme::install_fonts(ui.ctx(), &[], None);
+                        fonts = true;
+                        return;
+                    }
+                    geoprocessing(app, ui, &Tokens::light());
+                },
+                app,
+            );
+            h.run();
+            assert!(h.query_by_label(shown).is_some(), "{message}");
+            assert!(h.query_by_label_contains("[error.").is_none(), "{message}");
+            assert_eq!(h.query_by_label("Technical details").is_some(), details, "{message}");
+        }
     }
 
     /// The tool running stays in view, with its Cancel button, when the pane goes back to the
