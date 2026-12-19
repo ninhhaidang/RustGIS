@@ -207,7 +207,7 @@ pub fn download_blocking(v: View) -> Result<(), String> {
     }
     let url = v.url().ok_or("the default worldview is built in")?;
     let bytes = crate::render::rustgis_tiles::cache::download_blocking_within(&url, v.max_bytes(), DOWNLOAD_TIMEOUT)
-        .map_err(|e| format!("couldn't download the {} worldview: {e}", v.worldview.name()))?;
+        .map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, format!("couldn't download the {} worldview", v.worldview.name())))?;
     accept(v, bytes)
 }
 

@@ -41,6 +41,20 @@ pub enum Reason {
     Other,
 }
 
+impl Reason {
+    /// The network cause of a failure the native transport classified itself: a time limit or a
+    /// failed connection (#4972). A status, or anything else, has none; so has every failure an
+    /// installed fetcher (the browser's) gives, which is read back from its text.
+    pub fn transport(self) -> Option<rustgis_data::source::remote::Transport> {
+        use rustgis_data::source::remote::Transport;
+        match self {
+            Reason::Timeout => Some(Transport::Timeout),
+            Reason::Unreachable => Some(Transport::Unreachable),
+            Reason::Status(_) | Reason::Other => None,
+        }
+    }
+}
+
 /// A failed fetch, with what is known about it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Failure {
@@ -156,6 +170,18 @@ impl Failure {
             None => format!("{}: {excerpt}", self.message),
         };
         crate::logins::scrub_error(&text)
+    }
+
+    /// [`Failure::text`] as a whole download's error ends, for a caller that keeps only text: led by
+    /// the network code ([`Reason::transport`]) when the transport knows the cause (#4972), so a
+    /// caller adding its context with [`rustgis_data::error::ErrorCode::with_context`] keeps it
+    /// first. The rest of the text is unchanged.
+    pub fn coded_text(&self) -> String {
+        let text = self.text();
+        match self.reason.transport() {
+            Some(cause) if rustgis_data::error::ErrorCode::from_message(&text).is_none() => cause.code().message(text),
+            _ => text,
+        }
     }
 
     /// The firewall in front of the server, when its headers say so beyond doubt. It adds them to

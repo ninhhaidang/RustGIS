@@ -8402,18 +8402,12 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
                     // A server that stops answering ranges partway: downloaded, as below. By the
                     // error's own words, not a refusing server's (#3938).
                     Err(e) if rustgis_data::source::remote::reads_whole(&e.to_string()) => {}
-                    Err(e) => {
-                        let e = e.to_string();
-                        return Err(if e.starts_with(url) { e } else { format!("{url}: {e}") });
-                    }
+                    Err(e) => return Err(remote_open_failed(url, &e)),
                 }
             }
             // By the error's own words, not a refusing server's (#3938).
             Err(e) if rustgis_data::source::remote::reads_whole(&e.to_string()) => {}
-            Err(e) => {
-                let e = e.to_string();
-                return Err(if e.starts_with(url) { e } else { format!("{url}: {e}") });
-            }
+            Err(e) => return Err(remote_open_failed(url, &e)),
         }
     }
     // A GeoTIFF: read in place when it is cloud-optimised (tiled), otherwise downloaded whole. One
@@ -9268,6 +9262,17 @@ fn download_parts(
         crate::render::rustgis_tiles::cache::download_public_limited_omitting(&next, left, omit, step);
     } else {
         crate::render::rustgis_tiles::cache::download_limited_omitting(&next, left, omit, step);
+    }
+}
+
+/// Why a file at `url` couldn't be opened to read in place, named by its address. A failure the
+/// network gave (a time limit, a connection that couldn't be made) keeps its code first (#4972).
+fn remote_open_failed(url: &str, e: &rustgis_data::DataError) -> String {
+    let text = e.to_string();
+    let text = if text.starts_with(url) { text } else { format!("{url}: {text}") };
+    match e {
+        rustgis_data::DataError::Network(cause, _) => cause.code().message(text),
+        _ => text,
     }
 }
 

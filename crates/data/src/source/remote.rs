@@ -246,8 +246,31 @@ pub enum Failed {
     /// The download is larger than its limit (an answer past [`Want::Upto`], which a read asks
     /// for again smaller), with the fetcher's message.
     TooLarge(String),
+    /// The request failed in the network, as its transport knows it, with the transport's message.
+    Network(Transport, String),
     /// Anything else, with its message.
     Other(String),
+}
+
+/// How a request failed in the network, from the transport's own typed error (a connection's
+/// time limit, a refused connection), never read back from a message's words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    /// The request reached its time limit before it finished.
+    Timeout,
+    /// The remote service couldn't be connected to or communicated with (its name, a connection or
+    /// a secure connection failed).
+    Unreachable,
+}
+
+impl Transport {
+    /// The ordinary error code this cause has.
+    pub fn code(self) -> crate::error::ErrorCode {
+        match self {
+            Transport::Timeout => crate::error::ErrorCode::NetworkTimeout,
+            Transport::Unreachable => crate::error::ErrorCode::NetworkUnreachable,
+        }
+    }
 }
 
 /// Called once with the bytes asked for, or why they couldn't be had.
@@ -832,7 +855,8 @@ fn step_in<T: Send + 'static>(
     // Every request answered (or failed), the read runs again.
     struct Round<T> {
         left: usize,
-        failed: Option<String>,
+        /// The first failure, with its network cause when the transport knew one.
+        failed: Option<(Option<Transport>, String)>,
         done: Option<Box<dyn FnOnce(Result<T>) + Send>>,
     }
     let jobs: Vec<Job> = wants.into_iter().map(Job::Part).chain(answers.into_iter().map(Job::Answer)).collect();
@@ -858,11 +882,12 @@ fn step_in<T: Send + 'static>(
                     (Job::Part(Want::Range(a, b)), Err(Failed::PastEnd)) => remote2.insert(*a, b - a, Vec::new()),
                     (_, Err(e)) => {
                         let e = match e {
-                            Failed::NoRanges => format!("the server doesn't answer byte-range requests ({READ_WHOLE})"),
-                            Failed::PastEnd => "the last bytes asked for past the end of the file".into(),
-                            Failed::Dropped => "the request was dropped".into(),
-                            Failed::TooLarge(e) => e,
-                            Failed::Other(e) => e,
+                            Failed::NoRanges => (None, format!("the server doesn't answer byte-range requests ({READ_WHOLE})")),
+                            Failed::PastEnd => (None, "the last bytes asked for past the end of the file".into()),
+                            Failed::Dropped => (None, "the request was dropped".into()),
+                            Failed::TooLarge(e) => (None, e),
+                            Failed::Network(cause, e) => (Some(cause), e),
+                            Failed::Other(e) => (None, e),
                         };
                         let mut r = round2.lock().unwrap_or_else(|e| e.into_inner());
                         r.failed.get_or_insert(e);
@@ -875,7 +900,13 @@ fn step_in<T: Send + 'static>(
                 };
                 if let Some((Some(done), failed)) = next {
                     match failed {
-                        Some(e) => done(Err(DataError::Format(crate::diagnostics::message_with_address(remote2.url(), &e)))),
+                        Some((cause, e)) => {
+                            let e = crate::diagnostics::message_with_address(remote2.url(), &e);
+                            done(Err(match cause {
+                                Some(cause) => DataError::Network(cause, e),
+                                None => DataError::Format(e),
+                            }))
+                        }
                         None => step(remote2, work2, done, drive, rounds + 1, context),
                     }
                 }
@@ -1034,9 +1065,32 @@ pub(crate) mod testing {
         install();
     }
 
+    /// Fails every fetch of an address starting with `prefix` with what `failed` makes.
+    pub(crate) fn fail(prefix: &str, failed: impl Fn() -> Failed + Send + Sync + 'static) {
+        failing().lock().unwrap_or_else(|e| e.into_inner()).push((prefix.to_string(), Arc::new(failed)));
+        install();
+    }
+
+    type Failing = Arc<dyn Fn() -> Failed + Send + Sync>;
+
+    fn failing() -> &'static Mutex<Vec<(String, Failing)>> {
+        static F: OnceLock<Mutex<Vec<(String, Failing)>>> = OnceLock::new();
+        F.get_or_init(Mutex::default)
+    }
+
     /// The one fetcher every test installs, so tests running at once serve each other's files.
     fn install() {
         set_fetcher(|url, w, done| {
+            let failing = failing()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .find(|(p, _)| url.starts_with(p.as_str()))
+                .map(|(_, f)| f.clone());
+            if let Some(failed) = failing {
+                done(Err(failed()));
+                return;
+            }
             let handler = handlers()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1233,6 +1287,59 @@ mod tests {
         history.push(crate::diagnostics::Severity::Error, "Data", &error, "");
         let report = history.report(crate::diagnostics::Filter::All);
         assert!(report.contains("HTTP 404") && !report.contains("hidden"), "{report}");
+    }
+
+    /// A read the network ended keeps the transport's cause as its code, its message unchanged; an
+    /// HTTP status or an unknown failure has none, and a read cancelled as the failure lands is
+    /// cancelled, not a network failure.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_read_the_network_ended_keeps_its_code() {
+        use crate::error::ErrorCode as C;
+        let read = |address: &str| {
+            let remote = Arc::new(Remote::new(address));
+            let read_remote = remote.clone();
+            let work: Arc<dyn Fn() -> Result<()> + Send + Sync> = Arc::new(move || {
+                read_remote.bytes(0, 8).ok_or_else(need)?;
+                Ok(())
+            });
+            drive_blocking(remote, work).err()
+        };
+        testing::fail("https://network-4972.test/timeout", || Failed::Network(Transport::Timeout, "timeout: global".into()));
+        testing::fail("https://network-4972.test/unreachable", || Failed::Network(Transport::Unreachable, "io: Connection refused".into()));
+        testing::fail("https://network-4972.test/unknown", || Failed::Other("Failed to fetch".into()));
+        for (address, code, said) in [
+            (
+                "https://network-4972.test/timeout.fgb",
+                Some(C::NetworkTimeout),
+                "[error.network-timeout] Add Data: https://network-4972.test/timeout.fgb: timeout: global",
+            ),
+            (
+                "https://network-4972.test/unreachable.fgb",
+                Some(C::NetworkUnreachable),
+                "[error.network-unreachable] Add Data: https://network-4972.test/unreachable.fgb: io: Connection refused",
+            ),
+            ("https://network-4972.test/unknown.fgb", None, "Add Data: https://network-4972.test/unknown.fgb: Failed to fetch"),
+            ("https://network-4972.test/missing.fgb", None, "Add Data: https://network-4972.test/missing.fgb: HTTP 404"),
+        ] {
+            let error = read(address);
+            assert_eq!(error.as_ref().and_then(DataError::code), code, "{address}");
+            assert_eq!(error.map(|e| e.with_context("Add Data")).as_deref(), Some(said));
+        }
+        // Cancelled while the request was out: the cancellation is what the read says.
+        let wanted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let cancel = wanted.clone();
+        testing::fail("https://network-4972.test/cancelled", move || {
+            cancel.store(false, Ordering::Relaxed);
+            Failed::Network(Transport::Timeout, "timeout: global".into())
+        });
+        let still_wanted = wanted.clone();
+        let error = with_still(Arc::new(move || still_wanted.load(Ordering::Relaxed)), || read("https://network-4972.test/cancelled.fgb"));
+        assert_eq!(error.as_ref().and_then(DataError::code), None);
+        assert_eq!(
+            error.map(|e| e.to_string()).as_deref(),
+            Some("https://network-4972.test/cancelled.fgb: request cancelled before it was sent")
+        );
     }
 
     #[test]

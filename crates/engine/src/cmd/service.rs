@@ -1940,7 +1940,8 @@ fn add_discovered(
                         return super::layer::add_url(s, &q);
                     }
                     let fetch_get = crate::service_logins::fetch_url(anonymous, &get);
-                    let bytes = crate::render::rustgis_tiles::cache::download_blocking(&fetch_get).map_err(|e| format!("{name}: {e}"))?;
+                    let bytes = crate::render::rustgis_tiles::cache::download_blocking(&fetch_get)
+                        .map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, &name))?;
                     coverage_check(&name, &bytes)?;
                     let mut named = json!({"name": name});
                     if let Some(scaled) = p.get("scaled").filter(|v| !v.is_null()) {

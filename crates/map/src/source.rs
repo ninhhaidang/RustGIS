@@ -2643,6 +2643,9 @@ impl SourceLayer {
                         Err(rustgis_data::source::remote::Failed::Other(e)) => {
                             Err(rustgis_data::diagnostics::message_with_address(&url, &e).into())
                         }
+                        Err(rustgis_data::source::remote::Failed::Network(cause, e)) => {
+                            Err(OpenFailure { detail: rustgis_data::diagnostics::message_with_address(&url, &e), code: Some(cause.code()) })
+                        }
                         Err(e) => {
                             Err(rustgis_data::diagnostics::message_with_address(&url, &format!("couldn't be downloaded ({e:?})")).into())
                         }

@@ -1193,7 +1193,20 @@ pub fn shortened_message_with_address(address: &str, limit: usize, reason: &str)
 
 /// Names a known source while keeping its failure reason. Exact address occurrences are
 /// sanitized before the conservative free-text redactor sees any unescaped secret whitespace.
+/// A reason's leading error code stays first, as [`ErrorCode::with_context`] keeps it:
+/// `[error.network-unreachable] address: reason` (#4972).
+///
+/// [`ErrorCode::with_context`]: rustgis_data::error::ErrorCode::with_context
 pub fn message_with_address(address: &str, reason: &str) -> String {
+    use rustgis_data::error::ErrorCode;
+    match ErrorCode::from_message(reason) {
+        Some(code) => code.message(addressed(address, reason.strip_prefix(&code.message("")).unwrap_or(reason))),
+        None => addressed(address, reason),
+    }
+}
+
+/// [`message_with_address`] for a reason without a leading code.
+fn addressed(address: &str, reason: &str) -> String {
     let message = rustgis_data::diagnostics::message_with_address(address, reason);
     let raw_shown = rustgis_data::diagnostics::address_in_message(address);
     let shown = address_in_message(address);

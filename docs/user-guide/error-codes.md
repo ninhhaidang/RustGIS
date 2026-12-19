@@ -169,6 +169,18 @@ The operation works on the selected features or rows, and none are selected.
 
 **What to do:** Select the features or rows to work on, for example with Select by Attributes or by clicking them on the map, then run it again.
 
+### `error.network-timeout` { #error.network-timeout }
+
+A network request reached its time limit before it finished.
+
+**What to do:** Check the connection and that the service is available, then retry. If the request is large, ask for less data.
+
+### `error.network-unreachable` { #error.network-unreachable }
+
+The request could not connect to or communicate with the remote service.
+
+**What to do:** Check the address, the connection and that the service is available, then retry. If a secure connection was refused because of its certificate, retrying won't help: check the certificate and the computer's date and time.
+
 ### `error.field-not-found` { #error.field-not-found }
 
 The requested field is not in the resolved layer or standalone table.

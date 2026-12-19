@@ -1224,6 +1224,7 @@ impl RasterLayer {
                     let result = remote::check_still(&still)
                         .and(result.map_err(|e| match e {
                             rustgis_data::source::remote::Failed::Other(message) => message,
+                            rustgis_data::source::remote::Failed::Network(cause, message) => cause.code().message(message),
                             _ => "The raster could not be downloaded.".to_string(),
                         }))
                         .and_then(|bytes| {

@@ -133,6 +133,10 @@ pub enum DataError {
     /// which Zarr reads as its fill value, told apart from a slice that can't be read.
     #[error("{0}: none of the slice's chunks could be read")]
     NoChunks(String),
+    /// A request that failed in the network, its cause known to the transport
+    /// ([`source::remote::Transport`]), with its message.
+    #[error("{1}")]
+    Network(source::remote::Transport, String),
     /// Stopped because its run was cancelled ([`progress`]).
     #[error("cancelled")]
     Cancelled,
@@ -149,6 +153,7 @@ impl DataError {
             Self::Login(_) => Some(error::ErrorCode::SourceAccessDenied),
             Self::MissingGeoreferencing(_) => Some(error::ErrorCode::MissingGeoreferencing),
             Self::NoReader(_) => Some(error::ErrorCode::UnsupportedFormat),
+            Self::Network(cause, _) => Some(cause.code()),
             _ => None,
         }
     }
@@ -262,6 +267,7 @@ impl DataError {
             DataError::Unsupported(m) => DataError::Unsupported(without_secret(m, secret)),
             DataError::NoReader(m) => DataError::NoReader(without_secret(m, secret)),
             DataError::NoChunks(m) => DataError::NoChunks(without_secret(m, secret)),
+            DataError::Network(cause, m) => DataError::Network(cause, without_secret(m, secret)),
             DataError::Io(e) => DataError::Io(redact_io(e, secret)),
             DataError::Cancelled => DataError::Cancelled,
         }
