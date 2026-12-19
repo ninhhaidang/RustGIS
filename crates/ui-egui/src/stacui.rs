@@ -185,8 +185,9 @@ pub struct State {
     pub children: Vec<Child>,
     /// `pre`, `post` or empty: an event's imagery before or after it.
     pub phase: String,
-    /// A static catalog's walk, and the documents being fetched for it.
-    walk: Option<(Walk, Vec<(String, Answer)>)>,
+    /// A static catalog's walk, the documents being fetched for it, and the project generation
+    /// (`Session::opened`) that started it (#2643).
+    walk: Option<(Walk, Vec<(String, Answer)>, u64)>,
     pub items: Vec<Item>,
     /// The area the search whose items are listed asked for (none: anywhere, or items from a
     /// link), and the one the search under way asks for, which takes its place when its items land.
@@ -215,6 +216,9 @@ pub struct State {
     /// The footprints layer of the last search.
     footprints: Option<u32>,
     waiting: Option<(Asked, Answer)>,
+    /// The project generation (`Session::opened`) that started `waiting`, so a listing asked
+    /// before `project.new`/`project.open` never lands into the new project (#2643).
+    waiting_opened: u64,
     /// Whether `api` came from a document's links (an opened item or collection) rather than from
     /// the user: a request body goes to such an address only on the internet.
     api_from_document: bool,
@@ -294,6 +298,7 @@ impl Default for State {
             thumbs: Default::default(),
             footprints: None,
             waiting: None,
+            waiting_opened: 0,
             api_from_document: false,
             error: None,
             info: None,
@@ -641,9 +646,13 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
         Some((Asked::Token { href, opened, .. }, _)) => Some((*opened, href.clone())),
         _ => None,
     };
-    if let Some((opened, address)) = pending
-        && !app.service_read_current(opened, &address, None)
-    {
+    if let Some((opened, address)) = pending {
+        if !app.service_read_current(opened, &address, None) {
+            app.ui.stac.waiting = None;
+            app.ui.stac.info = None;
+            return;
+        }
+    } else if app.ui.stac.waiting.is_some() && app.ui.stac.waiting_opened != app.session.opened {
         app.ui.stac.waiting = None;
         app.ui.stac.info = None;
         return;
@@ -660,6 +669,7 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
     {
         let get = get.clone();
         let slot = fetch_service(app, &get, false);
+        app.ui.stac.waiting_opened = app.session.opened;
         app.ui.stac.waiting = Some((Asked::Search(get, None), slot));
         return;
     }
@@ -787,7 +797,11 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
 /// Drives a static catalog's walk: lands the documents fetched, asks for the next ones (a few at
 /// a time) and, once it is over, shows the items found.
 fn poll_walk(app: &mut RustGisApp, ctx: &egui::Context) {
-    let Some((mut walk, mut fetching)) = app.ui.stac.walk.take() else { return };
+    let Some((mut walk, mut fetching, opened)) = app.ui.stac.walk.take() else { return };
+    if opened != app.session.opened {
+        app.ui.stac.info = None;
+        return;
+    }
     let mut i = 0;
     while let Some((url, slot)) = fetching.get(i) {
         let landed = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -817,7 +831,7 @@ fn poll_walk(app: &mut RustGisApp, ctx: &egui::Context) {
             &[("n", &walk.reads.to_string()), ("m", &walk.items().len().to_string())],
         ));
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        app.ui.stac.walk = Some((walk, fetching));
+        app.ui.stac.walk = Some((walk, fetching, opened));
         return;
     }
     if walk.refused() > 0 {
@@ -1231,6 +1245,7 @@ fn fetch_children(app: &mut RustGisApp) {
     st.info = Some(tl!("Reading the catalog…").to_string());
     st.counted = false;
     let slot = fetch_service(app, &url, from_document);
+    app.ui.stac.waiting_opened = app.session.opened;
     app.ui.stac.waiting = Some((Asked::Children(url), slot));
 }
 
@@ -1603,6 +1618,7 @@ pub fn dialog(app: &mut RustGisApp, ui: &mut egui::Ui) {
             Ok(api) => {
                 let typed = app.ui.stac.api.trim().to_string();
                 let slot = fetch_service(app, &stac::collections_url(&api), false);
+                app.ui.stac.waiting_opened = app.session.opened;
                 app.ui.stac.waiting = Some((Asked::Collections(typed), slot));
             }
             Err(e) => app.ui.stac.error = Some(e),
@@ -2199,6 +2215,8 @@ struct Preparing {
     params: serde_json::Value,
     is_static: bool,
     api: String,
+    /// Project generation (`Session::opened`) that started preparing the search area (#2643).
+    opened: u64,
 }
 
 /// Makes the search area of `geometries` widened by `metres` on a thread of its own (here and now
@@ -2206,8 +2224,9 @@ struct Preparing {
 fn start_preparing(app: &mut RustGisApp, geometries: Vec<Geometry>, metres: f64, params: serde_json::Value, is_static: bool) {
     let job = move || rustgis_engine::cmd::stac_area::prepare(&geometries, metres);
     let api = app.ui.stac.api.trim().to_string();
+    let opened = app.session.opened;
     if cfg!(target_arch = "wasm32") {
-        land_prepared(app, job(), params, is_static, &api);
+        land_prepared(app, job(), params, is_static, &api, opened);
         return;
     }
     let slot: Slot<Result<Option<Prepared>, String>> = Slot::default();
@@ -2220,7 +2239,7 @@ fn start_preparing(app: &mut RustGisApp, geometries: Vec<Geometry>, metres: f64,
         Ok(_) => {
             app.ui.stac.error = None;
             app.ui.stac.info = Some(tl!("Making the search area…").to_string());
-            app.ui.stac.preparing = Some(Preparing { slot, params, is_static, api });
+            app.ui.stac.preparing = Some(Preparing { slot, params, is_static, api, opened });
         }
         Err(e) => app.ui.stac.error = Some(i18n::fmt("Couldn't start the search: {e}", &[("e", &e.to_string())])),
     }
@@ -2228,12 +2247,17 @@ fn start_preparing(app: &mut RustGisApp, geometries: Vec<Geometry>, metres: f64,
 
 fn poll_preparing(app: &mut RustGisApp, ctx: &egui::Context) {
     let Some(preparing) = &app.ui.stac.preparing else { return };
+    if preparing.opened != app.session.opened {
+        app.ui.stac.preparing = None;
+        app.ui.stac.info = None;
+        return;
+    }
     let Some(answer) = preparing.slot.lock().unwrap_or_else(|e| e.into_inner()).take() else {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         return;
     };
     let Some(preparing) = app.ui.stac.preparing.take() else { return };
-    land_prepared(app, answer, preparing.params, preparing.is_static, &preparing.api);
+    land_prepared(app, answer, preparing.params, preparing.is_static, &preparing.api, preparing.opened);
     ctx.request_repaint();
 }
 
@@ -2245,7 +2269,12 @@ fn land_prepared(
     mut params: serde_json::Value,
     is_static: bool,
     api: &str,
+    opened: u64,
 ) {
+    if opened != app.session.opened {
+        app.ui.stac.info = None;
+        return;
+    }
     if app.ui.stac.api.trim() != api {
         app.ui.stac.error = None;
         app.ui.stac.info = Some(tl!("The API changed while the search area was being made: press Find Items to search it").to_string());
@@ -2285,7 +2314,7 @@ fn send_search(app: &mut RustGisApp, p: serde_json::Value, is_static: bool) {
         match walk {
             Ok(w) => {
                 app.ui.stac.info = Some(tl!("Reading the catalog…").to_string());
-                app.ui.stac.walk = Some((w, Vec::new()));
+                app.ui.stac.walk = Some((w, Vec::new(), app.session.opened));
             }
             Err(e) => app.ui.stac.error = Some(e),
         }
@@ -2311,6 +2340,7 @@ fn send_search(app: &mut RustGisApp, p: serde_json::Value, is_static: bool) {
                 None => fetch_service(app, &url, false),
             };
             app.ui.stac.asked_sort = p["sortby"].as_str().map(str::to_string);
+            app.ui.stac.waiting_opened = app.session.opened;
             app.ui.stac.waiting = Some((Asked::Search(url, get), slot));
         }
         Err(e) => app.ui.stac.error = Some(e),
@@ -3462,7 +3492,7 @@ mod tests {
         let mut app = RustGisApp::with_sample();
         let old = "https://old-walk757.example.org/catalog.json";
         app.ui.stac.api = old.into();
-        app.ui.stac.walk = Some((Walk::new(old, catalog::Filter::default(), 10), Vec::new()));
+        app.ui.stac.walk = Some((Walk::new(old, catalog::Filter::default(), 10), Vec::new(), app.session.opened));
         app.ui.stac.thumbs.insert("https://new-walk757.example.org/preview.png".into(), Thumb::Failed);
         let source = rustgis_engine::sources::Source {
             kind: "stac".into(),
@@ -3626,7 +3656,13 @@ mod tests {
         assert_eq!((app.ui.stac.sortby.as_str(), app.ui.stac.sort_is_default), (PRESET_SORT, true));
         // The search is being made with the preset's sort, and the ribbon's STAC Search is opened.
         let api = app.ui.stac.api.clone();
-        app.ui.stac.preparing = Some(Preparing { slot: Slot::default(), params: json!({"sortby": PRESET_SORT}), is_static: false, api });
+        app.ui.stac.preparing = Some(Preparing {
+            slot: Slot::default(),
+            params: json!({"sortby": PRESET_SORT}),
+            is_static: false,
+            api,
+            opened: app.session.opened,
+        });
         open_preset(&mut app, None, &serde_json::Value::Null).unwrap();
         assert!(app.ui.stac.preset.is_none());
         assert_eq!((app.ui.stac.sortby.as_str(), app.ui.stac.sort_is_default), (PRESET_SORT, true), "it goes out with that sort");
@@ -3767,7 +3803,8 @@ mod tests {
         let area = rustgis_engine::cmd::stac_area::prepare(&[rectangle([5.0, 45.0, 6.0, 46.0])], 0.0).unwrap();
         // Another API was picked while the area was being made: nothing is sent, and it is said.
         switch_api(&mut app.ui.stac, "https://example.org/stac/v1");
-        land_prepared(&mut app, Ok(area), params, false, &made_for);
+        let opened = app.session.opened;
+        land_prepared(&mut app, Ok(area), params, false, &made_for, opened);
         assert!(app.ui.stac.waiting.is_none(), "the search went to the other API");
         assert!(app.ui.stac.error.is_none());
         assert!(app.ui.stac.info.as_deref().is_some_and(|i| i.contains("API changed")), "{:?}", app.ui.stac.info);
@@ -4100,6 +4137,7 @@ mod tests {
         // A refused POST with a GET to fall back on asks it, once, and shows no error yet.
         let refused: Answer = Slot::new(std::sync::Mutex::new(Some(Err("HTTP 405".to_string()))));
         let mut app = RustGisApp::with_sample();
+        app.ui.stac.waiting_opened = app.session.opened;
         app.ui.stac.waiting =
             Some((Asked::Search("http://127.0.0.1/search".into(), Some("http://127.0.0.1/search?limit=1".into())), refused));
         poll(&mut app, &ctx);
@@ -4107,6 +4145,7 @@ mod tests {
         assert!(matches!(&app.ui.stac.waiting, Some((Asked::Search(u, None), _)) if u == "http://127.0.0.1/search?limit=1"));
         // With no GET to try (a shape too long for an address), the refusal is shown.
         let refused: Answer = Slot::new(std::sync::Mutex::new(Some(Err("HTTP 405".to_string()))));
+        app.ui.stac.waiting_opened = app.session.opened;
         app.ui.stac.waiting = Some((Asked::Search("http://127.0.0.1/search".into(), None), refused));
         poll(&mut app, &ctx);
         assert_eq!(app.ui.stac.error.as_deref(), Some("HTTP 405"));
@@ -4126,12 +4165,14 @@ mod tests {
         // A POST `next` link has no address, so the parser gives none; the pane still says so.
         let post_next = r#"{"type":"FeatureCollection","features":[],"links":[{"rel":"next","method":"POST","href":"http://127.0.0.1/search","body":{"token":"x"}}]}"#;
         let mut app = RustGisApp::with_sample();
+        app.ui.stac.waiting_opened = app.session.opened;
         app.ui.stac.waiting = Some((Asked::Search("http://127.0.0.1/search".into(), None), answer(post_next)));
         poll(&mut app, &ctx);
         let said = app.ui.stac.info.clone().unwrap_or_default();
         assert!(said.contains("more match"), "{said}");
         // No next link and no count: nothing more is claimed.
         let all = r#"{"type":"FeatureCollection","features":[],"links":[]}"#;
+        app.ui.stac.waiting_opened = app.session.opened;
         app.ui.stac.waiting = Some((Asked::Search("http://127.0.0.1/search".into(), None), answer(all)));
         poll(&mut app, &ctx);
         let said = app.ui.stac.info.clone().unwrap_or_default();
@@ -4150,6 +4191,7 @@ mod tests {
             origin: Origin::named("https://example.com/search"),
         }))));
         let mut app = RustGisApp::with_sample();
+        app.ui.stac.waiting_opened = app.session.opened;
         app.ui.stac.waiting = Some((Asked::Search("https://example.com/search".into(), None), answer));
         poll(&mut app, &ctx);
         let said = app.ui.stac.info.clone().unwrap_or_default();
@@ -4542,6 +4584,7 @@ mod tests {
             bytes: body.to_vec(),
             origin: Origin::named("https://public.example/search"),
         }))));
+        app.ui.stac.waiting_opened = app.session.opened;
         app.ui.stac.waiting = Some((Asked::Search("http://127.0.0.1/start".into(), None), answer));
         poll(&mut app, &egui::Context::default());
         let said = app.ui.stac.info.as_deref().unwrap();
@@ -4583,7 +4626,7 @@ mod tests {
             let mut walk = catalog::Walk::new("https://public.example/catalog.json", catalog::Filter::default(), 50);
             let url = walk.next_url().unwrap();
             walk.land(&url, Ok(body.into_bytes()));
-            app.ui.stac.walk = Some((walk, Vec::new()));
+            app.ui.stac.walk = Some((walk, Vec::new(), app.session.opened));
             let mark = app.session.notice_mark();
             let ctx = egui::Context::default();
             poll_walk(&mut app, &ctx);
@@ -4609,6 +4652,7 @@ mod tests {
                 origin: Origin::named("https://public.example/catalog.json"),
             }))));
             let mark = app.session.notice_mark();
+            app.ui.stac.waiting_opened = app.session.opened;
             app.ui.stac.waiting = Some((Asked::Children("https://public.example/catalog.json".into()), answer));
             poll(&mut app, &ctx);
             let notices = app.session.notices_since(mark);
@@ -4654,6 +4698,7 @@ mod tests {
             bytes: text.into_bytes(),
             origin: Origin::named(from),
         }))));
+        app.ui.stac.waiting_opened = app.session.opened;
         app.ui.stac.waiting = Some((Asked::Children(from.into()), answer));
         let mark = app.session.notice_mark();
         poll(&mut app, &egui::Context::default());
@@ -5036,5 +5081,65 @@ mod tests {
         assert!(read("https://stac.example/api/collections/c/items/extra.tif"), "{notices:?}");
         assert!(read("https://stac.example/doc/visual.tif"), "{notices:?}");
         assert!(!read("https://stac.example/a.tif"), "the search item's address was used: {notices:?}");
+    }
+
+    /// A pending STAC catalog listing asked before `project.new` is discarded instead of landing
+    /// in the new project's panel and notices (#2643).
+    #[test]
+    fn stac_listing_from_previous_project_is_dropped_on_project_switch() {
+        let mut app = RustGisApp::with_sample();
+        let slot = Slot::default();
+        let body = json!({"collections": [{"id": "c1", "title": "Collection One"}]}).to_string().into_bytes();
+        *slot.lock().unwrap() = Some(Ok(cache::Fetched {
+            bytes: body,
+            validators: Default::default(),
+            origin: Origin::named("https://stac.example/collections"),
+        }));
+        app.ui.stac.waiting_opened = app.session.opened;
+        app.ui.stac.waiting = Some((Asked::Collections("https://stac.example".into()), slot));
+        app.session.run("project.new", &json!({})).unwrap();
+        let ctx = egui::Context::default();
+        poll(&mut app, &ctx);
+        assert!(app.ui.stac.waiting.is_none());
+        assert!(app.ui.stac.collections.is_empty(), "stale listing must not populate the new project's STAC panel");
+    }
+
+    /// Static-catalog walks and search-area preparations from a previous project are dropped on
+    /// `project.new` instead of populating or starting searches in the replacement project (#2643).
+    #[test]
+    fn stac_walk_and_preparing_from_previous_project_are_dropped_on_project_switch() {
+        let mut app = RustGisApp::with_sample();
+        let ctx = egui::Context::default();
+        let old_opened = app.session.opened;
+        // Finished static catalog walk ready to land items.
+        let item_json = json!({
+            "type": "Feature",
+            "id": "old-item",
+            "bbox": [0.0, 0.0, 1.0, 1.0],
+            "geometry": {"type": "Polygon", "coordinates": [[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]]]},
+            "properties": {"datetime": "2024-01-01T00:00:00Z"},
+            "assets": {}
+        })
+        .to_string();
+        let cat_json =
+            json!({"type": "Catalog", "id": "cat", "links": [{"rel": "item", "href": "https://public.example/item.json"}]}).to_string();
+        let mut walk = catalog::Walk::new("https://public.example/catalog.json", catalog::Filter::default(), 10);
+        let root_url = walk.next_url().unwrap();
+        walk.land(&root_url, Ok(cat_json.into_bytes()));
+        let item_url = walk.next_url().unwrap();
+        walk.land(&item_url, Ok(item_json.into_bytes()));
+        app.ui.stac.walk = Some((walk, Vec::new(), old_opened));
+        // Prepared search area ready to send a search on the same API.
+        let prep_slot: Slot<Result<Option<Prepared>, String>> = Slot::default();
+        *prep_slot.lock().unwrap() = Some(Ok(None));
+        app.ui.stac.preparing =
+            Some(Preparing { slot: prep_slot, params: json!({}), is_static: false, api: app.ui.stac.api.clone(), opened: old_opened });
+        app.session.run("project.new", &json!({})).unwrap();
+        poll(&mut app, &ctx);
+        assert!(app.ui.stac.walk.is_none(), "stale walk must be dropped");
+        assert!(app.ui.stac.items.is_empty(), "stale walk items must not populate new project");
+        assert!(app.ui.stac.preparing.is_none(), "stale preparing search must be dropped");
+        assert!(app.ui.stac.error.is_none(), "stale preparing error must not surface in new project");
+        assert!(app.ui.stac.waiting.is_none(), "stale preparing must not launch a new search");
     }
 }

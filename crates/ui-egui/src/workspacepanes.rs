@@ -14,6 +14,9 @@ pub struct WorkspaceState {
     pub task_step: usize,
     /// The steps recorded so far while Record Task is on.
     pub recording: Option<Vec<rustgis_engine::project::TaskStep>>,
+    /// Monotonic generation bumped each time a new recording starts, so background exports from
+    /// an earlier recording never append into a later one (#2643).
+    pub recording_gen: u64,
     /// The recording reached a task's 200 steps (and said so).
     pub recording_full: bool,
     /// The recording said that Undo keeps a recorded step.

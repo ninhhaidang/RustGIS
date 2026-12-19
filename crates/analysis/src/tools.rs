@@ -76,7 +76,7 @@ pub static TOOLS: &[ToolSpec] = &[
         toolbox: "Data Management › Features",
         summary: "Writes a separate two-vertex line for each consecutive vertex pair of a line layer.",
         params: &[
-            P { name: "input", label: "Input Line Features", kind: K::Layer, required: true, default: "", help: "" },
+            P { name: "input", label: "Input Line Features", kind: K::LineLayer, required: true, default: "", help: "" },
             P { name: "output", label: "Output Name", kind: K::Text, required: false, default: "", help: "" },
         ],
         run: split_line_at_vertices,
@@ -98,7 +98,7 @@ pub static TOOLS: &[ToolSpec] = &[
         toolbox: "Data Management › Features",
         summary: "Joins a line layer's lines at exact endpoint matches through degree-two nodes when all attributes agree. Branches stay separate.",
         params: &[
-            P { name: "input", label: "Input Line Features", kind: K::Layer, required: true, default: "", help: "" },
+            P { name: "input", label: "Input Line Features", kind: K::LineLayer, required: true, default: "", help: "" },
             P { name: "output", label: "Output Name", kind: K::Text, required: false, default: "", help: "" },
         ],
         run: geometry::unsplit,
@@ -331,7 +331,7 @@ pub static TOOLS: &[ToolSpec] = &[
             P {
                 name: "network",
                 label: "Network Lines",
-                kind: K::VectorLayer,
+                kind: K::LineLayer,
                 required: true,
                 default: "",
                 help: "Lines join at shared vertices. By default flow follows the digitizing order.",
@@ -421,7 +421,7 @@ pub static TOOLS: &[ToolSpec] = &[
             P {
                 name: "network",
                 label: "Network Lines",
-                kind: K::VectorLayer,
+                kind: K::LineLayer,
                 required: true,
                 default: "",
                 help: "A line layer. Lines join where their vertices meet.",
@@ -472,7 +472,7 @@ pub static TOOLS: &[ToolSpec] = &[
             P {
                 name: "network",
                 label: "Network Lines",
-                kind: K::VectorLayer,
+                kind: K::LineLayer,
                 required: true,
                 default: "",
                 help: "A line layer. Lines join where their vertices meet.",
@@ -1546,7 +1546,7 @@ pub static TOOLS: &[ToolSpec] = &[
             P {
                 name: "flowpath",
                 label: "Longest Flowpath",
-                kind: K::VectorLayer,
+                kind: K::LineLayer,
                 required: true,
                 default: "",
                 help: "The line layer of longest flowpaths, one single-part line per basin (such as the output of GeoLibre's Longest Flowpath). Each is measured on its own, from its lower end, the outlet. Only the selected features when some are selected.",
@@ -15977,6 +15977,7 @@ mod tests {
                         K::Choice(c) => serde_json::json!(c.first().copied().unwrap_or_default()),
                         K::Field | K::NumericField | K::CoordinateField => serde_json::json!("v"),
                         K::PolygonLayer => serde_json::json!("polys"),
+                        K::LineLayer => serde_json::json!("lines"),
                         K::Path => continue,
                         _ => serde_json::json!("pts"),
                     },

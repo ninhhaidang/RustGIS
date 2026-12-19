@@ -1983,6 +1983,7 @@ fn raster_param_names(kind: rustgis_analysis::ParamKind, value: &Value, tiled: T
         // A suite tool stages any input layer or path a parameter names, not what it writes.
         ParamKind::Layer
         | ParamKind::PolygonLayer
+        | ParamKind::LineLayer
         | ParamKind::PointLayer
         | ParamKind::VectorLayer
         | ParamKind::VectorLayers
@@ -2554,8 +2555,10 @@ fn narrow_to_queries(
     if let Some(spec) = spec {
         use rustgis_analysis::ParamKind as K;
         let is_blank = |v: &Value| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty());
-        let layers =
-            spec.params.iter().filter(|p| matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::VectorLayer | K::VectorLayers));
+        let layers = spec
+            .params
+            .iter()
+            .filter(|p| matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::LineLayer | K::VectorLayer | K::VectorLayers));
         for p in layers {
             if reads_whole(spec.id, p.name) || selects_in(spec.id, p.name) {
                 continue;
@@ -2909,8 +2912,10 @@ fn area_read<'m>(
 ) -> Option<AreaRead<'m>> {
     let spec = spec.filter(|t| !has_environment_extent && t.works_in_own_system())?;
     use rustgis_analysis::ParamKind as K;
-    let first =
-        spec.params.iter().find(|p| matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::VectorLayer | K::VectorLayers));
+    let first = spec
+        .params
+        .iter()
+        .find(|p| matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::LineLayer | K::VectorLayer | K::VectorLayers));
     let first = first.map(|p| p.name);
     let layer = |name| map.layer_by_name(params.get(name)?.as_str()?);
     rustgis_analysis::area_reads(spec.id, params)
@@ -3094,7 +3099,10 @@ fn geolibre_held_system(
     use rustgis_analysis::ParamKind as K;
     let blank = |v: &&Value| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty());
     let (mut held, mut extents) = (Vec::new(), Vec::new());
-    for p in spec.params.iter().filter(|p| matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::VectorLayer | K::VectorLayers))
+    for p in spec
+        .params
+        .iter()
+        .filter(|p| matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::LineLayer | K::VectorLayer | K::VectorLayers))
     {
         if let Some(value) = params.get(p.name).filter(|v| !blank(v)) {
             let names = if p.kind == K::VectorLayers {
@@ -3142,8 +3150,10 @@ fn work_system(
     // A plugin tool may declare an optional vector layer before the supplied drawing input (#1971):
     // scan all supplied vector parameters so any Engineering drawing selects Crs::Engineering.
     if plugin {
-        for kind in
-            spec.params.iter().filter(|p| matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::VectorLayer | K::VectorLayers))
+        for kind in spec
+            .params
+            .iter()
+            .filter(|p| matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::LineLayer | K::VectorLayer | K::VectorLayers))
         {
             let aliases = rustgis_analysis::param_aliases(spec, kind.name);
             let keys: &[&str] = if aliases.is_empty() { std::slice::from_ref(&kind.name) } else { aliases };
@@ -3175,8 +3185,10 @@ fn work_system(
     // (Join Field's `input`), taken as the tool takes it: the first that isn't blank. A table
     // given by its number (read unconverted, [`Inputs::table`]) or by name leaves the run in
     // longitude/latitude, as before: only a map layer decides the system.
-    let Some(kind) =
-        spec.params.iter().find(|p| matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::VectorLayer | K::VectorLayers))
+    let Some(kind) = spec
+        .params
+        .iter()
+        .find(|p| matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::LineLayer | K::VectorLayer | K::VectorLayers))
     else {
         return Crs::LonLat;
     };
@@ -3324,7 +3336,7 @@ fn refuse_engineering_mix(
     let (mut engineering, mut vector, mut count_points_measures, mut georeferenced) = (None::<&str>, false, false, None::<&str>);
     for p in spec.params {
         let raster = matches!(p.kind, K::RasterLayer | K::RasterLayers);
-        if !raster && !matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::VectorLayer | K::VectorLayers) {
+        if !raster && !matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::LineLayer | K::VectorLayer | K::VectorLayers) {
             continue;
         }
         let aliases = rustgis_analysis::param_aliases(spec, p.name);
@@ -3489,8 +3501,10 @@ fn inputs_in(
     let mut ids = Vec::new();
     if let Some(spec) = spec {
         use rustgis_analysis::ParamKind as K;
-        let layers =
-            spec.params.iter().filter(|p| matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::VectorLayer | K::VectorLayers));
+        let layers = spec
+            .params
+            .iter()
+            .filter(|p| matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::LineLayer | K::VectorLayer | K::VectorLayers));
         for p in layers {
             let aliases = rustgis_analysis::param_aliases(spec, p.name);
             let keys: &[&str] = if aliases.is_empty() { std::slice::from_ref(&p.name) } else { aliases };
@@ -3665,7 +3679,7 @@ pub(crate) fn layer_names<'v>(spec: Option<&rustgis_analysis::ToolSpec>, params:
                         if let Ok(layers) = rustgis_analysis::layer_list(v) {
                             named.extend(layers);
                         }
-                    } else if matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::VectorLayer) {
+                    } else if matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::LineLayer | K::VectorLayer) {
                         names(v, &mut named);
                     }
                 }
@@ -4021,6 +4035,7 @@ pub fn run_batch_with(s: &mut Session, p: &Value, control: &std::sync::Arc<rustg
                     rustgis_analysis::ParamKind::Layer
                         | rustgis_analysis::ParamKind::PolygonLayer
                         | rustgis_analysis::ParamKind::PointLayer
+                        | rustgis_analysis::ParamKind::LineLayer
                         | rustgis_analysis::ParamKind::VectorLayer
                         | rustgis_analysis::ParamKind::RasterLayer
                 )
@@ -10946,5 +10961,30 @@ mod fields_alone_tests {
         assert_eq!(data["pts"].fields.len(), 4);
         drop((streamed, whole));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A `LineLayer` tool keeps an engineering line layer's `Crs::Engineering` working system and
+    /// honours its definition query (#2643).
+    #[test]
+    fn line_layer_tool_preserves_engineering_crs_and_definition_query() {
+        use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as Attr};
+        let mut s = Session::new(crate::Project::default());
+        s.map_mut().projection = rustgis_map::Projection::Engineering;
+        let mut ds = Dataset::new("Pipes", GeometryType::Polyline, vec![Field::new("keep", FieldType::Integer)]);
+        ds.hold_as(rustgis_data::raster::Crs::Engineering, Some(rustgis_data::raster::Crs::Engineering)).unwrap();
+        ds.push(Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(10.0, 0.0), Coord::new(20.0, 0.0)]])), vec![Attr::Int(1)]);
+        ds.push(Some(Geometry::Line(vec![vec![Coord::new(0.0, 5.0), Coord::new(10.0, 5.0), Coord::new(20.0, 5.0)]])), vec![Attr::Int(0)]);
+        let id = s.map_mut().add_dataset(ds);
+        // Engineering CRS is preserved through work_system and refuse_engineering_mix.
+        s.run("gp.run", &json!({"tool": "splitLineAtVertices", "params": {"input": "Pipes", "output": "PipesSplit"}})).unwrap();
+        let split = s.map().layer_by_name("PipesSplit").unwrap();
+        assert_eq!(split.dataset.coord_crs(), rustgis_data::raster::Crs::Engineering);
+        assert_eq!(split.dataset.features.len(), 4);
+        // Definition query narrows the LineLayer input before running the tool.
+        s.map_mut().layer_mut(id).unwrap().definition_query = Some("keep = 1".into());
+        s.run("gp.run", &json!({"tool": "splitLineAtVertices", "params": {"input": "Pipes", "output": "PipesFiltered"}})).unwrap();
+        let filtered = s.map().layer_by_name("PipesFiltered").unwrap();
+        assert_eq!(filtered.dataset.coord_crs(), rustgis_data::raster::Crs::Engineering);
+        assert_eq!(filtered.dataset.features.len(), 2, "definition query must filter LineLayer input");
     }
 }

@@ -933,7 +933,7 @@ fn tool_value(script: &str, at: usize, session: &rustgis_engine::Session) -> Opt
     let start = brace + start;
     let map = session.map();
     match p.kind {
-        K::Layer | K::PolygonLayer | K::PointLayer | K::RasterLayer | K::VectorLayer => {
+        K::Layer | K::PolygonLayer | K::PointLayer | K::LineLayer | K::RasterLayer | K::VectorLayer => {
             // Those Run finds by their name, as for a `"layer"`; then the tables no layer's name
             // hides, as the form lists them, of two named alike the one Run finds.
             let layers = map.layers.iter().filter(|l| map.layer_by_name(&l.name).is_some_and(|f| f.id == l.id) && takes_layer(p.kind, l));
@@ -1135,6 +1135,7 @@ fn param_line(p: &rustgis_engine::analysis::ParamSpec) -> String {
     let takes = match p.kind {
         K::Layer => tl_raw!("layer"),
         K::PolygonLayer => tl_raw!("polygon layer"),
+        K::LineLayer => tl_raw!("line layer"),
         K::PointLayer => tl_raw!("point layer"),
         K::RasterLayer => tl_raw!("raster layer"),
         K::VectorLayer => tl_raw!("vector layer"),
@@ -4598,5 +4599,16 @@ mod tests {
         assert_eq!(object_rest(r#"a\"b": 1}"#, false), r#"a\"b": 1}"#, "an escaped quote in the key");
         assert_eq!(object_rest(r#"": 1, "b""#, false), r#"": 1, "b""#, "not closed");
         assert_eq!(object_rest("", false), "");
+    }
+
+    /// Script completion for a `ParamKind::LineLayer` tool input lists only line layers (#2643).
+    #[test]
+    fn line_layer_tool_completes_only_line_layers() {
+        let app = crate::RustGisApp::with_sample();
+        let s = r#"gp.run {"tool": "splitLineAtVertices", "params": {"input": ""#;
+        let o = unasked(s, s.chars().count(), &[], &app.session).expect("expected line layer completions");
+        assert!(o.items.iter().any(|n| n == "Rivers"), "line layer should be offered: {:?}", o.items);
+        assert!(!o.items.iter().any(|n| n == "Cities"), "point layer must not be offered: {:?}", o.items);
+        assert!(!o.items.iter().any(|n| n == "Countries"), "polygon layer must not be offered: {:?}", o.items);
     }
 }

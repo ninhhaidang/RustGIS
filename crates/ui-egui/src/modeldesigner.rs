@@ -1628,6 +1628,7 @@ fn tool_settings(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, i: usize, n: &Mo
                 .iter()
                 .filter(|l| match (p.kind, kind) {
                     (ParamKind::PolygonLayer, _) => l.geometry_type() == GeometryType::Polygon,
+                    (ParamKind::LineLayer, _) => l.geometry_type() == GeometryType::Polyline,
                     (ParamKind::PointLayer, _) => l.geometry_type() == GeometryType::Point,
                     (_, PortKind::Raster) => l.is_raster(),
                     (_, PortKind::Vector) => !l.is_raster(),

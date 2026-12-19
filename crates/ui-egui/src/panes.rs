@@ -3699,14 +3699,19 @@ impl GpForm {
         let external = rustgis_engine::analysis::is_external(spec);
         for p in spec.params {
             let v = match p.kind {
-                ParamKind::Layer | ParamKind::PolygonLayer | ParamKind::PointLayer | ParamKind::RasterLayer | ParamKind::VectorLayer
+                ParamKind::Layer
+                | ParamKind::PolygonLayer
+                | ParamKind::PointLayer
+                | ParamKind::LineLayer
+                | ParamKind::RasterLayer
+                | ParamKind::VectorLayer
                     if (external || matches!(spec.id, "lidarGrid" | "traceNetwork")) && !p.required =>
                 {
                     // A layer it names as its default is what a run without one uses (the
                     // default is filled in then): shown, so the form runs with what it shows.
                     serde_json::from_str::<String>(p.default).ok().filter(|n| !n.is_empty())
                 }
-                ParamKind::VectorLayer if spec.id == "traceNetwork" => active
+                ParamKind::LineLayer => active
                     .filter(|l| l.geometry_type() == GeometryType::Polyline)
                     .or_else(|| s.map().layers.iter().find(|l| l.geometry_type() == GeometryType::Polyline))
                     .map(|l| l.name.clone()),
@@ -4194,6 +4199,7 @@ pub(crate) fn takes_layer(kind: ParamKind, l: &rustgis_engine::map::Layer) -> bo
         ParamKind::Layer => true,
         ParamKind::PolygonLayer => l.geometry_type() == GeometryType::Polygon,
         ParamKind::PointLayer => l.geometry_type() == GeometryType::Point,
+        ParamKind::LineLayer => l.geometry_type() == GeometryType::Polyline,
         ParamKind::RasterLayer | ParamKind::RasterLayers => l.is_raster(),
         ParamKind::VectorLayer | ParamKind::VectorLayers => !l.is_raster(),
         _ => false,
@@ -4218,9 +4224,12 @@ pub(crate) fn takes_field(kind: ParamKind, d: &rustgis_engine::data::Dataset, i:
 /// before an optional one, which an external tool's form leaves empty (#1517).
 pub(crate) fn first_layer(spec: &rustgis_engine::analysis::ToolSpec) -> Option<&rustgis_engine::analysis::ParamSpec> {
     let layers = || {
-        spec.params
-            .iter()
-            .filter(|p| matches!(p.kind, ParamKind::Layer | ParamKind::PolygonLayer | ParamKind::PointLayer | ParamKind::VectorLayer))
+        spec.params.iter().filter(|p| {
+            matches!(
+                p.kind,
+                ParamKind::Layer | ParamKind::PolygonLayer | ParamKind::PointLayer | ParamKind::LineLayer | ParamKind::VectorLayer
+            )
+        })
     };
     layers().find(|p| p.required).or_else(|| layers().next())
 }
@@ -4235,7 +4244,12 @@ pub(crate) fn output_layer(spec: &rustgis_engine::analysis::ToolSpec) -> Option<
             p.required
                 && matches!(
                     p.kind,
-                    ParamKind::Layer | ParamKind::PolygonLayer | ParamKind::PointLayer | ParamKind::VectorLayer | ParamKind::RasterLayer
+                    ParamKind::Layer
+                        | ParamKind::PolygonLayer
+                        | ParamKind::PointLayer
+                        | ParamKind::LineLayer
+                        | ParamKind::VectorLayer
+                        | ParamKind::RasterLayer
                 )
         })
         .or_else(|| first_layer(spec))
@@ -4249,8 +4263,10 @@ pub(crate) fn layer_for_param<'a>(
     spec.params
         .iter()
         .filter(|p| {
-            matches!(p.kind, ParamKind::Layer | ParamKind::PolygonLayer | ParamKind::PointLayer | ParamKind::VectorLayer)
-                && param_name.strip_prefix(p.name).is_some_and(|rest| rest.starts_with('_'))
+            matches!(
+                p.kind,
+                ParamKind::Layer | ParamKind::PolygonLayer | ParamKind::PointLayer | ParamKind::LineLayer | ParamKind::VectorLayer
+            ) && param_name.strip_prefix(p.name).is_some_and(|rest| rest.starts_with('_'))
         })
         .max_by_key(|p| p.name.len())
         .or_else(|| first_layer(spec))
@@ -4461,7 +4477,11 @@ fn input_bindings(app: &RustGisApp, spec: &'static rustgis_engine::analysis::Too
                             .map(|l| (p.name, GpBinding::Layer { id: l.id, instance: l.instance_id(), name: value.clone() }))
                     }
                 }
-                ParamKind::PolygonLayer | ParamKind::PointLayer | ParamKind::RasterLayer | ParamKind::VectorLayer => map
+                ParamKind::PolygonLayer
+                | ParamKind::PointLayer
+                | ParamKind::LineLayer
+                | ParamKind::RasterLayer
+                | ParamKind::VectorLayer => map
                     .layer_by_name(value)
                     .map(|l| (p.name, GpBinding::Layer { id: l.id, instance: l.instance_id(), name: value.clone() })),
                 _ => None,
@@ -4819,7 +4839,7 @@ fn geoprocessing(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 ui.add_space(4.0);
                 continue;
             }
-            ParamKind::PolygonLayer | ParamKind::PointLayer => {
+            ParamKind::PolygonLayer | ParamKind::PointLayer | ParamKind::LineLayer => {
                 let mut v = layer_names(p.kind);
                 if no_layer_offered(p) {
                     v.insert(0, String::new());
@@ -8136,6 +8156,91 @@ fn pt_size(v: &mut f32, most: f32) -> egui::DragValue<'_> {
     egui::DragValue::new(v).update_while_editing(false).range(0.0..=most).speed(0.5).suffix(Unit::SymbolPt.suffix())
 }
 
+/// Draft state for the Size-by / Width-by picker, with an optional cancellable background range
+/// scan so the Values fields populate with the chosen field's actual min/max instead of staying
+/// at 0-100 (#2643).
+#[derive(Clone)]
+struct SizeByDraft {
+    base: Option<rustgis_engine::map::symbol_by::SizeBy>,
+    by: rustgis_engine::map::symbol_by::SizeBy,
+    /// Weak allocation key of the layer's features when this draft's scan started, so an edit to
+    /// the layer invalidates stale scan results without holding a strong `Arc` copy.
+    rows: std::sync::Weak<rustgis_engine::data::Table>,
+    /// True once the user has typed or dragged either endpoint manually.
+    touched: bool,
+    scan: Option<std::sync::Arc<std::sync::Mutex<Option<Option<(f64, f64)>>>>>,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl SizeByDraft {
+    fn cancel_scan(&mut self) {
+        if let Some(flag) = self.cancel.take() {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.scan = None;
+    }
+}
+
+fn scan_numeric_range(column: &rustgis_engine::data::ColumnSnapshot, cancel: Option<&std::sync::atomic::AtomicBool>) -> Option<(f64, f64)> {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut cancelled = false;
+    column.for_each_while(|i, v| {
+        if i.is_multiple_of(4096) && cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+            cancelled = true;
+            return false;
+        }
+        if let Some(v) = v.as_f64().filter(|v| v.is_finite()) {
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        true
+    });
+    (!cancelled && lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
+}
+
+type SizeByScan = (std::sync::Arc<std::sync::Mutex<Option<Option<(f64, f64)>>>>, Option<std::sync::Arc<std::sync::atomic::AtomicBool>>);
+
+fn start_size_by_scan(l: &rustgis_engine::map::Layer, field: &str, ctx: &egui::Context) -> Result<Option<SizeByScan>, String> {
+    if l.is_streamed() {
+        return Ok(None);
+    }
+    let Some(fi) = l.dataset.field_index(field) else {
+        return Ok(None);
+    };
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+    // Snapshot only the single scanned column's chunks (no strong Arc<Table>, geometries, or
+    // other fields) so concurrent edits do not copy unrelated data (#2643).
+    let column = l.dataset.features.column_snapshot(fi);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let out = slot.clone();
+        let ctx = ctx.clone();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = cancel.clone();
+        std::thread::Builder::new()
+            .name("size-by-range".into())
+            .spawn(move || {
+                let range = scan_numeric_range(&column, Some(&stop));
+                if !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(range);
+                    ctx.request_repaint();
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Some((slot, Some(cancel))))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = ctx;
+        if column.len() <= 8_192 {
+            *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(scan_numeric_range(&column, None));
+            Ok(Some((slot, None)))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
 /// The field a classified point layer's markers are sized by (`layer.sizeBy`), beside its classes'
 /// colours, or a line layer's lines are widened by: none, or one of its number fields, with the
 /// values and sizes (widths) at the two ends and how the size grows between them.
@@ -8145,33 +8250,86 @@ fn size_by_rows(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Laye
     let (most, small, large) = if lines { (MAX_SIZE, 0.5, 6.0) } else { (MAX_SIZE, 4.0, 24.0) };
     let cur = l.size_by.as_ref();
     let pending_id = egui::Id::unique(("size_by_pending", l.instance_id()));
-    let mut pending = ui.data_mut(|d| d.get_temp::<(Option<SizeBy>, SizeBy)>(pending_id));
+    let mut pending = ui.data_mut(|d| d.get_temp::<SizeByDraft>(pending_id));
+    let current_rows = l.dataset.features.allocation_key();
     // A command, undo or a completed worker supersedes a draft based on the old mapping.
-    if pending.as_ref().is_some_and(|(base, _)| base.as_ref() != cur) {
+    if pending.as_ref().is_some_and(|d| d.base.as_ref() != cur) {
+        if let Some(draft) = &mut pending {
+            draft.cancel_scan();
+        }
         pending = None;
+    }
+    // Land a finished background range scan unless the layer's features changed or the user
+    // already edited the endpoints. If the features changed, drop the stale scan, invalidate
+    // automatic bounds, and rescan.
+    if let Some(draft) = &mut pending {
+        if !draft.rows.ptr_eq(&current_rows) {
+            draft.cancel_scan();
+            draft.rows = current_rows.clone();
+            if !draft.touched {
+                draft.by.min = 0.0;
+                draft.by.max = 100.0;
+                match start_size_by_scan(l, &draft.by.field, ui.ctx()) {
+                    Ok(started) => {
+                        draft.scan = started.as_ref().map(|(s, _)| s.clone());
+                        draft.cancel = started.and_then(|(_, c)| c);
+                    }
+                    Err(e) => {
+                        app.session.notify(crate::i18n::fmt("Couldn't scan the field range: {e}", &[("e", &e)]), true);
+                    }
+                }
+            }
+        } else {
+            let found = draft.scan.as_ref().and_then(|slot| slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
+            if let Some(found) = found {
+                draft.scan = None;
+                draft.cancel = None;
+                if !draft.touched
+                    && let Some((lo, hi)) = found
+                {
+                    draft.by.min = lo;
+                    draft.by.max = hi;
+                }
+            }
+        }
     }
     ui.horizontal(|ui| {
         let input_label = ui.label(if lines { tl!("Width by") } else { tl!("Size by") });
-        let selected = pending.as_ref().map(|(_, by)| by.clone()).or_else(|| cur.cloned());
+        let selected = pending.as_ref().map(|d| d.by.clone()).or_else(|| cur.cloned());
         let shown = selected.as_ref().map_or_else(|| tl!("None").to_string(), |s| s.field.clone());
         egui::ComboBox::from_id_salt(("size_by", l.id))
             .selected_text(shown)
             .show_ui(ui, |ui| {
                 if ui.selectable_label(selected.is_none(), tl!("None")).clicked() {
+                    if let Some(draft) = &mut pending {
+                        draft.cancel_scan();
+                    }
                     pending = None;
                     if cur.is_some() {
                         let _ = app.run("layer.sizeBy", json!({"layer": l.id, "field": null}));
                     }
                 }
                 for f in l.dataset.fields.iter().filter(|f| f.ty.is_numeric()) {
-                    let on = pending.as_ref().map(|(_, by)| by).or(cur).is_some_and(|s| s.field == f.name);
+                    let on = pending.as_ref().map(|d| &d.by).or(cur).is_some_and(|s| s.field == f.name);
                     if ui.selectable_label(on, &f.name).clicked() && !on {
+                        if let Some(draft) = &mut pending {
+                            draft.cancel_scan();
+                        }
                         pending = if cur.is_some_and(|by| by.field == f.name) {
                             None
                         } else {
-                            Some((
-                                cur.cloned(),
-                                SizeBy {
+                            let started = match start_size_by_scan(l, &f.name, ui.ctx()) {
+                                Ok(s) => s,
+                                Err(e) => {
+                                    app.session.notify(crate::i18n::fmt("Couldn't scan the field range: {e}", &[("e", &e)]), true);
+                                    None
+                                }
+                            };
+                            let scan = started.as_ref().map(|(s, _)| s.clone());
+                            let cancel = started.and_then(|(_, c)| c);
+                            Some(SizeByDraft {
+                                base: cur.cloned(),
+                                by: SizeBy {
                                     field: f.name.clone(),
                                     min: 0.0,
                                     max: 100.0,
@@ -8179,7 +8337,11 @@ fn size_by_rows(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Laye
                                     max_size: cur.map_or(large, |by| by.max_size),
                                     scaling: cur.map_or(if lines { SizeScaling::Radius } else { SizeScaling::Area }, |by| by.scaling),
                                 },
-                            ))
+                                rows: current_rows.clone(),
+                                touched: false,
+                                scan,
+                                cancel,
+                            })
                         };
                     }
                 }
@@ -8193,8 +8355,8 @@ fn size_by_rows(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Laye
             .labelled_by(input_label.id);
     });
     let is_pending = pending.is_some();
-    let Some(mut by) = pending.as_ref().map(|(_, by)| by.clone()).or_else(|| cur.cloned()) else {
-        ui.data_mut(|d| d.remove::<(Option<SizeBy>, SizeBy)>(pending_id));
+    let Some(mut by) = pending.as_ref().map(|d| d.by.clone()).or_else(|| cur.cloned()) else {
+        ui.data_mut(|d| d.remove::<SizeByDraft>(pending_id));
         return;
     };
     let field = by.field.clone();
@@ -8208,12 +8370,19 @@ fn size_by_rows(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Laye
             let _ = app.run("layer.sizeBy", params);
         }
     };
+    let mut touched = pending.as_ref().is_some_and(|d| d.touched);
     ui.horizontal(|ui| {
         let input_label = ui.label(tl!("Values"));
         let resp = ui.add(egui::DragValue::new(&mut by.min).update_while_editing(false).speed(0.1)).labelled_by(input_label.id);
+        if is_pending && resp.changed() {
+            touched = true;
+        }
         set(app, &resp, json!({"min": by.min}));
         ui.label(tl!("to"));
         let resp = ui.add(egui::DragValue::new(&mut by.max).update_while_editing(false).speed(0.1)).labelled_by(input_label.id);
+        if is_pending && resp.changed() {
+            touched = true;
+        }
         set(app, &resp, json!({"max": by.max}));
     });
     ui.horizontal(|ui| {
@@ -8286,7 +8455,11 @@ fn size_by_rows(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Laye
             {
                 keep_pending = false;
             }
-            if ui.add_enabled(by.min.is_finite() && by.max.is_finite() && by.max > by.min, egui::Button::new(tl!("Apply"))).clicked() {
+            let scan_pending = !touched && pending.as_ref().is_some_and(|d| d.scan.is_some());
+            if ui
+                .add_enabled(!scan_pending && by.min.is_finite() && by.max.is_finite() && by.max > by.min, egui::Button::new(tl!("Apply")))
+                .clicked()
+            {
                 let _ = app.run(
                     "layer.sizeBy",
                     json!({"layer": l.id, "field": by.field, "min": by.min, "max": by.max,
@@ -8300,9 +8473,16 @@ fn size_by_rows(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Laye
     }
     ui.data_mut(|d| {
         if keep_pending {
-            d.insert_temp(pending_id, (cur.cloned(), by));
+            let (scan, cancel, rows) = match pending {
+                Some(p) => (p.scan, p.cancel, p.rows),
+                None => (None, None, current_rows),
+            };
+            d.insert_temp(pending_id, SizeByDraft { base: cur.cloned(), by, rows, touched, scan, cancel });
         } else {
-            d.remove::<(Option<SizeBy>, SizeBy)>(pending_id);
+            if let Some(mut p) = pending {
+                p.cancel_scan();
+            }
+            d.remove::<SizeByDraft>(pending_id);
         }
     });
 }
@@ -12831,7 +13011,17 @@ pub(crate) mod tests {
             h.query_all_by_role(egui::accesskit::Role::ComboBox).find(|n| n.value().as_deref() == Some("None")).unwrap().click();
             h.run_steps(3);
             h.get_by_label("pop_max").click();
-            h.run_steps(3);
+            let pending_id = egui::Id::unique(("size_by_pending", h.state().session.map().layer(id).unwrap().instance_id()));
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                h.step();
+                if h.ctx.data(|d| d.get_temp::<SizeByDraft>(pending_id)).is_some_and(|d| d.scan.is_none()) {
+                    break;
+                }
+                assert!(std::time::Instant::now() < end, "size-by range scan never finished");
+                std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: background size-by range scan lands asynchronously
+            }
+            h.run_steps(2);
             let bounds: Vec<_> = h.query_all_by_label("Values").filter_map(|n| n.value()).collect();
             assert_eq!(bounds, ["0.0", "100.0"]);
             assert!(h.state().session.map().layer(id).unwrap().size_by.is_none());
@@ -15670,5 +15860,81 @@ mod install_completion_tests {
         h.run_steps(2);
         let rl = h.state().session.map().layer(id).unwrap().raster.as_ref().unwrap();
         assert_eq!(rl.style.renderer.class_label_for_value(2.0), Some("Medium Plus"));
+    }
+
+    /// `ParamKind::LineLayer` accepts only polyline layers, and `SizeByDraft` populates values
+    /// from the field range scan while dropping stale results when features are edited (#2643).
+    #[test]
+    fn line_layer_chooser_and_size_by_draft_range_scan() {
+        let mut app = RustGisApp::with_sample();
+        let map = app.session.map();
+        let rivers = map.layer_by_name("Rivers").unwrap();
+        let cities = map.layer_by_name("Cities").unwrap();
+        let countries = map.layer_by_name("Countries").unwrap();
+        assert!(takes_layer(ParamKind::LineLayer, rivers));
+        assert!(!takes_layer(ParamKind::LineLayer, cities));
+        assert!(!takes_layer(ParamKind::LineLayer, countries));
+        // Background range scan returns actual numeric min/max of Cities' first numeric field.
+        let cities_id = cities.id;
+        let pop_field = cities.dataset.fields.iter().find(|f| f.ty.is_numeric()).unwrap().name.clone();
+        let pop_fi = cities.dataset.field_index(&pop_field).unwrap();
+        let snap = cities.dataset.features.column_snapshot(pop_fi);
+        let expected = scan_numeric_range(&snap, None).expect("Cities numeric field has a range");
+        assert!(expected.1 > expected.0, "expected real numeric range, got {expected:?}");
+        // Cancelled scan returns None cleanly.
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        assert!(scan_numeric_range(&snap, Some(&cancel)).is_none());
+        // A pending SizeByDraft drops a stale scan result if the layer's features changed.
+        let stale_rows = app.session.map().layer(cities_id).unwrap().dataset.features.allocation_key();
+        let stale_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(Some((1.0, 2.0)))));
+        app.run("edit.setValue", json!({"layer": cities_id, "row": 0, "field": pop_field, "value": 999_999_999.0})).unwrap();
+        let fresh_rows = app.session.map().layer(cities_id).unwrap().dataset.features.allocation_key();
+        assert!(!stale_rows.ptr_eq(&fresh_rows));
+        let pending_id = egui::Id::unique(("size_by_pending", app.session.map().layer(cities_id).unwrap().instance_id()));
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(360.0, 300.0)).with_max_steps(8).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                let layer = app.session.map().layer(cities_id).unwrap().clone();
+                size_by_rows(app, ui, &layer);
+            },
+            app,
+        );
+        h.ctx.data_mut(|d| {
+            d.insert_temp(
+                pending_id,
+                SizeByDraft {
+                    base: None,
+                    by: rustgis_engine::map::symbol_by::SizeBy {
+                        field: pop_field.clone(),
+                        min: 0.0,
+                        max: 100.0,
+                        min_size: 4.0,
+                        max_size: 24.0,
+                        scaling: rustgis_engine::map::symbol_by::SizeScaling::Area,
+                    },
+                    rows: stale_rows,
+                    touched: false,
+                    scan: Some(stale_slot),
+                    cancel: None,
+                },
+            );
+        });
+        h.step();
+        // Wait for the fresh background scan to land and verify it does NOT adopt the stale (1, 2) range.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            h.step();
+            let draft = h.ctx.data(|d| d.get_temp::<SizeByDraft>(pending_id)).unwrap();
+            if draft.scan.is_none() {
+                assert_ne!((draft.by.min, draft.by.max), (1.0, 2.0), "stale scan must be discarded after feature edit");
+                assert!(
+                    draft.by.max >= 999_999_999.0,
+                    "fresh scan must reflect the edited feature value: {:?}",
+                    (draft.by.min, draft.by.max)
+                );
+                break;
+            }
+            assert!(std::time::Instant::now() < end, "fresh size-by range scan never landed");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: background size-by range scan lands asynchronously
+        }
     }
 }

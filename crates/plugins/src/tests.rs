@@ -301,8 +301,20 @@ fn command_dialog_fields_are_checked() {
         let e = Manifest::parse(&c.to_string()).unwrap_err();
         assert!(e.contains("'col' lists the fields of a layer"), "{e}");
         // It names the kinds that fit, `table` among them (#2334).
-        assert!(e.contains("needs a vectorLayer, polygonLayer, pointLayer or table field above it"), "{e}");
+        assert!(e.contains("needs a vectorLayer, polygonLayer, pointLayer, lineLayer or table field above it"), "{e}");
     }
+    // A `lineLayer` is accepted in both command forms (with a field below it) and tool params (#2643).
+    let mut line_form = m.clone();
+    line_form["commands"][0]["form"] = json!([
+        {"kind": "lineLayer", "name": "roads", "label": "Roads", "required": true},
+        {"kind": "field", "name": "name", "label": "Name field", "required": true}
+    ]);
+    assert!(Manifest::parse(&line_form.to_string()).is_ok());
+    let mut line_tool = tool.clone();
+    line_tool["tools"][0]["params"][0]["kind"] = json!("lineLayer");
+    let parsed_line = Manifest::parse(&line_tool.to_string()).unwrap();
+    assert!(crate::manifest::is_layer_kind(&parsed_line.tools[0].params[0].kind));
+    assert_eq!(crate::tools::kind(&parsed_line.tools[0].params[0]), rustgis_analysis::ParamKind::LineLayer);
     // A `table` picks a standalone table or a layer that isn't a raster, so a field below it
     // lists a table's columns (#2334): the issue's event table and its route field.
     let mut c = m.clone();

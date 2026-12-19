@@ -65,7 +65,7 @@ pub struct Port {
 pub fn port_kind(k: ParamKind) -> Option<(PortKind, bool)> {
     match k {
         ParamKind::Layer => Some((PortKind::Any, false)),
-        ParamKind::PolygonLayer | ParamKind::PointLayer | ParamKind::VectorLayer => Some((PortKind::Vector, false)),
+        ParamKind::PolygonLayer | ParamKind::PointLayer | ParamKind::LineLayer | ParamKind::VectorLayer => Some((PortKind::Vector, false)),
         ParamKind::RasterLayer => Some((PortKind::Raster, false)),
         ParamKind::RasterLayers => Some((PortKind::Raster, true)),
         ParamKind::VectorLayers => Some((PortKind::Vector, true)),

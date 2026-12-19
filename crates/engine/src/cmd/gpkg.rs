@@ -184,14 +184,29 @@ pub(crate) fn reset_sources(s: &mut Session, path: &std::path::Path, table: &str
     let (mut n, mut failed) = (0, Vec::new());
     let mut notes = Vec::new();
     let canonical = std::fs::canonicalize(path).ok();
+    #[cfg(unix)]
+    let dev_ino = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    };
+    let same_file = |p: &str| {
+        #[cfg(unix)]
+        if let Some(a) = dev_ino {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(m) = std::fs::metadata(p) {
+                return (m.dev(), m.ino()) == a;
+            }
+        }
+        match (canonical.as_ref(), std::fs::canonicalize(p).ok()) {
+            (Some(a), Some(b)) => *a == b,
+            _ => std::path::Path::new(p) == path,
+        }
+    };
     for map in &mut s.project.maps {
         for l in map.layers.iter_mut() {
             if let Some(source) = &mut l.source
                 && source.table.as_deref().is_none_or(|t| t.eq_ignore_ascii_case(table))
-                && source.path.as_deref().is_some_and(|p| match (canonical.as_ref(), std::fs::canonicalize(p).ok()) {
-                    (Some(a), Some(b)) => *a == b,
-                    _ => std::path::Path::new(p) == path,
-                })
+                && source.path.as_deref().is_some_and(same_file)
             {
                 if !reopen {
                     // Its rows were written: what reading them said may no longer hold.

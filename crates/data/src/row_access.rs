@@ -292,6 +292,12 @@ impl Features {
         self.rows().map(move |r| r.value(field))
     }
 
+    /// An Arc-shared snapshot of field `field`'s chunks alone, without holding a strong reference
+    /// to the whole `Table`, geometries, ids, or other fields (#2643).
+    pub fn column_snapshot(&self, field: usize) -> crate::columns::ColumnSnapshot {
+        self.table.column_snapshot(field)
+    }
+
     /// Sets field `field` of row `row` to `value`, returning the value it replaced; `None`, and
     /// nothing changes, when the row or the field doesn't exist. Copies at most one part of the
     /// column, when an Undo snapshot shares it.

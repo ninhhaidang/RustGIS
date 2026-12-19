@@ -556,8 +556,8 @@ pub struct Features {
     id_floor: u64,
 }
 
-pub use columns::Table;
 use columns::measured;
+pub use columns::{ColumnSnapshot, Table};
 
 /// One piece of a layer's storage that copies of it share (a part of a column, or of the ids or
 /// geometry), without keeping it: what Undo's memory budget counts once however many snapshots

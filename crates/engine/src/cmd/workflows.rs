@@ -1795,6 +1795,7 @@ fn new_model(s: &mut Session, p: &Value) -> CmdResult {
                             p.kind,
                             rustgis_analysis::ParamKind::Layer
                                 | rustgis_analysis::ParamKind::PolygonLayer
+                                | rustgis_analysis::ParamKind::LineLayer
                                 | rustgis_analysis::ParamKind::PointLayer
                                 | rustgis_analysis::ParamKind::RasterLayer
                                 | rustgis_analysis::ParamKind::VectorLayer

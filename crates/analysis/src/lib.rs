@@ -87,6 +87,8 @@ pub enum ParamKind {
     PolygonLayer,
     /// A point layer.
     PointLayer,
+    /// A line layer (#2643).
+    LineLayer,
     /// A field of the associated input (the longest `<input>_` name prefix, else the first layer).
     Field,
     /// Several field names entered as text, with suggestions from the associated input (tools
@@ -957,8 +959,10 @@ fn pole_loop_note(spec: &ToolSpec, inputs: &dyn Inputs, p: &Value, read: impl Fn
     // `None` for all of them.
     let mut reads: Vec<(&rustgis_data::Dataset, Option<Vec<usize>>, Option<(usize, usize)>)> = Vec::new();
     let (mut layers, mut rings, mut features) = (Vec::new(), 0usize, 0usize);
-    let params =
-        spec.params.iter().filter(|param| matches!(param.kind, ParamKind::Layer | ParamKind::PolygonLayer | ParamKind::VectorLayer));
+    let params = spec
+        .params
+        .iter()
+        .filter(|param| matches!(param.kind, ParamKind::Layer | ParamKind::PolygonLayer | ParamKind::LineLayer | ParamKind::VectorLayer));
     for param in params {
         let Some(name) = p.get(param.name).and_then(Value::as_str) else { continue };
         let Some(ds) = inputs.dataset(name) else { continue };
@@ -1017,11 +1021,12 @@ fn validate_pole_inputs(spec: &ToolSpec, inputs: &dyn Inputs, p: &Value) -> Resu
             | "spatialJoin"
             | "selectByLocation"
     ) {
-        for param in spec
-            .params
-            .iter()
-            .filter(|p| matches!(p.kind, ParamKind::Layer | ParamKind::PolygonLayer | ParamKind::PointLayer | ParamKind::VectorLayer))
-        {
+        for param in spec.params.iter().filter(|p| {
+            matches!(
+                p.kind,
+                ParamKind::Layer | ParamKind::PolygonLayer | ParamKind::PointLayer | ParamKind::LineLayer | ParamKind::VectorLayer
+            )
+        }) {
             if let Some(name) = p.get(param.name).and_then(Value::as_str)
                 && let Some(ds) = inputs.dataset(name)
             {

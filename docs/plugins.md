@@ -225,7 +225,7 @@ cargo build --release --target wasm32-unknown-unknown
   `host.features` reads layers only. RustGIS versions before `table` refuse a plugin with one, so
   set `minRustgisVersion` to the first version with it. A `field` or `numericField` lists the
   fields of the nearest layer or table field above it, which must be a `vectorLayer`,
-  `polygonLayer`, `pointLayer` or `table`, and required when the field is. A required layer
+  `polygonLayer`, `pointLayer`, `lineLayer` or `table`, and required when the field is. A required layer
   starts at the active layer when it is of the kind, an optional one offers `—` to
   leave it out (a `choice` with a `default` counts as required and offers no `—`), and **Run**
   waits until the required fields are filled in. An optional number left empty, or an optional
@@ -279,13 +279,13 @@ cargo build --release --target wasm32-unknown-unknown
   struck through while it is missing; the tooltip says which sign-in and where to give it. The
   command still runs either way, so it should still say what's missing. Any other value refuses
   the plugin; RustGIS versions before it ignore the field.
-- Tool parameter `kind`s: `layer`, `vectorLayer`, `polygonLayer`, `pointLayer`, `field`,
+- Tool parameter `kind`s: `layer`, `vectorLayer`, `polygonLayer`, `pointLayer`, `lineLayer`, `field`,
   `numericField`, `number`, `text`, `choice` (with 1 to 64 `choices`), `bool`, `file` and, for
   a process plugin, `folder` (see [File parameters](#file-parameters)). Each has `name`, `label`,
   optional `help`, `required` (default `false`) and an optional JSON `default`. Parameter names
   start with a lower-case letter and may also contain upper-case letters and underscores after it.
   In the tool's form, a required layer parameter starts at the active layer, or, when that isn't of
-  the kind it takes (a `vectorLayer`, `polygonLayer` or `pointLayer`), at the first layer that is
+  the kind it takes (a `vectorLayer`, `polygonLayer`, `pointLayer` or `lineLayer`), at the first layer that is
   (empty when none is); an optional one stays empty until it's picked (its picker offers `—` to
   leave it out again), or shows the layer its `default` names, which a run without one uses; its
   picker then offers no `—`, which would leave the parameter out and run with that layer too.

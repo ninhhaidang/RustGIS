@@ -247,7 +247,7 @@ fn no_params() -> String {
 pub struct ParamDecl {
     pub name: String,
     pub label: String,
-    /// `layer`, `vectorLayer`, `polygonLayer`, `pointLayer`, `field`, `numericField`, `number`,
+    /// `layer`, `vectorLayer`, `polygonLayer`, `pointLayer`, `lineLayer`, `field`, `numericField`, `number`,
     /// `text`, `choice`, `bool`, `file` or, for a process plugin, `folder` (the last two need the
     /// `files` permission). A command's dialog takes a `folder` and a `file` in `save` mode only.
     pub kind: String,
@@ -337,8 +337,21 @@ pub enum Entry<'a> {
 }
 
 /// The parameter kinds a tool may use.
-pub const PARAM_KINDS: &[&str] =
-    &["layer", "vectorLayer", "polygonLayer", "pointLayer", "field", "numericField", "number", "text", "choice", "bool", "file", "folder"];
+pub const PARAM_KINDS: &[&str] = &[
+    "layer",
+    "vectorLayer",
+    "polygonLayer",
+    "pointLayer",
+    "lineLayer",
+    "field",
+    "numericField",
+    "number",
+    "text",
+    "choice",
+    "bool",
+    "file",
+    "folder",
+];
 
 /// The field kinds a command's dialog may use: a tool's, raster layers (a command reads layers
 /// itself, by name, so a dialog can offer rasters too) and tables (`table`: a standalone table, or
@@ -350,6 +363,7 @@ pub const FORM_KINDS: &[&str] = &[
     "vectorLayer",
     "polygonLayer",
     "pointLayer",
+    "lineLayer",
     "rasterLayer",
     "table",
     "field",
@@ -367,7 +381,7 @@ const MAX_EXTENSIONS: usize = 16;
 
 /// Whether a parameter kind names a layer (its features are passed to the tool).
 pub fn is_layer_kind(kind: &str) -> bool {
-    matches!(kind, "layer" | "vectorLayer" | "polygonLayer" | "pointLayer")
+    matches!(kind, "layer" | "vectorLayer" | "polygonLayer" | "pointLayer" | "lineLayer")
 }
 
 /// A geoprocessing tool the plugin adds (`plugin:<plugin>/<tool>`), listed in the
@@ -621,7 +635,7 @@ pub fn form_number_value(v: &serde_json::Value) -> Option<serde_json::Value> {
 /// Checks what a dialog's fields need beyond a tool parameter's, so that nothing is lost unseen:
 /// a default the field can show and send (a number, or a number written as text, for `number`;
 /// `true` or `false` for `bool`; one of its choices for `choice`; text for the other kinds), and
-/// a vector layer or table field (`vectorLayer`, `polygonLayer`, `pointLayer` or `table`) above
+/// a vector layer or table field (`vectorLayer`, `polygonLayer`, `pointLayer`, `lineLayer` or `table`) above
 /// each `field` or `numericField`, whose fields it lists, and required when the field is. A field
 /// drawn as tabs is a `choice`, and the only one of the form: each row of tabs would run the
 /// command. A `file` is one to write (`mode` `save`): a dialog hands a command a path, and has
@@ -662,14 +676,16 @@ fn check_form(owner: &str, form: &[ParamDecl]) -> Result<(), String> {
                     p.name
                 ));
             }
-            "layer" | "vectorLayer" | "polygonLayer" | "pointLayer" | "rasterLayer" | "table" => {
+            "layer" | "vectorLayer" | "polygonLayer" | "pointLayer" | "lineLayer" | "rasterLayer" | "table" => {
                 layer = Some((p.kind.as_str(), p.required))
             }
             // `layer` may pick a raster too, which has no fields.
-            "field" | "numericField" if !matches!(layer, Some(("vectorLayer" | "polygonLayer" | "pointLayer" | "table", _))) => {
+            "field" | "numericField"
+                if !matches!(layer, Some(("vectorLayer" | "polygonLayer" | "pointLayer" | "lineLayer" | "table", _))) =>
+            {
                 return Err(format!(
                     "plugin.json: {owner}: '{}' lists the fields of a layer or table, so it needs a vectorLayer, \
-                     polygonLayer, pointLayer or table field above it",
+                     polygonLayer, pointLayer, lineLayer or table field above it",
                     p.name
                 ));
             }

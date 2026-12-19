@@ -1093,6 +1093,42 @@ impl Default for Table {
     }
 }
 
+/// An Arc-shared read-only snapshot of a single column across a `Table`'s parts, holding no
+/// strong reference to the `Table`, geometries, ids, or any other column (#2643).
+pub struct ColumnSnapshot(Vec<Arc<Col>>);
+
+impl ColumnSnapshot {
+    /// Total rows in this column snapshot.
+    pub fn len(&self) -> usize {
+        self.0.iter().map(|c| c.len()).sum()
+    }
+
+    /// Whether this column snapshot has no rows.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Visits each value in the column in row order until `visit` returns `false`.
+    pub fn for_each_while(&self, mut visit: impl FnMut(usize, ValueRef<'_>) -> bool) {
+        let mut row = 0;
+        for part in &self.0 {
+            for i in 0..part.len() {
+                let v = part.value(i).unwrap_or(ValueRef::Null);
+                if !visit(row, v) {
+                    return;
+                }
+                row += 1;
+            }
+        }
+    }
+}
+
+impl Table {
+    pub(crate) fn column_snapshot(&self, field: usize) -> ColumnSnapshot {
+        ColumnSnapshot(self.parts.iter().filter_map(|p| p.cols.get(field).cloned()).collect())
+    }
+}
+
 /// Appends decoded rows to a reader-owned table. Only the tail can grow. Other
 /// parts are installed as they will be kept, with no row batch to transpose.
 pub(crate) struct ReadBuilder {

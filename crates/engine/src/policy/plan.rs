@@ -915,7 +915,8 @@ impl<'a> Builder<'a> {
                     continue;
                 }
                 use rustgis_analysis::ParamKind::*;
-                if matches!(p.kind, Layer | PolygonLayer | PointLayer | VectorLayer | RasterLayer | VectorLayers | RasterLayers) {
+                if matches!(p.kind, Layer | PolygonLayer | PointLayer | LineLayer | VectorLayer | RasterLayer | VectorLayers | RasterLayers)
+                {
                     let names: Vec<&str> = match params.get(p.name) {
                         Some(Value::String(v)) => v.split(';').map(str::trim).filter(|s| !s.is_empty()).collect(),
                         Some(Value::Array(v)) => {
@@ -1637,7 +1638,7 @@ impl Plan {
 /// Identifies schema roles that can carry model output wires.
 fn layer_kind(kind: rustgis_analysis::ParamKind) -> bool {
     use rustgis_analysis::ParamKind::*;
-    matches!(kind, Layer | PolygonLayer | PointLayer | VectorLayer | RasterLayer | VectorLayers | RasterLayers)
+    matches!(kind, Layer | PolygonLayer | PointLayer | LineLayer | VectorLayer | RasterLayer | VectorLayers | RasterLayers)
 }
 /// Rejects nested/external interpolation that cannot be resolved to a dataset wire.
 fn dynamic(v: &Value, depth: usize) -> bool {

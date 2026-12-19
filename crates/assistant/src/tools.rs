@@ -1451,6 +1451,7 @@ fn tool_signature(t: &analysis::ToolSpec) -> String {
             K::Layer => "layer".to_string(),
             K::PolygonLayer => "polygons".into(),
             K::PointLayer => "points".into(),
+            K::LineLayer => "lines".into(),
             K::VectorLayer => "vector".into(),
             K::RasterLayer => "raster".into(),
             K::RasterLayers => "rasters;…".into(),

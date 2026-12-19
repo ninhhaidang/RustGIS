@@ -3953,3 +3953,37 @@ fn permission_policy_history_code_written_to_a_file_follows_the_access_level() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// `ParamKind::LineLayer` binds existing layers and carries legacy `%1` model output wires in the
+/// policy planner (#2643).
+#[test]
+fn permission_policy_line_layer_binds_existing_layer_and_model_wires() {
+    let mut s = world();
+    let (scope, _) = assistant(901);
+    // Running a LineLayer tool on an existing line layer succeeds in approval planning (does not
+    // misclassify the existing layer as a missing MadeLayer).
+    let direct = Call::command("gp.run", json!({"tool": "splitLineAtVertices", "params": {"input": "Rivers", "output": "SplitRivers"}}));
+    assert!(matches!(s.review(&scope, &direct), Outcome::Allowed));
+    // A legacy model wiring step 1's output (%1) into splitLineAtVertices's LineLayer input
+    // passes planning rather than failing as a dynamic external target.
+    s.run(
+        "model.new",
+        &json!({
+            "name": "LinePipe",
+            "steps": [
+                {"tool": "splitLineAtVertices", "params": {"input": "Rivers", "output": "Step1"}},
+                {"tool": "unsplitLine", "params": {"input": "%1", "output": "Step2"}}
+            ]
+        }),
+    )
+    .unwrap();
+    let run_model = Call::command("model.run", json!({"name": "LinePipe"}));
+    let approval = pending(&s, &scope, &run_model);
+    assert!(
+        approval.review().details.iter().any(|d| d.targets.iter().any(|t| t.contains("Rivers"))),
+        "approval review must include bound LineLayer input Rivers: {:?}",
+        approval.review().details
+    );
+    s.run_permitted(scope, approval.allow(), &run_model).unwrap();
+    assert!(s.map().layer_by_name("Step2").is_some());
+}
