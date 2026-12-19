@@ -284,6 +284,13 @@ pub(crate) struct Continuation {
     pub(super) s3: Option<Vec<crate::render::rustgis_tiles::s3::AccountIdentity>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl Continuation {
+    pub(crate) fn started_on(&self) -> crate::StartedOn {
+        crate::StartedOn::new(self.opened, self.map, self.node.only_layer())
+    }
+}
+
 /// A deferred local source open belongs to the project installed by its own command.
 /// While evaluating its captured predicate, recognize that command's generation only.
 #[cfg(not(target_arch = "wasm32"))]

@@ -1019,6 +1019,14 @@ pub struct Started {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+impl Started {
+    /// The map and layer the export read, for its failure notice at delivery.
+    pub fn started_on(&self) -> crate::StartedOn {
+        self.owner.started_on()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl ExportRun {
     /// What [`export_land`] needs of it once it has run.
     pub fn started(&self) -> Started {
@@ -1114,6 +1122,17 @@ pub(crate) fn export_start_raw(s: &mut Session, op: crate::policy::Authorized<cr
 /// its answer: the troubleshooting history files what it says (its failure too) under that
 /// command, and the session's log has its entry, as when it runs here.
 pub fn export_land(s: &mut Session, started: Started, done: Result<Wrote, String>) -> CmdResult {
+    export_land_with_outcome(s, started, done).0
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Lands an export and reports what is known if it failed. Only a worker error that passes
+/// the delivery checks can be reported as leaving the project unchanged.
+pub fn export_land_with_outcome(
+    s: &mut Session,
+    started: Started,
+    done: Result<Wrote, String>,
+) -> (CmdResult, rustgis_data::cmd_error::Outcome) {
     let landed = export_land_floored(s, started, done);
     // A landed export (a field package's) may record ids packages hold: kept as any command's are.
     s.keep_field_floors();
@@ -1122,13 +1141,15 @@ pub fn export_land(s: &mut Session, started: Started, done: Result<Wrote, String
 
 /// [`export_land`], before field packages' id floors are kept.
 #[cfg(not(target_arch = "wasm32"))]
-fn export_land_floored(s: &mut Session, started: Started, done: Result<Wrote, String>) -> CmdResult {
+fn export_land_floored(s: &mut Session, started: Started, done: Result<Wrote, String>) -> (CmdResult, rustgis_data::cmd_error::Outcome) {
+    use rustgis_data::cmd_error::Outcome;
     let _inputs = s.capture_project_inputs().then(rustgis_data::provenance::Capture::start);
     rustgis_data::provenance::record(started.inputs.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
     let Started { command, params, at, start, owner, project, .. } = started;
     let before = s.diagnostic_source.replace(command);
     let mark = s.notice_mark();
     let mut converted: Vec<(String, String)> = Vec::new();
+    let mut outcome = Outcome::NotStated;
     let landed: CmdResult = (|| {
         if let Ok(wrote) = &done {
             s.crs_used_elsewhere.extend(wrote.crs_used.iter().cloned());
@@ -1140,8 +1161,14 @@ fn export_land_floored(s: &mut Session, started: Started, done: Result<Wrote, St
         }
         let written_path = done.as_ref().ok().and_then(|wrote| wrote.written_path.clone());
         let notes = done.as_ref().ok().map(Wrote::completion_notes).unwrap_or_default();
-        s.finish_export(&owner, |s| done.and_then(|wrote| said(s, wrote)))
-            .map_err(|why| completion_with_notes(command, written_path.as_deref(), &notes, why))?
+        s.finish_export(&owner, |s| match done {
+            Ok(wrote) => said(s, wrote),
+            Err(why) => {
+                outcome = Outcome::ProjectUnchanged;
+                Err(why)
+            }
+        })
+        .map_err(|why| completion_with_notes(command, written_path.as_deref(), &notes, why))?
     })();
     // The coordinate systems its worker used that needed a missing datum grid, as the command
     // run here says them after it.
@@ -1160,7 +1187,7 @@ fn export_land_floored(s: &mut Session, started: Started, done: Result<Wrote, St
         // The project it started in, not one opened while it ran.
         s.log_entry(crate::project_log::entry(project, command, kept, partial, &landed, at, start.elapsed()), false);
     }
-    landed
+    (landed, outcome)
 }
 
 #[cfg(test)]

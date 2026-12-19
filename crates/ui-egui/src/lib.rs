@@ -5263,8 +5263,7 @@ impl RustGisApp {
                     "project.save" => "project.save",
                     _ => "project.saveAs",
                 };
-                let mark = self.session.notice_mark();
-                return exportjob::start(self, command, params).inspect_err(|e| self.command_failed(id, e, mark));
+                return self.dispatch_background_start(command, params, exportjob::start);
             }
             // Publishing hashes, reads and writes the whole file: on a thread of its own, with
             // progress and Cancel, as an export is.
@@ -5272,28 +5271,24 @@ impl RustGisApp {
                 let params = if params.is_null() { json!({}) } else { params };
                 // Refused before it starts (another export running, no record): said, as Command
                 // Search shows no answer.
-                let mark = self.session.notice_mark();
-                return exportjob::start(self, "source.publish", params).inspect_err(|e| self.command_failed(id, e, mark));
+                return self.dispatch_background_start("source.publish", params, exportjob::start);
             }
             // Exporting a layer to a database writes every feature: on a thread of its own, with
             // progress and Cancel, as an export is.
             if id == "pg.exportLayer" {
                 let params = if params.is_null() { json!({}) } else { params };
-                let mark = self.session.notice_mark();
-                return exportjob::start(self, "pg.exportLayer", params).inspect_err(|e| self.command_failed(id, e, mark));
+                return self.dispatch_background_start("pg.exportLayer", params, exportjob::start);
             }
             // A block's model waits for elevation tiles and draws its texture (#2319).
             if id == "map.exportBlock" {
-                let mark = self.session.notice_mark();
-                return exportjob::start(self, "map.exportBlock", params).inspect_err(|e| self.command_failed(id, e, mark));
+                return self.dispatch_background_start("map.exportBlock", params, exportjob::start);
             }
             // Table exports, field packages and STAC downloads can all work on large inputs; an
             // animation draws up to 3,000 frames (#4600).
             if let Some(command) =
                 ["share.exportTable", "offline.package", "stac.download", "animation.export"].into_iter().find(|c| *c == id)
             {
-                let mark = self.session.notice_mark();
-                return exportjob::start(self, command, params).inspect_err(|e| self.command_failed(id, e, mark));
+                return self.dispatch_background_start(command, params, exportjob::start);
             }
             // A command that makes a raster grows with its input: on a thread of its own, its
             // progress and Cancel in the Workflows pane, when asked here (Command Search; the
@@ -5302,8 +5297,9 @@ impl RustGisApp {
             if params.get("ran").is_none_or(Value::is_null)
                 && let Some((command, name)) = rustgis_engine::cmd::workflows::runs_in_background(id)
             {
-                let mark = self.session.notice_mark();
-                return analysispane::start_from_dispatch(self, command, name, params).inspect_err(|e| self.command_failed(id, e, mark));
+                return self.dispatch_background_start(command, params, |app, command, params| {
+                    analysispane::start_from_dispatch(app, command, name, params)
+                });
             }
             // Placing labels and building annotations can hold the window even when all
             // features are already in memory (#4601).
@@ -5356,6 +5352,24 @@ impl RustGisApp {
         let mark = self.session.notice_mark();
         self.command_failed(id, &error, mark);
         error
+    }
+
+    /// Reports a start refusal in Messages and the failure toast, with what it left.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn dispatch_background_start(
+        &mut self,
+        command: &'static str,
+        params: Value,
+        start: impl FnOnce(&mut Self, &'static str, Value) -> rustgis_engine::CmdResult,
+    ) -> rustgis_engine::CmdResult {
+        let mark = self.session.begin_background_start(command, &params);
+        let result = start(self, command, params);
+        if let Err(error) = &result {
+            let text = rustgis_engine::Session::redacted(error);
+            log::info!("{command}: {}", text.as_str());
+        }
+        self.session.end_background_start(mark, &result);
+        result
     }
 
     /// Reports failures before engine dispatch as well as execution, without repeating its notice.

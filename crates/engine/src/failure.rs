@@ -39,6 +39,32 @@ struct Standing {
     selections: Option<u64>,
 }
 
+/// The initiating map and layer of a background operation.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+pub struct StartedOn {
+    opened: u64,
+    map: u64,
+    layer: Option<LayerKey>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl StartedOn {
+    pub(crate) fn new(opened: u64, map: u64, layer: Option<LayerKey>) -> Self {
+        Self { opened, map: layer.map_or(map, |key| key.map), layer }
+    }
+}
+
+/// Observes a background start only until admission and preparation return.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use]
+pub struct BackgroundStart {
+    before: Standing,
+    notice: u64,
+    command: &'static str,
+    on: StartedOn,
+}
+
 /// Whether `layer` in the parameters of `spec` is its own, not a key it ignores.
 pub(crate) fn reads_layer(spec: &CommandSpec) -> bool {
     // One that reads a file's or service's dataset by `layer` names none of the project's.
@@ -143,6 +169,75 @@ impl Session {
         result
     }
 
+    /// Begins a dispatch that only admits or prepares background work. This costs the same
+    /// regardless of how many features are selected.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn begin_background_start(&mut self, command: &'static str, params: &Value) -> BackgroundStart {
+        let before = self.standing(false);
+        let map = self.map();
+        let layer = self
+            .registry
+            .get(command)
+            .filter(|spec| self.policy_user() && reads_layer(spec) && !params.get("layer").is_some_and(Value::is_array))
+            .and_then(|spec| self.named_condition_layer(spec, params))
+            .and_then(|id| map.layer(id))
+            .map(|layer| LayerKey::of(map, layer));
+        let on = StartedOn::new(self.opened, before.active_map, layer);
+        self.attempt = Attempt { disturbed: self.style_view.is_some(), ..Attempt::default() };
+        BackgroundStart { before, notice: self.notice_mark(), command, on }
+    }
+
+    /// Reports a start refusal at a dispatch whose errors already go to the status bar.
+    /// Only refusals known to precede work can use the comparison without selections.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn end_background_start(&mut self, mark: BackgroundStart, result: &CmdResult) {
+        let attempt = std::mem::take(&mut self.attempt);
+        if let Err(error) = result {
+            let on = if let Some(key) = attempt.layer { StartedOn::new(mark.on.opened, key.map, Some(key)) } else { mark.on };
+            if self.opened != on.opened {
+                let text = Self::redacted(error);
+                self.ensure_background_error_notice(mark.notice, mark.command, &text);
+                return;
+            }
+            // Save can reach its preparer before finding it has no path. That check comes
+            // before it takes the project snapshot or prepares a write.
+            let missing_save_path = mark.command == "project.save"
+                && rustgis_data::error::ErrorCode::from_message(error) == Some(rustgis_data::error::ErrorCode::ProjectPathRequired);
+            let outcome = if (!attempt.began || missing_save_path) && !attempt.disturbed && self.standing(false) == mark.before {
+                Outcome::Unchanged
+            } else {
+                Outcome::NotStated
+            };
+            self.keep_background_failure(mark.notice, mark.command, error, on, outcome);
+        }
+    }
+
+    /// Keeps a background failure with the notice that reports it, creating the notice when the
+    /// dispatch hasn't already reported it. A result from a closed project keeps its old notice.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn keep_background_failure(&mut self, mark: u64, command: &'static str, error: &str, on: StartedOn, outcome: Outcome) {
+        if self.opened != on.opened {
+            return;
+        }
+        let text = Self::redacted(error);
+        self.ensure_background_error_notice(mark, command, &text);
+        let failed = Failed {
+            outcome,
+            subject: on.layer.map(|key| Subject::Layer { id: key.id }),
+            map: Some(on.map),
+            layer_instance: on.layer.map(|key| key.instance),
+        };
+        self.attach_failed(mark, &text, failed, Some(command));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ensure_background_error_notice(&mut self, mark: u64, command: &'static str, text: &rustgis_data::diagnostics::Redacted) {
+        if !self.notices_since(mark).iter().any(|notice| notice.error && notice.text == text.as_str()) {
+            use rustgis_data::diagnostics::Severity;
+            self.publish_notice(text.clone(), Severity::Error, Some(command), None, false, None);
+        }
+    }
+
     /// Keeps what is known of `error` with the notice its run said it in, since `mark`, and with
     /// that notice's history entry, so the front ends can say what it left and offer what fixes it.
     fn keep_failed(&mut self, mark: u64, error: &CmdError) {
@@ -154,10 +249,17 @@ impl Session {
             None => None,
         };
         let failed = Failed { outcome: error.outcome(), subject, map: Some(map), layer_instance };
+        self.attach_failed(mark, &text, failed, None);
+    }
+
+    fn attach_failed(&mut self, mark: u64, text: &rustgis_data::diagnostics::Redacted, failed: Failed, command: Option<&'static str>) {
         let since = usize::try_from(self.notices_given.saturating_sub(mark)).unwrap_or(usize::MAX).min(self.notices.len());
         let start = self.notices.len() - since;
         let said = self.notices.iter_mut().skip(start).rev().find(|notice| notice.error && notice.text == text.as_str());
         if let Some(notice) = said {
+            if let Some(command) = command {
+                notice.command = Some(command.into());
+            }
             if let Some(record) = notice.record {
                 self.diagnostics.failed(record, failed.clone());
             }
@@ -520,5 +622,69 @@ mod tests {
         assert!(path.is_file());
         std::fs::remove_file(&path).unwrap();
         assert_eq!(errors, vec![Some(ErrorCode::FieldNotFound); 14]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn background_start_keeps_the_layer_and_compares_the_project() {
+        let mut s = Session::new(sample::world_project());
+        let map_id = s.map().instance_id();
+        let cities_layer = s.map().layer_by_name("Cities").unwrap();
+        let cities_id = cities_layer.id;
+        let cities_instance = cities_layer.instance_id();
+        let countries_key = crate::policy::LayerKey::of(s.map(), s.map().layer_by_name("Countries").unwrap());
+
+        // Refused before work begins: keeps the named layer and reports Outcome::Unchanged.
+        let mark = s.begin_background_start("share.exportLayer", &json!({"layer": "Cities", "path": "/tmp/out.geojson"}));
+        let busy: crate::CmdResult = Err("Export Features is still running".into());
+        s.end_background_start(mark, &busy);
+        let notice = s.notices.last().cloned().unwrap();
+        let kept = notice.failed().cloned().unwrap();
+        assert_eq!(notice.command(), Some("share.exportLayer"));
+        assert_eq!(
+            (kept.outcome, &kept.subject, kept.map, kept.layer_instance),
+            (Outcome::Unchanged, &Some(Subject::Layer { id: cities_id }), Some(map_id), Some(cities_instance))
+        );
+        let record = s.diagnostics.records().into_iter().find(|r| Some(r.id) == notice.record()).unwrap();
+        assert_eq!(record.failed, Some(kept));
+
+        // Save reaching its preparer before finding no path still reports Outcome::Unchanged.
+        let mark = s.begin_background_start("project.save", &json!({}));
+        s.attempt.began = true;
+        let no_path: crate::CmdResult = Err(ErrorCode::ProjectPathRequired.message("no path"));
+        s.end_background_start(mark, &no_path);
+        assert_eq!(s.notices.last().and_then(|n| n.failed()).map(|f| f.outcome), Some(Outcome::Unchanged));
+
+        // Any other failure after work began (or when disturbed) leaves the outcome unstated,
+        // and `attempt.layer` overrides the layer captured before start.
+        let mark = s.begin_background_start("share.exportLayer", &json!({"path": "/tmp/out.geojson"}));
+        s.attempt.began = true;
+        s.attempt.layer = Some(countries_key);
+        let failed: crate::CmdResult = Err("preparer failed".into());
+        s.end_background_start(mark, &failed);
+        let kept = s.notices.last().and_then(|n| n.failed()).cloned().unwrap();
+        assert_eq!(
+            (kept.outcome, kept.subject, kept.map, kept.layer_instance),
+            (Outcome::NotStated, Some(Subject::Layer { id: countries_key.id }), Some(countries_key.map), Some(countries_key.instance))
+        );
+
+        // Replacing the project during a start still publishes the error notice without attaching
+        // a `Failed` bound to the closed project.
+        let stale_on = crate::StartedOn::new(s.opened, map_id, Some(countries_key));
+        let mark = s.begin_background_start("project.save", &json!({}));
+        s.opened += 1;
+        let notice_mark = s.notice_mark();
+        let replaced_err: crate::CmdResult = Err("replaced during start".into());
+        s.end_background_start(mark, &replaced_err);
+        let notice = s.notices_since(notice_mark).last().cloned().unwrap();
+        assert!(notice.error && notice.text == "replaced during start");
+        assert!(notice.failed().is_none());
+        let record = s.diagnostics.records().into_iter().find(|r| Some(r.id) == notice.record()).unwrap();
+        assert_eq!((record.source.as_str(), record.failed), ("project.save", None));
+
+        // A late background failure from a closed project does not attach or publish onto the new one.
+        let before = s.notice_mark();
+        s.keep_background_failure(before, "share.exportLayer", "late failure", stale_on, Outcome::ProjectUnchanged);
+        assert!(s.notices_since(before).is_empty());
     }
 }

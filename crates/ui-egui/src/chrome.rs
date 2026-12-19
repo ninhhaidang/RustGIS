@@ -3160,6 +3160,101 @@ mod tests {
         assert_eq!(crate::diagnosticlog::fix(&app.session, uncoded.code, failed), None);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn background_failure(
+        app: RustGisApp,
+        mark: u64,
+        command: &str,
+        title: &str,
+        outcome: rustgis_engine::data::cmd_error::Outcome,
+        fix: Option<(&str, Value)>,
+    ) -> RustGisApp {
+        let mut window = egui_kittest::Harness::builder().with_size(vec2(1200.0, 760.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while window.state().export_job.is_some() {
+            assert!(std::time::Instant::now() < end, "background export for {command} never landed");
+            window.step();
+            std::thread::yield_now();
+        }
+        if !window.state().map.toasts.iter().any(|toast| toast.error) {
+            window.step();
+        }
+        let app = window.state();
+        let toast = app.map.toasts.iter().find(|toast| toast.error).unwrap_or_else(|| panic!("no failure toast for {command}"));
+        assert_eq!(toast.title.as_deref(), Some(title), "{}", toast.text);
+        let errors: Vec<_> = app.session.notices_since(mark).iter().filter(|notice| notice.error).collect();
+        let [notice] = errors.as_slice() else { panic!("expected one failure from {command}, got {errors:?}") };
+        assert_eq!(notice.command(), Some(command));
+        let failed = toast.failed.as_ref().unwrap();
+        assert_eq!(failed.outcome, outcome, "{}", toast.text);
+        let actual_fix = crate::diagnosticlog::fix(&app.session, toast.code, failed);
+        assert_eq!(actual_fix.as_ref().map(|f| (f.command, f.params.clone())), fix);
+        let record = app.session.diagnostics.records().into_iter().find(|record| Some(record.id) == notice.record()).unwrap();
+        assert_eq!((record.failed.as_ref(), record.source.as_str()), (Some(failed), command));
+        window.into_state()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn background_save_refusal_keeps_the_outcome_and_the_fix() {
+        use rustgis_engine::data::cmd_error::Outcome;
+        let mut app = RustGisApp::with_sample();
+        app.reads_off_frame = true;
+        let mark = app.session.notice_mark();
+        app.run("project.save", json!({})).unwrap_err();
+        background_failure(app, mark, "project.save", "Couldn't run Save Project.", Outcome::Unchanged, Some(("ui.saveAs", Value::Null)));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn background_export_failure_keeps_its_original_subject_and_leaves_the_project_alone() {
+        use rustgis_engine::data::cmd_error::Outcome;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("no-folder").join("out.geojson");
+        let standing = |app: &RustGisApp| (app.session.revision, app.session.undo_depth(), app.session.map().instance_id());
+        for (remove, title) in [(false, "Couldn't run Export Features on Cities."), (true, "Couldn't run Export Features.")] {
+            let mut app = RustGisApp::with_sample();
+            app.reads_off_frame = true;
+            let mark = app.session.notice_mark();
+            let started = crate::exportjob::start(&mut app, "share.exportLayer", json!({"layer": "Cities", "path": path})).unwrap();
+            assert_eq!(started["started"], "Export Features");
+            if remove {
+                app.run("layer.remove", json!({"layer": "Cities"})).unwrap();
+            }
+            let before = standing(&app);
+            let app = background_failure(app, mark, "share.exportLayer", title, Outcome::ProjectUnchanged, None);
+            assert_eq!(standing(&app), before, "landing the failed worker must leave the project alone");
+            let failed = app.map.toasts.iter().find_map(|toast| toast.failed.as_ref()).unwrap();
+            assert_eq!(crate::diagnosticlog::outcome_line(failed.outcome), Some("The project wasn't changed."));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn busy_export_picker_keeps_its_refusal_in_the_dialog() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = RustGisApp::with_sample();
+        crate::exportjob::start(&mut app, "share.exportLayer", json!({"layer": "Cities", "path": dir.path().join("first.geojson")}))
+            .unwrap();
+        app.run("ui.dialog", json!({"name": "exportLayer"})).unwrap();
+        let mark = app.session.notice_mark();
+        crate::dialogs::PICKED.with(|picked| *picked.borrow_mut() = Some(dir.path().join("second.geojson").display().to_string()));
+        app.run("ui.exportLayer", json!({"format": "geojson"})).unwrap();
+
+        assert_eq!(app.dialogs.open, Some("exportLayer"));
+        assert!(app.dialogs.error.as_deref().is_some_and(|error| error.contains("Export Features is still running")));
+        assert!(app.session.notices_since(mark).iter().all(|notice| !notice.error));
+        toast_new_notices(&mut app, 0.0);
+        assert!(app.map.toasts.iter().all(|toast| !toast.error));
+        crate::exportjob::stop(&mut app, std::time::Duration::from_secs(5));
+    }
+
     /// Fixes stay bound to the map, layer incarnation and project state that failed: switching maps
     /// suppresses Turn On Editing, layer-specific NothingSelected opens Select By Attributes on that
     /// layer, Undo + slot reuse suppresses the old layer's fix, and saving or switching projects

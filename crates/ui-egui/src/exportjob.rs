@@ -124,11 +124,21 @@ pub fn land(app: &mut RustGisApp) -> bool {
     let done = job.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     let Some((done, write)) = done else { return true };
     let (started, command) = (job.started.clone(), job.command);
+    let cancelled = job.control.is_cancelled();
     let table_step = job.table_step.take();
     app.export_job = None;
     // Its notices (a failure among them) are the command's; the answer was for a script, which
     // waits for its own.
-    let landed = exports::export_land(&mut app.session, started, done);
+    let mark = app.session.notice_mark();
+    let on = started.started_on();
+    let (landed, outcome) = exports::export_land_with_outcome(&mut app.session, started, done);
+    if let Err(error) = &landed
+        && !(cancelled
+            && rustgis_engine::data::error::ErrorCode::from_message(error)
+                == Some(rustgis_engine::data::error::ErrorCode::OperationCancelled))
+    {
+        app.session.keep_background_failure(mark, command, error, on, outcome);
+    }
     if let Ok(answer) = &landed {
         if let Some(step) = table_step {
             app.record_step(command, &step.params, step.active);
@@ -479,9 +489,48 @@ mod tests {
         app.run("ui.exportAnimation", Value::Null).unwrap();
         app.export_job.as_ref().unwrap().control.cancel();
         landed(&mut app);
-        assert!(app.session.notices.last().is_some_and(|n| n.error && n.text.contains("cancelled")), "{:?}", app.session.notices.last());
+        assert!(
+            app.session.notices.last().is_some_and(|n| n.error && n.text.contains("cancelled") && n.failed().is_none()),
+            "{:?}",
+            app.session.notices.last()
+        );
         assert!(std::fs::read(&path).unwrap() == written, "the file there before is as it was");
         assert_eq!(app.session.map().camera, camera);
+    }
+
+    /// Clicking Cancel after the worker has already returned a real error must keep the failure
+    /// record and outcome, even when the error text mentions the word "cancelled".
+    #[test]
+    fn real_error_after_cancel_keeps_its_failure_record() {
+        use rustgis_engine::data::cmd_error::Outcome;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = RustGisApp::with_sample();
+        let run = exports::export_start(
+            &mut app.session,
+            "share.exportLayer",
+            &json!({"layer": "Cities", "path": dir.path().join("cancelled.geojson")}),
+        )
+        .unwrap();
+        let started = run.started();
+        let control = Control::stoppable();
+        control.cancel();
+        let slot: crate::Slot<(Result<Wrote, String>, Option<crate::diskwatch::Write>)> = crate::Slot::default();
+        *slot.lock().unwrap() = Some((Err("cancelled.geojson: permission denied".into()), None));
+        app.export_job = Some(ExportJob {
+            started,
+            command: "share.exportLayer",
+            name: "Export Features",
+            control,
+            slot,
+            writes: None,
+            table_step: None,
+        });
+        let mark = app.session.notice_mark();
+        assert!(!land(&mut app));
+        let notice = app.session.notices_since(mark).iter().find(|n| n.error).unwrap();
+        assert_eq!(notice.command(), Some("share.exportLayer"));
+        let failed = notice.failed().expect("real error must keep its Failed record even when Cancel was pressed");
+        assert_eq!(failed.outcome, Outcome::ProjectUnchanged);
     }
 
     /// The ribbon's Export Map to a `.tif` writes a GeoTIFF on a thread like the PNG, at 192 DPI
