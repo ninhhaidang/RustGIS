@@ -197,6 +197,17 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("stac.download", json!({"items": [{"url": format!("{stac}/a.json")}, {"url": format!("{stac}/b.json")}], "folder": out("stac")})),
         ("project.save", json!({"path": out("saved.rgis")})),
         ("project.saveAs", json!({"path": out("saved-as.rgis")})),
+        ("share.webMap", json!({"path": out("webmap.html")})),
+        ("share.webLayer", json!({"layer": "Cities", "path": out("weblayer.zip")})),
+        ("share.locator", json!({"layer": "Cities", "path": out("cities.rgisloc")})),
+        ("share.geodataService", json!({"path": out("geodata.zip")})),
+        ("share.webScene", json!({"path": out("scene.gltf")})),
+        ("share.linkChart", json!({"path": out("links.html")})),
+        ("share.saveWebMap", json!({})),
+        ("share.replaceWebLayer", json!({})),
+        ("share.saveWebScene", json!({})),
+        ("share.saveWebLinkChart", json!({})),
+        ("share.upload", json!({"path": out("upload-src.txt")})),
     ];
     // Background exports that aren't run here, and why.
     let exempt = [
@@ -237,6 +248,36 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     let mut animated = session(&s);
     animated.run("animation.add", &Value::Null).unwrap();
     animated.run("animation.add", &json!({"seconds": 1})).unwrap();
+    // Small fixture for Share As, Manage re-share, and Upload background exports (#2922).
+    let mut shared = Session::new(Project::default());
+    {
+        use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as Cell};
+        let mut cities = Dataset::new("Cities", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        cities.push(Some(Geometry::Point(Coord::new(10.0, 45.0))), vec![Cell::Text("Alpha".into())]);
+        cities.push(Some(Geometry::Point(Coord::new(11.0, 46.0))), vec![Cell::Text("Beta".into())]);
+        let mut zones = Dataset::new("Zones", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+        let ring = |x: f64, y: f64| {
+            vec![vec![Coord::new(x, y), Coord::new(x + 0.5, y), Coord::new(x + 0.5, y + 0.5), Coord::new(x, y + 0.5), Coord::new(x, y)]]
+        };
+        zones.push(Some(Geometry::Polygon(vec![ring(10.0, 45.0)])), vec![Cell::Text("Alpha".into())]);
+        zones.push(Some(Geometry::Polygon(vec![ring(11.0, 46.0)])), vec![Cell::Text("Beta".into())]);
+        shared.map_mut().add_dataset(cities);
+        shared.map_mut().add_dataset(zones);
+        shared
+            .run(
+                "data.relate",
+                &json!({"name": "CityZones", "origin": "Cities", "destination": "Zones", "originKey": "name", "destinationKey": "name"}),
+            )
+            .unwrap();
+        let store_dir = dir.0.join("share-store");
+        std::fs::create_dir_all(&store_dir).unwrap();
+        std::fs::write(out("upload-src.txt"), b"hello upload").unwrap();
+        shared.run("share.dataStore", &json!({"name": "Local", "path": store_dir})).unwrap();
+        shared.run("share.webMap", &json!({"path": out("seed-webmap.html")})).unwrap();
+        shared.run("share.webLayer", &json!({"layer": "Cities", "path": out("seed-weblayer.zip")})).unwrap();
+        shared.run("share.webScene", &json!({"path": out("seed-scene.gltf")})).unwrap();
+        shared.run("share.linkChart", &json!({"path": out("seed-links.html")})).unwrap();
+    }
     for (command, p) in &exports {
         // A block's model needs a block on the DEM, which the other exports don't draw.
         let block = *command == "map.exportBlock";
@@ -249,6 +290,21 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
             &bands
         } else if *command == "animation.export" {
             &animated
+        } else if matches!(
+            *command,
+            "share.webMap"
+                | "share.webLayer"
+                | "share.locator"
+                | "share.geodataService"
+                | "share.webScene"
+                | "share.linkChart"
+                | "share.saveWebMap"
+                | "share.replaceWebLayer"
+                | "share.saveWebScene"
+                | "share.saveWebLinkChart"
+                | "share.upload"
+        ) {
+            &shared
         } else {
             &s
         };
@@ -846,6 +902,12 @@ pub(super) fn contents(project: &Project) -> Contents {
     for record in saved["gp_history"].as_array_mut().unwrap() {
         record["at"] = json!(0);
         record["millis"] = json!(0);
+    }
+    if let Some(shared) = saved["shared"].as_array_mut() {
+        for item in shared {
+            item["created"] = json!(0);
+            item["updated"] = json!(0);
+        }
     }
     Contents { project: saved, pixels, windows }
 }

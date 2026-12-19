@@ -13,11 +13,25 @@ use serde_json::{Value, json};
 use super::write_notices::Files;
 use crate::{CmdResult, OffTheWindow, Project, Session};
 
-/// Exports whose download is tested with the project it saves rather than as a layer's export:
-/// a project's save downloads with its own notices (`a_browser_project_save_downloads_the_project`)
-/// and is held to the limit with the other file commands
-/// (`a_browser_file_command_over_the_limit_is_stopped_as_it_is_made`).
-const TESTED_AS_FILE_COMMANDS: &[&str] = &["project.save", "project.saveAs"];
+/// Exports whose browser download or desktop-only refusal is tested in the file-command and
+/// sharing suites below (`a_browser_project_save_downloads_the_project`,
+/// `a_browser_file_command_over_the_limit_is_stopped_as_it_is_made`, and the sharing tests),
+/// rather than in the layer/map export table above.
+const TESTED_AS_FILE_COMMANDS: &[&str] = &[
+    "project.save",
+    "project.saveAs",
+    "share.webMap",
+    "share.webLayer",
+    "share.locator",
+    "share.geodataService",
+    "share.webScene",
+    "share.linkChart",
+    "share.saveWebMap",
+    "share.replaceWebLayer",
+    "share.saveWebScene",
+    "share.saveWebLinkChart",
+    "share.upload",
+];
 
 /// The declared background exports these tests list.
 fn declared_exports() -> impl Iterator<Item = &'static str> {

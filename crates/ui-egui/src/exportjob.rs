@@ -59,6 +59,12 @@ pub fn idle(app: &RustGisApp) -> Result<(), String> {
     Ok(())
 }
 
+/// Name of a running background export/share whose completion will append a step to the active
+/// task recording, if any.
+pub fn recorded_running_name(app: &RustGisApp) -> Option<&'static str> {
+    app.export_job.as_ref().filter(|j| j.table_step.is_some()).map(|j| j.name)
+}
+
 /// Refuses a save while an export or another save runs (one at a time). A read or table edit
 /// still to land doesn't hold it: a save writes the project as it is now, and what lands after
 /// is a change not saved yet.
@@ -79,9 +85,27 @@ pub fn start(app: &mut RustGisApp, command: &'static str, p: Value) -> Result<Va
     } else {
         idle(app)?;
     }
-    // Export Table and Save used the synchronous recording path before they moved to this
-    // worker. Other background exports aren't recorded yet.
-    let table_step = if matches!(command, "share.exportTable" | "project.save" | "project.saveAs") && app.ws.recording.is_some() {
+    // Export Table, Save, and the sharing commands used the synchronous recording path before
+    // moving to this worker; capture their original parameters and target so Record Task still
+    // records them upon successful completion (never on failure or cancellation).
+    let table_step = if matches!(
+        command,
+        "share.exportTable"
+            | "project.save"
+            | "project.saveAs"
+            | "share.webMap"
+            | "share.webLayer"
+            | "share.locator"
+            | "share.geodataService"
+            | "share.webScene"
+            | "share.linkChart"
+            | "share.saveWebMap"
+            | "share.replaceWebLayer"
+            | "share.saveWebScene"
+            | "share.saveWebLinkChart"
+            | "share.upload"
+    ) && app.ws.recording.is_some()
+    {
         Some(TableStep { params: p.clone(), active: app.layer_acted_on(command, &p) })
     } else {
         None
