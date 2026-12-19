@@ -5,6 +5,13 @@
 use rustgis_engine::{Project, Session};
 use serde_json::json;
 
+/// Reads `RUSTGIS_TEST_POSTGIS`, stripping a `postgres:` label prefix without touching `postgres://` URIs.
+#[cfg(not(target_arch = "wasm32"))]
+fn test_postgis_url() -> Option<String> {
+    let url = std::env::var("RUSTGIS_TEST_POSTGIS").ok()?;
+    Some(url.strip_prefix("postgres:").filter(|r| !r.starts_with("//")).unwrap_or(&url).to_string())
+}
+
 /// A table in LV95 is loaded for editing held in LV95, with the table's coordinates exactly; an
 /// attribute edit leaves its geometry as it was, to the bit, and a feature added lands in LV95
 /// where `cs2cs` puts it. A layer held in longitude/latitude, as a project saved by an older
@@ -24,8 +31,7 @@ fn postgis_lv95_live() {
             }
         }
     }
-    let Ok(url) = std::env::var("RUSTGIS_TEST_POSTGIS") else { return };
-    let url = url.trim_start_matches("postgres:").to_string();
+    let Some(url) = test_postgis_url() else { return };
     let mut db = postgres::Client::connect(&url, postgres::NoTls).unwrap();
     let table = format!("rustgis_lv95_test_{}", std::process::id());
     let _cleanup = Cleanup(url.clone(), table.clone());
@@ -334,8 +340,7 @@ fn postgis_srid_zero_with_a_crs_live() {
             }
         }
     }
-    let Ok(url) = std::env::var("RUSTGIS_TEST_POSTGIS") else { return };
-    let url = url.trim_start_matches("postgres:").to_string();
+    let Some(url) = test_postgis_url() else { return };
     let mut db = postgres::Client::connect(&url, postgres::NoTls).unwrap();
     let table = format!("rustgis_srid0_test_{}", std::process::id());
     let _cleanup = Cleanup(url.clone(), table.clone());
@@ -372,4 +377,227 @@ fn postgis_srid_zero_with_a_crs_live() {
         .geometry(&rustgis_data::Geometry::Point(rustgis_geom::Coord::new(7.6280021, 46.7536016)));
     let rustgis_data::Geometry::Point(want) = want else { panic!() };
     assert!((x - want.x).abs() < 1e-6 && (y - want.y).abs() < 1e-6, "{x} {y} vs {want:?}");
+}
+
+/// A live database for the PostGIS export tests (`RUSTGIS_TEST_POSTGIS`, a `postgresql://…`
+/// address of a database where the test may make and drop tables of its own), and the tables and
+/// views of the test, dropped however it ends.
+#[cfg(not(target_arch = "wasm32"))]
+struct ExportDb {
+    url: String,
+    db: postgres::Client,
+    tables: Vec<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ExportDb {
+    /// The database, and `names` made unique to this run; `None` when no database is given.
+    fn open(names: &[&str]) -> Option<ExportDb> {
+        let url = test_postgis_url()?;
+        let db = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+        let tables = names.iter().map(|n| format!("rustgis_{n}_{}", std::process::id())).collect();
+        let mut live = ExportDb { url, db, tables };
+        live.clean();
+        Some(live)
+    }
+
+    fn clean(&mut self) {
+        for t in &self.tables {
+            let _ = self.db.batch_execute(&format!("DROP VIEW IF EXISTS public.\"{t}_view\"; DROP TABLE IF EXISTS public.\"{t}\""));
+        }
+    }
+
+    /// A session connected to the database.
+    fn session(&self) -> Session {
+        let mut s = crate::common::new_session(Project::default());
+        s.run("pg.connect", &json!({"connection": self.url})).unwrap();
+        s
+    }
+
+    fn count(&mut self, table: &str) -> i64 {
+        self.db.query_one(format!("SELECT count(*) FROM public.\"{table}\"").as_str(), &[]).unwrap().get(0)
+    }
+
+    fn exists(&mut self, table: &str) -> bool {
+        let found: Option<String> = self.db.query_one("SELECT to_regclass($1)::text", &[&format!("public.\"{table}\"")]).unwrap().get(0);
+        found.is_some()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for ExportDb {
+    fn drop(&mut self) {
+        self.clean();
+    }
+}
+
+/// A layer `name` of `rows` squares, each with a text value for `field`, added to `s`.
+#[cfg(not(target_arch = "wasm32"))]
+fn squares(s: &mut Session, name: &str, field: &str, rows: &[&str]) {
+    use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value};
+    let fields = vec![
+        Field::new(field, FieldType::Text),
+        Field::new("n", FieldType::Integer),
+        Field::new("x", FieldType::Double),
+        Field::new("born", FieldType::Date),
+        Field::new("seen", FieldType::DateTime),
+    ];
+    let mut ds = Dataset::new(name, GeometryType::Polygon, fields);
+    for (i, text) in rows.iter().enumerate() {
+        let at = i as f64;
+        let c = |x: f64, y: f64| rustgis_geom::Coord::new(at + x, y);
+        let square = Geometry::Polygon(vec![vec![vec![c(0.0, 0.0), c(1.0, 0.0), c(1.0, 1.0), c(0.0, 1.0), c(0.0, 0.0)]]]);
+        let attrs = vec![
+            Value::Text((*text).into()),
+            Value::Int(i as i64 * 10),
+            Value::Float(i as f64 + 0.5),
+            rustgis_data::date::Date::parse("2020-01-05").map_or(Value::Null, Value::Date),
+            rustgis_data::date::DateTime::parse("2026-03-05T14:30:00Z").map_or(Value::Null, Value::DateTime),
+        ];
+        ds.push(Some(square), attrs);
+    }
+    s.map_mut().add_dataset(ds);
+}
+
+/// A layer exported to a new table reads back with the same rows, values and geometries.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
+fn postgis_export_layer_round_trips_live() {
+    let Some(mut live) = ExportDb::open(&["export_round"]) else { return };
+    let table = live.tables[0].clone();
+    let mut s = live.session();
+    squares(&mut s, "Squares", "name", &["a", "b", "c"]);
+    let mark = s.notice_mark();
+    let r = s.run("pg.exportLayer", &json!({"layer": "Squares", "table": table})).unwrap();
+    // Names PostgreSQL takes as they are are not changed, and nothing says so.
+    assert_eq!(r["renamed"], json!([]), "{r}");
+    let changed = s.notices_since(mark).iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::ChangedFieldName)).count();
+    assert_eq!(changed, 0, "{:?}", s.notices_since(mark).iter().map(|n| &n.text).collect::<Vec<_>>());
+    assert_eq!((r["features"].as_u64(), r["replaced"].as_bool()), (Some(3), Some(false)), "{r}");
+    let indexed: i64 = live
+        .db
+        .query_one("SELECT count(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = $1 AND indexdef LIKE '%gist%'", &[&table])
+        .unwrap()
+        .get(0);
+    assert_eq!(indexed, 1);
+    let back = s.run("pg.addLayer", &json!({"table": format!("public.{table}"), "name": "Back"})).unwrap();
+    let back = s.map().layer(back["layers"][0].as_u64().unwrap() as u32).unwrap();
+    let was = s.map().layers.iter().find(|l| l.name == "Squares").unwrap();
+    assert_eq!(back.dataset.features.len(), 3);
+    for (i, field) in was.dataset.fields.iter().enumerate() {
+        let at = back.dataset.fields.iter().position(|f| f.name == field.name).unwrap_or_else(|| panic!("{} comes back", field.name));
+        assert_eq!(back.dataset.fields[at].ty, field.ty, "{}", field.name);
+        for (row, (a, b)) in was.dataset.features.rows().zip(back.dataset.features.rows()).enumerate() {
+            assert_eq!(a.value(i), b.value(at), "{} of row {row}", field.name);
+        }
+    }
+    for (a, b) in was.dataset.features.rows().zip(back.dataset.features.rows()) {
+        assert_eq!(a.geometry(), b.geometry());
+    }
+}
+
+/// A name already taken is refused with the table unchanged; `replace` replaces a table that
+/// holds a geometry column, and nothing else: not one without, nor one a view uses.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
+fn postgis_export_layer_refuses_a_taken_name_and_replaces_live() {
+    let Some(mut live) = ExportDb::open(&["export_taken", "export_plain"]) else { return };
+    let (table, plain) = (live.tables[0].clone(), live.tables[1].clone());
+    let mut s = live.session();
+    squares(&mut s, "Squares", "name", &["a", "b", "c"]);
+    s.run("pg.exportLayer", &json!({"layer": "Squares", "table": table})).unwrap();
+    squares(&mut s, "Fewer", "name", &["only"]);
+    let e = s.run("pg.exportLayer", &json!({"layer": "Fewer", "table": table})).unwrap_err();
+    assert!(e.contains("already exists, so nothing was exported"), "{e}");
+    assert_eq!(live.count(&table), 3);
+    // A table with no geometry column isn't replaced, even when asked.
+    live.db.batch_execute(&format!("CREATE TABLE public.\"{plain}\" (a int)")).unwrap();
+    let e = s.run("pg.exportLayer", &json!({"layer": "Fewer", "table": plain, "replace": true})).unwrap_err();
+    assert!(e.contains("holds no geometry column, so it isn't replaced"), "{e}");
+    assert!(live.exists(&plain));
+    // A view that uses the table stops the drop, and the table stays.
+    live.db.batch_execute(&format!("CREATE VIEW public.\"{table}_view\" AS SELECT * FROM public.\"{table}\"")).unwrap();
+    assert!(s.run("pg.exportLayer", &json!({"layer": "Fewer", "table": table, "replace": true})).is_err());
+    assert_eq!(live.count(&table), 3);
+    live.db.batch_execute(&format!("DROP VIEW public.\"{table}_view\"")).unwrap();
+    let r = s.run("pg.exportLayer", &json!({"layer": "Fewer", "table": table, "replace": true})).unwrap();
+    assert_eq!((r["features"].as_u64(), r["replaced"].as_bool()), (Some(1), Some(true)), "{r}");
+    assert_eq!(live.count(&table), 1);
+}
+
+/// A field name PostgreSQL can't take as it is, `Order`, is made `order_`, and the notice says so.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
+fn postgis_export_layer_renames_fields_live() {
+    let Some(mut live) = ExportDb::open(&["export_names"]) else { return };
+    let table = live.tables[0].clone();
+    let mut s = live.session();
+    squares(&mut s, "Squares", "Order", &["a"]);
+    let mark = s.notice_mark();
+    let r = s.run("pg.exportLayer", &json!({"layer": "Squares", "table": table})).unwrap();
+    assert_eq!(r["renamed"], json!([{"from": "Order", "to": "order_"}]), "{r}");
+    let want = format!("Squares: 1 field name was changed to fit PostgreSQL in public.{table}: Order to order_");
+    let said = s.notices_since(mark).iter().any(|n| n.text == want && n.loss() == Some(rustgis_data::loss::LossCode::ChangedFieldName));
+    assert!(said, "{:?}", s.notices_since(mark).iter().map(|n| &n.text).collect::<Vec<_>>());
+    let columns: Vec<String> = live
+        .db
+        .query("SELECT column_name::text FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1", &[&table])
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert!(columns.iter().any(|c| c == "order_") && !columns.iter().any(|c| c == "Order"), "{columns:?}");
+}
+
+/// A value the server refuses halfway through the rows creates nothing, and replaces nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
+fn postgis_export_layer_failing_halfway_creates_nothing_live() {
+    let Some(mut live) = ExportDb::open(&["export_halfway", "export_kept"]) else { return };
+    let (table, kept) = (live.tables[0].clone(), live.tables[1].clone());
+    let mut s = live.session();
+    // PostgreSQL text can't hold a NUL character.
+    squares(&mut s, "Bad", "name", &["a", "b", "c\u{0}d", "e", "f"]);
+    assert!(s.run("pg.exportLayer", &json!({"layer": "Bad", "table": table})).is_err());
+    assert!(!live.exists(&table));
+    squares(&mut s, "Good", "name", &["a", "b"]);
+    s.run("pg.exportLayer", &json!({"layer": "Good", "table": kept})).unwrap();
+    assert!(s.run("pg.exportLayer", &json!({"layer": "Bad", "table": kept, "replace": true})).is_err());
+    assert_eq!(live.count(&kept), 2, "the table that was there stays");
+}
+
+/// An export cancelled at each of its checks in turn creates nothing, whether it stops before the
+/// transaction or after the table was made and its rows went in (the rollback): the export
+/// `long_commands` leaves out of its cancellation sweep for want of a database.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
+fn postgis_export_layer_cancelled_at_each_check_creates_nothing_live() {
+    use rustgis_engine::analysis::control::Control;
+    let Some(mut live) = ExportDb::open(&["export_cancel"]) else { return };
+    let table = live.tables[0].clone();
+    let mut s = live.session();
+    squares(&mut s, "Squares", "name", &["a", "b", "c"]);
+    let params = json!({"layer": "Squares", "table": table});
+    let start = |s: &mut rustgis_engine::Session| rustgis_engine::cmd::exports::export_start(s, "pg.exportLayer", &params).unwrap();
+    // An uncancelled run counts the checks. The last of them comes after CREATE TABLE and the
+    // rows, so cancelling there is what rolls the transaction back.
+    let counting = Control::cancelled_at_look(u64::MAX);
+    start(&mut s).run(&counting).unwrap();
+    let checks = counting.looked();
+    assert!(checks >= 2, "the export looks for Cancel before the transaction and while it writes: {checks}");
+    live.db.batch_execute(&format!("DROP TABLE public.\"{table}\"")).unwrap();
+    for n in 1..=checks {
+        let control = Control::cancelled_at_look(n);
+        let e = start(&mut s).run(&control).err().unwrap_or_else(|| panic!("cancelled at check {n} of {checks}: it finished"));
+        assert!(e.contains("was cancelled"), "check {n}: {e}");
+        assert!(!live.exists(&table), "a table is left after Cancel at check {n} of {checks}");
+    }
+    // Nothing was left in the way: the same export runs through.
+    assert!(start(&mut s).run(&Control::new()).is_ok());
+    assert_eq!(live.count(&table), 3);
 }

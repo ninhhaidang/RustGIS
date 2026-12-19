@@ -5275,6 +5275,13 @@ impl RustGisApp {
                 let mark = self.session.notice_mark();
                 return exportjob::start(self, "source.publish", params).inspect_err(|e| self.command_failed(id, e, mark));
             }
+            // Exporting a layer to a database writes every feature: on a thread of its own, with
+            // progress and Cancel, as an export is.
+            if id == "pg.exportLayer" {
+                let params = if params.is_null() { json!({}) } else { params };
+                let mark = self.session.notice_mark();
+                return exportjob::start(self, "pg.exportLayer", params).inspect_err(|e| self.command_failed(id, e, mark));
+            }
             // A block's model waits for elevation tiles and draws its texture (#2319).
             if id == "map.exportBlock" {
                 let mark = self.session.notice_mark();
@@ -11613,6 +11620,7 @@ const DEFAULTS_TO_ACTIVE_LAYER: &[&str] = &[
     "share.locator",
     "pg.saveEdits",
     "pg.discardEdits",
+    "pg.exportLayer",
     "gpkg.saveEdits",
     "gpkg.discardEdits",
     "zarr.reduce",

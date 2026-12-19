@@ -229,6 +229,7 @@ const REFUSED: &[(&str, &str, &str)] = &[
     ("map.exportBlock", "block.glb", "the web app can't export a block; open the project in the desktop app"),
     ("animation.export", "a.zip", "exporting animations needs the desktop app"),
     ("source.publish", "unused", "publish from the desktop app"),
+    ("pg.exportLayer", "unused", "PostGIS databases are edited in the desktop app"),
     ("stac.download", "unused", "download STAC assets in the desktop app"),
     ("share.analyzeGeoLens", "unused", "publishing to GeoLens runs in the desktop app"),
     ("share.publishGeoLens", "unused", "publishing to GeoLens runs in the desktop app"),

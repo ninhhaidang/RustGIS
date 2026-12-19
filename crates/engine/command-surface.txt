@@ -418,6 +418,7 @@ pg.addLayer table where? limit? name? crs?
 pg.connect connection? host? port? database? user? password? sslmode?
 pg.discardEdits layer?
 pg.disconnect
+pg.exportLayer layer? table schema? replace?
 pg.pendingEdits layer?
 pg.saveEdits layer?
 pg.status

@@ -1155,6 +1155,24 @@ impl<'a> Builder<'a> {
             n.display.places.push(path.clone());
             n.places.push(json!({"locator":path}));
         }
+        if n.id() == "pg.exportLayer" {
+            if let Some(dsn) = &self.s.postgis {
+                let lower = dsn.trim().to_ascii_lowercase();
+                let shown = if lower.starts_with("postgresql://") || lower.starts_with("postgres://") {
+                    rustgis_data::source::pgconn::public_label(dsn)
+                } else {
+                    rustgis_data::source::pgconn::public_label(&format!("postgres:{dsn}"))
+                }
+                .ok_or_else(|| {
+                    "the active PostGIS connection could not be identified for approval; connect again with pg.connect".to_string()
+                })?;
+                self.charge(&shown)?;
+                n.display.places.push(shown.clone());
+                n.places.push(json!({"postgis": shown}));
+            } else {
+                n.places.push(json!({"postgis": Value::Null}));
+            }
+        }
         if crate::cmd::time::follows_sources(n.id()) {
             n.targets.push(Target::TimeSources(
                 crate::cmd::time::following_sources(self.s).into_iter().map(|(m, l, s)| (m, l, s.into())).collect(),

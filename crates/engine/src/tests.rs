@@ -30662,6 +30662,7 @@ fn params_name_every_key_a_command_reads() {
         ("profile.alongSelected", "row"),
         // The scan sees `exports::write_here`'s shared read of `path`, which these exports never
         // reach: `takes_path` there guards it.
+        ("pg.exportLayer", "path"),
         ("source.publish", "path"),
         ("share.analyzeGeoLens", "path"),
         ("share.publishGeoLens", "path"),

@@ -11,6 +11,102 @@
 //! What a server sends is hostile input: geometry is decoded by [`wkb`], reads are bounded by
 //! `LIMIT`, and statements time out.
 
+mod export;
+pub use export::{ExportTarget, Exported, MAX_NAME_BYTES, check_name, export_columns, export_new_table};
+
+/// Whether two PostgreSQL connections (saved `Database::label()` values or raw DSNs) address the
+/// same database or an ambiguous hostname-vs-IP or Unix-socket-vs-TCP pair on the same database
+/// name and port. Distinct DNS names are treated as distinct hosts.
+pub fn same_database(a: &str, b: &str) -> bool {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum HostKind {
+        Loopback,
+        Ip(std::net::IpAddr),
+        Name(String),
+        #[cfg(unix)]
+        Unix(std::path::PathBuf),
+    }
+    impl HostKind {
+        fn parse_tcp(raw: &str) -> Self {
+            let lower = raw.to_ascii_lowercase();
+            if lower == "localhost" {
+                return Self::Loopback;
+            }
+            if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
+                return if ip.is_loopback() { Self::Loopback } else { Self::Ip(ip) };
+            }
+            Self::Name(lower)
+        }
+        fn may_match(&self, other: &Self) -> bool {
+            if self == other {
+                return true;
+            }
+            match (self, other) {
+                // A hostname may resolve to a literal IP address (including loopback).
+                (Self::Name(_), Self::Ip(_) | Self::Loopback) | (Self::Ip(_) | Self::Loopback, Self::Name(_)) => true,
+                // A Unix socket may serve the same local PostgreSQL server reached over TCP.
+                #[cfg(unix)]
+                (Self::Unix(_), _) | (_, Self::Unix(_)) => true,
+                _ => false,
+            }
+        }
+    }
+    fn dsn(raw: &str) -> &str {
+        let t = raw.trim();
+        t.get(..9)
+            .filter(|p| p.eq_ignore_ascii_case("postgres:"))
+            .and_then(|_| t.get(9..))
+            .filter(|r| !r.starts_with("//"))
+            .map_or(t, str::trim)
+    }
+    fn dbname(c: &postgres::Config) -> &str {
+        c.get_dbname().or_else(|| c.get_user()).unwrap_or("postgres")
+    }
+    let (a, b) = (dsn(a), dsn(b));
+    if a == b {
+        return true;
+    }
+    let (Ok((ca, _)), Ok((cb, _))) = (config(a), config(b)) else { return false };
+    if dbname(&ca) != dbname(&cb) {
+        return false;
+    }
+    let endpoints = |c: &postgres::Config| -> Vec<(HostKind, u16)> {
+        let ports = c.get_ports();
+        let port_for = |i: usize| ports.get(i).or_else(|| ports.first()).copied().unwrap_or(5432);
+        if !c.get_hostaddrs().is_empty() {
+            return c
+                .get_hostaddrs()
+                .iter()
+                .enumerate()
+                .map(|(i, ip)| (if ip.is_loopback() { HostKind::Loopback } else { HostKind::Ip(*ip) }, port_for(i)))
+                .collect();
+        }
+        // No host named: libpq's default local server, the same one either way.
+        if c.get_hosts().is_empty() {
+            return vec![(HostKind::Loopback, port_for(0))];
+        }
+        c.get_hosts()
+            .iter()
+            .enumerate()
+            .map(|(i, host)| {
+                let h = match host {
+                    postgres::config::Host::Tcp(name) => HostKind::parse_tcp(name),
+                    #[cfg(unix)]
+                    postgres::config::Host::Unix(dir) if !DEFAULT_SOCKET_DIRS.iter().any(|d| dir == std::path::Path::new(d)) => {
+                        HostKind::Unix(dir.clone())
+                    }
+                    #[cfg(unix)]
+                    postgres::config::Host::Unix(_) => HostKind::Loopback,
+                };
+                (h, port_for(i))
+            })
+            .collect()
+    };
+    let ea = endpoints(&ca);
+    let eb = endpoints(&cb);
+    ea.iter().any(|(ha, pa)| eb.iter().any(|(hb, pb)| pa == pb && ha.may_match(hb)))
+}
+
 use super::client_pool::{Lease, Pool};
 use super::edits::{Conflict, Edits, Saved};
 use super::pg_where::{self, Kind, Where};
@@ -294,8 +390,13 @@ impl Conn {
     }
 
     /// Runs `f` once, without the reconnect of [`Conn::with`]: a write that failed when the connection
-    /// dropped may have been committed, so it must not run again on a new one.
-    fn once<T>(&self, f: impl FnOnce(&mut postgres::Client) -> std::result::Result<T, postgres::Error>) -> Result<T> {
+    /// dropped may have been committed, so it must not run again on a new one. `during` and `done`
+    /// say what the connection dropped in and what may have been done ("save", "saved").
+    fn once<T>(
+        &self,
+        (during, done): (&str, &str),
+        f: impl FnOnce(&mut postgres::Client) -> std::result::Result<T, postgres::Error>,
+    ) -> Result<T> {
         let mut lease = self.lease()?;
         let client = &mut lease.client.as_mut().ok_or_else(|| DataError::Format("not connected".into()))?.client;
         let r = f(client);
@@ -304,7 +405,7 @@ impl Conn {
         match r {
             Ok(v) => Ok(v),
             Err(_) if dropped => {
-                Err(DataError::Format("the connection dropped during the save: it may have been saved, so check the table".into()))
+                Err(DataError::Format(format!("the connection dropped during the {during}: it may have been {done}, so check the table")))
             }
             Err(e) => Err(redacted(&self.config, err(e))),
         }
@@ -1704,16 +1805,16 @@ fn typed(params: &[Typed]) -> Vec<(&(dyn ToSql + Sync), Type)> {
 }
 
 /// A value as text for the server to cast to its column's type (`NULL` for none).
-fn text_value(v: &Value) -> Option<String> {
+fn text_value(v: crate::ValueRef<'_>) -> Option<String> {
     match v {
-        Value::Null => None,
-        Value::Int(i) => Some(i.to_string()),
-        Value::Float(x) if x.is_nan() => Some("NaN".into()),
-        Value::Float(x) if x.is_infinite() => Some(if *x > 0.0 { "Infinity" } else { "-Infinity" }.into()),
-        Value::Float(x) => Some(x.to_string()),
-        Value::Text(t) => Some(t.clone()),
-        Value::Bool(b) => Some(b.to_string()),
-        Value::Date(_) | Value::DateTime(_) => Some(v.to_string()),
+        crate::ValueRef::Null => None,
+        crate::ValueRef::Int(i) => Some(i.to_string()),
+        crate::ValueRef::Float(x) if x.is_nan() => Some("NaN".into()),
+        crate::ValueRef::Float(x) if x.is_infinite() => Some(if x > 0.0 { "Infinity" } else { "-Infinity" }.into()),
+        crate::ValueRef::Float(x) => Some(x.to_string()),
+        crate::ValueRef::Text(t) => Some(t.to_string()),
+        crate::ValueRef::Bool(b) => Some(b.to_string()),
+        crate::ValueRef::Date(_) | crate::ValueRef::DateTime(_) => Some(v.to_string()),
     }
 }
 
@@ -1722,15 +1823,18 @@ fn text_value(v: &Value) -> Option<String> {
 /// ([`Saved::utc_dates`]) and a time without a zone is taken as UTC ([`Saved::assumed_utc`]); a
 /// `timestamp` keeps the clock time, without the offset ([`Saved::zoneless_dates`]). Text in the
 /// field counts when it reads as such a date-time.
-fn count_offset(saved: &mut Saved, field: usize, column: &str, v: &Value) {
+fn count_offset(saved: &mut Saved, field: usize, column: &str, v: crate::ValueRef<'_>) {
+    if !column.starts_with("timestamp") {
+        return;
+    }
     let t = match v {
-        Value::DateTime(t) => Some(*t),
+        crate::ValueRef::DateTime(t) => Some(t),
         // A date is stored at its midnight, without a zone.
-        Value::Date(d) => Some(crate::date::DateTime::from_date(*d)),
-        Value::Text(s) => crate::date::DateTime::parse(s),
+        crate::ValueRef::Date(d) => Some(crate::date::DateTime::from_date(d)),
+        crate::ValueRef::Text(s) => crate::date::DateTime::parse(s),
         _ => None,
     };
-    let Some(t) = t.filter(|_| column.starts_with("timestamp")) else { return };
+    let Some(t) = t else { return };
     let counts = match (column.ends_with("without time zone"), t.offset()) {
         (true, Some(_)) => &mut saved.zoneless_dates,
         (false, Some(o)) if o != 0 => &mut saved.utc_dates,
@@ -1883,7 +1987,7 @@ impl PostgisSource {
         let rel = format!("{}.{}", ident(&self.table.schema), ident(&self.table.name));
         let column = ident(&self.table.column);
         let key_field = fields.iter().position(|f| f.name == key);
-        let outcome = self.conn.once(|c| {
+        let outcome = self.conn.once(("save", "saved"), |c| {
             let mut t = c.build_transaction().isolation_level(postgres::IsolationLevel::ReadCommitted).start()?;
             // The table's columns: their types, whether they are computed, and whether they have
             // a default.
@@ -2016,8 +2120,8 @@ impl PostgisSource {
                     if was.and_then(|(w, _)| w.attrs.get(tg.read)) == Some(value) {
                         continue;
                     }
-                    count_offset(&mut saved, tg.field, &tg.ty, value);
-                    params.push(Box::new(text_value(value)));
+                    count_offset(&mut saved, tg.field, &tg.ty, value.view());
+                    params.push(Box::new(text_value(value.view())));
                     sets.push(format!("{} = CAST(${}::text AS {})", ident(&tg.name), params.len(), tg.ty));
                 }
                 // A removed shape isn't written, so nothing of a row read in part is lost, but the
@@ -2062,8 +2166,8 @@ impl PostgisSource {
                     if *value == Value::Null {
                         continue;
                     }
-                    count_offset(&mut saved, tg.field, &tg.ty, value);
-                    params.push(Box::new(text_value(value)));
+                    count_offset(&mut saved, tg.field, &tg.ty, value.view());
+                    params.push(Box::new(text_value(value.view())));
                     names.push(ident(&tg.name));
                     values.push(format!("CAST(${}::text AS {})", params.len(), tg.ty));
                 }
@@ -3292,7 +3396,7 @@ mod tests {
             ("date", Value::parse("2026-03-05", FieldType::Date)),
             ("timestamp with time zone", Value::parse("2026-03-05", FieldType::Date)),
         ] {
-            count_offset(&mut saved, 1, column, &v);
+            count_offset(&mut saved, 1, column, v.view());
         }
         assert_eq!(
             (saved.utc_dates.as_slice(), saved.zoneless_dates.as_slice(), saved.assumed_utc.as_slice()),

@@ -1941,7 +1941,9 @@ fn search_platform_disabled(id: &str, web: bool) -> Option<&'static str> {
     match id {
         "project.addFolder" => Some("folder connections need the desktop app"),
         "layer.addDatabase" => Some("databases are read through DuckDB, a program the browser can't run"),
-        "pg.connect" | "pg.addLayer" | "pg.saveEdits" | "pg.discardEdits" => Some("PostGIS tables are edited in the desktop app"),
+        "pg.connect" | "pg.addLayer" | "pg.saveEdits" | "pg.discardEdits" | "pg.exportLayer" => {
+            Some("PostGIS tables are edited in the desktop app")
+        }
         "gpkg.addLayer" | "gpkg.saveEdits" | "gpkg.discardEdits" => Some("GeoPackage tables are edited in the desktop app"),
         _ => None,
     }
@@ -3541,6 +3543,7 @@ mod tests {
             "layer.addDatabase",
             "pg.addLayer",
             "pg.saveEdits",
+            "pg.exportLayer",
             "gpkg.addLayer",
             "gpkg.saveEdits",
             "gpkg.discardEdits",

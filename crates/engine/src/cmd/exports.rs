@@ -729,6 +729,8 @@ fn completion_with_notes(command: &str, written_path: Option<&str>, notes: &[Str
     let Some(path) = written_path else { return why };
     let mut message = if command == "source.publish" {
         format!("Published {path}; completion was refused: {why}; the layer's record wasn't updated; add the file again to compare it")
+    } else if command == "pg.exportLayer" {
+        format!("Exported to {path}; completion was refused: {why}")
     } else {
         completion_refused(Some(path), why)
     };
@@ -1227,6 +1229,21 @@ mod tests {
             Err("cancelled".into())
         });
         assert!(written_under("Export Raster", &control, work).err().unwrap().contains("was cancelled"));
+    }
+
+    #[test]
+    fn refused_postgis_export_completion_keeps_the_committed_table_and_notices() {
+        let msg = completion_with_notes(
+            "pg.exportLayer",
+            Some("gis: public.permits"),
+            &["Permits: 1 field name was changed to fit PostgreSQL in public.permits: Order to order_".into()],
+            "this run belongs to a replaced project".into(),
+        );
+        assert!(
+            msg.starts_with("Exported to gis: public.permits; completion was refused: this run belongs to a replaced project"),
+            "{msg}"
+        );
+        assert!(msg.contains("Order to order_"), "{msg}");
     }
 
     #[test]

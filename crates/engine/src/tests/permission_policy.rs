@@ -3852,3 +3852,38 @@ fn scoped_shape_preview_conditions_keep_the_owner_default_for_arrays() {
         .expect("the owner-default raster must be refused before preparing the read");
     assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::WrongLayerType), "{error}");
 }
+
+/// Changing the active PostGIS connection invalidates an approval for `pg.exportLayer`, without
+/// breaking unrelated approved PostGIS transitions such as `pg.disconnect` followed by `pg.status`.
+#[test]
+fn changing_the_postgis_connection_invalidates_an_approved_export() {
+    let mut s = world();
+    s.postgis = Some("postgresql://u:inline_secret@dev.invalid/gis?sslpassword=key_secret".into());
+    let (full, _) = full_and_ask(4886);
+    let call = Call::command("pg.exportLayer", json!({"layer": "Cities", "table": "cities_out", "replace": true}));
+    let approved = pending(&s, &full, &call);
+    assert!(!approved.review().remember);
+    let shown = serde_json::to_string(&approved.review().details).unwrap();
+    assert!(!shown.contains("inline_secret") && !shown.contains("key_secret"), "{shown}");
+    s.postgis = Some("postgresql://u@prod.invalid/gis".into());
+    let err = s.run_permitted(full.clone(), approved.allow(), &call).unwrap_err();
+    assert!(err.contains("changed since you approved it"), "{err}");
+
+    // A keyword connection whose application_name contains `://` still binds its host.
+    s.postgis = Some("host=dev.invalid dbname=gis application_name='https://app.invalid'".into());
+    let approved_kw = pending(&s, &full, &call);
+    s.postgis = Some("host=prod.invalid dbname=gis application_name='https://app.invalid'".into());
+    let err = s.run_permitted(full.clone(), approved_kw.allow(), &call).unwrap_err();
+    assert!(err.contains("changed since you approved it"), "{err}");
+
+    // An unidentifiable connection string is refused rather than bound to a constant fallback.
+    s.postgis = Some("postgresql://user@host.invalid/db@ambiguous".into());
+    assert!(matches!(s.review(&full, &call), Outcome::Refused(ref e) if e.contains("could not be identified")));
+
+    // Disconnecting PostGIS does not invalidate unrelated stages in an approved script.
+    s.postgis = Some("host=prod.invalid dbname=gis".into());
+    let script = Call::script("pg.disconnect {}\npg.status {}");
+    let approved_script = pending(&s, &full, &script);
+    let res = s.run_permitted(full, approved_script.allow(), &script).unwrap();
+    assert!(s.postgis.is_none(), "{res}");
+}
