@@ -32,8 +32,8 @@ fn public_only_spill_and_named_allowance_evictions_are_reported_with_loss_codes(
     s.run("map.extent", &json!({})).unwrap();
     let notices = s.notices_since(mark);
     assert!(
-        notices.iter().any(|n| n.text.contains("compact filter")),
-        "spilling into overflow Bloom must emit the spill warning: {notices:?}"
+        notices.iter().any(|n| n.text.contains("compact filter") && n.text.contains("other paths on hosts with spilled templates")),
+        "spilling into overflow Bloom must emit the spill warning noting host-scoped spilled templates: {notices:?}"
     );
     assert!(
         notices.iter().all(|n| n.loss() != Some(LossCode::DroppedOverLimit)),

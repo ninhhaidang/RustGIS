@@ -395,6 +395,9 @@ fn add_asset(s: &mut Session, p: &Value) -> CmdResult {
     let href = stac::sign_blocking(&href, i.signs_with_planetary_computer())?;
     let mut add = json!({"url": href, "name": name});
     // This value comes from the freshly fetched item (or a conservative JSON parser), never a caller's reach claim.
+    if i.origin_reach == crate::render::rustgis_tiles::address::Reach::Forbidden {
+        return Err("this STAC item's origin is forbidden from fetching assets".into());
+    }
     if i.origin_reach == crate::render::rustgis_tiles::address::Reach::Public {
         add["fromDocument"] = json!(true);
     }

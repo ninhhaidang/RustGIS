@@ -985,7 +985,7 @@ fn assets_of(item: &stac::Item) -> AssetListing {
             "what": "asset",
             "detail": a.media_type,
             "href": href,
-            "fromDocument": item.origin_reach == address::Reach::Public,
+            "fromDocument": item.origin_reach != address::Reach::Local,
             "add": {"command": "stac.addAsset", "params": params},
         }));
         // Said only when true: the connection tree signs an unsigned Azure asset of such an item.
