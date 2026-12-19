@@ -201,12 +201,15 @@ pub(crate) fn show_grid_result(app: &mut RustGisApp, result: Landed) {
 enum LayerFrameSource {
     Layer,
     Map,
+    Ground,
     WebMercator,
 }
 
 /// The grid new shapes use without an image: the target layer's own when it is held in a
-/// projected system (#2032 C2f-6); the map's projected system when the layer is geographic;
-/// else Web Mercator grid metres.
+/// projected system (#2032 C2f-6); the map's projected system when the layer is geographic; on a
+/// map in Web Mercator or longitude/latitude, the WGS 84 UTM zone around the view's centre, so a
+/// typed width is ground metres, within about 0.1% inside the zone (#4906); else (no view, or a
+/// view past UTM's 84° N and 80° S) Web Mercator grid metres.
 fn layer_frame_source(app: &RustGisApp) -> (Frame, LayerFrameSource) {
     let Some(crs) = app.session.active_layer.and_then(|id| app.session.map().layer(id)).map(|l| l.dataset.coord_crs()) else {
         return (Frame::default(), LayerFrameSource::WebMercator);
@@ -223,7 +226,34 @@ fn layer_frame_source(app: &RustGisApp) -> (Frame, LayerFrameSource) {
             return (map, LayerFrameSource::Map);
         }
     }
+    if crs.is_geographic()
+        && let Some(zone) = view_utm_zone(app)
+    {
+        let ground = Frame::for_crs(zone);
+        if ground.is_system_grid() {
+            return (ground, LayerFrameSource::Ground);
+        }
+    }
     (Frame::default(), LayerFrameSource::WebMercator)
+}
+
+/// The WGS 84 UTM zone around the centre of the view of a map in Web Mercator or
+/// longitude/latitude (the camera's centre, not the middle of the places the view shows, which
+/// spans every longitude once the view holds a pole); `None` on another map, with no view yet, or
+/// with a centre past the latitudes UTM covers.
+fn view_utm_zone(app: &RustGisApp) -> Option<Crs> {
+    let (w, h) = app.session.view_size;
+    let map = app.session.map();
+    let flat = map.projection == rustgis_engine::map::Projection::WebMercator || map.own_system().is_some_and(|c| c.is_geographic());
+    if !(flat && w > 0.0 && h > 0.0) {
+        return None;
+    }
+    let c = map.flat().inverse_unnoted(map.camera.center)?;
+    if !c.x.is_finite() || !(-80.0..=84.0).contains(&c.y) {
+        return None;
+    }
+    let zone = ((c.x + 180.0) / 6.0).floor().rem_euclid(60.0) as u32 + 1;
+    Crs::from_epsg(if c.y >= 0.0 { 32600 + zone } else { 32700 + zone })
 }
 
 pub(crate) fn layer_frame(app: &RustGisApp) -> Frame {
@@ -236,6 +266,9 @@ pub(crate) fn layer_grid_name(app: &RustGisApp) -> String {
     match (frame.crs(), source) {
         (Some(crs), LayerFrameSource::Layer) => crate::i18n::fmt("Layer's own grid ({system})", &[("system", &crs.label())]),
         (Some(crs), LayerFrameSource::Map) => crate::i18n::fmt("Map's grid ({system})", &[("system", &crs.label())]),
+        (Some(crs), LayerFrameSource::Ground) => {
+            crate::i18n::fmt("Ground metres ({system}, the UTM zone around the view)", &[("system", &crs.label())])
+        }
         _ => tl!("Web Mercator grid metres").into(),
     }
 }
@@ -712,10 +745,51 @@ mod tests {
         );
     }
 
+    /// On a map in Web Mercator, a geographic layer's new box is measured in the UTM zone around the
+    /// view (#4906): at Viçosa, MG, zone 23S, so 1000 typed is 1000 m in it.
+    #[test]
+    fn a_geographic_layer_on_a_web_mercator_map_uses_the_views_utm_zone() {
+        let mut app = frame_app(Crs::LonLat, Projection::WebMercator);
+        app.session.view_size = (800.0, 600.0);
+        assert!(app.session.zoom_to(&rustgis_engine::geom::Extent::new(-42.95, -20.80, -42.82, -20.70)));
+        let expected = Frame { epsg: 32723, ..Frame::default() };
+        assert_eq!(layer_frame(&app), expected);
+        assert_eq!(layer_grid_name(&app), "Ground metres (EPSG:32723, the UTM zone around the view)");
+        let b = rustgis_engine::box_edit::BoxSpec {
+            frame: expected,
+            center: [720_000., -7_705_000.],
+            width: 1_000.,
+            height: 1_000.,
+            angle: 0.,
+        };
+        app.run("edit.addBox", json!({"box":b})).unwrap();
+        let layer = app.session.active_layer.unwrap();
+        let geometry = app.session.map().layer(layer).unwrap().dataset.features.geometry(0).unwrap();
+        let to_zone = Crs::Epsg(32723).transformer().unwrap();
+        let mut actual = Vec::new();
+        geometry.for_each_coord(|c| actual.push(to_zone.from_lonlat(c).unwrap()));
+        for [x, y] in [[719_500., 7_705_500.], [720_500., 7_705_500.], [720_500., 7_704_500.], [719_500., 7_704_500.]] {
+            assert!(actual.iter().any(|c| (c.x - x).abs() < 1e-6 && (c.y - y).abs() < 1e-6), "missing corner {x}, {y}: {actual:?}");
+        }
+        // North and south of UTM's latitudes, Web Mercator grid metres, as before.
+        for (south, north) in [(85.0, 85.5), (-85.5, -85.0)] {
+            assert!(app.session.zoom_to(&rustgis_engine::geom::Extent::new(10.0, south, 11.0, north)));
+            assert_eq!(layer_frame(&app), Frame::default());
+            assert_eq!(layer_grid_name(&app), "Web Mercator grid metres");
+        }
+    }
+
     #[test]
     fn maps_without_a_supported_non_mercator_system_keep_the_default_grid() {
-        for projection in [Projection::WebMercator, Projection::Globe, Projection::from_code("northPolar").unwrap()] {
-            let app = frame_app(Crs::LonLat, projection);
+        // A globe or a polar map, even with a view, has no UTM zone to measure in; nor a Web Mercator
+        // map with no view yet (#4906).
+        for (projection, view) in [
+            (Projection::Globe, (1200.0, 720.0)),
+            (Projection::from_code("northPolar").unwrap(), (1200.0, 720.0)),
+            (Projection::WebMercator, (0.0, 0.0)),
+        ] {
+            let mut app = frame_app(Crs::LonLat, projection);
+            app.session.view_size = view;
             assert_eq!(layer_frame(&app), Frame::default());
             assert_eq!(layer_grid_name(&app), "Web Mercator grid metres");
         }
@@ -1031,11 +1105,11 @@ mod tests {
         assert_eq!(drawing_frame(&app).unwrap(), frame);
         assert_eq!(app.session.active_layer, Some(layer));
         app.run("ui.annotationGrid", json!({"pixels":false})).unwrap();
-        assert_eq!(drawing_frame(&app).unwrap(), Frame::default());
+        assert_eq!(drawing_frame(&app).unwrap(), layer_frame(&app));
         app.run("ui.annotationImage", json!({"image":image})).unwrap();
         assert_eq!(drawing_frame(&app).unwrap(), frame);
         app.run("ui.annotationImage", json!({"image":null})).unwrap();
-        assert_eq!(drawing_frame(&app).unwrap(), Frame::default());
+        assert_eq!(drawing_frame(&app).unwrap(), layer_frame(&app));
         app.run("layer.select", json!({"layer":image})).unwrap();
         open(&mut app).unwrap();
         assert!(app.annotation.image.is_none(), "reopening the pane must respect an explicit No image choice");
@@ -1091,7 +1165,7 @@ mod tests {
         app.run("tool.set", json!({"tool":"circle"})).unwrap();
         assert!(!crate::circleedit::drag_start(&mut app, rect(), egui::pos2(400., 350.), true));
         app.run("ui.annotationGrid", json!({"pixels":false})).unwrap();
-        assert_eq!(drawing_frame(&app).unwrap(), Frame::default());
+        assert_eq!(drawing_frame(&app).unwrap(), layer_frame(&app));
     }
     #[test]
     fn annotation_grid_changed_linked_files_block_drawing_until_the_display_is_reloaded() {
@@ -1257,7 +1331,7 @@ mod tests {
             assert!(app.annotation.pixels);
             assert_eq!(app.annotation.frame.as_ref(), Some(&frame));
             app.annotation.pixels = false;
-            assert_eq!(drawing_frame(&app).unwrap(), Frame::default(), "explicit map units remain valid");
+            assert_eq!(drawing_frame(&app).unwrap(), layer_frame(&app), "explicit map units remain valid");
             app.annotation.pixels = true;
             app.annotation.context = Some(context);
             assert_eq!(drawing_frame(&app).unwrap(), frame);
@@ -1291,14 +1365,14 @@ mod tests {
                     open(&mut app).unwrap();
                     assert!(drawing_frame(&app).is_err(), "opening the pane must not clear the refusal");
                     app.run("ui.annotationGrid", json!({"pixels":false})).unwrap();
-                    assert_eq!(drawing_frame(&app).unwrap(), Frame::default());
+                    assert_eq!(drawing_frame(&app).unwrap(), layer_frame(&app));
                     let original = self::app();
                     let raster = original.0.session.map().layer(original.1).unwrap().raster.clone().unwrap();
                     let image = app.session.map_mut().add_raster("New image", raster);
                     app.run("ui.annotationImage", json!({"image":image})).unwrap();
                     assert_eq!(drawing_frame(&app).unwrap(), original.3);
                 } else {
-                    assert_eq!(drawing_frame(&app).unwrap(), Frame::default());
+                    assert_eq!(drawing_frame(&app).unwrap(), layer_frame(&app));
                     assert!(app.annotation.error.is_none());
                     assert!(!app.session.notices_since(mark).iter().any(|n| n.text.contains("project or map changed")));
                 }
@@ -1386,13 +1460,13 @@ mod tests {
                     h.run();
                     assert!(h.state().annotation.image_name.is_none());
                     assert!(h.query_all_by_role(egui::accesskit::Role::ComboBox).any(|n| n.value().as_deref() == Some("No image")));
-                    assert_eq!(drawing_frame(h.state()).unwrap(), Frame::default());
+                    assert_eq!(drawing_frame(h.state()).unwrap(), layer_frame(h.state()));
                 }
                 _ => {
                     h.state_mut().run("ui.annotationGrid", json!({"pixels":false})).unwrap();
                     h.run();
                     assert!(!h.state().annotation.pixels);
-                    assert_eq!(drawing_frame(h.state()).unwrap(), Frame::default());
+                    assert_eq!(drawing_frame(h.state()).unwrap(), layer_frame(h.state()));
                 }
             }
         }

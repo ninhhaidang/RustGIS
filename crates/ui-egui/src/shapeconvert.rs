@@ -662,7 +662,10 @@ mod tests {
         assert!(h.query_by_label("Apply Conversion").is_none());
         h.get_by_label("Convert Now").click();
         h.run();
-        assert_eq!(h.state().session.box_spec(id, 0).unwrap().frame, Frame::default());
+        // The grid the pane now offers on a Web Mercator map: the UTM zone around the view (#4906).
+        let now = crate::annotation::layer_frame(h.state());
+        assert_ne!(now, map_grid);
+        assert_eq!(h.state().session.box_spec(id, 0).unwrap().frame, now);
 
         // A pending Convert Now fit whose map projection changed before landing must not apply.
         let (mut app, id) = make_app();
