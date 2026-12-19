@@ -1499,6 +1499,12 @@ fn scaled_diagram_after_converting(
 /// would stop reading it (see [`convert_field`]). Also cleans numeric-only layer references
 /// (size-by, marker rotation, extrusion, diagrams, graduated/proportional/unique renderers, and
 /// broken feature expressions) with user-visible notices (#2643).
+///
+/// Direct desktop `edit.convertField` calls prepare `to_dates` and any scaled diagram range off
+/// the UI thread via [`layer_schema_ahead`]. Script-driven layer `edit.convertField` calls run
+/// here on the session thread alongside `to_dates`: `workflows::ahead_on_copy` only prepares
+/// standalone table edits because layer edits construct their own rows on each run, and both
+/// `sum_range_checked` and `to_dates` honour Cancel between rows.
 fn convert_layer_field(
     s: &mut Session,
     id: u32,
@@ -1573,14 +1579,13 @@ fn clean_converted_field_refs(
         for (read, label) in [(&mut x.field, "height"), (&mut x.base_field, "base")] {
             if read.as_deref().is_some_and(names_converted) {
                 *read = None;
-                what.push(label);
+                what.push(NoticeText::term(label));
             }
         }
         if !what.is_empty() {
-            let what = what.join(" and ");
             notes.push(NoticeText::format(
                 "{layer}: its extrusion's {what} read '{field}', which is now a date field, so it uses its constant {what}",
-                [("layer", l.name.clone().into()), ("what", what.into()), ("field", name.to_string().into())],
+                [("layer", l.name.clone().into()), ("what", and_text(what)), ("field", name.to_string().into())],
             ));
         }
     }
@@ -1623,7 +1628,7 @@ fn clean_converted_field_refs(
     ] {
         if slot.as_deref().is_some_and(|e| broken_expr(e, numeric)) {
             *slot = None;
-            symbol_gone.push(label);
+            symbol_gone.push(NoticeText::term(label));
         }
     }
     if !symbol_gone.is_empty() {
@@ -1634,7 +1639,7 @@ fn clean_converted_field_refs(
         };
         notes.push(NoticeText::format(
             template,
-            [("layer", l.name.clone().into()), ("parts", and_list(&symbol_gone).into()), ("field", name.to_string().into())],
+            [("layer", l.name.clone().into()), ("parts", and_text(symbol_gone)), ("field", name.to_string().into())],
         ));
     }
     let mut label_gone = Vec::new();
@@ -1644,17 +1649,17 @@ fn clean_converted_field_refs(
         {
             if slot.as_deref().is_some_and(|e| broken_expr(e, numeric)) {
                 *slot = None;
-                gone.push(label);
+                gone.push(NoticeText::term(label));
             }
         }
         if !gone.is_empty() {
-            label_gone.push(format!("{}'s {}", c.name, and_list(&gone)));
+            label_gone.push(NoticeText::format("{class}'s {parts}", [("class", c.name.clone().into()), ("parts", and_text(gone))]));
         }
     }
     if !label_gone.is_empty() {
         notes.push(NoticeText::format(
             "{layer}: its label expressions could not read '{field}' as dates, so they are removed: {parts}",
-            [("layer", l.name.clone().into()), ("field", name.to_string().into()), ("parts", label_gone.join("; ").into())],
+            [("layer", l.name.clone().into()), ("field", name.to_string().into()), ("parts", semi_text(label_gone))],
         ));
     }
     notes
@@ -1960,16 +1965,21 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
         for ((text, part), read) in parts.into_iter().zip(read) {
             if *read {
                 *text = None;
-                gone.push(part);
+                gone.push(NoticeText::term(part));
             }
         }
         if read.last() == Some(&true) {
             // (The next priority set isn't reversed for this one.)
             (c.priority, c.priority_reversed) = (None, false);
-            priority_gone.push((format!("{}'s priority", c.name), 1));
+            priority_gone.push((
+                NoticeText::format("{class}'s {part}", [("class", c.name.clone().into()), ("part", NoticeText::term("priority"))]),
+                1,
+            ));
         }
         if !gone.is_empty() {
-            label_gone.push((format!("{}'s {}", c.name, and_list(&gone)), gone.len()));
+            let count = gone.len();
+            label_gone
+                .push((NoticeText::format("{class}'s {parts}", [("class", c.name.clone().into()), ("parts", and_text(gone))]), count));
         }
     }
     // A class whose clause read it and would now read a field named the same but for case is
@@ -1991,19 +2001,32 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
         };
         NoticeText::format(
             key,
-            [("layer", l.name.clone().into()), ("classes", clauses_gone.join(", ").into()), ("field", removed.clone().into())],
+            [
+                ("layer", l.name.clone().into()),
+                ("classes", NoticeText::list_capped(clauses_gone.into_iter().map(NoticeText::from).collect())),
+                ("field", removed.clone().into()),
+            ],
         )
     });
-    let [label_note, priority_note] = [label_gone, priority_gone].map(|gone| match gone.as_slice() {
-        [] => None,
-        [(one, n)] => {
-            let (what, it) = if *n == 1 { ("expression", "it is") } else { ("expressions", "they are") };
-            Some(format!("{}: its label class {one} {what} read the deleted field {removed}, so {it} removed", l.name))
+    let [label_note, priority_note] = [label_gone, priority_gone].map(|mut gone| match gone.len() {
+        0 => None,
+        1 => {
+            let (one, n) = gone.pop()?;
+            let key = if n == 1 {
+                "{layer}: its label class {parts} expression read the deleted field {field}, so it is removed"
+            } else {
+                "{layer}: its label class {parts} expressions read the deleted field {field}, so they are removed"
+            };
+            Some(NoticeText::format(key, [("layer", l.name.clone().into()), ("parts", one), ("field", removed.clone().into())]))
         }
-        many => {
-            let each: Vec<&str> = many.iter().map(|(class, _)| class.as_str()).collect();
-            Some(format!("{}: its label expressions read the deleted field {removed}, so they are removed: {}", l.name, each.join("; ")))
-        }
+        _ => Some(NoticeText::format(
+            "{layer}: its label expressions read the deleted field {field}, so they are removed: {parts}",
+            [
+                ("layer", l.name.clone().into()),
+                ("field", removed.clone().into()),
+                ("parts", semi_text(gone.into_iter().map(|(class, _)| class))),
+            ],
+        )),
     });
     // The layer's labels turn off if the Default class was on it, which starts again from the
     // layer's first name-like field (keeping its name, clause, visibility and the expressions left),
@@ -2160,30 +2183,40 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
         for (read, name) in [(&mut x.field, "height"), (&mut x.base_field, "base")] {
             if read.as_deref().is_some_and(names_removed) {
                 *read = None;
-                what.push(name);
+                what.push(NoticeText::term(name));
             }
         }
         if !what.is_empty() {
-            let what = what.join(" and ");
-            extrusion_note =
-                Some(format!("{}: its extrusion's {what} read the deleted field {removed}, so it uses its constant {what}", l.name));
+            extrusion_note = Some(NoticeText::format(
+                "{layer}: its extrusion's {what} read the deleted field {field}, so it uses its constant {what}",
+                [("layer", l.name.clone().into()), ("what", and_text(what)), ("field", removed.clone().into())],
+            ));
         }
     }
     let mut rotation_note = None;
     if l.marker_rotation.as_ref().is_some_and(|r| names_removed(&r.field)) {
         l.marker_rotation = None;
-        rotation_note = Some(format!("{}: its markers turned by the deleted field {removed}, so they are no longer turned", l.name));
+        rotation_note = Some(NoticeText::format(
+            "{layer}: its markers turned by the deleted field {field}, so they are no longer turned",
+            [("layer", l.name.clone().into()), ("field", removed.clone().into())],
+        ));
     }
     // Nor its heat map's weight: each point counts 1 again.
     let mut heat_note = None;
     if heat_read && let Some(h) = l.aggregation.as_mut().and_then(|a| a.heat.as_mut()) {
         h.weight = None;
-        heat_note = Some(format!("{}: its heat map's weight read the deleted field {removed}, so each point counts 1", l.name));
+        heat_note = Some(NoticeText::format(
+            "{layer}: its heat map's weight read the deleted field {field}, so each point counts 1",
+            [("layer", l.name.clone().into()), ("field", removed.clone().into())],
+        ));
     }
     let mut size_note = None;
     if l.size_by.as_ref().is_some_and(|b| names_removed(&b.field)) {
         l.size_by = None;
-        size_note = Some(format!("{}: its markers were sized by the deleted field {removed}, so they keep their class sizes", l.name));
+        size_note = Some(NoticeText::format(
+            "{layer}: its markers were sized by the deleted field {field}, so they keep their class sizes",
+            [("layer", l.name.clone().into()), ("field", removed.clone().into())],
+        ));
     }
     // Nor its expressions by feature: one that read the field is removed, and the symbol draws as
     // without it. Judged by the field it read, not by whether its text still parses: a field
@@ -2201,24 +2234,25 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
     for ((text, part), read) in parts.into_iter().zip(by_read) {
         if read {
             *text = None;
-            gone.push(part);
+            gone.push(NoticeText::term(part));
         }
     }
-    let by_note = match gone.as_slice() {
-        [] => None,
-        [part] => Some(format!("{}: its symbol's {part} expression read the deleted field {removed}, so it is removed", l.name)),
-        many => {
-            Some(format!("{}: its symbol's {} expressions read the deleted field {removed}, so they are removed", l.name, and_list(many)))
-        }
-    };
+    let by_note = (!gone.is_empty()).then(|| {
+        let key = if gone.len() == 1 {
+            "{layer}: its symbol's {parts} expression read the deleted field {field}, so it is removed"
+        } else {
+            "{layer}: its symbol's {parts} expressions read the deleted field {field}, so they are removed"
+        };
+        NoticeText::format(key, [("layer", l.name.clone().into()), ("parts", and_text(gone)), ("field", removed.clone().into())])
+    });
     let plain = |note: Option<String>| note.map(NoticeText::from);
     for note in [
-        plain(extrusion_note),
-        plain(rotation_note),
-        plain(heat_note),
-        plain(size_note),
-        plain(by_note),
-        plain(label_note),
+        extrusion_note,
+        rotation_note,
+        heat_note,
+        size_note,
+        by_note,
+        label_note,
         clause_note,
         plain(restart_note),
         moved_note,
@@ -2230,7 +2264,7 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
         s.notify_text(note, false);
     }
     if let Some(note) = priority_note {
-        s.notify_loss(rustgis_data::loss::LossCode::DroppedLabelPriority, note.into());
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedLabelPriority, note);
     }
     if let Some(note) = lines_note {
         s.notify_loss(rustgis_data::loss::LossCode::DroppedCalloutLine, note);
@@ -2362,7 +2396,7 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
     Ok(json!({"rulesRemoved": removed_rules}))
 }
 
-/// [`and_list`] of translatable parts: `a`, `a and b`, `a, b and c`.
+/// Translatable list: `a`, `a and b`, `a, b and c`.
 fn and_text(mut parts: Vec<NoticeText>) -> NoticeText {
     match parts.pop() {
         None => String::new().into(),
@@ -2371,12 +2405,20 @@ fn and_text(mut parts: Vec<NoticeText>) -> NoticeText {
     }
 }
 
-/// `a`, `a and b`, `a, b and c`.
-fn and_list(parts: &[&str]) -> String {
-    match parts.split_last() {
-        None => String::new(),
-        Some((last, [])) => (*last).to_string(),
-        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+/// Joins independently translatable phrases with `; `, naming at most 5 and counting the rest
+/// so a layer with many label classes stays bounded in recursion depth.
+fn semi_text(items: impl IntoIterator<Item = NoticeText>) -> NoticeText {
+    const CAP: usize = 5;
+    let items: Vec<NoticeText> = items.into_iter().collect();
+    let total = items.len();
+    let list = items
+        .into_iter()
+        .take(CAP)
+        .reduce(|acc, item| NoticeText::format("{a}; {b}", [("a", acc), ("b", item)]))
+        .unwrap_or_else(|| String::new().into());
+    match total.saturating_sub(CAP) {
+        0 => list,
+        more => NoticeText::format("{list}; {count} more", [("list", list), ("count", more.to_string().into())]),
     }
 }
 
@@ -5225,5 +5267,89 @@ mod point_tests {
         assert!(notices.iter().all(|n| n.loss == Some(LossCode::ChangedRepaired)), "{notices:?}");
         assert!(notices.iter().any(|n| n.text.contains("its symbology used 'when'")), "{notices:?}");
         assert!(notices.iter().any(|n| n.text.contains("its diagram drew 'when'")), "{notices:?}");
+    }
+
+    #[test]
+    fn field_cleanup_notices_translate_argument_terms() {
+        let mut s = Session::new(crate::Project::default());
+        let mut ds =
+            Dataset::new("Events", GeometryType::Point, vec![Field::new("when", FieldType::Text), Field::new("dropme", FieldType::Double)]);
+        ds.push(Some(Geometry::Point(rustgis_geom::Coord::new(0.0, 0.0))), vec![Value::Text("2024-05-01".into()), Value::Float(10.0)]);
+        let id = s.map_mut().add_dataset(ds);
+        {
+            let l = s.map_mut().layer_mut(id).unwrap();
+            l.extrusion = Some(rustgis_map::effects::Extrusion {
+                field: Some("when".into()),
+                base_field: Some("when".into()),
+                ..rustgis_map::effects::Extrusion::default()
+            });
+            l.symbol_by.size = Some("\"when\"".into());
+            l.symbol_by.fill = Some("CASE WHEN \"when\" > 0 THEN '#ff0000' ELSE '#0000ff' END".into());
+            l.labels.default.by.size = Some("\"when\"".into());
+            l.labels.default.by.angle = Some("\"when\"".into());
+        }
+        let mark = s.notice_mark();
+        s.run("edit.convertField", &json!({"layer": id, "field": "when", "type": "date"})).unwrap();
+        let tr = |key: &str, args: &[(&str, &str)]| -> String {
+            let mut out = match key {
+                "height" => "HOEHE".to_string(),
+                "base" => "BASIS".to_string(),
+                "size" => "GROESSE".to_string(),
+                "fill colour" => "FUELLFARBE".to_string(),
+                "angle" => "WINKEL".to_string(),
+                "colour" => "FARBE".to_string(),
+                "outline colour" => "UMRISSFARBE".to_string(),
+                "outline width" => "UMRISSBREITE".to_string(),
+                "priority" => "PRIORITAET".to_string(),
+                other => other.to_string(),
+            };
+            for (k, v) in args {
+                out = out.replace(&format!("{{{k}}}"), v);
+            }
+            out
+        };
+        let translated: Vec<String> = s.notices_since(mark).iter().filter_map(|n| n.translated(tr)).collect();
+        assert!(translated.iter().any(|t| t.contains("HOEHE and BASIS")), "{translated:?}");
+        assert!(translated.iter().any(|t| t.contains("GROESSE and FUELLFARBE")), "{translated:?}");
+        assert!(translated.iter().any(|t| t.contains("Default's GROESSE and WINKEL")), "{translated:?}");
+
+        {
+            let l = s.map_mut().layer_mut(id).unwrap();
+            l.extrusion = Some(rustgis_map::effects::Extrusion {
+                field: Some("dropme".into()),
+                base_field: Some("dropme".into()),
+                ..rustgis_map::effects::Extrusion::default()
+            });
+            l.symbol_by.stroke = Some("CASE WHEN \"dropme\" > 0 THEN '#ff0000' ELSE '#0000ff' END".into());
+            l.symbol_by.stroke_width = Some("\"dropme\"".into());
+            l.labels.default.by.color = Some("CASE WHEN \"dropme\" > 0 THEN '#ff0000' ELSE '#0000ff' END".into());
+            l.labels.default.priority = Some("\"dropme\"".into());
+        }
+        let del_mark = s.notice_mark();
+        s.run("edit.deleteField", &json!({"layer": id, "field": "dropme"})).unwrap();
+        let del_translated: Vec<String> = s.notices_since(del_mark).iter().filter_map(|n| n.translated(tr)).collect();
+        assert!(del_translated.iter().any(|t| t.contains("HOEHE and BASIS")), "{del_translated:?}");
+        assert!(del_translated.iter().any(|t| t.contains("UMRISSFARBE and UMRISSBREITE")), "{del_translated:?}");
+        assert!(del_translated.iter().any(|t| t.contains("Default's FARBE")), "{del_translated:?}");
+        assert!(del_translated.iter().any(|t| t.contains("Default's PRIORITAET")), "{del_translated:?}");
+
+        // Regression test: deleting a field referenced by >5 label classes caps the list via
+        // NoticeText::list_capped so recursion depth stays bounded.
+        s.run("edit.addField", &json!({"layer": id, "name": "many", "type": "double"})).unwrap();
+        {
+            let l = s.map_mut().layer_mut(id).unwrap();
+            l.labels.classes.clear();
+            for i in 0..8 {
+                let mut cls = l.labels.default.clone();
+                cls.name = format!("Class{i}");
+                cls.where_ = Some(format!("\"many\" > {i}"));
+                cls.by.size = Some("\"many\"".into());
+                l.labels.classes.push(cls);
+            }
+        }
+        let many_mark = s.notice_mark();
+        s.run("edit.deleteField", &json!({"layer": id, "field": "many"})).unwrap();
+        let many_notices: Vec<String> = s.notices_since(many_mark).iter().map(|n| n.text.clone()).collect();
+        assert!(many_notices.iter().any(|t| t.contains("3 more")), "expected capped class list: {many_notices:?}");
     }
 }
