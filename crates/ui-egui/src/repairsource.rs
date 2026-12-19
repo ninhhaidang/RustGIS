@@ -18,6 +18,8 @@ pub enum Target {
 pub struct Form {
     target: Target,
     owner: crate::dialogs::MapOwner,
+    /// A layer id can be reused after Undo + Add Data: closing on a different incarnation prevents accidental retargeting.
+    layer_instance: Option<u64>,
     /// An index is not an identity: closing on a different archive prevents accidental retargeting.
     archive: Option<(String, rustgis_engine::map::TileKind)>,
     name: String,
@@ -35,7 +37,7 @@ pub struct Form {
 impl Form {
     /// Opens on a specific item, retaining its project and map rather than the current selection.
     pub fn new(s: &Session, target: Target) -> Result<Self, String> {
-        let (name, saved, read_error, table) = match target {
+        let (layer_instance, archive, name, saved, read_error, table) = match target {
             Target::Layer(id) => {
                 let l = s.map().layer(id).ok_or_else(|| tl!("Layer not found").to_string())?;
                 let saved = l.linked_file().ok_or_else(|| {
@@ -44,23 +46,28 @@ impl Form {
                 })?;
                 let read_error =
                     l.raster.as_ref().and_then(|r| r.error.clone()).or_else(|| l.source.as_ref().and_then(|s| s.error.clone()));
-                (l.name.clone(), saved.to_string(), read_error, l.linked_table().unwrap_or_default().to_string())
+                (
+                    Some(l.instance_id()),
+                    None,
+                    l.name.clone(),
+                    saved.to_string(),
+                    read_error,
+                    l.linked_table().unwrap_or_default().to_string(),
+                )
             }
             Target::Tiles(index) => {
                 let t = s.map().tiles.get(index).ok_or_else(|| tl!("Tile layer not found").to_string())?;
                 let saved = t
                     .archive_file()
                     .ok_or_else(|| tl!("Only a tile archive read from a file (PMTiles or MBTiles) can be repaired.").to_string())?;
-                (t.name.clone(), saved.to_string(), t.error.clone(), String::new())
+                (None, Some((t.id.clone(), t.kind)), t.name.clone(), saved.to_string(), t.error.clone(), String::new())
             }
         };
         Ok(Self {
             target,
             owner: crate::dialogs::MapOwner::of(s),
-            archive: match target {
-                Target::Layer(_) => None,
-                Target::Tiles(index) => s.map().tiles.get(index).map(|t| (t.id.clone(), t.kind)),
-            },
+            layer_instance,
+            archive,
             name,
             saved,
             read_error,
@@ -138,7 +145,7 @@ impl Form {
 fn gone(app: &RustGisApp, f: &Form) -> bool {
     !f.owner.holds(&app.session)
         || match f.target {
-            Target::Layer(id) => app.session.map().layer(id).is_none(),
+            Target::Layer(id) => app.session.map().layer(id).is_none_or(|l| f.layer_instance != Some(l.instance_id())),
             Target::Tiles(index) => app.session.map().tiles.get(index).is_none_or(|t| {
                 t.archive_file() != Some(f.saved.as_str()) || f.archive.as_ref().is_none_or(|(id, kind)| t.id != *id || t.kind != *kind)
             }),
@@ -342,6 +349,7 @@ mod tests {
         Form {
             target: Target::Layer(1),
             owner: crate::dialogs::MapOwner::of(&rustgis_engine::Session::new(rustgis_engine::Project::default())),
+            layer_instance: None,
             archive: None,
             name: "Cities".into(),
             saved: "old.gpkg".into(),
@@ -367,9 +375,11 @@ mod tests {
     fn the_form_follows_its_map_when_the_map_moves() {
         let mut app = RustGisApp::with_sample();
         let layer = app.session.map().layers[0].id;
+        let instance = app.session.map().layers[0].instance_id();
         let first = app.session.map().name.clone();
         let mut f = form();
         f.target = Target::Layer(layer);
+        f.layer_instance = Some(instance);
         f.owner = crate::dialogs::MapOwner::of(&app.session);
         assert!(!gone(&app, &f));
         app.run("map.new", json!({"name": "Second"})).unwrap();
@@ -449,5 +459,50 @@ mod tests {
         f.poll_listing();
         assert_eq!(f.tables, ["cities", "current"]);
         assert_eq!(f.table, "cities");
+    }
+
+    /// Undoing an Add Data and adding another layer reuses the numeric layer id; the open form
+    /// must close rather than retarget the new layer (#4963).
+    #[test]
+    fn a_reused_layer_id_closes_the_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let write_point = |name: &str, x: f64| {
+            let path = dir.path().join(name);
+            std::fs::write(
+                &path,
+                json!({
+                    "type": "FeatureCollection",
+                    "features": [{
+                        "type": "Feature",
+                        "properties": {},
+                        "geometry": {"type": "Point", "coordinates": [x, 47.0]}
+                    }]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            path
+        };
+        let first_path = write_point("first.geojson", 1.0);
+        let second_path = write_point("second.geojson", 2.0);
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let first_id = app.run("layer.addData", json!({"path": first_path, "stream": true})).unwrap()["layer"].as_u64().unwrap() as u32;
+        let first_instance = app.session.map().layer(first_id).unwrap().instance_id();
+
+        app.run("ui.dialog", json!({"name": "repairSource", "layer": first_id})).unwrap();
+        assert_eq!(app.dialogs.open, Some("repairSource"));
+
+        app.run("edit.undo", serde_json::Value::Null).unwrap();
+        let second_id = app.run("layer.addData", json!({"path": second_path, "stream": true})).unwrap()["layer"].as_u64().unwrap() as u32;
+        let second_instance = app.session.map().layer(second_id).unwrap().instance_id();
+        assert_eq!(second_id, first_id, "undo + add must reuse the numeric layer id");
+        assert_ne!(second_instance, first_instance, "the new layer must have a distinct instance id");
+
+        assert!(gone(&app, app.dialogs.repair.as_ref().unwrap()), "form must see the replaced layer as gone");
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ctx| show(&mut app, ctx));
+        output.textures_delta.clear();
+        assert_eq!(app.dialogs.open, None);
+        assert!(app.dialogs.repair.is_none());
     }
 }
