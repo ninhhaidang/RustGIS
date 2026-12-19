@@ -5338,6 +5338,21 @@ impl Map {
         block: bool,
         env: &rustgis_data::query::Env,
     ) -> bool {
+        self.sync_sources_reaching(view, own, scale, block, env, |_| None)
+    }
+
+    /// [`Map::sync_sources_in`] for a view whose layers draw past it (drop shadows and outer
+    /// glows, #4613): `reach_view` may return a grown `(lonlat, own)` extent for a layer whose
+    /// effect reaches past the view, or `None` to keep `(view, own)` as given.
+    pub fn sync_sources_reaching(
+        &mut self,
+        view: &Extent,
+        own: Option<&Extent>,
+        scale: f64,
+        block: bool,
+        env: &rustgis_data::query::Env,
+        mut reach_view: impl FnMut(&Layer) -> Option<(Extent, Option<Extent>)>,
+    ) -> bool {
         if self.reads_left {
             return false;
         }
@@ -5391,9 +5406,13 @@ impl Map {
         let flat = self.flat();
         // The view in map units with the map's system, for each layer to take once its source is
         // open and says its own system ([`Layer::sync_source_with`]).
-        let own = own.and_then(|o| Self::own_system_of(&flat, &self.projection).map(|system| MapView { flat: &flat, system, view: *o }));
+        let own_sys = Self::own_system_of(&flat, &self.projection);
         for l in self.layers.iter_mut().filter(|l| l.is_streamed() && l.visible && l.in_scale_range(scale) && !held.contains(&l.id)) {
-            pending |= l.sync_source_with(view, own.as_ref(), block, env);
+            let grown = reach_view(l);
+            let l_view = grown.as_ref().map_or(view, |(v, _)| v);
+            let l_own_ext = grown.as_ref().map_or(own.copied(), |(_, o)| *o);
+            let l_own = l_own_ext.and_then(|o| own_sys.map(|system| MapView { flat: &flat, system, view: o }));
+            pending |= l.sync_source_with(l_view, l_own.as_ref(), block, env);
         }
         // A view kept for its frames fits in what its share leaves beside the rows it holds now,
         // hidden or not: a share shrunk by another streamed layer, or a larger view installed,

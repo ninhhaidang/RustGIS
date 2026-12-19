@@ -3992,6 +3992,38 @@ mod tests {
         super::AmbiguousAreas { rings: 1, features: 1 }
     }
 
+    /// A window read for a view is not reused by one panned so that what a shadow casts onto it
+    /// comes from past the window (#4613): the issue's table at a quarter of its size.
+    #[test]
+    fn a_window_is_not_reused_where_shadows_reach_past_it() {
+        use rustgis_geom::Extent;
+        let rows = |min_x: f64, max_x: f64| Extent::new(min_x, -5.0, max_x, 5.0);
+        let mut layer = super::SourceLayer::default();
+        // The first read for the view 0 to 30: the view padded by half its size either way.
+        let first = layer.wanted_in(&rows(0.0, 30.0), None).expect("a first read");
+        assert_eq!(first.extent.min_x, -15.0);
+        assert_eq!(first.extent.max_x, 45.0);
+        layer.window = Some(super::Window {
+            extent: first.extent,
+            complete: true,
+            whole: false,
+            matched: 0,
+            kept: 0,
+            filtered: false,
+            narrowed: None,
+            own: None,
+        });
+        // Panned to 14.75 to 44.75: a shadow reaching 10 to the right comes from as far as 54.75,
+        // past the window's 45.
+        let panned = rows(14.75, 44.75);
+        assert!(layer.wanted_in(&panned, None).is_none(), "without a shadow the window still serves it");
+        let grown = rows(14.75, 54.75);
+        let again = layer.wanted_in(&grown, None).expect("a shadow reaching past the window reads again");
+        assert!(again.extent.max_x >= 54.75, "the new read holds the features casting onto the view: {:?}", again.extent);
+        // A shadow that stays within the window keeps it.
+        assert!(layer.wanted_in(&rows(14.75, 44.9), None).is_none());
+    }
+
     fn a_window(west: f64) -> super::Window {
         let extent = rustgis_geom::Extent::new(west, 0.0, west + 1.0, 1.0);
         super::Window { extent, complete: true, whole: false, matched: 0, kept: 0, filtered: false, narrowed: None, own: None }

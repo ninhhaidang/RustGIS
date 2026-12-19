@@ -2429,6 +2429,91 @@ fn blend_over(dst: &mut tiny_skia::PixmapMut, src: &Pixmap, x: i64, y: i64) {
     }
 }
 
+/// How far past `view`, in physical pixels on each side, `layer`'s drop shadow and outer glow
+/// reach when the renderer will cast them: none when neither shows (`Beneath::of`) or when the pad
+/// does not fit in memory (`pad_fits`), matching `render_frame_attempt`.
+fn shadow_pad_for(layer: &rustgis_map::Layer, view: &View, scale: f64) -> shadow::Pad {
+    if !(view.width.is_finite()
+        && view.width > 0.0
+        && view.height.is_finite()
+        && view.height > 0.0
+        && view.pixels_per_point.is_finite()
+        && view.pixels_per_point > 0.0)
+    {
+        return shadow::Pad::default();
+    }
+    let Some(b) = shadow::Beneath::of(layer.shadow, layer.glow) else {
+        return shadow::Pad::default();
+    };
+    let pad = shadow::Pad::of(b, view.pixels_per_point as f32 * layer.size_factor(scale));
+    let (w, h) = view.pixel_size();
+    if shadow::pad_fits(w, h, pad) { pad } else { shadow::Pad::default() }
+}
+
+/// Grows a flat map's projected `base_own` by map-unit margins on each side and converts the grown
+/// box back to longitude/latitude so non-linear projections (such as Web Mercator) preserve the
+/// full screen-space shadow reach (#4613). Returns `None` when no margin applies.
+fn grown_box(
+    flat: &rustgis_map::projection::Flat,
+    base_own: Option<Extent>,
+    left: f64,
+    bottom: f64,
+    right: f64,
+    top: f64,
+) -> Option<(Extent, Option<Extent>)> {
+    let base = base_own?;
+    if left <= 0.0 && bottom <= 0.0 && right <= 0.0 && top <= 0.0 {
+        return None;
+    }
+    let grown_own = Extent::new(base.min_x - left, base.min_y - bottom, base.max_x + right, base.max_y + top);
+    if ![grown_own.min_x, grown_own.min_y, grown_own.max_x, grown_own.max_y].iter().all(|n| n.is_finite()) {
+        return None;
+    }
+    let grown_lonlat = lonlat_box(flat, &grown_own).unwrap_or(Extent::WORLD_LONLAT);
+    Some((grown_lonlat, Some(grown_own)))
+}
+
+/// The view grown in projected map units for `layer`'s drop shadow and outer glow (#4613),
+/// returning `None` when the layer has no visible effect or its pad does not fit in memory.
+fn grown_for_shadow(
+    flat: &rustgis_map::projection::Flat,
+    base_own: Option<Extent>,
+    view: &View,
+    scale: f64,
+    layer: &rustgis_map::Layer,
+) -> Option<(Extent, Option<Extent>)> {
+    let pad = shadow_pad_for(layer, view, scale);
+    if pad.is_none() {
+        return None;
+    }
+    let map_per_px = view.camera.res / view.pixels_per_point;
+    if !map_per_px.is_finite() || map_per_px <= 0.0 {
+        return None;
+    }
+    if view.camera.bearing == 0.0 && view.camera.pitch == 0.0 {
+        grown_box(
+            flat,
+            base_own,
+            f64::from(pad.left) * map_per_px,
+            f64::from(pad.bottom) * map_per_px,
+            f64::from(pad.right) * map_per_px,
+            f64::from(pad.top) * map_per_px,
+        )
+    } else {
+        let reach = f64::from(pad.left.max(pad.top).max(pad.right).max(pad.bottom)) * map_per_px;
+        grown_box(flat, base_own, reach, reach, reach, reach)
+    }
+}
+
+/// Syncs streamed sources for a flat or globe `view`, growing each shadowed layer's view in
+/// projected map units (#4613).
+fn sync_view_sources(map: &mut Map, view: &View, scale: f64, block: bool, env: &Env) -> bool {
+    let lonlat = view_lonlat(map, view);
+    let own = view_own(map, view);
+    let flat = map.flat();
+    map.sync_sources_reaching(&lonlat, own.as_ref(), scale, block, env, |layer| grown_for_shadow(&flat, own, view, scale, layer))
+}
+
 /// What a view shows in map units, for streamed layers in the map's own system to read by
 /// ([`Map::sync_sources_in`]); `None` on the globe.
 pub fn view_own(map: &Map, view: &View) -> Option<Extent> {
@@ -5494,7 +5579,7 @@ pub fn sync_view(map: &mut Map, view: &View) -> bool {
         }
     }
     let scale = map.ground_res_at(&view.camera) / rustgis_geom::PIXEL_M;
-    map.sync_sources_in(&view_lonlat(map, &view), view_own(map, &view).as_ref(), scale, false, &Env::default())
+    sync_view_sources(map, &view, scale, false, &Env::default())
 }
 
 /// The north-up view a turned flat `view` is drawn from: large enough to hold it.
@@ -5510,10 +5595,24 @@ fn turned_north(view: &View) -> View {
 fn sync_tilted(map: &mut Map, view: &View, bands: &[rustgis_map::camera::Band], block: bool, env: &Env) -> bool {
     let lonlat = view_lonlat(map, view);
     let own = view_own(map, view);
+    let flat = map.flat();
+    let band_views: Vec<(View, f64)> =
+        bands.iter().map(|b| (band_view(view, b), map.ground_res_at(&b.camera) / rustgis_geom::PIXEL_M)).collect();
     let mut pending = false;
-    for b in bands {
-        let scale = map.ground_res_at(&b.camera) / rustgis_geom::PIXEL_M;
-        pending |= map.sync_sources_in(&lonlat, own.as_ref(), scale, block, env);
+    for &(_, scale) in &band_views {
+        pending |= map.sync_sources_reaching(&lonlat, own.as_ref(), scale, block, env, |layer| {
+            let reach = band_views
+                .iter()
+                .filter(|(_, s)| layer.in_scale_range(*s))
+                .map(|(bv, s)| {
+                    let p = shadow_pad_for(layer, bv, *s);
+                    let px = f64::from(p.left.max(p.top).max(p.right).max(p.bottom));
+                    let mpp = bv.camera.res / bv.pixels_per_point;
+                    if px > 0.0 && mpp.is_finite() && mpp > 0.0 { px * mpp } else { 0.0 }
+                })
+                .fold(0.0_f64, f64::max);
+            grown_box(&flat, own, reach, reach, reach, reach)
+        });
     }
     pending
 }
@@ -6036,7 +6135,7 @@ fn render_frame_attempt(
     let label_env = env.at_scale(Some(label_scale));
     let data_pending = match labels_to {
         Labels::Tilted(..) | Labels::Shared => false,
-        _ => map.sync_sources_in(&view_lonlat(map, view), view_own(map, view).as_ref(), scale, full_res_rasters, env),
+        _ => sync_view_sources(map, view, scale, full_res_rasters, env),
     };
     let globe = map.projection.is_globe().then(|| Globe::new(&view.camera, view.width, view.height));
     let (flat, key) = (map.flat(), map.projection.code());

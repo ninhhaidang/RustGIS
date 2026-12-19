@@ -3164,3 +3164,222 @@ fn a_layer_read_in_place_draws_its_polygons_filled_saying_so() {
         assert_eq!(said, kind != "loaded", "{kind}: {notes:?}");
     }
 }
+
+/// Shadow reach in `crates/render` uses the renderer's own visibility (`Beneath::of`), pixel pad
+/// (`Pad::of`), directional margins and memory limit (`pad_fits`) (#4613).
+#[test]
+fn shadow_reach_matches_renderer_pad_visibility_and_memory() {
+    use rustgis_map::effects::{DropShadow, OuterGlow};
+    let map = Map::new("shadow reach");
+    let flat = map.flat();
+    let base_view =
+        View { width: 800.0, height: 450.0, pixels_per_point: 1.0, camera: Camera::new(Coord::new(0.0, 0.0), 10.0), sky: false };
+    let scale = map.ground_res_at(&base_view.camera) / rustgis_geom::PIXEL_M;
+    let base_own = view_own(&map, &base_view).unwrap();
+
+    // Transparent shadow and transparent glow (positive opacity, zero color alpha) have zero reach.
+    let mut layer = Layer::new(1, Dataset::new("pts", GeometryType::Point, vec![]));
+    layer.shadow = Some(DropShadow { dx: -40.0, dy: 0.0, blur: 10.0, color: Rgba::new(0, 0, 0, 0), opacity: 0.8 });
+    layer.glow = Some(OuterGlow { spread: 10.0, blur: 10.0, color: Rgba::new(255, 255, 255, 0), opacity: 0.9 });
+    assert!(shadow_pad_for(&layer, &base_view, scale).is_none());
+    assert!(grown_for_shadow(&flat, Some(base_own), &base_view, scale, &layer).is_none());
+
+    // Small blur (blur=1 at ppp=1): renderer pads 5 px (blur_reach=4 + 1), glow (spread=1, blur=1) pads 7 px.
+    layer.glow = None;
+    layer.shadow = Some(DropShadow { dx: 0.0, dy: 0.0, blur: 1.0, color: Rgba::rgb(0, 0, 0), opacity: 0.5 });
+    let blur_pad = shadow_pad_for(&layer, &base_view, scale);
+    assert_eq!(blur_pad, shadow::Pad { left: 5, top: 5, right: 5, bottom: 5 });
+
+    layer.shadow = None;
+    layer.glow = Some(OuterGlow { spread: 1.0, blur: 1.0, color: Rgba::rgb(255, 255, 255), opacity: 0.9 });
+    let glow_pad = shadow_pad_for(&layer, &base_view, scale);
+    assert_eq!(glow_pad, shadow::Pad { left: 7, top: 7, right: 7, bottom: 7 });
+
+    // Directional anisotropic reach on a 16:9 view: dx=-40 grows only max_x by 41 * map_per_px.
+    layer.glow = None;
+    layer.shadow = Some(DropShadow { dx: -40.0, dy: 0.0, blur: 0.0, color: Rgba::rgb(0, 0, 0), opacity: 0.5 });
+    let (_, grown_own) = grown_for_shadow(&flat, Some(base_own), &base_view, scale, &layer).expect("grown box");
+    let grown_own = grown_own.expect("projected box");
+    assert_eq!(grown_own.min_x, base_own.min_x);
+    assert_eq!(grown_own.min_y, base_own.min_y);
+    assert_eq!(grown_own.max_y, base_own.max_y);
+    assert!((grown_own.max_x - base_own.max_x - 41.0 * 10.0).abs() < 1e-6);
+
+    // Zero-size and non-finite views produce zero pad and no grown box.
+    for bad in [
+        View { width: 0.0, ..base_view },
+        View { height: 0.0, ..base_view },
+        View { pixels_per_point: 0.0, ..base_view },
+        View { camera: Camera::new(Coord::new(0.0, 0.0), f64::NAN), ..base_view },
+    ] {
+        assert!(grown_for_shadow(&flat, Some(base_own), &bad, scale, &layer).is_none());
+    }
+
+    // A pad exceeding the memory limit (such as a large reference-scale shadow) is skipped,
+    // matching `render_frame_attempt` which omits the shadow rather than reading an unbounded box.
+    struct RestorePadLimit(Option<usize>);
+    impl Drop for RestorePadLimit {
+        fn drop(&mut self) {
+            shadow::PAD_LIMIT.with(|c| c.set(self.0));
+        }
+    }
+    let _guard = RestorePadLimit(shadow::PAD_LIMIT.with(|c| c.replace(Some(1_000))));
+    assert!(shadow_pad_for(&layer, &base_view, scale).is_none());
+    assert!(grown_for_shadow(&flat, Some(base_own), &base_view, scale, &layer).is_none());
+}
+
+/// Recording windowed source in EPSG:4326 for shadow-reach sync tests (#4613).
+struct RecordingWindow {
+    info: SourceInfo,
+    ds: Dataset,
+    asked: std::sync::Arc<std::sync::Mutex<Vec<Option<Extent>>>>,
+    done: std::sync::Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>,
+}
+
+impl FeatureSource for RecordingWindow {
+    fn info(&self) -> &SourceInfo {
+        &self.info
+    }
+    fn read(&self, req: &Request) -> rustgis_data::Result<Batch> {
+        self.asked.lock().unwrap().push(req.extent);
+        let features: Vec<_> = self
+            .ds
+            .features
+            .iter()
+            .filter(|f| req.extent.is_none_or(|e| f.geometry.as_ref().is_some_and(|g| g.extent().intersects(&e))))
+            .cloned()
+            .collect();
+        let n = features.len() as u64;
+        let (lock, cv) = &*self.done;
+        *lock.lock().unwrap() += 1;
+        cv.notify_all();
+        Ok(Batch { features, matched: n, complete: true, ..Default::default() })
+    }
+}
+
+/// Builds a map with one streamed EPSG:4326 point layer backed by [`RecordingWindow`].
+fn recording_stream_map(
+    points: &[(f64, f64)],
+    shadow: Option<rustgis_map::effects::DropShadow>,
+) -> (Map, std::sync::Arc<std::sync::Mutex<Vec<Option<Extent>>>>, std::sync::Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>) {
+    let mut ds = Dataset::new("pts", GeometryType::Point, vec![]);
+    for &(lon, lat) in points {
+        ds.push(Some(Geometry::Point(Coord::new(lon, lat))), vec![]);
+    }
+    let info = SourceInfo {
+        name: ds.name.clone(),
+        format: "test",
+        geometry_type: ds.geometry_type,
+        fields: ds.fields.clone(),
+        extent: Extent::new(-180.0, -85.0, 180.0, 85.0),
+        count: Some(ds.features.len() as u64),
+        crs: "EPSG:4326".into(),
+        indexed: true,
+        notes: Default::default(),
+        zm_dropped: false,
+    };
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let done = std::sync::Arc::new((std::sync::Mutex::new(0usize), std::sync::Condvar::new()));
+    let mut layer = Layer::new(1, Dataset::new("pts", GeometryType::Point, vec![]));
+    layer.shadow = shadow;
+    layer.source =
+        Some(SourceLayer::from_path("pts.gpkg", None, Box::new(RecordingWindow { info, ds, asked: asked.clone(), done: done.clone() })));
+    let mut map = Map::new("shadow pan");
+    map.basemap = rustgis_map::Basemap::Blank;
+    map.layers.push(layer);
+    (map, asked, done)
+}
+
+/// On a Mercator map, expanding the view in projected coordinates before converting to
+/// longitude/latitude keeps features whose upward shadows reach the view after a southward pan
+/// (#4613), and `sync_view` triggers a new read only when a visible shadow reaches past the window.
+#[test]
+fn streamed_shadow_mercator_pan_reads_features_casting_onto_view() {
+    use rustgis_geom::lonlat_to_merc;
+    use rustgis_map::effects::DropShadow;
+    let view_for_lats = |lat0: f64, lat1: f64| {
+        let y0 = lonlat_to_merc(Coord::new(0.0, lat0)).y;
+        let y1 = lonlat_to_merc(Coord::new(0.0, lat1)).y;
+        let res = (y1 - y0) / 600.0;
+        View { width: 800.0, height: 600.0, pixels_per_point: 1.0, camera: Camera::new(Coord::new(0.0, (y0 + y1) / 2.0), res), sky: false }
+    };
+    let initial = view_for_lats(59.5, 74.9521387508);
+    let panned = view_for_lats(50.0, 70.0);
+    let visible_shadow = DropShadow { dx: 0.0, dy: -100.0, blur: 0.0, color: Rgba::rgb(0, 0, 0), opacity: 0.5 };
+    let transparent_shadow = DropShadow { color: Rgba::new(0, 0, 0, 0), ..visible_shadow };
+
+    let sync_and_wait =
+        |map: &mut Map, view: &View, done: &std::sync::Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>, expected_reads: usize| {
+            sync_view(map, view);
+            let (lock, cv) = &**done;
+            let guard = lock.lock().unwrap();
+            let (guard, _) = cv.wait_timeout_while(guard, std::time::Duration::from_secs(5), |n| *n < expected_reads).unwrap();
+            assert!(*guard >= expected_reads, "expected at least {expected_reads} reads");
+            drop(guard);
+            for _ in 0..10_000 {
+                if !sync_view(map, view) {
+                    return;
+                }
+                std::thread::yield_now();
+            }
+            panic!("async sync_view read did not install");
+        };
+
+    // With a visible upward shadow: initial read at [59.5, 74.95], then pan to [50, 70].
+    // The first window extends to ~46.16 deg (above lat 46, below naive lon/lat padding 46.63).
+    // Expanding in Mercator before converting to lon/lat reaches ~45.3 deg, so sync_view must
+    // read again and cover lat 46.
+    let (mut map, asked, done) = recording_stream_map(&[(0.0, 46.0), (0.0, 65.0)], Some(visible_shadow));
+    sync_and_wait(&mut map, &initial, &done, 1);
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    let first_win = asked.lock().unwrap()[0].expect("first extent");
+    assert!(first_win.min_y > 46.0 && first_win.min_y < 46.63, "first window bounds: {first_win:?}");
+    assert_eq!(map.layers[0].dataset.features.len(), 1);
+
+    sync_and_wait(&mut map, &panned, &done, 2);
+    let second_win = asked.lock().unwrap()[1].expect("second extent");
+    assert!(second_win.min_y <= 46.0, "second read must cover lat 46: {second_win:?}");
+    assert_eq!(map.layers[0].dataset.features.len(), 2);
+
+    // Without a shadow (or with a transparent shadow), a pan whose bare view fits inside the
+    // cached window reuses it without issuing a second read.
+    for effect in [None, Some(transparent_shadow)] {
+        let (mut map, asked, done) = recording_stream_map(&[(0.0, 46.0), (0.0, 65.0)], effect);
+        let wide = view_for_lats(56.0, 72.0);
+        sync_and_wait(&mut map, &wide, &done, 1);
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert!(!sync_view(&mut map, &panned), "unshadowed or transparent layer reuses window");
+        assert_eq!(asked.lock().unwrap().len(), 1);
+    }
+}
+
+/// `render_frame_attempt` and `sync_tilted` both grow a shadowed streamed layer's read extent
+/// past the bare view while leaving an unshadowed layer unchanged (#4613).
+#[test]
+fn streamed_shadow_reaches_render_and_sync_tilted() {
+    use rustgis_map::effects::DropShadow;
+    let shadow = DropShadow { dx: -80.0, dy: 0.0, blur: 0.0, color: Rgba::rgb(0, 0, 0), opacity: 0.5 };
+    let flat_view =
+        View { width: 400.0, height: 300.0, pixels_per_point: 1.0, camera: Camera::new(Coord::new(0.0, 0.0), 1_000.0), sky: false };
+
+    // render_with_backend (blocking) goes through render_frame_attempt -> sync_view_sources.
+    let (mut shadowed, asked_s, _) = recording_stream_map(&[(0.0, 0.0)], Some(shadow));
+    let (mut plain, asked_p, _) = recording_stream_map(&[(0.0, 0.0)], None);
+    assert!(render_with_backend(&mut shadowed, &flat_view, true, Backend::Cpu).is_some());
+    assert!(render_with_backend(&mut plain, &flat_view, true, Backend::Cpu).is_some());
+    let ext_s = asked_s.lock().unwrap()[0].expect("shadowed render extent");
+    let ext_p = asked_p.lock().unwrap()[0].expect("plain render extent");
+    assert!(ext_s.max_x > ext_p.max_x, "shadowed render must read farther east: {ext_s:?} vs {ext_p:?}");
+
+    // sync_tilted (blocking) grows the extent for a shadowed streamed layer too.
+    let tilted_view = View { camera: Camera { pitch: 40.0, ..flat_view.camera }, ..flat_view };
+    let bands = tilted_view.camera.tilt_bands(tilted_view.width, tilted_view.height);
+    let (mut shadowed_t, asked_st, _) = recording_stream_map(&[(0.0, 0.0)], Some(shadow));
+    let (mut plain_t, asked_pt, _) = recording_stream_map(&[(0.0, 0.0)], None);
+    sync_tilted(&mut shadowed_t, &tilted_view, &bands, true, &Env::default());
+    sync_tilted(&mut plain_t, &tilted_view, &bands, true, &Env::default());
+    let ext_st = asked_st.lock().unwrap()[0].expect("shadowed tilted extent");
+    let ext_pt = asked_pt.lock().unwrap()[0].expect("plain tilted extent");
+    assert!(ext_st.max_x > ext_pt.max_x, "shadowed tilted sync must read farther: {ext_st:?} vs {ext_pt:?}");
+    assert_eq!(asked_st.lock().unwrap().len(), 1, "bands share one read for the same layer");
+}
