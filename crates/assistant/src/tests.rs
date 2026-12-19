@@ -1851,6 +1851,7 @@ fn mcp_instructions_steer_without_forcing_lookups() {
         "~ (the home folder)",
         "relative to the saved project's folder",
         "gp.historyScript",
+        "project.sessionScript",
         "read_doc reads one as page skills/<name>",
     ] {
         assert!(text.contains(rule), "{rule}: {text}");
