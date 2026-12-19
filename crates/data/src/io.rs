@@ -4898,7 +4898,7 @@ const LAT_WORLD: &[&str] = &[
 const X_NAMES: &[&str] = &["easting", "point_x", "xcoord", "x_coord"];
 const Y_NAMES: &[&str] = &["northing", "point_y", "ycoord", "y_coord"];
 /// Columns that may hold WKT geometry.
-const WKT_NAMES: &[&str] = &["wkt", "geometry", "geom", "the_geom", "wkb_geometry", "shape", "ewkt"];
+const WKT_NAMES: &[&str] = &["wkt", "wkt_geom", "geometry", "geom", "the_geom", "wkb_geometry", "shape", "ewkt"];
 
 /// How to read a delimited text file; everything left out is found from the file.
 #[derive(Clone, Debug, Default)]
@@ -12607,6 +12607,29 @@ mod tests {
             read_csv_with("g|v\nPOLYGON ((0 0, 1000 0, 1000 1000, 0 0))|1\n", "t", &CsvOptions { delimiter: Some(b'|'), ..opts }).unwrap();
         assert_eq!(ds.geometry_type, GeometryType::Polygon);
         assert_eq!(ds.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["v"]);
+    }
+
+    /// `wkt_geom` is the WKT column's name in features copied as text from QGIS, and in files made from them (#5012).
+    #[test]
+    fn a_wkt_geom_column_places_the_features() {
+        use crate::raster::Crs;
+        // As data.gov.tw publishes it (dataset 73231): a byte-order mark, CRLF and TWD97 / TM2 metres.
+        let text = "\u{feff}wkt_geom,MARKID\r\nPoint (305701.83600000012665987 2773003.04199999943375587),A0000011326\r\n";
+        let crs = Crs::parse("EPSG:3826").unwrap();
+        assert_eq!(csv_columns(text, None, Some(crs)).unwrap().wkt.as_deref(), Some("wkt_geom"));
+        let (ds, rep) = read_csv_with(text, "t", &CsvOptions { crs: Some(crs), ..CsvOptions::default() }).unwrap();
+        assert!(rep.messages.is_empty(), "{:?}", rep.messages);
+        assert_eq!(ds.geometry_type, GeometryType::Point);
+        assert_eq!(ds.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["MARKID"]);
+        let ds = ds.in_lonlat().unwrap().into_owned();
+        let Some(Geometry::Point(c)) = &ds.features[0].geometry else { panic!() };
+        assert!((c.x - 121.552113).abs() < 1e-6 && (c.y - 25.064208).abs() < 1e-6, "{c:?}");
+        // Tab-separated, as the clipboard holds it.
+        let (ds, _) = read_csv("wkt_geom\tid\nPoint (5 6)\t9\n", "t").unwrap();
+        assert_eq!(ds.geometry_type, GeometryType::Point);
+        // The name alone isn't enough: other text stays a field of a table.
+        let (ds, _) = read_csv("wkt_geom,id\nsee the map,9\n", "t").unwrap();
+        assert_eq!((ds.geometry_type, ds.fields.len()), (GeometryType::None, 2));
     }
 
     /// Counts affected input values once, even when loss happens at several nesting levels.
