@@ -84,6 +84,11 @@ error_codes! {
         "The requested field is not in the resolved layer or standalone table.",
         "Check the field name in the target data. Choose an existing field or add it before retrying.",
     ),
+    RowNotFound => (
+        "error.row-not-found",
+        "The requested row number is not present in the resolved layer or standalone table.",
+        "Open the target's current rows and choose an existing row. Command row numbers start at 0 and can change after deletion or reload.",
+    ),
     TableNotFound => (
         "error.table-not-found",
         "The requested standalone table is not in the current project.",

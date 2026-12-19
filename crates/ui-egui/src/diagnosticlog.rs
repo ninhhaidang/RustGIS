@@ -265,7 +265,7 @@ pub(crate) fn fix(session: &Session, code: Option<ErrorCode>, failed: &Failed) -
             let layer = layer.filter(|layer| layer.is_streamed())?;
             runs(tl!("Load All Features"), "layer.loadAll", json!({"layer": layer.id}))
         }
-        ErrorCode::FieldNotFound => runs(tl!("Open Attribute Table"), "table.open", json!({"layer": layer?.id})),
+        ErrorCode::FieldNotFound | ErrorCode::RowNotFound => runs(tl!("Open Attribute Table"), "table.open", json!({"layer": layer?.id})),
         ErrorCode::NothingSelected => match &failed.subject {
             Some(_) => {
                 // Select By Attributes identifies its input layer by name (case-insensitively), so

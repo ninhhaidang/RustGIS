@@ -3308,6 +3308,7 @@ mod tests {
         app.run("select.byAttributes", json!({"layer": slot_id, "where": "missing > 1"})).unwrap_err();
         let field_failed = app.session.notices.iter().rev().find(|n| n.error).and_then(|n| n.failed()).cloned().unwrap();
         assert!(crate::diagnosticlog::fix(&app.session, Some(ErrorCode::FieldNotFound), &field_failed).is_some());
+        assert!(crate::diagnosticlog::fix(&app.session, Some(ErrorCode::RowNotFound), &field_failed).is_some());
         app.run("edit.undo", json!({})).unwrap();
         app.run("layer.addDataText", json!({"fileName": "second.geojson", "text": geojson})).unwrap();
         let replacement = app.session.map().layer_by_name("second").unwrap();

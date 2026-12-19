@@ -175,6 +175,12 @@ The requested field is not in the resolved layer or standalone table.
 
 **What to do:** Check the field name in the target data. Choose an existing field or add it before retrying.
 
+### `error.row-not-found` { #error.row-not-found }
+
+The requested row number is not present in the resolved layer or standalone table.
+
+**What to do:** Open the target's current rows and choose an existing row. Command row numbers start at 0 and can change after deletion or reload.
+
 ### `error.unsupported-package` { #error.unsupported-package }
 
 RustGIS recognises this project, map or layer package but cannot read its package format.
