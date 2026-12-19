@@ -15,6 +15,13 @@
 //! (`--update` writes the measured ratios plus the margin). The limits only ever move down.
 //!
 //! Without `--cli`, it builds the release `rustgis-cli` first.
+//!
+//! `cargo xtask memory --formats` only reports (#4648): what each file format takes once read, as
+//! a multiple of its size on disk, for the sizing of an ArcGIS package's datasets
+//! (`crates/engine/src/cmd/packages.rs`, `read_tenths`). It writes two generated tables (the wide
+//! one above and a narrow one of 90,000 bare points) in each format the command line writes
+//! without GDAL, reads each file alone in its own process, and divides the peak above an idle
+//! run's by the file's size on disk. It checks and changes no limit.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -206,19 +213,25 @@ fn echo_notices(label: &str, stderr: &[u8]) {
 
 /// Runs one scenario and returns its peak resident memory in KiB.
 fn peak_kib(cli: &Path, dir: &Path, s: &Scenario) -> Result<u64, String> {
-    let report = dir.join(format!("{}.peak", s.name));
-    let mut cmd = Command::new("/usr/bin/time");
-    cmd.args(["-f", "%M", "-o"]).arg(&report).arg(cli).args(RUN);
-    isolate(&mut cmd, dir)?;
     let saved = dir.join("saved.rgis");
     if s.name == "project_open_embedded" && !saved.exists() {
         return Err(format!("scenario {} opens {}, which the save scenario writes: run save before it", s.name, saved.display()));
     }
-    for c in &s.cmds {
+    peak_of(cli, dir, s.name, &s.cmds, s.save.then_some(saved.as_path()))
+}
+
+/// Runs `cmds` in one `rustgis-cli run` process (saving the project to `save` when given) and
+/// returns its peak resident memory in KiB; `name` names its report file.
+fn peak_of(cli: &Path, dir: &Path, name: &str, cmds: &[String], save: Option<&Path>) -> Result<u64, String> {
+    let report = dir.join(format!("{name}.peak"));
+    let mut cmd = Command::new("/usr/bin/time");
+    cmd.args(["-f", "%M", "-o"]).arg(&report).arg(cli).args(RUN);
+    isolate(&mut cmd, dir)?;
+    for c in cmds {
         cmd.arg("--cmd").arg(c);
     }
-    if s.save {
-        cmd.arg("--save").arg(&saved);
+    if let Some(saved) = save {
+        cmd.arg("--save").arg(saved);
     }
     let out = cmd
         .stdin(Stdio::null())
@@ -230,13 +243,13 @@ fn peak_kib(cli: &Path, dir: &Path, s: &Scenario) -> Result<u64, String> {
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let tail: Vec<&str> = err.lines().rev().take(20).collect();
-        return Err(format!("scenario {} failed ({}):\n{}", s.name, out.status, tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
+        return Err(format!("scenario {name} failed ({}):\n{}", out.status, tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
     }
-    echo_notices(s.name, &out.stderr);
+    echo_notices(name, &out.stderr);
     text.lines()
         .rev()
         .find_map(|l| l.trim().parse::<u64>().ok())
-        .ok_or_else(|| format!("scenario {}: no peak memory in /usr/bin/time's report: {text:?}", s.name))
+        .ok_or_else(|| format!("scenario {name}: no peak memory in /usr/bin/time's report: {text:?}"))
 }
 
 /// The limits file: `name = ratio` lines; `#` starts a comment.
@@ -337,23 +350,30 @@ fn build_cli(root: &Path) -> Result<PathBuf, String> {
 /// override, prints each ratio against its limit, and fails when one is over; `--update` lowers
 /// limits that fell, never raising one.
 pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: cargo xtask memory [--cli <rustgis-cli>] [--update]";
+    const USAGE: &str = "usage: cargo xtask memory [--cli <rustgis-cli>] [--update] [--formats]";
     if !cfg!(target_os = "linux") {
         return Err("cargo xtask memory runs on Linux only (it reads peak memory through GNU time)".into());
     }
-    let (mut cli, mut update) = (None, false);
+    let (mut cli, mut update, mut formats) = (None, false, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--cli" => cli = Some(PathBuf::from(it.next().ok_or(USAGE)?)),
             "--update" => update = true,
+            "--formats" => formats = true,
             _ => return Err(USAGE.into()),
         }
+    }
+    if formats && update {
+        return Err("--formats only reports; it changes no limit".into());
     }
     let cli = match cli {
         Some(c) => c,
         None => build_cli(root)?,
     };
+    if formats {
+        return read_formats(&cli);
+    }
     let limits_path = root.join(LIMITS);
     let limits_text = std::fs::read_to_string(&limits_path).map_err(|e| format!("{LIMITS}: {e}"))?;
     let limits = parse_limits(&limits_text)?;
@@ -403,6 +423,125 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
             over.join("\n  ")
         ))
     }
+}
+
+/// Rows in the narrow table of `--formats`: bare points, where each row's own cost dominates.
+/// Under 100,000, past which a Shapefile, GeoPackage, FlatGeobuf or GeoJSON is read in place a view
+/// at a time instead of into memory (docs/user-guide/data-formats.md), which would measure no read.
+const NARROW_ROWS: usize = 90_000;
+/// How many times each read is measured: the highest peak counts, the lowest idle run.
+const REPEATS: usize = 3;
+/// The formats `--formats` writes and reads back, by extension (all written without GDAL).
+const FORMATS: [&str; 7] = ["csv", "geojson", "shp", "gpkg", "fgb", "parquet", "kml"];
+
+/// Writes `narrow.csv`: `NARROW_ROWS` points with a `key`.
+fn write_narrow(dir: &Path) -> Result<(), String> {
+    let mut rng = Rng(2);
+    let mut csv = String::from("x,y,key\n");
+    for row in 0..NARROW_ROWS {
+        let x = -93.5 + rng.below(400_000) as f64 / 1e6;
+        let y = 44.8 + rng.below(400_000) as f64 / 1e6;
+        let _ = writeln!(csv, "{x:.6},{y:.6},{row}");
+    }
+    std::fs::write(dir.join("narrow.csv"), csv).map_err(|e| format!("narrow.csv: {e}"))
+}
+
+/// The bytes of the files in `folder`, which holds one dataset (a Shapefile's parts together).
+fn folder_bytes(folder: &Path) -> Result<u64, String> {
+    let mut total = 0u64;
+    for entry in std::fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))? {
+        let entry = entry.map_err(|e| format!("{}: {e}", folder.display()))?;
+        let path = entry.path();
+        let meta = entry.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+        if meta.is_file() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    Ok(total)
+}
+
+/// How many times its size on disk a read took: the peak over an idle process's, in bytes, over
+/// the bytes on disk. 0 for a file with no bytes, and for a peak under the idle one.
+fn read_multiple(peak_kib: u64, idle_kib: u64, disk: u64) -> f64 {
+    if disk == 0 {
+        return 0.0;
+    }
+    peak_kib.saturating_sub(idle_kib) as f64 * 1024.0 / disk as f64
+}
+
+/// `cargo xtask memory --formats`: what each format takes once read, as a multiple of its size on
+/// disk, for the sizing of a package's datasets (`read_tenths` in the engine's `cmd/packages.rs`).
+fn read_formats(cli: &Path) -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("rustgis-memory-formats-{}", std::process::id()));
+    std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let result = read_formats_in(cli, &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+fn read_formats_in(cli: &Path, dir: &Path) -> Result<(), String> {
+    write_tables(dir)?;
+    write_narrow(dir)?;
+    // Idle: the process with nothing to do, the baseline each read's peak is over.
+    let mut idle = u64::MAX;
+    for _ in 0..REPEATS {
+        idle = idle.min(peak_of(cli, dir, "idle", &[], None)?);
+    }
+    println!("idle process: {:.0} MiB (lowest of {REPEATS} runs); each read's highest of {REPEATS}", idle as f64 / 1024.0);
+    println!("{:<8} {:<7} {:>9} {:>9} {:>8}", "shape", "format", "disk MiB", "peak MiB", "x disk");
+    let mut highest: Vec<(&str, f64, usize)> = Vec::new();
+    for (shape, stem) in [("wide", "rows"), ("narrow", "narrow")] {
+        let source = quoted(&dir.join(format!("{stem}.csv")));
+        for ext in FORMATS {
+            let folder = dir.join(format!("{stem}-{ext}"));
+            std::fs::create_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+            let file = folder.join(format!("t.{ext}"));
+            if ext != "csv" {
+                let mut write = Command::new(cli);
+                isolate(&mut write, dir)?;
+                let out = write
+                    .args(RUN)
+                    .arg("--cmd")
+                    .arg(format!(r#"layer.addData={{"path":{source},"name":"t"}}"#))
+                    .arg("--cmd")
+                    .arg(format!(r#"share.exportLayer={{"layer":"t","path":{}}}"#, quoted(&file)))
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .output()
+                    .map_err(|e| format!("{}: {e}", cli.display()))?;
+                if !out.status.success() {
+                    println!("{shape:<8} {ext:<7} not measured: writing it failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+                    continue;
+                }
+            } else {
+                std::fs::copy(dir.join(format!("{stem}.csv")), &file).map_err(|e| format!("{}: {e}", file.display()))?;
+            }
+            let disk = folder_bytes(&folder)?;
+            let read = [format!(r#"layer.addData={{"path":{},"name":"t"}}"#, quoted(&file))];
+            let mut peak = 0;
+            for _ in 0..REPEATS {
+                peak = peak.max(peak_of(cli, dir, "read", &read, None)?);
+            }
+            let multiple = read_multiple(peak, idle, disk);
+            println!("{shape:<8} {ext:<7} {:>9.1} {:>9.0} {multiple:>8.2}", disk as f64 / (1 << 20) as f64, peak as f64 / 1024.0);
+            match highest.iter_mut().find(|(e, _, _)| *e == ext) {
+                Some((_, h, n)) => {
+                    *h = h.max(multiple);
+                    *n += 1;
+                }
+                None => highest.push((ext, multiple, 1)),
+            }
+        }
+    }
+    println!("highest of the two shapes, rounded up to 0.5 (tenths for read_tenths):");
+    for (ext, multiple, shapes) in highest {
+        if shapes == 2 {
+            println!("  {ext:<8} {:>3}", (multiple * 2.0).ceil() as u64 * 5);
+        } else {
+            println!("  {ext:<8} incomplete ({shapes} of 2 shapes measured; max {multiple:.2}x)");
+        }
+    }
+    Ok(())
 }
 
 /// Runs every scenario on freshly written tables.
@@ -483,6 +622,28 @@ mod tests {
         assert_eq!(updated(text, &measured, &limits), "# head\n\nedits_2 = 1.70\nedits_8 = 2.50\n");
         // The load peak gets 15% and rounds up to 5 MiB.
         assert_eq!(updated("", &[(LOAD.into(), 172.0)], &[]), "load_mib = 200.00\n");
+    }
+
+    #[test]
+    fn a_read_is_a_multiple_of_its_size_on_disk() {
+        // 3 MiB over an idle 1 MiB, for a file of 1 MiB: read took three times its size.
+        assert_eq!(read_multiple(4096, 1024, 1 << 20), 3.0);
+        assert_eq!(read_multiple(4096, 1024, 0), 0.0, "no bytes on disk, no multiple");
+        assert_eq!(read_multiple(512, 1024, 1 << 20), 0.0, "under the idle peak is none");
+    }
+
+    #[test]
+    fn folder_bytes_reports_missing_folder() {
+        let missing = std::env::temp_dir().join(format!("rustgis-memory-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&missing);
+        assert!(folder_bytes(&missing).is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn formats_only_report() {
+        let args = ["--formats".to_string(), "--update".to_string()];
+        assert_eq!(run(Path::new("."), &args).unwrap_err(), "--formats only reports; it changes no limit");
     }
 
     #[test]
