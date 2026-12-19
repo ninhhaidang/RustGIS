@@ -3570,7 +3570,12 @@ pub(crate) fn add_data_file(s: &mut Session, p: &Value) -> CmdResult {
     }
     #[cfg(not(target_arch = "wasm32"))]
     if rustgis_data::source::duckdb::is_duckdb_name(path) {
-        return add_tables(s, p, &rustgis_data::source::duckdb::Database::File(path.into()));
+        let db = rustgis_data::source::duckdb::Database::File(path.into());
+        // Converted on the read thread by the desktop app ([`add_data_ahead`]).
+        if let Some(converted) = super::reads::take::<PreparedFile>(s, &duckdb_data_key(path, p)) {
+            return land_file_tables(s, p, &db, converted?);
+        }
+        return add_tables(s, p, &db);
     }
     // A spreadsheet: one sheet ("layer"), read like delimited text.
     if rustgis_data::sheets::is_sheet_name(path) {
@@ -3650,6 +3655,13 @@ type WholeRead = Result<(rustgis_data::Dataset, rustgis_data::ReadReport), Strin
 #[cfg(not(target_arch = "wasm32"))]
 fn dbf_shapefile_key(path: &str) -> String {
     format!("dbf-shapefile:{path}")
+}
+
+/// The key Add Data's conversion of the DuckDB file `path` is taken by (see [`super::reads`]):
+/// the file, and the table and coordinate system asked for.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn duckdb_data_key(path: &str, p: &Value) -> String {
+    format!("duckdb:{}", json!([path, ps(p, "layer"), ps(p, "crs")]))
 }
 
 /// The key Add Data's whole read of `path` is taken by (see [`super::reads`]).
@@ -4360,7 +4372,7 @@ fn in_place_ahead(p: &Value, path: &str) -> Option<super::reads::ReadWork> {
 /// GeoJSON read whole, delimited text, a spreadsheet or a city model (CityJSON or CityGML) or DXF
 /// drawing read into its layers, a Shapefile read whole, a large Shapefile or GeoJSON file opened
 /// in place ([`in_place_ahead`]), a standalone dBASE table, or a GeoPackage's raster and feature
-/// tables ([`gpkg_tables_ahead`]). `None` for any other file, which
+/// tables ([`gpkg_tables_ahead`]), or a DuckDB file's tables converted. `None` for any other file, which
 /// [`add_data`] reads as it adds it. Each is picked only where `add_data` takes that read, so a
 /// read made is never wasted; a few it makes whole are left to it (a possible CityJSON `.json`
 /// with a coordinate system or layer given, or a large GeoJSON that isn't a FeatureCollection).
@@ -4464,6 +4476,19 @@ pub(crate) fn add_data_ahead(p: &Value, preview: bool) -> Option<super::reads::R
         && !(lower.ends_with(".json") && (given("crs") || given("layer")) && may_be_city_model_path(&path))
         && std::fs::metadata(&path)
             .is_ok_and(|m| m.is_file() && (b(p, "stream") == Some(false) || m.len() <= rustgis_data::source::geojson::IN_PLACE_ABOVE));
+    // A DuckDB file: its tables listed and each converted, Cancel looked at between tables, as
+    // Add Data From Database does (#4605); the layers are added where the command runs.
+    // One the command refuses (`fields`, or `columns`, which only Parquet takes) isn't converted.
+    if rustgis_data::source::duckdb::is_duckdb_name(&path) {
+        if fields_given(p).is_some() || columns_heard(p, &path).is_err() {
+            return None;
+        }
+        let key = duckdb_data_key(&path, p);
+        let db = rustgis_data::source::duckdb::Database::File(path.into());
+        let wanted = ps(p, "layer").map(str::trim).filter(|l| !l.is_empty()).map(str::to_string);
+        let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
+        return Some(ahead(NAME, key, move || -> PreparedFile { convert_file_tables(&db, wanted.as_deref(), crs.as_deref()) }));
+    }
     // A ZIP, a city model, a GML or a GPX file: its layers, read whole. A model named `.json` (not
     // `.city.json`) is a file of several layers only with options given, which Add Data reads as
     // it runs. A KML or KMZ (with its ground overlays) and a LandXML file are read as they are added.

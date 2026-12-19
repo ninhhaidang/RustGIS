@@ -154,6 +154,12 @@ impl ReadWork {
         self
     }
 
+    /// The key the command takes this read by.
+    #[cfg(test)]
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
+
     /// Makes a second read on the same thread after this one (Add Data's style beside its file),
     /// for the command to take with [`take_beside`]; its own read is taken as before. A Cancel
     /// reaches `beside` as it reaches the first read, through the read's progress checks (Add
