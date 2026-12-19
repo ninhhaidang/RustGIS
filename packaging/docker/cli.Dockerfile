@@ -8,7 +8,8 @@
 #
 # Unlike the web app's image, this is native code, so it is built on the platform the image is
 # for. .github/workflows/docker.yml builds each platform on a runner of its own.
-# Dependabot keeps the base images current.
+# Dependabot keeps the base images current. The io.modelcontextprotocol.server.name label proves to
+# the MCP Registry that this image is the server that server.json lists (.github/workflows/mcp-registry.yml).
 
 FROM rust:1.100.1-slim@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS build
 
@@ -42,7 +43,8 @@ LABEL org.opencontainers.image.title="RustGIS command line" \
       org.opencontainers.image.description="The RustGIS command line: run commands and geoprocessing, render maps, inspect data" \
       org.opencontainers.image.url="https://rustgis.app" \
       org.opencontainers.image.source="https://github.com/opengeos/RustGIS" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="Apache-2.0" \
+      io.modelcontextprotocol.server.name="io.github.opengeos/rustgis"
 
 COPY --from=build /usr/local/bin/rustgis-cli /usr/local/bin/rustgis-cli
 # The licence and the notices of the dependencies compiled into it, where the .deb puts them.

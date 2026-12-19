@@ -1,0 +1,115 @@
+# Lists RustGIS's MCP server in the official MCP Registry (https://registry.modelcontextprotocol.io),
+# where agents and their clients look for servers. The registry holds only server.json, at the root
+# of the repository; the server itself is the command line image, ghcr.io/opengeos/rustgis-cli,
+# whose `io.modelcontextprotocol.server.name` label proves the listing is ours.
+#
+# - On a pull request that changes server.json or the image, checks server.json against the
+#   registry's rules and the label against its name. Nothing is published.
+# - Called by docker.yml once a release's image is tagged (pre-releases aren't listed): stamps the
+#   release's version on server.json and its image, then publishes. The registry keeps every
+#   version, and a version can't be changed once published.
+# - Run by hand on main with a version whose image has the label, to publish that version again.
+#   It reads server.json from that release's tag, so the listing matches the image it starts.
+#
+# Signing in uses GitHub's OIDC token, which proves the run belongs to opengeos/RustGIS: no secret
+# is stored. Only the publish job can ask for that token.
+name: MCP Registry
+
+on:
+  pull_request:
+    paths:
+      - server.json
+      - packaging/docker/cli.Dockerfile
+      - .github/workflows/mcp-registry.yml
+      - .github/scripts/install-mcp-publisher.sh
+  workflow_call:
+    inputs:
+      version:
+        description: The release's version, without the v (its image is ghcr.io/opengeos/rustgis-cli:<version>)
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: A published release's version, without the v, whose image has the registry label
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Check server.json
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install mcp-publisher
+        run: .github/scripts/install-mcp-publisher.sh
+
+      # The registry checks the label on the published image; this catches a mismatch before then.
+      - name: The image's label names the server
+        run: |
+          set -euo pipefail
+          name="$(jq -r .name server.json)"
+          grep -qF "io.modelcontextprotocol.server.name=\"$name\"" packaging/docker/cli.Dockerfile \
+            || { echo "::error::packaging/docker/cli.Dockerfile has no LABEL io.modelcontextprotocol.server.name=\"$name\""; exit 1; }
+
+      - name: Validate
+        run: mcp-publisher validate server.json
+
+  publish:
+    name: Publish
+    if: >-
+      github.repository == 'opengeos/RustGIS' && github.event_name != 'pull_request'
+      && (github.event_name == 'release' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Before any ref or file uses it.
+      - name: Check the version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::expected the version as three numbers, such as 0.12.0"; exit 1; }
+
+      # The release's own server.json: called from docker.yml, the release's tag is already the
+      # ref; run by hand, check that tag out rather than main.
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/v{0}', inputs.version) || '' }}
+          persist-credentials: false
+
+      - name: Install mcp-publisher
+        run: .github/scripts/install-mcp-publisher.sh
+
+      - name: Stamp the version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          jq --arg v "$VERSION" --arg image "ghcr.io/opengeos/rustgis-cli:$VERSION" \
+            '.version = $v | .packages |= map(if .registryType == "oci" then .identifier = $image else . end)' \
+            server.json > "$RUNNER_TEMP/server.json"
+          jq . "$RUNNER_TEMP/server.json"
+
+      - name: Validate
+        run: mcp-publisher validate "$RUNNER_TEMP/server.json"
+
+      - name: Sign in to the MCP Registry
+        run: mcp-publisher login github-oidc
+
+      # The registry checks that the image exists and carries the label. --skip-existing lets a
+      # rerun pass when this version is already listed unchanged.
+      - name: Publish
+        run: mcp-publisher publish --skip-existing "$RUNNER_TEMP/server.json"

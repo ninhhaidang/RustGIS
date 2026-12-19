@@ -81,6 +81,42 @@ Then ask, for example:
   for files in the saved project's folder; the agent adds the file with `"qgisStyle": false`, see
   [What the agent may do](#what-the-agent-may-do))
 
+### From the MCP Registry, in Docker
+
+From the release after 0.11.0, RustGIS is listed in the
+[MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.opengeos/rustgis`, so
+clients that browse the registry can install it without `rustgis-cli` on your machine. The listing runs the
+[command line image](installation.md#the-command-line-in-docker) with
+[Docker](https://docs.docker.com/get-docker/), and the client asks for two settings:
+
+- **data_folder**: the folder of data RustGIS may use, as an absolute path without commas (Docker's
+  `--mount` reads a comma as the start of another setting). It is mounted at `/data` in the container,
+  so the agent opens `/data/parcels.geojson`, not the path on your machine. The container sees no
+  other folder of yours.
+- **access_level**: `full` by default, so the agent can read and write files in `/data` and use
+  the internet (on Linux, the container runs as user ID 1000, which needs permission on the
+  folder); `ask` refuses those calls (see [What the agent may do](#what-the-agent-may-do)).
+
+The agent can still load the World Atlas sample on request. Set up by hand, the same server is:
+
+```json
+{
+  "mcpServers": {
+    "rustgis": {
+      "command": "docker",
+      "args": ["run", "-i", "--rm", "--mount", "type=bind,src=/absolute/path/to/data,dst=/data",
+               "ghcr.io/opengeos/rustgis-cli", "mcp", "--access", "full"]
+    }
+  }
+}
+```
+
+The container can't reach the desktop app: `--attach` needs the app's relay on this computer's
+loopback address and its token file, and the container has neither. To work in the open app,
+register the native `rustgis-cli mcp --attach` (below), or point the client at the app itself
+with [MCP over HTTP](#mcp-over-http). The image also lacks the optional GDAL, DuckDB and
+GeoLibre programs.
+
 ## Managing the open desktop app
 
 By default each agent gets its own project in memory. To drive the project that is open in the

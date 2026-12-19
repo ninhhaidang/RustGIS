@@ -1,0 +1,64 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.opengeos/rustgis",
+  "title": "RustGIS",
+  "description": "Open-source GIS: open, analyze and map geospatial data, with access control and Undo",
+  "websiteUrl": "https://rustgis.app/mcp/",
+  "repository": {
+    "url": "https://github.com/opengeos/RustGIS",
+    "source": "github"
+  },
+  "version": "0.11.0",
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/opengeos/rustgis-cli:0.11.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "runtimeHint": "docker",
+      "runtimeArguments": [
+        {
+          "type": "positional",
+          "value": "-i"
+        },
+        {
+          "type": "positional",
+          "value": "--rm"
+        },
+        {
+          "type": "named",
+          "name": "--mount",
+          "description": "The folder of data RustGIS may read and write, mounted at /data in the container",
+          "value": "type=bind,src={data_folder},dst=/data",
+          "isRequired": true,
+          "variables": {
+            "data_folder": {
+              "description": "Absolute path of the folder holding your data, without commas; the agent sees it as /data",
+              "format": "filepath",
+              "isRequired": true
+            }
+          }
+        }
+      ],
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        },
+        {
+          "type": "positional",
+          "value": "--access"
+        },
+        {
+          "type": "positional",
+          "valueHint": "access_level",
+          "description": "full lets the agent read and write files in /data, the only folder of yours the container sees, and use the internet; ask refuses those calls",
+          "choices": ["full", "ask"],
+          "default": "full",
+          "isRequired": true
+        }
+      ]
+    }
+  ]
+}

@@ -10,6 +10,9 @@
 #   latest, edge, sha-<commit>    nightly from main (when main has new commits) and manual runs
 #   <version>, <major>.<minor>    every published release (a pre-release gets only its version)
 #
+# Once a release's command line image is tagged, mcp-registry.yml lists that version in the MCP
+# Registry (not for pre-releases).
+#
 # A pull request that changes the Docker packaging files, or a manual run on another branch, builds
 # and smoke-tests without publishing (amd64 only on pull requests; nightly and releases build both
 # amd64 and arm64). The web app is WebAssembly, so its build stage runs once, on the runner's
@@ -246,6 +249,9 @@ jobs:
           docker run --rm --entrypoint sh rustgis-cli:test -c \
             'rustgis-cli run --sample --cmd "share.exportMap={\"path\":\"/tmp/map.png\"}" && test -s /tmp/map.png \
             && test -s /usr/share/doc/rustgis/THIRD-PARTY-LICENSES.txt'
+          # The MCP Registry lists the image only with this label (mcp-registry.yml).
+          label="$(docker image inspect rustgis-cli:test --format '{{ index .Config.Labels "io.modelcontextprotocol.server.name" }}')"
+          test "$label" = "$(jq -r .name server.json)"
           echo "The image runs the command line."
 
       # Pushed by digest only; the manifest job tags the two platforms' images together.
@@ -288,6 +294,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Download the digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -330,6 +338,18 @@ jobs:
             --annotation "index:org.opencontainers.image.licenses=Apache-2.0" \
             "${sources[@]}"
           docker buildx imagetools inspect "$CLI_IMAGE:$DOCKER_METADATA_OUTPUT_VERSION"
+
+  # A release's image is tagged; list this version in the MCP Registry (mcp-registry.yml).
+  mcp-registry:
+    name: MCP Registry
+    needs: cli-manifest
+    if: github.repository == 'opengeos/RustGIS' && github.event_name == 'release' && !github.event.release.prerelease
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/mcp-registry.yml
+    with:
+      version: ${{ needs.cli-manifest.outputs.version }}
 
   report:
     name: Report

@@ -236,6 +236,9 @@ changed file such as `Cargo.lock` is outside every package and nothing includes 
 A new dependency must have a licence `deny.toml` allows (CI runs `cargo deny check licenses`); after
 changing dependencies, run `cargo xtask notices` to refresh the `THIRD-PARTY-LICENSES.txt` files the
 packages ship (the release build fails on stale ones).
+`server.json` lists the MCP server in the MCP Registry, published from CI for each release:
+`mcp-registry.yml` checks it on pull requests that change it or `packaging/docker/cli.Dockerfile`, whose
+`io.modelcontextprotocol.server.name` label must equal its `name`, or the release's listing is refused.
 Pull requests and pushes to `main` run CI on Linux (plus the Android and iOS builds when a pull
 request touches `apps/rustgis-mobile`); the daily `nightly.yml` run tests every platform (Linux,
 macOS, Windows x64 and ARM64), builds the mobile and release apps, runs the full multi-platform
