@@ -582,6 +582,7 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "info.chart") => tl_raw!("Chart a Layer"),
         (true, "data.similar") => tl_raw!("Find Similar"),
         (true, "analysis.route") => tl_raw!("Network Analysis"),
+        (true, "labels.report") => tl_raw!("Label Report"),
         (true, "layer.sizeBy") => tl_raw!("Size by Field"),
         (true, "layer.zoomTo") => tl_raw!("Zoom To Layer"),
         (true, "map.zoomFull") => tl_raw!("Full Extent"),
@@ -2479,6 +2480,23 @@ mod tests {
         assert!(error.contains("background worker could not start"), "{error}");
         assert!(app.session.map().layer_by_name("Cities Annotation").is_none());
         assert!(app.session.map().layer_by_name("Cities").unwrap().labels.enabled);
+    }
+
+    #[test]
+    fn labels_report_runs_on_the_worker_and_refuses_when_worker_cannot_start() {
+        let mut app = RustGisApp::with_sample();
+        app.reads_off_frame = true;
+        app.run_by_user("labels.enable", json!({"layer": "Cities", "on": true})).unwrap();
+        let mark = app.session.notice_mark();
+        let started = app.run_by_user("labels.report", json!({"layer": "Cities"})).unwrap();
+        assert_eq!(started["started"], "Label Report");
+        landed(&mut app, 60);
+        let said = app.session.notices_since(mark);
+        assert!(said.iter().any(|n| n.text.starts_with("Label Report: ")), "{said:?}");
+
+        app.reads.fail_spawn = true;
+        let error = app.run_by_user("labels.report", json!({"layer": "Cities"})).unwrap_err();
+        assert!(error.contains("background worker could not start"), "{error}");
     }
 
     #[test]

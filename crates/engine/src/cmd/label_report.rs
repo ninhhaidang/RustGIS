@@ -35,9 +35,13 @@ const MOST_PIXELS: f64 = 16_000_000.0;
 /// The most characters of a name listed: a longer one is cut, with an ellipsis.
 const MOST_NAME_CHARS: usize = 200;
 
+/// Registers `labels.report`. Unlike single-layer mutating reads (`pins_layer` in
+/// `policy/dispatch.rs`), `labels.report` takes zero, one, or a list of layers and lands directly
+/// from the snapshot captured in [`prepare_report`] without mutating or re-reading the live layer,
+/// so it intentionally stays out of `pins_layer`.
 pub(super) fn command() -> C {
     C::new("labels.report", "Label Report", "Labeling › Map Labeling", report)
-        .read_ahead("Label Report", false, prepare_report)
+        .read_ahead("Label Report", true, prepare_report)
         .roles(&[])
         .effects(crate::policy::Effects::NONE)
         .view()

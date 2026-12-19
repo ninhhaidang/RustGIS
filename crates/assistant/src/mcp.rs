@@ -188,6 +188,7 @@ impl ArchiveBatch {
                                 | "layer.sizeBy"
                                 | "analysis.route"
                                 | "labels.convert"
+                                | "labels.report"
                         )
                     )
                 {

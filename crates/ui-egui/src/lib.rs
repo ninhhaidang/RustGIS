@@ -2397,6 +2397,32 @@ fn sync_state_said(app: &mut RustGisApp, landed: Landed) {
     app.session.notify(text, false);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn label_report_said(app: &mut RustGisApp, landed: Landed) {
+    let Landed::Ran(Ok(v)) = landed else { return };
+    let layers = v.get("layers").and_then(Value::as_array);
+    let (mut placed, mut unplaced, mut moved) = (0u64, 0u64, 0u64);
+    for entry in layers.into_iter().flatten() {
+        placed = placed.saturating_add(entry.get("placed").and_then(Value::as_u64).unwrap_or(0));
+        unplaced = unplaced.saturating_add(entry.get("unplaced").and_then(Value::as_u64).unwrap_or(0));
+        moved = moved.saturating_add(entry.get("moved").and_then(Value::as_u64).unwrap_or(0));
+    }
+    let text = if placed == 0 && unplaced == 0 {
+        tl!("Label Report: no labels placed or unplaced").to_string()
+    } else if moved > 0 {
+        i18n::fmt(
+            "Label Report: {placed} placed ({moved} moved), {unplaced} unplaced",
+            &[("placed", &placed.to_string()), ("moved", &moved.to_string()), ("unplaced", &unplaced.to_string())],
+        )
+    } else {
+        i18n::fmt(
+            "Label Report: {placed} placed, {unplaced} unplaced",
+            &[("placed", &placed.to_string()), ("unplaced", &unplaced.to_string())],
+        )
+    };
+    app.session.notify(text, false);
+}
+
 impl RustGisApp {
     /// The layer to export: `layer` (an id or name, as commands take it; the dialog's is checked
     /// against its `instance`, so a reused id isn't taken for it), else the active layer.
@@ -5356,6 +5382,11 @@ impl RustGisApp {
             // features are already in memory (#4601).
             if id == "labels.convert" {
                 return readjob::run(self, "labels.convert", params);
+            }
+            // Counting placed/unplaced labels draws a frame of vector layers (#4950).
+            if id == "labels.report" {
+                let params = if params.is_null() { json!({}) } else { params };
+                return readjob::run_then(self, "labels.report", params, Some(label_report_said));
             }
         }
         // While a project is read to open, the one it replaces doesn't change: what changed would

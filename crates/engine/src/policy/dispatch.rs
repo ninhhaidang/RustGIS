@@ -138,7 +138,7 @@ impl Session {
         }
         let CallKind::Command { id, params } = &call.kind else {
             return Err(
-                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, size-by-field or routing commands can prepare a scoped read".into()
+                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, size-by-field, routing or label-report commands can prepare a scoped read".into()
             );
         };
         if !matches!(
@@ -162,9 +162,10 @@ impl Session {
                 | "layer.sizeBy"
                 | "analysis.route"
                 | "labels.convert"
+                | "labels.report"
         ) {
             return Err(
-                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, size-by-field or routing commands can prepare a scoped read".into()
+                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, size-by-field, routing or label-report commands can prepare a scoped read".into()
             );
         }
         let capture = |s: &mut Session| s.capture_read(id, params);
@@ -196,10 +197,10 @@ impl Session {
             return Err(crate::cmd::reads::not_in_background(command));
         }
         let original_params = params;
-        // A zoom without params (the ribbon's Full Extent and Zoom To Layer give none) reads as `{}`;
-        // other reads still need an object.
-        let zoom = crate::cmd::shown::COMMANDS.contains(&command) || command == "labels.convert";
-        let mut params = if zoom && params.is_null() {
+        // Zooms without params (the ribbon's Full Extent and Zoom To Layer) and label commands
+        // with null params read as `{}`; other reads still need an object.
+        let null_as_empty = crate::cmd::shown::COMMANDS.contains(&command) || matches!(command, "labels.convert" | "labels.report");
+        let mut params = if null_as_empty && params.is_null() {
             Default::default()
         } else {
             params.as_object().cloned().ok_or("read parameters must be an object")?

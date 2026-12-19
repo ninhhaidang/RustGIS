@@ -1259,7 +1259,8 @@ impl Agent {
         let spectral = command == Some("raster.spectral") && rustgis_engine::cmd::imagery::spectral_reads_in_place(s, params);
         let raster_read = (identify || spectral || command.is_some_and(|c| rustgis_engine::cmd::surface::reads_in_place(s, c, params)))
             && s.map().layers.iter().any(|l| l.raster.as_ref().is_some_and(|r| r.reads_in_place()));
-        let background_read = cfg!(not(target_arch = "wasm32")) && matches!(command, Some("analysis.route" | "labels.convert"));
+        let background_read =
+            cfg!(not(target_arch = "wasm32")) && matches!(command, Some("analysis.route" | "labels.convert" | "labels.report"));
         if allow && call.name == "run_command" && (raster_read || background_read) {
             let mut completion = tools::CommandCompletion::capture(s);
             let ahead = tools::policy_call(&call)
@@ -2290,6 +2291,55 @@ mod tests {
             matches!(parent.receive(parent.generation(), repeat_first, &mut s), Step::Send(_)),
             "duplicate key from child evicted oldest approval"
         );
+    }
+
+    /// On the desktop, Assistant `labels.report` runs on the background read worker via
+    /// `Step::Read` and delivers the full JSON report payload on completion (#4950).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn assistant_labels_report_pauses_for_background_read_and_delivers_payload() {
+        use rustgis_engine::data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Cell};
+        use rustgis_engine::geom::Coord;
+        let mut s = Session::new(Project::default());
+        let mut ds = Dataset::new("Cities", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![Cell::Text("Ouro".into())]);
+        s.map_mut().add_dataset(ds);
+        s.run("labels.field", &json!({"layer": "Cities", "field": "name"})).unwrap();
+        let mut a = Agent::new(test_cfg(), &s);
+        assert!(matches!(a.ask("check cities labels", &s), Step::Send(_)));
+        let response = json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "lr1",
+                        "type": "function",
+                        "function": {
+                            "name": "run_command",
+                            "arguments": json!({"command": "labels.report", "params": {"layer": "Cities"}}).to_string()
+                        }
+                    }]
+                }
+            }]
+        });
+        let reply = Ok(HttpResponse { status: 200, body: response.to_string().into_bytes(), headers: vec![] });
+        assert_eq!(a.receive(a.generation(), reply, &mut s), Step::Read, "must pause for background read worker");
+        let ahead = a.take_read().expect("pending read prepared");
+        let control = rustgis_engine::analysis::control::Control::stoppable();
+        let done = ahead.run(&control);
+        let step = a.finish_read(a.generation(), done, &mut s);
+        assert!(matches!(step, Step::Send(_)), "{step:?}");
+        let recorded = a
+            .transcript
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Tool { result, .. } => Some(result.as_str()),
+                _ => None,
+            })
+            .next_back()
+            .expect("tool result recorded");
+        assert!(recorded.contains("\"layers\"") && recorded.contains("\"unplaced\""), "{recorded}");
     }
 
     /// On the desktop, Assistant `labels.convert` prepares its placement off the window thread via
