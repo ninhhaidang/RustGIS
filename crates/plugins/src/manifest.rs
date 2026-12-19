@@ -209,6 +209,19 @@ pub struct CommandDecl {
     /// key, green while that sign-in is kept and red while it is missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<Login>,
+    /// For a dialog command with a `tabs` field: whether opening the dialog runs the command
+    /// immediately (default `true`, matching prior behaviour; set `false` to opt out so the
+    /// command waits until the user clicks a tab) (#2642).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub run_on_open: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 /// A sign-in RustGIS keeps for the user, which a plugin command can need (`commands[].login`).

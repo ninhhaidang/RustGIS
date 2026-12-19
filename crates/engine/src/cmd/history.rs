@@ -19,12 +19,14 @@ pub fn commands() -> Vec<C> {
             .inputs(written_file)
             .roles(&[])
             .effects(crate::policy::Effects::NONE)
+            .null_path_in_memory()
             .view()
             .params(r#"{"run": index in the history (0 = the first run), "as"?: "python" (default)|"command" (a Script pane line)|"cli", "path"?: ".py, .sh or .txt file to write the code to as well (replaced when it is there)"}"#),
         C::new("gp.historyScript", "Save History As Python Script", "Analyze › Geoprocessing", script)
             .inputs(written_file)
             .roles(&[])
             .effects(crate::policy::Effects::NONE)
+            .null_path_in_memory()
             .view()
             .params(r#"{"path"?: ".py, .sh or .txt file to write the script to as well (replaced when it is there)"} → {fileName, text, path?: the file written}"#),
     ]

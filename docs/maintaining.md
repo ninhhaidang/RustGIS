@@ -79,7 +79,11 @@ same files. New and changed code follows these rules; not every existing reader 
   A style file does too: it stays a bare list of styles unless one uses a capability, and is then
   `{"format", "requires", "styles"}`, which a release reading only the list refuses.
   A task file does too (#2818): `task.save` lists what its steps need, a `model.run` step's inline
-  graph included, and `task.import` refuses one it doesn't know. Presentation and notebook readers
+  graph included, and `task.import` refuses one it doesn't know. Shortcut files
+  (`rustgis_shortcuts` version 1) and saved keymap preferences list `requires` whenever any saved
+  binding's `params` need a capability (using an object envelope `{"requires", "bindings"}` in
+  preferences so older builds expecting a plain array refuse instead of misinterpreting them), and
+  refuse unknown capabilities on load (#2642). Presentation and notebook readers
   don't check `requires` yet. A release reads
   `.rgis` format 2 before any writes it (`READ_FORMAT` and `CAPABILITIES` in
   `crates/engine/src/project.rs`), so what is added to format 2 after that comes with a capability

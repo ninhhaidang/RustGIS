@@ -251,8 +251,10 @@ cargo build --release --target wasm32-unknown-unknown
   in, and a tab clicked while a run is going runs once that run has answered. On opening, a
   dialog with tabs runs once when its required fields have values (a dialog without tabs runs
   only from **Run**), so give tabs only to a command that shows something, not one that changes
-  the project or writes files. A form has at most one field with tabs, and only a `choice` may
-  have them; tool parameters can't, or the plugin is refused.
+  the project or writes files. Set `"runOnOpen": false` on the command to wait for a tab click
+  instead (older RustGIS versions ignore `runOnOpen` and still run on opening). A form has at most
+  one field with tabs, and only a `choice` may have them; tool parameters can't, or the plugin is
+  refused.
   RustGIS versions before tabs ignore the key and show the drop-down and **Run**.
 
   ```json

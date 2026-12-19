@@ -12,7 +12,7 @@ use crate::received::Named;
 use crate::render::rustgis_tiles::address::Reach;
 
 #[path = "project_capabilities.rs"]
-mod capabilities;
+pub(crate) mod capabilities;
 #[path = "project_label_losses.rs"]
 pub(crate) mod label_losses;
 pub(crate) use capabilities::{

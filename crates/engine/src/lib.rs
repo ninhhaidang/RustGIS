@@ -59,6 +59,7 @@ mod tests;
 mod undo_memory;
 
 pub use project::Project;
+pub use project::capabilities::{commands_capabilities, unknown_capabilities};
 pub use rustgis_analysis as analysis;
 pub use rustgis_data as data;
 pub use rustgis_geom as geom;
@@ -159,6 +160,14 @@ pub struct CommandSpec {
     pub run: policy::Handler,
     /// Reviewed reach, independently consumed by the engine policy.
     pub effects: policy::Effects,
+    /// Optional parameter-dependent effects declared by the command itself (#1316, #2642).
+    pub(crate) param_effects: Option<fn(&Value) -> policy::Effects>,
+    /// Whether an explicit `"path": null` means no output file (stay in memory) rather than a
+    /// place key reaching files (#1316, #2642).
+    pub(crate) null_path_in_memory: bool,
+    /// Optional predicate declaring when a `Files`-marked command stays inside the in-memory
+    /// project (e.g. `raster.mosaic` over in-memory layers with no output `path`) (#1316, #2642).
+    pub(crate) stays_in_project: Option<fn(&Session, &Value) -> bool>,
     /// Reviewed builtin durable-output roles. Extension parameters remain opaque.
     pub(crate) roles: Option<&'static [ParamRole]>,
     /// Pure executor-owned resolution for commands whose inputs exceed the common layer selector.
@@ -205,6 +214,9 @@ impl CommandSpec {
             enabled: always,
             run: policy::Handler::new(run),
             effects: policy::Effects::UNREVIEWED,
+            param_effects: None,
+            null_path_in_memory: false,
+            stays_in_project: None,
             roles: None,
             inputs: None,
             transition: None,
@@ -277,6 +289,21 @@ impl CommandSpec {
     /// Declares the effects reviewed for this command; omitted declarations fail closed.
     pub const fn effects(mut self, effects: policy::Effects) -> Self {
         self.effects = effects;
+        self
+    }
+    /// Declares parameter-dependent additive effects for this command (#1316, #2642).
+    pub(crate) const fn param_effects(mut self, f: fn(&Value) -> policy::Effects) -> Self {
+        self.param_effects = Some(f);
+        self
+    }
+    /// Declares that an explicit `"path": null` means no output file (stay in memory) (#1316, #2642).
+    pub(crate) const fn null_path_in_memory(mut self) -> Self {
+        self.null_path_in_memory = true;
+        self
+    }
+    /// Declares when a command that may reach files stays inside the in-memory project (#1316, #2642).
+    pub(crate) const fn stays_in_project(mut self, f: fn(&Session, &Value) -> bool) -> Self {
+        self.stays_in_project = Some(f);
         self
     }
     /// Declares builtin durable-output roles; an empty list uses reviewed common parameter rules.

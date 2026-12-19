@@ -483,13 +483,43 @@ pub fn package_text(bytes: &[u8]) -> Result<String, String> {
 
 /// [`package_text`] inflating at most `budget` bytes (and never more than [`rustgis_data::zip::MAX_TOTAL`]).
 pub fn package_text_within(bytes: &[u8], budget: usize) -> Result<String, String> {
-    let entries =
-        rustgis_data::zip::read_matching_within(bytes, |n| crate::project::is_project_file(n) || n.ends_with(".rgismap"), budget)?;
+    package_text_within_counted(bytes, budget).map(|(text, _)| text).map_err(InlineTextError::into_message)
+}
+
+/// Failure kind for [`inline_text_within_counted`], distinguishing malformed payloads from
+/// walk-budget cutoffs without matching on error text.
+pub(crate) enum InlineTextError {
+    Invalid(String),
+    Budget(String),
+}
+
+impl InlineTextError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Invalid(msg) | Self::Budget(msg) => msg,
+        }
+    }
+}
+
+/// [`package_text_within`] returning both the first matching member's text and the total bytes
+/// inflated across all matching members in the package.
+pub(crate) fn package_text_within_counted(bytes: &[u8], budget: usize) -> Result<(String, u64), InlineTextError> {
+    let entries = rustgis_data::zip::read_matching_within_kind(
+        bytes,
+        |n| crate::project::is_project_file(n) || n.ends_with(".rgismap"),
+        budget.min(rustgis_data::zip::MAX_TOTAL),
+    )
+    .map_err(|e| match e {
+        rustgis_data::zip::ReadWithinError::Budget(m) => InlineTextError::Budget(m),
+        rustgis_data::zip::ReadWithinError::Other(m) => InlineTextError::Invalid(m),
+    })?;
+    let total_inflated = entries.iter().map(|(_, d)| d.len() as u64).fold(0u64, u64::saturating_add);
     let (_, data) = entries
         .into_iter()
         .find(|(n, _)| crate::project::is_project_file(n) || n.ends_with(".rgismap"))
-        .ok_or("the package holds no project or map")?;
-    String::from_utf8(data).map_err(|_| "the package's project is damaged".to_string())
+        .ok_or_else(|| InlineTextError::Invalid("the package holds no project or map".into()))?;
+    let text = String::from_utf8(data).map_err(|_| InlineTextError::Invalid("the package's project is damaged".into()))?;
+    Ok((text, total_inflated))
 }
 
 /// Most raster bytes embedded in one map, layer or package file, all rasters together. They're
@@ -2402,20 +2432,35 @@ pub(crate) fn inline_text(p: &Value) -> Result<Option<Cow<'_, str>>, String> {
 /// [`inline_text`] passes this computer's file limit and the zip limit; the project walk passes its
 /// own budget for both.
 pub(crate) fn inline_text_within(p: &Value, limit: u64, inflated: usize) -> Result<Option<Cow<'_, str>>, String> {
+    inline_text_within_counted(p, limit, inflated).map(|opt| opt.map(|(text, _)| text)).map_err(InlineTextError::into_message)
+}
+
+/// [`inline_text_within`] returning both the decoded text and the total bytes inflated across all
+/// matching package members (or the decoded text length for plain base64/text payloads).
+pub(crate) fn inline_text_within_counted(p: &Value, limit: u64, inflated: usize) -> Result<Option<(Cow<'_, str>, u64)>, InlineTextError> {
     if let Some(d) = ps(p, "data") {
         use base64::Engine;
-        if d.len() as u64 > (limit / 3).saturating_mul(4) {
-            return Err(too_large());
+        let trimmed = d.trim();
+        if trimmed.len() as u64 > limit.div_ceil(3).saturating_mul(4) {
+            return Err(InlineTextError::Budget(too_large()));
         }
-        let bytes = base64::engine::general_purpose::STANDARD.decode(d.trim()).map_err(|_| "data must be base64".to_string())?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(trimmed)
+            .map_err(|_| InlineTextError::Invalid("data must be base64".into()))?;
         if bytes.starts_with(b"PK") {
-            return package_text_within(&bytes, inflated.min(rustgis_data::zip::MAX_TOTAL)).map(|t| Some(t.into()));
+            return package_text_within_counted(&bytes, inflated.min(rustgis_data::zip::MAX_TOTAL))
+                .map(|(t, total)| Some((t.into(), total)));
         }
-        return String::from_utf8(bytes).map(|t| Some(t.into())).map_err(|_| "not a RustGIS file".to_string());
+        if bytes.len() as u64 > limit {
+            return Err(InlineTextError::Budget(too_large()));
+        }
+        let text = String::from_utf8(bytes).map_err(|_| InlineTextError::Invalid("not a RustGIS file".into()))?;
+        let len = text.len() as u64;
+        return Ok(Some((text.into(), len)));
     }
     match ps(p, "text") {
-        Some(t) if t.len() as u64 <= limit => Ok(Some(t.into())),
-        Some(_) => Err(too_large()),
+        Some(t) if t.len() as u64 <= limit => Ok(Some((t.into(), t.len() as u64))),
+        Some(_) => Err(InlineTextError::Budget(too_large())),
         None => Ok(None),
     }
 }

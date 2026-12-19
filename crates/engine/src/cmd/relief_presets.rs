@@ -73,7 +73,13 @@ pub fn commands() -> Vec<C> {
         C::new("raster.reliefPreset", "Relief Preset", "Style › Rendering", apply).roles(&[]).effects(crate::policy::Effects::NONE)
             .when(super::raster::need_raster)
             .params(r##"{"layer"?, "preset": "a preset's name: one built in (\"classic\", today's defaults; \"alpine\", low sun, strong shadows, rock; \"plain\", high Z factor, balanced, flat-area detail; \"softPrint\", light shadows, high ambient; \"rollingHills\", for seas of convex hills in the humid tropics; \"coastalEscarpment\", for a coastal plain under a steep range) or one saved with raster.saveReliefPreset (the layer becomes a Shaded Relief lit by the preset's sun, Z factor, cast shadows, sky, fill light, ambient, balanced light, aerial perspective, terrain type, flat-area detail, generalisation, texture shading, light adapted to the landforms, coloured light and rock, each one the preset leaves out at its default; its band, colour ramp (a qualitative one gives a grey relief) and resampling are kept, and an existing Shaded Relief's stretch; a layer drawn otherwise takes raster.symbology's stretch for a new relief)", "settings"?: "the preset's settings as an object, used in place of the named preset's (a recorded step holds them, so a replay doesn't depend on the presets saved where it runs)"}"##),
-        C::new("raster.saveReliefPreset", "Save Relief Preset", "Style › Rendering", save).roles(&[]).effects(crate::policy::Effects::NONE)
+        C::new("raster.saveReliefPreset", "Save Relief Preset", "Style › Rendering", save).roles(&[]).effects(crate::policy::Effects::NONE).param_effects(|p| {
+            if ["save", "remove"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
+                crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved)
+            } else {
+                crate::policy::Effects::NONE
+            }
+        })
             .view()
             .params(r##"{"layer"?, "save"?: "a name (1 to 40 characters, not a built-in preset's) to save the Shaded Relief layer's light under, with the app's preferences (at most 50; one saved under it already, case aside, is replaced)", "remove"?: "a saved preset's name, to remove it"}"##),
     ]

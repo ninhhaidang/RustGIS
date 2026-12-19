@@ -68,42 +68,12 @@ pub(super) fn declared(spec: &CommandSpec, params: &Value) -> Effects {
     if spec.mutates {
         effects = effects.with(Effect::Edits);
     }
-    if spec.id == "map.body" && params.get("basemap").and_then(Value::as_bool) != Some(false) {
-        effects = effects.with(Effect::Network);
-    }
-    if spec.id == "cube.open" && crate::cmd::cube_catalog::opens_zarr(params) {
-        effects = effects.with(Effect::Files).with(Effect::Network);
-    }
-    // A publication layout writes its coverage grid where it is asked to (#1379).
-    if spec.id == "layout.publication" && params.get("coverage").is_some_and(|v| !v.is_null()) {
-        effects = effects.with(Effect::Files);
-    }
-    // Changing the favourite or saved publication-layout arrangements mutates app-wide preferences.
-    if spec.id == "layout.arrangement" && ["save", "remove", "favourite"].iter().any(|k| params.get(*k).is_some_and(|v| !v.is_null())) {
-        effects = effects.with(Effect::Reserved);
-    }
-    // Saving or removing a relief preset changes app-wide preferences, as layout.arrangement does.
-    if spec.id == "raster.saveReliefPreset" && ["save", "remove"].iter().any(|k| params.get(*k).is_some_and(|v| !v.is_null())) {
-        effects = effects.with(Effect::Reserved);
-    }
-    if spec.id == "map.addTiles" {
-        effects = effects.union(crate::cmd::tiles::add_reach(params));
-    }
-    if spec.id == "map.setTiles" && crate::cmd::tiles::sets_legend(params) {
-        effects = effects.with(Effect::Network);
-    }
-    if spec.id == "layer.addDataBytes" && crate::cmd::raster::bytes_is_jpeg2000(params) {
-        effects = effects.with(Effect::Files);
-    }
-    if spec.id == "s3.list" {
-        effects = effects.union(crate::cmd::s3::declared_reach(params));
+    if let Some(extra) = spec.param_effects {
+        effects = effects.union(extra(params));
     }
     let params = crate::cmd::items::layer_name_left_out(spec.id, params);
-    // These owners read an explicit null path as no output file (the history's code: no file). Keep the existing narrow
-    // in-memory raster contract, including rasterization, without ignoring any other place.
-    let params = if matches!(spec.id, "raster.georeference" | "raster.project" | "raster.rasterize" | "gp.historyCode" | "gp.historyScript")
-        && params.get("path") == Some(&Value::Null)
-    {
+    // Commands declaring `null_path_in_memory` read an explicit null path as no output file.
+    let params = if spec.null_path_in_memory && params.get("path") == Some(&Value::Null) {
         let mut given = params.into_owned();
         if let Some(o) = given.as_object_mut() {
             o.remove("path");

@@ -274,6 +274,35 @@ pub fn read_matching_within(bytes: &[u8], want: impl Fn(&str) -> bool, budget: u
     read_matching_each_within(bytes, want, budget, MAX_ENTRY)
 }
 
+/// Error kind for [`read_matching_within_kind`], separating a caller's inflation budget cutoff
+/// from a damaged, unsupported, or inherently oversized archive.
+pub enum ReadWithinError {
+    /// A matching entry within [`MAX_ENTRY`] exceeded the caller's remaining inflation budget.
+    Budget(String),
+    /// The archive was not a valid ZIP, used an unsupported feature, or exceeded built-in limits.
+    Other(String),
+}
+
+impl ReadWithinError {
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Budget(m) | Self::Other(m) => m,
+        }
+    }
+}
+
+/// [`read_matching_within`] distinguishing a caller's budget cutoff from other read failures.
+pub fn read_matching_within_kind(
+    bytes: &[u8],
+    want: impl Fn(&str) -> bool,
+    budget: usize,
+) -> Result<Vec<(String, Vec<u8>)>, ReadWithinError> {
+    read_within_detail(bytes, |name| !name.ends_with('/') && want(name), budget, MAX_ENTRY, false).map_err(|e| match e {
+        ZipFailure::Budget(m) => ReadWithinError::Budget(m),
+        other => ReadWithinError::Other(other.into_failure().message()),
+    })
+}
+
 /// [`read_matching_within`] with each entry at most `each` inflated bytes: one past it is refused
 /// before it is inflated.
 pub fn read_matching_each_within(
@@ -283,6 +312,23 @@ pub fn read_matching_each_within(
     each: usize,
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
     read_within(bytes, |name| !name.ends_with('/') && want(name), budget, each, false).map_err(Failure::message)
+}
+
+enum ZipFailure {
+    Layout(String),
+    Member(String),
+    Budget(String),
+    Cancelled,
+}
+
+impl ZipFailure {
+    fn into_failure(self) -> Failure {
+        match self {
+            Self::Layout(m) => Failure::Layout(m),
+            Self::Member(m) | Self::Budget(m) => Failure::Member(m),
+            Self::Cancelled => Failure::Cancelled,
+        }
+    }
 }
 
 /// Why a read failed.
@@ -374,11 +420,26 @@ fn read_within(
     each: usize,
     spreadsheet: bool,
 ) -> Result<Vec<(String, Vec<u8>)>, Failure> {
-    let mut budget = budget.min(MAX_TOTAL);
+    read_within_detail(bytes, want, budget, each, spreadsheet).map_err(ZipFailure::into_failure)
+}
+
+fn read_within_detail(
+    bytes: &[u8],
+    want: impl Fn(&str) -> bool,
+    budget: usize,
+    each: usize,
+    spreadsheet: bool,
+) -> Result<Vec<(String, Vec<u8>)>, ZipFailure> {
+    let initial_budget = budget.min(MAX_TOTAL);
+    let mut budget = initial_budget;
     let each = each.min(MAX_ENTRY);
-    let bad = || Failure::Layout("not a zip archive (or a damaged one)".to_string());
+    let bad = || ZipFailure::Layout("not a zip archive (or a damaged one)".to_string());
     let eocd = if spreadsheet {
-        spreadsheet_end(bytes)?
+        spreadsheet_end(bytes).map_err(|f| match f {
+            Failure::Layout(m) => ZipFailure::Layout(m),
+            Failure::Member(m) => ZipFailure::Member(m),
+            Failure::Cancelled => ZipFailure::Cancelled,
+        })?
     } else {
         // The ZIP end record is in the last 64 KiB + 22 bytes.
         let start = bytes.len().saturating_sub(65_557);
@@ -392,11 +453,11 @@ fn read_within(
         || u32_at(bytes, add(&[eocd, 12]).ok_or_else(bad)?) == Some(0xFFFF_FFFF)
         || u32_at(bytes, add(&[eocd, 16]).ok_or_else(bad)?) == Some(0xFFFF_FFFF)
     {
-        return Err(Failure::Member("the archive uses ZIP64, which can't be read yet".into()));
+        return Err(ZipFailure::Member("the archive uses ZIP64, which can't be read yet".into()));
     }
     let count = u16_at(bytes, add(&[eocd, 10]).ok_or_else(bad)?).ok_or_else(bad)?;
     if count > MAX_ENTRIES {
-        return Err(Failure::Member(format!("the archive holds {count} entries; at most {MAX_ENTRIES} can be read")));
+        return Err(ZipFailure::Member(format!("the archive holds {count} entries; at most {MAX_ENTRIES} can be read")));
     }
     let recorded = u32_at(bytes, add(&[eocd, 16]).ok_or_else(bad)?).ok_or_else(bad)?;
     let central = if spreadsheet && count != 0 {
@@ -417,7 +478,7 @@ fn read_within(
     let mut out = Vec::new();
     for _ in 0..count {
         if spreadsheet && crate::progress::check().is_err() {
-            return Err(Failure::Cancelled);
+            return Err(ZipFailure::Cancelled);
         }
         if u32_at(bytes, p) != Some(0x0201_4B50) {
             return Err(bad());
@@ -446,10 +507,10 @@ fn read_within(
         }
         // Say what's wrong first: an encrypted entry or a ZIP64 one isn't damaged data.
         if flags & 1 != 0 {
-            return Err(Failure::Member(format!("{name} is encrypted; its contents can't be read")));
+            return Err(ZipFailure::Member(format!("{name} is encrypted; its contents can't be read")));
         }
         if csize == 0xFFFF_FFFF || usize_ == 0xFFFF_FFFF || local == 0xFFFF_FFFF {
-            return Err(Failure::Member("the archive uses ZIP64, which can't be read yet".into()));
+            return Err(ZipFailure::Member("the archive uses ZIP64, which can't be read yet".into()));
         }
         let local = local.checked_add(offset).ok_or_else(bad)?;
         let lnl = u16_at(bytes, add(&[local, 26]).ok_or_else(bad)?).ok_or_else(bad)?;
@@ -460,27 +521,31 @@ fn read_within(
             // Its expanded size, and the bound it passed: the archive's budget left (which follows
             // the computer's memory where the caller's does) or the most one member may hold.
             let bound = each.min(budget);
-            return Err(Failure::Member(format!(
+            let msg = format!(
                 "{name} is too large: it expands to {}, past the {} {}",
                 crate::io::size_said(usize_ as u64, true),
                 crate::io::size_said(bound as u64, false),
                 if budget < each { "left to expand from this archive" } else { "a member may expand to" }
-            )));
+            );
+            if usize_ > budget && usize_ <= each && initial_budget < MAX_TOTAL {
+                return Err(ZipFailure::Budget(msg));
+            }
+            return Err(ZipFailure::Member(msg));
         }
         // Inflate no more than the entry says it holds (and the archive's budget allows).
         let data = match method {
-            0 if csize != usize_ => return Err(Failure::Member(format!("{name} is damaged (wrong size)"))),
+            0 if csize != usize_ => return Err(ZipFailure::Member(format!("{name} is damaged (wrong size)"))),
             0 => body.to_vec(),
             8 => miniz_oxide::inflate::decompress_to_vec_with_limit(body, usize_)
-                .map_err(|_| Failure::Member(format!("{name} is damaged")))?,
-            m => return Err(Failure::Member(format!("{name} uses an unsupported compression ({m})"))),
+                .map_err(|_| ZipFailure::Member(format!("{name} is damaged")))?,
+            m => return Err(ZipFailure::Member(format!("{name} uses an unsupported compression ({m})"))),
         };
         if data.len() != usize_ {
-            return Err(Failure::Member(format!("{name} is damaged (wrong size)")));
+            return Err(ZipFailure::Member(format!("{name} is damaged (wrong size)")));
         }
         budget -= data.len();
         if crc32(&data) as usize != crc {
-            return Err(Failure::Member(format!("{name} is damaged (checksum mismatch)")));
+            return Err(ZipFailure::Member(format!("{name} is damaged (checksum mismatch)")));
         }
         out.push((name, data));
     }
