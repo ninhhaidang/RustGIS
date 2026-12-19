@@ -2426,11 +2426,14 @@ impl FeatureSource for PostgisSource {
     fn visit_every_kind(
         &self,
         check_workspace: &dyn Fn(usize) -> Result<()>,
-        _: &dyn Fn() -> usize,
-        mixed: &std::cell::Cell<usize>,
+        workspace_left: &dyn Fn() -> usize,
+        split: &super::split::SplitProgress,
         visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
     ) -> Option<Result<Batch>> {
-        Some(self.walk_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit, mixed: Some(mixed) }))
+        Some(self.walk_rows(
+            None,
+            super::chunk_memory::ReadRows::Whole { check_workspace, workspace_left: Some(workspace_left), visit, split: Some(split) },
+        ))
     }
 }
 
@@ -2608,6 +2611,9 @@ impl PostgisSource {
         });
         let (tried, sent, why) = sends.into_inner().unwrap_or_else(|e| e.into_inner());
         let unsent = if tried && !sent {
+            if let Some(split) = sink.split() {
+                split.note_stop_failed();
+            }
             format!(", and the server couldn't be asked to stop the statement ({}), so it ran to its end", why.unwrap_or_default())
         } else {
             String::new()

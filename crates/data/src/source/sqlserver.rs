@@ -1540,11 +1540,15 @@ impl FeatureSource for SqlServerSource {
     fn visit_every_kind(
         &self,
         check_workspace: &dyn Fn(usize) -> Result<()>,
-        _: &dyn Fn() -> usize,
-        mixed: &std::cell::Cell<usize>,
+        workspace_left: &dyn Fn() -> usize,
+        split: &super::split::SplitProgress,
         visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
     ) -> Option<Result<Batch>> {
-        Some(self.walk_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit, mixed: Some(mixed) }, WALK_IDLE))
+        Some(self.walk_rows(
+            None,
+            super::chunk_memory::ReadRows::Whole { check_workspace, workspace_left: Some(workspace_left), visit, split: Some(split) },
+            WALK_IDLE,
+        ))
     }
 }
 

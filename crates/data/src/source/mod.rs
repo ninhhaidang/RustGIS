@@ -783,13 +783,13 @@ pub trait FeatureSource: Send + Sync {
     /// For [`split::materialize`], where [`FeatureSource::splits_kinds`] says so: like
     /// `visit_whole_rows_with_workspace`, but a feature whose geometry mixes types (a collection of
     /// a point and a polygon) is given as a row for each type, next to each other, with its id and
-    /// attributes in each, and counted in `mixed`.
+    /// attributes in each. Count each such feature once with [`split::SplitProgress::add_mixed`].
     #[doc(hidden)]
     fn visit_every_kind(
         &self,
         _check_workspace: &dyn Fn(usize) -> Result<()>,
         _workspace_left: &dyn Fn() -> usize,
-        _mixed: &std::cell::Cell<usize>,
+        _split: &split::SplitProgress,
         _visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
     ) -> Option<Result<Batch>> {
         None
@@ -1950,14 +1950,14 @@ fn whole_read_refusal(info: &SourceInfo, budget: u64, cap: Option<u64>) -> Strin
     format!("{}: the whole-read budget is {limit}{lowered}. {WHOLE_READ_ADVICE}, or change the cap in {change}.", info.name)
 }
 
-/// Reads the rows a source gives one at a time; with `mixed`, as [`FeatureSource::visit_every_kind`]
+/// Reads the rows a source gives one at a time; with `split`, as [`FeatureSource::visit_every_kind`]
 /// gives them.
 fn read_whole_rows(
     src: &dyn FeatureSource,
     mut builder: crate::columns::ReadBuilder,
     budget: usize,
     too_large: impl Fn() -> DataError,
-    mixed: Option<&std::cell::Cell<usize>>,
+    split: Option<&split::SplitProgress>,
 ) -> Option<Result<(Batch, crate::Features)>> {
     let held = std::cell::Cell::new(builder.held_bytes());
     let check_workspace = |scratch: usize| {
@@ -1969,9 +1969,9 @@ fn read_whole_rows(
         held.set(builder.held_bytes());
         Ok(())
     };
-    let result = match mixed {
+    let result = match split {
         Some(_) if !src.splits_kinds() => None,
-        Some(mixed) => src.visit_every_kind(&check_workspace, &workspace_left, mixed, &mut push),
+        Some(split) => src.visit_every_kind(&check_workspace, &workspace_left, split, &mut push),
         None => src.visit_whole_rows_with_workspace(&check_workspace, &workspace_left, &mut push),
     }?;
     Some(result.and_then(|batch| {

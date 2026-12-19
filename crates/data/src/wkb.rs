@@ -37,6 +37,80 @@ pub(crate) fn decode_workspace(bytes: &[u8]) -> usize {
     allocated
 }
 
+/// Fast O(1) upper bound on [`decode_workspace`] from the WKB header and slice length alone, so
+/// callers with ample workspace skip a full pre-scan of every row.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(crate) fn decode_workspace_bound(bytes: &[u8]) -> usize {
+    use crate::memory::allocation_block as block;
+
+    const BLOCK_PAD: usize = 32;
+    let mut reader = Reader { b: bytes, pos: 0 };
+    let Some(h) = reader.head() else { return 0 };
+    match h.ty {
+        1 => 0,
+        2 => {
+            let Some(n) = reader.count(h, h.dims * 8) else { return 0 };
+            block(n.saturating_mul(size_of::<Coord>())).saturating_add(block(size_of::<Vec<Coord>>()))
+        }
+        3 => {
+            let Some(rings) = reader.count(h, 4) else { return 0 };
+            let rem = reader.left();
+            let ring_vec = block(rings.saturating_mul(size_of::<Vec<Coord>>()));
+            // Each non-empty ring consumes 4 + n * stride bytes (stride >= size_of::<Coord>()),
+            // so total coord payload is <= rem and each non-empty ring adds <= BLOCK_PAD overhead.
+            let coords = rem.saturating_add((rem / (4 + h.dims * 8)).saturating_mul(BLOCK_PAD));
+            ring_vec.saturating_add(coords).saturating_add(block(size_of::<Vec<Vec<Coord>>>()))
+        }
+        4..=7 => {
+            let Some(n0) = reader.count(h, 5) else { return 0 };
+            let rem = reader.left();
+            let root_cap = if n0 > 1 << 16 { n0.checked_next_power_of_two().unwrap_or(usize::MAX).saturating_mul(2) } else { n0 };
+            let root_parts = block(root_cap.saturating_mul(size_of::<Geometry>()));
+            if n0 == 0 {
+                return root_parts;
+            }
+            // At each nested depth 1..=MAX_DEPTH, completed children (>= 9 B each) and at most one
+            // aborted node (n * 5 <= bytes left) satisfy sum(n) <= rem / 5. When rem / 5 <= 2^16,
+            // no container crosses the 2^16 growth threshold.
+            let max_members = rem / 5;
+            let growth = if max_members > 1 << 16 { 4 } else { 1 };
+            let nested_parts = MAX_DEPTH
+                .saturating_mul(3)
+                .saturating_mul(growth)
+                .saturating_mul(max_members)
+                .saturating_mul(size_of::<Geometry>())
+                .saturating_add((rem / 9).saturating_mul(BLOCK_PAD));
+            // Completed leaves consume >= 9 bytes each; at each depth 0..MAX_DEPTH, total merge
+            // slots across disjoint containers is <= rem / 9.
+            let leaves = rem / 9;
+            let merge_slots = MAX_DEPTH
+                .saturating_mul(leaves)
+                .saturating_mul(size_of::<Vec<Coord>>().saturating_mul(3))
+                .saturating_add(leaves.saturating_add(1).saturating_mul(BLOCK_PAD));
+            // Leaf allocations across the whole buffer: polygon ring vectors (sum(rings) <= rem / 4),
+            // coord buffers (<= rem plus BLOCK_PAD per >= 20 B non-empty run), and outer Vecs.
+            let leaf_rings = (rem / 4).saturating_mul(size_of::<Vec<Coord>>()).saturating_add(leaves.saturating_mul(BLOCK_PAD));
+            let leaf_coords = rem.saturating_add((rem / 20).saturating_mul(BLOCK_PAD));
+            let leaf_outer = leaves.saturating_mul(block(size_of::<Vec<Coord>>()));
+            root_parts
+                .saturating_add(nested_parts)
+                .saturating_add(merge_slots)
+                .saturating_add(leaf_rings)
+                .saturating_add(leaf_coords)
+                .saturating_add(leaf_outer)
+        }
+        _ => 0,
+    }
+}
+
+/// [`decode_workspace_bound`] when it already fits in `available`, otherwise the exact
+/// [`decode_workspace`] scan so rows near the budget are never refused on an overestimate.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(crate) fn decode_workspace_within(bytes: &[u8], available: usize) -> usize {
+    let bound = decode_workspace_bound(bytes);
+    if bound <= available { bound } else { decode_workspace(bytes) }
+}
+
 /// Encodes a geometry as ISO WKB (2D, little-endian).
 pub fn encode(g: &Geometry) -> Vec<u8> {
     let mut out = Vec::with_capacity(wkb_size(g));
@@ -857,5 +931,102 @@ mod tests {
         let body = multi(7, &[point(1.0), line_at(0.0), point(2.0)]);
         let (kept, _) = decode_parts(&body).unwrap();
         assert_eq!(other_kinds(&body, &kept).map(|(o, lost)| (o.len(), lost)), Some((1, false)));
+    }
+
+    /// The O(1) header-and-length workspace bound never underestimates `decode_workspace` across
+    /// valid, extended, nested and adversarial WKB, and `decode_workspace_within` falls back to the
+    /// exact scan when the bound exceeds what is left.
+    #[test]
+    fn decode_workspace_bound_covers_every_geometry_and_falls_back_near_budget() {
+        let c = Coord::new;
+        let line = vec![c(0.0, 0.0), c(1.0, 1.0), c(2.0, 0.0)];
+        let ring = vec![c(0.0, 0.0), c(9.0, 0.0), c(9.0, 9.0), c(0.0, 0.0)];
+        let hole = vec![c(1.0, 1.0), c(2.0, 1.0), c(2.0, 2.0), c(1.0, 1.0)];
+        let multi = |ty: u32, members: &[Vec<u8>]| {
+            let mut b = vec![1u8];
+            b.extend_from_slice(&ty.to_le_bytes());
+            b.extend_from_slice(&(members.len() as u32).to_le_bytes());
+            for m in members {
+                b.extend_from_slice(m);
+            }
+            b
+        };
+        let point = encode(&Geometry::Point(c(1.0, 2.0)));
+        let line_single = encode_single(&Geometry::Line(vec![line.clone()])).unwrap();
+        let poly_single = encode_single(&Geometry::Polygon(vec![vec![ring.clone(), hole.clone()]])).unwrap();
+        let multi_point = encode(&Geometry::MultiPoint(vec![c(0.0, 0.0), c(1.0, 1.0), c(2.0, 2.0)]));
+        let multi_line = encode(&Geometry::Line(vec![line.clone(), line.clone()]));
+        let multi_poly = encode(&Geometry::Polygon(vec![vec![ring.clone(), hole.clone()], vec![ring.clone()]]));
+        let collection = multi(7, &[point.clone(), line_single.clone(), poly_single.clone()]);
+
+        // Depth-8 nested collections.
+        let mut nested = collection.clone();
+        for _ in 0..7 {
+            nested = multi(7, &[nested]);
+        }
+
+        // Big-endian EWKB: a line with Z and M, and an SRID (flags 0xE000_0000, SRID 4326).
+        let mut ewkb_line_zm = vec![0u8];
+        ewkb_line_zm.extend_from_slice(&(0xE000_0002_u32).to_be_bytes());
+        ewkb_line_zm.extend_from_slice(&4326_u32.to_be_bytes());
+        ewkb_line_zm.extend_from_slice(&2_u32.to_be_bytes());
+        for _ in 0..8 {
+            ewkb_line_zm.extend_from_slice(&1.0_f64.to_be_bytes());
+        }
+
+        // Adversarial: chain of depth-8 collections each claiming the maximum member count that fits
+        // in remaining bytes before aborting on an invalid leaf.
+        let mut adversarial_chain = Vec::new();
+        let tail = vec![0xFFu8; 400];
+        for depth in 0..=MAX_DEPTH {
+            let rem = (MAX_DEPTH - depth) * 9 + tail.len();
+            let claimed = (rem / 5) as u32;
+            adversarial_chain.push(1);
+            adversarial_chain.extend_from_slice(&7_u32.to_le_bytes());
+            adversarial_chain.extend_from_slice(&claimed.to_le_bytes());
+        }
+        adversarial_chain.extend_from_slice(&tail);
+
+        // Adversarial: polygon claiming maximum rings before failing on its first ring count.
+        let mut adversarial_poly = vec![1u8];
+        adversarial_poly.extend_from_slice(&3_u32.to_le_bytes());
+        adversarial_poly.extend_from_slice(&100_u32.to_le_bytes());
+        adversarial_poly.extend_from_slice(&[0xFFu8; 400]);
+
+        let empty_collection = multi(7, &[]);
+        let cases: &[(&str, &[u8])] = &[
+            ("empty", &[]),
+            ("bad endian", &[9, 1, 0, 0, 0]),
+            ("point", &point),
+            ("line", &line_single),
+            ("polygon", &poly_single),
+            ("multipoint", &multi_point),
+            ("multiline", &multi_line),
+            ("multipolygon", &multi_poly),
+            ("collection", &collection),
+            ("empty collection", &empty_collection),
+            ("nested depth 8", &nested),
+            ("ewkb be zm srid", &ewkb_line_zm),
+            ("adversarial depth chain", &adversarial_chain),
+            ("adversarial polygon", &adversarial_poly),
+            ("truncated collection", &collection[..collection.len() - 3]),
+        ];
+
+        for (label, bytes) in cases {
+            for end in 0..=bytes.len() {
+                let prefix = &bytes[..end];
+                let exact = decode_workspace(prefix);
+                let bound = decode_workspace_bound(prefix);
+                assert!(bound >= exact, "{label}[..{end}]: bound {bound} < exact {exact}");
+            }
+        }
+        assert_eq!(decode_workspace_bound(&point), 0);
+        assert_eq!(decode_workspace_bound(&line_single), decode_workspace(&line_single));
+
+        let exact = decode_workspace(&collection);
+        let bound = decode_workspace_bound(&collection);
+        assert!(bound > exact);
+        assert_eq!(decode_workspace_within(&collection, bound), bound);
+        assert_eq!(decode_workspace_within(&collection, exact), exact);
     }
 }

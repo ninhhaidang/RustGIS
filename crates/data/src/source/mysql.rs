@@ -344,17 +344,16 @@ impl Conn {
     }
 
     /// Stops the statement connection `id` is running (`KILL QUERY`, which a connection's own
-    /// user may run), from a connection of its own, opened for it and closed after. It returns
-    /// once the kill was sent, the connection's connect timeout bounding each step (connecting,
+    /// user may run), from a connection of its own, opened for it and closed after. Returns true
+    /// if the kill succeeded, the connection's connect timeout bounding each step (connecting,
     /// and the server's answer), so a walk lets go of its result after it, and the rest of that
     /// result reads only until the statement stops. When no kill connection opens (the server
     /// at its connection limit, say) or the kill fails, nothing is stopped: that result is read
     /// to its end before the walk returns.
-    fn kill_query(&self, id: u32) {
+    fn kill_query(&self, id: u32) -> bool {
         let cfg = self.reconnect_cfg();
-        if let Ok((mut c, _)) = connect_tls(&cfg, self.password.as_deref(), cfg.connect_timeout) {
-            let _ = c.query_drop(format!("KILL QUERY {id}"));
-        }
+        connect_tls(&cfg, self.password.as_deref(), cfg.connect_timeout)
+            .is_ok_and(|(mut c, _)| c.query_drop(format!("KILL QUERY {id}")).is_ok())
     }
 }
 
@@ -1300,11 +1299,14 @@ impl FeatureSource for MysqlSource {
     fn visit_every_kind(
         &self,
         check_workspace: &dyn Fn(usize) -> Result<()>,
-        _: &dyn Fn() -> usize,
-        mixed: &std::cell::Cell<usize>,
+        workspace_left: &dyn Fn() -> usize,
+        split: &super::split::SplitProgress,
         visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
     ) -> Option<Result<Batch>> {
-        Some(self.walk_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit, mixed: Some(mixed) }))
+        Some(self.walk_rows(
+            None,
+            super::chunk_memory::ReadRows::Whole { check_workspace, workspace_left: Some(workspace_left), visit, split: Some(split) },
+        ))
     }
 }
 
@@ -1358,7 +1360,11 @@ impl MysqlSource {
                         crate::progress::step(1)
                     })();
                     if let Err(e) = visited {
-                        self.conn.kill_query(id);
+                        if !self.conn.kill_query(id)
+                            && let Some(split) = sink.split()
+                        {
+                            split.note_stop_failed();
+                        }
                         return Err(e);
                     }
                 }

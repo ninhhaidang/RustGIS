@@ -534,7 +534,7 @@ impl FgbSource {
             super::add_unread_dates(&mut out.rounded_dates, &props.rounded_dates);
             out.matched += 1;
             let body = match f.fbs_feature().geometry() {
-                Some(g) if part && rows.mixed().is_some() => {
+                Some(g) if part && rows.split().is_some() => {
                     // Its encoding, made for the other types beside the feature read, is counted
                     // before it is made.
                     // It is written into a buffer that may grow to twice its length.
@@ -1057,10 +1057,11 @@ impl FeatureSource for FgbSource {
         &self,
         check_workspace: &dyn Fn(usize) -> Result<()>,
         _workspace_left: &dyn Fn() -> usize,
-        mixed: &std::cell::Cell<usize>,
+        split: &super::split::SplitProgress,
         visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
     ) -> Option<Result<Batch>> {
-        Some(self.visit_file(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit, mixed: Some(mixed) }))
+        let rows = super::chunk_memory::ReadRows::Whole { check_workspace, workspace_left: None, visit, split: Some(split) };
+        Some(self.visit_file(None, rows))
     }
 }
 

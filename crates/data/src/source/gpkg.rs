@@ -1158,12 +1158,12 @@ impl FeatureSource for GpkgSource {
         &self,
         check_workspace: &dyn Fn(usize) -> Result<()>,
         workspace_left: &dyn Fn() -> usize,
-        mixed: &std::cell::Cell<usize>,
+        split: &super::split::SplitProgress,
         visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
     ) -> Option<Result<Batch>> {
         Some(self.visit_rows(
             None,
-            super::chunk_memory::ReadRows::Whole { check_workspace, visit, mixed: Some(mixed) },
+            super::chunk_memory::ReadRows::Whole { check_workspace, workspace_left: None, visit, split: Some(split) },
             Some(workspace_left),
             None,
         ))
@@ -1174,7 +1174,12 @@ impl FeatureSource for GpkgSource {
         check_workspace: &dyn Fn(usize) -> Result<()>,
         visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
     ) -> Option<Result<Batch>> {
-        Some(self.visit_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit, mixed: None }, None, None))
+        Some(self.visit_rows(
+            None,
+            super::chunk_memory::ReadRows::Whole { check_workspace, workspace_left: None, visit, split: None },
+            None,
+            None,
+        ))
     }
 
     fn visit_whole_rows_with_workspace(
@@ -1185,7 +1190,7 @@ impl FeatureSource for GpkgSource {
     ) -> Option<Result<Batch>> {
         Some(self.visit_rows(
             None,
-            super::chunk_memory::ReadRows::Whole { check_workspace, visit, mixed: None },
+            super::chunk_memory::ReadRows::Whole { check_workspace, workspace_left: None, visit, split: None },
             Some(workspace_left),
             None,
         ))
@@ -1214,7 +1219,7 @@ impl FeatureSource for GpkgSource {
         let fields: Vec<Field> = keep.iter().filter_map(|&k| self.info.fields.get(k).cloned()).collect();
         Some(self.visit_rows(
             None,
-            super::chunk_memory::ReadRows::Whole { check_workspace, visit, mixed: None },
+            super::chunk_memory::ReadRows::Whole { check_workspace, workspace_left: None, visit, split: None },
             Some(workspace_left),
             Some(&fields),
         ))

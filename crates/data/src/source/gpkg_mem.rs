@@ -513,10 +513,11 @@ impl FeatureSource for GpkgMemSource {
         &self,
         check_workspace: &dyn Fn(usize) -> Result<()>,
         _workspace_left: &dyn Fn() -> usize,
-        mixed: &std::cell::Cell<usize>,
+        split: &super::split::SplitProgress,
         visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
     ) -> Option<Result<Batch>> {
-        Some(self.visit_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit, mixed: Some(mixed) }))
+        let rows = super::chunk_memory::ReadRows::Whole { check_workspace, workspace_left: None, visit, split: Some(split) };
+        Some(self.visit_rows(None, rows))
     }
 
     fn visit_whole_rows(
@@ -524,7 +525,7 @@ impl FeatureSource for GpkgMemSource {
         check_workspace: &dyn Fn(usize) -> Result<()>,
         visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
     ) -> Option<Result<Batch>> {
-        Some(self.visit_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit, mixed: None }))
+        Some(self.visit_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, workspace_left: None, visit, split: None }))
     }
 }
 
