@@ -1986,17 +1986,17 @@ fn crs_code(v: &Value) -> Option<Crs> {
 }
 
 /// A coordinate system given as text (WKT, a code, PROJ), and what reading its WKT said.
-fn crs_text(t: &str) -> Option<(Crs, Option<crate::loss::Note>)> {
+fn crs_text(t: &str) -> Option<(Crs, Vec<crate::loss::Note>)> {
     let t = t.trim();
     if t.contains('[') {
-        super::wkt::read_wkt(t).ok()
+        super::wkt::read_wkt_noted(t).ok()
     } else {
         Crs::parse(t).ok().map(|c| {
             let note =
                 super::wkt::typed_crs_note(t, c).or_else(|| super::planetary::note_of(c).map(crate::loss::Note::plain)).or_else(|| {
                     c.lacks_datum_shift().then(|| crate::loss::Note::loss(crate::loss::LossCode::ApproximatedDatum, NO_DATUM_SHIFT))
                 });
-            (c, note)
+            (c, note.into_iter().collect())
         })
     }
 }
@@ -2012,7 +2012,7 @@ fn unread_proj(a: &Array) -> Option<String> {
         .flat_map(|m| {
             PROJ_KEYS.iter().filter_map(move |k| {
                 let v = m.get(*k)?;
-                let read = if *k == "proj:epsg" { crs_code(v).is_some() } else { v.as_str().is_some_and(|t| Crs::parse(t).is_ok()) };
+                let read = if *k == "proj:epsg" { crs_code(v).is_some() } else { v.as_str().is_some_and(|t| crs_text(t).is_some()) };
                 (!read).then(|| {
                     let text = v.to_string();
                     let n = text.chars().count();
@@ -2029,8 +2029,8 @@ fn unread_proj(a: &Array) -> Option<String> {
 }
 
 /// The coordinate system a variable's attributes (or its grid mapping's, else its groups' `proj:`)
-/// say, and what reading its WKT said, as for a `.prj` ([`super::wkt::read_wkt`]).
-fn crs_of(store: &Store, a: &Array) -> Option<(Crs, Option<crate::loss::Note>)> {
+/// say, and what reading its WKT said, as for a `.prj` ([`super::wkt::read_wkt_noted`]).
+fn crs_of(store: &Store, a: &Array) -> Option<(Crs, Vec<crate::loss::Note>)> {
     let (epsg, read) = (crs_code, crs_text);
     // `proj:wkt2`, `proj:code` (`EPSG:4326`) and `proj:epsg` are the zarr-conventions `proj:`
     // ones, which a group may also set for its arrays (`inherit_georeferencing`).
@@ -2040,7 +2040,7 @@ fn crs_of(store: &Store, a: &Array) -> Option<(Crs, Option<crate::loss::Note>)> 
                 return Some(read);
             }
         }
-        ["epsg_code", "epsg", "proj:epsg"].iter().find_map(|k| x.get(*k).and_then(epsg)).map(|c| (c, None))
+        ["epsg_code", "epsg", "proj:epsg"].iter().find_map(|k| x.get(*k).and_then(epsg)).map(|c| (c, Vec::new()))
     };
     // A `proj:` value given that isn't read is said, with the system used instead.
     let said = unread_proj(a);
@@ -2053,7 +2053,12 @@ fn crs_of(store: &Store, a: &Array) -> Option<(Crs, Option<crate::loss::Note>)> 
         // A store that doesn't name its grid mapping may still hold rioxarray's `spatial_ref` (or a
         // `crs`) array beside its variables.
         .or_else(|| ["spatial_ref", "crs"].iter().filter_map(|n| store.array(n)).find_map(|x| from(&x.attrs)));
-    crs.map(|(c, note)| (c, super::wkt::joined(note, said.map(crate::loss::Note::plain))))
+    crs.map(|(c, mut notes)| {
+        if let Some(said) = said {
+            notes.push(crate::loss::Note::plain(said));
+        }
+        (c, notes)
+    })
 }
 
 /// What a coordinate system given as a PROJ definition says when it names an ellipsoid and no shift
@@ -2278,12 +2283,12 @@ pub fn assemble(store: &Store, plan: &Plan, chunks: &HashMap<String, Vec<u8>>, n
     let (crs, crs_notes): (Option<Crs>, Vec<crate::loss::Note>) = if lonlat {
         let assumed = lonlat_assumption(found.as_ref().map(|(c, _)| *c), crs);
         crs_assumed = assumed.is_some();
-        let (actual, note) = found.unwrap_or((Crs::LonLat, None));
+        let (actual, notes) = found.unwrap_or((Crs::LonLat, Vec::new()));
         let assumed = assumed.map(|a| crate::loss::Note::loss(crate::loss::LossCode::AssumedCrs, a));
-        (Some(if actual.is_geographic() { actual } else { Crs::LonLat }), note.into_iter().chain(assumed).collect())
+        (Some(if actual.is_geographic() { actual } else { Crs::LonLat }), notes.into_iter().chain(assumed).collect())
     } else {
         match found {
-            Some((crs, note)) => (Some(crs), note.into_iter().collect()),
+            Some((crs, notes)) => (Some(crs), notes),
             None => (crs, crs.and_then(super::planetary::note_of).into_iter().map(crate::loss::Note::plain).collect()),
         }
     };
@@ -2471,8 +2476,8 @@ fn lonlat_by_coordinates(store: &Store, a: &Array) -> bool {
 }
 
 /// The coordinate system `variable`'s attributes (or its grid mapping's) say, for a projected grid,
-/// with the note [`crs_of`] gives (a shift the WKT gives that isn't applied).
-pub fn grid_crs(store: &Store, variable: &str) -> Option<(Crs, Option<crate::loss::Note>)> {
+/// with the notes [`crs_of`] gives (a shift the WKT gives that isn't applied, a vertical system it drops).
+pub fn grid_crs(store: &Store, variable: &str) -> Option<(Crs, Vec<crate::loss::Note>)> {
     store.array(variable).and_then(|a| crs_of(store, a))
 }
 
@@ -3858,10 +3863,10 @@ mod tests {
             };
             assert!(alike(r.crs), "{attrs}: {:?}", r.crs);
             assert_eq!(r.lost, lost, "{attrs}");
-            // The point series reads the same system, and the same note.
-            let (series, note) = grid_crs(&store, "elev").unwrap();
+            // The point series reads the same system, and the same notes.
+            let (series, notes) = grid_crs(&store, "elev").unwrap();
             assert!(alike(series), "{attrs}: {series:?}");
-            assert_eq!(note.as_ref(), lost.first(), "{attrs}");
+            assert_eq!(notes, lost, "{attrs}");
         }
     }
 
@@ -4089,6 +4094,84 @@ mod tests {
         let r = read(serde_json::json!({"crs_wkt": ed50}), &[190.5, 191.5]);
         assert!(r.crs != Crs::LonLat);
         assert_eq!(r.transform.origin_x, -170.0);
+    }
+
+    /// A WKT attribute with a vertical system after its own (`PROJCS[...],VERTCS[...]`, #4827) or
+    /// wrapped in a compound system (`COMPD_CS[...]` / `COMPOUNDCRS[...]`, #4859) reads the
+    /// horizontal system and says `dropped.vertical-crs` with its own loss code, while the
+    /// horizontal form alone says nothing. Trailing vertical systems after another body's system
+    /// are still refused; compound systems on another body report the dropped vertical system.
+    #[test]
+    fn a_wkt_with_a_vertical_system_after_its_own_says_it_is_not_kept() {
+        let coords = |dim: &str, n: usize| serde_json::json!({"zarr_format": 3, "node_type": "array", "shape": [n], "data_type": "float64", "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [n]}}, "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}], "fill_value": 0, "dimension_names": [dim]});
+        let bytes = |v: &[f64]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+        let chunks = HashMap::from([
+            ("elev/c/0/0".to_string(), [1i16, 2, 3, 4].iter().flat_map(|v| v.to_le_bytes()).collect()),
+            ("y/c/0".to_string(), bytes(&[5_000_100.0, 5_000_000.0])),
+            ("x/c/0".to_string(), bytes(&[500_000.0, 500_100.0])),
+        ]);
+        let read = |attrs: Value| {
+            let elev = serde_json::json!({
+                "zarr_format": 3, "node_type": "array", "shape": [2, 2], "data_type": "int16",
+                "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [2, 2]}},
+                "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+                "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+                "fill_value": 0, "dimension_names": ["y", "x"], "attributes": attrs
+            });
+            let root = serde_json::json!({"zarr_format": 3, "node_type": "group", "consolidated_metadata": {"kind": "inline", "metadata": {
+                "elev": elev, "y": coords("y", 2), "x": coords("x", 2),
+            }}});
+            let store = parse_store(&[("zarr.json".into(), root.to_string().into_bytes())]).unwrap();
+            let p = plan(&store, &Selection { variable: "elev".into(), index: vec![], window: None }).unwrap();
+            let r = assemble(&store, &p, &chunks, "elev", None).unwrap();
+            (store, r)
+        };
+        let utm32 = r#"PROJCS["WGS 84 / UTM zone 32N",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",9],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",0],UNIT["metre",1],AUTHORITY["EPSG","32632"]]"#;
+        let utm2 = r#"PROJCRS["WGS 84 / UTM zone 32N",BASEGEOGCRS["WGS 84",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563,LENGTHUNIT["metre",1]]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],ID["EPSG",4326]],CONVERSION["UTM zone 32N",METHOD["Transverse Mercator",ID["EPSG",9807]],PARAMETER["Latitude of natural origin",0,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8801]],PARAMETER["Longitude of natural origin",9,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8802]],PARAMETER["Scale factor at natural origin",0.9996,SCALEUNIT["unity",1],ID["EPSG",8805]],PARAMETER["False easting",500000,LENGTHUNIT["metre",1],ID["EPSG",8806]],PARAMETER["False northing",0,LENGTHUNIT["metre",1],ID["EPSG",8807]]],CS[Cartesian,2],AXIS["(E)",east,ORDER[1],LENGTHUNIT["metre",1]],AXIS["(N)",north,ORDER[2],LENGTHUNIT["metre",1]],ID["EPSG",32632]]"#;
+        let heights = r#",VERTCS["NAVD_1988",VDATUM["North_American_Vertical_Datum_1988"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["Meter",1.0]]"#;
+        let vert_cs = r#"VERT_CS["NAVD88 height",VERT_DATUM["North American Vertical Datum 1988",2005],UNIT["metre",1]]"#;
+        let vertcrs = r#"VERTCRS["EGM2008 height",VDATUM["EGM2008 geoid"],CS[vertical,1],AXIS["gravity-related height (H)",up,LENGTHUNIT["metre",1]]]"#;
+        let with_heights = format!("{utm32}{heights}");
+        let compd_cs = format!(r#"COMPD_CS["UTM 32N + NAVD88 height",{utm32},{vert_cs}]"#);
+        let compound_crs = format!(r#"COMPOUNDCRS["UTM 32N + EGM2008 height",{utm2},{vertcrs}]"#);
+        for key in ["crs_wkt", "proj:wkt2"] {
+            for (wkt, expected_name) in [
+                (with_heights.as_str(), Some("'NAVD_1988'")),
+                (utm32, None),
+                (compd_cs.as_str(), Some("'NAVD88 height'")),
+                (compound_crs.as_str(), Some("'EGM2008 height'")),
+                (utm2, None),
+            ] {
+                let expected_dropped = usize::from(expected_name.is_some());
+                let (store, r) = read(serde_json::json!({key: wkt}));
+                assert_eq!(r.crs, Crs::Epsg(32632), "{key}");
+                let dropped: Vec<_> = r.lost.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).collect();
+                assert_eq!(dropped.len(), expected_dropped, "{key}: {:?}", r.lost);
+                if let Some(name) = expected_name {
+                    assert!(dropped.iter().all(|n| n.text.contains(name)), "{key}: {dropped:?}");
+                }
+                assert_eq!(r.lost.len(), expected_dropped, "{key}: {:?}", r.lost);
+                let (series, notes) = grid_crs(&store, "elev").unwrap();
+                assert_eq!(series, r.crs, "{key}");
+                assert_eq!(r.lost, notes, "{key}");
+            }
+        }
+        // Beside another loss, each keeps its own loss code.
+        let both_wkt = format!("{}{heights}", crate::raster::wkt::tests::BOUND_BY_A_GRID);
+        let (store, r) = read(serde_json::json!({"crs_wkt": both_wkt}));
+        assert_eq!(r.lost.len(), 2, "{:?}", r.lost);
+        assert!(r.lost.iter().any(|n| n.loss == Some(crate::loss::LossCode::ApproximatedTransformation)), "{:?}", r.lost);
+        assert!(r.lost.iter().any(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)), "{:?}", r.lost);
+        let (series, notes) = grid_crs(&store, "elev").unwrap();
+        assert_eq!(series, r.crs);
+        assert_eq!(r.lost, notes);
+        // After another body's system, trailing VERTCS is still refused; a compound system reports
+        // its dropped vertical system beside the body's note.
+        let mars = r#"GEOGCS["Mars_2015_Ocentric",DATUM["D_Mars_2015",SPHEROID["Mars_2015",3396190.0,0]],PRIMEM["Reference_Meridian",0.0],UNIT["Degree",0.0174532925199433]]"#;
+        assert_eq!(crs_text(&format!("{mars}{heights}")), None);
+        let (crs, notes) = crs_text(&format!(r#"COMPD_CS["m",{mars},{vert_cs}]"#)).unwrap();
+        assert!(crs.is_planetary(), "{crs:?}");
+        assert!(notes.iter().any(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)), "{notes:?}");
     }
 
     /// 8-byte integers are labelled `Int64` and `UInt64`, as a GeoTIFF's are, not as narrower types;
@@ -4719,7 +4802,7 @@ mod tests {
         assert!(note.len() < 300 && note.contains("(10003 characters)"), "{note}");
         // A proj: value that is read says nothing.
         let clean = read(&root);
-        assert_eq!(crs_of(&clean, clean.array("v").unwrap()), Some((Crs::LonLat, None)));
+        assert_eq!(crs_of(&clean, clean.array("v").unwrap()), Some((Crs::LonLat, Vec::new())));
         // A 1-D array isn't placed by a transform, whatever its shape says.
         let line = serde_json::json!({"zarr_format": 3, "node_type": "array", "shape": [4], "data_type": "int8",
             "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [4]}}, "codecs": [{"name": "bytes"}],

@@ -1809,10 +1809,12 @@ impl SeriesRun {
         };
         // Said only of the system the series reads in: a longitude/latitude grid declared in a
         // projected system reads in WGS 84, which the note above says.
-        if let Some((c, Some(note))) = given
+        if let Some((c, said)) = given
             && (!lonlat || c.is_geographic())
         {
-            notes.push(note.prefixed(&var));
+            for note in said {
+                notes.push(note.prefixed(&var));
+            }
         }
         let m = crs
             .transformer()?

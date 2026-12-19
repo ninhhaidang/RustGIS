@@ -27905,6 +27905,44 @@ fn a_zarr_series_says_a_grid_its_store_doesnt_apply() {
     }
 }
 
+/// A Zarr point series keeps each loss code apart when a store's WKT both drops a vertical system
+/// and skips a transformation (#4827); a clean EPSG code says neither.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_zarr_series_says_a_dropped_vertical_system_with_its_own_code() {
+    let _cache = zarr_cache_lock();
+    let (utm, _, said) = nad27_bound_by_conus();
+    let said = format!("t: {said}");
+    let heights = r#",VERTCS["NAVD_1988",VDATUM["North_American_Vertical_Datum_1988"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["Meter",1.0]]"#;
+    let at = rustgis_data::raster::Crs::from_epsg(32617)
+        .unwrap()
+        .transformer()
+        .unwrap()
+        .to_lonlat(rustgis_data::Coord::new(500_000.0, 4_800_000.0))
+        .unwrap();
+    for (attrs, expected_approx, expected_dropped) in
+        [(json!({"crs_wkt": format!("{utm}{heights}")}), 1, 1), (json!({"epsg_code": 32617}), 0, 0)]
+    {
+        let (dir, path) = zarr_store_with("series-vertical", &attrs, true);
+        let mut s = Session::new(Project::default());
+        let mark = s.notice_mark();
+        let r = s.run("zarr.series", &json!({"path": path, "variable": "t", "lon": at.x, "lat": at.y})).unwrap();
+        assert_eq!(r["values"].as_array().map(Vec::len), Some(3), "{attrs}: {r}");
+        let notices = s.notices_since(mark);
+        // The transformer may also emit its own missing-grid notice for NAD27, so match the
+        // reader's unapplied-transformation notice specifically alongside its loss code.
+        assert_eq!(
+            notices.iter().filter(|n| n.text == said && n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedTransformation)).count(),
+            expected_approx,
+            "{attrs}: {notices:?}"
+        );
+        let dropped: Vec<_> = notices.iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedVerticalCrs)).collect();
+        assert_eq!(dropped.len(), expected_dropped, "{attrs}: {notices:?}");
+        assert!(dropped.iter().all(|n| n.text.contains("'NAVD_1988'")), "{dropped:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// A `crs` typed for a Zarr store (UTM zone 17N on NAD 27, bound to WGS 84 by `conus`) says its
 /// grid isn't applied only when the slice is in it: a store that gives no system of its own, as a
 /// slice or a layer following the time slider. A store that gives its own (WGS 84's UTM zone 17N,

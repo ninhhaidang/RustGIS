@@ -143,13 +143,16 @@ fn read_vlrs<R: Read + Seek>(r: &mut R, at: u64, n: u32, extended: bool, end: Op
 }
 
 /// The coordinate system the records say, with what its WKT's reading says
-/// ([`crate::raster::wkt::read_wkt`]): WKT, else GeoTIFF keys' EPSG code.
-fn crs_of(vlrs: &[Vlr]) -> Option<std::result::Result<(Crs, Option<crate::loss::Note>), String>> {
+/// ([`crate::raster::wkt::read_wkt_noted`]): WKT, else GeoTIFF keys' EPSG code.
+fn crs_of(vlrs: &[Vlr]) -> Option<std::result::Result<(Crs, Vec<crate::loss::Note>), String>> {
     if let Some(v) = vlrs.iter().find(|v| v.record == 2112) {
         let wkt = String::from_utf8_lossy(&v.data).trim_end_matches('\0').trim().to_string();
         if !wkt.is_empty() {
-            let text = horizontal(&wkt).trim();
-            return Some(if text.contains('[') { crate::raster::wkt::read_wkt(text) } else { Crs::parse(text).map(|c| (c, None)) });
+            return Some(if wkt.contains('[') {
+                crate::raster::wkt::read_wkt_noted(&wkt)
+            } else {
+                Crs::parse(&wkt).map(|c| (c, Vec::new()))
+            });
         }
     }
     let keys = vlrs.iter().find(|v| v.user == "LASF_Projection" && v.record == 34735)?;
@@ -168,38 +171,10 @@ fn crs_of(vlrs: &[Vlr]) -> Option<std::result::Result<(Crs, Option<crate::loss::
     }
     let code = code?;
     Some(
-        Crs::from_epsg(u32::from(code)).map(|c| (c, None)).ok_or_else(|| format!("EPSG:{code} isn't a coordinate system RustGIS converts")),
+        Crs::from_epsg(u32::from(code))
+            .map(|c| (c, Vec::new()))
+            .ok_or_else(|| format!("EPSG:{code} isn't a coordinate system RustGIS converts")),
     )
-}
-
-/// The horizontal part of a compound WKT (a projected or geographic system with a vertical one,
-/// as LiDAR files often give), or the WKT itself.
-fn horizontal(wkt: &str) -> &str {
-    let up = wkt.trim_start().to_ascii_uppercase();
-    if !(up.starts_with("COMPD_CS") || up.starts_with("COMPOUNDCRS")) {
-        return wkt;
-    }
-    let start = ["PROJCS[", "GEOGCS[", "PROJCRS[", "GEOGCRS[", "GEODCRS["]
-        .iter()
-        .filter_map(|k| up.find(k).map(|i| i + (wkt.len() - wkt.trim_start().len())))
-        .min();
-    let Some(start) = start else { return wkt };
-    // To the bracket closing it, outside quoted names.
-    let (mut depth, mut quoted) = (0usize, false);
-    for (i, ch) in wkt.char_indices().skip_while(|(i, _)| *i < start) {
-        match ch {
-            '"' => quoted = !quoted,
-            '[' if !quoted => depth += 1,
-            ']' if !quoted => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return wkt.get(start..=i).unwrap_or(wkt);
-                }
-            }
-            _ => {}
-        }
-    }
-    wkt
 }
 
 /// One point's fields, from its record.
@@ -289,8 +264,8 @@ fn read_points<R: Read + Seek + Send + Sync>(mut r: R, name: &str, crs: Option<C
     let crs = match crs {
         Some(c) => Some(c),
         None => match crs_of(&vlrs) {
-            Some(Ok((c, note))) => {
-                if let Some(note) = note {
+            Some(Ok((c, notes))) => {
+                for note in notes {
                     report.messages.push(note.prefixed(&format!("{name}: the coordinate system")));
                 }
                 Some(c)
@@ -627,7 +602,7 @@ pub(crate) mod tests {
         }
         data.extend_from_slice(&2048u16.to_le_bytes());
         let keys = Vlr { user: "LASF_Projection".into(), record: 34735, data };
-        assert!(matches!(crs_of(&[keys]), Some(Ok((c, None))) if c == Crs::from_epsg(32633).unwrap()));
+        assert!(matches!(crs_of(&[keys]), Some(Ok((c, notes))) if c == Crs::from_epsg(32633).unwrap() && notes.is_empty()));
     }
 
     #[test]
@@ -685,6 +660,83 @@ pub(crate) mod tests {
         let utm32 = r#"PROJCS["WGS 84 / UTM zone 32N",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",9],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",0],UNIT["metre",1],AUTHORITY["EPSG","32632"]]"#;
         let (_, report) = read_bytes(&las(2, 0, &[(500000.0, 5_000_000.0, 1.0, 1)], Some(utm32)), "t", None).unwrap();
         assert!(report.messages.is_empty(), "{:?}", report.messages);
+    }
+
+    /// A WKT record with a vertical system after its own (`PROJCS[...],VERTCS[...]`, #4827) or
+    /// wrapped in a compound system (`COMPD_CS[...]` / `COMPOUNDCRS[...]`, #4859) reads its
+    /// horizontal system and says `dropped.vertical-crs` with its own loss code, while the
+    /// horizontal form alone says nothing. Trailing vertical systems after another body's system
+    /// are still refused; compound systems on another body report the dropped vertical system.
+    #[test]
+    fn a_wkt_record_with_a_vertical_system_after_its_own_says_it_is_not_kept() {
+        let utm32 = r#"PROJCS["WGS 84 / UTM zone 32N",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",9],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",0],UNIT["metre",1],AUTHORITY["EPSG","32632"]]"#;
+        let utm2 = r#"PROJCRS["WGS 84 / UTM zone 32N",BASEGEOGCRS["WGS 84",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563,LENGTHUNIT["metre",1]]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],ID["EPSG",4326]],CONVERSION["UTM zone 32N",METHOD["Transverse Mercator",ID["EPSG",9807]],PARAMETER["Latitude of natural origin",0,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8801]],PARAMETER["Longitude of natural origin",9,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8802]],PARAMETER["Scale factor at natural origin",0.9996,SCALEUNIT["unity",1],ID["EPSG",8805]],PARAMETER["False easting",500000,LENGTHUNIT["metre",1],ID["EPSG",8806]],PARAMETER["False northing",0,LENGTHUNIT["metre",1],ID["EPSG",8807]]],CS[Cartesian,2],AXIS["(E)",east,ORDER[1],LENGTHUNIT["metre",1]],AXIS["(N)",north,ORDER[2],LENGTHUNIT["metre",1]],ID["EPSG",32632]]"#;
+        let heights = r#",VERTCS["NAVD_1988",VDATUM["North_American_Vertical_Datum_1988"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["Meter",1.0]]"#;
+        let vert_cs = r#"VERT_CS["NAVD88 height",VERT_DATUM["North American Vertical Datum 1988",2005],UNIT["metre",1]]"#;
+        let vertcrs = r#"VERTCRS["EGM2008 height",VDATUM["EGM2008 geoid"],CS[vertical,1],AXIS["gravity-related height (H)",up,LENGTHUNIT["metre",1]]]"#;
+        let with_heights = format!("{utm32}{heights}");
+        let compd_cs = format!(r#"COMPD_CS["UTM 32N + NAVD88 height",{utm32},{vert_cs}]"#);
+        let compound_crs = format!(r#"COMPOUNDCRS["UTM 32N + EGM2008 height",{utm2},{vertcrs}]"#);
+        for (wkt, expected_name) in [
+            (with_heights.as_str(), Some("'NAVD_1988'")),
+            (utm32, None),
+            (compd_cs.as_str(), Some("'NAVD88 height'")),
+            (compound_crs.as_str(), Some("'EGM2008 height'")),
+            (utm2, None),
+        ] {
+            let expected_dropped = usize::from(expected_name.is_some());
+            let bytes = las(2, 0, &[(500000.0, 5_000_000.0, 1.0, 1)], Some(wkt));
+            let (ds, report) = read_bytes(&bytes, "t", None).unwrap();
+            assert_eq!(ds.crs, Some(Crs::Epsg(32632)));
+            assert_eq!(ds.held_in, Crs::Epsg(32632));
+            let lonlat = ds.geometry_to_lonlat(ds.features[0].geometry.as_ref().unwrap()).unwrap().into_owned();
+            assert!(matches!(lonlat, Geometry::Point(c) if (c.x - 9.0).abs() < 1e-6 && (c.y - 45.1535).abs() < 0.001), "{lonlat:?}");
+            let dropped: Vec<_> = report.messages.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).collect();
+            assert_eq!(dropped.len(), expected_dropped, "{:?}", report.messages);
+            if let Some(name) = expected_name {
+                assert!(dropped.iter().all(|n| n.text.contains(name)), "{dropped:?}");
+            }
+            assert!(report.messages.iter().all(|n| n.loss != Some(crate::loss::LossCode::AssumedCrs)), "{:?}", report.messages);
+            let src = crate::source::open_bytes("t.las", bytes, None).unwrap();
+            assert_eq!(
+                src.info().notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)).count(),
+                expected_dropped,
+                "{:?}",
+                src.info().notes
+            );
+        }
+        // Beside another loss, each keeps its own loss code.
+        let both_wkt = format!("{}{heights}", crate::raster::wkt::tests::BOUND_BY_A_GRID);
+        let (_, report) = read_bytes(&las(2, 0, &[(500000.0, 4_800_000.0, 1.0, 1)], Some(&both_wkt)), "t", None).unwrap();
+        assert_eq!(report.messages.len(), 2, "{:?}", report.messages);
+        assert!(report.messages.iter().any(|n| n.loss == Some(crate::loss::LossCode::ApproximatedTransformation)), "{:?}", report.messages);
+        assert!(report.messages.iter().any(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)), "{:?}", report.messages);
+        // After another body's system, trailing VERTCS is still refused; a compound system reports
+        // its dropped vertical system beside the body's note.
+        let mars = r#"GEOGCS["Mars_2015_Ocentric",DATUM["D_Mars_2015",SPHEROID["Mars_2015",3396190.0,0]],PRIMEM["Reference_Meridian",0.0],UNIT["Degree",0.0174532925199433]]"#;
+        let (_, report) = read_bytes(&las(2, 0, &[(10.0, 20.0, 1.0, 1)], Some(&format!("{mars}{heights}"))), "t", None).unwrap();
+        assert!(report.messages.iter().all(|n| n.loss != Some(crate::loss::LossCode::DroppedVerticalCrs)), "{:?}", report.messages);
+        assert!(report.messages.iter().any(|n| n.loss == Some(crate::loss::LossCode::AssumedCrs)), "{:?}", report.messages);
+        let (ds, report) =
+            read_bytes(&las(2, 0, &[(10.0, 20.0, 1.0, 1)], Some(&format!(r#"COMPD_CS["m",{mars},{vert_cs}]"#))), "t", None).unwrap();
+        assert!(ds.crs.is_some_and(Crs::is_planetary), "{:?}", ds.crs);
+        assert!(report.messages.iter().any(|n| n.loss == Some(crate::loss::LossCode::DroppedVerticalCrs)), "{:?}", report.messages);
+        assert!(report.messages.iter().all(|n| n.loss != Some(crate::loss::LossCode::AssumedCrs)), "{:?}", report.messages);
+        // Real-world KyFromAbove Phase 3 LAS 1.4 record: numeric EPSG authorities, ESRI VERTCS with
+        // VDATUM/PARAMETERs, and the LAS standard's trailing NUL byte.
+        let ky = concat!(
+            r#"PROJCS["NAD_1983_StatePlane_Kentucky_FIPS_1600_Feet",GEOGCS["GCS_North_American_1983",DATUM["D_North_American_1983",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Lambert_Conformal_Conic"],PARAMETER["False_Easting",4921250.0],PARAMETER["False_Northing",3280833.333333333],PARAMETER["Central_Meridian",-85.75],PARAMETER["Standard_Parallel_1",37.08333333333334],PARAMETER["Standard_Parallel_2",38.66666666666666],PARAMETER["Latitude_Of_Origin",36.33333333333334],UNIT["Foot_US",0.3048006096012192],AUTHORITY["EPSG",3089]],"#,
+            r#"VERTCS["NAVD88_height_(ftUS)",VDATUM["North_American_Vertical_Datum_1988"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["Foot_US",0.3048006096012192],AUTHORITY["EPSG",6360]]"#,
+            "\0"
+        );
+        let (ds, report) = read_bytes(&las(4, 8, &[(4_921_250.0, 3_280_833.33, 800.0, 2)], Some(ky)), "ky", None).unwrap();
+        assert_eq!(ds.crs, Some(Crs::Epsg(3089)));
+        assert_eq!(ds.held_in, Crs::Epsg(3089));
+        let lonlat = ds.geometry_to_lonlat(ds.features[0].geometry.as_ref().unwrap()).unwrap().into_owned();
+        assert!(matches!(lonlat, Geometry::Point(c) if (c.x + 85.75).abs() < 1e-4 && (c.y - 36.3333).abs() < 1e-4), "{lonlat:?}");
+        assert_eq!(report.messages.len(), 1, "{:?}", report.messages);
+        assert_eq!(report.messages[0].loss, Some(crate::loss::LossCode::DroppedVerticalCrs));
+        assert!(report.messages[0].text.contains("'NAVD88_height_(ftUS)'"), "{:?}", report.messages);
     }
 
     /// Oversized legacy and LAS 1.4 counts are refused before records or LAZ metadata are needed.
