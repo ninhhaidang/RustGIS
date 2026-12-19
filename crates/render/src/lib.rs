@@ -13932,7 +13932,7 @@ pub fn take_approximations(relays: &[&ApproximationRelay]) -> Vec<(String, rustg
     approximations::take_keyed(relays)
 }
 
-pub use approximations::Relay as ApproximationRelay;
+pub use approximations::{Relay as ApproximationRelay, missing_glyphs_note};
 
 fn take_shadow_notices() -> Vec<String> {
     SHADOW_NOTICES.with(|n| std::mem::take(&mut *n.borrow_mut()))

@@ -540,6 +540,41 @@ pub fn label_face(l: &PlacedLabel) -> Face {
     Face { bold: l.bold, italic: l.italic, serif: false, family: l.font }
 }
 
+/// Distinct characters in `l`'s text that have no glyph in its font face or fallbacks, matching
+/// [`draw_label_text`] without mutating global font-missing cues (#4992).
+pub(crate) fn missing_glyphs_for_label(l: &PlacedLabel) -> Vec<char> {
+    let face = label_face(l);
+    let (f, sans) = if styled(l) {
+        match face_font(face) {
+            Some((f, _)) => (f, sans_beside(f, face)),
+            None => return Vec::new(),
+        }
+    } else {
+        match font(l.bold) {
+            Some(f) => (f, None),
+            None => return Vec::new(),
+        }
+    };
+    let mut missing = Vec::new();
+    let check_line = |text: &str, missing: &mut Vec<char>| {
+        for ch in text.chars().take(500) {
+            if !invisible(ch) && glyph(ch, f, sans).is_none() && !missing.contains(&ch) {
+                missing.push(ch);
+            }
+        }
+    };
+    if !l.glyphs.is_empty() {
+        for g in &l.glyphs {
+            check_line(&g.text, &mut missing);
+        }
+    } else {
+        for line in lines(&l.text) {
+            check_line(line, &mut missing);
+        }
+    }
+    missing
+}
+
 /// How wide a line of `l` is laid out, in pixels at `ppp`: its advance, and its letter spacing
 /// between letters (not past the last), as the map view lays it out (#535), so a text is placed
 /// alike on screen and in an export. A slant's overhang isn't counted, as it isn't there either.

@@ -1001,6 +1001,14 @@ crowded names on; the names then keep the lines they have and go on being moved 
 
 **What to do:** Use a point or polygon layer's upright, straight labels for the names to move apart, with Show All and Remove Duplicates off; where many are crowded, zoom in, or filter the layer so that fewer of them are drawn.
 
+### `approximated.label-obstacles` { #approximated.label-obstacles }
+
+Points, lines or polygons in view were left out of the obstacles that labels keep clear of, because a frame holds only as many obstacles as memory allows and walks only so much of its lines, outlines and fills.
+
+**Where you see it:** drawing or exporting a map (or running `labels.report`) when layers marked as label obstacles have more features, line samples or polygon rings in view than a frame's obstacle budget holds.
+
+**What to do:** Zoom in, filter the layer, or set its obstacle weight to zero if labels may overlap its features.
+
 ### `approximated.label-report` { #approximated.label-report }
 
 A label report placed names approximately: either the map also shows layers read in place whose features weren't read from their sources (only rows already in memory were drawn, so their names and obstacles may differ from the full layers), or the layout's map frame has a non-rectangular shape and the report counts pre-clip placement inside its bounding box.

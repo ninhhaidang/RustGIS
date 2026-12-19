@@ -382,7 +382,8 @@ fn render_notices_keep_layout_losses_but_drop_glyphs_time_and_styling() {
             Note::loss(LossCode::ApproximatedLabelRepel, "crowded labels fell back"),
             Note::loss(LossCode::ApproximatedGrouping, "points were left ungrouped"),
             Note::loss(LossCode::DroppedGlyph, "a label character was left out"),
-            Note::plain("Roads: 5 points, lines or polygons in view aren't kept off by labels"),
+            Note::loss(LossCode::ApproximatedLabelObstacles, "Roads: 5 points, lines or polygons in view aren't kept off by labels"),
+            Note::loss(LossCode::ApproximatedLabelObstacles, "1 more kind(s) of approximated.label-obstacles loss"),
             Note::loss(LossCode::ChangedGridStep, "grid step widened"),
             Note::loss(LossCode::AssumedTimeZone, "graphic text used UTC"),
             Note::loss(LossCode::ApproximatedLevels, "symbol levels were approximated"),
@@ -398,6 +399,7 @@ fn render_notices_keep_layout_losses_but_drop_glyphs_time_and_styling() {
             "Roads\0grouping",
             "\0layer\0Roads\0missing-glyphs",
             "Roads\0obstacles",
+            "\0more-losses\0approximated.label-obstacles",
             "\0graticule step widened false ",
             "\0clock in UTC",
             "Roads\0levels memory",
@@ -417,11 +419,57 @@ fn render_notices_keep_layout_losses_but_drop_glyphs_time_and_styling() {
     let codes: Vec<_> = kept.iter().map(|note| note.loss).collect();
     assert_eq!(
         codes,
-        [Some(LossCode::ApproximatedLabelRepel), Some(LossCode::ApproximatedGrouping), None, Some(LossCode::ChangedGridStep),],
+        [
+            Some(LossCode::ApproximatedLabelRepel),
+            Some(LossCode::ApproximatedGrouping),
+            Some(LossCode::ApproximatedLabelObstacles),
+            Some(LossCode::ApproximatedLabelObstacles),
+            Some(LossCode::ChangedGridStep),
+        ],
         "{kept:?}"
     );
     assert!(kept.iter().all(|note| note.text.starts_with("The labels: ")), "{kept:?}");
     assert!(kept[2].text.contains("aren't kept off by labels"), "{kept:?}");
+    assert!(kept[3].text.contains("approximated.label-obstacles"), "{kept:?}");
+}
+
+#[test]
+fn label_report_emits_label_dropped_glyph_on_view_and_frame_without_marker_false_positives() {
+    use rustgis_data::loss::LossCode;
+    use rustgis_map::symbology::{Glyph, Marker, Renderer, Symbol};
+
+    let mut s = towns();
+    // Give the layer a character marker with an unavailable glyph, while its label text is clean.
+    let id = s.map().layers[0].id;
+    let mut sym = Symbol::default_for(rustgis_data::GeometryType::Point, 0);
+    sym.marker = Marker::Char(Glyph::new('\u{10fffe}', ""));
+    s.map_mut().layer_mut(id).unwrap().renderer = Renderer::Single(sym);
+    let frame = framed(&mut s, 500_000.0);
+
+    // Clean labels emit no DroppedGlyph in either view or frame target despite missing marker glyph.
+    let mark = s.notice_mark();
+    s.run("labels.report", &json!({})).unwrap();
+    assert!(s.notices_since(mark).iter().all(|n| n.loss() != Some(LossCode::DroppedGlyph)), "{:?}", s.notices_since(mark));
+    let mark = s.notice_mark();
+    s.run("labels.report", &json!({"layout": "Page", "frame": frame})).unwrap();
+    assert!(s.notices_since(mark).iter().all(|n| n.loss() != Some(LossCode::DroppedGlyph)), "{:?}", s.notices_since(mark));
+
+    // A missing glyph in the label text emits DroppedGlyph in BOTH view and frame targets (#4992).
+    s.map_mut().layer_mut(id).unwrap().dataset.features.set_value(0, 0, rustgis_data::Value::Text("A\u{10fffe}".into()));
+    let mark = s.notice_mark();
+    s.run("labels.report", &json!({})).unwrap();
+    let view_said = s.notices_since(mark);
+    assert!(
+        view_said.iter().any(|n| n.loss() == Some(LossCode::DroppedGlyph) && n.text.contains("U+10FFFE")),
+        "view target must emit DroppedGlyph for missing label glyph: {view_said:?}"
+    );
+    let mark = s.notice_mark();
+    s.run("labels.report", &json!({"layout": "Page", "frame": frame})).unwrap();
+    let frame_said = s.notices_since(mark);
+    assert!(
+        frame_said.iter().any(|n| n.loss() == Some(LossCode::DroppedGlyph) && n.text.contains("U+10FFFE")),
+        "frame target must emit DroppedGlyph for missing label glyph: {frame_said:?}"
+    );
 }
 
 #[test]

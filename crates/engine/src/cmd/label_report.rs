@@ -9,7 +9,7 @@
 //! answer is the map as it was when the command was asked, whatever changes while it is drawn:
 //! the command has nothing to apply that could go stale.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rustgis_data::loss::{LossCode, Note};
 use rustgis_map::{LabelKey, Layer, Map};
@@ -246,22 +246,29 @@ fn prepare_report(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> R
 
 /// Whether a rendering notice bears on the label report.
 ///
-/// `ApproximatedLabelRepel`, `ApproximatedGrouping`, and `ChangedGridStep` are kept because they
-/// can change which names are placed, their boxes, or their positions. Obstacle-budget notices
-/// are uncoded and kept by key. `DroppedGlyph` is excluded because the renderer files a layer's
-/// missing glyphs under one notice shared by its feature labels and its character markers, so it
-/// cannot be attributed to the counted labels; moreover, the view target places labels
-/// without drawing their text, so it could only appear for frame reports. A label-specific glyph
-/// notice needs a renderer change and is left as follow-up work. `AssumedTimeZone` is excluded
-/// because it belongs only to graphics/layout dynamic text, which the report does not count, and
-/// substituting UTC does not change the text's length.
+/// `ApproximatedLabelRepel`, `ApproximatedLabelObstacles`, `ApproximatedGrouping`, and
+/// `ChangedGridStep` are kept because they can change which names are placed, their boxes, or
+/// their positions; because obstacle-budget omissions carry `ApproximatedLabelObstacles`, they
+/// also survive past the renderer's 64-kind cap in `Detail::MoreLosses` (#4993). Label-specific
+/// `DroppedGlyph` notices are emitted directly from the counted labels in [`count`] (#4992), so
+/// renderer-side `DroppedGlyph` notices (which mix character markers, credits, and picture-only
+/// layers) stay excluded here. `AssumedTimeZone` is excluded because it belongs only to
+/// graphics/layout dynamic text, which the report does not count, and substituting UTC does not
+/// change the text's length.
 /// Styling-only families (`ApproximatedLevels`, polygons inverted or features merged apart,
 /// `ApproximatedTextHatch`, dropped effects, and the like) affect only the discarded pixels and
 /// are left out. Source, tile, terrain, and page-only losses cannot arise in this source-free map
 /// or map-frame draw; attribution losses happen after placement and are also left out.
 fn bears_on_label_report(note: &Note, key: &str) -> bool {
-    matches!(note.loss, Some(LossCode::ApproximatedLabelRepel | LossCode::ApproximatedGrouping | LossCode::ChangedGridStep))
-        || key.ends_with("\0obstacles")
+    matches!(
+        note.loss,
+        Some(
+            LossCode::ApproximatedLabelRepel
+                | LossCode::ApproximatedLabelObstacles
+                | LossCode::ApproximatedGrouping
+                | LossCode::ChangedGridStep
+        )
+    ) || key.ends_with("\0obstacles")
 }
 
 /// Keeps rendering notices that can affect label placement.
@@ -278,8 +285,8 @@ fn made(mut job: Job) -> ReportAhead {
     let notes = std::mem::take(&mut job.notes);
     let (result, said) = rustgis_render::shadows_said(|| count(job));
     match result {
-        Ok((answer, cut_names, off_map)) => {
-            let mut all: Vec<Note> = notes.into_iter().chain(label_notices(said)).collect();
+        Ok((answer, cut_names, off_map, glyph_notes)) => {
+            let mut all: Vec<Note> = notes.into_iter().chain(label_notices(said)).chain(glyph_notes).collect();
             if cut_names > 0 {
                 all.push(Note::loss(
                     LossCode::ChangedCut,
@@ -318,8 +325,9 @@ struct Name {
 }
 
 /// Draws the frame, and answers from what its placement did, together with how many listed names
-/// were cut to [`MOST_NAME_CHARS`] characters and how many placed names had centres off the map.
-fn count(job: Job) -> Result<(Value, usize, usize), String> {
+/// were cut to [`MOST_NAME_CHARS`] characters, how many placed names had centres off the map, and
+/// any per-layer label-specific [`LossCode::DroppedGlyph`] notices (#4992).
+fn count(job: Job) -> Result<(Value, usize, usize, Vec<Note>), String> {
     let Job { mut map, layers, target, limit, placed, memory, .. } = job;
     drawn_alone(&mut map, None);
     if too_many_to_place(&map, None, memory)? {
@@ -352,12 +360,18 @@ fn count(job: Job) -> Result<(Value, usize, usize), String> {
     let wanted: Vec<&Layer> = map.layers.iter().filter(|l| layers.contains(&l.id)).collect();
     let wanted_at: HashMap<u32, usize> = wanted.iter().enumerate().map(|(at, l)| (l.id, at)).collect();
     let mut names: BTreeMap<(usize, usize, u64), Name> = BTreeMap::new();
+    let mut missing_by_layer: Vec<BTreeSet<char>> = vec![BTreeSet::new(); wanted.len()];
     let place_of = |key: LabelKey| wanted_at.get(&key.0).map(|&at| (at, key.2, key.1));
     for (i, p) in census.placed.iter().enumerate() {
         if i.is_multiple_of(1024) {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
         }
         let Some(at) = place_of(p.key) else { continue };
+        if let Some(missing) = census.missing_by_placed.get(&p.key)
+            && let Some(bucket) = missing_by_layer.get_mut(at.0)
+        {
+            bucket.extend(missing.iter().copied());
+        }
         let name = names.entry(at).or_insert_with(|| Name { placed: None, moved: false, text: p.text.clone() });
         name.moved |= p.moved;
         if name.placed.is_none() || p.key.3 == 0 {
@@ -443,9 +457,19 @@ fn count(job: Job) -> Result<(Value, usize, usize), String> {
             Some(_) => {}
         }
     }
+    let mut glyph_notes = Vec::new();
+    for (layer, chars) in wanted.iter().zip(missing_by_layer) {
+        if chars.is_empty() {
+            continue;
+        }
+        let subject = if layer.name.trim().is_empty() { format!("Layer {}", layer.id) } else { layer.name.clone() };
+        if let Some(note) = rustgis_render::missing_glyphs_note(&subject, chars) {
+            glyph_notes.push(note.prefixed("The labels"));
+        }
+    }
     let mut answer = json!({"layers": counted, "unplaced": unplaced, "truncated": truncated});
     if placed {
         answer["placed"] = Value::Array(listed_placed);
     }
-    Ok((answer, cut_names, off_map))
+    Ok((answer, cut_names, off_map, glyph_notes))
 }

@@ -552,6 +552,17 @@ fn flush_stray_lines() {
     }
 }
 
+/// Formats a [`LossCode::DroppedGlyph`] notice for `subject` with the same wording and
+/// 256-character cap as renderer-recorded glyph notices, or `None` if `chars` is empty (#4992).
+pub fn missing_glyphs_note(subject: &str, chars: impl IntoIterator<Item = char>) -> Option<Note> {
+    let mut missing = MissingGlyphs::default();
+    missing.add(chars);
+    if missing.chars.is_empty() {
+        return None;
+    }
+    Some(Detail::Glyphs { subject: subject.to_string(), missing }.into_note())
+}
+
 /// Counts distinct unavailable glyphs actually omitted from text or replaced by a marker's
 /// fallback shape. Deduplication also prevents halos and repeated painting from inflating counts.
 pub(crate) fn missing_glyphs(chars: impl IntoIterator<Item = char>) {
@@ -1044,8 +1055,9 @@ pub(crate) fn obstacles_uncount(counted: std::collections::BTreeMap<String, usiz
 /// Notes what [`obstacles_left_out`] counted, a notice for each layer, and forgets it.
 fn flush_obstacles_left() {
     for (name, n) in OBSTACLES_LEFT.with(|m| std::mem::take(&mut *m.borrow_mut())) {
-        note(
+        note_loss(
             format!("{name}\0obstacles"),
+            LossCode::ApproximatedLabelObstacles,
             format!(
                 "{name}: {n} points, lines or polygons in view aren't kept off by labels, as a frame holds only as many obstacles as memory allows and walks only so much of its lines, outlines and fills; zoom in or filter the layer"
             ),
@@ -1535,5 +1547,18 @@ mod missing_font_tests {
         layer(Some("Clean"));
         layer(None);
         assert!(take().is_empty(), "clean text must not report a loss");
+    }
+
+    #[test]
+    fn obstacle_budget_loss_survives_a_store_full_of_wall_notices() {
+        let (_, said) = crate::shadows_said(|| {
+            for i in 0..KEPT {
+                walls_left_plain(&format!("Layer {i}"), 1);
+            }
+            obstacles_left_out("Roads", 7);
+        });
+        let losses: Vec<_> = said.notices.iter().filter(|n| n.loss == Some(LossCode::ApproximatedLabelObstacles)).collect();
+        assert_eq!(losses.len(), 1, "{:?}", said.notices);
+        assert!(losses[0].contains("Roads: 7 points, lines or polygons"), "{losses:?}");
     }
 }
