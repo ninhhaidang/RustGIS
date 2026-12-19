@@ -92,7 +92,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && (!inputs.release-build || github.workflow == 'Nightly') }}
       # Nextest's own checksums are verified by the action, as for the tools the other workflows
       # install; the version is pinned.
-      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         if: inputs.packages != 'none'
         with:
           tool: cargo-nextest@0.9.151
@@ -195,7 +195,7 @@ jobs:
           # Keep the `test` shared key so Linux PRs and main share one cache entry.
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' && !inputs.release-build }}
-      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         if: inputs.packages != 'none'
         with:
           tool: cargo-nextest@0.9.151
