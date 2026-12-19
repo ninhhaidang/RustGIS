@@ -3927,6 +3927,167 @@ mod tests {
         assert_eq!(s.project.reports[0].sort.as_deref(), Some("v"));
     }
 
+    #[test]
+    fn report_field_reference_codes_preserve_state_and_binding_order() {
+        use crate::cmd::InputSource;
+        use rustgis_data::error::ErrorCode;
+        use rustgis_map::report::{ReportChart, Section, Stat, StatKind};
+
+        let fixture = || {
+            let mut s = Session::new(crate::Project::default());
+            for name in ["twins", "related"] {
+                let mut ds = Dataset::new(name, GeometryType::Point, ["X", "x", "v"].map(|f| Field::new(f, FieldType::Double)).to_vec());
+                ds.push(Some(Geometry::Point(rustgis_data::Coord::new(1.0, 1.0))), vec![Value::Float(1.0); 3]);
+                s.map_mut().add_dataset(ds);
+            }
+            s.run(
+                "data.relate",
+                &json!({"name": "Link", "origin": "twins", "originKey": "v", "destination": "related", "destinationKey": "v"}),
+            )
+            .unwrap();
+            s.run("report.new", &json!({"layer": "twins", "name": "R", "fields": ["v"]})).unwrap();
+            s.run("report.update", &json!({"title": "Undo this"})).unwrap();
+            s.run("edit.undo", &json!({})).unwrap();
+            assert!(s.can_undo() && s.can_redo());
+            s
+        };
+        let standing = |s: &Session| {
+            let history =
+                |steps: &[crate::Step]| steps.iter().map(|step| json!([step.0, step.1, step.2, step.3, step.4])).collect::<Vec<_>>();
+            json!({"project": s.project, "reportInstances": s.project.reports.iter().map(|r| r.instance_id()).collect::<Vec<_>>(),
+                "activeReport": s.active_report, "activeLayer": s.active_layer, "activeLayout": s.active_layout,
+                "state": s.state, "saved": s.saved_state(), "dirty": s.dirty(), "undo": history(&s.undo), "redo": history(&s.redo)})
+        };
+        let mut observed = Vec::new();
+        let mut expected = Vec::new();
+        for (command, bad, good, stored) in [
+            ("report.field", json!({"field": "gone"}), json!({"field": "V"}), false),
+            ("report.statistics", json!({"field": "gone"}), json!({"field": "V"}), false),
+            ("report.group", json!({"field": "gone"}), json!({"field": "V"}), false),
+            ("report.new", json!({"layer": "twins", "fields": ["gone"]}), json!({"layer": "twins", "fields": ["V"]}), false),
+            (
+                "report.new",
+                json!({"layer": "twins", "groups": ["gone"]}),
+                json!({"layer": "twins", "fields": ["v"], "groups": ["V"]}),
+                false,
+            ),
+            ("report.new", json!({"layer": "twins", "sort": "gone"}), json!({"layer": "twins", "fields": ["v"], "sort": "V"}), false),
+            ("report.update", json!({"name": "Changed", "sort": "gone"}), json!({"sort": "V"}), false),
+            ("report.update", json!({"name": "Changed", "sort": "gone"}), json!({"sort": "V"}), true),
+            (
+                "report.subreport",
+                json!({"relationship": "Link", "fields": ["gone"]}),
+                json!({"relationship": "Link", "fields": ["V"]}),
+                false,
+            ),
+            ("report.dynamicPicture", json!({"field": "gone"}), json!({"field": "V"}), false),
+            ("report.attachments", json!({"field": "gone"}), json!({"field": "V"}), false),
+            ("report.chart", json!({"category": "gone", "value": "also gone"}), json!({"category": "V"}), false),
+            ("report.chart", json!({"category": "v", "value": "gone"}), json!({"category": "V", "value": "V"}), false),
+            ("report.dynamicPicture", json!({"field": "gone"}), json!({"field": "V"}), true),
+            ("report.attachments", json!({"field": "gone"}), json!({"field": "V"}), true),
+            ("report.chart", json!({"category": "gone"}), json!({"category": "V"}), true),
+            ("report.chart", json!({"category": "v", "value": "gone"}), json!({"category": "V", "value": "V"}), true),
+        ] {
+            let mut s = fixture();
+            if stored {
+                let r = &mut s.project.reports[0];
+                r.sort = Some("gone".into());
+                r.picture_field = Some("gone".into());
+                r.attachments_field = Some("gone".into());
+                r.chart = Some(ReportChart { category: "gone".into(), value: Some("gone".into()) });
+            } else {
+                s.mark_saved();
+            }
+            let before = standing(&s);
+            let layer = if command == "report.subreport" { "related" } else { "twins" };
+            let detail = if command == "report.update" { "no field 'gone'".to_string() } else { format!("'{layer}' has no field 'gone'") };
+            let spec = s.registry.get(command).copied().unwrap();
+            let bound = spec.inputs.unwrap()(&s.input_context(), &bad);
+            let binds_field = matches!(command, "report.dynamicPicture" | "report.attachments")
+                || (command == "report.chart" && bad["category"] == "gone");
+            if binds_field {
+                let error = bound.err().unwrap();
+                assert_eq!(error.strip_prefix("[error.field-not-found] ").unwrap_or(&error), detail);
+                observed.push(error);
+                expected.push(ErrorCode::FieldNotFound.message(&detail));
+            } else {
+                assert!(bound.is_ok(), "{command}: handler-only field lookup");
+            }
+            assert_eq!(standing(&s), before);
+            let error = s.run_detailed(command, &bad).unwrap_err();
+            assert_eq!(error.message().strip_prefix("[error.field-not-found] ").unwrap_or(error.message()), detail);
+            assert_eq!(standing(&s), before, "{command}: {bad}");
+            observed.push(error.message().to_string());
+            expected.push(ErrorCode::FieldNotFound.message(detail));
+            s.run(command, &good).unwrap();
+            let r = &s.project.reports[s.active_report.unwrap()];
+            match command {
+                "report.field" | "report.new" => {
+                    assert_eq!(r.fields, ["v"]);
+                    if good.get("groups").is_some() {
+                        assert_eq!(r.groups, ["v"]);
+                    }
+                    if good.get("sort").is_some() {
+                        assert_eq!(r.sort.as_deref(), Some("v"));
+                    }
+                }
+                "report.statistics" => assert_eq!(r.stats, [Stat { field: "v".into(), kind: StatKind::Sum }]),
+                "report.group" => assert_eq!(r.groups, ["v"]),
+                "report.update" => assert_eq!(r.sort.as_deref(), Some("v")),
+                "report.dynamicPicture" => assert_eq!(r.picture_field.as_deref(), Some("v")),
+                "report.attachments" => assert_eq!(r.attachments_field.as_deref(), Some("v")),
+                "report.chart" => {
+                    assert_eq!(r.chart, Some(ReportChart { category: "v".into(), value: good.get("value").map(|_| "v".into()) }))
+                }
+                _ => {
+                    assert_eq!(command, "report.subreport");
+                    assert_eq!(r.sections, [Section::Subreport { relationship: "Link".into(), fields: vec!["v".into()] }])
+                }
+            }
+        }
+        let mut s = fixture();
+        let before = standing(&s);
+        for (command, p, detail) in [
+            ("report.field", json!({}), "field is required"),
+            ("report.field", json!({"field": null}), "field is required"),
+            ("report.field", json!({"field": false}), "field is required"),
+            ("report.new", json!({"layer": "twins", "fields": [false], "sort": "gone"}), "fields are field names"),
+            ("report.statistics", json!({"field": "gone", "kind": "bad"}), "unknown statistic 'bad'"),
+            ("report.subreport", json!({"relationship": "missing", "fields": ["gone"]}), "no relationship 'missing'"),
+            ("report.field", json!({"report": "missing", "field": "gone"}), "no report named 'missing'"),
+        ] {
+            let error = s.run(command, &p).unwrap_err();
+            assert_eq!(error, detail);
+            assert_ne!(ErrorCode::from_message(&error), Some(ErrorCode::FieldNotFound));
+            assert_eq!(standing(&s), before);
+        }
+        for (command, p) in [
+            ("report.field", json!({"field": "X"})),
+            ("report.update", json!({"sort": "X"})),
+            ("report.dynamicPicture", json!({"field": "X"})),
+            ("report.chart", json!({"category": "X", "value": "gone"})),
+        ] {
+            let error = s.run(command, &p).unwrap_err();
+            assert!(error.contains("names 'X' and 'x' ignoring case"), "{error}");
+            assert_ne!(ErrorCode::from_message(&error), Some(ErrorCode::FieldNotFound));
+            assert_eq!(standing(&s), before);
+        }
+        // Clearing absent optional fields still works even when the report's layer is gone.
+        s.project.reports[0].layer = "missing".into();
+        for p in [json!({}), json!({"field": null, "category": null})] {
+            for command in ["report.dynamicPicture", "report.attachments", "report.chart"] {
+                let spec = s.registry.get(command).copied().unwrap();
+                assert!(spec.inputs.unwrap()(&s.input_context(), &p).is_ok());
+                s.run(command, &p).unwrap();
+            }
+        }
+        let r = &s.project.reports[0];
+        assert_eq!((&r.picture_field, &r.attachments_field, &r.chart), (&None, &None, &None));
+        // Last: the old producers reach this assertion after state, detail, binding and retry controls.
+        assert_eq!(observed, expected);
+    }
+
     /// A twin's name a setting stores already is kept only by that setting: a label class's own,
     /// not another class's, and a report's own chart, picture and attachments fields; a twin's
     /// name given anew is refused (#1955).

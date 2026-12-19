@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
+use rustgis_data::error::ErrorCode;
 use rustgis_map::Layer;
 use rustgis_map::layout::{PAGES, is_slide_page};
 use rustgis_map::report::{Block, Doc, MAX_GROUPS, MAX_ITEMS, Report, ReportChart, Section, Stat, StatKind};
@@ -300,7 +301,8 @@ fn field_of(input: &impl super::InputSource, p: &Value, key: &str) -> Result<(us
     let i = index_input(input, p)?;
     let name = ps(p, key).ok_or_else(|| format!("{key} is required"))?;
     let l = layer_of_input(input, i)?;
-    let fi = super::edit::kept_field(&l.dataset, name, "a report")?.ok_or_else(|| format!("'{}' has no field '{name}'", l.name))?;
+    let fi = super::edit::kept_field(&l.dataset, name, "a report")?
+        .ok_or_else(|| ErrorCode::FieldNotFound.message(format!("'{}' has no field '{name}'", l.name)))?;
     let field = l.dataset.fields.get(fi).map(|f| f.name.clone()).ok_or("no such field")?;
     Ok((i, field))
 }
@@ -335,7 +337,7 @@ fn own_field_of(input: &impl super::InputSource, p: &Value, key: &str, own: Own)
         // Still a field of the layer: only the twin refusal is skipped.
         let l = layer_of_input(input, i)?;
         if l.dataset.field_index(name).is_none() {
-            return Err(format!("'{}' has no field '{name}'", l.name));
+            return Err(ErrorCode::FieldNotFound.message(format!("'{}' has no field '{name}'", l.name)));
         }
         return Ok((i, name.to_string()));
     }
@@ -595,7 +597,8 @@ fn new_report(s: &mut Session, p: &Value) -> CmdResult {
         for v in given {
             let n = v.as_str().ok_or_else(|| format!("{key} are field names"))?;
             // As report.field takes one: a twin's name is refused (#1955).
-            let fi = super::edit::kept_field(ds, n, "a report")?.ok_or_else(|| format!("'{}' has no field '{n}'", layer.name))?;
+            let fi = super::edit::kept_field(ds, n, "a report")?
+                .ok_or_else(|| ErrorCode::FieldNotFound.message(format!("'{}' has no field '{n}'", layer.name)))?;
             out.extend(ds.fields.get(fi).map(|f| f.name.clone()));
         }
         Ok(out)
@@ -619,7 +622,8 @@ fn new_report(s: &mut Session, p: &Value) -> CmdResult {
     }
     r.selected_only = b(p, "selectedOnly").unwrap_or(false);
     if let Some(sort) = ps(p, "sort") {
-        let fi = super::edit::kept_field(ds, sort, "a report")?.ok_or_else(|| format!("'{}' has no field '{sort}'", layer.name))?;
+        let fi = super::edit::kept_field(ds, sort, "a report")?
+            .ok_or_else(|| ErrorCode::FieldNotFound.message(format!("'{}' has no field '{sort}'", layer.name)))?;
         r.sort = ds.fields.get(fi).map(|f| f.name.clone());
     }
     r.descending = b(p, "descending").unwrap_or(false);
@@ -698,10 +702,8 @@ fn update(s: &mut Session, p: &Value) -> CmdResult {
     // A field named anew: a case twin's name is refused, as a report reads the first twin (#1955).
     let field = |n: &str| -> Result<String, String> {
         let ds = &l.ok_or("the report's layer isn't in the project")?.dataset;
-        super::edit::kept_field(ds, n, "a report")?
-            .and_then(|fi| ds.fields.get(fi))
-            .map(|f| f.name.clone())
-            .ok_or_else(|| format!("no field '{n}'"))
+        let fi = super::edit::kept_field(ds, n, "a report")?.ok_or_else(|| ErrorCode::FieldNotFound.message(format!("no field '{n}'")))?;
+        ds.fields.get(fi).map(|f| f.name.clone()).ok_or_else(|| format!("no field '{n}'"))
     };
     let mut cut = None;
     if let Some(n) = new_name {
@@ -730,7 +732,7 @@ fn update(s: &mut Session, p: &Value) -> CmdResult {
             if let Some(layer) = l
                 && layer.dataset.field_index(n).is_none()
             {
-                return Err(format!("no field '{n}'"));
+                return Err(ErrorCode::FieldNotFound.message(format!("no field '{n}'")));
             }
         }
         Some(Value::String(n)) => r.sort = Some(field(n)?),
@@ -784,7 +786,8 @@ fn subreport(s: &mut Session, p: &Value) -> CmdResult {
     let mut fields = Vec::new();
     for v in given {
         let n = v.as_str().ok_or("fields are field names")?;
-        let fi = super::edit::kept_field(ds, n, "a subreport")?.ok_or_else(|| format!("'{other}' has no field '{n}'"))?;
+        let fi = super::edit::kept_field(ds, n, "a subreport")?
+            .ok_or_else(|| ErrorCode::FieldNotFound.message(format!("'{other}' has no field '{n}'")))?;
         fields.extend(ds.fields.get(fi).map(|f| f.name.clone()));
     }
     add_section(s, &json!({"report": i}), Section::Subreport { relationship: name, fields })
