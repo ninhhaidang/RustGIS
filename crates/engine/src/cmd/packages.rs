@@ -883,20 +883,27 @@ fn unpack_and_list(path: &str, packages: &Path, p: &Value) -> Result<(Opened, Ve
     let mut listed = Vec::with_capacity(opened.contents.items.len());
     // One session for the listings, its notices taken after each.
     let mut own = Session::new(crate::Project::default());
+    rustgis_data::progress::begin(opened.contents.items.len());
     for item in &opened.contents.items {
         // Cancel looked at between datasets too, which a reader may not.
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
         // Listed by its name: its subdatasets aren't `info.fileLayers`'s to list.
         if is_gdal_raster(item) {
             listed.push(None);
+            rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
             continue;
         }
-        let listing = super::layer::listed_layers(&mut own, &listing_params(&opened.unpacked.folder.join(item), p));
+        // A dataset's own count is part of this one dataset, and must not reset the package's
+        // monotonic dataset count. Cancel still reaches the listing through the cancel-only probe.
+        let listing = rustgis_data::progress::without_counting(|| {
+            super::layer::listed_layers(&mut own, &listing_params(&opened.unpacked.folder.join(item), p))
+        });
         // A listing Cancel stopped is the read's outcome, not this dataset's failure.
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
         let warning = |n: &crate::Notice| n.severity == rustgis_data::diagnostics::Severity::Warning;
         let said = own.notices.drain(..).map(|n| (n.text.clone(), n.error, n.loss(), warning(&n))).collect();
         listed.push(Some(DatasetLayers { listing, said }));
+        rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
     }
     Ok((opened, listed))
 }
@@ -1069,11 +1076,58 @@ mod tests {
     /// A CityJSON model that lists two layers, `m Road` and `m Building`.
     const MODEL: &[u8] = br#"{"type":"CityJSON","version":"2.0","transform":{"scale":[1,1,1],"translate":[0,0,0]},"vertices":[[0,0,0],[10,0,0],[10,10,0],[0,10,0]],"CityObjects":{"r":{"type":"Road","geometry":[{"type":"MultiPoint","lod":"0","boundaries":[0,1]}]},"b":{"type":"Building","geometry":[{"type":"MultiSurface","lod":"0","boundaries":[[[0,1,2,3]]]}]}}}"#;
 
+    /// Listing this model starts an inner progress count of three CityObjects.
+    const THREE_OBJECT_MODEL: &[u8] = br#"{"type":"CityJSON","version":"2.0","transform":{"scale":[1,1,1],"translate":[0,0,0]},"vertices":[[0,0,0]],"CityObjects":{"a":{"type":"Road","geometry":[{"type":"MultiPoint","lod":"0","boundaries":[0]}]},"b":{"type":"Road","geometry":[{"type":"MultiPoint","lod":"0","boundaries":[0]}]},"c":{"type":"Road","geometry":[{"type":"MultiPoint","lod":"0","boundaries":[0]}]}}}"#;
+
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("rustgis-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A reused package's listing counts datasets, without an inner format resetting that count.
+    #[test]
+    fn a_package_listing_counts_each_dataset() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        #[derive(Default)]
+        struct Counted {
+            done: AtomicU64,
+            total: AtomicU64,
+        }
+        impl rustgis_data::progress::Probe for Counted {
+            fn cancelled(&self) -> bool {
+                false
+            }
+            fn begin(&self, total: u64) {
+                self.total.store(total, Ordering::Relaxed);
+                self.done.store(0, Ordering::Relaxed);
+            }
+            fn advance(&self, n: u64) {
+                self.done.fetch_add(n, Ordering::Relaxed);
+            }
+        }
+
+        let dir = scratch("package-listing-progress");
+        let path = package_of(
+            &dir,
+            &[("esriinfo/item.pkinfo", INFO), ("p30/a.city.json", THREE_OBJECT_MODEL), ("p30/b.city.json", THREE_OBJECT_MODEL)],
+        );
+        let packages = dir.join("Packages");
+        let p = json!({"path": path.display().to_string()});
+        unpack_and_list(&path.display().to_string(), &packages, &p).unwrap();
+
+        let probe = Arc::new(Counted::default());
+        let installed = rustgis_data::progress::install(Some(probe.clone()));
+        let (_, listed) = unpack_and_list(&path.display().to_string(), &packages, &p).unwrap();
+        drop(installed);
+
+        assert_eq!(listed.len(), 2);
+        assert_eq!(probe.total.load(Ordering::Relaxed), 2, "the package has two datasets");
+        assert_eq!(probe.done.load(Ordering::Relaxed), 2, "both datasets were listed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A dataset holding several layers is listed once for all the layers of it named; one named
