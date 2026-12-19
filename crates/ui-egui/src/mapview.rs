@@ -757,8 +757,8 @@ impl MapView {
             self.tile_errors.clear();
             self.drape = Default::default();
             // With their relays: what the old project's frames approximated on workers isn't the
-            // new one's.
-            self.tilt_drape = Default::default();
+            // new one's. The drape's mesh builds still take turns with the old project's.
+            self.tilt_drape = self.tilt_drape.for_another_project();
             self.tilt_settle.relay = Default::default();
             self.motion_frame.relay = Default::default();
             self.filling = false;
@@ -2116,7 +2116,7 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
     } else if globe_view {
         app.map.drape.paint_space(ui.ctx(), &painter, rect, app.session.map(), ppp);
     } else if tilt_draped || fade.is_some() {
-        app.map.tilt_drape.paint(&painter, rect, app.session.map());
+        app.map.tilt_drape.paint(ui.ctx(), &painter, rect, app.session.map());
     } else {
         painter.rect_filled(rect, 0.0, c32(background));
     }
