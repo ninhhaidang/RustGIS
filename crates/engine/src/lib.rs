@@ -865,6 +865,7 @@ const MAX_LOSS_NOTICE_KINDS: usize = 32;
 
 /// The file a project belongs to, which undo restores with it.
 #[derive(PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
 struct ProjectFiles {
     identity: u64,
     path: Option<PathBuf>,

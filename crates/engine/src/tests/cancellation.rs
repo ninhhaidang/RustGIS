@@ -331,6 +331,13 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     let phone = Session::new(crate::cmd::field::project_in(&text, &unpacked).unwrap());
     read(&phone, "offline.keepRows", &json!({}));
 
+    // Geotagged photos read EXIF and build thumbnails off the UI thread with progress and Cancel.
+    let photo_dir = dir.0.join("photos");
+    std::fs::create_dir_all(&photo_dir).unwrap();
+    std::fs::write(photo_dir.join("a.jpg"), rustgis_data::photo::example(true, (45.01, "N"), (10.01, "E"))).unwrap();
+    std::fs::write(photo_dir.join("b.jpg"), rustgis_data::photo::example(false, (45.02, "N"), (10.02, "E"))).unwrap();
+    read(&s, "layer.addPhotos", &json!({"folder": photo_dir.display().to_string(), "name": "Trip Photos"}));
+
     // The Add Service dialog replays supplied metadata off the desktop frame too.
     let params = json!({"url":"https://maps.example.org/dataset","type":"ogcapi","text":"{\"collections\":[]}"});
     for command in ["service.layers", "service.add"] {
@@ -962,23 +969,46 @@ impl PartialEq for Pixels {
     }
 }
 
-/// Includes both history branches' contents, labels, actors and state identities, so a cancelled
-/// command cannot leave a hidden undo entry or discard Redo while appearing to preserve the map.
-fn history(s: &Session) -> (Vec<Contents>, Vec<Contents>, Value) {
-    let contents_of = |steps: &[crate::Step]| steps.iter().map(|step| contents(&step.0)).collect::<Vec<_>>();
-    let rest = |steps: &[crate::Step]| steps.iter().map(|step| json!([step.1, step.2, step.3, step.4])).collect::<Vec<_>>();
-    let state = json!([
-        rest(&s.undo),
-        rest(&s.redo),
-        s.state(),
-        s.dirty(),
-        s.active_layer,
-        s.active_layout,
-        s.pending.len(),
-        s.plugin_runs.len(),
-        s.raster_runs.len()
-    ]);
-    (contents_of(&s.undo), contents_of(&s.redo), state)
+/// Snapshot of all nine fields of one Undo/Redo `Step`.
+struct StepSnap {
+    contents: Contents,
+    meta: Value,
+    files: Option<crate::ProjectFiles>,
+    trust: (crate::policy::Trust, crate::policy::Trust, crate::policy::Trust),
+    constructions: crate::construction::Cache,
+    memory: crate::undo_memory::SnapshotMemory,
+}
+
+impl PartialEq for StepSnap {
+    fn eq(&self, other: &Self) -> bool {
+        self.contents == other.contents
+            && self.meta == other.meta
+            && self.files == other.files
+            && self.trust == other.trust
+            && self.constructions.same(&other.constructions)
+            && self.memory.same(&other.memory)
+    }
+}
+
+/// Includes all nine fields of every step in both history branches (project, active layout,
+/// label, actor, state id, project files, trust maps, constructions and snapshot memory), so a
+/// cancelled command cannot alter any Undo/Redo metadata while appearing to preserve the map.
+fn history(s: &Session) -> (Vec<StepSnap>, Vec<StepSnap>, Value) {
+    let steps_of = |steps: &[crate::Step]| {
+        steps
+            .iter()
+            .map(|step| StepSnap {
+                contents: contents(&step.0),
+                meta: json!([step.1, step.2, step.3, step.4]),
+                files: step.5.clone(),
+                trust: step.6.clone(),
+                constructions: step.7.clone(),
+                memory: step.8.clone(),
+            })
+            .collect::<Vec<_>>()
+    };
+    let state = json!([s.state(), s.dirty(), s.active_layer, s.active_layout, s.pending.len(), s.plugin_runs.len(), s.raster_runs.len()]);
+    (steps_of(&s.undo), steps_of(&s.redo), state)
 }
 
 /// A fresh session with meaningful Undo and Redo, on the same fixture, for each boundary.
@@ -1159,6 +1189,10 @@ fn exercise(fixture: &Session, command: &str, p: &Value, kind: Kind, dir: &std::
         assert!(&contents(&s.project) == expected, "{what}: completion differs from normal run");
         assert!(&comparable(files()) == complete_files, "{what}: completion left incomplete files");
         if result.is_ok() && control.is_cancelled() {
+            assert!(
+                matches!(kind, Kind::Export),
+                "{what}: only committed exports may return Ok after Cancel; non-export command completed past cancellation"
+            );
             // A committed export is already complete, and a subsequent invocation still works.
             kind.run(&mut s, command, p, &Control::new()).unwrap_or_else(|e| panic!("{what}: retry after commit: {e}"));
             assert!(&contents(&s.project) == expected, "{what}: retry after commit changed completion");
@@ -1185,8 +1219,8 @@ fn exercise(fixture: &Session, command: &str, p: &Value, kind: Kind, dir: &std::
         if completed != before && !matches!(command, "source.publish" | "project.saveAs") {
             assert!(added_step, "{what}: changed the project without an undo step");
         }
-        assert!(s.undo(), "{what}: lost Undo");
         if added_step {
+            assert!(s.undo(), "{what}: lost Undo");
             // Table ids are never reused: undo keeps the counter, which only grows
             // (`table_remove_takes_a_standalone_table_out_of_the_project` in `tests/engine_part1`).
             // Checked so, then set back, so only the counter is excused.
@@ -1196,9 +1230,14 @@ fn exercise(fixture: &Session, command: &str, p: &Value, kind: Kind, dir: &std::
             undone.project["next_table_id"] = before.project["next_table_id"].clone();
             assert!(undone == before, "{what}: undo didn't restore the map");
             assert!(!s.dirty(), "{what}: undo didn't return to the saved state");
+            assert!(s.redo(), "{what}: lost Redo");
+            assert!(contents(&s.project) == completed, "{what}: redo didn't restore completion");
+        } else {
+            // Commands that added no undo step (exports, views, read-only queries) must leave the
+            // existing Undo/Redo stacks intact rather than exercising an unrelated prior step.
+            assert_eq!(s.undo_depth(), depth, "{what}: non-mutating command changed undo depth");
+            assert_eq!(s.redo.len(), undo.1.len(), "{what}: non-mutating command changed redo stack");
         }
-        assert!(s.redo(), "{what}: lost Redo");
-        assert!(contents(&s.project) == completed, "{what}: redo didn't restore completion");
         restore(dir, &before_files);
         fresh_bases();
         fresh_packages();

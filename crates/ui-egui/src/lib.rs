@@ -5219,7 +5219,7 @@ impl RustGisApp {
             // adding a service's layer or importing a QGIS project changes the project the open
             // replaces: refused.
             if readjob::opening(self) {
-                if matches!(id, "layer.addData" | "layer.addDataBytes" | "layer.addDataText" | "layer.addDatabase") {
+                if matches!(id, "layer.addData" | "layer.addDataBytes" | "layer.addDataText" | "layer.addDatabase" | "layer.addPhotos") {
                     return readjob::hold_for_open(self, id, params);
                 }
                 // Before the routes below start them (an export, a queued read or table edit, a
@@ -5242,6 +5242,10 @@ impl RustGisApp {
             }
             if id == "layer.repairSource" {
                 return readjob::run(self, "layer.repairSource", params);
+            }
+            // Geotagged photos are listed, hashed, parsed and thumbnailed off the frame.
+            if id == "layer.addPhotos" {
+                return readjob::run(self, "layer.addPhotos", params);
             }
             // A PostGIS database is connected to and its tables probed off the frame.
             if id == "layer.addDatabase" && rustgis_engine::cmd::layer::reads_database_ahead(&params) {

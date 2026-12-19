@@ -33,6 +33,7 @@ pub(crate) type Allocations = Vec<Key>;
 
 /// Row identities and the cost of large owned buffers in a snapshot. Cache the latter so
 /// trimming and publishing do not revisit the contents of saved commands and models.
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct SnapshotMemory {
     rows: Allocations,
     owned_bytes: usize,
@@ -41,6 +42,13 @@ pub(crate) struct SnapshotMemory {
 impl SnapshotMemory {
     pub(crate) fn of(project: &Project) -> Self {
         Self { rows: allocations(project), owned_bytes: owned_buffer_bytes(project) }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.owned_bytes == other.owned_bytes
+            && self.rows.len() == other.rows.len()
+            && self.rows.iter().zip(&other.rows).all(|(a, b)| a.id() == b.id() && a.is_held() == b.is_held())
     }
 }
 

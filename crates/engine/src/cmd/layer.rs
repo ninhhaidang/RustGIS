@@ -29,7 +29,9 @@ pub fn commands() -> Vec<C> {
         C::new("layer.addData", "Add Data", "Home › Add", add_data).inputs(add_data_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .read_ahead("Add Data", false, add_data_prepare)
             .params(r#"{"path": "string; an ArcGIS package (.ppkx, .mpkx, .lpkx, .mpk, .lpk; not in the browser) is unpacked to the packages folder (RustGIS/Packages among the documents, or RUSTGIS_PACKAGES_DIR), or the folder an earlier open unpacked it to is reused, and the data in its commondata/ and its newest version folder (p30, v107) is added, what isn't data said; in the desktop and phone apps a large tiled GeoTIFF on this computer can answer before its overview is read, with \"pending\": true and null width and height, while the map draws its tiles (the command line and Python wait for it)", "name"?: "string; for a PDF opened as its layers, or a CityJSON or CityGML model added by itself that gives several layers, the group's (its layers keep their names; in a zip it goes to the first layer)", "layer"?: "GeoPackage, GDAL, DuckDB or DXF layer, or a PDF's page number (the first when left out or blank); for an ArcGIS package, a dataset by its path inside it (p30/chile.gdb) or one of its layers (p30/chile.gdb/roads), as info.fileLayers lists them (every dataset when left out); for a zip, a name ending in .tif or .tiff is a GeoTIFF member of it, by its path (read whole, its .aux.xml applied)", "layers"?: "[strings]: for an ArcGIS package, several of its datasets or layers by those names (as \"layer\" takes them), added in one request, so one Undo step takes them all away: the package is looked through once and the datasets named are sized together (each file once, as every dataset of a package is; one dataset named by itself isn't); one that isn't found or fails is said and the others are added; not together with \"layer\", and for no other file", "pdfLayers"?: "bool: a PDF page with layers (optional content groups) as a group of them, one raster each, true by default; false opens the page as one picture", "paperSpace"?: "bool: a DXF's layout entities too", "blocks"?: "bool: a DXF's block (图块) contents, true by default", "stream"?: "bool: true links the file instead of copying it (read in place, a view at a time; the project keeps its path, not its features), false copies it into the project; left out, decided by its size or feature count", "as"?: "scan" (a TIFF, PNG, JPEG or PDF page, even a photo, a GeoTIFF (whatever its GeoTIFF tags say, one whose system can't be placed too) or a GeoPDF, as a picture with no coordinates), "crs"?: "EPSG:… (or WKT, or ENGINEERING for a local engineering drawing in metres, which goes in a map of its own) for Shapefile coordinates (overrides .prj), an ESRI ASCII grid (.asc: overrides its .prj, said when that names another system; kept when the project reopens), LAS or LAZ coordinates (overrides the file's CRS), a CSV, a DXF (which never says), a CityJSON or CityGML model (it replaces the system a model file names; in a zip, it is used for a model naming none RustGIS knows), a GeoTIFF (.tif, also uploaded) that names no coordinate system or only a local one (LOCAL_CS) that can't be placed (read in it, said; a file naming its own usable system keeps it, and the one given is said set aside; kept when the project reopens; not with \"as\": \"scan\"), or a GDAL or DuckDB file that doesn't say (GDAL takes an authority code such as EPSG:2263 or the exact names WGS84, WGS72, NAD27, NAD83, not WKT or a file)", "encoding"?: "dBASE text code page name or number (such as Shift_JIS or 932), overriding .cpg and the DBF language driver, for Shapefiles and .dbf tables, including in ZIP", "x"?: "CSV or workbook x/longitude column (in a zip, for each CSV and workbook member that has it)", "y"?: "CSV or workbook y/latitude column (as x)", "wkt"?: "CSV or workbook WKT geometry column (as x)", "delimiter"?: ","|";"|"\\t"|"|", "fields"?: "[column names]: of a Parquet file with no geometry column (a standalone table), read only these, in this order (the others are never decoded)", "columns"?: "[paths]: of a GeoParquet, nested columns read as fields too, kept with the layer: a struct's field by its dotted path (names.primary), and a list, map or struct by its path (address_levels) as one Text field holding the value's JSON text; a path the file hasn't, or a column that can't be read, is said", "qgisStyle"?: "bool: a QGIS style (.qml) of the file's base name beside it (roads.qml beside roads.shp) is applied to the layers it adds, as QGIS applies it, true by default; false leaves it unapplied; in the browser, where a picked file has no folder to look in, a .qml picked with the file is given to layer.addDataBytes or addDataText as qgisStyleText", "scaled"?: "bool: a raster's bands with a scale and offset (in its GDAL metadata or a .aux.xml sidecar) have them applied, so its values are in the units the file says they mean (Float32), true by default; false keeps the values as stored. A raster read in place is scaled too (its overview, the map, identify and tools). A dated series and a data cube's file (tile layers) keep their stored values unless given true (their range then in physical units, map.setTiles switching them), and say so; embeddings keep theirs"}"#),
-        C::new("layer.addPhotos", "Add Photos", "Home › Add", add_photos).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).params(
+        C::new("layer.addPhotos", "Add Photos", "Home › Add", add_photos).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+            .read_ahead("Add Photos", true, prepare_add_photos)
+            .params(
             r#"{"paths"?: [JPEG photo files], "folder"?: "a folder of photos (every JPEG in it)", "name"?: "the layer (default Photos; photos join it when it exists)"}"#,
         ),
         C::new("info.fileLayers", "List Layers in File", "Home › Add › Add Data", file_layers).inputs(file_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
@@ -2400,21 +2402,47 @@ pub(crate) const PHOTOS: &str = "Photos";
 /// and named in a notice. The map zooms to the photos added when it was empty, or when `zoom` is
 /// `Some(true)`; `Some(false)` keeps the view.
 pub(crate) fn add_photos_to(s: &mut Session, name: &str, zoom: Option<bool>, feed: impl FnOnce(&mut photo::Reader)) -> CmdResult {
-    let empty_before = super::map_is_empty(s);
     let existing = s.map().layers.iter().find(|l| l.name == name && photo::is_photo_layer(&l.dataset)).map(|l| l.id);
     let held = existing.and_then(|id| s.map().layer(id)).map_or(0, |l| l.dataset.features.len());
     let room = photo::MAX_PHOTOS.saturating_sub(held);
     let mut reader = photo::Reader::new(name, room);
     feed(&mut reader);
     let (ds, report) = reader.finish();
+    install_photos(s, name, zoom, ds, report)
+}
+
+/// Installs already-read photo features and notices into a new or existing photo layer.
+fn install_photos(
+    s: &mut Session,
+    name: &str,
+    zoom: Option<bool>,
+    ds: rustgis_data::Dataset,
+    report: rustgis_data::ReadReport,
+) -> CmdResult {
+    let empty_before = super::map_is_empty(s);
+    let existing = s.map().layers.iter().find(|l| l.name == name && photo::is_photo_layer(&l.dataset)).map(|l| l.id);
+    let held = existing.and_then(|id| s.map().layer(id)).map_or(0, |l| l.dataset.features.len());
+    let room = photo::MAX_PHOTOS.saturating_sub(held);
     for m in &report.messages {
         s.say(m.clone());
     }
     if ds.features.is_empty() {
         return Err(report.messages.first().map(|m| m.text.clone()).unwrap_or_else(|| "no photo with a GPS position".into()));
     }
-    // The reader took no more than there is room for; `take` keeps that so if it ever changes.
+    // The prepared read took up to MAX_PHOTOS; apply the layer's live room at landing and report
+    // every photo that no longer fits with a counted loss notice.
     let added = ds.features.len().min(room);
+    let dropped_over = ds.features.len().saturating_sub(added);
+    if dropped_over > 0 {
+        s.notify_counted(
+            Some(rustgis_data::loss::LossCode::DroppedOverLimit),
+            "photo layer is full; {n} photo(s) were left out",
+            u32::try_from(dropped_over).unwrap_or(u32::MAX),
+        );
+        if added == 0 {
+            return Err(format!("a photo layer holds up to {} photos; none could be added", photo::MAX_PHOTOS));
+        }
+    }
     let own = ds.features.rows().take(added).filter_map(|f| f.geometry()).fold(rustgis_geom::Extent::EMPTY, |e, g| e.union(&g.extent()));
     let extent = ds.extent_to_lonlat(&own);
     let id = match existing {
@@ -2446,7 +2474,7 @@ pub(crate) fn add_photos_to(s: &mut Session, name: &str, zoom: Option<bool>, fee
         }
         None => add_dataset(s, ds),
     };
-    let mut out = json!({"layer": id, "photos": added, "skipped": report.skipped});
+    let mut out = json!({"layer": id, "photos": added, "skipped": report.skipped + dropped_over});
     // Framed on the photos this added, `zoomed` says whether the view moved to them.
     if zoom.unwrap_or(empty_before) {
         out["zoomed"] = json!(s.zoom_to(&extent));
@@ -2458,6 +2486,178 @@ pub(crate) fn add_photos_to(s: &mut Session, name: &str, zoom: Option<bool>, fee
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_LISTED: usize = 100_000;
 
+/// Key storing pre-read photos prepared off the desktop UI thread for `layer.addPhotos`.
+#[cfg(not(target_arch = "wasm32"))]
+const PHOTOS_KEY: &str = "layer.addPhotos";
+
+/// Background result of [`read_photos_work`], installed by [`add_photos`] on landing.
+#[cfg(not(target_arch = "wasm32"))]
+struct PhotosAhead {
+    ds: rustgis_data::Dataset,
+    report: rustgis_data::ReadReport,
+}
+
+/// Reads one regular photo file up to [`photo::MAX_BYTES`], rejecting non-regular paths before
+/// opening them (so a FIFO cannot block Cancel) and bounding the read itself against growing files.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_photo_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let m = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !m.is_file() {
+        return Err("not a regular file".into());
+    }
+    if m.len() > photo::MAX_BYTES as u64 {
+        return Err(format!("larger than {} MB", photo::MAX_BYTES >> 20));
+    }
+    let file = rustgis_data::provenance::open(path).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("not a regular file".into());
+    }
+    let mut bytes = Vec::new();
+    let limit = (photo::MAX_BYTES as u64).saturating_add(1);
+    (&file).take(limit).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() > photo::MAX_BYTES {
+        return Err(format!("larger than {} MB", photo::MAX_BYTES >> 20));
+    }
+    rustgis_data::provenance::buffer(path, &file, &bytes);
+    Ok(bytes)
+}
+
+/// Collects up to `max_listed` matching photo files from directory `entries`, counting unreadable
+/// entries and noting when more matching photos exist past the cap.
+#[cfg(not(target_arch = "wasm32"))]
+fn collect_folder_photos(
+    entries: impl Iterator<Item = std::io::Result<std::path::PathBuf>>,
+    max_listed: usize,
+) -> Result<(Vec<std::path::PathBuf>, usize, bool), String> {
+    let mut found: Vec<std::path::PathBuf> = Vec::new();
+    let mut unreadable = 0usize;
+    let mut truncated = false;
+    for entry in entries {
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        match entry {
+            Ok(p) => {
+                if photo::is_photo_name(&p.to_string_lossy()) && p.is_file() {
+                    if found.len() >= max_listed {
+                        truncated = true;
+                        break;
+                    }
+                    found.push(p);
+                }
+            }
+            Err(_) => unreadable = unreadable.saturating_add(1),
+        }
+    }
+    // Sorted by name within the listed cap so results are ordered predictably without holding
+    // unbounded directory entries in memory.
+    found.sort();
+    Ok((found, unreadable, truncated))
+}
+
+/// Lists any folder entries and reads, parses and thumbnails each photo file, reporting progress
+/// and honouring Cancel between folder entries and between every photo.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_photos_work(name: &str, paths: Vec<std::path::PathBuf>, folder: Option<String>, room: usize) -> Result<PhotosAhead, String> {
+    read_photos_work_with(name, paths, folder, room, MAX_LISTED)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_photos_work_with(
+    name: &str,
+    mut paths: Vec<std::path::PathBuf>,
+    folder: Option<String>,
+    room: usize,
+    max_listed: usize,
+) -> Result<PhotosAhead, String> {
+    rustgis_data::progress::check().map_err(|e| e.to_string())?;
+    let mut folder_note: Option<(String, usize, bool)> = None;
+    if let Some(folder) = folder {
+        let entries = std::fs::read_dir(&folder).map_err(|e| format!("{folder}: {e}"))?;
+        let (found, unreadable, truncated) = collect_folder_photos(entries.map(|e| e.map(|de| de.path())), max_listed)?;
+        paths.extend(found);
+        if unreadable > 0 || truncated {
+            folder_note = Some((folder, unreadable, truncated));
+        }
+    }
+    let unreadable = folder_note.as_ref().map_or(0, |(_, u, _)| *u);
+    if paths.is_empty() && unreadable == 0 {
+        return Err("give \"paths\" (photo files) or a \"folder\" of photos".into());
+    }
+    rustgis_data::progress::begin(paths.len());
+    let mut reader = photo::Reader::new(name, room);
+    for (i, path) in paths.iter().enumerate() {
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        if reader.is_full() {
+            reader.left_over(paths.len() - i);
+            break;
+        }
+        let shown = path.display().to_string();
+        // Read, parsed and thumbnailed, then the bytes are dropped before the next.
+        match read_photo_bytes(path) {
+            Ok(bytes) => reader.add(&shown, &bytes),
+            Err(e) => reader.leave_out(format!("{shown}: {e}")),
+        }
+        rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
+    }
+    let (ds, mut report) = reader.finish();
+    if let Some((folder, unreadable, truncated)) = folder_note {
+        append_folder_listing_notices(&mut report, &folder, unreadable, truncated, max_listed);
+    }
+    Ok(PhotosAhead { ds, report })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn append_folder_listing_notices(
+    report: &mut rustgis_data::ReadReport,
+    folder: &str,
+    unreadable: usize,
+    truncated: bool,
+    max_listed: usize,
+) {
+    if unreadable > 0 {
+        report.skipped = report.skipped.saturating_add(unreadable);
+        let what = if unreadable == 1 { "1 folder entry".to_string() } else { format!("{unreadable} folder entries") };
+        report.messages.push(rustgis_data::loss::Note::loss(
+            rustgis_data::loss::LossCode::DroppedFeature,
+            format!("{folder}: {what} couldn't be read"),
+        ));
+    }
+    if truncated {
+        report.messages.push(rustgis_data::loss::Note::loss(
+            rustgis_data::loss::LossCode::DroppedOverLimit,
+            format!("{folder}: listing stopped at {max_listed} photos"),
+        ));
+    }
+}
+
+/// Extracts `layer.addPhotos` inputs from `p`: target layer name, explicit paths, and optional folder.
+#[cfg(not(target_arch = "wasm32"))]
+fn photo_inputs(p: &Value) -> (String, Vec<std::path::PathBuf>, Option<String>) {
+    let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or(PHOTOS).to_string();
+    let paths: Vec<std::path::PathBuf> =
+        p.get("paths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(std::path::PathBuf::from).collect();
+    let folder = ps(p, "folder").map(str::trim).filter(|f| !f.is_empty()).map(str::to_string);
+    (name, paths, folder)
+}
+
+/// Prepares `layer.addPhotos` to list folder entries, hash/read photo bytes and decode EXIF/thumbnails
+/// off the desktop UI thread with progress and Cancel. Reads up to `MAX_PHOTOS` off-thread so
+/// `install_photos` applies the target layer's live room at landing without under-adding if the
+/// layer is shrunk or removed before landing.
+#[cfg(not(target_arch = "wasm32"))]
+fn prepare_add_photos(_s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
+    let (name, paths, folder) = photo_inputs(p);
+    if paths.is_empty() && folder.is_none() {
+        return Err("give \"paths\" (photo files) or a \"folder\" of photos".into());
+    }
+    Ok(Some(super::reads::ahead("Add Photos", PHOTOS_KEY.into(), move || read_photos_work(&name, paths, folder, photo::MAX_PHOTOS))).into())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn prepare_add_photos(_: &mut Session, _: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
+    Ok(None.into())
+}
+
 /// `layer.addPhotos`: photo files (or every JPEG in a folder) as points.
 fn add_photos(s: &mut Session, p: &Value) -> CmdResult {
     let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or(PHOTOS).to_string();
@@ -2468,49 +2668,18 @@ fn add_photos(s: &mut Session, p: &Value) -> CmdResult {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut paths: Vec<std::path::PathBuf> = p
-            .get("paths")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(std::path::PathBuf::from)
-            .collect();
-        if let Some(folder) = ps(p, "folder").map(str::trim).filter(|f| !f.is_empty()) {
-            let entries = std::fs::read_dir(folder).map_err(|e| format!("{folder}: {e}"))?;
-            // Sorted by name before the reader takes the first photos, so which ones are kept
-            // doesn't depend on the order the folder lists them in.
-            let mut found: Vec<std::path::PathBuf> = entries
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| photo::is_photo_name(&p.to_string_lossy()) && p.is_file())
-                .take(MAX_LISTED)
-                .collect();
-            found.sort();
-            paths.extend(found);
-        }
-        if paths.is_empty() {
-            return Err("give \"paths\" (photo files) or a \"folder\" of photos".into());
-        }
-        add_photos_to(s, &name, None, |reader| {
-            for (i, path) in paths.iter().enumerate() {
-                if reader.is_full() {
-                    reader.left_over(paths.len() - i);
-                    break;
-                }
-                let shown = path.display().to_string();
-                match std::fs::metadata(path) {
-                    Ok(m) if m.len() > photo::MAX_BYTES as u64 => {
-                        reader.leave_out(format!("{shown}: larger than {} MB", photo::MAX_BYTES >> 20))
-                    }
-                    // Read, parsed and thumbnailed, then the bytes are dropped before the next.
-                    Ok(_) => match rustgis_data::provenance::read(path) {
-                        Ok(bytes) => reader.add(&shown, &bytes),
-                        Err(e) => reader.leave_out(format!("{shown}: {e}")),
-                    },
-                    Err(e) => reader.leave_out(format!("{shown}: {e}")),
-                }
+        let prepared = super::reads::take::<Result<PhotosAhead, String>>(s, PHOTOS_KEY);
+        let ahead = match prepared {
+            Some(res) => res?,
+            None => {
+                let (name, paths, folder) = photo_inputs(p);
+                let existing = s.map().layers.iter().find(|l| l.name == name && photo::is_photo_layer(&l.dataset)).map(|l| l.id);
+                let held = existing.and_then(|id| s.map().layer(id)).map_or(0, |l| l.dataset.features.len());
+                let room = photo::MAX_PHOTOS.saturating_sub(held);
+                read_photos_work(&name, paths, folder, room)?
             }
-        })
+        };
+        install_photos(s, &name, None, ahead.ds, ahead.report)
     }
 }
 
@@ -14364,5 +14533,123 @@ mod geodatabase_tests {
         let after_dirty =
             vec![(std::ffi::OsString::from("wal_sites.gpkg"), 4096, None), (std::ffi::OsString::from("wal_sites.gpkg-wal"), 4152, None)];
         assert!(super::gpkg_read_stamp(Some(before), Some(after_dirty)).is_none());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn add_photos_uses_prepared_result_and_reports_landing_cap_loss() {
+        use rustgis_analysis::control::Control;
+        use rustgis_data::{loss::LossCode, photo};
+
+        let dir = std::env::temp_dir().join(format!("rustgis-add-photos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p1 = dir.join("a.jpg");
+        let p2 = dir.join("b.jpg");
+        std::fs::write(&p1, photo::example(true, (35.96, "N"), (83.92, "W"))).unwrap();
+        std::fs::write(&p2, photo::example(true, (35.97, "N"), (83.93, "W"))).unwrap();
+
+        let mut s = crate::Session::new(crate::Project::default());
+        let params = serde_json::json!({"paths": [p1.display().to_string()], "name": "Trip"});
+        let ahead = super::super::reads::read_ahead(&mut s, "layer.addPhotos", &params).unwrap();
+        let done = ahead.run(&Control::new()).unwrap();
+        // Removing the file before landing proves landing consumes the prepared result rather than
+        // re-reading from disk on the UI thread.
+        std::fs::remove_file(&p1).unwrap();
+        let mark = s.notice_mark();
+        let out = super::super::reads::read_land(&mut s, done).unwrap();
+        assert_eq!(out["photos"], 1);
+        assert!(
+            s.notices_since(mark).iter().all(|n| n.loss.is_none()),
+            "clean add must not emit a loss notice: {:?}",
+            s.notices_since(mark)
+        );
+
+        // Two prepared reads against the same layer whose combined total exceeds MAX_PHOTOS must
+        // report the landing-time drop with DroppedOverLimit.
+        std::fs::write(&p1, photo::example(true, (35.96, "N"), (83.92, "W"))).unwrap();
+        let both = serde_json::json!({"paths": [p1.display().to_string(), p2.display().to_string()], "name": "Trip"});
+        let ahead2 = super::super::reads::read_ahead(&mut s, "layer.addPhotos", &both).unwrap();
+        let done2 = ahead2.run(&Control::new()).unwrap();
+        // Fill the layer to MAX_PHOTOS - 1 before landing the second prepared read.
+        let id = s.map().layers[0].id;
+        let l = s.map_mut().layer_mut(id).unwrap();
+        let template = l.dataset.features.row(0).unwrap().to_feature();
+        while l.dataset.features.len() < photo::MAX_PHOTOS - 1 {
+            let (_, geom, attrs) = template.clone().into_parts();
+            l.dataset.push(geom, attrs);
+        }
+        let mark2 = s.notice_mark();
+        let out2 = super::super::reads::read_land(&mut s, done2).unwrap();
+        assert_eq!(out2["photos"], 1);
+        assert_eq!(out2["skipped"], 1);
+        assert!(
+            s.notices_since(mark2).iter().any(|n| n.loss == Some(LossCode::DroppedOverLimit) && n.text.contains("1 photo")),
+            "expected DroppedOverLimit(1), got {:?}",
+            s.notices_since(mark2)
+        );
+
+        // Shrinking the full layer before landing a prepared read must add all prepared photos
+        // against the live room, with no false full-layer loss notice.
+        let ahead3 = super::super::reads::read_ahead(&mut s, "layer.addPhotos", &both).unwrap();
+        let done3 = ahead3.run(&Control::new()).unwrap();
+        s.map_mut().layer_mut(id).unwrap().dataset.features.edit_rows(|rows| rows.truncate(1));
+        let mark3 = s.notice_mark();
+        let out3 = super::super::reads::read_land(&mut s, done3).unwrap();
+        assert_eq!(out3["photos"], 2);
+        assert_eq!(out3["skipped"], 0);
+        assert!(
+            s.notices_since(mark3).iter().all(|n| n.loss.is_none()),
+            "shrinking the layer before landing must not emit a loss notice: {:?}",
+            s.notices_since(mark3)
+        );
+
+        // Non-regular explicit paths (e.g. a directory) are rejected before reading with a loss notice.
+        let bad_dir = dir.join("subdir");
+        std::fs::create_dir_all(&bad_dir).unwrap();
+        let with_dir = serde_json::json!({"paths": [p1.display().to_string(), bad_dir.display().to_string()], "name": "Trip2"});
+        let mark4 = s.notice_mark();
+        let out4 = s.run("layer.addPhotos", &with_dir).unwrap();
+        assert_eq!(out4["photos"], 1);
+        assert_eq!(out4["skipped"], 1);
+        assert!(
+            s.notices_since(mark4).iter().any(|n| n.loss == Some(LossCode::DroppedFeature) && n.text.contains("not a regular file")),
+            "expected DroppedFeature for non-regular path, got {:?}",
+            s.notices_since(mark4)
+        );
+
+        // Folder listing notices: clean folder emits none; truncation emits DroppedOverLimit;
+        // unreadable directory entries emit DroppedFeature.
+        let clean = super::read_photos_work_with("Clean", Vec::new(), Some(dir.display().to_string()), photo::MAX_PHOTOS, 10).unwrap();
+        assert_eq!(clean.ds.features.len(), 2);
+        assert!(clean.report.messages.is_empty(), "clean folder must emit no notices: {:?}", clean.report.messages);
+
+        let capped = super::read_photos_work_with("Capped", Vec::new(), Some(dir.display().to_string()), photo::MAX_PHOTOS, 1).unwrap();
+        assert_eq!(capped.ds.features.len(), 1);
+        assert!(
+            capped
+                .report
+                .messages
+                .iter()
+                .any(|m| m.loss == Some(LossCode::DroppedOverLimit) && m.text.contains("listing stopped at 1 photos")),
+            "expected DroppedOverLimit on folder cap, got {:?}",
+            capped.report.messages
+        );
+
+        let entries: Vec<std::io::Result<std::path::PathBuf>> =
+            vec![Ok(p1.clone()), Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"))];
+        let (found, unreadable, truncated) = super::collect_folder_photos(entries.into_iter(), 10).unwrap();
+        assert_eq!(found, vec![p1]);
+        assert_eq!(unreadable, 1);
+        assert!(!truncated);
+        let mut rep = rustgis_data::ReadReport::default();
+        super::append_folder_listing_notices(&mut rep, "/photos", unreadable, truncated, 10);
+        assert_eq!(rep.skipped, 1);
+        assert!(
+            rep.messages.iter().any(|m| m.loss == Some(LossCode::DroppedFeature) && m.text.contains("1 folder entry couldn't be read")),
+            "expected DroppedFeature for unreadable entry, got {:?}",
+            rep.messages
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

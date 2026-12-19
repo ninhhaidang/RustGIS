@@ -119,6 +119,24 @@ pub(crate) struct Cache {
     pub(crate) len: usize,
 }
 impl Cache {
+    /// Value equality for test snapshots comparing all `Step` fields.
+    #[cfg(test)]
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        if self.len != other.len {
+            return false;
+        }
+        if Arc::ptr_eq(&self.shards, &other.shards) {
+            return true;
+        }
+        if self.shards.len() != other.shards.len() {
+            return false;
+        }
+        self.shards.iter().zip(other.shards.iter()).all(|(a, b)| {
+            Arc::ptr_eq(a, b)
+                || (a.len() == b.len()
+                    && a.iter().zip(b.iter()).all(|((ka, ra), (kb, rb))| ka == kb && (Arc::ptr_eq(ra, rb) || ra.geometry == rb.geometry)))
+        })
+    }
     pub(crate) fn key(s: &Session, layer: u32, row: usize) -> Option<Key> {
         let l = s.map().layer(layer)?;
         Some((s.map().instance_id(), l.instance_id(), l.replacement_revision(), l.dataset.features.row(row)?.id()))
