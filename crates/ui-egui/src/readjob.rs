@@ -338,6 +338,7 @@ fn run_presented(
                 | "profile.alongLine"
                 | "profile.alongSelected"
                 | "analysis.route"
+                | "style.apply"
                 | "style.importQgis"
                 | "raster.georeference"
         )
@@ -588,6 +589,8 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "map.zoomFull") => tl_raw!("Full Extent"),
         (true, "layout.frameZoom") => tl_raw!("Zoom Frame"),
         (true, "select.byRadius") => tl_raw!("Select by Radius"),
+        (true, "style.apply") => tl_raw!("Apply Style"),
+        (true, "layer.pasteSymbology") => tl_raw!("Paste Symbology"),
         (true, "style.importQgis") => tl_raw!("Import QGIS Style"),
         (true, "project.importQgis") => tl_raw!("Import QGIS Project"),
         (true, "service.add") => tl_raw!("Add Service Layer"),

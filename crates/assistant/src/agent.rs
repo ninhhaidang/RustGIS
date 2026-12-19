@@ -1261,7 +1261,9 @@ impl Agent {
             && s.map().layers.iter().any(|l| l.raster.as_ref().is_some_and(|r| r.reads_in_place()));
         let background_read =
             cfg!(not(target_arch = "wasm32")) && matches!(command, Some("analysis.route" | "labels.convert" | "labels.report"));
-        if allow && call.name == "run_command" && (raster_read || background_read) {
+        let area_read = cfg!(not(target_arch = "wasm32"))
+            && command.is_some_and(|c| rustgis_engine::cmd::design::measures_ambiguous_areas(s, c, params));
+        if allow && call.name == "run_command" && (raster_read || background_read || area_read) {
             let mut completion = tools::CommandCompletion::capture(s);
             let ahead = tools::policy_call(&call)
                 .and_then(|c| c.ok_or_else(|| "missing point read call".to_string()))
@@ -2381,5 +2383,47 @@ mod tests {
         let step = a.finish_read(a.generation(), done, &mut s);
         assert!(matches!(step, Step::Send(_)), "{step:?}");
         assert!(s.map().layer_by_name("Cities Annotation").is_some(), "annotation layer landed");
+    }
+
+    /// On the desktop, Assistant `style.apply` reading `$area` on an uncached pole-reaching layer
+    /// pauses for the background read worker via `Step::Read` and lands the style cleanly (#4381).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn assistant_polar_style_apply_pauses_for_background_read() {
+        use rustgis_engine::data::{Dataset, Geometry, GeometryType};
+        use rustgis_engine::geom::Coord;
+        let mut s = Session::new(Project::default());
+        let ring = [(-180.0, 90.0), (180.0, 90.0), (-90.0, -90.0), (90.0, -80.0), (-180.0, 90.0)];
+        let mut ds = Dataset::new("Polar", GeometryType::Polygon, vec![]);
+        ds.push(Some(Geometry::Polygon(vec![vec![ring.iter().map(|&(x, y)| Coord::new(x, y)).collect()]])), vec![]);
+        let id = s.map_mut().add_dataset(ds);
+        s.run("style.new", &json!({"layer": id, "name": "by area"})).unwrap();
+        s.project.styles[0].labels.default.by.text = Some("$area".into());
+        let mut a = Agent::new(test_cfg(), &s);
+        assert!(matches!(a.ask("apply area style", &s), Step::Send(_)));
+        let response = json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "sa1",
+                        "type": "function",
+                        "function": {
+                            "name": "run_command",
+                            "arguments": json!({"command": "style.apply", "params": {"layer": id, "name": "by area"}}).to_string()
+                        }
+                    }]
+                }
+            }]
+        });
+        let reply = Ok(HttpResponse { status: 200, body: response.to_string().into_bytes(), headers: vec![] });
+        assert_eq!(a.receive(a.generation(), reply, &mut s), Step::Read, "must pause for background read worker");
+        assert_eq!(s.map().layer(id).unwrap().labels.default.by.text, None, "not yet landed");
+        let ahead = a.take_read().expect("pending read prepared");
+        let done = ahead.run(&rustgis_engine::analysis::control::Control::stoppable());
+        let step = a.finish_read(a.generation(), done, &mut s);
+        assert!(matches!(step, Step::Send(_)), "{step:?}");
+        assert_eq!(s.map().layer(id).unwrap().labels.default.by.text.as_deref(), Some("$area"));
     }
 }

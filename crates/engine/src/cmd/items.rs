@@ -139,13 +139,23 @@ pub fn commands() -> Vec<C> {
         .params(r#"{"path"?: "*.rgisstyle", "text"?: style file JSON, "data"?: base64 file}"#),
         C::new("style.import", "Import Styles", "Style › Styles", import_styles).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).params(r#"{"path"?: "*.rgislyr|*.rgismap|*.rgis", "text"?: JSON, "data"?: base64 file}"#),
         C::new("style.apply", "Apply Style", "Style › Styles", |s, p| {
+            let measured = super::design::install_measured_areas(s)?;
             let name = ps(p, "name").ok_or("name is required")?;
             let st = s.project.styles.iter().find(|t| t.name.eq_ignore_ascii_case(name)).cloned().ok_or_else(|| format!("no style '{name}'"))?;
             let id = s.layer_id(p)?;
-            let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
-            if st.geometry != l.geometry_type() {
-                return Err(format!("{name} is a {} style; {} is a {} layer", st.geometry.label(), l.name, l.geometry_type().label()));
+            {
+                let l = s.map().layer(id).ok_or("no such layer")?;
+                if st.geometry != l.geometry_type() {
+                    return Err(format!("{name} is a {} style; {} is a {} layer", st.geometry.label(), l.name, l.geometry_type().label()));
+                }
+                if measured.is_some()
+                    && super::design::has_area_display_with(l, &st.renderer, &st.labels, &l.symbol_by)
+                    && l.ambiguous_areas_measure().is_some()
+                {
+                    return Err(format!("{} changed while checking polygon areas; retry", l.name));
+                }
             }
+            let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
             l.renderer = st.renderer;
             // The style's fills are drawn, as with a new symbology (#1301).
             let no_fill_dropped = super::layer::end_no_fill_for_new_renderer(l);
@@ -160,6 +170,7 @@ pub fn commands() -> Vec<C> {
             Ok(Value::Null)
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_feature_layer)
+        .read_ahead("Apply Style", true, |s, p, _| Ok(super::design::areas_ahead(s, "style.apply", p).into()))
         .params(r#"{"layer"?, "name": style}"#),
         C::new("style.remove", "Delete Style", "Browser", |s, p| {
             let name = ps(p, "name").ok_or("name is required")?;

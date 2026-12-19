@@ -116,6 +116,145 @@ fn a_style_reading_area_says_ambiguous_areas_from_the_kept_counts() {
     }
 }
 
+/// On a layer whose ambiguous-area cache is cold (and not already ruled out by a cached non-polar
+/// extent), `style.apply` and `layer.pasteSymbology` prepare a background read-ahead with progress
+/// and Cancel, warm the cache on landing, and skip background work once cached or when a cached
+/// non-polar extent already rules out polar rings (#4381).
+#[test]
+fn polar_area_symbology_measures_off_window_thread_and_respects_cancel() {
+    let mut s = super::world();
+    let mut cold_ds = Dataset::new("ColdBox", GeometryType::Polygon, vec![]);
+    cold_ds.push(
+        Some(Geometry::Polygon(vec![vec![vec![Coord::new(0.0, 0.0), Coord::new(1.0, 0.0), Coord::new(1.0, 1.0), Coord::new(0.0, 0.0)]]])),
+        vec![],
+    );
+    let cold_id = s.map_mut().add_dataset(cold_ds);
+    s.run("style.new", &json!({"layer": cold_id, "name": "by area"})).unwrap();
+    s.project.styles[0].labels.default.by.text = Some("$area".into());
+
+    // A non-polar layer with a warm extent cache needs no background scan; one with a cold extent
+    // cache does not walk its rows on the UI thread and schedules the scan in the background.
+    let _ = s.map().layer_by_name("Countries").unwrap().extent();
+    assert!(!crate::cmd::design::measures_ambiguous_areas(&s, "style.apply", &json!({"layer": "Countries", "name": "by area"})));
+
+    assert!(
+        crate::cmd::design::measures_ambiguous_areas(&s, "style.apply", &json!({"layer": cold_id, "name": "by area"})),
+        "cold extent cache must defer scanning to the background worker"
+    );
+    let _ = s.map().layer(cold_id).unwrap().extent();
+    assert!(
+        !crate::cmd::design::measures_ambiguous_areas(&s, "style.apply", &json!({"layer": cold_id, "name": "by area"})),
+        "warm non-polar extent cache skips background scan"
+    );
+
+    let polar_id = s.map_mut().add_dataset(polar());
+    let apply_params = json!({"layer": polar_id, "name": "by area"});
+    assert!(crate::cmd::design::measures_ambiguous_areas(&s, "style.apply", &apply_params));
+
+    // Cancelling the background scan stops `ahead.run` and leaves the layer and cache untouched.
+    let ahead = crate::cmd::reads::read_ahead(&mut s, "style.apply", &apply_params).unwrap();
+    assert!(ahead.reads());
+    let stop = rustgis_analysis::control::Control::stoppable();
+    stop.cancel();
+    let err = ahead.run(&stop).err().expect("cancelled scan must return Err");
+    assert!(err.to_lowercase().contains("cancel"), "{err}");
+    assert!(crate::cmd::design::measures_ambiguous_areas(&s, "style.apply", &apply_params), "cancelled scan must not populate the cache");
+
+    // Running to completion populates the cache and emits the ambiguous-area notice.
+    let mark = s.notice_mark();
+    let ahead = crate::cmd::reads::read_ahead(&mut s, "style.apply", &apply_params).unwrap();
+    let done = ahead.run(&rustgis_analysis::control::Control::stoppable()).unwrap();
+    crate::cmd::reads::read_land(&mut s, done).unwrap();
+    let notes: Vec<String> = said(&s, mark).into_iter().filter(|t| t.contains("area is ambiguous")).collect();
+    assert_eq!(notes.len(), 1, "{:?}", said(&s, mark));
+    assert!(
+        !crate::cmd::design::measures_ambiguous_areas(&s, "style.apply", &apply_params),
+        "warm cache skips background scan on subsequent applies"
+    );
+
+    // `layer.pasteSymbology` also measures an uncached pole-reaching layer off the window thread.
+    let polar2 = s.map_mut().add_dataset(polar());
+    s.run("layer.copySymbology", &json!({"layer": polar_id})).unwrap();
+    let paste_params = json!({"layer": polar2});
+    assert!(crate::cmd::design::measures_ambiguous_areas(&s, "layer.pasteSymbology", &paste_params));
+    let mark = s.notice_mark();
+    let ahead = crate::cmd::reads::read_ahead(&mut s, "layer.pasteSymbology", &paste_params).unwrap();
+    assert!(ahead.reads());
+    let done = ahead.run(&rustgis_analysis::control::Control::stoppable()).unwrap();
+    crate::cmd::reads::read_land(&mut s, done).unwrap();
+    let notes: Vec<String> = said(&s, mark).into_iter().filter(|t| t.contains("area is ambiguous")).collect();
+    assert_eq!(notes.len(), 1, "{:?}", said(&s, mark));
+    assert!(!crate::cmd::design::measures_ambiguous_areas(&s, "layer.pasteSymbology", &paste_params));
+}
+
+/// While a background area scan is in flight, changing the active layer, layer selection,
+/// symbology clipboard, or layer geometry neither redirects the edit nor falls back to scanning on
+/// the window thread; parameterless (`null`) `layer.pasteSymbology` also runs via read-ahead (#4381).
+#[test]
+fn area_read_ahead_freezes_selectors_clipboard_and_rejects_stale_geometry() {
+    let mut s = super::world();
+    // 1. Selector freezing for `style.apply` (active layer changes mid-scan).
+    let polar_a = s.map_mut().add_dataset(polar());
+    let polar_b = s.map_mut().add_dataset(polar());
+    s.run("style.new", &json!({"layer": polar_a, "name": "by area"})).unwrap();
+    s.project.styles[0].labels.default.by.text = Some("$area".into());
+    s.active_layer = Some(polar_a);
+    let ahead = crate::cmd::reads::read_ahead(&mut s, "style.apply", &json!({"name": "by area"})).unwrap();
+    assert!(ahead.reads());
+    s.active_layer = Some(polar_b);
+    let done = ahead.run(&rustgis_analysis::control::Control::stoppable()).unwrap();
+    crate::cmd::reads::read_land(&mut s, done).unwrap();
+    assert_eq!(s.map().layer(polar_a).unwrap().labels.default.by.text.as_deref(), Some("$area"));
+    assert_eq!(s.map().layer(polar_b).unwrap().labels.default.by.text.as_deref(), None);
+
+    // 2. Stale geometry guard: editing geometry mid-scan refuses landing without mutating symbology.
+    let polar_stale = s.map_mut().add_dataset(polar());
+    let stale_params = json!({"layer": polar_stale, "name": "by area"});
+    let ahead = crate::cmd::reads::read_ahead(&mut s, "style.apply", &stale_params).unwrap();
+    let done = ahead.run(&rustgis_analysis::control::Control::stoppable()).unwrap();
+    s.map_mut().layer_mut(polar_stale).unwrap().geometry_rev += 1;
+    let err = crate::cmd::reads::read_land(&mut s, done).unwrap_err();
+    assert!(err.contains("changed while checking polygon areas"), "{err}");
+    assert_eq!(s.map().layer(polar_stale).unwrap().labels.default.by.text.as_deref(), None);
+
+    // 3. Parameterless (`Value::Null`) `layer.pasteSymbology` freezes selection and ask-time clipboard.
+    let polar_target = s.map_mut().add_dataset(polar());
+    let polar_other = s.map_mut().add_dataset(polar());
+    s.run("layer.copySymbology", &json!({"layer": polar_a})).unwrap();
+    s.set_layer_selection(vec![polar_target], Some(polar_target));
+    assert!(crate::cmd::design::measures_ambiguous_areas(&s, "layer.pasteSymbology", &serde_json::Value::Null));
+    let ahead = crate::cmd::reads::read_ahead(&mut s, "layer.pasteSymbology", &serde_json::Value::Null).unwrap();
+    assert!(ahead.reads());
+    // Change selection and overwrite clipboard with a non-area layer before landing.
+    s.set_layer_selection(vec![polar_other], Some(polar_other));
+    s.run("layer.copySymbology", &json!({"layer": polar_b})).unwrap();
+    let done = ahead.run(&rustgis_analysis::control::Control::stoppable()).unwrap();
+    crate::cmd::reads::read_land(&mut s, done).unwrap();
+    assert_eq!(
+        s.map().layer(polar_target).unwrap().labels.default.by.text.as_deref(),
+        Some("$area"),
+        "pending paste must apply the ask-time clipboard to the ask-time selection"
+    );
+    assert_eq!(s.map().layer(polar_other).unwrap().labels.default.by.text.as_deref(), None);
+
+    // 4. Multi-target paste landing guard checks the copied `look.symbol_by`, not the target's old `symbol_by`.
+    let polar_src = s.map_mut().add_dataset(polar());
+    s.map_mut().layer_mut(polar_src).unwrap().symbol_by.fill = Some("if($area > 0, '#ff0000', '#00ff00')".into());
+    s.run("layer.copySymbology", &json!({"layer": polar_src})).unwrap();
+    let polar_cold = s.map_mut().add_dataset(polar());
+    let polar_warm = s.map_mut().add_dataset(polar());
+    let _ = s.map().layer(polar_warm).unwrap().ambiguous_areas();
+    let ahead = crate::cmd::reads::read_ahead(&mut s, "layer.pasteSymbology", &json!({"layer": [polar_cold, polar_warm]})).unwrap();
+    assert!(ahead.reads());
+    let done = ahead.run(&rustgis_analysis::control::Control::stoppable()).unwrap();
+    // Invalidate `polar_warm`'s area cache mid-scan: landing must reject instead of scanning on the UI thread.
+    s.map_mut().layer_mut(polar_warm).unwrap().geometry_rev += 1;
+    let err = crate::cmd::reads::read_land(&mut s, done).unwrap_err();
+    assert!(err.contains("changed while checking polygon areas"), "{err}");
+    assert_eq!(s.map().layer(polar_cold).unwrap().symbol_by.fill, None);
+    assert_eq!(s.map().layer(polar_warm).unwrap().symbol_by.fill, None);
+}
+
 /// A service refresh moving a label class off a field the service no longer gives says so, with
 /// the same code; a refresh that moves none says nothing (#4382).
 #[test]

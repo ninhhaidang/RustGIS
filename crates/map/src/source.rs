@@ -96,16 +96,53 @@ impl AmbiguousAreas {
     /// [`AmbiguousAreas::from_features`] of features given in `crs`, read in longitude/latitude
     /// (a place that can't be given there is left out of its ring).
     pub fn from_features_in<'a>(features: impl IntoIterator<Item = rustgis_data::RowRef<'a>>, crs: rustgis_data::raster::Crs) -> Self {
-        if crs == rustgis_data::raster::Crs::LonLat {
-            return Self::from_features(features);
+        // Without progress checks the helper is infallible.
+        Self::count_features_in(features, crs, false).unwrap_or_default()
+    }
+
+    /// Like [`Self::from_features_in`], advancing progress and stopping on Cancel
+    /// (`rustgis_data::progress::step`) between features so a large pole-reaching layer can be
+    /// counted off the window thread (#4381).
+    pub fn try_from_features_in<'a>(
+        features: impl IntoIterator<Item = rustgis_data::RowRef<'a>>,
+        crs: rustgis_data::raster::Crs,
+    ) -> rustgis_data::Result<Self> {
+        Self::count_features_in(features, crs, true)
+    }
+
+    fn count_features_in<'a>(
+        features: impl IntoIterator<Item = rustgis_data::RowRef<'a>>,
+        crs: rustgis_data::raster::Crs,
+        track_progress: bool,
+    ) -> rustgis_data::Result<Self> {
+        let to = if crs == rustgis_data::raster::Crs::LonLat {
+            None
+        } else {
+            match crs.to(rustgis_data::raster::Crs::LonLat) {
+                Ok(to) => Some(to),
+                Err(_) => return Ok(Self::default()),
+            }
+        };
+        if track_progress {
+            rustgis_data::progress::check()?;
         }
-        let Ok(to) = crs.to(rustgis_data::raster::Crs::LonLat) else { return Self::default() };
         // One converted geometry at a time, not a copy of the layer.
         let mut counts = Self::default();
-        for g in features.into_iter().filter_map(rustgis_data::RowRef::geometry) {
-            counts.include(Self::from_geometries(std::iter::once(&to.geometry(g))));
+        for row in features {
+            if track_progress {
+                rustgis_data::progress::step(1)?;
+            }
+            let Some(g) = row.geometry() else { continue };
+            let rings = match &to {
+                Some(to) => to.geometry(g).ambiguous_area_rings(),
+                None => g.ambiguous_area_rings(),
+            };
+            if rings > 0 {
+                counts.rings = counts.rings.saturating_add(rings);
+                counts.features = counts.features.saturating_add(1);
+            }
         }
-        counts
+        Ok(counts)
     }
 
     fn from_geometries<'a>(geometries: impl Iterator<Item = &'a rustgis_data::Geometry>) -> Self {

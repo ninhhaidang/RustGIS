@@ -5315,6 +5315,14 @@ impl RustGisApp {
             {
                 return readjob::run(self, command, params);
             }
+            // Applying or pasting a symbology that reads `$area` on a layer whose counts aren't
+            // cached yet scans off the window thread, with Cancel (#4381).
+            if let Some(command) = rustgis_engine::cmd::design::AREA_COMMANDS.into_iter().find(|c| *c == id)
+                && rustgis_engine::cmd::design::measures_ambiguous_areas(&self.session, command, &params)
+            {
+                let params = if params.is_null() { json!({}) } else { params };
+                return readjob::run(self, command, params);
+            }
             // Selecting by radius measures every drawn feature: on a thread of its own (#3241).
             if id == "select.byRadius" {
                 return readjob::run(self, "select.byRadius", params);

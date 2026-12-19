@@ -90,21 +90,129 @@ pub struct EditCounts {
 
 /// Whether a retained display expression reads area; stale field references do not count.
 pub(crate) fn has_area_display(l: &rustgis_map::Layer) -> bool {
+    has_area_display_with(l, &l.renderer, &l.labels, &l.symbol_by)
+}
+
+/// Like [`has_area_display`], evaluating candidate symbology (`renderer`, `labels`, `symbol_by`)
+/// against `l`'s fields, definition query and display filters before applying or pasting it (#4381).
+pub(crate) fn has_area_display_with(
+    l: &rustgis_map::Layer,
+    renderer: &rustgis_map::symbology::Renderer,
+    labels: &rustgis_map::Labeling,
+    by: &rustgis_map::symbol_by::SymbolBy,
+) -> bool {
     let uses_area =
         |text: &str| rustgis_data::query::parse_fields(text, &l.dataset).is_ok_and(|expr| rustgis_data::query::uses_area(&expr));
-    let by = &l.symbol_by;
     l.definition_query
         .as_deref()
         .into_iter()
         .chain(l.display_filters.iter().map(|filter| filter.where_.as_str()))
-        .chain(l.renderer.expression())
+        .chain(renderer.expression())
         .chain([&by.size, &by.fill, &by.stroke, &by.stroke_width, &by.angle].into_iter().filter_map(|text| text.as_deref()))
-        .chain(std::iter::once(&l.labels.default).chain(l.labels.classes.iter()).flat_map(|class| {
+        .chain(std::iter::once(&labels.default).chain(labels.classes.iter()).flat_map(|class| {
             [&class.where_, &class.by.text, &class.by.size, &class.by.color, &class.by.angle, &class.priority]
                 .into_iter()
                 .filter_map(|text| text.as_deref())
         }))
         .any(uses_area)
+}
+
+/// Commands that may need a background ambiguous-area scan on pole-reaching layers before running (#4381).
+pub const AREA_COMMANDS: [&str; 2] = ["style.apply", "layer.pasteSymbology"];
+
+const AREA_KEY: &str = "ambiguous areas";
+
+struct AreaNeeded {
+    map: u64,
+    layer: u32,
+    measure: rustgis_map::AreasMeasure,
+}
+
+struct AreaDone {
+    needed: AreaNeeded,
+    areas: rustgis_data::Result<rustgis_map::source::AmbiguousAreas>,
+}
+
+struct AreaPrepared {
+    done: Vec<AreaDone>,
+    clipboard: Option<super::symbology_copy::SymbologyClip>,
+}
+
+/// Ask-time state preserved by [`areas_ahead`] and installed by [`install_measured_areas`].
+pub(crate) struct MeasuredAreas {
+    pub(crate) clipboard: Option<super::symbology_copy::SymbologyClip>,
+}
+
+fn areas_needed(s: &Session, command: &str, p: &Json) -> Vec<AreaNeeded> {
+    let map = s.map().instance_id();
+    let layers: Vec<&rustgis_map::Layer> = match command {
+        "style.apply" => {
+            let Some(name) = super::ps(p, "name") else { return Vec::new() };
+            let Some(st) = s.project.styles.iter().find(|t| t.name.eq_ignore_ascii_case(name)) else { return Vec::new() };
+            let Ok(id) = s.layer_id(p) else { return Vec::new() };
+            let Some(l) = s.map().layer(id) else { return Vec::new() };
+            if st.geometry != l.geometry_type() || !has_area_display_with(l, &st.renderer, &st.labels, &l.symbol_by) {
+                return Vec::new();
+            }
+            vec![l]
+        }
+        "layer.pasteSymbology" => super::symbology_copy::area_candidates(s, p),
+        _ => return Vec::new(),
+    };
+    layers.into_iter().filter_map(|l| Some(AreaNeeded { map, layer: l.id, measure: l.ambiguous_areas_measure()? })).collect()
+}
+
+/// Whether `command` (`style.apply` or `layer.pasteSymbology`) with `p` needs an uncached
+/// ambiguous-area scan on at least one target layer (#4381).
+pub fn measures_ambiguous_areas(s: &Session, command: &str, p: &Json) -> bool {
+    AREA_COMMANDS.contains(&command) && !areas_needed(s, command, p).is_empty()
+}
+
+/// Prepares the background ambiguous-area scan for `style.apply` or `layer.pasteSymbology`, or
+/// `None` when every target layer can answer without scanning (#4381).
+pub(crate) fn areas_ahead(s: &Session, command: &str, p: &Json) -> Option<super::reads::ReadWork> {
+    let needed = areas_needed(s, command, p);
+    if needed.is_empty() {
+        return None;
+    }
+    let clipboard = (command == "layer.pasteSymbology").then(|| s.symbology_clipboard.clone()).flatten();
+    Some(super::reads::ahead("Checking polygon areas", AREA_KEY.into(), move || {
+        let total: usize = needed.iter().map(|n| n.measure.len()).sum();
+        rustgis_data::progress::begin(total);
+        let mut done = Vec::with_capacity(needed.len());
+        for needed in needed {
+            let areas = rustgis_data::progress::check().and_then(|()| needed.measure.run());
+            let cancelled = matches!(areas, Err(rustgis_data::DataError::Cancelled));
+            done.push(AreaDone { needed, areas });
+            if cancelled {
+                break;
+            }
+        }
+        AreaPrepared { done, clipboard }
+    }))
+}
+
+/// Installs ambiguous-area counts measured off the window thread before `style.apply` or
+/// `layer.pasteSymbology` mutates the map. Returns `Ok(None)` when the command ran synchronously
+/// without a background scan, `Ok(Some(_))` when every measured layer installed cleanly, or `Err`
+/// without mutating layer symbology if the scan was cancelled, failed, or a layer's geometry
+/// changed while the scan was running (#4381).
+pub(crate) fn install_measured_areas(s: &mut Session) -> Result<Option<MeasuredAreas>, String> {
+    let Some(AreaPrepared { done, clipboard }) = super::reads::take::<AreaPrepared>(s, AREA_KEY) else { return Ok(None) };
+    for d in &done {
+        if let Err(err) = &d.areas {
+            return Err(err.to_string());
+        }
+    }
+    for AreaDone { needed: AreaNeeded { map, layer, measure }, areas } in done {
+        let areas = areas.map_err(|e| e.to_string())?;
+        if let Some(l) = s.project.maps.iter().find(|m| m.instance_id() == map).and_then(|m| m.layer(layer))
+            && !l.keep_ambiguous_areas(&measure, areas)
+        {
+            return Err(format!("{} changed while checking polygon areas; retry", l.name));
+        }
+    }
+    Ok(Some(MeasuredAreas { clipboard }))
 }
 
 /// Explain unavailable areas in retained display expressions without discarding their text.

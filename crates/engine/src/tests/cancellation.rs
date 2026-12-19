@@ -553,6 +553,35 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         zoom.run("layout.new", &json!({"width": 50, "height": 50, "template": "map"})).unwrap();
         read(&zoom, "layout.frameZoom", &json!({"to": "layer", "layer": id}));
     }
+    // Applying or pasting a symbology that reads `$area` on a pole-reaching layer whose counts
+    // aren't cached yet scans its rings off the window thread with progress and Cancel (#4381).
+    {
+        let mut polar = Session::new(s.project.clone());
+        let ring = [(-180.0, 90.0), (180.0, 90.0), (-90.0, -90.0), (90.0, -80.0), (-180.0, 90.0)];
+        let mut ds = rustgis_data::Dataset::new("Polar", rustgis_data::GeometryType::Polygon, vec![]);
+        ds.push(
+            Some(rustgis_data::Geometry::Polygon(vec![vec![ring.iter().map(|&(x, y)| rustgis_geom::Coord::new(x, y)).collect()]])),
+            vec![],
+        );
+        let polar_id = polar.map_mut().add_dataset(ds);
+        polar.run("style.new", &json!({"layer": "Countries", "name": "by area"})).unwrap();
+        polar.project.styles[0].labels.default.by.text = Some("$area".into());
+        read(&polar, "style.apply", &json!({"layer": polar_id, "name": "by area"}));
+        let mut src = rustgis_data::Dataset::new("AreaSource", rustgis_data::GeometryType::Polygon, vec![]);
+        src.push(
+            Some(rustgis_data::Geometry::Polygon(vec![vec![vec![
+                rustgis_geom::Coord::new(0.0, 0.0),
+                rustgis_geom::Coord::new(1.0, 0.0),
+                rustgis_geom::Coord::new(1.0, 1.0),
+                rustgis_geom::Coord::new(0.0, 0.0),
+            ]]])),
+            vec![],
+        );
+        let src_id = polar.map_mut().add_dataset(src);
+        polar.map_mut().layer_mut(src_id).unwrap().labels.default.by.text = Some("$area".into());
+        polar.run("layer.copySymbology", &json!({"layer": src_id})).unwrap();
+        read(&polar, "layer.pasteSymbology", &json!({"layer": polar_id}));
+    }
     read(&s, "info.chart", &json!({"layer": "Cities", "form": "scatter", "x": "pop_max", "y": "pop_max", "scope": "view"}));
     // Scoped to the view, so it marks its rows (with progress) before it tallies them.
     read(&s, "info.chart", &json!({"layer": "Cities", "group": "adm0name", "statistic": "sum", "field": "pop_max", "scope": "view"}));
@@ -965,6 +994,7 @@ fn session(fixture: &Session) -> Session {
         }
     }
     s.active_layout = fixture.active_layout;
+    s.symbology_clipboard = fixture.symbology_clipboard.clone();
     s.set_packages_folder(fixture.packages_folder.clone());
     s.active_layer = fixture.active_layer;
     for name in ["Cities before", "Cities", "Cities redo"] {

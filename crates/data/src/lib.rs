@@ -1763,6 +1763,12 @@ impl Dataset {
         self.features.rows().filter_map(RowRef::geometry).fold(Extent::EMPTY, |e, g| e.union(&g.extent()))
     }
 
+    /// The box in longitude/latitude already kept for this dataset's current geometry and system,
+    /// without scanning its rows.
+    pub fn kept_lonlat_extent(&self) -> Option<Extent> {
+        self.features.kept_lonlat_extent(self.coord_crs())
+    }
+
     /// The box around its features' geometry in longitude/latitude: [`Dataset::extent`] through
     /// [`Dataset::extent_to_lonlat`].
     ///

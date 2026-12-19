@@ -174,6 +174,33 @@ fn labels_convert_pauses_for_the_read_worker() {
     drop(grant);
 }
 
+/// `style.apply` reading `$area` on an uncached pole-reaching layer asked over the MCP relay pauses
+/// for the desktop read worker rather than scanning inline on the UI thread (#4381).
+#[test]
+fn polar_style_apply_pauses_for_the_read_worker() {
+    use rustgis_engine::data::{Dataset, Geometry, GeometryType};
+    use rustgis_engine::geom::Coord;
+    let mut s = Session::new(Project::default());
+    let ring = [(-180.0, 90.0), (180.0, 90.0), (-90.0, -90.0), (90.0, -80.0), (-180.0, 90.0)];
+    let mut ds = Dataset::new("Polar", GeometryType::Polygon, vec![]);
+    ds.push(Some(Geometry::Polygon(vec![vec![ring.iter().map(|&(x, y)| Coord::new(x, y)).collect()]])), vec![]);
+    let id = s.map_mut().add_dataset(ds);
+    s.run("style.new", &json!({"layer": id, "name": "by area"})).unwrap();
+    s.project.styles[0].labels.default.by.text = Some("$area".into());
+    let relay = Relay::start(0).unwrap();
+    let grant = relay.grant(true).unwrap();
+    let (_, rx) = queue(&relay, &grant, command(1, "style.apply", json!({"layer": id, "name": "by area"})));
+    assert_eq!(relay.poll(&mut s), 0, "must not scan polygon areas inline");
+    assert!(rx.try_recv().is_err(), "no reply before the worker completes");
+    let done = worker(relay.take_archive_read().unwrap());
+    finish(&relay, &mut s, done);
+    let answer = reply(&rx);
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+    assert_eq!(s.map().layer(id).unwrap().labels.default.by.text.as_deref(), Some("$area"));
+    relay.stop();
+    drop(grant);
+}
+
 fn finish(relay: &Relay, session: &mut Session, done: Result<reads::Read, String>) {
     relay.begin_archive_landing(session);
     let result = done.and_then(|read| reads::read_land(session, read));
