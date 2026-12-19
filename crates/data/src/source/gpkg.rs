@@ -2195,7 +2195,9 @@ fn insert<'a>(
         match st.execute(params_from_iter(row)) {
             Ok(_) => {}
             // The id is taken: the table's only key.
-            Err(rusqlite::Error::SqliteFailure(e, _)) if keep_ids && e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY => {
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if keep_ids && e.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY =>
+            {
                 return Ok(Some(Redo::Renumber));
             }
             Err(e) => return Err(err(e)),
