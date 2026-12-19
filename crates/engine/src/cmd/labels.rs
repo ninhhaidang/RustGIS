@@ -222,6 +222,7 @@ fn place(map: rustgis_map::Map, view_size: (f64, f64), l: &Layer, limit: usize) 
 type DrawnRows = Option<(std::sync::Weak<rustgis_data::Table>, u64)>;
 
 /// A layer group's state that affects whether and how its vector children draw as obstacles.
+#[derive(Clone)]
 struct DrawnGroup {
     /// The group's stable map-local identity, so replacement or reordering is not mistaken for it.
     id: u32,
@@ -258,6 +259,7 @@ impl DrawnGroup {
 
 /// What a label placement is made for: the map and the view it was prepared for. The conversion is
 /// applied only while they are the same, as drawing them again here would hold the window.
+#[derive(Clone)]
 struct Stamp {
     opened: u64,
     map: u64,
@@ -278,7 +280,7 @@ struct Stamp {
 
 /// The style and display settings of a vector layer that affect label placement or obstacle
 /// footprints in the drawn frame.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct DrawnStyle {
     renderer: Renderer,
     symbol_by: rustgis_map::symbol_by::SymbolBy,
@@ -335,6 +337,7 @@ impl DrawnStyle {
 
 /// The raster a vector layer's value mask resolved and the parts of it that the mask renderer
 /// reads while making obstacle footprints.
+#[derive(Clone)]
 struct DrawnRasterMask {
     /// The resolved layer's map-local identity distinguishes same-named raster layers.
     id: u32,
@@ -368,14 +371,19 @@ impl DrawnRasterMask {
         })
     }
 
-    fn same(&self, other: &DrawnRasterMask) -> bool {
+    fn same(&self, other: &DrawnRasterMask, map: u64, s: &Session) -> bool {
         let data = match (&self.data, &other.data) {
             (Some(a), Some(b)) => std::sync::Weak::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
         };
-        (self.id, self.instance, self.replacement, self.resampling, &self.mask)
-            == (other.id, other.instance, other.replacement, other.resampling, &other.mask)
+        let same_instance = self.id == other.id && self.instance == other.instance;
+        #[cfg(not(target_arch = "wasm32"))]
+        let same_instance = same_instance || super::gp::replayed_layer_matches(s, map, self.id, self.instance, other.id, other.instance);
+        #[cfg(target_arch = "wasm32")]
+        let _ = (map, s);
+        same_instance
+            && (self.replacement, self.resampling, &self.mask) == (other.replacement, other.resampling, &other.mask)
             && self.rotation.to_bits() == other.rotation.to_bits()
             && data
     }
@@ -383,6 +391,7 @@ impl DrawnRasterMask {
 
 /// A vector layer of the map, as it was when the placement was prepared: one the frame draws, or a
 /// hidden one, which can still guide labels along its lines (by its name).
+#[derive(Clone)]
 struct Drawn {
     id: u32,
     instance: u64,
@@ -466,7 +475,7 @@ impl Stamp {
         }
     }
 
-    fn same(&self, now: &Stamp) -> bool {
+    fn same(&self, now: &Stamp, s: &Session) -> bool {
         let rows = |a: &DrawnRows, b: &DrawnRows| match (a, b) {
             (Some((a, rev)), Some((b, at))) => a.ptr_eq(b) && rev == at,
             (None, None) => true,
@@ -481,9 +490,17 @@ impl Stamp {
             }
         };
         let raster_mask = |a: &Option<DrawnRasterMask>, b: &Option<DrawnRasterMask>| match (a, b) {
-            (Some(a), Some(b)) => a.same(b),
+            (Some(a), Some(b)) => a.same(b, self.map, s),
             (None, None) => true,
             _ => false,
+        };
+        let same_layer = |a: &Drawn, b: &Drawn| {
+            let same_instance = a.id == b.id && a.instance == b.instance;
+            #[cfg(not(target_arch = "wasm32"))]
+            let same_instance = same_instance || super::gp::replayed_layer_matches(s, self.map, a.id, a.instance, b.id, b.instance);
+            #[cfg(target_arch = "wasm32")]
+            let _ = s;
+            same_instance
         };
         self.opened == now.opened
             && self.map == now.map
@@ -497,7 +514,8 @@ impl Stamp {
             && self.groups.iter().zip(&now.groups).all(|(a, b)| a.same(b))
             && self.layers.len() == now.layers.len()
             && self.layers.iter().zip(&now.layers).all(|(a, b)| {
-                (a.id, a.instance, a.visible, a.scales) == (b.id, b.instance, b.visible, b.scales)
+                same_layer(a, b)
+                    && (a.visible, a.scales) == (b.visible, b.scales)
                     && (&a.name, a.reference_scale, &a.time) == (&b.name, b.reference_scale, &b.time)
                     && a.transparency.to_bits() == b.transparency.to_bits()
                     && a.style == b.style
@@ -537,6 +555,7 @@ impl Given {
 /// The annotation `labels.convert` makes, built (the features, their classes, the counts of what
 /// is said of them) without touching the session, so a thread of its own can build it: landing
 /// only adds the layer and says what there is to say.
+#[derive(Clone)]
 struct Built {
     ds: Dataset,
     labels: Labeling,
@@ -568,6 +587,7 @@ struct Built {
 /// of a layer read in place (all of its source's) and from where the map places the labels, for
 /// the command to take as it lands when the map and the view are still the ones it was prepared
 /// for.
+#[derive(Clone)]
 struct ConvertAhead {
     stamp: Stamp,
     /// The name asked for, as the annotation is named by it.
@@ -576,6 +596,10 @@ struct ConvertAhead {
     /// The systems its thread converted through by an approximate transformation, said where it
     /// lands as for a conversion made there.
     approximated: Vec<(String, String)>,
+    /// Annotation layer id and instance recorded when run on a script/model copy so replay binds
+    /// downstream commands to the live annotation layer (#4956).
+    #[cfg(not(target_arch = "wasm32"))]
+    created_layer: Option<(u32, u64)>,
 }
 
 /// The key the preparation of the conversion of `l` is taken by.
@@ -607,7 +631,14 @@ fn prepare_placing(
     // lands (or if the layer or view changed by then): nothing to read or place for it.
     let Some(map) = map else {
         let why = refused.unwrap_or("the view is tilted");
-        return ConvertAhead { stamp, asked: given.name, built: Err(why.into()), approximated: Vec::new() };
+        return ConvertAhead {
+            stamp,
+            asked: given.name,
+            built: Err(why.into()),
+            approximated: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            created_layer: None,
+        };
     };
     // What this thread converted before isn't this preparation's.
     let _ = rustgis_data::raster::crs::take_converted();
@@ -626,7 +657,14 @@ fn prepare_placing(
         build(&l, &given, placed, unread)
     });
     let approximated = rustgis_data::raster::crs::take_approximated();
-    ConvertAhead { stamp, asked: given.name, built, approximated }
+    ConvertAhead {
+        stamp,
+        asked: given.name,
+        built,
+        approximated,
+        #[cfg(not(target_arch = "wasm32"))]
+        created_layer: None,
+    }
 }
 
 fn prepare_convert(s: &mut Session, p: &Value, ctx: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
@@ -687,6 +725,7 @@ pub fn commands() -> Vec<C> {
         .view()
         .params(r#"{"search"?: text in the family name} → {"fonts": [the installed font families, by name], "indexing"?: true (still being indexed: none listed yet)}"#),
         C::new("labels.convert", "Convert To Annotation", "Labeling › Map Labeling", convert).roles(&[]).effects(crate::policy::Effects::NONE)
+            .on_a_copy(crate::OnACopy::UnlessItTouchesFiles)
             .read_ahead("Convert To Annotation", true, prepare_convert)
             .inputs(super::Inputs::single_layer)
         .when(need_feature_layer)
@@ -2005,7 +2044,13 @@ fn placed_sites(
 fn convert(s: &mut Session, p: &Value) -> CmdResult {
     let id = s.layer_id(p)?;
     let scale = s.map().scale();
-    let ahead = super::reads::take::<ConvertAhead>(s, &convert_key(s.map().layer(id).ok_or("no such layer")?));
+    let ahead = match super::reads::take::<ConvertAhead>(s, &convert_key(s.map().layer(id).ok_or("no such layer")?)) {
+        Some(a) => Some(a),
+        #[cfg(not(target_arch = "wasm32"))]
+        None => super::gp::take_read::<ConvertAhead>(s, "labels.convert", p)?,
+        #[cfg(target_arch = "wasm32")]
+        None => None,
+    };
     // Refused before a layer read in place is read whole for nothing.
     if !has_label_text(s.map().layer(id).ok_or("no such layer")?, scale) {
         return Err("the layer has no label field".into());
@@ -2014,14 +2059,24 @@ fn convert(s: &mut Session, p: &Value) -> CmdResult {
         return Err("the view is tilted; look straight down to convert labels, as they're placed as the map shows them".into());
     }
     let given = Given::of(s, p);
-    let built = match ahead {
+    #[cfg(not(target_arch = "wasm32"))]
+    let recording = matches!(s.tools_ahead, Some(super::gp::Ahead::Recording(_)));
+    #[cfg(not(target_arch = "wasm32"))]
+    let stamp = recording.then(|| Stamp::of(s, id));
+    #[cfg(not(target_arch = "wasm32"))]
+    let map_instance = s.map().instance_id();
+    let (built, worker_created, approximated): (Result<Built, String>, Option<(u32, u64)>, Vec<(String, String)>) = match ahead {
         Some(made) => {
-            if !made.stamp.same(&Stamp::of(s, id)) || made.asked != given.name {
+            if !made.stamp.same(&Stamp::of(s, id), s) || made.asked != given.name {
                 let name = &s.map().layer(id).ok_or("no such layer")?.name;
                 return Err(format!("{name}: the map or its view changed while the labels were placed: convert again"));
             }
-            s.crs_converted_elsewhere.extend(made.approximated);
-            made.built?
+            s.crs_converted_elsewhere.extend(made.approximated.iter().cloned());
+            #[cfg(not(target_arch = "wasm32"))]
+            let created = made.created_layer;
+            #[cfg(target_arch = "wasm32")]
+            let created = None;
+            (made.built, created, made.approximated)
         }
         None => {
             // Its features, all of them: a copy of a layer read in place holds those of its whole source.
@@ -2032,11 +2087,68 @@ fn convert(s: &mut Session, p: &Value) -> CmdResult {
             } else {
                 (live.clone(), None)
             };
-            let placed = place(s.map().detached(), given.view_size, &l, given.limit)?;
-            build(&l, &given, placed, unread)?
+            #[cfg(not(target_arch = "wasm32"))]
+            let before_approx = if recording {
+                let _ = rustgis_data::raster::crs::take_converted();
+                true
+            } else {
+                false
+            };
+            let built = place(s.map().detached(), given.view_size, &l, given.limit).and_then(|placed| build(&l, &given, placed, unread));
+            #[cfg(not(target_arch = "wasm32"))]
+            let approx = if before_approx {
+                let a = rustgis_data::raster::crs::take_approximated();
+                s.crs_converted_elsewhere.extend(a.iter().cloned());
+                a
+            } else {
+                Vec::new()
+            };
+            #[cfg(target_arch = "wasm32")]
+            let approx = Vec::new();
+            (built, None, approx)
         }
     };
-    land(s, id, built)
+    #[cfg(target_arch = "wasm32")]
+    let _ = (worker_created, approximated);
+    let built = match built {
+        Ok(built) => built,
+        Err(err) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(stamp) = stamp {
+                super::gp::record_read(
+                    s,
+                    "labels.convert",
+                    p,
+                    ConvertAhead { stamp, asked: given.name, built: Err(err.clone()), approximated, created_layer: None },
+                );
+            }
+            return Err(err);
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let recorded_built = recording.then(|| built.clone());
+    let (out, _new_id) = land(s, id, built)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let new_id = _new_id;
+        if let (Some((worker_id, worker_instance)), Some(live_instance)) =
+            (worker_created, s.map().layer(new_id).map(rustgis_map::Layer::instance_id))
+        {
+            super::gp::bind_replayed_layer(s, map_instance, worker_id, worker_instance, new_id, live_instance);
+        }
+        if let (Some(stamp), Some(built)) = (stamp, recorded_built) {
+            let created_layer = s.map().layer(new_id).map(|l| (new_id, l.instance_id()));
+            let created = created_layer.map(|(lid, inst)| (map_instance, lid, inst)).into_iter().collect();
+            super::gp::record_read_with_layers(
+                s,
+                "labels.convert",
+                p,
+                ConvertAhead { stamp, asked: given.name, built: Ok(built), approximated, created_layer },
+                created,
+            );
+        }
+    }
+    Ok(out)
 }
 
 /// [`Layer::visible_rows`] of `l` (a layer in memory, or a copy holding its whole source), its
@@ -2383,7 +2495,7 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
 
 /// Adds the annotation `built` to the map, turns the labelled layer `id`'s own labels off, and says
 /// what there is to say: the one undoable step, made on the app's thread.
-fn land(s: &mut Session, id: u32, built: Built) -> CmdResult {
+fn land(s: &mut Session, id: u32, built: Built) -> Result<(Value, u32), String> {
     let Built {
         ds,
         labels,
@@ -2535,7 +2647,7 @@ fn land(s: &mut Session, id: u32, built: Built) -> CmdResult {
     if let Some(unread) = &unread {
         unread.say(s);
     }
-    Ok(json!({"layer": new_id, "annotations": n}))
+    Ok((json!({"layer": new_id, "annotations": n}), new_id))
 }
 
 #[cfg(test)]

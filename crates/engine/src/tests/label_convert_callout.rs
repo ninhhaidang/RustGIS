@@ -722,3 +722,21 @@ fn a_layer_whose_fields_have_not_come_yet_says_nothing_when_turned_on() {
     assert!(s.map().layer_by_name("Pending").unwrap().labels.enabled);
     assert_eq!(lines_said(&s, mark), 0, "the fields may still read: the source says it once they are known");
 }
+
+/// `labels.convert` inside a script prepares and places labels on a copy off the window thread
+/// (`OnACopy::UnlessItTouchesFiles`) and replays the recorded annotation layer cleanly (#4956).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn labels_convert_in_script_prepares_on_a_copy_and_replays() {
+    let mut s = crowded();
+    let params = json!({"script": "labels.convert {\"layer\": \"Cities\"}\nlayer.visibility {\"layer\": \"Cities Annotation\", \"visible\": false}"});
+    let ahead = crate::cmd::reads::read_ahead(&mut s, "script.run", &params).unwrap();
+    assert!(ahead.reads(), "script starting with labels.convert must prepare on a copy");
+    let control = rustgis_analysis::control::Control::stoppable();
+    let done = ahead.run(&control).unwrap();
+    let out = crate::cmd::reads::read_land(&mut s, done).unwrap();
+    assert_eq!(out["ran"].as_array().map(Vec::len), Some(2), "{out}");
+    let ann = s.map().layer_by_name("Cities Annotation").expect("annotation layer created");
+    assert!(!ann.visible, "second script step bound to the replayed annotation layer");
+    assert!(!ann.dataset.features.is_empty());
+}

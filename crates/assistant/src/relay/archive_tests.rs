@@ -121,6 +121,33 @@ fn a_layer_chart_pauses_for_the_read_worker() {
     drop(grant);
 }
 
+/// `labels.convert` asked over the MCP relay pauses for the desktop read worker rather than placing
+/// labels inline on the UI thread (#4956).
+#[test]
+fn labels_convert_pauses_for_the_read_worker() {
+    use rustgis_engine::data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Cell};
+    use rustgis_engine::geom::Coord;
+    let mut s = Session::new(Project::default());
+    let mut ds = Dataset::new("Cities", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+    ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![Cell::Text("Ouro".into())]);
+    s.map_mut().add_dataset(ds);
+    s.run("labels.field", &json!({"layer": "Cities", "field": "name"})).unwrap();
+    let relay = Relay::start(0).unwrap();
+    let grant = relay.grant(true).unwrap();
+    let (_, rx) = queue(&relay, &grant, command(1, "labels.convert", json!({"layer": "Cities"})));
+    assert_eq!(relay.poll(&mut s), 0, "must not place labels inline");
+    assert!(rx.try_recv().is_err(), "no reply before the worker completes");
+    let done = worker(relay.take_archive_read().unwrap());
+    finish(&relay, &mut s, done);
+    let answer = reply(&rx);
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("\"annotations\""), "{text}");
+    assert!(s.map().layer_by_name("Cities Annotation").is_some());
+    relay.stop();
+    drop(grant);
+}
+
 fn finish(relay: &Relay, session: &mut Session, done: Result<reads::Read, String>) {
     relay.begin_archive_landing(session);
     let result = done.and_then(|read| reads::read_land(session, read));

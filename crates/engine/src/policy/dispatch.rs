@@ -161,6 +161,7 @@ impl Session {
                 | "raster.imageGrid"
                 | "layer.sizeBy"
                 | "analysis.route"
+                | "labels.convert"
         ) {
             return Err(
                 "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, size-by-field or routing commands can prepare a scoped read".into()
@@ -197,7 +198,7 @@ impl Session {
         let original_params = params;
         // A zoom without params (the ribbon's Full Extent and Zoom To Layer give none) reads as `{}`;
         // other reads still need an object.
-        let zoom = crate::cmd::shown::COMMANDS.contains(&command);
+        let zoom = crate::cmd::shown::COMMANDS.contains(&command) || command == "labels.convert";
         let mut params = if zoom && params.is_null() {
             Default::default()
         } else {

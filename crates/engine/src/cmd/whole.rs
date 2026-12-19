@@ -26,6 +26,7 @@ enum Rows {
 
 /// The rows of a layer's source that a whole read couldn't read and left out, and the values in
 /// its date fields that weren't dates.
+#[derive(Clone)]
 pub(crate) struct Unread {
     layer: String,
     rows: usize,
