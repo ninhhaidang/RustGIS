@@ -7904,21 +7904,14 @@ fn charge_retained_with<'a>(layers: impl IntoIterator<Item = &'a Dataset>, extra
     Ok(())
 }
 
-/// What a layer read whole keeps, for [`charge_retained`].
+/// What a layer read whole keeps, for [`charge_retained`]: each value as it is kept, so a number
+/// kept typed counts its 8 bytes.
 fn retained_cost(ds: &Dataset) -> usize {
     let fields = ds.fields.iter().fold(0usize, |sum, f| sum.saturating_add(std::mem::size_of::<Field>()).saturating_add(f.name.capacity()));
     ds.features.rows().fold(fields.saturating_mul(2), |sum, f| {
         let coords = f.geometry().map_or(0, |g| g.coord_count().saturating_mul(std::mem::size_of::<crate::Coord>()));
-        let width = f.values().len();
-        let row = (0..width).filter_map(|i| f.stored_value(i)).fold(
-            std::mem::size_of::<crate::Feature>().saturating_add(coords).saturating_add(width.saturating_mul(std::mem::size_of::<Value>())),
-            |row, value| {
-                row.saturating_add(match value {
-                    Value::Text(s) => s.capacity(),
-                    _ => 0,
-                })
-            },
-        );
+        let row = (0..f.values().len())
+            .fold(std::mem::size_of::<crate::Feature>().saturating_add(coords), |row, i| row.saturating_add(f.kept_bytes(i)));
         sum.saturating_add(row.saturating_mul(2))
     })
 }
@@ -8071,7 +8064,7 @@ fn read_dbf(
     ds.features = builder.finish();
     report.messages.extend(deleted_records_note(name, left_out, false));
     dbf_notices(&ds, &mut report, &counts);
-    integral_numeric_to_integer(&mut ds, &decimals);
+    integral_numeric_to_integer(&mut ds, &decimals, Some(*budget));
     match report.skipped {
         0 => {}
         1 => report.messages.push(crate::loss::Note::loss(
@@ -8525,7 +8518,7 @@ pub(crate) fn read_shapefile_parts_with_encoding(
     if ds.geometry_type == GeometryType::None {
         ds.geometry_type = if not_numbers > 0 && source_kind != GeometryType::None { source_kind } else { header_kind };
     }
-    integral_numeric_to_integer(&mut ds, &decimals);
+    integral_numeric_to_integer(&mut ds, &decimals, None);
     // Held in its own system when it has one RustGIS converts; only coordinates read as
     // longitude/latitude are checked for being so.
     if let Some(c) = ds.crs.filter(|_| to_lonlat.is_some()) {
@@ -8604,8 +8597,9 @@ pub(crate) fn shapefile_crs(prj: Option<&str>, report: &mut ReadReport) -> Resul
 
 /// A dBASE Numeric column with no decimals declared whose values are all whole numbers
 /// within ±9.0e15 is read as Integer. A column with decimals declared (decimals > 0)
-/// remains Double.
-fn integral_numeric_to_integer(ds: &mut Dataset, decimals: &[u8]) {
+/// remains Double. The values changed are typed again within `scratch` bytes (if given): what the
+/// read has left.
+fn integral_numeric_to_integer(ds: &mut Dataset, decimals: &[u8], scratch: Option<usize>) {
     const LIMIT: f64 = 9.0e15;
     for fi in 0..ds.fields.len() {
         if ds.fields.get(fi).map(|f| f.ty) != Some(FieldType::Double) {
@@ -8627,7 +8621,7 @@ fn integral_numeric_to_integer(ds: &mut Dataset, decimals: &[u8]) {
             f.ty = FieldType::Integer;
         }
         ds.features
-            .try_each_value_mut(fi, |_, v| {
+            .try_each_value_mut_within(fi, scratch, |_, v| {
                 if let Value::Float(x) = *v {
                     *v = Value::Int(x as i64);
                 }
@@ -11256,10 +11250,10 @@ mod tests {
             ds
         };
         let mut missing = layer();
-        integral_numeric_to_integer(&mut missing, &[]);
+        integral_numeric_to_integer(&mut missing, &[], None);
         assert_eq!(missing.fields[0].ty, FieldType::Double);
         let mut none_declared = layer();
-        integral_numeric_to_integer(&mut none_declared, &[0]);
+        integral_numeric_to_integer(&mut none_declared, &[0], None);
         assert_eq!(none_declared.fields[0].ty, FieldType::Integer);
     }
 
@@ -15176,6 +15170,21 @@ mod tests {
         let allowance = retained_cost(&rows_only) + 1024;
         let e = read_zip_budget("books.zip", &zip, None, &mut { allowance }).unwrap_err().to_string();
         assert!(e.contains("a.xlsx") && e.contains("memory budget"), "{e}");
+    }
+
+    /// A layer's numbers kept typed count 8 bytes each against a zip's allowance, not a value's 24,
+    /// and a column with an empty row its bit a row.
+    #[test]
+    fn retained_cost_counts_numbers_as_they_are_kept() {
+        let n = crate::columns::PART;
+        let fields = vec![Field::new("a", FieldType::Integer), Field::new("b", FieldType::Double)];
+        let mut ds = Dataset::new("n", GeometryType::None, fields.clone());
+        let a = |i: usize| if i == 0 { Value::Null } else { Value::Int(i as i64) };
+        ds.features = crate::Features::from(
+            (0..n).map(|i| crate::Feature::new(i as u64 + 1, None, vec![a(i), Value::Float(i as f64)])).collect::<Vec<_>>(),
+        );
+        let schema = fields.iter().map(|f| size_of::<Field>() + f.name.capacity()).sum::<usize>() * 2;
+        assert_eq!(retained_cost(&ds), schema + (n * (size_of::<crate::Feature>() + 2 * size_of::<i64>()) + n / 8) * 2);
     }
 
     /// A zipped workbook of several sheets names the member and says how to pick another sheet

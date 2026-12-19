@@ -595,6 +595,15 @@ impl Piece {
         }
         0
     }
+
+    /// What an edit that adds, removes or moves rows allocates rebuilding it, where that is more
+    /// than a copy of its [`measure`](Piece::measure): a column chunk kept as numbers is rebuilt
+    /// as values, three times its size, while Undo keeps the numbers. 0 for anything else, and
+    /// once nothing holds it.
+    pub fn rebuilt_bytes(&self) -> usize {
+        let Some(held) = self.held.upgrade() else { return 0 };
+        held.downcast_ref::<columns::Col>().map_or(0, columns::Col::rebuilt_bytes)
+    }
 }
 
 impl Features {
@@ -854,7 +863,9 @@ impl<'de> serde::de::Visitor<'de> for RowsVisitor {
                     "row widths would add too much attribute padding: repair the layer's extra attributes before opening it",
                 ));
             }
-            features.try_extend_read(part, next_width).map_err(|_| A::Error::custom("not enough memory to store the layer's rows"))?;
+            features
+                .try_extend_read(part, next_width, None)
+                .map_err(|_| A::Error::custom("not enough memory to store the layer's rows"))?;
             progress::check().map_err(A::Error::custom)?;
             if last {
                 return Ok(features);
@@ -2708,6 +2719,25 @@ mod tests {
         assert!(!fired);
         let ((), fired) = before_rows_copy(Box::new(|| panic!("no existing column was copied")), || features.add_column(Value::Null));
         assert!(!fired);
+    }
+
+    /// The most an edit of rows allocates, as the edit gate reads it ([`Piece::rebuilt_bytes`]
+    /// beside each piece's size), covers deleting rows from chunks kept as numbers: the rows left
+    /// are rebuilt as values, three times the numbers, while the snapshot keeps the numbers.
+    #[test]
+    fn deleting_rows_of_typed_chunks_fits_in_what_the_edit_gate_charges() {
+        let rows: Vec<Feature> = (0..4 * columns::PART).map(|i| Feature::new(i as u64 + 1, None, vec![Value::Int(i as i64)])).collect();
+        let input = Features::from(rows);
+        let stored = input.pieces().map(|p| p.measure(memory::allocation_block)).sum::<usize>() as u64;
+        let bound = input.pieces().map(|p| p.measure(memory::allocation_block).max(p.rebuilt_bytes())).sum::<usize>() as u64;
+        let delete = |features: &mut Features| features.retain_rows(|r| !r.id().is_multiple_of(100));
+        let mut features = input.clone();
+        let ((), fired) = before_rows_copy_past(bound, Box::new(|| panic!("the delete fits in the bound")), || delete(&mut features));
+        assert!(!fired);
+        assert_eq!(features.len(), 4 * columns::PART - 4 * columns::PART / 100);
+        // The stored size alone is too small for it.
+        let mut features = input.clone();
+        assert!(before_rows_copy_past(stored, Box::new(|| {}), || delete(&mut features)).1);
     }
 
     /// Columns cancelled before their first row charge nothing: a room too small for them doesn't

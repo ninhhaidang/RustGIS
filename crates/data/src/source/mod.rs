@@ -1570,7 +1570,7 @@ pub fn materialize_up_to(src: &dyn FeatureSource, budget: u64, refusal: &str) ->
 /// A complete read. A caller's own limit includes its refusal text and covers sources that can
 /// only be walked by extent, and sources that must be measured after a read at once.
 fn materialize_within(src: &dyn FeatureSource, limit: Option<(u64, &str)>) -> Result<(Dataset, ReadReport)> {
-    let (batch, held) = if src.visits_chunks() || (limit.is_some() && src.visits_extent_chunks()) {
+    let (batch, held, scratch) = if src.visits_chunks() || (limit.is_some() && src.visits_extent_chunks()) {
         // Held until the read ends, so a read starting meanwhile plans for what is left.
         let (reserved, text);
         let (budget, refusal) = match limit {
@@ -1582,7 +1582,7 @@ fn materialize_within(src: &dyn FeatureSource, limit: Option<(u64, &str)>) -> Re
             }
         };
         let (batch, held) = read_chunks(src, budget, refusal)?;
-        (batch, Some(held))
+        (batch, Some(held), None)
     } else {
         // An extent-only source can supply its rows directly while retaining the row cap
         // it had when read at once. Its export and view routing still use the old capability.
@@ -1595,18 +1595,22 @@ fn materialize_within(src: &dyn FeatureSource, limit: Option<(u64, &str)>) -> Re
             if let Some(result) = read_whole_rows(src, builder, budget, too_large, None) {
                 let (batch, held) = result?;
                 check_read_at_once_summary(src.info(), &batch, held.len())?;
-                return materialize_batch(src, batch, Some(held));
+                return materialize_batch(src, batch, Some(held), None);
             }
         }
         let batch = read_at_once(src)?;
-        if let Some((budget, refusal)) = limit
-            && (chunk_memory::features_bytes(&batch.features).max(crate::Features::held_bytes_for_rows(&batch.features)) as u64) > budget
-        {
-            return Err(DataError::Format(refusal.to_string()));
+        let mut scratch = None;
+        if let Some((budget, refusal)) = limit {
+            let estimate = chunk_memory::features_bytes(&batch.features).max(crate::Features::held_bytes_for_rows(&batch.features)) as u64;
+            if estimate > budget {
+                return Err(DataError::Format(refusal.to_string()));
+            }
+            // Typing a part's numbers needs their buffers while its values are still held.
+            scratch = Some(usize::try_from(budget - estimate).unwrap_or(usize::MAX));
         }
-        (batch, None)
+        (batch, None, scratch)
     };
-    materialize_batch(src, batch, held)
+    materialize_batch(src, batch, held, scratch)
 }
 
 /// Reads every matching feature and any rows without geometry, within the row and memory caps.
@@ -1680,14 +1684,22 @@ fn finish_extent(src: &dyn FeatureSource, batch: Batch, budget: u64, smaller: &s
     if !batch.complete || batch.features.len() > MAX_LIMIT {
         return Err(DataError::Format(format!("{}: the requested area exceeds the {MAX_LIMIT} feature read limit", src.info().name)));
     }
-    if chunk_memory::features_bytes(&batch.features).max(crate::Features::held_bytes_for_rows(&batch.features)) as u64 > budget {
+    let estimate = chunk_memory::features_bytes(&batch.features).max(crate::Features::held_bytes_for_rows(&batch.features)) as u64;
+    if estimate > budget {
         return Err(DataError::Format(format!("{}: {AREA_OVER_BUDGET}; use a smaller {smaller}", src.info().name)));
     }
-    materialize_batch(src, batch, None)
+    // Typing a part's numbers needs their buffers while its values are still held.
+    let scratch = usize::try_from(budget - estimate).unwrap_or(usize::MAX);
+    materialize_batch(src, batch, None, Some(scratch))
 }
 
-fn materialize_batch(src: &dyn FeatureSource, mut batch: Batch, held: Option<crate::Features>) -> Result<(Dataset, ReadReport)> {
-    let ds = batch_dataset(src, std::mem::take(&mut batch.features), held)?;
+fn materialize_batch(
+    src: &dyn FeatureSource,
+    mut batch: Batch,
+    held: Option<crate::Features>,
+    scratch: Option<usize>,
+) -> Result<(Dataset, ReadReport)> {
+    let ds = batch_dataset(src, std::mem::take(&mut batch.features), held, scratch)?;
     let report = finish_batch(src, &ds, batch)?;
     Ok((ds, report))
 }
@@ -1724,7 +1736,7 @@ pub fn visit_extent(
     } else {
         src.visit_complete_extent(req, bytes, &mut |features| {
             visited = true;
-            let ds = batch_dataset(src.as_ref(), features, None)?;
+            let ds = batch_dataset(src.as_ref(), features, None, None)?;
             if !src.says_unplaced_at_open()
                 && let Some(counted) = ds.unplaced_places().map_err(DataError::of_conversion)?
             {
@@ -1759,12 +1771,17 @@ pub fn visit_extent(
 /// The dataset of an area read's `features` ([`visit_extent`]), named and typed as the source
 /// says, in its own system: with none, what a piece of it looks like.
 pub fn extent_dataset(src: &dyn FeatureSource, features: Vec<Feature>) -> Result<Dataset> {
-    batch_dataset(src, features, None)
+    batch_dataset(src, features, None, None)
 }
 
 /// The dataset of a read's `features` (or the rows `held` for them), named and typed as the
-/// source says, in its own system.
-fn batch_dataset(src: &dyn FeatureSource, features: Vec<Feature>, held: Option<crate::Features>) -> Result<Dataset> {
+/// source says, in its own system, its numbers typed within `scratch` bytes (if given).
+fn batch_dataset(
+    src: &dyn FeatureSource,
+    features: Vec<Feature>,
+    held: Option<crate::Features>,
+    scratch: Option<usize>,
+) -> Result<Dataset> {
     let info = src.info();
     let mut ds = Dataset::new(info.name.clone(), info.geometry_type, info.fields.clone());
     ds.crs = info.coordinate_system();
@@ -1778,7 +1795,7 @@ fn batch_dataset(src: &dyn FeatureSource, features: Vec<Feature>, held: Option<c
         None => {
             let width = features.iter().map(|f| f.attrs.len()).max().unwrap_or(0);
             let mut held = crate::Features::default();
-            held.try_extend_read(features, width)
+            held.try_extend_read(features, width, scratch)
                 .map_err(|_| DataError::Format(format!("{}: not enough memory to read the whole layer", info.name)))?;
             held
         }
@@ -1891,10 +1908,13 @@ fn read_chunks(src: &dyn FeatureSource, budget: u64, refusal: Option<&str>) -> R
             n.saturating_add(chunk_memory::feature_bytes(f) as u64).saturating_add(pad)
         });
         let needed = features.len().saturating_add(chunk.len());
-        if held.saturating_add((needed as u64).saturating_mul(row_bytes)) > budget {
+        let estimate = held.saturating_add((needed as u64).saturating_mul(row_bytes));
+        if estimate > budget {
             return Err(too_large());
         }
-        features.try_extend_read(chunk, width).map_err(|_| no_memory())?;
+        // Typing a part's numbers needs their buffers while its values are still held.
+        let scratch = usize::try_from(budget - estimate).unwrap_or(usize::MAX);
+        features.try_extend_read(chunk, width, Some(scratch)).map_err(|_| no_memory())?;
         Ok(())
     })?;
     Ok((Batch { features: Vec::new(), ..batch }, features))

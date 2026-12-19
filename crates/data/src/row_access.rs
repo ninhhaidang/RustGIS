@@ -75,18 +75,36 @@ impl<'a> RowRef<'a> {
     /// The value of field `field`, or `None` past the row's last field.
     #[inline]
     pub fn get(self, field: usize) -> Option<ValueRef<'a>> {
-        self.stored_value(field).map(Value::view)
+        match self.at {
+            At::Row(f) => f.attrs.get(field).map(Value::view),
+            At::Part(p, i) => p.cols.get(field).and_then(|c| c.value(i)),
+        }
     }
 
-    /// The [`Value`] field `field` is stored as, or `None` past the row's last field: for the
-    /// expression evaluator, which hands field values on as `Cow<Value>` without copying their
-    /// text, and for the memory estimates of a whole-layer read and of a split into layers, which
-    /// count text capacity. Everything else reads [`RowRef::value`].
+    /// Field `field` as a [`Value`], or `None` past the row's last field: borrowed where it is
+    /// kept as one, made for a number kept typed (nothing is allocated). For the expression
+    /// evaluator, which hands field values on as `Cow<Value>` without copying their text, and for
+    /// the memory estimate of a split into layers, which counts text capacity. Everything else
+    /// reads [`RowRef::value`].
     #[inline]
-    pub(crate) fn stored_value(self, field: usize) -> Option<&'a Value> {
+    pub(crate) fn stored_value(self, field: usize) -> Option<std::borrow::Cow<'a, Value>> {
         match self.at {
-            At::Row(f) => f.attrs.get(field),
-            At::Part(p, i) => p.cols.get(field).and_then(|c| c.get(i)),
+            At::Row(f) => f.attrs.get(field).map(std::borrow::Cow::Borrowed),
+            At::Part(p, i) => p.cols.get(field).and_then(|c| c.stored(i)),
+        }
+    }
+
+    /// What field `field` keeps in this row: a number kept typed takes 8 bytes, a [`Value`] 24
+    /// and its text; 0 past the row's last field. For the estimate of what a layer read whole keeps.
+    pub(crate) fn kept_bytes(self, field: usize) -> usize {
+        match self.at {
+            At::Row(f) => f.attrs.get(field).map_or(0, |v| {
+                size_of::<Value>().saturating_add(match v {
+                    Value::Text(s) => s.capacity(),
+                    _ => 0,
+                })
+            }),
+            At::Part(p, i) => p.cols.get(field).map_or(0, |c| c.kept_bytes(i)),
         }
     }
 
@@ -166,7 +184,7 @@ impl<'a> Iterator for Values<'a> {
     fn next(&mut self) -> Option<ValueRef<'a>> {
         match self {
             Values::Row(it) => it.next().map(Value::view),
-            Values::Part(it, i) => it.next().map(|c| c.get(*i).map_or(ValueRef::Null, Value::view)),
+            Values::Part(it, i) => it.next().map(|c| c.value(*i).unwrap_or(ValueRef::Null)),
         }
     }
 
@@ -181,7 +199,7 @@ impl<'a> Iterator for Values<'a> {
     fn nth(&mut self, n: usize) -> Option<ValueRef<'a>> {
         match self {
             Values::Row(it) => it.nth(n).map(Value::view),
-            Values::Part(it, i) => it.nth(n).map(|c| c.get(*i).map_or(ValueRef::Null, Value::view)),
+            Values::Part(it, i) => it.nth(n).map(|c| c.value(*i).unwrap_or(ValueRef::Null)),
         }
     }
 }
@@ -190,7 +208,7 @@ impl DoubleEndedIterator for Values<'_> {
     fn next_back(&mut self) -> Option<Self::Item> {
         match self {
             Values::Row(it) => it.next_back().map(Value::view),
-            Values::Part(it, i) => it.next_back().map(|c| c.get(*i).map_or(ValueRef::Null, Value::view)),
+            Values::Part(it, i) => it.next_back().map(|c| c.value(*i).unwrap_or(ValueRef::Null)),
         }
     }
 }
@@ -581,12 +599,17 @@ impl Features {
         t.extend(rows, &mut copy);
     }
 
-    /// Appends rows to a fresh reader-owned table, propagating allocation failures. A reader
-    /// discards the table if allocation fails.
-    pub(crate) fn try_extend_read(&mut self, rows: Vec<Feature>, width: usize) -> Result<(), std::collections::TryReserveError> {
+    /// Appends rows to a fresh reader-owned table, propagating allocation failures, typing numbers
+    /// within `scratch` bytes (if given). A reader discards the table if allocation fails.
+    pub(crate) fn try_extend_read(
+        &mut self,
+        rows: Vec<Feature>,
+        width: usize,
+        scratch: Option<usize>,
+    ) -> Result<(), std::collections::TryReserveError> {
         self.max_id = None;
         let (table, _) = self.table_mut(true);
-        table.try_extend_read(rows, width)
+        table.try_extend_read(rows, width, scratch)
     }
 
     /// Removes row `row`, moving the rows after it up one, and returns it; `None`, and nothing
@@ -657,11 +680,22 @@ impl Features {
     /// the parts of the column a copy of the layer (an Undo snapshot) holds. An error from `f`
     /// stops it there, the rows before changed.
     pub fn try_each_value_mut<E>(&mut self, field: usize, f: impl FnMut(usize, &mut Value) -> Result<(), E>) -> Result<(), E> {
+        self.try_each_value_mut_within(field, None, f)
+    }
+
+    /// [`Features::try_each_value_mut`] for a reader, typing or encoding the column's parts again
+    /// only within the `scratch` bytes (if given) its read has left.
+    pub(crate) fn try_each_value_mut_within<E>(
+        &mut self,
+        field: usize,
+        scratch: Option<usize>,
+        f: impl FnMut(usize, &mut Value) -> Result<(), E>,
+    ) -> Result<(), E> {
         if field >= self.table.ncols() || self.is_empty() {
             return Ok(());
         }
         let (t, mut copy) = self.table_mut(false);
-        t.each_value_mut(field, &mut copy, f)
+        t.each_value_mut(field, &mut copy, scratch, f)
     }
 
     /// Calls `visit` with the rows as features, a part (up to a few thousand rows) at a time, in
@@ -702,7 +736,7 @@ impl Features {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Dataset, Feature, Features, Field, FieldType, Geometry, GeometryType, RowRef, Value};
+    use crate::{Dataset, Feature, Features, Field, FieldType, Geometry, GeometryType, RowRef, Value, ValueRef};
 
     impl Features {
         fn subset_all(&self, rows: &[usize]) -> Features {
@@ -747,6 +781,33 @@ mod tests {
         out.features = ds.features.subset_all(&[2, 0]);
         out.push(None, vec![]);
         assert_eq!(out.features.row(2).map(RowRef::id), Some(3));
+    }
+
+    #[test]
+    fn typed_numbers_round_trip_through_a_saved_project_and_undo() {
+        let n = crate::columns::PART * 2 + 70;
+        let row = |i: usize| {
+            let maybe = if i.is_multiple_of(5) { Value::Null } else { Value::Int(-(i as i64)) };
+            Feature::new(i as u64 + 1, None, vec![Value::Int(i as i64), Value::Float(i as f64 / 4.0), maybe])
+        };
+        let features = Features::from((0..n).map(row).collect::<Vec<_>>());
+        let typed = |f: &Features| f.table.parts().iter().all(|p| p.cols.iter().all(|c| c.is_typed()));
+        assert!(typed(&features));
+        let back: Features = serde_json::from_str(&serde_json::to_string(&features).unwrap()).unwrap();
+        assert_eq!(back, features);
+        assert!(typed(&back), "an opened project keeps its numbers typed");
+        assert_eq!(back.value(10, 2), ValueRef::Null);
+        assert_eq!(back.value(11, 2), ValueRef::Int(-11));
+
+        // What an Undo step holds is the layer before the edit, unchanged by it.
+        let before = features.clone();
+        let mut edited = features;
+        assert_eq!(edited.set_value(3, 0, Value::Text("three".into())), Some(Value::Int(3)));
+        assert_eq!(edited.set_value(n - 1, 2, Value::Null), Some(Value::Int(-(n as i64 - 1))));
+        assert_eq!(edited.value(3, 0), ValueRef::Text("three"));
+        assert_eq!(edited.value(n - 1, 2), ValueRef::Null);
+        assert!(typed(&before));
+        assert_eq!(before.rows().map(RowRef::to_feature).collect::<Vec<_>>(), (0..n).map(row).collect::<Vec<_>>());
     }
 
     #[test]
