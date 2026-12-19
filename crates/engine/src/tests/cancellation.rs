@@ -857,7 +857,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     // Reads made ahead that aren't run here, and why.
     let exempt = [(
         "layer.addDatabase",
-        "it reads a PostGIS server, which CI doesn't run; its probe looks at Cancel between tables (postgis_live tests in rustgis-engine)",
+        "it reads a PostGIS server, which CI doesn't run, or converts a DuckDB file, which this sweep's fixtures don't hold (making one needs the duckdb program); both look at Cancel between tables (postgis_live tests in rustgis-engine, convert_file_tables)",
     )];
     let covered = covered.into_inner();
     for (command, why) in exempt {

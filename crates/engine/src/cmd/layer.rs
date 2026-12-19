@@ -6386,7 +6386,12 @@ fn add_database(s: &mut Session, p: &Value) -> CmdResult {
     {
         let db = database_param(p).ok_or("database is required")?;
         // Probed on a thread of its own by the desktop app ([`add_database_ahead`]).
-        if let Some(prepared) = super::reads::take::<PreparedDatabase>(s, &database_key(p)) {
+        // A read placed for this add is a PostGIS probe or a DuckDB file's conversion, by its kind.
+        if matches!(db, rustgis_data::source::duckdb::Database::File(_)) {
+            if let Some(converted) = super::reads::take::<PreparedFile>(s, &database_key(p)) {
+                return land_file_tables(s, p, &db, converted?);
+            }
+        } else if let Some(prepared) = super::reads::take::<PreparedDatabase>(s, &database_key(p)) {
             let (live, listed, probed) = prepared?;
             return land_live(s, p, &db, &live, probed, listed);
         }
@@ -6398,6 +6403,37 @@ fn add_database(s: &mut Session, p: &Value) -> CmdResult {
 /// each probed, or the add's error.
 #[cfg(not(target_arch = "wasm32"))]
 type PreparedDatabase = Result<(LiveDb, Listed, Vec<Probed>), String>;
+
+/// A DuckDB file's tables converted ahead (#4605), or the add's error.
+#[cfg(not(target_arch = "wasm32"))]
+type PreparedFile = Result<ConvertedFile, String>;
+
+/// A DuckDB file's tables, each converted into GeoParquet in the cache (or why it wasn't), with
+/// how many there were before [`rustgis_data::source::duckdb::MAX_TABLES`] and the names past it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct ConvertedFile {
+    /// The file (and its write-ahead log) as it was before converting: a file changed by the time
+    /// the tables land is refused, so the rows added always come with the file they came from.
+    pub(crate) stamp: Option<FileStamp>,
+    pub(crate) total: usize,
+    pub(crate) skipped: Vec<String>,
+    pub(crate) converted: Vec<(rustgis_data::source::duckdb::Table, rustgis_data::Result<rustgis_data::source::duckdb::Output>)>,
+}
+
+/// A DuckDB file's size and time of change, and its `.wal`'s, if it has one.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type FileStamp = [Option<(u64, std::time::SystemTime)>; 2];
+
+/// What [`FileStamp`] keeps of the DuckDB file `db` now (its `.wal` too, which [`file_stamp`] doesn't
+/// take for a sidecar); `None` for a database that isn't a file.
+#[cfg(not(target_arch = "wasm32"))]
+fn duckdb_stamp(db: &rustgis_data::source::duckdb::Database) -> Option<FileStamp> {
+    let rustgis_data::source::duckdb::Database::File(f) = db else { return None };
+    let stamp = |p: &std::path::Path| std::fs::metadata(p).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+    let mut wal = f.clone().into_os_string();
+    wal.push(".wal");
+    Some([stamp(f), stamp(std::path::Path::new(&wal))])
+}
 
 /// The key of `layer.addDatabase`'s read made ahead. It holds the address with its secrets left
 /// out, and a hash of the address as given, so it needn't hold a password as text, and two
@@ -6414,12 +6450,16 @@ fn database_key(p: &Value) -> String {
 }
 
 /// Whether the app runs `layer.addDatabase` with `p` on its read queue: a PostGIS database is
-/// connected to and its tables probed there ([`add_database_ahead`]), others where it runs. Only
-/// the address is read: nothing is remembered before the command is let run.
+/// connected to and its tables probed there, and a DuckDB file's tables converted there
+/// ([`add_database_ahead`], #4605); MySQL, MariaDB and SQL Server where it runs. Only the address
+/// is read: nothing is remembered before the command is let run.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn reads_database_ahead(p: &Value) -> bool {
     let Some(d) = ps(p, "database").map(str::trim).filter(|d| !d.is_empty()) else { return false };
-    matches!(rustgis_data::source::duckdb::Database::parse_secret(d).0, rustgis_data::source::duckdb::Database::Postgres(_))
+    matches!(
+        rustgis_data::source::duckdb::Database::parse_secret(d).0,
+        rustgis_data::source::duckdb::Database::Postgres(_) | rustgis_data::source::duckdb::Database::File(_)
+    )
 }
 
 /// What `layer.addDatabase` reads of a PostGIS database, made by the desktop app on a thread of
@@ -6435,6 +6475,18 @@ pub fn reads_database_ahead(p: &Value) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn add_database_ahead(_: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
     use rustgis_data::source::duckdb::Database;
+    // A DuckDB file: its tables listed and each converted on the read thread, Cancel looked at
+    // between tables (#4605); the layers are added where the command runs.
+    // Only the address is read: a password is remembered when the command runs, not here.
+    if let Some(Database::File(f)) = ps(p, "database").map(str::trim).filter(|d| !d.is_empty()).map(|d| Database::parse_secret(d).0) {
+        let db = Database::File(std::path::absolute(&f).unwrap_or(f));
+        let wanted = ps(p, "layer").map(str::trim).filter(|l| !l.is_empty()).map(str::to_string);
+        let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
+        let work = super::reads::ahead("Add Data From Database", database_key(p), move || -> PreparedFile {
+            convert_file_tables(&db, wanted.as_deref(), crs.as_deref())
+        });
+        return Ok(Some(work).into());
+    }
     let Some((db @ Database::Postgres(_), inline)) = ps(p, "database").map(str::trim).filter(|d| !d.is_empty()).map(Database::parse_secret)
     else {
         return Ok(super::reads::Preparation::default());
@@ -6467,20 +6519,43 @@ fn add_database_ahead(s: &mut Session, p: &Value, c: super::reads::ReadContext) 
 /// DuckDB file's each converted once into GeoParquet in the cache, a connection's afresh.
 #[cfg(not(target_arch = "wasm32"))]
 fn add_tables(s: &mut Session, p: &Value, db: &rustgis_data::source::duckdb::Database) -> CmdResult {
-    use rustgis_data::source::duckdb::{self, Database};
     if let Some(live) = LiveDb::connect(db) {
         return add_live(s, p, db, live);
     }
     let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty());
-    let (path, original) = match db {
+    let converted = convert_file_tables(db, ps(p, "layer").map(str::trim).filter(|l| !l.is_empty()), crs)?;
+    land_file_tables(s, p, db, converted)
+}
+
+/// The name a database is said by, and the one kept as where its layers came from.
+#[cfg(not(target_arch = "wasm32"))]
+fn database_names(db: &rustgis_data::source::duckdb::Database) -> (String, String) {
+    use rustgis_data::source::duckdb::Database;
+    match db {
         Database::File(f) => {
             (f.display().to_string(), std::path::absolute(f).map(|p| p.display().to_string()).unwrap_or_else(|_| f.display().to_string()))
         }
         Database::Postgres(_) | Database::Mysql(_) | Database::Sqlserver(_) => (db.short(), db.label()),
-    };
+    }
+}
+
+/// Lists a database's tables with a geometry column (or the one `wanted` names) and converts each
+/// into GeoParquet in the cache, without the session: where the command runs, or on the desktop's
+/// read thread ([`add_database_ahead`], #4605), Cancel looked at between tables. One table's
+/// failure is the add's error; one of several is kept for [`land_file_tables`] to say. The tables
+/// are converted one after another, as before: each is a run of the `duckdb` program, which takes
+/// the memory and threads a table needs, so several at once would compete for them.
+#[cfg(not(target_arch = "wasm32"))]
+fn convert_file_tables(
+    db: &rustgis_data::source::duckdb::Database,
+    wanted: Option<&str>,
+    crs: Option<&str>,
+) -> Result<ConvertedFile, String> {
+    use rustgis_data::source::duckdb;
+    let (path, _) = database_names(db);
     let path = path.as_str();
     let err = |e: rustgis_data::DataError| e.with_context(path);
-    let tables = match ps(p, "layer").map(str::trim).filter(|l| !l.is_empty()) {
+    let tables = match wanted {
         Some(l) => vec![duckdb::find_table_of(db, l).map_err(err)?],
         None => duckdb::tables_of(db).map_err(err)?,
     };
@@ -6492,23 +6567,47 @@ fn add_tables(s: &mut Session, p: &Value, db: &rustgis_data::source::duckdb::Dat
     let mut tables = tables;
     let skipped: Vec<String> =
         if total > duckdb::MAX_TABLES { tables.split_off(duckdb::MAX_TABLES).iter().map(|t| t.label()).collect() } else { Vec::new() };
+    let single = tables.len() == 1;
+    let stamp = duckdb_stamp(db);
+    let mut converted = Vec::with_capacity(tables.len());
+    for t in tables {
+        rustgis_data::progress::check().map_err(err)?;
+        let out = duckdb::convert_table_of(db, &t, crs);
+        if single && let Err(e) = out {
+            return Err(err(e));
+        }
+        converted.push((t, out));
+    }
+    Ok(ConvertedFile { stamp, total, skipped, converted })
+}
+
+/// Adds the tables [`convert_file_tables`] converted: an empty one left out quietly, one that
+/// failed said, the rest added as layers.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn land_file_tables(s: &mut Session, p: &Value, db: &rustgis_data::source::duckdb::Database, c: ConvertedFile) -> CmdResult {
+    use rustgis_data::source::duckdb;
+    let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty());
+    let (path, original) = database_names(db);
+    let path = path.as_str();
+    let ConvertedFile { stamp, total, skipped, converted } = c;
+    if stamp.is_some() && stamp != duckdb_stamp(db) {
+        return Err(format!("{path} changed while its tables were converted: add it again"));
+    }
     let mut parts = Vec::new();
     let mut empty = 0usize;
-    let single = tables.len() == 1;
-    for t in tables {
-        let out = match duckdb::convert_table_of(db, &t, crs) {
+    for (t, out) in converted {
+        let out = match out {
             Ok(o) => o,
             // Empty tables (common in a PostGIS database: its TIGER geocoder's) are left out quietly.
-            Err(rustgis_data::DataError::Format(m)) if !single && m == duckdb::NO_ROWS => {
+            Err(rustgis_data::DataError::Format(m)) if m == duckdb::NO_ROWS => {
                 empty += 1;
                 continue;
             }
             // A table that fails doesn't stop the others.
-            Err(e) if !single => {
+            Err(e) => {
                 s.notify(e.with_context(format!("{path}: {}", t.label())), true);
                 continue;
             }
-            Err(e) => return Err(err(e)),
         };
         let origin = |family| rustgis_map::source::DuckdbOrigin {
             sql: None,
