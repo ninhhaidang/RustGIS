@@ -2186,8 +2186,8 @@ fn assign_projection_vector_on_a_raster_names_assign_projection_raster() {
 fn a_run_says_the_system_its_vector_inputs_were_staged_in() {
     let e = |min_x, min_y, max_x, max_y| Extent { min_x, min_y, max_x, max_y };
     let staged_as = |x: Extent| {
-        let crs = working_crs(&[], &[x]);
-        staging_note(crs, &x, &crs.transformer().unwrap(), true)
+        let crs = working_crs(&[], &[x], &[]);
+        staging_note(crs, &x, &crs.transformer().unwrap(), true, false)
     };
     let note = |x: Extent| staged_as(x).unwrap().map(|n| n.text);
     let refused = |x: Extent| staged_as(x).unwrap_err();
@@ -3457,4 +3457,148 @@ fn tools_that_read_lonlat_get_layers_in_lonlat() {
     assert!(by_path.unwrap_err().contains(&format!("and another input is in {}", Crs::from_epsg(32617).unwrap().label())));
     // Another tool with the same inputs is staged in the raster's system, as before.
     assert_eq!(run("polygon_area", raster, json!({"input": "pts", "raster": "dem"})).unwrap().crs, Crs::from_epsg(32617).unwrap());
+}
+
+/// A layer held in a projected system (a reader's declared one, a Reproject Vector output) is
+/// staged from where it is held, not taken for longitude/latitude: in a UTM zone, where the same
+/// layer held in longitude/latitude is; in its own system, as it is (#4645).
+#[test]
+fn a_layer_held_in_a_projected_system_is_staged_from_where_it_is_held() {
+    let albers = Crs::from_epsg(5070).unwrap();
+    let mut lonlat = Dataset::new("conus", rustgis_data::GeometryType::Point, vec![]);
+    for (x, y) in [(-96.0, 40.0), (-95.5, 40.5)] {
+        lonlat.push(Some(Geometry::Point(Coord::new(x, y))), vec![]);
+    }
+    let mut held = lonlat.clone();
+    held.hold_in(albers).unwrap();
+    let points = |bytes: Vec<u8>| -> Vec<Coord> {
+        let text = String::from_utf8(bytes).unwrap();
+        let (back, _) = rustgis_data::io::read_geojson(&text, "back").unwrap();
+        (0..back.features.len())
+            .filter_map(|i| match back.features.geometry(i) {
+                Some(Geometry::Point(c)) => Some(*c),
+                _ => None,
+            })
+            .collect()
+    };
+    let utm = Crs::from_epsg(32614).unwrap();
+    let (from_lonlat, lost) = vector_bytes(&lonlat, &[], utm, &utm.transformer().unwrap(), &mut Default::default()).unwrap();
+    assert_eq!(lost, 0);
+    let (from_held, lost) = vector_bytes(&held, &[], utm, &utm.transformer().unwrap(), &mut Default::default()).unwrap();
+    assert_eq!(lost, 0);
+    let (a, b) = (points(from_lonlat), points(from_held));
+    assert_eq!(a.len(), 2);
+    assert!(a.iter().zip(&b).all(|(p, q)| (p.x - q.x).abs() < 1e-3 && (p.y - q.y).abs() < 1e-3), "{a:?} {b:?}");
+    // In its own system: its coordinates as held, to the bit, under its `crs` member.
+    let (own, lost) = vector_bytes(&held, &[], albers, &albers.transformer().unwrap(), &mut Default::default()).unwrap();
+    assert_eq!(lost, 0);
+    assert!(own.starts_with(br#"{"crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::5070"}}"#));
+    let kept: Vec<Coord> = (0..held.features.len())
+        .filter_map(|i| match held.features.geometry(i) {
+            Some(Geometry::Point(c)) => Some(*c),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(points(own), kept);
+    // In longitude/latitude, where it is.
+    let (degrees, lost) = vector_bytes(&held, &[], Crs::LonLat, &Crs::LonLat.transformer().unwrap(), &mut Default::default()).unwrap();
+    assert_eq!(lost, 0);
+    assert!(points(degrees).iter().zip([(-96.0, 40.0), (-95.5, 40.5)]).all(|(p, (x, y))| (p.x - x).abs() < 1e-9 && (p.y - y).abs() < 1e-9));
+}
+
+/// Layers all held in one projected system with an EPSG code and no datum shift from WGS 84 are
+/// staged in it, and the run says so, with the unit when it isn't the metre and the scale where it
+/// strays over the data, but doesn't refuse it (#4645). Others are staged as before.
+#[test]
+fn layers_held_in_one_projected_system_are_staged_in_it() {
+    let e = |min_x, min_y, max_x, max_y| Extent { min_x, min_y, max_x, max_y };
+    let albers = Crs::from_epsg(5070).unwrap();
+    let dakota = e(-99.0, 45.0, -98.0, 46.0);
+    assert_eq!(working_crs(&[], &[dakota], &[albers, albers]), albers);
+    let ease = Crs::from_epsg(6933).unwrap();
+    assert_eq!(working_crs(&[], &[dakota], &[ease]), ease);
+    // Not all in it, in degrees, in Web Mercator, with a raster, with no data, or on a datum with a
+    // shift from WGS 84 (ED50 / UTM zone 30N, whose GeoJSON outputs would lose it): as before.
+    let zone = working_crs(&[], &[dakota], &[]);
+    assert_eq!(zone.epsg(), 32614);
+    assert_eq!(working_crs(&[], &[dakota], &[albers, ease]), zone);
+    assert_eq!(working_crs(&[], &[dakota], &[albers, Crs::LonLat]), zone);
+    assert_eq!(working_crs(&[], &[dakota], &[Crs::WebMercator]), zone);
+    let raster = Crs::from_epsg(32615).unwrap();
+    assert_eq!(working_crs(&[raster], &[dakota], &[albers]), raster);
+    assert_eq!(own_system(&[albers], &[Extent::EMPTY]), None);
+    let madrid = e(-4.0, 40.0, -3.5, 40.5);
+    let ed50 = Crs::from_epsg(23030).unwrap();
+    assert_eq!(own_system(&[ed50], &[madrid]), None);
+    // WGS 84 geocentric, which holds no map coordinates: as before (review on #4995).
+    assert_eq!(own_system(&[Crs::from_epsg(4978).unwrap()], &[dakota]), None);
+    // NAD27 / UTM zone 14N, a datum shifted by a grid: as before too.
+    assert_eq!(own_system(&[Crs::from_epsg(26714).unwrap()], &[dakota]), None);
+    assert_eq!(working_crs(&[], &[madrid], &[ed50]).epsg(), 32630);
+    let note = |crs: Crs, x: Extent| staging_note(crs, &x, &crs.transformer().unwrap(), true, true).unwrap();
+    // Near the system's standard parallel (45.5°N), its scale is within half a percent: the system
+    // alone, as no loss.
+    let said = note(albers, dakota).unwrap();
+    assert_eq!(said.text, "the map's vector layers are staged in EPSG:5070, the system they are held in");
+    assert_eq!(said.loss, None);
+    assert_eq!(note(albers, Extent::EMPTY), None);
+    // A continent-wide layer: the scale strays past half a percent, said, not refused.
+    assert_eq!(
+        note(albers, e(-125.0, 24.0, -66.0, 50.0)).unwrap().text,
+        "the map's vector layers are staged in EPSG:5070, the system they are held in; over the data a tool that measures on the plane measures lengths from 1.7% too small to 1.8% too large, by the system's own scale"
+    );
+    // A system in US survey feet says its unit, and, near its origin, nothing of its scale.
+    assert_eq!(
+        note(Crs::from_epsg(2263).unwrap(), e(-74.0, 40.6, -73.8, 40.8)).unwrap().text,
+        "the map's vector layers are staged in EPSG:2263, the system they are held in; its unit is 0.3048006096 m, so a distance a tool is given is read in that unit"
+    );
+}
+
+/// A point layer given as a table, held in a projected system (as the engine gives it in a run
+/// working in the layers' own system), is written as CSV in longitude/latitude, as its columns say,
+/// not with its metres under them (review on #4995).
+#[test]
+fn a_table_held_in_a_projected_system_is_written_in_longitude_latitude() {
+    struct One(Dataset);
+    impl Inputs for One {
+        fn dataset(&self, layer: &str) -> Option<&Dataset> {
+            (layer == "rows").then_some(&self.0)
+        }
+        fn selection(&self, _: &str) -> &[usize] {
+            &[]
+        }
+        fn raster(&self, _: &str) -> Option<RasterInput<'_>> {
+            None
+        }
+    }
+    let mut rows = Dataset::new("rows", rustgis_data::GeometryType::Point, vec![Field::new("id", FieldType::Integer)]);
+    rows.push(Some(Geometry::Point(Coord::new(-96.0, 40.0))), vec![rustgis_data::Value::Int(1)]);
+    rows.hold_in(Crs::from_epsg(5070).unwrap()).unwrap();
+    let table = json!({
+        "id": "join_table", "display_name": "Join Table", "category": "Data", "summary": "",
+        "params": [
+            {"name": "rows", "io_role": "input", "data_kind": "table", "required": true, "schema": {"kind": "input"}},
+            {"name": "output", "io_role": "output", "data_kind": "table", "required": true, "schema": {"kind": "output"}}
+        ]
+    });
+    let (spec, meta) = spec_of(&table).unwrap();
+    let params = rustgis_analysis::resolve_params(&spec, &json!({"rows": "rows"})).unwrap();
+    let job = prepare_with(&spec, &meta, &One(rows), &params).unwrap();
+    let (_, csv) = job.files.iter().find(|(n, _)| n.ends_with(".csv")).expect("staged as CSV");
+    let text = String::from_utf8(csv.clone()).unwrap();
+    let mut lines = text.lines();
+    let header = lines.next().unwrap();
+    let row: Vec<&str> = lines.next().unwrap().split(',').collect();
+    let column = |name: &str| header.split(',').position(|h| h == name).unwrap_or_else(|| panic!("{header}"));
+    let (lon, lat): (f64, f64) = (row[column("longitude")].parse().unwrap(), row[column("latitude")].parse().unwrap());
+    assert!((lon + 96.0).abs() < 1e-9 && (lat - 40.0).abs() < 1e-9, "{text}");
+    // A local engineering drawing's table is written as it is, as before, not refused (review on
+    // #4995).
+    let mut drawing = Dataset::new("rows", rustgis_data::GeometryType::Point, vec![Field::new("id", FieldType::Integer)]);
+    drawing.push(Some(Geometry::Point(Coord::new(12.0, 34.0))), vec![rustgis_data::Value::Int(1)]);
+    drawing.held_in = Crs::Engineering;
+    drawing.crs = Some(Crs::Engineering);
+    let job = prepare_with(&spec, &meta, &One(drawing), &params).unwrap();
+    let (_, csv) = job.files.iter().find(|(n, _)| n.ends_with(".csv")).expect("staged as CSV");
+    assert!(String::from_utf8_lossy(csv).contains("12,34,1"), "{}", String::from_utf8_lossy(csv));
 }

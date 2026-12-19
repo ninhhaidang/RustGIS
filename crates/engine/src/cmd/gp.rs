@@ -1522,6 +1522,9 @@ struct MapInputs<'a> {
     engineering: Option<String>,
     /// Whether the tool is a plugin's, whose results come as GeoJSON that may name no system.
     plugin: bool,
+    /// Whether the tool is a GeoLibre tool's, whose results are read back held in the system they
+    /// were written in ([`is_geolibre`]).
+    geolibre: bool,
     /// The layers (by lowercase name) it reads only the attributes of, read as they are
     /// ([`attributes_only`]).
     unread: std::collections::HashSet<String>,
@@ -1668,6 +1671,10 @@ impl MapInputs<'_> {
                         (ds.held_in, ds.crs) = (Crs::Engineering, Some(Crs::Engineering));
                     }
                 },
+                // A GeoLibre tool's result is read back held in the system it was written in, which
+                // isn't the run's where it staged elsewhere (a raster's system, a UTM zone) or wrote
+                // longitude/latitude (Reproject Vector): kept as read (#4645).
+                _ if self.geolibre => {}
                 (work, _) => ds.held_in = work,
             }
             Ok(())
@@ -1942,6 +1949,7 @@ fn inputs_of<'a>(
         work,
         engineering,
         plugin: spec.is_some_and(|t| rustgis_plugins::split_id(t.id).is_some()),
+        geolibre: spec.is_some_and(is_geolibre),
         left_out_whole,
         unread,
         messages,
@@ -3059,10 +3067,61 @@ fn works_in(crs: Crs) -> bool {
     rustgis_analysis::works_in(crs)
 }
 
+/// Whether `spec` is a GeoLibre tool's ([`rustgis_geolibre::PREFIX`]).
+fn is_geolibre(spec: &rustgis_analysis::ToolSpec) -> bool {
+    #[cfg(feature = "geolibre")]
+    {
+        spec.id.starts_with(rustgis_geolibre::PREFIX)
+    }
+    #[cfg(not(feature = "geolibre"))]
+    {
+        let _ = spec;
+        false
+    }
+}
+
+/// The projected system every vector map layer a GeoLibre tool's run names is held in, when
+/// [`rustgis_geolibre::own_system`] stages them in it: their systems and extents, read from the
+/// layers (`full`, else the map). A layer with no geometry (a table) and a raster take no part;
+/// `None` when no layer does.
+#[cfg(feature = "geolibre")]
+fn geolibre_held_system(
+    map: &rustgis_map::Map,
+    spec: &rustgis_analysis::ToolSpec,
+    params: &Value,
+    full: &std::collections::HashMap<String, Dataset>,
+) -> Option<Crs> {
+    use rustgis_analysis::ParamKind as K;
+    let blank = |v: &&Value| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty());
+    let (mut held, mut extents) = (Vec::new(), Vec::new());
+    for p in spec.params.iter().filter(|p| matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::VectorLayer | K::VectorLayers))
+    {
+        if let Some(value) = params.get(p.name).filter(|v| !blank(v)) {
+            let names = if p.kind == K::VectorLayers {
+                rustgis_analysis::layer_list(value).unwrap_or_default()
+            } else {
+                value.as_str().into_iter().collect()
+            };
+            for name in names {
+                let ds = full
+                    .get(name)
+                    .or_else(|| full.get(&name.to_ascii_lowercase()))
+                    .or_else(|| map.layer_by_name(name).filter(|l| !l.is_raster()).map(|l| &l.dataset));
+                if let Some(ds) = ds.filter(|ds| ds.features.rows().any(|f| f.geometry().is_some())) {
+                    held.push(ds.coord_crs());
+                    extents.push(ds.lonlat_extent());
+                }
+            }
+        }
+    }
+    rustgis_geolibre::own_system(&held, &extents)
+}
+
 /// The system a run works in: its first input's own ([`Dataset::coord_crs`]) when the tool works
 /// in it and it is one tools work in ([`works_in`]), and a plugin's tool's when it is a local
 /// engineering drawing, which the plugin is given in its own metres (#1971); else
-/// longitude/latitude.
+/// longitude/latitude. A GeoLibre tool works in its layers' own system when
+/// [`geolibre_held_system`] finds one, else in longitude/latitude.
 fn work_system(
     map: &rustgis_map::Map,
     spec: Option<&rustgis_analysis::ToolSpec>,
@@ -3071,6 +3130,13 @@ fn work_system(
 ) -> Crs {
     use rustgis_analysis::ParamKind as K;
     let plugin = spec.is_some_and(|t| rustgis_plugins::split_id(t.id).is_some());
+    // A GeoLibre tool is given its map layers as they are held when they are all held in one
+    // projected system it stages in ([`rustgis_geolibre::own_system`], #4645); else in
+    // longitude/latitude, as every external tool.
+    #[cfg(feature = "geolibre")]
+    if let Some(spec) = spec.filter(|t| t.id.starts_with(rustgis_geolibre::PREFIX)) {
+        return geolibre_held_system(map, spec, params, full).unwrap_or(Crs::LonLat);
+    }
     let Some(spec) = spec.filter(|t| t.works_in_own_system() || plugin) else { return Crs::LonLat };
     let blank = |v: &&Value| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty());
     // A plugin tool may declare an optional vector layer before the supplied drawing input (#1971):
