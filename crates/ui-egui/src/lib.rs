@@ -606,6 +606,13 @@ pub(crate) fn work_off_frame<T, E: From<String>>(name: &str, slot: &Slot<Result<
     work_off_frame_with(|work| std::thread::Builder::new().name(name.into()).spawn(work).map(drop), slot, work);
 }
 
+/// [`work_off_frame`] keeping the thread-refusal error in logical order for callers that
+/// interpolate it into another `i18n::fmt` message.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn work_off_frame_raw<T, E: From<String>>(name: &str, slot: &Slot<Result<T, E>>, work: impl FnOnce() + Send + 'static) {
+    work_off_frame_raw_with(|work| std::thread::Builder::new().name(name.into()).spawn(work).map(drop), slot, work);
+}
+
 /// [`work_off_frame`], its thread started by `spawn`, which a test can make refuse.
 fn work_off_frame_with<T, E: From<String>>(
     spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
@@ -617,9 +624,26 @@ fn work_off_frame_with<T, E: From<String>>(
     }
 }
 
+/// [`work_off_frame_raw`], its thread started by `spawn`, which a test can make refuse.
+#[cfg(not(target_arch = "wasm32"))]
+fn work_off_frame_raw_with<T, E: From<String>>(
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    slot: &Slot<Result<T, E>>,
+    work: impl FnOnce() + Send + 'static,
+) {
+    if let Err(e) = spawn(Box::new(work)) {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(E::from(thread_refused_raw(&e))));
+    }
+}
+
+/// What a job the system refused a thread for says, in logical order so `i18n::fmt` shapes it once.
+pub(crate) fn thread_refused_raw(e: &std::io::Error) -> String {
+    i18n::fmt_raw("The system refused a thread to do this on ({error}); try again", &[("error", &e.to_string())])
+}
+
 /// What a job the system refused a thread for says, in the interface's language.
 pub(crate) fn thread_refused(e: &std::io::Error) -> String {
-    i18n::fmt("The system refused a thread to do this on ({error}); try again", &[("error", &e.to_string())])
+    i18n::display(&thread_refused_raw(e))
 }
 
 #[cfg(test)]
@@ -636,6 +660,33 @@ mod work_off_frame_tests {
         super::work_off_frame_with(|_| Err(std::io::Error::other("no threads left")), &slot, move || r.store(true, Ordering::Relaxed));
         let landed = slot.lock().unwrap().take();
         assert!(landed.is_some_and(|r| r.is_err_and(|e| e.contains("no threads left"))));
+        assert!(!ran.load(Ordering::Relaxed));
+    }
+
+    /// `work_off_frame_raw_with` records the refusal in logical order without running the closure.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_refused_raw_thread_ends_the_job_in_logical_order() {
+        struct ResetLang(crate::i18n::Lang);
+        impl Drop for ResetLang {
+            fn drop(&mut self) {
+                crate::i18n::set_current(self.0);
+            }
+        }
+        let _reset = ResetLang(crate::i18n::current());
+        crate::i18n::set_current(crate::i18n::Lang::from_code("fa").expect("Persian catalog"));
+        let slot: super::Slot<Result<(), String>> = super::Slot::default();
+        let ran = Arc::new(AtomicBool::new(false));
+        let r = ran.clone();
+        super::work_off_frame_raw_with(
+            |_| Err(std::io::Error::other("no threads left")),
+            &slot,
+            move || {
+                r.store(true, Ordering::Relaxed);
+            },
+        );
+        let err = slot.lock().unwrap().take().unwrap().unwrap_err();
+        assert_eq!(err, "سیستم از دادن یک رشته پردازشی برای انجام این کار خودداری کرد (no threads left)؛ دوباره تلاش کنید");
         assert!(!ran.load(Ordering::Relaxed));
     }
 }
