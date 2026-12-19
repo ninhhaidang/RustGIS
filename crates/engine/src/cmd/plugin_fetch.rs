@@ -12,8 +12,11 @@
 //! documents again doesn't fetch them again; a POST's never is, beyond the run waiting for it.
 //!
 //! Natively the request waits for the answer, at most [`TIMEOUT`] each and [`CALL_BUDGET`] for
-//! all of one plugin call's fetches, except one over [`MAX_BYTES`] in a command the desktop app
-//! runs ([`Calls::leaves`]), which goes as in the browser. In the browser nothing may wait: the fetch starts, the
+//! all of one plugin call's fetches, except in a command the desktop app runs ([`Calls::leaves`]),
+//! where a fetch goes as in the browser: one over [`MAX_BYTES`] always, and one within it that asks
+//! not to wait (`"wait": false`, #4605) while the call's pending answers fit what the cache keeps
+//! for its next run ([`Calls::small_fits`]).
+//! In the browser nothing may wait: the fetch starts, the
 //! request answers `{"pending": true, "url"}`, and once every pending answer has landed the
 //! plugin command runs again from the start ([`Session::poll_plugin_retries`]), when the cache
 //! answers at once.
@@ -70,12 +73,13 @@ const CACHE_BYTES: usize = 16 << 20;
 /// so they hold at most what [`Cache::keep`] counts. One call's such answers (at most 7: each asks
 /// for over [`MAX_BYTES`]) fit, with their keys and addresses.
 const LARGE_BYTES: usize = 2 * CALL_ASKED + MAX_PENDING * 2 * MAX_URL;
-/// The browser (and a large fetch in the desktop app): the most fetches one call may leave
-/// pending, and how many times a command is run again for its fetches (a chain of documents, one
+/// The browser (and the desktop app's fetches it leaves off the frame): the most fetches one call
+/// may leave pending, and how many times a command is run again for its fetches (a chain of documents, one
 /// a run) before it is given up.
 pub const MAX_PENDING: usize = 8;
 pub const MAX_RETRIES: u32 = 64;
-/// The browser (and a large fetch in the desktop app): how long a fetch is waited for before it is
+/// The browser (and the desktop app's fetches it leaves off the frame): how long a fetch is waited
+/// for before it is
 /// taken as lost (a request that never answers), so the commands waiting for it run again and it
 /// can be fetched again.
 const IN_FLIGHT_FOR: Duration = Duration::from_secs(2 * 60);
@@ -480,7 +484,7 @@ impl Asked {
         }
         // A POST sends what it was given or nothing: a misspelt key (`content_type`) or one it
         // can't send (`headers`) isn't left out quietly.
-        const KEYS: [&str; 7] = ["url", "json", "maxBytes", "encoding", "method", "body", "contentType"];
+        const KEYS: [&str; 8] = ["url", "json", "maxBytes", "encoding", "method", "body", "contentType", "wait"];
         if let Some(k) = p.as_object().and_then(|o| o.keys().find(|k| !KEYS.contains(&k.as_str()))) {
             return Err(format!("a POST takes {}; not {k}", KEYS.join(", ")));
         }
@@ -662,9 +666,13 @@ pub(super) struct Calls {
     /// The bytes this call's fetches over [`MAX_BYTES`] asked for, in all ([`CALL_ASKED`]).
     asked: usize,
     /// The desktop app: the command runs again for what it leaves to the app
-    /// (`Session::run_leaving_downloads`), so a fetch over [`MAX_BYTES`] is made off the frame,
-    /// as in the browser, instead of holding the window.
+    /// (`Session::run_leaving_downloads`), so a fetch is made off the frame, as in the browser,
+    /// instead of holding the window: one over [`MAX_BYTES`] always, one within it that asks not to
+    /// wait while it fits ([`Calls::small_fits`], #4605).
     leaves: bool,
+    /// The bytes this call's fetches within [`MAX_BYTES`] left off the frame on the desktop asked
+    /// for, in all ([`Calls::small_fits`]).
+    small_pending: usize,
     /// The command run these calls are part of ([`Calls::in_run`]): its POSTs' answers are its own.
     run: u64,
     /// The keys of this call's POSTs: a POST's key counts the same ones before it (but those
@@ -680,7 +688,16 @@ impl Calls {
         Calls { plugin: plugin.to_string(), ..Calls::default() }
     }
 
-    /// These calls, made off the frame when over [`MAX_BYTES`] if `leaves` ([`Calls::leaves`]).
+    /// On the desktop, whether a fetch within [`MAX_BYTES`] that asks not to wait may be left off
+    /// the frame (#4605):
+    /// while this call leaves fewer than [`MAX_PENDING`] and its small answers, counted twice
+    /// (a JSON answer is kept as text and parsed), fit the cache, so its next run still finds them
+    /// all. One that doesn't waits for its answer, as before.
+    fn small_fits(&self, asked: &Asked) -> bool {
+        self.pending.len() < MAX_PENDING && self.small_pending.saturating_add(asked.max).saturating_mul(2) <= CACHE_BYTES
+    }
+
+    /// These calls, made off the frame if `leaves` ([`Calls::leaves`]).
     pub(super) fn leaving(self, leaves: bool) -> Calls {
         Calls { leaves, ..self }
     }
@@ -712,6 +729,14 @@ impl Calls {
             Some(Value::Bool(b)) => *b,
             Some(_) => return Err("json must be true or false".into()),
         };
+        // `"wait": false`: on the desktop, a fetch within the default limit answers pending, as in
+        // the web app, instead of holding the window (#4605). A plugin that doesn't ask waits, as
+        // before; one over the limit and every fetch in the web app answer pending anyway.
+        let wait = match p.get("wait") {
+            None => true,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err("wait must be true or false".into()),
+        };
         let asked = Asked::read(p)?;
         if self.count >= MAX_PER_CALL {
             return Err(format!("a plugin call may fetch at most {MAX_PER_CALL} documents"));
@@ -736,7 +761,7 @@ impl Calls {
         let kept = cache().get(&key);
         let answer = if let Some(answer) = kept {
             answer
-        } else if !waits() || (self.leaves && asked.large()) {
+        } else if !waits() || (self.leaves && (asked.large() || (!wait && (self.pending.contains(&key) || self.small_fits(&asked))))) {
             if !self.pending.contains(&key) {
                 if self.pending.len() >= MAX_PENDING {
                     self.give_back(&asked);
@@ -747,6 +772,9 @@ impl Calls {
                     // change something on the server, so it isn't sent again.
                     self.give_back(&asked);
                     return Err(crate::sources::message_with_address(&url, NOT_SENT_TWICE));
+                }
+                if waits() && !asked.large() {
+                    self.small_pending = self.small_pending.saturating_add(asked.max);
                 }
                 self.pending.push(key.clone());
                 start(&key, &url, &asked);
@@ -2339,7 +2367,8 @@ mod tests {
         TEST.with(|t| t.set((false, true)));
         assert!(e.unwrap_err().contains(&format!("at most {MAX_PENDING} documents at once")));
         assert_eq!((waiting.count, waiting.asked), (0, 0), "given back");
-        // The same for a large fetch the desktop app leaves off the frame, which doesn't wait.
+        // The same for a large fetch the desktop app leaves off the frame, which doesn't wait (a
+        // small one waits instead: `Calls::small_fits`).
         let mut app = Calls::for_plugin("eng-budget-waiting").leaving(true);
         app.pending = waiting.pending.clone();
         let e = app.fetch(&json!({"url": "https://w.example.org/more", "maxBytes": MAX_ASKED})).unwrap_err();
@@ -2347,6 +2376,43 @@ mod tests {
         assert_eq!((app.count, app.asked), (0, 0), "given back");
         // A new call starts again.
         assert_eq!(Calls::for_plugin("eng-budget").fetch(&json!({"url": url, "maxBytes": MAX_ASKED})).unwrap()["text"], "x");
+    }
+
+    /// On the desktop a small fetch is left off the frame only while the call's pending answers fit
+    /// the cache for its next run (#4605): past [`MAX_PENDING`], or past what the cache keeps, it
+    /// waits, as before, instead of failing or being fetched again run after run.
+    #[test]
+    fn the_desktop_waits_for_a_small_fetch_past_what_its_next_run_finds() {
+        let asked = Asked::read(&json!({"url": "https://w.example.org/a"})).unwrap();
+        let mut app = Calls::for_plugin("eng-small-fits").leaving(true);
+        assert!(app.small_fits(&asked), "an empty call leaves it");
+        app.small_pending = 3 * MAX_BYTES;
+        assert!(app.small_fits(&asked), "4 at the default limit: 16 MiB counted twice");
+        app.small_pending = 4 * MAX_BYTES;
+        assert!(!app.small_fits(&asked), "a 5th would push the first out before the next run");
+        app.small_pending = 0;
+        app.pending = (0..MAX_PENDING).map(|i| format!("eng-small-fits https://w.example.org/{i}")).collect();
+        assert!(!app.small_fits(&asked), "past MAX_PENDING it waits rather than fails");
+    }
+
+    /// On the desktop a fetch within [`MAX_BYTES`] that asks not to wait (`"wait": false`) leaves the
+    /// frame too (#4605): it answers pending, as one over the limit does, instead of waiting for the
+    /// network on the window's thread; a POST given it does too. A wrong `wait` is refused.
+    #[test]
+    fn the_desktop_leaves_a_small_fetch_off_the_frame() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/small", listener.local_addr().unwrap());
+        TEST.with(|t| t.set((true, true)));
+        let mut app = Calls::for_plugin("eng-small-app").leaving(true);
+        let answer = app.fetch(&json!({"url": url, "wait": false})).unwrap();
+        let refused = app.fetch(&json!({"url": url, "wait": "no"})).unwrap_err();
+        let post = app.fetch(&json!({"url": url, "method": "POST", "body": "{}", "wait": false})).unwrap();
+        TEST.with(|t| t.set((false, true)));
+        assert_eq!(answer["pending"], true, "{answer}");
+        assert_eq!(refused, "wait must be true or false");
+        assert_eq!(post["pending"], true, "a POST takes wait too: {post}");
+        assert_eq!(app.pending.len(), 2);
+        drop(listener);
     }
 
     /// A POST is sent once for each time a command run sends it: two alike in one run are two,

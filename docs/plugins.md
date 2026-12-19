@@ -722,7 +722,7 @@ Inside a request, `host::call(op, params)` sends one of these to RustGIS:
 | `host.view` | `{center: [lon, lat], scale, projection, bearing, pitch}` (bearing and pitch in degrees, 0 for a flat north-up map; `center` is `null` on a local engineering drawing's map, `projection` `"engineering"`) |
 | `host.notify` `{text, error?}` | shows a message in the status bar |
 | `host.addLayer` `{name, geojson}` | adds a layer (`edit`) |
-| `host.fetch` `{url, json?, maxBytes?, range?, tail?, encoding?, method?, body?, contentType?}` | `{url, text, json?}`, or `{url, bytes}` with `encoding: "base64"`: the document at a web address, a byte range of it, or the answer to a POST; `json: false` leaves out `json` (`network`; see [Fetching a document](#fetching-a-document)) |
+| `host.fetch` `{url, json?, maxBytes?, range?, tail?, encoding?, method?, body?, contentType?, wait?}` | `{url, text, json?}`, or `{url, bytes}` with `encoding: "base64"`: the document at a web address, a byte range of it, or the answer to a POST; `json: false` leaves out `json` (`network`; see [Fetching a document](#fetching-a-document)) |
 | `host.settings` | the plugin's saved settings as an object, `{}` when it has none (commands only, no permission; see [Remembering settings](#remembering-settings)) |
 | `host.setSettings` `{values}` | merges `values` into the saved settings and answers the whole object; a `null` value removes its key (commands only, no permission; see [Remembering settings](#remembering-settings)) |
 | `map.addTiles` `{url, kind?, name?, attribution?, maxZoom?, overlay?, replace?, blend?, …}` | adds a tile layer (`edit` and `network`); accepts the built-in command's parameters |
@@ -822,8 +822,8 @@ runs again, a command replacing a layer removes the old one after the call: remo
 run again finds its new layer gone, and says so. With the old name still in use the new layer came
 in as `Name (2)`, so rename it once the old one is gone.
 
-Other commands that wait for a server (`service.layers`, `host.fetch`, say) still wait with the
-window held. A command the user starts from the ribbon, command search or a panel first shows
+Other commands that wait for a server (`service.layers`, say) still wait with the window held;
+a plugin's `host.fetch` in a command the desktop app runs doesn't when it asks not to (below). A command the user starts from the ribbon, command search or a panel first shows
 "Running …" in the status bar with a busy cursor, and clicks made during a long run are dropped,
 so they don't run it again.
 
@@ -874,8 +874,13 @@ that needs it left out.
   error is kept longer, for its own command: see below).
 - On the desktop and the command line the request waits for the answer: at most 20 seconds for
   one, and 60 seconds for all the fetches of one plugin call. A call makes at most 64 fetches. In
-  a command the desktop app runs (from its button, panel or menu), one that asks for more than
-  2 MiB (`maxBytes`, below) answers as in the web app, next, instead (still within 20 seconds).
+  a command the desktop app runs (from its button or menu), one that asks for more than 2 MiB
+  (`maxBytes`, below) answers as in the web app, next, instead (still within 20 seconds). So does
+  a smaller one given `"wait": false`, while what the call leaves pending fits what is kept for
+  its next run (8 fetches, and about 4 at the default 2 MiB limit); past that it waits, as
+  without it. A plugin that handles `pending` (as it must for the web app) can pass it so its
+  fetches don't hold the window. `wait` changes nothing in the web app, where nothing waits, nor
+  on the command line. A panel's state command still waits.
 - In the web app nothing may wait. A fetch that isn't kept yet answers
   `{"pending": true, "url"}` and starts in the background. The command should then return
   straight away, before doing anything outside the project (writing a file): RustGIS undoes
@@ -966,8 +971,9 @@ RustGIS 0.11.0, as the keys above: earlier versions ignore them and send a GET.
   body never reaches another address. In the web app the server must allow the request from web pages (CORS): the browser
   asks it first for the types other than a form's.
 - A new command run's POST is never answered from what was kept, nor is its error: each one is sent, two alike in
-  one call too, since it may change something on the server. In the web app (and for one over
-  2 MiB in a command the desktop app runs) it answers `{"pending": true, "url"}` as a GET does,
+  one call too, since it may change something on the server. In the web app (and in a command
+  the desktop app runs, when it is left off the frame as a GET would be: over 2 MiB, or given
+  `"wait": false`) it answers `{"pending": true, "url"}` as a GET does,
   and the command's next runs get its answer without sending it again; the same command run again
   afresh sends it again. A command the desktop app runs, whose next runs wait for what it left to
   the app (`layer.addUrl`, say), reads its POSTs' answers the same way. The next runs must send the same

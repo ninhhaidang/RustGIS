@@ -174,7 +174,7 @@ fn plugins_fetch_post_parameters_are_refused() {
         (json!({"method": "POST", "body": "{}", "tail": 9}), "range and tail are for a GET"),
         (
             json!({"method": "POST", "body": "<a/>", "content_type": "application/xml"}),
-            "a POST takes url, json, maxBytes, encoding, method, body, contentType; not content_type",
+            "a POST takes url, json, maxBytes, encoding, method, body, contentType, wait; not content_type",
         ),
         (json!({"method": "POST", "body": "{}", "headers": {"X": "1"}}), "not headers"),
     ] {
