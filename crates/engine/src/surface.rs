@@ -66,8 +66,9 @@ impl crate::Session {
         ))
     }
 
-    /// The "; did you mean …?" ending for an unknown command id, or nothing when no command is
-    /// close ([`unknown_command`](Self::unknown_command)).
+    /// The "; did you mean …?" ending for an unknown command id, or, when no command is close,
+    /// the advice to search the commands by what they do
+    /// ([`unknown_command`](Self::unknown_command)).
     pub(crate) fn command_suggestions(&self, id: &str) -> String {
         let candidates = self
             .registry
@@ -78,7 +79,7 @@ impl crate::Session {
             .map(|c| (c.id, c.label));
         let ids = rustgis_data::suggest::closest(id, candidates, rustgis_data::suggest::MAX);
         let first = ids.first().and_then(|top| self.registry.get(top)).map(brief_keys).unwrap_or_default();
-        rustgis_data::suggest::did_you_mean(&ids, &first)
+        rustgis_data::suggest::did_you_mean_or_search(&ids, &first, "command", "search_commands, or info.commands outside an agent")
     }
 }
 
@@ -139,17 +140,99 @@ mod tests {
         let mut s = crate::Session::new(crate::Project::default());
         let err = s.run("map.zoomToLayer", &json!({"layer": "Cities"})).unwrap_err();
         assert_eq!(ErrorCode::from_message(&err), Some(ErrorCode::UnknownCommand), "{err}");
-        assert!(err.contains("unknown command 'map.zoomToLayer'; did you mean layer.zoomTo {layer?}, "), "{err}");
+        // The keys follow the first id only (a third suggestion, from a word only a label had,
+        // no longer counts).
+        assert!(err.contains("unknown command 'map.zoomToLayer'; did you mean layer.zoomTo {layer?} or "), "{err}");
         for (invented, real) in [("tool.run", "gp.run"), ("layout.delete", "layout.remove"), ("layer.zomTo", "layer.zoomTo")] {
             let err = s.run(invented, &json!({})).unwrap_err();
             assert!(err.contains(&format!("did you mean {real}")), "{invented}: {err}");
         }
         assert!(!s.can_undo(), "a suggestion never runs");
         let err = s.run("qqqq", &json!({})).unwrap_err();
-        assert!(err.ends_with("unknown command 'qqqq'"), "nothing close, nothing suggested: {err}");
+        assert!(
+            err.ends_with("unknown command 'qqqq'; no command has a close name. Search the commands by what they do (search_commands, or info.commands outside an agent)."),
+            "nothing close, no names: {err}"
+        );
         // A script's line says the same.
         let err = s.run("script.run", &json!({"script": "map.zoomToLayer {}"})).unwrap_err();
         assert!(err.contains("line 1: unknown command 'map.zoomToLayer'; did you mean layer.zoomTo"), "{err}");
+    }
+
+    /// The ids agents invented in benchmark runs, and others like them, with the first suggestion
+    /// each must get (a trailing `*` takes any id that starts so), or `None` for none. A near
+    /// spelling with another meaning is anti-help, so `layer.delete` never gets `layer.select`.
+    #[test]
+    fn invented_ids_get_the_command_they_meant() {
+        let rows: &[(&str, Option<&str>)] = &[
+            ("map.zoomToLayer", Some("layer.zoomTo")),
+            ("tool.run", Some("gp.run")),
+            ("tool.execute", Some("gp.run")),
+            ("layout.delete", Some("layout.remove")),
+            ("layer.delete", Some("layer.remove")),
+            ("layer.drop", Some("layer.remove")),
+            ("table.delete", Some("table.remove")),
+            ("map.setBasemap", Some("map.basemap")),
+            ("layer.hide", Some("layer.visibility")),
+            ("layer.setVisible", Some("layer.visibility")),
+            // `show` sets the visibility only alone; with more words it is `enable`, and showing
+            // a layer's labels is `labels.enable`.
+            ("layer.showLabels", Some("labels.enable")),
+            // A frame is a thing a layout holds, not a way to zoom.
+            ("layout.insertFrame", Some("layout.addFrame")),
+            ("layer.opacity", Some("layer.transparency")),
+            ("layer.duplicate", Some("layer.copy")),
+            // `clone` is `copy`; `layout.close`, one letter away, is another command.
+            ("layout.clone", Some("layout.duplicate")),
+            ("layer.zomTo", Some("layer.zoomTo")),
+            // Swapped letters are one edit, in the method or the namespace.
+            ("layer.remvoe", Some("layer.remove")),
+            ("lyaer.zoomTo", Some("layer.zoomTo")),
+            ("selct.byAttribute", Some("select.byAttributes")),
+            // A layer's properties are spread over a command each (symbology, transparency,
+            // visibility, …); none of them is the one meant, so none is named.
+            ("layer.properties", None),
+            ("layer.info", None),
+            // Adding a layer takes a source (`layer.addData`, `addUrl`, `addSql`, …), and this
+            // names none, so any of them would be a guess.
+            ("layer.create", None),
+            // "Export the project" may mean a map, a layer or a table (`share.export*`), a package
+            // or a copy; the one `project.*` export writes the command log, which isn't it.
+            ("project.export", None),
+            // A layer exports to a file (`share.exportLayer`) or a database (`pg.exportLayer`), and
+            // this says neither.
+            ("layer.export", None),
+            // A general setter: the same, each property has its own command.
+            ("layer.update", None),
+            // `info.project` lists the layers, but shares no word with this.
+            ("layer.list", None),
+            // `layers` restates the namespace, so `layer.copy` ("Copy Layers") shares nothing.
+            ("layer.listLayers", None),
+            ("layer.listLyaers", None),
+            // `projection` starts with the namespace but doesn't restate it.
+            ("project.projection", Some("map.projection")),
+            // `style` is `symbology`, an id word; `map.setTheme` has it only in its label ("Set
+            // Basemap Style"), which isn't enough.
+            ("tool.styleLayer", Some("layer.symbol*")),
+        ];
+        let s = crate::Session::new(crate::Project::default());
+        let mut wrong = Vec::new();
+        for (invented, expected) in rows {
+            let ending = s.command_suggestions(invented);
+            let first = ending.strip_prefix("; did you mean ").and_then(|rest| rest.split([' ', ',', '?']).next());
+            let ok = match (expected, first) {
+                (Some(want), Some(got)) => want.strip_suffix('*').map_or(got == *want, |prefix| got.starts_with(prefix)),
+                (None, None) => true,
+                _ => false,
+            };
+            if !ok {
+                wrong.push(format!("{invented}: expected {expected:?}, got `{ending}`"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert!(!s.command_suggestions("layer.delete").contains("layer.select"));
+        assert!(!s.command_suggestions("tool.styleLayer").contains("map.setTheme"));
+        let labels = s.command_suggestions("layer.showLabels");
+        assert!(!labels.contains("layer.visibility") && !labels.contains("labels.move"), "{labels}");
     }
 
     /// A command of an extension that is off isn't suggested, as command search leaves it out.
@@ -170,6 +253,9 @@ mod tests {
         let err = s.run("gp.run", &json!({"tool": "bufer", "params": {}})).unwrap_err();
         assert_eq!(ErrorCode::from_message(&err), Some(ErrorCode::UnknownTool), "{err}");
         assert!(err.contains("no tool 'bufer' is published; did you mean buffer"), "{err}");
+        // Tools match by meaning too: `write` is `export`.
+        let err = s.run("gp.run", &json!({"tool": "writeFeatures", "params": {}})).unwrap_err();
+        assert!(err.contains("did you mean exportFeatures"), "{err}");
     }
 
     /// A removed, renamed or reshaped command or parameter fails here, so it is a decision in the

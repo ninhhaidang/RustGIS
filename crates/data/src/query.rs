@@ -1587,7 +1587,7 @@ impl Parser<'_> {
         let spec = functions().find(|s| s.name.eq_ignore_ascii_case(name));
         if spec.is_none() && !self.probing() {
             // The closest functions, the first written as it is called: `round(x[, places])`.
-            let mut ids = crate::suggest::closest(name, functions().map(|s| (s.name, s.description)), crate::suggest::MAX);
+            let mut ids = crate::suggest::closest(name, functions().map(|s| (s.name, "")), crate::suggest::MAX);
             if let Some(first) = ids.first_mut()
                 && let Some(spec) = functions().find(|s| s.name == *first)
             {
