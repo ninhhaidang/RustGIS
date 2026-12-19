@@ -365,16 +365,12 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
         }
         let schema_notes = schema_change_notes(l, &old_fields, partial);
         s.notify(format!("{name}: edits discarded; {n} rows loaded again from {}", edit.origin.table), false);
-        if let Some(note) = unread {
-            s.say(note.prefixed(&name));
-        }
-        if let Some(note) = parts {
-            s.say(note.map_text(|note| format!("{name}: {note}; {}", super::gpkg::PARTS_KEPT)));
-        }
+        emit_load_limit_notice(s, &name, n as u64, editable.matched, limit);
+        emit_editable_read_notes(s, &name, editable.skipped, unread, parts);
         for note in schema_notes {
             s.say(note);
         }
-        Ok(json!({"features": n, "matched": editable.matched}))
+        Ok(json!({"features": n, "matched": editable.matched, "skipped": editable.skipped}))
     }
 }
 
@@ -526,7 +522,7 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
         }
         let mixed = families.len() > 1;
         let empty_before = super::map_is_empty(s);
-        let (mut ids, mut loaded, mut matched, mut writable) = (Vec::new(), 0u64, 0u64, true);
+        let (mut ids, mut loaded, mut matched, mut skipped, mut writable) = (Vec::new(), 0u64, 0u64, 0u64, true);
         for family in families {
             let src = postgis::PostgisSource::open(conn.clone(), table.clone(), Some(family), crs).map_err(err)?;
             let key = src.key().map(str::to_string);
@@ -546,21 +542,10 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
             let versions =
                 rustgis_map::source::versions_of(editable.features.iter().map(rustgis_data::Feature::as_row), &Default::default(), &read);
             ds.features = editable.features.into();
-            if n < editable.matched {
-                s.notify(
-                    format!(
-                        "{layer_name}: loaded {n} of {} rows; narrow them with a condition (where) to edit the others",
-                        editable.matched
-                    ),
-                    false,
-                );
-            }
-            if let Some(note) = rustgis_data::source::unread_dates_note(&info.fields, &editable.unread_dates) {
-                s.say(note.prefixed(&layer_name));
-            }
-            if let Some(note) = rustgis_data::source::part_kept_note(editable.part_kept) {
-                s.say(note.map_text(|note| format!("{layer_name}: {note}; {}", super::gpkg::PARTS_KEPT)));
-            }
+            emit_load_limit_notice(s, &layer_name, n, editable.matched, limit);
+            let unread = rustgis_data::source::unread_dates_note(&info.fields, &editable.unread_dates);
+            let parts = rustgis_data::source::part_kept_note(editable.part_kept);
+            emit_editable_read_notes(s, &layer_name, editable.skipped, unread, parts);
             if !editable.writable {
                 s.notify(format!("{layer_name}: this user can't insert, update or delete its rows, so edits can't be saved to it"), false);
             }
@@ -584,6 +569,7 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
             ids.push(id);
             loaded += n;
             matched += editable.matched;
+            skipped += editable.skipped;
             writable &= editable.writable;
         }
         if empty_before {
@@ -592,7 +578,41 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
                 s.zoom_to(&e);
             }
         }
-        Ok(json!({"layers": ids, "features": loaded, "matched": matched, "writable": writable}))
+        Ok(json!({"layers": ids, "features": loaded, "matched": matched, "skipped": skipped, "writable": writable}))
+    }
+}
+
+/// Emits the truncation notice on `pg.addLayer` with `LossCode::DroppedOverLimit` only when the
+/// table matched more rows than `limit`, rather than when undecodable rows were skipped below the
+/// limit.
+#[cfg(not(target_arch = "wasm32"))]
+fn emit_load_limit_notice(s: &mut Session, layer_name: &str, loaded: u64, matched: u64, limit: usize) {
+    if matched > limit as u64 {
+        s.say(rustgis_data::loss::Note::loss(
+            rustgis_data::loss::LossCode::DroppedOverLimit,
+            format!("{layer_name}: loaded {loaded} of {matched} rows; narrow them with a condition (where) to edit the others"),
+        ));
+    }
+}
+
+/// Emits row-skip, unread-date, and partial-geometry notices shared by `pg.addLayer` and
+/// `pg.discardEdits`.
+#[cfg(not(target_arch = "wasm32"))]
+fn emit_editable_read_notes(
+    s: &mut Session,
+    name: &str,
+    skipped: u64,
+    unread: Option<rustgis_data::loss::Note>,
+    parts: Option<rustgis_data::loss::Note>,
+) {
+    if let Some(note) = rustgis_data::source::postgis::skipped_editable_note(skipped) {
+        s.say(note.prefixed(name));
+    }
+    if let Some(note) = unread {
+        s.say(note.prefixed(name));
+    }
+    if let Some(note) = parts {
+        s.say(note.map_text(|note| format!("{name}: {note}; {}", super::gpkg::PARTS_KEPT)));
     }
 }
 
@@ -900,5 +920,35 @@ mod tests {
         crate::cmd::share::notify_written_query(&mut s, crate::cmd::share::query_export_note("public.pts", "Points", &filtered));
         assert_eq!(s.notices_since(mark).len(), 1);
         assert!(s.notices_since(mark).iter().all(|n| n.loss().is_none()));
+    }
+
+    #[test]
+    fn editable_read_notes_report_skipped_rows_without_false_limit_notice() {
+        let mut s = crate::Session::new(crate::Project::default());
+        // Clean read emits nothing.
+        let mark = s.notice_mark();
+        super::emit_load_limit_notice(&mut s, "Parcels", 5, 5, 100);
+        super::emit_editable_read_notes(&mut s, "Parcels", 0, None, None);
+        assert!(s.notices_since(mark).is_empty());
+
+        // Rows skipped below LIMIT emit DroppedFeature without the misleading LIMIT notice.
+        let mark = s.notice_mark();
+        super::emit_load_limit_notice(&mut s, "Parcels", 3, 5, 100);
+        super::emit_editable_read_notes(&mut s, "Parcels", 2, None, None);
+        let said = s.notices_since(mark);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].loss(), Some(rustgis_data::loss::LossCode::DroppedFeature));
+        assert!(said[0].text.starts_with("Parcels: 2 rows"), "{}", said[0].text);
+
+        // Rows exceeding LIMIT emit both the DroppedOverLimit notice and the DroppedFeature notice.
+        let mark = s.notice_mark();
+        super::emit_load_limit_notice(&mut s, "Parcels", 99, 150, 100);
+        super::emit_editable_read_notes(&mut s, "Parcels", 1, None, None);
+        let said = s.notices_since(mark);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(said[0].loss(), Some(rustgis_data::loss::LossCode::DroppedOverLimit));
+        assert!(said[0].text.contains("loaded 99 of 150 rows"), "{}", said[0].text);
+        assert_eq!(said[1].loss(), Some(rustgis_data::loss::LossCode::DroppedFeature));
+        assert!(said[1].text.starts_with("Parcels: 1 row"), "{}", said[1].text);
     }
 }

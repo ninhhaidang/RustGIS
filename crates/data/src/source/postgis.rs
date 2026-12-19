@@ -1160,6 +1160,8 @@ pub struct Editable {
     pub versions: Vec<(u64, i64)>,
     /// The rows the condition keeps, of which `features` holds the first.
     pub matched: u64,
+    /// Rows skipped because their key, version or WKB geometry couldn't be read.
+    pub skipped: u64,
     /// Whether this connection's user may insert, update and delete the table's rows.
     pub writable: bool,
     /// Values in date fields that weren't dates RustGIS holds (`infinity`, a year BC or past
@@ -1167,6 +1169,34 @@ pub struct Editable {
     pub unread_dates: Vec<usize>,
     /// Rows whose geometry kept only some of its parts ([`super::part_kept_note`]).
     pub part_kept: usize,
+}
+
+impl Editable {
+    /// Records one decoded row from [`PostgisSource::read_editable`], counting it in `skipped`
+    /// when its key, version or geometry could not be read.
+    fn push_decoded(&mut self, decoded: Option<(Feature, bool)>, version: Option<i64>, unread: &[usize]) {
+        let (Some((f, part)), Some(v)) = (decoded, version) else {
+            self.skipped += 1;
+            return;
+        };
+        super::add_unread_dates(&mut self.unread_dates, unread);
+        self.part_kept += usize::from(part);
+        self.versions.push((f.id, v));
+        self.features.push(f);
+    }
+}
+
+/// Coded loss notice for rows skipped while loading a PostGIS table for editing or discarding
+/// edits; `None` when every row read cleanly.
+pub fn skipped_editable_note(skipped: u64) -> Option<crate::loss::Note> {
+    (skipped > 0).then(|| {
+        let text = if skipped == 1 {
+            "1 row with a missing key, version or unreadable geometry wasn't loaded; saving leaves it as it is".to_string()
+        } else {
+            format!("{skipped} rows with a missing key, version or unreadable geometry weren't loaded; saving leaves them as they are")
+        };
+        crate::loss::Note::loss(crate::loss::LossCode::DroppedFeature, text)
+    })
 }
 
 /// One geometry column of a table (one family of it, for a column of mixed types), read live.
@@ -1459,6 +1489,7 @@ impl PostgisSource {
             features: Vec::with_capacity(rows.len()),
             versions: Vec::with_capacity(rows.len()),
             matched,
+            skipped: 0,
             writable,
             unread_dates: Vec::new(),
             part_kept: 0,
@@ -1466,13 +1497,9 @@ impl PostgisSource {
         for r in &rows {
             // Dates that aren't ones are counted in the rows kept.
             let mut unread = Vec::new();
-            let (Some((f, part)), Some(v)) = (self.feature(r, &mut unread), r.try_get::<_, Option<i64>>(version).ok().flatten()) else {
-                continue;
-            };
-            super::add_unread_dates(&mut out.unread_dates, &unread);
-            out.part_kept += usize::from(part);
-            out.versions.push((f.id, v));
-            out.features.push(f);
+            let decoded = self.feature(r, &mut unread);
+            let row_version = r.try_get::<_, Option<i64>>(version).ok().flatten();
+            out.push_decoded(decoded, row_version, &unread);
         }
         Ok(out)
     }
@@ -3760,5 +3787,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn editable_counts_skipped_rows_and_builds_dropped_feature_notice() {
+        let mut out = Editable::default();
+        let good = Feature::new(1, Some(crate::Geometry::Point(rustgis_geom::Coord::new(1.0, 2.0))), vec![Value::Text("ok".into())]);
+        out.push_decoded(Some((good.clone(), false)), Some(42), &[]);
+        assert_eq!((out.features.len(), out.versions.len(), out.skipped), (1, 1, 0));
+        assert!(skipped_editable_note(out.skipped).is_none());
+
+        // Undecodable feature (missing key or WKB geometry) increments `skipped`.
+        out.push_decoded(None, Some(43), &[1]);
+        assert_eq!((out.features.len(), out.versions.len(), out.skipped), (1, 1, 1));
+        assert!(out.unread_dates.is_empty(), "unread dates on skipped rows are not counted");
+        let one = skipped_editable_note(out.skipped).unwrap();
+        assert_eq!(one.loss, Some(crate::loss::LossCode::DroppedFeature));
+        assert!(one.text.contains("1 row") && one.text.contains("wasn't loaded"), "{}", one.text);
+
+        // Missing xmin version also increments `skipped`.
+        out.push_decoded(Some((good, true)), None, &[1]);
+        assert_eq!((out.features.len(), out.versions.len(), out.skipped, out.part_kept), (1, 1, 2, 0));
+        let two = skipped_editable_note(out.skipped).unwrap();
+        assert_eq!(two.loss, Some(crate::loss::LossCode::DroppedFeature));
+        assert!(two.text.contains("2 rows") && two.text.contains("weren't loaded"), "{}", two.text);
     }
 }

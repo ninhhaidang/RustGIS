@@ -128,20 +128,11 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
         for note in &info.notes {
             s.say(note.clone().prefixed(&name));
         }
-        if (n as u64) < editable.matched {
-            s.notify(
-                format!("{name}: loaded {n} of {} rows; the others aren't edited, and saving leaves them as they are", editable.matched),
-                false,
-            );
+        if let Some(note) = gpkg_load_limit_note(n, editable.matched, limit) {
+            s.say(note.prefixed(&name));
         }
-        if editable.skipped > 0 {
-            s.notify(
-                format!(
-                    "{name}: {} rows with a geometry RustGIS can't read weren't loaded; saving leaves them as they are",
-                    editable.skipped
-                ),
-                false,
-            );
+        if let Some(note) = skipped_gpkg_note(editable.skipped) {
+            s.say(note.prefixed(&name));
         }
         if let Some(note) = rustgis_data::source::unread_dates_note(&info.fields, &editable.unread_dates) {
             s.say(note.map_text(|note| format!("{name}: {note}; saving leaves them as they are unless they're edited")));
@@ -419,7 +410,8 @@ pub(super) struct Candidate {
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn read_candidate(name: &str, edit: &rustgis_map::source::GpkgEdit) -> Result<Candidate, String> {
     let src = EditTable::open(std::path::Path::new(&edit.path), &edit.table).map_err(|e| format!("{}: {e}", edit.path))?;
-    let editable = src.read_editable(if edit.limit == 0 { MAX_EDITABLE } else { edit.limit }).map_err(|e| format!("{}: {e}", edit.path))?;
+    let limit = if edit.limit == 0 { MAX_EDITABLE } else { edit.limit.clamp(1, MAX_EDITABLE) };
+    let editable = src.read_editable(limit).map_err(|e| format!("{}: {e}", edit.path))?;
     if editable.features.is_empty() && editable.skipped > 0 {
         return Err(format!("{}: no readable rows found in {} ({} rows could not be read)", edit.path, edit.table, editable.skipped));
     }
@@ -445,15 +437,11 @@ pub(super) fn read_candidate(name: &str, edit: &rustgis_map::source::GpkgEdit) -
         ..edit.clone()
     };
     let mut notes = info.notes.clone();
-    if (ds.features.len() as u64) < editable.matched {
-        notes.push(format!(
-            "loaded {} of {} rows; the others aren't edited, and saving leaves them as they are",
-            ds.features.len(),
-            editable.matched
-        ));
+    if let Some(note) = gpkg_load_limit_note(ds.features.len(), editable.matched, limit) {
+        notes.push(note);
     }
-    if editable.skipped > 0 {
-        notes.push(format!("{} rows with a geometry RustGIS can't read weren't loaded; saving leaves them as they are", editable.skipped));
+    if let Some(note) = skipped_gpkg_note(editable.skipped) {
+        notes.push(note);
     }
     if let Some(note) = rustgis_data::source::unread_dates_note(&info.fields, &editable.unread_dates) {
         notes.push(note.map_text(|note| format!("{note}; saving leaves them as they are unless they're edited")));
@@ -503,5 +491,53 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
         }
         s.notify(format!("{name}: edits discarded; {n} rows loaded again from {}", edit.table), false);
         Ok(json!({"features": n, "matched": matched}))
+    }
+}
+
+/// Coded loss notice when a GeoPackage editable read matched more rows than `limit`; `None` when
+/// every matching row fell within `limit`.
+#[cfg(not(target_arch = "wasm32"))]
+fn gpkg_load_limit_note(loaded: usize, matched: u64, limit: usize) -> Option<rustgis_data::loss::Note> {
+    (matched > limit as u64).then(|| {
+        rustgis_data::loss::Note::loss(
+            rustgis_data::loss::LossCode::DroppedOverLimit,
+            format!("loaded {loaded} of {matched} rows; the others aren't edited, and saving leaves them as they are"),
+        )
+    })
+}
+
+/// Coded loss notice for GeoPackage rows skipped because their geometry could not be read;
+/// `None` when every row read cleanly.
+#[cfg(not(target_arch = "wasm32"))]
+fn skipped_gpkg_note(skipped: u64) -> Option<rustgis_data::loss::Note> {
+    (skipped > 0).then(|| {
+        let text = if skipped == 1 {
+            "1 row with a geometry RustGIS can't read wasn't loaded; saving leaves it as it is".to_string()
+        } else {
+            format!("{skipped} rows with a geometry RustGIS can't read weren't loaded; saving leaves them as they are")
+        };
+        rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedFeature, text)
+    })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{gpkg_load_limit_note, skipped_gpkg_note};
+
+    #[test]
+    fn gpkg_skipped_rows_emit_dropped_feature_code_only_when_skipped() {
+        assert!(skipped_gpkg_note(0).is_none());
+        let one = skipped_gpkg_note(1).unwrap();
+        assert_eq!(one.loss, Some(rustgis_data::loss::LossCode::DroppedFeature));
+        assert!(one.text.contains("1 row") && one.text.contains("wasn't loaded"), "{}", one.text);
+        let two = skipped_gpkg_note(2).unwrap();
+        assert_eq!(two.loss, Some(rustgis_data::loss::LossCode::DroppedFeature));
+        assert!(two.text.contains("2 rows") && two.text.contains("weren't loaded"), "{}", two.text);
+
+        assert!(gpkg_load_limit_note(5, 5, 100).is_none());
+        assert!(gpkg_load_limit_note(3, 5, 100).is_none());
+        let over = gpkg_load_limit_note(99, 150, 100).unwrap();
+        assert_eq!(over.loss, Some(rustgis_data::loss::LossCode::DroppedOverLimit));
+        assert!(over.text.contains("loaded 99 of 150 rows"), "{}", over.text);
     }
 }
