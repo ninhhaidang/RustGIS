@@ -35312,7 +35312,7 @@ fn json_collection_imports_keep_each_geometry_type() {
                         assert_eq!(row.geometry(), Some(&point));
                     }
                 }
-                assert_eq!(s.notices.iter().any(|n| n.text.contains("1 feature mixes points, lines or polygons")), split);
+                assert_eq!(s.notices.iter().any(|n| n.text.contains("1 feature has more than one geometry type")), split);
                 if split {
                     let ext_val = s.run("map.extent", &json!({})).unwrap();
                     let bounds = ext_val["extent"].as_array().unwrap();
@@ -35402,7 +35402,7 @@ fn a_collection_of_several_types_adds_a_layer_for_each() {
         let first = s.map().layer(u32::try_from(ids[0].as_u64().unwrap()).unwrap()).unwrap();
         assert_eq!((ids.len(), out["features"].as_u64(), first.dataset.geometry_type), (2, Some(2), GeometryType::Polygon));
         assert_eq!(lost(&s), 0);
-        let said = format!("{base}: 1 feature mixes points, lines or polygons");
+        let said = format!("{base}: 1 feature has more than one geometry type");
         assert!(s.notices.iter().any(|n| n.text.starts_with(&said)), "{:?}", s.notices);
         // Read ahead on the read thread in the desktop app (#4901), it is split the same way.
         let mut ahead = Session::new(Project::new("t"));

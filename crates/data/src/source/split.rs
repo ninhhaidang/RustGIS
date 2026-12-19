@@ -33,41 +33,67 @@ pub fn layer_name(name: &str, kind: GeometryType) -> String {
 ///
 /// A source whose read loses no parts is read once, as [`super::materialize`] reads it. One that
 /// does is read again, and the layers all come from that one read, so from the same state of the
-/// source; a third read, as before, when the split doesn't fit. Beside the dataset the split holds
-/// only the rows that go to the other types.
+/// source; a third read, as before, when the split doesn't fit. A database table
+/// ([`FeatureSource::splits_in_one_read`]) is read by type at once, so it is read once with or
+/// without collections, and again only when that read doesn't fit. Beside the dataset the split
+/// holds only the rows that go to the other types.
 pub fn materialize(src: &dyn FeatureSource) -> Result<(Dataset, ReadReport)> {
     if let Some(read) = src.materialize_collections()? {
         return Ok(read);
+    }
+    if src.splits_kinds() && src.splits_in_one_read() {
+        // Only copies that don't fit leave the table to the ordinary read; its other errors are its own.
+        return match read_split(src, true)? {
+            Some(read) => Ok(read),
+            None => super::materialize(src),
+        };
     }
     let read = super::materialize(src)?;
     if !src.splits_kinds() || !read.1.messages.iter().any(|n| n.loss == Some(LossCode::DroppedGeometry)) {
         return Ok(read);
     }
     drop(read);
-    match read_split(src) {
+    match read_split(src, false) {
         Err(DataError::Cancelled) => Err(DataError::Cancelled),
         Ok(Some(read)) => Ok(read),
-        // What the ordinary read refuses too, it says in its own words.
+        // The ordinary read just succeeded: what the read by type refuses, it reads as before.
         Ok(None) | Err(_) => super::materialize(src),
     }
 }
 
-/// [`materialize`]'s read by type; `None`, as an error, leaves the source to the ordinary read.
-fn read_split(src: &dyn FeatureSource) -> Result<Option<(Dataset, ReadReport)>> {
+/// [`materialize`]'s read by type; `None` leaves the source to the ordinary read. A source read
+/// this way first (`first`) has the rules of the ordinary chunked read it replaces
+/// ([`super::read_chunks`]): no row cap, and a read past the budget is refused in the same words,
+/// unless the copies for the other types are what passed it.
+fn read_split(src: &dyn FeatureSource, first: bool) -> Result<Option<(Dataset, ReadReport)>> {
     // Held until the rows are moved, so a read starting meanwhile plans for what is left.
     let reserved = super::read_budget::reserve();
     let budget = usize::try_from(reserved.bytes()).unwrap_or(usize::MAX);
     let info = src.info();
+    let refusal = || DataError::Format(super::whole_read_refusal(info, reserved.bytes(), reserved.cap()));
     if info.count.is_some_and(|n| n.saturating_mul(size_of::<Feature>() as u64) > reserved.bytes()) {
-        return Ok(None);
+        return if first { Err(refusal()) } else { Ok(None) };
     }
     let mixed = Cell::new(0);
-    let too_large = || DataError::Format(format!("{}: past the read budget", info.name));
+    let refused = Cell::new(false);
+    let too_large = || {
+        refused.set(true);
+        DataError::Format(format!("{}: past the read budget", info.name))
+    };
     let builder = crate::columns::ReadBuilder::new(&info.fields);
     let Some(read) = super::read_whole_rows(src, builder, budget, too_large, Some(&mixed)) else { return Ok(None) };
-    let (mut batch, held) = read?;
+    let (mut batch, held) = match read {
+        // Only the read by type pays for a feature's other types, even its first such feature's.
+        Err(DataError::Format(m)) if m == SPLIT_REFUSED => return Ok(None),
+        // Without copies held, the ordinary read holds as much and is refused too.
+        Err(_) if refused.get() && first && mixed.get() == 0 => return Err(refusal()),
+        Err(_) if refused.get() => return Ok(None),
+        read => read?,
+    };
     // The rows with their copies for the other types, within a whole read's cap.
-    super::check_read_at_once_summary(info, &batch, held.len())?;
+    if !first && super::check_read_at_once_summary(info, &batch, held.len()).is_err() {
+        return Ok(None);
+    }
     if mixed.get() == 0 {
         return super::materialize_batch(src, batch, Some(held)).map(Some);
     }
@@ -161,10 +187,10 @@ fn row_bytes(row: crate::RowRef<'_>, width: usize) -> usize {
 /// is lost.
 pub(crate) fn mixed_note(features: usize) -> Note {
     Note::plain(if features == 1 {
-        "1 feature mixes points, lines or polygons, so each type has a layer of its own, with the feature's attributes in each".to_string()
+        "1 feature has more than one geometry type, so each type has a layer of its own, with the feature's attributes in each".to_string()
     } else {
         format!(
-            "{features} features mix points, lines or polygons, so each type has a layer of its own, with the features' attributes in each"
+            "{features} features have more than one geometry type, so each type has a layer of its own, with the features' attributes in each"
         )
     })
 }
@@ -179,6 +205,29 @@ pub(crate) fn feature_bytes(row: &Feature) -> usize {
     attr_bytes(row).saturating_add(row.geometry.heap_bytes(&block))
 }
 
+/// Checks the retained WKB of a server row and its first decode before reading its geometry.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn check_server_wkb(rows: &ReadRows<'_>, body: Option<&[u8]>) -> Result<usize> {
+    if let Some(body) = body.filter(|_| rows.is_whole()) {
+        let held = block(body.len());
+        rows.check_workspace(held.saturating_add(crate::wkb::decode_workspace(body)))?;
+        return Ok(held);
+    }
+    Ok(0)
+}
+
+/// What [`push`] gives when the cost of a feature's other types is refused: [`read_split`] then
+/// leaves the source to the ordinary read, which doesn't pay it.
+const SPLIT_REFUSED: &str = "the other geometry types of a feature pass the read budget";
+
+/// [`SPLIT_REFUSED`] for a refusal of what only the read by type holds; Cancel stays Cancel.
+fn split_cost(e: DataError) -> DataError {
+    match e {
+        DataError::Cancelled => e,
+        _ => DataError::Format(SPLIT_REFUSED.to_string()),
+    }
+}
+
 /// Gives `rows` the feature `row`, read from the WKB `body` with only some of its parts kept when
 /// `part` is set; a sink that takes every type ([`FeatureSource::visit_every_kind`]) gets a row for
 /// each other type first. `decoder` is what the reader holds beside the row. Returns whether the
@@ -188,14 +237,14 @@ pub(crate) fn push(rows: &mut ReadRows<'_>, row: Feature, part: bool, body: Opti
     if part && let (Some(mixed), Some(body), Some(kept)) = (rows.mixed(), body, row.geometry.as_ref()) {
         let (attrs, held) = (attr_bytes(&row), decoder.saturating_add(feature_bytes(&row)));
         // Its members decoded again, then gathered by type.
-        rows.check_workspace(held.saturating_add(crate::wkb::decode_workspace(body).saturating_mul(2)))?;
+        rows.check_workspace(held.saturating_add(crate::wkb::decode_workspace(body).saturating_mul(2))).map_err(split_cost)?;
         if let Some((others, left_out)) = crate::wkb::other_kinds(body, kept) {
             lost = left_out;
             mixed.set(mixed.get() + usize::from(!others.is_empty()));
             let held = others.iter().fold(held, |n, g| n.saturating_add(g.heap_bytes(&block)));
             for geometry in others {
-                rows.check_workspace(held.saturating_add(attrs))?;
-                rows.push(Feature { id: row.id, geometry: Some(geometry), attrs: row.attrs.clone() }, || held)?;
+                rows.check_workspace(held.saturating_add(attrs)).map_err(split_cost)?;
+                rows.push(Feature { id: row.id, geometry: Some(geometry), attrs: row.attrs.clone() }, || held).map_err(split_cost)?;
             }
         }
     }
@@ -221,6 +270,161 @@ pub(crate) fn lost_note(rows: &ReadRows<'_>, features: usize) -> Option<Note> {
 mod tests {
     use super::*;
     use crate::{Coord, Geometry};
+
+    /// A database row holding a collection gives a whole read a row of each type, with its id and
+    /// attributes, and says no loss; a read a view at a time keeps its first type and says the loss.
+    #[test]
+    fn a_server_collection_row_gives_a_whole_read_each_type() {
+        use super::super::chunk_memory::Chunker;
+        let at = |x: f64| Coord::new(x, 0.0);
+        let mut body = vec![1u8];
+        body.extend(7u32.to_le_bytes());
+        body.extend(2u32.to_le_bytes());
+        body.extend(crate::wkb::encode(&Geometry::Point(at(1.0))));
+        body.extend(crate::wkb::encode(&Geometry::Line(vec![vec![at(0.0), at(1.0)]])));
+        let (geometry, part) = crate::wkb::decode_parts(&body).unwrap();
+        assert!(part);
+        let row = Feature { id: 7, geometry: Some(geometry), attrs: vec![Value::Int(3)] };
+
+        let (mixed, mut whole) = (Cell::new(0), Vec::new());
+        let check = |_: usize| -> Result<()> { Ok(()) };
+        let mut visit = |f: Feature, _: usize| -> Result<()> {
+            whole.push(f);
+            Ok(())
+        };
+        let mut sink = ReadRows::Whole { check_workspace: &check, visit: &mut visit, mixed: Some(&mixed) };
+        let held = check_server_wkb(&sink, Some(&body)).unwrap();
+        assert!(!push(&mut sink, row.clone(), part, Some(&body), held).unwrap());
+        assert!(lost_note(&sink, 0).is_none());
+        drop(sink);
+        assert_eq!(mixed.get(), 1);
+        let mut kinds: Vec<_> = whole.iter().map(|f| f.geometry.as_ref().map(Geometry::kind)).collect();
+        kinds.sort_by_key(|k| format!("{k:?}"));
+        assert_eq!(kinds, [Some(GeometryType::Point), Some(GeometryType::Polyline)]);
+        assert!(whole.iter().all(|f| f.id == 7 && f.attrs == [Value::Int(3)]));
+
+        let mut chunked = Vec::new();
+        let mut take = |rows: Vec<Feature>| -> Result<()> {
+            chunked.extend(rows);
+            Ok(())
+        };
+        let mut sink = ReadRows::Chunks(Chunker::new(1 << 20, &mut take).unwrap());
+        assert!(push(&mut sink, row, part, Some(&body), 0).unwrap());
+        sink.finish().unwrap();
+        assert_eq!(lost_note(&sink, 1).and_then(|n| n.loss), Some(LossCode::DroppedGeometry));
+        drop(sink);
+        assert_eq!(chunked.len(), 1);
+    }
+
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    /// A source that loses parts in its ordinary read and fails its read by type: `one_read` reads
+    /// by type first, as a database table does. Counts both reads.
+    struct Failing {
+        info: super::super::SourceInfo,
+        one_read: bool,
+        reads: AtomicUsize,
+        by_type: AtomicUsize,
+        error: &'static str,
+    }
+
+    impl Failing {
+        fn new(one_read: bool) -> Failing {
+            let info = super::super::SourceInfo {
+                name: "t".into(),
+                format: "test",
+                geometry_type: GeometryType::Point,
+                fields: Vec::new(),
+                extent: rustgis_geom::Extent::EMPTY,
+                count: Some(1),
+                crs: "EPSG:4326".into(),
+                indexed: false,
+                notes: Default::default(),
+                zm_dropped: false,
+            };
+            Failing { info, one_read, reads: AtomicUsize::new(0), by_type: AtomicUsize::new(0), error: "t: the connection dropped" }
+        }
+    }
+
+    impl FeatureSource for Failing {
+        fn info(&self) -> &super::super::SourceInfo {
+            &self.info
+        }
+
+        fn read(&self, _: &super::super::Request) -> Result<super::super::Batch> {
+            self.reads.fetch_add(1, Relaxed);
+            let mut batch = super::super::Batch { complete: true, matched: 1, ..Default::default() };
+            batch.features.push(Feature { id: 1, geometry: Some(Geometry::Point(Coord::new(1.0, 2.0))), attrs: Vec::new() });
+            batch.notes.extend(super::super::part_kept_note(1));
+            Ok(batch)
+        }
+
+        fn splits_kinds(&self) -> bool {
+            true
+        }
+
+        fn splits_in_one_read(&self) -> bool {
+            self.one_read
+        }
+
+        fn visit_every_kind(
+            &self,
+            _: &dyn Fn(usize) -> Result<()>,
+            _: &dyn Fn() -> usize,
+            _: &Cell<usize>,
+            _: &mut dyn FnMut(Feature, usize) -> Result<()>,
+        ) -> Option<Result<super::super::Batch>> {
+            self.by_type.fetch_add(1, Relaxed);
+            Some(Err(DataError::Format(self.error.into())))
+        }
+    }
+
+    /// A file whose read by type fails after its ordinary read worked still loads, with the notice
+    /// of the parts lost. A database table is read by type only, so its error is said, not retried.
+    #[test]
+    fn a_failed_read_by_type_falls_back_for_a_file_and_is_said_for_a_table() {
+        let file = Failing::new(false);
+        let (ds, report) = materialize(&file).unwrap();
+        assert_eq!(ds.features.len(), 1);
+        assert!(report.messages.iter().any(|n| n.loss == Some(LossCode::DroppedGeometry)));
+        assert!(file.reads.load(Relaxed) >= 2, "read again after the read by type failed");
+        assert_eq!(file.by_type.load(Relaxed), 1);
+
+        let table = Failing::new(true);
+        let error = materialize(&table).unwrap_err().to_string();
+        assert!(error.contains("the connection dropped"), "{error}");
+        assert_eq!((table.reads.load(Relaxed), table.by_type.load(Relaxed)), (0, 1));
+    }
+
+    /// A table whose first collection's other types don't fit is read the ordinary way, with the
+    /// notice of the parts lost, rather than refused: only the read by type pays for them.
+    #[test]
+    fn a_table_whose_first_collection_does_not_fit_by_type_loads_its_first_type() {
+        let at = |x: f64| Coord::new(x, 0.0);
+        let mut body = vec![1u8];
+        body.extend(7u32.to_le_bytes());
+        body.extend(2u32.to_le_bytes());
+        body.extend(crate::wkb::encode(&Geometry::Point(at(1.0))));
+        body.extend(crate::wkb::encode(&Geometry::Line(vec![vec![at(0.0), at(1.0)]])));
+        let (geometry, part) = crate::wkb::decode_parts(&body).unwrap();
+        let row = Feature { id: 1, geometry: Some(geometry), attrs: Vec::new() };
+        let (mixed, first) = (Cell::new(0), crate::wkb::decode_workspace(&body) + block(body.len()));
+        // Room for the row's own decode, not for its other types.
+        let check = |n: usize| -> Result<()> { if n > first { Err(DataError::Format("t: past the read budget".into())) } else { Ok(()) } };
+        let mut visit = |_: Feature, _: usize| -> Result<()> { Ok(()) };
+        let mut sink = ReadRows::Whole { check_workspace: &check, visit: &mut visit, mixed: Some(&mixed) };
+        let held = check_server_wkb(&sink, Some(&body)).unwrap();
+        let error = push(&mut sink, row, part, Some(&body), held).unwrap_err().to_string();
+        assert!(error.contains(SPLIT_REFUSED), "{error}");
+        assert_eq!(mixed.get(), 0);
+
+        let mut table = Failing::new(true);
+        table.error = SPLIT_REFUSED;
+        let (ds, report) = materialize(&table).unwrap();
+        assert_eq!(ds.features.len(), 1);
+        assert!(report.messages.iter().any(|n| n.loss == Some(LossCode::DroppedGeometry)));
+        assert_eq!(table.by_type.load(Relaxed), 1);
+    }
 
     /// Rows whose copies don't fit the budget stay where they are.
     #[test]

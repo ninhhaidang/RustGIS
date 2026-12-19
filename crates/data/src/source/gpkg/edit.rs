@@ -1803,7 +1803,7 @@ mod tests {
                 };
                 let layers: Vec<_> = layers.iter().map(|l| (l.name.clone(), l.geometry_type, rows(l))).collect();
                 let lost = report.messages.iter().filter(|n| n.loss == Some(LossCode::DroppedGeometry)).count();
-                (layers, lost, report.messages.texts().any(|t| t.contains("1 feature mixes points, lines or polygons")))
+                (layers, lost, report.messages.texts().any(|t| t.contains("1 feature has more than one geometry type")))
             })
         };
         let row = |id: u64, geometry: Option<Geometry>, name: &str| (id, geometry, name.to_string());

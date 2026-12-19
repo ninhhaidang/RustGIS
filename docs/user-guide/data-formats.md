@@ -47,19 +47,25 @@ export names its feature.
 
 ### Features that mix geometry types
 
-GeoPackage, GeoParquet, FlatGeobuf, GeoJSON and TopoJSON can hold a collection of several geometry
-types in one feature (a point, a line and a polygon). When Add Data loads such a file whole, each
-type gets a layer of its own, named like `sites points`, `sites lines` and
-`sites polygons`. The feature is in the layer of each of its types, with the same attributes, so
-counts and sums over several of these layers count it more than once. A notice says how many
-features were split. A file whose features each have one type still loads as one layer, even when
-their types differ. Layers split from a GeoJSON file can be edited in the project and exported
-as new files. Publish to Source is unavailable because each layer holds only part of the file.
+GeoPackage, GeoParquet, FlatGeobuf, GeoJSON, TopoJSON and PostGIS, MySQL, MariaDB and SQL Server
+tables can hold a collection of several geometry types in one feature (a point, a line and a
+polygon). When Add Data loads such a file or table whole, each type gets a layer of its own, named
+like `sites points`, `sites lines` and `sites polygons`. In a database column that also holds plain
+geometries of several types, a collection is read with the layer of its highest dimension, and that
+layer splits into layers such as `sites (polygons) polygons` and `sites (polygons) points`. The
+feature is in the layer of each of its types, with the same attributes, so counts and sums over
+several of these layers count it more than once. A notice says how many features were split. A file
+whose features each have one type still loads as one layer, even when their types differ. Layers
+split from a GeoJSON file can be edited in the project and exported as new files. Publish to Source
+is unavailable because each layer holds only part of the file. Layers split from a database table
+are ordinary project layers too: they can be edited and exported, but edits aren't saved back to
+the table.
 
 When GeoPackage, GeoParquet and FlatGeobuf files are linked (read in place), inside a zip, read
 by a tool, or too large to split within the memory for whole reads, only the parts of a feature's
 first type are kept. A notice counts the affected features. The same applies to database tables
-and tables opened with
+read a view at a time, PostGIS tables loaded for editing (a save refuses an edited shape of such a
+feature), and tables opened with
 [GeoPackage editing](data.md#editing-geopackage-tables). GeoJSON and TopoJSON skip an unsupported
 collection with a notice when it is read in place, read from a zip or by a tool, or exceeds
 the import's split budget. TopoJSON can keep its attributes as a feature without geometry.

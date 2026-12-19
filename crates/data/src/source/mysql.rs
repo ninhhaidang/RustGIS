@@ -637,6 +637,13 @@ fn at(r: &mysql::Row, i: usize) -> &mysql::Value {
     r.as_ref(i).unwrap_or(&mysql::Value::NULL)
 }
 
+fn cell_wkb(value: &mysql::Value) -> Option<&[u8]> {
+    match value {
+        mysql::Value::Bytes(body) => Some(body),
+        _ => None,
+    }
+}
+
 /// The geometry columns of the connection's database (of every database but the server's own
 /// when it names none).
 pub fn tables(conn: &Conn) -> Result<Vec<Table>> {
@@ -1041,10 +1048,7 @@ impl MysqlSource {
     /// Last, whether the geometry kept only some of its parts ([`wkb::decode_parts`]).
     fn row_feature(&self, r: &mysql::Row, unread: &mut Vec<usize>) -> Option<(Feature, Option<Extent>, bool)> {
         let id = id_of(at(r, 0))?;
-        let (geometry, part) = match at(r, 1) {
-            mysql::Value::Bytes(b) => wkb::decode_parts(b),
-            _ => None,
-        }?;
+        let (geometry, part) = wkb::decode_parts(cell_wkb(at(r, 1))?)?;
         let super::Placed { geometry, lonlat } = self.reproject.read(geometry)?;
         let attrs = self
             .info
@@ -1182,7 +1186,8 @@ impl MysqlSource {
         out.matched = matched;
         let mut part_kept = 0usize;
         for r in &rows {
-            if let Some(f) = self.kept(r, req, &mut out, &mut part_kept) {
+            if let Some((f, part)) = self.kept(r, req, &mut out) {
+                part_kept += usize::from(part);
                 out.features.push(f);
             }
         }
@@ -1193,9 +1198,8 @@ impl MysqlSource {
 
     /// The feature row `r` gives, when it is within `req`: `None` for one outside it, and for one
     /// RustGIS can't read, which is counted in `out.skipped`. Its dates that aren't ones are
-    /// counted in `out` when it is kept, and in `part_kept` whether its shape kept only some of its
-    /// parts.
-    fn kept(&self, r: &mysql::Row, req: &Request, out: &mut Batch, part_kept: &mut usize) -> Option<Feature> {
+    /// counted in `out` when it is kept. Returns whether its shape kept only some of its parts.
+    fn kept(&self, r: &mysql::Row, req: &Request, out: &mut Batch) -> Option<(Feature, bool)> {
         let mut unread = Vec::new();
         let Some((f, lonlat, part)) = self.row_feature(r, &mut unread) else {
             out.skipped += 1;
@@ -1207,8 +1211,7 @@ impl MysqlSource {
             return None;
         }
         super::add_unread_dates(&mut out.unread_dates, &unread);
-        *part_kept += usize::from(part);
-        Some(f)
+        Some((f, part))
     }
 
     /// The statement a walk reads: every row matching `filter`, numbered as a complete read
@@ -1281,8 +1284,34 @@ impl FeatureSource for MysqlSource {
         false
     }
 
+    fn visit_chunks(&self, extent: Option<Extent>, bytes: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
+        let chunks = super::chunk_memory::Chunker::new(bytes, visit)?;
+        self.walk_rows(extent, super::chunk_memory::ReadRows::Chunks(chunks))
+    }
+
+    fn splits_kinds(&self) -> bool {
+        true
+    }
+
+    fn splits_in_one_read(&self) -> bool {
+        true
+    }
+
+    fn visit_every_kind(
+        &self,
+        check_workspace: &dyn Fn(usize) -> Result<()>,
+        _: &dyn Fn() -> usize,
+        mixed: &std::cell::Cell<usize>,
+        visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
+    ) -> Option<Result<Batch>> {
+        Some(self.walk_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit, mixed: Some(mixed) }))
+    }
+}
+
+impl MysqlSource {
     /// Every row a complete read gives (in `extent`, when given) in one statement, streamed from
-    /// the server a row at a time and handed on as chunks fill, with the ids a complete read
+    /// the server a row at a time and handed to `sink`: in chunks as they fill, or row by row,
+    /// each type of a collection as a row, for a whole read. The ids are those a complete read
     /// gives (a table without a key is numbered in that statement). The session's statement
     /// timeout is lifted for it. Counts rows and checks Cancel as each arrives; on Cancel, or a
     /// visit that fails, the statement is stopped on the server ([`Conn::kill_query`]) before its
@@ -1293,12 +1322,11 @@ impl FeatureSource for MysqlSource {
     /// never with rows left out. Cancel is looked at before the statement is sent, but not while
     /// it waits for its first row: a Cancel pressed while the server numbers a table without a
     /// key or a view waits for that row (up to the read timeout) before the statement is stopped.
-    fn visit_chunks(&self, extent: Option<Extent>, bytes: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
+    fn walk_rows(&self, extent: Option<Extent>, mut sink: super::chunk_memory::ReadRows<'_>) -> Result<Batch> {
         // First, before the client is taken: a walk cancelled before it starts sends nothing, and
         // a Cancel neither waits for a reconnect nor lets go of a healthy client, as an error
         // from inside the walk would.
         crate::progress::check()?;
-        let mut chunks = super::chunk_memory::Chunker::new(bytes, visit)?;
         let req = Request { extent, limit: usize::MAX, own: None };
         let mut out = Batch { complete: true, ..Batch::default() };
         // A geographic table has nothing past ±180°/±90°.
@@ -1321,20 +1349,23 @@ impl FeatureSource for MysqlSource {
                     // A row the server failed to send ended its statement.
                     let row = row.map_err(err)?;
                     out.matched += 1;
-                    let visited = match self.kept(&row, &req, &mut out, &mut part_kept) {
-                        Some(f) => chunks.push(f),
-                        None => Ok(()),
-                    }
-                    .and_then(|()| crate::progress::step(1));
+                    let visited = (|| -> Result<()> {
+                        let body = cell_wkb(at(&row, 1));
+                        let held = super::split::check_server_wkb(&sink, body)?;
+                        if let Some((f, part)) = self.kept(&row, &req, &mut out) {
+                            part_kept += usize::from(super::split::push(&mut sink, f, part, body, held)?);
+                        }
+                        crate::progress::step(1)
+                    })();
                     if let Err(e) = visited {
                         self.conn.kill_query(id);
                         return Err(e);
                     }
                 }
             }
-            chunks.flush()
+            sink.finish()
         })?;
-        out.notes.extend(super::part_kept_note(part_kept));
+        out.notes.extend(super::split::lost_note(&sink, part_kept));
         Ok(out)
     }
 }

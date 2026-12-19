@@ -767,6 +767,12 @@ pub trait FeatureSource: Send + Sync {
     fn splits_kinds(&self) -> bool {
         false
     }
+    /// Whether [`split::materialize`] reads by type at once, rather than after an ordinary read
+    /// says parts were lost: a database table, where each read is another full statement.
+    #[doc(hidden)]
+    fn splits_in_one_read(&self) -> bool {
+        false
+    }
     /// Whole-file collection import for sources (such as indexed GeoJSON) that skip multi-member
     /// collections during open-time indexing. Returns `Ok(None)` when the ordinary
     /// [`split::materialize`] path should run instead.

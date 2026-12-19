@@ -1357,15 +1357,9 @@ impl SqlServerSource {
         Ok(out)
     }
 
-    /// [`FeatureSource::visit_chunks`], failing once the server has sent nothing for `idle`.
-    fn walk_chunks(
-        &self,
-        extent: Option<Extent>,
-        bytes: usize,
-        visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>,
-        idle: Duration,
-    ) -> Result<Batch> {
-        let mut chunks = super::chunk_memory::Chunker::new(bytes, visit)?;
+    /// Walks the table into `sink` (chunks, or a whole read that takes each type of a collection
+    /// as a row), failing once the server has sent nothing for `idle`.
+    fn walk_rows(&self, extent: Option<Extent>, mut sink: super::chunk_memory::ReadRows<'_>, idle: Duration) -> Result<Batch> {
         let req = Request { extent, limit: usize::MAX, own: None };
         let mut out = Batch { complete: true, ..Batch::default() };
         if self.reproject.is_lonlat()
@@ -1393,6 +1387,8 @@ impl SqlServerSource {
         let mut part_kept = 0usize;
         self.conn.walk(&sql, &bound, idle, |r| {
             out.matched += 1;
+            let body = bytes_of(at(&r, 1));
+            let held = super::split::check_server_wkb(&sink, body)?;
             let mut unread = Vec::new();
             match self.row_feature(&r, &mut unread) {
                 None => out.skipped += 1,
@@ -1400,15 +1396,14 @@ impl SqlServerSource {
                 Some((f, lonlat, part)) => {
                     if Reproject::within(lonlat.as_ref(), req.extent.as_ref()) {
                         super::add_unread_dates(&mut out.unread_dates, &unread);
-                        part_kept += usize::from(part);
-                        chunks.push(f)?;
+                        part_kept += usize::from(super::split::push(&mut sink, f, part, body, held)?);
                     }
                 }
             }
             crate::progress::step(1)
         })?;
-        chunks.flush()?;
-        out.notes.extend(super::part_kept_note(part_kept));
+        sink.finish()?;
+        out.notes.extend(super::split::lost_note(&sink, part_kept));
         Ok(out)
     }
 }
@@ -1530,7 +1525,26 @@ impl FeatureSource for SqlServerSource {
     /// stops the statement once it finds it closed. A wait on a lock is bounded by the session's
     /// lock timeout (30 seconds), as for any read.
     fn visit_chunks(&self, extent: Option<Extent>, bytes: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
-        self.walk_chunks(extent, bytes, visit, WALK_IDLE)
+        let chunks = super::chunk_memory::Chunker::new(bytes, visit)?;
+        self.walk_rows(extent, super::chunk_memory::ReadRows::Chunks(chunks), WALK_IDLE)
+    }
+
+    fn splits_kinds(&self) -> bool {
+        true
+    }
+
+    fn splits_in_one_read(&self) -> bool {
+        true
+    }
+
+    fn visit_every_kind(
+        &self,
+        check_workspace: &dyn Fn(usize) -> Result<()>,
+        _: &dyn Fn() -> usize,
+        mixed: &std::cell::Cell<usize>,
+        visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
+    ) -> Option<Result<Batch>> {
+        Some(self.walk_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit, mixed: Some(mixed) }, WALK_IDLE))
     }
 }
 
@@ -2173,7 +2187,9 @@ mod tests {
         assert!(ended(&mut writer, walker), "session {walker} still waits on the lock");
         // With nothing to cancel it, a walk fails once the server has sent nothing for its bound.
         let walker = spid();
-        let idle = src.walk_chunks(None, 64 * 1024, &mut |_| Ok(()), Duration::from_secs(2));
+        let mut discard = |_| Ok(());
+        let chunks = super::super::chunk_memory::Chunker::new(64 * 1024, &mut discard).unwrap();
+        let idle = src.walk_rows(None, super::super::chunk_memory::ReadRows::Chunks(chunks), Duration::from_secs(2));
         assert!(matches!(&idle, Err(DataError::Format(m)) if m.contains("sent nothing for 2 seconds")), "{idle:?}");
         assert!(ended(&mut writer, walker), "session {walker} still waits on the lock");
         writer.run("ROLLBACK");
