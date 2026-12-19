@@ -35,6 +35,7 @@ pub fn commands() -> Vec<C> {
             r#"{"paths"?: [JPEG photo files], "folder"?: "a folder of photos (every JPEG in it)", "name"?: "the layer (default Photos; photos join it when it exists)"}"#,
         ),
         C::new("info.fileLayers", "List Layers in File", "Home › Add › Add Data", file_layers).inputs(file_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+            .read_ahead("List Layers in File", true, file_layers_prepare)
             .view()
             .params(r#"{"path": "string; an ArcGIS package is unpacked (as layer.addData) and its datasets listed by their paths inside it, a file holding several layers by each of them (p30/chile.gdb/roads), with the folder it was unpacked to", "crs"?: "EPSG:… (or ENGINEERING for a model in local metres) for a CityJSON model (.city.json, a .json, or in a zip) or a CityGML model (.gml, .xml, or in a zip): it replaces the system a model file names; in a zip, it is used for a model naming none RustGIS knows (as layer.addData)", "link"?: "bool: for a file Add Data can link instead of copying (GeoPackage, GeoParquet, FlatGeobuf, Shapefile, .geojson; desktop), also say how it would take it, as link: linked (what it does without stream; for a .geojson, by its size alone, so Add Data sends the answer, as layer.addData unasked also looks at its count) and copy (whether it can be read whole); it opens the tables, up to the first read in place, so only when asked"}"#),
         C::new("info.fileColumns", "List Columns in File", "Home › Add › Add Data › Delimited Text", file_columns).inputs(file_columns_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).view().params(
@@ -5065,6 +5066,28 @@ fn file_layers(s: &mut Session, p: &Value) -> CmdResult {
         }
     }
     Ok(v)
+}
+
+/// Whether `info.fileLayers` with `p` is read ahead ([`file_layers_prepare`]): an ArcGIS package.
+pub fn lists_package_ahead(p: &Value) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    return ps(p, "path").is_some_and(super::packages::is_package);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = p;
+        false
+    }
+}
+
+/// [`file_layers`]' read made ahead: an ArcGIS package unpacked and its datasets listed on the read
+/// thread (#4650). Other files are listed as the command runs, as before.
+fn file_layers_prepare(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if ps(p, "path").is_some_and(super::packages::is_package) {
+        return Ok(super::packages::list_ahead(s, p).into());
+    }
+    let _ = (s, p);
+    Ok(None::<super::reads::ReadWork>.into())
 }
 
 /// [`file_layers`]' listing.

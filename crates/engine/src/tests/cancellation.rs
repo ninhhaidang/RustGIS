@@ -460,6 +460,8 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         std::fs::write(out("Towns.lpkx"), w.finish().unwrap().into_inner()).unwrap();
         s.set_packages_folder(Some(packages.0.clone()));
         read(&s, "layer.addData", &json!({"path": out("Towns.lpkx")}));
+        // Listed, as the layer picker lists it, on a read of its own as well (#4650).
+        read(&s, "info.fileLayers", &json!({"path": out("Towns.lpkx")}));
         s.set_packages_folder(None);
     }
     // A QGIS style beside a file is read after it on the same read, its checks part of the read's

@@ -5258,6 +5258,11 @@ impl RustGisApp {
             if id == "service.layers" {
                 return readjob::run(self, "service.layers", params);
             }
+            // An ArcGIS package is unpacked and its datasets listed off the frame (#4650), as the
+            // layer picker lists it on a thread of its own.
+            if id == "info.fileLayers" && rustgis_engine::cmd::layer::lists_package_ahead(&params) {
+                return readjob::run(self, "info.fileLayers", params);
+            }
             if id == "service.add" {
                 return readjob::run(self, "service.add", params);
             }

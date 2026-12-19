@@ -606,6 +606,7 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "project.importQgis") => tl_raw!("Import QGIS Project"),
         (true, "service.add") => tl_raw!("Add Service Layer"),
         (true, "service.layers") => tl_raw!("List Service Layers"),
+        (true, "info.fileLayers") => tl_raw!("List Layers in File"),
         (true, "edit.previewShapeConversion") => tl_raw!("Preview Shape Conversion"),
         (true, "raster.imageGrid") => tl_raw!("Original Image Grid"),
         (true, "source.syncState") => tl_raw!("Source File State"),
