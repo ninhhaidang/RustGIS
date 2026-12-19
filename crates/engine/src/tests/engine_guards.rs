@@ -848,3 +848,19 @@ fn web_map_past_the_feature_limit_still_refuses_a_layer_it_cannot_place() {
     assert!(s.notices_since(mark).iter().all(|n| !n.text.contains("feature limit")), "{:?}", s.notices_since(mark));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn file_reach_never_widens_forbidden_and_hold_restricts_it() {
+    use crate::render::rustgis_tiles::{address::Reach, cache};
+
+    let mut s = Session::new(Project::default());
+    let prev = s.receiving(Some(Reach::Forbidden));
+    assert_eq!(s.file_reach(&json!({"path": "/tmp/a.rgis"})), Reach::Forbidden);
+    assert_eq!(s.file_reach(&json!({"text": "{}"})), Reach::Forbidden);
+    s.receiving(prev);
+
+    let url = "http://10.254.253.252/forbidden-hold-regression.tif";
+    let named = crate::received::hold([url], Reach::Forbidden);
+    named.say(&mut s, "test file");
+    assert_eq!(cache::ceiling_for(url), Reach::Public);
+}

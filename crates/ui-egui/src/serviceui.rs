@@ -386,7 +386,7 @@ impl Import {
         // judged it by where the document naming it was read, and recorded one read from the
         // internet, so it is checked within that record, never by how the service's address is
         // spelled (a public-looking name may connect on the local network).
-        let ceiling = cache::ceiling_for(base).min(cache::ceiling_for(url));
+        let ceiling = cache::ceiling_for(base).narrow(cache::ceiling_for(url));
         rustgis_engine::render::rustgis_tiles::address::check_reach(url, ceiling).map_err(|e| crate::connectionui::translated(&e))?;
         Ok(url.to_string())
     }
@@ -663,7 +663,7 @@ pub(crate) fn go_on(app: &mut RustGisApp, mut landed: Landed, left: usize, reach
                 app.session.notify(e, true);
             }
             Step::Fetch(pages) => {
-                let reach = reach.min(cache::ceiling_for(&landed.url));
+                let reach = reach.narrow(cache::ceiling_for(&landed.url));
                 let next = next_request(app, &landed.params, &pages, reach);
                 let slot = match next {
                     // A layer's description: small, and soon given up on.
@@ -855,7 +855,7 @@ mod tests {
                 log.lock().unwrap().push((clean.clone(), ceiling));
                 let body = if clean.contains("dialog-links.example") { &collections } else { &landing };
                 // A fetch connects no wider than its ceiling.
-                let origin = Origin::with_observed_reach(&clean, observed.min(ceiling)).unwrap();
+                let origin = Origin::with_observed_reach(&clean, observed.narrow(ceiling)).unwrap();
                 done(Ok(cache::Fetched { validators: Default::default(), bytes: body.clone().into_bytes(), origin }));
             });
             let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
@@ -906,7 +906,7 @@ mod tests {
                     if clean.starts_with(first) { json!([{"rel":"next","type":"application/geo+json","href":next}]) } else { json!([]) };
                 let body = json!({"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[0,0]},"properties":{}}],"links":links});
                 // A fetch connects no wider than its ceiling.
-                let origin = Origin::with_observed_reach(&clean, observed.min(ceiling)).unwrap();
+                let origin = Origin::with_observed_reach(&clean, observed.narrow(ceiling)).unwrap();
                 done(Ok(cache::Fetched { validators: Default::default(), bytes: body.to_string().into_bytes(), origin }));
             });
             let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
@@ -943,7 +943,7 @@ mod tests {
                     if clean.starts_with(first) { json!([{"rel":"next","type":"application/geo+json","href":next}]) } else { json!([]) };
                 let body = json!({"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[0,0]},"properties":{}}],"links":links});
                 let reach = if clean.starts_with(first) { observed } else { Reach::Local };
-                let origin = Origin::with_observed_reach(&clean, reach.min(ceiling)).unwrap();
+                let origin = Origin::with_observed_reach(&clean, reach.narrow(ceiling)).unwrap();
                 done(Ok(cache::Fetched { validators: Default::default(), bytes: body.to_string().into_bytes(), origin }));
             });
             let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
@@ -982,7 +982,7 @@ mod tests {
             let links = if n < PAGES { json!([{"rel":"next","type":"application/geo+json","href":page(n + 1)}]) } else { json!([]) };
             let body = json!({"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[0,0]},"properties":{}}],"links":links});
             // Every page is on the internet; a fetch connects no wider than its ceiling.
-            let origin = Origin::with_observed_reach(&clean, Reach::Public.min(ceiling)).unwrap();
+            let origin = Origin::with_observed_reach(&clean, Reach::Public.narrow(ceiling)).unwrap();
             done(Ok(cache::Fetched { validators: Default::default(), bytes: body.to_string().into_bytes(), origin }));
         });
         let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
@@ -1027,7 +1027,7 @@ mod tests {
                 };
                 // The list is where the test says; a fetch connects no wider than its ceiling.
                 let reach = if clean.starts_with(list) { observed } else { Reach::Local };
-                let origin = Origin::with_observed_reach(&clean, reach.min(ceiling)).unwrap();
+                let origin = Origin::with_observed_reach(&clean, reach.narrow(ceiling)).unwrap();
                 done(Ok(cache::Fetched { validators: Default::default(), bytes: body.to_string().into_bytes(), origin }));
             });
             let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
@@ -1075,7 +1075,7 @@ mod tests {
                 let clean = cache::split_download_limit(&url).0.to_string();
                 log.lock().unwrap().push((clean.clone(), ceiling));
                 let body = if clean.starts_with(&list_at) { &list_body } else { &tileset_body };
-                let origin = Origin::with_observed_reach(&clean, observed.min(ceiling)).unwrap();
+                let origin = Origin::with_observed_reach(&clean, observed.narrow(ceiling)).unwrap();
                 done(Ok(cache::Fetched { validators: Default::default(), bytes: body.to_string().into_bytes(), origin }));
             });
             let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));

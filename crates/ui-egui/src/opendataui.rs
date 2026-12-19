@@ -265,7 +265,7 @@ fn poll_listing(app: &mut RustGisApp, ctx: &egui::Context) {
         Ok((files, reach)) => {
             // The files came in the listing: they reach no further than it was read.
             if let Some(r) = st.reaches.get_mut(i) {
-                *r = (*r).min(reach);
+                *r = (*r).narrow(reach);
             }
             if files.is_empty() {
                 st.info = Some(tl!("The dataset has nothing RustGIS can add").to_string());
@@ -936,7 +936,7 @@ mod tests {
             cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
                 let clean = cache::split_download_limit(&url).0.to_string();
                 log.lock().unwrap().push((clean.clone(), ceiling));
-                let origin = Origin::with_observed_reach(&clean, observed.min(ceiling)).unwrap();
+                let origin = Origin::with_observed_reach(&clean, observed.narrow(ceiling)).unwrap();
                 let body =
                     if clean.ends_with(".geojson") { r#"{"type":"FeatureCollection","features":[]}"#.to_string() } else { answer.clone() };
                 done(Ok(cache::Fetched { validators: Default::default(), bytes: body.into_bytes(), origin }));

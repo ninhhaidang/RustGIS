@@ -4534,6 +4534,26 @@ impl Session {
             self.warn(
                 "web addresses: RustGIS has recorded as many addresses that may reach only the internet as it can hold, so until it restarts an address it hasn't seen before is read only from the internet, not this computer or the local network",
             );
+        } else if render::rustgis_tiles::cache::take_public_only_spilled() {
+            self.warn(
+                "web addresses: RustGIS moved older internet-only restrictions into a compact filter to keep memory bounded; until restart, an unrelated local address could rarely be treated as internet-only",
+            );
+        }
+        let dropped_named = render::rustgis_tiles::cache::take_named_templates_dropped();
+        if dropped_named > 0 {
+            self.notify_counted(
+                Some(rustgis_data::loss::LossCode::DroppedOverLimit),
+                "{n} older local tile template allowance(s) were dropped because the session limit was reached",
+                dropped_named,
+            );
+        }
+        let dropped_local = render::rustgis_tiles::cache::take_named_local_dropped();
+        if dropped_local > 0 {
+            self.notify_counted(
+                Some(rustgis_data::loss::LossCode::DroppedOverLimit),
+                "{n} older local web address allowance(s) were dropped because the session limit was reached",
+                dropped_local,
+            );
         }
     }
 

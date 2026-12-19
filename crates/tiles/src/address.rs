@@ -16,7 +16,10 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// How far an address reaches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+///
+/// Intentionally does not implement `Ord`: `Forbidden` cannot safely participate in `Ord::min`
+/// or ordering comparisons. Use [`Reach::narrow`] and [`Reach::within`] instead (#2642).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
     /// The internet.
     Public,
@@ -25,6 +28,29 @@ pub enum Reach {
     Local,
     /// Never fetched: link-local and unspecified addresses, cloud metadata hosts.
     Forbidden,
+}
+
+impl Reach {
+    /// Narrows `self` by `other`: `Forbidden` always stays `Forbidden`, `Public` narrows `Local`
+    /// to `Public`, and only `(Local, Local)` stays `Local`. Use this instead of `Ord::min`,
+    /// which would widen a `Forbidden` ceiling because `Forbidden` is ordered last (#2642).
+    pub const fn narrow(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Forbidden, _) | (_, Self::Forbidden) => Self::Forbidden,
+            (Self::Public, _) | (_, Self::Public) => Self::Public,
+            (Self::Local, Self::Local) => Self::Local,
+        }
+    }
+
+    /// Whether an answer obtained at `self` may be reused under `ceiling`.
+    /// `Forbidden` can never be satisfied or reused.
+    pub const fn within(self, ceiling: Self) -> bool {
+        match (self, ceiling) {
+            (Self::Forbidden, _) | (_, Self::Forbidden) => false,
+            (Self::Public, Self::Public | Self::Local) | (Self::Local, Self::Local) => true,
+            (Self::Local, Self::Public) => false,
+        }
+    }
 }
 
 /// Where a fetched document actually came from. Runtime only: a document cannot grant
@@ -93,9 +119,7 @@ impl Origin {
 
     /// Narrows the observed reach to `ceiling`, never widening a forbidden or public origin.
     pub fn narrow_reach(mut self, ceiling: Reach) -> Self {
-        if self.reach != Reach::Forbidden {
-            self.reach = self.reach.min(ceiling);
-        }
+        self.reach = self.reach.narrow(ceiling);
         self
     }
 
@@ -503,5 +527,33 @@ mod tests {
         for no in ["http://a.org/x", "HTTP://a.org/x", "https:/a.org", "https", "", "ftp://a.org", "httpsx://a.org", "é"] {
             assert!(!is_https(no), "{no}");
         }
+    }
+
+    #[test]
+    fn reach_narrow_never_widens_forbidden_and_within_checks_reuse() {
+        let all = [Reach::Public, Reach::Local, Reach::Forbidden];
+        for a in all {
+            for b in all {
+                let n = a.narrow(b);
+                assert_eq!(n, b.narrow(a), "narrow is symmetric for ({a:?}, {b:?})");
+                if a == Reach::Forbidden || b == Reach::Forbidden {
+                    assert_eq!(n, Reach::Forbidden, "Forbidden must never widen: ({a:?}, {b:?})");
+                } else if a == Reach::Public || b == Reach::Public {
+                    assert_eq!(n, Reach::Public);
+                } else {
+                    assert_eq!(n, Reach::Local);
+                }
+            }
+        }
+        assert!(Reach::Public.within(Reach::Public));
+        assert!(Reach::Public.within(Reach::Local));
+        assert!(Reach::Local.within(Reach::Local));
+        assert!(!Reach::Local.within(Reach::Public));
+        assert!(!Reach::Public.within(Reach::Forbidden));
+        assert!(!Reach::Local.within(Reach::Forbidden));
+        assert!(!Reach::Forbidden.within(Reach::Forbidden));
+        assert!(!Reach::Forbidden.within(Reach::Public));
+        assert!(!Reach::Forbidden.within(Reach::Local));
+        assert_eq!(Origin::named("https://example.com/a").narrow_reach(Reach::Forbidden).reach(), Reach::Forbidden);
     }
 }

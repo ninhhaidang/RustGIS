@@ -7762,7 +7762,7 @@ mod tests {
             cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
                 let clean = cache::split_download_limit(&url).0.to_string();
                 log.lock().unwrap().push((clean.clone(), ceiling));
-                let origin = Origin::with_observed_reach(&clean, observed.min(ceiling)).unwrap();
+                let origin = Origin::with_observed_reach(&clean, observed.narrow(ceiling)).unwrap();
                 done(Ok(cache::Fetched {
                     validators: Default::default(),
                     bytes: b"<WMS_Capabilities version=\"1.3.0\"/>".to_vec(),
@@ -7909,7 +7909,7 @@ mod tests {
         use rustgis_engine::render::rustgis_tiles::address::Origin;
         let _turn = crate::fetching::turn();
         cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
-            let origin = Origin::with_observed_reach(cache::split_download_limit(&url).0, ceiling.min(Reach::Public)).unwrap();
+            let origin = Origin::with_observed_reach(cache::split_download_limit(&url).0, ceiling.narrow(Reach::Public)).unwrap();
             done(Ok(cache::Fetched { validators: Default::default(), bytes: b"<WMS_Capabilities version=\"1.3.0\"/>".to_vec(), origin }));
         });
         let template = |host: &str| {

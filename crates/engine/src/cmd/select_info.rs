@@ -75,7 +75,7 @@ fn askable(t: &rustgis_map::tiles::TileLayer, picked: bool) -> bool {
 fn reach_of(t: &rustgis_map::tiles::TileLayer) -> Reach {
     let caps = ogc::wms_layer_of(&t.url).map_or(Reach::Local, |(caps, _)| cache::ceiling_for(&caps));
     let learned = if t.feature_info.is_some() && t.feature_info_public { Reach::Public } else { Reach::Local };
-    cache::ceiling_for(&t.url).min(caps).min(learned)
+    cache::ceiling_for(&t.url).narrow(caps).narrow(learned)
 }
 
 /// What to fetch to ask a WMS tile layer about a point: the GetFeatureInfo request, or the

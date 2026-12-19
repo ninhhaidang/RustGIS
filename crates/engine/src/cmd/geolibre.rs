@@ -91,8 +91,8 @@ fn import_project(s: &mut Session, p: &Value) -> CmdResult {
     let project = geolibre::read_project(&text, &mut report)?;
     // What it names reaches no wider than where it came from ([`Session::file_reach`]): held
     // before any of it is read.
-    let reach = read_at.map_or_else(|| s.file_reach(p), |read| s.file_reach(p).min(read));
-    let held = reach == Reach::Public;
+    let reach = read_at.map_or_else(|| s.file_reach(p), |read| s.file_reach(p).narrow(read));
+    let held = reach != Reach::Local;
     let addresses = std::iter::once(project.basemap.as_str()).chain(project.layers.iter().map(source_address));
     let named = crate::received::hold(addresses, reach);
     if cfg!(target_arch = "wasm32") || s.leave_downloads {

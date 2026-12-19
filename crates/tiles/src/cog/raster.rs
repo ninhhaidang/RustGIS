@@ -582,7 +582,7 @@ pub fn protect_window(info: &Info, url: &str, level: usize, cols: &[(u32, u32)],
     let file = split(url).0;
     if !info.uses_stored_tiles()
         || crate::cache::check_still(&crate::cache::current_still()).is_err()
-        || info.reach > crate::cache::ceiling_for(file)
+        || !info.reach.within(crate::cache::ceiling_for(file))
         || crate::logins::check(file).is_err()
         || !fits_ranges_with_info(info, file, level, cols, rows, bands)
     {
@@ -651,7 +651,7 @@ fn window_for_display(
     let still = crate::cache::current_still();
     crate::cache::check_still(&still)?;
     crate::logins::check(file).map_err(str::to_string)?;
-    if info.reach > crate::cache::ceiling_for(file) {
+    if !info.reach.within(crate::cache::ceiling_for(file)) {
         return Err(super::REACH_CHANGED.into());
     }
     info.remote.check()?;

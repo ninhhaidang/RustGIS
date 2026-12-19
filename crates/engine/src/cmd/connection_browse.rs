@@ -288,7 +288,7 @@ pub(super) fn browse(s: &mut Session, p: &Value) -> CmdResult {
             // internet. One read here: its documents' records say.
             let read = match (ps(p, "answer"), &s.browse_response) {
                 (None, _) => *reach,
-                (Some(_), Some((id, supplied, origin))) if *id == c.id && supplied == node => (*reach).min(origin.reach()),
+                (Some(_), Some((id, supplied, origin))) if *id == c.id && supplied == node => (*reach).narrow(origin.reach()),
                 (Some(_), _) => address::Reach::Public,
             };
             service(s, p, &mut out, &c, url, kind.as_deref(), read)?
@@ -430,7 +430,12 @@ fn remember_node_origins(s: &mut Session, c: &Connection, children: &[Value], or
     let mut unique = std::collections::HashSet::new();
     new.retain(|key| unique.insert(key.clone()));
     for key in known {
-        if !s.browse_origins.1.get(&key).is_some_and(|recorded| recorded.reach() < origin.reach()) {
+        if !s
+            .browse_origins
+            .1
+            .get(&key)
+            .is_some_and(|recorded| recorded.reach() != origin.reach() && recorded.reach().narrow(origin.reach()) == recorded.reach())
+        {
             s.browse_origins.1.insert(key, origin.clone());
         }
     }
@@ -738,7 +743,7 @@ fn service(
             let at = read_at(l);
             reach_of
                 .entry(format!("service:arcgis:{}", text(&l["offer"], "url")))
-                .and_modify(|r: &mut address::Reach| *r = (*r).min(at))
+                .and_modify(|r: &mut address::Reach| *r = (*r).narrow(at))
                 .or_insert(at);
         }
     }

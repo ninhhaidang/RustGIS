@@ -324,12 +324,12 @@ fn read_documents_with(
         } else {
             reaches.get(crate::render::rustgis_tiles::logins::inner(&parent)).copied().unwrap_or(Reach::Public)
         };
-        let ceiling = inherited.min(cache::ceiling_for(&address));
+        let ceiling = inherited.narrow(cache::ceiling_for(&address));
         // A document the app supplies was recorded by its fetch if it came from the internet; one
         // supplied by anything else (the Assistant, MCP, a plugin) says nothing trustworthy about
         // where it was read, so what it names is taken as named on the internet. Its address
         // itself is the caller's choice, as `named` holds it.
-        let read_within = if seen.is_empty() && supplied.is_some() && !s.policy_user() { ceiling.min(Reach::Public) } else { ceiling };
+        let read_within = if seen.is_empty() && supplied.is_some() && !s.policy_user() { ceiling.narrow(Reach::Public) } else { ceiling };
         let rejected = match crate::render::rustgis_tiles::address::check_reach(&address, ceiling) {
             Ok(()) => false,
             Err(_) if dataset_document => true,
@@ -744,7 +744,7 @@ pub(crate) fn add_service_layer(
     let anonymous = s.web_logins.is_anonymous() || super::b(p, "anonymous") == Some(true);
     let fetch = |s: &mut Session, url: &str| {
         download_layer_with(s, name, url, cache::MAX_DOWNLOAD, true, |url, max, timeout, ceiling| {
-            let ceiling = if public { ceiling.min(Reach::Public) } else { ceiling };
+            let ceiling = if public { ceiling.narrow(Reach::Public) } else { ceiling };
             let fetch_url = crate::service_logins::fetch_url(anonymous, url);
             cache::download_blocking_with_origin_within(&fetch_url, max, timeout, &[], ceiling)
         })
@@ -837,7 +837,7 @@ pub(crate) fn download_layer(
     public: bool,
 ) -> Result<(Downloaded, Drawing), String> {
     download_layer_with(s, name, url, max, pbf, |url, max, timeout, ceiling| {
-        let ceiling = if public { ceiling.min(Reach::Public) } else { ceiling };
+        let ceiling = if public { ceiling.narrow(Reach::Public) } else { ceiling };
         cache::download_blocking_with_origin_within(url, max, timeout, &[], ceiling)
     })
 }
@@ -904,7 +904,7 @@ fn download_layer_with(
             }
             // A description has a small budget of its own.
             let budget = if describing { left.min(DESCRIPTION_MAX) } else { left };
-            let ceiling = previous.as_ref().map_or(address::Reach::Local, |origin| origin.reach()).min(cache::ceiling_for(url));
+            let ceiling = previous.as_ref().map_or(address::Reach::Local, |origin| origin.reach()).narrow(cache::ceiling_for(url));
             let fetched = fetch(pages.next_url(), budget, wait, ceiling)?;
             previous = Some(fetched.origin);
             let page = fetched.bytes;
@@ -1069,14 +1069,14 @@ fn walk_template<B: AsRef<[u8]>, E>(
     let mut doc = list.to_string();
     for _ in 0..2 {
         let shown = crate::sources::address_in_message(&doc);
-        if let Err(e) = crate::render::rustgis_tiles::address::check_reach(&doc, reach.min(cache::ceiling_for(&doc))) {
+        if let Err(e) = crate::render::rustgis_tiles::address::check_reach(&doc, reach.narrow(cache::ceiling_for(&doc))) {
             let e = crate::sources::message_with_address(&doc, &e);
             out.fallback = Some(format!("{shown}: this tile set document was refused, so the standard tile address is used: {e}"));
             return Ok(out);
         }
-        let body = match read(&doc, reach.min(cache::ceiling_for(&doc)))? {
+        let body = match read(&doc, reach.narrow(cache::ceiling_for(&doc)))? {
             Ok((body, read_at)) => {
-                reach = reach.min(read_at);
+                reach = reach.narrow(read_at);
                 out.public = reach == Reach::Public;
                 body
             }
@@ -1596,7 +1596,7 @@ fn add_discovered(s: &mut Session, p: &Value, url: &str, want: &str, found: &Dis
         (Some(list), Some(t)) => AdvertisedTemplate {
             // Judged by where the app read its documents (recorded from the internet, or not).
             template: Some(checked_template(
-                (if public { Reach::Public } else { Reach::Local }).min(cache::ceiling_for(list)).min(cache::ceiling_for(t)),
+                (if public { Reach::Public } else { Reach::Local }).narrow(cache::ceiling_for(list)).narrow(cache::ceiling_for(t)),
                 t,
             )?),
             crossed_origin: crosses_origin(source, list) || crosses_origin(list, t),
@@ -2166,11 +2166,11 @@ pub(super) fn catalog_search_read(s: &mut Session, p: &Value, read: Option<Reach
     // fetch recorded of it ([`cache::ceiling_for`]). The catalogue's own address is the caller's
     // choice; a plugin's is held to the internet ([`Session::named_reach`]), and one a document
     // read from the internet named is held there too.
-    let within = s.named_reach(url)?.min(cache::ceiling_for(&request));
+    let within = s.named_reach(url)?.narrow(cache::ceiling_for(&request));
     // An answer supplied by anything but the app says nothing trustworthy about where it was read.
     let within = match read {
-        Some(read) => within.min(read),
-        None if ps(p, "text").is_some() && !s.policy_user() => within.min(Reach::Public),
+        Some(read) => within.narrow(read),
+        None if ps(p, "text").is_some() && !s.policy_user() => within.narrow(Reach::Public),
         None => within,
     };
     let anonymous = s.web_logins.is_anonymous() || super::b(p, "anonymous") == Some(true);
@@ -2193,7 +2193,7 @@ pub(super) fn catalog_search_read(s: &mut Session, p: &Value, read: Option<Reach
                 }
                 Some((again, refused)) => {
                     let request = records_request(s, &again)?;
-                    let within = within.min(cache::ceiling_for(&request));
+                    let within = within.narrow(cache::ceiling_for(&request));
                     let (page, reach) = fetch_records(url, &request, within, anonymous)
                         .and_then(|(bytes, reach)| Ok((parse(&request, &bytes)?, reach)))
                         .map_err(|second| refused_again(&refused, &second))?;
@@ -2881,7 +2881,7 @@ mod tests {
                 asked.push((url.to_string(), ceiling));
                 let body = if asked.len() == 1 { &landing } else { &collections };
                 // A fetch connects no wider than its ceiling.
-                let origin = Origin::with_observed_reach(url, observed.min(ceiling))?;
+                let origin = Origin::with_observed_reach(url, observed.narrow(ceiling))?;
                 Ok(cache::Fetched { validators: Default::default(), bytes: serde_json::to_vec(body).unwrap_or_default(), origin })
             })
             .unwrap();
@@ -2911,7 +2911,7 @@ mod tests {
             let found = read_documents_with(&mut s, &p, false, None, &mut |url, ceiling| {
                 asked.push((url.to_string(), ceiling));
                 let body = if asked.len() == 1 { &landing } else { &collections };
-                let origin = Origin::with_observed_reach(url, observed.min(ceiling))?;
+                let origin = Origin::with_observed_reach(url, observed.narrow(ceiling))?;
                 Ok(cache::Fetched { validators: Default::default(), bytes: serde_json::to_vec(body).unwrap_or_default(), origin })
             });
             if observed == Reach::Local {
@@ -3064,7 +3064,7 @@ mod tests {
             let mut s = Session::new(crate::Project::default());
             let p = json!({"url": format!("https://gis-{n}.corp-looks-public.example/collections"), "type": "ogcapi"});
             let found = read_documents_with(&mut s, &p, false, None, &mut |url, ceiling| {
-                let origin = Origin::with_observed_reach(url, observed.min(ceiling))?;
+                let origin = Origin::with_observed_reach(url, observed.narrow(ceiling))?;
                 Ok(cache::Fetched { validators: Default::default(), bytes: serde_json::to_vec(&collections).unwrap_or_default(), origin })
             })
             .unwrap();
@@ -3092,7 +3092,7 @@ mod tests {
             let out = advertised_template_with(&list, &list, false, &mut withheld, Reach::Local, |doc, ceiling| {
                 asked.push((doc.to_string(), ceiling));
                 let body = if asked.len() == 1 { &first } else { &second };
-                Ok((serde_json::to_vec(body).unwrap_or_default(), observed.min(ceiling)))
+                Ok((serde_json::to_vec(body).unwrap_or_default(), observed.narrow(ceiling)))
             });
             if observed == Reach::Local {
                 assert_eq!(asked.get(1).map(|(_, c)| *c), Some(Reach::Local), "{asked:?}");
@@ -3130,7 +3130,7 @@ mod tests {
                     u if u == metadata => &map_metadata,
                     _ => &landing,
                 };
-                let origin = Origin::with_observed_reach(url, observed.min(ceiling))?;
+                let origin = Origin::with_observed_reach(url, observed.narrow(ceiling))?;
                 Ok(cache::Fetched { validators: Default::default(), bytes: serde_json::to_vec(body).unwrap_or_default(), origin })
             })
             .unwrap();
@@ -3192,7 +3192,7 @@ mod tests {
             let mut s = Session::new(crate::Project::default());
             let p = json!({"url": root, "type": "ogcapi"});
             let found = read_documents_with(&mut s, &p, false, None, &mut |url, ceiling| {
-                let origin = Origin::with_observed_reach(url, observed.min(ceiling))?;
+                let origin = Origin::with_observed_reach(url, observed.narrow(ceiling))?;
                 Ok(cache::Fetched { validators: Default::default(), bytes: serde_json::to_vec(&collections).unwrap_or_default(), origin })
             })
             .unwrap();
@@ -3240,7 +3240,7 @@ mod tests {
                     u if u == metadata => (&map_metadata, Reach::Local),
                     _ => (&landing, Reach::Local),
                 };
-                let origin = Origin::with_observed_reach(url, observed.min(ceiling))?;
+                let origin = Origin::with_observed_reach(url, observed.narrow(ceiling))?;
                 Ok(cache::Fetched { validators: Default::default(), bytes: serde_json::to_vec(body).unwrap_or_default(), origin })
             })
             .unwrap();
@@ -3288,7 +3288,7 @@ mod tests {
                     u if u == metadata => &map_metadata,
                     _ => &landing,
                 };
-                let origin = Origin::with_observed_reach(url, Reach::Local.min(ceiling))?;
+                let origin = Origin::with_observed_reach(url, Reach::Local.narrow(ceiling))?;
                 Ok(cache::Fetched { validators: Default::default(), bytes: serde_json::to_vec(body).unwrap_or_default(), origin })
             })
             .unwrap();

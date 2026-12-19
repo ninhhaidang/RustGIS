@@ -10729,7 +10729,7 @@ fn add_download(s: &mut Session, p: &Value) -> CmdResult {
         // The app says where its download connected ([`Session::download_read_at`]; the browser's
         // fetch, by its address's name); one that doesn't say reaches only the internet.
         use crate::render::rustgis_tiles::{address::Reach, cache};
-        let reach = read_at.unwrap_or(Reach::Public).min(cache::ceiling_for(&url));
+        let reach = read_at.unwrap_or(Reach::Public).narrow(cache::ceiling_for(&url));
         let was = s.receiving(Some(reach));
         let r = s.run_part("project.importGeolibre", &json!({"text":text}));
         s.receiving(was);

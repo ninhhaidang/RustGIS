@@ -618,7 +618,7 @@ impl Tiles {
         let visible = self.is_visible(key, header);
         match self.map.get_mut(key) {
             Some(TileState::Ready(b, _, used, reach, from))
-                if *from == header && *reach <= ceiling.min(crate::cache::ceiling_for(&key.0)) =>
+                if *from == header && reach.within(ceiling.narrow(crate::cache::ceiling_for(&key.0))) =>
             {
                 self.order.remove(&(visible, *used));
                 *used = now;
@@ -894,7 +894,7 @@ fn info_from(url: &str, source: HeaderSource) -> Result<Option<Arc<Info>>, Strin
     {
         let i = infos().lock().unwrap_or_else(|e| e.into_inner());
         match i.get(url) {
-            Some(State::Ready(info, reach)) if *reach <= crate::cache::ceiling_for(url) => {
+            Some(State::Ready(info, reach)) if reach.within(crate::cache::ceiling_for(url)) => {
                 let info = info.clone();
                 drop(i);
                 info.remote.check()?;
@@ -944,7 +944,7 @@ pub fn info_landed(url: &str) -> Option<Arc<Info>> {
     match infos().lock().unwrap_or_else(|e| e.into_inner()).get(url) {
         // Not one whose last probe was refused by the address policy: `info` gives that refusal.
         Some(State::Ready(info, reach))
-            if *reach <= crate::cache::ceiling_for(url)
+            if reach.within(crate::cache::ceiling_for(url))
                 && info.remote.validation.lock().unwrap_or_else(|e| e.into_inner()).refusal.is_none() =>
         {
             info.remote.check().ok().and_then(|()| drawn(info.clone(), look.cube).ok())
@@ -1037,7 +1037,7 @@ fn with_info_from(url: &str, ceiling: crate::address::Reach, source: HeaderSourc
     let wanted = source.clone();
     let then: InfoThen = Box::new(move |result| then(result.and_then(|info| wanted.check_info(&info).map(|()| info))));
     let then = caller_callback(then);
-    let started_reach = ceiling.min(crate::cache::ceiling_for(url));
+    let started_reach = ceiling.narrow(crate::cache::ceiling_for(url));
     if let Err(e) = crate::cache::check_still(&crate::cache::current_still()) {
         then(Err(e));
         return;
@@ -1057,7 +1057,7 @@ fn with_info_from(url: &str, ceiling: crate::address::Reach, source: HeaderSourc
     let next = crate::cache::change_cog_header(url, || {
         let mut i = infos().lock().unwrap_or_else(|e| e.into_inner());
         let next = match i.get_mut(url) {
-            Some(State::Ready(info, reach)) if *reach <= started_reach.min(crate::cache::ceiling_for(url)) => {
+            Some(State::Ready(info, reach)) if reach.within(started_reach.narrow(crate::cache::ceiling_for(url))) => {
                 return (Next::Ready(info.clone(), then), false);
             }
             Some(State::Loading(waiting, reach, _)) => {
@@ -1103,7 +1103,7 @@ fn with_info_from(url: &str, ceiling: crate::address::Reach, source: HeaderSourc
     });
     match next {
         Next::Ready(info, then) => {
-            revalidate(url, started_reach.min(info.reach), info, then);
+            revalidate(url, started_reach.narrow(info.reach), info, then);
             return;
         }
         Next::Failed(error, at, then) => {
@@ -1130,7 +1130,7 @@ fn with_info_from(url: &str, ceiling: crate::address::Reach, source: HeaderSourc
                 r.as_ref().err().is_some_and(|e| revision_changed(e) || !crate::cache::keep_failure(e, &crate::cache::current_still()));
             let (waiting, r, transient) = crate::cache::change_cog_header(&key, || {
                 let mut i = infos().lock().unwrap_or_else(|e| e.into_inner());
-                if started_reach > crate::cache::ceiling_for(&key) {
+                if !started_reach.within(crate::cache::ceiling_for(&key)) {
                     r = Err(REACH_CHANGED.into());
                     transient = true;
                 }
@@ -1249,7 +1249,7 @@ fn revalidate(url: &str, ceiling: crate::address::Reach, info: Arc<Info>, then: 
                 Validated::Retry
             } else if let Err(error) = crate::logins::check(&key) {
                 Validated::Done(Err(error.to_string()))
-            } else if ceiling > crate::cache::ceiling_for(&key) {
+            } else if !ceiling.within(crate::cache::ceiling_for(&key)) {
                 Validated::Done(Err(REACH_CHANGED.into()))
             } else if info.remote.check().is_err() {
                 Validated::Done(info.remote.check())
@@ -2300,7 +2300,7 @@ fn fetch_all_with(get: GetTile, info: Arc<Info>, url: String, level: usize, want
 
 /// One tile of a level, decoded: from the tiles kept, or read.
 fn get_tile(info: Arc<Info>, url: String, level: usize, idx: u32, then: Box<dyn FnOnce(Result<Bands, String>) + Send>) {
-    let ceiling = info.reach.min(crate::cache::ceiling_for(&url));
+    let ceiling = info.reach.narrow(crate::cache::ceiling_for(&url));
     get_tile_at(info, url, level, idx, ceiling, then);
 }
 
@@ -2336,7 +2336,7 @@ fn get_tile_at(
     };
     let nb = info.layout.chunk_bands();
     let per_band = (l.tile_width as usize).saturating_mul(l.tile_height as usize);
-    let started_reach = ceiling.min(info.reach).min(crate::cache::ceiling_for(&url));
+    let started_reach = ceiling.narrow(info.reach).narrow(crate::cache::ceiling_for(&url));
     // Join only the same version, for remote replacements as for local ones (#2814).
     // A changed version waits for older I/O to finish, then requests its own tile.
     let header = info.id;
@@ -2431,7 +2431,7 @@ fn get_tile_at(
                 r = info.remote.check().and(r);
                 let superseded = is_local_file(&key.0)
                     && !matches!(infos().lock().unwrap_or_else(|e| e.into_inner()).get(&key.0), Some(State::Ready(i, _)) if Arc::ptr_eq(i, &info));
-                if started_reach > crate::cache::ceiling_for(&key.0) {
+                if !started_reach.within(crate::cache::ceiling_for(&key.0)) {
                     r = Err(REACH_CHANGED.into());
                 }
                 let old = match &r {
@@ -3394,7 +3394,7 @@ fn read_strips(
         wanted,
         chunks,
         runs,
-        ceiling: info.reach.min(crate::cache::ceiling_for(url)),
+        ceiling: info.reach.narrow(crate::cache::ceiling_for(url)),
         still: crate::cache::current_still(),
         stop,
         state: Mutex::new(StripState {
@@ -3470,7 +3470,7 @@ fn make_strip_requests(strip_read: &Arc<StripRead>) {
             }
             crate::cache::check_still(&strip_read.still)?;
             crate::logins::check(&strip_read.url).map_err(str::to_string)?;
-            if strip_read.ceiling > crate::cache::ceiling_for(&strip_read.url) {
+            if !strip_read.ceiling.within(crate::cache::ceiling_for(&strip_read.url)) {
                 return Err(REACH_CHANGED.into());
             }
             Ok(())
@@ -3525,7 +3525,7 @@ fn strip_request_answered(strip_read: &Arc<StripRead>, k: usize, r: Result<Vec<u
             return Err(e.clone());
         }
         // The address may reach less than when its strips were asked for: not used (#2592).
-        if strip_read.ceiling > crate::cache::ceiling_for(&strip_read.url) {
+        if !strip_read.ceiling.within(crate::cache::ceiling_for(&strip_read.url)) {
             return Err(REACH_CHANGED.into());
         }
         let bytes = match r {

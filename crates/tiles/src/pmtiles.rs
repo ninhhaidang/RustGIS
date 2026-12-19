@@ -620,6 +620,21 @@ pub(crate) fn reload_archive(archive: &str) -> impl Sized {
     (state, removed)
 }
 
+/// Drops archive and leaf entries (`Loading`, `Ready`, and `Failed`) whose archive is not
+/// explicitly tracked in `tracked` when `ArchiveEpochs` advances its floor, returning any
+/// abandoned waiters to drop outside locks. Dropping `Ready` entries forces a fresh header read
+/// under the new floor epoch rather than rejecting future tile reads with `DROPPED` (#2642).
+pub(crate) fn forget_untracked(tracked: &HashMap<String, u64>) -> impl Sized + use<> {
+    let mut all_archives = archives().lock().unwrap_or_else(|e| e.into_inner());
+    let archive_keys: Vec<String> = all_archives.keys().filter(|a| !tracked.contains_key(a.as_str())).cloned().collect();
+    let removed_archives: Vec<_> = archive_keys.into_iter().filter_map(|k| all_archives.remove(&k)).collect();
+    drop(all_archives);
+    let mut all_leaves = leaves().lock().unwrap_or_else(|e| e.into_inner());
+    let leaf_keys: Vec<(String, u64)> = all_leaves.keys().filter(|(a, _)| !tracked.contains_key(a.as_str())).cloned().collect();
+    let removed_leaves: Vec<_> = leaf_keys.into_iter().filter_map(|k| all_leaves.remove(&k)).collect();
+    (removed_archives, removed_leaves)
+}
+
 /// An archive's header and metadata: `Ok(None)` while they are read (the map draws again once
 /// they arrive).
 pub fn info(archive: &str) -> Result<Option<Arc<Info>>, String> {
@@ -2317,5 +2332,26 @@ pub(crate) mod tests {
         ] {
             assert!(check_local(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn untracked_ready_archive_reloads_after_epoch_floor_reclaim() {
+        let _turn = crate::cache::turn();
+        crate::cache::clear();
+        let dir = std::env::temp_dir().join(format!("rustgis-pmtiles-floor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bytes = archive(&[(0, 0, 0, b"tile-payload".to_vec())], 2, false, "{}");
+        let path = dir.join("ready.pmtiles");
+        std::fs::write(&path, &bytes).unwrap();
+        let tile = format!("pmtiles:0/0/0@{}", path.display());
+        assert_eq!(get(&tile).unwrap(), b"tile-payload");
+        // Advance ArchiveEpochs past reclaim so floor increases for untracked archives.
+        for i in 0..=(crate::cache::MAX_ARCHIVE_EPOCHS + 8) {
+            crate::cache::reload_archive(&format!("https://example.test/reloaded-floor-{i}.pmtiles"));
+        }
+        // The previously Ready archive must reload cleanly under the new floor instead of DROPPED.
+        assert_eq!(get(&tile).unwrap(), b"tile-payload");
+        crate::cache::clear();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

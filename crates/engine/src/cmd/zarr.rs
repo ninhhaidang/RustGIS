@@ -138,7 +138,7 @@ fn fetch_items(root: &str, keys: &[(String, String)], anonymous: bool) -> Result
     // the hold never saw.
     let store = {
         use crate::render::rustgis_tiles::cache::ceiling_for;
-        ceiling_for(root).min(ceiling_for(&format!("{root}/")))
+        ceiling_for(root).narrow(ceiling_for(&format!("{root}/")))
     };
     let work = || {
         crate::render::rustgis_tiles::cache::with_optional_still(still.clone(), || {

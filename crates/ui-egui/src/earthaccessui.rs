@@ -175,7 +175,7 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
                 st.granules_reach = reach;
             }
             // The granules' links came in this answer: they reach no further than it was read.
-            st.granules_reach = st.granules_reach.min(reach);
+            st.granules_reach = st.granules_reach.narrow(reach);
             st.granules.extend(found);
             draw_footprints(app)
         }),
@@ -731,7 +731,7 @@ mod tests {
             cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
                 let clean = cache::split_download_limit(&url).0.to_string();
                 log.lock().unwrap().push((clean.clone(), ceiling));
-                let origin = Origin::with_observed_reach(&clean, observed.min(ceiling)).unwrap();
+                let origin = Origin::with_observed_reach(&clean, observed.narrow(ceiling)).unwrap();
                 let body = if clean.contains(".tif") { b"not a tiff".to_vec() } else { answer.clone().into_bytes() };
                 done(Ok(cache::Fetched { validators: Default::default(), bytes: body, origin }));
             });
