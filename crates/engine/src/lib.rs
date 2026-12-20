@@ -4131,20 +4131,22 @@ impl Session {
             }
         }
         for message in source_errors.notices(true) {
-            // The layers stay without their data, so `--strict` stops on it like the other kinds.
+            // The layers stay without their data, so `--strict` stops on it like the other kinds;
+            // Warning matches the other `dropped.unreadable-layer` notices because the project
+            // still opens and the affected layer is listed under Needs attention (#4792).
             self.publish_text(
                 notice_text::NoticeText::SourceAttention(Box::new(message)),
-                rustgis_data::diagnostics::Severity::Error,
+                rustgis_data::diagnostics::Severity::Warning,
                 Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer),
             );
         }
-        let (mut lost, mut held, mut failed, mut dropped) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut lost, mut held, mut dropped_failed, mut drawing_failed, mut dropped) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut preview_notices = Vec::new();
         let mut assumed_rgb = 0u32;
         // A file read whole off the window failed among them: not said to be read in place.
-        let mut whole_failed = false;
-        // One that still draws its tiles has no Needs attention row, so its notice makes a toast.
-        let mut still_draws = false;
+        let mut whole_dropped = false;
+        let mut whole_drawing = false;
         // What the reads of a project's open observed as they landed, for its log entry.
         let mut landed_inputs = Vec::new();
         // Rasters whose file is read as the other kind than their map's (#1971).
@@ -4174,9 +4176,15 @@ impl Session {
                     continue;
                 }
                 if let Some(e) = rl.error_unsaid() {
-                    whole_failed |= !rl.reads_in_place();
-                    still_draws |= rl.drawing_grid().is_some();
-                    failed.push((l.name.clone(), e));
+                    // Tell apart rasters left out of the map (no drawing grid installed) from
+                    // those that still draw (e.g. a failed or cancelled preview overview) (#4792).
+                    if rl.drawing_grid().is_some() {
+                        whole_drawing |= !rl.reads_in_place();
+                        drawing_failed.push((l.name.clone(), e));
+                    } else {
+                        whole_dropped |= !rl.reads_in_place();
+                        dropped_failed.push((l.name.clone(), e));
+                    }
                 }
                 let dropped_here = rl.dropped_unsaid();
                 if !dropped_here.is_empty() {
@@ -4293,19 +4301,29 @@ impl Session {
         }
         // Stashed, not added here: the open's own entry isn't written until its command ends.
         self.landed_open_inputs.extend(landed_inputs);
-        let how = if whole_failed { "" } else { " in place" };
-        let said = match &failed[..] {
-            [] => None,
-            [(one, e)] => Some(format!("{}: couldn't be read{how}: {e}", clip(one, 80))),
-            many => {
-                let names: Vec<String> = many.iter().map(|(n, _)| n.clone()).collect();
-                Some(format!("{} raster layers couldn't be read{how}: {}", many.len(), names_said(&names)))
+        let failure_text = |entries: &[(String, String)], whole: bool| -> Option<String> {
+            let how = if whole { "" } else { " in place" };
+            match entries {
+                [] => None,
+                [(one, e)] => Some(format!("{}: couldn't be read{how}: {e}", clip(one, 80))),
+                many => {
+                    let names: Vec<String> = many.iter().map(|(n, _)| n.clone()).collect();
+                    Some(format!("{} raster layers couldn't be read{how}: {}", many.len(), names_said(&names)))
+                }
             }
         };
-        match said {
-            Some(text) if still_draws => self.notify(text, true),
-            Some(text) => self.notify_source_attention(text.into()),
-            None => {}
+        if let Some(text) = failure_text(&dropped_failed, whole_dropped) {
+            // Left out of the map (no drawing grid): Warning with `dropped.unreadable-layer`,
+            // kept off the transient toast because Needs attention lists the layer (#4792).
+            self.publish_text(
+                notice_text::NoticeText::SourceAttention(Box::new(text.into())),
+                rustgis_data::diagnostics::Severity::Warning,
+                Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer),
+            );
+        }
+        if let Some(text) = failure_text(&drawing_failed, whole_drawing) {
+            // Still draws (e.g. failed or cancelled preview overview): uncoded toast as before (#4792).
+            self.notify(text, true);
         }
         match &held[..] {
             [] => {}
@@ -4324,6 +4342,7 @@ impl Session {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn notify_source_attention(&mut self, text: notice_text::NoticeText) {
         self.notify_text(notice_text::NoticeText::SourceAttention(Box::new(text)), true);
     }

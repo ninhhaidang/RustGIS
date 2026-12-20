@@ -68,7 +68,13 @@ fn frames_until_landed(s: &mut Session) {
 }
 
 fn failures(s: &Session) -> Vec<String> {
-    s.notices.iter().filter(|n| n.error && n.text.contains("couldn't be read")).map(|n| n.text.to_string()).collect()
+    s.notices
+        .iter()
+        .filter(|n| {
+            n.text.contains("couldn't be read") && (n.error || n.loss() == Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer))
+        })
+        .map(|n| n.text.to_string())
+        .collect()
 }
 
 /// Holds the raster read's thread at its first look at Cancel until the test releases it, so the
@@ -1459,4 +1465,181 @@ fn removing_a_pending_raster_records_reason_and_preserves_shared_copy() {
     let named = logged_dem(&s);
     assert!(named.iter().any(|i| i.incomplete.is_none() && i.size.is_some()), "{named:?}");
     assert!(named.iter().all(|i| i.incomplete.is_none()), "{named:?}");
+}
+
+/// A damaged GeoTIFF that fails after the project shows is left out of the map: one Warning notice
+/// coded `dropped.unreadable-layer` with a Needs attention row; a clean file emits none (#4792).
+#[test]
+fn damaged_geotiff_failing_after_open_emits_unreadable_layer_warning() {
+    use rustgis_data::diagnostics::Severity;
+    use rustgis_data::loss::LossCode::DroppedUnreadableLayer;
+
+    let dir = dir("damaged-unreadable");
+    let (path, tif) = saved_project(&dir);
+    let valid_bytes = std::fs::read(&tif).unwrap();
+
+    // Clean input: no unreadable-layer notice, no Needs attention rows.
+    let mut clean = window();
+    clean.run("project.open", &json!({"path": path})).unwrap();
+    frames_until_landed(&mut clean);
+    clean.notice_landed_rasters();
+    assert!(!clean.notices.iter().any(|n| n.loss() == Some(DroppedUnreadableLayer)), "{:?}", clean.notices);
+    assert_eq!(clean.run("project.needsAttention", &Value::Null).unwrap(), json!([]));
+
+    // Truncated GeoTIFF bytes fail after the project shows.
+    std::fs::write(&tif, &valid_bytes[..16]).unwrap();
+    let mut s = window();
+    s.run("project.open", &json!({"path": path})).unwrap();
+    frames_until_landed(&mut s);
+    s.notice_landed_rasters();
+
+    let rl = raster(&s);
+    assert!(rl.drawing_grid().is_none() && rl.error.is_some(), "{:?}", rl.error);
+    let coded: Vec<_> = s.notices.iter().filter(|n| n.loss() == Some(DroppedUnreadableLayer)).collect();
+    assert_eq!(coded.len(), 1, "{:?}", s.notices);
+    assert_eq!(coded[0].severity, Severity::Warning, "{coded:?}");
+    assert!(!coded[0].error, "{coded:?}");
+    assert!(coded[0].is_source_attention(), "{coded:?}");
+    assert!(coded[0].text.starts_with("dem: couldn't be read: "), "{}", coded[0].text);
+    let records: Vec<_> = s.diagnostics.records().into_iter().filter(|r| r.loss == Some(DroppedUnreadableLayer)).collect();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].severity, Severity::Warning, "{records:?}");
+    let rows = s.run("project.needsAttention", &Value::Null).unwrap();
+    assert_eq!(rows.as_array().map(Vec::len), Some(1), "{rows}");
+}
+
+/// A tiled preview whose overview is cancelled or fails still draws its tiles, so it keeps its
+/// uncoded toast and emits no `dropped.unreadable-layer` notice; a clean overview emits neither (#4792).
+#[test]
+fn cancelled_or_failed_overview_that_still_draws_is_not_unreadable_layer() {
+    use crate::render::rustgis_tiles::cog;
+    use rustgis_data::diagnostics::Severity;
+    use rustgis_data::loss::LossCode::DroppedUnreadableLayer;
+    use rustgis_map::raster::RasterLayer;
+
+    let dir = dir("overview-still-draws");
+    let path = dir.0.join("preview.tif");
+    let name = path.to_str().unwrap().to_string();
+    let spec = rustgis_data::raster::cog::Example { size: 64, tile: 16, no_overviews: true, ..Default::default() };
+    std::fs::write(&path, rustgis_data::raster::cog::example_with(&spec)).unwrap();
+    let info = cog::info_blocking(&name).unwrap();
+    let grid = cog::raster::display_grid(&name, &info, true).unwrap();
+
+    // Clean overview landing: no failure notice, no unreadable-layer code.
+    {
+        let mut finish = None;
+        let layer = RasterLayer::opening_tiled(name.clone(), grid.clone(), true, |done| finish = Some(done));
+        let mut s = window();
+        s.map_mut().add_raster("preview", layer);
+        finish.unwrap()(Ok((grid.clone(), false)));
+        s.notice_landed_rasters();
+        assert!(!s.notices.iter().any(|n| n.text.contains("couldn't be read")), "{:?}", s.notices);
+        assert!(!s.notices.iter().any(|n| n.loss() == Some(DroppedUnreadableLayer)), "{:?}", s.notices);
+    }
+
+    // Cancelled and failed overviews: still draw tiles, emit uncoded Error toast, no Needs attention row.
+    for (cancel, expected) in [(true, "overview was cancelled"), (false, "test overview error")] {
+        let mut finish = None;
+        let layer = RasterLayer::opening_tiled(name.clone(), grid.clone(), true, |done| finish = Some(done));
+        let mut s = window();
+        let id = s.map_mut().add_raster("preview", layer);
+        if cancel {
+            s.map().layer(id).unwrap().raster.as_ref().unwrap().cancel_overview();
+        }
+        finish.unwrap()(Err("test overview error".into()));
+        s.notice_landed_rasters();
+        s.notice_landed_rasters();
+
+        let rl = s.map().layer(id).unwrap().raster.as_ref().unwrap();
+        assert!(rl.drawing_grid().is_some(), "cancel={cancel}: layer must still draw");
+        assert!(!s.notices.iter().any(|n| n.loss() == Some(DroppedUnreadableLayer)), "cancel={cancel}: {:?}", s.notices);
+        let failed: Vec<_> = s.notices.iter().filter(|n| n.text.contains("couldn't be read")).collect();
+        assert_eq!(failed.len(), 1, "cancel={cancel}: {:?}", s.notices);
+        assert_eq!(failed[0].loss(), None, "cancel={cancel}: {failed:?}");
+        assert_eq!(failed[0].severity, Severity::Error, "cancel={cancel}: {failed:?}");
+        assert!(failed[0].error && !failed[0].is_source_attention(), "cancel={cancel}: {failed:?}");
+        assert!(failed[0].text.contains("couldn't be read in place") && failed[0].text.contains(expected), "{failed:?}");
+        assert_eq!(s.run("project.needsAttention", &Value::Null).unwrap(), json!([]));
+    }
+    cog::forget_local_file(&name);
+}
+
+/// When a damaged GeoTIFF (left out) and a cancelled overview (still draws) fail in the same pass,
+/// `notice_landed_pixels` emits two separate notices: one coded Warning for the left-out raster
+/// (with its Needs attention row) and one uncoded Error toast for the drawable raster (#4792).
+#[test]
+fn mixed_unreadable_raster_and_cancelled_overview_emit_two_notices() {
+    use crate::render::rustgis_tiles::cog;
+    use rustgis_data::diagnostics::Severity;
+    use rustgis_data::loss::LossCode::DroppedUnreadableLayer;
+    use rustgis_map::raster::RasterLayer;
+
+    let dir = dir("mixed-unreadable-batch");
+    let (project_path, broken_tif) = saved_project(&dir);
+    let valid_bytes = std::fs::read(&broken_tif).unwrap();
+    std::fs::write(&broken_tif, &valid_bytes[..16]).unwrap();
+
+    let preview_tif = dir.0.join("preview.tif");
+    let preview_name = preview_tif.to_str().unwrap().to_string();
+    let spec = rustgis_data::raster::cog::Example { size: 64, tile: 16, no_overviews: true, ..Default::default() };
+    std::fs::write(&preview_tif, rustgis_data::raster::cog::example_with(&spec)).unwrap();
+    let info = cog::info_blocking(&preview_name).unwrap();
+    let grid = cog::raster::display_grid(&preview_name, &info, true).unwrap();
+
+    let mut s = window();
+    let release = open_held(&mut s, &project_path);
+    let broken_id = s.map().layers.iter().find(|l| l.raster.is_some()).unwrap().id;
+    let mut finish = None;
+    let preview_layer = RasterLayer::opening_tiled(preview_name.clone(), grid, true, |done| finish = Some(done));
+    let preview_id = s.map_mut().add_raster("preview", preview_layer);
+
+    // Let the damaged GeoTIFF finish on its worker and settle its error without running
+    // `notice_landed_rasters` yet, so both failures arrive in a single pass.
+    release.send(()).unwrap();
+    let deadline = web_time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let rl = s.map_mut().layer_mut(broken_id).unwrap().raster.as_mut().unwrap();
+        rl.poll_preview_hold();
+        if !rl.is_reading() {
+            break;
+        }
+        assert!(web_time::Instant::now() < deadline, "damaged raster never landed");
+        std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: wait for background read thread
+    }
+    s.map().layer(preview_id).unwrap().raster.as_ref().unwrap().cancel_overview();
+    finish.unwrap()(Err("cancelled".into()));
+    s.map_mut().layer_mut(preview_id).unwrap().raster.as_mut().unwrap().poll_preview_hold();
+
+    let mark = s.notice_mark();
+    s.notice_landed_rasters();
+    let pass = s.notices_since(mark).to_vec();
+
+    // Notice 1: dropped damaged GeoTIFF — Warning, coded, Needs attention (no toast).
+    let coded: Vec<_> = pass.iter().filter(|n| n.loss() == Some(DroppedUnreadableLayer)).collect();
+    assert_eq!(coded.len(), 1, "{pass:?}");
+    assert_eq!(coded[0].severity, Severity::Warning, "{coded:?}");
+    assert!(!coded[0].error && coded[0].is_source_attention(), "{coded:?}");
+    assert!(coded[0].text.contains("dem: couldn't be read: ") && !coded[0].text.contains("in place"), "{coded:?}");
+    assert!(!coded[0].text.contains("preview"), "{coded:?}");
+
+    // Notice 2: cancelled overview that still draws — Error, uncoded, toast (not source-attention).
+    let uncoded: Vec<_> = pass.iter().filter(|n| n.loss().is_none() && n.text.contains("couldn't be read")).collect();
+    assert_eq!(uncoded.len(), 1, "{pass:?}");
+    assert_eq!(uncoded[0].severity, Severity::Error, "{uncoded:?}");
+    assert!(uncoded[0].error && !uncoded[0].is_source_attention(), "{uncoded:?}");
+    assert!(uncoded[0].text.contains("preview: couldn't be read in place") && uncoded[0].text.contains("cancelled"), "{uncoded:?}");
+    assert!(!uncoded[0].text.contains("dem"), "{uncoded:?}");
+
+    // Only the left-out layer has a Needs attention row.
+    let rows = s.run("project.needsAttention", &Value::Null).unwrap();
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["subject"], json!({"kind": "layer", "id": broken_id}));
+
+    // Subsequent frames repeat neither notice.
+    let after = s.notice_mark();
+    s.notice_landed_rasters();
+    assert!(!s.notices_since(after).iter().any(|n| n.text.contains("couldn't be read")), "{:?}", s.notices_since(after));
+
+    cog::forget_local_file(&preview_name);
 }

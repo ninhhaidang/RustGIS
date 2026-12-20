@@ -863,7 +863,15 @@ fn s3_saved_sources_without_keys_zero_matches_and_older_addresses_stay_blocked_o
     assert!(scene.data.is_none() && scene.error.as_deref() == Some(s3::UNRESOLVED), "{:?}", scene.error);
     // One notice (the project's maps each hold the layer: one line naming them all).
     let said = |s: &Session| {
-        s.notices.iter().filter(|n| n.error && n.text.contains("couldn't be read in place") && n.text.contains("Scene")).count()
+        s.notices
+            .iter()
+            .filter(|n| {
+                n.loss() == Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer)
+                    && !n.error
+                    && n.text.contains("couldn't be read in place")
+                    && n.text.contains("Scene")
+            })
+            .count()
     };
     assert_eq!(said(&none), 1, "{:?}", none.notices);
     none.run("map.zoomIn", &Value::Null).unwrap();

@@ -232,7 +232,7 @@ fn project_open_reports_missing_or_unreadable_layer_files() {
         let notice = notices.iter().find(|n| n.text.contains(prefix)).unwrap();
         assert_eq!(notice.is_source_attention(), has_row, "{prefix}");
     }
-    for prefix in ["2 raster layers could not be read", "1 tile layer's file could not be opened"] {
+    for prefix in ["1 linked layer could not be read", "2 raster layers could not be read", "1 tile layer's file could not be opened"] {
         assert!(broken.diagnostics.records().iter().any(|r| r.severity == Severity::Warning && r.message.contains(prefix)));
     }
 

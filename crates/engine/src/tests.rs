@@ -26213,7 +26213,16 @@ fn an_in_place_layers_failed_overview_is_read_again_when_its_wait_is_over() {
     assert!(rl.data.is_none());
     assert!(rl.error.as_deref().is_some_and(|e| e.contains("retry after 1 s")), "{:?}", rl.error);
     assert_eq!(rl.read_failure().map(|(_, _, failures)| failures), Some(1));
-    let said = |s: &Session| s.notices.iter().filter(|n| n.error && n.text.contains("Scene: couldn't be read in place")).count();
+    let said = |s: &Session| {
+        s.notices
+            .iter()
+            .filter(|n| {
+                n.loss() == Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer)
+                    && !n.error
+                    && n.text.contains("Scene: couldn't be read in place")
+            })
+            .count()
+    };
     assert_eq!(said(&s), 1, "{:?}", s.notices);
     // Not before its wait is over.
     s.read_in_place_again();
@@ -26533,7 +26542,16 @@ fn a_read_in_place_that_couldnt_start_isnt_started_over_by_a_repair() {
     assert!(rl.data.is_none() && rl.read_failure().is_none(), "{rl:?}");
     let error = rl.error.clone().expect("couldn't start");
     assert!(error.contains("start with https://"), "{error}");
-    let said = |s: &Session| s.notices.iter().filter(|n| n.error && n.text.contains("Scene: couldn't be read in place")).count();
+    let said = |s: &Session| {
+        s.notices
+            .iter()
+            .filter(|n| {
+                n.loss() == Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer)
+                    && !n.error
+                    && n.text.contains("Scene: couldn't be read in place")
+            })
+            .count()
+    };
     assert_eq!(said(&s), 1, "{:?}", s.notices);
     let mut other = rustgis_map::Map::new("Other");
     let id = other.add_dataset(crate::data::Dataset::new("Empty", crate::data::GeometryType::Point, Vec::new()));
@@ -26560,7 +26578,16 @@ fn a_waiting_sessions_next_command_reads_a_failed_overview_again() {
     s.run("project.openText", &json!({"text": text})).unwrap();
     let layer = |s: &Session| s.map().layer_by_name("Scene").and_then(|l| l.raster.clone()).unwrap();
     assert_eq!(layer(&s).read_failure().map(|(_, _, failures)| failures), Some(1), "{:?}", layer(&s).error);
-    let said = |s: &Session| s.notices.iter().filter(|n| n.error && n.text.contains("Scene: couldn't be read in place")).count();
+    let said = |s: &Session| {
+        s.notices
+            .iter()
+            .filter(|n| {
+                n.loss() == Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer)
+                    && !n.error
+                    && n.text.contains("Scene: couldn't be read in place")
+            })
+            .count()
+    };
     assert_eq!(said(&s), 1, "{:?}", s.notices);
     // A command run before its wait is over doesn't read it.
     s.run("info.project", &json!({})).unwrap();
@@ -26671,7 +26698,16 @@ fn a_cog_added_without_waiting_lands_as_the_map_draws() {
         draw(&mut s);
     }
     assert!(layer(&s, "Broken").error.as_deref().is_some_and(|e| e.contains("500")), "{:?}", layer(&s, "Broken").error);
-    let said = |s: &Session| s.notices.iter().filter(|n| n.error && n.text.contains("Broken: couldn't be read in place")).count();
+    let said = |s: &Session| {
+        s.notices
+            .iter()
+            .filter(|n| {
+                n.loss() == Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer)
+                    && !n.error
+                    && n.text.contains("Broken: couldn't be read in place")
+            })
+            .count()
+    };
     assert_eq!(said(&s), 1, "{:?}", s.notices);
     // Waiting, the same address fails the command.
     s.in_place_wait = true;
@@ -53014,7 +53050,15 @@ fn landed_local_source_notices_group_codes_and_clear_after_recovery() {
     }
     t.notices.clear();
     t.notice_landed_pixels();
-    let failures: Vec<_> = t.notices.iter().filter(|n| n.error).collect();
+    let failures: Vec<_> = t
+        .notices
+        .iter()
+        .filter(|n| {
+            n.loss() == Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer)
+                && n.severity == rustgis_data::diagnostics::Severity::Warning
+                && !n.error
+        })
+        .collect();
     assert_eq!(failures.len(), 2, "{failures:?}");
     let missing = failures.iter().find(|n| ErrorCode::from_message(&n.text) == Some(ErrorCode::FileNotFound)).unwrap();
     assert!(missing.text.contains("2 linked layers"), "{}", missing.text);
@@ -53029,12 +53073,12 @@ fn landed_local_source_notices_group_codes_and_clear_after_recovery() {
     assert!(denied.text.contains("1 linked layer") && denied.text.contains("original detail 2"));
     t.notices.clear();
     t.notice_landed_pixels();
-    assert!(!t.notices.iter().any(|n| n.error));
+    assert!(!t.notices.iter().any(|n| n.error || n.loss() == Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer)));
     for layer in t.map_mut().layers.iter_mut().take(3) {
         layer.source.as_mut().unwrap().clear_error();
     }
     t.notice_landed_pixels();
-    assert!(!t.notices.iter().any(|n| n.error));
+    assert!(!t.notices.iter().any(|n| n.error || n.loss() == Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer)));
 }
 
 /// Clause diagnostics cross real command dispatch without changing validation order or state.
@@ -53295,4 +53339,90 @@ fn a_preset_with_a_light_color_says_the_tones_went_once() {
     s.run("raster.reliefPreset", &json!({"preset": "warm", "settings": {"sunColor": "#FFFBF3"}})).unwrap();
     let said = s.notices[mark..].iter().filter(|n| n.loss == Some(DroppedReliefColor)).count();
     assert_eq!(said, 1, "{:?}", &s.notices[mark..]);
+}
+
+/// Opening a project from text with no folder and more than `MAX_TILE_LAYERS` (32) unbound
+/// relative tile links counts only the retained 32 layers in the `dropped.unreadable-layer`
+/// notice, while the excess layers are removed and reported by the tile-cap notice; clean web tile
+/// links past the cap emit no unreadable notice (#4792).
+#[test]
+fn unbound_relative_tile_links_past_limit_count_only_kept_tiles() {
+    use rustgis_data::diagnostics::Severity;
+    use rustgis_data::loss::LossCode::DroppedUnreadableLayer;
+    use rustgis_map::tiles::{MAX_TILE_LAYERS, TileKind, TileLayer};
+
+    let count = MAX_TILE_LAYERS + 3;
+    let mut lossy = Project::default();
+    lossy.maps[0].tiles =
+        (0..count).map(|i| TileLayer::new(format!("Tiles {i}"), TileKind::PmTiles, format!("tiles/layer-{i}.pmtiles"))).collect();
+    let text = serde_json::to_string(&lossy).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("project.openText", &json!({"text": text})).unwrap();
+
+    assert_eq!(s.map().tiles.len(), MAX_TILE_LAYERS);
+    let coded: Vec<_> = s.notices.iter().filter(|n| n.loss() == Some(DroppedUnreadableLayer)).collect();
+    assert_eq!(coded.len(), 1, "{:?}", s.notices);
+    assert_eq!(coded[0].severity, Severity::Warning, "{coded:?}");
+    assert!(!coded[0].error, "{coded:?}");
+    assert!(
+        coded[0].text.contains(&format!("{MAX_TILE_LAYERS} tile layers' files could not be opened")),
+        "expected only the {MAX_TILE_LAYERS} retained unbound tile layers counted: {}",
+        coded[0].text
+    );
+    assert!(s.notices.iter().any(|n| n.text.contains("3 tile layer(s) beyond")), "existing tile cap handling must stay: {:?}", s.notices);
+
+    // Clean input: web tiles past the cap emit no unreadable-layer notice.
+    let mut clean = Project::default();
+    clean.maps[0].tiles = (0..count)
+        .map(|i| TileLayer::new(format!("Web {i}"), TileKind::Raster, format!("https://example.com/{i}/{{z}}/{{x}}/{{y}}.png")))
+        .collect();
+    let clean_text = serde_json::to_string(&clean).unwrap();
+    let mut clean_s = Session::new(Project::default());
+    clean_s.run("project.openText", &json!({"text": clean_text})).unwrap();
+    assert!(!clean_s.notices.iter().any(|n| n.loss() == Some(DroppedUnreadableLayer)), "{:?}", clean_s.notices);
+}
+
+/// Every `dropped.unreadable-layer` notice — linked-source failures, synchronous open/repair
+/// failures, and in-place raster failures — uses Warning severity consistently (#4792).
+#[test]
+fn every_unreadable_layer_notice_uses_warning_severity() {
+    use rustgis_data::diagnostics::Severity;
+    use rustgis_data::error::ErrorCode;
+    use rustgis_data::loss::LossCode::DroppedUnreadableLayer;
+    use rustgis_map::raster::RasterLayer;
+    use rustgis_map::tiles::{TileKind, TileLayer};
+
+    // 1. Linked local vector source failure in `notice_landed_pixels`.
+    let mut linked = world();
+    let mut source: rustgis_map::source::SourceLayer =
+        serde_json::from_value(json!({"path": "/missing/unreadable-severity.geojson"})).unwrap();
+    source.error = Some(ErrorCode::FileNotFound.message("missing linked file"));
+    linked.map_mut().layers[0].source = Some(source);
+    linked.notices.clear();
+    linked.notice_landed_pixels();
+    let linked_coded: Vec<_> = linked.notices.iter().filter(|n| n.loss() == Some(DroppedUnreadableLayer)).collect();
+    assert_eq!(linked_coded.len(), 1, "{:?}", linked.notices);
+    assert_eq!(linked_coded[0].severity, Severity::Warning, "{linked_coded:?}");
+    assert!(!linked_coded[0].error && linked_coded[0].is_source_attention(), "{linked_coded:?}");
+
+    // 2. Project opened from text with an unbound relative tile and an unread in-place raster
+    //    with a refused scheme (`ftp://`).
+    let mut project = Project::default();
+    project.maps[0].tiles.push(TileLayer::new("RelTiles", TileKind::PmTiles, "tiles/rel.pmtiles"));
+    project.maps[0].add_raster("BadUrl", RasterLayer::unread_in_place("ftp://127.0.0.1/scene.tif"));
+    let text = serde_json::to_string(&project).unwrap();
+    let mut opened = Session::new(Project::default());
+    opened.run("project.openText", &json!({"text": text})).unwrap();
+
+    let opened_coded: Vec<_> = opened.notices.iter().filter(|n| n.loss() == Some(DroppedUnreadableLayer)).collect();
+    assert_eq!(opened_coded.len(), 2, "{:?}", opened.notices);
+    for notice in &opened_coded {
+        assert_eq!(notice.severity, Severity::Warning, "{notice:?}");
+        assert!(!notice.error, "{notice:?}");
+    }
+    for session in [&linked, &opened] {
+        for record in session.diagnostics.records().into_iter().filter(|r| r.loss == Some(DroppedUnreadableLayer)) {
+            assert_eq!(record.severity, Severity::Warning, "{record:?}");
+        }
+    }
 }
