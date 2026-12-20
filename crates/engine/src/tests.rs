@@ -35090,14 +35090,8 @@ fn rasters_without_coordinates_open_laid_over_the_view() {
     for (name, bytes, (w, h, bands)) in &files {
         let path = dir.join(name);
         std::fs::write(&path, bytes).unwrap();
-        // A JPEG is a photo by default (without a GPS position it is named and left out).
-        let jpeg = name.ends_with(".jpg");
-        let mut q = json!({"path": path.display().to_string()});
-        if jpeg {
-            assert!(s.run("layer.addData", &q).is_err(), "a photo without a position is not added");
-            assert!(s.map().layer_by_name("print").is_none());
-            q["as"] = json!("scan");
-        }
+        // A JPEG with no GPS position opens as a scan too, as the TIFF and the PNG do (#4857).
+        let q = json!({"path": path.display().to_string()});
         let r = s.run("layer.addData", &q).unwrap();
         let stem = name.split('.').next().unwrap();
         assert_eq!((r["width"].as_u64(), r["height"].as_u64(), r["bands"].as_u64()), (Some(*w), Some(*h), Some(*bands)), "{r}");
@@ -35112,10 +35106,7 @@ fn rasters_without_coordinates_open_laid_over_the_view() {
         assert!(rl.placement.is_some());
         // The web app's way: the bytes.
         let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-        let mut q = json!({"fileName": name, "data": b64, "name": format!("{stem} upload")});
-        if jpeg {
-            q["as"] = json!("scan");
-        }
+        let q = json!({"fileName": name, "data": b64, "name": format!("{stem} upload")});
         let r = s.run("layer.addDataBytes", &q).unwrap();
         assert_eq!((r["georeferenced"].clone(), r["width"].as_u64()), (json!(false), Some(*w)), "{r}");
     }

@@ -2314,9 +2314,8 @@ pub(crate) fn add_named_bytes_read(
         super::layer::dbf_encoding_ignored(s, encoding);
     }
     bytes_source_options(p, &name)?;
-    // A geotagged photo (an upload, a drop): a point in the photo layer, so several uploads
-    // gather in one.
-    let scan = wants_scan(p, &name)?;
+    // A JPEG with no GPS position is a picture to place, as an untagged PNG is (#4857).
+    let scan = wants_scan(p, &name)? || (rustgis_data::photo::is_photo_name(&name) && rustgis_data::photo::jpeg_lacks_position(&bytes));
     // A GrADS descriptor with its data file, fetched by address (#3888): the grid read, kept as a GeoTIFF.
     // Only a download builds the pack: an upload of a descriptor alone stays refused ([`raster::grads::NEEDS_ITS_DATA`]).
     if fetched && rustgis_data::raster::grads::is_descriptor_name(&name) && rustgis_data::raster::grads::is_pack(&bytes) {
@@ -2328,6 +2327,7 @@ pub(crate) fn add_named_bytes_read(
     }
     // `"scaled"` is for a raster's bands: said ignored for anything else. A GeoPackage's feature
     // and raster tables aren't known by name, so `add_source_read` decides after the read.
+    // A geotagged photo (an upload, a drop): a point in the photo layer, so several uploads gather in one.
     let photo = !scan && rustgis_data::photo::is_photo_name(&name);
     let member = super::layer::zip_member_layer(p, &name).is_some();
     let gpkg = raster::is_gpkg_name(&name);

@@ -5932,17 +5932,15 @@ mod tests {
         assert!(first.contains("/FeatureServer/0?") && !first.contains("/query"), "{asked:?}");
     }
 
-    /// A JPEG's address added with Advanced's scan ticked is a raster to georeference; unticked it
-    /// stays a geotagged photo, and the tick isn't sent for another address (#3682).
+    /// A geotagged JPEG's address added with Advanced's scan ticked is a raster to georeference; unticked it
+    /// stays a photo, and the tick isn't sent for another address (#3682).
     #[test]
     fn add_data_from_url_can_open_a_jpeg_as_a_scan() {
-        use base64::Engine as _;
         use egui_kittest::kittest::Queryable;
         const SCAN: &str = "Open as a scan (a picture with no coordinates)";
-        // A grey pixel with no EXIF, so no GPS position.
-        const PIXEL: &str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAFA3PEY8MlBGQUZaVVBfeMiCeG5uePWvuZHI////////////////////////////////////////////////////wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAABP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8Aa//Z";
         let _turn = crate::fetching::turn();
-        let pixel = base64::engine::general_purpose::STANDARD.decode(PIXEL).unwrap();
+        // A JPEG with a GPS position: one without opens as a scan with no tick (#4857).
+        let pixel = rustgis_engine::data::photo::example(true, (43.467_157, "N"), (11.885_126, "E"));
         let point = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[0,0]}}]}"#;
         rustgis_engine::render::rustgis_tiles::cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
             use rustgis_engine::render::rustgis_tiles::{address::Origin, cache};
@@ -5981,10 +5979,8 @@ mod tests {
             if scan {
                 assert_eq!(georeferenced, Some(false), "{added}: {said:?}");
             } else if added == jpeg {
-                assert!(
-                    layer.is_none() && said.iter().any(|t| t.contains("photo left out")),
-                    "{added}: a photo without a position is left out: {said:?}"
-                );
+                let is_photos = layer.is_some_and(|l| rustgis_engine::data::photo::is_photo_layer(&l.dataset));
+                assert!(is_photos, "{added}: a photo with a position is a layer of photos: {said:?}");
             } else {
                 // `"as": "scan"` would refuse a GeoJSON: the leftover tick isn't sent.
                 assert!(layer.is_some(), "{added}: {:?} {said:?}", h.state().dialogs.error);

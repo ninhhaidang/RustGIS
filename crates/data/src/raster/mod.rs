@@ -2660,6 +2660,15 @@ fn unused_gps(exif: &[u8]) -> Option<crate::loss::Note> {
     ))
 }
 
+/// What a picture read without coordinates says of a GPS position it holds but that can't be read.
+fn unreadable_gps() -> crate::loss::Note {
+    crate::loss::Note::loss(
+        crate::loss::LossCode::DroppedPhotoPosition,
+        "its GPS position, if it has one, could not be read, so it wasn't used to place it: a picture read without coordinates takes none from its EXIF"
+            .to_string(),
+    )
+}
+
 /// A raster mosaic list's name (`.json` or `.geojson`): the raster reader reads only those it is told
 /// are one (`stac.addMosaic`, or a layer saved from it), so a GeoJSON file added as data stays a vector.
 fn mosaic_list_name(name: &str) -> bool {
@@ -2798,6 +2807,9 @@ fn read_scan_limited<R: std::io::BufRead + std::io::Seek>(name: &str, mut source
     if len > allowance {
         return Err(too_large());
     }
+    // A JPEG's GPS position that can't be read is said, as one that wasn't used is: walked on its own, which stops at the EXIF.
+    let unreadable = crate::photo::position_unreadable(&mut source);
+    source.seek(SeekFrom::Start(0)).map_err(|e| fail(&e))?;
     let mut reader = image::ImageReader::new(source).with_guessed_format().map_err(|e| fail(&e))?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(allowance);
@@ -2852,7 +2864,7 @@ fn read_scan_limited<R: std::io::BufRead + std::io::Seek>(name: &str, mut source
     r.georeferenced = false;
     r.overview = (k > 1).then_some((w, h));
     r.step = k;
-    r.lost.extend(exif.as_deref().and_then(unused_gps));
+    r.lost.extend(exif.as_deref().and_then(unused_gps).or_else(|| unreadable.then(unreadable_gps)));
     Ok(r)
 }
 
@@ -4797,21 +4809,63 @@ mod scan_tests {
         assert_eq!(said, [("fill.jpg", 1, 1), ("segments.jpg", 1, 1), ("named.png", 1, 1)]);
     }
 
-    /// A JPEG whose EXIF block is damaged still opens, with no GPS notice: the decoder hands the
-    /// block over unread.
+    /// #4857: a JPEG read without coordinates says when its GPS position can't be read (out of range), from a path or
+    /// from bytes, and says nothing of one with no GPS, a no-fix 0, 0, or no EXIF.
+    #[test]
+    fn a_jpeg_whose_gps_position_cannot_be_read_says_so() {
+        let gone = Gone(std::env::temp_dir().join(format!("rustgis-unreadable-gps-{}", std::process::id())));
+        std::fs::create_dir_all(&gone.0).unwrap();
+        let tagged = crate::photo::example(true, (43.467_157, "N"), (11.885_126, "E"));
+        let notes = |name: &str, bytes: &[u8]| {
+            let path = gone.0.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let (a, b) = (gps_notes(&read_bytes(name, bytes).unwrap()), gps_notes(&read_path(&path).unwrap()));
+            assert_eq!(a, b, "{name}");
+            a
+        };
+        for (name, bytes) in [
+            ("latitude.jpg", crate::photo::example(true, (95.0, "N"), (11.885_126, "E"))),
+            ("longitude.jpg", crate::photo::example(false, (43.467_157, "N"), (200.0, "W"))),
+        ] {
+            let said = notes(name, &bytes);
+            assert_eq!(said.len(), 1, "{name}: {said:?}");
+            assert!(said[0].contains("could not be read"), "{name}: {said:?}");
+        }
+        for (name, bytes) in [
+            ("nofix.jpg", crate::photo::example(true, (0.0, "N"), (0.0, "E"))),
+            ("none.jpg", encode(picture(16, 9, false), image::ImageFormat::Jpeg)),
+        ] {
+            assert_eq!(notes(name, &bytes), Vec::<String>::new(), "{name}");
+        }
+        // A readable one is said as before, not as unreadable.
+        let said = notes("tagged.jpg", &tagged);
+        assert!(
+            said.len() == 1 && said[0].contains("wasn't used to place it: a picture") && !said[0].contains("could not be read"),
+            "{said:?}"
+        );
+    }
+
+    /// A JPEG whose EXIF block is damaged still opens: the decoder hands the block over unread. One that
+    /// isn't a TIFF at all, or points at a GPS block it can't follow, says its position could not be
+    /// read (#4857); one whose directories lie past the block says it too.
     #[test]
     fn a_jpeg_with_a_damaged_exif_still_opens() {
         let clean = encode(picture(16, 9, false), image::ImageFormat::Jpeg);
         let tagged = crate::photo::example(true, (43.467_157, "N"), (11.885_126, "E"));
         let at = tagged.windows(6).position(|w| w == b"Exif\0\0").unwrap() + 6;
-        for (name, block) in
-            [("junk", &b"not a TIFF at all"[..]), ("far-directory", &b"II*\0\xFF\xFF\xFF\x7F"[..]), ("cut", &tagged[at..at + 12])]
-        {
+        // A GPS pointer (tag 0x8825) of a type that isn't an offset.
+        let bad_pointer = b"II*\0\x08\0\0\0\x01\0\x25\x88\x03\0\x01\0\0\0\0\0\0\0";
+        for (name, block, said) in [
+            ("junk", &b"not a TIFF at all"[..], 1),
+            ("far-directory", &b"II*\0\xFF\xFF\xFF\x7F"[..], 1),
+            ("cut", &tagged[at..at + 12], 1),
+            ("pointer", &bad_pointer[..], 1),
+        ] {
             let len = u16::try_from(block.len() + 8).unwrap().to_be_bytes();
             let jpeg = [&clean[..2], &[0xFF, 0xE1], &len, b"Exif\0\0", block, &clean[2..]].concat();
             let r = read_bytes("d.jpg", &jpeg).unwrap();
             assert_eq!((r.width, r.height), (16, 9), "{name}");
-            assert_eq!(gps_notes(&r), Vec::<String>::new(), "{name}");
+            assert_eq!(gps_notes(&r).len(), said, "{name}");
         }
     }
 
