@@ -3554,6 +3554,7 @@ fn a_page_says_why_a_frame_drew_no_cast_shadows() {
         shadow_color: None,
         adapt: 0.0,
         z_adjust: None,
+        tones: None,
     };
     for shadow in [0.0, 1.0] {
         let map = ramp_map(relief(shadow), rustgis_map::raster::Stretch::MinMax);
@@ -3727,6 +3728,7 @@ fn page_settles_with_suns(suns: &[f64]) {
             shadow_color: None,
             adapt: 0.0,
             z_adjust: None,
+            tones: None,
         };
         let mut m = Map::new(name.clone());
         assert_eq!(m.add_raster("dem", copy), 1);
@@ -3813,6 +3815,7 @@ fn a_reliefs_shadow_softness_changes_its_page_only_off_the_default() {
             shadow_color: None,
             adapt: 0.0,
             z_adjust: None,
+            tones: None,
         };
         let mut m = Map::new("m");
         assert_eq!(m.add_raster("dem", rl), 1);
@@ -3881,6 +3884,7 @@ fn a_reliefs_aerial_perspective_lightens_its_page() {
             shadow_color: None,
             adapt: 0.0,
             z_adjust: None,
+            tones: None,
         };
         let map = ramp_map(relief, rustgis_map::raster::Stretch::MinMax);
         colorbar_page(&map, Orientation::Horizontal, false, "").data().iter().map(|c| u64::from(*c)).sum::<u64>()
@@ -3925,6 +3929,7 @@ fn a_reliefs_terrain_type_changes_its_frames_contrast_not_its_colour_bar() {
             shadow_color: None,
             adapt: 0.0,
             z_adjust: None,
+            tones: None,
         };
         let mut m = Map::new("m");
         assert_eq!(m.add_raster("dem", rl), 1);
@@ -4031,6 +4036,7 @@ fn a_reliefs_adjusted_z_factor_grows_with_layout_frame_scale_while_cast_shadows_
             shadow_color: None,
             adapt: 0.0,
             z_adjust,
+            tones: None,
         };
         let shadows = rl.cast_shadows(true, (0, 0), || {});
         let mut m = Map::new("m");

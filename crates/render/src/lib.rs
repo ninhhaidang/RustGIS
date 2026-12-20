@@ -19508,6 +19508,7 @@ mod tests {
                 shadow_color: None,
                 adapt: 0.0,
                 z_adjust: None,
+                tones: None,
             };
         };
         let camera = Camera { center: lonlat_to_merc(Coord::new(0.0, 0.0)), res: 1200.0, bearing: 0.0, pitch: 0.0 };
@@ -19555,6 +19556,7 @@ mod tests {
             shadow_color: None,
             adapt: 0.0,
             z_adjust: None,
+            tones: None,
         };
         // Drawn only zoomed out past a scale between the centre's and the far band's.
         l.max_scale = Some((centre + farthest) / 2.0);
@@ -19613,6 +19615,7 @@ mod tests {
                 shadow_color: None,
                 adapt: 0.0,
                 z_adjust: None,
+                tones: None,
             };
             // Drawn only zoomed in past 1:1: or in a group drawn only there.
             if grouped {
@@ -21802,6 +21805,7 @@ mod tests {
             shadow_color: None,
             adapt: 0.0,
             z_adjust: None,
+            tones: None,
         };
         let dem = map.layer_by_name("dem").unwrap().id;
         map.layer_mut(dem).unwrap().visible = false;

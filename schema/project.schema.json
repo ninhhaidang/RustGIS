@@ -1476,7 +1476,8 @@
           "keyframe-turn",
           "shaded-relief-z-scaling",
           "empty-group-order",
-          "table-definition-query"
+          "table-definition-query",
+          "shaded-relief-tones"
         ],
         "type": "string"
       },
@@ -1706,7 +1707,8 @@
     "keyframe-turn",
     "shaded-relief-z-scaling",
     "empty-group-order",
-    "table-definition-query"
+    "table-definition-query",
+    "shaded-relief-tones"
   ],
   "x-rustgis-reads-format": 2,
   "x-rustgis-writes-format": 2

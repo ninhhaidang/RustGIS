@@ -37,6 +37,7 @@ const LIGHT_DEFAULTS: &[(&str, fn() -> Value)] = &[
     ("zScaling", || Value::Null),
     ("zPower", || Value::Null),
     ("zPixelFactor", || Value::Null),
+    ("tones", || Value::Null),
     ("rock", || json!(false)),
 ];
 
@@ -145,6 +146,11 @@ fn foreign_keys(settings: Option<&Value>) -> Vec<String> {
             (Some(d), Value::Object(inner)) => inner
                 .iter()
                 .filter(|(ik, iv)| match d.iter().find(|(dk, _)| dk == ik) {
+                    // The tones' defaults are null, and a tone is an opaque #RRGGBB: anything else is a
+                    // value this version can't read, as `raster.symbology` would refuse it.
+                    Some(_) if k == "tones" => {
+                        !iv.is_null() && super::raster::relief_tones(&json!({"tones": {ik.as_str(): iv}}), None).is_err()
+                    }
                     // A known key holding a value of another kind than its default's (a number,
                     // or a colour's text) is one this version can't read either.
                     Some((_, dv)) => !iv.is_null() && (dv.is_number() != iv.is_number() || dv.is_string() != iv.is_string()),
@@ -237,6 +243,8 @@ fn object_defaults(key: &str) -> Option<Vec<(&'static str, Value)>> {
             let d = rustgis_map::raster::Flats::DEFAULT;
             Some(vec![("amount", json!(d.amount)), ("size", json!(d.size))])
         }
+        // A tone left out or null is its default colour, so there is nothing to fill in.
+        "tones" => Some(vec![("shadow", Value::Null), ("flat", Value::Null), ("highlight", Value::Null)]),
         "rock" => {
             let d = rustgis_map::raster::Rock::DEFAULT;
             Some(vec![("from", json!(d.from)), ("to", json!(d.to)), ("color", json!(d.color.hex()))])
@@ -287,6 +295,8 @@ fn apply(s: &mut Session, p: &Value) -> CmdResult {
     // find another or none if the catalogue changed). A qualitative ramp (a Unique Values layer's)
     // or none (RGB, a colour table) gives a grey relief.
     let was_relief = matches!(renderer, Some(RasterRenderer::ShadedRelief { .. }));
+    // The layer's own tones, which a preset without tones takes (#3997): said when it does.
+    let had_tones = matches!(renderer, Some(RasterRenderer::ShadedRelief { tones: Some(_), .. }));
     let own = renderer.as_ref().and_then(RasterRenderer::ramp);
     let ramp = own.clone().filter(|r| !r.is_qualitative());
     // A qualitative ramp left for grey is said, and named in the answer.
@@ -346,6 +356,14 @@ fn apply(s: &mut Session, p: &Value) -> CmdResult {
         params.insert((*key).to_string(), value);
     }
     unknown.splice(0..0, settings.keys().filter(|k| !LIGHT_DEFAULTS.iter().any(|(d, _)| d == k)).cloned());
+    // A layer's own ramp stays (a preset is the light alone), and tones colour a relief that has
+    // none: they are left out, and said, so the layer isn't left with both (#3997).
+    let tones_left_out = ramp.is_some() && params.get("tones").is_some_and(|v| !v.is_null());
+    if tones_left_out {
+        params.insert("tones".into(), Value::Null);
+    }
+    // A preset's light color takes the tones too, which `raster.symbology` says itself.
+    let light_color = ["sunColor", "shadowColor"].iter().any(|k| params.get(*k).is_some_and(|v| !v.is_null()));
     super::raster::symbology(s, &Value::Object(params))?;
     if let Some(rl) = s.map_mut().layer_mut(id).and_then(|l| l.raster.as_mut()) {
         if let RasterRenderer::ShadedRelief { ramp: kept, .. } = &mut rl.style.renderer {
@@ -364,6 +382,23 @@ fn apply(s: &mut Session, p: &Value) -> CmdResult {
                 unknown.join(", ")
             )
             .into(),
+        );
+    }
+    let has_tones = s
+        .map()
+        .layer(id)
+        .and_then(|l| l.raster.as_ref())
+        .is_some_and(|rl| matches!(rl.style.renderer, RasterRenderer::ShadedRelief { tones: Some(_), .. }));
+    if had_tones && !has_tones && !light_color {
+        s.notify_loss(
+            rustgis_data::loss::LossCode::DroppedReliefColor,
+            format!("relief preset \"{label}\": the layer's tones were removed, as the preset holds none").into(),
+        );
+    }
+    if tones_left_out {
+        s.notify_loss(
+            rustgis_data::loss::LossCode::DroppedReliefColor,
+            format!("relief preset \"{label}\": its tones were left out, as the layer has a color ramp that colors the relief").into(),
         );
     }
     if let Some(said) = &greyed {
@@ -405,6 +440,7 @@ pub fn preset_of(renderer: &RasterRenderer) -> Option<Map<String, Value>> {
         shadow_color,
         adapt,
         z_adjust,
+        tones,
         // Every field named, so one a later change adds isn't left out of presets unnoticed. The
         // band and ramp belong to the data, not the light.
         band: _,
@@ -434,6 +470,13 @@ pub fn preset_of(renderer: &RasterRenderer) -> Option<Map<String, Value>> {
     m.insert("zScaling".into(), z_adjust.map_or(Value::Null, |_| json!("adjusted")));
     m.insert("zPower".into(), z_adjust.map_or(Value::Null, |z| json!(z.power)));
     m.insert("zPixelFactor".into(), z_adjust.map_or(Value::Null, |z| json!(z.factor)));
+    m.insert(
+        "tones".into(),
+        tones.map_or(Value::Null, |t| {
+            let hex = |c: Option<rustgis_map::Rgba>| c.map_or(Value::Null, |c| json!(c.hex()));
+            json!({"shadow": hex(t.shadow), "flat": hex(t.flat), "highlight": hex(t.highlight)})
+        }),
+    );
     m.insert("rock".into(), rock.map_or(json!(false), |r| json!({"from": r.from, "to": r.to, "color": r.color.hex()})));
     Some(m)
 }

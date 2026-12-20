@@ -192,8 +192,14 @@ pub fn commands() -> Vec<C> {
             // A Classify's colours set by hand, which another ramp replaces; its own ramp keeps them.
             let mut class_colors = 0;
             let mut name = String::new();
+            let mut tones_off = None;
             let out = with(s, p, |l| match &mut l.raster {
                 Some(rl) => match &rl.style.renderer {
+                    // A relief's tones (#3997) colour it as a ramp does: the ramp takes over.
+                    rustgis_map::RasterRenderer::ShadedRelief { tones: Some(_), .. } => {
+                        tones_off = Some(l.name.clone());
+                        rl.style.set_ramp(r);
+                    }
                     rustgis_map::RasterRenderer::Classify { ramp: cur, .. } if *cur == r => {}
                     rustgis_map::RasterRenderer::Classify { class_colors: c, .. } => {
                         class_colors = c.len();
@@ -214,6 +220,12 @@ pub fn commands() -> Vec<C> {
             })?;
             notify_dropped(s, dropped);
             super::raster::say_dropped_class_style(s, &name, class_colors);
+            if let Some(layer) = tones_off {
+                s.notify_loss(
+                    rustgis_data::loss::LossCode::DroppedReliefColor,
+                    format!("{layer}: its Shaded Relief's tones were removed, as the color scheme colors the relief").into(),
+                );
+            }
             Ok(out)
         }).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"layer"?, "ramp": colour ramp name}"#)
         .when(need_layer),

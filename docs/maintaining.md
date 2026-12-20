@@ -155,6 +155,9 @@ settings, where 0 and `null` are one light),
 `shaded-relief-z-scaling` (a Shaded Relief whose Z factor is adjusted to the scale, stored as `z_adjust`,
 left out when none, or set by a saved step's `"zScaling": "adjusted"` on a Shaded Relief or in a
 recorded relief preset's settings, where `"none"` and `null` are none),
+`shaded-relief-tones` (a grey Shaded Relief's shadow, flat-ground and highlight tones, stored as
+`tones`, left out when none, or set by a saved step's `"tones"` object on a Shaded Relief or in a
+recorded relief preset's settings, where `null` and `false` are none),
 `raster-relief-preset` (a saved `raster.reliefPreset` or `raster.saveReliefPreset` step, which an
 older reader doesn't have; presets themselves are preferences, and a project holds only the values
 applied),

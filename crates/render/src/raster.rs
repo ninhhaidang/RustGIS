@@ -3253,6 +3253,7 @@ mod tests {
             shadow_color: None,
             adapt: 0.0,
             z_adjust: None,
+            tones: None,
         }
     }
 
@@ -3359,6 +3360,7 @@ mod tests {
                 shadow_color: None,
                 adapt: 0.0,
                 z_adjust: None,
+                tones: None,
             };
             style.resampling = Resampling::Nearest;
             let mut pm = Pixmap::new(1, 1).unwrap();
@@ -3681,6 +3683,7 @@ mod tests {
                 shadow_color: None,
                 adapt: 0.0,
                 z_adjust: None,
+                tones: None,
             };
             style.resampling = Resampling::Nearest;
             let view = View {
@@ -3747,6 +3750,7 @@ mod tests {
                 shadow_color: None,
                 adapt: 0.0,
                 z_adjust: None,
+                tones: None,
             };
             style.resampling = Resampling::Nearest;
             let view = View {
@@ -4279,6 +4283,7 @@ mod tests {
             shadow_color: None,
             adapt: 0.0,
             z_adjust: None,
+            tones: None,
         };
         style.resampling = resampling;
         let view = View {

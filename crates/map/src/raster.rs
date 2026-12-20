@@ -3432,6 +3432,11 @@ pub enum RasterRenderer {
         /// with `z_factor` at every scale.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         z_adjust: Option<ZAdjust>,
+        /// The tones of a grey relief (#3997, see [`ReliefTones`]): its shadow, flat ground and
+        /// highlight colours, read only without a `ramp`. None, the default, draws the relief from
+        /// white as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tones: Option<ReliefTones>,
     },
 }
 
@@ -3458,6 +3463,72 @@ impl ZAdjust {
         let term = pixel_m.powf(self.power) * self.factor;
         if pixel_m.is_finite() && pixel_m > 0.0 && term.is_finite() { base + term.max(0.0) } else { base }
     }
+}
+
+/// The tones of a grey Shaded Relief (#3997): the colour of its shadows, of flat ground and of its
+/// brightest slopes. A cell's light runs the colour from `flat` toward `shadow` as it falls below
+/// flat ground's light and toward `highlight` as it rises above it, mixed in linear RGB, so a pair
+/// of hues (a blue shadow, a cream highlight) has no grey middle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReliefTones {
+    /// The darkest ground: where the light is 0. None: `flat` at a quarter of its brightness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<Rgba>,
+    /// Flat ground, drawn exactly whatever the sun's altitude. None: white.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flat: Option<Rgba>,
+    /// The brightest ground the light can give. None: white.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<Rgba>,
+}
+
+impl ReliefTones {
+    /// The share of `flat`'s brightness a shadow that is not given has.
+    pub const SHADOW_SHARE: f64 = 0.25;
+
+    /// The colour for a cell lit by `light`, where flat ground's light is `flat_light` and the
+    /// brightest light is `max_light` (the light is first brought within 0 and `max_light`).
+    /// Flat ground's own colour is returned as it was given (a light a hair away from it mixes in
+    /// too little to change a byte). Where the shadow segment has no width
+    /// (flat ground has no light) or the highlight segment has none (flat ground is as bright as
+    /// the light gets), the cells it would colour are flat ground's colour.
+    pub fn colour(&self, light: f64, flat_light: f64, max_light: f64) -> [u8; 3] {
+        let flat = self.flat.map_or([255, 255, 255], |c| [c.0[0], c.0[1], c.0[2]]);
+        if !light.is_finite() || !flat_light.is_finite() || !max_light.is_finite() {
+            return flat;
+        }
+        let light = light.clamp(0.0, max_light.max(0.0));
+        let (toward, t) = if light < flat_light && flat_light > 0.0 {
+            let shadow = match self.shadow {
+                Some(c) => linear([c.0[0], c.0[1], c.0[2]]),
+                None => linear(flat).map(|v| v * Self::SHADOW_SHARE),
+            };
+            (shadow, (flat_light - light) / flat_light)
+        } else if light > flat_light && max_light > flat_light {
+            let highlight = self.highlight.map_or([1.0; 3], |c| linear([c.0[0], c.0[1], c.0[2]]));
+            (highlight, (light - flat_light) / (max_light - flat_light))
+        } else {
+            return flat;
+        };
+        let (from, t) = (linear(flat), t.clamp(0.0, 1.0));
+        let mixed = [0, 1, 2].map(|i| from[i] + (toward[i] - from[i]) * t);
+        mixed.map(srgb_byte)
+    }
+}
+
+/// A colour's channels as linear light, from 0 to 1.
+fn linear(c: [u8; 3]) -> [f64; 3] {
+    c.map(|v| {
+        let s = f64::from(v) / 255.0;
+        if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    })
+}
+
+/// A channel of linear light (0 to 1) as an sRGB byte.
+fn srgb_byte(v: f64) -> u8 {
+    let v = v.clamp(0.0, 1.0);
+    let s = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    (s * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
 /// A light's colour as the factor of each channel (red, green, blue), scaled to unit luminance
@@ -4080,7 +4151,11 @@ impl RasterStyle {
                 *r = ramp;
                 class_colors.clear();
             }
-            RasterRenderer::ShadedRelief { ramp: r, .. } => *r = Some(ramp),
+            // A ramp colours the relief, which tones would too: they go (#3997).
+            RasterRenderer::ShadedRelief { ramp: r, tones, .. } => {
+                *r = Some(ramp);
+                *tones = None;
+            }
             RasterRenderer::UniqueValues { ramp: r, values, .. } => {
                 let n = values.len();
                 for (i, (_, c)) in values.iter_mut().enumerate() {
@@ -4520,7 +4595,7 @@ impl<'a> Colorizer<'a> {
                 let base = *self.palette.get(idx)?;
                 if class_colors.is_empty() { base } else { self.style.renderer.colormap_color(idx, Rgba(base)).0 }
             }
-            RasterRenderer::ShadedRelief { ramp, rock: steep, altitude, ambient: setting, balanced, aerial, .. } => {
+            RasterRenderer::ShadedRelief { ramp, rock: steep, azimuth, altitude, ambient: setting, balanced, aerial, tones, .. } => {
                 let h = hillshade.unwrap_or(180) as f64 / 255.0;
                 let base = if let Some(ramp) = ramp { self.ramp_color(ramp, v0)? } else { [255, 255, 255, 255] };
                 // Steep ground first takes on the rock colour; the light then shades either.
@@ -4549,6 +4624,37 @@ impl<'a> Colorizer<'a> {
                 // Aerial perspective (#3141): low ground's light is pulled toward flat ground's,
                 // which lowers its contrast, and its colour mixed toward a light haze.
                 let k = aerial_share(*aerial, f64::from(self.byte(0, v0)) / 255.0);
+                // Tones (#3997): a grey relief's colour comes from where its light falls between
+                // flat ground's and the brightest light the relief gives, not from multiplying
+                // white by it. Flat ground's light is that of an open sky (no cell's own sky, no
+                // fill light), so flat ground in the open is exactly the flat tone.
+                if let (Some(tones), None) = (tones, ramp) {
+                    // Flat ground's shade is the hillshade's own (cos of the zenith), which can
+                    // round a step from `flat` (sin of the altitude) at 30°: that shade is lit as
+                    // `flat` is, so flat ground is exactly the flat tone at any altitude.
+                    let flat_shade = hillshade_of_flat_ground(*azimuth, *altitude);
+                    let lit = if hillshade == Some(flat_shade) { light(flat / 255.0) } else { lit };
+                    let lit = if k > 0.0 && pull { lit + (light(flat / 255.0) - lit) * AERIAL_LIGHT * k } else { lit };
+                    let flat_light = if *balanced && flat > 0.0 {
+                        (share + (1.0 - share) * 1.0).min(BALANCED_MAX)
+                    } else {
+                        share + (1.0 - share) * (flat / 255.0)
+                    };
+                    // The brightest light an open sky and a full hillshade give, which is less
+                    // than the balanced light's cap when the sun is high.
+                    let max_light = if *balanced && flat > 0.0 { (share + (1.0 - share) * 255.0 / flat).min(BALANCED_MAX) } else { 1.0 };
+                    let c = tones.colour(lit + f, flat_light, max_light);
+                    // Steep ground takes on the rock colour by its share, as it does the ramp's.
+                    let c = match (steep, rock) {
+                        (Some(steep), Some(share)) if share > 0 => {
+                            Rgba([c[0], c[1], c[2], 255]).lerp(steep.color.with_alpha(255), f64::from(share) / 255.0).0
+                        }
+                        _ => [c[0], c[1], c[2], 255],
+                    };
+                    let haze = if k > 0.0 { AERIAL_MIX * k } else { 0.0 };
+                    let m = |v: u8| (f64::from(v) + (AERIAL_HAZE - f64::from(v)) * haze).round().clamp(0.0, 255.0) as u8;
+                    return Some(self.enhance([m(c[0]), m(c[1]), m(c[2]), 255]));
+                }
                 // Coloured light (#3772): the direct light (all of the light above the ambient,
                 // after the balanced light's cap and the aerial pull) tinted by the sun, the ambient
                 // and fill light by the sky. White light takes the plain arithmetic below.
@@ -4709,6 +4815,11 @@ fn horn(z: &[f64; 9], cell_x: f64, cell_y: f64) -> (f64, f64) {
     let dzdx = ((c + 2.0 * f + i) - (a + 2.0 * d + g)) / (8.0 * cell_x.max(1e-9));
     let dzdy = ((g + 2.0 * h + i) - (a + 2.0 * b + c)) / (8.0 * cell_y.max(1e-9));
     (dzdx, dzdy)
+}
+
+/// The hillshade of flat ground for a sun at `azimuth` and `altitude`, as `hillshade` rounds it.
+fn hillshade_of_flat_ground(azimuth: f64, altitude: f64) -> u8 {
+    hillshade(&[0.0; 9], 1.0, 1.0, azimuth, altitude, 1.0)
 }
 
 /// Hillshade (0–255) from a 3×3 window of elevations (row by row), Horn's method.
@@ -6025,6 +6136,7 @@ mod tests {
             shadow_color: None,
             adapt: 0.0,
             z_adjust: None,
+            tones: None,
         }
     }
 
@@ -7148,6 +7260,7 @@ mod tests {
             shadow_color: None,
             adapt: 0.0,
             z_adjust: None,
+            tones: None,
         };
         let (mut rocky, mut plain) = (RasterStyle::default_for(&r), RasterStyle::default_for(&r));
         (rocky.renderer, plain.renderer) = (relief(Some(rock)), relief(None));
@@ -7213,6 +7326,7 @@ mod tests {
             shadow_color: None,
             adapt: 0.0,
             z_adjust: None,
+            tones: None,
         };
         let relief = |altitude, ambient, balanced| tinted_relief(None, altitude, ambient, balanced);
         // Grey relief: white shaded, so a channel is 255 times the light.
@@ -7309,7 +7423,213 @@ mod tests {
             shadow_color: None,
             adapt: 0.0,
             z_adjust: None,
+            tones: None,
         }
+    }
+
+    /// Tones (#3997): the colour runs from flat ground's tone toward the shadow as the light falls
+    /// below flat ground's and toward the highlight as it rises, in linear light; flat ground is
+    /// its tone as it was given, a segment with no width gives flat ground's tone, and a light
+    /// past either end, or no number, is brought within.
+    #[test]
+    fn tones_run_from_flat_ground_to_the_shadow_and_the_highlight() {
+        let tones = ReliefTones {
+            shadow: Some(Rgba::rgb(0x5E, 0x5E, 0x5E)),
+            flat: Some(Rgba::rgb(0xE4, 0xE4, 0xE4)),
+            highlight: Some(Rgba::rgb(0xFF, 0xFF, 0xFF)),
+        };
+        let (flat, shadow, highlight) = ([0xE4; 3], [0x5E; 3], [0xFF; 3]);
+        assert_eq!(tones.colour(0.8, 0.8, 1.0), flat, "flat ground as given");
+        assert_eq!(tones.colour(0.8 + 1e-12, 0.8, 1.0), flat, "a hair above flat ground's light is its tone");
+        assert_eq!(tones.colour(0.8 - 1e-12, 0.8, 1.0), flat, "and a hair below");
+        assert_eq!(tones.colour(0.0, 0.8, 1.0), shadow);
+        assert_eq!(tones.colour(1.0, 0.8, 1.0), highlight);
+        // Past either end, or not a number.
+        assert_eq!(tones.colour(-3.0, 0.8, 1.0), shadow);
+        assert_eq!(tones.colour(9.0, 0.8, 1.0), highlight);
+        assert_eq!(tones.colour(f64::NAN, 0.8, 1.0), flat);
+        // Between: monotonic from the flat tone to each end.
+        let down: Vec<u8> = (0..=8).map(|i| tones.colour(0.8 - 0.1 * f64::from(i), 0.8, 1.0)[0]).collect();
+        assert!(down.windows(2).all(|w| w[0] >= w[1]) && down[0] == 0xE4 && down[8] == 0x5E, "{down:?}");
+        let up: Vec<u8> = (0..=4).map(|i| tones.colour(0.8 + 0.05 * f64::from(i), 0.8, 1.0)[0]).collect();
+        assert!(up.windows(2).all(|w| w[0] <= w[1]) && up[0] == 0xE4 && up[4] == 0xFF, "{up:?}");
+        // No width: the sun straight overhead without Balanced light (flat ground is as bright as
+        // the light gets) has no highlight segment, and a sun on the horizon with no ambient light
+        // (flat ground has no light) has no shadow segment.
+        assert_eq!(tones.colour(1.0, 1.0, 1.0), flat);
+        assert_eq!(tones.colour(0.0, 0.0, 1.0), flat);
+        assert_eq!(tones.colour(1.0, 0.0, 1.0), highlight, "all of it above flat ground's light");
+        // Defaults: flat ground white, the shadow a quarter of its brightness (in linear light),
+        // the highlight white.
+        let plain = ReliefTones::default();
+        assert_eq!(plain.colour(0.5, 0.5, 1.0), [255; 3]);
+        assert_eq!(plain.colour(1.0, 0.5, 1.0), [255; 3]);
+        let dark = plain.colour(0.0, 0.5, 1.0);
+        assert!(dark[0] == dark[1] && dark[1] == dark[2] && (135..=139).contains(&dark[0]), "{dark:?}");
+        // Mixed in linear light, not in the bytes: halfway from white to black is 188, not 128.
+        let to_black = ReliefTones { shadow: Some(Rgba::rgb(0, 0, 0)), ..ReliefTones::default() };
+        assert_eq!(to_black.colour(0.25, 0.5, 1.0), [188; 3]);
+        // Mixed in linear light: a blue shadow under white ground has no grey middle, so its blue
+        // stays above its red as it fades.
+        let blue = ReliefTones { shadow: Some(Rgba::rgb(0, 0, 0xC0)), ..ReliefTones::default() };
+        let mid = blue.colour(0.25, 0.5, 1.0);
+        assert!(mid[2] > mid[0] && mid[2] > mid[1], "{mid:?}");
+    }
+
+    /// A colour taken to linear light and back is itself, for every byte: flat ground's tone is
+    /// drawn as it was given, not a byte off.
+    #[test]
+    fn a_tone_goes_to_linear_light_and_back_unchanged() {
+        for v in 0..=255u8 {
+            assert_eq!(srgb_byte(linear([v, v, v])[0]), v, "{v}");
+        }
+    }
+
+    /// A grey relief with tones, lit as a Shaded Relief is.
+    fn toned_relief(altitude: f64, ambient: Option<f64>, balanced: bool, tones: ReliefTones) -> (Raster, RasterStyle) {
+        let mut renderer = lit_relief(None, altitude, ambient, balanced, None, 0.0);
+        if let RasterRenderer::ShadedRelief { tones: t, .. } = &mut renderer {
+            *t = Some(tones);
+        }
+        heights_relief(renderer)
+    }
+
+    /// Flat ground in the open is exactly the flat tone, whatever the sun's altitude, with or
+    /// without Balanced light and whatever ambient light.
+    #[test]
+    fn flat_ground_draws_the_flat_tone_at_any_sun_altitude() {
+        let tones = ReliefTones { flat: Some(Rgba::rgb(0xE4, 0xE4, 0xE4)), ..ReliefTones::default() };
+        for altitude in [20.0, 45.0, 70.0, 90.0] {
+            for balanced in [false, true] {
+                for ambient in [None, Some(0.0), Some(0.3)] {
+                    let (r, style) = toned_relief(altitude, ambient, balanced, tones);
+                    let colorizer = Colorizer::new(&style, &r, None);
+                    let flat_hillshade = (255.0 * f64::sin(altitude.to_radians())).round() as u8;
+                    let c = colorizer.color_lit(&[50.0], Some(flat_hillshade), Some(255), None, None).unwrap();
+                    assert_eq!(c, [0xE4, 0xE4, 0xE4, 255], "altitude {altitude}, balanced {balanced}, ambient {ambient:?}");
+                }
+            }
+        }
+    }
+
+    /// Flat ground is the flat tone at every whole altitude, as the hillshade itself rounds its
+    /// shade: at 30° that is a step from the sine's, which once drew it toward the highlight.
+    #[test]
+    fn flat_ground_is_the_flat_tone_at_every_whole_altitude() {
+        let tones = ReliefTones {
+            shadow: Some(Rgba::rgb(0x10, 0x10, 0x40)),
+            flat: Some(Rgba::rgb(0x20, 0x20, 0x20)),
+            highlight: Some(Rgba::rgb(0xFF, 0xFF, 0xFF)),
+        };
+        for altitude in 0..=90 {
+            for balanced in [false, true] {
+                let altitude = f64::from(altitude);
+                let (r, style) = toned_relief(altitude, None, balanced, tones);
+                let colorizer = Colorizer::new(&style, &r, None);
+                let shade = hillshade_of_flat_ground(315.0, altitude);
+                let c = colorizer.color_lit(&[50.0], Some(shade), Some(255), None, None).unwrap();
+                assert_eq!(c, [0x20, 0x20, 0x20, 255], "altitude {altitude}, balanced {balanced}");
+            }
+        }
+    }
+
+    /// The brightest slope draws the highlight tone in full, also when a high sun and Balanced
+    /// light give less than the balanced light's cap.
+    #[test]
+    fn the_brightest_slope_draws_the_whole_highlight_under_a_high_balanced_sun() {
+        let tones = ReliefTones {
+            shadow: Some(Rgba::rgb(0x10, 0x10, 0x40)),
+            flat: Some(Rgba::rgb(0x80, 0x80, 0x80)),
+            highlight: Some(Rgba::rgb(0xFF, 0xF0, 0xC0)),
+        };
+        let (r, style) = toned_relief(70.0, None, true, tones);
+        let colorizer = Colorizer::new(&style, &r, None);
+        let c = colorizer.color_lit(&[50.0], Some(255), Some(255), None, None).unwrap();
+        assert_eq!(c, [0xFF, 0xF0, 0xC0, 255]);
+    }
+
+    /// With no ambient light, a slope turned from the sun draws the shadow and the brightest slope
+    /// the highlight.
+    #[test]
+    fn a_slope_turned_from_the_sun_draws_the_shadow_and_the_brightest_the_highlight() {
+        let tones = ReliefTones {
+            shadow: Some(Rgba::rgb(0x37, 0x2B, 0x5A)),
+            flat: Some(Rgba::rgb(0xE4, 0xE4, 0xE4)),
+            highlight: Some(Rgba::rgb(0xFF, 0xF6, 0xDC)),
+        };
+        for balanced in [false, true] {
+            let (r, style) = toned_relief(45.0, Some(0.0), balanced, tones);
+            let colorizer = Colorizer::new(&style, &r, None);
+            let draw = |h: u8| colorizer.color_lit(&[50.0], Some(h), Some(255), None, None).unwrap();
+            assert_eq!(draw(0), [0x37, 0x2B, 0x5A, 255], "balanced {balanced}");
+            assert_eq!(draw(255), [0xFF, 0xF6, 0xDC, 255], "balanced {balanced}");
+        }
+    }
+
+    /// Less sky than the open draws flat ground darker than its tone, and fill light lifts a cell
+    /// (it is part of the cell's light).
+    #[test]
+    fn sky_and_fill_light_move_a_cell_between_the_tones() {
+        let tones = ReliefTones { flat: Some(Rgba::rgb(0xC8, 0xC8, 0xC8)), ..ReliefTones::default() };
+        let (r, style) = toned_relief(45.0, None, false, tones);
+        let colorizer = Colorizer::new(&style, &r, None);
+        let flat_hillshade = 180;
+        let open = colorizer.color_lit(&[50.0], Some(flat_hillshade), Some(255), None, None).unwrap();
+        let shut_in = colorizer.color_lit(&[50.0], Some(flat_hillshade), Some(100), None, None).unwrap();
+        assert_eq!(open, [0xC8, 0xC8, 0xC8, 255]);
+        assert!(shut_in[0] < open[0], "{shut_in:?} against {open:?}");
+        let dark = colorizer.color_lit(&[50.0], Some(0), Some(255), None, None).unwrap();
+        let lifted = colorizer.color_lit(&[50.0], Some(0), Some(255), Some(120), None).unwrap();
+        assert!(lifted[0] > dark[0], "{lifted:?} against {dark:?}");
+    }
+
+    /// Rock takes the toned colour toward its own by its share, and a ramp colours the relief in
+    /// place of tones.
+    #[test]
+    fn rock_blends_into_the_toned_colour_and_a_ramp_takes_over() {
+        let tones = ReliefTones { flat: Some(Rgba::rgb(0xE4, 0xE4, 0xE4)), ..ReliefTones::default() };
+        let rock = Rock { from: 25.0, to: 40.0, color: Rgba::rgb(0x40, 0x30, 0x20) };
+        let mut renderer = lit_relief(None, 45.0, None, false, Some(rock), 0.0);
+        if let RasterRenderer::ShadedRelief { tones: t, .. } = &mut renderer {
+            *t = Some(tones);
+        }
+        let (r, style) = heights_relief(renderer);
+        let colorizer = Colorizer::new(&style, &r, None);
+        assert_eq!(colorizer.color_lit(&[50.0], Some(180), Some(255), None, Some(255)).unwrap(), [0x40, 0x30, 0x20, 255], "all rock");
+        assert_eq!(colorizer.color_lit(&[50.0], Some(180), Some(255), None, Some(0)).unwrap(), [0xE4, 0xE4, 0xE4, 255], "no rock");
+        // With a ramp the relief is drawn as it is without tones.
+        let mut with_ramp = lit_relief(Some(Ramp::Terrain), 45.0, None, false, None, 0.0);
+        let mut without = with_ramp.clone();
+        if let RasterRenderer::ShadedRelief { tones: t, .. } = &mut with_ramp {
+            *t = Some(tones);
+        }
+        if let RasterRenderer::ShadedRelief { tones: t, .. } = &mut without {
+            *t = None;
+        }
+        let (r, a) = heights_relief(with_ramp);
+        let (_, b) = heights_relief(without);
+        let (a, b) = (Colorizer::new(&a, &r, None), Colorizer::new(&b, &r, None));
+        for (v, h) in [(10.0, 0u8), (50.0, 180), (90.0, 255)] {
+            assert_eq!(a.color_lit(&[v], Some(h), Some(255), None, None), b.color_lit(&[v], Some(h), Some(255), None, None));
+        }
+    }
+
+    /// Tones are saved only when set, and an absent one reads as none.
+    #[test]
+    fn tones_are_saved_only_when_set() {
+        let mut renderer = lit_relief(None, 45.0, None, false, None, 0.0);
+        let json = serde_json::to_string(&renderer).unwrap();
+        assert!(!json.contains("tones"), "{json}");
+        if let RasterRenderer::ShadedRelief { tones, .. } = &mut renderer {
+            *tones = Some(ReliefTones { flat: Some(Rgba::rgb(1, 2, 3)), ..ReliefTones::default() });
+        }
+        let json = serde_json::to_string(&renderer).unwrap();
+        assert!(json.contains("\"tones\":{\"flat\":[1,2,3,255]}"), "{json}");
+        let back: RasterRenderer = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, renderer);
+        let none: RasterRenderer =
+            serde_json::from_str(&serde_json::to_string(&lit_relief(None, 45.0, None, false, None, 0.0)).unwrap()).unwrap();
+        assert!(matches!(none, RasterRenderer::ShadedRelief { tones: None, .. }));
     }
 
     /// Coloured light (#3772): each colour is scaled to unit luminance; with none (or both null)

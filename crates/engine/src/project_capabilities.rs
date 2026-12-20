@@ -967,6 +967,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("raster-tone-curve", command_sets_tone_curve),
     ("shaded-relief-adapt", command_sets_adapt),
     ("shaded-relief-z-scaling", command_sets_z_adjust),
+    ("shaded-relief-tones", command_sets_tones),
     ("raster-relief-preset", command_uses_relief_preset),
     ("shaded-relief-texture", command_sets_texture),
     ("layout-publication-crs", command_gives_publication_crs),
@@ -1112,6 +1113,23 @@ fn command_sets_z_adjust(id: &str, params: &Value) -> bool {
         "raster.symbology" => crate::cmd::raster::symbology_is_relief(params) && adjusted(params),
         "raster.reliefPreset" => params.get("settings").is_some_and(adjusted),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_z_adjust)),
+        _ => false,
+    }
+}
+
+/// A saved `raster.symbology` that gives a Shaded Relief tones (#3997): an older reader runs it
+/// without the key, saying nothing, so the relief would be drawn in a ramp or white light. Read as
+/// the command reads it: an object of colours asks for tones, while `null`, `false`, a refused
+/// value and another renderer ask for none. A recorded `raster.reliefPreset` step's settings are
+/// read the same way.
+fn command_sets_tones(id: &str, params: &Value) -> bool {
+    let tones = |p: &Value| crate::cmd::raster::relief_tones(p, None).is_ok_and(|t| t.is_some());
+    match id {
+        "raster.symbology" => crate::cmd::raster::symbology_is_relief(params) && tones(params),
+        // A preset passes over a tone's key this version doesn't know and applies the rest, so
+        // any object of tones asks for them, as the preset reads it.
+        "raster.reliefPreset" => params.get("settings").and_then(|s| s.get("tones")).is_some_and(Value::is_object),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_tones)),
         _ => false,
     }
 }
@@ -3444,6 +3462,12 @@ fn colours_light(layer: &Layer) -> bool {
     })
 }
 
+/// Whether a layer gives its Shaded Relief tones (#3997): an older reader would draw it with its
+/// ramp or in white light and save the layer again without them.
+fn sets_tones(layer: &Layer) -> bool {
+    layer.raster.as_ref().is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { tones: Some(_), .. }))
+}
+
 /// Whether a raster layer has a tone curve (#3148): an older reader would draw it without and save
 /// the layer again without the curve.
 fn sets_tone_curve(layer: &Layer) -> bool {
@@ -3740,6 +3764,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (sets_tone_curve(layer), "raster-tone-curve"),
         (sets_adapt(layer), "shaded-relief-adapt"),
         (sets_z_adjust(layer), "shaded-relief-z-scaling"),
+        (sets_tones(layer), "shaded-relief-tones"),
         (sets_texture(layer), "shaded-relief-texture"),
         (layer.size_by.is_some(), super::SIZE_BY_CAPABILITY),
         (sizes_lines(layer), super::LINE_WIDTH_BY_CAPABILITY),
@@ -3844,6 +3869,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut tone_curve = false;
     let mut adapt = false;
     let mut z_scaling = false;
+    let mut tones = false;
     let mut heat = false;
     let mut clustered = false;
     let mut merged = false;
@@ -3923,6 +3949,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         tone_curve |= map.layers.iter().any(sets_tone_curve);
         adapt |= map.layers.iter().any(sets_adapt);
         z_scaling |= map.layers.iter().any(sets_z_adjust);
+        tones |= map.layers.iter().any(sets_tones);
         texture |= map.layers.iter().any(sets_texture);
         sized |= map.layers.iter().any(|layer| layer.size_by.is_some());
         widths |= map.layers.iter().any(sizes_lines);
@@ -3974,6 +4001,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (tone_curve, "raster-tone-curve"),
         (adapt, "shaded-relief-adapt"),
         (z_scaling, "shaded-relief-z-scaling"),
+        (tones, "shaded-relief-tones"),
         (texture, "shaded-relief-texture"),
         (legends, "normalized-legend-urls"),
         (sized, super::SIZE_BY_CAPABILITY),
@@ -4848,6 +4876,9 @@ mod tests {
             "shaded-relief-z-scaling" if wanted => {
                 Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_z_scaling.rgis")).unwrap()
             }
+            "shaded-relief-tones" if wanted => {
+                Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_tones.rgis")).unwrap()
+            }
             _ => Project::default(),
         };
         let mut s = crate::Session::new(base);
@@ -4958,6 +4989,7 @@ mod tests {
             "raster-class-style",
             "shaded-relief-adapt",
             "shaded-relief-z-scaling",
+            "shaded-relief-tones",
             "layout-legend-patch-size",
             "layout-legend-patch-shape",
             "layout-legend-wrap",
@@ -5998,6 +6030,25 @@ mod tests {
                 &["shaded-relief-z-scaling", "raster-relief-preset"],
                 "raster.reliefPreset",
                 json!({"preset": "Mine", "settings": {"zScaling": "adjusted"}}),
+            ),
+            // Tones (#3997): an object of colours, on a Shaded Relief, in a step or a recorded
+            // preset; null, false, a refused value and another renderer are what an older reader runs.
+            (&["shaded-relief-tones"], "raster.symbology", json!({"type": "shadedRelief", "tones": {"flat": "#E8E0D0"}})),
+            (&["shaded-relief-tones"], "raster.symbology", json!({"type": "shadedRelief", "tones": {}})),
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "tones": null})),
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "tones": false})),
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "tones": {"flat": "blue"}})),
+            (&[], "raster.symbology", json!({"type": "stretch", "tones": {"flat": "#E8E0D0"}})),
+            // A preset passes over a tone's key it doesn't know and applies the rest: it asks for tones.
+            (
+                &["shaded-relief-tones", "raster-relief-preset"],
+                "raster.reliefPreset",
+                json!({"preset": "Mine", "settings": {"tones": {"flat": "#E8E0D0", "future": true}}}),
+            ),
+            (
+                &["shaded-relief-tones", "raster-relief-preset"],
+                "raster.reliefPreset",
+                json!({"preset": "Mine", "settings": {"tones": {"flat": "#E8E0D0"}}}),
             ),
             // Definition query on a standalone table (#4075): targeting "table" requires the
             // capability; a layer query or null "table" does not.
@@ -8916,6 +8967,7 @@ mod tests {
             "generalize",
             "adapt",
             "z_adjust",
+            "tones",
             "texture",
             "sun_color",
             "shadow_color",
@@ -8925,6 +8977,7 @@ mod tests {
                 "rock" => serde_json::to_value(rustgis_map::raster::Rock::DEFAULT).unwrap(),
                 "flats" => json!({"amount": 0.0, "size": 6}),
                 "z_adjust" => json!({"power": 0.664, "factor": 0.024}),
+                "tones" => json!({"flat": [1, 2, 3, 255]}),
                 "balanced" => json!(true),
                 "sun_color" | "shadow_color" => serde_json::to_value(rustgis_map::Rgba::rgb(0xFF, 0xFB, 0xF3)).unwrap(),
                 _ => json!(0.4),
@@ -8946,6 +8999,7 @@ mod tests {
                     "generalize" => "shaded-relief-generalize",
                     "adapt" => "shaded-relief-adapt",
                     "z_adjust" => "shaded-relief-z-scaling",
+                    "tones" => "shaded-relief-tones",
                     "texture" => "shaded-relief-texture",
                     "sun_color" | "shadow_color" => "shaded-relief-light-color",
                     _ => "shaded-relief-effects",

@@ -157,6 +157,7 @@ fn renderer_style(node: Node, pipe: Node, r: Node, kind: &str, layer: &str, repo
                 shadow_color: None,
                 adapt: 0.0,
                 z_adjust: None,
+                tones: None,
             };
             (renderer, Stretch::None)
         }
