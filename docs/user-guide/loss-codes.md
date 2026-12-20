@@ -566,6 +566,22 @@ A label class's priority, which orders its labels where they compete, was remove
 
 **What to do:** Set the label class's priority field again, in the Labeling pane or with labels.placement, to a field of the layer.
 
+### `dropped.locked-label` { #dropped.locked-label }
+
+Labels were locked while a labelled layer drawn from the rows read for the view was still loading or had failed to read, so features whose rows arrived afterwards have no label while the lock holds.
+
+**Where you see it:** taking Labeling > Lock while a labelled layer read for the view is still loading or failed to read, on a map drawn in the background.
+
+**What to do:** Turn Lock off and on once the layer has loaded.
+
+### `dropped.locked-tile-label` { #dropped.locked-tile-label }
+
+A tile layer's own labels, such as a vector basemap's place and road names, are hidden while labels are locked on a flat Web Mercator map that isn't tilted: a frame drawn with a lock draws none of them. On the globe and in other projections, tile layers draw no labels of their own, so nothing is hidden there.
+
+**Where you see it:** in the map view, for the active map (not yet for the second map of a side-by-side view), when it is a flat Web Mercator map not tilted, for each tile layer drawn at an opacity above 0 that can draw labels: vector tiles, a vector tile archive or a map style whose style has a shown symbol layer, or is still loading, and an archive whose type isn't known yet. A layer is named when Lock takes its lock, or when it starts drawing while Lock holds (added, shown, raised from opacity 0, picked as the basemap, read at last after a failed read, or the view flattened), once for each lock while the map stays active (a map made active again names its layers again), whether or not any of its labels show yet. A layer renamed, or a dated one whose address the time slider changes, is named again. While Pause is on, tile labels are hidden by Pause, and the notice names them all the same. Not named: raster tiles, vector tiles drawn in shapes alone (layers a service named, or your own style layers without a symbol layer), or a style of pictures alone, such as a satellite basemap's. A style whose label layers take their data from a source the style doesn't have is still named, though it draws no labels: the style's own notice says what it left out. Labels already on screen can stay until the map next redraws; a tilted view places every label afresh, so it still shows them.
+
+**What to do:** Turn Lock off to see them again, and Pause too if it is on.
+
 ### `dropped.hidden-fill` { #dropped.hidden-fill }
 
 Fills that No Fill hid on a layer, which Restore Fill would have put back, were dropped: No Fill was turned off by a change that gives the layer new fills or symbols (a new symbology, a style applied, symbology pasted, or the fills edited), so what it hid no longer matches.

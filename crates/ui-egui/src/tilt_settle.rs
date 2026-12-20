@@ -246,6 +246,14 @@ impl<K: Copy + PartialEq> TiltSettle<K> {
         self.test_ready = Some(rx.recv_timeout(std::time::Duration::from_secs(30)).map_err(|err| err.to_string())?);
         Ok(())
     }
+
+    /// Changes the result [`TiltSettle::wait_for_result`] waited for, in a test, before the UI
+    /// takes it: as a frame stopped part-way comes back, say.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn edit_result(&mut self, edit: impl FnOnce(&mut Done)) -> Result<(), String> {
+        edit(self.test_ready.as_mut().ok_or("no result was waited for")?);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

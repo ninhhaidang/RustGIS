@@ -5563,6 +5563,8 @@ fn label_range_placement_lock_and_convert() {
     s.run("map.zoomOut", &Value::Null).unwrap();
     assert!(count(&mut s) <= locked);
     s.run("labels.lock", &json!({"on": false})).unwrap();
+    // Gone at once, not only once a frame is drawn (#4607).
+    assert!(s.map().label_lock.is_none() && s.map().label_lock_line_anchors.is_empty());
     count(&mut s);
     assert!(s.map().label_lock.is_none());
     // Convert makes an annotation layer and turns the source's labels off; its labels stay on

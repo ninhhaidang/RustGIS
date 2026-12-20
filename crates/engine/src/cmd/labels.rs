@@ -691,9 +691,17 @@ fn prepare_convert(s: &mut Session, p: &Value, ctx: super::reads::ReadContext) -
 pub fn commands() -> Vec<C> {
     vec![
         C::new("labels.lock", "Lock", "Labeling › Map Labeling", |s, p| {
-            let d = &mut s.map_mut().label_display;
+            let map = s.map_mut();
+            let d = &mut map.label_display;
             d.locked = b(p, "on").unwrap_or(!d.locked);
-            Ok(json!({"locked": d.locked}))
+            let locked = d.locked;
+            // Unlocked, the lock goes at once: a frame drawn without it (tilted, or on a copy of
+            // the map) would otherwise leave it to come back when Lock is turned on again (#4607).
+            if !locked {
+                map.label_lock = None;
+                map.label_lock_line_anchors.clear();
+            }
+            Ok(json!({"locked": locked}))
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .view()
         .params(r#"{"on"?: bool}"#),
