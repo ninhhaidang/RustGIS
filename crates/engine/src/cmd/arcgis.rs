@@ -69,12 +69,19 @@ fn sign_in(_s: &mut Session, p: &Value) -> CmdResult {
     let client_id = arcgis_auth::client_id_for(&portal, ps(p, "clientId").unwrap_or("")).ok_or(
         "clientId is required for an ArcGIS Enterprise portal: the client id of an OAuth app registered on it (Content › New item › Developer credentials)",
     )?;
-    let port = match f(p, "port") {
-        Some(n) if (1024.0..=65535.0).contains(&n) && n.fract() == 0.0 => n as u16,
-        Some(_) => return Err("port is a whole number from 1024 to 65535".into()),
-        None => arcgis_auth::PORT,
-    };
+    let port = callback_port(p, arcgis_auth::PORT)?;
     start(&portal, &client_id, port)
+}
+
+/// A sign-in's `port` for its callback server: `default` when absent or null; anything but a
+/// whole number from 1024 to 65535 (`false`, a word) is refused rather than taken for the default.
+/// Shared with `ee.signIn`.
+pub(super) fn callback_port(p: &Value, default: u16) -> Result<u16, String> {
+    match (p.get("port").filter(|v| !v.is_null()), f(p, "port")) {
+        (None, _) => Ok(default),
+        (Some(_), Some(n)) if (1024.0..=65535.0).contains(&n) && n.fract() == 0.0 => Ok(n as u16),
+        (Some(_), _) => Err("port is a whole number from 1024 to 65535".into()),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

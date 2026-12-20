@@ -154,7 +154,7 @@ pub fn valid_client_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
-fn valid_token(t: &str) -> bool {
+pub(crate) fn valid_token(t: &str) -> bool {
     !t.is_empty() && t.len() <= MAX_TOKEN && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.~+/=".contains(&b))
 }
 
@@ -852,7 +852,7 @@ mod native {
         }
     }
 
-    fn random_token() -> Result<String, String> {
+    pub(crate) fn random_token() -> Result<String, String> {
         use base64::Engine;
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|e| format!("no random numbers: {e}"))?;
@@ -882,23 +882,41 @@ mod native {
 
     /// POSTs a form; a refusal's answer (an OAuth `error`, often with HTTP 400) is returned for
     /// the caller to read, while a server error (5xx) counts as the portal not being reached.
-    fn post_form(url: &str, body: &str) -> Result<Vec<u8>, String> {
+    pub(crate) fn post_form(url: &str, body: &str) -> Result<Vec<u8>, String> {
         post_form_claimed(url, body, &None)
+    }
+
+    /// [`post_form`] to `who`'s endpoint (`"Google"`), whose errors name it.
+    pub(crate) fn post_form_to(who: &str, url: &str, body: &str) -> Result<Vec<u8>, String> {
+        post_form_named(who, url, body, &None)
     }
 
     /// Checks a download's owned predicate after request preparation, directly at renewal send.
     /// Interactive sign-in and sign-out use `post_form` without a download predicate.
     fn post_form_claimed(url: &str, body: &str, still: &Option<crate::cache::Still>) -> Result<Vec<u8>, String> {
+        post_form_named("the portal", url, body, still)
+    }
+
+    fn post_form_named(who: &str, url: &str, body: &str, still: &Option<crate::cache::Still>) -> Result<Vec<u8>, String> {
+        post_form_answer(who, url, body, still).map(|(_, answer)| answer)
+    }
+
+    /// [`post_form_to`], with the answer's HTTP status (below 500) beside it.
+    pub(crate) fn post_form_status(who: &str, url: &str, body: &str) -> Result<(u16, Vec<u8>), String> {
+        post_form_answer(who, url, body, &None)
+    }
+
+    fn post_form_answer(who: &str, url: &str, body: &str, still: &Option<crate::cache::Still>) -> Result<(u16, Vec<u8>), String> {
         let resp = send_form(
             still,
             || agent(true).post(url).header("Content-Type", "application/x-www-form-urlencoded").header("Accept", "application/json"),
-            |req| req.send(body).map_err(|e| format!("couldn't reach the portal: {e}")),
+            |req| req.send(body).map_err(|e| format!("couldn't reach {who}: {e}")),
         )?;
         let status = resp.status().as_u16();
         if status >= 500 {
-            return Err(format!("the portal answered HTTP {status}"));
+            return Err(format!("{who} answered HTTP {status}"));
         }
-        crate::cache::read_bounded(resp.into_body(), 1 << 20)
+        Ok((status, crate::cache::read_bounded(resp.into_body(), 1 << 20)?))
     }
 
     /// Request preparation (including TLS setup) can wait; the final send has its own check.
@@ -970,7 +988,7 @@ mod native {
 
     /// Binds the callback server. A sign-in just cancelled lets go of the port when its thread
     /// next looks (within a few seconds): until then, try again.
-    fn bind(port: u16) -> Result<TcpListener, String> {
+    pub(crate) fn bind(port: u16) -> Result<TcpListener, String> {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             match TcpListener::bind(("127.0.0.1", port)) {
@@ -996,6 +1014,38 @@ mod native {
     }
 
     fn serve(listener: &TcpListener, cancel: &AtomicBool, p: &Pending) -> Result<Info, String> {
+        let callback = Callback { path: super::CALLBACK, state: &p.state, who: "the portal" };
+        serve_callback(
+            listener,
+            cancel,
+            &callback,
+            |code| finish(p, code, cancel),
+            |info| {
+                let who = if info.username.is_empty() { String::new() } else { format!(" as {}", info.username) };
+                format!("RustGIS is signed in to {}{who}. You can close this tab.", info.portal)
+            },
+        )
+    }
+
+    /// What a sign-in's callback server waits for: the browser coming back to `path` with
+    /// `state`. `who` names the server that signs in, in its refusals ("the portal said …").
+    pub(crate) struct Callback<'a> {
+        pub path: &'a str,
+        pub state: &'a str,
+        pub who: &'a str,
+    }
+
+    /// Waits on `listener` for the browser to come back with a code, gives the code to `finish`,
+    /// and answers the browser with `done`'s text or the error. A request for another path, or
+    /// with another state, is refused and waited past. Shared by the ArcGIS and Earth Engine
+    /// sign-ins.
+    pub(crate) fn serve_callback<T>(
+        listener: &TcpListener,
+        cancel: &AtomicBool,
+        cb: &Callback,
+        finish: impl FnOnce(&str) -> Result<T, String>,
+        done: impl FnOnce(&T) -> String,
+    ) -> Result<T, String> {
         let deadline = Instant::now() + SIGN_IN_TIMEOUT;
         loop {
             if cancel.load(Ordering::SeqCst) {
@@ -1025,13 +1075,13 @@ mod native {
                 continue;
             };
             let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
-            if path != super::CALLBACK {
+            if path != cb.path {
                 respond(&mut stream, 404, "Not found");
                 continue;
             }
             let params = super::query_params(query);
             let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str()).unwrap_or("");
-            if params.iter().filter(|(k, _)| k == "state").count() != 1 || get("state") != p.state {
+            if params.iter().filter(|(k, _)| k == "state").count() != 1 || get("state") != cb.state {
                 respond(&mut stream, 400, "State mismatch");
                 continue;
             }
@@ -1039,7 +1089,7 @@ mod native {
                 let why = if get("error") == "access_denied" {
                     "the sign-in was declined".to_string()
                 } else {
-                    format!("the portal said {}", get("error"))
+                    format!("{} said {}", cb.who, get("error"))
                 };
                 respond(&mut stream, 200, &page("Sign-in failed", &why));
                 return Err(why);
@@ -1049,16 +1099,9 @@ mod native {
                 respond(&mut stream, 400, "Missing authorization code");
                 continue;
             }
-            let result = finish(p, code, cancel);
+            let result = finish(code);
             match &result {
-                Ok(info) => {
-                    let who = if info.username.is_empty() { String::new() } else { format!(" as {}", info.username) };
-                    respond(
-                        &mut stream,
-                        200,
-                        &page("Signed in", &format!("RustGIS is signed in to {}{who}. You can close this tab.", info.portal)),
-                    );
-                }
+                Ok(signed) => respond(&mut stream, 200, &page("Signed in", &done(signed))),
                 Err(e) => respond(&mut stream, 200, &page("Sign-in failed", e)),
             }
             return result;
@@ -1149,6 +1192,15 @@ mod native {
         assert!(!revoked(br#"{"success": false}"#));
         assert!(!revoked(br#"{"error": {"code": 400, "error": "invalid_request"}}"#));
         assert!(!revoked(b"<html>Bad Gateway</html>"));
+    }
+
+    /// A form's errors name the server it went to: the portal, or Google for Earth Engine.
+    #[cfg(test)]
+    #[test]
+    fn form_errors_name_their_server() {
+        let blocked = "http://169.254.169.254/";
+        assert!(post_form(blocked, "").unwrap_err().starts_with("couldn't reach the portal: "));
+        assert!(post_form_to("Google", blocked, "").unwrap_err().starts_with("couldn't reach Google: "));
     }
 
     #[cfg(test)]

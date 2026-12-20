@@ -18,6 +18,7 @@ pub mod cubes;
 mod dem;
 pub mod draw;
 pub mod earthdata;
+pub mod ee_auth;
 pub mod embeddings;
 pub mod failure;
 pub mod geocode;
