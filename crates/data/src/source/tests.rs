@@ -1638,9 +1638,9 @@ fn a_gpkg_system_without_an_epsg_code_is_read_from_its_definition() {
     for (_, notes) in custom_srs_reads(&p) {
         assert!(notes.iter().any(|n| n.contains("srs_id 300001") && n.contains("can't be read")), "{notes:?}");
     }
-    // The spec's undefined ids: -1 (cartesian) is assumed longitude/latitude, said; 0
-    // (geographic) is longitude/latitude, nothing to say.
-    for (id, said) in [(-1, true), (0, false)] {
+    // The spec's undefined ids: -1 (cartesian) is a local engineering system in metres, said
+    // (#1971); 0 (geographic) is longitude/latitude, nothing to say.
+    for (id, said) in [(-1, "undefined Cartesian system; read as a local engineering system in metres"), (0, "")] {
         write_custom_srs_gpkg(&p, "NONE", 300001, "undefined");
         rusqlite::Connection::open(&p)
             .unwrap()
@@ -1651,12 +1651,21 @@ fn a_gpkg_system_without_an_epsg_code_is_read_from_its_definition() {
             ))
             .unwrap();
         for (_, notes) in custom_srs_reads(&p) {
-            assert_eq!(
-                notes.iter().any(|n| n.contains(&format!("srs_id {id})")) && n.contains("has no EPSG code")),
-                said,
-                "{id}: {notes:?}"
-            );
+            let found: Vec<_> = notes.iter().filter(|n| n.contains(&format!("srs_id {id})"))).collect();
+            match said {
+                "" => assert!(found.is_empty(), "{id}: {notes:?}"),
+                said => assert!(found.len() == 1 && found[0].contains(said), "{id}: {notes:?}"),
+            }
         }
+        let desktop = open_path(&p, None).unwrap();
+        let browser = gpkg_mem::GpkgMemSource::open_shared(Shared(Arc::new(std::fs::read(&p).unwrap())), None).unwrap();
+        for src in [desktop.as_ref(), &browser as &dyn FeatureSource] {
+            let engineering = src.info().coordinate_system() == Some(crate::raster::Crs::Engineering);
+            assert_eq!(engineering, id == -1, "{id}");
+            let assumed = src.info().notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::AssumedEngineeringCrs)).count();
+            assert_eq!(assumed, usize::from(id == -1), "{id}: {:?}", src.info().notes.texts().collect::<Vec<_>>());
+        }
+        drop((desktop, browser));
     }
     // A row naming neither organization nor code but defining the system is read by its
     // definition, not as the system its id happens to be.

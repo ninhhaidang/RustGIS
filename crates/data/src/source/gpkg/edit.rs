@@ -602,6 +602,15 @@ impl EditTable {
     /// How edits held in `held` meet the table's coordinates.
     fn held(&self, held: Crs) -> Result<Held> {
         let own = self.coord_crs();
+        // Edits held in longitude/latitude of a table now read as a local engineering drawing (one
+        // in the undefined Cartesian system an older version took for longitude/latitude, #1971)
+        // would be written as Web Mercator metres: refused, the table left as it was.
+        if let Some(why) = held.engineering_mismatch(own) {
+            return Err(DataError::Format(format!(
+                "{}: {why}; add the table again with Add Data to edit it in its own metres",
+                self.table()
+            )));
+        }
         Ok(if held == own {
             Held::Own
         } else if held == Crs::LonLat {
@@ -2232,6 +2241,34 @@ mod tests {
         assert!((minx - written.extent().min_x).abs() < 1.0);
         let reloaded = table.read_editable(MAX_EDITABLE).unwrap().features[0].geometry.clone().unwrap();
         assert_eq!(reloaded, written);
+    }
+
+    /// A table an older release held in longitude/latitude that now reads as a local engineering
+    /// drawing (the undefined Cartesian system, srs_id -1, #1971) refuses edits held so, which
+    /// would be written as Web Mercator metres: nothing is written. Held in its own system, they
+    /// are saved.
+    #[test]
+    fn gpkg_edits_held_in_lonlat_of_an_engineering_table_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drawing.gpkg");
+        let mut ds = crate::Dataset::new("roads", crate::GeometryType::Polyline, vec![]);
+        ds.push(Some(line(10.0)), vec![]);
+        super::super::write_in(&ds, &path, Crs::LonLat).unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("UPDATE gpkg_contents SET srs_id = -1; UPDATE gpkg_geometry_columns SET srs_id = -1;")
+            .unwrap();
+        let table = EditTable::open(&path, "roads").unwrap();
+        assert_eq!(table.coord_crs(), Crs::Engineering);
+        let stored = blob_at(&path, 1);
+        let mut edits = update(&table, None);
+        edits.updates[0].0.geometry = Some(line(11.0));
+        let revision = table.read_editable(MAX_EDITABLE).unwrap().revision;
+        let e = table.save(&edits, &[], std::iter::empty(), &revision, Crs::LonLat).unwrap_err().to_string();
+        assert!(e.contains("local engineering system") && e.contains("Add Data"), "{e}");
+        assert_eq!(blob_at(&path, 1), stored, "nothing written");
+        let saved = table.save(&edits, &[], std::iter::empty(), &revision, Crs::Engineering).unwrap().unwrap();
+        assert_eq!(saved.features[0].geometry, Some(line(11.0)));
     }
 
     #[test]

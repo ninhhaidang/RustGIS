@@ -883,6 +883,13 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             Imported("Z or M"),
         ),
         case("GeoPackage: a row without geometry", "a.gpkg", gpkg_rows(fixture_dir, false), gpkg_rows(fixture_dir, true), Expect::Kept),
+        case(
+            "GeoPackage: the undefined Cartesian system",
+            "a.gpkg",
+            gpkg_in(fixture_dir, 4326),
+            gpkg_in(fixture_dir, -1),
+            Expect::Classified(LossCode::AssumedEngineeringCrs, "local engineering system in metres"),
+        ),
         case("GeoParquet: a row without geometry", "a.parquet", parquet_rows(false), parquet_rows(true), Expect::Kept),
     ]);
     // Independently encoded shapes: scalar Z, scalar M, and arrays with/without optional M.
@@ -981,6 +988,35 @@ fn gpkg(dir: &std::path::Path, z: bool) -> Vec<u8> {
     if z {
         blob.extend(3.0f64.to_le_bytes());
     }
+    c.execute("INSERT INTO points VALUES (1, ?1)", [&blob]).unwrap();
+    c.close().unwrap();
+    std::fs::read(path).unwrap()
+}
+
+/// A point in the system `srs_id` names: WGS 84 (4326), or the undefined Cartesian one (-1), which
+/// is read as a local engineering drawing in metres, a unit the file doesn't give (#1971).
+fn gpkg_in(dir: &std::path::Path, srs_id: i32) -> Vec<u8> {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(format!("srs{srs_id}.gpkg"));
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch(
+        "PRAGMA application_id = 1196444487;
+         CREATE TABLE gpkg_spatial_ref_sys (srs_name TEXT, srs_id INTEGER PRIMARY KEY, organization TEXT, organization_coordsys_id INTEGER, definition TEXT, description TEXT);
+         INSERT INTO gpkg_spatial_ref_sys VALUES ('WGS 84', 4326, 'EPSG', 4326, '', '');
+         INSERT INTO gpkg_spatial_ref_sys VALUES ('Undefined cartesian SRS', -1, 'NONE', -1, 'undefined', '');
+         CREATE TABLE gpkg_contents (table_name TEXT PRIMARY KEY, data_type TEXT, identifier TEXT, description TEXT, last_change TEXT, min_x DOUBLE, min_y DOUBLE, max_x DOUBLE, max_y DOUBLE, srs_id INTEGER);
+         CREATE TABLE gpkg_geometry_columns (table_name TEXT, column_name TEXT, geometry_type_name TEXT, srs_id INTEGER, z TINYINT, m TINYINT);
+         CREATE TABLE points (fid INTEGER PRIMARY KEY, geom BLOB);",
+    )
+    .unwrap();
+    c.execute("INSERT INTO gpkg_contents (table_name, data_type, srs_id) VALUES ('points', 'features', ?1)", [srs_id]).unwrap();
+    c.execute("INSERT INTO gpkg_geometry_columns VALUES ('points', 'geom', 'POINT', ?1, 0, 0)", [srs_id]).unwrap();
+    let mut blob = b"GP\x00\x01".to_vec();
+    blob.extend(srs_id.to_le_bytes());
+    blob.push(1); // Little-endian WKB Point.
+    blob.extend(1u32.to_le_bytes());
+    blob.extend(1.0f64.to_le_bytes());
+    blob.extend(2.0f64.to_le_bytes());
     c.execute("INSERT INTO points VALUES (1, ?1)", [&blob]).unwrap();
     c.close().unwrap();
     std::fs::read(path).unwrap()

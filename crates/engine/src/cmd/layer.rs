@@ -7768,6 +7768,27 @@ pub(crate) fn settle_added(s: &mut Session, ids: &[u32]) -> Result<(), String> {
     if let Some(why) = super::navigate::kinds_mixed(s.map()) {
         return Err(format!("{why}: add the layer file to a map of its own (New Map) first"));
     }
+    // A raster drawing is known as one only once read: the map, holding layers of its kind alone,
+    // becomes the drawing's, as an empty map does for a drawing added (`map_for_system`).
+    let m = s.map();
+    if super::navigate::projection_refused(m, &m.projection).is_some() {
+        let engineering = m.projection != rustgis_map::Projection::Engineering;
+        let map = m.name.clone();
+        let n = super::navigate::ready_map(s.map_mut(), engineering);
+        if !engineering {
+            s.map_mut().basemap = s.new_map_basemap.unwrap_or(rustgis_map::Basemap::Paper);
+        }
+        super::navigate::say_tiles_removed(s, &map, n);
+        s.notify(
+            if engineering {
+                format!("Map '{map}' shows the layer file's local engineering drawing: no basemap, coordinates in metres")
+            } else {
+                format!("Map '{map}' shows the layer file's layers with a place on the globe in Web Mercator")
+            },
+            false,
+        );
+        s.zoom_to_layers(ids, rustgis_map::ExtentOf::All);
+    }
     super::project::say_conversion_fallbacks(s);
     let active = s.project.active_map;
     super::raster::say_relief_out_of_range(s, active..active + 1, |l| ids.contains(&l.id));

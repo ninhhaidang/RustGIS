@@ -458,8 +458,9 @@ fn read_layout(r: Sparse, sidecar: Option<&Arc<super::pam::Pam>>) -> Result<Pars
     if let Some(detail) = pam.and_then(|pam| pam.lost.texts().next()) {
         return Err(err(format!("its .aux.xml sidecar: {detail}")));
     }
-    let Some(geo) = super::geotiff::cog_geo(&mut dec, pam)? else {
-        return Ok(Parse::NotTiled("a rotated image, or one without coordinates, is read whole".into()));
+    let geo = match super::geotiff::cog_geo(&mut dec, pam)? {
+        Ok(geo) => geo,
+        Err(why) => return Ok(Parse::NotTiled(why.into())),
     };
     let ct = dec.colortype().map_err(err)?;
     let (bands, color) = match ct {

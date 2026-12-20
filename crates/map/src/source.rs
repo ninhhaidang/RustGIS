@@ -1412,8 +1412,16 @@ fn with_columns(mut src: Box<dyn FeatureSource>, columns: &[String]) -> Box<dyn 
 }
 
 /// Why a layer's file can't be reopened: a Parquet file that lost its geometry column since the
-/// layer was saved opens as a standalone table, whose rows have no place on the map (#3539).
-fn lost_geometry(src: &dyn FeatureSource) -> Option<&'static str> {
+/// layer was saved opens as a standalone table, whose rows have no place on the map (#3539); a
+/// file now read as a local engineering drawing (a GeoPackage table in the undefined Cartesian
+/// system, saved by an older version as longitude/latitude) is read whole, never in place, so it
+/// is never drawn on the globe (#1971).
+fn unservable(src: &dyn FeatureSource) -> Option<&'static str> {
+    if src.coord_crs() == rustgis_data::raster::Crs::Engineering {
+        return Some(
+            "the file is a local engineering drawing, with no place on the globe, which is read whole, not in place: add it again with Add Data",
+        );
+    }
     (src.info().format == rustgis_data::source::parquet::TABLE_FORMAT)
         .then_some("the file has no geometry column any more, so it is a table: add it again with Add Data")
 }
@@ -2542,7 +2550,7 @@ impl SourceLayer {
         } else {
             return Err("the layer has no source".into());
         };
-        let src = src.map(|s| with_columns(s, &self.columns)).and_then(|s| match lost_geometry(s.as_ref()) {
+        let src = src.map(|s| with_columns(s, &self.columns)).and_then(|s| match unservable(s.as_ref()) {
             Some(e) => Err(rustgis_data::DataError::Format(e.into())),
             None => Ok(s),
         });
@@ -2826,7 +2834,7 @@ impl SourceLayer {
 
     fn opened(&mut self, r: Result<Arc<dyn FeatureSource>, String>) -> Result<(), String> {
         // A file by its web address downloaded whole (`open_whole`) may have changed since.
-        let r = r.and_then(|s| match lost_geometry(s.as_ref()) {
+        let r = r.and_then(|s| match unservable(s.as_ref()) {
             Some(e) => Err(e.to_string()),
             None => Ok(s),
         });

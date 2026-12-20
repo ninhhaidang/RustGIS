@@ -489,12 +489,15 @@ pub(crate) fn coordinate_system(
             DataError::Format(format!("{file_name}: it names a coordinate system RustGIS doesn't know ({system}); give one with the crs parameter of layer.addData (from the command line, Python or the AI Assistant)"))
         })?,
         (None, None) if reach.within(180.0, 90.0) => {
-            notes.push(crate::loss::Note::loss(crate::loss::LossCode::AssumedCrs, "the file names no coordinate system: its coordinates are read as longitude/latitude"));
+            notes.push(crate::loss::Note::loss(
+                crate::loss::LossCode::AssumedCrs,
+                "the file names no coordinate system: its coordinates are read as longitude/latitude; for a model in local metres give \"crs\": \"ENGINEERING\" when adding it",
+            ));
             return Ok(Crs::LonLat);
         }
         (None, None) => {
             return Err(DataError::Format(format!(
-                "{file_name}: it names no coordinate system and its coordinates aren't longitude/latitude, so it can't be placed; name one in the file, or give it with the crs parameter of layer.addData (from the command line, Python or the AI Assistant)"
+                "{file_name}: it names no coordinate system and its coordinates aren't longitude/latitude, so it can't be placed; name one in the file, or give it with the crs parameter of layer.addData (an EPSG code, or ENGINEERING for a model in local metres; from the command line, Python or the AI Assistant)"
             )));
         }
     };

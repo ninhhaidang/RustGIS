@@ -1625,13 +1625,14 @@ impl MapInputs<'_> {
         let has_geometry =
             |ds: &Dataset| ds.geometry_type != rustgis_data::GeometryType::None || ds.features.rows().any(|f| f.geometry().is_some());
         let placed = |ds: &Dataset| has_geometry(ds) && ds.coord_crs() != Crs::Engineering;
-        // A raster file can't hold a drawing's system yet (GeoTIFF refuses it), so one a tool or a
-        // plugin made would have a place, or none said.
+        // A raster file is told by the system its header names: one that doesn't read as a local
+        // engineering drawing's (a GeoTIFF names one as a `LOCAL_CS`) has a place, or none said.
+        let drawn = |bytes: &[u8]| rustgis_data::raster::geotiff::names_engineering(std::io::Cursor::new(bytes));
         let made = match &result.output {
             Output::Layer(ds) | Output::Update { dataset: ds, .. } => placed(ds).then_some(ds.name.as_str()),
             Output::Layers(outputs) => outputs.iter().find_map(|o| match o {
                 rustgis_analysis::OutputLayer::Vector(ds) if placed(ds) => Some(ds.name.as_str()),
-                rustgis_analysis::OutputLayer::Raster { name, .. } => Some(name.as_str()),
+                rustgis_analysis::OutputLayer::Raster { name, bytes, .. } if !drawn(bytes) => Some(name.as_str()),
                 _ => None,
             }),
             Output::Selection { .. } | Output::Table(_) | Output::File { .. } => None,
@@ -10175,25 +10176,35 @@ mod replay_rollback_tests {
 mod raster_input_tests {
     use super::*;
 
-    /// A raster file a tool or a plugin makes in a local engineering drawing's run would have a
-    /// place on the globe (a GeoTIFF can't hold the drawing's system): refused (#1971).
+    /// A raster file a tool or a plugin makes in a local engineering drawing's run is kept when it
+    /// holds the drawing's system, and refused when it has a place on the globe or names none
+    /// (#1971).
     #[test]
-    fn a_raster_file_made_from_an_engineering_drawing_is_refused() {
+    fn a_raster_file_made_from_an_engineering_drawing_keeps_its_system() {
         let s = Session::new(crate::Project::default());
-        let raster = || rustgis_analysis::ToolResult {
+        let tiff = |crs| {
+            let gt = rustgis_data::raster::GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
+            let gray = rustgis_data::raster::ColorHint::Gray;
+            let r = rustgis_data::raster::Raster::new("r", 2, 2, vec![vec![1.0; 4]], gt, crs, None, gray, "Float32").unwrap();
+            rustgis_data::raster::geotiff::write(&r, 0).unwrap()
+        };
+        let raster = |bytes: Vec<u8>| rustgis_analysis::ToolResult {
             findings: None,
             output: Output::Layers(vec![rustgis_analysis::OutputLayer::Raster {
                 name: "Made".into(),
                 file_name: "made.tif".into(),
-                bytes: Vec::new(),
+                bytes,
             }]),
             messages: Vec::new(),
             losses: Vec::new(),
         };
         let inputs = map_inputs(&s, None, &json!({}), Tiled::File).unwrap();
-        assert!(inputs.hold_results(&mut raster()).is_ok());
+        assert!(inputs.hold_results(&mut raster(tiff(Crs::LonLat))).is_ok());
         let inputs = MapInputs { engineering: Some("Section".into()), ..inputs };
-        assert!(inputs.hold_results(&mut raster()).unwrap_err().contains("Made would have one"));
+        assert!(inputs.hold_results(&mut raster(tiff(Crs::Engineering))).is_ok());
+        for placed in [tiff(Crs::LonLat), Vec::new()] {
+            assert!(inputs.hold_results(&mut raster(placed)).unwrap_err().contains("Made would have one"));
+        }
     }
 
     #[test]

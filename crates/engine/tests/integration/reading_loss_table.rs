@@ -103,6 +103,12 @@ const TABLE: &[(&str, &str, Does, Check)] = &[
     ("GeoPackage", "parts of geometries that can't be read, such as a line of one point", Loses(DroppedGeometry), Gdal(&["GeoPackage: a part that can't be read"])),
     ("GeoPackage", "a coordinate epoch", Loses(DroppedEpoch), Gdal(&["GeoPackage: a coordinate epoch"])),
     ("GeoPackage", "a coordinate system RustGIS can't use", Loses(AssumedCrs), Gdal(&["GeoPackage: a coordinate system RustGIS can't use"])),
+    (
+        "GeoPackage",
+        "the undefined Cartesian system (srs_id -1), whose unit it doesn't give",
+        Loses(AssumedEngineeringCrs),
+        Cases(&["GeoPackage: the undefined Cartesian system"]),
+    ),
     ("GeoPackage", "BLOB columns", Loses(DroppedColumn), Gdal(&["GeoPackage: a BLOB column"])),
     ("GeoPackage", "dates that aren't dates", Loses(DroppedValue), Gdal(&["GeoPackage: a date that isn't one"])),
     ("GeoPackage", "date-times past the microsecond", Loses(ChangedRounded), Gdal(&["GeoPackage: a date-time past the microsecond"])),

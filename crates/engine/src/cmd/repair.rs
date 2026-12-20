@@ -365,6 +365,12 @@ fn install(s: &mut Session, prepared: Prepared) -> Result<(), String> {
                 return Err(stale());
             }
             let name = l.name.clone();
+            // A file read again as the other kind than its map's (#1971) is refused, the layer left
+            // as it was.
+            let drawing = s.map().projection == rustgis_map::Projection::Engineering;
+            if let Some(why) = super::navigate::raster_kind_refused(drawing, &input.path, &new) {
+                return Err(why);
+            }
             super::raster::read_notices(s, &name, &mut new, None);
             // A reloaded Zarr store: reads begun before it are not joined by its new requests.
             if let Some(zt) = &new.time_zarr {
@@ -425,6 +431,7 @@ fn install(s: &mut Session, prepared: Prepared) -> Result<(), String> {
                 return Err(stale());
             }
             compatible(l, dataset.geometry_type, &dataset.fields, &input.path)?;
+            super::gpkg::kind_kept(&l.name, &l.dataset, &dataset)?;
             let l = s.map_mut().layer_mut(id).ok_or("the layer no longer exists")?;
             notes.extend(l.removed_source_fields_note(&dataset.fields).map(rustgis_data::loss::Note::plain));
             l.keep_aliases(&mut dataset.fields);

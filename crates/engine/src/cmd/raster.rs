@@ -2390,9 +2390,10 @@ pub(crate) fn add_named_bytes_read(
         rustgis_map::raster::physical_units(&mut r, scaled);
         let title = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| r.name.clone());
         let keep_crs = keeps_crs(&name, scan, &r);
+        let asked_crs = asked.filter(|a| !scan && r.crs_assumed && r.crs == *a).map(raster::Crs::code);
         let mut rl = RasterLayer::from_shared(r, name, bytes).with_scaled(scaled);
         rl.subdataset = page;
-        rl.crs = crs.filter(|_| keep_crs).map(str::to_string);
+        rl.crs = crs.filter(|_| keep_crs).map(str::to_string).or(asked_crs);
         return add_file_raster(s, &title, rl, zoom, None);
     }
     // An MBTiles archive: held in memory and drawn as a tile layer.

@@ -326,6 +326,24 @@ fn a_compound_system_is_read_by_its_horizontal_part() {
     assert_eq!(horizontal_epsg(2056), 2056, "a plain system is itself");
 }
 
+/// A model in local metres, given ENGINEERING (#1971), is held as its vertices are, with nothing
+/// assumed.
+#[test]
+fn an_engineering_model_keeps_its_local_metres() {
+    let object = json!({"a": {"type": "LandUse", "geometry": [{"type": "MultiSurface", "lod": "1", "boundaries": [[[0, 1, 2]]]}]}});
+    let mut v: Json = serde_json::from_slice(&doc(json!([[120, 30, 0], [250, 30, 0], [250, 95, 0]]), object)).unwrap();
+    v.as_object_mut().unwrap().remove("metadata");
+    let out = read("m.city.json", v.to_string().as_bytes(), Some(Crs::Engineering)).unwrap();
+    let ds = &out[0].0;
+    assert_eq!((ds.crs, ds.coord_crs()), (Some(Crs::Engineering), Crs::Engineering));
+    let Some(Geometry::Polygon(p)) = geometry(ds, 0) else { panic!("{:?}", geometry(ds, 0)) };
+    // The ring may start at another of its vertices; each is as the file has it.
+    let mut xy: Vec<(f64, f64)> = p[0][0].iter().take(3).map(|c| (c.x, c.y)).collect();
+    xy.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(xy, [(120.0, 30.0), (250.0, 30.0), (250.0, 95.0)]);
+    assert_eq!(messages_of(&out), Vec::<String>::new(), "given, so nothing was assumed");
+}
+
 /// With no system named: longitude/latitude if it can be (and said), else an error, unless given.
 #[test]
 fn a_file_with_no_system_is_not_placed_by_a_guess() {
@@ -334,10 +352,11 @@ fn a_file_with_no_system_is_not_placed_by_a_guess() {
     v.as_object_mut().unwrap().remove("metadata");
     let out = read("m.city.json", v.to_string().as_bytes(), None).unwrap();
     assert!(says(&out, "names no coordinate system"), "{:?}", messages_of(&out));
+    assert!(says(&out, "for a model in local metres give \"crs\": \"ENGINEERING\""), "{:?}", messages_of(&out));
 
     v["vertices"] = json!([[85000, 447000, 0], [85100, 447000, 0], [85100, 447100, 0]]);
     let e = read("m.city.json", v.to_string().as_bytes(), None).unwrap_err().to_string();
-    assert!(e.contains("names no coordinate system") && e.contains("crs"), "{e}");
+    assert!(e.contains("names no coordinate system") && e.contains("ENGINEERING for a model in local metres"), "{e}");
     let out = read("m.city.json", v.to_string().as_bytes(), Crs::from_epsg(28992)).unwrap();
     assert_eq!(out[0].0.crs, Crs::from_epsg(28992));
     assert_eq!(messages_of(&out), Vec::<String>::new(), "given, so nothing was assumed");

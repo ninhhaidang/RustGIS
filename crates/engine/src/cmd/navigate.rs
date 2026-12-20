@@ -1756,15 +1756,61 @@ pub(crate) fn placed_system(l: &rustgis_map::Layer) -> Option<rustgis_data::rast
 
 /// The system a raster's cells are placed in: a georeferenced one's (none for a scan); one not
 /// read yet (from a layer file, or read in place as the map draws) by the system it is to be read
-/// in when that is a local engineering drawing's (#1971), else as having a place on the globe,
-/// which is all a raster read without a system given can have here.
+/// in when that is a local engineering drawing's (#1971): given so, or a GeoTIFF on this computer
+/// or kept in the project whose header names one (a drawing is never read in place); else as
+/// having a place on the globe.
 pub(crate) fn raster_system(r: &rustgis_map::RasterLayer) -> Option<rustgis_data::raster::Crs> {
     use rustgis_data::raster::Crs;
     match &r.data {
         Some(d) => d.georeferenced.then_some(d.crs),
+        // One that isn't shown as its file is the other kind than its map's
+        // (`Session::notice_landed_rasters`), or a scan (`placement`, read unplaced whatever its
+        // keys say), is placed nowhere; an ordinary read error keeps the layer's kind so a drawing
+        // isn't added to a map whose georeferenced raster failed to read.
+        None if r.kind_refused || r.placement.is_some() => None,
         None if r.crs.as_deref().is_some_and(Crs::names_engineering) => Some(Crs::Engineering),
+        None if r.crs.is_none() && !r.in_place && tiff_names_engineering(r) => Some(Crs::Engineering),
         None => Some(Crs::LonLat),
     }
+}
+
+/// Whether an unread raster's GeoTIFF names a local engineering system, by its header alone.
+fn tiff_names_engineering(r: &rustgis_map::RasterLayer) -> bool {
+    use rustgis_data::raster::geotiff::names_engineering;
+    if let Some(bytes) = &r.embedded {
+        return r.file_name.as_deref().is_some_and(rustgis_data::raster::is_tiff_name)
+            && names_engineering(std::io::Cursor::new(&bytes[..]));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        r.path
+            .as_deref()
+            .filter(|p| rustgis_data::raster::is_tiff_name(p) && rustgis_map::paths::is_local(p))
+            // A regular file only: opening a FIFO waits for a writer.
+            .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file()))
+            .and_then(|p| std::fs::File::open(p).ok())
+            .is_some_and(|f| names_engineering(std::io::BufReader::new(f)))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+}
+
+/// Why raster `r` named `name`, as read, can't be shown on a map that is (`drawing`) or isn't a
+/// local engineering drawing's (#1971): its file holds the other kind, as a file read again may (a
+/// GeoTIFF or GeoPackage raster written since, or one an older version read as longitude/latitude).
+pub(crate) fn raster_kind_refused(drawing: bool, name: &str, r: &rustgis_map::RasterLayer) -> Option<String> {
+    let engineering = r.data.as_ref().filter(|d| d.georeferenced)?.crs == rustgis_data::raster::Crs::Engineering;
+    (engineering != drawing).then(|| {
+        if engineering {
+            format!(
+                "{name}: its file is read as a local engineering drawing, with no place on the globe, which this map can't show: add it to a map of its own"
+            )
+        } else {
+            format!("{name}: its file has a place on the globe, which a local engineering drawing's map can't show: add it to a map of its own")
+        }
+    })
 }
 
 /// Whether `map` holds a layer in a local engineering system, and whether it holds one with a

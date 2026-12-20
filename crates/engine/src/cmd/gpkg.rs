@@ -476,6 +476,20 @@ pub(super) fn read_candidate(name: &str, edit: &rustgis_map::source::GpkgEdit) -
     Ok(Candidate { dataset: ds, edit: baseline, notes, matched: editable.matched })
 }
 
+/// Refuses a table read again as the other kind than the layer held (#1971): one in the undefined
+/// Cartesian system an older version held as longitude/latitude now reads as a local engineering
+/// drawing, which the layer's map can't show.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn kind_kept(name: &str, held: &rustgis_data::Dataset, read: &rustgis_data::Dataset) -> Result<(), String> {
+    if read.geometry_type == rustgis_data::GeometryType::None {
+        return Ok(());
+    }
+    match held.coord_crs().engineering_mismatch(read.coord_crs()) {
+        Some(why) => Err(format!("{name}: {why}; add the table again with Add Data")),
+        None => Ok(()),
+    }
+}
+
 fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
     #[cfg(target_arch = "wasm32")]
     {
@@ -487,6 +501,7 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
         let (id, name, edit) = gpkg_layer(s, p)?;
         let old = s.map().layer(id).ok_or("no such layer")?;
         let Candidate { mut dataset, edit: baseline, mut notes, matched } = read_candidate(&old.dataset.name, &edit)?;
+        kind_kept(&name, &old.dataset, &dataset)?;
         let n = dataset.features.len();
         let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
         if l.dataset.geometry_type != dataset.geometry_type {

@@ -2339,8 +2339,17 @@ pub(crate) fn gpkg_reproject(srs_id: i64, row: Option<GpkgSrs>, notes: &mut crat
     if let Some(reproject) = declared_reproject(declared, notes) {
         return reproject;
     }
+    // The spec's "undefined cartesian" id -1 is a flat local plane, of no stated unit: read as a
+    // local engineering system in metres (#1971), and said.
+    if srs_id == -1 {
+        notes.push(crate::loss::Note::loss(
+            crate::loss::LossCode::AssumedEngineeringCrs,
+            format!("{what} is the GeoPackage's undefined Cartesian system; read as a local engineering system in metres"),
+        ));
+        return Ok(Reproject::from_crs(Crs::Engineering, notes));
+    }
     // Longitude/latitude is what WGS 84 and the spec's "undefined geographic" id 0 mean; any other
-    // id, the "undefined cartesian" -1 too, is assumed to be it.
+    // id is assumed to be it.
     if srs_id != 0 && srs_id != 4326 {
         notes.push(crate::loss::Note::loss(
             crate::loss::LossCode::AssumedCrs,

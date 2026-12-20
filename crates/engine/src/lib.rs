@@ -4113,14 +4113,31 @@ impl Session {
         let mut still_draws = false;
         // What the reads of a project's open observed as they landed, for its log entry.
         let mut landed_inputs = Vec::new();
+        // Rasters whose file is read as the other kind than their map's (#1971).
+        let mut misplaced = Vec::new();
         for m in &mut self.project.maps {
+            let drawing = m.projection == rustgis_map::Projection::Engineering;
             for l in &mut m.layers {
                 let Some(rl) = &mut l.raster else { continue };
                 rl.poll_preview_hold();
+                // A read of the project's open that landed goes in its log, its pixels kept or not.
                 if let Some((read_id, landed)) = rl.take_landed_inputs()
                     && let Some(path) = rl.path.clone()
                 {
                     landed_inputs.push(project_log::LandedOpenInput::new(self.opened, read_id, path, landed));
+                }
+                // A file read again, however it landed (a project opened, a map imported, a read in
+                // the background, a reload), that is a local engineering drawing on a map with a
+                // place on the globe, or the other way round, isn't shown there: said, and left out
+                // of the map until it is added to one of its own. The project keeps it as saved.
+                if let Some(why) = cmd::navigate::raster_kind_refused(drawing, &l.name, rl) {
+                    rl.error = Some(why.clone());
+                    rl.kind_refused = true;
+                    // Said here, with its code, not again as a read that failed.
+                    let _ = rl.error_unsaid();
+                    rl.data = None;
+                    misplaced.push((l.name.clone(), why));
+                    continue;
                 }
                 if let Some(e) = rl.error_unsaid() {
                     whole_failed |= !rl.reads_in_place();
@@ -4146,6 +4163,23 @@ impl Session {
                 if let Some(what) = in_place.then(|| in_place_overview(&d, tiled)).flatten() {
                     held.push((l.name.clone(), what));
                 }
+            }
+        }
+        match &misplaced[..] {
+            [] => {}
+            [(_, one)] => {
+                self.say(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedUnreadableLayer, one.clone()));
+            }
+            many => {
+                let names: Vec<String> = many.iter().map(|(n, _)| n.clone()).collect();
+                self.say(rustgis_data::loss::Note::loss(
+                    rustgis_data::loss::LossCode::DroppedUnreadableLayer,
+                    format!(
+                        "{} raster layers aren't shown because their files are the other kind than their map's: {}: add each to a map of its own",
+                        many.len(),
+                        names_said(&names)
+                    ),
+                ));
             }
         }
         // A cloud-optimised GeoTIFF drawn as a tile layer (a dated series, a data cube's file,
