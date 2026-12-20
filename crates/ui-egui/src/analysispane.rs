@@ -1128,13 +1128,15 @@ pub(crate) fn trend_landed(app: &mut RustGisApp, r: Option<Result<Value, String>
 
 /// A background workflow changes only its own section's output. Its applied data redraws the
 /// map either way, and failures remain visible as notices after the user changes sections.
+/// `mark`: the notices before it was delivered, so a failure its command already said isn't said
+/// twice ([`crate::panes::notify_failure_once`]).
 #[cfg(not(target_arch = "wasm32"))]
-fn show_job(app: &mut RustGisApp, section: &'static str, r: Result<Value, String>) {
+fn show_job(app: &mut RustGisApp, section: &'static str, r: Result<Value, String>, mark: u64) {
     if app.workflow.section == section {
         show(app, r);
     } else {
         if let Err(error) = r {
-            app.session.notify(error, true);
+            crate::panes::notify_failure_once(app, mark, &error);
         }
         app.map.invalidate();
     }
@@ -1265,6 +1267,7 @@ pub fn land_job(app: &mut RustGisApp) -> bool {
         return true;
     }
     let Some(job) = app.workflow.job.take() else { return false };
+    let mark = app.session.notice_mark();
     // Cancelled once its work was done, before it landed (in the frame between): dropped, so
     // nothing is added, and a file it wrote beside its destination is removed.
     let cancelled = || {
@@ -1275,35 +1278,35 @@ pub fn land_job(app: &mut RustGisApp) -> bool {
         JobKind::Tool { id, slot } if job.control.is_cancelled() => {
             drop(take(&slot));
             gp::tool_abandon(&mut app.session, id);
-            show_job(app, job.section, cancelled());
+            show_job(app, job.section, cancelled(), mark);
         }
         JobKind::Raster { id, slot, .. } if job.control.is_cancelled() => {
             drop(take(&slot));
             workflows::raster_abandon(&mut app.session, id);
-            show_job(app, job.section, cancelled());
+            show_job(app, job.section, cancelled(), mark);
         }
         JobKind::Tool { id, slot } => {
             let Some(done) = take(&slot) else { return false };
             let r = gp::tool_complete(&mut app.session, id, done).and_then(|_| app.finish_gp(id));
-            show_job(app, job.section, r);
+            show_job(app, job.section, r, mark);
         }
         JobKind::Raster { id, command, params, admitted, slot } => match take(&slot) {
             // Added by its command, as if it had run here.
             Some(Ok(made)) => match workflows::raster_land(&mut app.session, id, made) {
                 Ok(true) => {
                     let result = app.finish_raster(command, id, &admitted, &params);
-                    show_job(app, job.section, result);
+                    show_job(app, job.section, result, mark);
                 }
                 Ok(false) => dropped(app, job.section, job.name),
                 Err(e) => {
                     // It can't land now: forgotten, so it holds no place among the runs kept.
                     workflows::raster_abandon(&mut app.session, id);
-                    show_job(app, job.section, Err(e));
+                    show_job(app, job.section, Err(e), mark);
                 }
             },
             Some(Err(e)) => {
                 workflows::raster_abandon(&mut app.session, id);
-                show_job(app, job.section, Err(e));
+                show_job(app, job.section, Err(e), mark);
             }
             None => {}
         },
@@ -1325,7 +1328,8 @@ fn take<T>(slot: &crate::Slot<T>) -> Option<T> {
 #[cfg(not(target_arch = "wasm32"))]
 fn dropped(app: &mut RustGisApp, section: &'static str, name: &'static str) {
     let error = crate::i18n::fmt("{tool} was stopped: its project was closed while it ran.", &[("tool", tl_raw!(name))]);
-    show_job(app, section, Err(error));
+    let mark = app.session.notice_mark();
+    show_job(app, section, Err(error), mark);
 }
 
 /// A workflow under way: its name, progress and Cancel.
@@ -3143,17 +3147,18 @@ pub fn land_trend(app: &mut RustGisApp) -> bool {
     // Still the project it was run in (`false` once another opened).
     let current = app.session.download_done(r.id);
     app.workflow.trend.running = None;
+    let mark = app.session.notice_mark();
     match res {
         // Cancelled as it finished: nothing added.
         Ok(_) if cancelled => {}
         // Another project opened meanwhile: nothing added, and said.
         Ok(_) if !current => {
-            show_job(app, "trend", Err(tl!("The trend finished after another project was opened, so it wasn't added").to_string()));
+            show_job(app, "trend", Err(tl!("The trend finished after another project was opened, so it wasn't added").to_string()), mark);
         }
         Ok((rasters, dates)) => {
             p["ran"] = json!(rustgis_engine::cmd::cube::land(&mut app.session, rasters, dates));
             let result = app.run("cube.trend", p);
-            show_job(app, "trend", result);
+            show_job(app, "trend", result, mark);
         }
         Err(_) if cancelled => {}
         Err(e) => {
@@ -3161,7 +3166,7 @@ pub fn land_trend(app: &mut RustGisApp) -> bool {
             if rustgis_engine::data::incident::named(&e).is_some() {
                 app.session.notify(e.clone(), true);
             }
-            show_job(app, "trend", Err(e))
+            show_job(app, "trend", Err(e), mark)
         }
     }
     false
@@ -3898,7 +3903,10 @@ fn script(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, fit: bool) {
     egui::ScrollArea::vertical().id_salt("script_out").max_height(out_h).auto_shrink([false, true]).show(ui, |ui| {
         for (line, err) in &app.workflow.script_out {
             let c = if *err { SCRIPT_ERROR } else { ui.visuals().text_color() };
-            let text = egui::RichText::new(line.chars().take(SCRIPT_PREVIEW).collect::<String>()).monospace().small().color(c);
+            // A coded error says its cause; Details… keeps the code with the whole message.
+            let shown = err.then(|| crate::diagnosticlog::plain_cause(line)).flatten().map(|cause| crate::i18n::shaped(&cause));
+            let shown = shown.as_deref().unwrap_or(line);
+            let text = egui::RichText::new(shown.chars().take(SCRIPT_PREVIEW).collect::<String>()).monospace().small().color(c);
             // The error, while the box holds the script that stopped, goes to where it did.
             match stopped.filter(|_| *err) {
                 Some(at) => {
@@ -4154,7 +4162,7 @@ pub fn script_details(app: &mut RustGisApp, ctx: &egui::Context) {
                         });
                 }
                 if let Some(e) = &r.error {
-                    ui.label(egui::RichText::new(e).monospace().color(SCRIPT_ERROR));
+                    crate::diagnosticlog::error_line(ui, e, |text| text.monospace().color(SCRIPT_ERROR));
                 } else if r.ran.is_empty() {
                     // A script of comments or blank lines only.
                     ui.label(egui::RichText::new(tl!("Nothing ran: the script has no commands.")).weak());
@@ -4170,6 +4178,24 @@ pub fn script_details(app: &mut RustGisApp, ctx: &egui::Context) {
 mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
+
+    /// A workflow that fails while the pane shows another section is said once: a failure its
+    /// command already said as it landed gets no second notice, and one nothing said gets one.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_workflow_failing_under_another_section_is_said_once() {
+        let said = "[error.memory-budget-exceeded] the zones hold too many cells";
+        let unsaid = "the run was dropped";
+        let mut app = RustGisApp::with_sample();
+        app.workflow.section = "trend";
+        let mark = app.session.notice_mark();
+        app.session.notify(said, true);
+        show_job(&mut app, "zonalStats", Err(said.to_string()), mark);
+        show_job(&mut app, "zonalStats", Err(unsaid.to_string()), mark);
+        let errors: Vec<_> = app.session.notices_since(mark).iter().filter(|n| n.error).map(|n| n.text.as_str()).collect();
+        assert_eq!(errors, [said, unsaid]);
+        assert!(app.workflow.error.is_none(), "not in the other section");
+    }
 
     /// #4714: the control points table gives a row of four numbers and its switch; a row whose cell isn't
     /// a number (a blank one too, switched off or not) is named by its point and its column.
@@ -6334,6 +6360,38 @@ mod tests {
         h.state_mut().workflow.script = "a\r\nb".into();
         set(&mut h, CCursorRange { primary: CCursor::new(4), secondary: CCursor::new(0), h_pos: None });
         assert!(h.query_by_label("Ln 2, Col 2 (4 selected)").is_some(), "a CRLF line break counts two");
+    }
+
+    /// A run stopped by a coded error says its cause in the Script Results window, without the
+    /// code, and keeps the whole message under Technical details.
+    #[test]
+    fn script_details_say_a_coded_stop_without_the_code() {
+        let mut app = RustGisApp::with_sample();
+        let coded = "[error.unknown-command] line 1: unknown command 'nope.cmd'";
+        script_ran(&mut app, crate::Landed::Ran(Err(coded.into())));
+        app.workflow.script_details = true;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 800.0))
+            .build_ui_state(|ui, app: &mut RustGisApp| script_details(app, ui.ctx()), app);
+        h.run();
+        assert!(h.query_by_label("line 1: unknown command 'nope.cmd'").is_some());
+        assert!(h.query_by_label_contains("[error.").is_none(), "the code is shown");
+        h.get_by_label("Technical details").click();
+        h.run();
+        assert!(h.query_by_label(coded).is_some(), "the whole message isn't under Technical details");
+    }
+
+    /// The pane's line for a coded stop says its cause, without the code; Details… keeps it.
+    #[test]
+    fn the_script_pane_says_a_coded_stop_without_the_code() {
+        let mut app = RustGisApp::with_sample();
+        script_ran(&mut app, crate::Landed::Ran(Err("[error.unknown-command] line 1: unknown command 'nope.cmd'".into())));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 800.0))
+            .build_ui_state(|ui, app: &mut RustGisApp| script_pane(app, ui, &Tokens::light()), app);
+        h.run();
+        assert!(h.query_by_label("line 1: unknown command 'nope.cmd'").is_some());
+        assert!(h.query_by_label_contains("[error.").is_none(), "the code is shown");
     }
 
     /// Details… opens the last run in a window of its own, each line folded: a result the pane cuts

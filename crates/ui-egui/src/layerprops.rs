@@ -973,6 +973,27 @@ mod tests {
         assert!(h.query_by_label("octets 88 to 4971").is_some(), "the source is hidden when the cells can't be read");
     }
 
+    /// A raster whose file couldn't be read with a coded error says the cause on the Source tab,
+    /// without the code, and keeps the whole message under Technical details.
+    #[test]
+    fn the_source_tab_says_a_coded_raster_read_error_without_the_code() {
+        let mut app = with_cities();
+        let raster = add_raster(&mut app);
+        let coded = "[error.file-not-found] /data/dem.tif: i/o: No such file or directory (os error 2)";
+        let r = app.session.map_mut().layer_mut(raster).and_then(|l| l.raster.as_mut()).unwrap();
+        (r.data, r.error) = (None, Some(coded.into()));
+        app.run("ui.pane.layerProperties", json!({"layer": raster, "tab": "source"})).unwrap();
+        let mut h = harness(app);
+        h.run();
+        assert!(h.query_by_label("The raster's data couldn't be read.").is_some());
+        let cause = crate::diagnosticlog::plain_cause(coded).unwrap();
+        assert!(h.query_by_label(&cause).is_some(), "{cause} isn't shown");
+        assert!(h.query_by_label_contains("[error.").is_none(), "the code is shown");
+        h.get_by_label("Technical details").click();
+        h.run();
+        assert!(h.query_by_label(coded).is_some(), "the whole message isn't under Technical details");
+    }
+
     fn query_box(h: &egui_kittest::Harness<'static, RustGisApp>) -> String {
         h.get_by_role_and_label(Role::MultilineTextInput, "Where").value().unwrap_or_default()
     }
