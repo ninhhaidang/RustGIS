@@ -352,8 +352,11 @@ mod tests {
         assert_eq!(vector["details"]["error"], Value::Null);
         let vector_error = session.map().layers[0].source.as_ref().unwrap().error.as_deref().unwrap();
         assert!(vector_error.contains("os error"), "{vector_error}");
+        // A missing raster is said as a missing vector is: by its code and file.
+        assert_eq!(raster["cause"], "Couldn't find absent-attention-test.asc.");
+        assert_eq!(raster["details"]["errorCode"], "error.file-not-found");
         assert_eq!(raster["details"]["path"], json!(raster_path));
-        assert!(raster["details"]["error"].as_str().is_some_and(|error| !error.is_empty()));
+        assert_eq!(raster["details"]["error"], Value::Null);
         assert_eq!(rows.as_array().unwrap().len(), 2);
         assert!(!session.can_undo());
         session.run("layer.repairSource", &json!({"layer": 1, "path": fixture.join("linked_geojson_order.geojson")})).unwrap();

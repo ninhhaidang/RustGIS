@@ -2333,6 +2333,13 @@ fn join_lines(first: &str, second: &str) -> String {
     if second.is_empty() { first.to_owned() } else { format!("{first}\n{second}") }
 }
 
+/// A read error as a layer row's tip says it: a coded one by its cause, as the Source tab does (the
+/// tip has no Technical details; Layer Properties keeps the whole message), in logical order for
+/// the sentence around it.
+fn tip_cause(error: &str) -> String {
+    crate::diagnosticlog::plain_cause(error).unwrap_or_else(|| error.to_owned())
+}
+
 /// A layer's row and, expanded, its legend; returns the rectangle of both. With `reorder` off
 /// (the list is filtered or children are sorted by name) the row can't be dragged.
 fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: bool, t: &Tokens) -> Rect {
@@ -2464,12 +2471,12 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
             None if rl.loading() => raster_reading(rl).to_string(),
             None => crate::i18n::fmt(
                 "The raster's data couldn't be read: {error}",
-                &[("error", rl.error.as_deref().or(rl.path.as_deref()).unwrap_or(""))],
+                &[("error", &tip_cause(rl.error.as_deref().or(rl.path.as_deref()).unwrap_or("")))],
             ),
         },
         None => match &l.source {
             Some(src) if src.error.is_some() => {
-                crate::i18n::fmt("The layer's file couldn't be read: {error}", &[("error", src.error.as_deref().unwrap_or(""))])
+                crate::i18n::fmt("The layer's file couldn't be read: {error}", &[("error", &tip_cause(src.error.as_deref().unwrap_or("")))])
             }
             Some(src) => {
                 let format = src.info().map(|i| i.format).unwrap_or("");
@@ -12033,6 +12040,22 @@ pub(crate) mod tests {
             assert!(h.query_by_label_contains("[error.").is_none(), "{message}");
             assert_eq!(h.query_by_label("Technical details").is_some(), details, "{message}");
         }
+    }
+
+    /// A layer row's tip says a coded read error by its cause, and an uncoded one as it is.
+    #[test]
+    fn a_layer_tip_says_a_coded_read_error_by_its_cause() {
+        assert_eq!(tip_cause("[error.file-not-found] /data/dem.tif: i/o: No such file"), "Couldn't find dem.tif.");
+        let denied = rustgis_engine::data::DataError::from(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Permission denied (os error 13)",
+        ))
+        .with_context("/data/dem.tif");
+        assert_eq!(tip_cause(&denied), "The system refused access to dem.tif.");
+        let ambiguous = "[error.file-not-found] /tmp/i: i/o: terrain.tif: i/o: No such file";
+        let meaning = rustgis_engine::data::error::ErrorCode::FileNotFound.spec().meaning;
+        assert_eq!(tip_cause(ambiguous), format!("/tmp/i: i/o: terrain.tif: {meaning}"));
+        assert_eq!(tip_cause("GeoTIFF: format error"), "GeoTIFF: format error");
     }
 
     /// A background tool that fails once another tool's form is open is said once: `gp.finish`

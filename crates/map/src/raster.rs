@@ -684,7 +684,7 @@ impl RasterLayer {
             None => {
                 // Not read whole for a read asked to stop (a Cancel, a project replaced).
                 rustgis_data::source::remote::check_still(&rustgis_data::source::remote::current_still())?;
-                let mut whole = self.read_placed(path, sub, false).map_err(|e| format!("{path}: {e}"))?;
+                let mut whole = self.read_placed(path, sub, false).map_err(|e| e.with_context(path))?;
                 physical_units(&mut whole, self.scaled);
                 whole
             }
@@ -1260,7 +1260,7 @@ impl RasterLayer {
                                 physical_units(&mut r, scaled);
                                 Arc::new(r)
                             })
-                            .map_err(|e| e.to_string())
+                            .map_err(|e| read_error(&e, Some(&name)))
                         });
                     *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.map(|raster| (raster, false)));
                     crate::source::wake();
@@ -1322,9 +1322,11 @@ impl RasterLayer {
                 Ok(())
             }
             Err(e) => {
-                self.error = Some(e.to_string());
+                let name = if self.embedded.is_some() { self.file_name.as_deref() } else { self.path.as_deref() };
+                let e = read_error(&e, name);
+                self.error = Some(e.clone());
                 self.data = None;
-                Err(e.to_string())
+                Err(e)
             }
         }
     }
@@ -2387,6 +2389,16 @@ impl RasterLayer {
     }
 }
 
+/// A failed read of a layer's file as the layer keeps it: one with a code (a missing file, access
+/// refused) named by its file and led by its code, as a vector layer's read says it, for the
+/// interface to say its plain cause; any other as the reader said it.
+fn read_error(e: &rustgis_data::DataError, file: Option<&str>) -> String {
+    match file {
+        Some(file) if e.code().is_some() => e.with_context(file),
+        _ => e.to_string(),
+    }
+}
+
 /// The box and pixel order used when a scan was added, also for a background read.
 #[derive(Clone, Copy)]
 struct ScanPlacement {
@@ -2570,7 +2582,7 @@ impl WholeRead {
                 if let (Some(capture), Some(sink)) = (&capture, &self.inputs) {
                     *sink.lock().unwrap_or_else(|e| e.into_inner()) = capture.inputs();
                 }
-                let mut r = read.map_err(|e| e.to_string())?;
+                let mut r = read.map_err(|e| read_error(&e, Some(&self.path)))?;
                 // Scaled holding the turn; once is all it takes, so landing it doesn't scale it again.
                 physical_units(&mut r, self.scaled);
                 Ok((r, false))
@@ -6776,6 +6788,49 @@ mod tests {
         assert!(said(&mut found));
         assert!(!said(&mut found.relinked(path.to_str().unwrap(), None).unwrap()));
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A layer whose file is missing keeps the read's code, named by its file once, for the
+    /// interface to say its plain cause; a file that isn't a raster keeps the reader's words.
+    #[test]
+    fn a_missing_raster_file_keeps_its_code() {
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TempDir(std::env::temp_dir().join(format!("rustgis-missing-raster-{}", std::process::id())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let missing = dir.0.join("dem.tif");
+        let mut rl = RasterLayer::from_path(dem(), missing.to_str().unwrap());
+        let e = rl.reload().unwrap_err();
+        assert!(e.starts_with(&format!("[error.file-not-found] {}: ", missing.display())), "{e}");
+        assert_eq!(e.matches("dem.tif").count(), 1, "{e}");
+        assert_eq!(rl.error.as_deref(), Some(e.as_str()));
+        let junk = dir.0.join("junk.tif");
+        std::fs::write(&junk, b"not a raster").unwrap();
+        let mut rl = RasterLayer::from_path(dem(), junk.to_str().unwrap());
+        let e = rl.reload().unwrap_err();
+        assert!(!e.starts_with('['), "{e}");
+
+        // `read_error` prefixes any coded error with its file, and leaves uncoded or unnamed ones unchanged.
+        for (err, expected_code) in [
+            (
+                rustgis_data::DataError::from(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied")),
+                "[error.permission-denied] ",
+            ),
+            (rustgis_data::DataError::Login("token needed".into()), "[error.source-access-denied] "),
+            (rustgis_data::DataError::MissingGeoreferencing("no transform".into()), "[error.missing-georeferencing] "),
+            (rustgis_data::DataError::NoReader("unknown".into()), "[error.unsupported-format] "),
+        ] {
+            let named = read_error(&err, Some("/data/dem.tif"));
+            assert!(named.starts_with(&format!("{expected_code}/data/dem.tif: ")), "{named}");
+            assert_eq!(named.matches("dem.tif").count(), 1, "{named}");
+            assert_eq!(read_error(&err, None), err.to_string());
+        }
+        let uncoded = rustgis_data::DataError::Format("not a GeoTIFF".into());
+        assert_eq!(read_error(&uncoded, Some("/data/dem.tif")), uncoded.to_string());
     }
 
     /// A 1-bit grey picture opens black and white, including a warped scan with alpha;

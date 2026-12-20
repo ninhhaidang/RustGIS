@@ -1437,8 +1437,9 @@ pub(crate) fn trend_landed(app: &mut RustGisApp, r: Option<Result<Value, String>
 
 /// A background workflow changes only its own section's output. Its applied data redraws the
 /// map either way, and failures remain visible as notices after the user changes sections.
-/// `mark`: the notices before it was delivered, so a failure its command already said isn't said
-/// twice ([`crate::panes::notify_failure_once`]).
+/// `mark` is the session's notice mark taken just before the result was delivered: a failure
+/// said since then (by the command that delivered it) isn't said again
+/// ([`crate::panes::notify_failure_once`]).
 #[cfg(not(target_arch = "wasm32"))]
 fn show_job(app: &mut RustGisApp, section: &'static str, r: Result<Value, String>, mark: u64) {
     if app.workflow.section == section {

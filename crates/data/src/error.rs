@@ -257,6 +257,15 @@ impl ProgramLaunchDenied {
     }
 }
 
+pub(crate) const IO_PLAIN_STORAGE_FULL: &str = "the disk is full: free some space, or save somewhere else";
+pub(crate) const IO_PLAIN_QUOTA_EXCEEDED: &str = "the storage quota on this disk is used up: free some space, or save somewhere else";
+pub(crate) const IO_PLAIN_FILE_TOO_LARGE: &str =
+    "the file is larger than this disk or system allows: save it in pieces, or to a disk that holds larger files";
+pub(crate) const IO_PLAIN_READ_ONLY: &str = "the disk or folder is read-only: save somewhere else";
+pub(crate) const IO_PLAIN_PERMISSION_DENIED: &str =
+    "RustGIS isn't allowed to use this file or folder: check its permissions, or choose another";
+pub(crate) const IO_PLAIN_OUT_OF_MEMORY: &str = "the computer ran out of memory: close other programs, or work on a smaller part of the data, such as by filtering or clipping it first";
+
 /// Caller context retaining an owned system error's display, source and captured diagnostic code.
 #[derive(Debug, thiserror::Error)]
 #[error("{context}: {}", crate::io_text(.source))]
@@ -346,6 +355,20 @@ impl ErrorCode {
             Self::ReadOnly => Some("{file} is in a read-only place."),
             Self::FileTooLarge => Some("{file} is too large."),
             _ => None,
+        }
+    }
+
+    /// Plain-English prefixes [`crate::io_text`] writes before ` ({os_error})` for this code
+    /// instead of `i/o: ...`, so the interface can locate the system-message boundary and show the
+    /// localized [`Self::file_cause`] or meaning.
+    pub const fn io_plain_prefixes(self) -> &'static [&'static str] {
+        match self {
+            Self::StorageFull => &[IO_PLAIN_STORAGE_FULL, IO_PLAIN_QUOTA_EXCEEDED],
+            Self::FileTooLarge => &[IO_PLAIN_FILE_TOO_LARGE],
+            Self::ReadOnly => &[IO_PLAIN_READ_ONLY],
+            Self::PermissionDenied => &[IO_PLAIN_PERMISSION_DENIED],
+            Self::OutOfMemory => &[IO_PLAIN_OUT_OF_MEMORY],
+            _ => &[],
         }
     }
 

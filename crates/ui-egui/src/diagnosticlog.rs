@@ -1078,7 +1078,7 @@ pub(crate) fn plain_cause(message: &str) -> Option<String> {
         _ => (paragraph, None),
     };
     let system = if code.says_system_message() {
-        said.find(": i/o: ").or_else(|| said.starts_with("i/o: ").then_some(0))
+        system_words(code, said)
     } else if network {
         transport_words(said)
     } else {
@@ -1100,6 +1100,25 @@ pub(crate) fn plain_cause(message: &str) -> Option<String> {
         Some(hint) => format!("{cause} {hint}"),
         None => cause,
     })
+}
+
+/// Where the system's own words start in a failure's paragraph: the last `: i/o: ` or
+/// `io_text` plain prefix (so a file path containing those words before the real suffix doesn't
+/// split the path), or index 0 when the paragraph starts with them.
+fn system_words(code: ErrorCode, paragraph: &str) -> Option<usize> {
+    let mut found = paragraph.rfind(": i/o: ").or_else(|| paragraph.starts_with("i/o: ").then_some(0));
+    if paragraph.ends_with(')') {
+        for plain in code.io_plain_prefixes() {
+            let marker = format!(": {plain} (");
+            let at =
+                paragraph.rfind(&marker).or_else(|| paragraph.strip_prefix(plain).is_some_and(|rest| rest.starts_with(" (")).then_some(0));
+            found = match (found, at) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
+        }
+    }
+    found
 }
 
 /// Where the network transport's own words start in a failure's paragraph: at the start, or at the
@@ -1302,11 +1321,48 @@ edit.addPoint {"x":7.44,"y":46.95}"#,
             (format!("step 1 (Clip/Erase): {system}"), format!("step 1 (Clip/Erase): {meaning}")),
             // Nor is the end of a name that may hold a colon.
             (format!("/tmp/roads: v2.zip: {system}"), format!("/tmp/roads: v2.zip: {meaning}")),
+            (format!("/tmp/i: i/o: terrain.tif: {system}"), format!("/tmp/i: i/o: terrain.tif: {meaning}")),
             (system.to_string(), meaning.to_string()),
             ("No layer file was given.\n\nline 2: script".to_string(), "No layer file was given.".to_string()),
         ] {
             assert_eq!(plain_cause(&ErrorCode::FileNotFound.message(&detail)), Some(cause), "{detail}");
         }
+        // Coded I/O errors formatted by `io_text` without an `i/o: ` prefix still show their cause.
+        for (kind, expected_file, expected_bare) in [
+            (
+                std::io::ErrorKind::PermissionDenied,
+                "The system refused access to dem.tif.".to_string(),
+                ErrorCode::PermissionDenied.spec().meaning,
+            ),
+            (
+                std::io::ErrorKind::StorageFull,
+                "There is no room left on the disk for dem.tif.".to_string(),
+                ErrorCode::StorageFull.spec().meaning,
+            ),
+            (
+                std::io::ErrorKind::QuotaExceeded,
+                "There is no room left on the disk for dem.tif.".to_string(),
+                ErrorCode::StorageFull.spec().meaning,
+            ),
+            (std::io::ErrorKind::ReadOnlyFilesystem, "dem.tif is in a read-only place.".to_string(), ErrorCode::ReadOnly.spec().meaning),
+            (std::io::ErrorKind::FileTooLarge, "dem.tif is too large.".to_string(), ErrorCode::FileTooLarge.spec().meaning),
+            (
+                std::io::ErrorKind::OutOfMemory,
+                format!("/data/dem.tif: {}", ErrorCode::OutOfMemory.spec().meaning),
+                ErrorCode::OutOfMemory.spec().meaning,
+            ),
+        ] {
+            let err = rustgis_engine::data::DataError::from(std::io::Error::new(kind, "os detail"));
+            let with_path = err.with_context("/data/dem.tif");
+            assert_eq!(plain_cause(&with_path), Some(expected_file), "{with_path}");
+            let bare = err.code().unwrap().message(err.to_string());
+            assert_eq!(plain_cause(&bare), Some(expected_bare.to_string()), "{bare}");
+        }
+        // Bespoke permission-denied text without an `io_text` marker is kept as written.
+        assert_eq!(
+            plain_cause("[error.permission-denied] /data/dem.tif: Outside the project folder."),
+            Some("/data/dem.tif: Outside the project folder.".to_string())
+        );
         // A network code says the transport's words in its own, keeping the address before them.
         let unreachable = ErrorCode::NetworkUnreachable.spec().meaning;
         let timeout = ErrorCode::NetworkTimeout.spec().meaning;

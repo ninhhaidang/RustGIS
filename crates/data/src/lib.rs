@@ -190,14 +190,12 @@ pub fn io_text(e: &std::io::Error) -> String {
         return refused.to_string();
     }
     let plain = match e.kind() {
-        K::StorageFull => "the disk is full: free some space, or save somewhere else",
-        K::QuotaExceeded => "the storage quota on this disk is used up: free some space, or save somewhere else",
-        K::FileTooLarge => "the file is larger than this disk or system allows: save it in pieces, or to a disk that holds larger files",
-        K::ReadOnlyFilesystem => "the disk or folder is read-only: save somewhere else",
-        K::PermissionDenied => "RustGIS isn't allowed to use this file or folder: check its permissions, or choose another",
-        K::OutOfMemory => {
-            "the computer ran out of memory: close other programs, or work on a smaller part of the data, such as by filtering or clipping it first"
-        }
+        K::StorageFull => error::IO_PLAIN_STORAGE_FULL,
+        K::QuotaExceeded => error::IO_PLAIN_QUOTA_EXCEEDED,
+        K::FileTooLarge => error::IO_PLAIN_FILE_TOO_LARGE,
+        K::ReadOnlyFilesystem => error::IO_PLAIN_READ_ONLY,
+        K::PermissionDenied => error::IO_PLAIN_PERMISSION_DENIED,
+        K::OutOfMemory => error::IO_PLAIN_OUT_OF_MEMORY,
         _ => return format!("i/o: {e}"),
     };
     format!("{plain} ({e})")
