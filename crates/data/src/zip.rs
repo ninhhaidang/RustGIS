@@ -71,8 +71,16 @@ pub(crate) fn write_to(entries: &[(String, Vec<u8>)], out: &mut (impl Write + Se
 /// Writes one staged entry without holding it in memory. The input starts at offset zero.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_file(name: &str, file: std::fs::File, out: &mut (impl Write + Seek)) -> crate::Result<()> {
-    let len = file.metadata()?.len();
-    write_readers(std::iter::once((name, std::io::BufReader::new(file), len)), out)?;
+    write_files(&[(name.to_string(), file)], out)
+}
+
+/// [`write`]'s archive of staged entries, each read from its file (from offset zero) as it is
+/// deflated, so none is held in memory.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_files(entries: &[(String, std::fs::File)], out: &mut (impl Write + Seek)) -> crate::Result<()> {
+    let lens = entries.iter().map(|(_, file)| file.metadata().map(|m| m.len())).collect::<std::io::Result<Vec<_>>>()?;
+    let entries = entries.iter().zip(lens).map(|((name, file), len)| (name.as_str(), std::io::BufReader::new(file), len));
+    write_readers(entries, out)?;
     Ok(())
 }
 

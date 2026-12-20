@@ -3707,6 +3707,59 @@ fn write_features_on<W: std::io::Write + Send>(
     out: W,
     feed: &mut dyn FnMut(&mut dyn FnMut(&[Feature]) -> Result<()>) -> Result<()>,
 ) -> Result<(W, Vec<usize>, Vec<crate::loss::Note>)> {
+    write_groups_on(threads, geometry_type, fields, crs, out, &mut |_, add| {
+        feed(&mut |features| features.chunks(WRITE_GROUP_ROWS).try_for_each(|rows| add(&rows)))
+    })
+}
+
+/// [`write_features`] of a layer in memory: each row group's rows are read where the layer keeps
+/// them, and only their geometry is converted ([`crate::io::Placing`]) when the file is in another
+/// system, so neither a group's rows as features nor a converted copy of the layer is made.
+pub(crate) fn write_layer<W: std::io::Write + Send>(
+    ds: &crate::Dataset,
+    crs: Crs,
+    placing: &mut crate::io::Placing<'_>,
+    out: W,
+) -> Result<(W, Vec<usize>, Vec<crate::loss::Note>)> {
+    write_groups_on(crate::threads::max(), ds.geometry_type, &ds.fields, crs, out, &mut |geometry, add| {
+        placing.visit_groups(ds, WRITE_GROUP_ROWS, geometry, add)
+    })
+}
+
+/// The rows of a row group as its columns are encoded from them: features, or a layer's rows
+/// read where it keeps them ([`crate::io::LayerRows`]).
+pub(crate) trait GroupRows: Sync {
+    /// How many rows the group has.
+    fn len(&self) -> usize;
+    /// Row `i`, its values as the file takes them.
+    fn row(&self, i: usize) -> Option<crate::RowRef<'_>>;
+    /// Row `i`'s geometry as the file takes it.
+    fn geometry(&self, i: usize) -> Option<&crate::Geometry> {
+        self.row(i).and_then(crate::RowRef::geometry)
+    }
+}
+
+impl GroupRows for &[Feature] {
+    fn len(&self) -> usize {
+        <[Feature]>::len(self)
+    }
+
+    fn row(&self, i: usize) -> Option<crate::RowRef<'_>> {
+        self.get(i).map(Feature::as_row)
+    }
+}
+
+/// [`write_features_on`], the rows given a row group at a time, each of at most
+/// [`WRITE_GROUP_ROWS`] rows. `feed` is told whether the pass reads the rows' geometry: the pass
+/// that only lays out the date-time columns doesn't, so a feed that converts it needn't.
+fn write_groups_on<W: std::io::Write + Send>(
+    threads: usize,
+    geometry_type: GeometryType,
+    fields: &[Field],
+    crs: Crs,
+    out: W,
+    feed: &mut dyn FnMut(bool, &mut dyn FnMut(&dyn GroupRows) -> Result<()>) -> Result<()>,
+) -> Result<(W, Vec<usize>, Vec<crate::loss::Note>)> {
     use parquet::basic::{Compression, Encoding, Repetition, ZstdLevel};
     use parquet::file::metadata::KeyValue;
     use parquet::file::properties::WriterProperties;
@@ -3715,9 +3768,9 @@ fn write_features_on<W: std::io::Write + Send>(
 
     let mut layout = DateLayout::default();
     if fields.iter().any(|f| f.ty == FieldType::DateTime) {
-        feed(&mut |rows| {
-            for chunk in rows.chunks(BATCH) {
-                layout.add(fields, chunk.iter().map(crate::Feature::as_row))?;
+        feed(false, &mut |rows| {
+            for start in (0..rows.len()).step_by(BATCH) {
+                layout.add(fields, (start..rows.len().min(start.saturating_add(BATCH))).filter_map(|i| rows.row(i)))?;
             }
             Ok(())
         })?;
@@ -3784,51 +3837,49 @@ fn write_features_on<W: std::io::Write + Send>(
     let mut extent = Extent::EMPTY;
     // Per field, the values written as null because its type couldn't hold them.
     let mut unfit_counts = vec![0usize; fields.len()];
-    feed(&mut |features| {
-        for rows in features.chunks(WRITE_GROUP_ROWS) {
-            crate::progress::step(rows.len())?;
-            for g in rows.iter().filter_map(|f| f.geometry.as_ref()) {
-                let t = wkb_type_name(g);
-                if !types.contains(&t) {
-                    types.push(t);
-                }
-                extent = extent.union(&g.extent());
+    feed(true, &mut |rows| {
+        crate::progress::step(rows.len())?;
+        for g in (0..rows.len()).filter_map(|i| rows.geometry(i)) {
+            let t = wkb_type_name(g);
+            if !types.contains(&t) {
+                types.push(t);
             }
-            // A large group's columns are encoded apart on several threads and spliced into the file
-            // in schema order: the same bytes whichever thread encoded them. On one thread each is
-            // written before the next is encoded, so only one is held, and an output with a limit
-            // (a browser download) stops at the column that passes it.
-            let parts = group.parts();
-            let at_once = encode_threads(rows, parts.len(), threads);
-            let mut rg = w.next_row_group().map_err(err)?;
-            let mut append = |part: &Part, done: Encoded| -> Result<()> {
-                if let Part::Field(i) = part
-                    && let Some(c) = unfit_counts.get_mut(*i)
-                {
-                    *c = c.saturating_add(done.unfit);
-                }
-                for (bytes, close) in done.columns {
-                    crate::progress::check()?;
-                    rg.append_column(&bytes, close).map_err(err)?;
-                }
-                Ok(())
-            };
-            if at_once <= 1 {
-                for part in &parts {
-                    crate::progress::check()?;
-                    append(part, group.encode(*part, rows)?)?;
-                }
-            } else {
-                let encoded = on_threads(parts.len(), at_once, &|k| match parts.get(k) {
-                    Some(part) => group.encode(*part, rows),
-                    None => Err(DataError::Format("GeoParquet: a column part out of range".into())),
-                })?;
-                for (part, done) in parts.iter().zip(encoded) {
-                    append(part, done)?;
-                }
-            }
-            rg.close().map_err(err)?;
+            extent = extent.union(&g.extent());
         }
+        // A large group's columns are encoded apart on several threads and spliced into the file
+        // in schema order: the same bytes whichever thread encoded them. On one thread each is
+        // written before the next is encoded, so only one is held, and an output with a limit
+        // (a browser download) stops at the column that passes it.
+        let parts = group.parts();
+        let at_once = encode_threads(rows, parts.len(), threads);
+        let mut rg = w.next_row_group().map_err(err)?;
+        let mut append = |part: &Part, done: Encoded| -> Result<()> {
+            if let Part::Field(i) = part
+                && let Some(c) = unfit_counts.get_mut(*i)
+            {
+                *c = c.saturating_add(done.unfit);
+            }
+            for (bytes, close) in done.columns {
+                crate::progress::check()?;
+                rg.append_column(&bytes, close).map_err(err)?;
+            }
+            Ok(())
+        };
+        if at_once <= 1 {
+            for part in &parts {
+                crate::progress::check()?;
+                append(part, group.encode(*part, rows)?)?;
+            }
+        } else {
+            let encoded = on_threads(parts.len(), at_once, &|k| match parts.get(k) {
+                Some(part) => group.encode(*part, rows),
+                None => Err(DataError::Format("GeoParquet: a column part out of range".into())),
+            })?;
+            for (part, done) in parts.iter().zip(encoded) {
+                append(part, done)?;
+            }
+        }
+        rg.close().map_err(err)?;
         Ok(())
     })?;
     // A run cancelled during the last row group gets no footer either.
@@ -3903,7 +3954,7 @@ impl GroupWriter<'_> {
     }
 
     /// Encodes `part` of the group `rows`.
-    fn encode(&self, part: Part, rows: &[Feature]) -> Result<Encoded> {
+    fn encode(&self, part: Part, rows: &dyn GroupRows) -> Result<Encoded> {
         use parquet::data_type::{BoolType, ByteArrayType, DoubleType, Int32Type, Int64Type};
         /// The present values of an optional column and its definition levels.
         fn levels<T>(values: impl Iterator<Item = Option<T>>) -> (Vec<T>, Vec<i16>) {
@@ -3917,14 +3968,14 @@ impl GroupWriter<'_> {
         let first_field = if self.has_geom { 5 } else { 0 };
         match part {
             Part::Geometry => {
-                let (vals, defs) = levels(rows.iter().map(|f| f.geometry.as_ref().map(|g| ByteArray::from(wkb::encode(g)))));
+                let (vals, defs) = levels((0..rows.len()).map(|i| rows.geometry(i).map(|g| ByteArray::from(wkb::encode(g)))));
                 let column = self.column(0, &mut |c| c.typed::<ByteArrayType>().write_batch(&vals, Some(&defs), None).map(drop))?;
                 Ok(Encoded { columns: vec![column], unfit: 0 })
             }
             Part::Corners => {
                 // A feature's bounding box, `None` without geometry (or with an empty one).
                 let boxes: Vec<Option<Extent>> =
-                    rows.iter().map(|f| f.geometry.as_ref().map(|g| g.extent()).filter(|e| !e.is_empty())).collect();
+                    (0..rows.len()).map(|i| rows.geometry(i).map(|g| g.extent()).filter(|e| !e.is_empty())).collect();
                 let columns = (0..4)
                     .map(|corner| {
                         crate::progress::check()?;
@@ -4022,27 +4073,29 @@ impl GroupWriter<'_> {
 
 /// The value of the field at `i` of each of `rows` (null for a row without one), counting in
 /// `values` those that aren't null.
-fn cells<'r>(rows: &'r [Feature], i: usize, values: &'r mut usize) -> impl Iterator<Item = ValueRef<'r>> + 'r {
-    static NULL: Value = Value::Null;
-    rows.iter().map(move |r| {
-        let v = r.attrs.get(i).unwrap_or(&NULL);
+fn cells<'r>(rows: &'r dyn GroupRows, i: usize, values: &'r mut usize) -> impl Iterator<Item = ValueRef<'r>> + 'r {
+    (0..rows.len()).map(move |r| {
+        let v = rows.row(r).map_or(ValueRef::Null, |row| row.value(i));
         *values += usize::from(!v.is_null());
-        v.view()
+        v
     })
 }
 
 /// The threads to encode the group `rows` in `parts` parts on: one for a small group and in the
 /// browser, otherwise at most `threads`, one per part, and as many as
 /// [`crate::memory::thread_scratch`] holds a copy of the group's widest text column for.
-fn encode_threads(rows: &[Feature], parts: usize, threads: usize) -> usize {
+fn encode_threads(rows: &dyn GroupRows, parts: usize, threads: usize) -> usize {
     if cfg!(target_arch = "wasm32") || threads <= 1 || rows.len().saturating_mul(parts) < PARALLEL_CELLS {
         return 1;
     }
     // Each field's text in the group.
-    let mut text = vec![0usize; rows.iter().map(|r| r.attrs.len()).max().unwrap_or(0)];
-    for row in rows {
-        for (bytes, value) in text.iter_mut().zip(&row.attrs) {
-            if let Value::Text(s) = value {
+    let mut text = Vec::new();
+    for row in (0..rows.len()).filter_map(|i| rows.row(i)) {
+        for (k, value) in row.values().enumerate() {
+            if k >= text.len() {
+                text.resize(k + 1, 0usize);
+            }
+            if let (ValueRef::Text(s), Some(bytes)) = (value, text.get_mut(k)) {
                 *bytes = bytes.saturating_add(s.len());
             }
         }
@@ -4147,7 +4200,8 @@ mod tests {
             .collect();
         let write =
             |threads| write_features_on(threads, GeometryType::Point, &fields, Crs::LonLat, Vec::new(), &mut |add| add(&rows)).unwrap();
-        assert!(encode_threads(&rows[..WRITE_GROUP_ROWS], 2 + fields.len(), 4) > 1, "the first group is encoded on several threads");
+        let first: &[Feature] = &rows[..WRITE_GROUP_ROWS];
+        assert!(encode_threads(&first, 2 + fields.len(), 4) > 1, "the first group is encoded on several threads");
         let (one, one_unfit, _) = write(1);
         let expected_unfit: Vec<usize> = [6_322, 0, 0, 4_091, 0, 0].into();
         assert_eq!(one_unfit, expected_unfit);

@@ -414,6 +414,15 @@ pub(crate) fn write_chunks(
 /// Writes a layer in memory. With `leaving_out` (a caller that takes the notes), they begin with
 /// the values its `.dbf` can't hold.
 pub(crate) fn write_dataset(ds: &Dataset, path: &Path, crs: Crs, leaving_out: bool, compare: bool) -> Result<PathWritten> {
+    let (mut written, counted) = write_dataset_counted(ds, path, crs, leaving_out, compare)?;
+    if leaving_out {
+        written.notes.splice(..0, dbf_loss_notes(&ds.fields, &counted.losses.dbf, &path.to_string_lossy()));
+    }
+    Ok(written)
+}
+
+/// [`write_dataset`], giving what the rows came to rather than notes of it.
+fn write_dataset_counted(ds: &Dataset, path: &Path, crs: Crs, leaving_out: bool, compare: bool) -> Result<(PathWritten, Piece)> {
     let layer = (ds.fields.as_slice(), ds.geometry_type);
     let (n, threads) = (ds.features.len(), crate::threads::max());
     let rows: Rows<'_> = &|i| ds.features.row(i);
@@ -423,11 +432,82 @@ pub(crate) fn write_dataset(ds: &Dataset, path: &Path, crs: Crs, leaving_out: bo
     let mut sized = Sizing::new(&ds.fields);
     sized.count_all(n, rows, layer, threads)?;
     let target = Target { path, crs, leaving_out, compare, changing: false };
-    let (mut written, counted) = write_parts(layer, &target, &sized, threads, |parts| parts.write(n, rows, &crate::progress::step))?;
-    if leaving_out {
-        written.notes.splice(..0, dbf_loss_notes(&ds.fields, &counted.losses.dbf, &path.to_string_lossy()));
+    write_parts(layer, &target, &sized, threads, |parts| parts.write(n, rows, &crate::progress::step))
+}
+
+/// Writes a layer in memory as a zipped Shapefile at `path`, its parts named `base` inside: they
+/// are encoded as [`write_dataset`] encodes them, into a private folder beside the archive
+/// ([`staging_folder`]), then deflated into it one at a time, so neither the parts nor the archive
+/// is held in memory. Gives how many features it left out and, with `loss_target`, the notes of
+/// the values its `.dbf` couldn't hold, naming `loss_target`.
+pub(crate) fn write_zipped(
+    ds: &Dataset,
+    path: &Path,
+    crs: Crs,
+    base: &str,
+    loss_target: Option<&str>,
+) -> Result<(usize, Vec<crate::loss::Note>)> {
+    // Checked again just before the folder is made, as the archive's own write checks it, so a
+    // destination swapped into a protected folder since the export began gets none of the layer.
+    crate::open_guard::check(path)?;
+    let at = super::link_target(path)?;
+    let folder = at.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parts = staging_folder(folder)?;
+    // The parts take a short name of their own on the disk, whatever the layer's name: inside the
+    // archive they are named after it.
+    let (written, counted) = write_dataset_counted(ds, &parts.path().join(format!("{STAGED_STEM}.shp")), crs, false, false)?;
+    // In the order the archive has always held them.
+    let exts = ["shp", "shx", "dbf"].into_iter().chain(shapefile_prj(crs).map(|_| "prj")).chain(["cpg"]);
+    let entries = exts
+        .map(|ext| File::open(parts.path().join(format!("{STAGED_STEM}.{ext}"))).map(|file| (format!("{base}.{ext}"), file)))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    super::write_atomic_with(path, |out| crate::zip::write_files(&entries, out))?;
+    let notes = loss_target.map(|target| dbf_loss_notes(&ds.fields, &counted.losses.dbf, target)).unwrap_or_default();
+    Ok((written.left_out, notes))
+}
+
+/// What a zipped Shapefile's parts are named while they are staged.
+const STAGED_STEM: &str = "part";
+
+/// What the folder a zipped Shapefile's parts are staged in begins with.
+const STAGING_PREFIX: &str = ".rustgis-zip-";
+
+/// How old a staging folder found beside a new one is when it is taken for one an export that was
+/// stopped (the program closed or killed) left behind.
+const STAGING_ABANDONED: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// A new folder in `folder` to stage a zipped Shapefile's parts in, removed when it is dropped.
+/// On Unix only its owner can open it (`0700`), as the parts are a copy of the layer; on Windows it
+/// takes the access rules of `folder`, as a file [`super::write_atomic_private_with`] writes does.
+/// Staging folders in `folder` more than [`STAGING_ABANDONED`] old, which an export that was
+/// stopped before it could remove its own left behind, are removed first.
+fn staging_folder(folder: &Path) -> std::io::Result<tempfile::TempDir> {
+    remove_abandoned_staging(folder);
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(STAGING_PREFIX);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    Ok(written)
+    builder.tempdir_in(folder)
+}
+
+/// Removes the staging folders in `folder` more than [`STAGING_ABANDONED`] old. One that can't be
+/// read or removed is left: it is only a leftover, and the export goes on.
+fn remove_abandoned_staging(folder: &Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(STAGING_PREFIX) {
+            continue;
+        }
+        // Never a link: only a folder of its own is removed.
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
+        let old = meta.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > STAGING_ABANDONED);
+        if meta.is_dir() && old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -606,5 +686,73 @@ mod tests {
             });
             assert!(failed.is_err_and(|e| e.to_string().contains("the source failed")), "{gt:?}");
         }
+    }
+
+    /// A layer whose name is as long as a file name can be is zipped all the same: its parts are
+    /// staged under a short name of their own, and are named after the layer inside the archive,
+    /// as the archive made in memory names them.
+    #[test]
+    fn a_layer_with_a_name_as_long_as_a_file_name_is_zipped() {
+        let mut ds = Dataset::new("a".repeat(252), GeometryType::Point, vec![Field::new("N", FieldType::Integer)]);
+        ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Value::Int(1)]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.zip");
+        crate::io::write_path(&ds, &path).unwrap();
+        let (made, _) = super::super::vector_write::zipped_shapefile(&ds, Crs::LonLat, &super::super::Limit::none()).unwrap();
+        assert!(std::fs::read(&path).unwrap() == made, "the archive differs");
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["out.zip"]);
+    }
+
+    /// A zipped export whose destination was swapped for a link into a protected folder after the
+    /// export began is refused before any of its parts are staged there: the protected folder is
+    /// read-only here, so staging in it would fail with another error.
+    #[cfg(unix)]
+    #[test]
+    fn a_zipped_export_swapped_into_a_protected_folder_stages_nothing_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (protected, ordinary) = (dir.path().join("app"), dir.path().join("data"));
+        std::fs::create_dir_all(&protected).unwrap();
+        std::fs::create_dir_all(&ordinary).unwrap();
+        let protected = protected.canonicalize().unwrap();
+        let folder = ordinary.join("out");
+        std::os::unix::fs::symlink(&protected, &folder).unwrap();
+        std::fs::set_permissions(&protected, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let mut ds = Dataset::new("roads", GeometryType::Point, Vec::new());
+        ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), Vec::new());
+        let path = folder.join("roads.zip");
+        let guard = crate::open_guard::Guard::new(vec![protected.clone()], std::slice::from_ref(&path), "run it yourself in RustGIS");
+        let written = crate::open_guard::with_guard(Some(guard), || write_zipped(&ds, &path, Crs::LonLat, "roads", None));
+        std::fs::set_permissions(&protected, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let error = written.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(error.contains("links into, RustGIS's own settings, data or plugin folders"), "{error}");
+        assert_eq!(std::fs::read_dir(&protected).unwrap().count(), 0);
+    }
+
+    /// The folder a zipped Shapefile's parts are staged in is its owner's alone, and one an export
+    /// stopped a day or more before left behind is removed as the next is made beside it; a newer
+    /// one, which may be another export's under way, and other files are left.
+    #[cfg(unix)]
+    #[test]
+    fn a_staging_folder_is_private_and_removes_one_left_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (old, recent, other) = (dir.path().join(".rustgis-zip-old"), dir.path().join(".rustgis-zip-recent"), dir.path().join("keep"));
+        for folder in [&old, &recent, &other] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("part.shp"), b"x").unwrap();
+        }
+        let two_days_ago = std::time::SystemTime::now() - 2 * STAGING_ABANDONED;
+        for folder in [&old, &other] {
+            File::open(folder).unwrap().set_modified(two_days_ago).unwrap();
+        }
+        let staged = staging_folder(dir.path()).unwrap();
+        assert_eq!(std::fs::metadata(staged.path()).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(!old.exists(), "the folder left behind is removed");
+        assert!(recent.exists() && other.exists());
+        let path = staged.path().to_path_buf();
+        drop(staged);
+        assert!(!path.exists());
     }
 }

@@ -404,7 +404,7 @@ mod tests {
         )
         .unwrap();
         type Writer = fn(&Path, &crate::Dataset, &crate::raster::Raster) -> String;
-        let writers: [(&str, Writer); 8] = [
+        let writers: [(&str, Writer); 9] = [
             ("atomic.txt", |p, _, _| crate::io::write_atomic(p, b"x").unwrap_err().to_string()),
             ("staged.txt", |p, _, _| crate::io::stage_atomic(p, b"x").err().unwrap().to_string()),
             ("streamed.txt", |p, _, _| crate::io::stage_streamed(p, |w| w.write_all(b"x")).err().unwrap().to_string()),
@@ -412,6 +412,7 @@ mod tests {
             ("cog.tif", |p, _, r| crate::raster::cogwrite::write_file(r, 0, p).unwrap_err().to_string()),
             ("roads.geojson", |p, ds, _| crate::io::write_path(ds, p).unwrap_err().to_string()),
             ("roads.shp", |p, ds, _| crate::io::write_path(ds, p).unwrap_err().to_string()),
+            ("roads.zip", |p, ds, _| crate::io::write_path(ds, p).unwrap_err().to_string()),
             ("roads.gpkg", |p, ds, _| crate::io::write_path(ds, p).unwrap_err().to_string()),
         ];
         for (name, write) in writers {

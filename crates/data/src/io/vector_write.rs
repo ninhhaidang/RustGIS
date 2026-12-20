@@ -6,6 +6,10 @@ use super::*;
 pub(crate) enum ByteWriter {
     Text(TextWriter),
     Binary(fn(&Dataset, Crs, &Limit) -> Result<(Vec<u8>, usize)>),
+    /// Writes the layer's rows to the file as they are fed, a run at a time, each run put in the
+    /// file's system as it is reached ([`Placing`]): neither the file nor a converted copy of the
+    /// layer is held whole. Gives how many features the file couldn't hold.
+    Fed(fn(&Dataset, Crs, &mut Placing<'_>, &mut (dyn std::io::Write + Send)) -> Result<usize>),
     PathOnly,
 }
 
@@ -89,21 +93,13 @@ fn wkt(input: TextInput<'_>, mut out: &mut dyn std::io::Write) -> Result<usize> 
     Ok(0)
 }
 
-pub(crate) fn flatgeobuf(ds: &Dataset, crs: Crs, limit: &Limit) -> Result<(Vec<u8>, usize)> {
-    let mut out = limit.buffer();
-    let left_out = without_geometry(ds);
-    crate::source::fgb::write_features(&ds.name, ds.geometry_type, &ds.fields, crs, &mut out, &mut |add| {
-        ds.features.visit_row_chunks(add)
-    })?;
-    Ok((out.into_inner(), left_out))
+pub(crate) fn flatgeobuf(ds: &Dataset, crs: Crs, placing: &mut Placing<'_>, out: &mut (dyn std::io::Write + Send)) -> Result<usize> {
+    crate::source::fgb::write_features(&ds.name, ds.geometry_type, &ds.fields, crs, out, &mut |add| placing.visit(ds, add))
 }
 
-pub(crate) fn parquet(ds: &Dataset, crs: Crs, limit: &Limit) -> Result<(Vec<u8>, usize)> {
-    let mut out = limit.buffer();
-    crate::source::parquet::write_features(ds.geometry_type, &ds.fields, crs, &mut out, &mut |add| {
-        ds.features.visit_rows_by(crate::source::parquet::WRITE_GROUP_ROWS, add)
-    })?;
-    Ok((out.into_inner(), 0))
+pub(crate) fn parquet(ds: &Dataset, crs: Crs, placing: &mut Placing<'_>, out: &mut (dyn std::io::Write + Send)) -> Result<usize> {
+    crate::source::parquet::write_layer(ds, crs, placing, out)?;
+    Ok(0)
 }
 
 pub(crate) fn zipped_shapefile(ds: &Dataset, crs: Crs, limit: &Limit) -> Result<(Vec<u8>, usize)> {
@@ -127,8 +123,7 @@ fn zipped_shapefile_inner(
 ) -> Result<(Vec<u8>, usize, Vec<crate::loss::Note>)> {
     let mut losses = loss_target.map(|_| super::shapefile_encode::RowLosses::new(&ds.fields));
     let (parts, left_out, _) = shapefile_parts_within(ds, crs, None, limit, losses.as_mut())?;
-    let base: String = ds.name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') { c } else { '_' }).collect();
-    let base = if base.trim().is_empty() { "layer".to_string() } else { base };
+    let base = zipped_base(&ds.name);
     let entries: Vec<_> = parts.into_iter().map(|(ext, bytes)| (format!("{base}.{ext}"), bytes)).collect();
     // Emit only `dbf_loss_notes` here (matching `shapefile_export::write_dataset`); `TextLosses`
     // for `.zip` and `.shp` are emitted once by `export_losses_notes_in` in the caller.
@@ -137,6 +132,12 @@ fn zipped_shapefile_inner(
         _ => Vec::new(),
     };
     Ok((crate::zip::write_within(&entries, limit)?, left_out, notes))
+}
+
+/// The name a zipped Shapefile's parts take inside it, from the layer's `name`.
+pub(super) fn zipped_base(name: &str) -> String {
+    let base: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') { c } else { '_' }).collect();
+    if base.trim().is_empty() { "layer".to_string() } else { base }
 }
 
 pub(crate) struct PathInput<'a> {
