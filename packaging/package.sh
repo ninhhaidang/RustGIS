@@ -10,6 +10,8 @@
 # Windows (Git Bash): a portable .zip, an NSIS setup.exe (per user), a WiX .msi (all users) and
 # an .msix for the Microsoft Store. The installers need makensis and the wix .NET tool with the
 # WixToolset.UI.wixext extension (`wix extension add -g WixToolset.UI.wixext/<wix version>`).
+# Every platform: an MCP bundle (rustgis-mcp-<version>-<os>-<arch>.mcpb) holding rustgis-cli and
+# packaging/mcpb/manifest.json, which MCPB clients such as Claude Desktop install as an MCP server.
 # Build first with `cargo build --release --locked -p rustgis -p rustgis-cli [--target T]`.
 set -euo pipefail
 
@@ -46,6 +48,29 @@ notices="$root/THIRD-PARTY-LICENSES.txt"
 [ -f "$notices" ] || { echo "missing $notices: run cargo xtask notices" >&2; exit 1; }
 name="RustGIS-$version-$os-$arch"
 
+# MCP bundle (https://github.com/modelcontextprotocol/mcpb): a zip with manifest.json at its root,
+# one per platform, as the manifest has no field for the processor. `mcpb_bundle <rustgis-cli>`
+# packs the given binary (the signed one on macOS). Every file sits at the root: the MCPB tools'
+# unpack fails on a folder entry, which zip and 7z would write for a subfolder. Zip keeps the
+# binary's executable bit, which clients restore when they unpack it.
+mcpb_bundle() {
+  local m="$work/mcpb" platform
+  case "$os" in linux) platform=linux ;; macos) platform=darwin ;; windows) platform=win32 ;; esac
+  mkdir -p "$m"
+  cp "$1" "$m/rustgis-cli$exe"
+  cp "$root/LICENSE" "$notices" "$m/"
+  logo "$m/icon.png" 512
+  sed -e "s/@VERSION@/$version/g" -e "s/@PLATFORM@/$platform/g" -e "s/@EXE@/$exe/g" \
+    "$root/packaging/mcpb/manifest.json" > "$m/manifest.json"
+  local out="$dist/rustgis-mcp-$version-$os-$arch.mcpb"
+  rm -f "$out"
+  if [ "$os" = windows ]; then
+    (cd "$m" && 7z a -tzip -bso0 "$out" *)
+  else
+    (cd "$m" && zip -X -D -q "$out" *)
+  fi
+}
+
 case "$os" in
   linux)
     # Portable tarball.
@@ -55,6 +80,7 @@ case "$os" in
       "$root/packaging/linux/rustgis.desktop" "$root/packaging/linux/rustgis-mime.xml" "$d/"
     logo "$d/rustgis.png" 512
     tar -C "$work" -czf "$dist/$name.tar.gz" "$name"
+    mcpb_bundle "$bin/rustgis-cli"
 
     # Debian package.
     case "$arch" in x86_64) debarch=amd64 ;; aarch64) debarch=arm64 ;; *) debarch="$arch" ;; esac
@@ -275,6 +301,7 @@ SPEC
       notarize "$work/rustgis-cli.zip"
     fi
     tar -C "$work" -czf "$dist/rustgis-cli-$version-$os-$arch.tar.gz" "$(basename "$d")"
+    mcpb_bundle "$d/rustgis-cli"
     ;;
 
   windows)
@@ -284,6 +311,7 @@ SPEC
     cp "$bin/rustgis.exe" "$bin/rustgis-cli.exe" "$root/LICENSE" "$notices" "$root/README.md" "$d/"
     sed "s/@VERSION@/$version/g" "$root/packaging/windows/README-portable.txt" > "$d/README.txt"
     (cd "$work" && 7z a -tzip -bso0 "$dist/$name-portable.zip" "$name")
+    mcpb_bundle "$bin/rustgis-cli.exe"
 
     # Installers, as GeoLibre ships: setup.exe (NSIS) installs for the current user without admin
     # rights, the .msi (WiX) for all users. Both add a Start menu shortcut, put rustgis-cli on the

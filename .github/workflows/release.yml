@@ -270,7 +270,17 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: rustgis-${{ matrix.os }}
-          path: dist/*
+          path: |
+            dist/*
+            !dist/*.mcpb
+          if-no-files-found: error
+
+      # On its own, so the mcpb job downloads only the bundles.
+      - name: Upload the MCP bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rustgis-mcpb-${{ matrix.os }}
+          path: dist/*.mcpb
           if-no-files-found: error
 
   web:
@@ -331,6 +341,60 @@ jobs:
       - name: The notices are up to date
         run: cargo xtask notices --check
 
+  # Each MCP bundle (packaging/mcpb) unpacks to a manifest the MCPB tools accept, for the version
+  # and platform its name gives, and the Linux x64 one answers an MCP client as the manifest starts
+  # it. In a job of its own that uploads nothing, so the tool it downloads can't touch the release.
+  mcpb:
+    name: MCP bundles
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: rustgis-mcpb-*
+          path: dist
+          merge-multiple: true
+
+      - name: Check each bundle
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/mcpb-tools" --no-audit --no-fund --ignore-scripts @anthropic-ai/mcpb@2.1.2
+          mcpb() { "$RUNNER_TEMP/mcpb-tools/node_modules/.bin/mcpb" "$@"; }
+          shopt -s nullglob
+          bundles=(dist/rustgis-mcp-*.mcpb)
+          [ "${#bundles[@]}" -gt 0 ] || { echo "::error::No MCP bundles in dist/"; exit 1; }
+          for b in "${bundles[@]}"; do
+            ls -l "$b"
+            base="$(basename "$b" .mcpb)"
+            d="$RUNNER_TEMP/$base"
+            mcpb unpack "$b" "$d"
+            mcpb validate "$d/manifest.json"
+            # rustgis-mcp-<version>-<os>-<arch>: the version may hold dashes (0.2.0-rc.1).
+            rest="${base#rustgis-mcp-}"
+            arch="${rest##*-}"; rest="${rest%-*}"
+            os="${rest##*-}"; version="${rest%-*}"
+            case "$os" in linux) platform=linux exe="" ;; macos) platform=darwin exe="" ;; windows) platform=win32 exe=.exe ;; *) echo "::error::$b: unknown OS $os"; exit 1 ;; esac
+            jq -e --arg v "$version" --arg p "$platform" --arg e "rustgis-cli$exe" \
+              '.version == $v and .compatibility.platforms == [$p] and .server.entry_point == $e' "$d/manifest.json" \
+              || { echo "::error::$b: manifest doesn't match its name"; jq . "$d/manifest.json"; exit 1; }
+            test -s "$d/rustgis-cli$exe"
+            [ -n "$exe" ] || test -x "$d/rustgis-cli"
+            if [ "$os-$arch" = linux-x86_64 ]; then
+              cmd="$(jq -r .server.mcp_config.command "$d/manifest.json")"
+              cmd="${cmd//'${__dirname}'/$d}"
+              mapfile -t args < <(jq -r '.server.mcp_config.args[]' "$d/manifest.json")
+              printf '%s\n' \
+                '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"release","version":"1"}}}' \
+                '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+                '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+                | timeout 120 "$cmd" "${args[@]}" > "$RUNNER_TEMP/replies.jsonl"
+              jq -se --arg v "$version" \
+                'any(.[]; .id == 1 and .result.serverInfo.version == $v) and any(.[]; .id == 2 and any(.result.tools[]; .name == "run_command"))' \
+                "$RUNNER_TEMP/replies.jsonl" || { cat "$RUNNER_TEMP/replies.jsonl"; exit 1; }
+            fi
+          done
+
   checksums:
     name: Checksums
     needs: [build, web, notices]
@@ -353,7 +417,7 @@ jobs:
   publish:
     name: Attach to GitHub Release
     if: github.event_name == 'release'
-    needs: checksums
+    needs: [checksums, mcpb]
     runs-on: ubuntu-latest
     permissions:
       contents: write

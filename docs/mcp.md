@@ -89,6 +89,16 @@ In an `mcpServers` or `servers` configuration, the command is `uvx` and the argu
 `["--from", "rustgis", "rustgis-mcp", "--sample"]`. After `pip install rustgis`, `rustgis-mcp` runs
 without `uvx`. Its notes on standard error still begin `rustgis-cli:`.
 
+Claude Desktop and other clients that install MCP bundles can also add RustGIS without installing
+it first. Download the `.mcpb` file for your computer from the
+[latest release](https://github.com/opengeos/RustGIS/releases/latest)
+(`rustgis-mcp-<version>-macos-aarch64.mcpb` for a Mac with Apple silicon, `-windows-x86_64` for
+most Windows PCs) and open it in Claude Desktop. The bundle holds `rustgis-cli` and starts
+`rustgis-cli mcp --sample` at Ask, so the agent works on the World Atlas sample and can't read or
+write your files or reach the internet through RustGIS. Like any `rustgis-cli mcp`, it offers the
+agent the [skills](user-guide/assistant.md#skills) you have turned on. To work on your own data,
+install RustGIS and configure `rustgis-cli mcp` as above.
+
 Then ask, for example:
 
 - "Which 5 countries have the largest GDP? Show them on the map."
@@ -113,6 +123,9 @@ clients that browse the registry can install it without `rustgis-cli` on your ma
 - **access_level**: `full` by default, so the agent can read and write files in `/data` and use
   the internet (on Linux, the container runs as user ID 1000, which needs permission on the
   folder); `ask` refuses those calls (see [What the agent may do](#what-the-agent-may-do)).
+
+The listing also names the release's [MCP bundles](#adding-it-to-an-agent), one per platform,
+for clients that install those instead of running Docker.
 
 The agent can still load the World Atlas sample on request. Set up by hand, the same server is:
 

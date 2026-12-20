@@ -6,8 +6,10 @@
 # - On a pull request that changes server.json or the image, checks server.json against the
 #   registry's rules and the label against its name. Nothing is published.
 # - Called by docker.yml once a release's image is tagged (pre-releases aren't listed): stamps the
-#   release's version on server.json and its image, then publishes. The registry keeps every
-#   version, and a version can't be changed once published.
+#   release's version on server.json and its image, adds the release's MCP bundles (one `mcpb`
+#   package per platform, from release.yml, with their SHA256SUMS checksums; it waits for them),
+#   then publishes. The registry keeps every version, and a version can't be changed once
+#   published, so it publishes only once the bundles are there.
 # - Run by hand on main with a version whose image has the label, to publish that version again.
 #   It reads server.json from that release's tag, so the listing matches the image it starts.
 #
@@ -70,7 +72,8 @@ jobs:
       github.repository == 'opengeos/RustGIS' && github.event_name != 'pull_request'
       && (github.event_name == 'release' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Up to three hours of it waiting for the Release workflow's MCP bundles.
+    timeout-minutes: 200
     permissions:
       contents: read
       id-token: write
@@ -101,6 +104,45 @@ jobs:
           jq --arg v "$VERSION" --arg image "ghcr.io/opengeos/rustgis-cli:$VERSION" \
             '.version = $v | .packages |= map(if .registryType == "oci" then .identifier = $image else . end)' \
             server.json > "$RUNNER_TEMP/server.json"
+          jq . "$RUNNER_TEMP/server.json"
+
+      # The release's MCP bundles (packaging/mcpb), one package per platform, with the checksums
+      # from its SHA256SUMS. The Release workflow attaches them, perhaps after the image is ready:
+      # wait until SHA256SUMS and every bundle it lists are on the release. A release whose
+      # SHA256SUMS lists no bundle is listed with the image alone.
+      - name: Add the MCP bundles
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          deadline=$(( $(date +%s) + 3 * 3600 ))
+          sums="$RUNNER_TEMP/SHA256SUMS"
+          while :; do
+            if gh release download "$tag" -R "$GITHUB_REPOSITORY" -p SHA256SUMS -O "$sums" --clobber 2> /dev/null; then
+              mapfile -t bundles < <(awk '$2 ~ /^\*?rustgis-mcp-.*\.mcpb$/ { sub(/^\*/, "", $2); print $2 }' "$sums")
+              [ "${#bundles[@]}" -eq 0 ] && break
+              if assets="$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.state == "uploaded") | .name' 2> /dev/null)"; then
+                missing=0
+                for b in "${bundles[@]}"; do grep -qxF "$b" <<< "$assets" || missing=$((missing + 1)); done
+                [ "$missing" -eq 0 ] && break
+              fi
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::$tag has no SHA256SUMS, or not all of its MCP bundles, after 3 hours. Once the Release workflow has attached them, run this workflow by hand with -f version=$VERSION."
+              exit 1
+            fi
+            sleep 60
+          done
+          [ "${#bundles[@]}" -gt 0 ] || echo "::notice::$tag has no MCP bundles; listing the image alone."
+          packages="$(for b in "${bundles[@]}"; do
+            sha="$(awk -v f="$b" '{ n = $2; sub(/^\*/, "", n) } n == f { print $1 }' "$sums")"
+            jq -n --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$b" --arg sha "$sha" \
+              '{registryType: "mcpb", identifier: $url, fileSha256: $sha, transport: {type: "stdio"}}'
+          done | jq -s .)"
+          jq --argjson p "$packages" '.packages += $p' "$RUNNER_TEMP/server.json" > "$RUNNER_TEMP/server.json.new"
+          mv "$RUNNER_TEMP/server.json.new" "$RUNNER_TEMP/server.json"
           jq . "$RUNNER_TEMP/server.json"
 
       - name: Validate

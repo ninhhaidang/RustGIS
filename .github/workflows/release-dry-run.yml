@@ -13,8 +13,9 @@
 # event, so nothing here can write a release asset:
 #
 #   Release - builds the Windows installers, zip and MSIX, macOS DMGs, Linux
-#             tarballs, .deb/.rpm packages and AppImages, installs them where
-#             it can, builds the static web-app zip, and writes SHA256SUMS;
+#             tarballs, .deb/.rpm packages and AppImages and the MCP
+#             bundles, installs them where it can, builds the static web-app
+#             zip, and writes SHA256SUMS;
 #             its publish job is skipped
 #   Mobile release - builds and signs the Android APKs and App Bundle and the
 #             iOS app; a manual run keeps them as workflow artifacts and

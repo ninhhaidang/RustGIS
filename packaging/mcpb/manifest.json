@@ -1,0 +1,37 @@
+{
+  "manifest_version": "0.3",
+  "name": "rustgis",
+  "display_name": "RustGIS",
+  "version": "@VERSION@",
+  "description": "Open-source GIS: open, analyze and map geospatial data, with access control and Undo",
+  "long_description": "Runs `rustgis-cli mcp --sample`: the agent gets its own RustGIS project, held in memory and opened on the World Atlas sample. It runs RustGIS commands and geoprocessing tools, reads attribute tables, looks at the map as an image and searches the RustGIS documentation. Every change is a step it can undo. Access starts at Ask, so the agent can't read or write your files or reach the internet through RustGIS (the RustGIS skills you have turned on are offered to it); to work on your own data, or on the project open in the RustGIS app, configure `rustgis-cli mcp` yourself as https://rustgis.app/mcp/ describes.",
+  "author": {
+    "name": "OpenGEOS",
+    "url": "https://github.com/opengeos"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/opengeos/RustGIS"
+  },
+  "homepage": "https://rustgis.app",
+  "documentation": "https://rustgis.app/mcp/",
+  "support": "https://github.com/opengeos/RustGIS/issues",
+  "icon": "icon.png",
+  "server": {
+    "type": "binary",
+    "entry_point": "rustgis-cli@EXE@",
+    "mcp_config": {
+      "command": "${__dirname}/rustgis-cli@EXE@",
+      "args": ["mcp", "--sample"],
+      "env": {}
+    }
+  },
+  "tools_generated": true,
+  "prompts_generated": true,
+  "keywords": ["gis", "maps", "geospatial", "geoprocessing", "spatial analysis"],
+  "license": "Apache-2.0",
+  "privacy_policies": ["https://rustgis.app/privacy/"],
+  "compatibility": {
+    "platforms": ["@PLATFORM@"]
+  }
+}

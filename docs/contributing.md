@@ -420,13 +420,16 @@ pane (see [AI Assistant](user-guide/assistant.md#choosing-a-model)).
 5. When it passes, publish a GitHub release tagged `v<version>` (the tag must match `Cargo.toml`).
 
 The **Release** workflow then builds and attaches the Windows installers, zip and MSIX, the
-macOS DMGs, the Linux tarballs, `.deb` and `.rpm` packages and AppImages, and `SHA256SUMS`.
+macOS DMGs, the Linux tarballs, `.deb` and `.rpm` packages and AppImages, the MCP bundles
+(`.mcpb`) and `SHA256SUMS`.
 The **Docker images** workflow publishes the web app and command line images for the release, then
-lists its version in the MCP Registry (**MCP Registry** workflow, from `server.json`; not for
-pre-releases). Nothing needs doing for that; if the listing fails, rerun the failed job, or run
+lists its version in the MCP Registry (**MCP Registry** workflow, from `server.json` plus the
+release's MCP bundles, which it waits for; not for pre-releases). Nothing needs doing for that; if
+the listing fails, rerun the failed job, or run
 `gh workflow run mcp-registry.yml -R opengeos/RustGIS --ref main -f version=<version>`, which
-publishes the `server.json` of that release's tag. To try the
-packaging locally:
+publishes the `server.json` of that release's tag. The listing records each bundle's checksum, so
+don't replace a `.mcpb` on a release once it's listed: clients would refuse the new file. Fix it in
+a new release instead. To try the packaging locally:
 
 ```sh
 cargo build --release --locked -p rustgis -p rustgis-cli
