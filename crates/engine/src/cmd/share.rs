@@ -32,6 +32,8 @@ fn map_inputs(s: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, S
 fn layer_inputs(s: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
     let mut inputs = super::whole::read_inputs(s, p)?;
     ps(p, "path").ok_or("path is required")?;
+    // The planner names the file this writes (#4005), not the one it reads.
+    inputs.file_read = inputs.file_given.take();
     inputs.file_places = inputs.file_places.zip(export_file_places(p)).map(|(mut source, dest)| {
         source.extend(dest);
         source

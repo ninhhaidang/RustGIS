@@ -347,6 +347,9 @@ pub(crate) struct Node {
     pub(super) file_places: Option<Vec<std::path::PathBuf>>,
     /// The file the call names ([`crate::cmd::Inputs::file_given`]).
     pub(super) file_given: Option<std::path::PathBuf>,
+    /// A file the call reads whole ([`crate::cmd::Inputs::file_read`]); its open guard binds it,
+    /// but it does not affect the decision or its message.
+    pub(super) file_read: Option<std::path::PathBuf>,
     /// Why `file_places` is `None` ([`crate::cmd::Inputs::unlisted`]).
     pub(super) unlisted: crate::cmd::Unlisted,
     pub(super) display: ReviewDetail,
@@ -692,6 +695,7 @@ impl<'a> Builder<'a> {
             places: Vec::new(),
             file_places: None,
             file_given: None,
+            file_read: None,
             unlisted: crate::cmd::Unlisted::Unknown,
             display: ReviewDetail { operation: String::new(), targets: Vec::new(), places: Vec::new() },
             children: Vec::new(),
@@ -1026,6 +1030,10 @@ impl<'a> Builder<'a> {
                 // refusal); a wired call's paths are known only when it runs.
                 if n.wires.is_empty() {
                     n.file_given = inputs.file_given;
+                    if let Some(path) = &inputs.file_read {
+                        self.charge(&path.to_string_lossy())?;
+                    }
+                    n.file_read = inputs.file_read;
                     n.unlisted = inputs.unlisted;
                 }
                 let uses_default = inputs.uses_default;

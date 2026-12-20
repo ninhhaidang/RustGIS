@@ -727,7 +727,7 @@ pub fn commands() -> Vec<C> {
         C::new("labels.convert", "Convert To Annotation", "Labeling › Map Labeling", convert).roles(&[]).effects(crate::policy::Effects::NONE)
             .on_a_copy(crate::OnACopy::UnlessItTouchesFiles)
             .read_ahead("Convert To Annotation", true, prepare_convert)
-            .inputs(super::Inputs::single_layer)
+            .inputs(super::whole::read_inputs)
         .when(need_feature_layer)
             .params(r#"{"layer"?, "name"?: string}"#),
         C::new("labels.scaleRange", "Label Visibility Range", "Labeling › Label Range", scale_range).roles(&[]).effects(crate::policy::Effects::NONE)

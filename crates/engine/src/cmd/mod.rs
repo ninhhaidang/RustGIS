@@ -805,6 +805,9 @@ pub(crate) struct Inputs {
     pub file_places: Option<Vec<std::path::PathBuf>>,
     /// The file the call names, when it names one: Full access checks it whether or not it's there.
     pub file_given: Option<std::path::PathBuf>,
+    /// A local file the call reads whole, bound only by its run's open guard; it does not affect
+    /// the decision or its message.
+    pub file_read: Option<std::path::PathBuf>,
     /// Why `file_places` is `None`, when the resolver knows: the policy's refusal says so.
     pub unlisted: Unlisted,
     /// This owner actually selected the ordinary active/default layer.
@@ -823,6 +826,7 @@ impl Inputs {
             review_places: Vec::new(),
             file_places: None,
             file_given: None,
+            file_read: None,
             unlisted: Unlisted::Unknown,
             uses_default: false,
         }
@@ -879,6 +883,7 @@ impl Inputs {
             review_places: Vec::new(),
             file_places: None,
             file_given: None,
+            file_read: None,
             unlisted: Unlisted::Unknown,
             uses_default: !matches!(p.get("layer"), Some(serde_json::Value::String(_) | serde_json::Value::Number(_))),
         })
@@ -905,6 +910,7 @@ impl Inputs {
             ours
         });
         self.file_given = self.file_given.take().or(other.file_given);
+        self.file_read = self.file_read.take().or(other.file_read);
         if self.unlisted == Unlisted::Unknown {
             self.unlisted = other.unlisted;
         }

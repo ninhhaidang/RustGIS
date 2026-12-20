@@ -31,9 +31,11 @@ pub(super) fn held_place<'a>(node: &'a Node, roots: &std::cell::OnceCell<Option<
 
 /// The files [`held_place`] checks: the one the call names and those it lists (a Shapefile's
 /// parts, a raster's companions, the QGIS style Add Data may read beside the file). Its run checks
-/// them again as it opens them ([`rustgis_data::open_guard`]).
+/// them again as it opens them ([`rustgis_data::open_guard`]). The source an export reads
+/// ([`Node::file_read`]) is bound too, though [`held_place`] doesn't look at it: it changes neither
+/// the decision nor its message.
 pub(super) fn bound(node: &Node) -> Vec<PathBuf> {
-    node.file_given.iter().chain(node.file_places.iter().flatten()).cloned().collect()
+    node.file_given.iter().chain(node.file_read.iter()).chain(node.file_places.iter().flatten()).cloned().collect()
 }
 
 fn protected_roots() -> Option<Vec<PathBuf>> {

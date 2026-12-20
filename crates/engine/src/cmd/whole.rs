@@ -236,6 +236,12 @@ pub(super) fn direct_file_places(path: &std::path::Path) -> Result<Vec<std::path
 pub(super) fn read_inputs(s: &super::InputContext<'_>, p: &serde_json::Value) -> Result<super::Inputs, String> {
     let mut inputs = super::Inputs::single_layer(s, p)?;
     if let Some(layer) = s.layer_id(p).ok().and_then(|id| s.map().layer(id)) {
+        inputs.file_given = layer.source.as_ref().and_then(|source| {
+            if source.gdal.is_some() || source.duckdb.is_some() || source.embedded.is_some() {
+                return None;
+            }
+            source.path.as_deref().filter(|path| !rustgis_data::source::is_remote_name(path)).map(Into::into)
+        });
         match file_places(layer) {
             Ok(places) => inputs.file_places = places,
             Err(unlisted) => inputs.unlisted = unlisted,
@@ -280,6 +286,21 @@ pub(crate) fn layers_read_whole<'a>(s: &super::InputContext<'a>, command: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A converted source's path is RustGIS's cache copy, not a file the whole read names.
+    #[test]
+    fn read_inputs_does_not_name_a_gdal_cache_file() {
+        let mut s = Session::new(crate::Project::default());
+        s.run("project.sample", &serde_json::Value::Null).unwrap();
+        let id = s.map().layer_by_name("Cities").unwrap().id;
+        let mut source = rustgis_map::source::SourceLayer::default();
+        source.path = Some("converted-cache.fgb".into());
+        source.gdal = Some(rustgis_map::source::GdalOrigin { path: "cities.gdb".into(), layer: "cities".into(), family: None, crs: None });
+        s.map_mut().layer_mut(id).unwrap().source = Some(source);
+        let context = super::super::InputSource::input_context(&s);
+        let inputs = read_inputs(&context, &serde_json::json!({"layer": "Cities"})).unwrap();
+        assert!(inputs.file_given.is_none());
+    }
 
     /// A linked Shapefile in a folder too large to list keeps that reason for a whole read, so
     /// the refusal names the folder.
