@@ -3,7 +3,7 @@
 //! The tool list is process-wide, so each test runs in a process of its own.
 
 use super::{isolate_process_test, utm_tiff_b64};
-use crate::cmd::gp::{ExternalOutput, ExternalRun, external_load_manifests, external_start};
+use crate::cmd::gp::{BROWSER_STAGED_ROOM, ExternalOutput, ExternalRun, external_complete, external_load_manifests, external_start};
 use crate::{CmdResult, Project, Session};
 use serde_json::json;
 
@@ -40,6 +40,252 @@ fn ask(s: &mut Session, command: &str, input: &str) -> CmdResult {
 fn ran(run: &ExternalRun) -> ExternalOutput {
     let output = run.argv.iter().find_map(|a| a.strip_prefix("--output=/work/")).unwrap().to_string();
     Ok((vec![(output, run.files[0].1.clone())], vec![]))
+}
+
+/// Bytes in a run's files, worked out independently of the production accounting helper.
+fn staged_bytes(run: &ExternalRun) -> u64 {
+    run.files.iter().map(|(_, data)| u64::try_from(data.capacity()).unwrap()).sum()
+}
+
+/// The exact refusal text, with its figures worked out independently of the production helper.
+fn bytes_refusal(name: &str, held: u64, add: Option<u64>, cap: u64) -> String {
+    let up = |bytes: u64| bytes.saturating_mul(10).div_ceil(1 << 20);
+    let down = |bytes: u64| bytes.saturating_mul(10) / (1 << 20);
+    let mb = |tenths: u64| format!("{}.{:01}", tenths / 10, tenths % 10);
+    match add {
+        Some(add) => format!(
+            "{name}: GeoLibre runs already waiting hold about {} MB of copied input layers, and this one would add about {} MB, more than the {} MB the web app keeps for them; run it again once they have finished, or filter or select the features it needs, or clip its input layers to new layers first",
+            mb(up(held)),
+            mb(up(add)),
+            mb(down(cap))
+        ),
+        None => format!(
+            "{name}: GeoLibre runs already waiting hold about {} MB of copied input layers, at or past the {} MB the web app keeps for them; run it again once they have finished",
+            mb(up(held)),
+            mb(down(cap))
+        ),
+    }
+}
+
+#[test]
+fn a_tools_pane_geolibre_run_past_the_staged_byte_limit_is_refused_without_a_trace() {
+    if isolate_process_test("tests::geolibre_left::a_tools_pane_geolibre_run_past_the_staged_byte_limit_is_refused_without_a_trace") {
+        return;
+    }
+    let (mut s, _) = session("eng-gl-byte-pane", true);
+    let first = external_start(&mut s, "geolibre:slope", &json!({"input": "scene"})).unwrap();
+    let bytes = staged_bytes(&first);
+    let cap = bytes.saturating_mul(2).saturating_sub(1);
+    BROWSER_STAGED_ROOM.with(|room| room.set(Some(cap)));
+    let (started, pending, notices) = (s.started.len(), s.next_pending, s.notice_mark());
+
+    let error = external_start(&mut s, "geolibre:slope", &json!({"input": "scene"})).err().unwrap();
+
+    assert_eq!(error, bytes_refusal("Slope", bytes, Some(bytes), cap));
+    assert_eq!(s.started.len(), started, "no run is added or evicted");
+    assert_eq!(s.next_pending, pending, "no id is consumed");
+    assert!(s.notices_since(notices).is_empty(), "no staging notice is left");
+    rustgis_plugins::unload("eng-gl-byte-pane");
+}
+
+#[test]
+fn staged_byte_accounting_uses_buffer_capacity() {
+    if isolate_process_test("tests::geolibre_left::staged_byte_accounting_uses_buffer_capacity") {
+        return;
+    }
+    let (mut s, _) = session("eng-gl-byte-capacity", true);
+    let mut data = Vec::with_capacity(32);
+    data.push(0);
+    let files = std::sync::Arc::new(vec![("held.tif".to_string(), data)]);
+    s.staged_geolibre_files.push(std::sync::Arc::downgrade(&files));
+    let held = u64::try_from(files[0].1.capacity()).unwrap();
+    BROWSER_STAGED_ROOM.with(|room| room.set(Some(held)));
+
+    let error = external_start(&mut s, "geolibre:slope", &json!({"input": "scene"})).err().unwrap();
+
+    assert_eq!(error, bytes_refusal("Slope", held, None, held));
+    rustgis_plugins::unload("eng-gl-byte-capacity");
+}
+
+#[test]
+fn a_plugins_geolibre_run_past_the_staged_byte_limit_leaves_nothing_to_run() {
+    if isolate_process_test("tests::geolibre_left::a_plugins_geolibre_run_past_the_staged_byte_limit_leaves_nothing_to_run") {
+        return;
+    }
+    let (mut s, _) = session("eng-gl-byte-plugin", true);
+    let first = external_start(&mut s, "geolibre:slope", &json!({"input": "scene"})).unwrap();
+    let bytes = staged_bytes(&first);
+    let cap = bytes.saturating_mul(2).saturating_sub(1);
+    BROWSER_STAGED_ROOM.with(|room| room.set(Some(cap)));
+    // A slot can go while the runner still owns its copy (cancellation, eviction or a project
+    // replacement). The weak accounting, not `started`, must carry that copy into the plugin call.
+    s.started.clear();
+    s.leave_downloads = true;
+    s.call_requests = Some(Vec::new());
+
+    let error = s.run("gp.run", &json!({"tool": "geolibre:slope", "params": {"input": "scene"}})).unwrap_err();
+
+    assert_eq!(error, bytes_refusal("Slope", bytes, Some(bytes), cap));
+    assert!(s.started.is_empty(), "no run is added");
+    assert_eq!(s.call_requests.as_ref().map(Vec::len), Some(0));
+    assert!(s.call_geolibre_runs.is_empty() && s.next_geolibre_run().is_none(), "nothing is left to run");
+    rustgis_plugins::unload("eng-gl-byte-plugin");
+}
+
+#[test]
+fn the_staged_byte_limit_accepts_its_exact_boundary() {
+    if isolate_process_test("tests::geolibre_left::the_staged_byte_limit_accepts_its_exact_boundary") {
+        return;
+    }
+    let (mut s, _) = session("eng-gl-byte-boundary", true);
+    let first = external_start(&mut s, "geolibre:slope", &json!({"input": "scene"})).unwrap();
+    let bytes = staged_bytes(&first);
+    BROWSER_STAGED_ROOM.with(|room| room.set(Some(bytes.saturating_mul(2))));
+
+    let second = external_start(&mut s, "geolibre:slope", &json!({"input": "scene"})).unwrap();
+
+    assert_eq!(staged_bytes(&second), bytes);
+    assert_eq!(s.started.len(), 2);
+    rustgis_plugins::unload("eng-gl-byte-boundary");
+}
+
+#[test]
+fn a_first_geolibre_run_larger_than_the_staged_byte_limit_starts() {
+    if isolate_process_test("tests::geolibre_left::a_first_geolibre_run_larger_than_the_staged_byte_limit_starts") {
+        return;
+    }
+    let (mut s, _) = session("eng-gl-byte-first", true);
+    BROWSER_STAGED_ROOM.with(|room| room.set(Some(1)));
+
+    let run = external_start(&mut s, "geolibre:slope", &json!({"input": "scene"})).unwrap();
+
+    assert!(staged_bytes(&run) > 1);
+    assert_eq!(s.started.len(), 1);
+    rustgis_plugins::unload("eng-gl-byte-first");
+}
+
+#[test]
+fn completing_and_dropping_a_geolibre_run_frees_its_staged_room() {
+    if isolate_process_test("tests::geolibre_left::completing_and_dropping_a_geolibre_run_frees_its_staged_room") {
+        return;
+    }
+    let (mut s, _) = session("eng-gl-byte-complete", true);
+    let first = external_start(&mut s, "geolibre:slope", &json!({"input": "scene"})).unwrap();
+    let bytes = staged_bytes(&first);
+    BROWSER_STAGED_ROOM.with(|room| room.set(Some(bytes)));
+    let output = ran(&first);
+    external_complete(&mut s, first.id, output).unwrap();
+    drop(first);
+
+    let next = external_start(&mut s, "geolibre:slope", &json!({"input": "scene"})).unwrap();
+
+    assert_eq!(staged_bytes(&next), bytes);
+    rustgis_plugins::unload("eng-gl-byte-complete");
+}
+
+#[test]
+fn a_failed_and_dropped_geolibre_run_frees_its_staged_room() {
+    if isolate_process_test("tests::geolibre_left::a_failed_and_dropped_geolibre_run_frees_its_staged_room") {
+        return;
+    }
+    let (mut s, _) = session("eng-gl-byte-failed", true);
+    let first = external_start(&mut s, "geolibre:slope", &json!({"input": "scene"})).unwrap();
+    let bytes = staged_bytes(&first);
+    BROWSER_STAGED_ROOM.with(|room| room.set(Some(bytes)));
+    external_complete(&mut s, first.id, Err("the runner failed".into())).unwrap();
+    drop(first);
+
+    assert!(external_start(&mut s, "geolibre:slope", &json!({"input": "scene"})).is_ok());
+    rustgis_plugins::unload("eng-gl-byte-failed");
+}
+
+#[test]
+fn a_cancelled_geolibre_run_keeps_its_room_until_the_runner_drops_it() {
+    if isolate_process_test("tests::geolibre_left::a_cancelled_geolibre_run_keeps_its_room_until_the_runner_drops_it") {
+        return;
+    }
+    let (mut s, command) = session("eng-gl-byte-cancel", true);
+    ask(&mut s, &command, "scene").unwrap();
+    let (run, running) = s.next_geolibre_run().unwrap().start();
+    let bytes = staged_bytes(&run);
+    BROWSER_STAGED_ROOM.with(|room| room.set(Some(bytes)));
+    s.geolibre_run_cancelled(&running);
+
+    let held = external_start(&mut s, "geolibre:slope", &json!({"input": "scene"})).err().unwrap();
+    assert_eq!(held, bytes_refusal("Slope", bytes, None, bytes));
+    drop(run);
+    assert!(external_start(&mut s, "geolibre:slope", &json!({"input": "scene"})).is_ok());
+    rustgis_plugins::unload("eng-gl-byte-cancel");
+}
+
+#[test]
+fn the_full_staged_room_is_refused_before_an_input_is_staged() {
+    if isolate_process_test("tests::geolibre_left::the_full_staged_room_is_refused_before_an_input_is_staged") {
+        return;
+    }
+    let (mut s, _) = session("eng-gl-byte-before", true);
+    let first = external_start(&mut s, "geolibre:slope", &json!({"input": "scene"})).unwrap();
+    let bytes = staged_bytes(&first);
+    BROWSER_STAGED_ROOM.with(|room| room.set(Some(bytes)));
+
+    let error = external_start(&mut s, "geolibre:slope", &json!({"input": "missing"})).err().unwrap();
+
+    assert_eq!(error, bytes_refusal("Slope", bytes, None, bytes));
+    assert_eq!(s.started.len(), 1);
+    rustgis_plugins::unload("eng-gl-byte-before");
+}
+
+#[test]
+fn a_geolibre_tool_with_no_staged_input_starts_when_the_room_is_full() {
+    if isolate_process_test("tests::geolibre_left::a_geolibre_tool_with_no_staged_input_starts_when_the_room_is_full") {
+        return;
+    }
+    external_load_manifests(
+        &json!([
+            {
+                "id": "slope", "display_name": "Slope", "params": [
+                    {"name": "input", "data_kind": "raster", "io_role": "input", "required": true},
+                    {"name": "output", "data_kind": "raster", "io_role": "output"}
+                ]
+            },
+            {
+                "id": "constant", "display_name": "Constant", "params": [
+                    {"name": "value", "data_kind": "number", "required": true, "schema": {"kind": "scalar"}},
+                    {"name": "output", "data_kind": "raster", "io_role": "output"}
+                ]
+            }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addDataBytes", &json!({"fileName": "scene.tif", "data": utm_tiff_b64()})).unwrap();
+    let first = external_start(&mut s, "geolibre:slope", &json!({"input": "scene"})).unwrap();
+    BROWSER_STAGED_ROOM.with(|room| room.set(Some(staged_bytes(&first))));
+
+    let run = external_start(&mut s, "geolibre:constant", &json!({"value": 2})).unwrap();
+
+    assert!(run.files.is_empty(), "the number-only tool stages no input");
+}
+
+#[test]
+fn opening_a_new_project_does_not_forget_staged_files_the_runner_holds() {
+    if isolate_process_test("tests::geolibre_left::opening_a_new_project_does_not_forget_staged_files_the_runner_holds") {
+        return;
+    }
+    let (mut s, _) = session("eng-gl-byte-project", true);
+    let run = external_start(&mut s, "geolibre:slope", &json!({"input": "scene"})).unwrap();
+    let bytes = staged_bytes(&run);
+    BROWSER_STAGED_ROOM.with(|room| room.set(Some(bytes)));
+    s.run("project.new", &json!({})).unwrap();
+
+    let held = external_start(&mut s, "geolibre:slope", &json!({"input": "scene"})).err().unwrap();
+    assert_eq!(held, bytes_refusal("Slope", bytes, None, bytes));
+    drop(run);
+    let unstaged = external_start(&mut s, "geolibre:slope", &json!({"input": "scene"})).err().unwrap();
+    assert_eq!(unstaged, "there is no layer or file named 'scene'");
+    assert!(s.staged_geolibre_files.is_empty(), "the dead weak entry was pruned");
+    rustgis_plugins::unload("eng-gl-byte-project");
 }
 
 #[test]
@@ -158,6 +404,8 @@ fn a_replaced_commands_queued_geolibre_run_is_given_up() {
     let (mut s, command) = session("eng-gl-replaced", true);
     s.run("layer.addDataBytes", &json!({"fileName": "other.tif", "data": utm_tiff_b64()})).unwrap();
     ask(&mut s, &command, "scene").unwrap();
+    let bytes = staged_bytes(&s.url_waits.runs[0].run);
+    BROWSER_STAGED_ROOM.with(|room| room.set(Some(bytes)));
     // Run again before the app took its run: the later call replaces it.
     ask(&mut s, &command, "other").unwrap();
     assert_eq!(s.started.len(), 1, "the replaced run's staged files go");
@@ -165,6 +413,172 @@ fn a_replaced_commands_queued_geolibre_run_is_given_up() {
     assert!(run.argv.iter().any(|a| a.contains("other")), "{:?}", run.argv);
     assert!(s.next_geolibre_run().is_none());
     rustgis_plugins::unload("eng-gl-replaced");
+}
+
+#[test]
+fn a_replacement_leaves_out_every_queued_geolibre_run_it_gives_up() {
+    if isolate_process_test("tests::geolibre_left::a_replacement_leaves_out_every_queued_geolibre_run_it_gives_up") {
+        return;
+    }
+    external_load_manifests(
+        &json!([{
+            "id": "slope", "display_name": "Slope", "params": [
+                {"name": "input", "data_kind": "raster", "io_role": "input", "required": true},
+                {"name": "output", "data_kind": "raster", "io_role": "output"}
+            ]
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let mut s = Session::new(Project::default());
+    for name in ["scene", "other", "replacement"] {
+        s.run("layer.addDataBytes", &json!({"fileName": format!("{name}.tif"), "data": utm_tiff_b64()})).unwrap();
+    }
+    s.geolibre_runs_left = true;
+    let id = "eng-gl-two-replaced";
+    let run = |input| json!({"op": "gp.run", "params": {"tool": "geolibre:slope", "params": {"input": input}}});
+    let own_and_shared = [run("other"), run("scene")];
+    let replacement = run("replacement");
+    let other_params = json!({"input": "other"});
+    let replacement_params = json!({"input": "replacement"});
+    let request = json!({"abi": 1, "kind": "command", "id": "f", "params": other_params, "lang": "en"}).to_string();
+    let input_at = request.find("other").unwrap();
+    let wasm = rustgis_plugins::testing::wasm_with_host_calls_by_command_and_byte(&[
+        ('h', None, std::slice::from_ref(&own_and_shared[1])),
+        ('f', Some((input_at, b'o')), &own_and_shared),
+        ('f', Some((input_at, b'r')), std::slice::from_ref(&replacement)),
+    ]);
+    let manifest = rustgis_plugins::testing::manifest(id, &["edit", "files"]);
+    let zip = rustgis_plugins::testing::zip_of(&[("plugin.json", manifest.as_bytes()), ("plugin.wasm", &wasm)]);
+    rustgis_plugins::load(rustgis_plugins::Package::from_zip(&zip).unwrap(), "test").unwrap();
+
+    // `f` holds its own run and `h`'s shared run. Once `h` stops waiting, replacing `f` gives up both.
+    s.run_leaving_downloads(&format!("plugin:{id}/h"), &json!({})).unwrap();
+    s.run_leaving_downloads(&format!("plugin:{id}/f"), &other_params).unwrap();
+    assert_eq!(s.url_waits.runs.len(), 2);
+    let bytes = staged_bytes(&s.url_waits.runs[0].run);
+    assert_eq!(staged_bytes(&s.url_waits.runs[1].run), bytes);
+    s.plugin_retries.remove(0);
+    BROWSER_STAGED_ROOM.with(|room| room.set(Some(bytes)));
+
+    s.run_leaving_downloads(&format!("plugin:{id}/f"), &replacement_params).unwrap();
+
+    assert_eq!(s.url_waits.runs.len(), 1, "both replaced runs went, and the replacement remains");
+    let (run, _) = s.next_geolibre_run().unwrap().start();
+    assert!(run.argv.iter().any(|a| a.contains("replacement")), "{:?}", run.argv);
+    rustgis_plugins::unload(id);
+}
+
+#[test]
+fn another_commands_queued_geolibre_run_still_counts() {
+    if isolate_process_test("tests::geolibre_left::another_commands_queued_geolibre_run_still_counts") {
+        return;
+    }
+    external_load_manifests(
+        &json!([{
+            "id": "slope", "display_name": "Slope", "params": [
+                {"name": "input", "data_kind": "raster", "io_role": "input", "required": true},
+                {"name": "output", "data_kind": "raster", "io_role": "output"}
+            ]
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addDataBytes", &json!({"fileName": "scene.tif", "data": utm_tiff_b64()})).unwrap();
+    s.run("layer.addDataBytes", &json!({"fileName": "other.tif", "data": utm_tiff_b64()})).unwrap();
+    s.geolibre_runs_left = true;
+    let id = "eng-gl-other-command";
+    let scene = json!({"op": "gp.run", "params": {"tool": "geolibre:slope", "params": {"input": "scene"}}});
+    let other = json!({"op": "gp.run", "params": {"tool": "geolibre:slope", "params": {"input": "other"}}});
+    let wasm = rustgis_plugins::testing::wasm_with_host_calls_by_command(&[('f', &[scene]), ('h', &[other])]);
+    let manifest = rustgis_plugins::testing::manifest(id, &["edit", "files"]);
+    let zip = rustgis_plugins::testing::zip_of(&[("plugin.json", manifest.as_bytes()), ("plugin.wasm", &wasm)]);
+    rustgis_plugins::load(rustgis_plugins::Package::from_zip(&zip).unwrap(), "test").unwrap();
+    s.run_leaving_downloads(&format!("plugin:{id}/f"), &json!({})).unwrap();
+    let bytes = staged_bytes(&s.url_waits.runs[0].run);
+    BROWSER_STAGED_ROOM.with(|room| room.set(Some(bytes)));
+
+    let error = s.run_leaving_downloads(&format!("plugin:{id}/h"), &json!({})).unwrap_err();
+
+    assert!(error.contains(&bytes_refusal("Slope", bytes, None, bytes)), "{error}");
+    assert_eq!(s.url_waits.runs.len(), 1, "the other command's run stays queued");
+    rustgis_plugins::unload(id);
+}
+
+#[test]
+fn a_shared_queued_geolibre_run_still_counts_for_a_commands_replacement() {
+    if isolate_process_test("tests::geolibre_left::a_shared_queued_geolibre_run_still_counts_for_a_commands_replacement") {
+        return;
+    }
+    external_load_manifests(
+        &json!([{
+            "id": "slope", "display_name": "Slope", "params": [
+                {"name": "input", "data_kind": "raster", "io_role": "input", "required": true},
+                {"name": "output", "data_kind": "raster", "io_role": "output"}
+            ]
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addDataBytes", &json!({"fileName": "scene.tif", "data": utm_tiff_b64()})).unwrap();
+    s.run("layer.addDataBytes", &json!({"fileName": "other.tif", "data": utm_tiff_b64()})).unwrap();
+    s.geolibre_runs_left = true;
+    let id = "eng-gl-other-command";
+    let scene = json!({"op": "gp.run", "params": {"tool": "geolibre:slope", "params": {"input": "scene"}}});
+    let other = json!({"op": "gp.run", "params": {"tool": "geolibre:slope", "params": {"input": "other"}}});
+    let scene_params = json!({"input": "scene"});
+    let other_params = json!({"input": "other"});
+    let request = json!({"abi": 1, "kind": "command", "id": "f", "params": scene_params, "lang": "en"}).to_string();
+    let input_at = request.find("scene").unwrap();
+    let wasm = rustgis_plugins::testing::wasm_with_host_calls_by_command_and_byte(&[
+        ('f', Some((input_at, b's')), std::slice::from_ref(&scene)),
+        ('f', Some((input_at, b'o')), std::slice::from_ref(&other)),
+        ('h', None, std::slice::from_ref(&scene)),
+    ]);
+    let manifest = rustgis_plugins::testing::manifest(id, &["edit", "files"]);
+    let zip = rustgis_plugins::testing::zip_of(&[("plugin.json", manifest.as_bytes()), ("plugin.wasm", &wasm)]);
+    rustgis_plugins::load(rustgis_plugins::Package::from_zip(&zip).unwrap(), "test").unwrap();
+    // `h` asks first, so the queued run is named for it; `f` then waits for the same one.
+    s.run_leaving_downloads(&format!("plugin:{id}/h"), &json!({})).unwrap();
+    s.run_leaving_downloads(&format!("plugin:{id}/f"), &scene_params).unwrap();
+    assert_eq!(s.url_waits.runs.len(), 1, "the commands share one queued run");
+    let bytes = staged_bytes(&s.url_waits.runs[0].run);
+    BROWSER_STAGED_ROOM.with(|room| room.set(Some(bytes)));
+
+    // A different command input starts `f` over, but `h` still waits for its old queued run.
+    let error = s.run_leaving_downloads(&format!("plugin:{id}/f"), &other_params).unwrap_err();
+
+    assert!(error.contains(&bytes_refusal("Slope", bytes, None, bytes)), "{error}");
+    assert_eq!(s.url_waits.runs.len(), 1, "the other command's run stays queued");
+
+    // Once `h` no longer waits, replacing `f` drops the run, though it is still named for `h`.
+    s.plugin_retries.remove(0);
+    s.run_leaving_downloads(&format!("plugin:{id}/f"), &other_params).unwrap();
+    assert_eq!(s.url_waits.runs.len(), 1, "the old run went with its last waiting command");
+    let (run, _) = s.next_geolibre_run().unwrap().start();
+    assert!(run.argv.iter().any(|a| a.contains("other")), "{:?}", run.argv);
+    rustgis_plugins::unload(id);
+}
+
+#[test]
+fn a_geolibre_run_the_app_took_still_counts_for_its_commands_replacement() {
+    if isolate_process_test("tests::geolibre_left::a_geolibre_run_the_app_took_still_counts_for_its_commands_replacement") {
+        return;
+    }
+    let (mut s, command) = session("eng-gl-taken-replacement", true);
+    s.run("layer.addDataBytes", &json!({"fileName": "other.tif", "data": utm_tiff_b64()})).unwrap();
+    ask(&mut s, &command, "scene").unwrap();
+    let (run, _running) = s.next_geolibre_run().unwrap().start();
+    let bytes = staged_bytes(&run);
+    BROWSER_STAGED_ROOM.with(|room| room.set(Some(bytes)));
+
+    let error = ask(&mut s, &command, "other").unwrap_err();
+
+    assert!(error.contains(&bytes_refusal("Slope", bytes, None, bytes)), "{error}");
+    assert_eq!(staged_bytes(&run), bytes, "the runner still owns its files");
+    rustgis_plugins::unload("eng-gl-taken-replacement");
 }
 
 #[test]

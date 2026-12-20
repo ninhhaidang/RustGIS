@@ -1028,6 +1028,7 @@ impl Session {
         let outer = self.call_requests.replace(Vec::new());
         let outer_summaries = std::mem::take(&mut self.call_summaries);
         let outer_runs = std::mem::take(&mut self.call_geolibre_runs);
+        let outer_command = self.call_plugin_command.replace(id.to_string());
         let outer_baseline = self.call_geolibre_baseline.take();
         if geolibre_runs::leaves_runs(self) && self.leave_downloads {
             self.call_geolibre_baseline = Some(geolibre_runs::CallBaseline::of(self));
@@ -1092,6 +1093,7 @@ impl Session {
         let summaries = std::mem::replace(&mut self.call_summaries, outer_summaries);
         // And the GeoLibre runs it left to the app (#3890), queued once it is kept.
         let runs = std::mem::replace(&mut self.call_geolibre_runs, outer_runs);
+        self.call_plugin_command = outer_command;
         self.call_geolibre_baseline = outer_baseline;
         // A session's program this command found failed, and started again: the command line
         // has no poll, so this is where it hears of it.

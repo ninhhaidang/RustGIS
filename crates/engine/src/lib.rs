@@ -1498,6 +1498,10 @@ pub struct Session {
     /// Asynchronous runs started and not yet complete: (id, job, resolved params, start time).
     #[cfg(feature = "geolibre")]
     pub(crate) started: Vec<(u64, rustgis_geolibre::Job, serde_json::Value, u64, policy::Continuation)>,
+    /// The staged input files asynchronous GeoLibre runners still hold. Weak references keep the
+    /// count independent of the open project and let a runner's last copy free its room.
+    #[cfg(feature = "geolibre")]
+    pub(crate) staged_geolibre_files: Vec<std::sync::Weak<Vec<(String, Vec<u8>)>>>,
     /// Plugin tool runs started and not yet complete (`gp::plugin_start`).
     pub(crate) plugin_runs: Vec<cmd::gp::StartedRun>,
     /// Plugins' panels, by plugin id: the widgets' values and what the plugin last said about
@@ -1578,6 +1582,8 @@ pub struct Session {
     /// The GeoLibre runs the plugin call running now left to the app in the web app (#3890), by
     /// request number, with their tools' names, until the call is kept to run again.
     pub(crate) call_geolibre_runs: Vec<(u64, cmd::gp::ExternalRun, String)>,
+    /// The plugin command running now, so a replacement does not count its own queued GeoLibre run.
+    pub(crate) call_plugin_command: Option<String>,
     /// The map, layers and tables that existed when the plugin call running now started, so a
     /// deferred GeoLibre run refuses inputs created in the same call before staging.
     pub(crate) call_geolibre_baseline: Option<cmd::plugins::geolibre_runs::CallBaseline>,
@@ -2155,6 +2161,8 @@ impl Session {
             next_pending: 0,
             #[cfg(feature = "geolibre")]
             started: Vec::new(),
+            #[cfg(feature = "geolibre")]
+            staged_geolibre_files: Vec::new(),
             plugin_runs: Vec::new(),
             plugin_panels: std::collections::BTreeMap::new(),
             panels_to_refresh: std::collections::BTreeSet::new(),
@@ -2190,6 +2198,7 @@ impl Session {
             call_requests: None,
             call_summaries: Vec::new(),
             call_geolibre_runs: Vec::new(),
+            call_plugin_command: None,
             call_geolibre_baseline: None,
             rerun_landed: Vec::new(),
             rerun_told: Vec::new(),

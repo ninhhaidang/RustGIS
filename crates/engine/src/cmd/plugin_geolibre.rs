@@ -13,7 +13,8 @@
 //! later one answers `{"pending": true}` without starting, to be left when the command runs again.
 //! The same call made again, in the same run or while its run is under way, is that run, not
 //! another. Cancel answers the command's run again with the cancelled error; a run the runner has
-//! started still finishes, and its answer is dropped.
+//! started still finishes, and its answer is dropped. The Tools pane's and plugins' waiting runs
+//! share the copied-input byte limit enforced by [`external_start`] and the same count limit.
 //!
 //! Until the user has loaded the GeoLibre tools in the Tools pane no GeoLibre tool is listed, and
 //! the call is refused at once, saying to load them: the call never loads the tool list itself.
@@ -304,7 +305,7 @@ impl Session {
     }
 
     /// Tests: leaves a run of `tool` with `params` to the app as plugin command `command`'s kept
-    /// call would.
+    /// call would, including [`external_start`]'s shared copied-input byte limit.
     #[cfg(all(test, feature = "geolibre", not(target_arch = "wasm32")))]
     pub(crate) fn leave_test_geolibre_run(&mut self, tool: &str, params: &Value, command: &str) -> Result<(), String> {
         let spec = geolibre_tool(tool).ok_or("not a GeoLibre tool")?.spec();
@@ -319,7 +320,7 @@ impl Session {
 
     /// Forgets the started runs of the GeoLibre runs queued now that `kept` (the waits a failed
     /// command restores) doesn't have: nothing will take them, and they would count toward
-    /// [`MAX_ASYNC_RUNS`].
+    /// [`MAX_ASYNC_RUNS`]. Their staged files stop counting when their last runner copy goes.
     pub(crate) fn drop_geolibre_runs_beside(&mut self, kept: &super::fetch::UrlWaits) {
         let lost: Vec<u64> =
             self.url_waits.runs.iter().filter(|r| !kept.runs.iter().any(|k| k.request == r.request)).map(|r| r.run.id).collect();

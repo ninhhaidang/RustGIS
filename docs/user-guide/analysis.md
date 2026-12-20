@@ -2031,6 +2031,9 @@ In the desktop app the Tools pane runs a GeoLibre tool in the background like an
 command line RustGIS waits while a tool runs. In the web app the run
 is started in the background and the result is added when it ends, but the tool itself runs
 in the page, so the page is busy while it computes.
+Up to 8 runs may wait. A run whose copied inputs would go past 512 MB together with those of the
+waiting runs is refused; a smaller input may fit. When they already hold 512 MB or more, wait for
+them to finish.
 
 ## Analysis workflows
 

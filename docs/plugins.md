@@ -839,9 +839,12 @@ id fails at once, saying to load them first (display names can only be resolved 
 is loaded): the call never loads the tool list itself. Once the list is loaded, the runner's
 code is fetched on the first run, which may be the plugin's. Inputs created earlier in the same
 plugin command are refused before staging because suspending the command rolls them back; add
-them in a separate command first. Up to 8 GeoLibre runs wait at a time,
-the Tools pane's included: past that a plugin's call fails, while a Tools pane run drops the
-oldest waiting run, whose command then fails saying so. On the desktop the call runs the tool
+them in a separate command first. Up to 8 GeoLibre runs wait at a time, the Tools pane's included:
+past that a plugin's call fails, while a Tools pane run drops the oldest waiting run, whose command
+then fails saying so. A run whose copied inputs would go past 512 MB together with the copied inputs
+that count toward the limit is refused. A replaced queued run's copied inputs do not count, and when
+no other run's copied inputs count, the new run starts at any size: a smaller input may fit, and when
+counted inputs already hold 512 MB or more only their end helps. On the desktop the call runs the tool
 while it waits, as before.
 
 While a command waits the window answers, so the user can work and the project can change. The

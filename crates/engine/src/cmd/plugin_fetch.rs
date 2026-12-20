@@ -926,7 +926,7 @@ pub(crate) struct UrlWaits {
     pub(super) summaries: Vec<super::summary::Reading>,
     /// GeoLibre runs plugin commands left to the app in the web app, not yet taken by it
     /// ([`super::geolibre_runs`]).
-    pub(super) runs: Vec<super::geolibre_runs::LeftRun>,
+    pub(crate) runs: Vec<super::geolibre_runs::LeftRun>,
     /// Summaries run with callbacks no command waits for any more, whose read under way hasn't
     /// answered yet: they keep their turn until it does, and land nothing.
     pub(super) draining: Vec<super::summary::Reading>,
@@ -1549,13 +1549,28 @@ impl Session {
         Ok(answer)
     }
 
+    /// Whether request `n` is still kept by `keeps`, a rerun, or one of `retries`.
+    fn request_is_kept<'a>(&self, n: u64, keeps: &[u64], mut retries: impl Iterator<Item = &'a Retry>) -> bool {
+        keeps.contains(&n) || self.rerun_requests.contains(&n) || retries.any(|r| r.requests.contains(&n))
+    }
+
+    /// Whether replacing `command`'s waiting run would give up request `n`: that run waits for it,
+    /// whichever command asked first, and neither the new call nor another waiting run keeps it.
+    #[cfg(feature = "geolibre")]
+    pub(crate) fn replacement_gives_up_request(&self, command: &str, continuation: &crate::policy::Continuation, n: u64) -> bool {
+        let keeps: Vec<u64> = self.call_requests.as_deref().unwrap_or_default().iter().map(|(kept, _)| *kept).collect();
+        let own = |r: &&Retry| r.id == command && self.same_url_caller(&r.continuation, continuation);
+        self.plugin_retries.iter().any(|r| own(&r) && r.requests.contains(&n))
+            && !self.request_is_kept(n, &keeps, self.plugin_retries.iter().filter(|r| !own(r)))
+    }
+
     /// Gives up the downloads `gone` waited for that neither `keeps` (the run replacing it) nor
     /// another waiting run still waits for: the addresses of those not started, which are never
     /// downloaded now. (One under way is refused, and said, when it lands.)
     fn give_up_requests(&mut self, gone: &Retry, keeps: &[u64]) -> Vec<String> {
         let mut cancelled = Vec::new();
         for n in &gone.requests {
-            if !keeps.contains(n) && !self.rerun_requests.contains(n) && !self.plugin_retries.iter().any(|r| r.requests.contains(n)) {
+            if !self.request_is_kept(*n, keeps, self.plugin_retries.iter()) {
                 // Not yet taken by the front end: not downloaded at all, so nothing will land it.
                 let queued: Vec<String> = self
                     .url_requests

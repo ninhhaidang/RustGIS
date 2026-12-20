@@ -244,23 +244,32 @@ pub fn wasm_calling_then_answering(request: &serde_json::Value, answer: &serde_j
 /// A test module that makes fixed host calls one after another, in one call of its own, and
 /// answers what the last one replied: a command that asks for several things at once.
 pub fn wasm_with_host_calls(requests: &[serde_json::Value]) -> Vec<u8> {
-    calls_module(&[(None, requests)])
+    calls_module(&[(None, None, requests)])
 }
 
 /// [`wasm_with_host_calls`] with the calls of each command, by its one-letter id (`'f'`, `'h'`…):
 /// a plugin whose commands ask for different things. A command not listed makes no call.
 pub fn wasm_with_host_calls_by_command(commands: &[(char, &[serde_json::Value])]) -> Vec<u8> {
-    let commands: Vec<(Option<char>, &[serde_json::Value])> = commands.iter().map(|(id, requests)| (Some(*id), *requests)).collect();
+    let commands: Vec<(Option<char>, Option<(usize, u8)>, &[serde_json::Value])> =
+        commands.iter().map(|(id, requests)| (Some(*id), None, *requests)).collect();
+    calls_module(&commands)
+}
+
+/// [`wasm_with_host_calls_by_command`] with an optional request-byte match after the command id.
+/// Tests use it to make one command's fixed host calls depend on one short parameter.
+pub fn wasm_with_host_calls_by_command_and_byte(commands: &[(char, Option<(usize, u8)>, &[serde_json::Value])]) -> Vec<u8> {
+    let commands: Vec<(Option<char>, Option<(usize, u8)>, &[serde_json::Value])> =
+        commands.iter().map(|(id, byte, requests)| (Some(*id), *byte, *requests)).collect();
     calls_module(&commands)
 }
 
 /// A module making `commands`' calls: each list for its command id (the byte at 15 of a command's
 /// request, `{"abi":1,"id":"f"…`), or for every command when it has none.
-fn calls_module(commands: &[(Option<char>, &[serde_json::Value])]) -> Vec<u8> {
+fn calls_module(commands: &[(Option<char>, Option<(usize, u8)>, &[serde_json::Value])]) -> Vec<u8> {
     // The requests, then the heap the host's answers are put in, then the last reply.
     const REPLY: usize = 4 << 16;
     let (mut data, mut calls, mut at) = (String::new(), String::new(), 0usize);
-    for (id, requests) in commands {
+    for (id, byte, requests) in commands {
         let mut block = String::new();
         for request in *requests {
             let request = request.to_string();
@@ -272,12 +281,17 @@ fn calls_module(commands: &[(Option<char>, &[serde_json::Value])]) -> Vec<u8> {
             ));
             at += request.len();
         }
-        match id {
-            Some(id) => calls.push_str(&format!(
+        match (id, byte) {
+            (Some(id), Some((offset, byte))) => calls.push_str(&format!(
+                "(if (i32.and (i32.eq (i32.load8_u (i32.add (local.get $request) (i32.const 15))) (i32.const {})) (i32.eq (i32.load8_u (i32.add (local.get $request) (i32.const {offset}))) (i32.const {byte}))) (then {block}))\n",
+                u32::from(*id)
+            )),
+            (Some(id), None) => calls.push_str(&format!(
                 "(if (i32.eq (i32.load8_u (i32.add (local.get $request) (i32.const 15))) (i32.const {})) (then {block}))\n",
                 u32::from(*id)
             )),
-            None => calls.push_str(&block),
+            (None, None) => calls.push_str(&block),
+            (None, Some(_)) => {}
         }
     }
     let heap = at.div_ceil(65536).max(1) * 65536;

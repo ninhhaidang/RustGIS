@@ -387,8 +387,77 @@ pub fn external_load_manifests(json: &str) -> Result<usize, String> {
     }
 }
 
-/// How many asynchronous runs (started, or finished and not yet applied) the session keeps.
+/// How many asynchronous runs (started, or finished and not yet applied) the session keeps. The
+/// copied input files of live external runs also share [`BROWSER_STAGED_BYTES`].
 pub(crate) const MAX_ASYNC_RUNS: usize = 8;
+
+/// The most copied input files waiting asynchronous GeoLibre runs keep together. The browser
+/// cannot report its available memory, and a page can address 4 GB, so 512 MB leaves room for the
+/// runner, the project and results. [`external_start`] is used only where the app has an
+/// asynchronous runner. A first run starts at any size, as before. A run that stages no files takes
+/// no room and is not refused by this limit. What a run would add is known only once its inputs are
+/// written (a layer as GeoJSON or CSV text, a raster mostly as a compressed GeoTIFF), so a run
+/// refused for it has made its copy first, beside what is held, and drops it then. Queued runs a
+/// plugin command asked for again replaces are left out, so the command can correct its input.
+/// While the replacement call is checked, memory can pass the cap by those replaced copies plus
+/// the copy being made; when nothing else is held, the new run starts at any size, like a first run.
+#[cfg(feature = "geolibre")]
+pub(crate) const BROWSER_STAGED_BYTES: u64 = 512 << 20;
+
+#[cfg(all(test, feature = "geolibre"))]
+thread_local! {
+    /// Tests: [`BROWSER_STAGED_BYTES`], set smaller.
+    pub(crate) static BROWSER_STAGED_ROOM: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(feature = "geolibre")]
+fn browser_staged_room() -> u64 {
+    #[cfg(test)]
+    if let Some(room) = BROWSER_STAGED_ROOM.with(std::cell::Cell::get) {
+        return room;
+    }
+    BROWSER_STAGED_BYTES
+}
+
+/// Bytes the staged file buffers actually hold. Staging grows these vectors and never shrinks
+/// them, so their capacities, rather than their lengths, are the memory kept.
+#[cfg(feature = "geolibre")]
+fn staged_files_bytes(files: &[(String, Vec<u8>)]) -> u64 {
+    files.iter().fold(0, |bytes, (_, data)| bytes.saturating_add(u64::try_from(data.capacity()).unwrap_or(u64::MAX)))
+}
+
+/// Bytes in the staged file copies still held by a runner, pruning runs whose last copy went.
+#[cfg(feature = "geolibre")]
+fn held_staged_bytes(s: &mut Session, replaced: &[std::sync::Arc<Vec<(String, Vec<u8>)>>]) -> u64 {
+    let mut held = 0u64;
+    s.staged_geolibre_files.retain(|weak| {
+        let Some(files) = weak.upgrade() else { return false };
+        if !replaced.iter().any(|old| std::sync::Arc::ptr_eq(old, &files)) {
+            held = held.saturating_add(staged_files_bytes(&files));
+        }
+        true
+    });
+    held
+}
+
+/// The browser's staged-input refusal. `add` is unknown for the check made before preparation.
+#[cfg(feature = "geolibre")]
+fn staged_bytes_refusal(name: &str, held: u64, add: Option<u64>, cap: u64) -> String {
+    let mb_up = |bytes: u64| bytes.saturating_mul(10).div_ceil(1 << 20);
+    let mb_down = |bytes: u64| bytes.saturating_mul(10) / (1 << 20);
+    let number = |tenths: u64| format!("{}.{:01}", tenths / 10, tenths % 10);
+    let held = number(mb_up(held));
+    let cap = number(mb_down(cap));
+    match add {
+        Some(add) => format!(
+            "{name}: GeoLibre runs already waiting hold about {held} MB of copied input layers, and this one would add about {} MB, more than the {cap} MB the web app keeps for them; run it again once they have finished, or filter or select the features it needs, or clip its input layers to new layers first",
+            number(mb_up(add))
+        ),
+        None => format!(
+            "{name}: GeoLibre runs already waiting hold about {held} MB of copied input layers, at or past the {cap} MB the web app keeps for them; run it again once they have finished"
+        ),
+    }
+}
 
 /// A GeoLibre run to carry out asynchronously (the browser's WASI runner): run `tool` with
 /// `argv` in a working folder `/work` holding `files`, then pass the new files and the printed
@@ -425,7 +494,8 @@ impl ExternalRun {
 pub type ExternalOutput = Result<(Vec<(String, Vec<u8>)>, Vec<String>), String>;
 
 /// Prepares a run of a GeoLibre tool on the active map, checking its parameters as `gp.run`
-/// does; the session keeps it until [`external_complete`].
+/// does; the session keeps it until [`external_complete`], and all runners' live staged file
+/// copies are held to [`BROWSER_STAGED_BYTES`] as described there.
 pub fn external_start(s: &mut Session, tool: &str, params: &Value) -> Result<ExternalRun, String> {
     #[cfg(feature = "geolibre")]
     {
@@ -436,6 +506,20 @@ pub fn external_start(s: &mut Session, tool: &str, params: &Value) -> Result<Ext
         if pin.resolved().source() != Some(rustgis_geolibre::SOURCE) {
             return Err(format!("no GeoLibre tool '{tool}'"));
         }
+        let stages_inputs = !rustgis_geolibre::staged_names(spec, params)?.is_empty();
+        let replaced: Vec<_> = s.call_plugin_command.as_deref().map_or_else(Vec::new, |command| {
+            s.url_waits
+                .runs
+                .iter()
+                .filter(|r| s.replacement_gives_up_request(command, &continuation, r.request))
+                .map(|r| r.run.files.clone())
+                .collect()
+        });
+        let room = browser_staged_room();
+        let held = held_staged_bytes(s, &replaced);
+        if stages_inputs && held >= room && held > 0 {
+            return Err(staged_bytes_refusal(spec.name, held, None, room));
+        }
         let params = params.clone();
         let (mut job, said, lost) = preparing(&continuation, || {
             let inputs = map_inputs(s, Some(spec), &params, Tiled::ByPath)?;
@@ -443,6 +527,10 @@ pub fn external_start(s: &mut Session, tool: &str, params: &Value) -> Result<Ext
             let (said, lost) = inputs.said();
             Ok((job, said, lost))
         })?;
+        let staged = staged_files_bytes(&job.files);
+        if held > 0 && staged > 0 && held.saturating_add(staged) > room {
+            return Err(staged_bytes_refusal(spec.name, held, Some(staged), room));
+        }
         // What reading its inputs approximated or lost, said now, as a plugin tool's are.
         if !said.is_empty() {
             s.notify(format!("{}: {}", spec.name, said.join("; ")), false);
@@ -460,6 +548,7 @@ pub fn external_start(s: &mut Session, tool: &str, params: &Value) -> Result<Ext
             continuation: continuation.clone(),
             cancelled: std::sync::Arc::default(),
         };
+        s.staged_geolibre_files.push(std::sync::Arc::downgrade(&run.files));
         s.started.push((id, job, params, now_ms(), continuation));
         // A run whose runner never answers is dropped eventually.
         if s.started.len() > MAX_ASYNC_RUNS {
