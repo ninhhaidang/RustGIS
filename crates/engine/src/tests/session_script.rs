@@ -257,6 +257,213 @@ fn a_session_script_says_gone_only_of_a_file_that_is_gone() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A file written by an earlier line of a nested script is there for that script's own read and
+/// for a later top-level read. A nested reader does not make its input, and a nested script that
+/// becomes a comment does not make an output.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_session_script_records_only_nested_outputs_that_it_runs() {
+    use crate::project_log::LogEntry;
+    for format in ["command", "python"] {
+        let dir = folder(&format!("nested-output-{format}"));
+        let out = dir.join("cities.geojson");
+        let mut s = world();
+        let nested = format!(
+            "share.exportLayer {}\nlayer.addData {}",
+            json!({"layer": "Cities", "path": out}),
+            json!({"path": out, "name": "Nested"})
+        );
+        s.run("script.run", &json!({"script": nested})).unwrap();
+        s.run("layer.addData", &json!({"path": out, "name": "Again"})).unwrap();
+        std::fs::remove_file(&out).unwrap();
+        let answer = s.run("project.sessionScript", &json!({"format": format})).unwrap();
+        let text = answer["text"].as_str().unwrap();
+        assert_eq!(answer["commands"], if format == "command" { 4 } else { 3 }, "{text}");
+        assert_eq!(answer["comments"], 0, "{text}");
+        assert!(!text.contains("no longer there"), "{text}");
+        assert!(text.contains(if format == "command" { "\"name\":\"Again\"" } else { "name=\"Again\"" }), "{text}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    for format in ["command", "python"] {
+        let dir = folder(&format!("nested-read-{format}"));
+        let data = dir.join("points.geojson");
+        std::fs::write(&data, POINTS).unwrap();
+        let mut s = Session::new(Project::default());
+        s.run("script.run", &json!({"script": format!("layer.addData {}", json!({"path": data, "name": "Nested"}))})).unwrap();
+        s.run("layer.addData", &json!({"path": data, "name": "Again"})).unwrap();
+        std::fs::remove_file(&data).unwrap();
+        let answer = s.run("project.sessionScript", &json!({"format": format})).unwrap();
+        let text = answer["text"].as_str().unwrap();
+        assert_eq!(answer["commands"], 0, "{text}");
+        assert_eq!(answer["comments"], 2, "{text}");
+        assert_eq!(text.matches("no longer there").count(), 2, "{text}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Read before a line of the same script writes it: the first line can't run without the file.
+    for format in ["command", "python"] {
+        let dir = folder(&format!("nested-rewrite-{format}"));
+        let data = dir.join("points.geojson");
+        std::fs::write(&data, POINTS).unwrap();
+        let read = format!("layer.addData {}", json!({"path": data, "name": "Nested"}));
+        let write = format!("share.exportLayer {}", json!({"layer": "Cities", "path": data}));
+        let mut s = world();
+        s.run("script.run", &json!({"script": format!("{read}\nlayer.remove {{\"layer\":\"Nested\"}}\n{write}\n{read}")})).unwrap();
+        std::fs::remove_file(&data).unwrap();
+        let answer = s.run("project.sessionScript", &json!({"format": format})).unwrap();
+        let text = answer["text"].as_str().unwrap();
+        assert_eq!((&answer["commands"], &answer["comments"]), (&json!(1), &json!(1)), "only project.sample runs: {text}");
+        assert!(text.contains("no longer there"), "{text}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    let dir = folder("nested-comment");
+    let out = dir.join("never-made.geojson");
+    let mut commented = Session::new(Project::default());
+    commented.log.push(LogEntry {
+        command: "script.run".into(),
+        params: json!({"script": format!("share.exportLayer {}", json!({"layer": "Cities", "path": out}))}),
+        ok: true,
+        partial: true,
+        ..Default::default()
+    });
+    commented.log.push(LogEntry {
+        command: "layer.addData".into(),
+        params: json!({"path": out}),
+        ok: true,
+        inputs: vec![rustgis_data::provenance::Fingerprint {
+            path: out.display().to_string(),
+            size: None,
+            modified_ns: None,
+            sha256: None,
+            hash_unavailable: None,
+            incomplete: None,
+        }],
+        ..Default::default()
+    });
+    let answer = commented.run("project.sessionScript", &json!({"format": "command"})).unwrap();
+    let text = answer["text"].as_str().unwrap();
+    assert_eq!(answer["commands"], 0, "{text}");
+    assert_eq!(answer["comments"], 2, "{text}");
+    assert!(text.contains("parameters were cut") && text.contains("no longer there"), "{text}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A file a `script.run`'s line read that has changed since is said above it, in either format.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_session_script_notes_a_changed_file_a_nested_line_read() {
+    for format in ["command", "python"] {
+        let dir = folder(&format!("nested-changed-{format}"));
+        let data = dir.join("points.geojson");
+        std::fs::write(&data, POINTS).unwrap();
+        let mut s = Session::new(Project::default());
+        s.run("script.run", &json!({"script": format!("layer.addData {}", json!({"path": data, "name": "Nested"}))})).unwrap();
+        std::fs::write(&data, format!("{POINTS}\n\n")).unwrap();
+        let answer = s.run("project.sessionScript", &json!({"format": format})).unwrap();
+        let text = answer["text"].as_str().unwrap();
+        assert_eq!(answer["comments"], 0, "{text}");
+        assert_eq!(text.matches("which has changed since").count(), 1, "{text}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// The file a tool writes on a `script.run`'s line is made by the script too, but not one the same
+/// line reads as well: that line can't run without it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_session_script_counts_a_nested_tools_output_as_made() {
+    use crate::project_log::LogEntry;
+    let dir = folder("nested-tool");
+    let out = dir.join("cities.pmtiles");
+    let read = || rustgis_data::provenance::Fingerprint {
+        path: out.display().to_string(),
+        size: None,
+        modified_ns: None,
+        sha256: None,
+        hash_unavailable: None,
+        incomplete: None,
+    };
+    let entry = |command: &str, params, inputs| LogEntry { command: command.into(), params, ok: true, inputs, ..Default::default() };
+    let tiles = |params: serde_json::Value| format!("gp.run {}", json!({"tool": "vectorToPmtiles", "params": params}));
+    for (script, inputs, comments) in [
+        (tiles(json!({"input": "Cities", "output": out})), vec![], 0),
+        (tiles(json!({"input": out})), vec![], 1),
+        (tiles(json!({"input": out, "output": out})), vec![read()], 2),
+        (tiles(json!({"input": out, "output": format!(" {} ", out.display())})), vec![read()], 2),
+    ] {
+        let mut s = Session::new(Project::default());
+        s.log.push(entry("script.run", json!({"script": script}), inputs));
+        s.log.push(entry("map.addTiles", json!({"path": out}), vec![read()]));
+        for format in ["command", "python"] {
+            let answer = s.run("project.sessionScript", &json!({"format": format})).unwrap();
+            assert_eq!(answer["comments"], comments, "{script}, {format}: {}", answer["text"]);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A map export inside `script.run` carries the view note once in either format. Other nested
+/// commands do not acquire the note.
+#[test]
+fn a_session_script_notes_the_view_of_a_nested_map_export_once() {
+    use crate::project_log::LogEntry;
+    let entry = |script: &str| LogEntry { command: "script.run".into(), params: json!({"script": script}), ok: true, ..Default::default() };
+    for format in ["command", "python"] {
+        let mut exported = Session::new(Project::default());
+        exported.log.push(entry("map.new {\"name\":\"Second\"}\nshare.exportMap {\"path\":\"map.png\"}"));
+        let answer = exported.run("project.sessionScript", &json!({"format": format})).unwrap();
+        let text = answer["text"].as_str().unwrap();
+        assert_eq!(text.matches("It drew the map at the view of the time").count(), 1, "{text}");
+        assert_eq!(answer["commands"], if format == "command" { 2 } else { 1 }, "{text}");
+
+        let mut plain = Session::new(Project::default());
+        plain.log.push(entry("map.new {\"name\":\"Second\"}"));
+        let text = plain.run("project.sessionScript", &json!({"format": format})).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(!text.contains("It drew the map at the view of the time"), "{text}");
+    }
+}
+
+/// Without a path the answer carries the script. With a path the file carries the whole script,
+/// while the answer carries its identity and fixed counts without copying the text.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_session_script_leaves_text_out_of_an_answer_with_a_path() {
+    let mut memory = Session::new(Project::default());
+    memory.run("project.new", &json!({})).unwrap();
+    memory.run("map.new", &json!({"name": "Second"})).unwrap();
+    let answer = memory.run("project.sessionScript", &json!({"format": "command"})).unwrap();
+    assert!(answer["text"].as_str().is_some(), "{answer}");
+    assert_eq!(answer["commands"], 2, "{answer}");
+    assert_eq!(answer["comments"], 0, "{answer}");
+
+    let dir = folder("answer-path");
+    let path = dir.join("session.txt");
+    let mut file = Session::new(Project::default());
+    file.run("project.new", &json!({})).unwrap();
+    file.run("map.new", &json!({"name": "Second"})).unwrap();
+    let answer = file.run("project.sessionScript", &json!({"format": "command", "path": path})).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(answer["fileName"], "Untitled_session.txt", "{answer}");
+    assert_eq!(answer["commands"], 2, "{answer}");
+    assert_eq!(answer["comments"], 0, "{answer}");
+    assert_eq!(answer["path"], path.display().to_string(), "{answer}");
+    assert!(answer.get("text").is_none(), "{answer}");
+    assert!(text.starts_with("# The commands this RustGIS session ran") && text.contains("map.new {\"name\":\"Second\"}"), "{text}");
+    assert_eq!(text.lines().filter(|line| !line.is_empty() && !line.starts_with('#')).count(), 2, "{text}");
+    std::fs::remove_dir_all(dir).unwrap();
+
+    // Offered as a download, as in the browser, the file can't be read back: the answer keeps the text.
+    let mut browser = Session::new(Project::default());
+    browser.queue_gp_files = true;
+    browser.run("project.new", &json!({})).unwrap();
+    let pending = browser.run("project.sessionScript", &json!({"format": "command", "path": "session.txt"})).unwrap();
+    assert_eq!(browser.take_gp_files().len(), 1, "{pending}");
+    let answer = browser.acknowledge_gp_file(pending["download"].as_u64().unwrap(), None).unwrap();
+    assert!(answer["text"].as_str().is_some_and(|text| text.contains("project.new")), "{answer}");
+}
+
 /// The script reads the session log, which holds the user's own commands: in the user's session
 /// an assistant or agent asks for it at every level, as for the log. In an agent's own session (a
 /// standalone server's) it is an ordinary file command: Full access runs it, and Project folder

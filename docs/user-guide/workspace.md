@@ -265,7 +265,11 @@ a script past 10,000 lines says to run it in parts. A log that starts in a proje
 starts the script by opening its file, when that is known (not saved elsewhere since). What the
 log no longer holds, cleared or turned off, is said at the top, and with a
 [`dropped.session-commands`](loss-codes.md#dropped.session-commands) notice. With a `path` (a
-`.py`, `.sh` or `.txt` file) it is written there too. History's **Save as Python Script…**
+`.py`, `.sh` or `.txt` file) it is written there too. Without a path the answer has
+`{fileName, text, commands, comments}`; with one it has `{fileName, commands, comments, path}` and
+the file, not the answer, holds the script text (in the browser nothing is
+written at `path`: the command answers with a pending download, and the answer once it is delivered
+keeps `text`). History's **Save as Python Script…**
 covers geoprocessing runs only; a [notebook](layouts.md#presentations-and-notebooks) (`notebook.save`) holds code you write
 yourself.
 
