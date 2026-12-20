@@ -85,6 +85,11 @@ A drawing is never given a place on the globe:
   and position conversion are refused there, as are Mensuration, Buffer Point, and placing a
   raster there by longitude/latitude when georeferencing it. Profiles and Line Of Sight refuse a
   raster drawing.
+- The status bar and the right-click menu read a drawing's map in its metres, `130.9 mE  -10.7 mN`,
+  whatever coordinate format is chosen, and name the system *Engineering (local metres)*. That
+  copied row doesn't read back in **Go To XY** or the search box, which take places on the globe.
+- **View › Projection › Engineering (local metres)** turns a map into a drawing's map, as adding a
+  drawing to an empty map does; a map holding layers with a place on the globe refuses it.
 
 ## Coordinate system definitions
 

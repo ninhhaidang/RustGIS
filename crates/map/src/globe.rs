@@ -65,7 +65,8 @@ impl Projection {
             // EPSG:900913, Web Mercator's unofficial code, is in no table.
             "mercator" | "webmercator" | "2d" | "map" | "epsg:900913" => return Ok(Projection::WebMercator),
             "globe" | "3d" | "scene" | "globalscene" => return Ok(Projection::Globe),
-            "engineering" => return Ok(Projection::Engineering),
+            // By its code or its label (`Engineering (local metres)`, as the status bar names it).
+            "engineering" | "engineering(localmetres)" => return Ok(Projection::Engineering),
             _ => {}
         }
         let s = s.trim();

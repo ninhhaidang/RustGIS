@@ -2367,6 +2367,13 @@ fn view_tab(app: &mut RustGisApp, ui: &mut Ui) {
                     ui.close();
                 }
             }
+            // A local engineering drawing's plane, in metres with no basemap (#1971).
+            if ui.add(egui::Button::selectable(current == "engineering", tl!("Engineering (local metres)"))).clicked() {
+                if app.run("map.projection", json!({"type": "engineering"})).is_ok() {
+                    let _ = app.run("map.zoomFull", Value::Null);
+                }
+                ui.close();
+            }
             ui.separator();
             if ui.button(tl!("Coordinate System…")).clicked() {
                 let _ = app.run("ui.dialog", json!({"name": "coordinateSystem"}));

@@ -138,10 +138,20 @@ impl CoordReadout {
     }
 }
 
+/// The format the pointer's place is read in on `map`: `chosen`, except on a local engineering
+/// drawing's map (#1971), where degrees, UTM and MGRS name no place, and every layer is in the
+/// map's own metres: those metres there.
+pub fn on_map(chosen: CoordReadout, map: &rustgis_engine::map::Map) -> CoordReadout {
+    if map.projection == rustgis_engine::map::Projection::Engineering { CoordReadout::Map } else { chosen }
+}
+
 /// The name [`MapSystem::name`] gives a projection.
 fn system_name(p: &rustgis_engine::map::Projection) -> String {
     let label = p.label();
-    if matches!(p, rustgis_engine::map::Projection::WebMercator) || label.starts_with("EPSG:") || label.starts_with("ESRI:") {
+    if matches!(p, rustgis_engine::map::Projection::WebMercator | rustgis_engine::map::Projection::Engineering)
+        || label.starts_with("EPSG:")
+        || label.starts_with("ESRI:")
+    {
         label
     } else {
         p.code()
@@ -180,6 +190,8 @@ pub(crate) fn unit_of(to_meter: f64) -> &'static str {
 enum Plane {
     /// A map's flat projection, as the map draws it (Web Mercator's too, for a layer in it).
     Flat(Flat),
+    /// A local engineering drawing's plane: unwrapped, unclamped Web Mercator metres (#1971).
+    Engineering,
     /// A layer's projected system, by its conversion, with the metres in one of its units.
     Data(rustgis_engine::data::raster::Transformer, f64),
 }
@@ -199,7 +211,11 @@ impl MapSystem {
     /// is computed on the Earth's figure and so gives no coordinates of its own body.
     pub fn of(map: &rustgis_engine::map::Map) -> Option<MapSystem> {
         (map.body().is_earth() && !map.projection.is_globe()).then(|| MapSystem {
-            plane: Plane::Flat(Flat::of(&map.projection)),
+            plane: if map.projection == rustgis_engine::map::Projection::Engineering {
+                Plane::Engineering
+            } else {
+                Plane::Flat(Flat::of(&map.projection))
+            },
             res: map.camera.res,
             name: system_name(&map.projection),
         })
@@ -224,8 +240,12 @@ impl MapSystem {
             return None;
         }
         let ground = map.ground_res();
+        // A local engineering drawing is laid on Web Mercator's plane, in its metres (#1971),
+        // without longitude wrapping or Mercator latitude clamping.
         let (plane, to_meter) = if crs == Crs::WebMercator {
             (Plane::Flat(Flat::Mercator), 1.0)
+        } else if crs == Crs::Engineering {
+            (Plane::Engineering, 1.0)
         } else {
             let t = layer_conversion(crs)?;
             if t.axis_directions() != [(1.0, 0.0), (0.0, 1.0)] {
@@ -244,9 +264,9 @@ impl MapSystem {
     }
 
     /// The system's name, as it can be given back to `map.projection`: its EPSG or ESRI code
-    /// (`EPSG:2056`), `Web Mercator`, else the map's projection code (`robinson +lon_0=150`,
-    /// `local:7.4386,46.9511`), which, unlike a preset's or a local view's display name, names
-    /// the system exactly.
+    /// (`EPSG:2056`), `Web Mercator`, `Engineering (local metres)`, else the map's projection code
+    /// (`robinson +lon_0=150`, `local:7.4386,46.9511`), which, unlike a preset's or a local view's
+    /// display name, names the system exactly.
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -255,19 +275,19 @@ impl MapSystem {
     /// a pixel or more, up to three) and the unit: `2600000 mE  1200000 mN`, `ftE` and `ftN` in
     /// international feet, `ftUSE` and `ftUSN` in US survey feet, and `E` and `N` alone in
     /// another unit. A place on a world copy past the antimeridian reads as the same place within
-    /// ±180°. `None` where the projection doesn't reach (outside the area the map draws it over,
-    /// for LV95 a 60° cap around Bern, well past Switzerland) or folds, as the map draws nothing
-    /// there.
+    /// ±180° (a local engineering drawing's plane doesn't wrap or clamp). `None` where the
+    /// projection doesn't reach (outside the area the map draws it over, for LV95 a 60° cap around
+    /// Bern, well past Switzerland) or folds, as the map draws nothing there.
     fn format(&self, c: Coord) -> Option<String> {
-        let c = Coord::new(crate::mapmenu::wrap_lon(c.x), c.y);
         let m = match &self.plane {
-            Plane::Flat(f) => f.forward_checked(c),
-            Plane::Data(t, _) => t.from_lonlat(c),
+            Plane::Engineering => Some(rustgis_engine::geom::lonlat_to_merc_unclamped(c)),
+            Plane::Flat(f) => f.forward_checked(Coord::new(crate::mapmenu::wrap_lon(c.x), c.y)),
+            Plane::Data(t, _) => t.from_lonlat(Coord::new(crate::mapmenu::wrap_lon(c.x), c.y)),
         }
         .filter(|m| m.is_finite())?;
         let decimals = if self.res.is_finite() && self.res > 0.0 { (-self.res.log10()).ceil().clamp(0.0, 3.0) as usize } else { 0 };
         let to_meter = match &self.plane {
-            Plane::Flat(Flat::Mercator) => 1.0,
+            Plane::Flat(Flat::Mercator) | Plane::Engineering => 1.0,
             Plane::Flat(Flat::Custom(p)) => p.to_meter(),
             Plane::Data(_, to_meter) => *to_meter,
         };
@@ -282,6 +302,42 @@ impl MapSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On a local engineering drawing's map (#1971) the pointer reads in the drawing's metres,
+    /// whatever format is chosen, named so it can be given back to `map.projection`, and without
+    /// wrapping eastings at ±180° or clamping northings at Web Mercator's latitude limit.
+    #[test]
+    fn an_engineering_map_reads_in_local_metres() {
+        use rustgis_engine::data::{Dataset, GeometryType, raster::Crs};
+        use rustgis_engine::map::{Map, Projection};
+        let mut map = Map::new("Section");
+        map.set_projection(Projection::Engineering);
+        for chosen in CoordReadout::ALL {
+            assert_eq!(on_map(chosen, &map), CoordReadout::Map, "{chosen:?}");
+        }
+        let system = MapSystem::of(&map).unwrap();
+        assert_eq!(system.name(), "Engineering (local metres)");
+        assert_eq!(Projection::from_code(system.name()), Ok(Projection::Engineering));
+        let at = rustgis_engine::geom::merc_to_lonlat(Coord::new(250.0, -40.0));
+        let text = CoordReadout::Map.format(at, true, Some(&system)).unwrap();
+        assert_eq!(text, "250 mE  -40 mN");
+
+        // Past Web Mercator's ±20,037,508 m world edge: engineering keeps its local metres,
+        // both via MapSystem::of and MapSystem::of_layer, while Web Mercator still wraps/clamps.
+        let far = rustgis_engine::geom::merc_to_lonlat(Coord::new(25_000_000.0, 25_000_000.0));
+        let far_text = CoordReadout::Map.format(far, true, Some(&system)).unwrap();
+        assert_eq!(far_text, "25000000 mE  25000000 mN");
+        let mut ds = Dataset::new("section", GeometryType::Point, Vec::new());
+        ds.crs = Some(Crs::Engineering);
+        let id = map.add_dataset(ds);
+        let layer_system = MapSystem::of_layer(&map, Some(id)).unwrap();
+        assert_eq!(CoordReadout::Layer.format(far, true, Some(&layer_system)).unwrap(), "25000000 mE  25000000 mN");
+
+        let merc_map = Map::new("World");
+        let merc_system = MapSystem::of(&merc_map).unwrap();
+        let merc_text = CoordReadout::Map.format(far, true, Some(&merc_system)).unwrap();
+        assert_eq!(merc_text, "-15075017 mE  20037508 mN");
+    }
 
     #[test]
     fn a_click_steps_through_every_format_and_back() {

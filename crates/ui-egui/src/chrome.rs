@@ -654,8 +654,9 @@ fn readouts(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     ui.spacing_mut().item_spacing.x = 6.0;
     ui.spacing_mut().button_padding.x = 3.0;
     sep(ui, t);
-    // Pointer coordinates.
-    let format = app.map.coord_format;
+    // Pointer coordinates: on a local engineering drawing's map, in its metres, as degrees, UTM
+    // and MGRS name no place there (#1971).
+    let format = crate::coordreadout::on_map(app.map.coord_format, app.session.map());
     let earth = app.session.map().body().is_earth();
     // Kept after the pointer leaves the map, so a click here still shows the position;
     // dimmed then, to tell it from a live one.
@@ -672,7 +673,11 @@ fn readouts(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     // Dimmed, not disabled: in its frame, disabled text would look like a button that is off.
     let color = if live { t.text } else { t.text_dim };
     let resp = ui.add(egui::Button::new(egui::RichText::new(text).monospace().size(11.5).color(color)).small());
-    if resp.on_hover_text(format.hover()).clicked() {
+    // A drawing's map reads in its metres whatever format is chosen: a click there would step
+    // through formats it doesn't show.
+    if app.session.map().projection == rustgis_engine::map::Projection::Engineering {
+        let _ = resp.on_hover_text(tl!("A local engineering drawing's map reads in its own metres"));
+    } else if resp.on_hover_text(format.hover()).clicked() {
         let _ = app.run("ui.coordinateFormat", Value::Null);
     }
     let projection = match &app.session.map().projection {

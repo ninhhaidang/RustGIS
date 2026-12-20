@@ -128,6 +128,20 @@ fn place(c: Coord) -> Coord {
     Coord::new(wrap_lon(c.x), c.y)
 }
 
+/// The place Center Map Here and Zoom In Here move to: the wrapped place on Earth maps, or the
+/// unwrapped click on a local engineering drawing's map when within `map.goToXY` and
+/// `Camera::clamp`'s ±180° / ±`MAX_LAT` (±20,037,508 m) range.
+fn nav_target(raw: Coord, wrapped: Coord, engineering: bool) -> Option<Coord> {
+    let max_lat = rustgis_engine::geom::MAX_LAT;
+    if !engineering {
+        Some(wrapped)
+    } else if (-180.0..=180.0).contains(&raw.x) && (-max_lat..=max_lat).contains(&raw.y) {
+        Some(raw)
+    } else {
+        None
+    }
+}
+
 /// Runs a menu action; a failure shows in the status bar (the menu closes either way).
 fn run(app: &mut RustGisApp, id: &str, params: serde_json::Value) {
     if let Err(e) = app.run(id, params) {
@@ -137,16 +151,17 @@ fn run(app: &mut RustGisApp, id: &str, params: serde_json::Value) {
 
 /// The menu for the place `c` that was right-clicked.
 pub fn show(app: &mut RustGisApp, ui: &mut Ui, c: Coord) {
+    let raw = c;
     let c = place(c);
     ui.set_min_width(240.0);
     crate::shapeconvert::menu(app, ui);
-    let format = app.map.coord_format;
+    let format = crate::coordreadout::on_map(app.map.coord_format, app.session.map());
     // A local engineering drawing has no place on the globe for web maps, directions or the quick
     // analysis that works on it (#1971).
     let engineering = app.session.map().projection == rustgis_engine::map::Projection::Engineering;
     let earth = app.session.map().body().is_earth();
     let system = format.system(app.session.map(), app.session.active_layer);
-    let (coords, fell_back) = coordinate_row(c, format, earth, system.as_ref());
+    let (coords, fell_back) = coordinate_row(if engineering { raw } else { c }, format, earth, system.as_ref());
     let hover = if fell_back && format == CoordReadout::Map {
         tl!("Copy coordinates to the clipboard. The map's coordinate system doesn't reach here, so latitude and longitude are copied")
             .to_string()
@@ -177,16 +192,22 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, c: Coord) {
     }
     ui.label(egui::RichText::new(tl!("Quick actions")).small().weak());
     if menu_row(ui, "copy", tl!("Copy As GeoJSON"), "", true).clicked() {
-        ui.ctx().copy_text(if engineering { engineering_point_geojson(c) } else { point_geojson(c) });
+        ui.ctx().copy_text(if engineering { engineering_point_geojson(raw) } else { point_geojson(c) });
         ui.close();
     }
-    if menu_row(ui, "goto_xy", tl!("Center Map Here"), "", true).clicked() {
-        run(app, "map.goToXY", json!({"lon": c.x, "lat": c.y}));
+    let target = nav_target(raw, c, engineering);
+    let beyond = tl!("This point is outside the coordinate range Center Map Here and Zoom In Here reach");
+    if menu_row(ui, "goto_xy", tl!("Center Map Here"), "", target.is_some()).on_disabled_hover_text(beyond).clicked()
+        && let Some(t) = target
+    {
+        run(app, "map.goToXY", json!({"lon": t.x, "lat": t.y}));
         ui.close();
     }
-    if menu_row(ui, "zoom_in", tl!("Zoom In Here"), "", true).clicked() {
+    if menu_row(ui, "zoom_in", tl!("Zoom In Here"), "", target.is_some()).on_disabled_hover_text(beyond).clicked()
+        && let Some(t) = target
+    {
         let scale = app.session.map().scale() / 2.0;
-        run(app, "map.goToXY", json!({"lon": c.x, "lat": c.y, "scale": scale}));
+        run(app, "map.goToXY", json!({"lon": t.x, "lat": t.y, "scale": scale}));
         ui.close();
     }
     if engineering {
@@ -298,6 +319,15 @@ mod tests {
         let before = app.session.notices.len();
         run(&mut app, "map.goToXY", json!({"lon": 500.0, "lat": 0.0}));
         assert!(app.session.notices.get(before..).is_some_and(|n| n.iter().any(|n| n.error)), "the error is shown");
+        // Engineering maps keep the raw click inside ±180°/±MAX_LAT and disable navigation past it.
+        let past_lon = Coord::new(190.0, 10.0);
+        assert_eq!(nav_target(past_lon, place(past_lon), false), Some(place(past_lon)));
+        assert_eq!(nav_target(past_lon, place(past_lon), true), None);
+        let past_lat = Coord::new(10.0, 87.0);
+        assert_eq!(nav_target(past_lat, place(past_lat), false), Some(place(past_lat)));
+        assert_eq!(nav_target(past_lat, place(past_lat), true), None);
+        let inside = Coord::new(10.0, -5.0);
+        assert_eq!(nav_target(inside, place(inside), true), Some(inside));
     }
 
     #[test]

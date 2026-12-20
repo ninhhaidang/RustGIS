@@ -405,7 +405,9 @@ The status bar shows the pointer's coordinates while it is over the map, and kee
 position (dimmed) when it leaves, so you can move to the status bar and click it. It reads `—`
 until the pointer has been over the map, and again after you switch to another map or open another
 project. Click the coordinates to step through six formats; the choice is remembered and also
-sets the right-click menu's first row. The same place in each:
+sets the right-click menu's first row. A local engineering drawing's map reads in its own metres
+whatever the format ([Local engineering drawings](coordinates.md#local-engineering-drawings)). The
+same place in each:
 
 | Format | Example | Notes |
 | --- | --- | --- |
