@@ -414,7 +414,8 @@ fn merged_categories_and_dashes_carry_over() {
     let values: Vec<&str> = classes.iter().map(|c| c.0.as_str()).collect();
     assert_eq!(values, ["a", "c", "d"], "both values of the merged category, not \"all others\"");
     let listed: Vec<String> = s.renderer.as_ref().unwrap().legend().into_iter().map(|e| e.label).collect();
-    assert_eq!(listed, ["a", "c or d", crate::symbology::OTHER_VALUES], "one legend row for the merged category");
+    // (The rest keeps the label the style gives it.)
+    assert_eq!(listed, ["a", "c or d", "other"], "one legend row for the merged category");
     assert_eq!((classes[1].1.stroke, classes[2].1.stroke), (Rgba::rgb(20, 0, 0), Rgba::rgb(20, 0, 0)));
     assert_eq!(other.stroke, Rgba::rgb(30, 0, 0));
     assert_eq!(class_labels.get("c").map(String::as_str), Some("c or d"));

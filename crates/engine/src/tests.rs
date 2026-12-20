@@ -2221,6 +2221,51 @@ fn unique_values_class_by_an_expression() {
     assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("single symbol")), "{:?}", s.notices_since(mark));
 }
 
+/// A layer's style exported as a QGIS style reads back onto a layer: its symbol as it was; what
+/// the style can't hold yet is said, with its loss code (#882 piece 14a).
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_style_exported_as_qgis_reads_back() {
+    struct Dir(std::path::PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let guard = Dir(std::env::temp_dir().join(format!("rustgis-qgis-export-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&guard.0);
+    std::fs::create_dir_all(&guard.0).unwrap();
+    let path = guard.0.join("cities.qml").to_string_lossy().to_string();
+    let mut s = world();
+    let id = s.map().layer_by_name("Cities").unwrap().id;
+    let symbol = |s: &Session| s.map().layer(id).unwrap().symbol(0);
+    // (The sample's cities are sized by population, which the style writes as one size, and says.)
+    let one = rustgis_map::Symbol { size: 9.5, ..rustgis_map::Symbol::default_for(rustgis_data::GeometryType::Point, 3) };
+    let l = s.map_mut().layer_mut(id).unwrap();
+    l.renderer = rustgis_map::Renderer::Single(one);
+    l.labels.enabled = true;
+    let before = symbol(&s);
+    let mark = s.notice_mark();
+    let r = s.run("style.exportQgis", &json!({"layer": "Cities", "path": path})).unwrap();
+    assert_eq!(r["path"], path.as_str());
+    assert_eq!(r["notes"][0]["loss"], "dropped.qgis-export", "{r}");
+    assert!(
+        s.notices_since(mark)
+            .iter()
+            .any(|n| n.text.starts_with("Cities: its labels") && n.loss() == Some(rustgis_data::loss::LossCode::DroppedQgisExport)),
+        "{:?}",
+        s.notices_since(mark)
+    );
+    assert!(std::fs::read_to_string(&path).unwrap().contains("<renderer-v2 type=\"singleSymbol\""));
+    // Another symbol, then the style read back: the one exported.
+    s.run("layer.color", &json!({"layer": "Cities", "color": "#102030"})).unwrap();
+    assert_ne!(symbol(&s), before);
+    s.run("style.importQgis", &json!({"layer": "Cities", "path": path})).unwrap();
+    let after = symbol(&s);
+    assert_eq!((after.fill, after.stroke, after.marker), (before.fill, before.stroke, before.marker));
+    assert!((after.size - before.size).abs() < 1e-4 && (after.stroke_width - before.stroke_width).abs() < 1e-4, "{after:?} {before:?}");
+}
+
 /// A QGIS style's raster image markers draw their PNG or JPEG file, read from the style's folder;
 /// one that isn't a PNG, JPEG or SVG, doesn't open or is past what a marker keeps is a circle, noted.
 #[test]

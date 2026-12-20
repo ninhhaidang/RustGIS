@@ -5725,6 +5725,13 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     if ui.button(tl!("Import QGIS Style…")).on_hover_text(tl!("Style this layer as a QGIS layer style file (.qml) does")).clicked() {
         let _ = app.run("ui.openItem", json!({"kind": "qgisStyle"}));
     }
+    if !l.graphics
+        && l.raster.is_none()
+        && l.geometry_type() != GeometryType::None
+        && ui.button(tl!("Export QGIS Style…")).on_hover_text(tl!("Save this layer's look as a QGIS layer style file (.qml)")).clicked()
+    {
+        let _ = app.run("ui.saveItem", json!({"kind": "qgisStyle"}));
+    }
 }
 
 /// The Symbology pane's Diagram section (#976): a pie or bar chart of several numeric fields

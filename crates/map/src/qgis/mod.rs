@@ -34,6 +34,9 @@ mod structure;
 mod symbol;
 #[cfg(test)]
 mod tests;
+mod write;
+#[cfg(test)]
+mod write_tests;
 
 use std::collections::HashMap;
 
@@ -55,6 +58,7 @@ pub use source::{
     local_image_source,
 };
 pub use structure::{MAX_BOOKMARKS, MAX_RELATIONS, ProjectBookmark, ProjectRelation, listed};
+pub use write::{Written, write_style, write_style_within};
 
 /// The most XML nodes a project or style is read with (a large project's file is some hundred
 /// thousand).

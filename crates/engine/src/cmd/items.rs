@@ -2234,6 +2234,7 @@ pub const ITEMS: &[(&str, &str, &str)] = &[
     ("webScene", "gltf", "Web scene"),
     ("linkChart", "html", "Web link chart"),
     ("toneCurve", "acv", "Photoshop curves"),
+    ("qgisStyle", "qml", "QGIS layer style"),
 ];
 
 /// An item as file bytes, with a suggested file name.
@@ -2304,6 +2305,11 @@ fn item_output_within(
             (name, durable_bytes_with(s, layer, |layer| crate::project::layer_file_within(layer, out))?)
         }
         "toneCurve" => super::raster::curve_file(s, p)?,
+        "qgisStyle" => {
+            let (name, bytes, notes) = super::qgis::style_file(s, p, out)?;
+            construction_notes.extend(notes);
+            (name, bytes)
+        }
         "styles" => {
             if s.project.styles.is_empty() {
                 return Err("the project has no styles; make one with New Style".into());

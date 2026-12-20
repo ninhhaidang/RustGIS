@@ -131,6 +131,7 @@ pub(crate) fn destination<'a>(id: &str, params: &'a Value, tool: Option<&rustgis
         "presentation.save",
         "notebook.save",
         "style.save",
+        "style.exportQgis",
         "ramp.save",
         "task.save",
         "bookmark.save",

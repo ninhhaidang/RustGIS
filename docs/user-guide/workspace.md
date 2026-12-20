@@ -728,6 +728,25 @@ RustGIS works out a map's scale with the OGC's 0.28 mm screen pixel, QGIS at 96 
 inch, so the same view is a larger scale in QGIS; scales from QGIS (reference scales, visibility
 ranges) are multiplied by 0.945 on the way in, so a layer shows at the same zoom in both.
 
+The other way, **Export QGIS Style…** in the Symbology pane (`style.exportQgis={"layer": "Roads",
+"path": "…/roads.qml"}`) writes a feature layer's look as a QGIS layer style, which Import QGIS
+Style (and QGIS) reads back: its Single Symbol, Unique Values or Graduated Colors renderer with
+each class's symbol and label, its markers (shapes and font characters) and points' stacked marks,
+its lines' stacked strokes with their dashes, offsets, caps and joins, its polygons' fills
+(colours, hatch lines and dots) and outline, its symbol levels, opacity, blending and visibility
+range. Graduated Colors' first and last classes are written open, as RustGIS draws a value below
+the first bound or above the last in those classes. Sizes are written in millimetres, which QGIS
+takes at 96 pixels to the inch as RustGIS's points are, and scales divided by 0.945. What the style
+can't hold yet (labels, drop shadows and glows, heat maps, clusters and displacement, extrusion,
+merged features and inverted polygons, diagrams, sizes, colours and angles by field or expression,
+masks, definition queries and time windows, points' hash marks, lines of markers and arrows) or
+QGIS has no setting for (bins, display filters, draw priority) is said with
+[`dropped.qgis-export`](loss-codes.md#dropped.qgis-export); proportional symbols, written as one
+symbol, classes by an expression, written as RustGIS has it, image markers, written as circles, and
+gradient and shapeburst fills, written as their first colour, with
+[`approximated.qgis-export`](loss-codes.md#approximated.qgis-export). A raster's or a graphics
+layer's style isn't written.
+
 ## Layers pane terminology
 
 - **Active layer**: the one layer that commands needing a layer act on, including the

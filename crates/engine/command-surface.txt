@@ -600,6 +600,7 @@ stac.download items asset? folder list? connection? anonymous?
 stac.search url? collections? bbox? intersects? layer? buffer? unit? datetime? limit? maxCloud? sortby? phase? properties? footprints? connection? anonymous?
 style.add path? text? data?
 style.apply layer? name
+style.exportQgis layer? path
 style.import path? text? data?
 style.importQgis layer? path? text? data?
 style.new layer? name?

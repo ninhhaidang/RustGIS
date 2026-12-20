@@ -1111,6 +1111,8 @@ fn categorized(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym
     let mut classes: Vec<(String, Symbol)> = Vec::new();
     let (mut class_labels, mut class_strokes) = (BTreeMap::new(), BTreeMap::new());
     let mut other = symbol::hidden();
+    // The rest's own legend label, where it has one other than QGIS's.
+    let mut other_label = None;
     let mut other_strokes = Vec::new();
     let (mut class_fills, mut other_fills) = (BTreeMap::new(), Vec::new());
     let mut other_outline = None;
@@ -1156,6 +1158,7 @@ fn categorized(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym
                 style.other_values = true;
                 other_off = switched;
                 other = c.symbol;
+                other_label = cat.attribute("label").filter(|l| !l.is_empty() && *l != crate::symbology::OTHER_VALUES).map(str::to_string);
                 other_strokes = if c.stacked() { c.strokes.clone() } else { Vec::new() };
                 other_fills.clone_from(&c.fills);
                 other_outline = c.outline_level;
@@ -1187,13 +1190,13 @@ fn categorized(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym
     style.outlines.extend(other_outline.filter(|_| style.other_values && !other_off));
     style.line_strokes = Some(Vec::new());
     style.fill_layers = Some(Vec::new());
-    style.renderer = Some(Renderer::Unique {
+    let unique = Renderer::Unique {
         field,
         classes,
         other,
         ramp: Ramp::default(),
         class_labels,
-        other_label: None,
+        other_label,
         class_strokes,
         other_strokes,
         class_fills,
@@ -1202,7 +1205,8 @@ fn categorized(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym
         keep_order: false,
         off,
         other_off,
-    });
+    };
+    style.renderer = Some(unique);
     // Its boolean categories, matched to the layer's field or the expression's value where the
     // layer is added (each value once).
     let mut seen = std::collections::BTreeSet::new();
