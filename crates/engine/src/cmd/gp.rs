@@ -2222,9 +2222,9 @@ pub(crate) fn tiled_inputs(
         // A raster held whole is staged by its path too while its file is there (`geolibre`):
         // checked under the open guard the layer kept (#4005).
         // As `geolibre::stage` does: by its path while that is there, unless it is part of
-        // its file (a subdataset), given as its pixels.
+        // its file (a subdataset) or a GrADS grid whose UNDEF cells it keeps, given as its pixels.
         if tiled == Tiled::ByPath
-            && let Some(rl) = l.raster.as_ref().filter(|rl| !rl.tiled && !rl.in_place && rl.subdataset.is_none())
+            && let Some(rl) = l.raster.as_ref().filter(|rl| !rl.tiled && !rl.in_place && rl.subdataset.is_none() && !rl.undef_kept)
             && let Some(path) = rl.path.as_deref().map(std::path::Path::new).filter(|p| p.exists())
         {
             rl.open_guard.check(path).map_err(|e| format!("{}: {e}", l.name))?;
@@ -4074,8 +4074,10 @@ impl Inputs for MapInputs<'_> {
         let rl = l.raster.as_ref()?;
         let read = self.rasters.get(&l.name.to_ascii_lowercase()).map(std::sync::Arc::as_ref);
         // A layer that is part of its file (its subdataset: a PDF's layer or page, a NetCDF
-        // variable) is given as its pixels: a tool given the file reads it whole (#3442).
-        let whole = rl.subdataset.is_none();
+        // variable) is given as its pixels: a tool given the file reads it whole (#3442). So is a
+        // GrADS grid whose UNDEF cells are kept as values: a tool given the .ctl reads them as no
+        // data (#3888).
+        let whole = rl.subdataset.is_none() && !rl.undef_kept;
         // A suite tool stages a file read in place by its path: a preview without its overview
         // gives its header's grid for what the tool checks of it (its coordinates), not pixels.
         let staged = || rl.drawing_grid().map(std::sync::Arc::as_ref).filter(|_| self.by_path && rl.tiled && whole && rl.path.is_some());
@@ -10341,8 +10343,17 @@ mod raster_input_tests {
         let mut variable = rustgis_map::raster::RasterLayer::from_path(raster(), "/data/clima.nc");
         variable.subdataset = Some("temperature".into());
         s.map_mut().add_layer(rustgis_map::Layer::new_raster(20, "temperature", variable));
+        // A GrADS grid whose UNDEF cells are kept as values alike: a tool given the .ctl would
+        // read them as no data (#3888); one that reads them as no data is given as the file.
+        for (id, kept) in [(30, true), (31, false)] {
+            let mut grads = rustgis_map::raster::RasterLayer::from_path(raster(), "/data/S1.ctl");
+            grads.undef_kept = kept;
+            s.map_mut().add_layer(rustgis_map::Layer::new_raster(id, format!("grads {id}"), grads));
+        }
         let inputs = map_inputs(&s, None, &json!({}), Tiled::File).unwrap();
         assert!(inputs.raster("temperature").unwrap().path.is_none(), "a NetCDF variable");
+        assert!(inputs.raster("grads 30").unwrap().path.is_none(), "UNDEF kept");
+        assert_eq!(inputs.raster("grads 31").unwrap().path, Some("/data/S1.ctl"), "UNDEF as no data");
         for (id, whole) in layers {
             let file = inputs.raster(&format!("file {id}")).unwrap();
             let upload = inputs.raster(&format!("upload {id}")).unwrap();

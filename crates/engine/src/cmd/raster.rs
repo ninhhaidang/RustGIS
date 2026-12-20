@@ -1091,7 +1091,9 @@ pub(crate) fn loss_lines(losses: Vec<(String, rustgis_data::loss::Note)>) -> Vec
 /// don't apply to it).
 /// Sessions that wait for in-place reads return the completed size. An interactive session can
 /// return `pending: true` and null sizes while the layer's overview is still being read.
-/// `crs` is the coordinate system an ASCII grid is read with ([`ascii_crs`]).
+/// `crs` is the coordinate system an ASCII grid is read with ([`ascii_crs`]). A GrADS descriptor's
+/// cells equal to its `UNDEF` are no data unless `undef` is false ([`grads_undef`]): the layer
+/// keeps that choice, so the project reads them so again.
 pub fn add_path(
     s: &mut Session,
     path: &str,
@@ -1101,16 +1103,18 @@ pub fn add_path(
     ignored: Option<String>,
     scaled: bool,
     crs: Option<&str>,
+    undef: bool,
 ) -> CmdResult {
     let preview = !s.in_place_wait;
     let read = match super::reads::take::<RasterRead>(s, &read_key(path, page, scan, scaled, preview, crs)) {
         Some(r) => r,
         None => read_raster(path, page, scan, scaled, preview, crs),
     };
-    add_path_read(s, path, name, (page, scan, crs), ignored, read, scaled)
+    add_path_read(s, path, name, (page, scan, crs), ignored, read, scaled, undef)
 }
 
-/// Adds the prepared pixels with the same page, scan and CRS choices they were read with.
+/// Adds the prepared pixels with the same page, scan and CRS choices they were read with, and a
+/// GrADS descriptor's `UNDEF` cells kept as values when `undef` is false (the read is the same).
 fn add_path_read(
     s: &mut Session,
     path: &str,
@@ -1119,8 +1123,11 @@ fn add_path_read(
     ignored: Option<String>,
     read: RasterRead,
     scaled: bool,
+    undef: bool,
 ) -> CmdResult {
     let ReadRaster { raster: mut r, admission } = read?;
+    // Kept with the layer only when a no-data value was taken: a NaN UNDEF has none to take.
+    let undef_kept = !undef && raster::grads::is_descriptor_name(path) && raster::grads::keep_undef(&mut r);
     let keep_crs = keeps_crs(path, scan, &r);
     #[cfg(not(target_arch = "wasm32"))]
     let preview = matches!(&admission, RasterAdmission::Preview(_));
@@ -1198,6 +1205,7 @@ fn add_path_read(
     // A PDF's page, kept so the project opens the same page again.
     rl.subdataset = page.map(str::to_string);
     rl.crs = crs.filter(|_| keep_crs).map(str::to_string);
+    rl.undef_kept = undef_kept;
     add_file_raster(s, &name, rl, None, reason)
 }
 
@@ -1302,7 +1310,7 @@ pub(crate) fn add_pdf(s: &mut Session, path: &str, name: Option<&str>, page: Opt
         picture.raster.lost.extend(lost);
         picture
     });
-    add_path_read(s, path, name, (page, false, None), ignored, picture, false)
+    add_path_read(s, path, name, (page, false, None), ignored, picture, false, true)
 }
 
 /// Where a PDF's layers are read again from: its file, or its contents (an upload or a download)
@@ -1444,7 +1452,7 @@ pub enum DownloadRead {
 /// file name identifies its format, while the layer title and zoom are applied when it lands.
 #[cfg(not(target_arch = "wasm32"))]
 const DOWNLOAD_READ_OPTIONS: &[&str] =
-    &["as", "layer", "pdfLayers", "fields", "columns", "stream", "crs", "service", "coverage", "geolibreProject", "geolibreLayer"];
+    &["as", "layer", "pdfLayers", "fields", "columns", "stream", "crs", "undef", "service", "coverage", "geolibreProject", "geolibreLayer"];
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct PreparedDownload {
@@ -1499,26 +1507,61 @@ pub fn read_download_shared_page(
     place: bool,
     layers: bool,
     crs: Option<&str>,
+    undef: bool,
 ) -> Result<DownloadRead, String> {
     if layers {
         return read_shared_pdf(name, bytes, page);
     }
-    // A GrADS descriptor and its data file, fetched by address and held as one.
+    // A GrADS descriptor and its data file, fetched by address and held as one, its `UNDEF` cells
+    // no data unless `undef` is false ([`grads_undef`]).
     if raster::grads::is_descriptor_name(name) {
-        return read_grads_pack(name, &bytes).and_then(|r| written_grads(name, r)).map(|(r, tiff)| DownloadRead::Written(r, tiff));
+        return read_grads_pack(name, &bytes, undef).and_then(|r| written_grads(name, r)).map(|(r, tiff)| DownloadRead::Written(r, tiff));
     }
     raster::read_shared_page_with_crs(name, bytes, page, place, crs).map(DownloadRead::Page).map_err(|e| e.with_context(name))
 }
 
 /// A GrADS descriptor named `name` and the data file fetched beside it ([`raster::grads::pack`]),
-/// read as they are by path: the first variable's first level at the first time.
-pub(crate) fn read_grads_pack(name: &str, pack: &[u8]) -> Result<Raster, String> {
+/// read as they are by path: the first variable's first level at the first time, its cells equal to
+/// `UNDEF` no data unless `undef` is false ([`grads_undef`]).
+pub(crate) fn read_grads_pack(name: &str, pack: &[u8], undef: bool) -> Result<Raster, String> {
     let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("grads");
-    raster::grads::read_pack(pack, stem, raster::max_samples()).map_err(|e| format!("{name}: {e}"))
+    let mut r = raster::grads::read_pack(pack, stem, raster::max_samples()).map_err(|e| format!("{name}: {e}"))?;
+    if !undef {
+        // The GeoTIFF written of it says no no-data value either way.
+        let _ = raster::grads::keep_undef(&mut r);
+    }
+    Ok(r)
 }
 
 /// Why `"scaled"` does nothing for a GrADS descriptor fetched by address.
 pub(crate) const GRADS_SCALED_IGNORED: &str = "scaled was ignored: a GrADS grid's values are read as stored";
+
+/// What `"undef"` takes, said when it is given anything else.
+pub(crate) const GRADS_UNDEF_TAKES: &str = "\"undef\" must be true or false";
+
+/// Why `"undef"` does nothing for a file or address that isn't a GrADS descriptor's.
+pub(crate) const GRADS_UNDEF_IGNORED: &str = "the \"undef\" given is ignored: only a GrADS descriptor (.ctl) has an UNDEF value";
+
+/// Whether a GrADS descriptor's cells equal to its `UNDEF` are no data (`"undef"`, #3888): true
+/// when it is left out or `null`, as before; `false` keeps them as values
+/// ([`raster::grads::keep_undef`]). It is read as other true/false parameters are
+/// ([`super::bool_value`]); anything else is refused ([`GRADS_UNDEF_TAKES`]).
+pub fn grads_undef(p: &Value) -> Result<bool, String> {
+    match p.get("undef").filter(|v| !v.is_null()) {
+        None => Ok(true),
+        Some(v) => super::bool_value(v).ok_or_else(|| GRADS_UNDEF_TAKES.to_string()),
+    }
+}
+
+/// [`grads_undef`] for a command whose file or address is a GrADS descriptor's when `grads`: one
+/// that isn't says the `"undef"` given is ignored ([`GRADS_UNDEF_IGNORED`]).
+pub(crate) fn grads_undef_for(s: &mut Session, p: &Value, grads: bool) -> Result<bool, String> {
+    let undef = grads_undef(p)?;
+    if !grads && p.get("undef").is_some_and(|v| !v.is_null()) {
+        s.notify(GRADS_UNDEF_IGNORED, false);
+    }
+    Ok(undef)
+}
 
 /// A GrADS grid `r` of the descriptor `name` with the GeoTIFF the project keeps of it (the cells
 /// are all it keeps). Off the frame where the app reads the download there, so the frame doesn't
@@ -1549,7 +1592,7 @@ fn add_grads_pack(
         }
         // The pack is let go once the grid is read, before the GeoTIFF is written.
         _ => {
-            let r = read_grads_pack(name, &pack)?;
+            let r = read_grads_pack(name, &pack, grads_undef(p)?)?;
             drop(pack);
             written_grads(name, r)?
         }
@@ -5308,9 +5351,9 @@ mod tests {
             let next = read_raster_as(name, None, false, true, None).unwrap();
             assert_eq!(next.raster.bands[0].name, "Revised elevation");
             assert!(kept.version().check().is_err());
-            assert!(add_path_read(&mut session, name, None, (None, false, None), None, Ok(pending), true).is_err());
+            assert!(add_path_read(&mut session, name, None, (None, false, None), None, Ok(pending), true, true).is_err());
             assert_eq!(session.map().layers.len(), 2, "a stale read-ahead result must not add a layer");
-            add_path_read(&mut session, name, None, (None, false, None), None, Ok(next), true).unwrap();
+            add_path_read(&mut session, name, None, (None, false, None), None, Ok(next), true, true).unwrap();
             assert_eq!(session.map().layers.len(), 3);
             let reopened = session.map_mut().layer_mut(first).unwrap().raster.as_mut().unwrap();
             reopened.reload().unwrap();
@@ -5376,7 +5419,7 @@ mod tests {
             let mark = session.notice_mark();
             let has_reason = reason.is_some();
             let read = ReadRaster { raster: raster.clone(), admission: RasterAdmission::Held(reason) };
-            let result = add_path_read(&mut session, "height.tif", None, (None, false, None), None, Ok(read), false).unwrap();
+            let result = add_path_read(&mut session, "height.tif", None, (None, false, None), None, Ok(read), false, true).unwrap();
             let notices = session.notices_since(mark);
             assert_eq!(notices.len(), 1, "{notices:?}");
             let notice = &notices[0];
@@ -5414,7 +5457,7 @@ mod tests {
             let mut session = Session::new(crate::Project::default());
             let mark = session.notice_mark();
             let read = ReadRaster { raster, admission: RasterAdmission::Held(None) };
-            add_path_read(&mut session, "aeti.tif", None, (None, false, None), None, Ok(read), false).unwrap();
+            add_path_read(&mut session, "aeti.tif", None, (None, false, None), None, Ok(read), false, true).unwrap();
             let rounded: Vec<_> = session.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::ChangedRounded)).collect();
             assert_eq!(rounded.len(), usize::from(marked), "{rounded:?}");
             assert!(rounded.iter().all(|n| n.text.contains("some values of band(s) 1 rounded")), "{rounded:?}");

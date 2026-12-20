@@ -261,6 +261,13 @@ Projects, map files and layer files with the rows of a box of a GRIB record (`la
 range and box beside the box's cells, and an older reader refuses it instead of saving it again
 without them.
 
+Projects, map files and layer files with a GrADS descriptor added by path with `"undef": false`
+(#3888) require `grads-undef-kept`: the layer keeps the descriptor's `UNDEF` cells as values, and an
+older reader refuses it instead of reading them as no data and saving it again without the choice.
+By address the grid is kept as a GeoTIFF with no no-data value, which needs nothing. A saved
+`layer.addData`, `layer.addUrl` or `layer.addDownload` command with `"undef"` needs nothing either:
+an older RustGIS says it ignores the key when it runs.
+
 Projects, map files, layer files and saved styles with a label class curved along a guide line
 layer (`labels.placement` with a `guide`) require `label-guide`, so an older reader refuses them
 instead of placing those labels as without it and saving them again without the guide. So does a

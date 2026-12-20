@@ -3736,6 +3736,12 @@ fn sizes_lines(layer: &Layer) -> bool {
     layer.size_by.is_some() && rustgis_map::symbol_by::SizeBy::applies_to(layer) && rustgis_map::symbol_by::SizeBy::sets_widths(layer)
 }
 
+/// A GrADS descriptor's layer whose cells equal to `UNDEF` are kept as values (#3888): an older
+/// reader would read them as no data and save the layer again without the choice.
+fn grads_undef_kept(layer: &Layer) -> bool {
+    layer.raster.as_ref().is_some_and(|r| r.undef_kept)
+}
+
 /// A GeoTIFF layer given its system (#4500), which an older reader would ignore.
 fn geotiff_crs(layer: &Layer) -> bool {
     layer.raster.as_ref().is_some_and(|r| {
@@ -3851,6 +3857,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (has_parquet_columns(layer), super::PARQUET_COLUMNS),
         (ascii_grid_crs(layer), "ascii-grid-crs"),
         (geotiff_crs(layer), "geotiff-crs"),
+        (grads_undef_kept(layer), "grads-undef-kept"),
     ]
     .into_iter()
     .filter_map(|(used, name)| used.then_some(name))
@@ -3918,6 +3925,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut texture = false;
     let mut raster_class_style = false;
     let mut keyframe_turn = false;
+    let mut undef_kept = false;
     let mut empty_group_order = false;
     for map in maps {
         // A keyframe keeping a bearing or pitch (#4497), 0 included: an older reader would play
@@ -3951,6 +3959,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         tile_mask |= map.tiles.iter().any(|t| t.mask.is_some());
         ascii_crs |= map.layers.iter().any(ascii_grid_crs);
         tiff_crs |= map.layers.iter().any(geotiff_crs);
+        undef_kept |= map.layers.iter().any(grads_undef_kept);
         // An older reader doesn't know the MGRS graticule (#1042 piece 8): it refuses the
         // project by name rather than failing to read the type.
         mgrs |= map.graticule_type == rustgis_map::graticule::GraticuleType::Mgrs;
@@ -4097,6 +4106,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (shared, "raster-shared-files"),
         (ascii_crs, "ascii-grid-crs"),
         (tiff_crs, "geotiff-crs"),
+        (undef_kept, "grads-undef-kept"),
         (keyframe_turn, super::KEYFRAME_TURN),
         (empty_group_order, super::EMPTY_GROUP_ORDER),
     ]

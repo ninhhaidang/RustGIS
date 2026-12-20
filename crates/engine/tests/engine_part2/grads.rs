@@ -52,3 +52,112 @@ fn a_grads_descriptor_alone_is_refused_as_an_upload() {
         .to_string();
     assert!(e.contains(rustgis_data::raster::grads::NEEDS_ITS_DATA), "{e}");
 }
+
+/// A folder holding the Hidroestimador's descriptor (`S11166352.ctl`), its data file, 7 of whose
+/// 12 cells are UNDEF (0), and an ASCII grid, for the `"undef"` tests (#3888).
+fn rain_folder(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("rustgis-grads-undef-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("S11166352.ctl"), RAIN).unwrap();
+    let cells: [u16; 12] = [0, 603, 0, 1, 2, 0, 0, 9, 0, 0, 7, 0];
+    std::fs::write(dir.join("rain.bin"), cells.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+    std::fs::write(dir.join("grid.asc"), "ncols 2\nnrows 1\nxllcorner 0\nyllcorner 0\ncellsize 1\nNODATA_value -9999\n0 -9999\n").unwrap();
+    dir
+}
+
+/// How many notices end with `text`.
+fn ending(s: &Session, text: &str) -> usize {
+    s.notices.iter().filter(|n| n.text.ends_with(text)).count()
+}
+
+/// `"undef": false` keeps the cells equal to UNDEF as values: the grid has no no-data value, the
+/// count says they are kept, and the layer keeps the choice, so the project reopens them so and
+/// needs a reader that knows it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn undef_false_keeps_a_descriptors_undef_cells_as_values_and_reopens_so() {
+    let dir = rain_folder("kept");
+    let mut s = crate::common::new_session(Project::default());
+    let result = s.run("layer.addData", &json!({"path": dir.join("S11166352.ctl"), "undef": false})).unwrap();
+    let layer = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap();
+    let r = layer.data.as_ref().unwrap();
+    assert_eq!((r.nodata, r.value(0, 0, 0), r.value(0, 1, 0)), (None, Some(0.0), Some(603.0)));
+    let st = &r.bands[0].stats;
+    assert_eq!((st.count, st.min, st.max, st.no_value), (12, 0.0, 603.0, 0), "the kept cells are counted");
+    assert!(layer.undef_kept);
+    assert_eq!(ending(&s, "7 of its 12 cells are UNDEF (0), kept as values"), 1, "{:?}", s.notices);
+    assert_eq!(ending(&s, "read as no data"), 0, "{:?}", s.notices);
+    assert!(!s.notices.iter().any(|n| n.text.contains("'undef'")), "{:?}", s.notices);
+
+    let saved = serde_json::to_value(&s.project).unwrap();
+    assert!(saved["requires"].as_array().unwrap().contains(&json!("grads-undef-kept")), "{saved}");
+    let mut t = crate::common::new_session(Project::default());
+    t.run("project.openText", &json!({"text": saved.to_string()})).unwrap();
+    let again = t.map().layer_by_name("S11166352").and_then(|l| l.raster.as_ref()).unwrap();
+    let r = again.data.as_ref().unwrap();
+    assert_eq!((again.undef_kept, r.nodata, r.value(0, 0, 0)), (true, None, Some(0.0)));
+    let st = &r.bands[0].stats;
+    assert_eq!((st.count, st.min, st.no_value), (12, 0.0, 0), "counted again as reopened");
+    assert!(r.lost.texts().any(|t| t == "7 of its 12 cells are UNDEF (0), kept as values"), "{:?}", r.lost.texts().collect::<Vec<_>>());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `"undef"` left out, `true` or `null` reads the cells equal to UNDEF as no data, as before, and
+/// saves nothing more.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn undef_true_null_or_left_out_reads_undef_cells_as_no_data() {
+    let dir = rain_folder("default");
+    let ctl = dir.join("S11166352.ctl");
+    for p in [json!({"path": ctl}), json!({"path": ctl, "undef": true}), json!({"path": ctl, "undef": null})] {
+        let mut s = crate::common::new_session(Project::default());
+        let result = s.run("layer.addData", &p).unwrap();
+        let layer = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap();
+        let r = layer.data.as_ref().unwrap();
+        assert_eq!((layer.undef_kept, r.nodata, r.value(0, 0, 0)), (false, Some(0.0), None), "{p}");
+        let st = &r.bands[0].stats;
+        assert_eq!((st.count, st.min, st.max, st.no_value), (5, 1.0, 603.0, 7), "{p}");
+        assert_eq!(ending(&s, "7 of its 12 cells are UNDEF (0), read as no data"), 1, "{p}: {:?}", s.notices);
+        assert_eq!(ending(&s, "kept as values"), 0, "{p}: {:?}", s.notices);
+        assert!(!s.notices.iter().any(|n| n.text.contains("undef")), "{p}: {:?}", s.notices);
+        let saved = serde_json::to_value(&s.project).unwrap();
+        assert!(!saved["requires"].as_array().is_some_and(|r| r.contains(&json!("grads-undef-kept"))), "{saved}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `"undef"` of another type is refused, naming what it takes, and nothing is added; given for a
+/// file that isn't a GrADS descriptor, it is said to be ignored, once.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn undef_of_another_type_is_refused_and_said_ignored_for_other_files() {
+    let dir = rain_folder("refused");
+    let ctl = dir.join("S11166352.ctl");
+    for v in [json!("maybe"), json!(2), json!([false]), json!({})] {
+        let mut s = crate::common::new_session(Project::default());
+        let layers = s.map().layers.len();
+        let e = s.run("layer.addData", &json!({"path": ctl, "undef": v})).unwrap_err().to_string();
+        assert_eq!(e, "\"undef\" must be true or false", "{v}");
+        assert_eq!(s.map().layers.len(), layers, "{v}");
+    }
+    // A NaN UNDEF gives no no-data value to take: the layer keeps no choice and requires nothing.
+    std::fs::write(
+        dir.join("nan.ctl"),
+        "DSET ^nan.bin\nUNDEF NaN\nXDEF 1 LINEAR 0 1\nYDEF 1 LINEAR 0 1\nZDEF 1 LINEAR 1 1\nTDEF 1 LINEAR 00Z01JAN2000 1hr\nVARS 1\nv 0 99 v\nENDVARS\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("nan.bin"), f32::NAN.to_le_bytes()).unwrap();
+    let mut s = crate::common::new_session(Project::default());
+    let result = s.run("layer.addData", &json!({"path": dir.join("nan.ctl"), "undef": false})).unwrap();
+    assert!(!s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().undef_kept);
+    let saved = serde_json::to_value(&s.project).unwrap();
+    assert!(!saved["requires"].as_array().is_some_and(|r| r.contains(&json!("grads-undef-kept"))), "{saved}");
+    let mut s = crate::common::new_session(Project::default());
+    let result = s.run("layer.addData", &json!({"path": dir.join("grid.asc"), "undef": false})).unwrap();
+    let r = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    assert_eq!(r.nodata, Some(-9999.0));
+    let ignored = "the \"undef\" given is ignored: only a GrADS descriptor (.ctl) has an UNDEF value";
+    assert_eq!(s.notices.iter().filter(|n| n.text == ignored).count(), 1, "{:?}", s.notices);
+    std::fs::remove_dir_all(dir).unwrap();
+}

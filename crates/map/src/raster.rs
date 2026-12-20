@@ -89,6 +89,10 @@ pub struct RasterLayer {
     /// saved with the box's cells the layer holds, so a project reopened says which window it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rows: Option<RowsOf>,
+    /// For a GrADS descriptor read from its path: its cells equal to `UNDEF` are kept as values,
+    /// with no no-data value (`"undef": false`, #3888), so a read of it again keeps them too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undef_kept: bool,
     pub style: RasterStyle,
     /// The pixels; `None` when the source couldn't be read.
     #[serde(skip)]
@@ -714,6 +718,8 @@ impl RasterLayer {
             placement: self.placement,
             scan_exif: self.placement.and(self.scan_exif),
             rows: None,
+            // Kept for a GrADS descriptor only: another file has no UNDEF.
+            undef_kept: self.undef_kept && rustgis_data::raster::grads::is_descriptor_name(path),
             style,
             data: Some(Arc::new(r)),
             error: None,
@@ -788,6 +794,7 @@ impl RasterLayer {
             placement: None,
             scan_exif: None,
             rows: None,
+            undef_kept: false,
             style,
             data: Some(Arc::new(raster)),
             error: None,
@@ -864,6 +871,7 @@ impl RasterLayer {
             placement: None,
             scan_exif: None,
             rows: None,
+            undef_kept: false,
             style,
             data: Some(Arc::new(raster)),
             error: None,
@@ -945,6 +953,7 @@ impl RasterLayer {
             placement: None,
             scan_exif: None,
             rows: None,
+            undef_kept: false,
             style: RasterStyle::placeholder(),
             data: None,
             error: None,
@@ -1277,7 +1286,8 @@ impl RasterLayer {
             && self.embedded.is_none()
             && let Some(path) = self.path.clone()
         {
-            let (subdataset, crs, placement) = (self.subdataset.clone(), self.crs.clone(), self.scan_placement());
+            let (subdataset, crs, placement, undef_kept) =
+                (self.subdataset.clone(), self.crs.clone(), self.scan_placement(), self.undef_kept);
             // Read with them, which says they are ignored; forgotten once the read lands
             // ([`RasterLayer::land`]), so one that fails keeps them, as a waited read does.
             let scaled = self.scaled;
@@ -1285,7 +1295,7 @@ impl RasterLayer {
             // captured: the reader's thread isn't, so it keeps its own and the landing hands them on.
             let inputs = rustgis_data::provenance::active().then(ReadInputs::new);
             let sink = inputs.as_ref().map(|r| r.files.clone());
-            self.start_overview(|done| read_whole_off_frame(path, subdataset, crs, placement, scaled, sink, done), None);
+            self.start_overview(|done| read_whole_off_frame(path, subdataset, crs, placement, undef_kept, scaled, sink, done), None);
             self.read_inputs = inputs;
             return Ok(());
         }
@@ -1644,6 +1654,8 @@ impl RasterLayer {
             scan_exif: _, // Applied to the pixels in data.
             // Where its cells came from, not how they draw.
             rows: _,
+            // How its pixels were read, which `data` holds.
+            undef_kept: _,
             style,
             data,
             // What it says, not what it draws.
@@ -2363,7 +2375,7 @@ impl RasterLayer {
     ///   placed it gone) still opens, and says so, rather than being drawn at its stand-in near
     ///   0°, 0° without a word. (A source repaired to another file says nothing of the first.)
     fn read_placed(&self, path: &str, subdataset: Option<&str>, reopening: bool) -> rustgis_data::Result<Raster> {
-        read_placed(path, subdataset, self.crs.as_deref(), self.scan_placement(), reopening)
+        read_placed(path, subdataset, self.crs.as_deref(), self.scan_placement(), reopening, self.undef_kept)
     }
 
     /// Drops the subdataset and coordinate system of an SRTM tile or DTED file read from its path
@@ -2374,6 +2386,10 @@ impl RasterLayer {
         if self.embedded.is_none() && self.path.as_deref().is_some_and(rustgis_data::raster::is_elevation_name) {
             self.subdataset = None;
             self.crs = None;
+        }
+        // Only a GrADS descriptor has an UNDEF to keep.
+        if self.undef_kept && !self.path.as_deref().is_some_and(rustgis_data::raster::grads::is_descriptor_name) {
+            self.undef_kept = false;
         }
         self.forget_set_aside_crs(read);
     }
@@ -2413,20 +2429,29 @@ impl RasterLayer {
 }
 
 /// [`RasterLayer::read_placed`] of a layer whose coordinate system is `crs` and placement
-/// `placement`, which needs no layer: for a read on a thread of its own too.
+/// `placement`, which needs no layer: for a read on a thread of its own too. A GrADS descriptor's
+/// cells equal to `UNDEF` are kept as values when `undef_kept` ([`RasterLayer::undef_kept`]).
 fn read_placed(
     path: &str,
     subdataset: Option<&str>,
     crs: Option<&str>,
     placement: Option<ScanPlacement>,
     reopening: bool,
+    undef_kept: bool,
 ) -> rustgis_data::Result<Raster> {
-    use rustgis_data::raster::{read_path_unplaced, read_path_with};
+    use rustgis_data::raster::{grads, read_path_unplaced, read_path_with};
     let p = std::path::Path::new(path);
+    let keep = |mut r: Raster| {
+        if undef_kept && grads::is_descriptor_name(path) {
+            // One whose UNDEF is no longer finite has none to take: read as it says.
+            let _ = grads::keep_undef(&mut r);
+        }
+        r
+    };
     if placement.is_some() {
-        return placed(read_path_unplaced(p, subdataset, crs)?, placement);
+        return placed(keep(read_path_unplaced(p, subdataset, crs)?), placement);
     }
-    let mut r = read_path_with(p, subdataset, crs)?;
+    let mut r = keep(read_path_with(p, subdataset, crs)?);
     if reopening && !r.georeferenced {
         r.lost.push("it has no coordinates now, though it had them when added: it is drawn at a stand-in place");
     }
@@ -2445,6 +2470,7 @@ fn read_whole_off_frame(
     subdataset: Option<String>,
     crs: Option<String>,
     placement: Option<ScanPlacement>,
+    undef_kept: bool,
     scaled: bool,
     inputs: Option<Arc<Mutex<Vec<rustgis_data::provenance::Fingerprint>>>>,
     done: OverviewRead,
@@ -2461,7 +2487,20 @@ fn read_whole_off_frame(
         let mut reads = WholeReads::lock();
         reads.given += 1;
         let id = reads.given;
-        reads.queue.push_back(WholeRead { id, path, subdataset, crs, placement, scaled, inputs, probe, still, guard, done: Some(done) });
+        reads.queue.push_back(WholeRead {
+            id,
+            path,
+            subdataset,
+            crs,
+            placement,
+            undef_kept,
+            scaled,
+            inputs,
+            probe,
+            still,
+            guard,
+            done: Some(done),
+        });
         let start = reads.readers < WHOLE_READERS;
         if start {
             reads.readers += 1;
@@ -2529,6 +2568,8 @@ struct WholeRead {
     subdataset: Option<String>,
     crs: Option<String>,
     placement: Option<ScanPlacement>,
+    /// [`RasterLayer::undef_kept`].
+    undef_kept: bool,
     /// Put in physical units as it is read ([`physical_units`]), inside its turn: the scaling
     /// spreads over the user's thread setting too, so it isn't left to run beside the next read.
     scaled: bool,
@@ -2578,7 +2619,7 @@ impl WholeRead {
                 // Observed on this thread, which the command that began the read doesn't capture:
                 // kept whether the read succeeds or not, as what it opened is true either way.
                 let capture = self.inputs.is_some().then(rustgis_data::provenance::Capture::start);
-                let read = read_placed(&self.path, self.subdataset.as_deref(), self.crs.as_deref(), self.placement, true);
+                let read = read_placed(&self.path, self.subdataset.as_deref(), self.crs.as_deref(), self.placement, true, self.undef_kept);
                 if let (Some(capture), Some(sink)) = (&capture, &self.inputs) {
                     *sink.lock().unwrap_or_else(|e| e.into_inner()) = capture.inputs();
                 }
@@ -5335,6 +5376,7 @@ impl RasterLayer {
             placement: _,
             scan_exif: _,
             rows,
+            undef_kept: _,
             style: _,
             data: _,
             error: _,
@@ -5527,7 +5569,7 @@ mod tests {
                 ANSWERING.with(|a| a.set(false));
                 let _ = tx.send((result.is_ok(), seen));
             });
-            read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, None, done);
+            read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, false, None, done);
         }
         // test-wait: the read on its reader's thread
         let answered = rx.recv_timeout(web_time::Duration::from_secs(30));
@@ -5551,7 +5593,7 @@ mod tests {
                 let _ = answered.send(());
                 panic!("an answer that panics");
             });
-            read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, None, done);
+            read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, false, None, done);
         }
         for _ in 0..2 {
             // test-wait: each panicking answer given on its reader's thread
@@ -5561,7 +5603,7 @@ mod tests {
         let done: OverviewRead = Box::new(move |result| {
             let _ = tx.send(result.is_ok());
         });
-        read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, None, done);
+        read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, false, None, done);
         // test-wait: the read queued after the panics, on a reader's thread
         let read = rx.recv_timeout(web_time::Duration::from_secs(30));
         let _ = std::fs::remove_file(&path);
@@ -5582,7 +5624,7 @@ mod tests {
             // test-wait: the test lets this reader go once the cancelled read is answered.
             let _ = released.recv_timeout(web_time::Duration::from_secs(30));
         });
-        read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, None, done);
+        read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, false, None, done);
         // test-wait: the first read reaching its answer on a reader's thread
         is_busy.recv_timeout(web_time::Duration::from_secs(30)).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -5591,7 +5633,7 @@ mod tests {
             let done: OverviewRead = Box::new(move |result| {
                 let _ = tx.send(result.is_err());
             });
-            read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, None, done);
+            read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, false, None, done);
         }
         // test-wait: the cancelled read answered by the other reader
         let answered = rx.recv_timeout(web_time::Duration::from_secs(10));
@@ -5641,7 +5683,7 @@ mod tests {
                 let _ = first.send(result.is_ok());
             });
             rustgis_data::source::remote::with_still(still, || {
-                read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, None, done);
+                read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, false, None, done);
             });
         }
         // test-wait: the first read holding the turn, on a reader's thread
@@ -5651,7 +5693,7 @@ mod tests {
         let done: OverviewRead = Box::new(move |result| {
             let _ = second.send(result.is_ok());
         });
-        read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, None, done);
+        read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, false, None, done);
         // test-wait: the next read, given the turn the replaced read gave up
         let read_next = next.recv_timeout(web_time::Duration::from_secs(10));
         let _ = release.send(());
@@ -5746,7 +5788,7 @@ mod tests {
         let done: OverviewRead = Box::new(move |result| {
             let _ = answer.send(result.map(|(r, _)| (r.pending_scales().iter().all(Option::is_none), r.bands[0].data[0])));
         });
-        read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, true, None, done);
+        read_whole_off_frame(path.to_string_lossy().into_owned(), None, None, None, false, true, None, done);
         // test-wait: the read answering on a reader's thread
         let read = answered.recv_timeout(web_time::Duration::from_secs(30));
         let _ = std::fs::remove_file(&path);

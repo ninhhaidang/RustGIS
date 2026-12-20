@@ -180,6 +180,7 @@ fn ascii_grid_download_is_prepared_off_the_desktop_frame() {
         place,
         layers,
         Some("EPSG:32630"),
+        true,
     )
     .unwrap();
     let crate::cmd::raster::DownloadRead::Page(r) = read else { panic!("not a raster") };

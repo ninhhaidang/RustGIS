@@ -112,6 +112,7 @@ pub const CAPABILITIES: &[&str] = &[
     "raster-shared-files",
     "ascii-grid-crs",
     "geotiff-crs",
+    "grads-undef-kept",
     "layout-element-ink",
     "layout-element-wrap",
     "layout-text-block",

@@ -215,7 +215,8 @@ fn the_apps_download_of_a_grads_address_is_added_from_its_bytes() {
     let p = json!({});
     let (name, ..) = crate::cmd::raster::download_page(&url, &p, &pack).expect("a pair is read off the frame");
     assert_eq!(name, "S1.ctl");
-    let page = crate::cmd::raster::read_download_shared_page(&name, std::sync::Arc::new(pack.clone()), None, true, false, None).unwrap();
+    let page =
+        crate::cmd::raster::read_download_shared_page(&name, std::sync::Arc::new(pack.clone()), None, true, false, None, true).unwrap();
     // The GeoTIFF the project keeps is written there too, so the frame only adds it.
     assert!(matches!(page, crate::cmd::raster::DownloadRead::Written(..)));
     let id = s.download_started();
@@ -424,4 +425,80 @@ fn a_data_file_that_cannot_be_big_enough_is_not_asked_for() {
     let e = fetch("/m/S1.ctl", 1 << 20);
     assert!(e.contains("its data file S1.bin is at least 536870936 bytes"), "{e}");
     assert!(asked.lock().unwrap().iter().all(|p| p.ends_with(".ctl")), "{:?}", asked.lock().unwrap());
+}
+
+/// `"undef": false` by address (#3888): the cells equal to UNDEF keep their value, the count says
+/// they are kept, and the GeoTIFF the project keeps has no no-data value, so it reopens so with
+/// nothing more to require. The app's read off the frame keeps them too, and one read without it
+/// isn't taken for a download asked with it.
+#[test]
+fn undef_false_by_address_keeps_the_cells_in_the_grid_kept() {
+    let (base, asked) = serve_files(vec![("/r/S1.ctl".into(), RAIN.as_bytes().to_vec()), ("/r/S1.bin".into(), cells())]);
+    let url = format!("{base}/r/S1.ctl");
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    let result = s.run("layer.addUrl", &json!({"url": url, "undef": false})).unwrap();
+    let r = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    assert_eq!((r.nodata, r.value(0, 0, 0), r.value(0, 1, 0)), (None, Some(0.0), Some(603.0)));
+    assert_eq!((r.bands[0].stats.count, r.bands[0].stats.min), (12, 0.0), "the kept cells are counted");
+    let notices = s.notices_since(mark);
+    assert_eq!(said(&s, mark, "7 of its 12 cells are UNDEF (0), kept as values"), 1, "{notices:?}");
+    assert_eq!(said(&s, mark, "read as no data"), 0, "{notices:?}");
+    assert_eq!(said(&s, mark, "undef"), 0, "{notices:?}");
+    let saved = serde_json::to_value(&s.project).unwrap();
+    assert!(!saved["requires"].as_array().is_some_and(|r| r.contains(&json!("grads-undef-kept"))), "{saved}");
+    let mut t = Session::new(Project::default());
+    t.run("project.openText", &json!({"text": saved.to_string()})).unwrap();
+    let again = t.map().layer_by_name("S1").and_then(|l| l.raster.as_ref()).and_then(|r| r.data.as_ref()).unwrap();
+    assert_eq!((again.nodata, again.value(0, 0, 0)), (None, Some(0.0)));
+
+    // The app's download, read off the frame as it lands.
+    let pack = rustgis_data::raster::grads::pack(cells(), RAIN.as_bytes()).unwrap();
+    let kept = json!({"undef": false});
+    let (name, ..) = crate::cmd::raster::download_page(&url, &kept, &pack).unwrap();
+    let page =
+        crate::cmd::raster::read_download_shared_page(&name, std::sync::Arc::new(pack.clone()), None, true, false, None, false).unwrap();
+    let crate::cmd::raster::DownloadRead::Written(r, _) = &page else { panic!("a GrADS pair is written off the frame") };
+    assert_eq!((r.nodata, r.value(0, 0, 0)), (None, Some(0.0)));
+    let id = s.download_started();
+    assert!(s.download_landed_page(id, pack.clone(), name.clone(), &kept, page));
+    let added = s.run("layer.addDownload", &json!({"id": id, "url": url, "undef": false})).unwrap();
+    let r = s.map().layer(added["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    assert_eq!((r.nodata, r.value(0, 0, 0)), (None, Some(0.0)));
+    // Read off the frame without it, the read isn't taken for an add asked with it.
+    let plain = json!({});
+    let page =
+        crate::cmd::raster::read_download_shared_page(&name, std::sync::Arc::new(pack.clone()), None, true, false, None, true).unwrap();
+    let id = s.download_started();
+    assert!(s.download_landed_page(id, pack.clone(), name, &plain, page));
+    let added = s.run("layer.addDownload", &json!({"id": id, "url": url, "undef": false})).unwrap();
+    let r = s.map().layer(added["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    assert_eq!((r.nodata, r.value(0, 0, 0)), (None, Some(0.0)));
+
+    // Another type is refused before anything is fetched; a download's stays to be added again.
+    let before = asked.lock().unwrap().len();
+    for v in [json!("maybe"), json!(0.5)] {
+        let e = s.run("layer.addUrl", &json!({"url": url, "undef": v})).unwrap_err().to_string();
+        assert!(e.ends_with(crate::cmd::raster::GRADS_UNDEF_TAKES), "{e}");
+        let id = s.download_started();
+        assert!(s.download_landed(id, pack.clone()));
+        let e = s.run("layer.addDownload", &json!({"id": id, "url": url, "undef": v})).unwrap_err().to_string();
+        assert!(e.ends_with(crate::cmd::raster::GRADS_UNDEF_TAKES), "{e}");
+    }
+    assert_eq!(asked.lock().unwrap().len(), before);
+}
+
+/// `"undef"` given for an address that isn't a GrADS descriptor's is said to be ignored, once.
+#[test]
+fn undef_for_another_address_is_said_ignored() {
+    let grid = "ncols 2\nnrows 1\nxllcorner 0\nyllcorner 0\ncellsize 1\nNODATA_value -9999\n0 -9999\n";
+    let (base, _) = serve_files(vec![("/g/grid.asc".into(), grid.as_bytes().to_vec())]);
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    let result = s.run("layer.addUrl", &json!({"url": format!("{base}/g/grid.asc"), "undef": false})).unwrap();
+    let r = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    assert_eq!(r.nodata, Some(-9999.0));
+    let notices = s.notices_since(mark);
+    assert_eq!(notices.iter().filter(|n| n.text == crate::cmd::raster::GRADS_UNDEF_IGNORED).count(), 1, "{notices:?}");
+    assert_eq!(said(&s, mark, "undef"), 1, "{notices:?}");
 }

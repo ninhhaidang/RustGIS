@@ -863,11 +863,13 @@ fn read_download(
     let _probe = rustgis_engine::data::progress::install(Some(std::sync::Arc::new(syncmark::Stop(left.clone()))));
     // An ASCII grid's CRS must be text, as an import's is: a number or an object is refused, not read as none.
     let crs = raster::ascii_crs(p, name)?;
+    // A GrADS descriptor's `UNDEF` cells kept as values when `"undef"` is false (#3888).
+    let undef = raster::grads_undef(p)?;
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if raster::reads_rows(name) {
             return raster::read_download_rows(name, bytes.clone(), p);
         }
-        raster::read_download_shared_page(name, bytes.clone(), page, place, layers, crs)
+        raster::read_download_shared_page(name, bytes.clone(), page, place, layers, crs, undef)
     }))
     .unwrap_or_else(|payload| Err(crate::bug(tl!("Reading the download"), payload.as_ref())))
 }
@@ -9091,10 +9093,24 @@ impl RustGisApp {
             // How the bytes are read, as `layer.addData` takes it (a command asking by
             // address, such as a plugin's: the dialog gives none of these).
             // "fields": a Parquet table's columns read (#3539); "columns": a GeoParquet's nested
-            // columns (#3889); "scaled": a raster's values as stored.
-            for k in
-                ["x", "y", "wkt", "crs", "encoding", "delimiter", "paperSpace", "blocks", "stream", "as", "fields", "columns", "scaled"]
-            {
+            // columns (#3889); "scaled": a raster's values as stored; "undef": a GrADS grid's UNDEF
+            // cells kept as values (#3888).
+            for k in [
+                "x",
+                "y",
+                "wkt",
+                "crs",
+                "encoding",
+                "delimiter",
+                "paperSpace",
+                "blocks",
+                "stream",
+                "as",
+                "fields",
+                "columns",
+                "scaled",
+                "undef",
+            ] {
                 if let Some(v) = p.get(k).filter(|v| !v.is_null()) {
                     q[k] = v.clone();
                 }
