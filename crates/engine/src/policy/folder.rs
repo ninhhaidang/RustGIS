@@ -201,7 +201,7 @@ fn local_path<'a>(saved_folder: &Path, folder: &Path, path: &'a Path) -> Option<
     let parent = path.parent()?;
     let name = path.file_name()?.to_str()?;
     let (root, below) = [folder, saved_folder].into_iter().find_map(|root| parent.strip_prefix(root).ok().map(|below| (root, below)))?;
-    if name.starts_with('.') || !visible_directories(root, below) {
+    if name.starts_with('.') || !visible_directories(root, below, folder) {
         return None;
     }
     let resolved = parent.canonicalize().ok()?;
@@ -233,9 +233,11 @@ fn has_hidden_attribute(_path: &Path) -> bool {
 }
 
 /// Check each original directory for links before traversing into it.
-fn visible_directories(root: &Path, below: &Path) -> bool {
+/// The root may be spelled through links (a folder given as a link to it), as long as it still
+/// leads to `folder`; below it, no link is followed.
+fn visible_directories(root: &Path, below: &Path, folder: &Path) -> bool {
     let mut directory = root.to_path_buf();
-    if !visible_directory(&directory) {
+    if !visible_directory(folder) || (root != folder && root.canonicalize().ok().as_deref() != Some(folder)) {
         return false;
     }
     for part in below {

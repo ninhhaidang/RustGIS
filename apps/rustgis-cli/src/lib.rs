@@ -1111,12 +1111,11 @@ fn mcp_folder(args: &[String]) -> Result<Option<rustgis_engine::policy::GrantedF
 /// line, until the client closes its end. Only messages go to standard output; notes go to
 /// standard error. `--attach [PORT]` serves the same protocol on the desktop app's session
 /// instead of a private one.
-fn mcp(s: &mut Session, args: &[String]) -> Result<(), String> {
+/// `folder` is the one [`mcp_folder`] checked at start.
+fn mcp(s: &mut Session, args: &[String], folder: Option<rustgis_engine::policy::GrantedFolder>) -> Result<(), String> {
     use rustgis_assistant::AssistantAccess;
     let allow_access = args.iter().any(|a| a == "--yes");
     let level = opt(args, "--access");
-    // Checked before plugins load too.
-    let folder = mcp_folder(args)?;
     // Checked before the session starts ([`early_save_check`]).
     let save = save_arg(args);
     if allow_access && level.is_some() {
@@ -1364,12 +1363,15 @@ fn cli(args: Vec<String>) -> u8 {
         eprintln!("rustgis-cli: {e}");
         return 2;
     }
-    if cmd == "mcp"
-        && let Err(e) = mcp_folder(&args)
-    {
-        eprintln!("rustgis-cli: {e}");
-        return 2;
-    }
+    // Checked and bound once, before plugins load: the server works in this folder, not in
+    // whatever the path leads to later.
+    let mut granted = match if cmd == "mcp" { mcp_folder(&args) } else { Ok(None) } {
+        Ok(granted) => granted,
+        Err(e) => {
+            eprintln!("rustgis-cli: {e}");
+            return 2;
+        }
+    };
     let attaching = cmd == "mcp" && args.iter().any(|a| a == "--attach");
     if let Some(value) = args.iter().find_map(|a| a.strip_prefix("--read-budget-mib=")).or_else(|| opt(&args, "--read-budget-mib")) {
         use rustgis_engine::data::source::read_budget;
@@ -1616,7 +1618,7 @@ fn cli(args: Vec<String>) -> u8 {
             if !args.iter().any(|a| a == "--attach") {
                 open_inputs(&mut s, None, &args)?;
             }
-            mcp(&mut s, &args)
+            mcp(&mut s, &args, granted.take())
         }
         "run" => {
             // Nothing waits on `run` but the shell (an assistant or an MCP client does, and has a

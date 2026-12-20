@@ -483,3 +483,34 @@ fn mcp_folder_reads_and_exports_inside_the_folder_only() {
     let (failed, text) = outcome(&replies[6]);
     assert!(failed && text.contains("approval") && !outside.exists(), "{text}");
 }
+
+/// A folder given as a link to it works through that spelling too, as start-up accepted it; a
+/// link below it still asks.
+#[cfg(unix)]
+#[test]
+fn mcp_folder_given_as_a_link_reads_through_it_but_no_link_below() {
+    let dir = TempDir::new("mcp-folder-link");
+    let real = dir.0.join("maps");
+    std::fs::create_dir_all(real.join("sub")).unwrap();
+    let point =
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1,2]}}]}"#;
+    std::fs::write(real.join("a.geojson"), point).unwrap();
+    std::fs::write(real.join("sub/b.geojson"), point).unwrap();
+    std::os::unix::fs::symlink(&real, dir.0.join("alias")).unwrap();
+    std::os::unix::fs::symlink(real.join("sub"), real.join("inner")).unwrap();
+    let alias = dir.0.join("alias");
+    let call = |id: u32, path: std::path::PathBuf| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"run_command","arguments":{"command":"layer.addData","params":{"path":path}}}});
+    let mut child =
+        command(&dir, &["mcp", "--folder", "alias"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for message in [call(1, alias.join("a.geojson")), call(2, alias.join("sub/b.geojson")), call(3, alias.join("inner/b.geojson"))] {
+        writeln!(stdin, "{message}").unwrap();
+    }
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let replies: Vec<Value> = String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let failed: Vec<bool> = replies.iter().map(|r| r["result"]["isError"] == true).collect();
+    assert_eq!(failed, [false, false, true], "{replies:?}");
+}
