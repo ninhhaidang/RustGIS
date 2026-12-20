@@ -598,8 +598,49 @@ const MAX_ENTRIES: usize = 32;
 
 /// Process-local identity, never a public hash or a peer's authority.
 fn identity(text: &str) -> (usize, u64) {
-    static KEY: OnceLock<RandomState> = OnceLock::new();
-    (text.len(), KEY.get_or_init(RandomState::new).hash_one(text.as_bytes()))
+    let mut id = Identifying::new();
+    id.update(text.as_bytes());
+    id.finish()
+}
+
+/// A text's [`identity`] taken a piece at a time, as a saved project is written or a large one
+/// read, so the text need not be held whole. The hasher is given whole blocks of [`Self::BLOCK`]
+/// bytes, so the identity is the same however the text arrives in pieces.
+pub(crate) struct Identifying {
+    hasher: std::hash::DefaultHasher,
+    block: Vec<u8>,
+    len: usize,
+}
+
+impl Identifying {
+    const BLOCK: usize = 4096;
+
+    pub(crate) fn new() -> Self {
+        static KEY: OnceLock<RandomState> = OnceLock::new();
+        Self { hasher: KEY.get_or_init(RandomState::new).build_hasher(), block: Vec::with_capacity(Self::BLOCK), len: 0 }
+    }
+
+    /// Takes the next piece of the text.
+    pub(crate) fn update(&mut self, mut bytes: &[u8]) {
+        use std::hash::Hasher;
+        self.len = self.len.saturating_add(bytes.len());
+        while !bytes.is_empty() {
+            let (now, rest) = bytes.split_at(bytes.len().min(Self::BLOCK - self.block.len()));
+            self.block.extend_from_slice(now);
+            if self.block.len() == Self::BLOCK {
+                self.hasher.write(&self.block);
+                self.block.clear();
+            }
+            bytes = rest;
+        }
+    }
+
+    /// The identity of all the pieces taken.
+    pub(crate) fn finish(mut self) -> (usize, u64) {
+        use std::hash::Hasher;
+        self.hasher.write(&self.block);
+        (self.len, self.hasher.finish())
+    }
 }
 
 /// The explicit-save cache is independent of the output rollback journal.
@@ -614,6 +655,20 @@ pub(crate) fn output_remembered<T: Durable>(
     dir: Option<&str>,
     f: impl FnOnce(&T) -> Result<String, String>,
 ) -> Result<(String, Report), String> {
+    output_remembered_identified(value, dir, |value| {
+        let text = f(value)?;
+        let id = identity(&text);
+        Ok((text, id))
+    })
+}
+
+/// [`output_remembered`] for output `f` writes as it goes rather than returning as text, such as
+/// a project saved straight to its file: `f` gives the [`Identifying`] identity of what it wrote.
+pub(crate) fn output_remembered_identified<T: Durable, R>(
+    value: &mut T,
+    dir: Option<&str>,
+    f: impl FnOnce(&T) -> Result<(R, (usize, u64)), String>,
+) -> Result<(R, Report), String> {
     let p = prepared(value, dir, 0)?;
     let mut t = Transaction { live: value, edits: p.edits, applied: 0, defect: false };
     t.apply()?;
@@ -622,9 +677,8 @@ pub(crate) fn output_remembered<T: Durable>(
     if t.defect {
         return Err("internal output rollback failed".into());
     }
-    let text = result?;
+    let (text, (len, hash)) = result?;
     let mut report = p.report;
-    let (len, hash) = identity(&text);
     let mut bytes = 0usize;
     for e in t.edits.iter().filter(|e| e.kind == Kind::Credential) {
         let original = t.live.field_mut(&e.at.owners, &e.at.leaf).ok_or("internal output location changed")?;
@@ -671,7 +725,11 @@ fn insert(cache: &mut Vec<Written>, entry: Written) {
 
 /// Runs before normalize/path resolution. Imports and peer ingress never call this function.
 pub(crate) fn restore(value: &mut impl Durable, text: &str) {
-    let id = identity(text);
+    restore_identified(value, identity(text));
+}
+
+/// [`restore`] for a text read a piece at a time, by its [`Identifying`] identity.
+pub(crate) fn restore_identified(value: &mut impl Durable, id: (usize, u64)) {
     let cache = kept();
     if let Some(entry) = cache.iter().find(|e| (e.len, e.hash) == id) {
         for e in &entry.edits {

@@ -394,7 +394,7 @@ struct Offline {
 }
 
 #[derive(Deserialize)]
-struct File {
+pub(super) struct File {
     maps: Vec<Map>,
     #[serde(default)]
     offline_areas: Vec<Offline>,
@@ -1165,14 +1165,9 @@ fn diagram_messages(d: rustgis_map::diagram::DiagramAudit, name: &str, what: &st
     }
 }
 
-/// Compare raw record counts with retained state, including offline snapshots; one notice per kind.
-pub(super) fn notices_for_maps(
-    text: &str,
-    project: &Project,
-    maps_only: bool,
-    styles_only: bool,
-) -> Result<Vec<(ReadPart, ReadNotice)>, String> {
-    let file: File = serde_json::from_str(text).map_err(|e| format!("could not read project label settings: {e}"))?;
+/// Compare the raw label records of `file` (the maps as the project file holds them) with retained
+/// state, including offline snapshots; one notice per kind.
+pub(super) fn notices_for_file(file: File, project: &Project, maps_only: bool, styles_only: bool) -> Vec<(ReadPart, ReadNotice)> {
     if styles_only {
         // Import Styles takes the feature layers' labels alone, not `styles` or offline snapshots;
         // it does take their guides, so a guide the map can't follow is still said.
@@ -1191,7 +1186,7 @@ pub(super) fn notices_for_maps(
                 .map(move |l| (m.layers.as_slice(), l))
         });
         notices.extend(as_notices(unfollowed_guides_of(labelled)));
-        return Ok(notices);
+        return notices;
     }
     if maps_only {
         let pairs = file
@@ -1204,7 +1199,7 @@ pub(super) fn notices_for_maps(
         notices.extend(as_notices(refused_reference_scales(file.maps.iter().take(project.maps.len()).flat_map(|m| &m.layers))));
         notices.extend(as_notices(hidden(project.maps.iter().flat_map(|m| &m.layers))));
         notices.extend(as_notices(unfollowed_guides(project.maps.iter())));
-        return Ok(notices);
+        return notices;
     }
     let pairs = file
         .maps
@@ -1220,7 +1215,7 @@ pub(super) fn notices_for_maps(
     // Offline snapshots say so when `offline.open` opens them as maps.
     notices.extend(as_notices(hidden(project.maps.iter().flat_map(|m| &m.layers))));
     notices.extend(as_notices(unfollowed_guides(project.maps.iter())));
-    Ok(notices)
+    notices
 }
 
 /// The same audit for a map file read on its own; unreadable label settings give no notice

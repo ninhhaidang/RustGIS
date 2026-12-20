@@ -1585,14 +1585,24 @@ pub(crate) fn kept_as_written(text: &str, reads_format_2: bool) -> bool {
 /// unless the document requires a capability this RustGIS doesn't know: that refusal names them.
 /// A change an older reader would lose names a capability in `requires` (see [`CAPABILITIES`]).
 pub(crate) fn check_format(text: &str, kind: &str) -> Result<(), String> {
+    check_header(text.len() as u64, kind, || Ok((!text.trim_start().starts_with('[')).then(|| serde_json::from_str(text))))
+}
+
+/// [`check_format`] for a document of `len` bytes, checking the size limit before calling
+/// `read_header` to read its header (`None` for a list, a legacy style file).
+fn check_header(
+    len: u64,
+    kind: &str,
+    read_header: impl FnOnce() -> Result<Option<Result<FileFormat, serde_json::Error>>, String>,
+) -> Result<(), String> {
     let max = max_bytes();
-    if text.len() as u64 > max {
+    if len > max {
         return Err(format!("the {kind} file is too large (maximum {})", limit_said(max)));
     }
-    if text.trim_start().starts_with('[') {
+    let Some(header) = read_header()? else {
         return Ok(());
-    }
-    let header: FileFormat = serde_json::from_str(text).map_err(|e| format!("not a RustGIS {kind}: {e}"))?;
+    };
+    let header = header.map_err(|e| format!("not a RustGIS {kind}: {e}"))?;
     if header.format > u64::from(READ_FORMAT) {
         let detail = format!("this {kind} was saved by a newer RustGIS (format {}). Update RustGIS to open it.", header.format);
         return Err(rustgis_data::error::ErrorCode::UnsupportedDocumentVersion.message(detail));
@@ -2381,6 +2391,21 @@ impl Project {
         Ok((text, report))
     }
 
+    /// [`Self::saved_with`] for a save `write` makes straight to its file rather than as text:
+    /// `write` gives what it made and the identity of the text it wrote
+    /// ([`crate::durable::Identifying`]), which keeps the save's logins for when the file opens again.
+    fn saved_streamed<R>(
+        &mut self,
+        dir: Option<&Path>,
+        write: impl FnOnce(&Project) -> Result<(R, (usize, u64)), String>,
+    ) -> Result<(R, crate::durable::Report), String> {
+        self.ensure_imports_complete()?;
+        let unrecorded = self.bound_address_losses(false);
+        let (made, mut report) = crate::durable::output_remembered_identified(self, dir.and_then(Path::to_str), write)?;
+        report.addresses = report.addresses.saturating_add(u32::try_from(unrecorded).unwrap_or(u32::MAX));
+        Ok((made, report))
+    }
+
     /// The recovery text alone, without its counted loss report.
     /// Recovery stores should use [`Self::recovery_text_with_report`] to retain its notices.
     pub fn recovery_text(self) -> Result<String, String> {
@@ -2408,42 +2433,36 @@ impl Project {
     }
 
     /// Writes checked durable text atomically and returns counted losses from the guarded output.
+    /// The text is written as it is made, never held whole ([`write_json_within`]).
     pub fn save(&mut self, path: &Path) -> Result<crate::durable::Report, String> {
         let dir = std::path::absolute(path).ok().and_then(|p| p.parent().map(Path::to_path_buf));
-        let (text, stripped) = self.saved_text(dir.as_deref())?;
-        rustgis_data::io::write_atomic(path, text.as_bytes())
-            .map_err(|e| crate::cmd::exports::io_error(&e, format_args!("could not save {}", path.display())))?;
+        let max = max_bytes();
+        let ((), stripped) = self.saved_streamed(dir.as_deref(), |p| {
+            let id =
+                rustgis_data::io::write_atomic_with(path, |out| write_json_within(p, out, max)).map_err(|e| save_error(&e, path, max))?;
+            Ok(((), id))
+        })?;
         Ok(stripped)
     }
 
     /// Hashes the bytes during the staged write, and takes the modification time from the file
-    /// that was installed. The ordinary save buffer is released before installation.
+    /// that was installed. The text is written as it is made, never held whole
+    /// ([`write_json_within`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn save_stamped(
         &mut self,
         path: &Path,
     ) -> Result<(crate::durable::Report, Option<rustgis_data::provenance::FileStamp>), String> {
-        use std::io::Write;
-        let (text, report) = self.saved_text(path.parent())?;
-        let save_error = |e: std::io::Error| crate::cmd::exports::io_error(&e, format_args!("could not save {}", path.display()));
+        let max = max_bytes();
         let mut hash = rustgis_data::provenance::FileHash::default();
-        let (staged, ()) = rustgis_data::io::stage_streamed(path, |out| {
-            let mut out = hash.track(out);
-            // Counted as it is written, and stopped by Cancel, a megabyte at a time.
-            rustgis_data::progress::begin(text.len());
-            for bytes in text.as_bytes().chunks(1 << 20) {
-                out.write_all(bytes)?;
-                rustgis_data::progress::step(bytes.len()).map_err(std::io::Error::other)?;
-            }
-            Ok::<(), std::io::Error>(())
-        })
-        .map_err(save_error)?;
-        drop(text);
+        let (staged, report) = self.saved_streamed(path.parent(), |p| {
+            rustgis_data::io::stage_streamed(path, |out| write_json_within(p, hash.track(out), max)).map_err(|e| save_error(&e, path, max))
+        })?;
         let observed = staged.open_output().ok().and_then(|file| {
             let meta = file.metadata().ok()?;
             Some((file, hash.stamp(&meta)?))
         });
-        staged.commit().map_err(save_error)?;
+        staged.commit().map_err(|e| save_error(&e, path, max))?;
         let stamp = observed.and_then(|(file, stamp)| file.metadata().ok().filter(|meta| stamp.matches_metadata(meta)).map(|_| stamp));
         Ok((report, stamp))
     }
@@ -2534,7 +2553,28 @@ impl Project {
         defer_point_clouds: bool,
         styles_only: bool,
     ) -> Result<(Project, Named), String> {
-        check_format(text, "project")?;
+        Self::read_doc(Doc::Text(text), restore, dir, normalize, map_limit, held, defer_point_clouds, styles_only)
+    }
+
+    /// [`Project::read_json`] for its text or, too large to hold whole, its file ([`Doc`]).
+    fn read_doc(
+        mut doc: Doc<'_, '_>,
+        restore: bool,
+        dir: Option<&Path>,
+        normalize: bool,
+        map_limit: Option<usize>,
+        held: Option<Reach>,
+        defer_point_clouds: bool,
+        styles_only: bool,
+    ) -> Result<(Project, Named), String> {
+        // Text is checked for its format before its project is read. A file read in passes is
+        // read once for the project, and again for its format only where that can refuse it:
+        // the project unread, `requires` there, or a newer format. Either way nothing it holds
+        // is repaired or opened before a refusal.
+        let ahead = matches!(doc, Doc::Text(_));
+        if ahead {
+            doc.check_format("project")?;
+        }
         let refused = |e: serde_json::Error| {
             let msg = e.to_string();
             if msg.contains("unknown variant") {
@@ -2546,9 +2586,11 @@ impl Project {
         // Keys this version doesn't read (a hand-edited file, or one another program wrote) are
         // left out, as before, and now said: counted, a few named (#2639).
         let mut unknown = UnknownKeys::default();
-        let mut de = serde_json::Deserializer::from_str(text);
-        let mut p: Project = serde_ignored::deserialize(&mut de, |path| unknown.add(&path.to_string())).map_err(refused)?;
-        de.end().map_err(refused)?;
+        let parsed = doc.project(&mut unknown)?;
+        if !ahead && (unknown.requires || parsed.as_ref().is_ok_and(|p| p.format > READ_FORMAT) || parsed.is_err()) {
+            doc.check_format("project")?;
+        }
+        let mut p = parsed.map_err(refused)?;
         let mut area_ids = std::collections::HashSet::new();
         let mut offline_map_ids = std::collections::HashSet::new();
         if (!p.origin_id.is_empty() && !valid_field_id(&p.origin_id))
@@ -2575,7 +2617,7 @@ impl Project {
             return Err(format!("this project was saved by a newer RustGIS (format {}). Update RustGIS to open it.", p.format));
         }
         if restore {
-            crate::durable::restore(&mut p, text);
+            doc.restore(&mut p);
         }
         // A binding is this computer's runtime token for a login: one in a file is no authority
         // to use any login here.
@@ -2590,6 +2632,11 @@ impl Project {
             p.maps.truncate(limit);
         }
         let named = held.map(|reach| crate::received::hold(p.addresses_mut(), reach)).unwrap_or_default();
+        // Finish reading the document (and checking its revision if the label audit needs its own
+        // pass) before normalization opens linked layers. Text has no check inside it, so Cancel
+        // is looked at before it starts (a file read in passes looks at it as it reads).
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        let label_file = doc.labels()?;
         // Maps imported from a project are read as it opens, and said as imported.
         let repair_notices = match (normalize, map_limit) {
             (false, _) => Vec::new(),
@@ -2597,10 +2644,7 @@ impl Project {
             // A map import defers only its database layers and excludes offline snapshots.
             (true, Some(_)) => p.repair(true, "while importing the maps", false, defer_point_clouds, false),
         };
-        // The label audit reads the text again, whole, with no check inside it: Cancel is looked at
-        // before it starts.
-        rustgis_data::progress::check().map_err(|e| e.to_string())?;
-        p.read_notices = label_losses::notices_for_maps(text, &p, map_limit.is_some(), styles_only)?;
+        p.read_notices = label_losses::notices_for_file(label_file, &p, map_limit.is_some(), styles_only);
         // Drop shadows and outer glows not drawn as saved (#3734), each a loss: the maps' and, as the label audit
         // reads them, the offline snapshots' (not when only the maps or styles are imported).
         let snapshots = p.offline_areas.iter().filter(|_| map_limit.is_none() && !styles_only).map(|a| &a.data);
@@ -2708,10 +2752,7 @@ impl Project {
     /// [`Project::load`], holding what the file names within `held`, as
     /// [`Project::from_json_within`].
     pub(crate) fn load_within(path: &Path, held: Option<Reach>, defer_point_clouds: bool) -> Result<(Project, Named), String> {
-        Self::load_with_reader(path, held, defer_point_clouds, |path, max| {
-            use std::io::Read;
-            read_file_and_handle(path, max, |reader, bytes, size| Counted::of(reader, size).read_to_end(bytes)).map(|(bytes, _, _)| bytes)
-        })
+        Self::load_with_reader(path, held, defer_point_clouds, None).map(|(project, named, _)| (project, named))
     }
 
     /// Opens as usual, hashing the bytes being read for desktop recovery when the file
@@ -2722,31 +2763,23 @@ impl Project {
         held: Option<Reach>,
         defer_point_clouds: bool,
     ) -> Result<(Project, Named, Option<rustgis_data::provenance::FileStamp>), String> {
-        use std::io::{self, Read};
-        let mut stamp = None;
-        let (project, named) = Self::load_with_reader(path, held, defer_point_clouds, |path, max| {
-            let mut hash = rustgis_data::provenance::FileHash::default();
-            let (bytes, file, before) = read_file_and_handle(path, max, |reader, bytes, size| {
-                // Give the hashing reader the handle's size up front. Leave room for the
-                // EOF check so reading an unchanged file doesn't grow the parser buffer.
-                let capacity = usize::try_from(size.saturating_add(1)).map_err(|_| io::ErrorKind::OutOfMemory)?;
-                bytes.try_reserve_exact(capacity).map_err(io::Error::other)?;
-                hash.track(Counted::of(reader, size)).read_to_end(bytes)
-            })?;
-            if read_revision_matches(&file, &before, bytes.len() as u64) {
-                stamp = hash.stamp(&before);
-            }
-            Ok(bytes)
-        })?;
+        let mut hash = rustgis_data::provenance::FileHash::default();
+        let (project, named, (file, before, read)) =
+            Self::load_with_reader(path, held, defer_point_clouds, Some(&mut hash.track(std::io::sink())))?;
+        let stamp = if read_revision_matches(&file, &before, read) { hash.stamp(&before) } else { None };
         Ok((project, named, stamp))
     }
 
+    /// Reads the project file at `path`, giving `tee` a copy of the bytes the project is read
+    /// from. A file up to [`STREAM_FROM`] is read whole and parsed as text; a larger one is read
+    /// from the file a pass at a time ([`FileDoc`]), so its text is never held whole beside the
+    /// project it makes. Returns the file, its metadata as opened, and the bytes read.
     fn load_with_reader(
         path: &Path,
         held: Option<Reach>,
         defer_point_clouds: bool,
-        read: impl FnOnce(&Path, u64) -> Result<Vec<u8>, String>,
-    ) -> Result<(Project, Named), String> {
+        tee: Option<&mut dyn std::io::Write>,
+    ) -> Result<(Project, Named, (std::fs::File, std::fs::Metadata, u64)), String> {
         let max = max_bytes();
         // Past the limit: said with its size and the limit here, before anything is read.
         if let Ok(meta) = std::fs::metadata(path)
@@ -2774,14 +2807,453 @@ impl Project {
                 limit_said(max)
             ));
         }
-        let bytes = read(path, max)?;
+        let (file, meta) = open_checked(path, max)?;
+        let dir = std::path::absolute(path).ok().and_then(|p| p.parent().map(Path::to_path_buf));
+        if meta.len() > stream_from() {
+            let read = {
+                let tee = tee.map(|t| t as &mut dyn std::io::Write);
+                let mut doc = FileDoc { file: &file, path, size: meta.len(), max, tee, identity: None, labels: None };
+                let (project, named) =
+                    Self::read_doc(Doc::File(&mut doc), true, dir.as_deref(), true, None, held, defer_point_clouds, false)?;
+                (project, named, doc.identity.map_or(0, |(len, _)| len as u64))
+            };
+            let (project, named, read) = read;
+            return Ok((project, named, (file, meta, read)));
+        }
+        let mut bytes = Vec::new();
+        {
+            use std::io::Read;
+            let io = |e: std::io::Error| rustgis_data::DataError::from(e).with_context(path.display()).to_string();
+            // Room for the whole file and the check for its end, so reading it doesn't grow the buffer.
+            let capacity = usize::try_from(meta.len().saturating_add(1)).map_err(|_| io(std::io::ErrorKind::OutOfMemory.into()))?;
+            bytes.try_reserve_exact(capacity).map_err(|e| io(std::io::Error::other(e)))?;
+            let mut reader = Counted::of((&file).take(max.saturating_add(1)), meta.len());
+            match tee {
+                Some(tee) => Tee { reader, tee }.read_to_end(&mut bytes),
+                None => reader.read_to_end(&mut bytes),
+            }
+            .map_err(io)?;
+        }
+        if bytes.len() as u64 > max {
+            return Err(too_large_file(path, max));
+        }
+        rustgis_data::provenance::buffer(path, &file, &bytes);
+        let read = bytes.len() as u64;
         // Parsing counts nothing it can measure: the progress shows it busy, and Cancel still
         // stops it between a layer's rows (`rustgis_data::Features`) and before the label audit,
         // which reads the text a second time without a check of its own ([`Project::read_json`]).
         rustgis_data::progress::begin(0);
         let text = String::from_utf8(bytes).map_err(|_| format!("{} isn't a RustGIS project", path.display()))?;
-        let dir = std::path::absolute(path).ok().and_then(|p| p.parent().map(Path::to_path_buf));
-        Self::read_json(&text, true, dir.as_deref(), true, None, held, defer_point_clouds, false)
+        let (project, named) = Self::read_json(&text, true, dir.as_deref(), true, None, held, defer_point_clouds, false)?;
+        Ok((project, named, (file, meta, read)))
+    }
+}
+
+/// The size past which a project file is read a pass at a time from the file ([`FileDoc`])
+/// rather than held whole as text: the largest buffer provenance hashes, so a file it hashes is
+/// still read whole and hashed. Below it the text is small beside what it opens to.
+const STREAM_FROM: u64 = 8 << 20;
+
+#[cfg(test)]
+thread_local! {
+    /// A smaller [`STREAM_FROM`] for the tests on this thread ([`with_stream_from`]).
+    static TEST_STREAM_FROM: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// [`STREAM_FROM`], or a test's own.
+fn stream_from() -> u64 {
+    #[cfg(test)]
+    if let Some(at) = TEST_STREAM_FROM.with(std::cell::Cell::get) {
+        return at;
+    }
+    STREAM_FROM
+}
+
+/// Runs `f` with project files past `at` bytes read from the file a pass at a time, on the calling
+/// thread only; restored even if `f` panics.
+#[cfg(test)]
+pub(crate) fn with_stream_from<T>(at: u64, f: impl FnOnce() -> T) -> T {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_STREAM_FROM.with(|m| m.set(None));
+        }
+    }
+    TEST_STREAM_FROM.with(|m| m.set(Some(at)));
+    let _restore = Restore;
+    f()
+}
+
+/// A reader that gives `tee` a copy of what it reads.
+struct Tee<'a, R> {
+    reader: R,
+    tee: &'a mut dyn std::io::Write,
+}
+
+impl<R: std::io::Read> std::io::Read for Tee<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.reader.read(buf)?;
+        std::io::Write::write_all(self.tee, buf.get(..n).unwrap_or_default())?;
+        Ok(n)
+    }
+}
+
+/// A project's JSON as [`Project::read_doc`] reads it: its text, or its file, too large to hold
+/// as text beside the project it makes ([`STREAM_FROM`]).
+enum Doc<'a, 'b> {
+    Text(&'a str),
+    File(&'a mut FileDoc<'b>),
+}
+
+impl Doc<'_, '_> {
+    /// [`check_format`] for the document.
+    fn check_format(&mut self, kind: &str) -> Result<(), String> {
+        match self {
+            Doc::Text(text) => check_format(text, kind),
+            Doc::File(file) => check_header(file.size, kind, || {
+                // Only an unread first pass can be a legacy list: a decoded Project is always an
+                // object, so its header must come from the identity-checked pass.
+                if file.identity.is_none() && file.starts_list()? {
+                    return Ok(None);
+                }
+                Ok(Some(file.parse(false, |de| FileFormat::deserialize(de))?))
+            }),
+        }
+    }
+
+    /// The project, keys it doesn't read counted in `unknown`: the error is the parser's, for the
+    /// caller to word, or a read's, already worded.
+    fn project(&mut self, unknown: &mut UnknownKeys) -> Result<Result<Project, serde_json::Error>, String> {
+        match self {
+            Doc::Text(text) => {
+                let mut de = serde_json::Deserializer::from_str(text);
+                Ok(project_from(&mut de, unknown).and_then(|p| de.end().map(|()| p)))
+            }
+            Doc::File(file) => file.parse(true, |de| project_from(de, unknown)),
+        }
+    }
+
+    /// Restores the logins a save made in this process left out ([`crate::durable::restore`]).
+    fn restore(&self, p: &mut Project) {
+        match self {
+            Doc::Text(text) => crate::durable::restore(p, text),
+            Doc::File(file) => {
+                if let Some(id) = file.identity {
+                    crate::durable::restore_identified(p, id);
+                }
+            }
+        }
+    }
+
+    /// The label audit's own reading of the maps ([`label_losses::notices_for_file`]).
+    fn labels(&mut self) -> Result<label_losses::File, String> {
+        let worded = |e: serde_json::Error| format!("could not read project label settings: {e}");
+        match self {
+            Doc::Text(text) => serde_json::from_str(text).map_err(worded),
+            Doc::File(file) => match file.labels.take().map(|(_, handle)| handle.join()) {
+                Some(Ok(read)) => read.map_err(worded),
+                // Read on no thread of its own, or on one that stopped: the file is read again.
+                _ => file.parse(false, |de| label_losses::File::deserialize(de))?.map_err(worded),
+            },
+        }
+    }
+}
+
+/// The project read through `de`, keys it doesn't read counted in `unknown`.
+fn project_from<'de, R: serde_json::de::Read<'de>>(
+    de: &mut serde_json::Deserializer<R>,
+    unknown: &mut UnknownKeys,
+) -> Result<Project, serde_json::Error> {
+    serde_ignored::deserialize(de, |path| unknown.add(&path.to_string()))
+}
+
+/// A project file read from its start for each pass that [`Project::read_doc`] makes of it (the
+/// project, its format where that can refuse it), so its text is never held whole. Each pass reads
+/// it to its end; one that reads other bytes than the first did refuses the file as changed. The
+/// label audit reads the project's pass's bytes on a thread of its own ([`Self::labels_beside`]),
+/// or makes a pass of its own where it has none.
+struct FileDoc<'a> {
+    file: &'a std::fs::File,
+    path: &'a Path,
+    size: u64,
+    max: u64,
+    /// Given a copy of the bytes the project is read from.
+    tee: Option<&'a mut dyn std::io::Write>,
+    /// The identity of the bytes the first pass read ([`crate::durable::Identifying`]).
+    identity: Option<(usize, u64)>,
+    /// The label audit's reading of the project's pass's bytes ([`Self::labels_beside`]), paired
+    /// with a stop signal used on early exit so the worker is joined rather than detached.
+    labels: Option<(std::sync::Arc<std::sync::atomic::AtomicBool>, std::thread::JoinHandle<Result<label_losses::File, serde_json::Error>>)>,
+}
+
+impl Drop for FileDoc<'_> {
+    fn drop(&mut self) {
+        if let Some((stop, handle)) = self.labels.take() {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let _ = handle.join();
+        }
+    }
+}
+
+impl FileDoc<'_> {
+    /// What a read that failed says.
+    fn io_error(&self, e: std::io::Error) -> String {
+        read_error(self.path, e)
+    }
+
+    /// Starts the label audit's reading of the file on a thread of its own, from the bytes the
+    /// project's pass sends it as it reads them, so the audit adds no pass: the same bytes,
+    /// read as a pass of its own would. `None` with one thread to use, or where the system
+    /// refuses the thread: the audit then reads the file itself.
+    fn labels_beside(&mut self) -> Option<std::sync::mpsc::SyncSender<Vec<u8>>> {
+        if rustgis_data::threads::max() < 2 {
+            return None;
+        }
+        // At most a megabyte waits for the audit.
+        let (sent, received) = std::sync::mpsc::sync_channel(16);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader = Received { received, stop: std::sync::Arc::clone(&stop), chunk: Vec::new(), at: 0 };
+        let audit = std::thread::Builder::new().name("project labels".into()).spawn(move || {
+            let mut de = serde_json::Deserializer::from_reader(std::io::BufReader::with_capacity(64 << 10, reader));
+            label_losses::File::deserialize(&mut de).and_then(|file| de.end().map(|()| file))
+        });
+        self.labels = Some((stop, audit.ok()?));
+        Some(sent)
+    }
+
+    /// Whether the document is a list (a legacy style file): its first byte past white space.
+    fn starts_list(&mut self) -> Result<bool, String> {
+        use std::io::{BufRead, Seek};
+        let mut file = self.file;
+        file.seek(std::io::SeekFrom::Start(0)).map_err(|e| self.io_error(e))?;
+        let mut reader = std::io::BufReader::new(std::io::Read::take(file, self.max));
+        loop {
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
+            let buf = reader.fill_buf().map_err(|e| self.io_error(e))?;
+            match buf.iter().find(|b| !b.is_ascii_whitespace()) {
+                Some(b) => return Ok(*b == b'['),
+                None if buf.is_empty() => return Ok(false),
+                None => {
+                    let n = buf.len();
+                    reader.consume(n);
+                }
+            }
+        }
+    }
+
+    /// One pass: the file read from its start through `parse` to its end. Only the project's own
+    /// pass (`counted`) counts its bytes for the progress and gives them to `tee`; each stops on
+    /// Cancel between pieces of the file. The error is the parser's, for the caller to word, or the
+    /// read's (Cancel, a file past the limit or changed since the first pass), already worded.
+    fn parse<T>(
+        &mut self,
+        counted: bool,
+        parse: impl FnOnce(
+            &mut serde_json::Deserializer<serde_json::de::IoRead<std::io::BufReader<&mut Pass<'_>>>>,
+        ) -> Result<T, serde_json::Error>,
+    ) -> Result<Result<T, serde_json::Error>, String> {
+        use std::io::Seek;
+        let mut file = self.file;
+        file.seek(std::io::SeekFrom::Start(0)).map_err(|e| self.io_error(e))?;
+        if counted {
+            rustgis_data::progress::begin(usize::try_from(self.size).unwrap_or(usize::MAX));
+        }
+        let path = self.path;
+        let beside = if counted { self.labels_beside() } else { None };
+        let tee = if counted { self.tee.as_mut().map(|t| &mut **t as &mut dyn std::io::Write) } else { None };
+        let mut pass = Pass {
+            file: std::io::Read::take(file, self.max.saturating_add(1)),
+            id: crate::durable::Identifying::new(),
+            utf8: Utf8Check::default(),
+            utf8_invalid: false,
+            counted,
+            tee,
+            beside,
+        };
+        let parsed = {
+            let mut de = serde_json::Deserializer::from_reader(std::io::BufReader::with_capacity(64 << 10, &mut pass));
+            parse(&mut de).and_then(|t| de.end().map(|()| t))
+        };
+        let id = pass.id.finish();
+        let utf8_invalid = pass.utf8_invalid || (parsed.is_ok() && pass.utf8.finish().is_err());
+        let parsed = match parsed {
+            Err(e) if e.is_io() => {
+                let io: std::io::Error = e.into();
+                if io.get_ref().is_some_and(|inner| inner.is::<InvalidUtf8>()) {
+                    if id.0 as u64 > self.max {
+                        return Err(too_large_file(self.path, self.max));
+                    }
+                    return Err(format!("{} isn't a RustGIS project", self.path.display()));
+                }
+                return Err(read_error(path, io));
+            }
+            parsed => parsed,
+        };
+        if id.0 as u64 > self.max {
+            return Err(too_large_file(self.path, self.max));
+        }
+        if utf8_invalid {
+            return Err(format!("{} isn't a RustGIS project", self.path.display()));
+        }
+        // Only a pass that read the file to its end has its identity: one the parser stopped
+        // early, refusing the file, has none to compare.
+        if parsed.is_ok() {
+            match self.identity {
+                None => self.identity = Some(id),
+                Some(first) if first != id => {
+                    return Err(format!("{} changed while it was read: open it again", self.path.display()));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(parsed)
+    }
+}
+
+/// What the label audit reads on its thread ([`FileDoc::labels_beside`]): the pieces the project's
+/// pass sends, in order, ending where it stops sending or is told to stop early.
+struct Received {
+    received: std::sync::mpsc::Receiver<Vec<u8>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    chunk: Vec<u8>,
+    at: usize,
+}
+
+impl std::io::Read for Received {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(0);
+        }
+        while self.at >= self.chunk.len() {
+            match self.received.recv() {
+                Ok(chunk) => {
+                    if self.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        return Ok(0);
+                    }
+                    (self.chunk, self.at) = (chunk, 0);
+                }
+                Err(_) => return Ok(0),
+            }
+        }
+        let n = std::io::Read::read(&mut self.chunk.get(self.at..).unwrap_or_default(), buf)?;
+        self.at += n;
+        Ok(n)
+    }
+}
+
+/// What stops [`Pass`] on bytes that aren't valid UTF-8.
+#[derive(Debug)]
+struct InvalidUtf8;
+
+impl std::fmt::Display for InvalidUtf8 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("invalid UTF-8")
+    }
+}
+
+impl std::error::Error for InvalidUtf8 {}
+
+/// Validates UTF-8 across chunk boundaries without retaining the text.
+#[derive(Default)]
+struct Utf8Check {
+    tail: [u8; 4],
+    tail_len: usize,
+}
+
+impl Utf8Check {
+    fn update(&mut self, mut bytes: &[u8]) -> Result<(), ()> {
+        if self.tail_len > 0 {
+            let need = (4 - self.tail_len).min(bytes.len());
+            if let Some(dst) = self.tail.get_mut(self.tail_len..self.tail_len + need)
+                && let Some(src) = bytes.get(..need)
+            {
+                dst.copy_from_slice(src);
+            }
+            let combined_len = self.tail_len + need;
+            let combined = self.tail.get(..combined_len).unwrap_or_default();
+            match std::str::from_utf8(combined) {
+                Ok(_) => {
+                    self.tail_len = 0;
+                    bytes = bytes.get(need..).unwrap_or_default();
+                }
+                Err(e) => {
+                    let valid = e.valid_up_to();
+                    if valid > 0 {
+                        let consumed = valid.saturating_sub(self.tail_len);
+                        self.tail_len = 0;
+                        bytes = bytes.get(consumed..).unwrap_or_default();
+                    } else if e.error_len().is_some() {
+                        return Err(());
+                    } else {
+                        self.tail_len = combined_len;
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        match std::str::from_utf8(bytes) {
+            Ok(_) => Ok(()),
+            Err(e) if e.error_len().is_none() => {
+                let rem = bytes.get(e.valid_up_to()..).unwrap_or_default();
+                if let Some(dst) = self.tail.get_mut(..rem.len()) {
+                    dst.copy_from_slice(rem);
+                    self.tail_len = rem.len();
+                    Ok(())
+                } else {
+                    Err(())
+                }
+            }
+            Err(_) => Err(()),
+        }
+    }
+
+    fn finish(&self) -> Result<(), ()> {
+        if self.tail_len == 0 { Ok(()) } else { Err(()) }
+    }
+}
+
+/// What a read of `path` that failed says.
+fn read_error(path: &Path, e: std::io::Error) -> String {
+    rustgis_data::DataError::from(e).with_context(path.display()).to_string()
+}
+
+/// The reader of one [`FileDoc`] pass.
+struct Pass<'a> {
+    file: std::io::Take<&'a std::fs::File>,
+    id: crate::durable::Identifying,
+    utf8: Utf8Check,
+    utf8_invalid: bool,
+    counted: bool,
+    tee: Option<&'a mut dyn std::io::Write>,
+    /// Sent a copy of each piece read, for the label audit ([`FileDoc::labels_beside`]); dropped,
+    /// at the end of the pass, it ends what the audit reads.
+    beside: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+}
+
+impl std::io::Read for Pass<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = std::io::Read::read(&mut self.file, buf)?;
+        let part = buf.get(..n).unwrap_or_default();
+        self.id.update(part);
+        let utf8_ok = if n == 0 { self.utf8.finish() } else { self.utf8.update(part) };
+        if utf8_ok.is_err() {
+            self.utf8_invalid = true;
+            return Err(std::io::Error::other(InvalidUtf8));
+        }
+        if let Some(tee) = self.tee.as_deref_mut() {
+            std::io::Write::write_all(tee, part)?;
+        }
+        // An audit that stopped (the file isn't one it reads) takes no more.
+        if !part.is_empty() && self.beside.as_ref().is_some_and(|beside| beside.send(part.to_vec()).is_err()) {
+            self.beside = None;
+        }
+        // Not `Interrupted`, which the reader would retry.
+        if self.counted {
+            rustgis_data::progress::step(n).map_err(std::io::Error::other)?;
+        } else {
+            rustgis_data::progress::check().map_err(std::io::Error::other)?;
+        }
+        Ok(n)
     }
 }
 
@@ -2931,32 +3403,43 @@ fn read_file_and_handle(
     read: impl FnOnce(std::io::Take<&std::fs::File>, &mut Vec<u8>, u64) -> std::io::Result<usize>,
 ) -> Result<(Vec<u8>, std::fs::File, std::fs::Metadata), String> {
     use std::io::Read;
+    let (file, meta) = open_checked(path, max)?;
+    let mut bytes = Vec::new();
+    read((&file).take(max.saturating_add(1)), &mut bytes, meta.len())
+        .map_err(|e| rustgis_data::DataError::from(e).with_context(path.display()))?;
+    if bytes.len() as u64 > max {
+        return Err(too_large_file(path, max));
+    }
+    rustgis_data::provenance::buffer(path, &file, &bytes);
+    Ok((bytes, file, meta))
+}
+
+/// A local file opened to be read, refused unless it is a regular file within `max` bytes, by
+/// its metadata before and after it is opened; with its metadata as opened.
+fn open_checked(path: &Path, max: u64) -> Result<(std::fs::File, std::fs::Metadata), String> {
     let meta = std::fs::metadata(path).map_err(|e| rustgis_data::DataError::from(e).with_context(path.display()))?;
     if !meta.is_file() {
         return Err(format!("{} isn't a file", path.display()));
     }
-    // In MiB, or KiB under one MiB (a small cap would read "0 MiB").
-    let cap = if max >= 1 << 20 { format!("{} MiB", max >> 20) } else { format!("{} KiB", max >> 10) };
-    let too_large = || format!("{} is too large (maximum {cap})", path.display());
     if meta.len() > max {
-        return Err(too_large());
+        return Err(too_large_file(path, max));
     }
-    let mut bytes = Vec::new();
     let file = rustgis_data::provenance::open(path).map_err(|e| rustgis_data::DataError::from(e).with_context(path.display()))?;
     let meta = file.metadata().map_err(|e| rustgis_data::DataError::from(e).with_context(path.display()))?;
     if !meta.is_file() {
         return Err(format!("{} isn't a file", path.display()));
     }
     if meta.len() > max {
-        return Err(too_large());
+        return Err(too_large_file(path, max));
     }
-    read((&file).take(max.saturating_add(1)), &mut bytes, meta.len())
-        .map_err(|e| rustgis_data::DataError::from(e).with_context(path.display()))?;
-    if bytes.len() as u64 > max {
-        return Err(too_large());
-    }
-    rustgis_data::provenance::buffer(path, &file, &bytes);
-    Ok((bytes, file, meta))
+    Ok((file, meta))
+}
+
+/// Why a file past `max` bytes isn't read.
+fn too_large_file(path: &Path, max: u64) -> String {
+    // In MiB, or KiB under one MiB (a small cap would read "0 MiB").
+    let cap = if max >= 1 << 20 { format!("{} MiB", max >> 20) } else { format!("{} KiB", max >> 10) };
+    format!("{} is too large (maximum {cap})", path.display())
 }
 
 fn empty_map() -> &'static Map {
@@ -3155,6 +3638,8 @@ struct UnknownKeys {
     named: Vec<(ReadPart, Option<usize>, String)>,
     /// How many keys each part (and each map) has.
     counted: std::collections::HashMap<(ReadPart, Option<usize>), usize>,
+    /// Whether the header's `requires` was there.
+    requires: bool,
 }
 
 impl UnknownKeys {
@@ -3162,6 +3647,7 @@ impl UnknownKeys {
     fn add(&mut self, place: &str) {
         // The header's `requires`, which `check_format` reads.
         if place == "requires" {
+            self.requires = true;
             return;
         }
         let mut parts = place.split('.');
@@ -3942,6 +4428,70 @@ fn project_text(p: &Project) -> Result<String, String> {
     json_within(p, max)?.ok_or_else(|| too_large_to_save(max))
 }
 
+/// What stops [`write_json_within`] at its limit.
+#[derive(Debug)]
+struct PastLimit;
+
+impl std::fmt::Display for PastLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("past the limit")
+    }
+}
+
+impl std::error::Error for PastLimit {}
+
+/// `value` written to `out` as JSON as it is made, so its text is never held whole: stopped with
+/// an error once it passes `max` bytes ([`save_error`] says why) and by Cancel between pieces of
+/// it (the first piece, then every 8 MiB). Returns the identity of the text written
+/// ([`crate::durable::Identifying`]).
+fn write_json_within<T: Serialize + ?Sized>(value: &T, out: impl std::io::Write, max: u64) -> std::io::Result<(usize, u64)> {
+    struct Capped<W> {
+        out: W,
+        id: crate::durable::Identifying,
+        written: u64,
+        max: u64,
+        /// Where Cancel was last looked at.
+        checked: Option<u64>,
+    }
+    impl<W: std::io::Write> std::io::Write for Capped<W> {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            if self.written.saturating_add(b.len() as u64) > self.max {
+                return Err(std::io::Error::other(PastLimit));
+            }
+            if self.checked.is_none_or(|at| self.written.saturating_sub(at) >= 8 << 20) {
+                self.checked = Some(self.written);
+                rustgis_data::progress::check().map_err(std::io::Error::other)?;
+            }
+            let n = self.out.write(b)?;
+            self.id.update(b.get(..n).unwrap_or(b));
+            self.written = self.written.saturating_add(n as u64);
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.out.flush()
+        }
+    }
+    // How long the text will be isn't known until it is made: the progress shows it busy.
+    rustgis_data::progress::begin(0);
+    // The serializer writes a few bytes at a time: gathered before they are counted, hashed and staged.
+    let mut w =
+        std::io::BufWriter::with_capacity(64 << 10, Capped { out, id: crate::durable::Identifying::new(), written: 0, max, checked: None });
+    serde_json::to_writer(&mut w, value).map_err(std::io::Error::from)?;
+    let mut capped = w.into_inner().map_err(std::io::IntoInnerError::into_error)?;
+    std::io::Write::flush(&mut capped.out)?;
+    Ok(capped.id.finish())
+}
+
+/// What a save that failed to write `path` says: that the project is too large past `max`
+/// ([`write_json_within`]), else the error.
+fn save_error(e: &std::io::Error, path: &Path, max: u64) -> String {
+    if e.get_ref().is_some_and(|inner| inner.is::<PastLimit>()) {
+        too_large_to_save(max)
+    } else {
+        crate::cmd::exports::io_error(e, format_args!("could not save {}", path.display()))
+    }
+}
+
 /// Why a project whose text passes `max` bytes isn't saved.
 pub(crate) fn too_large_to_save(max: u64) -> String {
     format!("the project is too large to save (maximum {})", limit_said(max))
@@ -4382,4 +4932,46 @@ fn opening_a_ragged_table_bounds_dense_padding() {
     expanded["tables"][0]["features"] = serde_json::Value::Array(rows);
     let error = Project::from_json(&expanded.to_string()).unwrap_err();
     assert!(error.contains("too much attribute padding"), "{error}");
+}
+
+#[cfg(test)]
+#[test]
+fn utf8_check_matches_str_from_utf8_across_chunk_splits() {
+    let valid = "plain café 日本語 🌍 tail".as_bytes();
+    for chunk_size in 1..=7 {
+        let mut check = Utf8Check::default();
+        for chunk in valid.chunks(chunk_size) {
+            assert!(check.update(chunk).is_ok(), "chunk_size={chunk_size}");
+        }
+        assert!(check.finish().is_ok(), "chunk_size={chunk_size}");
+    }
+
+    // Invalid continuation across a chunk boundary.
+    let mut bad_cont = Utf8Check::default();
+    assert!(bad_cont.update(&[0xC3]).is_ok());
+    assert!(bad_cont.update(&[0x20]).is_err());
+
+    // Valid completion followed by an invalid byte in the same chunk.
+    let mut bad_after = Utf8Check::default();
+    assert!(bad_after.update(&[0xC3]).is_ok());
+    assert!(bad_after.update(&[0xA9, 0xFF]).is_err());
+
+    // Truncated sequence at EOF.
+    let mut truncated = Utf8Check::default();
+    assert!(truncated.update(&[0xF0, 0x9F]).is_ok());
+    assert!(truncated.finish().is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn decoded_file_doc_never_skips_header_check_when_replaced_with_list() {
+    let dir = std::env::temp_dir().join(format!("rustgis-header-list-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("replaced.rgis");
+    std::fs::write(&path, " [] ").unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    let mut doc = FileDoc { file: &file, path: &path, size: 4, max: 1 << 20, tee: None, identity: Some((100, 7)), labels: None };
+    let err = Doc::File(&mut doc).check_format("project").unwrap_err();
+    assert!(err.contains("changed while it was read"), "{err}");
+    std::fs::remove_dir_all(&dir).ok();
 }
