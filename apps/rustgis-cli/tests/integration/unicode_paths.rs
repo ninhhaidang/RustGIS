@@ -48,3 +48,20 @@ fn a_missing_unicode_input_fails_and_writes_nothing() {
     assert_eq!(run.status.code(), Some(1), "a missing input should exit 1, not crash: {}", String::from_utf8_lossy(&run.stderr));
     assert!(!out.exists(), "{out:?} was written for a missing input");
 }
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_arguments_exit_2_without_panicking() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let dir = TempDir::new("non-utf8-arg");
+    let bad = OsString::from_vec(b"caf\xe9.gpkg".to_vec());
+    let mut cmd = command(&dir, &["run", "--data"]);
+    cmd.arg(&bad);
+    let run = cmd.output().unwrap();
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(2), "non-UTF-8 arg should exit 2, not panic: {err}");
+    assert!(err.contains("isn't valid Unicode"), "expected Unicode refusal message: {err}");
+    assert!(!err.contains("panicked"), "CLI panicked on non-UTF-8 argument: {err}");
+}

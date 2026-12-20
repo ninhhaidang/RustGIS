@@ -31,6 +31,6 @@ agent to do those steps on the user's machine, including the open-app relay.
 The installation procedure follows [Installation](../docs/installation.md)
 and <https://rustgis.app/installation/>. MCP setup, tools, access policy and
 open-app management follow [MCP Server](../docs/mcp.md), the `--attach` path in
-`apps/rustgis-cli/src/main.rs`, and the default port in
+`apps/rustgis-cli/src/lib.rs`, and the default port in
 `crates/assistant/src/relay.rs`. Update the skill with those interfaces; a
 private MCP project is not a substitute for managing the open desktop app.

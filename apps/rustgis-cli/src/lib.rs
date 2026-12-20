@@ -33,7 +33,6 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::io::{IsTerminal, Write};
-use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// `println!` that ignores a closed pipe (`rustgis-cli commands | head`).
@@ -53,11 +52,11 @@ use serde_json::{Map, Value, json};
 #[cfg(any(unix, windows))]
 mod mcp_input;
 
-fn usage() -> ExitCode {
+fn usage() -> u8 {
     eprintln!(
         "usage:\n  rustgis-cli commands | tools\n  rustgis-cli explain [CODE]\n  rustgis-cli plugins [install <file|folder> | uninstall <id> | enable <id> | disable <id> | browse | get <id> | prepare <id>] [--registry URL]\n  rustgis-cli skills [add <SKILL.md|folder|.zip> | remove <name> | enable <name> | disable <name>]\n  rustgis-cli info <data>\n  rustgis-cli logo <out.png|out.ico|out.bmp> [--size N] [--canvas WxH --at X,Y (.bmp only)]\n  rustgis-cli render <data|project> <out.png> [--basemap NAME] [--tiles URL] [--width N] [--height N] [--dpi N] [--worldview auto|default|CODE] [--worldview-detail simplified|original]\n  rustgis-cli run [--sample] [--project P] [--data F]… --cmd 'id={{json}}'… [--save P] [--strict [--allow KIND|CODE]…] [--worldview auto|default|CODE] [--worldview-detail simplified|original]\n  rustgis-cli ask [--sample] [--project P] [--data F]… \"request\" [--image PICTURE]… [--provider P] [--model M] [--base-url URL] [--yes] [--save P]\n  rustgis-cli ask --models [--provider P]\n  rustgis-cli ask --login [--another-account] [--account CLIENT_ID] | --logout\n  rustgis-cli ask --accounts | --account CLIENT_ID | --remove-account CLIENT_ID\n  common options: --use-saved-secrets (use the connections, passwords, keys, ChatGPT sign-in and Earthdata Login token the RustGIS app saved; reads the system keychain), --threads N (the most threads one piece of work uses, 1-1024; default: the cores, up to 16), --read-budget-mib N (memory cap for complete chunked feature reads)\n  rustgis-cli mcp [--sample] [--project P] [--data F]… [--yes | --access ask|project|full] [--save P]\n  rustgis-cli mcp --attach [PORT] [--yes] [--token-file FILE] [--timeout SECONDS (5-600)]\n  rustgis-cli mcp-register [--client claude] [--name NAME] [--port PORT]"
     );
-    ExitCode::from(2)
+    2
 }
 
 /// `explain [CODE]`: what an error or loss code means and what to do about it, from the text built into
@@ -1288,18 +1287,22 @@ fn mcp_stdio(
     }
 }
 
-/// Runs the command line, then stops the session plugins' programs its commands started.
-fn main() -> ExitCode {
+/// Runs the command line on `args` (the program's arguments without its name, such as
+/// `["mcp", "--sample"]`), stops the session plugins' programs its commands started, and returns
+/// the exit status. The `rustgis-cli` program and the Python package's `rustgis-mcp` both call
+/// it, so the two take the same options. It reads standard input, writes standard output and
+/// error, and installs the process's panic hook: it is meant to be the whole of a process's work.
+pub fn main_with(args: Vec<String>) -> u8 {
     // A bug caught in a command says so, with a reference to its details.
     rustgis_engine::data::incident::install();
-    let code = cli();
+    let code = cli(args);
     // Session plugins' programs a command started end with the command line.
     rustgis_engine::plugins::session::stop_all();
     code
 }
 
 /// The command line: loads the plugins, then runs the subcommand the arguments name.
-fn cli() -> ExitCode {
+fn cli(args: Vec<String>) -> u8 {
     // Datum grids: RustGIS's own folder, then those PROJ uses on this computer (#2032 A4).
     rustgis_engine::data::raster::crs::use_grid_folders();
     // A RUSTGIS_MEMORY_BYTES left set would change every memory limit; say so on each run.
@@ -1311,19 +1314,18 @@ fn cli() -> ExitCode {
             m as f64 / (1u64 << 30) as f64
         );
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().map(|s| s.as_str()) else { return usage() };
     let strict = match Strict::from_args(cmd, &args) {
         Ok(strict) => strict,
         Err(e) => {
             eprintln!("rustgis-cli: {e}");
-            return ExitCode::from(2);
+            return 2;
         }
     };
     // Before plugins load or anything is read or downloaded.
     if let Err(e) = check_values(cmd, &args) {
         eprintln!("rustgis-cli: {e}");
-        return ExitCode::from(2);
+        return 2;
     }
     let attaching = cmd == "mcp" && args.iter().any(|a| a == "--attach");
     if let Some(value) = args.iter().find_map(|a| a.strip_prefix("--read-budget-mib=")).or_else(|| opt(&args, "--read-budget-mib")) {
@@ -1332,11 +1334,11 @@ fn cli() -> ExitCode {
             eprintln!(
                 "rustgis-cli: --read-budget-mib applies to local reads. Set it in the open app under Settings › Performance › Whole-Read Memory."
             );
-            return ExitCode::from(2);
+            return 2;
         }
         if !value.parse::<u32>().is_ok_and(|n| read_budget::set(Some(n)).is_ok()) {
             eprintln!("rustgis-cli: --read-budget-mib {value}: expected a whole number from 1 to {}", read_budget::MOST_MIB);
-            return ExitCode::from(2);
+            return 2;
         }
         if let Some(note) = read_budget::lowered_note() {
             eprintln!("rustgis-cli: {note}");
@@ -1353,7 +1355,7 @@ fn cli() -> ExitCode {
                 rustgis_engine::plugins::Package::from_path(std::path::Path::new(p)).and_then(|pkg| rustgis_engine::plugins::load(pkg, p));
             if let Err(e) = loaded {
                 eprintln!("rustgis-cli: {p}: {e}");
-                return ExitCode::FAILURE;
+                return 1;
             }
         }
     }
@@ -1364,12 +1366,12 @@ fn cli() -> ExitCode {
     let worldview = opt(&args, "--worldview").unwrap_or("auto");
     if worldview != "auto" && rustgis_engine::sample::Worldview::from_code(worldview).is_none() {
         eprintln!("rustgis-cli: --worldview {worldview}: expected auto, default or a worldview's code (such as chn, ind or usa)");
-        return ExitCode::from(2);
+        return 2;
     }
     let detail = opt(&args, "--worldview-detail").unwrap_or("simplified");
     if rustgis_engine::sample::Detail::from_code(detail).is_none() {
         eprintln!("rustgis-cli: --worldview-detail {detail}: expected simplified or original");
-        return ExitCode::from(2);
+        return 2;
     }
     let wanted = rustgis_engine::sample::wanted_view(worldview, detail);
     // `mcp --attach` relays to the running app, which shows its own worldview; `ask`'s model,
@@ -1383,7 +1385,7 @@ fn cli() -> ExitCode {
     // After the options' own checks, before the download and the work.
     if let Err(e) = early_save_check(cmd, &args) {
         eprintln!("rustgis-cli: {e}");
-        return ExitCode::FAILURE;
+        return 1;
     }
     if matches!(cmd, "render" | "run" | "ask" | "mcp")
         && !attaching
@@ -1393,11 +1395,11 @@ fn cli() -> ExitCode {
         // Asked for by name, it is needed; the system's choice falls back to the built-in borders.
         if worldview != "auto" {
             eprintln!("rustgis-cli: --worldview {worldview}: {e}");
-            return ExitCode::FAILURE;
+            return 1;
         }
         if opt(&args, "--worldview-detail").is_some() {
             eprintln!("rustgis-cli: --worldview-detail {detail}: {e}");
-            return ExitCode::FAILURE;
+            return 1;
         }
         eprintln!("rustgis-cli: warning: {e}; the map shows the default borders");
     }
@@ -1410,12 +1412,12 @@ fn cli() -> ExitCode {
         // `mcp --attach` runs the calls in the open app, whose own setting holds.
         if cmd == "mcp" && args.iter().any(|a| a == "--attach") {
             eprintln!("rustgis-cli: --threads doesn't reach the open app; set it there (Settings › Performance › Threads)");
-            return ExitCode::from(2);
+            return 2;
         }
         let n = t.trim().parse::<usize>().ok();
         if n.is_none_or(|n| rustgis_engine::data::threads::set_max(Some(n)).is_err()) {
             eprintln!("rustgis-cli: --threads {t}: expected a whole number from 1 to {}", rustgis_engine::data::threads::MOST);
-            return ExitCode::from(2);
+            return 2;
         }
     }
     let mut s = Session::new(Project::default());
@@ -1613,10 +1615,10 @@ fn cli() -> ExitCode {
         _ => Err(format!("unknown subcommand '{cmd}'")),
     })();
     match res {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(e) => {
             eprintln!("rustgis-cli: {e}");
-            if strict.is_some_and(|strict| strict.stopped.get()) { ExitCode::from(LOSS_EXIT) } else { ExitCode::FAILURE }
+            if strict.is_some_and(|strict| strict.stopped.get()) { LOSS_EXIT } else { 1 }
         }
     }
 }
@@ -1761,7 +1763,7 @@ mod tests {
 
     #[test]
     fn every_option_read_with_opt_num_or_side_is_checked_by_check_values() {
-        let source = include_str!("main.rs");
+        let source = include_str!("lib.rs");
         let mut missing = Vec::new();
         for call in ["opt(&args, \"", "opt(args, \"", "num(&args, \"", "num(args, \"", "side(&mut s, &args, \""] {
             for part in source.split(call).skip(1) {

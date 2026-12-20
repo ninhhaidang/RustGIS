@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
+# `docs` links to the repository's docs/ for the sdist (pyproject.toml); the crate itself doesn't use it.
+exclude = ["docs"]
 description = "Python bindings to the RustGIS engine (the `rustgis` package on PyPI)"
 
 [lints]
@@ -19,6 +21,8 @@ doctest = false
 [dependencies]
 rustgis-engine = { workspace = true, features = ["geolibre", "pdf"] }
 rustgis-keychain = { workspace = true }
+# `rustgis-mcp`: the command line's `mcp`, the same server `rustgis-cli mcp` runs.
+rustgis-cli = { workspace = true }
 serde_json = { workspace = true }
 pyo3 = { version = "0.30", features = ["abi3-py312", "generate-import-lib"] }
 

@@ -72,6 +72,23 @@ VS Code (`.vscode/mcp.json`):
 ```
 
 If the agent can't find `rustgis-cli`, give its full path (see [Installation](installation.md)).
+
+### Without installing RustGIS
+
+The `rustgis` Python package carries the same server as `rustgis-mcp`, with the same options, so an
+agent can start it with [uv](https://docs.astral.sh/uv/) and nothing else installed. `uvx` fetches
+the package the first time and reuses it afterwards; it has wheels for Linux, macOS and Windows on
+x86-64 and ARM64.
+
+```sh
+claude mcp add rustgis -- uvx --from rustgis rustgis-mcp --sample
+codex mcp add rustgis -- uvx --from rustgis rustgis-mcp --sample
+```
+
+In an `mcpServers` or `servers` configuration, the command is `uvx` and the arguments are
+`["--from", "rustgis", "rustgis-mcp", "--sample"]`. After `pip install rustgis`, `rustgis-mcp` runs
+without `uvx`. Its notes on standard error still begin `rustgis-cli:`.
+
 Then ask, for example:
 
 - "Which 5 countries have the largest GDP? Show them on the map."

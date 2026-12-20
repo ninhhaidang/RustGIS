@@ -25,6 +25,7 @@ rustgis-plugins = { path = "crates/plugins" }
 rustgis-tiles = { path = "crates/tiles" }
 rustgis-assistant = { path = "crates/assistant" }
 rustgis-keychain = { path = "crates/keychain" }
+rustgis-cli = { path = "apps/rustgis-cli" }
 
 # foundation
 thiserror = "2"

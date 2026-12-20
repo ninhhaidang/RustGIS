@@ -32,6 +32,11 @@ jupyter = ["anywidget>=0.9"]
 qt = ["PySide6>=6.6"]
 test = ["pytest>=7", "anywidget>=0.9"]
 
+# `rustgis-mcp`: the MCP server `rustgis-cli mcp` runs (`uvx --from rustgis rustgis-mcp`). No
+# `rustgis` command: that name is the desktop app's.
+[project.scripts]
+rustgis-mcp = "rustgis._cli:mcp"
+
 [project.urls]
 Homepage = "https://rustgis.app"
 Documentation = "https://rustgis.app/python/"
@@ -42,6 +47,10 @@ Issues = "https://github.com/opengeos/RustGIS/issues"
 python-source = "python"
 module-name = "rustgis._rustgis"
 features = []
+# The documentation rustgis-assistant builds into the MCP server (its `docs` tools reads it from
+# the repository's docs/ as it compiles). `docs` here links to it, and the sdist puts it at its
+# root, where the workspace keeps it.
+include = [{ path = "docs/**/*.md", format = "sdist" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

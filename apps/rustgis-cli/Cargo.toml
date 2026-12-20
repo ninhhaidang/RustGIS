@@ -9,6 +9,15 @@ description = "RustGIS command line: run commands and geoprocessing, render maps
 [lints]
 workspace = true
 
+# The command line is a library too, so the Python package's `rustgis-mcp` runs the same `mcp`.
+[lib]
+name = "rustgis_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rustgis-cli"
+path = "src/bin/rustgis-cli.rs"
+
 [dependencies]
 rustgis-engine = { workspace = true, features = ["geolibre", "pdf"] }
 serde_json = { workspace = true }
