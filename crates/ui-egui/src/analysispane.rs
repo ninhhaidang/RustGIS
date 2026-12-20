@@ -85,6 +85,8 @@ pub struct Workflow {
     /// What the «Other EPSG» box holds, and whether it shows.
     georef_crs_other: String,
     georef_crs_other_open: bool,
+    /// The validation error the «Other EPSG» box last set, if it is still relevant.
+    georef_crs_other_error: Option<String>,
     /// A change of the points' system asked for while the table holds typed points, with its owner: waits for the user's answer.
     georef_crs_replace: Option<(Option<(u64, u64)>, CrsChange)>,
     /// The recorded owner last found absent from the project, so its answer is forgotten once per removal.
@@ -187,13 +189,18 @@ impl Workflow {
     }
 }
 
-/// Drops a Georeference question whose raster is no longer in the active map or no longer owns the table.
+/// Drops questions for a gone raster or another owner.
+/// Keeps a fresh CRS question for a gone owner only while its map is active.
 pub(crate) fn forget_gone_georef_question(app: &mut RustGisApp) {
     if app.workflow.georef_replace.is_some_and(|key| raster_of(app.session.map(), key).is_none()) {
         app.workflow.georef_replace = None;
     }
     if app.workflow.georef_crs_replace.as_ref().is_some_and(|(owner, _)| {
-        *owner != app.workflow.georef_owner || owner.is_some_and(|key| raster_of(app.session.map(), key).is_none())
+        *owner != app.workflow.georef_owner
+            || owner.is_some_and(|key| {
+                raster_of(app.session.map(), key).is_none()
+                    && (app.workflow.georef_gone != Some(key) || app.session.map().instance_id() != key.0)
+            })
     }) {
         app.workflow.georef_crs_replace = None;
     }
@@ -849,18 +856,29 @@ fn georef_crs_selector(app: &mut RustGisApp, ui: &mut Ui) {
             let edit =
                 ui.add(egui::TextEdit::singleline(&mut app.workflow.georef_crs_other).hint_text(tl!("EPSG code")).desired_width(110.0));
             if edit.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Escape)) && !app.workflow.georef_crs_other.trim().is_empty() {
-                match crate::georefcrs::parse_other(&app.workflow.georef_crs_other) {
-                    Ok(crs) => {
-                        app.workflow.error = None;
-                        request_points_crs(app, crs);
-                    }
-                    Err(e) => app.workflow.error = Some(e),
-                }
+                georef_other_epsg_lost_focus(app);
             }
         });
     }
     if let Some(change) = request {
         georef_crs_request(app, change);
+    }
+}
+
+/// Validates the «Other EPSG» box after it loses focus.
+fn georef_other_epsg_lost_focus(app: &mut RustGisApp) {
+    match crate::georefcrs::parse_other(&app.workflow.georef_crs_other) {
+        Ok(crs) => {
+            if app.workflow.error == app.workflow.georef_crs_other_error {
+                app.workflow.error = None;
+            }
+            app.workflow.georef_crs_other_error = None;
+            request_points_crs(app, crs);
+        }
+        Err(e) => {
+            app.workflow.georef_crs_other_error = Some(e.clone());
+            app.workflow.error = Some(e);
+        }
     }
 }
 
@@ -955,6 +973,7 @@ fn georef_claim(app: &mut RustGisApp) {
                     let image_was_pending =
                         w.georef_image.is_some() && w.pick.as_ref().is_some_and(|p| p.purpose == GCP_PURPOSE && !p.points.is_empty());
                     forget_georef_answer(w);
+                    w.georef_crs_replace = None;
                     if image_was_pending {
                         w.error = Some(georef_changed_error());
                     }
@@ -5254,6 +5273,53 @@ mod tests {
         assert_eq!((georef_entry_crs(app), app.workflow.georef[0].1[2].as_str()), (Crs::WebMercator, "-412305.13"));
     }
 
+    /// The pane claims retained points before it forgets a pending system question. Removing their owner still
+    /// drops that question without changing the table or the system its numbers use.
+    #[test]
+    fn pending_crs_question_drops_after_claim_records_removed_owner() {
+        let mut app = RustGisApp::with_sample();
+        let (owner, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": owner})).unwrap();
+        app.workflow.transform = "Affine".into();
+        type_points(&mut app);
+        georef_crs_settle(&mut app);
+        request_points_crs(&mut app, Crs::LonLat);
+        assert!(app.workflow.georef_crs_replace.is_some() && app.workflow.georef_asking());
+        app.session.map_mut().remove_layers(&[owner]);
+        georef_claim(&mut app);
+        forget_gone_georef_question(&mut app);
+
+        assert!(app.workflow.georef_crs_replace.is_none(), "the removed owner's question stayed");
+        assert!(!app.workflow.georef_asking());
+        assert_eq!(app.workflow.georef, vec![(true, ["1", "2", "3", "4"].map(String::from))]);
+        assert_eq!(georef_entry_crs(&app), Crs::WebMercator);
+    }
+
+    /// #5174: after a raster removal has dropped an earlier question, a fresh Map CRS choice for its retained
+    /// points asks on that map. It is dropped if another map becomes active.
+    #[test]
+    fn a_crs_request_made_after_the_georeference_owner_is_removed_is_kept() {
+        let mut app = RustGisApp::with_sample();
+        let (owner, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": owner})).unwrap();
+        app.workflow.transform = "Affine".into();
+        request_points_crs(&mut app, Crs::LonLat);
+        type_points(&mut app);
+        georef_crs_settle(&mut app);
+        app.session.map_mut().remove_layers(&[owner]);
+        georef_claim(&mut app);
+
+        georef_crs_request(&mut app, CrsChange { to: Crs::LonLat, follow: true, then_transform: None });
+        forget_gone_georef_question(&mut app);
+
+        assert!(app.workflow.georef_crs_replace.is_some(), "the fresh question was dropped");
+        assert!(app.workflow.georef_asking());
+        app.run("map.new", json!({"name": "Other"})).unwrap();
+        forget_gone_georef_question(&mut app);
+        assert!(app.workflow.georef_crs_replace.is_none(), "another map kept the question");
+        assert!(!app.workflow.georef_asking());
+    }
+
     /// Correcting a bad Other EPSG entry to the system already active clears the validation error
     /// while keeping the existing fit result.
     #[test]
@@ -5290,6 +5356,22 @@ mod tests {
         h.run();
         assert!(h.state().workflow.error.is_none(), "{:?}", h.state().workflow.error);
         assert!(h.state().workflow.result.is_some());
+    }
+
+    /// #5174: leaving «Other EPSG» with the system already in use does not erase an error set by another
+    /// Georeference action.
+    #[test]
+    fn valid_other_epsg_for_system_in_use_keeps_an_unrelated_error() {
+        let mut app = RustGisApp::with_sample();
+        app.workflow.transform = "Affine".into();
+        request_points_crs(&mut app, Crs::Epsg(32613));
+        app.workflow.error = Some("Apply refused this change".into());
+
+        app.workflow.georef_crs_other = "32613".into();
+        georef_other_epsg_lost_focus(&mut app);
+
+        assert_eq!(app.workflow.error.as_deref(), Some("Apply refused this change"));
+        assert_eq!(georef_entry_crs(&app), Crs::Epsg(32613));
     }
 
     /// #5156: when the owner is removed after the image half of a map pick, claiming the table clears the
