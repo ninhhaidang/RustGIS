@@ -10,6 +10,7 @@ use rustgis_engine::data::diagnostics::{Filter, NetworkKind, Record, Severity};
 use rustgis_engine::data::error::ErrorCode;
 use rustgis_engine::data::loss::LossKind;
 use rustgis_engine::data::subject::Subject;
+use rustgis_engine::render::rustgis_tiles::cache::LARGE_FILE_HINT;
 use serde_json::{Value, json};
 
 use crate::{RustGisApp, theme::Tokens};
@@ -687,10 +688,16 @@ pub(crate) fn plain_cause(message: &str) -> Option<String> {
     if paragraph.is_empty() {
         return None;
     }
+    let network = matches!(code, ErrorCode::NetworkTimeout | ErrorCode::NetworkUnreachable);
+    // Where a large file goes instead isn't the transport's words: it stays, after the meaning.
+    let (said, hint) = match paragraph.strip_suffix(LARGE_FILE_HINT).and_then(|said| said.strip_suffix(' ')) {
+        Some(said) if network => (said, Some(LARGE_FILE_HINT)),
+        _ => (paragraph, None),
+    };
     let system = if code.says_system_message() {
-        paragraph.find(": i/o: ").or_else(|| paragraph.starts_with("i/o: ").then_some(0))
-    } else if matches!(code, ErrorCode::NetworkTimeout | ErrorCode::NetworkUnreachable) {
-        transport_words(paragraph)
+        said.find(": i/o: ").or_else(|| said.starts_with("i/o: ").then_some(0))
+    } else if network {
+        transport_words(said)
     } else {
         None
     };
@@ -698,28 +705,45 @@ pub(crate) fn plain_cause(message: &str) -> Option<String> {
         return Some(paragraph.to_string());
     };
     // What the system's words are about: the last path before them, by its file name.
-    let context = paragraph.get(..at).map(str::trim).filter(|context| !context.is_empty());
+    let context = said.get(..at).map(str::trim).filter(|context| !context.is_empty());
     let file = context.and_then(file_name);
     let meaning = crate::i18n::t_raw(code.spec().meaning);
-    Some(match (code.file_cause().zip(file), context) {
+    let cause = match (code.file_cause().zip(file), context) {
         (Some((template, file)), _) => crate::i18n::fmt_raw(template, &[("file", file)]),
         (None, Some(context)) => format!("{context}: {meaning}"),
         (None, None) => meaning.to_string(),
+    };
+    Some(match hint {
+        Some(hint) => format!("{cause} {hint}"),
+        None => cause,
     })
 }
 
 /// Where the network transport's own words start in a failure's paragraph: at the start, or at the
-/// `: ` before the first of them. `None` when it holds none of them, such as a TLS library's own
-/// sentence, which is then shown as it is. `host not found` and `connection failed` are the
-/// transport's whole message, so they count only where they end the paragraph, not inside a name
-/// such as an item called `connection failed.scene`.
+/// `: ` before the last of them, as a context before them (an item named `x: io: y`) may hold the
+/// same words. Words inside the transport's own (`io: timed out`) don't start them. `None` when it
+/// holds none of them, such as a TLS library's own sentence, which is then shown as it is.
+/// `host not found`, `connection failed` and `timed out` (a download's own shared wait run out) are
+/// the whole message, so they count only where they end the paragraph, not inside a name such as
+/// an item called `connection failed.scene`.
 fn transport_words(paragraph: &str) -> Option<usize> {
-    const WORDS: [&str; 5] = ["io: ", "timeout: ", "host not found", "connection failed", "rustls: "];
+    const LEADS: [&str; 3] = ["io", "timeout", "rustls"];
+    const WORDS: [&str; 6] = ["io: ", "timeout: ", "host not found", "connection failed", "timed out", "rustls: "];
     let found = |words: &str, at: usize| words.ends_with(' ') || at + words.len() == paragraph.len();
     if WORDS.iter().any(|words| paragraph.starts_with(words) && found(words, 0)) {
         return Some(0);
     }
-    WORDS.iter().filter_map(|words| paragraph.match_indices(&format!(": {words}")).map(|(at, _)| at).find(|&at| found(words, at + 2))).min()
+    // Right after a transport's lead (`…: io` before `: timed out`), the words are its own.
+    let inside = |at: usize| {
+        let before = paragraph.get(..at).unwrap_or_default();
+        LEADS.iter().any(|lead| before == *lead || before.strip_suffix(lead).is_some_and(|rest| rest.ends_with(": ")))
+    };
+    WORDS
+        .iter()
+        .filter_map(|words| {
+            paragraph.rmatch_indices(&format!(": {words}")).map(|(at, _)| at).find(|&at| found(words, at + 2) && !inside(at))
+        })
+        .max()
 }
 
 /// The name of the file that ends `context`, the text before a system message, if it surely names
@@ -882,7 +906,7 @@ edit.addPoint {"x":7.44,"y":46.95}"#,
 
     #[test]
     fn plain_causes_name_the_file_and_nothing_else_as_one() {
-        use super::{ErrorCode, plain_cause};
+        use super::{ErrorCode, LARGE_FILE_HINT, plain_cause};
         let system = "i/o: No such file or directory (os error 2)";
         let meaning = ErrorCode::FileNotFound.spec().meaning;
         for (detail, cause) in [
@@ -933,9 +957,28 @@ edit.addPoint {"x":7.44,"y":46.95}"#,
             ),
             // Words the transport didn't write are kept.
             ("[error.network-unreachable] certificate has expired".to_string(), "certificate has expired".to_string()),
+            // A context holding the transport's words is kept whole: they start at their last place.
+            (
+                "[error.network-unreachable] nothing was downloaded: x: io: y: io: Connection refused (os error 111)".to_string(),
+                format!("nothing was downloaded: x: io: y: {unreachable}"),
+            ),
+            ("[error.network-timeout] a: timeout: b: timeout: global".to_string(), format!("a: timeout: b: {timeout}")),
+            // Words inside the transport's own don't start them.
+            ("[error.network-timeout] https://x.test/a.fgb: io: timed out".to_string(), format!("https://x.test/a.fgb: {timeout}")),
+            // A download's shared wait run out is said as the code's meaning.
+            ("[error.network-timeout] https://x.test/a.shp: timed out".to_string(), format!("https://x.test/a.shp: {timeout}")),
+            // Where a large file goes instead stays after the meaning.
+            (
+                format!("[error.network-timeout] https://x.test/a.fgb: timeout: global {LARGE_FILE_HINT}"),
+                format!("https://x.test/a.fgb: {timeout} {LARGE_FILE_HINT}"),
+            ),
+            (format!("[error.network-timeout] timed out {LARGE_FILE_HINT}"), format!("{timeout} {LARGE_FILE_HINT}")),
         ] {
             assert_eq!(plain_cause(&message), Some(cause), "{message}");
         }
+        // Without a network code, the hint is part of the message as it is.
+        let hinted = format!("[error.invalid-parameter] a: timeout: global {LARGE_FILE_HINT}");
+        assert_eq!(plain_cause(&hinted), Some(format!("a: timeout: global {LARGE_FILE_HINT}")));
         // Only a code that says the system's words leaves them out.
         assert_eq!(plain_cause("[error.invalid-parameter] a.tif: i/o: odd"), Some("a.tif: i/o: odd".into()));
         assert_eq!(plain_cause("[error.editing-disabled] line 1"), Some(ErrorCode::EditingDisabled.spec().meaning.into()));

@@ -423,3 +423,72 @@ fn a_login_goes_only_to_its_origin_and_a_redirect_isnt_followed() {
     assert!(error.starts_with("http status: 413: "), "{error}");
     assert!(error.contains("Upload refused: the file is larger than this server takes"), "{error}");
 }
+
+/// An `Interrupted` file read is retried so the upload delivers every byte with the right digest;
+/// any other file read error stops the upload with its own uncoded reason (#4972).
+#[test]
+fn upload_retries_interrupted_reads_and_stops_on_file_read_error() {
+    struct Scripted {
+        data: &'static [u8],
+        pos: usize,
+        interrupted_once: bool,
+        fail_with: Option<&'static str>,
+    }
+    impl Read for Scripted {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.interrupted_once {
+                self.interrupted_once = false;
+                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+            }
+            if let Some(msg) = self.fail_with {
+                return Err(std::io::Error::other(msg));
+            }
+            let rest = &self.data[self.pos..];
+            let n = rest.len().min(buf.len());
+            buf[..n].copy_from_slice(&rest[..n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    let content = b"geospatial upload bytes";
+    let (head, tail) = native::multipart_frame("rustgis-b", "file", "a.fgb");
+    let expected_whole = [head.clone(), content.to_vec(), tail.clone()].concat();
+    let mut upload = native::Upload::new(
+        head.clone(),
+        Scripted { data: content, pos: 0, interrupted_once: true, fail_with: None },
+        content.len() as u64,
+        tail.clone(),
+    );
+    let mut out = Vec::new();
+    upload.read_to_end(&mut out).unwrap();
+    assert_eq!(out, expected_whole);
+    assert_eq!(upload.stopped(), None);
+    assert_eq!(upload.digest(), <[u8; 32]>::from(sha2::Sha256::digest(content)));
+
+    let mut failing = native::Upload::new(
+        head,
+        Scripted { data: content, pos: 0, interrupted_once: false, fail_with: Some("disk I/O failed") },
+        content.len() as u64,
+        tail,
+    );
+    let mut sink = Vec::new();
+    let err = failing.read_to_end(&mut sink).unwrap_err();
+    assert!(err.to_string().contains("the file couldn't be read while it was sent: disk I/O failed"), "{err}");
+    let stopped = failing.stopped().expect("stopped reason recorded");
+    assert_eq!(stopped, "the file couldn't be read while it was sent: disk I/O failed");
+    assert_eq!(rustgis_data::error::ErrorCode::from_message(stopped), None);
+}
+
+/// On Unix a folder opens as a file and fails when read: the upload reports the local file read
+/// failure without a network error code (#4972).
+#[cfg(unix)]
+#[test]
+fn a_file_that_cant_be_read_stops_the_upload_uncoded() {
+    let _turn = super::turn();
+    let dir = Scratch::new("unreadable");
+    let (base, _asked) = serve_one(ok("{}"));
+    let error = post_named_blocking(&format!("{base}/up"), Body::File { field: "file", name: "folder", path: &dir.0 }, WITHIN).unwrap_err();
+    assert!(error.starts_with("the file couldn't be read while it was sent: "), "{error}");
+    assert_eq!(rustgis_data::error::ErrorCode::from_message(&error), None, "{error}");
+}

@@ -9217,6 +9217,18 @@ pub(crate) fn shapefile_parts_after(
     Ok(after)
 }
 
+/// What is left of a download's wait that its parts share, ending at `until`. Run out, the next
+/// part isn't asked for (a zero timeout may mean none): that is the download's own deadline, so
+/// it is a network timeout, said with where a large file goes instead (#4972).
+#[cfg(not(target_arch = "wasm32"))]
+fn shared_wait_left(until: std::time::Instant) -> Result<std::time::Duration, String> {
+    use crate::render::rustgis_tiles::cache;
+    match until.saturating_duration_since(std::time::Instant::now()) {
+        w if w.is_zero() => Err(cache::large_file_hint(rustgis_data::error::ErrorCode::NetworkTimeout.message("timed out"))),
+        w => Ok(w),
+    }
+}
+
 /// A Shapefile by its `.shp` address, waited for (#1238): the `.shp`, then its `.dbf`, `.shx`,
 /// `.prj` and `.cpg` where [`shapefile_parts_after`] says (each but the `.dbf` only when it is
 /// there), zipped, within one download's budget together.
@@ -9229,10 +9241,8 @@ fn download_shapefile_blocking_with(url: &str, public: bool, anonymous: bool) ->
     // where a large file goes instead.
     let within = |u: &str, max: usize, omit: &'static [u16], ceiling: Reach| {
         let fetch_u = crate::service_logins::fetch_url(anonymous, u);
-        match until.saturating_duration_since(std::time::Instant::now()) {
-            w if w.is_zero() => Err(cache::large_file_hint("timed out".into())),
-            w => cache::download_blocking_with_origin_within(&fetch_u, max, w, omit, ceiling).map_err(cache::large_file_hint),
-        }
+        let w = shared_wait_left(until)?;
+        cache::download_blocking_with_origin_within(&fetch_u, max, w, omit, ceiling).map_err(cache::large_file_hint)
     };
     let ceiling = if public { Reach::Public } else { Reach::Local };
     let fetched = within(url, cache::MAX_DOWNLOAD, &[], ceiling).map_err(|e| part_failed(url, e))?;
@@ -9348,10 +9358,8 @@ fn download_grads_blocking_with(url: &str, public: bool, anonymous: bool) -> Res
     let until = std::time::Instant::now() + cache::BLOCKING_TIMEOUT;
     let within = |u: &str, max: usize, ceiling: Reach| {
         let fetch_u = crate::service_logins::fetch_url(anonymous, u);
-        match until.saturating_duration_since(std::time::Instant::now()) {
-            w if w.is_zero() => Err(cache::large_file_hint("timed out".into())),
-            w => cache::download_blocking_with_origin_within(&fetch_u, max, w, &[], ceiling).map_err(cache::large_file_hint),
-        }
+        let w = shared_wait_left(until)?;
+        cache::download_blocking_with_origin_within(&fetch_u, max, w, &[], ceiling).map_err(cache::large_file_hint)
     };
     let ceiling = if public { Reach::Public } else { Reach::Local };
     let ctl = within(url, MAX_DESCRIPTOR_BYTES as usize, ceiling).map_err(|e| grads_failed(url, e))?;
@@ -13066,6 +13074,22 @@ pub(crate) fn external_dataset_selector(command: &str) -> bool {
 mod tests {
     use crate::Session;
     use serde_json::json;
+
+    /// A Shapefile's or GrADS descriptor's parts share one wait: run out before a part is asked
+    /// for, it is the download's own deadline, a network timeout said with the large-file hint, its
+    /// part's address after the code (#4972). Time left is given as it is.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_shared_wait_run_out_is_a_network_timeout() {
+        use rustgis_data::error::ErrorCode;
+        let e = super::shared_wait_left(std::time::Instant::now()).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&e), Some(ErrorCode::NetworkTimeout), "{e}");
+        assert!(e.starts_with("[error.network-timeout] timed out (a large file: "), "{e}");
+        let part = super::part_failed("https://x.test/roads.dbf", e.clone());
+        assert!(part.starts_with("[error.network-timeout] https://x.test/roads.dbf: timed out (a large file: "), "{part}");
+        let ahead = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        assert!(super::shared_wait_left(ahead).is_ok_and(|w| !w.is_zero()));
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

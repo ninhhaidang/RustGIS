@@ -177,7 +177,20 @@ impl Failure {
     /// caller adding its context with [`rustgis_data::error::ErrorCode::with_context`] keeps it
     /// first. The rest of the text is unchanged.
     pub fn coded_text(&self) -> String {
-        let text = self.text();
+        self.with_code(self.text())
+    }
+
+    /// [`Failure::message`] led by the network code as [`Failure::coded_text`] leads its text, for a
+    /// caller that keeps the bare message (no answer's excerpt): a project or document download, a
+    /// POST's error.
+    pub fn coded_message(&self) -> String {
+        self.with_code(self.message.clone())
+    }
+
+    /// `text`, this failure's words as its caller keeps them, led by the network code when the
+    /// transport knows the cause ([`Reason::transport`]) and the text has no code yet; unchanged
+    /// otherwise.
+    pub fn with_code(&self, text: String) -> String {
         match self.reason.transport() {
             Some(cause) if rustgis_data::error::ErrorCode::from_message(&text).is_none() => cause.code().message(text),
             _ => text,
@@ -389,6 +402,24 @@ fn entities(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A failure's bare message, led by the network code only when the transport knows the cause
+    /// (#4972): a status keeps its message without the answer's excerpt, and a coded message isn't
+    /// coded twice.
+    #[test]
+    fn a_coded_message_leads_with_the_transport_code_only() {
+        // Other tests' logins redact words such as these process-wide: their turn is waited for.
+        let _turn = crate::cache::turn();
+        let unreachable = Failure::without_answer("", "io: Connection refused (os error 111)", Reason::Unreachable);
+        assert_eq!(unreachable.coded_message(), "[error.network-unreachable] io: Connection refused (os error 111)");
+        let timeout = Failure::without_answer("", "timeout: global", Reason::Timeout);
+        assert_eq!(timeout.coded_message(), "[error.network-timeout] timeout: global");
+        let refused = Failure::answered("", 400, &[], b"bad subset");
+        assert_eq!(refused.coded_message(), refused.message);
+        assert_eq!(Failure::new("", "Failed to fetch").coded_message(), "Failed to fetch");
+        let coded = Failure::without_answer("", "[error.network-timeout] timeout: global", Reason::Timeout);
+        assert_eq!(coded.coded_message(), "[error.network-timeout] timeout: global");
+    }
 
     #[test]
     fn inactive_runtime_bindings_are_removed_from_failure_fields() {

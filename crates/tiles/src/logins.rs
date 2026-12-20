@@ -529,14 +529,25 @@ fn longest_in(entries: &BTreeMap<String, Entry>) -> usize {
 }
 
 /// Cleans generated error text before active values can obscure its address syntax.
+/// A leading RustGIS error code is kept intact while the rest is scrubbed, so an active credential
+/// overlapping its words (such as `network`) cannot alter the failure's code.
 /// Runtime request bindings and successful data values must not use this output projection.
 pub fn scrub_error(text: &str) -> String {
-    let unbound = scrub_patterns(text, &[]);
-    if let Some(strict) = rustgis_data::diagnostics::secret_continuation_cut(&unbound) {
-        return scrub(&strict);
+    let (code, rest) = match rustgis_data::error::ErrorCode::from_message(text) {
+        Some(code) => text.strip_prefix(&code.message("")).map_or((None, text), |rest| (Some(code), rest)),
+        None => (None, text),
+    };
+    let unbound = scrub_patterns(rest, &[]);
+    let scrubbed = if let Some(strict) = rustgis_data::diagnostics::secret_continuation_cut(&unbound) {
+        scrub(&strict)
+    } else {
+        let (public, _) = rustgis_data::address::scrub_addresses(&unbound);
+        scrub(&public)
+    };
+    match code {
+        Some(code) => code.message(scrubbed),
+        None => scrubbed,
     }
-    let (public, _) = rustgis_data::address::scrub_addresses(&unbound);
-    scrub(&public)
 }
 
 /// Removes runtime capability headers and the supplied active patterns in one pass.
@@ -1102,5 +1113,27 @@ mod tests {
         assert_eq!(entries().values().filter(|entry| entry.owner == "arcgis-refusals").count(), 0, "a refusal installs nothing");
         let ok = live("Ab-_.~+/=09", Some(EXPIRES), Some(EXPIRES - 1)).unwrap();
         assert!(deactivate(&ok));
+    }
+
+    #[test]
+    fn scrub_error_preserves_leading_error_code_through_overlapping_credential() {
+        let _turn = crate::cache::turn();
+        let origin = "https://network-code-scrub.example";
+        let binding = activate(origin, "code-scrub", Method::Header("X-Key".into()), "network", false).unwrap();
+        let scrubbed = scrub_error("[error.network-timeout] https://network-code-scrub.example/network?token=secret: network stalled");
+        let cut = scrub_error("[error.network-timeout] https://network-code-scrub.example/a?api_key=network secret tail");
+        assert!(deactivate(&binding));
+
+        assert_eq!(
+            rustgis_data::error::ErrorCode::from_message(&scrubbed),
+            Some(rustgis_data::error::ErrorCode::NetworkTimeout),
+            "{scrubbed}"
+        );
+        let detail = scrubbed.strip_prefix("[error.network-timeout] ").unwrap_or_default();
+        assert!(!detail.contains("network") && !detail.contains("secret") && detail.contains("[redacted]"), "{scrubbed}");
+
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&cut), Some(rustgis_data::error::ErrorCode::NetworkTimeout), "{cut}");
+        let cut_detail = cut.strip_prefix("[error.network-timeout] ").unwrap_or_default();
+        assert!(!cut_detail.contains("network") && !cut_detail.contains("secret"), "{cut}");
     }
 }

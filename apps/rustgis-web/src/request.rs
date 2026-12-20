@@ -38,7 +38,8 @@ pub(crate) async fn prepare_and_send<T, R, F: Future<Output = Result<T, String>>
 /// Formats a fetch failure without exposing the authenticated request's credentials. The
 /// address is sanitized on its own first, so a secret query doesn't take the reason with it.
 pub(crate) fn fetch_error(url: &str, error: String, authenticated: bool) -> String {
-    use rustgis_ui_egui::rustgis_engine::{data::diagnostics::message_with_address, render::rustgis_tiles::logins};
+    // The engine's form keeps a leading code first (a browser timer's, #4972) before the address.
+    use rustgis_ui_egui::rustgis_engine::{render::rustgis_tiles::logins, sources::message_with_address};
     if authenticated && cache::http_status(&error).is_none() { logins::scrub_error(&message_with_address(url, &error)) } else { error }
 }
 
@@ -196,6 +197,44 @@ mod tests {
         let error = fetch_error("https://status.example/tile?token=synthetic", "couldn't reach it".into(), true);
         assert!(!error.contains("synthetic"));
         assert!(cache::http_status(&error).is_none());
+    }
+
+    /// A browser timer's leading timeout code survives both `fetch_error` and `Failure::new` even
+    /// when an active login credential overlaps the code text (such as `network`), while the
+    /// credential in the address and reason is still redacted.
+    #[test]
+    fn authenticated_timeout_code_survives_overlapping_credential_scrub() {
+        use rustgis_ui_egui::rustgis_engine::{
+            data::error::ErrorCode,
+            render::rustgis_tiles::{
+                failure::Failure,
+                logins::{self, Method},
+            },
+        };
+        let url = "https://network.example/network/tile?token=secret";
+        let binding =
+            logins::activate("https://network.example", "9150099/overlap", Method::Header("X-Key".into()), "network", false).unwrap();
+        struct Deactivate(String);
+        impl Drop for Deactivate {
+            fn drop(&mut self) {
+                let _ = logins::deactivate(&self.0);
+            }
+        }
+        let _guard = Deactivate(binding);
+        let raw = ErrorCode::NetworkTimeout.message("nothing came in 30 seconds (network stalled)");
+        let formatted = fetch_error(url, raw, true);
+        let failure = Failure::new(url, formatted.clone());
+        drop(_guard);
+
+        assert_eq!(ErrorCode::from_message(&formatted), Some(ErrorCode::NetworkTimeout), "{formatted}");
+        assert_eq!(ErrorCode::from_message(&failure.message), Some(ErrorCode::NetworkTimeout), "{}", failure.message);
+        assert_eq!(ErrorCode::from_message(&failure.coded_message()), Some(ErrorCode::NetworkTimeout), "{}", failure.coded_message());
+        for text in [&formatted, &failure.message] {
+            let detail = text.strip_prefix("[error.network-timeout] ").unwrap_or_default();
+            assert!(!detail.contains("network"), "credential leaked in {text}");
+            assert!(!detail.contains("secret"), "query secret leaked in {text}");
+            assert!(detail.contains("[redacted]"), "credential not redacted in {text}");
+        }
     }
 
     #[test]

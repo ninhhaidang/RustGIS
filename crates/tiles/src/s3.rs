@@ -523,7 +523,8 @@ pub fn public_region(
         Some(401 | 403) => format!(
             "s3://{bucket} doesn't let its files be read anonymously (a private or requester-pays bucket), so RustGIS can't read them"
         ),
-        _ => format!("s3://{bucket}: {}", f.message),
+        // The transport's cause, if it knows one, leads (#4972).
+        _ => f.with_code(format!("s3://{bucket}: {}", f.message)),
     };
     // Each probe is `Ok(Err(..))` when it fails and `Err("cancelled")` when it isn't started.
     let once = |u: &str| if cancelled() { Err(CANCELLED.to_string()) } else { Ok(probe(u)) };
@@ -1303,6 +1304,13 @@ mod tests {
         // The region named, but refused there too.
         let e = public_region(url, |u| Err(refusal(if u.contains("af-south-1") { 403 } else { 400 }, constraint)), || false).unwrap_err();
         assert!(e.contains("anonymously"), "{e}");
+        // A bucket that can't be reached leads with the transport's code, before the bucket; an
+        // unknown failure stays uncoded (#4972).
+        let unreachable = || Failure::without_answer("", "io: Connection refused (os error 111)", crate::failure::Reason::Unreachable);
+        let e = public_region("s3://some-bucket/a.tif", |_| Err(unreachable()), || false).unwrap_err();
+        assert_eq!(e, "[error.network-unreachable] s3://some-bucket: io: Connection refused (os error 111)");
+        let e = public_region("s3://some-bucket/a.tif", |u| Err(Failure::new(u, "Failed to fetch")), || false).unwrap_err();
+        assert_eq!(e, "s3://some-bucket: Failed to fetch");
     }
 
     /// Cancel is asked before each probe (#3883): one given while the first probe times out

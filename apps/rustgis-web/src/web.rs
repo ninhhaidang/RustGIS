@@ -11,6 +11,7 @@ use rustgis_ui_egui::rustgis_engine::{
         Capture,
         fetch_reason::{BROWSER_UNREACHABLE, LARGER_THAN, STALLED},
     },
+    data::error::ErrorCode,
     sources::message_with_address,
 };
 use rustgis_ui_egui::{FindChords, Inbox, RustGisApp, Services, Slot};
@@ -851,7 +852,8 @@ async fn fetch_reached(
         };
         // Harmony makes its file before it answers: its answer is waited for longer.
         let answer_ms = if earthdata::answers_pages(&url) { HARMONY_ANSWER_MS } else { STALL_MS };
-        let stalled = |ms: i32| format!("{STALLED} {} seconds", ms / 1000);
+        // The browser's own timer ran out: a network timeout (#4972), as the native transport's is.
+        let stalled = |ms: i32| ErrorCode::NetworkTimeout.message(format!("{STALLED} {} seconds", ms / 1000));
         // A data cube summary's read (#3883) is held to an overall time limit from when it is
         // sent: its answer and its whole body come in by then, or it fails, naming the file and
         // the limit, and nothing of it is kept.
@@ -859,7 +861,9 @@ async fn fetch_reached(
         let deadline = limit.map(|limit| web_time::Instant::now() + limit);
         let past_limit = || {
             past.set(true);
-            limit.map_or_else(String::new, |limit| message_with_address(&url, &cache::past_read_limit(limit)))
+            limit.map_or_else(String::new, |limit| {
+                ErrorCode::NetworkTimeout.message(message_with_address(&url, &cache::past_read_limit(limit)))
+            })
         };
         let result = async {
             // A refused fetch is an opaque TypeError ("Failed to fetch") by design. Keep its message
@@ -1192,7 +1196,7 @@ async fn head(
                     unless_stalled(promise, abort.as_ref(), wait).await.ok_or_else(|| {
                         diagnostics.timed_out();
                         past.set(true);
-                        message_with_address(url, &cache::past_read_limit(limit))
+                        ErrorCode::NetworkTimeout.message(message_with_address(url, &cache::past_read_limit(limit)))
                     })?
                 }
                 _ => wasm_bindgen_futures::JsFuture::from(promise).await,

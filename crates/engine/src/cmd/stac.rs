@@ -220,7 +220,7 @@ fn search(s: &mut Session, p: &Value) -> CmdResult {
                 Err(e) => {
                     let url = crate::service_logins::fetch_url(anonymous, &stac::search_url(&api, &search).map_err(|_| e.clone())?);
                     // The POST's error is said, unless asking again by address says the network's
-                    // cause, which a POST's error doesn't carry (#4972).
+                    // cause (#4972): then the server wasn't reached either way.
                     let got = crate::render::rustgis_tiles::cache::download_blocking_with_origin(&url);
                     let network = |again: &str| {
                         use rustgis_data::error::ErrorCode;

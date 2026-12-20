@@ -3960,6 +3960,8 @@ const HIDDEN_CAUSE: &str = " (its cause isn't shown, as it holds the address)";
 /// said to exist ([`HIDDEN_CAUSE`]) but not shown.
 fn page_error_detail(error: &str) -> String {
     use crate::diagnostics::fetch_reason::*;
+    // A leading code (a browser fetch's timer, #4972) isn't part of the reason said in brackets.
+    let error = crate::error::ErrorCode::from_message(error).and_then(|_| error.split_once("] ")).map_or(error, |(_, said)| said);
     if error.contains("://") {
         if let Some(status) = page_error_status(error) {
             return format!(" (HTTP {status})");
@@ -8096,6 +8098,12 @@ mod tests {
             assert_eq!(page_error_detail(&error), format!(" ({reason})"), "{text}");
             assert_eq!(page_error_detail(&format!("untrusted prefix {error}")), format!(" ({reason})"));
         }
+        // A browser fetch's timer leads with the network code (#4972): the reason is said without it.
+        let coded = crate::error::ErrorCode::NetworkTimeout
+            .message(crate::diagnostics::message_with_address("https://example.invalid/private-path", "nothing came in 30 seconds"));
+        assert_eq!(page_error_detail(&coded), " (nothing came in)");
+        let coded = crate::error::ErrorCode::NetworkTimeout.message("nothing came in 30 seconds");
+        assert_eq!(page_error_detail(&coded), " (nothing came in 30 seconds)");
         // A cause that holds the address: that there is one is said, never the address.
         let hidden = page_error_detail("https://example.invalid/private-path: other text");
         assert_eq!(hidden, HIDDEN_CAUSE);
