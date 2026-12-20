@@ -835,6 +835,49 @@ fn whole_read_budget_includes_padding_when_a_later_batch_widens() {
     assert_eq!(read.value(0, 63), &Value::Null);
 }
 
+/// A chunk that finishes a part packed by the chunk before is refused when the packed text, held
+/// while the part is decoded to take the new rows, would take the read past its budget.
+#[test]
+fn whole_read_budget_includes_the_packed_tail_a_chunk_decodes() {
+    struct Texts(SourceInfo);
+    fn chunk(from: u64) -> Vec<Feature> {
+        (from..from + 100).map(|id| Feature::new(id, None, vec![Value::Text(format!("{id:010000}"))])).collect()
+    }
+    impl FeatureSource for Texts {
+        fn info(&self) -> &SourceInfo {
+            &self.0
+        }
+        fn read(&self, _: &Request) -> Result<Batch> {
+            Ok(Batch { features: [chunk(0), chunk(100)].concat(), matched: 200, complete: true, ..Batch::default() })
+        }
+        fn visit_chunks(&self, _: Option<Extent>, _: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
+            visit(chunk(0))?;
+            visit(chunk(100))?;
+            Ok(Batch { matched: 200, complete: true, ..Batch::default() })
+        }
+    }
+    let source = Texts(SourceInfo {
+        name: "texts".into(),
+        format: "Test",
+        geometry_type: GeometryType::None,
+        fields: vec![Field::new("t", FieldType::Text)],
+        extent: Extent::EMPTY,
+        count: Some(200),
+        crs: "EPSG:4326".into(),
+        indexed: false,
+        notes: Default::default(),
+        zm_dropped: false,
+    });
+    // Exactly what the rows hold as read (a clone would trim their text's spare room): enough
+    // without the first part's packed text, which leaves room to pack it.
+    let (first, second) = (chunk(0), chunk(100));
+    let values = first.iter().chain(&second).map(|f| chunk_memory::feature_bytes(f) + size_of::<Feature>()).sum::<usize>() as u64;
+    let error = read_chunks(&source, values, None).unwrap_err().to_string();
+    assert!(error.contains("Clip or filter it first"), "{error}");
+    let (_, read) = read_chunks(&source, values + (2 << 20), None).unwrap();
+    assert_eq!(read.to_rows(), [first, second].concat());
+}
+
 /// A whole read of a source that can be read a chunk at a time holds what one read gives, and is
 /// refused once its features outgrow the memory budget (#1111).
 #[test]

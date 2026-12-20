@@ -15468,6 +15468,21 @@ mod tests {
         assert_eq!(retained_cost(&ds), schema + (n * (size_of::<crate::Feature>() + 2 * size_of::<i64>()) + n / 8) * 2);
     }
 
+    /// A layer's packed text counts its bytes and a 4-byte end a row against a zip's allowance,
+    /// not a value's 24 and an allocation a row.
+    #[test]
+    fn retained_cost_counts_text_as_it_is_kept() {
+        let n = crate::columns::PART;
+        let fields = vec![Field::new("t", FieldType::Text)];
+        let mut ds = Dataset::new("n", GeometryType::None, fields.clone());
+        let t = |i: usize| if i == 0 { Value::Null } else { Value::Text(format!("{i:04}é")) };
+        ds.features = crate::Features::from((0..n).map(|i| crate::Feature::new(i as u64 + 1, None, vec![t(i)])).collect::<Vec<_>>());
+        let schema = fields.iter().map(|f| size_of::<Field>() + f.name.capacity()).sum::<usize>() * 2;
+        let text = (n - 1) * "0000é".len();
+        let boxed = size_of::<String>() + size_of::<Vec<u32>>();
+        assert_eq!(retained_cost(&ds), schema + (n * (size_of::<crate::Feature>() + size_of::<u32>()) + boxed + text + n / 8) * 2);
+    }
+
     /// A zipped workbook of several sheets names the member and says how to pick another sheet
     /// (unzipped: `"layer"` inside a zip picks among its layers); added by itself, the advice is
     /// `"layer"`.

@@ -234,9 +234,7 @@ pub(crate) fn split(ds: &mut Dataset, budget: usize) -> Result<Option<Vec<Datase
 
 /// The most one row's `width` values hold when an encoded column is unpacked into dense storage.
 fn value_bytes(row: crate::RowRef<'_>, width: usize) -> usize {
-    (0..row.values().len())
-        .filter_map(|i| row.stored_value(i))
-        .fold(width.saturating_mul(size_of::<Value>()), |n, v| n.saturating_add(v.heap_bytes(&block)))
+    (0..row.values().len()).fold(width.saturating_mul(size_of::<Value>()), |n, i| n.saturating_add(row.heap_bytes(i, &block)))
 }
 
 /// The most a copy of `row`, of `width` values, holds in columns.
