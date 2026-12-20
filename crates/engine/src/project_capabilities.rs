@@ -949,6 +949,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("tile-resampling", command_resamples_tiles),
     ("tile-mask", command_masks_tiles),
     ("raster-scaled", command_scales_tiles),
+    ("scan-exif", command_imports_jpeg),
     ("tile-style-file", command_adds_style_file),
     ("layout-page-color", command_colours_the_page),
     ("layout-day-first-date", command_dates_day_first),
@@ -1017,6 +1018,38 @@ fn command_uses_ascii_crs(id: &str, params: &Value) -> bool {
         crate::cmd::layer::url_may_be_ascii(name)
     } else {
         rustgis_data::raster::is_ascii_name(name)
+    }
+}
+
+/// An older reader would replay a JPEG scan or a ground overlay in file
+/// order. Check names without opening linked files or decoding task payloads.
+fn command_imports_jpeg(id: &str, params: &Value) -> bool {
+    use crate::cmd::ps;
+    // Only uploads have fixed contents. Never open a path or fetch a URL
+    // while saving a task. At replay the decoder checks the bytes, so a
+    // linked PNG may be a JPEG and a linked KML may be a KMZ.
+    let may_start_with =
+        |prefix: &str| id != "layer.addDataBytes" || ps(params, "data").is_some_and(|d| d.trim_start().starts_with(prefix));
+    let picture = |name: &str| {
+        let lower = name.to_ascii_lowercase();
+        if rustgis_data::photo::is_photo_name(name) || lower.ends_with(".png") {
+            return may_start_with("/9j/"); // FF D8 FF, base64
+        }
+        // Picking a vector layer excludes ground overlays. A plain KML
+        // upload has no neighbouring pictures. A KMZ can supply its own.
+        if ps(params, "layer").is_some_and(|l| !l.trim().is_empty()) {
+            return false;
+        }
+        lower.ends_with(".kmz") || (lower.ends_with(".kml") && may_start_with("UEsD")) // PK 03, base64
+    };
+    match id {
+        "script.run" => ps(params, "script").is_some_and(|s| script_uses(s, command_imports_jpeg)),
+        "layer.addData" => ps(params, "path").is_some_and(picture),
+        "layer.addDataBytes" => ps(params, "fileName").and_then(crate::cmd::raster::bytes_file_name).is_some_and(picture),
+        "layer.addUrl" | "layer.addDownload" => {
+            ps(params, "url").and_then(|url| crate::cmd::layer::url_file_name(url.trim(), &[]).ok()).is_some_and(|name| picture(&name))
+        }
+        _ => false,
     }
 }
 
@@ -3515,6 +3548,11 @@ fn raster_scaled(layer: &Layer) -> bool {
     layer.raster.as_ref().is_some_and(|r| r.scaled && r.data.as_ref().is_none_or(|d| d.in_physical_units))
 }
 
+/// An older reader would draw the stored JPEG pixels in a box chosen for the turned ones.
+fn scan_exif(layer: &Layer) -> bool {
+    layer.raster.as_ref().is_some_and(|r| r.scan_exif.is_some())
+}
+
 /// Whether a cloud-optimised GeoTIFF's tile layer draws its values in physical units (#3955), at
 /// any of its dates: an older reader would take its address's look for part of the address, and
 /// draw the file with its own look.
@@ -3787,6 +3825,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         // A credit of its own: an older reader would show the file's, or none, and save it so.
         (layer.credit.is_some(), "layer-credit"),
         (raster_scaled(layer), "raster-scaled"),
+        (scan_exif(layer), "scan-exif"),
         (keeps_class_order(&layer.renderer), UNIQUE_KEEP_ORDER),
         (layer.renderer.has_off(), super::CLASSES_OFF),
         (layer.keeps_fill_levels(), super::FILL_LEVELS),
@@ -3839,6 +3878,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     ) = (false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false);
     let (mut polygon, mut svg, mut raster_mask, mut class_order, mut shared, mut credit) = (false, false, false, false, false, false);
     let mut scaled = false;
+    let mut oriented = false;
     let mut snap_modes = false;
     let mut classes_off = false;
     let mut fill_levels = false;
@@ -3970,6 +4010,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         glow |= map.layers.iter().any(|layer| layer.glow.is_some());
         credit |= map.layers.iter().any(|layer| layer.credit.is_some());
         scaled |= map.layers.iter().any(raster_scaled) || map.tiles.iter().any(tile_scaled);
+        oriented |= map.layers.iter().any(scan_exif);
         class_order |= map.layers.iter().any(|layer| keeps_class_order(&layer.renderer));
         classes_off |= map.layers.iter().any(|layer| layer.renderer.has_off());
         fill_levels |= map.layers.iter().any(Layer::keeps_fill_levels);
@@ -4021,6 +4062,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (glow, "layer-glow"),
         (credit, "layer-credit"),
         (scaled, "raster-scaled"),
+        (oriented, "scan-exif"),
         (class_order, UNIQUE_KEEP_ORDER),
         (classes_off, super::CLASSES_OFF),
         (fill_levels, super::FILL_LEVELS),
@@ -5726,6 +5768,12 @@ mod tests {
         let samples: Vec<(&[&str], &str, Value)> = vec![
             (&["ascii-grid-crs"], "layer.addData", json!({"path": "grid.asc", "crs": "EPSG:32630"})),
             (&["geotiff-crs"], "layer.addData", json!({"path": "local.tif", "crs": "EPSG:31255"})),
+            (&["scan-exif"], "layer.addData", json!({"path": "photo.jpg", "as": "scan"})),
+            (&["scan-exif"], "layer.addUrl", json!({"url": "https://x.org/overlay.kmz "})),
+            (&["scan-exif"], "layer.addUrl", json!({"url": "https://x.org/photo.PNG?v=3"})),
+            (&["scan-exif"], "layer.addDownload", json!({"url": "https://x.org/photo.png", "id": 1})),
+            (&[], "layer.addData", json!({"path": "roads.kml", "layer": "roads"})),
+            (&[], "layer.addDataText", json!({"fileName": "points.kml", "text": "<kml><Placemark/></kml>"})),
             (&["slope-percent"], "raster.function", json!({"function": "slope", "units": "percent"})),
             (&["slope-percent"], "raster.functionChain", json!({"steps": [{"function": "slope", "units": "percent"}]})),
             (&["terrain-method"], "raster.function", json!({"function": "slope", "method": "ground"})),
@@ -8521,6 +8569,20 @@ mod tests {
         let mut unknown = saved;
         unknown["requires"] = json!(["future-terrain"]);
         assert!(Project::from_json(&unknown.to_string()).unwrap_err().contains("future-terrain"));
+    }
+
+    #[test]
+    fn jpeg_placement_requires_exif_only_when_the_scan_was_turned() {
+        let mut p = Project::from_json(include_str!("../../../schema/fixtures/scan_exif.rgis")).unwrap();
+        let layer = &p.map().layers[0];
+        let saved = serde_json::to_value(&p).unwrap();
+        assert_eq!(saved["requires"], json!(["scan-exif"]));
+        assert_eq!(json_bytes(&map_file_bytes(p.map()).unwrap())["requires"], saved["requires"]);
+        assert_eq!(json_bytes(&layer_file_bytes(layer).unwrap())["requires"], saved["requires"]);
+        p.maps[0].layers[0].raster.as_mut().unwrap().scan_exif = None;
+        let legacy = serde_json::to_value(&p).unwrap();
+        assert!(legacy.get("requires").is_none());
+        assert!(legacy["maps"][0]["layers"][0]["raster"].get("scan_exif").is_none());
     }
 
     /// A Zarr window following the time slider (#1720) is required by name in a project, a map

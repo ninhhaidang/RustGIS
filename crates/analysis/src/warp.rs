@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, Transformer, max_samples};
+use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, SampleGrid, Transformer, max_samples};
 use rustgis_geom::Coord;
 
 use crate::georef::Fit;
@@ -115,6 +115,7 @@ impl Reproject {
 
 /// Reads pixels at fractional image positions.
 struct Sampler<'a> {
+    grid: SampleGrid,
     r: &'a Raster,
     method: Resampling,
     /// The band whose value weighs the others (alpha), if the image has one.
@@ -125,16 +126,16 @@ struct Sampler<'a> {
 
 impl Sampler<'_> {
     /// The value of band `b` at index `idx`, if it is a real measurement.
-    fn at(&self, b: usize, idx: usize) -> Option<f32> {
-        let v = *self.r.bands.get(b)?.data.get(idx)?;
+    fn at(&self, b: usize, idx: Option<usize>) -> Option<f32> {
+        let v = *self.r.bands.get(b)?.data.get(idx?)?;
         self.r.is_valid(v).then_some(v)
     }
 
     /// Every band at image position (`c`, `row`), in pixels from the top left corner; NaN where
     /// there's no value. The position must be inside the image.
     fn sample(&self, c: f64, row: f64, out: &mut [f32]) {
-        let (w, h) = (i64::from(self.r.width), i64::from(self.r.height));
-        let index = |i: i64, j: i64| (j.clamp(0, h - 1) * w + i.clamp(0, w - 1)) as usize;
+        let (w, h) = self.grid.size();
+        let index = |i: i64, j: i64| self.grid.index(i.clamp(0, i64::from(w) - 1) as usize, j.clamp(0, i64::from(h) - 1) as usize);
         // The pixel under the position. The 1e-10 (as in GDAL) keeps a position a rounding error
         // below a pixel's edge in the pixel after it.
         let centre = index((c + 1e-10).floor() as i64, (row + 1e-10).floor() as i64);
@@ -168,7 +169,7 @@ impl Sampler<'_> {
         }
     }
 
-    fn bilinear(&self, b: usize, index: &dyn Fn(i64, i64) -> usize, i0: i64, j0: i64, fu: f64, fv: f64) -> f32 {
+    fn bilinear(&self, b: usize, index: &dyn Fn(i64, i64) -> Option<usize>, i0: i64, j0: i64, fu: f64, fv: f64) -> f32 {
         let weighted = self.alpha.filter(|a| *a != b);
         let (mut sum, mut weight) = (0.0f64, 0.0f64);
         for (di, dj, w) in [(0, 0, (1.0 - fu) * (1.0 - fv)), (1, 0, fu * (1.0 - fv)), (0, 1, (1.0 - fu) * fv), (1, 1, fu * fv)] {
@@ -185,7 +186,7 @@ impl Sampler<'_> {
     /// Catmull-Rom over the sixteen pixels around the position; `None` where one has no value,
     /// and for a colour band unless all sixteen have the same alpha above 0 (bilinear, which
     /// weighs colours by alpha, takes the rest).
-    fn cubic(&self, b: usize, index: &dyn Fn(i64, i64) -> usize, i0: i64, j0: i64, fu: f64, fv: f64) -> Option<f32> {
+    fn cubic(&self, b: usize, index: &dyn Fn(i64, i64) -> Option<usize>, i0: i64, j0: i64, fu: f64, fv: f64) -> Option<f32> {
         let kernel = |t: f64| {
             [
                 (-t * t * t + 2.0 * t * t - t) / 2.0,
@@ -225,7 +226,10 @@ impl Sampler<'_> {
 /// see-through. Geographic output cells are square in degrees.
 pub fn warp(r: &Raster, fit: &Fit, o: &Options) -> Result<Raster, String> {
     let re = Reproject::new(o.points_crs, o.crs)?;
-    let (w, h) = (f64::from(r.width), f64::from(r.height));
+    // A fit addresses file pixels. Keep its footprint and interpolation in
+    // that grid, mapping each neighbour to the oriented bands only at lookup.
+    let (w, h) = r.file_grid().size();
+    let (w, h) = (f64::from(w), f64::from(h));
     // An overview's pixels are bigger than the full image's, which the fit is in; a grid of
     // posts read at a step also starts before the file's corner (each cell centered on its post).
     let (sx, sy) = r.file_pixels();
@@ -859,6 +863,7 @@ pub fn rasterize_in(g: &Grid, from: Crs, shapes: &[Shape], nodata: f32) -> Resul
 
 /// How an output raster holds a source's bands.
 struct Canvas {
+    grid: SampleGrid,
     /// The source's bands.
     nb: usize,
     /// Its alpha band, if it has one.
@@ -907,7 +912,16 @@ impl Canvas {
             (true, false) => ColorHint::GrayAlpha,
             _ => r.color.clone(),
         };
-        Canvas { nb, alpha_src, add_alpha, out_bands: nb + usize::from(add_alpha), clear, outside, color }
+        Canvas {
+            grid: if picture { r.file_grid() } else { r.display_grid() },
+            nb,
+            alpha_src,
+            add_alpha,
+            out_bands: nb + usize::from(add_alpha),
+            clear,
+            outside,
+            color,
+        }
     }
 
     /// How `r` is held for its values ([`project_values`]): its own bands as stored, an alpha band
@@ -915,7 +929,16 @@ impl Canvas {
     /// every cell without a value.
     fn values(r: &Raster) -> Canvas {
         let nb = r.bands.len();
-        Canvas { nb, alpha_src: None, add_alpha: false, out_bands: nb, clear: false, outside: f32::NAN, color: r.color.clone() }
+        Canvas {
+            grid: r.display_grid(),
+            nb,
+            alpha_src: None,
+            add_alpha: false,
+            out_bands: nb,
+            clear: false,
+            outside: f32::NAN,
+            color: r.color.clone(),
+        }
     }
 
     /// Cell `at` of a row (its slice of each band, see [`Rows`]) set to `values` (no value where
@@ -1063,10 +1086,11 @@ fn sampled(
     source: &Source,
     name: String,
 ) -> Result<Raster, String> {
-    let (w, h) = (f64::from(r.width), f64::from(r.height));
+    let (w, h) = canvas.grid.size();
+    let (w, h) = (f64::from(w), f64::from(h));
     let (ow, oh) = (g.width, g.height);
     let method = if matches!(r.color, ColorHint::Palette(_)) { Resampling::Nearest } else { method };
-    let sampler = Sampler { r, method, alpha: canvas.alpha_src, round: !r.data_type.starts_with("Float") };
+    let sampler = Sampler { grid: canvas.grid, r, method, alpha: canvas.alpha_src, round: !r.data_type.starts_with("Float") };
     let mut bands = canvas.bands(ow, oh)?;
     if ow == 0 {
         return canvas.finish(r, g, bands, Method::Sample(method), name);
@@ -1121,7 +1145,7 @@ fn aggregated(
     let (ow, oh) = (g.width, g.height);
     let mode = mode || matches!(r.color, ColorHint::Palette(_));
     let round = !r.data_type.starts_with("Float");
-    let nearest = Sampler { r, method: Resampling::Nearest, alpha: None, round };
+    let nearest = Sampler { grid: canvas.grid, r, method: Resampling::Nearest, alpha: None, round };
     let mut bands = canvas.bands(ow, oh)?;
     if ow == 0 {
         return canvas.finish(r, g, bands, if mode { Method::Mode } else { Method::Average }, name);

@@ -23,7 +23,7 @@ type LayerSystems =
     (rustgis_engine::data::raster::Crs, Option<rustgis_engine::data::raster::Crs>, Option<rustgis_engine::data::raster::Crs>);
 
 /// The pixel grid of a raster: its size, its pixels in the file's, and where it lies.
-type Grid = (u32, u32, (f64, f64), (f64, f64), rustgis_engine::data::raster::GeoTransform);
+type Grid = (rustgis_engine::data::raster::SampleGrid, (f64, f64), (f64, f64), rustgis_engine::data::raster::GeoTransform);
 
 /// The map, layer instance and pixel grid an image point was clicked on.
 type PickedOn = (u64, Option<u64>, Option<Grid>);
@@ -504,11 +504,9 @@ fn image_position(app: &RustGisApp, c: rustgis_engine::geom::Coord) -> Result<(f
         .data
         .as_ref()
         .ok_or_else(|| raster.error.clone().unwrap_or_else(|| tl!("The layer's pixels aren't read yet").to_string()))?;
-    // A layer read reduced holds bigger pixels than its file's.
-    let ((sx, sy), (ox, oy)) = (r.file_pixels(), r.file_origin());
     r.pixel_position(c)
         .filter(|(col, row)| (0.0..f64::from(r.width)).contains(col) && (0.0..f64::from(r.height)).contains(row))
-        .map(|(col, row)| (col * sx + ox, row * sy + oy))
+        .map(|(col, row)| r.file_position(col, row))
         .ok_or_else(|| tl!("Click inside the image of the layer").to_string())
 }
 
@@ -770,7 +768,7 @@ fn georef_pick(app: &mut RustGisApp) {
     // Another map or a replacement raster may share a name and grid, and a reload may give the layer another grid.
     let active = georef_active_raster(app);
     let pixels = active.and_then(|l| l.raster.as_ref()?.data.as_ref());
-    let grid = pixels.map(|r| (r.width, r.height, r.file_pixels(), r.file_origin(), r.transform));
+    let grid = pixels.map(|r| (r.file_grid(), r.file_pixels(), r.file_origin(), r.transform));
     let target = (app.session.map().instance_id(), active.map(rustgis_engine::map::Layer::instance_id), grid);
     let other_layer =
         app.workflow.georef_image.as_ref().is_some_and(|((map, layer, on), ..)| (*map, *layer, on) != (target.0, target.1, &target.2));
@@ -1035,8 +1033,8 @@ fn model_ran(app: &mut RustGisApp, landed: crate::Landed) {
     landed_in(app, "models", landed);
 }
 
-/// Starts what a button of the Georeference pane asks (Check Fit and Compare All: `raster.gcpFit`; Apply:
-/// `raster.georeference`): the fit and the warp grow with the points and the raster, so on the desktop they are
+/// Starts what a button of the Georeference pane asks (Check Fit and Compare All: `raster.gcpFit`; Apply
+/// and Fit To Map View: `raster.georeference`). Fits, placements and warps grow with the points or raster, so on the desktop they are
 /// made on a thread of its own, with Cancel, and shown as they land ([`georef_ran`]); the browser makes them here.
 fn start_georef(app: &mut RustGisApp, command: &'static str, p: Value) {
     #[cfg(not(target_arch = "wasm32"))]
@@ -2195,8 +2193,12 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             );
             // In the map's own system on a flat map, so the raster fills the view as drawn.
             if ui.button(tl!("Fit To Map View")).clicked() {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    app.workflow.georef_request = app.workflow.georef_request.wrapping_add(1);
+                }
                 match georef_target(app) {
-                    Ok((id, _)) => run(app, "raster.georeference", json!({"layer": id, "extent": "view"})),
+                    Ok((id, _)) => start_georef(app, "raster.georeference", json!({"layer": id, "extent": "view"})),
                     Err(e) => show(app, Err(e)),
                 }
             }
@@ -2291,7 +2293,7 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                                         let p = json!({"layer": id, "points": pts, "transform": t, "name": name});
                                         start_georef(app, "raster.georeference", p);
                                     } else {
-                                        run(app, "raster.georeference", json!({"layer": id, "points": pts}));
+                                        start_georef(app, "raster.georeference", json!({"layer": id, "points": pts}));
                                     }
                                 }
                             }

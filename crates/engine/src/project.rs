@@ -233,6 +233,7 @@ pub const CAPABILITIES: &[&str] = &[
     HEAT_MAP,
     "raster-relief-preset",
     "raster-scaled",
+    "scan-exif",
     POINT_CLUSTERS,
     FEATURES_MERGED,
     POLYGONS_INVERTED,

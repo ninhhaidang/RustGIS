@@ -13444,8 +13444,7 @@ fn a_warp_made_ahead_lands_what_the_command_makes_here() {
     assert_eq!(crate::cmd::reads::read_land(&mut s, read).unwrap_err(), here);
     assert!(s.map().layer_by_name("few").is_none());
 
-    // With a file to write, or without a transform, there is nothing to make ahead: the command does
-    // it where it runs, as it always did.
+    // With a file to write the command runs inline.
     let dir = std::env::temp_dir().join(format!("rustgis-warp-ahead-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("warped.tif");
@@ -13457,7 +13456,9 @@ fn a_warp_made_ahead_lands_what_the_command_makes_here() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(wrote && there["path"] == written["path"], "{there}");
     let shifted = json!({"layer": "scan", "points": [[0, 0, 10.0, 50.0], [100, 80, 10.1, 49.92]]});
-    let read = crate::cmd::reads::read_ahead(&mut s, "raster.georeference", &shifted).unwrap().run(&Control::new()).unwrap();
+    let job = crate::cmd::reads::read_ahead(&mut s, "raster.georeference", &shifted).unwrap();
+    assert!(job.reads());
+    let read = job.run(&Control::new()).unwrap();
     let landed = crate::cmd::reads::read_land(&mut s, read).unwrap();
     // The layer it places is the one the command places on a layer of its own.
     scan_layer(&mut s, "twin");

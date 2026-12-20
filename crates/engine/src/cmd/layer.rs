@@ -5037,7 +5037,7 @@ fn overlays_drawn(
         ));
     }
     if !notes.is_empty() {
-        s.notify(format!("{file_name}: {}", notes.join("; ")), false);
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedFeature, format!("{file_name}: {}", notes.join("; ")).into());
     }
     out
 }
@@ -13491,6 +13491,7 @@ mod tests {
         assert!(s.notices_since(mark).is_empty(), "nothing left out, nothing said");
         let mark = s.notice_mark();
         super::overlays_drawn(&mut s, "a.kmz", (Vec::new(), 0, 2), false);
+        assert_eq!(s.notices_since(mark)[0].loss(), Some(rustgis_data::loss::LossCode::DroppedFeature));
         let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
         assert_eq!(
             said,
