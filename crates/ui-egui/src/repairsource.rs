@@ -245,7 +245,9 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                     ui.end_row();
                     if let Some(error) = &f.read_error {
                         ui.label(tl!("Read error"));
-                        ui.add(egui::Label::new(egui::RichText::new(error).color(t.red)).wrap().selectable(true));
+                        ui.push_id("read_error", |ui| {
+                            ui.vertical(|ui| crate::diagnosticlog::error_line(ui, error, |text| text.color(t.red)))
+                        });
                         ui.end_row();
                     }
                 });
@@ -297,7 +299,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                         .labelled_by(dataset_label.id);
                 }
                 if let Some(error) = &f.error {
-                    ui.colored_label(t.red, error);
+                    crate::diagnosticlog::error_line(ui, error, |text| text.color(t.red));
                 }
                 ui.separator();
                 let mut repair = false;

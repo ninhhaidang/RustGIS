@@ -1637,7 +1637,7 @@ pub fn dialog(app: &mut RustGisApp, ui: &mut egui::Ui) {
     cube_row(app, ui, busy);
     let t = crate::theme::Tokens::get(ui.ctx());
     if let Some(e) = &app.ui.stac.error {
-        ui.label(egui::RichText::new(e).color(t.red));
+        crate::diagnosticlog::error_line(ui, e, |text| text.color(t.red));
     }
     if let Some(i) = &app.ui.stac.info {
         ui.label(egui::RichText::new(i).weak());

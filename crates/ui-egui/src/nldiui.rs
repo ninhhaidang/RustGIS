@@ -400,7 +400,7 @@ pub fn pane(app: &mut RustGisApp, ui: &mut egui::Ui) {
         });
     }
     if let Some(e) = &app.ui.nldi.error {
-        ui.label(egui::RichText::new(e).color(t.red));
+        crate::diagnosticlog::error_line(ui, e, |text| text.color(t.red));
     }
     if let Some(i) = &app.ui.nldi.info {
         ui.label(egui::RichText::new(i).weak());

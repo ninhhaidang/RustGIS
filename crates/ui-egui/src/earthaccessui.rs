@@ -528,7 +528,7 @@ fn status(app: &RustGisApp, ui: &mut egui::Ui, t: &crate::theme::Tokens) {
         });
     }
     if let Some(e) = &app.ui.earthaccess.error {
-        ui.label(egui::RichText::new(e).color(t.red));
+        crate::diagnosticlog::error_line(ui, e, |text| text.color(t.red));
     }
     if let Some(i) = &app.ui.earthaccess.info {
         ui.label(egui::RichText::new(i).weak());

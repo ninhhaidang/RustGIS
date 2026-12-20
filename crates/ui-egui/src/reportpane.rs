@@ -53,7 +53,11 @@ fn run(app: &mut RustGisApp, id: &str, p: Value) -> Option<Value> {
 pub fn report(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     if let Some((m, err)) = &app.reports.message {
         let c = if *err { Color32::from_rgb(0xC0, 0x30, 0x30) } else { t.text_dim };
-        ui.label(egui::RichText::new(m.as_str()).small().color(c));
+        if *err {
+            crate::diagnosticlog::error_line(ui, m, |text| text.small().color(c));
+        } else {
+            ui.label(egui::RichText::new(m.as_str()).small().color(c));
+        }
     }
     if app.session.project.reports.is_empty() {
         ui.label(egui::RichText::new(tl!("No reports yet. Publish › New Report lists the selected layer's records.")).weak());
@@ -332,7 +336,9 @@ fn preview(app: &mut RustGisApp, ui: &mut Ui, i: usize, t: &Tokens) {
         let (doc, pages) = match &app.reports.built {
             Some((_, Ok((doc, pages)))) => (doc, pages),
             Some((_, Err(e))) => {
-                ui.label(egui::RichText::new(e.as_str()).small().color(Color32::from_rgb(0xC0, 0x30, 0x30)));
+                ui.push_id("build_error", |ui| {
+                    crate::diagnosticlog::error_line(ui, e, |text| text.small().color(Color32::from_rgb(0xC0, 0x30, 0x30)))
+                });
                 return;
             }
             None => return,
@@ -340,7 +346,9 @@ fn preview(app: &mut RustGisApp, ui: &mut Ui, i: usize, t: &Tokens) {
         if let Some((failed, e)) = &app.reports.failed_draw
             && *failed == key
         {
-            ui.label(egui::RichText::new(e.as_str()).small().color(Color32::from_rgb(0xC0, 0x30, 0x30)));
+            ui.push_id("draw_error", |ui| {
+                crate::diagnosticlog::error_line(ui, e, |text| text.small().color(Color32::from_rgb(0xC0, 0x30, 0x30)))
+            });
             return;
         }
         let (s, page) = (&mut app.session, app.reports.page);
@@ -371,7 +379,9 @@ fn preview(app: &mut RustGisApp, ui: &mut Ui, i: usize, t: &Tokens) {
                 app.reports.preview = Some((crate::layoutview::preview_key(&key, &said, drawn_at), tex, total));
             }
             Err(e) => {
-                ui.label(egui::RichText::new(e.as_str()).small().color(Color32::from_rgb(0xC0, 0x30, 0x30)));
+                ui.push_id("draw_error", |ui| {
+                    crate::diagnosticlog::error_line(ui, &e, |text| text.small().color(Color32::from_rgb(0xC0, 0x30, 0x30)))
+                });
                 app.reports.failed_draw = Some((key, e));
                 return;
             }

@@ -962,7 +962,7 @@ fn download_layer_with(
     cache::check_still(&cache::current_still())?;
     // Ended by a fetch the wait ran out on: its features aren't used as if they were whole (#4169).
     if let Some(read) = timed_out {
-        return Err(crate::sources::message_with_address(url, &cut_by_wait(read)));
+        return Err(rustgis_data::error::ErrorCode::NetworkTimeout.message(crate::sources::message_with_address(url, &cut_by_wait(read))));
     }
     // A definite cut carries its loss code from `ogc`, so `--strict`, Python and MCP see it;
     // "may be incomplete" and plain diagnostics stay plain notices (#4599).
@@ -2818,6 +2818,7 @@ mod tests {
             "with \"bbox\": [west, south, east, north] or \"view\", or for only those a \"where\" clause matches (SQL in the layer's field names)"
         );
         assert!(e.ends_with(said), "{e}");
+        assert!(e.starts_with("[error.network-timeout] "), "the code leads (#4972): {e}");
         assert!(s.map().layers.is_empty(), "nothing added");
         // In time (the command's own wait), the same pages make the whole layer.
         drop(shorter);
@@ -2905,6 +2906,7 @@ mod tests {
             if refused {
                 let Err(e) = result else { panic!("a WFS whose total the wait ended is refused") };
                 assert!(e.ends_with(&super::cut_by_wait(3)), "{e}");
+                assert!(e.starts_with("[error.network-timeout] "), "the code leads (#4972): {e}");
             } else {
                 let Ok((Downloaded::Bytes(bytes), _)) = result else { panic!("a WFS whose total matches is read") };
                 let doc: Value = serde_json::from_slice(&bytes).unwrap();

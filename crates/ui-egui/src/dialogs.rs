@@ -2202,7 +2202,7 @@ fn add_service(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     if let Some(conn) = &app.ui.service {
         ui.separator();
         if let Some(e) = &conn.error {
-            ui.colored_label(t.red, e);
+            ui.push_id("service_error", |ui| crate::diagnosticlog::error_line(ui, e, |text| text.color(t.red)));
         }
         // A refused or failed request: plainly, with what the server said folded below (#509).
         if let Some(f) = &conn.failure {
@@ -2259,7 +2259,7 @@ fn add_service(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
                             Some(crate::i18n::fmt("Searching all {total} layers…", &[("total", &total)]))
                         }
                         Some(Err(e)) => {
-                            ui.colored_label(t.red, e);
+                            ui.push_id("search_error", |ui| crate::diagnosticlog::error_line(ui, e, |text| text.color(t.red)));
                             None
                         }
                         // The search's own notes, beside the listing's: more matches than it

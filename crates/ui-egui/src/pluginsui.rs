@@ -170,16 +170,26 @@ fn env_status(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens, id: &str) {
             ui.label(egui::RichText::new(tl!("Python environment ready")).size(11.5).color(t.green));
         }
         done => {
+            let failed = match done {
+                Some((_, Some(Err(e)))) => Some(e),
+                _ => None,
+            };
             ui.horizontal(|ui| {
-                let text = match done {
-                    Some((_, Some(Err(e)))) => crate::i18n::fmt("Python environment failed: {error}", &[("error", &e)]),
-                    _ => tl!("Python environment not prepared").to_string(),
+                let text = match &failed {
+                    Some(e) => {
+                        let cause = crate::diagnosticlog::plain_cause(e).unwrap_or_else(|| e.to_string());
+                        crate::i18n::fmt("Python environment failed: {error}", &[("error", &cause)])
+                    }
+                    None => tl!("Python environment not prepared").to_string(),
                 };
                 ui.label(egui::RichText::new(text).size(11.5).color(t.red));
                 if ui.small_button(tl!("Prepare")).clicked() {
                     prepare_env(app, id);
                 }
             });
+            if let Some(e) = failed.filter(|e| crate::diagnosticlog::plain_cause(e).is_some()) {
+                ui.push_id("env_failed", |ui| crate::diagnosticlog::message_details(ui, &e));
+            }
         }
     }
 }
@@ -438,7 +448,10 @@ fn finish_restore(app: &mut RustGisApp, s: Saved, got: Result<Vec<u8>, String>, 
         }
         Err(reason) => {
             if retry {
-                app.plugins.message = Some((false, crate::i18n::fmt("{id} wasn't loaded: {error}", &[("id", &s.id), ("error", &reason)])));
+                let said = crate::diagnosticlog::lead_code(&reason, |reason| {
+                    crate::i18n::fmt_raw("{id} wasn't loaded: {error}", &[("id", &s.id), ("error", reason)])
+                });
+                app.plugins.message = Some((false, said));
             } else {
                 app.plugins.start_failures.push(s.id.clone());
             }
@@ -1003,7 +1016,12 @@ fn browse_tab(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
         None => return,
         Some(Err(e)) => {
             ui.add_space(6.0);
-            ui.label(egui::RichText::new(crate::i18n::fmt("Couldn't load the plugin registry: {error}", &[("error", e)])).color(t.red));
+            crate::diagnosticlog::error_sentence(
+                ui,
+                e,
+                |error| crate::i18n::fmt("Couldn't load the plugin registry: {error}", &[("error", error)]),
+                |text| text.color(t.red),
+            );
             return;
         }
         Some(Ok(list)) => list,
@@ -1364,7 +1382,11 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
             });
             ui.separator();
             if let Some((ok, text)) = app.plugins.message.clone() {
-                ui.label(egui::RichText::new(text).size(12.0).color(if ok { t.green } else { t.red }));
+                if ok {
+                    ui.label(egui::RichText::new(text).size(12.0).color(t.green));
+                } else {
+                    ui.push_id("plugin_message", |ui| crate::diagnosticlog::error_line(ui, &text, |text| text.size(12.0).color(t.red)));
+                }
                 ui.add_space(4.0);
             }
             match app.plugins.tab {

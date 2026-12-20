@@ -135,7 +135,11 @@ fn heading(ui: &mut Ui, text: &str) {
 fn message(app: &RustGisApp, ui: &mut Ui) {
     if let Some((m, err)) = &app.ws.message {
         let c = if *err { Color32::from_rgb(0xC0, 0x30, 0x30) } else { ui.visuals().weak_text_color() };
-        ui.label(egui::RichText::new(m.as_str()).small().color(c));
+        if *err {
+            crate::diagnosticlog::error_line(ui, m, |text| text.small().color(c));
+        } else {
+            ui.label(egui::RichText::new(m.as_str()).small().color(c));
+        }
     }
 }
 

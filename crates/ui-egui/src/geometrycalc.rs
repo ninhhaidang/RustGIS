@@ -204,7 +204,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                     ui.checkbox(&mut f.overwrite, tl!("Overwrite existing values"));
                 }
                 if let Some(error) = &f.error {
-                    ui.colored_label(t.red, error);
+                    crate::diagnosticlog::error_line(ui, error, |text| text.color(t.red));
                 }
                 ui.separator();
                 ui.horizontal(|ui| {

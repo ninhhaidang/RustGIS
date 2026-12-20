@@ -494,7 +494,10 @@ fn landed(app: &mut RustGisApp, landed: crate::Landed) {
     let res = match landed {
         crate::Landed::Ran(res) => res,
         crate::Landed::NotRun(why) => {
-            app.mb.log(crate::i18n::fmt("Run failed: {error}", &[("error", &why)]), LogKind::Error);
+            app.mb.log(
+                crate::diagnosticlog::lead_code(&why, |why| crate::i18n::fmt_raw("Run failed: {error}", &[("error", why)])),
+                LogKind::Error,
+            );
             return;
         }
     };
@@ -533,7 +536,9 @@ fn landed(app: &mut RustGisApp, landed: crate::Landed) {
             };
             app.mb.log(line, LogKind::Ok);
         }
-        Err(e) => app.mb.log(crate::i18n::fmt("Run failed: {error}", &[("error", &e)]), LogKind::Error),
+        Err(e) => app
+            .mb
+            .log(crate::diagnosticlog::lead_code(&e, |e| crate::i18n::fmt_raw("Run failed: {error}", &[("error", e)])), LogKind::Error),
     }
     app.map.invalidate();
 }
@@ -1927,11 +1932,14 @@ fn log_ui(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, problems: &[model::Prob
                 }
             }
         }
-        for (line, kind) in &app.mb.log {
+        for (i, (line, kind)) in app.mb.log.iter().enumerate() {
             let c = match kind {
                 LogKind::Info => t.text,
                 LogKind::Ok => t.green,
-                LogKind::Error => t.red,
+                LogKind::Error => {
+                    ui.push_id(i, |ui| crate::diagnosticlog::error_line(ui, line, |text| text.size(11.5).color(t.red)));
+                    continue;
+                }
             };
             ui.label(egui::RichText::new(line).size(11.5).color(c));
         }

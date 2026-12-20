@@ -462,13 +462,16 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                             }
                             (stage, Some((installer, sums))) => {
                                 if let Install::Failed { error, installing, .. } = stage {
-                                    let error = [("error", tl_raw!(error.as_str()))];
-                                    let text = if *installing {
-                                        crate::i18n::fmt("Couldn't install the update: {error}", &error)
-                                    } else {
-                                        crate::i18n::fmt("Couldn't download the update: {error}", &error)
+                                    let red = ui.visuals().error_fg_color;
+                                    let say = |error: &str| {
+                                        let error = [("error", tl_raw!(error))];
+                                        if *installing {
+                                            crate::i18n::fmt("Couldn't install the update: {error}", &error)
+                                        } else {
+                                            crate::i18n::fmt("Couldn't download the update: {error}", &error)
+                                        }
                                     };
-                                    ui.label(egui::RichText::new(text).color(ui.visuals().error_fg_color));
+                                    crate::diagnosticlog::error_sentence(ui, error, say, |text| text.color(red));
                                     ui.add_space(4.0);
                                 }
                                 ui.horizontal(|ui| {
@@ -522,7 +525,12 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                     }
                 }
                 Some(Err(e)) => {
-                    ui.label(crate::i18n::fmt("Couldn't check for updates: {error}", &[("error", tl_raw!(e.as_str()))]));
+                    crate::diagnosticlog::error_sentence(
+                        ui,
+                        e,
+                        |e| crate::i18n::fmt("Couldn't check for updates: {error}", &[("error", tl_raw!(e))]),
+                        |text| text,
+                    );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui.button(tl!("Open the Release Page")).clicked() {

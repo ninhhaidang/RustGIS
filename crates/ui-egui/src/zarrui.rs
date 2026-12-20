@@ -323,7 +323,8 @@ pub fn picker(app: &mut RustGisApp, ui: &mut egui::Ui) {
         });
     }
     if let Some(e) = &app.ui.zarr.error {
-        ui.label(egui::RichText::new(e).color(ui.visuals().error_fg_color));
+        let red = ui.visuals().error_fg_color;
+        crate::diagnosticlog::error_line(ui, e, |text| text.color(red));
     }
     let Some(info) = app.ui.zarr.info.clone() else { return };
     let vars: Vec<Value> = info["variables"].as_array().cloned().unwrap_or_default();

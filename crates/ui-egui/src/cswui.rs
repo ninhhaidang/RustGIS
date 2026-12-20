@@ -196,7 +196,7 @@ pub fn form(app: &mut RustGisApp, ui: &mut egui::Ui, kinds: impl FnOnce(&mut Rus
         }
     }
     if let Some(e) = &app.ui.csw.error {
-        ui.colored_label(t.red, e);
+        crate::diagnosticlog::error_line(ui, e, |text| text.color(t.red));
     }
     records(app, ui);
 }

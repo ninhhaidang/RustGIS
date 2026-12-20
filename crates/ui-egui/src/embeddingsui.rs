@@ -611,7 +611,7 @@ pub fn pane(app: &mut RustGisApp, ui: &mut egui::Ui) {
     }
     let st = &app.ui.embeddings;
     if let Some(e) = &st.error {
-        ui.label(egui::RichText::new(e).color(t.red));
+        crate::diagnosticlog::error_line(ui, e, |text| text.color(t.red));
     }
     if let Some(i) = &st.info {
         ui.label(egui::RichText::new(i).color(t.text_dim));

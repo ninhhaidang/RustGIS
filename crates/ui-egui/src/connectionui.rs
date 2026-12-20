@@ -2289,7 +2289,8 @@ pub fn s3_chooser(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         });
     }
     if let Some(e) = &app.ui.s3_chooser.error {
-        ui.colored_label(ui.visuals().error_fg_color, e);
+        let red = ui.visuals().error_fg_color;
+        crate::diagnosticlog::error_line(ui, e, |text| text.color(red));
     }
     let mut close = false;
     let mut open = false;

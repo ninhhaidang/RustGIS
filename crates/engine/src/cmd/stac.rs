@@ -219,7 +219,14 @@ fn search(s: &mut Session, p: &Value) -> CmdResult {
                 Ok(fetched) => (fetched, true),
                 Err(e) => {
                     let url = crate::service_logins::fetch_url(anonymous, &stac::search_url(&api, &search).map_err(|_| e.clone())?);
-                    (crate::render::rustgis_tiles::cache::download_blocking_with_origin(&url).map_err(|_| e)?, false)
+                    // The POST's error is said, unless asking again by address says the network's
+                    // cause, which a POST's error doesn't carry (#4972).
+                    let got = crate::render::rustgis_tiles::cache::download_blocking_with_origin(&url);
+                    let network = |again: &str| {
+                        use rustgis_data::error::ErrorCode;
+                        matches!(ErrorCode::from_message(again), Some(ErrorCode::NetworkTimeout | ErrorCode::NetworkUnreachable))
+                    };
+                    (got.map_err(|again| if network(&again) { again } else { e })?, false)
                 }
             }
         } else {

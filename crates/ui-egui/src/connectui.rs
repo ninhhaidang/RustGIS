@@ -499,8 +499,12 @@ fn status(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
             ui.label(RichText::new(tl!("Test passed: rustgis-cli reached this app.")).small().color(t.green));
         }
         Some(Err(e)) => {
-            let text = crate::i18n::fmt("Test failed: {error}", &[("error", &e)]);
-            ui.label(RichText::new(text).small().color(t.red));
+            crate::diagnosticlog::error_sentence(
+                ui,
+                &e,
+                |error| crate::i18n::fmt("Test failed: {error}", &[("error", error)]),
+                |text| text.small().color(t.red),
+            );
         }
         None => {}
     }

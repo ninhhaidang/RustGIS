@@ -172,13 +172,13 @@ pub(crate) fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 ui.add(egui::Label::new(egui::RichText::new(&form.path).monospace()).wrap().selectable(true));
             }
             Err(error) => {
-                ui.colored_label(t.red, error);
+                ui.push_id("pending_error", |ui| crate::diagnosticlog::error_line(ui, error, |text| text.color(t.red)));
             }
         }
         ui.label(tl!("Folders reload only when you choose Reload Data; they are not watched."));
         ui.label(tl!("Undo restores in-memory data and configuration, not overwritten files or historical streamed contents."));
         if let Some(error) = &form.error {
-            ui.colored_label(t.red, error);
+            ui.push_id("reload_error", |ui| crate::diagnosticlog::error_line(ui, error, |text| text.color(t.red)));
         }
         ui.separator();
         ui.horizontal(|ui| {

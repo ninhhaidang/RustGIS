@@ -360,7 +360,7 @@ fn body(app: &RustGisApp, ui: &mut Ui, t: &Tokens, chart: &Chart) -> bool {
             return false;
         }
         Some(Err(why)) => {
-            ui.label(egui::RichText::new(why.as_str()).small().color(Color32::from_rgb(0xC0, 0x30, 0x30)));
+            crate::diagnosticlog::error_line(ui, why, |text| text.small().color(Color32::from_rgb(0xC0, 0x30, 0x30)));
             return ui.small_button(tl!("Try again")).clicked();
         }
         Some(Ok(answer)) => answer,

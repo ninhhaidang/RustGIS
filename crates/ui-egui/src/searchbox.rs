@@ -322,7 +322,13 @@ fn list_area(app: &mut RustGisApp, ui: &Ui, frame_r: Rect, list: &[Row], t: &Tok
                     });
                 }
                 if let Some(e) = failed {
-                    note(ui, &e, t.red);
+                    // A row in the list: the cause in plain words, the whole message on hover.
+                    match crate::diagnosticlog::plain_cause(&e) {
+                        Some(cause) => {
+                            ui.scope(|ui| note(ui, &cause, t.red)).response.on_hover_text(e);
+                        }
+                        None => note(ui, &e, t.red),
+                    }
                 }
                 if matches!(&st.places, Places::Found(p) if p.is_empty()) {
                     note(ui, tl_raw!("No place found"), t.text_dim);

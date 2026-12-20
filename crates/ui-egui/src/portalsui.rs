@@ -192,7 +192,7 @@ fn status(app: &RustGisApp, ui: &mut egui::Ui) {
     }
     let t = crate::theme::Tokens::get(ui.ctx());
     if let Some(e) = &app.ui.portals.error {
-        ui.label(egui::RichText::new(e).color(t.red));
+        crate::diagnosticlog::error_line(ui, e, |text| text.color(t.red));
     }
     if let Some(i) = &app.ui.portals.info {
         ui.label(egui::RichText::new(i).weak());
@@ -596,6 +596,48 @@ mod tests {
             poll(&mut app, &egui::Context::default());
             let asked = asked.lock().unwrap().clone();
             assert_eq!(asked, [(url, Reach::Local), (geojson.clone(), observed)], "observed {observed:?}");
+        }
+    }
+
+    /// A coded network failure on a data source pane (OpenStreetMap and Boundaries' status, the
+    /// NLDI pane) says its cause without the code, the whole message under Technical details; an
+    /// uncoded one is shown as it is (#4972).
+    #[test]
+    fn a_coded_failure_on_a_data_source_pane_says_its_cause_without_the_code() {
+        use egui_kittest::kittest::Queryable;
+        let coded = "[error.network-unreachable] http://127.0.0.1:9/a.json: io: Connection refused (os error 111)";
+        let cause = format!("http://127.0.0.1:9/a.json: {}", rustgis_engine::data::error::ErrorCode::NetworkUnreachable.spec().meaning);
+        for nldi in [false, true] {
+            for (message, details) in [(coded, true), ("the NLDI answered: busy", false)] {
+                let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+                if nldi {
+                    app.ui.nldi.error = Some(message.into());
+                } else {
+                    app.ui.portals.error = Some(message.into());
+                }
+                let mut fonts = false;
+                let mut h = egui_kittest::Harness::builder().with_size(vec2(520.0, 900.0)).build_ui_state(
+                    move |ui, app: &mut RustGisApp| {
+                        if !fonts {
+                            crate::theme::install_fonts(ui.ctx(), &[], None);
+                            fonts = true;
+                            return;
+                        }
+                        if nldi { crate::nldiui::pane(app, ui) } else { status(app, ui) }
+                    },
+                    app,
+                );
+                h.run();
+                let shown = if details { cause.as_str() } else { message };
+                assert!(h.query_by_label(shown).is_some(), "nldi {nldi}: {message}");
+                assert!(h.query_by_label_contains("[error.").is_none(), "nldi {nldi}: {message}");
+                assert_eq!(h.query_by_label("Technical details").is_some(), details, "nldi {nldi}: {message}");
+                if details {
+                    h.get_by_label("Technical details").click();
+                    h.run();
+                    assert!(h.query_by_label(coded).is_some(), "nldi {nldi}: the raw message is in Technical details");
+                }
+            }
         }
     }
 }

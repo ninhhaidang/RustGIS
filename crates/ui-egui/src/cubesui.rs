@@ -97,7 +97,7 @@ pub fn pane(app: &mut RustGisApp, ui: &mut egui::Ui) {
     let area = if st.here { view } else { None };
     let shown = cubes::select(&all, Some(st.theme.as_str()), area, Some(st.query.as_str())).unwrap_or_default();
     if let Some(e) = &st.error {
-        ui.label(egui::RichText::new(e.as_str()).color(egui::Color32::from_rgb(0xC0, 0x30, 0x30)).small());
+        crate::diagnosticlog::error_line(ui, e, |text| text.color(egui::Color32::from_rgb(0xC0, 0x30, 0x30)).small());
     }
     if let Some(i) = &st.info {
         ui.label(egui::RichText::new(i.as_str()).weak());
@@ -205,16 +205,23 @@ fn jaxa_line(ui: &mut egui::Ui, t: &crate::theme::Tokens) {
             }
         }
         jaxa::Status::Failed(why) => {
+            let cause = crate::diagnosticlog::plain_cause(&why);
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    egui::RichText::new(crate::i18n::fmt("JAXA Earth's catalog couldn't be read: {why}", &[("why", &why)]))
-                        .small()
-                        .color(egui::Color32::from_rgb(0xC0, 0x30, 0x30)),
+                    egui::RichText::new(crate::i18n::fmt(
+                        "JAXA Earth's catalog couldn't be read: {why}",
+                        &[("why", cause.as_deref().unwrap_or(&why))],
+                    ))
+                    .small()
+                    .color(egui::Color32::from_rgb(0xC0, 0x30, 0x30)),
                 );
                 if ui.small_button(tl!("Try again")).clicked() {
                     jaxa::retry();
                 }
             });
+            if cause.is_some() {
+                ui.push_id("jaxa_failed", |ui| crate::diagnosticlog::message_details(ui, &why));
+            }
         }
     }
 }

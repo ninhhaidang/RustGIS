@@ -391,7 +391,8 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                             ui.add(egui::Label::new(RichText::new(t).monospace()).selectable(true));
                         }
                         Err(e) => {
-                            ui.colored_label(ui.visuals().error_fg_color, e);
+                            let red = ui.visuals().error_fg_color;
+                            crate::diagnosticlog::error_line(ui, e, |text| text.color(red));
                         }
                     },
                 );

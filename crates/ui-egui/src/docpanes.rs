@@ -72,7 +72,11 @@ fn run(app: &mut RustGisApp, id: &str, p: Value) -> Option<Value> {
 fn message(app: &RustGisApp, ui: &mut Ui, t: &Tokens) {
     if let Some((m, err)) = &app.docs.message {
         let c = if *err { Color32::from_rgb(0xC0, 0x30, 0x30) } else { t.text_dim };
-        ui.label(egui::RichText::new(m.as_str()).small().color(c));
+        if *err {
+            crate::diagnosticlog::error_line(ui, m, |text| text.small().color(c));
+        } else {
+            ui.label(egui::RichText::new(m.as_str()).small().color(c));
+        }
     }
 }
 
@@ -302,7 +306,9 @@ fn preview(app: &mut RustGisApp, ui: &mut Ui, i: usize, t: &Tokens) {
     let tex = match &app.docs.preview {
         Some((_, Ok(tex))) => tex,
         Some((_, Err(e))) => {
-            ui.label(egui::RichText::new(e.as_str()).small().color(Color32::from_rgb(0xC0, 0x30, 0x30)));
+            ui.push_id("preview_error", |ui| {
+                crate::diagnosticlog::error_line(ui, e, |text| text.small().color(Color32::from_rgb(0xC0, 0x30, 0x30)))
+            });
             return;
         }
         None => return,

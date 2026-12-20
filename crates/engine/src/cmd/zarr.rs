@@ -1301,8 +1301,11 @@ fn follow(s: &mut Session, wait: bool) {
         }
         for (e, names) in causes {
             let text = match names.as_slice() {
-                [one] => format!("{one}: {e}"),
-                [first, rest @ ..] => format!("{first} and {} more layer{}: {e}", rest.len(), if rest.len() == 1 { "" } else { "s" }),
+                [one] => rustgis_data::error::ErrorCode::with_context(&e, one),
+                [first, rest @ ..] => rustgis_data::error::ErrorCode::with_context(
+                    &e,
+                    format_args!("{first} and {} more layer{}", rest.len(), if rest.len() == 1 { "" } else { "s" }),
+                ),
                 [] => e,
             };
             s.notify(text, true);

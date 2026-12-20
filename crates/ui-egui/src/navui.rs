@@ -619,7 +619,7 @@ fn status(app: &RustGisApp, ui: &mut Ui, t: &Tokens) {
     } else if st.pending.is_some() {
         (tl!("Finding routes…"), true)
     } else if let Some(e) = &st.error {
-        ui.label(egui::RichText::new(e).color(t.red));
+        crate::diagnosticlog::error_line(ui, e, |text| text.color(t.red));
         return;
     } else if st.picking.is_some() || st.points.iter().any(|p| p.at.is_none()) {
         (tl!("Type an address or coordinates and press Enter, or click the map."), false)

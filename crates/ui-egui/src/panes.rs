@@ -3896,7 +3896,7 @@ fn geolibre_card(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             geolibre_uninstall(app, ui, t);
         });
         if let Some(e) = &app.gp.uninstall_error {
-            ui.label(egui::RichText::new(e).size(11.0).color(t.red));
+            ui.push_id("uninstall_error", |ui| crate::diagnosticlog::error_line(ui, e, |text| text.size(11.0).color(t.red)));
         }
     }
     // The pinned release's page, as `gp::geolibre_status` gives it; none, no link (never the latest
@@ -3944,7 +3944,7 @@ fn geolibre_card(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 }
             }
             if let Some(error) = &app.gp.install_error {
-                ui.label(egui::RichText::new(error).size(11.0).color(t.red));
+                ui.push_id("install_error", |ui| crate::diagnosticlog::error_line(ui, error, |text| text.size(11.0).color(t.red)));
             }
         },
     );
@@ -4186,7 +4186,7 @@ fn geolibre_web_card(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 start_geolibre_load(app);
             }
             if let Some(error) = &app.gp.install_error {
-                ui.label(egui::RichText::new(error).size(11.0).color(t.red));
+                ui.push_id("install_error", |ui| crate::diagnosticlog::error_line(ui, error, |text| text.size(11.0).color(t.red)));
             }
         });
 }
@@ -4620,16 +4620,18 @@ fn geoprocessing(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     });
                 });
                 if let Some(e) = &app.gp.uninstall_error {
-                    ui.label(egui::RichText::new(e).size(11.0).color(t.red));
+                    ui.push_id("uninstall_error", |ui| crate::diagnosticlog::error_line(ui, e, |text| text.size(11.0).color(t.red)));
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(e) = &app.gp.language_error {
-                    ui.label(egui::RichText::new(e).size(11.0).color(t.red));
+                    ui.push_id("language_error", |ui| crate::diagnosticlog::error_line(ui, e, |text| text.size(11.0).color(t.red)));
                 } else if let Some(e) =
                     rustgis_engine::cmd::gp::geolibre_language_error(crate::i18n::current().code()).filter(|_| !crate::i18n::pseudo_on())
                 {
-                    let e = crate::i18n::fmt("The kept tool translations can't be read: {error}", &[("error", &e)]);
-                    ui.label(egui::RichText::new(e).size(11.0).color(t.red));
+                    let e = crate::diagnosticlog::lead_code(&e, |e| {
+                        crate::i18n::fmt_raw("The kept tool translations can't be read: {error}", &[("error", e)])
+                    });
+                    ui.push_id("language_error", |ui| crate::diagnosticlog::error_line(ui, &e, |text| text.size(11.0).color(t.red)));
                 }
                 geolibre_passed_over(app, ui, t, false);
                 #[cfg(not(target_arch = "wasm32"))]

@@ -423,7 +423,8 @@ pub fn dialog(app: &mut RustGisApp, ui: &mut egui::Ui) {
         ui.colored_label(ui.visuals().warn_fg_color, w);
     }
     if let Some(e) = &app.ui.s3.error {
-        ui.colored_label(ui.visuals().error_fg_color, e);
+        let red = ui.visuals().error_fg_color;
+        crate::diagnosticlog::error_line(ui, e, |text| text.color(red));
     }
 }
 

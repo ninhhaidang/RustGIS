@@ -241,7 +241,7 @@ fn status(app: &mut RustGisApp, ui: &mut egui::Ui, look: Option<&Look>) {
             });
         }
         Some(Look::Failed(e)) => {
-            ui.colored_label(t.red, e);
+            crate::diagnosticlog::error_line(ui, e, |text| text.color(t.red));
             // A busy server's refusal is often passing.
             if ui.button(tl!("Retry")).clicked() {
                 forget_failed(app);
@@ -260,7 +260,8 @@ fn status(app: &mut RustGisApp, ui: &mut egui::Ui, look: Option<&Look>) {
             ui.label(RichText::new(n).small().color(t.green));
         }
         Some((false, n)) => {
-            ui.colored_label(t.red, n);
+            // A listing failure can be both the panel's look and its note: each gets its own details.
+            ui.push_id("note", |ui| crate::diagnosticlog::error_line(ui, n, |text| text.color(t.red)));
         }
         None => {}
     }
@@ -439,7 +440,13 @@ pub fn enviroatlas(app: &mut RustGisApp, ui: &mut egui::Ui) {
                             ui.spinner();
                         }
                         Look::Failed(e) => {
-                            ui.label(RichText::new(e).small().weak());
+                            ui.label(
+                                RichText::new(
+                                    crate::diagnosticlog::plain_cause(&e).map_or_else(|| e.clone(), |cause| crate::i18n::shaped(&cause)),
+                                )
+                                .small()
+                                .weak(),
+                            );
                             if ui.small_button(tl!("Retry")).clicked() {
                                 app.ui.web_services.docs.remove(folder.as_str());
                             }
@@ -535,7 +542,11 @@ fn service_tree(app: &mut RustGisApp, ui: &mut egui::Ui, s: &Value) -> Option<(S
                     ui.spinner();
                 }
                 Look::Failed(e) => {
-                    ui.label(RichText::new(e).small().weak());
+                    ui.label(
+                        RichText::new(crate::diagnosticlog::plain_cause(&e).map_or_else(|| e.clone(), |cause| crate::i18n::shaped(&cause)))
+                            .small()
+                            .weak(),
+                    );
                 }
             }
         });
@@ -578,7 +589,11 @@ fn service_tree(app: &mut RustGisApp, ui: &mut egui::Ui, s: &Value) -> Option<(S
                 ui.spinner();
             }
             Look::Failed(e) => {
-                ui.label(RichText::new(e).small().weak());
+                ui.label(
+                    RichText::new(crate::diagnosticlog::plain_cause(&e).map_or_else(|| e.clone(), |cause| crate::i18n::shaped(&cause)))
+                        .small()
+                        .weak(),
+                );
                 if ui.small_button(tl!("Retry")).clicked() {
                     app.ui.web_services.docs.remove(url.as_str());
                 }

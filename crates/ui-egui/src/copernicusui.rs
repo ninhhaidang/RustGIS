@@ -77,7 +77,7 @@ pub fn pane(app: &mut RustGisApp, ui: &mut egui::Ui) {
     }
     let st = &app.ui.copernicus;
     if let Some(e) = &st.error {
-        ui.label(egui::RichText::new(e).color(t.red));
+        crate::diagnosticlog::error_line(ui, e, |text| text.color(t.red));
     }
     if let Some(w) = &st.warning {
         ui.label(egui::RichText::new(w).small());

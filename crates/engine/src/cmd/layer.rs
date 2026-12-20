@@ -9297,7 +9297,8 @@ fn grads_data_page(data_url: &str, name: &str) -> String {
 /// A GrADS descriptor's data file that failed to come, named by its address.
 fn grads_data_failed(data_url: &str, name: &str, e: String) -> String {
     let e = if e.starts_with("larger than ") { format!("{e}, what the .ctl left of the download limit") } else { e };
-    grads_failed(data_url, format!("GrADS descriptor: its data file {name} couldn't be fetched: {e}"))
+    let context = format!("GrADS descriptor: its data file {name} couldn't be fetched");
+    grads_failed(data_url, rustgis_data::error::ErrorCode::with_context(&e, context))
 }
 
 /// A GrADS descriptor's or its data file's failure, named by its address without its keys or

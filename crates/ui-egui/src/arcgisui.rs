@@ -72,7 +72,7 @@ pub fn section(app: &mut RustGisApp, ui: &mut egui::Ui) {
         }
         form(app, ui, &t);
         if let Some(e) = &app.ui.arcgis.error {
-            ui.colored_label(t.red, e);
+            crate::diagnosticlog::error_line(ui, e, |text| text.color(t.red));
         }
     });
 }
@@ -171,7 +171,7 @@ fn form(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
         }
         progress => {
             if let Progress::Failed(e) = &progress {
-                ui.colored_label(t.red, e);
+                ui.push_id("sign_in_failed", |ui| crate::diagnosticlog::error_line(ui, e, |text| text.color(t.red)));
             }
             if crate::widgets::dialog_button(ui, tl!("Sign in"), Some(t.accent), egui::vec2(96.0, 28.0)).clicked() {
                 start(app);

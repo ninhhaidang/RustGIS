@@ -1013,8 +1013,12 @@ pub(crate) fn offer(app: &mut RustGisApp, ctx: &egui::Context) {
         }
         if let Some(e) = &app.autosave.offer_error {
             ui.add_space(4.0);
-            let error = crate::i18n::fmt("Couldn't restore: {error}", &[("error", e)]);
-            ui.label(egui::RichText::new(error).color(t.red));
+            crate::diagnosticlog::error_sentence(
+                ui,
+                e,
+                |error| crate::i18n::fmt("Couldn't restore: {error}", &[("error", error)]),
+                |text| text.color(t.red),
+            );
         }
         let can_restore = !blocked && app.autosave.offer_error.is_none() && file_issue.as_ref().is_none_or(|(_, available)| *available);
         ui.add_space(10.0);

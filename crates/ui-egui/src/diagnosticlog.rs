@@ -672,8 +672,10 @@ fn entry(
 /// first paragraph without its leading error code. Where that paragraph is the operating system's
 /// (`path: i/o: … (os error N)`) and the code already says it ([`ErrorCode::says_system_message`]),
 /// the code's own words and the file's name, or a context that names no file (a layer, a step)
-/// as it was said. `None` for a message without a leading code or with nothing after it, which is
-/// shown as it is. History, its Copy diagnostics and Report a Problem keep the whole message.
+/// as it was said. A network code does the same with the transport's words (`io: …`,
+/// `timeout: …`, `host not found`, …), keeping the address before them. `None` for a message
+/// without a leading code or with nothing after it, which is shown as it is. History, its Copy
+/// diagnostics and Report a Problem keep the whole message.
 /// In logical order: the caller puts it, or the message around it, in display form once.
 pub(crate) fn plain_cause(message: &str) -> Option<String> {
     let code = ErrorCode::from_message(message)?;
@@ -685,8 +687,14 @@ pub(crate) fn plain_cause(message: &str) -> Option<String> {
     if paragraph.is_empty() {
         return None;
     }
-    let system = paragraph.find(": i/o: ").or_else(|| paragraph.starts_with("i/o: ").then_some(0));
-    let Some(at) = system.filter(|_| code.says_system_message()) else {
+    let system = if code.says_system_message() {
+        paragraph.find(": i/o: ").or_else(|| paragraph.starts_with("i/o: ").then_some(0))
+    } else if matches!(code, ErrorCode::NetworkTimeout | ErrorCode::NetworkUnreachable) {
+        transport_words(paragraph)
+    } else {
+        None
+    };
+    let Some(at) = system else {
         return Some(paragraph.to_string());
     };
     // What the system's words are about: the last path before them, by its file name.
@@ -698,6 +706,20 @@ pub(crate) fn plain_cause(message: &str) -> Option<String> {
         (None, Some(context)) => format!("{context}: {meaning}"),
         (None, None) => meaning.to_string(),
     })
+}
+
+/// Where the network transport's own words start in a failure's paragraph: at the start, or at the
+/// `: ` before the first of them. `None` when it holds none of them, such as a TLS library's own
+/// sentence, which is then shown as it is. `host not found` and `connection failed` are the
+/// transport's whole message, so they count only where they end the paragraph, not inside a name
+/// such as an item called `connection failed.scene`.
+fn transport_words(paragraph: &str) -> Option<usize> {
+    const WORDS: [&str; 5] = ["io: ", "timeout: ", "host not found", "connection failed", "rustls: "];
+    let found = |words: &str, at: usize| words.ends_with(' ') || at + words.len() == paragraph.len();
+    if WORDS.iter().any(|words| paragraph.starts_with(words) && found(words, 0)) {
+        return Some(0);
+    }
+    WORDS.iter().filter_map(|words| paragraph.match_indices(&format!(": {words}")).map(|(at, _)| at).find(|&at| found(words, at + 2))).min()
 }
 
 /// The name of the file that ends `context`, the text before a system message, if it surely names
@@ -754,14 +776,32 @@ pub(crate) fn expression_details(ui: &mut Ui, original: &str) {
 /// and, for a coded message, the whole message under Technical details. Uncoded text is shown as
 /// it is.
 pub(crate) fn error_line(ui: &mut Ui, message: &str, style: impl FnOnce(RichText) -> RichText) {
+    error_sentence(ui, message, str::to_string, style);
+}
+
+/// [`error_line`] for an error said inside a sentence, such as `Couldn't restore: {error}`: `say`
+/// puts the plain cause, or uncoded text as it is, in the sentence.
+pub(crate) fn error_sentence(ui: &mut Ui, message: &str, say: impl FnOnce(&str) -> String, style: impl FnOnce(RichText) -> RichText) {
     match plain_cause(message) {
+        // Selectable, so the words can be copied; each message's details keep their own state.
         Some(cause) => {
-            ui.label(style(RichText::new(crate::i18n::shaped(&cause))));
-            ui.push_id("error_line", |ui| message_details(ui, message));
+            ui.add(egui::Label::new(style(RichText::new(crate::i18n::shaped(&say(&cause))))).selectable(true));
+            ui.push_id(("error_line", message), |ui| message_details(ui, message));
         }
         None => {
-            ui.label(style(RichText::new(message)));
+            ui.add(egui::Label::new(style(RichText::new(say(message)))).selectable(true));
         }
+    }
+}
+
+/// A sentence around an error, such as `Run failed: {error}`, that keeps the error's leading code
+/// first, for a line kept as text and shown later with [`error_line`]. `say` writes the sentence in
+/// logical order (`i18n::fmt_raw`): a coded line stays so, for [`error_line`] to find its cause and
+/// put it in display form; an uncoded one is put in display form here, as it is shown as kept.
+pub(crate) fn lead_code(message: &str, say: impl FnOnce(&str) -> String) -> String {
+    match ErrorCode::from_message(message).zip(message.split_once("] ")) {
+        Some((code, (_, body))) => code.message(say(body)),
+        None => crate::i18n::shaped(&say(message)),
     }
 }
 
@@ -860,12 +900,65 @@ edit.addPoint {"x":7.44,"y":46.95}"#,
         ] {
             assert_eq!(plain_cause(&ErrorCode::FileNotFound.message(&detail)), Some(cause), "{detail}");
         }
+        // A network code says the transport's words in its own, keeping the address before them.
+        let unreachable = ErrorCode::NetworkUnreachable.spec().meaning;
+        let timeout = ErrorCode::NetworkTimeout.spec().meaning;
+        for (message, cause) in [
+            (
+                "[error.network-unreachable] http://127.0.0.1:9/a.json: io: Connection refused (os error 111)".to_string(),
+                format!("http://127.0.0.1:9/a.json: {unreachable}"),
+            ),
+            ("[error.network-unreachable] host not found".to_string(), unreachable.to_string()),
+            (
+                "[error.network-unreachable] http://example.invalid/a: host not found".to_string(),
+                format!("http://example.invalid/a: {unreachable}"),
+            ),
+            (
+                "[error.network-unreachable] nothing was downloaded: connection failed scene: io: Connection refused (os error 111)"
+                    .to_string(),
+                format!("nothing was downloaded: connection failed scene: {unreachable}"),
+            ),
+            (
+                "[error.network-unreachable] nothing was downloaded: connection failed.scene: io: Connection refused (os error 111)"
+                    .to_string(),
+                format!("nothing was downloaded: connection failed.scene: {unreachable}"),
+            ),
+            (
+                "[error.network-unreachable] nothing was downloaded: connection failed: io: Connection refused (os error 111)".to_string(),
+                format!("nothing was downloaded: connection failed: {unreachable}"),
+            ),
+            (
+                "[error.network-timeout] Add Data: https://x.test/a.fgb: timeout: global".to_string(),
+                format!("Add Data: https://x.test/a.fgb: {timeout}"),
+            ),
+            // Words the transport didn't write are kept.
+            ("[error.network-unreachable] certificate has expired".to_string(), "certificate has expired".to_string()),
+        ] {
+            assert_eq!(plain_cause(&message), Some(cause), "{message}");
+        }
         // Only a code that says the system's words leaves them out.
         assert_eq!(plain_cause("[error.invalid-parameter] a.tif: i/o: odd"), Some("a.tif: i/o: odd".into()));
         assert_eq!(plain_cause("[error.editing-disabled] line 1"), Some(ErrorCode::EditingDisabled.spec().meaning.into()));
         for plain in ["no code", "[unknown] failure", "a: [error.file-not-found] b", "[error.file-not-found]  "] {
             assert_eq!(plain_cause(plain), None, "{plain}");
         }
+    }
+
+    /// A kept line that leads with a code, such as the model designer's `Run failed: …`, is kept in
+    /// logical order, so a right-to-left language still finds its cause.
+    #[test]
+    fn a_kept_coded_sentence_finds_its_cause_in_a_right_to_left_language() {
+        use super::{ErrorCode, lead_code, plain_cause};
+        let previous = crate::i18n::current();
+        crate::i18n::set_current(crate::i18n::lang_from_tag("fa").unwrap());
+        let coded = "[error.network-unreachable] http://127.0.0.1:9/a.json: io: Connection refused (os error 111)";
+        let line = lead_code(coded, |e| crate::i18n::fmt_raw("Run failed: {error}", &[("error", e)]));
+        let cause = plain_cause(&line);
+        let context = crate::i18n::fmt_raw("Run failed: {error}", &[("error", "http://127.0.0.1:9/a.json")]);
+        let meaning = crate::i18n::t_raw(ErrorCode::NetworkUnreachable.spec().meaning).to_string();
+        crate::i18n::set_current(previous);
+        assert!(line.starts_with("[error.network-unreachable] "), "{line}");
+        assert_eq!(cause, Some(format!("{context}: {meaning}")));
     }
 
     #[test]
