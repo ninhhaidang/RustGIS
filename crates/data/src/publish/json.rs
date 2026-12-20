@@ -1093,6 +1093,32 @@ mod tests {
         ds.features = rows.into();
     }
 
+    /// A Cancel at any of a publish's checks stops it as a cancellation, not a refusal, and leaves
+    /// the file as it was: in each pass over a collection with a box, and over a single Feature.
+    #[test]
+    fn a_cancel_at_any_check_stops_as_a_cancellation() {
+        use crate::progress::tests::Counted;
+        let boxed = r#"{"type":"FeatureCollection","bbox":[1,2,3,4],"features":[{"type":"Feature","properties":{"owner":"Smith"},"geometry":{"type":"Point","coordinates":[1,2]}},{"type":"Feature","properties":{"owner":"Lee"},"geometry":{"type":"Point","coordinates":[3,4]}}]}"#;
+        let single = r#"{"type":"Feature","properties":{"owner":"Smith"},"geometry":{"type":"Point","coordinates":[1,2]}}"#;
+        for text in [boxed, single] {
+            let finished = (0..1000).find(|&at| {
+                let (_dir, path, mut ds, sync) = loaded(text);
+                rename_owner(&mut ds, "Jones");
+                let probe = std::sync::Arc::new(Counted { after_checks: Some(at), ..Default::default() });
+                let result = {
+                    let _installed = crate::progress::install(Some(probe));
+                    geojson(&ds, &path, &sync)
+                };
+                if let Err(e) = &result {
+                    assert!(matches!(e, crate::DataError::Cancelled), "cancelled at check {at}: {e}");
+                    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+                }
+                result.is_ok()
+            });
+            assert!(finished.is_some_and(|at| at > 0), "{finished:?}");
+        }
+    }
+
     #[test]
     fn an_attribute_edit_keeps_source_members_and_integer_coordinates() {
         let (_dir, path, mut ds, sync) = loaded(SOURCE);

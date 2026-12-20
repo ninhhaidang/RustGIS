@@ -129,6 +129,19 @@ fn scenarios(dir: &Path) -> Vec<Scenario> {
         Scenario { name: "edits_24", what: "24 one-cell edits: Undo holds as much as its budget", cmds: edits(24), save: false },
         Scenario { name: "edits_32", what: "32 one-cell edits", cmds: edits(32), save: false },
         Scenario { name: "save", what: "1 one-cell edit, then save the project", cmds: edits(1), save: true },
+        // A fifth of the table: a publish in the dev build CI runs takes about a minute for all of it.
+        Scenario {
+            name: "publish_geojson",
+            what: "a fifth of the table to GeoJSON, add it, 1 one-cell edit, then Publish to Source",
+            cmds: vec![
+                r#"gp.run={"tool":"exportFeatures","params":{"input":"rows","where":"f1 < 200000","output":"part"}}"#.into(),
+                format!(r#"share.exportLayer={{"layer":"part","path":{}}}"#, path("part.geojson")),
+                format!(r#"layer.addData={{"path":{},"name":"g","stream":false}}"#, path("part.geojson")),
+                r#"edit.setValue={"layer":"g","row":0,"field":"f1","value":0}"#.into(),
+                r#"source.publish={"layer":"g"}"#.into(),
+            ],
+            save: false,
+        },
     ];
     let load = format!(r#"layer.addData={{"path":{},"name":"rows"}}"#, path("rows.fgb"));
     for scenario in &mut scenarios {
