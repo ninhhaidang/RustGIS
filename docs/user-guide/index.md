@@ -254,7 +254,9 @@ Review copied diagnostics for private layer names or file paths before sharing t
 **Help › Report a Problem** (also in the Messages pane, and the Help menu on macOS) shows, in
 one window, what a bug report needs from this session: the RustGIS version, the system, the
 graphics the map is drawn with, whether the last run closed normally, each bug met this session
-with its incident reference and where in RustGIS it happened, the last 50 commands from the
+with its incident reference and where in RustGIS it happened, what needs attention in the
+project (each row's kind, layer, count and status, with the error code and file of a source that
+couldn't be read), the last 50 commands from the
 [session log](workspace.md#session-log) as Script pane lines that run them again, and the whole Messages history. A command that
 failed says its error; one whose parameters were cut or had a secret taken out, or that a script
 can't run, says so in a comment. Logins and secrets are removed as in Messages, with the same

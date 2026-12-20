@@ -1,6 +1,7 @@
 //! What a bug report needs from this session, as one text the user reads before sharing it: the
-//! RustGIS and computer it ran on, the bugs it met ([`rustgis_data::incident`]), the last commands
-//! as Script pane lines to run again, and the Messages history. Logins and secrets are taken out:
+//! RustGIS and computer it ran on, the bugs it met ([`rustgis_data::incident`]), what needs
+//! attention in the project (`project.needsAttention`'s rows), the last commands as Script pane
+//! lines to run again, and the Messages history. Logins and secrets are taken out:
 //! the free text by [`Session::redacted`], a command's parameters as the session log kept them
 //! (secrets already out) with addresses and active logins scrubbed, and Messages as the history
 //! kept them (redacted as they were said). File paths and layer names stay, as the report needs
@@ -44,6 +45,7 @@ impl Session {
     /// tells "none" from "left out".
     pub fn problem_report(&self, about: &About) -> String {
         let mut out = self.report_head(about);
+        out.push_str(&self.attention_section());
         out.push_str(&self.commands_section());
         let messages = self.diagnostics.report(Filter::All);
         // The history's own heading, under this one.
@@ -87,6 +89,39 @@ impl Session {
             if let Some(at) = &incident.location {
                 let _ = writeln!(out, "at {}", redacted(at));
             }
+        }
+        out
+    }
+
+    /// What needs attention, from the rows `project.needsAttention` gives: per row its kind, the
+    /// subject's kind and id and its map, the count and status, and the cause's error code and the
+    /// file when it has them. Read from the rows as given, so a status or subject this version
+    /// doesn't name still shows. Each line is redacted on its own, as the incidents are.
+    fn attention_section(&self) -> String {
+        let rows = crate::attention::rows(self);
+        let mut out = format!("\n## Needs attention ({})\n", rows.len());
+        if rows.is_empty() {
+            out.push_str("None.\n");
+        }
+        let text = |value: &serde_json::Value| value.as_str().map(str::to_string);
+        for row in &rows {
+            let subject = &row["subject"];
+            let mut said = text(&subject["kind"]).unwrap_or_else(|| "subject".into());
+            if let Some(id) = subject["id"].as_u64().or_else(|| subject["layer"].as_u64()) {
+                let _ = write!(said, " {id}");
+            }
+            if let Some(map) = text(&row["map"]) {
+                let _ = write!(said, " in map {map}");
+            }
+            let kind = text(&row["kind"]).unwrap_or_default();
+            let status = text(&row["status"]).unwrap_or_default();
+            let mut line = format!("{kind} on {said}: {}, {status}", row["count"]);
+            for extra in [&row["details"]["errorCode"], &row["details"]["path"]] {
+                if let Some(extra) = text(extra) {
+                    let _ = write!(line, "; {extra}");
+                }
+            }
+            let _ = writeln!(out, "- {}", Self::redacted(&line).as_str().replace('\n', " "));
         }
         out
     }
@@ -273,5 +308,43 @@ mod tests {
         assert!(report.contains("## Last commands (0 of 0), as a script\nNone this session."), "{report}");
         assert!(report.contains("Graphics: not reported") && report.contains("Last run: didn't close"), "{report}");
         assert!(report.contains("## Messages (0)"), "{report}");
+        assert!(report.contains("## Needs attention (0)\nNone.\n"), "{report}");
+    }
+
+    /// What needs attention is listed from `project.needsAttention`'s rows: an unreadable source
+    /// with its code and file, a geometry check's count and status, and a login in a source's
+    /// address taken out.
+    #[test]
+    fn the_report_lists_what_needs_attention() {
+        use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
+        use rustgis_geom::Coord;
+
+        let mut project: serde_json::Value = serde_json::from_str(include_str!("../../../schema/fixtures/ascii_grid_crs.rgis")).unwrap();
+        project["maps"][0]["layers"][0]["raster"]["embedded"] = serde_json::Value::Null;
+        project["maps"][0]["layers"][0]["raster"]["path"] = json!("https://user:secret@example.org/elevation.tif?token=private");
+        let mut s = Session::new(serde_json::from_value(project).unwrap());
+        let map = s.map().name.clone();
+        let code = rustgis_data::error::ErrorCode::FileNotFound;
+        s.map_mut().layers[0].raster.as_mut().unwrap().error = Some(code.message("elevation.tif: i/o: not found (os error 2)"));
+
+        // A polygon whose ring crosses itself, and a clean one.
+        let ring =
+            |at: f64, points: [(f64, f64); 5]| Geometry::Polygon(vec![vec![points.iter().map(|&(x, y)| Coord::new(at + x, y)).collect()]]);
+        let mut ds = Dataset::new("Parcels", GeometryType::Polygon, vec![Field::new("n", FieldType::Integer)]);
+        ds.push(Some(ring(0.0, [(0.0, 0.0), (1.0, 1.0), (1.0, 0.0), (0.0, 1.0), (0.0, 0.0)])), vec![V::Int(0)]);
+        ds.push(Some(ring(2.0, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)])), vec![V::Int(1)]);
+        let parcels = crate::cmd::layer::add_dataset(&mut s, ds);
+        s.run("gp.run", &json!({"tool": "checkGeometry", "params": {"input": "Parcels"}})).unwrap();
+
+        let report = s.problem_report(&About::default());
+        assert!(report.contains("\n## Needs attention (2)\n"), "{report}");
+        assert!(
+            report.contains(&format!("\n- source-unreadable on layer 1 in map {map}: 1, open; error.file-not-found; https://example.org/")),
+            "{report}"
+        );
+        assert!(report.contains(&format!("\n- geometry-invalid on layer {parcels} in map {map}: 1, open\n")), "{report}");
+        assert!(!report.contains("user:secret") && !report.contains("token=private"), "{report}");
+        // Before the commands, as it is the project's state now.
+        assert!(report.find("## Needs attention") < report.find("## Last commands"), "{report}");
     }
 }
