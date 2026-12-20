@@ -1235,6 +1235,170 @@ fn saved_duckdb_conversion_restores_fresh_selected_family_despite_an_unchanged_s
     assert_eq!(first_point(&loaded(&reopened, id)), Coord::new(2.0, 48.0));
 }
 
+/// A session as the desktop's window is: it doesn't wait for what lands as it draws.
+fn window() -> Session {
+    let mut s = session();
+    s.in_place_wait = false;
+    s
+}
+
+/// A window shows a project at once when a DuckDB table's saved conversion is gone, converting
+/// the table again off the frame (#4605): the open returns with the layer waiting, and what lands
+/// is what the command line meets as the project opens, here a failure (the database is gone
+/// too), said once with the same words.
+#[test]
+fn a_window_converts_a_duckdb_table_whose_conversion_is_gone_off_the_frame() {
+    let f = Fixture::new("reconvert-off-frame");
+    let (project, database) = gone_duckdb_project(&f, true);
+    let failures = gone_failures;
+
+    // The command line converts as the project opens, and fails there, as before.
+    let mut cli = session();
+    let cli_mark = cli.notice_mark();
+    cli.run("project.open", &json!({"path": project})).unwrap();
+    let source = cli.map().layers[0].source.as_ref().unwrap();
+    let error = source.error.clone().expect("the command line converts in place");
+    assert!(error.starts_with(&format!("{}: ", database.display())), "{error}");
+    assert!(!source.is_pending());
+    let said = failures(&cli, cli_mark);
+    assert_eq!(said.len(), 1, "{:?}", cli.notices_since(cli_mark));
+
+    let mut w = window();
+    let mark = w.notice_mark();
+    w.run("project.open", &json!({"path": project})).unwrap();
+    let source = w.map().layers[0].source.as_ref().unwrap();
+    assert!(
+        source.is_pending() && source.error.is_none(),
+        "the window converted the table before it showed the project: {:?}",
+        source.error
+    );
+    assert!(failures(&w, mark).is_empty());
+    let source = w.map_mut().layers[0].source.as_mut().unwrap();
+    assert_eq!(source.wait_open(std::time::Duration::from_secs(60)), Err(error));
+    assert!(!source.is_pending());
+    w.notice_landed_rasters();
+    w.notice_landed_rasters();
+    assert_eq!(failures(&w, mark), said);
+}
+
+/// A layer a window doesn't draw (hidden here) takes its DuckDB table's conversion made again
+/// off the frame as the window's frames go by: its failure is said once, in the command line's
+/// words, without it being drawn (#4605).
+#[test]
+fn a_hidden_layer_takes_its_duckdb_reconversion_without_being_drawn() {
+    let f = Fixture::new("reconvert-hidden");
+    let (project, _) = gone_duckdb_project(&f, false);
+    let mut cli = session();
+    let cli_mark = cli.notice_mark();
+    cli.run("project.open", &json!({"path": project})).unwrap();
+    let said = gone_failures(&cli, cli_mark);
+    assert_eq!(said.len(), 1, "{:?}", cli.notices_since(cli_mark));
+
+    let mut w = window();
+    let mark = w.notice_mark();
+    w.run("project.open", &json!({"path": project})).unwrap();
+    assert!(!w.map().layers[0].visible);
+    let pending = |w: &Session| w.map().layers[0].source.as_ref().unwrap().is_pending();
+    assert!(pending(&w));
+    let deadline = web_time::Instant::now() + std::time::Duration::from_secs(30);
+    while pending(&w) {
+        assert!(web_time::Instant::now() < deadline, "the hidden layer never took its conversion");
+        w.notice_landed_rasters();
+        std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: a frame of the window, 10 ms on; the conversion runs on its own thread
+    }
+    w.notice_landed_rasters();
+    assert_eq!(gone_failures(&w, mark), said);
+}
+
+/// A project of one layer, `Survey`, of a DuckDB table whose database (returned) and saved
+/// conversion are both gone.
+fn gone_duckdb_project(f: &Fixture, visible: bool) -> (std::path::PathBuf, std::path::PathBuf) {
+    use rustgis_engine::{
+        data::source::Family,
+        map::source::{DuckdbOrigin, SourceLayer},
+    };
+    let database = f.file("gone.duckdb");
+    let mut source = SourceLayer::default();
+    source.path = Some(f.file("gone.parquet").to_str().unwrap().into());
+    source.duckdb = Some(DuckdbOrigin {
+        sql: None,
+        database: Some(database.to_str().unwrap().into()),
+        table: Some("survey".into()),
+        crs: None,
+        family: Family::Points,
+    });
+    let mut saved = session();
+    let id = saved.map_mut().add_streamed("Survey", source);
+    saved.map_mut().layer_mut(id).unwrap().visible = visible;
+    let project = f.file("gone.rgis");
+    saved.run("project.saveAs", &json!({"path": project})).unwrap();
+    (project, database)
+}
+
+/// The failures said since `mark` of the layer [`gone_duckdb_project`] saves.
+fn gone_failures(s: &Session, mark: u64) -> Vec<String> {
+    s.notices_since(mark).iter().filter(|n| n.error && n.text.contains("gone.duckdb")).map(|n| n.text.to_string()).collect()
+}
+
+/// A window converts a DuckDB table again off the frame when the project's saved conversion is
+/// gone (#4605): the layer lands open on the fresh conversion, with what the conversion lost said
+/// once in the words the command line says it in, and the project saves the fresh file.
+#[test]
+fn a_window_reconverts_a_duckdb_table_off_the_frame_and_saves_the_fresh_conversion() {
+    use rustgis_engine::data::{loss::LossCode, source::duckdb};
+    if !duckdb::test_runs().unwrap() {
+        return;
+    }
+    let f = Fixture::new("reconvert-duckdb-window");
+    let path = f.file("survey.duckdb");
+    reload_duckdb_sql(&path, "CREATE TABLE survey AS SELECT 7 AS rank, ST_Point(2,48) AS geom UNION ALL SELECT 8, NULL::GEOMETRY");
+    let mut s = session();
+    s.run("layer.addDatabase", &json!({"database": path, "layer": "survey", "stream": true})).unwrap();
+    let id = s.active_layer.unwrap();
+    s.run("layer.reloadData", &json!({"layer": id})).unwrap();
+    let private = std::path::PathBuf::from(s.map().layer(id).unwrap().source.as_ref().unwrap().path.clone().unwrap());
+    let project = f.file("survey.rgis");
+    s.run("project.saveAs", &json!({"path": project})).unwrap();
+    drop(s);
+    assert!(!private.exists(), "the saved conversion is gone");
+    let dropped = |s: &Session| s.losses_given().iter().find(|(code, _)| *code == LossCode::DroppedFeature).map_or(0, |(_, n)| *n);
+    let left_out = |s: &Session, mark: u64| -> Vec<String> {
+        s.notices_since(mark).iter().filter(|n| n.text.contains("rows without a geometry")).map(|n| n.text.to_string()).collect()
+    };
+
+    let mut cli = session();
+    let cli_mark = cli.notice_mark();
+    cli.run("project.open", &json!({"path": project})).unwrap();
+    let said = left_out(&cli, cli_mark);
+    assert_eq!((said.len(), dropped(&cli)), (1, 1), "{:?}", cli.notices_since(cli_mark));
+
+    let mut w = window();
+    w.run("project.open", &json!({"path": project})).unwrap();
+    let source = w.map().layer(id).unwrap().source.as_ref().unwrap();
+    assert!(
+        source.is_pending() && source.error.is_none(),
+        "the window converted the table before it showed the project: {:?}",
+        source.error
+    );
+    assert_eq!(dropped(&w), 0);
+    let mark = w.notice_mark();
+    let source = w.map_mut().layer_mut(id).unwrap().source.as_mut().unwrap();
+    assert_eq!(source.wait_open(std::time::Duration::from_secs(60)), Ok(()));
+    assert!(source.is_open() && !source.is_pending());
+    let fresh = std::path::PathBuf::from(source.path.clone().unwrap());
+    assert!(fresh.exists() && fresh != private, "{}", fresh.display());
+    w.notice_landed_rasters();
+    w.notice_landed_rasters();
+    assert_eq!(left_out(&w, mark), said);
+    assert_eq!(dropped(&w), 1);
+    assert_eq!(first_point(&loaded(&w, id)), Coord::new(2.0, 48.0));
+
+    let again = f.file("again.rgis");
+    w.run("project.saveAs", &json!({"path": again})).unwrap();
+    let workspace = fresh.parent().unwrap().file_name().unwrap().to_str().unwrap();
+    assert!(std::fs::read_to_string(&again).unwrap().contains(workspace), "the project saves the fresh conversion");
+}
+
 fn abandoned_reload_workspace(live: &Path) -> std::path::PathBuf {
     let lock = std::fs::File::options().read(true).write(true).open(live.join("owner.lock")).unwrap();
     assert!(lock.try_lock().is_err(), "a live concrete reader owns an exclusive workspace lock");

@@ -262,7 +262,7 @@ pub(crate) fn say_conversion_fallbacks(s: &mut Session) {
 
 /// The notices for each layer's opening notes: one per kind of loss, a layer counted once for
 /// each.
-fn conversion_notices(layers: Vec<(String, rustgis_data::loss::Notes)>) -> Vec<rustgis_data::loss::Note> {
+pub(crate) fn conversion_notices(layers: Vec<(String, rustgis_data::loss::Notes)>) -> Vec<rustgis_data::loss::Note> {
     use rustgis_data::loss::{Counted, Finder};
     type Key = (Option<(Finder, Counted)>, Option<String>, Option<&'static str>);
     let mut losses = std::collections::BTreeMap::<Key, ConversionLoss>::new();
@@ -452,6 +452,7 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
         // read here, waited for, as before #4383. Only the user's own open shows first.
         let in_steps = s.task_running || s.notebook_running || s.steps_running > 0 || !s.policy_user();
         if defer_point_clouds(s) && in_steps {
+            let mut converted = false;
             for layer in p.maps.iter_mut().flat_map(|m| &mut m.layers) {
                 if raster_needs_open(layer)
                     && let Some(rl) = layer.raster.as_mut()
@@ -462,18 +463,35 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
                         unread.add(1, &layer.name);
                     }
                 }
+                // Its DuckDB tables whose conversion is gone are converted in place too, as
+                // before #4605; a failure stays with the layer, which the session says.
+                if reconversion_needs_open(layer) {
+                    converted = true;
+                    // Inside the read's password scope, as when `repair` converted it: the
+                    // outgoing project's saved logins aren't seen.
+                    if let Err(e) = rustgis_data::source::duckdb::with_isolated_passwords(|| layer.open_saved_source()) {
+                        log::warn!("{}: {e}", layer.name);
+                    }
+                }
+            }
+            // Converted where the project's read used to convert them, before its last look at
+            // Cancel: one cancelled meanwhile cancels the open, which keeps the project open now.
+            if converted && let Err(e) = rustgis_data::progress::check() {
+                give_back(s);
+                return Err(e.to_string());
             }
         }
         (in_steps, unread)
     };
     #[cfg(not(target_arch = "wasm32"))]
-    let (deferred_point_clouds, deferred_databases, deferred_rasters) = {
+    let (deferred_point_clouds, deferred_databases, deferred_rasters, deferred_reconversions) = {
         let layers = || p.maps.iter().flat_map(|map| &map.layers);
         let defers = defer_point_clouds(s);
         let clouds = defers && layers().any(point_cloud_needs_open);
         let databases = defers && layers().any(database_needs_open);
         let rasters = defers && !in_steps && layers().any(raster_needs_open);
-        if clouds || databases || rasters {
+        let reconversions = defers && !in_steps && layers().any(reconversion_needs_open);
+        if clouds || databases || rasters || reconversions {
             use rustgis_data::source::remote::{check_still, current_still};
 
             if let Err(error) = check_still(&current_still()) {
@@ -481,9 +499,14 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
                 return Err(error);
             }
             let still = s.replacement_still();
-            (clouds.then(|| still.clone()), databases.then(|| still.clone()), rasters.then_some(still))
+            (
+                clouds.then(|| still.clone()),
+                databases.then(|| still.clone()),
+                rasters.then(|| still.clone()),
+                reconversions.then_some(still),
+            )
         } else {
-            (None, None, None)
+            (None, None, None, None)
         }
     };
     let outgoing_opened = s.opened;
@@ -532,6 +555,23 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
             }
             for warning in warnings {
                 s.warn(warning);
+            }
+        });
+    }
+    // Its DuckDB tables whose conversion is gone are converted again off the frame, landing as
+    // the window draws with the status row's Cancel; their failures and notes are said then
+    // (`Session::notice_landed_rasters`), as for a layer converted in place (#4605).
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(still) = deferred_reconversions {
+        rustgis_data::source::remote::with_captured_still(Some(still), || {
+            for layer in s.project.maps.iter_mut().flat_map(|m| &mut m.layers) {
+                if reconversion_needs_open(layer)
+                    && let Some(source) = layer.source.as_mut()
+                    && let Err(error) = source.reconvert_off_frame()
+                {
+                    log::warn!("{}: {error}", layer.name);
+                    source.error.get_or_insert(error);
+                }
             }
         });
     }
@@ -990,6 +1030,16 @@ fn point_cloud_needs_open(layer: &rustgis_map::Layer) -> bool {
             && src.error.is_none()
             && !src.path.as_deref().is_some_and(crate::s3_connections::is_s3_backed)
     })
+}
+
+/// A saved DuckDB table whose conversion is gone, which a window converts again off the frame
+/// ([`rustgis_map::source::SourceLayer::reconvert_off_frame`]).
+#[cfg(not(target_arch = "wasm32"))]
+fn reconversion_needs_open(layer: &rustgis_map::Layer) -> bool {
+    layer
+        .source
+        .as_ref()
+        .is_some_and(|src| src.reconverts_at_open() && !src.path.as_deref().is_some_and(crate::s3_connections::is_s3_backed))
 }
 
 /// A saved raster a window reads off the frame once its project is in: one repair left unread

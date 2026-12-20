@@ -789,7 +789,8 @@ fn source_open_status(app: &RustGisApp, ui: &mut Ui, t: &Tokens) {
     sep(ui, t);
     ui.spinner();
     let mut cancel = size.cancel_first(ui, cancellable);
-    let label = if sources.iter().any(|(source, _)| source.lidar_crs.is_some() || source.is_database()) {
+    // A DuckDB table converted again as its project opens (#4605) is opened, not read for dates.
+    let label = if sources.iter().any(|(source, _)| source.lidar_crs.is_some() || source.is_database() || source.duckdb.is_some()) {
         tl!("Opening layers…")
     } else {
         tl!("Reading dates…")

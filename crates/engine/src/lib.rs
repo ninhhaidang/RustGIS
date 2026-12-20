@@ -3845,6 +3845,17 @@ impl Session {
             self.touch_all_geometry();
         }
         cmd::terrain_blocks::landed(self);
+        // A layer not drawn takes here a conversion made again for it off the frame, so what it
+        // lost or why it failed is said, and saved, without it being drawn (#4605). A failure is
+        // kept on its source, which says it below.
+        #[cfg(not(target_arch = "wasm32"))]
+        for layer in self.project.maps.iter_mut().flat_map(|map| &mut map.layers) {
+            if layer.source.as_ref().is_some_and(rustgis_map::source::SourceLayer::reconversion_landed)
+                && let Err(e) = layer.open_saved_source()
+            {
+                log::warn!("{}: {e}", layer.name);
+            }
+        }
         self.notice_landed_pixels();
         // The frame that installed a raster a project's open read after it showed adds its files to
         // that open's log entry.
@@ -3861,6 +3872,7 @@ impl Session {
         let mut landed = Vec::new();
         let mut dates: Vec<rustgis_data::loss::Note> = Vec::new();
         let mut not_utf8 = Vec::new();
+        let mut converted = Vec::new();
         let mut source_errors = notice_text::SourceFailures::default();
         for map in &mut self.project.maps {
             for layer in &mut map.layers {
@@ -3909,6 +3921,11 @@ impl Session {
                 for note in layer.source.as_mut().map(|source| source.take_read_notes()).unwrap_or_default() {
                     dates.push(note.prefixed(&layer.name));
                 }
+                // What a conversion made again as it opened off the frame lost (#4605).
+                let notes = layer.source.as_mut().map(|source| source.take_conversion_notes()).unwrap_or_default();
+                if !notes.is_empty() {
+                    converted.push((layer.name.clone(), notes));
+                }
                 if layer.source.as_mut().is_some_and(|source| source.take_display_news()) {
                     landed.push(&*layer);
                 }
@@ -3918,6 +3935,9 @@ impl Session {
             self.notify(message, false);
         }
         for note in dates {
+            self.say(note);
+        }
+        for note in cmd::project::conversion_notices(converted) {
             self.say(note);
         }
         for (loss, note) in not_utf8 {
