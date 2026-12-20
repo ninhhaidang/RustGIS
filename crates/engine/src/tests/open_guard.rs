@@ -944,11 +944,10 @@ fn open_guard_refuses_a_tiled_raster_swapped_after_admission_for_a_connected_age
     tiled_refused("tiled-relay-full", scope, YOURSELF);
 }
 
-/// A tiled file in the project's folder, which `scope` at Project folder access asks for (the
-/// level runs only the formats `policy::folder` lists): approved, then swapped before the run reads
-/// it.
+/// A tiled file beside the project's folder, which `scope` at Project folder access asks for:
+/// approved, then swapped before the run reads it.
 fn tiled_approved(test: &str, scope: Scope) {
-    let (mut s, swap) = in_project_with(test, "project/data", "checks.tif", &tiled_bytes(test));
+    let (mut s, swap) = in_project_with(test, "beside/data", "checks.tif", &tiled_bytes(test));
     let swap = tiled_alike(swap);
     let _held = super::tiled_files::HeldWhole::at(1_000_000);
     let call = swap.add();

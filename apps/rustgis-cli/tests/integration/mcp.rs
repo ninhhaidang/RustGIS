@@ -420,9 +420,9 @@ fn mcp_folder_refuses_conflicts_and_unusable_folders() {
     assert!(out.status.success() && err.contains("access: project, in "), "{err}");
 }
 
-/// With `--folder`, an agent adds data from the folder and exports new files there without asking;
-/// a file outside it, a Shapefile (whose parts Project folder access doesn't read) and an export
-/// outside are refused, as nothing can approve them over stdio.
+/// With `--folder`, an agent adds data from the folder (a GeoJSON, a GeoPackage, a Shapefile and a
+/// GeoTIFF) and exports new files there without asking; a file outside it and an export outside
+/// are refused, as nothing can approve them over stdio.
 #[test]
 fn mcp_folder_reads_and_exports_inside_the_folder_only() {
     let dir = TempDir::new("mcp-folder-inside");
@@ -433,7 +433,8 @@ fn mcp_folder_reads_and_exports_inside_the_folder_only() {
     std::fs::write(data.join("inside.geojson"), point).unwrap();
     std::fs::write(dir.0.join("outside.geojson"), point).unwrap();
     let gpkg = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/map/testdata/qgis/generated/data/sample.gpkg");
-    std::fs::copy(gpkg, data.join("sample.gpkg")).unwrap();
+    std::fs::copy(&gpkg, data.join("sample.gpkg")).unwrap();
+    std::fs::copy(gpkg.with_file_name("dem.tif"), data.join("dem.tif")).unwrap();
     let shp = data.join("cities.shp");
     let export = format!("share.exportLayer={}", json!({"layer": "Cities", "path": shp}));
     let out = command(&dir, &["run", "--sample", "--cmd", &export]).output().unwrap();
@@ -446,10 +447,11 @@ fn mcp_folder_reads_and_exports_inside_the_folder_only() {
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
         call(2, "layer.addData", json!({"path": real.join("inside.geojson")})),
         call(3, "layer.addData", json!({"path": real.join("sample.gpkg")})),
-        call(4, "layer.addData", json!({"path": dir.0.join("outside.geojson")})),
-        call(5, "layer.addData", json!({"path": real.join("cities.shp")})),
-        call(6, "share.exportLayer", json!({"layer": "inside", "path": made})),
-        call(7, "share.exportLayer", json!({"layer": "inside", "path": outside})),
+        call(4, "layer.addData", json!({"path": real.join("cities.shp")})),
+        call(5, "layer.addData", json!({"path": real.join("dem.tif")})),
+        call(6, "layer.addData", json!({"path": dir.0.join("outside.geojson")})),
+        call(7, "share.exportLayer", json!({"layer": "inside", "path": made})),
+        call(8, "share.exportLayer", json!({"layer": "inside", "path": outside})),
     ];
     let mut child =
         command(&dir, &["mcp", "--folder", "maps"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -463,24 +465,22 @@ fn mcp_folder_reads_and_exports_inside_the_folder_only() {
     assert!(out.status.success(), "{err}");
     assert!(err.contains(&format!("access: project, in {}", real.display())), "{err}");
     let replies: Vec<Value> = String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-    assert_eq!(replies.len(), 7, "{replies:?}");
+    assert_eq!(replies.len(), 8, "{replies:?}");
     // The agent is told the folder.
     let instructions = replies[0]["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains(&json!(real.to_string_lossy()).to_string()), "{instructions}");
     let outcome = |reply: &Value| {
         (reply["result"]["isError"] == true, reply["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string())
     };
-    for reply in &replies[1..3] {
+    for reply in &replies[1..5] {
         let (failed, text) = outcome(reply);
         assert!(!failed, "{text}");
     }
-    for reply in &replies[3..5] {
-        let (failed, text) = outcome(reply);
-        assert!(failed && text.contains("approval"), "{text}");
-    }
     let (failed, text) = outcome(&replies[5]);
-    assert!(!failed && made.is_file(), "{text}");
+    assert!(failed && text.contains("approval"), "{text}");
     let (failed, text) = outcome(&replies[6]);
+    assert!(!failed && made.is_file(), "{text}");
+    let (failed, text) = outcome(&replies[7]);
     assert!(failed && text.contains("approval") && !outside.exists(), "{text}");
 }
 

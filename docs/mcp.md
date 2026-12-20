@@ -117,15 +117,17 @@ From the release after 0.11.0, RustGIS is listed in the
 [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.opengeos/rustgis`, so
 clients that browse the registry can install it without `rustgis-cli` on your machine. The listing runs the
 [command line image](installation.md#the-command-line-in-docker) with
-[Docker](https://docs.docker.com/get-docker/), and the client asks for two settings:
+[Docker](https://docs.docker.com/get-docker/), and the client asks for one setting:
 
 - **data_folder**: the folder of data RustGIS may use, as an absolute path without commas (Docker's
   `--mount` reads a comma as the start of another setting). It is mounted at `/data` in the container,
   so the agent opens `/data/parcels.geojson`, not the path on your machine. The container sees no
   other folder of yours.
-- **access_level**: `full` by default, so the agent can read and write files in `/data` and use
-  the internet (on Linux, the container runs as user ID 1000, which needs permission on the
-  folder); `ask` refuses those calls (see [What the agent may do](#what-the-agent-may-do)).
+
+The listing runs `rustgis-cli mcp --folder /data`, so the agent has
+[Project folder access](#project-folder-without-a-project) in `/data`: it adds data from files
+there and exports to new files there (on Linux, the container runs as user ID 1000, which needs
+permission on the folder), and can't overwrite a file or use the internet.
 
 The listing also names the release's [MCP bundles](#adding-it-to-an-agent), one per platform,
 and the [`rustgis-mcp` package](#without-installing-rustgis), which clients run with `uvx`
@@ -133,7 +135,8 @@ and the [`rustgis-mcp` package](#without-installing-rustgis), which clients run 
 write any file you can and use the internet), for clients that install those instead of running
 Docker.
 
-The agent can still load the World Atlas sample on request. Set up by hand, the same server is:
+The agent can still load the World Atlas sample on request. Set up by hand with Full access, so
+the agent can also overwrite files in `/data` and use the internet, the server is:
 
 ```json
 {
@@ -147,9 +150,7 @@ The agent can still load the World Atlas sample on request. Set up by hand, the 
 }
 ```
 
-With `"mcp", "--folder", "/data"` in place of `"--access", "full"`, the agent gets
-[Project folder access](#project-folder-without-a-project) in `/data` instead: it can't overwrite
-files there or use the internet, and Shapefiles ask, so they are refused.
+With `"--folder", "/data"` in place of `"--access", "full"`, it is the listing's server.
 
 The container can't reach the desktop app: `--attach` needs the app's relay on this computer's
 loopback address and its token file, and the container has neither. To work in the open app,
@@ -524,11 +525,13 @@ A picture it names by file is unread for every caller and is reported as
 `--folder DIR` gives the server Project folder access with `DIR` as the folder, by the same rules
 as a saved project's folder at `--access project` (see
 [the assistant's access levels](user-guide/assistant.md#access)). In `DIR` and the folders below
-it, the agent adds data from CSV, TSV, text, Excel, GeoJSON, FlatGeobuf, GeoParquet, GeoPackage and
-GPX files, and exports maps, features, tables and history scripts to new files. Anything else needs
-approval, which the standalone server can't ask for, so those calls return an error: overwriting a
-file, hidden files and folders, links, other formats (Shapefiles and rasters among them), files
-elsewhere and the internet. Give the agent full paths inside `DIR`; the server names the folder in
+it, the agent adds data from CSV, TSV, text, Excel, GeoJSON, FlatGeobuf, GeoParquet, GeoPackage,
+GPX, Shapefile and GeoTIFF files, and exports maps, features, tables and history scripts to new
+files. A Shapefile's parts and a GeoTIFF's world file, `.aux.xml`, `.ovr` and `.prj` must be plain
+files beside it too, and each is checked again as it is opened, also when a linked layer reads it
+later. Anything else needs approval, which the standalone server can't ask for, so those calls
+return an error: overwriting a file, hidden files and folders, links, other formats (a VRT, other
+rasters), files elsewhere and the internet. Give the agent full paths inside `DIR`; the server names the folder in
 its instructions.
 
 - `DIR` must be a folder that exists, inside your home folder or beside it: not the home folder

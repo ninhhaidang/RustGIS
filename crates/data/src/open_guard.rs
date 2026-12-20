@@ -7,6 +7,9 @@
 //! it, refusing one that is then in, or links into, one of the folders, in the admission's words.
 //! It installs one too for a run the user approved, or remembered, at a level where every file
 //! asks, for the files that were outside those folders then (#4128).
+//! A run Project folder access admitted also keeps its files to that folder ([`Guard::inside`]):
+//! each is refused as it is opened if it is then a link, hidden, hard-linked, not a regular file,
+//! or no longer in the folder.
 //! Other files the run opens (RustGIS's own results and unpacked packages) aren't checked.
 
 use std::cell::RefCell;
@@ -21,6 +24,8 @@ pub struct Guard {
     roots: Arc<[PathBuf]>,
     bound: Arc<[PathBuf]>,
     yourself: Arc<str>,
+    /// The folder Project folder access admitted the files in (resolved), when it did.
+    inside: Option<Arc<Path>>,
 }
 
 impl Guard {
@@ -28,7 +33,22 @@ impl Guard {
     /// them; `yourself`, the caller's way out ("run it yourself in RustGIS"), ending the refusal.
     pub fn new(roots: Vec<PathBuf>, bound: &[PathBuf], yourself: &str) -> Self {
         let bound = bound.iter().filter_map(|path| std::path::absolute(path).ok()).collect();
-        Self { roots: roots.into(), bound, yourself: yourself.into() }
+        Self { roots: roots.into(), bound, yourself: yourself.into(), inside: None }
+    }
+
+    /// The same guard, also keeping its files to `folder` (resolved, as Project folder access
+    /// admitted them there): each file it binds, as it is opened, is a regular, visible file
+    /// with no other hard link, not a link itself, in `folder` or a visible folder below it. One
+    /// that isn't there passes, so opening it says so. An admission checked the same, but a file
+    /// can be swapped for a link after it, or made after it beside one bound.
+    pub fn inside(mut self, folder: PathBuf) -> Self {
+        self.inside = Some(folder.into());
+        self
+    }
+
+    /// The folder this guard keeps its files to, when [`Self::inside`] was set.
+    pub fn inside_folder(&self) -> Option<&Path> {
+        self.inside.as_deref()
     }
 
     /// Whether `path` (absolute) is one of its files, or is in the same folder as one and named
@@ -86,11 +106,90 @@ fn check_for(path: &Path, named: &Path) -> std::io::Result<()> {
             return Ok(());
         }
         match in_root(path, &guard.roots) {
-            Some(false) => Ok(()),
-            Some(true) => Err(std::io::Error::other(Refused(protected(path, false, &guard.yourself)))),
-            None => Err(std::io::Error::other(Refused(unresolved(path, false, &guard.yourself)))),
+            Some(false) => {}
+            Some(true) => return Err(std::io::Error::other(Refused(protected(path, false, &guard.yourself)))),
+            None => return Err(std::io::Error::other(Refused(unresolved(path, false, &guard.yourself)))),
+        }
+        match &guard.inside {
+            Some(folder) if !plain_inside(path, folder) => Err(std::io::Error::other(Refused(outside(path, &guard.yourself)))),
+            _ => Ok(()),
         }
     })
+}
+
+/// Whether `path` may be opened by a run kept to `folder` ([`Guard::inside`]): it isn't there, or
+/// it is a regular visible file with no other hard link, not a link, in `folder` or a visible
+/// folder below it, with no link or hidden directory below `folder`.
+fn plain_inside(path: &Path, folder: &Path) -> bool {
+    let Ok(absolute) = std::path::absolute(path) else { return false };
+    if absolute.components().any(|component| matches!(component, Component::ParentDir)) {
+        return false;
+    }
+    let hidden = |part: &std::ffi::OsStr| part.to_str().is_none_or(|part| part.starts_with('.'));
+    let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else { return false };
+    let Ok(real) = parent.canonicalize() else { return false };
+    if !real.strip_prefix(folder).is_ok_and(|below| !below.iter().any(hidden)) || hidden(name) || !plain_dir(folder) {
+        return false;
+    }
+    let mut dir = parent;
+    loop {
+        let matches_root = if dir == parent { real.as_path() == folder } else { dir.canonicalize().ok().as_deref() == Some(folder) };
+        let is_root = matches_root && !dir.parent().and_then(|up| up.canonicalize().ok()).is_some_and(|up| up.starts_with(folder));
+        if is_root {
+            break;
+        }
+        if dir.file_name().is_none_or(hidden) || !plain_dir(dir) {
+            return false;
+        }
+        let Some(up) = dir.parent() else { return false };
+        dir = up;
+    }
+    match std::fs::symlink_metadata(&absolute) {
+        Ok(metadata) => plain_file(&metadata),
+        Err(error) => error.kind() == ErrorKind::NotFound,
+    }
+}
+
+/// Whether `metadata` is neither hidden nor a reparse point on Windows.
+fn visible_metadata(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const HIDDEN: u32 = 0x2;
+        const REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & (HIDDEN | REPARSE_POINT) == 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = metadata;
+        true
+    }
+}
+
+/// A real visible directory, not a link, and neither hidden nor a reparse point on Windows.
+fn plain_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_dir() && visible_metadata(&metadata))
+}
+
+/// A regular file, not a link, with no other hard link on Unix, and neither hidden nor a reparse
+/// point on Windows.
+fn plain_file(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.nlink() != 1 {
+            return false;
+        }
+    }
+    metadata.file_type().is_file() && visible_metadata(metadata)
+}
+
+/// Why `path` isn't opened by a run Project folder access admitted ([`Guard::inside`]).
+pub fn outside(path: &Path, yourself: &str) -> String {
+    format!(
+        "{} is no longer a plain file in the project folder it was allowed in (it is a link, hidden, hard-linked or elsewhere); use a file there, or {yourself}",
+        path.display()
+    )
 }
 
 /// [`check`] for an SQLite database (a GeoPackage), and for the files SQLite opens beside it by
@@ -179,7 +278,15 @@ impl PartialEq for Kept {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
             (None, None) => true,
-            (Some(a), Some(b)) => Arc::ptr_eq(&a.roots, &b.roots) && Arc::ptr_eq(&a.bound, &b.bound),
+            (Some(a), Some(b)) => {
+                Arc::ptr_eq(&a.roots, &b.roots)
+                    && Arc::ptr_eq(&a.bound, &b.bound)
+                    && match (&a.inside, &b.inside) {
+                        (None, None) => true,
+                        (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+                        _ => false,
+                    }
+            }
             _ => false,
         }
     }
@@ -1052,5 +1159,31 @@ mod tests {
         std::os::unix::fs::symlink(protected.join("roads.dbf"), &dbf).unwrap();
         let read = crate::source::FeatureSource::read(&source, &crate::source::Request::all()).err().map(|e| e.to_string());
         assert!(read.as_deref().is_some_and(|read| read.contains(&protected_text(&dbf))), "{read:?}");
+    }
+
+    /// A guard kept to a folder refuses a subdirectory below the folder swapped for a link, even
+    /// when the link targets another visible directory inside the same folder or the folder itself.
+    #[cfg(unix)]
+    #[test]
+    fn guard_inside_refuses_a_symlinked_subdirectory_inside_the_folder() {
+        let (_dir, protected, ordinary) = folders("inside-subdir").unwrap();
+        let folder = ordinary.canonicalize().unwrap();
+        let sub = folder.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let file = sub.join("data.csv");
+        std::fs::write(&file, "a\n1\n").unwrap();
+        let guard = Guard::new(vec![protected], std::slice::from_ref(&file), YOURSELF).inside(folder.clone());
+        with_guard(Some(guard.clone()), || assert!(check(&file).is_ok()));
+
+        let visible = folder.join("visible");
+        std::fs::rename(&sub, &visible).unwrap();
+        std::os::unix::fs::symlink(&visible, &sub).unwrap();
+        let err = with_guard(Some(guard.clone()), || check(&file)).unwrap_err().to_string();
+        assert_eq!(err, outside(&file, YOURSELF));
+
+        std::fs::remove_file(&sub).unwrap();
+        std::os::unix::fs::symlink(&folder, &sub).unwrap();
+        let err = with_guard(Some(guard), || check(&file)).unwrap_err().to_string();
+        assert_eq!(err, outside(&file, YOURSELF));
     }
 }

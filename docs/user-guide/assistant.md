@@ -81,10 +81,12 @@ might open, including a linked layer's source that an export reopens, must be id
 inside the tree. Protected app files and paths that cannot be identified need fresh approval.
 
 Add Data runs without approval for CSV, TSV, TXT, DAT, XLSX, GeoJSON, JSON, GPX, GeoPackage,
-FlatGeobuf and Parquet files within the folder; the QGIS style beside the file must be inside it
-too, as a plain file, not a link. The Assistant's add reads only the pictures embedded in that
-style, never one it names by file. Formats with unresolved companion files or external
-references, such as Shapefile, GeoTIFF and KML, still ask. Saving a project directly in
+FlatGeobuf, Parquet, Shapefile and GeoTIFF files within the folder. Every file of the same name
+beside it (a Shapefile's `.shx`, `.dbf`, `.prj` and `.cpg`, a GeoTIFF's world file, `.aux.xml`,
+`.ovr` and `.prj`, the QGIS style) must be a plain file there too, not a link, and each is
+checked again as it is opened, also when a linked layer reads it later. The Assistant's add reads
+only the pictures embedded in that style, never one it names by file. Formats with unresolved
+companion files or external references, such as VRT and KML, still ask. Saving a project directly in
 Documents makes the whole Documents tree available for these operations. Checks are made just
 before the command runs. They exclude hard-linked files on Unix, and cannot prevent concurrent
 changes to files or links after the check. The desktop default changed from **Ask** to

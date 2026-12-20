@@ -21,6 +21,10 @@ pub(super) struct DecisionContext {
     /// protected root, whether or not it could list them all ([`open_guard`]).
     #[cfg(not(target_arch = "wasm32"))]
     seen: std::cell::RefCell<Vec<(Vec<std::path::PathBuf>, bool)>>,
+    /// The files Project folder access let through because they stay in this folder
+    /// ([`super::folder::stays_inside`]): their guard keeps them there as they are opened.
+    #[cfg(not(target_arch = "wasm32"))]
+    inside: std::cell::RefCell<Vec<(Vec<std::path::PathBuf>, std::path::PathBuf)>>,
 }
 
 impl DecisionContext {
@@ -59,7 +63,8 @@ impl DecisionContext {
 /// roots as they are now when they can be listed. `None` when the decision didn't check them, or
 /// found the file the call names in a root (which only the user's approval runs, files found with
 /// it included) or couldn't resolve it. Found only with that file, a file in a root keeps the
-/// guard, so an approved run refuses it as it opens it.
+/// guard, so an approved run refuses it as it opens it. Files Project folder access let through
+/// are also kept to its folder ([`rustgis_data::open_guard::Guard::inside`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn open_guard(
     context: &DecisionContext,
@@ -71,9 +76,20 @@ pub(super) fn open_guard(
     let seen = context.seen.borrow();
     let mut looks = seen.iter().filter(|(checked, _)| *checked == files).peekable();
     let passed = looks.peek().is_some() && looks.all(|(_, passed)| *passed);
+    let inside = context
+        .inside
+        .borrow()
+        .iter()
+        .find(|(checked, _)| *checked == files)
+        .map(|(_, folder)| folder.clone())
+        .or_else(|| approved.as_ref().and_then(|guard| guard.inside_folder().map(std::path::Path::to_path_buf)));
     match context.protected_roots.get() {
         Some(Some(roots)) if passed || approved.is_some() => {
-            Some(rustgis_data::open_guard::Guard::new(roots.clone(), &files, way_out(&scope.kind).0))
+            let guard = rustgis_data::open_guard::Guard::new(roots.clone(), &files, way_out(&scope.kind).0);
+            Some(match inside {
+                Some(folder) => guard.inside(folder),
+                None => guard,
+            })
         }
         _ => approved,
     }
@@ -251,6 +267,10 @@ fn at_level<'n>(s: &Session, access: AssistantAccess, node: &'n Node, context: &
     #[cfg(target_arch = "wasm32")]
     let folder: Option<std::path::PathBuf> = None;
     let in_folder = folder.as_deref().is_some_and(|folder| super::folder::stays_inside(s, node, folder));
+    #[cfg(not(target_arch = "wasm32"))]
+    if in_folder && let Some(folder) = &folder {
+        context.inside.borrow_mut().push((super::protected_files::bound(node), folder.clone()));
+    }
     let by_effect = strictest(node.effects.iter().map(|e| match e {
         Edits | History => (Allow, Why::Runs),
         Files if in_folder => (Allow, Why::Runs),
@@ -580,5 +600,66 @@ mod tests {
         let guard = open_guard(&context, &scope, &node, None).expect("the decision let the file through");
         let error = rustgis_data::open_guard::with_guard(Some(guard), || rustgis_data::provenance::read(&swap.file)).unwrap_err();
         assert!(error.to_string().contains(&swap.refusal(YOURSELF)), "{error}");
+    }
+
+    /// A GeoTIFF Project folder access let through keeps its files to the folder: a sidecar made
+    /// after the decision as a link out of it is refused as it is opened, while the GeoTIFF
+    /// itself is read. Full access's guard doesn't keep files to a folder.
+    #[cfg(unix)]
+    #[test]
+    fn decide_project_folder_guard_keeps_files_to_the_folder() {
+        use crate::tests::open_guard::{YOURSELF, assistant};
+        if crate::tests::isolate_process_test("policy::decide::tests::decide_project_folder_guard_keeps_files_to_the_folder") {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("rustgis-decide-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (folder, outside) = (root.join("maps"), root.join("outside"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        rustgis_plugins::store::set_dir(Some(root.join("plugins")));
+        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated/data");
+        let dem = folder.join("dem.tif");
+        std::fs::copy(data.join("dem.tif"), &dem).unwrap();
+        std::fs::write(outside.join("notes.xml"), "<PAMDataset/>").unwrap();
+        let mut s = Session::new(crate::Project::default());
+        s.grant_assistant_folder(crate::policy::GrantedFolder::new(&folder).unwrap());
+        let add = crate::policy::Call::command("layer.addData", serde_json::json!({"path": dem, "qgisStyle": false}));
+        let aux = folder.join("dem.tif.aux.xml");
+        for (level, kept) in [(AssistantAccess::ProjectFolder, true), (AssistantAccess::Full, false)] {
+            let scope = assistant(level);
+            let node = s.call_node(&scope, &add).unwrap();
+            let context = DecisionContext::default();
+            assert!(decide(&s, &scope, &node, &context) == Ok(Decision::Allow), "{level:?}");
+            std::os::unix::fs::symlink(outside.join("notes.xml"), &aux).unwrap();
+            let guard = open_guard(&context, &scope, &node, None).expect("the decision let the file through");
+            rustgis_data::open_guard::with_guard(Some(guard), || {
+                assert!(rustgis_data::provenance::read(&dem).is_ok(), "{level:?}");
+                let read = rustgis_data::provenance::read(&aux);
+                if kept {
+                    let error = read.unwrap_err().to_string();
+                    assert_eq!(error, rustgis_data::open_guard::outside(&aux, YOURSELF));
+                } else {
+                    assert!(read.is_ok(), "{level:?}");
+                }
+            });
+            std::fs::remove_file(&aux).unwrap();
+        }
+        // Rebuilding an approved guard whose context recorded no `inside` keeps the folder rule.
+        let scope = assistant(AssistantAccess::ProjectFolder);
+        let node = s.call_node(&scope, &add).unwrap();
+        let first = DecisionContext::default();
+        assert!(decide(&s, &scope, &node, &first) == Ok(Decision::Allow));
+        let approved = open_guard(&first, &scope, &node, None).expect("project folder guard");
+        let fresh = DecisionContext::default();
+        fresh.check_for_guard(&node);
+        let rebuilt = open_guard(&fresh, &scope, &node, Some(approved)).expect("rebuilt guard");
+        std::os::unix::fs::symlink(outside.join("notes.xml"), &aux).unwrap();
+        rustgis_data::open_guard::with_guard(Some(rebuilt), || {
+            let error = rustgis_data::provenance::read(&aux).unwrap_err().to_string();
+            assert_eq!(error, rustgis_data::open_guard::outside(&aux, YOURSELF));
+        });
+        std::fs::remove_file(&aux).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

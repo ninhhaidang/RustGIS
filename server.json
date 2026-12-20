@@ -48,15 +48,11 @@
         },
         {
           "type": "positional",
-          "value": "--access"
+          "value": "--folder"
         },
         {
           "type": "positional",
-          "valueHint": "access_level",
-          "description": "full lets the agent read and write files in /data, the only folder of yours the container sees, and use the internet; ask refuses those calls",
-          "choices": ["full", "ask"],
-          "default": "full",
-          "isRequired": true
+          "value": "/data"
         }
       ]
     },

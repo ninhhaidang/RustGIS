@@ -28,9 +28,13 @@ enum Use {
     Create,
 }
 
-/// Native readers whose files can all be bound. Readers with unresolved companion files or
-/// external references (including KML ground overlays) still ask.
-const READ: &[&str] = &["csv", "dat", "fgb", "geojson", "geoparquet", "gpkg", "gpx", "json", "parquet", "tsv", "txt", "xlsx"];
+/// Native readers whose files can all be bound: each opens only the file and those of its name
+/// beside it (a Shapefile's parts, a GeoTIFF's world file, `.aux.xml`, `.ovr` and `.prj`), which
+/// [`siblings_allow`] checks and the run's guard keeps to the folder as they are opened.
+/// Readers with unresolved companion files or external references (a VRT, a GrADS descriptor,
+/// KML ground overlays) still ask.
+const READ: &[&str] =
+    &["csv", "dat", "fgb", "geojson", "geoparquet", "gpkg", "gpx", "json", "parquet", "shp", "tif", "tiff", "tsv", "txt", "xlsx"];
 /// What Export Map writes.
 const PICTURES: &[&str] = &["png", "tif", "tiff"];
 /// What Export Features and Export Table write.
@@ -323,7 +327,8 @@ mod tests {
 
         for ext in READ {
             assert!(
-                by_extension(ext).is_some_and(|format| format.reads_natively()),
+                by_extension(ext).is_some_and(|format| format.reads_natively())
+                    || ["tif", "tiff"].contains(ext) && rustgis_data::raster::READ_EXTENSIONS.contains(ext),
                 "the read policy names a format without a native reader .{ext}"
             );
         }
