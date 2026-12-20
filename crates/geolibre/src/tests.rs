@@ -715,6 +715,53 @@ fn staging_refuses_a_missing_preview_source_instead_of_writing_its_placeholder()
     assert!(job.files.is_empty(), "placeholder must not be staged as a TIFF");
 }
 
+/// A raster mosaic's source is its JSON tile list, not a raster the runner can read. Even after
+/// that list is deleted, its held pixels may be a coarse overview and must not be staged instead.
+#[test]
+fn staging_refuses_a_raster_mosaic_after_its_list_is_gone() {
+    struct Mosaic {
+        grid: Raster,
+        path: String,
+    }
+    impl Inputs for Mosaic {
+        fn dataset(&self, _: &str) -> Option<&Dataset> {
+            None
+        }
+        fn selection(&self, _: &str) -> &[usize] {
+            &[]
+        }
+        fn raster(&self, layer: &str) -> Option<RasterInput<'_>> {
+            (layer == "mosaic").then_some(RasterInput { raster: &self.grid, path: Some(&self.path), embedded: None, header_only: false })
+        }
+    }
+    let dir = Scratch::new("mosaic-stage");
+    let path = dir.file("mosaic.GeoJSON");
+    std::fs::write(&path, r#"{"type":"FeatureCollection","features":[]}"#).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let gt = GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
+    let grid = Raster::new("mosaic", 1, 1, vec![vec![1.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    let inputs = Mosaic { grid, path };
+    let tf = Crs::LonLat.transformer().unwrap();
+    let mut job = Job {
+        tool: "slope".into(),
+        name: "Slope".into(),
+        files: Vec::new(),
+        args: Vec::new(),
+        outputs: Vec::new(),
+        crs: Crs::LonLat,
+        own: None,
+        first: None,
+        notes: Vec::new(),
+        staging: None,
+    };
+    let error = stage(&inputs, "mosaic", Data::Raster, Crs::LonLat, &tf, &mut job, &mut Default::default()).unwrap_err();
+    assert_eq!(
+        error,
+        "mosaic: a raster mosaic's path is its tile list, not a raster file: join its downloaded tile GeoTIFFs with Analyze › Workflows › Mosaic Rasters (raster.mosaic), or run the tool on one tile; Export Raster writes the held overview when the layer is one"
+    );
+    assert!(job.files.is_empty(), "the tile list or overview must not be staged");
+}
+
 /// A raster layer given for vector data or a table is refused, its pixels read or not, rather
 /// than staged as an image or an empty table; one given for raster data with no pixels to give
 /// (still being read, or its read failed) is refused too, and one with pixels is staged as before

@@ -384,6 +384,24 @@ mod tests {
     use crate::raster::{ColorHint, Crs, geotiff};
     use serde_json::json;
 
+    /// A list is told by how its name ends: a file named only `.json` or `.geojson` is a list too.
+    #[test]
+    fn mosaic_list_names() {
+        for (name, expected) in [
+            ("a.json", true),
+            ("A.GeoJSON", true),
+            ("/tmp/.json", true),
+            (".geojson", true),
+            ("a.tif", false),
+            ("json", false),
+            ("a.json.tif", false),
+        ] {
+            assert_eq!(super::super::is_mosaic_list(Path::new(name)), expected, "{name}");
+        }
+        let store = tempfile::Builder::new().suffix(".json").tempdir().unwrap();
+        assert!(!super::super::is_mosaic_list(store.path()), "a folder, such as a Zarr store, is not a list");
+    }
+
     /// A folder with a `tiles` folder of GeoTIFFs in it, removed when dropped.
     struct Dir(PathBuf);
 

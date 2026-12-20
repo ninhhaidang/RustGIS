@@ -495,16 +495,29 @@ fn a_suite_tool_stages_a_tiled_file_by_its_path_and_refuses_one_no_longer_there(
     )
     .unwrap();
     let spec = rustgis_analysis::tool("geolibre:staging").unwrap();
-    let staged = |s: &Session, messages: &mut Vec<String>| {
-        tiled_inputs(s.map(), Some(spec), &json!({"raster": "checks"}), Tiled::ByPath, messages, &mut Vec::new(), &mut Vec::new())
+    let staged = |s: &Session, layer: &str, messages: &mut Vec<String>| {
+        tiled_inputs(s.map(), Some(spec), &json!({"raster": layer}), Tiled::ByPath, messages, &mut Vec::new(), &mut Vec::new())
     };
     let mut said = Vec::new();
-    assert!(staged(&s, &mut said).unwrap().is_empty() && said.is_empty(), "{said:?}");
+    assert!(staged(&s, "checks", &mut said).unwrap().is_empty() && said.is_empty(), "{said:?}");
     let moved = d.join("moved.tif");
     std::fs::rename(&path, &moved).unwrap();
-    let e = staged(&s, &mut Vec::new()).unwrap_err();
+    let e = staged(&s, "checks", &mut Vec::new()).unwrap_err();
     assert!(e.starts_with("checks: its file") && e.contains("is no longer there"), "{e}");
     std::fs::rename(&moved, &path).unwrap();
+
+    // A mosaic with an explicit asset is held like a subdataset, so GeoLibre's `RasterInput`
+    // would hide its path. ByPath staging refuses it before the suite can receive its overview.
+    let list = d.join("mosaic.json");
+    std::fs::write(&list, r#"{"type":"FeatureCollection","features":[]}"#).unwrap();
+    let pixels = raster(&s, "checks").data.as_deref().unwrap().clone();
+    let mut mosaic = rustgis_map::RasterLayer::from_path(pixels, list.display().to_string());
+    mosaic.subdataset = Some("data".into());
+    s.map_mut().add_raster("mosaic", mosaic);
+    assert_eq!(
+        staged(&s, "mosaic", &mut Vec::new()).unwrap_err(),
+        "mosaic: a raster mosaic's path is its tile list, not a raster file: join its downloaded tile GeoTIFFs with Analyze › Workflows › Mosaic Rasters (raster.mosaic), or run the tool on one tile; Export Raster writes the held overview when the layer is one"
+    );
 }
 
 /// A batch reads a raster file read in place once for its items (kept only while it runs), and

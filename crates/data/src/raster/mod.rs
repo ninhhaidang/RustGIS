@@ -2607,7 +2607,7 @@ fn read_path_with_placing(path: &Path, subdataset: Option<&str>, crs: Option<&st
     }
     // A STAC ItemCollection of GeoTIFF tiles on this computer, read as one raster (#4543): the
     // asset taken from each item is the layer's `subdataset`.
-    if mosaic_list_name(&path.to_string_lossy()) {
+    if is_mosaic_list(path) {
         #[cfg(not(target_arch = "wasm32"))]
         return mosaic::read(path, subdataset.map(str::trim).filter(|s| !s.is_empty()));
         #[cfg(target_arch = "wasm32")]
@@ -2669,12 +2669,17 @@ fn unreadable_gps() -> crate::loss::Note {
     )
 }
 
-/// A raster mosaic list's name (`.json` or `.geojson`): the raster reader reads only those it is told
-/// are one (`stac.addMosaic`, or a layer saved from it), so a GeoJSON file added as data stays a vector.
-fn mosaic_list_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.ends_with(".json") || lower.ends_with(".geojson")
+/// Whether `path` names a raster mosaic list (`.json` or `.geojson`). The raster reader reads only
+/// paths it is told are rasters (`stac.addMosaic`, or a layer saved from it), so an ordinary JSON or
+/// GeoJSON file added as data stays a vector and cannot otherwise become a raster layer's path. A
+/// folder of such a name (a Zarr store) is not a list.
+pub fn is_mosaic_list(path: &Path) -> bool {
+    let name = path.to_string_lossy().to_ascii_lowercase();
+    (name.ends_with(".json") || name.ends_with(".geojson")) && !path.is_dir()
 }
+
+/// Why a raster mosaic cannot be passed to a tool by its layer's source path.
+pub const MOSAIC_TOOL_INPUT_REFUSAL: &str = "a raster mosaic's path is its tile list, not a raster file: join its downloaded tile GeoTIFFs with Analyze › Workflows › Mosaic Rasters (raster.mosaic), or run the tool on one tile; Export Raster writes the held overview when the layer is one";
 
 #[cfg(target_arch = "wasm32")]
 const MOSAIC_DESKTOP_ONLY: &str = "a raster mosaic names tile files on this computer, which the web app can't read: use the desktop app";

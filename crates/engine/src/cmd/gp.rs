@@ -2089,6 +2089,12 @@ pub(crate) fn tiled_inputs(
     for name in names {
         let Some(l) = map.layer_by_name(name) else { continue };
         let key = l.name.to_ascii_lowercase();
+        if tiled == Tiled::ByPath
+            && let Some(path) = l.raster.as_ref().and_then(|rl| rl.path.as_deref()).map(std::path::Path::new)
+            && rustgis_data::raster::is_mosaic_list(path)
+        {
+            return Err(format!("{}: {}", l.name, rustgis_data::raster::MOSAIC_TOOL_INPUT_REFUSAL));
+        }
         // A raster held whole is staged by its path too while its file is there (`geolibre`):
         // checked under the open guard the layer kept (#4005).
         // As `geolibre::stage` does: by its path while that is there, unless it is part of
