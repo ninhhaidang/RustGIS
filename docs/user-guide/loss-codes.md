@@ -587,13 +587,13 @@ is a saved layout that holds one: a file written by another version, or edited b
 
 ### `dropped.style-picture` { #dropped.style-picture }
 
-A marker a QGIS style beside a file draws with a picture it names by file was drawn as a circle: Add Data, called by the Assistant, an agent or a plugin, reads only the pictures embedded in the style, since one it names by file may be anywhere and isn't among the files the call lists.
+A marker a QGIS style or project draws with a picture it names by file was drawn as a circle: for a call by the Assistant, an agent or a plugin, RustGIS reads only the pictures embedded in the style or project, since one it names by file may be anywhere and isn't among the files the call lists.
 
-**Where you see it:** Add Data's answer (its `qgisStyle` notes) and the notice it gives, for a
-call by the Assistant, an MCP agent or a plugin, counting the markers drawn as circles. Your own
-Add Data reads the pictures.
+**Where you see it:** Add Data's answer (its `qgisStyle` notes), or Import QGIS Style's or Import
+QGIS Project's answer, and the notice it gives, for a call by the Assistant, an MCP agent or a
+plugin, counting the markers drawn as circles. Your own call reads the pictures.
 
-**What to do:** Add the file yourself in RustGIS, or apply the style with Import QGIS Style, to read its pictures; or embed the pictures in the style.
+**What to do:** Run Add Data, Import QGIS Style or Import QGIS Project yourself in RustGIS to read the pictures; or embed the pictures in the style or project.
 
 ### `dropped.element` { #dropped.element }
 

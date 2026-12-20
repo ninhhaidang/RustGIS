@@ -101,7 +101,10 @@ when the assistant is idle and its sheet is closed. Subagents work at the same l
 All levels ask before changing the default raster style (`raster.setDefaultStyle`), which is an
 app setting. When an operation still asks at Full access, it needs fresh approval even if you
 previously approved it in Ask. Import QGIS and GeoLibre projects yourself because the files and
-web addresses they name cannot be reviewed before opening them.
+web addresses they name cannot be reviewed before opening them. If you approve an Assistant's
+QGIS style import, only the marker pictures embedded in the style are read, not those it names by
+file; a marker this leaves without its picture is reported as `dropped.style-picture`. A connected
+agent's QGIS project import can run under its explicit full grant and follows the same picture rule.
 
 With full access, a layer or web page written to mislead the model can have it overwrite data
 files or send data out without asking. Use it with data and models you trust, and check what the

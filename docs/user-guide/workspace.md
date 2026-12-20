@@ -704,6 +704,10 @@ raster as it was. On a raster still loading (a remote file), the bands can't be 
 style is applied, noted as unchecked, and a band the file hasn't is drawn from its last band.
 In the desktop app the style file and its raster image and SVG markers' files are read in the
 background, with Cancel: the layer is styled once they are read, and a cancelled import leaves it as it was.
+For a call by the Assistant, an MCP agent or a plugin, Import QGIS Style reads only marker
+pictures embedded in the style; a picture named by file is drawn as a circle and noted as
+`dropped.style-picture`, whatever approval the user gave. A QGIS project import from an attached
+agent with an explicit full grant follows the same rule. The user's own imports read the pictures.
 
 A file added with a QGIS style of its base name beside it (`landuse.qml` beside `landuse.tif`,
 `roads.qml` beside `roads.shp`) takes that style, as QGIS applies it when it opens the file: Add

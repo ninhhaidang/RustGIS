@@ -4103,6 +4103,66 @@ fn permission_policy_full_access_reads_no_picture_file_a_style_beside_the_file_n
     assert!(approved.contains("sites.qml") && approved.contains(unread), "{approved}");
 }
 
+/// Import QGIS Style, approved for the Assistant, reads an embedded marker picture but not one
+/// named by file; the user's own import reads the file.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn permission_policy_assistant_import_qgis_style_reads_only_embedded_pictures() {
+    let generated = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated");
+    let named = generated.join("qml/symbol-svg-marker-no-params.qml");
+    let embedded = generated.join("qml/symbol-svg-marker-embedded.qml");
+    let code = rustgis_data::loss::LossCode::DroppedStylePicture;
+    let skipped = rustgis_map::qgis::IMAGE_NOT_LISTED;
+    let ask = assistant(35695).0;
+    let call = Call::command("style.importQgis", json!({"layer": "Cities", "path": named}));
+
+    let mut agent = world();
+    let permit = pending(&agent, &ask, &call).allow();
+    let answer = agent.run_permitted(ask, permit, &call).unwrap().to_string();
+    assert!(answer.contains(skipped) && answer.contains(code.spec().id), "{answer}");
+    assert!(agent.losses_given().iter().any(|(given, _)| *given == code), "{:?}", agent.losses_given());
+
+    let embedded_call = Call::command("style.importQgis", json!({"layer": "Cities", "path": embedded}));
+    let embedded_scope = assistant(35696).0;
+    let mut embedded_agent = world();
+    let permit = pending(&embedded_agent, &embedded_scope, &embedded_call).allow();
+    let answer = embedded_agent.run_permitted(embedded_scope, permit, &embedded_call).unwrap().to_string();
+    assert!(!answer.contains(code.spec().id), "{answer}");
+    assert!(matches!(embedded_agent.map().layer_by_name("Cities").unwrap().symbol(0).marker, rustgis_map::Marker::Picture(_)));
+
+    let mut own = world();
+    let answer = own.run("style.importQgis", &json!({"layer": "Cities", "path": named})).unwrap().to_string();
+    assert!(!answer.contains(skipped) && !answer.contains(code.spec().id), "{answer}");
+    assert!(matches!(own.map().layer_by_name("Cities").unwrap().symbol(0).marker, rustgis_map::Marker::Picture(_)));
+    assert!(!own.losses_given().iter().any(|(given, _)| *given == code), "{:?}", own.losses_given());
+}
+
+/// Import QGIS Project from a connected agent with an explicit full grant leaves marker pictures
+/// named by file unread and reports the coded loss in its answer and session; the user's own
+/// import reads them. Assistant-level imports are refused before approval because their generated
+/// file and network operations cannot be listed (`permission_policy_assistant_full_access_refuses_generated_imports`).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn permission_policy_agent_import_qgis_project_reads_only_embedded_style_pictures() {
+    let generated = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated");
+    let project = generated.join("qgs/svg-markers.qgs");
+    let call = Call::command("project.importQgis", json!({"path": project}));
+    let agent = Scope::agent(AgentAccess::Full, false, "qgis-project", None, Arc::new(Live(AtomicBool::new(true))));
+    let code = rustgis_data::loss::LossCode::DroppedStylePicture;
+    let skipped = rustgis_map::qgis::IMAGE_NOT_LISTED;
+
+    let mut called = world();
+    assert!(matches!(called.review(&agent, &call), Outcome::Allowed));
+    let answer = called.run_scoped(agent, &call).unwrap().to_string();
+    assert!(answer.contains(skipped) && answer.contains(code.spec().id), "{answer}");
+    assert!(called.losses_given().iter().any(|(given, _)| *given == code), "{:?}", called.losses_given());
+
+    let mut own = world();
+    let answer = own.run("project.importQgis", &json!({"path": project})).unwrap().to_string();
+    assert!(!answer.contains(skipped) && !answer.contains(code.spec().id), "{answer}");
+    assert!(!own.losses_given().iter().any(|(given, _)| *given == code), "{:?}", own.losses_given());
+}
+
 /// An add the user approved that runs with no open guard (its file is in RustGIS's own plugin
 /// folder, which only an approval runs) still reads only the pictures embedded in the style
 /// beside it: the rule follows the caller, not the guard.
