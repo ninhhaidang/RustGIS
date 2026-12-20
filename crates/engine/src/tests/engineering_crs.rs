@@ -341,6 +341,48 @@ fn tiles_added_on_an_engineering_map_go_to_a_map_of_their_own() {
     assert!(s.project.maps[drawing].tiles.is_empty());
 }
 
+/// A tile layer's mask (#2530) names a polygon layer of the map the tiles go to, which a drawing's
+/// map isn't: the call is refused, adding neither the tiles nor a map.
+#[test]
+fn tiles_added_on_an_engineering_map_take_no_mask_from_the_drawing() {
+    let mut s = Session::new(Project::default());
+    add(&mut s, "Section", SECTION);
+    let (drawing, maps) = (s.project.active_map, s.project.maps.len());
+    let masked = json!({"url": "https://tile.example/{z}/{x}/{y}.png", "name": "Streets", "mask": "Section"});
+    assert_eq!(
+        s.run("map.addTiles", &masked).unwrap_err().to_string(),
+        "no polygon layer 'Section' on the map the tile layer goes to: web tiles don't share a map with a local engineering drawing"
+    );
+    assert_eq!((s.project.active_map, s.project.maps.len()), (drawing, maps));
+    assert!(s.map().tiles.is_empty());
+}
+
+/// On a drawing's map, a service layer's mask (#2530) is refused for what is true of it: a feature
+/// layer is no map tiles, and map tiles go to a map of their own.
+#[test]
+fn a_service_layer_on_an_engineering_map_is_refused_its_mask_for_what_it_is() {
+    const WMS: &str = r#"<WMS_Capabilities version="1.3.0" xmlns="http://www.opengis.net/wms" xmlns:xlink="http://www.w3.org/1999/xlink">
+<Service><Title>Test WMS</Title></Service>
+<Capability><Request><GetMap><Format>image/png</Format><DCPType><HTTP><Get><OnlineResource xlink:href="https://maps.example.com/wms?"/></Get></HTTP></DCPType></GetMap></Request>
+<Layer><Title>Root</Title><CRS>EPSG:3857</CRS><Layer><Name>roads</Name><Title>Roads</Title></Layer></Layer></Capability></WMS_Capabilities>"#;
+    const WFS: &str = r#"<WFS_Capabilities version="2.0.0"><OperationsMetadata><Operation name="GetFeature"><DCP><HTTP><Get href="https://maps.example.com/wfs?"/></HTTP></DCP></Operation></OperationsMetadata><FeatureTypeList><FeatureType><Name>roads</Name><Title>Roads</Title></FeatureType></FeatureTypeList></WFS_Capabilities>"#;
+    let mut s = Session::new(Project::default());
+    add(&mut s, "Section", SECTION);
+    let (drawing, maps, layers) = (s.project.active_map, s.project.maps.len(), s.map().layers.len());
+    let wfs = json!({"url": "https://maps.example.com/wfs", "layer": "roads", "text": WFS, "mask": "Section"});
+    assert_eq!(
+        s.run("service.add", &wfs).unwrap_err().to_string(),
+        "mask is only supported for a layer added as map tiles, such as a WMS, WMTS, OGC API map tiles or map service layer"
+    );
+    let wms = json!({"url": "https://maps.example.com/wms", "layer": "roads", "text": WMS, "mask": "Section"});
+    assert_eq!(
+        s.run("service.add", &wms).unwrap_err().to_string(),
+        "no polygon layer 'Section' on the map the tile layer goes to: web tiles don't share a map with a local engineering drawing"
+    );
+    assert_eq!((s.project.active_map, s.project.maps.len(), s.map().layers.len()), (drawing, maps, layers));
+    assert!(s.map().tiles.is_empty());
+}
+
 /// Profiles and Line Of Sight read the ground along lines of longitude/latitude, measured on the
 /// ellipsoid: refused on a raster drawing, as on the globe it has no place.
 #[test]

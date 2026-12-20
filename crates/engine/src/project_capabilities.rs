@@ -1450,12 +1450,12 @@ fn command_resamples_tiles(id: &str, params: &Value) -> bool {
     }
 }
 
-/// A saved `map.setTiles` masking a tile layer by a polygon layer (#2530): an older reader runs it
-/// without the key, saying nothing, so the layer would draw whole. Null or "" is what an older
-/// reader keeps.
+/// A saved `map.setTiles`, `map.addTiles` or `service.add` masking a tile layer by a polygon layer
+/// (#2530): an older reader runs it without the key, saying nothing, so the layer would draw whole.
+/// Null or "" is what an older reader keeps.
 fn command_masks_tiles(id: &str, params: &Value) -> bool {
     match id {
-        "map.setTiles" => params.get("mask").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty()),
+        "map.setTiles" | "map.addTiles" | "service.add" => params.get("mask").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty()),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_masks_tiles)),
         _ => false,
     }
@@ -5817,6 +5817,12 @@ mod tests {
             (&["tile-mask"], "map.setTiles", json!({"index": 0, "mask": "Countries"})),
             (&[], "map.setTiles", json!({"index": 0, "mask": null})),
             (&[], "map.setTiles", json!({"index": 0, "mask": " "})),
+            (&["tile-mask"], "map.addTiles", json!({"url": "https://tiles.example.com/{z}/{x}/{y}.png", "mask": "Countries"})),
+            (&[], "map.addTiles", json!({"url": "https://tiles.example.com/{z}/{x}/{y}.png", "mask": null})),
+            (&[], "map.addTiles", json!({"url": "https://tiles.example.com/{z}/{x}/{y}.png", "mask": " "})),
+            (&["tile-mask"], "service.add", json!({"url": "https://maps.example.com/wms", "layer": "roads", "mask": "Countries"})),
+            (&[], "service.add", json!({"url": "https://maps.example.com/wms", "layer": "roads", "mask": null})),
+            (&[], "service.add", json!({"url": "https://maps.example.com/wms", "layer": "roads", "mask": " "})),
             (&["raster-scaled"], "map.setTiles", json!({"index": 0, "scaled": true})),
             (&["raster-scaled"], "layer.addUrl", json!({"url": "https://x.org/b.tif", "cube": true, "scaled": true})),
             (&[], "map.setTiles", json!({"index": 0, "scaled": false})),

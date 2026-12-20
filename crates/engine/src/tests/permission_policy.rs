@@ -4270,3 +4270,29 @@ fn permission_policy_an_approved_unguarded_add_reads_no_picture_file_a_style_nam
     let users = s.run("layer.addData", &json!({"path": sites})).unwrap().to_string();
     assert!(users.contains("sites.qml") && !users.contains("isn't read for a call"), "{users}");
 }
+
+/// After a map rename, an exact plan refuses a later call that binds a layer by its name. Add Tile
+/// Layer and Add Service Layer bind one only through a mask (#2530): without one they are planned
+/// as before; with one they are refused, saying why.
+#[test]
+fn adding_tiles_after_a_map_rename_is_refused_only_with_a_mask() {
+    const WMS: &str = r#"<WMS_Capabilities version="1.3.0" xmlns="http://www.opengis.net/wms" xmlns:xlink="http://www.w3.org/1999/xlink"><Capability><Request><GetMap><Format>image/png</Format><DCPType><HTTP><Get><OnlineResource xlink:href="https://maps.example.com/wms?"/></Get></HTTP></DCPType></GetMap></Request><Layer><Title>Root</Title><CRS>EPSG:3857</CRS><Layer><Name>roads</Name><Title>Roads</Title></Layer></Layer></Capability></WMS_Capabilities>"#;
+    let s = world();
+    let (scope, _) = assistant(131);
+    let tiles =
+        |mask: Value| ("map.addTiles", json!({"url": "https://tiles.example.com/{z}/{x}/{y}.png", "name": "Drought", "mask": mask}));
+    let wms = |mask: Value| ("service.add", json!({"url": "https://maps.example.com/wms", "layer": "roads", "text": WMS, "mask": mask}));
+    let after_rename = |(id, params): (&str, Value)| Call::script(&format!("map.rename {}\n{id} {params}", json!({"name": "Renamed"})));
+    for none in [Value::Null, json!(" ")] {
+        for call in [tiles(none.clone()), wms(none.clone())] {
+            let id = call.0;
+            assert!(!matches!(s.review(&scope, &after_rename(call)), Outcome::Refused(_)), "{id} {none}");
+        }
+    }
+    for call in [tiles(json!("Countries")), wms(json!("Countries")), tiles(json!(true)), wms(json!(true))] {
+        let id = call.0;
+        let Outcome::Refused(why) = s.review(&scope, &after_rename(call)) else { panic!("{id}: not refused") };
+        let refusal = "a later map selector follows a rename whose namespace cannot be frozen; split the request or run it yourself";
+        assert_eq!(why, format!("line 2 ({id}): {refusal}"));
+    }
+}
