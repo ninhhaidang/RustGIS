@@ -1914,8 +1914,9 @@ fn read_chunks(src: &dyn FeatureSource, budget: u64, refusal: Option<&str>) -> R
             n.saturating_add(chunk_memory::feature_bytes(f) as u64).saturating_add(pad)
         });
         let needed = features.len().saturating_add(chunk.len());
-        // An unfinished last part's packed text and numbers stay held while the chunk's first rows
-        // are added to it as values, which `held` already counts.
+        // An unfinished last part's typed columns stay held while it is decoded to take the
+        // chunk's first rows. `held` already counts that part's rows as values, so they count
+        // twice: on the safe side, as is the tail the decode briefly holds both ways.
         let tail = features.encoded_tail_bytes() as u64;
         let estimate = held.saturating_add((needed as u64).saturating_mul(row_bytes)).saturating_add(tail);
         if estimate > budget {

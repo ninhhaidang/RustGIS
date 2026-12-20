@@ -691,6 +691,44 @@ fn ambiguous_polar_area_is_a_counted_expression_error() {
     assert!(value(&expression, &clean, 0, &Env::default()).as_f64().is_some_and(|area| area > 5e14));
 }
 
+/// Dates, date-times and yes/no kept typed (a layer read whole) select the rows they select kept
+/// as values (rows added one at a time).
+#[test]
+fn typed_dates_and_yes_no_select_what_values_do() {
+    let fields = vec![Field::new("issued", FieldType::Date), Field::new("ts", FieldType::DateTime), Field::new("open", FieldType::Boolean)];
+    let n = crate::columns::PART + 300;
+    let row = |i: usize| {
+        if i.is_multiple_of(11) {
+            return vec![Value::Null, Value::Null, Value::Null];
+        }
+        let issued = crate::Date::from_ymd(2025, 1, 1).and_then(|d| crate::Date::from_days(i64::from(d.days()) + i as i64 % 900));
+        let micros = 1_767_225_600_000_000 + i as i64 * 3_600_000_123;
+        let ts = if i.is_multiple_of(2) { crate::DateTime::local(micros) } else { crate::DateTime::with_offset(micros, 120) };
+        vec![Value::Date(issued.unwrap()), Value::DateTime(ts.unwrap()), Value::Bool(i.is_multiple_of(3))]
+    };
+    let mut values = Dataset::new("t", GeometryType::None, fields.clone());
+    for i in 0..n {
+        values.push(None, row(i));
+    }
+    let mut typed = Dataset::new("t", GeometryType::None, fields);
+    typed.features = crate::Features::from((0..n).map(|i| crate::Feature::new(i as u64 + 1, None, row(i))).collect::<Vec<_>>());
+    let parts = |d: &Dataset| d.features.table.parts().iter().map(|p| p.cols.iter().all(|c| c.is_typed())).collect::<Vec<_>>();
+    assert_eq!(parts(&typed), [true, true]);
+    assert!(values.features.table.parts().iter().all(|p| p.cols.iter().all(|c| !c.is_encoded())));
+    for clause in [
+        "issued >= '2026-01-01'",
+        "issued BETWEEN '2025-03-01' AND '2025-09-30' AND open",
+        "ts < '2026-03-05T08:00Z' OR ts > '2026-05-01T00:00:00+02:00'",
+        "ts > issued AND NOT open",
+        "issued IS NULL OR open = false",
+        "issued LIKE '2026-%'",
+    ] {
+        let selected = select(clause, &typed).unwrap();
+        assert!(!selected.is_empty() && selected.len() < n, "{clause} selects some rows");
+        assert_eq!(selected, select(clause, &values).unwrap(), "{clause}");
+    }
+}
+
 #[test]
 fn where_clauses_compare_dates() {
     let mut d = Dataset::new("t", GeometryType::None, vec![Field::new("issued", FieldType::Date), Field::new("ts", FieldType::DateTime)]);

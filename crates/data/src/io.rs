@@ -15666,6 +15666,26 @@ mod tests {
         assert_eq!(retained_cost(&ds), schema + (n * (size_of::<crate::Feature>() + size_of::<u32>()) + boxed + text + n / 8) * 2);
     }
 
+    /// A layer's yes/no values count a bit a row against a zip's allowance, its dates 4 bytes a
+    /// row and its date-times 8, not a value's 24.
+    #[test]
+    fn retained_cost_counts_yes_no_and_dates_as_they_are_kept() {
+        let n = crate::columns::PART;
+        let fields = vec![Field::new("b", FieldType::Boolean), Field::new("d", FieldType::Date), Field::new("t", FieldType::DateTime)];
+        let mut ds = Dataset::new("n", GeometryType::None, fields.clone());
+        let row = |i: usize| {
+            let d = crate::Date::from_days(i as i64).unwrap();
+            let t = crate::DateTime::with_offset(i as i64 * 1_000_001, 60).unwrap();
+            crate::Feature::new(i as u64 + 1, None, vec![Value::Bool(i.is_multiple_of(2)), Value::Date(d), Value::DateTime(t)])
+        };
+        ds.features = crate::Features::from((0..n).map(row).collect::<Vec<_>>());
+        let schema = fields.iter().map(|f| size_of::<Field>() + f.name.capacity()).sum::<usize>() * 2;
+        // Besides the rows, the boxes that hold the yes/no words and the date-times (a few dozen bytes).
+        let kept = schema + (n * (size_of::<crate::Feature>() + 4 + 8) + n / 8) * 2;
+        let cost = retained_cost(&ds);
+        assert!((kept..kept + 256).contains(&cost), "{cost} against {kept}");
+    }
+
     /// A zipped workbook of several sheets names the member and says how to pick another sheet
     /// (unzipped: `"layer"` inside a zip picks among its layers); added by itself, the advice is
     /// `"layer"`.

@@ -40,6 +40,12 @@ impl Date {
         self.0
     }
 
+    /// The day [`days`](Self::days) gave, unchecked: for storage that keeps a date's days and
+    /// hands them back (a typed column chunk), never for days from outside.
+    pub(crate) fn from_stored(days: i32) -> Date {
+        Date(days)
+    }
+
     /// The year, month and day.
     pub fn ymd(self) -> (i64, i64, i64) {
         civil_from_days(i64::from(self.0))
@@ -102,6 +108,13 @@ impl DateTime {
     /// The offset from UTC in minutes, when it has a zone.
     pub fn offset(self) -> Option<i16> {
         self.offset
+    }
+
+    /// The date-time [`micros`](Self::micros) and [`offset`](Self::offset) gave, unchecked: for
+    /// storage that keeps a date-time's parts and hands them back (a typed column chunk), never
+    /// for parts from outside.
+    pub(crate) fn from_stored(micros: i64, offset: Option<i16>) -> DateTime {
+        DateTime { micros, offset }
     }
 
     /// The midnight starting a day, without a zone.

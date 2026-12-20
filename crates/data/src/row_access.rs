@@ -102,8 +102,8 @@ impl<'a> RowRef<'a> {
         }
     }
 
-    /// What field `field` keeps in this row: a number kept typed takes 8 bytes, a [`Value`] 24
-    /// and its text; 0 past the row's last field. For the estimate of what a layer read whole keeps.
+    /// What field `field` keeps in this row: a value kept typed takes its share of the typed chunk
+    /// (8 bytes for a number), a [`Value`] 24 and its text; 0 past the row's last field. For the estimate of what a layer read whole keeps.
     pub(crate) fn kept_bytes(self, field: usize) -> usize {
         match self.at {
             At::Row(f) => f.attrs.get(field).map_or(0, |v| {
@@ -859,6 +859,51 @@ mod tests {
             (ValueRef::Int(3), ValueRef::Null, ValueRef::Text("new"))
         );
         assert!(packed(&before));
+        assert_eq!(before.rows().map(RowRef::to_feature).collect::<Vec<_>>(), (0..n).map(row).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn yes_no_and_dates_round_trip_through_a_saved_project_and_undo() {
+        let n = crate::columns::PART * 2 + 70;
+        let day = |i: usize| crate::Date::from_days(i as i64 * 5 - 3_000).unwrap();
+        let at = |i: usize| {
+            let micros = 1_600_000_000_000_000 + i as i64 * 1_000_001;
+            match i % 3 {
+                0 => crate::DateTime::local(micros),
+                1 => crate::DateTime::with_offset(micros, 0),
+                _ => crate::DateTime::with_offset(micros, -570),
+            }
+            .unwrap()
+        };
+        let row = |i: usize| {
+            let null = i.is_multiple_of(9);
+            let or_null = |v: Value| if null { Value::Null } else { v };
+            Feature::new(
+                i as u64 + 1,
+                None,
+                vec![or_null(Value::Bool(i.is_multiple_of(2))), or_null(Value::Date(day(i))), or_null(Value::DateTime(at(i)))],
+            )
+        };
+        let features = Features::from((0..n).map(row).collect::<Vec<_>>());
+        let typed = |f: &Features| f.table.parts().iter().all(|p| p.cols.iter().all(|c| c.is_typed()));
+        assert!(typed(&features));
+        let back: Features = serde_json::from_str(&serde_json::to_string(&features).unwrap()).unwrap();
+        assert_eq!(back, features);
+        assert!(typed(&back), "an opened project keeps them typed");
+        assert_eq!((back.value(9, 0), back.value(10, 0)), (ValueRef::Null, ValueRef::Bool(true)));
+        assert_eq!((back.value(10, 1), back.value(11, 2)), (ValueRef::Date(day(10)), ValueRef::DateTime(at(11))));
+
+        // What an Undo step holds is the layer before the edit, unchanged by it.
+        let before = features.clone();
+        let mut edited = features;
+        assert_eq!(edited.set_value(1, 0, Value::Null), Some(Value::Bool(false)));
+        assert_eq!(edited.set_value(2, 1, Value::Date(day(0))), Some(Value::Date(day(2))));
+        assert_eq!(edited.set_value(n - 1, 2, Value::Text("later".into())), Some(Value::DateTime(at(n - 1))));
+        assert_eq!(
+            (edited.value(1, 0), edited.value(2, 1), edited.value(n - 1, 2)),
+            (ValueRef::Null, ValueRef::Date(day(0)), ValueRef::Text("later"))
+        );
+        assert!(typed(&before));
         assert_eq!(before.rows().map(RowRef::to_feature).collect::<Vec<_>>(), (0..n).map(row).collect::<Vec<_>>());
     }
 

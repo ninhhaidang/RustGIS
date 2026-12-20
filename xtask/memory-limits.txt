@@ -14,6 +14,6 @@ edits_2 = 1.20
 edits_24 = 1.20
 edits_32 = 1.20
 save = 1.20
-publish_geojson = 1.65
+publish_geojson = 1.85
 project_open_embedded = 1.20
 edits_growth = 0.10
