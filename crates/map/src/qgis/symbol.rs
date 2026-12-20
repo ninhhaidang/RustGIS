@@ -1713,6 +1713,11 @@ fn marker_image(l: Node, p: &[(String, String)], layer: &str, report: &mut Repor
         Some(Err(why)) if svg && why == super::IMAGE_UNOPENED && !file.starts_with("file:") && super::is_relative(file) => {
             "whose file isn't beside the project or style (or is one of QGIS's own SVG library, which RustGIS doesn't include)".to_string()
         }
+        Some(Err(why)) if why == super::IMAGE_NOT_LISTED => {
+            let text = format!("{kind} {why}, drawn as circles");
+            report.lost(layer, NoteKind::Approximated, rustgis_data::loss::LossCode::DroppedStylePicture, text);
+            return None;
+        }
         Some(Err(why)) => why.clone(),
         None => "past the images an import reads".to_string(),
     };

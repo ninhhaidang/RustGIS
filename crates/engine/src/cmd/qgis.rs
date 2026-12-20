@@ -3116,10 +3116,20 @@ type StyleRead = Result<(qgis::Style, Report), String>;
 /// Reads and parses the style file `p` names (or gives) for the layer called `layer`: its raster
 /// and SVG image markers' relative files start from the style file's folder.
 fn read_style_file(p: &Value, layer: &str) -> StyleRead {
+    read_style_file_with(p, layer, false)
+}
+
+/// [`read_style_file`], reading only the images embedded in the style when `embedded_only`; one it
+/// names by its file is noted, not read ([`NOT_LISTED`]).
+fn read_style_file_with(p: &Value, layer: &str, embedded_only: bool) -> StyleRead {
     let text = qgis_text(p)?;
     rustgis_data::progress::check().map_err(|e| e.to_string())?;
     let mut report = Report::default();
-    let style = qgis::read_style(&text, layer, &file_dir(p).unwrap_or_default(), &mut marker_images(), &mut report)?;
+    let mut images = marker_images();
+    let mut read = |source: &str, colours: Option<&qgis::SvgColours>| {
+        if embedded_only && !source.starts_with("base64:") { Err((NOT_LISTED, false)) } else { images(source, colours) }
+    };
+    let style = qgis::read_style(&text, layer, &file_dir(p).unwrap_or_default(), &mut read, &mut report)?;
     // A Cancel that came during the images was noted as a skipped image: the read is cancelled.
     rustgis_data::progress::check().map_err(|e| e.to_string())?;
     Ok((style, report))
@@ -3155,8 +3165,13 @@ pub(crate) fn style_beside(path: &str) -> Option<std::path::PathBuf> {
     if !takes_style_beside(path) {
         return None;
     }
-    let qml = path.with_extension("qml");
+    let qml = style_path(path);
     (std::fs::metadata(path).is_ok_and(|m| m.is_file()) && std::fs::metadata(&qml).is_ok_and(|m| m.is_file())).then_some(qml)
+}
+
+/// Where [`style_beside`] looks for the style of the file at `path`: its base name with `.qml`.
+pub(crate) fn style_path(path: &std::path::Path) -> std::path::PathBuf {
+    path.with_extension("qml")
 }
 
 /// Whether a file of `path`'s kind takes a style beside it ([`style_beside`]): not an archive, a
@@ -3170,6 +3185,19 @@ pub(crate) fn takes_style_beside(path: &std::path::Path) -> bool {
 /// Why a picture a style given with a file's contents names by its file isn't read: that style
 /// has no folder, and Add Data from contents reads no files.
 const NOT_EMBEDDED: &str = "whose image is a file (a style given with a file's contents reads only images embedded in it)";
+
+/// Whether the style beside a file Add Data reads for the call running in `s` reads only the
+/// images embedded in it: for every caller but the user's own (an Assistant, an agent, a plugin),
+/// whatever it was allowed or approved, since a picture the style names by file may be anywhere
+/// and isn't among the files its call lists. Also in a run under an open guard, which only such
+/// callers get, so a read on a thread of its own keeps the rule.
+pub(crate) fn style_pictures_embedded_only(s: &Session) -> bool {
+    !s.policy_caller_is_user() || rustgis_data::open_guard::current().is_some()
+}
+
+/// Why a picture a style beside a file names by its file isn't read for a caller other than the
+/// user ([`style_pictures_embedded_only`]): it isn't one of the files its call lists.
+const NOT_LISTED: &str = qgis::IMAGE_NOT_LISTED;
 
 /// Reads a style given as text with a file's contents (`"qgisStyleText"`, [`with_style_text`]) for
 /// the layer called `layer`: only images embedded in it (`base64:`) are read, within
@@ -3225,13 +3253,15 @@ pub(crate) fn with_style_text(s: &mut Session, p: &Value, add: impl FnOnce(&mut 
     Ok(result)
 }
 
-/// Reads the style beside `path` ([`style_beside`]), when there is one.
+/// Reads the style beside `path` ([`style_beside`]), when there is one: with only the images
+/// embedded in it when `embedded_only` ([`style_pictures_embedded_only`]), each one it names by
+/// file then noted as not read.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn read_style_beside(path: &str) -> Option<StyleBeside> {
+pub(crate) fn read_style_beside(path: &str, embedded_only: bool) -> Option<StyleBeside> {
     let qml = style_beside(path)?;
     let stem = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let file = qml.display().to_string();
-    let read = read_style_file(&json!({"path": &file}), &stem);
+    let read = read_style_file_with(&json!({"path": &file}), &stem, embedded_only);
     Some(StyleBeside { file, stem, read })
 }
 

@@ -69,7 +69,7 @@ From the command line, `rustgis-cli ask` sends one request (see
 | Level | Runs without asking | Still asks |
 | --- | --- | --- |
 | **Ask** | Project edits | Files, the internet, SQL, scripts, tasks, notebooks, models, plugins, app settings and replacing the project |
-| **Project folder** | Also Add Data with `"qgisStyle": false` (and listing a file's layers or columns) for files in the saved project's folder, and Export Map, Export Features, Export Table and the geoprocessing history's code (`gp.historyScript`, `gp.historyCode` with a `.py`, `.sh` or `.txt` `path`) to new files there | Everything else Ask asks about: overwriting a file, files elsewhere, hidden or linked ones, every other file command, the internet, SQL, scripts and plugins |
+| **Project folder** | Also Add Data (and listing a file's layers or columns) for files in the saved project's folder, and Export Map, Export Features, Export Table and the geoprocessing history's code (`gp.historyScript`, `gp.historyCode` with a `.py`, `.sh` or `.txt` `path`) to new files there | Everything else Ask asks about: overwriting a file, files elsewhere, hidden or linked ones, every other file command, the internet, SQL, scripts and plugins |
 | **Full access, for this session** | Also file operations with known, ordinary inputs and destinations, the internet, scripts, tasks, notebooks, models and installed plugins | Protected file paths, operations whose file inputs or destinations RustGIS cannot fully identify in advance, SQL queries, and changes to plugins, the GeoLibre tools, connections, sign-ins, saved credentials or app settings. The session log and the session script, S3 bucket listings that use a connection, and replacing the project also require approval. |
 
 **Project folder** needs a saved project: it works in the folder holding the `.rgis` file, and the
@@ -81,8 +81,10 @@ might open, including a linked layer's source that an export reopens, must be id
 inside the tree. Protected app files and paths that cannot be identified need fresh approval.
 
 Add Data runs without approval for CSV, TSV, TXT, DAT, XLSX, GeoJSON, JSON, GPX, GeoPackage,
-FlatGeobuf and Parquet files within the folder. Formats with unresolved companion files or
-external references, such as Shapefile, GeoTIFF and KML, still ask. Saving a project directly in
+FlatGeobuf and Parquet files within the folder; the QGIS style beside the file must be inside it
+too, as a plain file, not a link. The Assistant's add reads only the pictures embedded in that
+style, never one it names by file. Formats with unresolved companion files or external
+references, such as Shapefile, GeoTIFF and KML, still ask. Saving a project directly in
 Documents makes the whole Documents tree available for these operations. Checks are made just
 before the command runs. They exclude hard-linked files on Unix, and cannot prevent concurrent
 changes to files or links after the check. The desktop default changed from **Ask** to

@@ -780,15 +780,13 @@ pub enum Unlisted {
     /// Nothing more is known.
     #[default]
     Unknown,
-    /// Add Data may read a QGIS style beside `path`; with `"qgisStyle": false` it reads `files`.
-    Style { path: std::path::PathBuf, files: Option<Vec<std::path::PathBuf>> },
     /// A save would replace this existing file, which isn't the open project's.
     Replaces(std::path::PathBuf),
     /// This file couldn't be checked against the open project's (an error other than not found).
     Unchecked(std::path::PathBuf),
     /// The call itself is refused, for this reason.
     Refused(String),
-    /// A raster's companion files weren't listed: its folder has more entries than RustGIS looks through.
+    /// A raster's or Shapefile's companion files weren't listed: its folder has more entries than RustGIS looks through.
     LargeFolder(std::path::PathBuf),
 }
 

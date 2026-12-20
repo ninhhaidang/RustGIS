@@ -245,10 +245,9 @@ fn open_guard_refuses_a_file_swapped_after_the_users_approval() {
     refused(&swap, approve_then_swap(&mut s, assistant(AssistantAccess::ProjectFolder), &swap, &swap.add()), YOURSELF);
 }
 
-/// The assistant at Full access, for Add Data with its QGIS style left on, which asks (a style's
-/// pictures can't all be listed): approved, then the data file's folder swapped. The guard binds
-/// the files it reads without the style; a GeoJSON file's style isn't one of them, and a native
-/// raster's is ([`crate::cmd::reads`]'s `a_read_beside_runs_under_the_open_guard_of_its_run`).
+/// The assistant at Ask, for Add Data with its QGIS style left on: approved, then the data file's
+/// folder swapped. The guard binds the files it lists, the `.qml` beside the file among them
+/// ([`crate::cmd::reads`]'s `a_read_beside_runs_under_the_open_guard_of_its_run`).
 #[test]
 fn open_guard_refuses_a_file_swapped_after_the_users_approval_with_its_style_left_on() {
     if isolate_process_test("tests::open_guard::open_guard_refuses_a_file_swapped_after_the_users_approval_with_its_style_left_on") {
@@ -257,7 +256,7 @@ fn open_guard_refuses_a_file_swapped_after_the_users_approval_with_its_style_lef
     let mut s = world();
     let swap = Swap::fresh("approved-style", "roads.geojson", GEOJSON.as_bytes());
     let call = Call::command("layer.addData", json!({"path": swap.file}));
-    refused(&swap, approve_then_swap(&mut s, assistant(AssistantAccess::Full), &swap, &call), YOURSELF);
+    refused(&swap, approve_then_swap(&mut s, assistant(AssistantAccess::Ask), &swap, &call), YOURSELF);
 }
 
 /// Each format Add Data reads by path the same way: delimited text, GeoParquet and FlatGeobuf.
@@ -1839,7 +1838,7 @@ fn open_guard_refuses_a_style_beside_a_file_swapped_after_admission() {
     let roots = vec![swap.protected.canonicalize().unwrap()];
     let guard = rustgis_data::open_guard::Guard::new(roots, std::slice::from_ref(&swap.file), YOURSELF);
     let path = swap.file.display().to_string();
-    let read = || crate::cmd::qgis::read_style_beside(&path).map(|beside| crate::cmd::qgis::style_refused(&beside));
+    let read = || crate::cmd::qgis::read_style_beside(&path, true).map(|beside| crate::cmd::qgis::style_refused(&beside));
     assert_eq!(rustgis_data::open_guard::with_guard(Some(guard.clone()), read), Some(Ok(())));
     swap.swap();
     let style = swap.folder.join("roads.qml");
@@ -1862,10 +1861,10 @@ fn open_guard_refuses_a_style_linked_after_the_users_approval_and_adds_nothing()
     let swap = Swap::fresh("style-linked", "roads.geojson", GEOJSON.as_bytes());
     let style = swap.protected.join("roads.qml");
     std::fs::write(&style, "<qgis/>").unwrap();
-    let scope = assistant(AssistantAccess::Full);
+    let scope = assistant(AssistantAccess::Ask);
     let call = Call::command("layer.addData", json!({"path": swap.file}));
     let before = s.map().layers.len();
-    let Outcome::NeedsApproval(approved) = s.review(&scope, &call) else { panic!("adding a file with its style doesn't ask") };
+    let Outcome::NeedsApproval(approved) = s.review(&scope, &call) else { panic!("adding a file at Ask doesn't ask") };
     let linked = swap.folder.join("roads.qml");
     std::os::unix::fs::symlink(&style, &linked).unwrap();
     let error = s.run_permitted(scope, approved.allow(), &call).unwrap_err();
@@ -2279,4 +2278,50 @@ fn open_guard_kept_by_a_tile_layer_repaired_to_another_archive_is_the_runs_that_
     assert_eq!(repaired(&mut s, &swap.file), agents, "the assistant's layer repaired to its own file keeps its own");
     s.run("map.repairTiles", &json!({"index": 0, "path": mine})).unwrap();
     assert_eq!(s.map().tiles[0].open_guard, Kept::default(), "repaired by the user to another archive");
+}
+
+/// At Ask, an add whose Shapefile part or QGIS style beside the file links into RustGIS's own
+/// folders asks as any add does, and once approved is refused as it opens that part, adding
+/// nothing: only the file the call names runs unguarded under the user's approval. A Shapefile
+/// whose parts are all ordinary files is added once approved, and so is one that is itself in a
+/// protected folder, as it was before its parts were listed.
+#[cfg(unix)]
+#[test]
+fn open_guard_refuses_a_protected_part_of_an_approved_add() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_a_protected_part_of_an_approved_add") {
+        return;
+    }
+    let mut s = world();
+    let swap = Swap::fresh("protected-part", "sites.geojson", GEOJSON.as_bytes());
+    let shp = swap.folder.join("cities.shp");
+    s.run("share.exportLayer", &json!({"layer": "Cities", "path": shp})).unwrap();
+    let scope = assistant(AssistantAccess::Ask);
+    let add = |path: &Path| Call::command("layer.addData", json!({"path": path}));
+    let before = s.map().layers.len();
+    let Outcome::NeedsApproval(approved) = s.review(&scope, &add(&shp)) else { panic!("adding a Shapefile at Ask doesn't ask") };
+    s.run_permitted(scope.clone(), approved.allow(), &add(&shp)).unwrap();
+    assert_eq!(s.map().layers.len(), before + 1);
+    // The Shapefile's .dbf, and the style beside the GeoJSON file, made links into the plugin folder.
+    let (dbf, qml) = (swap.folder.join("cities.dbf"), swap.folder.join("sites.qml"));
+    std::fs::copy(&dbf, swap.protected.join("cities.dbf")).unwrap();
+    std::fs::remove_file(&dbf).unwrap();
+    std::os::unix::fs::symlink(swap.protected.join("cities.dbf"), &dbf).unwrap();
+    std::fs::write(swap.protected.join("sites.qml"), "<qgis/>").unwrap();
+    std::os::unix::fs::symlink(swap.protected.join("sites.qml"), &qml).unwrap();
+    for (path, part) in [(&shp, &dbf), (&swap.file, &qml)] {
+        let before = s.map().layers.len();
+        let Outcome::NeedsApproval(approved) = s.review(&scope, &add(path)) else { panic!("{} doesn't ask", path.display()) };
+        let error = s.run_permitted(scope.clone(), approved.allow(), &add(path)).unwrap_err();
+        assert!(error.contains(&format!("{} is in, or links into", part.display())), "{error}");
+        assert_eq!(s.map().layers.len(), before, "{}", path.display());
+    }
+    // A Shapefile that is itself in the plugin folder decides alone, as before its parts were
+    // listed: it asks at every level, and the user's approval adds it, parts and all.
+    let inside = swap.protected.join("towns.shp");
+    s.run("share.exportLayer", &json!({"layer": "Cities", "path": inside})).unwrap();
+    let before = s.map().layers.len();
+    let full = assistant(AssistantAccess::Full);
+    let Outcome::NeedsApproval(approved) = s.review(&full, &add(&inside)) else { panic!("a protected Shapefile doesn't ask") };
+    s.run_permitted(full, approved.allow(), &add(&inside)).unwrap();
+    assert_eq!(s.map().layers.len(), before + 1);
 }

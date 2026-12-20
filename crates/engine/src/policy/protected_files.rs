@@ -2,7 +2,6 @@
 
 use super::decide::Held;
 use super::plan::Node;
-use crate::cmd::Unlisted;
 use rustgis_data::open_guard::{in_root, resolved};
 use std::path::{Path, PathBuf};
 
@@ -15,15 +14,10 @@ pub(super) fn held_place<'a>(node: &'a Node, roots: &std::cell::OnceCell<Option<
     let Some(roots) = roots.get_or_init(protected_roots) else {
         return if listed.is_some() || node.file_given.is_some() { Held::UnknownRoots } else { Held::Unlisted(&node.unlisted) };
     };
-    // Without a style, Add Data would read these: checked so the refusal doesn't suggest that.
-    let style = match &node.unlisted {
-        Unlisted::Style { files: Some(files), .. } => Some(files.as_slice()),
-        _ => None,
-    };
     let given = node.file_given.as_deref();
     let found = |answer: Option<bool>| {
         given.filter(|path| in_root(path, roots) == answer).map(|path| (path, false)).or_else(|| {
-            let path = listed.or(style).unwrap_or_default().iter().find(|path| in_root(path, roots) == answer)?;
+            let path = listed.unwrap_or_default().iter().find(|path| in_root(path, roots) == answer)?;
             Some(given.map_or((path.as_path(), false), |given| (given, given != path)))
         })
     };
@@ -35,16 +29,11 @@ pub(super) fn held_place<'a>(node: &'a Node, roots: &std::cell::OnceCell<Option<
     }
 }
 
-/// The files [`held_place`] checks: the one the call names, those it lists, and, when Add Data
-/// may read a style beside the file, those it reads without one ([`Unlisted::Style`]: a native
-/// raster's companions, its `.qml` among them; not a vector file's style, which isn't listed).
-/// Its run checks them again as it opens them ([`rustgis_data::open_guard`]).
+/// The files [`held_place`] checks: the one the call names and those it lists (a Shapefile's
+/// parts, a raster's companions, the QGIS style Add Data may read beside the file). Its run checks
+/// them again as it opens them ([`rustgis_data::open_guard`]).
 pub(super) fn bound(node: &Node) -> Vec<PathBuf> {
-    let style = match &node.unlisted {
-        Unlisted::Style { files: Some(files), .. } => files.as_slice(),
-        _ => &[],
-    };
-    node.file_given.iter().chain(node.file_places.iter().flatten()).chain(style).cloned().collect()
+    node.file_given.iter().chain(node.file_places.iter().flatten()).cloned().collect()
 }
 
 fn protected_roots() -> Option<Vec<PathBuf>> {

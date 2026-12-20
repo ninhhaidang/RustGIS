@@ -532,6 +532,11 @@ impl Session {
     pub(crate) fn policy_allows_reserved(&self) -> bool {
         self.scope().kind.allows_reserved(self.policy.nodes.last().map(|n| &**n))
     }
+    /// Whether the call running is the user's own native dispatch (no named ingress scope), not an
+    /// Assistant's, agent's, plugin's or other caller's, whatever it was allowed or approved.
+    pub(crate) fn policy_caller_is_user(&self) -> bool {
+        matches!(self.scope().kind, Kind::User)
+    }
     /// Inherits the current named scope; absence is the documented trusted native convention.
     fn scope(&self) -> Scope {
         self.policy.scopes.last().cloned().unwrap_or_else(Scope::user)

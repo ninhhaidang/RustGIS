@@ -2383,8 +2383,9 @@ fn mcp_access_levels_allow_replacing_a_private_project() {
 }
 
 /// The standalone server can't ask for approval, so at Full access (and with the legacy --yes) a
-/// local GeoTIFF and a new project file go through, as in `rustgis-cli run`; what still asks says
-/// which file held it back and what lets it run (#3985).
+/// local GeoTIFF, a GeoPackage and a Shapefile, with the QGIS style beside them read, and a new
+/// project file go through, as in `rustgis-cli run` (#3985); what still asks says which file held
+/// it back.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn mcp_full_access_opens_local_rasters_and_saves_projects() {
@@ -2396,23 +2397,33 @@ fn mcp_full_access_opens_local_rasters_and_saves_projects() {
     std::fs::copy(data.join("sample.gpkg"), &gpkg).unwrap();
     // A sidecar of the raster's base name, in another case, is one of its files.
     std::fs::write(dir.path().join("DEM.TIF.AUX.XML"), "<PAMDataset/>").unwrap();
+    std::fs::write(dir.path().join("dem.qml"), "<qgis/>").unwrap();
+    let shp = dir.path().join("cities.shp");
+    sample().run("share.exportLayer", &json!({"layer": "Cities", "path": shp})).unwrap();
     let full = mcp::Server { access_level: Some(AssistantAccess::Full), ..mcp::Server::default() };
     for server in [full, mcp::Server::new(true)] {
         let mut s = sample();
         let mut run =
             |command: &str, params: Value| call_tool(&server, &mut s, "run_command", json!({"command": command, "params": params}));
-        let (err, text) = run("layer.addData", json!({"path": dem, "qgisStyle": false}));
-        assert!(!err, "{text}");
+        // The style beside a file is read with it, without "qgisStyle": false.
+        let (err, text) = run("layer.addData", json!({"path": dem}));
+        assert!(!err && text.contains("dem.qml"), "{text}");
+        for params in [json!({"path": shp}), json!({"path": gpkg})] {
+            let (err, text) = run("info.fileLayers", params.clone());
+            assert!(!err, "{text}");
+            let (err, text) = run("layer.addData", params);
+            assert!(!err, "{text}");
+        }
         let saved = dir.path().join(format!("new-{}.rgis", server.allow_access));
         let (err, text) = run("project.saveAs", json!({"path": saved}));
         assert!(!err && saved.is_file(), "{text}");
         let (err, text) = run("project.save", Value::Null);
         assert!(!err, "{text}");
-        // A style beside the file may name pictures anywhere: refused, naming the file and the way out.
-        let (err, text) = run("layer.addData", json!({"path": gpkg}));
-        assert!(err && text.contains("sample.gpkg") && text.contains("\"qgisStyle\": false"), "{text}");
-        let (err, text) = run("layer.addData", json!({"path": gpkg, "qgisStyle": false}));
-        assert!(!err, "{text}");
+        // A format whose files can't be listed still asks, and so can't run here.
+        let tab = dir.path().join("roads.tab");
+        std::fs::write(&tab, b"").unwrap();
+        let (err, text) = run("layer.addData", json!({"path": tab}));
+        assert!(err && text.contains("can't list every file"), "{text}");
     }
 }
 

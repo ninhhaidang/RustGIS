@@ -3036,7 +3036,7 @@ pub(crate) fn add_geodatabase_with(
     Ok(out)
 }
 
-/// The files a local file's reader reads: List Layers in File's, and Add Data's before its style.
+/// The files a local file's reader reads: List Layers in File's, and Add Data's besides its style.
 /// Binds readers whose paths are fixed once the input file is known. Folder-based readers can
 /// discover additional files, even when the folder's name ends in a data file's extension.
 fn file_inputs(_: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
@@ -3065,9 +3065,9 @@ fn read_file_places(path: &Path) -> Result<Vec<std::path::PathBuf>, super::Unlis
     if delimited_or_workbook(path) || path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gpx")) {
         Ok(vec![path.to_path_buf()])
     } else if native_raster(path) {
-        raster_file_places(path, RASTER_FOLDER_LISTED)
+        raster_file_places(path, FOLDER_LISTED)
     } else {
-        super::whole::direct_file_places(path).ok_or(super::Unlisted::Unknown)
+        super::whole::direct_file_places(path)
     }
 }
 
@@ -3079,8 +3079,9 @@ fn native_raster(path: &Path) -> bool {
         .is_some_and(|ext| rustgis_data::raster::READ_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
-/// The most entries of a raster's folder [`raster_file_places`] looks through.
-const RASTER_FOLDER_LISTED: usize = 10_000;
+/// The most entries of a file's folder looked through for its companion files: a raster's
+/// ([`raster_file_places`]) and a Shapefile's (`whole::direct_file_places`).
+pub(super) const FOLDER_LISTED: usize = 10_000;
 
 /// The files a native raster read opens: the raster and the files of its base name beside it, in
 /// whichever case the folder spells them (its `.aux.xml`, world file and `.prj`) (#3985). Only
@@ -3121,21 +3122,23 @@ fn raster_file_places(path: &Path, max: usize) -> Result<Vec<std::path::PathBuf>
     Ok(places)
 }
 
-/// Add Data's files: its reader's ([`file_inputs`]), unlisted when it may read a QGIS style beside
-/// the file ([`add_data`]).
+/// Add Data's files: its reader's ([`file_inputs`]) and, when it may read a QGIS style beside the
+/// file ([`add_data`]), that `.qml`, whether or not it is there now: one written after this answer
+/// and before the read is then still one of the files listed. A style read in a run whose files
+/// were listed reads only the pictures embedded in it ([`super::qgis::read_style_beside`]), so the
+/// pictures it names elsewhere aren't files it reads.
 fn add_data_inputs(context: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
     let mut inputs = file_inputs(context, p)?;
     let path = Path::new(s_req(p, "path")?);
-    if !cfg!(target_arch = "wasm32") && path.is_file() {
-        // A QGIS style beside the file is read too (`add_data`), and the pictures it names may be
-        // anywhere: the files read can't all be listed. Whether a style is there now isn't asked,
-        // since one written after this answer and before the read would be read unlisted.
-        // The files it reads without a style are kept with the reason: the refusal suggests
-        // `"qgisStyle": false` only when they could all be listed.
-        // A folder too large to list keeps its own reason: leaving the style unread wouldn't help.
-        let large = matches!(inputs.unlisted, super::Unlisted::LargeFolder(_));
-        if !large && b(p, "qgisStyle") != Some(false) && super::qgis::takes_style_beside(path) {
-            inputs.unlisted = super::Unlisted::Style { path: path.to_path_buf(), files: inputs.file_places.take() };
+    if !cfg!(target_arch = "wasm32")
+        && path.is_file()
+        && b(p, "qgisStyle") != Some(false)
+        && super::qgis::takes_style_beside(path)
+        && let Some(places) = &mut inputs.file_places
+    {
+        let style = super::qgis::style_path(path);
+        if !places.contains(&style) {
+            places.push(style);
         }
     }
     Ok(inputs)
@@ -3259,7 +3262,8 @@ fn add_data(s: &mut Session, p: &Value) -> CmdResult {
             .filter(|(read_for, _)| ps(p, "path") == Some(read_for.as_str()))
             .map(|(_, beside)| beside);
         // Read before the file is added: a style the run's guard refuses stops the add, saying why.
-        let beside = ahead.unwrap_or_else(|| ps(p, "path").and_then(super::qgis::read_style_beside));
+        let embedded_only = super::qgis::style_pictures_embedded_only(s);
+        let beside = ahead.unwrap_or_else(|| ps(p, "path").and_then(|path| super::qgis::read_style_beside(path, embedded_only)));
         if let Some(beside) = &beside {
             super::qgis::style_refused(beside)?;
         }
@@ -3285,12 +3289,14 @@ fn add_data(s: &mut Session, p: &Value) -> CmdResult {
 fn add_data_prepare(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
     #[cfg(not(target_arch = "wasm32"))]
     if ps(p, "path").is_some_and(super::packages::is_package) {
-        return Ok(with_style_beside_ahead(p, super::packages::ahead(s, p, !s.in_place_wait)).into());
+        let embedded_only = super::qgis::style_pictures_embedded_only(s);
+        return Ok(with_style_beside_ahead(p, super::packages::ahead(s, p, !s.in_place_wait), embedded_only).into());
     }
     if p.get("layers").is_some_and(|layers| !layers.is_null()) {
         return Ok(None.into());
     }
-    Ok(with_style_beside_ahead(p, add_data_ahead(p, !s.in_place_wait)).into())
+    let embedded_only = super::qgis::style_pictures_embedded_only(s);
+    Ok(with_style_beside_ahead(p, add_data_ahead(p, !s.in_place_wait), embedded_only).into())
 }
 
 /// Add Data's read ahead (`work`, [`add_data_ahead`]) with the QGIS style beside the file looked
@@ -3301,7 +3307,11 @@ fn add_data_prepare(s: &mut Session, p: &Value, _: super::reads::ReadContext) ->
 /// its own only when a style is beside it now: one written between this and the command is read
 /// in the command, beside the file's own opening there, rather than making every such add a read.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn with_style_beside_ahead(p: &Value, work: Option<super::reads::ReadWork>) -> Option<super::reads::ReadWork> {
+pub(crate) fn with_style_beside_ahead(
+    p: &Value,
+    work: Option<super::reads::ReadWork>,
+    embedded_only: bool,
+) -> Option<super::reads::ReadWork> {
     let path = ps(p, "path").filter(|_| b(p, "qgisStyle") != Some(false)).map(str::to_string);
     let Some(path) = path.filter(|path| super::qgis::takes_style_beside(Path::new(path)) && Path::new(path).is_file()) else { return work };
     let work = match work {
@@ -3310,13 +3320,13 @@ pub(crate) fn with_style_beside_ahead(p: &Value, work: Option<super::reads::Read
         None => return None,
     };
     Some(work.with_beside(move || {
-        let beside = super::qgis::read_style_beside(&path);
+        let beside = super::qgis::read_style_beside(&path, embedded_only);
         (path, beside)
     }))
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn with_style_beside_ahead(_: &Value, work: Option<super::reads::ReadWork>) -> Option<super::reads::ReadWork> {
+pub(crate) fn with_style_beside_ahead(_: &Value, work: Option<super::reads::ReadWork>, _: bool) -> Option<super::reads::ReadWork> {
     work
 }
 
@@ -13158,11 +13168,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A style beside a file reads more than the file's own files (the style and the pictures it
-    /// names), and one may be written after the add is approved, so Add Data lists its files only
-    /// with the style turned off, whether or not a style is there.
+    /// Add Data lists the style beside a file with the file's own files, whether or not one is
+    /// there, since one may be written after the add is approved; with the style turned off it
+    /// lists the file's own alone.
     #[test]
-    fn a_style_beside_a_file_leaves_add_datas_files_unlisted() {
+    fn add_datas_files_list_the_style_beside_the_file() {
         use crate::cmd::InputSource;
         let dir = std::env::temp_dir().join(format!("rustgis-style-beside-places-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -13172,10 +13182,11 @@ mod tests {
         let s = Session::new(crate::Project::default());
         let path = file.display().to_string();
         let places = |p: serde_json::Value| super::add_data_inputs(&s.input_context(), &p).unwrap().file_places;
-        // No style yet: still unlisted, as one may be written before the read.
-        assert_eq!(places(json!({"path": path})), None);
+        let with_style = Some(vec![file.clone(), dir.join("sites.qml")]);
+        // No style yet: still listed, as one may be written before the read.
+        assert_eq!(places(json!({"path": path})), with_style);
         std::fs::write(dir.join("sites.qml"), "<qgis/>").unwrap();
-        assert_eq!(places(json!({"path": path})), None);
+        assert_eq!(places(json!({"path": path})), with_style);
         assert_eq!(places(json!({"path": path, "qgisStyle": false})), Some(vec![file.clone()]));
         std::fs::remove_file(dir.join("sites.qml")).unwrap();
         assert_eq!(places(json!({"path": path, "qgisStyle": false})), Some(vec![file.clone()]));
@@ -13195,12 +13206,16 @@ mod tests {
         std::fs::write(&tif, "x").unwrap();
         std::fs::write(dir.join("dem.qml"), "<qgis/>").unwrap();
         // Folders, not files: the entries count, and folders are quicker to make.
-        for i in 0..super::RASTER_FOLDER_LISTED {
+        for i in 0..super::FOLDER_LISTED {
             std::fs::create_dir(dir.join(format!("d{i}"))).unwrap();
         }
         let s = Session::new(crate::Project::default());
         let inputs = super::add_data_inputs(&s.input_context(), &json!({"path": tif})).unwrap();
         assert_eq!(inputs.unlisted, crate::cmd::Unlisted::LargeFolder(dir.clone()));
+        // A Shapefile's parts in such a folder aren't listed either, for the same reason.
+        let shp = dir.join("roads.shp");
+        std::fs::write(&shp, "x").unwrap();
+        assert_eq!(super::read_file_places(&shp), Err(crate::cmd::Unlisted::LargeFolder(dir.clone())));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

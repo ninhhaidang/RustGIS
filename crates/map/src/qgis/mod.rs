@@ -109,6 +109,12 @@ pub struct Report {
 /// A [`ReadImage`]'s reason for a file that doesn't open.
 pub const IMAGE_UNOPENED: &str = "whose image file doesn't open";
 
+/// A [`ReadImage`]'s reason for a picture named by file that a style read for a caller other than
+/// the user doesn't read (only those embedded in it): noted with
+/// [`LossCode::DroppedStylePicture`].
+pub const IMAGE_NOT_LISTED: &str =
+    "whose image is a file, which isn't read for a call by the Assistant, an agent or a plugin (only images embedded in the style are)";
+
 /// What an SVG marker layer sets in its SVG's `param(…)` values.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SvgColours {

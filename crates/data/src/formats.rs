@@ -32,6 +32,29 @@ pub enum LinkedFiles {
     Single,
     /// The database file and its SQLite sidecars.
     GeoPackage,
+    /// A Shapefile's parts beside it ([`shapefile_files`]).
+    Shapefile,
+}
+
+/// The files a read of the Shapefile at `path` opens: the `.shp` as given and as its folder
+/// spells it, and every entry its folder has for its `.shx`, `.dbf`, `.prj` and `.cpg`, in any
+/// case, found as its readers find them. Its spatial indexes and `.cst` aren't listed: they
+/// aren't read. Every one is named the `.shp`'s base name and a dot, beside it, so a run's open
+/// guard checks each again as it is opened ([`crate::open_guard`]), one made after this listing
+/// too. `None` when its folder holds more than `max` entries: it reads at most that many names.
+pub fn shapefile_files(path: &std::path::Path, max: usize) -> Option<Vec<std::path::PathBuf>> {
+    let (parts, past) = crate::sidecar::Sidecars::shapefile_within(path, max);
+    if past {
+        return None;
+    }
+    let mut files = vec![path.to_path_buf()];
+    let found = std::iter::once(parts.file()).chain(crate::sidecar::SHAPEFILE_COMPANIONS.iter().flat_map(|ext| parts.spellings(ext)));
+    for file in found {
+        if !files.iter().any(|listed| listed == file) {
+            files.push(file.to_path_buf());
+        }
+    }
+    Some(files)
 }
 
 /// Where RustGIS offers a vector writer.
@@ -172,6 +195,7 @@ pub const FORMATS: &[Format] = &[
         companions: &["dbf", "shx", "prj", "cpg", "cst"],
         write: Some(Write { dialog_order: Some(3), path: PathWriter::Special(vector_write::shapefile), ..ZIPPED_SHAPEFILE }),
         ask_link: true,
+        linked_files: LinkedFiles::Shapefile,
         batch: true,
         ..READ
     },
@@ -467,5 +491,35 @@ mod package_tests {
         }
         // No readable format claims a package's extension.
         assert!(ESRI_PACKAGES.iter().all(|(ext, _)| by_extension(ext).is_none() && !is_companion(ext)));
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod shapefile_files_tests {
+    use super::*;
+
+    /// A Shapefile's listed files are its parts beside it, in whichever case the folder spells
+    /// them, and no file it doesn't read: not its spatial index, not another file's parts.
+    #[test]
+    fn shapefile_files_are_its_parts_in_any_case_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for name in ["roads.shp", "roads.SHX", "roads.dbf", "Roads.prj", "roads.qix", "roads.qml", "rivers.dbf"] {
+            std::fs::write(at(name), b"").unwrap();
+        }
+        let files = shapefile_files(&at("roads.shp"), 10).unwrap();
+        let ignores_case = at("ROADS.SHP").exists();
+        for listed in ["roads.shp", "roads.SHX", "roads.dbf"] {
+            assert!(files.contains(&at(listed)), "{listed}: {files:?}");
+        }
+        // A part named in another case than the `.shp`'s stem is one of its parts only where the
+        // folder ignores case, as its reader takes it.
+        assert_eq!(files.contains(&at("Roads.prj")), ignores_case, "{files:?}");
+        for unread in ["roads.qix", "roads.qml", "rivers.dbf"] {
+            assert!(!files.contains(&at(unread)), "{unread}: {files:?}");
+        }
+        assert!(matches!(by_extension("shp").map(|f| f.linked_files), Some(LinkedFiles::Shapefile)));
+        // Seven entries: past a limit of six, nothing is listed.
+        assert_eq!(shapefile_files(&at("roads.shp"), 6), None);
     }
 }

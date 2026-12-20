@@ -120,13 +120,21 @@ impl Sidecars {
     /// each spelling of each part is tried instead, keeping every one there but for spellings
     /// that reach a file already kept.
     pub(crate) fn shapefile(path: &Path) -> Sidecars {
+        Self::shapefile_within(path, LISTING_LIMIT).0
+    }
+
+    /// [`Sidecars::shapefile`], its folder listed through at most `limit` entries, and whether
+    /// it held more (its parts then tried by their spellings, as for a folder that can't be listed).
+    pub(crate) fn shapefile_within(path: &Path, limit: usize) -> (Sidecars, bool) {
         let upper_of = |p: &Path| p.extension().is_some_and(|e| upper_extension(e.as_encoded_bytes()));
         let mut found: Vec<(&'static str, Vec<PathBuf>)> = SHAPEFILE.iter().map(|&e| (e, Vec::new())).collect();
         // A listing that doesn't hold the file, though it is there, can't see its names: the disk
         // reaches it by a name it stores in other bytes (macOS keeps `Québec.shp` decomposed,
         // and opens it by its composed name; Windows matches non-ASCII letters in either case).
         // Each spelling is tried instead, as for a folder that can't be listed.
-        let listed = list(path).filter(|entries| {
+        let listing = list(path, limit);
+        let past = matches!(listing, Err(true));
+        let listed = listing.ok().filter(|entries| {
             let name = path.file_name().map(|n| n.as_encoded_bytes()).unwrap_or_default();
             entries.iter().any(|n| n.as_encoded_bytes().eq_ignore_ascii_case(name)) || path.symlink_metadata().is_err()
         });
@@ -212,7 +220,7 @@ impl Sidecars {
                 Part { ext, found }
             })
             .collect();
-        Sidecars { upper, file, parts }
+        (Sidecars { upper, file, parts }, past)
     }
 
     fn part(&self, ext: &str) -> Option<&Part> {
@@ -343,17 +351,17 @@ fn probe(path: &Path, ext: &str, upper: bool, seen: &mut Vec<Identity>, part: &m
     }
 }
 
-/// The names in `path`'s folder whose stem is `path`'s in any ASCII case; `None` when the
-/// folder can't be listed or holds more than [`LISTING_LIMIT`] entries, which it stops at.
-fn list(path: &Path) -> Option<Vec<std::ffi::OsString>> {
+/// The names in `path`'s folder whose stem is `path`'s in any ASCII case; an error when the
+/// folder holds more than `limit` entries, which it stops at (`true`), or can't be listed (`false`).
+fn list(path: &Path, limit: usize) -> Result<Vec<std::ffi::OsString>, bool> {
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let stem = path.file_stem()?.as_encoded_bytes();
+    let stem = path.file_stem().ok_or(false)?.as_encoded_bytes();
     let mut entries = Vec::new();
-    for (i, entry) in std::fs::read_dir(dir).ok()?.enumerate() {
-        if i >= LISTING_LIMIT {
-            return None;
+    for (i, entry) in std::fs::read_dir(dir).map_err(|_| false)?.enumerate() {
+        if i >= limit {
+            return Err(true);
         }
-        let entry = entry.ok()?;
+        let entry = entry.map_err(|_| false)?;
         let name = entry.file_name();
         let bytes = name.as_encoded_bytes();
         let base = bytes.iter().rposition(|&b| b == b'.').and_then(|dot| bytes.get(..dot)).unwrap_or(bytes);
@@ -361,7 +369,7 @@ fn list(path: &Path) -> Option<Vec<std::ffi::OsString>> {
             entries.push(name);
         }
     }
-    Some(entries)
+    Ok(entries)
 }
 
 #[cfg(test)]

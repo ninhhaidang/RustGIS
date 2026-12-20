@@ -1021,11 +1021,6 @@ impl<'a> Builder<'a> {
                         self.charge(&path.to_string_lossy())?;
                     }
                     n.file_places = inputs.file_places;
-                    if let crate::cmd::Unlisted::Style { files: Some(files), .. } = &inputs.unlisted {
-                        for path in files {
-                            self.charge(&path.to_string_lossy())?;
-                        }
-                    }
                 }
                 // Why the files aren't listed holds for an unresolved call too (its resolver's
                 // refusal); a wired call's paths are known only when it runs.

@@ -585,6 +585,16 @@ is a saved layout that holds one: a file written by another version, or edited b
 
 **What to do:** Give the north arrow another SVG with layout.update and svg (or path, in the app and on the command line), or take it away with svg set to null (unlock the arrow first if it is locked) to keep the built-in arrow.
 
+### `dropped.style-picture` { #dropped.style-picture }
+
+A marker a QGIS style beside a file draws with a picture it names by file was drawn as a circle: Add Data, called by the Assistant, an agent or a plugin, reads only the pictures embedded in the style, since one it names by file may be anywhere and isn't among the files the call lists.
+
+**Where you see it:** Add Data's answer (its `qgisStyle` notes) and the notice it gives, for a
+call by the Assistant, an MCP agent or a plugin, counting the markers drawn as circles. Your own
+Add Data reads the pictures.
+
+**What to do:** Add the file yourself in RustGIS, or apply the style with Import QGIS Style, to read its pictures; or embed the pictures in the style.
+
 ### `dropped.element` { #dropped.element }
 
 An element of an XML file that this reader doesn't keep was left out, such as the extensions, links and satellite counts of GPX points.

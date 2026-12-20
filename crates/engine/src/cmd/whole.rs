@@ -192,30 +192,43 @@ pub(crate) fn load_into(l: &mut Layer) -> Result<Unread, String> {
     Ok(Unread::of(name, unread))
 }
 
-/// Local files a whole read can open. Only bound readers can run without asking under Full access.
-/// An in-memory layer can retain an original filename as provenance without reading it again.
-pub(super) fn file_places(l: &Layer) -> Option<Vec<std::path::PathBuf>> {
-    let Some(source) = &l.source else { return Some(Vec::new()) };
+/// Local files a whole read can open, `None` when they can't be listed, or why when that is known
+/// (a Shapefile in a folder too large to list, [`super::Unlisted::LargeFolder`]). Only bound
+/// readers can run without asking under Full access. An in-memory layer can retain an original
+/// filename as provenance without reading it again.
+pub(super) fn file_places(l: &Layer) -> Result<Option<Vec<std::path::PathBuf>>, super::Unlisted> {
+    let Some(source) = &l.source else { return Ok(Some(Vec::new())) };
     if source.gdal.is_some() || source.duckdb.is_some() {
-        return None;
+        return Ok(None);
     }
     if let Some(path) = source.path.as_deref() {
         if rustgis_data::source::is_remote_name(path) {
-            return Some(Vec::new());
+            return Ok(Some(Vec::new()));
         }
-        return direct_file_places(std::path::Path::new(path));
+        return match direct_file_places(std::path::Path::new(path)) {
+            Ok(places) => Ok(Some(places)),
+            Err(super::Unlisted::Unknown) => Ok(None),
+            Err(unlisted) => Err(unlisted),
+        };
     }
-    source.embedded.as_ref().map(|_| Vec::new())
+    Ok(source.embedded.as_ref().map(|_| Vec::new()))
 }
 
-/// Readers with a single file or a fixed set of companion paths.
-pub(super) fn direct_file_places(path: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
+/// Readers with a single file or a fixed set of companion paths, or why they can't be listed: a
+/// Shapefile in a folder of more than [`super::layer::FOLDER_LISTED`] entries
+/// ([`super::Unlisted::LargeFolder`]), any other reader ([`super::Unlisted::Unknown`]).
+pub(super) fn direct_file_places(path: &std::path::Path) -> Result<Vec<std::path::PathBuf>, super::Unlisted> {
     use rustgis_data::formats::{LinkedFiles, by_extension};
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    match by_extension(&ext)?.linked_files {
-        LinkedFiles::Single => Some(vec![path.to_path_buf()]),
-        LinkedFiles::GeoPackage => Some(super::gpkg::file_places(path)),
-        LinkedFiles::Unbound => None,
+    let unknown = super::Unlisted::Unknown;
+    let ext = path.extension().and_then(|ext| ext.to_str()).ok_or(unknown.clone())?.to_ascii_lowercase();
+    match by_extension(&ext).ok_or(unknown.clone())?.linked_files {
+        LinkedFiles::Single => Ok(vec![path.to_path_buf()]),
+        LinkedFiles::GeoPackage => Ok(super::gpkg::file_places(path)),
+        LinkedFiles::Shapefile => rustgis_data::formats::shapefile_files(path, super::layer::FOLDER_LISTED).ok_or_else(|| {
+            let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+            super::Unlisted::LargeFolder(std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()))
+        }),
+        LinkedFiles::Unbound => Err(unknown),
     }
 }
 
@@ -223,7 +236,10 @@ pub(super) fn direct_file_places(path: &std::path::Path) -> Option<Vec<std::path
 pub(super) fn read_inputs(s: &super::InputContext<'_>, p: &serde_json::Value) -> Result<super::Inputs, String> {
     let mut inputs = super::Inputs::single_layer(s, p)?;
     if let Some(layer) = s.layer_id(p).ok().and_then(|id| s.map().layer(id)) {
-        inputs.file_places = file_places(layer);
+        match file_places(layer) {
+            Ok(places) => inputs.file_places = places,
+            Err(unlisted) => inputs.unlisted = unlisted,
+        }
     }
     Ok(inputs)
 }
@@ -264,6 +280,28 @@ pub(crate) fn layers_read_whole<'a>(s: &super::InputContext<'a>, command: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A linked Shapefile in a folder too large to list keeps that reason for a whole read, so
+    /// the refusal names the folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_whole_read_of_a_shapefile_in_a_large_folder_says_so() {
+        let dir = std::env::temp_dir().join(format!("rustgis-whole-large-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let shp = dir.join("roads.shp");
+        std::fs::write(&shp, "x").unwrap();
+        let mut layer = Layer::new(1, Dataset::new("roads", rustgis_data::GeometryType::Polyline, Vec::new()));
+        let mut source = rustgis_map::source::SourceLayer::default();
+        source.path = Some(shp.display().to_string());
+        layer.source = Some(source);
+        assert!(matches!(file_places(&layer), Ok(Some(places)) if places.contains(&shp)));
+        for i in 0..super::super::layer::FOLDER_LISTED {
+            std::fs::create_dir(dir.join(format!("d{i}"))).unwrap();
+        }
+        assert_eq!(file_places(&layer), Err(super::super::Unlisted::LargeFolder(dir.clone())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A detached read can be the first opening: its source metadata never reaches the live
     /// layer, so the command and export must carry the diagnostics with the rows they read.
