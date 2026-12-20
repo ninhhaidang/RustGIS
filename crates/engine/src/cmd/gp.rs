@@ -388,7 +388,7 @@ pub fn external_load_manifests(json: &str) -> Result<usize, String> {
 }
 
 /// How many asynchronous runs (started, or finished and not yet applied) the session keeps.
-const MAX_ASYNC_RUNS: usize = 8;
+pub(crate) const MAX_ASYNC_RUNS: usize = 8;
 
 /// A GeoLibre run to carry out asynchronously (the browser's WASI runner): run `tool` with
 /// `argv` in a working folder `/work` holding `files`, then pass the new files and the printed
@@ -396,10 +396,13 @@ const MAX_ASYNC_RUNS: usize = 8;
 #[derive(Clone)]
 pub struct ExternalRun {
     continuation: crate::policy::Continuation,
+    /// Its Cancel, shared by its copies ([`ExternalRun::still`] reads it).
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub id: u64,
     pub tool: String,
     pub argv: Vec<String>,
-    pub files: Vec<(String, Vec<u8>)>,
+    /// The staged input files, shared by its copies.
+    pub files: std::sync::Arc<Vec<(String, Vec<u8>)>>,
 }
 
 impl ExternalRun {
@@ -408,8 +411,13 @@ impl ExternalRun {
     }
     /// An owned principal-free predicate for preparation and the actual browser tool start.
     pub fn still(&self) -> crate::render::rustgis_tiles::cache::Still {
-        let c = self.continuation.clone();
-        std::sync::Arc::new(move || c.check().is_ok())
+        let (c, cancelled) = (self.continuation.clone(), self.cancelled.clone());
+        std::sync::Arc::new(move || !cancelled.load(std::sync::atomic::Ordering::Relaxed) && c.check().is_ok())
+    }
+    /// Its Cancel: once set, [`ExternalRun::still`] is false, so a runner that hasn't started it
+    /// doesn't. One the runner has started finishes.
+    pub(crate) fn cancel_handle(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.cancelled.clone()
     }
 }
 
@@ -429,7 +437,7 @@ pub fn external_start(s: &mut Session, tool: &str, params: &Value) -> Result<Ext
             return Err(format!("no GeoLibre tool '{tool}'"));
         }
         let params = params.clone();
-        let (job, said, lost) = preparing(&continuation, || {
+        let (mut job, said, lost) = preparing(&continuation, || {
             let inputs = map_inputs(s, Some(spec), &params, Tiled::ByPath)?;
             let job = pin.prepare_suite(&inputs, &params)?;
             let (said, lost) = inputs.said();
@@ -442,15 +450,18 @@ pub fn external_start(s: &mut Session, tool: &str, params: &Value) -> Result<Ext
         say_input_losses(s, spec.name, lost);
         s.next_pending = s.next_pending.wrapping_add(1);
         let id = s.next_pending;
+        // Move the staged files out once: `rustgis_geolibre::finish` doesn't read `job.files`, so
+        // `ExternalRun` holds the single `Arc` copy instead of keeping a second copy in `s.started`.
         let run = ExternalRun {
             id,
             tool: job.tool.clone(),
             argv: job.argv("/work"),
-            files: job.files.clone(),
+            files: std::sync::Arc::new(std::mem::take(&mut job.files)),
             continuation: continuation.clone(),
+            cancelled: std::sync::Arc::default(),
         };
         s.started.push((id, job, params, now_ms(), continuation));
-        // A run whose runner never answers is dropped eventually (it holds its input files).
+        // A run whose runner never answers is dropped eventually.
         if s.started.len() > MAX_ASYNC_RUNS {
             s.started.remove(0);
         }
@@ -473,7 +484,10 @@ pub fn external_complete(s: &mut Session, id: u64, ran: ExternalOutput) -> Resul
             .iter()
             .position(|(n, ..)| *n == id)
             .ok_or("the tool's run was dropped (its project was closed, or too many runs were waiting)")?;
-        s.check_delivery(&s.started.get(i).ok_or("no started tool with that id")?.4)?;
+        // Check delivery ownership before removing so a foreign caller cannot retire another
+        // caller's run, then remove the slot before `check_continuation` so a terminal refusal
+        // (map switched or input removed) does not leak a slot in `s.started`.
+        s.check_delivery_owner(&s.started.get(i).ok_or("no started tool with that id")?.4)?;
         let (_, job, params, t0, continuation) = s.started.remove(i);
         s.check_continuation(&continuation)?;
         // Reading the runner's files back parses outside `Session::run`'s guard: a bug in a
@@ -3942,6 +3956,10 @@ impl Inputs for MapInputs<'_> {
 fn run(s: &mut Session, p: &Value) -> CmdResult {
     let tool = ps(p, "tool").ok_or_else(|| rustgis_data::error::ErrorCode::MissingParameter.message("tool is required"))?.to_string();
     let params = p.get("params").cloned().unwrap_or(json!({}));
+    // A plugin's command in the web app leaves a GeoLibre tool's run to the app (#3890).
+    if let Some(left) = super::plugins::geolibre_runs::left(s, &tool, &params) {
+        return left;
+    }
     run_tool_saying(s, &tool, &params)
 }
 

@@ -33,6 +33,9 @@ mod symbology_copy;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/ascii_grid_urls.rs"]
 mod ascii_grid_urls;
+#[cfg(all(feature = "geolibre", not(target_arch = "wasm32")))]
+#[path = "tests/geolibre_left.rs"]
+mod geolibre_left;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/geotiff_crs.rs"]
 mod geotiff_crs;

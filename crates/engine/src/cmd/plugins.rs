@@ -16,6 +16,8 @@ use crate::{CmdResult, CommandSpec as C, Session};
 
 #[path = "plugin_fetch.rs"]
 pub mod fetch;
+#[path = "plugin_geolibre.rs"]
+pub mod geolibre_runs;
 #[path = "plugin_summary.rs"]
 pub mod summary;
 
@@ -1025,6 +1027,11 @@ impl Session {
         // The downloads this call leaves to the app: its own, apart from a calling command's.
         let outer = self.call_requests.replace(Vec::new());
         let outer_summaries = std::mem::take(&mut self.call_summaries);
+        let outer_runs = std::mem::take(&mut self.call_geolibre_runs);
+        let outer_baseline = self.call_geolibre_baseline.take();
+        if geolibre_runs::leaves_runs(self) && self.leave_downloads {
+            self.call_geolibre_baseline = Some(geolibre_runs::CallBaseline::of(self));
+        }
         let mark = self.notice_mark();
         let res = self.guarded(label, mutates, |s| {
             let fetches = fetch::Calls::for_plugin(&plugin.manifest.id).leaving(s.leave_downloads).in_run(s.retry_run);
@@ -1083,6 +1090,9 @@ impl Session {
         self.call_requests = outer;
         // The summaries this call left to read off the frame (#3183), read once it is kept.
         let summaries = std::mem::replace(&mut self.call_summaries, outer_summaries);
+        // And the GeoLibre runs it left to the app (#3890), queued once it is kept.
+        let runs = std::mem::replace(&mut self.call_geolibre_runs, outer_runs);
+        self.call_geolibre_baseline = outer_baseline;
         // A session's program this command found failed, and started again: the command line
         // has no poll, so this is where it hears of it.
         #[cfg(not(target_arch = "wasm32"))]
@@ -1090,6 +1100,7 @@ impl Session {
             self.say_session_ended(&plugin_name, ended);
         }
         if pending.is_empty() && requested.is_empty() {
+            self.leave_geolibre_runs(runs, id);
             // Suspended attempts restore their input state and run again. Publish its losses
             // only when this attempt is terminal, so a download retry cannot repeat them.
             for text in [refused.notice(), moved].into_iter().flatten() {
@@ -1101,8 +1112,9 @@ impl Session {
         // No JSON request can create a fresh User admission after the rollback.
         let suspended_keys: Vec<u64> = suspended.iter().map(|q| q.key).collect();
         let giving_up = self.retry_tries >= fetch::MAX_RETRIES;
-        if !giving_up {
-            self.restore_plugin_requests(suspended)?;
+        if !giving_up && let Err(e) = self.restore_plugin_requests(suspended) {
+            self.leave_geolibre_runs(runs, id);
+            return Err(e);
         }
         // A service's document is read here, once the run is kept: the app adds nothing for it,
         // and with no command waiting nothing would take it.
@@ -1129,6 +1141,7 @@ impl Session {
                 self.url_waits.read_summary(left, id);
             }
         }
+        self.leave_geolibre_runs(runs, id);
         res
     }
 
