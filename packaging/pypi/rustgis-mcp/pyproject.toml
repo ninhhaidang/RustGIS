@@ -1,0 +1,39 @@
+# `rustgis-mcp` on PyPI: RustGIS's MCP server as a package of its own name, so `uvx rustgis-mcp`
+# starts it, as the MCP Registry's `pypi` listing does. It holds no server: it depends on the
+# `rustgis` package of the same version and runs the command line built into it. The version and the
+# pin below are the workspace's (stamp.py writes them from Cargo.toml when CI builds the package).
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rustgis-mcp"
+version = "0.11.0"
+description = "RustGIS's MCP server: open, analyze and map geospatial data from an AI agent"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+authors = [{ name = "Qiusheng Wu", email = "giswqs@gmail.com" }]
+keywords = ["gis", "geospatial", "maps", "mcp", "model-context-protocol", "ai-agents"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: GIS",
+]
+dependencies = ["rustgis==0.11.0"]
+
+[project.scripts]
+rustgis-mcp = "rustgis_mcp:main"
+
+[project.urls]
+Homepage = "https://rustgis.app/mcp/"
+Documentation = "https://rustgis.app/mcp/"
+Repository = "https://github.com/opengeos/RustGIS"
+Issues = "https://github.com/opengeos/RustGIS/issues"
+
+# Not stamp.py, which needs the repository around it.
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "README.md", "LICENSE"]

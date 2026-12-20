@@ -4,6 +4,8 @@ name: Python package
 # requests change the package or Cargo manifests, on every platform nightly (nightly.yml), and for
 # every published release (wheels built, attached and uploaded to PyPI with trusted publishing).
 # The package's version is the workspace's, so each release's wheels carry its tag's version.
+# The `rustgis-mcp` package (packaging/pypi/rustgis-mcp), which starts rustgis's MCP server as
+# `uvx rustgis-mcp`, is tested with it and uploaded after it, at the same version.
 #
 # Pull requests test on Linux only when they change the package (or its licences), a Cargo manifest
 # or lock file, the Python workflows or .github/scripts/platforms.sh (CI's lint job compiles the
@@ -17,6 +19,7 @@ on:
     branches: [main]
     paths:
       - "apps/rustgis-python/**"
+      - "packaging/pypi/**"
       - "Cargo.toml"
       - "**/Cargo.toml"
       - "Cargo.lock"
@@ -28,6 +31,7 @@ on:
   pull_request:
     paths:
       - "apps/rustgis-python/**"
+      - "packaging/pypi/**"
       - "Cargo.toml"
       - "**/Cargo.toml"
       - "Cargo.lock"
@@ -98,7 +102,7 @@ jobs:
               changed_file="$(mktemp)"
               trap 'rm -f "$changed_file"' EXIT
               if git diff -z --no-renames --name-only "$fork_point" HEAD >"$changed_file" 2>/dev/null; then
-                if ! grep -zqE '^(apps/rustgis-python/|(.*/)?Cargo\.(toml|lock)$|LICENSE$|THIRD-PARTY-LICENSES\.txt$|\.github/workflows/(python|test-python)\.yml$|\.github/scripts/platforms\.sh$)' "$changed_file"; then
+                if ! grep -zqE '^(apps/rustgis-python/|packaging/pypi/|(.*/)?Cargo\.(toml|lock)$|LICENSE$|THIRD-PARTY-LICENSES\.txt$|\.github/workflows/(python|test-python)\.yml$|\.github/scripts/platforms\.sh$)' "$changed_file"; then
                   run_tests=false
                 fi
                 if ! grep -zqE '^(apps/rustgis-python/(pyproject\.toml|build\.rs|README\.md|LICENSE|THIRD-PARTY-LICENSES\.txt|tests/test_session\.py)$|(.*/)?Cargo\.(toml|lock)$|LICENSE$|THIRD-PARTY-LICENSES\.txt$|\.github/workflows/(python|test-python)\.yml$|\.github/scripts/platforms\.sh$)' "$changed_file"; then
@@ -212,6 +216,31 @@ jobs:
           name: wheels-sdist
           path: apps/rustgis-python/dist
 
+  # `rustgis-mcp`: pure Python, one wheel for every platform, at the workspace's version and pinned to
+  # the `rustgis` of that version.
+  mcp-package:
+    name: rustgis-mcp package
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.14"
+      - name: The license copy matches LICENSE
+        run: cmp LICENSE packaging/pypi/rustgis-mcp/LICENSE || { echo "::error::packaging/pypi/rustgis-mcp/LICENSE differs from LICENSE."; exit 1; }
+      - name: Build
+        run: |
+          python packaging/pypi/rustgis-mcp/stamp.py
+          python -m pip install build
+          python -m build packaging/pypi/rustgis-mcp --outdir dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mcp-package
+          path: dist
+
   # The wheels and the sdist are attached to the GitHub release too, beside the app's packages.
   release-assets:
     name: Attach to the release
@@ -245,6 +274,25 @@ jobs:
         with:
           pattern: wheels-*
           merge-multiple: true
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          packages-dir: dist
+
+  # After `rustgis`, so PyPI never offers a `rustgis-mcp` whose pinned `rustgis` it lacks. Its own
+  # trusted publisher on PyPI names this workflow and the same environment.
+  publish-mcp:
+    name: Publish rustgis-mcp to PyPI
+    if: github.event_name == 'release'
+    needs: [publish, mcp-package]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: mcp-package
           path: dist
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:

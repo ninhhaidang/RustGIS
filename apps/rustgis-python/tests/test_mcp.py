@@ -1,4 +1,5 @@
-"""The package's ``rustgis-mcp`` command: the MCP server ``rustgis-cli mcp`` runs."""
+"""The ``rustgis-mcp`` command (the ``rustgis-mcp`` package, packaging/pypi/rustgis-mcp): the MCP
+server ``rustgis-cli mcp`` runs, from this package."""
 
 import json
 import os
@@ -18,9 +19,9 @@ INITIALIZED = {"jsonrpc": "2.0", "method": "notifications/initialized"}
 
 
 def start(*args, cwd=None):
-    """``rustgis-mcp`` as installed with the package, as an agent starts it."""
+    """``rustgis-mcp`` as the ``rustgis-mcp`` package installs it, as an agent starts it."""
     command = shutil.which("rustgis-mcp", path=sysconfig.get_path("scripts")) or shutil.which("rustgis-mcp")
-    assert command, "the package installs a rustgis-mcp command"
+    assert command, "install packaging/pypi/rustgis-mcp, which provides the rustgis-mcp command"
     return subprocess.Popen(
         [command, "--no-plugins", "--worldview", "default", *args],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cwd,

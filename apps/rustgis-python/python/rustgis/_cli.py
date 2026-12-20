@@ -1,7 +1,7 @@
-"""The package's ``rustgis-mcp`` command: the MCP server ``rustgis-cli mcp`` runs, so
-``uvx --from rustgis rustgis-mcp --sample`` starts it with nothing else installed. It runs the
-command line built into the package, with the same options, access policy and protections as
-the program."""
+"""The ``rustgis-mcp`` command: the MCP server ``rustgis-cli mcp`` runs. The ``rustgis-mcp``
+package (packaging/pypi/rustgis-mcp) installs the command, so ``uvx rustgis-mcp --sample`` starts
+it with nothing else installed. It runs the command line built into this package, with the same
+options, access policy and protections as the program."""
 
 from __future__ import annotations
 

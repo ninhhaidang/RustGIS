@@ -32,10 +32,8 @@ jupyter = ["anywidget>=0.9"]
 qt = ["PySide6>=6.6"]
 test = ["pytest>=7", "anywidget>=0.9"]
 
-# `rustgis-mcp`: the MCP server `rustgis-cli mcp` runs (`uvx --from rustgis rustgis-mcp`). No
-# `rustgis` command: that name is the desktop app's.
-[project.scripts]
-rustgis-mcp = "rustgis._cli:mcp"
+# No console scripts: `rustgis` is the desktop app's command, and `rustgis-mcp` (rustgis._cli) is
+# the `rustgis-mcp` package's (packaging/pypi/rustgis-mcp), so `uvx rustgis-mcp` finds it.
 
 [project.urls]
 Homepage = "https://rustgis.app"

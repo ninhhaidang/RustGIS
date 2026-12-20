@@ -443,7 +443,7 @@ fn load_plugins(py: Python<'_>) -> Vec<String> {
     with_native(py, rustgis_engine::cmd::plugins::load_installed)
 }
 
-/// Private entry point for the `rustgis-mcp` console script (`rustgis._cli:mcp`). Runs
+/// Private entry point for the `rustgis-mcp` package's console script (`rustgis._cli:mcp`). Runs
 /// `rustgis-cli` on `args` as the whole work of a standalone process (installing the panic hook
 /// and stopping session plugins on exit) and releases the GIL until it returns. Not part of the
 /// typed Python API (`_rustgis.pyi`) and not meant to be called alongside an active `Session`.

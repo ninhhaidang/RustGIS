@@ -52,18 +52,17 @@ w.show()
 app.exec()
 ```
 
-The package also brings RustGIS's MCP server, so an AI agent can make maps with it. With
+The package also holds RustGIS's MCP server, so an AI agent can make maps with it. The
+[`rustgis-mcp`](https://pypi.org/project/rustgis-mcp/) package starts it; with
 [uv](https://docs.astral.sh/uv/) installed, nothing else is needed:
 
 ```sh
-claude mcp add rustgis -- uvx --from rustgis rustgis-mcp --sample
-codex mcp add rustgis -- uvx --from rustgis rustgis-mcp --sample
+claude mcp add rustgis -- uvx rustgis-mcp --sample
+codex mcp add rustgis -- uvx rustgis-mcp --sample
 ```
 
 `rustgis-mcp` takes the options of `rustgis-cli mcp` (`--data`, `--project`, `--access`, `--save`).
 See the [MCP guide](https://rustgis.app/mcp/).
-
-<!-- mcp-name: io.github.opengeos/rustgis -->
 
 Every action in RustGIS is a command with an id, the same ids the ribbon, `rustgis-cli` and the
 AI Assistant use: `Session.commands()` lists them with their parameters, `Session.describe(id)`

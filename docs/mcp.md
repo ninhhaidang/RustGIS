@@ -75,19 +75,20 @@ If the agent can't find `rustgis-cli`, give its full path (see [Installation](in
 
 ### Without installing RustGIS
 
-The `rustgis` Python package carries the same server as `rustgis-mcp`, with the same options, so an
-agent can start it with [uv](https://docs.astral.sh/uv/) and nothing else installed. `uvx` fetches
-the package the first time and reuses it afterwards; it has wheels for Linux, macOS and Windows on
-x86-64 and ARM64.
+The `rustgis-mcp` Python package gives the same server as a `rustgis-mcp` command, with the options
+of `rustgis-cli mcp`, so an agent can start it with [uv](https://docs.astral.sh/uv/) and nothing
+else installed. It runs the server built into the `rustgis` package of the same version, which it
+installs. `uvx` fetches both the first time and reuses them afterwards; `rustgis` has wheels for
+Linux, macOS and Windows on x86-64 and ARM64.
 
 ```sh
-claude mcp add rustgis -- uvx --from rustgis rustgis-mcp --sample
-codex mcp add rustgis -- uvx --from rustgis rustgis-mcp --sample
+claude mcp add rustgis -- uvx rustgis-mcp --sample
+codex mcp add rustgis -- uvx rustgis-mcp --sample
 ```
 
 In an `mcpServers` or `servers` configuration, the command is `uvx` and the arguments are
-`["--from", "rustgis", "rustgis-mcp", "--sample"]`. After `pip install rustgis`, `rustgis-mcp` runs
-without `uvx`. Its notes on standard error still begin `rustgis-cli:`.
+`["rustgis-mcp", "--sample"]`. After `pip install rustgis-mcp`, `rustgis-mcp` runs without `uvx`.
+Its notes on standard error still begin `rustgis-cli:`.
 
 Claude Desktop and other clients that install MCP bundles can also add RustGIS without installing
 it first. Download the `.mcpb` file for your computer from the
@@ -124,7 +125,10 @@ clients that browse the registry can install it without `rustgis-cli` on your ma
   folder); `ask` refuses those calls (see [What the agent may do](#what-the-agent-may-do)).
 
 The listing also names the release's [MCP bundles](#adding-it-to-an-agent), one per platform,
-for clients that install those instead of running Docker.
+and the [`rustgis-mcp` package](#without-installing-rustgis), which clients run with `uvx`
+`rustgis-mcp --sample --access <access_level>` (`ask` by default; `full` lets the agent read and
+write any file you can and use the internet), for clients that install those instead of running
+Docker.
 
 The agent can still load the World Atlas sample on request. Set up by hand, the same server is:
 

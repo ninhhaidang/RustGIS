@@ -59,6 +59,33 @@
           "isRequired": true
         }
       ]
+    },
+    {
+      "registryType": "pypi",
+      "identifier": "rustgis-mcp",
+      "version": "0.11.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "runtimeHint": "uvx",
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "--sample"
+        },
+        {
+          "type": "positional",
+          "value": "--access"
+        },
+        {
+          "type": "positional",
+          "valueHint": "access_level",
+          "description": "ask refuses reading or writing your files and using the internet, so the agent works on the World Atlas sample; full lets it read and write any file you can and use the internet",
+          "choices": ["ask", "full"],
+          "default": "ask",
+          "isRequired": true
+        }
+      ]
     }
   ]
 }

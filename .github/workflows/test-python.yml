@@ -1,6 +1,7 @@
 name: Python tests
 
-# The `rustgis` Python package built and tested on each runner in `os` (a JSON list): Linux on
+# The `rustgis` Python package (and the `rustgis-mcp` package that starts its MCP server) built and
+# tested on each runner in `os` (a JSON list): Linux on
 # every supported Python, other platforms on the newest. For the Python package workflow and
 # CI on label.
 
@@ -103,6 +104,10 @@ jobs:
             build_args="--profile dev --features test-stores"
           fi
           python -m pip install "./apps/rustgis-python[$extras]" --config-settings="build-args=$build_args"
+          # The rustgis-mcp package, whose rustgis-mcp command tests/test_mcp.py runs, pinned to the
+          # rustgis just built (stamp.py writes the workspace's version).
+          python packaging/pypi/rustgis-mcp/stamp.py
+          python -m pip install ./packaging/pypi/rustgis-mcp
       - name: Test
         working-directory: apps/rustgis-python
         run: python -m pytest -q

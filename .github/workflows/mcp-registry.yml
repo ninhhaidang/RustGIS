@@ -1,15 +1,18 @@
 # Lists RustGIS's MCP server in the official MCP Registry (https://registry.modelcontextprotocol.io),
 # where agents and their clients look for servers. The registry holds only server.json, at the root
 # of the repository; the server itself is the command line image, ghcr.io/opengeos/rustgis-cli,
-# whose `io.modelcontextprotocol.server.name` label proves the listing is ours.
+# whose `io.modelcontextprotocol.server.name` label proves the listing is ours, and the
+# `rustgis-mcp` PyPI package (packaging/pypi/rustgis-mcp, run with uvx), whose README's
+# `mcp-name:` line does the same.
 #
 # - On a pull request that changes server.json or the image, checks server.json against the
 #   registry's rules and the label against its name. Nothing is published.
 # - Called by docker.yml once a release's image is tagged (pre-releases aren't listed): stamps the
-#   release's version on server.json and its image, adds the release's MCP bundles (one `mcpb`
-#   package per platform, from release.yml, with their SHA256SUMS checksums; it waits for them),
-#   then publishes. The registry keeps every version, and a version can't be changed once
-#   published, so it publishes only once the bundles are there.
+#   release's version on server.json, its image and its PyPI package, waits for python.yml to
+#   upload that package version to PyPI, adds the release's MCP bundles (one `mcpb` package per
+#   platform, from release.yml, with their SHA256SUMS checksums; it waits for them), then
+#   publishes. The registry keeps every version, and a version can't be changed once published,
+#   so it publishes only once the PyPI package and the bundles are there.
 # - Run by hand on main with a version whose image has the label, to publish that version again.
 #   It reads server.json from that release's tag, so the listing matches the image it starts.
 #
@@ -22,6 +25,8 @@ on:
     paths:
       - server.json
       - packaging/docker/cli.Dockerfile
+      - packaging/pypi/rustgis-mcp/README.md
+      - packaging/pypi/rustgis-mcp/pyproject.toml
       - .github/workflows/mcp-registry.yml
       - .github/scripts/install-mcp-publisher.sh
   workflow_call:
@@ -63,6 +68,20 @@ jobs:
           grep -qF "io.modelcontextprotocol.server.name=\"$name\"" packaging/docker/cli.Dockerfile \
             || { echo "::error::packaging/docker/cli.Dockerfile has no LABEL io.modelcontextprotocol.server.name=\"$name\""; exit 1; }
 
+      # The registry checks the PyPI package's README for this line, and that each pypi package is
+      # a project this repository builds.
+      - name: The PyPI package names the server
+        run: |
+          set -euo pipefail
+          name="$(jq -r .name server.json)"
+          readme=packaging/pypi/rustgis-mcp/README.md
+          grep -qF "<!-- mcp-name: $name -->" "$readme" \
+            || { echo "::error::$readme has no <!-- mcp-name: $name --> line"; exit 1; }
+          for id in $(jq -r '.packages[] | select(.registryType == "pypi") | .identifier' server.json); do
+            grep -qxF "name = \"$id\"" packaging/pypi/rustgis-mcp/pyproject.toml \
+              || { echo "::error::server.json lists the PyPI package $id, which packaging/pypi/rustgis-mcp doesn't build"; exit 1; }
+          done
+
       - name: Validate
         run: mcp-publisher validate server.json
 
@@ -72,7 +91,7 @@ jobs:
       github.repository == 'opengeos/RustGIS' && github.event_name != 'pull_request'
       && (github.event_name == 'release' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
-    # Up to three hours of it waiting for the Release workflow's MCP bundles.
+    # Up to three hours of it waiting for the PyPI package and the Release workflow's MCP bundles.
     timeout-minutes: 200
     permissions:
       contents: read
@@ -102,9 +121,29 @@ jobs:
         run: |
           set -euo pipefail
           jq --arg v "$VERSION" --arg image "ghcr.io/opengeos/rustgis-cli:$VERSION" \
-            '.version = $v | .packages |= map(if .registryType == "oci" then .identifier = $image else . end)' \
+            '.version = $v | .packages |= map(if .registryType == "oci" then .identifier = $image
+              elif .registryType == "pypi" then .version = $v else . end)' \
             server.json > "$RUNNER_TEMP/server.json"
           jq . "$RUNNER_TEMP/server.json"
+          # One three-hour wait for the PyPI package and the bundles together.
+          echo "WAIT_UNTIL=$(( $(date +%s) + 3 * 3600 ))" >> "$GITHUB_ENV"
+
+      # The registry refuses a pypi package whose version isn't on PyPI. python.yml uploads
+      # `rustgis-mcp` after the release's `rustgis` wheels, perhaps after the image is ready.
+      - name: Wait for the PyPI package
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          for id in $(jq -r '.packages[] | select(.registryType == "pypi") | .identifier' "$RUNNER_TEMP/server.json"); do
+            until curl -fsS -o /dev/null "https://pypi.org/pypi/$id/$VERSION/json"; do
+              if [ "$(date +%s)" -ge "$WAIT_UNTIL" ]; then
+                echo "::error::$id $VERSION isn't on PyPI after 3 hours. Once the Python package workflow has uploaded it, run this workflow by hand with -f version=$VERSION."
+                exit 1
+              fi
+              sleep 60
+            done
+          done
 
       # The release's MCP bundles (packaging/mcpb), one package per platform, with the checksums
       # from its SHA256SUMS. The Release workflow attaches them, perhaps after the image is ready:
@@ -117,7 +156,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="v$VERSION"
-          deadline=$(( $(date +%s) + 3 * 3600 ))
+          deadline="$WAIT_UNTIL"
           sums="$RUNNER_TEMP/SHA256SUMS"
           while :; do
             if gh release download "$tag" -R "$GITHUB_REPOSITORY" -p SHA256SUMS -O "$sums" --clobber 2> /dev/null; then
