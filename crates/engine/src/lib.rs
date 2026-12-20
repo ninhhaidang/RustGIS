@@ -1555,9 +1555,10 @@ pub struct Session {
     pub(crate) url_waits: cmd::plugins::fetch::UrlWaits,
     /// The number of the last download request ([`Session::request_url`]).
     next_request: u64,
-    /// Request numbers created or joined by [`Session::request_url`] since the last
-    /// [`Session::take_last_url_requests`] call (for recording ownership tracking, #5114).
-    last_url_requests: Vec<u64>,
+    /// Request numbers created or joined by [`Session::request_url`] while
+    /// [`Session::track_url_requests`] is active (`None` outside tracked calls so other
+    /// adapters never retain request history, #5114).
+    last_url_requests: Option<Vec<u64>>,
     /// The download requests of the plugin call running now (none outside one): each one's
     /// number, and what was asked.
     pub(crate) call_requests: Option<Vec<(u64, serde_json::Value)>>,
@@ -2165,7 +2166,7 @@ impl Session {
             plugin_retries: Vec::new(),
             url_waits: cmd::plugins::fetch::UrlWaits::default(),
             next_request: 0,
-            last_url_requests: Vec::new(),
+            last_url_requests: None,
             call_requests: None,
             call_summaries: Vec::new(),
             rerun_landed: Vec::new(),

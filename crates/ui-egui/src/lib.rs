@@ -5649,9 +5649,8 @@ impl RustGisApp {
             diskwatch::reading(self, id, &params);
         }
         self.session.new_map_basemap = Some(self.theme_basemap());
-        let _ = self.session.take_last_url_requests();
-        let before_url_keys: Option<std::collections::HashSet<u64>> =
-            self.ws.recording.is_some().then(|| self.session.queued_url_keys().into_iter().collect());
+        let before_url_keys: Option<(Option<Vec<u64>>, std::collections::HashSet<u64>)> =
+            self.ws.recording.is_some().then(|| (self.session.track_url_requests(), self.session.queued_url_keys().into_iter().collect()));
         let mut r = match dispatch {
             AppDispatch::Prepared(prepared) => self.session.run_prepared(*prepared),
             AppDispatch::InPlace(id) => self.session.add_in_place_for(id, &params),
@@ -5762,7 +5761,10 @@ impl RustGisApp {
         let queued_window = id == "layer.addUrl"
             && r.as_ref().is_ok_and(|answer| answer["pending"] == true)
             && params.get("bbox").is_some_and(|v| !v.is_null() && v.as_bool() != Some(false));
-        let touched_requests = self.session.take_last_url_requests();
+        let (before_url_keys, touched_requests) = match before_url_keys {
+            Some((prev, before)) => (Some(before), self.session.take_last_url_requests(prev)),
+            None => (None, Vec::new()),
+        };
         if let (Some(before), Some(rec_gen)) = (before_url_keys, self.current_recording_gen()) {
             for key in self.session.queued_url_keys() {
                 if !before.contains(&key) {
