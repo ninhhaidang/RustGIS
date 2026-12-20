@@ -90,6 +90,7 @@ pub(crate) fn run(inputs: &dyn Inputs, params: &Json) -> Result<ToolResult, Stri
         }
     }
     Ok(ToolResult {
+        findings: None,
         losses: Vec::new(),
         output: Output::Layer(out),
         messages: vec![format!("Merge: {n} features from {} layers", layers.len())],

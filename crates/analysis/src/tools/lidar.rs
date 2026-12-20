@@ -286,6 +286,7 @@ pub(super) fn grid(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
         });
     }
     Ok(ToolResult {
+        findings: None,
         output: Output::Layers(layers),
         losses,
         messages: vec![format!("LiDAR grid {} x {}. Elevations in source z units (unspecified).", g.width, g.height)],

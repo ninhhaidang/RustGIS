@@ -1427,6 +1427,8 @@ pub struct Session {
     undo_memory: undo_memory::Budget,
     /// Whole reads of layers read in place, kept for the tools that follow ([`cmd::kept_read`]).
     pub(crate) kept_read: cmd::kept_read::KeptRead,
+    /// What the latest Check Geometry of each layer found this session ([`attention::geometry`]).
+    pub geometry_checks: attention::geometry::GeometryChecks,
     /// History set aside for edits running in the background, and the project's state then
     /// ([`Session::remember_room`]).
     rooms: Vec<(undo_memory::AsideSlot, (u64, usize), usize, String)>,
@@ -2115,6 +2117,7 @@ impl Session {
             redo: Vec::new(),
             undo_memory: undo_memory::Budget::default(),
             kept_read: cmd::kept_read::KeptRead::default(),
+            geometry_checks: attention::geometry::GeometryChecks::default(),
             rooms: Vec::new(),
             merge: None,
             merged: None,
@@ -2756,6 +2759,8 @@ impl Session {
             }
             // Reads kept of layers since removed, replaced or loaded go before what is held is counted.
             self.kept_read.retain_layers(&self.project);
+            // Check results are of the project they were made in: another one opened lets them go.
+            self.geometry_checks.follow(self.opened);
             // What the session holds now, for the limits that plan for what is left (#2431).
             self.undo_memory.publish(&self.project, &self.undo, &self.redo, self.state);
             // Then the reads kept that would lower what the next job plans for, against what is held now.

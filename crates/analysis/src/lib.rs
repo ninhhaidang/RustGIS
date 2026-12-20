@@ -20,6 +20,7 @@ pub mod control;
 pub mod convert;
 pub mod density;
 pub mod dggs;
+pub mod findings;
 pub mod geodesic;
 pub mod georef;
 mod join;
@@ -198,6 +199,9 @@ pub struct ToolResult {
     /// Losses identified by the producer. Consumers that display plain text read both
     /// `messages` and the text of these losses.
     pub losses: Vec<rustgis_data::loss::LossMessage>,
+    /// What a check found, feature by feature, for the session to keep beside the layer it
+    /// checked (Check Geometry's). `None` for every other tool.
+    pub findings: Option<Box<findings::GeometryFindings>>,
 }
 
 /// Access to the map's layers by name.
@@ -229,6 +233,12 @@ pub trait Inputs {
     /// The rows of a layer a tool reads: its selection, and the features its definition query
     /// keeps. Empty means every row.
     fn selection(&self, layer: &str) -> &[usize];
+    /// The rows of a layer a tool told to read every feature whatever is selected reads (Check
+    /// Geometry's `selectedOnly: false`): those its definition query keeps. Empty means every row,
+    /// as where there is no definition query.
+    fn query_rows(&self, _layer: &str) -> &[usize] {
+        &[]
+    }
     /// A layer read a piece at a time rather than whole, for a tool that keeps none of its
     /// features once it is done with them (Clip's input): each piece in turn, every row of it, in
     /// the layer's order and the system the run works in, to `visit`; [`Inputs::dataset`] then

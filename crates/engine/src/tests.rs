@@ -15806,6 +15806,7 @@ fn plugin_tools_run_off_the_session() {
     let update = |s: &Session| {
         let dataset = s.map().layer_by_name("Cities").unwrap().dataset.clone();
         Ok(rustgis_analysis::ToolResult {
+            findings: None,
             losses: Vec::new(),
             output: rustgis_analysis::Output::Update { layer: "Cities".into(), dataset },
             messages: vec![],

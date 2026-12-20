@@ -238,7 +238,7 @@ fn run_with_room(
     let mut messages = notices(&tally, &field, rule, &units);
     messages.extend(notes);
     let losses = losses(&tally);
-    Ok(ToolResult { output: Output::Layer(out), messages, losses })
+    Ok(ToolResult { findings: None, output: Output::Layer(out), messages, losses })
 }
 
 /// The notice for features that couldn't be repaired and are written without geometry, of the

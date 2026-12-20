@@ -84,7 +84,7 @@ impl Code {
     ];
 
     /// The stable machine code (data: never translated).
-    pub(crate) fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Code::NullGeometry => "null_geometry",
             Code::NonFiniteCoordinate => "non_finite_coordinate",

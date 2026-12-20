@@ -575,6 +575,11 @@ pub fn thousands(v: f64) -> String {
     commas(&format!("{:.0}", v.clamp(0.0, 1e15)))
 }
 
+/// A count with its thousands apart with commas (`22,447`).
+pub fn count(n: usize) -> String {
+    commas(&n.to_string())
+}
+
 /// `digits`, a whole number written out, with its thousands apart with commas (`6300000` to
 /// `6,300,000`).
 pub fn commas(digits: &str) -> String {

@@ -105,6 +105,7 @@ pub(super) fn run_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Resu
     }
     let name = out.name.clone();
     Ok(ToolResult {
+        findings: None,
         losses: Vec::new(),
         output: Output::Layers(vec![OutputLayer::Raster { file_name: format!("{name}.tif"), name, bytes }]),
         messages,

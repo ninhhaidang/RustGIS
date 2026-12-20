@@ -4,12 +4,15 @@ use std::collections::HashMap;
 
 use egui::{RichText, Ui};
 use rustgis_engine::Session;
+use rustgis_engine::analysis::findings::Scope;
+use rustgis_engine::attention::geometry::{FeatureAction, GeometryAction, GeometryAttention, Now, Status};
 use rustgis_engine::attention::{self, SourceAction};
 use rustgis_engine::data::cmd_error::{Failed, Outcome};
 use rustgis_engine::data::diagnostics::{Filter, NetworkKind, Record, Severity};
 use rustgis_engine::data::error::ErrorCode;
 use rustgis_engine::data::loss::LossKind;
 use rustgis_engine::data::subject::Subject;
+use rustgis_engine::map::graphics::count as thousands;
 use rustgis_engine::render::rustgis_tiles::cache::LARGE_FILE_HINT;
 use serde_json::{Value, json};
 
@@ -33,7 +36,28 @@ enum SourceState {
 pub(crate) struct Resolved {
     project: u64,
     by_layer: HashMap<u64, SourceState>,
+    /// The geometry rows whose features are listed, by their layer's live identity.
+    pub(crate) geometry_open: std::collections::HashSet<u64>,
+    /// The page of flagged features each geometry row shows, by its layer's live identity.
+    geometry_offset: HashMap<u64, usize>,
+    /// The page last listed, kept while its row and layer are as they were: listing remakes each
+    /// feature's detail by checking its geometry again, too much to do every frame.
+    geometry_pages: HashMap<u64, ListedPage>,
 }
+
+/// A page of a geometry row's features, as listed for a check of a layer's geometry.
+struct ListedPage {
+    generation: u64,
+    offset: usize,
+    replacement: u64,
+    /// The layer's rows as listed: any change to a row, its id or its geometry gives them another
+    /// identity (saving to a database gives new features their ids without touching geometry).
+    rows: std::sync::Weak<rustgis_engine::data::Table>,
+    page: attention::geometry::FeaturePage,
+}
+
+/// The flagged features a geometry row lists at a time.
+const GEOMETRY_PAGE: usize = 20;
 
 impl Resolved {
     /// Called by the status bar even with the pane closed. The count comes from current state,
@@ -43,6 +67,9 @@ impl Resolved {
         if self.project != session.opened {
             self.project = session.opened;
             self.by_layer.clear();
+            self.geometry_open.clear();
+            self.geometry_offset.clear();
+            self.geometry_pages.clear();
         }
         let mut open = 0;
         for layer in session.project.maps.iter().flat_map(|map| &map.layers) {
@@ -68,7 +95,8 @@ impl Resolved {
                 };
             }
         }
-        open
+        // Geometry rows count whether open or needing a recheck (decision 18).
+        open + attention::geometry::rows(&session.project, &session.geometry_checks, session.opened).count()
     }
 }
 
@@ -86,7 +114,7 @@ pub(crate) fn badge_label(count: usize) -> String {
 }
 
 pub(crate) fn show(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
-    let count = attention::sources(&app.session.project).count();
+    let count = attention::count(&app.session);
     // First opened with nothing to attend to, the pane shows what it has: History.
     let tab = app.ui.messages_tab.get_or_insert(if count > 0 { Tab::NeedsAttention } else { Tab::History });
     egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 4)).show(ui, |ui| {
@@ -108,6 +136,7 @@ fn needs_attention(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, count: usize) 
 
     let project = &app.session.project;
     let mut selected = None;
+    let mut geometry_clicked = None;
     let mut open_url = None;
     egui::ScrollArea::vertical().id_salt("attention_rows").auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
@@ -167,11 +196,23 @@ fn needs_attention(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, count: usize) 
                 });
                 ui.separator();
             }
+            for row in attention::geometry::rows(project, &app.session.geometry_checks, app.session.opened) {
+                ui.push_id(("geometry", row.map.instance_id(), row.layer.instance_id()), |ui| {
+                    if let Some(clicked) = geometry_row(ui, t, project, &row, &mut app.ui.resolved_attention, &mut open_url) {
+                        geometry_clicked = Some((row.map.instance_id(), row.map.name.clone(), row.layer.instance_id(), clicked));
+                    }
+                });
+                ui.separator();
+            }
+            let checks = &app.session.geometry_checks;
             let resolved: Vec<_> = project
                 .maps
                 .iter()
                 .flat_map(|map| &map.layers)
                 .filter_map(|layer| {
+                    if checks.fixed(layer, app.session.opened) {
+                        return Some((&layer.name, tl!("Check Geometry found no invalid geometry this time.")));
+                    }
                     let cause = match app.ui.resolved_attention.by_layer.get(&layer.instance_id())? {
                         SourceState::LocationUpdated => tl!("Fixed by updating the source location."),
                         SourceState::ReadableAgain => tl!("A later read succeeded."),
@@ -194,19 +235,15 @@ fn needs_attention(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, count: usize) 
     if open_url.is_some() {
         app.ui.open_url = open_url;
     }
+    if let Some((map, name, layer, clicked)) = geometry_clicked {
+        if activate_map(app, map, &name) {
+            run_geometry_action(app, ui.ctx(), layer, clicked);
+        }
+        return;
+    }
     if let Some((map, name, action)) = selected {
-        if app.session.map().instance_id() != map {
-            // `map.activate` takes the first map of a name, and a project file can hold two: say so
-            // rather than bring the other one into view.
-            let first = app.session.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(&name)).map(|m| m.instance_id());
-            if first != Some(map) {
-                let text = crate::i18n::fmt("Two maps are named {map}. Rename one of them, then try again.", &[("map", &name)]);
-                app.session.notify(text, true);
-                return;
-            }
-            if app.run("map.activate", json!({"name": name})).is_err() {
-                return;
-            }
+        if !activate_map(app, map, &name) {
+            return;
         }
         let mut params = action.params();
         match action {
@@ -221,6 +258,304 @@ fn needs_attention(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, count: usize) 
             }
         }
     }
+}
+
+/// Brings the map with live identity `map` (named `name`) into view for a row's action. False when
+/// it can't: `map.activate` takes the first map of a name, and a project file can hold two, so that
+/// is said rather than the other one brought into view.
+fn activate_map(app: &mut RustGisApp, map: u64, name: &str) -> bool {
+    if app.session.map().instance_id() == map {
+        return true;
+    }
+    let first = app.session.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(name)).map(|m| m.instance_id());
+    if first != Some(map) {
+        let text = crate::i18n::fmt("Two maps are named {map}. Rename one of them, then try again.", &[("map", name)]);
+        app.session.notify(text, true);
+        return false;
+    }
+    app.run("map.activate", json!({"name": name})).is_ok()
+}
+
+/// What was clicked on a geometry row: one of the row's actions or one of a listed feature's.
+#[derive(Clone, Debug, PartialEq)]
+enum GeometryClick {
+    Row(GeometryAction),
+    Feature(FeatureAction),
+}
+
+/// A geometry row of Needs attention: the layer, how many of its features Check Geometry
+/// flagged and of what kinds, whether it needs rechecking, its actions, and its features a page
+/// at a time. What was clicked, if anything.
+fn geometry_row(
+    ui: &mut Ui,
+    t: &Tokens,
+    project: &rustgis_engine::Project,
+    row: &GeometryAttention,
+    state: &mut Resolved,
+    open_url: &mut Option<String>,
+) -> Option<GeometryClick> {
+    use crate::i18n::fmt;
+    let mut clicked = None;
+    let name = &row.layer.name;
+    let heading = if project.maps.len() > 1 {
+        fmt("Invalid geometry in {layer} in {map}.", &[("layer", name), ("map", &row.map.name)])
+    } else {
+        fmt("Invalid geometry in {layer}.", &[("layer", name)])
+    };
+    // The chip keeps to one line beside the heading, which wraps in what is left.
+    let chip = (row.status == Status::NeedsRechecking).then(|| tl!("Needs rechecking"));
+    ui.horizontal_top(|ui| {
+        let chip_width = chip.map_or(0.0, |chip| {
+            let font = egui::TextStyle::Small.resolve(ui.style());
+            ui.painter().layout_no_wrap(chip.to_string(), font, t.text).size().x + 10.0 + ui.spacing().item_spacing.x
+        });
+        let width = (ui.available_width() - chip_width).max(80.0);
+        ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.add(egui::Label::new(RichText::new(heading).strong()).wrap());
+        });
+        if let Some(chip) = chip {
+            egui::Frame::NONE
+                .fill(t.amber.gamma_multiply(0.15))
+                .stroke(egui::Stroke::new(1.0, t.amber))
+                .corner_radius(3.0)
+                .inner_margin(egui::Margin::symmetric(4, 0))
+                .show(ui, |ui| ui.add(egui::Label::new(RichText::new(chip).small().strong()).extend()));
+        }
+    });
+    let count = thousands(row.count());
+    let cause = match row.partial() {
+        None if row.count() == 1 => tl!("1 feature has invalid geometry.").to_string(),
+        None => fmt("{count} features have invalid geometry.", &[("count", &count)]),
+        Some((checked, of)) => {
+            let (checked, of) = (thousands(checked), thousands(of));
+            let args = [("count", count.as_str()), ("checked", checked.as_str()), ("of", of.as_str())];
+            // The same words as the engine's cause (`GeometryAttention::cause`), for scripts.
+            let one = row.count() == 1;
+            match (row.scope(), one) {
+                (Scope::Selection, false) => fmt(
+                    "Checked only the {checked} selected of its {of} features: {count} have invalid geometry. The rest weren't checked.",
+                    &args,
+                ),
+                (Scope::Selection, true) => fmt(
+                    "Checked only the {checked} selected of its {of} features: 1 has invalid geometry. The rest weren't checked.",
+                    &args,
+                ),
+                (Scope::Query, false) => fmt(
+                    "Checked only the {checked} of its {of} features its definition query keeps: {count} have invalid geometry. The rest weren't checked.",
+                    &args,
+                ),
+                (Scope::Query, true) => fmt(
+                    "Checked only the {checked} of its {of} features its definition query keeps: 1 has invalid geometry. The rest weren't checked.",
+                    &args,
+                ),
+                (Scope::Several, false) => {
+                    fmt("Checked only {checked} of its {of} features: {count} have invalid geometry. The rest weren't checked.", &args)
+                }
+                (Scope::Several, true) => {
+                    fmt("Checked only {checked} of its {of} features: 1 has invalid geometry. The rest weren't checked.", &args)
+                }
+            }
+        }
+    };
+    ui.label(cause);
+    let problems: Vec<String> = row
+        .problems()
+        .into_iter()
+        .map(|(_, words, n)| fmt("{problem}: {count}", &[("problem", crate::i18n::t(words)), ("count", &thousands(n))]))
+        .collect();
+    ui.label(RichText::new(problems.join(" · ")).color(t.text_dim));
+    if row.status == Status::NeedsRechecking {
+        ui.label(fmt("{layer} changed after the check. Run Check Geometry again to update this.", &[("layer", name)]));
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(crate::i18n::t(row.kind().spec().action)).color(t.text_dim));
+        ui.scope(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            let guide = row.kind().doc_url();
+            if ui.link(tl!("Learn more")).on_hover_text(&guide).clicked() {
+                *open_url = Some(guide);
+            }
+        });
+    });
+    ui.horizontal_wrapped(|ui| {
+        for action in row.actions() {
+            let label = match action {
+                GeometryAction::Select { .. } => tl!("Select flagged"),
+                GeometryAction::Repair { .. } => tl!("Repair Geometry…"),
+                GeometryAction::CheckAgain { .. } => tl!("Check again"),
+            };
+            if ui.button(label).clicked() {
+                clicked = Some(GeometryClick::Row(action));
+            }
+        }
+    });
+    let instance = row.layer.instance_id();
+    let header = fmt("Show features ({count})", &[("count", &count)]);
+    let open = state.geometry_open.contains(&instance);
+    let shown = egui::CollapsingHeader::new(header).id_salt("features").open(Some(open)).show(ui, |ui| {
+        let offset = state.geometry_offset.get(&instance).copied().unwrap_or(0).min(row.count().saturating_sub(1));
+        let (replacement, rows) = (row.layer.replacement_revision(), row.layer.dataset.features.allocation_key());
+        let fresh = state.geometry_pages.get(&instance).is_some_and(|listed| {
+            listed.generation == row.generation()
+                && listed.offset == offset
+                && listed.replacement == replacement
+                && listed.rows.ptr_eq(&rows)
+        });
+        if !fresh {
+            let page = row.features(offset, GEOMETRY_PAGE);
+            state.geometry_pages.insert(instance, ListedPage { generation: row.generation(), offset, replacement, rows, page });
+        }
+        let Some(listed) = state.geometry_pages.get(&instance) else { return };
+        let page = &listed.page;
+        // A problem's name is said by its row only when the features have more than one kind.
+        let kinds = row.problems().len();
+        // The buttons go on the feature's row while they leave its text room for a few words.
+        let buttons_width: f32 = [tl!("Zoom to"), tl!("Select")]
+            .iter()
+            .map(|label| {
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                ui.painter().layout_no_wrap(label.to_string(), font, t.text).size().x
+                    + 2.0 * ui.spacing().button_padding.x
+                    + ui.spacing().item_spacing.x
+            })
+            .sum();
+        let narrow = ui.available_width() - buttons_width < 140.0;
+        for (i, feature) in page.features.iter().enumerate() {
+            // By its place in the list: feature ids needn't be unique.
+            ui.push_id(page.offset + i, |ui| {
+                let text = feature_text(ui, t, feature, kinds > 1);
+                let mut buttons = |ui: &mut Ui| {
+                    for action in row.feature_actions(feature) {
+                        let label = match action {
+                            FeatureAction::ZoomTo { .. } => tl!("Zoom to"),
+                            FeatureAction::Select { .. } => tl!("Select"),
+                        };
+                        if ui.add(egui::Button::new(label).small()).clicked() {
+                            clicked = Some(GeometryClick::Feature(action));
+                        }
+                    }
+                };
+                if narrow {
+                    ui.add(egui::Label::new(text).wrap());
+                    ui.horizontal(|ui| buttons(ui));
+                } else {
+                    // One row: the feature and what is wrong on the left, wrapping in the room the
+                    // buttons on the right leave it.
+                    ui.horizontal_top(|ui| {
+                        let width = (ui.available_width() - buttons_width - 1.0).max(0.0);
+                        ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                            ui.set_min_width(width);
+                            ui.add(egui::Label::new(text).wrap());
+                        });
+                        buttons(ui);
+                    });
+                }
+            });
+        }
+        let shown = page.features.len();
+        if row.count() > shown {
+            ui.horizontal_wrapped(|ui| {
+                let (from, to) = (thousands(offset + 1), thousands(offset + shown));
+                ui.label(fmt("{from}–{to} of {count}", &[("from", &from), ("to", &to), ("count", &count)]));
+                if ui.add_enabled(offset > 0, egui::Button::new(tl!("Previous page")).small()).clicked() {
+                    state.geometry_offset.insert(instance, offset.saturating_sub(GEOMETRY_PAGE));
+                }
+                if ui.add_enabled(offset + shown < row.count(), egui::Button::new(tl!("Next page")).small()).clicked() {
+                    state.geometry_offset.insert(instance, offset + GEOMETRY_PAGE);
+                }
+            });
+        }
+    });
+    if shown.header_response.clicked() {
+        if open {
+            state.geometry_open.remove(&instance);
+        } else {
+            state.geometry_open.insert(instance);
+        }
+    }
+    clicked
+}
+
+/// A listed feature's line: "Feature 11 · exterior ring of part 1 crosses itself", what is wrong
+/// with it as the check found it, and, after an edit, that it wasn't compared since. Without that
+/// description, the names of its problems: for a feature too large to describe here or not
+/// compared, and for one not at its row as checked when `kinds` (the row's
+/// features have more than one kind, so the row's summary doesn't say which this one has).
+fn feature_text(ui: &Ui, t: &Tokens, feature: &rustgis_engine::attention::geometry::FeatureRow, kinds: bool) -> egui::text::LayoutJob {
+    use crate::i18n::fmt;
+    let mut job = egui::text::LayoutJob::default();
+    let mut add = |text: RichText| text.append_to(&mut job, ui.style(), egui::FontSelection::Default, egui::Align::Min);
+    add(RichText::new(fmt("Feature {id}", &[("id", &feature.flagged.id.to_string())])).strong());
+    let words: Vec<&str> = feature.flagged.problems.words().map(crate::i18n::t).collect();
+    match &feature.detail {
+        Some(detail) => add(RichText::new(format!(" · {}", crate::i18n::shaped(detail)))),
+        // As checked but not described (too large to check again here, or past the page's
+        // budget): its problems' names.
+        None if kinds || feature.now != Now::NotFound => add(RichText::new(format!(" · {}", words.join("; ")))),
+        None => {}
+    }
+    let now = match feature.now {
+        Now::AsChecked => None,
+        Now::NotCompared => Some(tl!("not compared since the edit")),
+        Now::NotFound => Some(tl!("isn't at its row as checked: moved, deleted, or its id changed")),
+    };
+    if let Some(now) = now {
+        add(RichText::new(format!(" · {now}")).italics().color(t.text_dim));
+    }
+    job
+}
+
+/// Adds a layer "Parcels" of `n` polygons whose rings cross themselves and one valid square, and
+/// runs Check Geometry on it, for tests of geometry rows. Its live identity.
+#[cfg(test)]
+pub(crate) fn flag_invalid_parcels(app: &mut RustGisApp, n: usize) -> u64 {
+    use rustgis_engine::data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
+    use rustgis_engine::geom::Coord;
+    let ring = |points: &[(f64, f64)]| Geometry::Polygon(vec![vec![points.iter().map(|&(x, y)| Coord::new(x, y)).collect()]]);
+    let mut ds = Dataset::new("Parcels", GeometryType::Polygon, vec![Field::new("n", FieldType::Integer)]);
+    for i in 0..n {
+        let (x, y) = (-90.0 + (i % 10) as f64 * 0.01, 35.0 + (i / 10) as f64 * 0.01);
+        let bowtie = ring(&[(x, y), (x + 0.005, y + 0.005), (x + 0.005, y), (x, y + 0.005), (x, y)]);
+        ds.push(Some(bowtie), vec![V::Int(i as i64)]);
+    }
+    ds.push(Some(ring(&[(-90.2, 35.0), (-90.19, 35.0), (-90.19, 35.01), (-90.2, 35.01), (-90.2, 35.0)])), vec![V::Int(-1)]);
+    let id = rustgis_engine::cmd::layer::add_dataset(&mut app.session, ds);
+    let _ = app.run("gp.run", json!({"tool": "checkGeometry", "params": {"input": "Parcels"}}));
+    app.session.map().layer(id).map_or(0, |layer| layer.instance_id())
+}
+
+/// Runs what was clicked on a geometry row, while its layer is still the one the row was of, in
+/// the map now in view: a click lands a frame after the row was drawn.
+fn run_geometry_action(app: &mut RustGisApp, ctx: &egui::Context, layer: u64, clicked: GeometryClick) {
+    let Some(id) = app.session.map().layers.iter().find(|l| l.instance_id() == layer).map(|l| l.id) else { return };
+    match clicked {
+        GeometryClick::Row(action) => match &action {
+            GeometryAction::Select { layer } if *layer == id => {
+                crate::panes::reveal_in_filter(app, id);
+                let _ = app.run(action.command(), action.params());
+            }
+            // Its form, to choose the rule and the output before it runs.
+            GeometryAction::Repair { name } => {
+                let _ = app.run("ui.gp.open", json!({"tool": "repairGeometry", "values": {"input": name}}));
+            }
+            GeometryAction::CheckAgain { name } => {
+                // The whole layer, as the row's action says ([`GeometryAction::params`]).
+                crate::panes::run_tool_now(app, "checkGeometry", json!({"input": name, "selectedOnly": false}), ctx);
+            }
+            GeometryAction::Select { .. } => {}
+        },
+        GeometryClick::Feature(action) => {
+            let (FeatureAction::ZoomTo { layer, .. } | FeatureAction::Select { layer, .. }) = action;
+            if layer != id {
+                return;
+            }
+            if matches!(action, FeatureAction::Select { .. }) {
+                crate::panes::reveal_in_filter(app, id);
+            }
+            let _ = app.run(action.command(), action.params());
+        }
+    }
+    app.map.invalidate();
 }
 
 /// The one command that fixes a failed command in one click, as its error code says to, bound to

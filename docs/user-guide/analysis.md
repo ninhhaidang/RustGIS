@@ -1688,7 +1688,10 @@ gp.run={"tool":"unsplitLine","params":{"input":"Rivers"}}
 
 **Check Geometry** (`checkGeometry`) finds the features whose geometry breaks the OGC Simple
 Features rules and writes them to a new layer, `<input>_check` unless you name it. Only the
-selected features are checked when some are selected. Each output row is its input feature as
+selected features are checked when some are selected, unless **Selected Features Only**
+(`selectedOnly`) is off: then every feature the layer's definition query keeps is checked,
+whatever is selected. Turning it off doesn't widen the check past the processing extent, when
+one is set. Each output row is its input feature as
 stored, with the same feature id, fields, attributes and CRS, plus two text fields: `problem`,
 the codes of what is wrong separated by `, `, and `detail`, a short description of each problem
 separated by `; ` that names the part and ring (counted from 1; ring 1 is the exterior ring),

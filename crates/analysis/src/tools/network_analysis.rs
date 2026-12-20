@@ -507,7 +507,7 @@ pub(super) fn service_area_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>
         facilities.len()
     )];
     messages.append(&mut net.notes);
-    Ok(ToolResult { losses: std::mem::take(&mut net.losses), output: Output::Layer(out), messages })
+    Ok(ToolResult { findings: None, losses: std::mem::take(&mut net.losses), output: Output::Layer(out), messages })
 }
 
 /// OD Cost Matrix: the cost and length of the cheapest way from each origin to each destination,
@@ -853,7 +853,7 @@ pub(super) fn od_cost_matrix_on(inp: &dyn Inputs, p: &Json, threads: Option<usiz
         });
     }
     messages.append(&mut net.notes);
-    Ok(ToolResult { losses: std::mem::take(&mut net.losses), output: Output::Table(out), messages })
+    Ok(ToolResult { findings: None, losses: std::mem::take(&mut net.losses), output: Output::Table(out), messages })
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 //! each with what is wrong ([`crate::validity`]), in stored coordinates.
 use super::*;
 use crate::validity::{self, Checked, Code, Limit, Problem};
+use rustgis_data::subject::Fingerprint;
 
 const TOOL: &str = "Check Geometry";
 /// The most problems one feature's `detail` describes; the rest are counted.
@@ -10,6 +11,8 @@ const MAX_DETAILS: usize = 20;
 /// Writes the checked features (the selected ones, or all) that have problems, as stored, with
 /// their attributes and two text fields: the problem codes and their description. A geometry
 /// with non-finite coordinates is written without geometry, so it can't spoil the layer's extent.
+/// The result's [`findings`](crate::ToolResult::findings) list the same features by id, with their
+/// geometry's fingerprint, for Needs attention: only theirs are hashed.
 pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     run_with_room(inp, p, web_has_room, |g| validity::check(g, validity::MAX_WORK))
 }
@@ -55,7 +58,14 @@ fn run_with_room(
     if ds.geometry_type == GeometryType::None {
         return Err(format!("{TOOL} needs a layer with geometry: '{}' is a table", ds.name));
     }
-    let mut rows = rows(inp, p, "input", ds);
+    // `selectedOnly` false: every feature the definition query keeps, whatever is selected. The
+    // value was read as true or false before the run ([`crate::resolve_params`]).
+    let ignored_selection = p.get("selectedOnly").and_then(Json::as_bool) == Some(false);
+    let mut rows: Vec<usize> = if ignored_selection {
+        selected_rows(inp.query_rows(s(p, "input")), ds.features.len()).collect()
+    } else {
+        rows(inp, p, "input", ds)
+    };
     rows.sort_unstable();
     rows.dedup();
     let width = ds.fields.len();
@@ -80,6 +90,7 @@ fn run_with_room(
     // memory allocated fallibly as the copies below are.
     let mut tally = Tally { checked: rows.len(), ..Tally::default() };
     let mut found: Vec<Found> = Vec::new();
+    let mut flagged: Vec<crate::findings::Flagged> = Vec::new();
     crate::control::begin(rows.len());
     for (i, row) in rows.iter().enumerate() {
         crate::control::check()?;
@@ -108,6 +119,14 @@ fn run_with_room(
         let problem = joined(&names, ", ").map_err(no_memory)?;
         let detail = details(&checked.problems).map_err(no_memory)?;
         found.try_reserve(1).map_err(no_memory)?;
+        flagged.try_reserve(1).map_err(no_memory)?;
+        let fingerprint = Fingerprint::of_geometry(f.geometry());
+        flagged.push(crate::findings::Flagged {
+            fingerprint,
+            id: f.id(),
+            row: u32::try_from(*row).unwrap_or(u32::MAX),
+            problems: crate::findings::Problems::of(&codes),
+        });
         found.push(Found { row: *row, problem, detail, non_finite: codes.contains(&Code::NonFiniteCoordinate) });
     }
 
@@ -156,7 +175,28 @@ fn run_with_room(
 
     let (mut messages, losses) = notices(&tally, &problem_field);
     messages.extend(notes);
-    Ok(ToolResult { losses, output: Output::Layer(out), messages })
+    flagged.shrink_to_fit();
+    // Which rows a partial check read, so a later look keeps what it didn't cover of an earlier
+    // result: 8 bytes each, for as long as the result is kept. Rows, not ids: ids needn't be
+    // unique. `rows` is sorted and has no repeats.
+    let covered = if rows.len() < ds.features.len() {
+        let mut read = Vec::new();
+        read.try_reserve_exact(rows.len()).map_err(|e| format!("{TOOL}: not enough memory to note which features were checked: {e}"))?;
+        read.extend(rows.iter().filter(|row| **row < ds.features.len()).map(|row| u64::try_from(*row).unwrap_or(u64::MAX)));
+        Some(read)
+    } else {
+        None
+    };
+    let findings = crate::findings::GeometryFindings {
+        input: s(p, "input").to_string(),
+        checked: tally.checked,
+        of: ds.features.len(),
+        flagged,
+        covered,
+        ignored_selection,
+        layer: None,
+    };
+    Ok(ToolResult { findings: Some(Box::new(findings)), losses, output: Output::Layer(out), messages })
 }
 
 /// The memory an output row copying `attrs` (`width` of them, of `out_width` values in the
@@ -265,7 +305,7 @@ fn summary(found: usize, checked: usize, counts: &[usize]) -> String {
 
 /// The descriptions of a feature's problems, joined with "; ": the first [`MAX_DETAILS`], then how
 /// many more there are.
-fn details(problems: &[validity::Problem]) -> Result<String, TryReserveError> {
+pub(crate) fn details(problems: &[validity::Problem]) -> Result<String, TryReserveError> {
     let mut parts: Vec<String> = problems.iter().take(MAX_DETAILS).map(validity::Problem::describe).collect();
     let more = problems.len().saturating_sub(MAX_DETAILS);
     if more > 0 {
@@ -307,6 +347,50 @@ mod tests {
         fn selection(&self, _: &str) -> &[usize] {
             &[]
         }
+    }
+
+    /// One layer with rows selected, and a definition query keeping some of them.
+    struct Selected {
+        ds: Dataset,
+        selection: Vec<usize>,
+        kept: Vec<usize>,
+    }
+    impl Inputs for Selected {
+        fn dataset(&self, _: &str) -> Option<&Dataset> {
+            Some(&self.ds)
+        }
+        fn selection(&self, _: &str) -> &[usize] {
+            &self.selection
+        }
+        fn query_rows(&self, _: &str) -> &[usize] {
+            &self.kept
+        }
+    }
+
+    /// The tool reads `selectedOnly` itself: off, it checks every row the definition query keeps,
+    /// whatever is selected, from any caller; a value that isn't true or false is refused.
+    #[test]
+    fn selected_only_false_reads_past_the_selection() {
+        let bowtie =
+            || Geometry::Polygon(vec![vec![[(0., 0.), (2., 2.), (2., 0.), (0., 2.), (0., 0.)].map(|(x, y)| Coord::new(x, y)).to_vec()]]);
+        let mut ds = Dataset::new("input", GeometryType::Polygon, vec![]);
+        for _ in 0..3 {
+            ds.push_next(Some(bowtie()), vec![]);
+        }
+        let run = |inp: &Selected, p: serde_json::Value| crate::run("checkGeometry", inp, &p);
+        let selected = Selected { ds, selection: vec![1], kept: Vec::new() };
+        let findings =
+            |r: Result<ToolResult, String>| r.map(|r| r.findings.map(|f| (f.checked, f.of, f.flagged.len(), f.ignored_selection)));
+        assert_eq!(findings(run(&selected, serde_json::json!({"input": "input"}))), Ok(Some((1, 3, 1, false))));
+        for off in [serde_json::json!(false), serde_json::json!("false")] {
+            assert_eq!(findings(run(&selected, serde_json::json!({"input": "input", "selectedOnly": off}))), Ok(Some((3, 3, 3, true))));
+        }
+        // With a definition query keeping two of the rows: those two.
+        let queried = Selected { kept: vec![0, 2], ..selected };
+        let r = run(&queried, serde_json::json!({"input": "input", "selectedOnly": false}));
+        assert_eq!(r.as_ref().map(|r| r.findings.as_ref().and_then(|f| f.covered.clone())), Ok(Some(vec![0, 2])));
+        let refused = run(&queried, serde_json::json!({"input": "input", "selectedOnly": "no"})).map(|_| ()).unwrap_err();
+        assert!(refused.contains("'Selected Features Only' must be true or false"), "{refused}");
     }
 
     fn too_complex(work_limit: usize, relate_failed: usize, both: usize) -> Tally {

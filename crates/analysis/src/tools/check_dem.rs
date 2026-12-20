@@ -443,7 +443,7 @@ pub(super) fn run_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Resu
         let text = format!("{placeless} finding(s) whose cell couldn't be placed in longitude and latitude were left out of the layer");
         losses.push(LossMessage { code: LossCode::DroppedFeature, text });
     }
-    Ok(ToolResult { output: Output::Layer(out), messages, losses })
+    Ok(ToolResult { findings: None, output: Output::Layer(out), messages, losses })
 }
 
 #[cfg(test)]

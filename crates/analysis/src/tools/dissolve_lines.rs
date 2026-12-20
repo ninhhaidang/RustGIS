@@ -234,7 +234,7 @@ pub(super) fn run_with_budget(inp: &dyn Inputs, p: &Json, ds: &Dataset, budget: 
     let (said, rounded) = rounded_notice(&rounded, out.fields.get(first_added..).unwrap_or_default());
     messages.extend(said);
     losses.extend(rounded);
-    Ok(ToolResult { losses, output: Output::Layer(out), messages })
+    Ok(ToolResult { findings: None, losses, output: Output::Layer(out), messages })
 }
 
 /// Normalizes `-0.0` to `+0.0` so coordinate equality and bit-keys agree.

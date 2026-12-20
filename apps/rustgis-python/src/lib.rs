@@ -152,6 +152,14 @@ fn failure(py: Python<'_>, error: impl Into<CmdError>) -> PyErr {
             let subject = PyDict::new(py);
             subject.set_item("kind", "layer").and_then(|()| subject.set_item("id", id)).map(|()| subject)
         }
+        Subject::Feature { layer, fingerprint } => {
+            let subject = PyDict::new(py);
+            subject
+                .set_item("kind", "feature")
+                .and_then(|()| subject.set_item("layer", layer))
+                .and_then(|()| subject.set_item("fingerprint", fingerprint.to_string()))
+                .map(|()| subject)
+        }
     });
     // `RustGISError` is a fresh `PyException` subclass with an instance `__dict__`, so `setattr`
     // can only fail under OOM or if user code replaced the class attributes with read-only

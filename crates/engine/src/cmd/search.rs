@@ -377,7 +377,7 @@ pub fn go_to(s: &mut Session, hit: &Hit) -> CmdResult {
 }
 
 /// A town-sized view around a point (about 1:150,000 on a screen).
-fn around(c: Coord) -> Extent {
+pub(crate) fn around(c: Coord) -> Extent {
     Extent::new(c.x - 0.05, c.y - 0.04, c.x + 0.05, c.y + 0.04)
 }
 

@@ -561,7 +561,7 @@ fn output(reply: &Value, tool: &str) -> Result<ToolResult, String> {
             .and_then(Value::as_array)
             .map(|a| a.iter().filter_map(Value::as_u64).filter_map(|r| usize::try_from(r).ok()).collect())
             .unwrap_or_default();
-        return Ok(ToolResult { losses: Vec::new(), output: Output::Selection { layer, rows }, messages });
+        return Ok(ToolResult { findings: None, losses: Vec::new(), output: Output::Selection { layer, rows }, messages });
     }
     let mut outs = Vec::new();
     let mut grouped_losses: Vec<(rustgis_data::loss::LossCode, Vec<(usize, String, String)>)> = Vec::new();
@@ -607,7 +607,7 @@ fn output(reply: &Value, tool: &str) -> Result<ToolResult, String> {
     for (_, entries) in grouped_plain {
         messages.push(format_grouped_notice(tool, &entries));
     }
-    Ok(ToolResult { losses, output: Output::Layers(outs), messages })
+    Ok(ToolResult { findings: None, losses, output: Output::Layers(outs), messages })
 }
 
 #[cfg(test)]

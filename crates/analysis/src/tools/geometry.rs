@@ -337,7 +337,7 @@ fn finish(out: Dataset, skipped: usize, tool: &str) -> Result<ToolResult, String
             text: format!("{tool}: skipped {skipped} empty or degenerate features/parts"),
         }]
     };
-    Ok(ToolResult { losses, output: Output::Layer(out), messages: Vec::new() })
+    Ok(ToolResult { findings: None, losses, output: Output::Layer(out), messages: Vec::new() })
 }
 
 /// Hashes exact coordinates, normalizing signed zero to match coordinate equality.

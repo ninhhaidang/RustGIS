@@ -114,51 +114,123 @@ pub(crate) fn decode_workspace_within(bytes: &[u8], available: usize) -> usize {
 /// Encodes a geometry as ISO WKB (2D, little-endian).
 pub fn encode(g: &Geometry) -> Vec<u8> {
     let mut out = Vec::with_capacity(wkb_size(g));
-    let head = |out: &mut Vec<u8>, ty: u32| {
-        out.push(1);
-        out.extend_from_slice(&ty.to_le_bytes());
+    encode_into(g, &mut out, false);
+    out
+}
+
+/// The geometry's fingerprint ([`crate::subject::Fingerprint`]): XXH3-128 over its ISO WKB (2D,
+/// little-endian) with every zero written as +0.0 and every NaN as one quiet NaN, so equal shapes
+/// have equal fingerprints however their coordinates were computed. A missing geometry hashes as
+/// an empty geometry collection. The bytes are streamed into the hasher through a small buffer on
+/// the stack, never written out whole: hashing allocates nothing, whatever the geometry's size.
+pub fn fingerprint(g: Option<&Geometry>) -> u128 {
+    let mut sink = Hashing {
+        hasher: twox_hash::xxhash3_128::RawHasher::new(twox_hash::xxhash3_128::SecretBuffer::default()),
+        buffer: [0; 512],
+        len: 0,
     };
-    let count = |out: &mut Vec<u8>, n: usize| out.extend_from_slice(&(u32::try_from(n).unwrap_or(u32::MAX)).to_le_bytes());
-    let coord = |out: &mut Vec<u8>, c: &Coord| {
-        out.extend_from_slice(&c.x.to_le_bytes());
-        out.extend_from_slice(&c.y.to_le_bytes());
+    match g {
+        Some(g) => encode_into(g, &mut sink, true),
+        // ISO WKB for an empty GeometryCollection, little-endian.
+        None => sink.put(&[1, 7, 0, 0, 0, 0, 0, 0, 0]),
+    }
+    sink.flush();
+    sink.hasher.finish_128()
+}
+
+/// Where [`encode_into`] writes its bytes.
+trait Sink {
+    fn put(&mut self, bytes: &[u8]);
+}
+
+impl Sink for Vec<u8> {
+    fn put(&mut self, bytes: &[u8]) {
+        self.extend_from_slice(bytes);
+    }
+}
+
+/// Bytes streamed into XXH3-128 a buffer at a time: the same digest as hashing them all at once.
+struct Hashing {
+    hasher: twox_hash::xxhash3_128::RawHasher<&'static [u8; twox_hash::xxhash3_128::DEFAULT_SECRET_LENGTH]>,
+    buffer: [u8; 512],
+    len: usize,
+}
+
+impl Hashing {
+    fn flush(&mut self) {
+        if let Some(full) = self.buffer.get(..self.len) {
+            self.hasher.write(full);
+        }
+        self.len = 0;
+    }
+}
+
+impl Sink for Hashing {
+    fn put(&mut self, bytes: &[u8]) {
+        if self.len + bytes.len() > self.buffer.len() {
+            self.flush();
+        }
+        match self.buffer.get_mut(self.len..self.len + bytes.len()) {
+            Some(room) => {
+                room.copy_from_slice(bytes);
+                self.len += bytes.len();
+            }
+            None => self.hasher.write(bytes),
+        }
+    }
+}
+
+/// [`encode`] into `out`; `canonical` writes -0.0 as 0.0 and every NaN as one ([`fingerprint`]).
+fn encode_into(g: &Geometry, out: &mut impl Sink, canonical: bool) {
+    let head = |out: &mut dyn Sink, ty: u32| {
+        out.put(&[1]);
+        out.put(&ty.to_le_bytes());
     };
-    let ring = |out: &mut Vec<u8>, r: &[Coord]| {
+    let count = |out: &mut dyn Sink, n: usize| out.put(&(u32::try_from(n).unwrap_or(u32::MAX)).to_le_bytes());
+    let bits = |n: f64| match () {
+        _ if canonical && n == 0.0 => 0,
+        _ if canonical && n.is_nan() => f64::NAN.to_bits(),
+        _ => n.to_bits(),
+    };
+    let coord = |out: &mut dyn Sink, c: &Coord| {
+        out.put(&bits(c.x).to_le_bytes());
+        out.put(&bits(c.y).to_le_bytes());
+    };
+    let ring = |out: &mut dyn Sink, r: &[Coord]| {
         count(out, r.len());
         r.iter().for_each(|c| coord(out, c));
     };
     match g {
         Geometry::Point(c) => {
-            head(&mut out, 1);
-            coord(&mut out, c);
+            head(out, 1);
+            coord(out, c);
         }
         Geometry::MultiPoint(v) => {
-            head(&mut out, 4);
-            count(&mut out, v.len());
+            head(out, 4);
+            count(out, v.len());
             for c in v {
-                head(&mut out, 1);
-                coord(&mut out, c);
+                head(out, 1);
+                coord(out, c);
             }
         }
         Geometry::Line(parts) => {
-            head(&mut out, 5);
-            count(&mut out, parts.len());
+            head(out, 5);
+            count(out, parts.len());
             for p in parts {
-                head(&mut out, 2);
-                ring(&mut out, p);
+                head(out, 2);
+                ring(out, p);
             }
         }
         Geometry::Polygon(polys) => {
-            head(&mut out, 6);
-            count(&mut out, polys.len());
+            head(out, 6);
+            count(out, polys.len());
             for rings in polys {
-                head(&mut out, 3);
-                count(&mut out, rings.len());
-                rings.iter().for_each(|r| ring(&mut out, r));
+                head(out, 3);
+                count(out, rings.len());
+                rings.iter().for_each(|r| ring(out, r));
             }
         }
     }
-    out
 }
 
 /// Encodes a geometry only when it fits a single-type ISO WKB column.
@@ -731,6 +803,26 @@ pub(crate) fn merge(mut parts: Vec<Geometry>) -> Option<Geometry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fingerprint streamed into the hasher is the digest of the canonical WKB hashed at once,
+    /// for geometries smaller than the hasher's buffer and many times larger than the stream's.
+    #[test]
+    fn a_streamed_fingerprint_is_the_one_shot_digest() {
+        let c = Coord::new;
+        let ring = |n: usize| (0..n).map(|i| c(i as f64, -0.0)).chain([c(0.0, f64::NAN)]).collect::<Vec<_>>();
+        for g in [
+            Geometry::Point(c(-0.0, 1.0)),
+            Geometry::Line(vec![ring(3)]),
+            Geometry::Polygon(vec![vec![ring(14)], vec![ring(31), ring(1)]]),
+            Geometry::Polygon(vec![vec![ring(5_000)]]),
+            Geometry::MultiPoint(ring(700)),
+        ] {
+            let mut canonical = Vec::new();
+            encode_into(&g, &mut canonical, true);
+            assert_eq!(fingerprint(Some(&g)), twox_hash::xxhash3_128::Hasher::oneshot(&canonical), "{} bytes", canonical.len());
+        }
+        assert_eq!(fingerprint(None), twox_hash::xxhash3_128::Hasher::oneshot(&[1, 7, 0, 0, 0, 0, 0, 0, 0]));
+    }
 
     /// A hole that can't be used (one with a coordinate that isn't a number) is a part left out, of
     /// a polygon by itself or in a collection; an empty one holds nothing to lose. The stored box

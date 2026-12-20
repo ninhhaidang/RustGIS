@@ -732,5 +732,5 @@ pub(in crate::tools) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, St
     }
     let output = if selection { Output::Selection { layer: net.ds.name.clone(), rows: selected } } else { Output::Layer(out) };
     net.notes.insert(0, format!("{TOOL}: traced from {} point(s)", starts.len()));
-    Ok(ToolResult { output, messages: net.notes, losses: net.losses })
+    Ok(ToolResult { findings: None, output, messages: net.notes, losses: net.losses })
 }

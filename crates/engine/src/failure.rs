@@ -245,7 +245,7 @@ impl Session {
         let subject = error.subject().cloned();
         let map = self.map().instance_id();
         let layer_instance = match &subject {
-            Some(Subject::Layer { id }) => self.map().layer(*id).map(|layer| layer.instance_id()),
+            Some(Subject::Layer { id } | Subject::Feature { layer: id, .. }) => self.map().layer(*id).map(|layer| layer.instance_id()),
             None => None,
         };
         let failed = Failed { outcome: error.outcome(), subject, map: Some(map), layer_instance };

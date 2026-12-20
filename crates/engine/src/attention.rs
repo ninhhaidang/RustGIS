@@ -1,5 +1,8 @@
-//! What needs attention in a project: current conditions derived from layer state, each with
-//! something the user can do about it (`project.needsAttention`, the Needs attention tab).
+//! What needs attention in a project: current conditions derived from layer state and the
+//! session's geometry checks, each with something the user can do about it
+//! (`project.needsAttention`, the Needs attention tab).
+
+pub mod geometry;
 
 use crate::{Project, Session, notice_text::NoticeText};
 use rustgis_data::{error::ErrorCode, subject::Subject};
@@ -15,6 +18,8 @@ use serde_json::{Value, json};
 pub enum AttentionKind {
     /// A layer's saved or linked source could not be read.
     SourceUnreadable,
+    /// Check Geometry flagged features of a layer as invalid ([`geometry`]).
+    GeometryInvalid,
 }
 
 /// The same explanation is available to the pane, to `project.needsAttention` and in the guide.
@@ -23,15 +28,16 @@ pub struct AttentionSpec {
     pub meaning: &'static str,
     pub action: &'static str,
     /// What to do for a layer whose data comes from a database or service rather than a file,
-    /// when the cause has no error code of its own.
+    /// when the cause has no error code of its own. Empty for a kind that isn't about a source.
     pub connection_action: &'static str,
     /// What to do for a layer whose data was kept in the project or given without a path (a file
-    /// opened in the browser), when the cause has no error code of its own.
+    /// opened in the browser), when the cause has no error code of its own. Empty for a kind that
+    /// isn't about a source.
     pub kept_action: &'static str,
 }
 
 impl AttentionKind {
-    pub const ALL: &'static [Self] = &[Self::SourceUnreadable];
+    pub const ALL: &'static [Self] = &[Self::SourceUnreadable, Self::GeometryInvalid];
 
     pub const fn spec(self) -> AttentionSpec {
         match self {
@@ -41,6 +47,13 @@ impl AttentionKind {
                 action: "Use Repair Data Source… to point the layer at a readable copy of the data, or restore the file and open the project again.",
                 connection_action: "Check that its database or service can be reached, then open the project again. If it needs a login, use Log In… on its connection in Data Sources.",
                 kept_action: "Add the layer's data to the map again from its original file.",
+            },
+            Self::GeometryInvalid => AttentionSpec {
+                id: "geometry-invalid",
+                meaning: "Check Geometry found features in this layer whose shapes break the rules for valid geometry, such as a ring that crosses itself or isn't closed, or that it couldn't finish checking. Tools that read their shapes may give wrong results for them or leave them out.",
+                action: "Use Repair Geometry on the layer, or edit the features listed, then run Check Geometry again to confirm they're fixed.",
+                connection_action: "",
+                kept_action: "",
             },
         }
     }
@@ -207,10 +220,28 @@ pub fn sources(project: &Project) -> impl Iterator<Item = SourceAttention<'_>> {
     project.maps.iter().enumerate().flat_map(move |(i, map)| {
         map.layers.iter().filter_map(move |layer| {
             let failure = source_failure(layer)?;
-            let name_taken = project.maps.iter().take(i).any(|earlier| earlier.name.eq_ignore_ascii_case(&map.name));
-            Some(SourceAttention { map, layer, failure, name_taken })
+            Some(SourceAttention { map, layer, failure, name_taken: name_taken(project, i, map) })
         })
     })
+}
+
+/// Whether an earlier map than the `i`th has `map`'s name, so `map.activate` can't reach it.
+fn name_taken(project: &Project, i: usize, map: &Map) -> bool {
+    project.maps.iter().take(i).any(|earlier| earlier.name.eq_ignore_ascii_case(&map.name))
+}
+
+/// How many rows need attention, open and needs-rechecking rows alike: the count the Needs
+/// attention tab shows. Visits only layer metadata and what the checks kept.
+pub fn count(session: &Session) -> usize {
+    sources(&session.project).count() + geometry::rows(&session.project, &session.geometry_checks, session.opened).count()
+}
+
+/// `project.needsAttention`'s rows: unreadable sources, then the layers' geometry problems.
+pub(crate) fn rows(session: &Session) -> Vec<Value> {
+    sources(&session.project)
+        .map(|source| source.row())
+        .chain(geometry::rows(&session.project, &session.geometry_checks, session.opened).map(|row| row.row()))
+        .collect()
 }
 
 pub fn has_source_error(layer: &Layer) -> bool {

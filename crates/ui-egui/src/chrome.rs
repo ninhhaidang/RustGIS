@@ -3878,6 +3878,54 @@ mod tests {
         assert!(h.state().session.notices.iter().any(|n| n.error && n.text.starts_with(&said)), "{:?}", h.state().session.notices);
     }
 
+    /// A layer Check Geometry flagged: one row with its count in the badge, actions bound to that
+    /// layer, its features a page at a time, Needs rechecking after an edit, gone with its layer.
+    #[test]
+    fn a_geometry_row_counts_lists_and_binds_to_its_layer() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = RustGisApp::with_sample();
+        let instance = crate::diagnosticlog::flag_invalid_parcels(&mut app, 25);
+        // Tall enough to show a whole page of features without scrolling the pane.
+        let id = app.session.map().layers.iter().find(|l| l.instance_id() == instance).unwrap().id;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 2000.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run();
+        // No toast: the badge changing is the only signal (decision 24).
+        assert!(!h.state().map.toasts.iter().any(|toast| toast.text.contains("invalid geometry")));
+        h.get_by_label("1 needs attention").click();
+        h.run();
+        assert!(h.query_by_label("Invalid geometry in Parcels.").is_some());
+        assert!(h.query_by_label("25 features have invalid geometry.").is_some());
+        assert!(h.query_by_label("Needs rechecking").is_none());
+        h.get_by_label("Show features (25)").click();
+        h.run();
+        assert!(h.query_by_label("1–20 of 25").is_some());
+        h.get_by_label("Next page").click();
+        h.run();
+        assert!(h.query_by_label("21–25 of 25").is_some());
+        h.get_by_label("Select flagged").click();
+        h.run();
+        assert_eq!(h.state().session.map().layer(id).unwrap().selection.len(), 25);
+        assert_eq!(h.state().session.active_layer, Some(id));
+        // An edit to a flagged shape: the row stays, marked.
+        h.state_mut().run("edit.enable", json!({"on": true})).unwrap();
+        let square = json!({"type": "Polygon", "coordinates": [[[-90.0, 35.0], [-89.995, 35.0], [-89.995, 35.005], [-90.0, 35.0]]]});
+        h.state_mut().run("edit.setGeometry", json!({"layer": id, "row": 0, "geometry": square})).unwrap();
+        h.run();
+        assert!(h.query_by_label("Needs rechecking").is_some());
+        assert!(h.query_by_label("1 needs attention").is_some(), "a row needing a recheck still counts");
+        h.state_mut().run("layer.remove", json!({"layer": id})).unwrap();
+        h.run();
+        assert!(h.query_by_label("Invalid geometry in Parcels.").is_none());
+        assert!(h.query_by_label_contains("need attention").is_none());
+    }
+
     /// Command Search runs Export Table through its dialog, once there is a table to export.
     #[test]
     fn command_search_offers_export_table_for_a_standalone_table() {

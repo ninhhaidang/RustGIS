@@ -195,6 +195,19 @@ fn surfaces() -> Vec<Surface> {
             layer.source = Some(source);
         }),
     );
+    // A layer Check Geometry flagged, its features listed with their own buttons and pager.
+    all.push(
+        Surface::new("Messages, Needs attention tab with invalid geometry listed", vec![("ui.pane.diagnosticLog", Value::Null)], |a, _| {
+            a.ui.right == Some(RightPane::DiagnosticLog)
+                && a.ui.messages_tab == Some(crate::diagnosticlog::Tab::NeedsAttention)
+                && rustgis_engine::attention::geometry::rows(&a.session.project, &a.session.geometry_checks, a.session.opened).count() == 1
+        })
+        .then(|app, _| {
+            app.ui.messages_tab = Some(crate::diagnosticlog::Tab::NeedsAttention);
+            let layer = crate::diagnosticlog::flag_invalid_parcels(app, 25);
+            app.ui.resolved_attention.geometry_open.insert(layer);
+        }),
+    );
     for tab in ["general", "source", "display", "query", "time"] {
         let topic = crate::layerprops::Topic::parse(tab);
         all.push(Surface::new(

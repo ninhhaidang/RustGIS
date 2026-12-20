@@ -169,6 +169,40 @@ For data kept in the project: Add the layer's data to the map again from its ori
 
 In the browser, which can't reach a file by its path, add the file again with **Add Data**.
 
+##### Features with invalid geometry { #geometry-invalid }
+
+Check Geometry found features in this layer whose shapes break the rules for valid geometry,
+such as a ring that crosses itself or isn't closed, or that it couldn't finish checking. Tools
+that read their shapes may give wrong results for them or leave them out.
+
+A feature flagged only as too complex to check wasn't shown to break a rule, though other problems
+listed with it were. If the check ran out of memory, run it on that feature alone; if it reached
+the work limit, which applies to each feature, simplify the feature instead.
+
+**What to do:** Use Repair Geometry on the layer, or edit the features listed, then run Check
+Geometry again to confirm they're fixed.
+
+The row appears when you run **Check Geometry** on a layer, never on its own: one row for the
+layer, with how many features it flagged and of what kinds. **Select flagged** selects them.
+**Repair Geometry…** opens that tool's form with the layer filled in: choose its settings and run
+it there. It writes a new layer and leaves the flagged one as it is, so run Check Geometry on the
+repaired layer, or edit the original features and then use **Check again**. **Check again** runs
+the check on the layer whatever is selected; its definition query and the processing extent, if
+set, still limit which features it reads.
+**Show features** lists them a page at a time, each with what is wrong in plain words and
+**Zoom to** and **Select** for that feature. When the check read only some of the layer's
+features (a selection, its definition query or the processing extent), the row says how many it
+covered; the others weren't checked. A later check of only some features updates the row for
+those features alone: the others keep what the earlier check found.
+A very large feature (more than about 500 vertices) is listed with the names of its problems
+rather than a description of where they are. An edit to the layer's shapes after the check marks
+the row **Needs rechecking**, and Undo of the edit makes it current again. Until you use **Check
+again**, the list shows what the check found, without comparing it with the features now, and
+**Select flagged**, **Zoom to** and **Select** wait for the check. A check of only some features
+then leaves the row as it was and says so: check the whole layer. Check results last for the
+session: after the project is opened again, nothing is listed until the check runs again. Scripts
+and agents list the features with `attention.features`.
+
 #### History
 
 Messages are collected even while the pane is closed. The newest entries appear first, one line

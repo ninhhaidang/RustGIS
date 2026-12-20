@@ -463,7 +463,7 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
             ),
         });
     }
-    Ok(ToolResult { output: Output::Layer(out), messages, losses })
+    Ok(ToolResult { findings: None, output: Output::Layer(out), messages, losses })
 }
 
 #[cfg(test)]

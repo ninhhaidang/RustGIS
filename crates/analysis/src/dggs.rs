@@ -1163,7 +1163,7 @@ fn tessellate(inp: &dyn Inputs, p: &Json, system: System) -> Result<ToolResult, 
     if undrawn > 0 {
         msg.push_str(&format!("; {}", undrawable(undrawn, &g)));
     }
-    Ok(ToolResult { losses: Vec::new(), output: Output::Layer(out), messages: vec![msg] })
+    Ok(ToolResult { findings: None, losses: Vec::new(), output: Output::Layer(out), messages: vec![msg] })
 }
 
 /// The Aggregate Points to Grid tool (`a5Aggregate`): [`aggregate_in`] the system the `system`
@@ -1286,7 +1286,7 @@ fn aggregate_in(inp: &dyn Inputs, p: &Json, system: System) -> Result<ToolResult
     if undrawn > 0 {
         msg.push_str(&format!("; {}, and so were the {unplaced} points in them", undrawable(undrawn, &g)));
     }
-    Ok(ToolResult { losses: Vec::new(), output: Output::Layer(out), messages: vec![msg] })
+    Ok(ToolResult { findings: None, losses: Vec::new(), output: Output::Layer(out), messages: vec![msg] })
 }
 
 #[cfg(test)]
