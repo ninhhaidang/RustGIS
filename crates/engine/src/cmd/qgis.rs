@@ -607,7 +607,12 @@ fn add_layer(
         layer.style.not_heated(&layer.name, report);
         // A layer drawn as tiles takes no heat map: said, as its notes on one are taken back.
         if tile.is_some() && layer.style.heat.is_some() {
-            report.skipped(&layer.name, "its heat map renderer: the layer is drawn as tiles, which take none");
+            report.lost(
+                &layer.name,
+                NoteKind::Approximated,
+                LossCode::ApproximatedQgisImport,
+                "its heat map renderer: the layer is drawn as tiles, which take none",
+            );
         }
     } else {
         heat_hides_diagram(s, s.active_layer, &layer.name, report);
@@ -616,7 +621,12 @@ fn add_layer(
     if !(this && grouped(s, s.active_layer)) {
         layer.style.not_grouped(&layer.name, report);
         if let Some(what) = layer.style.grouping_renderer().filter(|_| tile.is_some()) {
-            report.skipped(&layer.name, format!("its {what} renderer: the layer is drawn as tiles, which take none"));
+            report.lost(
+                &layer.name,
+                NoteKind::Approximated,
+                LossCode::ApproximatedQgisImport,
+                format!("its {what} renderer: the layer is drawn as tiles, which take none"),
+            );
         }
     }
     added
@@ -1078,19 +1088,19 @@ fn add_styled_layer(
             report.skipped(name, why);
         }
         if layer.style.heat.is_some() {
-            report.skipped(name, "its heat map renderer, which draws only points");
+            report.lost(name, NoteKind::Approximated, LossCode::ApproximatedQgisImport, "its heat map renderer, which draws only points");
         }
         if let Some(what) = layer.style.grouping_renderer() {
-            report.skipped(name, format!("its {what} renderer, which groups only points"));
+            report.lost(
+                name,
+                NoteKind::Approximated,
+                LossCode::ApproximatedQgisImport,
+                format!("its {what} renderer, which groups only points"),
+            );
         }
         // A raster draws as it did: a wrapper (or the two nested) is said as its twins above,
         // as `apply_style_to` says a feature style on a raster.
-        if layer.style.inverted || layer.style.inverted_around_merged {
-            report.skipped(name, "its inverted polygon renderer, which fills only around polygons");
-        }
-        if layer.style.merged {
-            report.skipped(name, "its merged feature renderer, which merges only lines and polygons");
-        }
+        raster_wrappers(&layer.style, name, report);
         layer.style.apply(l);
         return Ok(Some(added_name));
     }
@@ -3790,6 +3800,29 @@ fn heat_hides_diagram(s: &Session, id: Option<u32>, name: &str, report: &mut Rep
     }
 }
 
+/// A raster draws as it did: an inverted polygon or merged feature renderer (or the two nested)
+/// in its style is said, as on a layer of points. (One around a renderer that draws nothing is
+/// said already, as it is read.)
+fn raster_wrappers(style: &qgis::Style, name: &str, report: &mut Report) {
+    let around = style.renderer.is_some();
+    if (style.inverted && around) || style.inverted_around_merged {
+        report.lost(
+            name,
+            NoteKind::Approximated,
+            LossCode::ApproximatedPolygonsInverted,
+            "its inverted polygon renderer, which fills only around polygons",
+        );
+    }
+    if style.merged && around {
+        report.lost(
+            name,
+            NoteKind::Approximated,
+            LossCode::ApproximatedMergedFeatures,
+            "its merged feature renderer, which merges only lines and polygons",
+        );
+    }
+}
+
 /// [`apply_style`], before the 2.5D notes are settled.
 fn apply_style_to(s: &mut Session, id: u32, name: &str, style: &qgis::Style, report: &mut Report) -> Result<bool, String> {
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
@@ -3808,15 +3841,26 @@ fn apply_style_to(s: &mut Session, id: u32, name: &str, style: &qgis::Style, rep
                 );
             }
             if style.heat.is_some() {
-                report.skipped(name, "its heat map renderer, which draws only points");
+                report.lost(
+                    name,
+                    NoteKind::Approximated,
+                    LossCode::ApproximatedQgisImport,
+                    "its heat map renderer, which draws only points",
+                );
             } else if let Some(what) = style.grouping_renderer() {
-                report.skipped(name, format!("its {what} renderer, which groups only points"));
+                report.lost(
+                    name,
+                    NoteKind::Approximated,
+                    LossCode::ApproximatedQgisImport,
+                    format!("its {what} renderer, which groups only points"),
+                );
             } else if style.raster.is_none() && style.renderer.is_some() {
                 report.skipped(
                     name,
                     "a feature layer's symbols and labels, which a raster hasn't (only its opacity and scale range are taken)",
                 );
             }
+            raster_wrappers(style, name, report);
             style.apply(l);
         }
     } else {
@@ -3992,7 +4036,8 @@ mod tests {
         add_layer(&mut s, &layer, false, None, &mut tile, &mut connections, &mut report).unwrap();
         assert!(tile.is_some());
         assert!(
-            report.notes.iter().any(|n| n.text == "its heat map renderer: the layer is drawn as tiles, which take none"),
+            report.notes.iter().any(|n| n.text == "its heat map renderer: the layer is drawn as tiles, which take none"
+                && n.loss == Some(LossCode::ApproximatedQgisImport)),
             "{:?}",
             report.notes
         );

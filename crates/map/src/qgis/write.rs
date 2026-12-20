@@ -1,7 +1,9 @@
 //! A feature layer's look written as a QGIS layer style (`.qml`), as the importer reads one back
 //! (#882 piece 14a): its renderer (Single Symbol, Unique Values, Graduated Colors), its symbols'
-//! markers, strokes and fills with their symbol levels, and its opacity, blending and visibility
-//! range. What a style can't hold yet is said with a loss code, never left out silently.
+//! markers, strokes and fills with their symbol levels, its opacity, blending, visibility range
+//! and reference scale, and what wraps the renderer or takes its place ([`outer`]: shadows and
+//! glows, heat maps, clusters, displacement, extrusion, merged and inverted polygons). What a
+//! style can't hold yet is said with a loss code, never left out silently.
 //!
 //! Sizes are written in millimetres, which QGIS takes at 96 dots to the inch as RustGIS's points
 //! are, so a style read back gives the sizes it was written with.
@@ -16,6 +18,8 @@ use crate::effects::Blend;
 use crate::fills::{FillLayer, FillPattern};
 use crate::symbology::{LineCap, LineJoin, LineMark, LineStroke, MIN_MARKER_SIZE, Marker, OTHER_VALUES, range_label};
 use crate::{Layer, Renderer, Rgba, Symbol};
+
+mod outer;
 
 /// The QGIS version a written style says it is from: one every QGIS since 3.40 reads.
 const VERSION: &str = "3.40.0-Bratislava";
@@ -50,6 +54,15 @@ impl Said {
     fn approximated(&mut self, text: impl Into<String>) {
         self.note(LossCode::ApproximatedQgisExport, text);
     }
+
+    /// What QGIS may draw otherwise, depending on what the style isn't written from (the rows,
+    /// the drawing): not a loss.
+    fn plain(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if !self.notes.iter().any(|n| n.text == text) {
+            self.notes.push(Note::plain(text));
+        }
+    }
 }
 
 /// `layer`'s style as a QGIS layer style: refused for a raster (whose colouring isn't written
@@ -81,12 +94,15 @@ pub fn write_style_within(layer: &Layer, most: usize) -> Result<Option<Written>,
     let qgis_scale = |s: Option<f64>| s.map_or_else(|| "0".to_string(), |s| num(s / QGIS_SCALE));
     let _ = writeln!(
         out,
-        "<qgis version=\"{VERSION}\" styleCategories=\"Symbology|Rendering\" hasScaleBasedVisibilityFlag=\"{}\" minScale=\"{}\" maxScale=\"{}\">",
+        "<qgis version=\"{VERSION}\" styleCategories=\"Symbology|Rendering{}\" hasScaleBasedVisibilityFlag=\"{}\" minScale=\"{}\" maxScale=\"{}\">",
+        // A 2.5D renderer's height and angle are the layer's variables, which QGIS reads from a
+        // style only with its custom properties.
+        if outer::extruded(layer, g).is_ok() { "|CustomProperties" } else { "" },
         u8::from(scaled),
         qgis_scale(layer.min_scale),
         qgis_scale(layer.max_scale),
     );
-    if !renderer(&mut out, layer, g, &mut said, most) {
+    if !outer::renderers(&mut out, layer, g, &mut said, most) {
         return Ok(None);
     }
     let _ = writeln!(out, "  <blendMode>{}</blendMode>", blend_mode(layer.blend));
@@ -107,31 +123,9 @@ fn left_out(layer: &Layer, said: &mut Said) {
     if layer.labels.enabled {
         said.dropped("its labels, which a QGIS style written by RustGIS doesn't hold yet");
     }
-    if layer.shadow.is_some() || layer.glow.is_some() {
-        said.dropped("its drop shadow and glow, which a QGIS style written by RustGIS doesn't hold yet");
-    }
-    if let Some(a) = &layer.aggregation {
-        // (What it is, and whether QGIS has a renderer for it.)
-        let (what, in_qgis) = if a.heat.is_some() {
-            ("its heat map", true)
-        } else if a.cluster.is_some() {
-            ("its point clusters", true)
-        } else if a.displacement.is_some() {
-            ("its displaced points", true)
-        } else {
-            ("its hexagon or square bins", false)
-        };
-        said.dropped(if in_qgis {
-            format!("{what}, which a QGIS style written by RustGIS doesn't hold yet")
-        } else {
-            format!("{what}, which QGIS has no renderer for")
-        });
-    }
-    if layer.extrusion.is_some() {
-        said.dropped("its extrusion, which a QGIS style written by RustGIS doesn't hold yet");
-    }
-    if layer.merged || layer.inverted {
-        said.dropped("its merged features or inverted polygons, which a QGIS style written by RustGIS doesn't hold yet");
+    // (Heat maps, clusters and displacement are written as QGIS's renderers, `outer`.)
+    if layer.aggregation.as_ref().is_some_and(|a| a.heat.is_none() && a.cluster.is_none() && a.displacement.is_none()) {
+        said.dropped("its hexagon or square bins, which QGIS has no renderer for");
     }
     if layer.diagram.is_some() {
         said.dropped("its diagrams, which a QGIS style written by RustGIS doesn't hold yet");
@@ -140,9 +134,6 @@ fn left_out(layer: &Layer, said: &mut Said) {
     let size_by = layer.size_by.is_some() && crate::symbol_by::SizeBy::applies_to(layer);
     if !layer.symbol_by.is_empty() || size_by || layer.marker_rotation.is_some() {
         said.dropped("its sizes, colours and angles from fields or expressions, which a QGIS style written by RustGIS doesn't hold yet");
-    }
-    if layer.reference_scale.is_some() {
-        said.dropped("its reference scale, which a QGIS style written by RustGIS doesn't hold yet");
     }
     if !layer.display_filters.is_empty() {
         said.dropped("its display filters, which QGIS has no setting for");
@@ -174,15 +165,27 @@ fn say_control(text: &str, said: &mut Said) {
     }
 }
 
-/// The renderer: `<renderer-v2>` with its symbols; false, stopped, once it passes `most` bytes.
-fn renderer(out: &mut String, layer: &Layer, g: GeometryType, said: &mut Said, most: usize) -> bool {
+/// The opening tag of a `<renderer-v2>` of `kind` with its attributes `attrs` (each with a space
+/// before it), at `pad`: the layer's symbol levels and reference scale, as Import QGIS Style reads
+/// them from every renderer.
+fn renderer_open(out: &mut String, pad: &str, layer: &Layer, kind: &str, attrs: &str) {
     let levels = u8::from(layer.stroke_levels);
+    // QGIS's scale is RustGIS's over `QGIS_SCALE`; -1 is none.
+    let reference = layer.reference_scale.filter(|r| r.is_finite() && *r > 0.0).map_or_else(|| "-1".to_string(), |r| num(r / QGIS_SCALE));
+    let _ = writeln!(
+        out,
+        "{pad}<renderer-v2 type=\"{kind}\"{attrs} symbollevels=\"{levels}\" forceraster=\"0\" enableorderby=\"0\" referencescale=\"{reference}\">"
+    );
+}
+
+/// The renderer: `<renderer-v2>` with its symbols, `depth` renderers in (inside a renderer that
+/// wraps it), with `effect` (the layer's shadow and glow, or nothing) inside it; false, stopped,
+/// once it passes `most` bytes.
+fn renderer(out: &mut String, layer: &Layer, g: GeometryType, said: &mut Said, most: usize, depth: usize, effect: &str) -> bool {
+    let pad = "  ".repeat(depth + 1);
     let open = |out: &mut String, kind: &str, attr: Option<&str>| {
         let attr = attr.map(|a| format!(" attr=\"{}\"", esc(a))).unwrap_or_default();
-        let _ = writeln!(
-            out,
-            "  <renderer-v2 type=\"{kind}\"{attr} symbollevels=\"{levels}\" forceraster=\"0\" enableorderby=\"0\" referencescale=\"-1\">"
-        );
+        renderer_open(out, &pad, layer, kind, &attr);
     };
     let mut symbols: Vec<String> = Vec::new();
     // The bytes of the symbols written so far.
@@ -194,12 +197,12 @@ fn renderer(out: &mut String, layer: &Layer, g: GeometryType, said: &mut Said, m
     match &layer.renderer {
         Renderer::Single(s) => {
             open(out, "singleSymbol", None);
-            symbols.push(symbol(layer, g, s, &layer.line_strokes, &layer.fill_layers, said));
+            symbols.push(symbol(layer, g, s, &layer.line_strokes, &layer.fill_layers, said, depth));
         }
         Renderer::Proportional { base, .. } => {
             said.approximated("its proportional symbols, written as one symbol of their base size");
             open(out, "singleSymbol", None);
-            symbols.push(symbol(layer, g, base, &layer.line_strokes, &layer.fill_layers, said));
+            symbols.push(symbol(layer, g, base, &layer.line_strokes, &layer.fill_layers, said, depth));
         }
         Renderer::Unique {
             field,
@@ -235,7 +238,7 @@ fn renderer(out: &mut String, layer: &Layer, g: GeometryType, said: &mut Said, m
             if *keep_order && sorted_differently(&layer.renderer) {
                 said.approximated("its classes' order set by hand, written in that order, which Import QGIS Style sorts again");
             }
-            out.push_str("    <categories>\n");
+            let _ = writeln!(out, "{pad}  <categories>");
             // A value listed twice draws with its first class, as QGIS's first category of it does.
             // In the legend's order (QGIS lists the categories as written): sorted, or as set by
             // hand (`keep_order`); the sort is stable, so a value's first class stays first.
@@ -258,12 +261,12 @@ fn renderer(out: &mut String, layer: &Layer, g: GeometryType, said: &mut Said, m
                 let render = !off.contains(value) || draws(g, s, strokes, fills);
                 let _ = writeln!(
                     out,
-                    "      <category value=\"{}\" label=\"{}\" symbol=\"{}\" render=\"{render}\" type=\"string\"/>",
+                    "{pad}    <category value=\"{}\" label=\"{}\" symbol=\"{}\" render=\"{render}\" type=\"string\"/>",
                     esc(value),
                     esc(label),
                     symbols.len(),
                 );
-                symbols.push(symbol(layer, g, s, strokes, fills, said));
+                symbols.push(symbol(layer, g, s, strokes, fills, said, depth));
                 if !room(out, &symbols) {
                     return false;
                 }
@@ -277,17 +280,17 @@ fn renderer(out: &mut String, layer: &Layer, g: GeometryType, said: &mut Said, m
                 say_control(label, said);
                 let _ = writeln!(
                     out,
-                    "      <category value=\"\" label=\"{}\" symbol=\"{}\" render=\"true\" type=\"string\"/>",
+                    "{pad}    <category value=\"\" label=\"{}\" symbol=\"{}\" render=\"true\" type=\"string\"/>",
                     esc(label),
                     symbols.len()
                 );
-                symbols.push(symbol(layer, g, other, strokes, fills, said));
+                symbols.push(symbol(layer, g, other, strokes, fills, said, depth));
             }
-            out.push_str("    </categories>\n");
+            let _ = writeln!(out, "{pad}  </categories>");
         }
         Renderer::Graduated { field, breaks, symbols: syms, min, class_labels, class_strokes, class_fills, off, .. } => {
             open(out, "graduatedSymbol", Some(&quoted_field(field, said)));
-            out.push_str("    <ranges>\n");
+            let _ = writeln!(out, "{pad}  <ranges>");
             let mut lo = crate::symbology::graduated_low(breaks, *min);
             let last = breaks.len().saturating_sub(1);
             for (i, (b, s)) in breaks.iter().zip(syms).enumerate() {
@@ -303,27 +306,28 @@ fn renderer(out: &mut String, layer: &Layer, g: GeometryType, said: &mut Said, m
                 let render = !off.contains(&i) || draws(g, s, strokes, fills);
                 let _ = writeln!(
                     out,
-                    "      <range lower=\"{}\" upper=\"{}\" label=\"{}\" symbol=\"{}\" render=\"{render}\"/>",
+                    "{pad}    <range lower=\"{}\" upper=\"{}\" label=\"{}\" symbol=\"{}\" render=\"{render}\"/>",
                     bound(lower),
                     bound(upper),
                     esc(&label),
                     symbols.len(),
                 );
-                symbols.push(symbol(layer, g, s, strokes, fills, said));
+                symbols.push(symbol(layer, g, s, strokes, fills, said, depth));
                 if !room(out, &symbols) {
                     return false;
                 }
                 lo = *b;
             }
-            out.push_str("    </ranges>\n");
+            let _ = writeln!(out, "{pad}  </ranges>");
         }
     }
-    out.push_str("    <symbols>\n");
+    let _ = writeln!(out, "{pad}  <symbols>");
     for (i, s) in symbols.iter().enumerate() {
         out.push_str(&s.replacen("name=\"\"", &format!("name=\"{i}\""), 1));
     }
-    out.push_str("    </symbols>\n");
-    out.push_str("  </renderer-v2>\n");
+    let _ = writeln!(out, "{pad}  </symbols>");
+    out.push_str(effect);
+    let _ = writeln!(out, "{pad}</renderer-v2>");
     out.len() <= most
 }
 
@@ -386,16 +390,13 @@ fn mark_draws(s: &Symbol, st: &LineStroke) -> bool {
     }
 }
 
-/// A field named in a renderer's `attr`: quoted, as QGIS reads a name with spaces. One with a
-/// double quote in it can't be named so, and is said.
+/// A field named in a renderer's `attr`: quoted, as QGIS reads a name with spaces, a double
+/// quote in it doubled (as QGIS 4.4.0 reads `"a""b"` as the field `a"b`).
 fn quoted_field(field: &str, said: &mut Said) -> String {
-    if field.contains('"') {
-        said.approximated(format!("its classes by the field {field}, whose name QGIS can't read with its double quote"));
-    }
     if field.chars().any(|c| !xml_char(c)) {
         said.approximated("its classes by a field whose name holds characters XML can't hold, written without them");
     }
-    format!("\"{field}\"")
+    format!("\"{}\"", field.replace('"', "\"\""))
 }
 
 /// One symbol layer: its QGIS class, its pass (symbol level) and settings, and a symbol inside it.
@@ -409,13 +410,21 @@ struct SymbolLayer {
 /// A symbol of `g`'s kind: `s` drawn with the stacked `strokes` (a line's) or `fills` (a
 /// polygon's), as RustGIS draws a class of the layer. Written with an empty `name`, which the
 /// renderer numbers.
-fn symbol(layer: &Layer, g: GeometryType, s: &Symbol, strokes: &[LineStroke], fills: &[FillLayer], said: &mut Said) -> String {
+fn symbol(
+    layer: &Layer,
+    g: GeometryType,
+    s: &Symbol,
+    strokes: &[LineStroke],
+    fills: &[FillLayer],
+    said: &mut Said,
+    depth: usize,
+) -> String {
     let (kind, layers) = match g {
         GeometryType::Point => ("marker", marker_layers(layer.stroke_levels, s, strokes, said)),
         GeometryType::Polyline => ("line", line_layers(layer.stroke_levels, s, strokes, said)),
         _ => ("fill", fill_layers(layer, s, fills, said)),
     };
-    symbol_xml(kind, &layers, 6)
+    symbol_xml(kind, &layers, 6 + 2 * depth)
 }
 
 fn symbol_xml(kind: &str, layers: &[SymbolLayer], indent: usize) -> String {

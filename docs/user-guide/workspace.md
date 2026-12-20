@@ -427,12 +427,16 @@ Each layer keeps its look:
   [displacement](cartography.md#layer-effects), each drawing its points with the renderer inside
   it (around a renderer that draws nothing, nothing is grouped): its distance in millimetres, points, pixels or inches as points, held to 1 to 200 (one in
   map units or metres, which RustGIS can't group by, as QGIS's default 3 mm, noted); a cluster's
-  symbol as the circle (its first simple marker's size, fill and outline colour) and the number
+  symbol as the circle (its first simple marker's size, fill and outline colour; a fill set by
+  `@cluster_color` alone, QGIS's points' colour, is read as the points' own colour, the first
+  point's where they differ, noted for a layer with classes; a symbol faded keeps its opacity
+  over a single symbol's colour and is noted over classes) and the number
   written on it (a font marker writing `@cluster_size`, in its colour, at four fifths of the
   circle as QGIS's default symbol does); a displacement's placement (ring, concentric rings or
   grid), its ring's colour (none where it is clear) and width, the room added to the ring, and its
   centre symbol's fill, outline and size, a circle (a clear one draws nothing and keeps its
-  room, as in QGIS; one with no simple marker is drawn empty, its room kept). Other symbol
+  room, as in QGIS, and is none where it has no size and no outline; one with no simple marker is
+  drawn empty, its room kept). Other symbol
   layers, settings set by expressions (drawn with their fixed values), shapes other than a
   circle and a displacement's labels beside each displaced point (the layer's own labels stay
   at each point's place) are noted. Points of
@@ -445,7 +449,9 @@ Each layer keeps its look:
   one is drawn, noted. The 2.5D renderer becomes an
   [extrusion](cartography.md#layer-effects): the roofs' colour as the fill, raised by its height
   (a number above 0, a field, or a field times a number above 0, in the layer's units and
-  converted to metres; features whose field holds no number above 0 lie flat, counted, or for a
+  converted to metres; a field may give a height for rows it holds no number in, as
+  `coalesce(to_real("floors"), 4)`; features whose field holds no number above 0 (or, with such
+  a height, a number of 0 or less) lie flat, counted, or for a
   layer read in place said without a count; another expression, a layer in degrees or a missing
   field lies flat, and an extrusion the layer had is taken off), walls shaded when its wall
   shading is on and a cast shadow when its shadow is. The roofs rise straight up RustGIS's
@@ -462,9 +468,13 @@ Each layer keeps its look:
   doesn't read on the layer, or measures geometry, is left out, each point counting 1, noted);
   its fixed maximum, or none for the densest place in the view; and its colour ramp, a gradient
   with its stops or a preset ramp's colours, each over an equal share of the densities as in
-  QGIS. RustGIS fades the lowest densities to transparent where QGIS paints its ramp's first
-  colour over the whole view, picks its own render quality (noted where QGIS's isn't its
-  default), draws no diagram over a heat map and
+  QGIS. RustGIS fades the lowest fifth of the densities in from transparent, so the ramp's
+  colours there are made as much more opaque, and a ramp that starts clear draws as in QGIS
+  where it grows opaque no faster than that fade; where it does (or has too many stops for the
+  positions this adds), RustGIS draws it fainter there, or otherwise between its own stops, noted. Where QGIS paints its ramp's
+  first colour over the whole view, RustGIS still fades it. RustGIS
+  picks its own render quality (noted where QGIS's isn't its default), draws no diagram over a
+  heat map and
   shows the layer's point symbol in the legend, not a colour bar: each noted. A negative weight
   adds nothing in RustGIS, where QGIS takes it off (noted for a heat map with a weight). A layer
   that isn't of points, or a raster, takes no heat map, noted, and a style with another renderer
@@ -745,22 +755,39 @@ ranges) are multiplied by 0.945 on the way in, so a layer shows at the same zoom
 
 The other way, **Export QGIS Style…** in the Symbology pane (`style.exportQgis={"layer": "Roads",
 "path": "…/roads.qml"}`) writes a feature layer's look as a QGIS layer style, which Import QGIS
-Style (and QGIS) reads back: its Single Symbol, Unique Values or Graduated Colors renderer with
-each class's symbol and label, its markers (shapes and font characters) and points' stacked marks,
-its lines' stacked strokes with their dashes, offsets, caps and joins, its polygons' fills
-(colours, hatch lines and dots) and outline, its symbol levels, opacity, blending and visibility
-range. Graduated Colors' first and last classes are written open, as RustGIS draws a value below
-the first bound or above the last in those classes. Sizes are written in millimetres, which QGIS
-takes at 96 pixels to the inch as RustGIS's points are, and scales divided by 0.945. What the style
-can't hold yet (labels, drop shadows and glows, heat maps, clusters and displacement, extrusion,
-merged features and inverted polygons, diagrams, sizes, colours and angles by field or expression,
-masks, definition queries and time windows, points' hash marks, lines of markers and arrows) or
-QGIS has no setting for (bins, display filters, draw priority) is said with
-[`dropped.qgis-export`](loss-codes.md#dropped.qgis-export); proportional symbols, written as one
-symbol, classes by an expression, written as RustGIS has it, image markers, written as circles, and
-gradient and shapeburst fills, written as their first colour, with
-[`approximated.qgis-export`](loss-codes.md#approximated.qgis-export). A raster's or a graphics
-layer's style isn't written.
+Style (and QGIS) reads back: its Single Symbol, Unique Values or Graduated Colors renderer with each
+class's symbol and label, its markers (shapes and font characters) and points' stacked marks, its
+lines' stacked strokes with their dashes, offsets, caps and joins, its polygons' fills (colours,
+hatch lines and dots) and outline, its symbol levels, opacity, blending and visibility range, and
+its reference scale. Around the renderer it writes the layer's drop shadow and outer glow as the
+renderer's effects; Merge features and Fill outside polygons as QGIS's merged feature and inverted
+polygon renderers (both: "Merge polygons before rendering"); point clusters and point displacement
+as QGIS's renderers of them, with the cluster's circle and number, filled with the points' own
+colour (`@cluster_color`) where it has no fill of its own, and the displacement's placement, ring
+and centre symbol; a heat map as QGIS's heat map renderer, its ramp faded in over the lowest fifth
+as RustGIS draws it (QGIS paints a ramp's first colour over the whole view), with the places it
+turns (a custom ramp's own stops, the edges between a qualitative ramp's swatches), and its weight
+counting nothing where it gives no number, as RustGIS counts it; and an extrusion as QGIS's 2.5D
+renderer, its height in the layer's units (with its fixed height for rows whose field holds no
+number, and for every row where the layer no longer has the field), the walls in the roof's colour,
+lit where RustGIS lights them, with QGIS's shadow for a cast shadow, raised straight up the map.
+Graduated Colors' first and last classes are written open, as RustGIS draws a value below the first
+bound or above the last in those classes. Sizes are written in millimetres, which QGIS takes at 96
+pixels to the inch as RustGIS's points are, and scales divided by 0.945. What the style can't hold
+yet (labels, diagrams, sizes, colours and angles by field or expression, masks, points' hash marks,
+lines of markers and arrows), isn't in a style at all (definition queries, which QGIS keeps on the
+layer as its filter, and time windows), QGIS has no setting for (bins, display filters, draw
+priority, an extrusion's base and walls facing away), a style can't keep undrawn (Merge features or
+Fill outside kept but not drawn, clusters or displacement kept under a heat map) or a 2.5D renderer
+can't draw (an extrusion of a layer with classes, or of a layer in degrees, written flat) is said
+with [`dropped.qgis-export`](loss-codes.md#dropped.qgis-export), as are the point symbols kept under
+a heat map; proportional symbols, written as one symbol, classes by an expression, written as
+RustGIS has it, image markers, written as circles, gradient and shapeburst fills, written as their
+first colour, and an extrusion, raised by QGIS on the map rather than in RustGIS's oblique view,
+with [`approximated.qgis-export`](loss-codes.md#approximated.qgis-export). A heat map's weight gets
+a plain notice: a weight below 0, if there is one, takes heat off in QGIS (RustGIS adds nothing),
+and a field of text's values that aren't numbers count 1 there. A raster's or a graphics layer's
+style isn't written.
 
 ## Layers pane terminology
 

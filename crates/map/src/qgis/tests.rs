@@ -1943,6 +1943,11 @@ fn every_corpus_file_reads() {
         let dir = path.parent().unwrap().to_string_lossy().to_string();
         let mut report = Report::default();
         super::read_style(&text, "layer", &dir, &mut read, &mut report).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        // A note coded as drawn otherwise is of that kind, so the import's summary counts it as
+        // the log does.
+        for n in report.notes.iter().filter(|n| n.loss.is_some_and(|c| c.spec().kind == rustgis_data::loss::LossKind::Approximated)) {
+            assert_eq!(n.kind, NoteKind::Approximated, "{}: {n:?}", path.display());
+        }
         // By the file's name: the checkout's own folders may contain anything.
         let name = path.file_name().unwrap().to_string_lossy();
         if name.starts_with("symbol-raster-marker-") {
@@ -5323,19 +5328,49 @@ fn a_two_and_a_half_d_renderer_is_an_extrusion() {
         ]
     );
     // Features whose height is no number lie flat, counted; numbers alone say nothing.
+    let square = || {
+        Some(rustgis_data::Geometry::Polygon(vec![vec![vec![
+            rustgis_geom::Coord::new(0.0, 0.0),
+            rustgis_geom::Coord::new(1.0, 0.0),
+            rustgis_geom::Coord::new(1.0, 1.0),
+            rustgis_geom::Coord::new(0.0, 0.0),
+        ]]]))
+    };
     let mut l = polygons_in(Crs::Epsg(2056));
     for v in [rustgis_data::Value::Int(4), rustgis_data::Value::Null, rustgis_data::Value::Text("tall".into())] {
-        l.dataset.push(None, vec![rustgis_data::Value::Text("a".into()), v]);
+        l.dataset.push(square(), vec![rustgis_data::Value::Text("a".into()), v]);
     }
     s.apply(&mut l);
     let mut report = Report::default();
     s.check_extrusion(&mut l, "polygons", &mut report);
     assert!(l.extrusion.is_some());
     assert_eq!(texts(&report), ["the 2.5D height of 2 of 3 features, whose `value` is no number above 0: drawn flat"]);
+    // A loss of how the layer is drawn, so `--strict` sees it.
+    assert_eq!(report.notes[0].loss, Some(rustgis_data::loss::LossCode::ApproximatedQgisImport));
+    // A feature without a geometry draws nothing: not counted.
+    let mut bare = l.clone();
+    bare.dataset.push(None, vec![rustgis_data::Value::Text("d".into()), rustgis_data::Value::Null]);
+    let mut report = Report::default();
+    s.check_extrusion(&mut bare, "polygons", &mut report);
+    assert_eq!(texts(&report), ["the 2.5D height of 2 of 4 features, whose `value` is no number above 0: drawn flat"]);
     l.dataset.features.truncate_rows(1);
     let mut report = Report::default();
     s.check_extrusion(&mut l, "polygons", &mut report);
     assert!(report.notes.is_empty(), "{:?}", report.notes);
+    // With a height for rows whose field holds no number, only numbers of 0 or less lie flat.
+    let mut fallback = s.clone();
+    if let Some(Some(x)) = fallback.extrusion.as_mut() {
+        x.height = 4.0;
+    }
+    l.dataset.push(square(), vec![rustgis_data::Value::Text("b".into()), rustgis_data::Value::Null]);
+    let mut report = Report::default();
+    fallback.check_extrusion(&mut l, "polygons", &mut report);
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+    l.dataset.push(square(), vec![rustgis_data::Value::Text("c".into()), rustgis_data::Value::Int(-2)]);
+    let mut report = Report::default();
+    fallback.check_extrusion(&mut l, "polygons", &mut report);
+    assert_eq!(texts(&report), ["the 2.5D height of 1 of 3 features, whose `value` is a number of 0 or less: drawn flat"]);
+    l.dataset.features.truncate_rows(1);
     // A layer read in place holds only its view's rows: said, without a count. Its source not
     // open yet (none here), its units are taken as metres, said.
     l.dataset.features.truncate_rows(0);
@@ -5480,7 +5515,10 @@ fn a_heat_map_renderer_is_a_heat_map() {
     let h = s.heat.clone().unwrap();
     assert!((h.radius - 8.0 * 96.0 / 25.4).abs() < 1e-9 && !h.metres, "{h:?}");
     assert_eq!((h.weight.as_deref(), h.max), (Some("value"), None));
-    assert_eq!(ramp_at(&h, 0.0), Rgba::new(255, 255, 178, 0));
+    // At 0 the opacity the ramp reaches just past it, which RustGIS's fade takes down to clear
+    // there, as QGIS's ramp rises from clear (no density at all is drawn by neither).
+    assert_eq!(ramp_at(&h, 0.0), Rgba::new(255, 255, 178, 104));
+    assert_eq!(crate::effects::heat_colour(&h.ramp, 0.0).a(), 0);
     assert_eq!(ramp_at(&h, 0.5), Rgba::rgb(253, 141, 60));
     assert_eq!(ramp_at(&h, 1.0), Rgba::rgb(189, 0, 38));
     let t = texts(&report);
@@ -5912,6 +5950,15 @@ fn point_cluster_and_displacement_renderers_are_read() {
     let t = texts(&report);
     assert!(t.iter().any(|t| t.contains("point displacement distance in map units, taken as QGIS's default 3 mm")), "{t:?}");
     assert!(t.iter().any(|t| t.contains("centre symbol's square shape, drawn as a circle")), "{t:?}");
+    // Losses of how the layer is drawn, so `--strict` sees them.
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.text.contains("drawn as a circle") && n.loss == Some(rustgis_data::loss::LossCode::ApproximatedQgisImport)),
+        "{:?}",
+        report.notes
+    );
     // A centre outline dashed and 0.5 mm wide: drawn solid and half a point wide, noted; a clear
     // centre symbol keeps its place and draws nothing, as in QGIS, unnoted.
     let text = std::fs::read_to_string(dir.join("renderer-pointDisplacement.qml")).unwrap();

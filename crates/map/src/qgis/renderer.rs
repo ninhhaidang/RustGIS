@@ -15,6 +15,10 @@ use crate::color::Ramp;
 use crate::symbol_by::SymbolBy;
 use crate::symbology::{ClassMethod, LineStroke, Renderer, Symbol};
 
+/// The expression a cluster's circle is filled by from its points' colour (QGIS's own colour
+/// where they differ): read as a cluster of no fill of its own.
+pub(super) const CLUSTER_COLOUR: &str = "@cluster_color";
+
 /// The most classes a renderer is imported with: every feature is matched against them.
 pub(super) const MAX_CLASSES: usize = 4096;
 
@@ -285,12 +289,16 @@ fn symbol_effects(all: &[super::effects::Effects], layer: &str, style: &mut Styl
     }
 }
 
-/// A renderer's classifying attribute as a field: `name` or `"name"`; `None` for an expression.
+/// A renderer's classifying attribute as a field: `name` or `"name"` (a quote in it doubled, as
+/// QGIS writes one: `"roof""height"`); `None` for an expression.
 pub(super) fn field_name(attr: &str) -> Option<String> {
     let a = attr.trim();
-    let unquoted = a.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(a);
-    (!unquoted.is_empty() && !unquoted.contains('"') && (a.starts_with('"') || unquoted.chars().all(|c| c.is_alphanumeric() || c == '_')))
-        .then(|| unquoted.to_string())
+    if let Some(quoted) = a.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        // Each quote inside doubled; a lone one ends the name, so this is more than a name.
+        let name = quoted.replace("\"\"", "\"");
+        return (!name.is_empty() && quoted.matches('"').count() == 2 * name.matches('"').count()).then_some(name);
+    }
+    (!a.is_empty() && a.chars().all(|c| c.is_alphanumeric() || c == '_')).then(|| a.to_string())
 }
 
 /// QGIS's 2.5D renderer as RustGIS's extrusion: polygons raised by the height its layer variable
@@ -312,14 +320,14 @@ fn two_and_a_half_d<'a, 'i>(
     // is taken off.
     style.extrusion = Some(None);
     let Some(symbol) = child(r, "symbol") else {
-        report.skipped(layer, unread);
+        report.lost(layer, NoteKind::Approximated, LossCode::ApproximatedQgisImport, unread);
         return;
     };
     let layers: Vec<Node> = symbol.children().filter(|c| c.has_tag_name("layer")).collect();
     let sub = |i: usize| layers.get(i).and_then(|l| child(*l, "symbol"));
     let fill_of = |n: Node| child(n, "layer").and_then(|l| super::prop(&super::props(l), "color").and_then(super::color));
     let Some(roof) = sub(2) else {
-        report.skipped(layer, unread);
+        report.lost(layer, NoteKind::Approximated, LossCode::ApproximatedQgisImport, unread);
         return;
     };
     // Read as the renderer's other symbols are, so the roof's data-defined colours and outline
@@ -342,12 +350,19 @@ fn two_and_a_half_d<'a, 'i>(
     let vars = layer_variables(r);
     let var = |name: &str| vars.iter().find(|(n, _)| n == name).map(|(_, v)| v.trim());
     let Some(height) = var("qgis_25d_height").filter(|h| !h.is_empty()) else {
-        report.skipped(layer, "its 2.5D height, which isn't set (QGIS draws such a layer flat): drawn flat");
+        report.lost(
+            layer,
+            NoteKind::Approximated,
+            LossCode::ApproximatedQgisImport,
+            "its 2.5D height, which isn't set (QGIS draws such a layer flat): drawn flat",
+        );
         return;
     };
     let Some((field, height, factor)) = extrusion_height(height) else {
-        report.skipped(
+        report.lost(
             layer,
+            NoteKind::Approximated,
+            LossCode::ApproximatedQgisImport,
             format!(
                 "its 2.5D height `{}`, which RustGIS's extrusion doesn't take (a number above 0, a field, or a field times a number above 0): drawn flat",
                 super::quoted_expression(height)
@@ -442,13 +457,12 @@ fn heatmap(r: Node, layer: &str, style: &mut Style, report: &mut Report) {
     // Kept as written: a field of its name is looked up before it is read as an expression, once
     // the layer's fields are known ([`super::Style::check_heat`]).
     heat.weight = r.attribute("weight_expression").map(str::trim).filter(|w| !w.is_empty()).map(str::to_string);
-    // The data isn't read here, so whether a weight goes below 0 isn't known: said as a may.
-    if heat.weight.is_some() {
-        note(
-            NoteKind::Approximated,
-            "its heat map weight, where a weight below 0 adds nothing (QGIS takes it off), if there is one".into(),
-        );
-    }
+    // The data isn't read here, so whether a weight goes below 0 isn't known: said as a may,
+    // not a loss.
+    let may = heat
+        .weight
+        .is_some()
+        .then(|| "its heat map weight, where a weight below 0 adds nothing (QGIS takes it off), if there is one".to_string());
     // QGIS takes a maximum that doesn't read, or isn't above 0, as none: the densest place.
     heat.max = num("max_value").filter(|m| *m > 0.0);
     match child(r, "colorramp").and_then(|c| heat_ramp(c, &mut note)) {
@@ -476,8 +490,16 @@ fn heatmap(r: Node, layer: &str, style: &mut Style, report: &mut Report) {
         note(NoteKind::Approximated, "its heat map render quality, which RustGIS picks for itself".into());
     }
     note(NoteKind::Approximated, "its heat map legend's colour bar, shown as the layer's point symbol".into());
-    for (kind, text) in &notes {
-        report.note(layer, *kind, text.clone());
+    // How it is drawn otherwise than in QGIS: a loss of its look, of its code's kind (a part
+    // left out of the heat map is drawn otherwise all the same).
+    for (_, text) in &notes {
+        report.lost(layer, NoteKind::Approximated, LossCode::ApproximatedQgisImport, text.clone());
+    }
+    let mut notes: Vec<(NoteKind, Option<LossCode>, String)> =
+        notes.into_iter().map(|(_, t)| (NoteKind::Approximated, Some(LossCode::ApproximatedQgisImport), t)).collect();
+    if let Some(t) = may {
+        report.note(layer, NoteKind::Approximated, t.clone());
+        notes.push((NoteKind::Approximated, None, t));
     }
     style.heat = Some(heat);
     style.heat_notes = notes;
@@ -496,7 +518,12 @@ fn grouping(r: Node, kind: &str, layer: &str, style: &mut Style, report: &mut Re
     let cluster = kind == "pointCluster";
     let what = if cluster { "point cluster" } else { "point displacement" };
     if style.heat.is_some() {
-        report.skipped(layer, format!("its {what} renderer around a heat map, which is drawn alone"));
+        report.lost(
+            layer,
+            NoteKind::Approximated,
+            LossCode::ApproximatedQgisImport,
+            format!("its {what} renderer around a heat map, which is drawn alone"),
+        );
         return;
     }
     let mut notes: Vec<(NoteKind, String)> = Vec::new();
@@ -533,7 +560,10 @@ fn grouping(r: Node, kind: &str, layer: &str, style: &mut Style, report: &mut Re
     if cluster {
         let mut c = Cluster { distance, ..Cluster::default() };
         match centre {
-            Some(sym) => cluster_symbol(sym, &mut c, &mut note),
+            Some(sym) => {
+                let fill_by = style.symbol_by.as_ref().is_some_and(|b| b.fill.is_some());
+                cluster_symbol(sym, &mut c, style.renderer.as_ref(), fill_by, &mut note);
+            }
             // Its symbol left out: QGIS's own, a 4 mm circle in its red with the number in white.
             None => c.fill = Some(crate::Rgba::rgb(245, 75, 80)),
         }
@@ -593,10 +623,13 @@ fn grouping(r: Node, kind: &str, layer: &str, style: &mut Style, report: &mut Re
         }
         style.displacement = Some(d);
     }
-    for (kind, text) in &notes {
-        report.note(layer, *kind, text.clone());
+    // How they are drawn otherwise than in QGIS: a loss of the layer's look, of its code's kind.
+    for (_, text) in &notes {
+        report.lost(layer, NoteKind::Approximated, LossCode::ApproximatedQgisImport, text.clone());
     }
-    style.grouping_notes.extend(notes.into_iter().map(|(k, t)| (k, None, t)).chain(coded));
+    style
+        .grouping_notes
+        .extend(notes.into_iter().map(|(_, t)| (NoteKind::Approximated, Some(LossCode::ApproximatedQgisImport), t)).chain(coded));
 }
 
 /// A point cluster or displacement renderer's distance (`tolerance` in its `toleranceUnit`) in
@@ -739,10 +772,17 @@ fn faded(c: crate::Rgba, alpha: f32) -> crate::Rgba {
 }
 
 /// A cluster's symbol (`sym`) into `c`: its first simple marker as the circle (its size, fill and
-/// outline colour) and a font marker writing `@cluster_size` as the number's colour; another
-/// layer, another shape, a number of another size or by another expression (RustGIS writes the
-/// count), noted.
-fn cluster_symbol(sym: Node, c: &mut crate::effects::Cluster, note: &mut impl FnMut(NoteKind, String)) {
+/// outline colour, none of its own where it is filled by its points' colour, [`CLUSTER_COLOUR`])
+/// and a font marker writing `@cluster_size` as the number's colour; another layer, another
+/// shape, a number of another size or by another expression (RustGIS writes the count), noted.
+/// `renderer` draws the points, `fill_by` whether their fill is set by an expression.
+fn cluster_symbol(
+    sym: Node,
+    c: &mut crate::effects::Cluster,
+    renderer: Option<&Renderer>,
+    fill_by: bool,
+    note: &mut impl FnMut(NoteKind, String),
+) {
     let (layers, alpha) = marker_layers(sym);
     let mut circle = None;
     let mut count = None;
@@ -757,8 +797,15 @@ fn cluster_symbol(sym: Node, c: &mut crate::effects::Cluster, note: &mut impl Fn
         };
         match l.attribute("class") {
             Some("SimpleMarker") if circle.is_none() => {
-                data_defined_notes(*l, "cluster symbol", None, note);
-                circle = Some(super::props(*l));
+                // Filled by its points' colour (QGIS's `@cluster_color`, its own colour where they
+                // differ): RustGIS's cluster of no fill of its own.
+                let by_points = super::symbol::active_properties_in(*l, "data_defined_properties")
+                    .into_iter()
+                    .filter(|(name, _)| *name == "fillColor")
+                    .find_map(|(_, p)| super::symbol::property_text(p))
+                    .is_some_and(|t| t.trim() == CLUSTER_COLOUR);
+                data_defined_notes(*l, "cluster symbol", by_points.then_some("fillColor"), note);
+                circle = Some((super::props(*l), by_points));
             }
             Some("FontMarker") if count.is_none() => match writes_count() {
                 Some(e) => {
@@ -773,13 +820,36 @@ fn cluster_symbol(sym: Node, c: &mut crate::effects::Cluster, note: &mut impl Fn
     // A number of its own: none unless a layer writes it.
     c.count = None;
     match &circle {
-        Some(p) => {
+        Some((p, by_points)) => {
             let shape = super::prop(p, "name").map(str::trim).unwrap_or("circle");
             if shape != "circle" {
                 let shown = super::quoted_expression(shape);
                 note(NoteKind::Approximated, format!("its cluster symbol's {shown} shape, drawn as a circle"));
             }
             c.fill = Some(faded(colour_or(p, "color", crate::Rgba::rgb(255, 0, 0), "cluster symbol's colour", "red", note), alpha));
+            if *by_points {
+                // Where they differ, QGIS fills it with its own colour, RustGIS with the first
+                // point's symbol's: alike where every point is drawn with one symbol.
+                if fill_by || !matches!(renderer, Some(Renderer::Single(_)) | None) {
+                    note(
+                        NoteKind::Approximated,
+                        "its cluster symbol's colour where its points' colours differ, drawn as the first point's".into(),
+                    );
+                }
+                c.fill = match renderer {
+                    // A symbol faded: its points' one colour, as faded (QGIS fades it so).
+                    // (Not one whose fill an expression sets: its colours differ.)
+                    Some(Renderer::Single(s)) if alpha < 1.0 && !fill_by => Some(faded(s.fill, alpha)),
+                    _ if alpha < 1.0 => {
+                        note(
+                            NoteKind::Approximated,
+                            format!("its cluster symbol's opacity ({alpha}), drawn in its points' colours as they are"),
+                        );
+                        None
+                    }
+                    _ => None,
+                };
+            }
             let none = super::prop(p, "outline_style").map(str::trim) == Some("no");
             if !none {
                 outline_notes(p, "cluster symbol", note);
@@ -886,6 +956,10 @@ fn centre_symbol(sym: Node, d: &mut crate::effects::Displacement, note: &mut imp
         Some(faded(o, alpha)).filter(|o| o.a() > 0)
     };
     centre_size(&p, d, note);
+    // A clear circle of no size and no outline (as RustGIS writes none) keeps no room: none.
+    if d.centre.is_some_and(|c| c.a() == 0) && d.centre_outline.is_none() && d.centre_size == 0.0 {
+        d.centre = None;
+    }
 }
 
 /// The centre symbol's size from its marker layer's settings `p` into `d`, held to RustGIS's
@@ -970,25 +1044,109 @@ fn heat_ramp(c: Node, note: &mut impl FnMut(NoteKind, String)) -> Option<(Ramp, 
         _ => return None,
     };
     let first = stops.first()?.1;
-    let ramp = CustomRamp::new("QGIS heat map", RampKind::Sequential, stops).ok()?;
+    let (stops, faint, coarse) = unfaded(stops.into_iter().map(|(at, c)| (at.unwrap_or(0.0), c)).collect());
+    if faint {
+        note(
+            NoteKind::Approximated,
+            "its heat map colour ramp below a fifth of the densities, drawn fainter than QGIS draws it where RustGIS's fade from clear can't reach its opacity".into(),
+        );
+    }
+    if coarse {
+        note(
+            NoteKind::Approximated,
+            "its heat map colour ramp below a fifth of the densities, faded between its own stops (too many to add more), so drawn otherwise than QGIS draws it there".into(),
+        );
+    }
+    let ramp = CustomRamp::new("QGIS heat map", RampKind::Sequential, stops.into_iter().map(|(at, c)| (Some(at), c)).collect()).ok()?;
     Some((Ramp::Custom(Box::new(ramp)), first))
 }
 
-/// A 2.5D height expression as an extrusion's field, height and factor: a number (`25`), a
-/// field (`"floors"`), or a field times a number either way round (`"floors" * 3`). A height or
-/// factor of 0 or less (QGIS's roof at or below the ground) isn't taken.
+/// How many positions below [`crate::effects::HEAT_FADE`] a heat map ramp is given, so its fade is
+/// taken off between its own stops there too (a fortieth of the ramp apart).
+pub(super) const UNFADED_STEPS: usize = 8;
+
+/// A QGIS heat map ramp's stops (by position, 0 to 1, in order) as RustGIS draws QGIS's colours:
+/// RustGIS fades the densities below [`crate::effects::HEAT_FADE`] in from clear
+/// ([`crate::effects::heat_colour`]), so the stops there are made as much more opaque (one that
+/// would pass opaque stays opaque: a ramp opaque at its start keeps RustGIS's fade, noted by the
+/// caller). Positions are added there, where the ramp has room for them. The one at 0 takes the
+/// opacity the ramp reaches just past it, so RustGIS's fade from there gives QGIS's colours
+/// rising from it (no density at all is drawn by neither). It also says whether RustGIS draws a
+/// colour there fainter than QGIS does, being more opaque than RustGIS's fade reaches; and
+/// whether the fade runs between the ramp's own stops there, with no room to add the positions,
+/// where a colour changes between them.
+fn unfaded(mut stops: Vec<(f64, crate::Rgba)>) -> (Vec<(f64, crate::Rgba)>, bool, bool) {
+    use crate::effects::HEAT_FADE;
+    let room = stops.len() + UNFADED_STEPS <= crate::color::MAX_RAMP_STOPS;
+    // Without room, the fade runs between the ramp's own stops below it: drawn otherwise than
+    // QGIS between two of them (the next past it among them) unless both are clear.
+    let coarse = !room && {
+        let last_low = stops.iter().rposition(|(at, _)| *at < HEAT_FADE);
+        let upto = last_low.map_or(0, |i| (i + 2).min(stops.len()));
+        stops.get(..upto).unwrap_or_default().windows(2).any(|w| w[0].1.a() > 0 || w[1].1.a() > 0)
+    };
+    let mut faint = false;
+    if room {
+        let colour_at = |stops: &[(f64, crate::Rgba)], t: f64| {
+            let i = stops.partition_point(|(at, _)| *at <= t);
+            match (i.checked_sub(1).and_then(|i| stops.get(i)), stops.get(i)) {
+                (Some((a, x)), Some((b, y))) if b > a => x.lerp(*y, (t - a) / (b - a)),
+                (Some((_, x)), _) | (None, Some((_, x))) => *x,
+                (None, None) => crate::Rgba::TRANSPARENT,
+            }
+        };
+        let added: Vec<(f64, crate::Rgba)> = (1..=UNFADED_STEPS)
+            .map(|k| k as f64 * HEAT_FADE / UNFADED_STEPS as f64)
+            .filter(|t| !stops.iter().any(|(at, _)| (at - t).abs() < 1e-9))
+            .map(|t| (t, colour_at(&stops, t)))
+            .collect();
+        stops.extend(added);
+        stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    for (at, c) in &mut stops {
+        if *at > 0.0 && *at < HEAT_FADE {
+            let a = f64::from(c.a()) * HEAT_FADE / *at;
+            // Past opaque by more than a written alpha's rounding (half a step, made as much
+            // larger): QGIS's colour there is more opaque than RustGIS's fade can draw.
+            faint |= a > 255.0 + 0.5 * HEAT_FADE / *at + 1e-9;
+            *c = c.with_alpha(a.round().min(255.0) as u8);
+        }
+    }
+    // (Only from a stop the fade was taken off: a ramp with none below the fade, as one with no
+    // room for the added positions may be, keeps the stop at 0 as it is.)
+    if let Some(a) = stops.iter().find(|(at, _)| *at > 0.0 && *at < HEAT_FADE).map(|(_, c)| c.a()) {
+        for (_, c) in stops.iter_mut().filter(|(at, _)| *at <= 0.0) {
+            *c = c.with_alpha(a);
+        }
+    }
+    (stops, faint, coarse)
+}
+
+/// A 2.5D height expression as an extrusion's field, height and factor: a number (`25`), a field
+/// (`"floors"`), a field with the height of a row it gives no number for
+/// (`coalesce(to_real("floors"), 4)`), or either field times a number either way round
+/// (`"floors" * 3`). A height or factor of 0 or less (QGIS's roof at or below the ground) isn't
+/// taken.
 pub(super) fn extrusion_height(expr: &str) -> Option<(Option<String>, f64, f64)> {
     let number = |s: &str| s.trim().parse::<f64>().ok().filter(|v| v.is_finite());
     if let Some(h) = number(expr) {
         return (h > 0.0).then_some((None, h, 1.0));
     }
-    if let Some(f) = field_name(expr) {
-        return Some((Some(f), 0.0, 1.0));
+    // A field with the height of a row whose field holds no number, as Export QGIS Style
+    // writes RustGIS's (`coalesce(to_real("f"), 12)`).
+    let fallback = |s: &str| {
+        let inner = s.trim().strip_prefix("coalesce(to_real(")?.strip_suffix(')')?;
+        let (f, h) = inner.rsplit_once("),")?;
+        Some((field_name(f)?, number(h).filter(|&h| h > 0.0)?))
+    };
+    let field = |s: &str| field_name(s).map(|f| (f, 0.0)).or_else(|| fallback(s));
+    if let Some((f, h)) = field(expr) {
+        return Some((Some(f), h, 1.0));
     }
     let (a, b) = split_outside_quotes(expr, '*')?;
-    match (field_name(a), number(b), number(a), field_name(b)) {
+    match (field(a), number(b), number(a), field(b)) {
         // (A bare number is never a field here: `2020 * 2` is no field named 2020.)
-        (Some(f), Some(k), None, _) | (_, None, Some(k), Some(f)) if k > 0.0 => Some((Some(f), 0.0, k)),
+        (Some((f, h)), Some(k), None, _) | (_, None, Some(k), Some((f, h))) if k > 0.0 => Some((Some(f), h, k)),
         _ => None,
     }
 }

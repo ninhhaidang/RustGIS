@@ -48602,7 +48602,28 @@ fn a_qgis_heat_map_style_draws_points_as_a_heat_map() {
     s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64()})).unwrap();
     let r = s.run("style.importQgis", &json!({"layer": "dem", "text": style("renderer-heatmapRenderer-weight-field-faded.qml")})).unwrap();
     assert!(r["notes"].to_string().contains("its heat map renderer, which draws only points"), "{r}");
+    // Each note with its own code, said once.
+    let note = |r: &Value, says: &str| {
+        let found: Vec<&Value> =
+            r["notes"].as_array().into_iter().flatten().filter(|n| n["text"].as_str().is_some_and(|t| t.contains(says))).collect();
+        assert_eq!(found.len(), 1, "{says}: {r}");
+        assert_eq!(found[0]["count"], 1, "{says}: {r}");
+        found[0]["loss"].as_str().unwrap_or("").to_string()
+    };
+    assert_eq!(note(&r, "its heat map renderer, which draws only points"), "approximated.qgis-import");
     assert!(!r["notes"].to_string().contains("colour bar"), "{r}");
+    // Fill outside and Merge features on a raster: said, each with its code.
+    let r = s
+        .run("style.importQgis", &json!({"layer": "dem", "text": style("renderer-mergedFeatureRenderer-invertedPolygonRenderer.qml")}))
+        .unwrap();
+    assert_eq!(note(&r, "which fills only around polygons"), "approximated.polygons-inverted");
+    assert_eq!(note(&r, "which merges only lines and polygons"), "approximated.merged-features");
+    // Around a renderer that draws nothing: said once, as it is read.
+    let empty =
+        style("renderer-mergedFeatureRenderer.qml").replacen("<symbols>", "<symbols-gone>", 1).replacen("</symbols>", "</symbols-gone>", 1);
+    let r = s.run("style.importQgis", &json!({"layer": "dem", "text": empty})).unwrap();
+    assert_eq!(note(&r, "has nothing to draw with"), "approximated.merged-features");
+    assert!(!r["notes"].to_string().contains("which merges only lines and polygons"), "{r}");
 }
 
 /// QGIS's 2.5D renderer comes in as an extrusion where the layer is in metres or feet, and lies

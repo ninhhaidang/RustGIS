@@ -860,8 +860,8 @@ impl HeatGrid {
             if t <= 0.0 {
                 continue;
             }
-            let c = heat.ramp.at(t);
-            let a = (c.0[3] as f64 * (t / 0.2).min(1.0)).round() as u8;
+            let c = rustgis_map::effects::heat_colour(&heat.ramp, t);
+            let a = c.0[3];
             let pre = |v: u8| ((v as u16 * a as u16 + 127) / 255) as u8;
             if let Some(p) = tiny_skia::PremultipliedColorU8::from_rgba(pre(c.0[0]), pre(c.0[1]), pre(c.0[2]), a) {
                 *px = p;

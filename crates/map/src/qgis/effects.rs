@@ -117,12 +117,12 @@ pub(super) fn read_taking(node: Node, reference: Option<f64>, layer: &str, repor
 /// box passes, each a third of it to either side, which reaches less far than QGIS's blur of the
 /// same radius. Measured across the edges of QGIS 4.4.0's drop shadow and outer glow against
 /// RustGIS's.
-const BLUR_SCALE: f64 = 1.5;
+pub(super) const BLUR_SCALE: f64 = 1.5;
 
 /// The share of QGIS's glow spread RustGIS widens solidly by: QGIS fades a glow out across its
 /// spread, RustGIS widens the shapes by it whole and then blurs them, so half of it draws closest
 /// (measured as [`BLUR_SCALE`] is).
-const SPREAD_SCALE: f64 = 0.5;
+pub(super) const SPREAD_SCALE: f64 = 0.5;
 
 /// A size setting `k` of an effect, `or` when it has none, in its unit `unit_key` (`offset_unit`,
 /// `blur_unit`, `spread_unit`; millimetres when it has none), in points.

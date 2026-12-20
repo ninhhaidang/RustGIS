@@ -610,6 +610,25 @@ impl Ramp {
         if self.is_qualitative() { c(f.round() as usize) } else { c(i).lerp(c(j), f - i as f64) }
     }
 
+    /// Where in (0, 1) the ramp turns otherwise than between evenly spaced samples of it: a
+    /// qualitative ramp's edges between swatches (each the nearest swatch's), a custom ramp's own
+    /// stops, the middle of a ramp of two runs that meet without blending.
+    pub fn turns(&self) -> Vec<f64> {
+        let edges = |n: usize| (0..n.saturating_sub(1)).map(|k| (k as f64 + 0.5) / (n - 1) as f64).collect();
+        match self {
+            Ramp::Custom(c) if c.kind() == RampKind::Qualitative => edges(c.stops().len()),
+            Ramp::Custom(c) => {
+                let mut own: Vec<f64> = c.stops().iter().map(|(t, _)| *t).filter(|t| *t > 0.0 && *t < 1.0).collect();
+                own.dedup();
+                own
+            }
+            Ramp::Matplotlib(c) if c.kind() == RampKind::Qualitative => edges(c.stops().len()),
+            Ramp::Oleron | Ramp::Topo => vec![0.5],
+            _ if self.is_qualitative() => edges(self.stops().len()),
+            _ => Vec::new(),
+        }
+    }
+
     /// The `k`-th of `n` evenly spaced colours. A qualitative ramp with `s` stops gives class `k`
     /// its stop `k % s`, made lighter or darker by its round past the stops ([`past_the_stops`]),
     /// so class `k` and class `k + s` are never the same colour. A custom ramp with exactly `n`

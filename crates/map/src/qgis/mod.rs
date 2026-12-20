@@ -452,7 +452,7 @@ pub struct Style {
     pub heat_units: Option<String>,
     /// What the heat map draws otherwise than QGIS, noted where it was read and taken back where
     /// the layer it goes on draws none ([`Style::not_heated`]). Import metadata only.
-    pub heat_notes: Vec<(NoteKind, String)>,
+    pub heat_notes: Vec<(NoteKind, Option<LossCode>, String)>,
     /// Its points drawn as clusters (QGIS's point cluster renderer), applied to a point layer.
     pub cluster: Option<crate::effects::Cluster>,
     /// Its points drawn displaced (QGIS's point displacement renderer), applied to a point layer.
@@ -859,7 +859,7 @@ impl Style {
             return;
         }
         if layer.geometry_type() != rustgis_data::GeometryType::Point {
-            report.skipped(name, "its heat map renderer, which draws only points");
+            report.lost(name, NoteKind::Approximated, LossCode::ApproximatedQgisImport, "its heat map renderer, which draws only points");
             return;
         }
         // The system its rows are held in, as for an extrusion's height.
@@ -1060,19 +1060,31 @@ impl Style {
         } else {
             // Features whose height is no number, or 0 or less, lie flat (QGIS draws no number
             // flat, and RustGIS's extrusion rises no lower than the ground): counted, said.
+            // (Where the expression gives a height for no number, only numbers of 0 or less lie flat.)
+            let fallback = x.height > 0.0;
+            let what = if fallback { "a number of 0 or less" } else { "no number above 0" };
             if let Some(f) = x.field.as_deref().filter(|_| layer.is_streamed()) {
                 // A layer read in place holds only its view's rows: said, without a count.
                 report.skipped(
                     name,
-                    format!("the 2.5D height of features whose `{f}` is no number above 0, if there are any (not counted: the layer is read in place): drawn flat"),
+                    format!("the 2.5D height of features whose `{f}` is {what}, if there are any (not counted: the layer is read in place): drawn flat"),
                 );
             } else if let Some((f, i)) = x.field.as_deref().and_then(|f| Some((f, layer.dataset.field_index(f)?))) {
                 let rows = layer.dataset.features.len();
-                let level = (0..rows).filter(|&r| layer.dataset.value(r, i).as_f64().is_none_or(|v| !(v.is_finite() && v > 0.0))).count();
+                // (A feature without a geometry draws nothing, so it isn't counted.)
+                let level = (0..rows)
+                    .filter(|&r| layer.dataset.features.geometry(r).is_some())
+                    .filter(|&r| match layer.dataset.value(r, i).as_f64().filter(|v| v.is_finite()) {
+                        Some(v) => v <= 0.0,
+                        None => !fallback,
+                    })
+                    .count();
                 if level > 0 {
-                    report.skipped(
+                    report.lost(
                         name,
-                        format!("the 2.5D height of {level} of {rows} features, whose `{f}` is no number above 0: drawn flat"),
+                        NoteKind::Approximated,
+                        LossCode::ApproximatedQgisImport,
+                        format!("the 2.5D height of {level} of {rows} features, whose `{f}` is {what}: drawn flat"),
                     );
                 }
             }
@@ -1091,7 +1103,7 @@ impl Style {
         if layer.geometry_type() == rustgis_data::GeometryType::Polygon {
             layer.extrusion = None;
         }
-        report.skipped(name, flat);
+        report.lost(name, NoteKind::Approximated, LossCode::ApproximatedQgisImport, flat);
     }
 
     /// For a layer a 2.5D style didn't raise: takes back the notes on how it is raised (once per
@@ -1111,8 +1123,8 @@ impl Style {
     /// For a layer this style's heat map didn't go on (a raster, tiles, a layer that isn't of
     /// points, one left out): takes back the notes on how it is drawn.
     pub fn not_heated(&self, name: &str, report: &mut Report) {
-        for (kind, t) in &self.heat_notes {
-            report.forget(name, *kind, t);
+        for (kind, loss, t) in &self.heat_notes {
+            report.forget_coded(name, *kind, *loss, t);
         }
     }
 
@@ -1136,7 +1148,12 @@ impl Style {
     /// a layer that isn't of points, which draws with the renderer inside them.
     pub fn check_grouping(&self, layer: &crate::Layer, name: &str, report: &mut Report) {
         if let Some(what) = self.grouping_renderer().filter(|_| layer.geometry_type() != rustgis_data::GeometryType::Point) {
-            report.skipped(name, format!("its {what} renderer, which groups only points: its features drawn ungrouped"));
+            report.lost(
+                name,
+                NoteKind::Approximated,
+                LossCode::ApproximatedQgisImport,
+                format!("its {what} renderer, which groups only points: its features drawn ungrouped"),
+            );
         }
     }
 

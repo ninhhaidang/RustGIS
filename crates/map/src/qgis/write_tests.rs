@@ -234,7 +234,6 @@ fn what_a_style_cant_hold_is_said_with_its_code() {
     let said = codes(&written);
     let has = |code: LossCode, start: &str| said.iter().any(|(c, t)| *c == Some(code) && t.starts_with(start));
     assert!(has(LossCode::DroppedQgisExport, "its labels"), "{said:?}");
-    assert!(has(LossCode::DroppedQgisExport, "its drop shadow"), "{said:?}");
     assert!(has(LossCode::DroppedQgisExport, "its hexagon or square bins"), "{said:?}");
     assert!(has(LossCode::ApproximatedQgisExport, "its proportional symbols"), "{said:?}");
     assert!(said.iter().all(|(c, _)| c.is_some()), "every note has its code: {said:?}");
@@ -276,9 +275,8 @@ fn every_setting_left_out_or_approximated_is_said() {
     let said = codes(&written);
     let has = |code: LossCode, start: &str| said.iter().any(|(c, t)| *c == Some(code) && t.starts_with(start));
     for start in [
-        "its merged features",
-        "its extrusion",
-        "its reference scale",
+        "its Merge features, kept but not drawn",
+        "its extrusion, whose symbols differ",
         "its display filters",
         "its mask",
         "its draw priority",
@@ -860,9 +858,9 @@ fn corpus_styles_write_back_the_same() {
         let mut first = layer(g);
         style.apply(&mut first);
         let once = write_style(&first).unwrap();
-        // What the style can't hold yet is said, and reads back otherwise: only a style written
-        // whole must read back the same.
-        if !once.notes.is_empty() {
+        // What the style can't hold yet, or holds as RustGIS has it, reads back otherwise: every
+        // other style (what it says left out or drawn otherwise included) reads back the same.
+        if once.notes.iter().any(|n| n.text.contains(" yet") || n.text.contains("written as RustGIS has it")) {
             skipped.push(name);
             continue;
         }
@@ -871,5 +869,594 @@ fn corpus_styles_write_back_the_same() {
         assert_eq!(once.text, twice.text, "{name}");
         checked += 1;
     }
-    assert!(checked >= 66, "{checked} corpus styles checked, {} said something left out: {skipped:?}", skipped.len());
+    assert!(checked >= 96, "{checked} corpus styles checked, {} said something left out: {skipped:?}", skipped.len());
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-6 * a.abs().max(1.0)
+}
+
+/// A layer's drop shadow and outer glow, written as its renderer's effects, read back as they
+/// were; with its reference scale.
+#[test]
+fn shadow_glow_and_reference_scale_read_back_as_written() {
+    use crate::effects::{DropShadow, OuterGlow};
+    let mut l = layer(GeometryType::Polygon);
+    l.shadow = Some(DropShadow { dx: 3.0, dy: -4.0, blur: 6.0, color: Rgba::rgb(20, 0, 60), opacity: 0.4 });
+    l.glow = Some(OuterGlow { spread: 2.5, blur: 3.0, color: Rgba::new(255, 240, 0, 200), opacity: 0.8 });
+    l.reference_scale = Some(25_000.0);
+    let written = write_style(&l).unwrap();
+    assert!(written.notes.is_empty(), "{:?}", codes(&written));
+    let (back, report) = round_trip(&l);
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+    let (s, b) = (l.shadow.unwrap(), back.shadow.expect("a shadow"));
+    assert!(near(s.dx, b.dx) && near(s.dy, b.dy) && near(s.blur, b.blur) && s.color == b.color && near(s.opacity, b.opacity), "{b:?}");
+    let (g, b) = (l.glow.unwrap(), back.glow.expect("a glow"));
+    assert!(near(g.spread, b.spread) && near(g.blur, b.blur) && g.color == b.color && near(g.opacity, b.opacity), "{b:?}");
+    assert!(back.reference_scale.is_some_and(|r| near(r, 25_000.0)), "{:?}", back.reference_scale);
+    // A shadow of no offset reads back as none.
+    l.shadow = Some(DropShadow { dx: 0.0, dy: 0.0, ..DropShadow::default() });
+    let (back, _) = round_trip(&l);
+    assert!(back.shadow.is_some_and(|b| near(b.dx, 0.0) && near(b.dy, 0.0)), "{:?}", back.shadow);
+}
+
+/// Point clusters and point displacement, written as QGIS's renderers around the layer's own,
+/// read back as they were: a cluster of its own fill and of its points' colour, with and without
+/// its number; a displacement on rings with and without a centre symbol.
+#[test]
+fn a_faded_cluster_symbol_in_its_points_colour_keeps_its_opacity() {
+    use crate::effects::{Aggregation, Cluster};
+    let mut l = layer(GeometryType::Point);
+    l.renderer = Renderer::Single(Symbol { fill: Rgba::rgb(10, 120, 200), ..Symbol::default_for(GeometryType::Point, 0) });
+    let c = Cluster { distance: 15.0, size: 20.0, fill: None, outline: Rgba::rgb(0, 0, 0), count: None };
+    l.aggregation = Some(Aggregation { hexagons: false, size: 24.0, heat: None, cluster: Some(c), displacement: None });
+    // Faded by `alpha`, and with the points' fill set by an expression where `fill_by`.
+    let read_by = |l: &crate::Layer, alpha: &str, fill_by: bool| {
+        let mut text =
+            write_style(l).unwrap().text.replace("name=\"centerSymbol\" alpha=\"1\"", &format!("name=\"centerSymbol\" alpha=\"{alpha}\""));
+        if fill_by {
+            // The cluster symbol's own (`@cluster_color`) as the points' symbol's, by another expression.
+            let from = text.find("<data_defined_properties>").expect("the cluster symbol's");
+            let to = text.find("</data_defined_properties>").expect("its end") + "</data_defined_properties>".len();
+            let by = text[from..to].replace("@cluster_color", "case when $id = 1 then '#ff0000' else '#0000ff' end");
+            let inner = text.find("</layer>").expect("the points' symbol");
+            text.insert_str(inner, &by);
+        }
+        let mut report = Report::default();
+        let style = super::read_style(&text, "l", "", &mut |_, _| Err((super::IMAGE_UNOPENED, false)), &mut report).unwrap();
+        let mut back = layer(GeometryType::Point);
+        style.apply(&mut back);
+        let notes: Vec<String> = report.notes.iter().map(|n| n.text.clone()).collect();
+        (back.aggregation.and_then(|a| a.cluster).expect("clusters").fill, notes)
+    };
+    let read = |l: &crate::Layer, alpha: &str| read_by(l, alpha, false);
+    let opacity = |n: &Vec<String>| n.iter().any(|t| t.starts_with("its cluster symbol's opacity"));
+    // Opaque: its points' colour, nothing said.
+    let (fill, notes) = read(&l, "1");
+    assert!(fill.is_none() && !opacity(&notes), "{fill:?} {notes:?}");
+    // Faded over one symbol: that symbol's colour, faded.
+    let (fill, notes) = read(&l, "0.5");
+    assert_eq!(fill, Some(Rgba::new(10, 120, 200, 128)));
+    assert!(!opacity(&notes), "{notes:?}");
+    // One symbol whose fill an expression sets: its points' colours, which differ, each said.
+    let (fill, notes) = read_by(&l, "0.5", true);
+    assert!(fill.is_none() && opacity(&notes), "{fill:?} {notes:?}");
+    assert!(notes.iter().any(|t| t.contains("where its points' colours differ")), "{notes:?}");
+    // Faded over classes: its points' colours as they are, said.
+    l.renderer = Renderer::Unique {
+        field: "v".into(),
+        classes: vec![("a".into(), Symbol::default_for(GeometryType::Point, 0))],
+        other: Symbol::default_for(GeometryType::Point, 1),
+        ramp: crate::Ramp::Ember,
+        class_labels: Default::default(),
+        other_label: None,
+        class_strokes: Default::default(),
+        other_strokes: Vec::new(),
+        class_fills: Default::default(),
+        other_fills: Vec::new(),
+        expression: None,
+        keep_order: false,
+        off: Default::default(),
+        other_off: false,
+    };
+    let (fill, notes) = read(&l, "0.5");
+    assert!(fill.is_none() && opacity(&notes), "{fill:?} {notes:?}");
+}
+
+#[test]
+fn clusters_and_displacement_read_back_as_written() {
+    use crate::effects::{Aggregation, Cluster, Displacement, Placement};
+    let mut l = layer(GeometryType::Point);
+    l.renderer = Renderer::Single(Symbol { fill: Rgba::rgb(10, 120, 200), ..Symbol::default_for(GeometryType::Point, 0) });
+    let grouped = |cluster, displacement| Aggregation { hexagons: true, size: 24.0, heat: None, cluster, displacement };
+    for c in [
+        Cluster { distance: 15.0, size: 20.0, fill: None, outline: Rgba::rgb(0, 0, 0), count: Some(Rgba::rgb(255, 255, 0)) },
+        Cluster { distance: 4.0, size: 9.0, fill: Some(Rgba::new(250, 0, 0, 128)), outline: Rgba::TRANSPARENT, count: None },
+    ] {
+        l.aggregation = Some(grouped(Some(c.clone()), None));
+        let written = write_style(&l).unwrap();
+        assert!(written.notes.is_empty(), "{:?}", codes(&written));
+        let (back, report) = round_trip(&l);
+        assert!(report.notes.iter().all(|n| n.kind != super::NoteKind::Skipped), "{:?}", report.notes);
+        let b = back.aggregation.and_then(|a| a.cluster).expect("clusters");
+        assert!(near(b.distance, c.distance) && near(b.size, c.size), "{b:?}");
+        assert_eq!((b.fill, b.outline, b.count), (c.fill, c.outline, c.count), "{}", written.text);
+        assert!(matches!(&back.renderer, Renderer::Single(s) if s.fill == Rgba::rgb(10, 120, 200)), "the renderer inside it");
+    }
+    for d in [
+        Displacement {
+            distance: 12.0,
+            placement: Placement::Rings,
+            ring: Some(Rgba::rgb(0, 0, 255)),
+            ring_width: 2.0,
+            gap: 5.0,
+            centre: Some(Rgba::rgb(0, 160, 0)),
+            centre_size: 11.0,
+            centre_outline: None,
+        },
+        Displacement { placement: Placement::Grid, ring: None, centre: None, ..Displacement::default() },
+    ] {
+        l.aggregation = Some(grouped(None, Some(d.clone())));
+        let written = write_style(&l).unwrap();
+        assert!(written.notes.is_empty(), "{:?}", codes(&written));
+        let (back, _) = round_trip(&l);
+        let b = back.aggregation.and_then(|a| a.displacement).expect("displacement");
+        let (x, y) = (d.drawn(), b.drawn());
+        assert!(near(x.0, y.0) && near(x.1, y.1) && near(x.2, y.2) && near(d.drawn_centre(), b.drawn_centre()), "{b:?}");
+        // (No centre symbol has no outline either.)
+        let outline = |d: &Displacement| d.centre.and(d.centre_outline);
+        assert_eq!((b.placement, b.ring, b.centre, outline(&b)), (d.placement, d.ring, d.centre, outline(&d)), "{}", written.text);
+    }
+}
+
+/// A heat map, written as QGIS's heat map renderer: its radius on the page or in metres, its
+/// weight by a field and by an expression, its maximum and its ramp, faded over the lowest fifth
+/// as RustGIS draws it (QGIS paints its first colour over the whole view).
+#[test]
+fn a_heat_map_reads_back_as_written() {
+    use crate::effects::{Aggregation, HeatMap};
+    let mut ds = rustgis_data::Dataset::new("l", GeometryType::Point, vec![]);
+    ds.fields.push(rustgis_data::Field::new("value", rustgis_data::FieldType::Double));
+    let mut l = crate::Layer::new(1, ds);
+    let heat = |h: HeatMap| Some(Aggregation { hexagons: false, size: 12.0, heat: Some(h), cluster: None, displacement: None });
+    l.aggregation = heat(HeatMap { radius: 30.0, metres: false, weight: Some("value".into()), max: Some(5.0), ramp: crate::Ramp::Inferno });
+    let written = write_style(&l).unwrap();
+    let said = codes(&written);
+    // A weight below 0 may take heat off in QGIS: said, not as a loss.
+    assert!(said.iter().any(|(c, t)| c.is_none() && t.starts_with("its heat map weight, where a weight below 0")), "{said:?}");
+    // A field of text read bare: its values that aren't numbers may count 1 in QGIS, said the same way.
+    let mut texts = l.clone();
+    texts.dataset.fields.push(rustgis_data::Field::new("label", rustgis_data::FieldType::Text));
+    texts.aggregation = heat(HeatMap { weight: Some("label".into()), ..HeatMap::default() });
+    let text_written = write_style(&texts).unwrap();
+    let text_said = codes(&text_written);
+    assert!(text_said.iter().any(|(c, t)| c.is_none() && t.starts_with("its heat map weight from a field of text")), "{text_said:?}");
+    assert!(said.iter().any(|(c, t)| *c == Some(LossCode::DroppedQgisExport) && t.starts_with("its symbols, kept under")), "{said:?}");
+    assert!(written.text.contains("weight_expression=\"value\""), "{}", written.text);
+    let (back, report) = round_trip(&l);
+    let h = back.aggregation.and_then(|a| a.heat).expect("a heat map");
+    assert!(near(h.radius, 30.0) && !h.metres && h.max == Some(5.0), "{h:?}");
+    // Read back, a weight below 0 is a may too: a plain note.
+    assert!(
+        report.notes.iter().any(|n| n.text.starts_with("its heat map weight, where a weight below 0") && n.loss.is_none()),
+        "{:?}",
+        report.notes
+    );
+    // The first colour is clear: QGIS paints nothing where no point reaches.
+    assert!(!report.notes.iter().any(|n| n.text.contains("lowest density")), "{:?}", report.notes);
+    // As written, nothing below a fifth is more opaque than RustGIS's fade draws.
+    assert!(!report.notes.iter().any(|n| n.text.contains("fainter")), "{:?}", report.notes);
+    // One more opaque there (as a QGIS ramp may be): drawn fainter, said.
+    let text = write_style(&l).unwrap().text;
+    let at = text.find("value=\"0.025;").expect("a stop at a fortieth") + "value=\"0.025;".len();
+    let end = at + text[at..].find(";rgb").expect("its colour");
+    let rgb: Vec<&str> = text[at..end].split(',').take(3).collect();
+    let text = format!("{}{},255{}", &text[..at], rgb.join(","), &text[end..]);
+    let mut report = Report::default();
+    super::read_style(&text, "l", "", &mut |_, _| Err((super::IMAGE_UNOPENED, false)), &mut report).unwrap();
+    assert!(
+        report.notes.iter().any(|n| n.text.contains("drawn fainter than QGIS") && n.loss == Some(LossCode::ApproximatedQgisImport)),
+        "{:?}",
+        report.notes
+    );
+    // (Opaque from the start: the fade takes it down to clear at 0, as written.)
+    assert_eq!(crate::effects::heat_colour(&h.ramp, 0.0).a(), 0);
+    let low = |r: &crate::Ramp| crate::effects::heat_colour(r, 0.0125).a();
+    assert!(
+        (i16::from(low(&h.ramp)) - i16::from(low(&crate::Ramp::Inferno))).abs() <= 2,
+        "{} {}",
+        low(&h.ramp),
+        low(&crate::Ramp::Inferno)
+    );
+    for t in [0.2, 0.5, 0.77, 1.0] {
+        let (a, b) = (crate::Ramp::Inferno.at(t), h.ramp.at(t));
+        let off = |x: u8, y: u8| (i16::from(x) - i16::from(y)).abs();
+        assert!(off(a.r(), b.r()) <= 3 && off(a.g(), b.g()) <= 3 && off(a.b(), b.b()) <= 3 && b.a() == 255, "{t}: {a:?} {b:?}");
+    }
+    // In metres, by an expression counting 0 where it gives no number (QGIS counts 1).
+    l.aggregation = heat(HeatMap { radius: 250.0, metres: true, weight: Some("value * 2".into()), max: None, ramp: crate::Ramp::Viridis });
+    let written = write_style(&l).unwrap();
+    assert!(written.text.contains("weight_expression=\"coalesce(to_real(value * 2), 0)\""), "{}", written.text);
+    assert!(written.text.contains("radius_unit=\"7\"") && written.text.contains("max_value=\"0\""), "{}", written.text);
+    let (back, _) = round_trip(&l);
+    let h = back.aggregation.and_then(|a| a.heat).expect("a heat map");
+    assert!(near(h.radius, 250.0) && h.metres && h.max.is_none(), "{h:?}");
+    // Import QGIS Style's own form of a QGIS weight is written as the weight it wraps.
+    l.aggregation = heat(HeatMap { weight: Some("coalesce(to_real(\"value\" / 10), 1)".into()), ..HeatMap::default() });
+    assert!(write_style(&l).unwrap().text.contains("weight_expression=\"&quot;value&quot; / 10\""));
+    // Its own form is written as it is; two such calls aren't one.
+    for (w, written) in [
+        ("coalesce(to_real(value * 2), 0)", "coalesce(to_real(value * 2), 0)"),
+        ("coalesce(to_real(a), 1) + coalesce(to_real(b), 1)", "coalesce(to_real(coalesce(to_real(a), 1) + coalesce(to_real(b), 1)), 0)"),
+        ("coalesce(to_real(')'), 1)", "&apos;)&apos;"),
+    ] {
+        l.aggregation = heat(HeatMap { weight: Some(w.into()), ..HeatMap::default() });
+        let text = write_style(&l).unwrap().text;
+        assert!(text.contains(&format!("weight_expression=\"{}\"", written)), "{w}: {text}");
+    }
+    // A field whose name doesn't read on its own is quoted, its empty values counting 0.
+    l.dataset.fields.push(rustgis_data::Field::new("Total \"pop\"", rustgis_data::FieldType::Integer));
+    l.aggregation = heat(HeatMap { weight: Some("Total \"pop\"".into()), ..HeatMap::default() });
+    let text = write_style(&l).unwrap().text;
+    assert!(text.contains("weight_expression=\"coalesce(to_real(&quot;Total &quot;&quot;pop&quot;&quot;&quot;), 0)\""), "{text}");
+    // A name with a character XML can't hold: written without it, said.
+    l.dataset.fields.push(rustgis_data::Field::new("w\u{1}", rustgis_data::FieldType::Integer));
+    l.aggregation = heat(HeatMap { weight: Some("w\u{1}".into()), ..HeatMap::default() });
+    let written = write_style(&l).unwrap();
+    let said = codes(&written);
+    assert!(said.iter().any(|(c, t)| *c == Some(LossCode::ApproximatedQgisExport) && t.contains("XML can't hold")), "{said:?}");
+    // A custom ramp's own stops are kept, a jump's two colours too.
+    let ramp = crate::color::CustomRamp::new(
+        "c",
+        crate::color::RampKind::Sequential,
+        vec![
+            (Some(0.0), Rgba::new(0, 0, 0, 0)),
+            (Some(0.21), Rgba::new(0, 0, 0, 0)),
+            (Some(0.21), Rgba::rgb(255, 0, 0)),
+            (Some(1.0), Rgba::rgb(255, 0, 0)),
+        ],
+    )
+    .unwrap();
+    l.aggregation = heat(HeatMap { ramp: crate::Ramp::Custom(Box::new(ramp)), ..HeatMap::default() });
+    let text = write_style(&l).unwrap().text;
+    // (At 0.21 in single precision, as Import QGIS Style reads it back.)
+    let at = format!("{}", f64::from(0.21_f32));
+    assert!(text.contains(&format!("{at};0,0,0,0;rgb;ccw:{at};255,0,0,255;rgb;ccw")), "{text}");
+    let (back, _) = round_trip(&l);
+    assert!(write_style(&back).unwrap().text.contains(&format!("{at};0,0,0,0;rgb;ccw:{at};255,0,0,255;rgb;ccw")));
+    // A qualitative ramp keeps the edges between its swatches: each density in its nearest
+    // swatch's colour, also between the samples.
+    for ramp in [crate::Ramp::Harbour, crate::Ramp::from_name("Paired").unwrap()] {
+        l.aggregation = heat(HeatMap { ramp: ramp.clone(), ..HeatMap::default() });
+        let (back, _) = round_trip(&l);
+        let h = back.aggregation.as_ref().and_then(|a| a.heat.as_ref()).expect("a heat map");
+        assert!(!ramp.turns().is_empty());
+        for edge in ramp.turns() {
+            for t in [edge - 0.004, edge + 0.004] {
+                let (want, got) = (crate::effects::heat_colour(&ramp, t), crate::effects::heat_colour(&h.ramp, t));
+                let off = [want.r().abs_diff(got.r()), want.g().abs_diff(got.g()), want.b().abs_diff(got.b()), want.a().abs_diff(got.a())];
+                assert!(off.iter().all(|d| *d <= 3), "{t}: {want:?} {got:?}");
+            }
+        }
+    }
+    // Two jumps closer than a millionth (apart in single precision): both kept.
+    let blue = Rgba::rgb(0, 0, 255);
+    let red = Rgba::rgb(255, 0, 0);
+    let second_jump = f64::from(0.2100005_f32);
+    let ramp = crate::color::CustomRamp::new(
+        "j",
+        crate::color::RampKind::Sequential,
+        vec![
+            (Some(0.0), blue),
+            (Some(0.21), blue),
+            (Some(0.21), red),
+            (Some(second_jump), red),
+            (Some(second_jump), blue),
+            (Some(1.0), blue),
+        ],
+    )
+    .unwrap();
+    let ramp = crate::Ramp::Custom(Box::new(ramp));
+    l.aggregation = heat(HeatMap { ramp: ramp.clone(), ..HeatMap::default() });
+    let (back, _) = round_trip(&l);
+    let h = back.aggregation.as_ref().and_then(|a| a.heat.as_ref()).expect("a heat map");
+    // Blue on either side, red between the two jumps.
+    for t in [0.205, 0.2100002, 0.215] {
+        let (want, got) = (crate::effects::heat_colour(&ramp, t), crate::effects::heat_colour(&h.ramp, t));
+        let off = [want.r().abs_diff(got.r()), want.g().abs_diff(got.g()), want.b().abs_diff(got.b()), want.a().abs_diff(got.a())];
+        assert!(off.iter().all(|d| *d <= 3), "{t}: {want:?} {got:?}");
+    }
+    assert_eq!(crate::effects::heat_colour(&h.ramp, 0.2100002).r(), 255);
+    // Three turns closer than a millionth: the last one's colour, the same as the first jump's
+    // below, doesn't make it one of that jump's.
+    let green = Rgba::rgb(0, 255, 0);
+    let (second, third) = (f64::from(0.2100001_f32), f64::from(0.2100009_f32));
+    let ramp = crate::color::CustomRamp::new(
+        "k",
+        crate::color::RampKind::Sequential,
+        vec![
+            (Some(0.0), blue),
+            (Some(0.21), blue),
+            (Some(0.21), red),
+            (Some(second), red),
+            (Some(second), green),
+            (Some(third), blue),
+            (Some(1.0), blue),
+        ],
+    )
+    .unwrap();
+    let ramp = crate::Ramp::Custom(Box::new(ramp));
+    l.aggregation = heat(HeatMap { ramp: ramp.clone(), ..HeatMap::default() });
+    let (back, _) = round_trip(&l);
+    let h = back.aggregation.as_ref().and_then(|a| a.heat.as_ref()).expect("a heat map");
+    for t in [0.205, 0.211, 0.215] {
+        let (want, got) = (crate::effects::heat_colour(&ramp, t), crate::effects::heat_colour(&h.ramp, t));
+        let off = [want.r().abs_diff(got.r()), want.g().abs_diff(got.g()), want.b().abs_diff(got.b()), want.a().abs_diff(got.a())];
+        assert!(off.iter().all(|d| *d <= 3), "{t}: {want:?} {got:?}");
+    }
+    // More edges than the style has room for: those left out said, counted.
+    let swatches: Vec<_> = (0..200u32).map(|k| (None, Rgba::rgb((k % 2 * 255) as u8, 0, (k % 3 * 100) as u8))).collect();
+    let many = crate::color::CustomRamp::new("q", crate::color::RampKind::Qualitative, swatches).unwrap();
+    l.aggregation = heat(HeatMap { ramp: crate::Ramp::Custom(Box::new(many)), ..HeatMap::default() });
+    let written = write_style(&l).unwrap();
+    let said = codes(&written);
+    assert!(
+        said.iter().any(|(c, t)| *c == Some(LossCode::ApproximatedQgisExport)
+            && t.ends_with("of the places where its heat map colour ramp turns, drawn as its colours sampled a fortieth apart")
+            && t.split(' ').next().and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n > 0 && n < 199)),
+        "{said:?}"
+    );
+    // A weight QGIS counts its own way (as Import QGIS Style writes it) that reads otherwise in
+    // QGIS (the drawing's scale) is said as any other.
+    l.aggregation = heat(HeatMap { weight: Some("coalesce(to_real(if(@map_scale < 10000, 1, 2)), 1)".into()), ..HeatMap::default() });
+    let written = write_style(&l).unwrap();
+    let said = codes(&written);
+    assert!(
+        said.iter().any(|(c, t)| *c == Some(LossCode::ApproximatedQgisExport) && t.contains("which QGIS may read otherwise")),
+        "{said:?}"
+    );
+}
+
+/// Clusters or displacement kept under a heat map (which RustGIS draws alone): left out, said.
+#[test]
+fn grouping_under_a_heat_map_is_said() {
+    use crate::effects::{Aggregation, Cluster, HeatMap};
+    let mut l = layer(GeometryType::Point);
+    let alone = Aggregation { hexagons: false, size: 12.0, heat: Some(HeatMap::default()), cluster: None, displacement: None };
+    l.aggregation = Some(alone.clone());
+    let written = write_style(&l).unwrap();
+    assert!(!codes(&written).iter().any(|(_, t)| t.contains("not drawn under its heat map")), "{:?}", codes(&written));
+    l.aggregation = Some(Aggregation { cluster: Some(Cluster::default()), ..alone });
+    let written = write_style(&l).unwrap();
+    let said = codes(&written);
+    assert!(
+        said.iter().any(|(c, t)| *c == Some(LossCode::DroppedQgisExport)
+            && t.starts_with("its point clusters or displacement, kept but not drawn under its heat map")),
+        "{said:?}"
+    );
+    assert!(written.text.contains("heatmapRenderer") && !written.text.contains("pointCluster"), "{}", written.text);
+}
+
+#[test]
+fn grouping_on_a_layer_not_of_points_is_said() {
+    use crate::effects::{Aggregation, Cluster, HeatMap};
+    for agg in [
+        Aggregation { hexagons: false, size: 12.0, heat: Some(HeatMap::default()), cluster: None, displacement: None },
+        Aggregation { hexagons: false, size: 12.0, heat: None, cluster: Some(Cluster::default()), displacement: None },
+    ] {
+        let mut l = layer(GeometryType::Polygon);
+        l.aggregation = Some(agg);
+        let written = write_style(&l).unwrap();
+        let said = codes(&written);
+        assert!(
+            said.iter().any(|(c, t)| *c == Some(LossCode::DroppedQgisExport) && t.starts_with("its heat map, clusters or displacement")),
+            "{said:?}"
+        );
+        assert!(!written.text.contains("heatmapRenderer") && !written.text.contains("pointCluster"), "{}", written.text);
+    }
+}
+
+/// Merge features and Fill outside polygons, written as QGIS's merged feature and inverted
+/// polygon renderers around the layer's own (both: "Merge polygons before rendering"); kept but
+/// not drawn, they are left out, said.
+#[test]
+fn merged_and_inverted_read_back_as_written() {
+    for (g, merged, inverted) in [
+        (GeometryType::Polygon, true, false),
+        (GeometryType::Polygon, false, true),
+        (GeometryType::Polygon, true, true),
+        (GeometryType::Polyline, true, false),
+    ] {
+        let mut l = layer(g);
+        (l.merged, l.inverted) = (merged, inverted);
+        let written = write_style(&l).unwrap();
+        assert!(written.notes.is_empty(), "{:?}", codes(&written));
+        let (back, report) = round_trip(&l);
+        assert!(report.notes.is_empty(), "{:?}", report.notes);
+        assert_eq!((back.merged, back.inverted), (merged, inverted), "{}", written.text);
+    }
+    // Drawn apart (sizes by expression style each feature): left out, said.
+    let mut l = layer(GeometryType::Polygon);
+    (l.merged, l.inverted) = (true, true);
+    l.symbol_by.size = Some("2".into());
+    let written = write_style(&l).unwrap();
+    let said = codes(&written);
+    for start in ["its Fill outside polygons, kept but not drawn", "its Merge features, kept but not drawn"] {
+        assert!(said.iter().any(|(c, t)| *c == Some(LossCode::DroppedQgisExport) && t.starts_with(start)), "{start}: {said:?}");
+    }
+    assert!(!written.text.contains("invertedPolygonRenderer") && !written.text.contains("mergedFeatureRenderer"));
+    // Read in place, a map draws them apart too: left out, said.
+    let mut l = layer(GeometryType::Polygon);
+    (l.merged, l.inverted) = (true, true);
+    l.source = Some(Default::default());
+    let written = write_style(&l).unwrap();
+    let said = codes(&written);
+    for start in ["its Fill outside polygons, kept but not drawn", "its Merge features, kept but not drawn"] {
+        assert!(
+            said.iter().any(|(c, t)| *c == Some(LossCode::DroppedQgisExport) && t.starts_with(start) && t.contains("read in place")),
+            "{start}: {said:?}"
+        );
+    }
+    assert!(!written.text.contains("invertedPolygonRenderer") && !written.text.contains("mergedFeatureRenderer"));
+}
+
+/// A class field whose name holds a double quote: written doubled, as QGIS reads it, and read
+/// back as the field.
+#[test]
+fn a_class_field_with_a_double_quote_reads_back() {
+    let mut l = layer(GeometryType::Point);
+    let a = Symbol { fill: Rgba::rgb(200, 10, 10), stroke: Rgba::rgb(0, 0, 0), stroke_width: 1.5, size: 9.0, marker: Marker::Square };
+    l.renderer = Renderer::Unique {
+        field: "roof\"height".into(),
+        classes: vec![("a".into(), a)],
+        other: a,
+        ramp: Default::default(),
+        class_labels: Default::default(),
+        other_label: None,
+        class_strokes: Default::default(),
+        other_strokes: vec![],
+        class_fills: Default::default(),
+        other_fills: vec![],
+        expression: None,
+        keep_order: false,
+        off: Default::default(),
+        other_off: false,
+    };
+    let written = write_style(&l).unwrap();
+    assert!(written.notes.is_empty(), "{:?}", codes(&written));
+    assert!(written.text.contains("attr=\"&quot;roof&quot;&quot;height&quot;\""), "{}", written.text);
+    let (back, report) = round_trip(&l);
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+    let Renderer::Unique { field, expression, .. } = &back.renderer else { panic!("{:?}", back.renderer) };
+    assert_eq!((field.as_str(), expression), ("roof\"height", &None));
+}
+
+/// An extrusion written as QGIS's 2.5D renderer: its height by a field times its factor in the
+/// layer's units, its walls lit, its cast shadow, the layer's symbol as the roof; with classes, or
+/// on a layer in degrees, written flat, said.
+#[test]
+fn an_extrusion_reads_back_as_written() {
+    use crate::effects::Extrusion;
+    let mut ds = rustgis_data::Dataset::new("l", GeometryType::Polygon, vec![]);
+    ds.fields.push(rustgis_data::Field::new("floors", rustgis_data::FieldType::Integer));
+    ds.hold_in(rustgis_data::raster::Crs::Epsg(32632)).unwrap();
+    let mut l = crate::Layer::new(1, ds);
+    let roof = Symbol { fill: Rgba::rgb(200, 80, 60), ..Symbol::default_for(GeometryType::Polygon, 0) };
+    l.renderer = Renderer::Single(roof);
+    for x in [
+        Extrusion { field: Some("floors".into()), factor: 3.0, lighting: true, shadows: true, ..Extrusion::default() },
+        Extrusion { field: None, height: 12.0, factor: 1.0, lighting: false, shadows: false, ..Extrusion::default() },
+        Extrusion { field: Some("floors".into()), height: 4.0, factor: 3.0, lighting: true, shadows: false, ..Extrusion::default() },
+    ] {
+        l.extrusion = Some(x.clone());
+        let written = write_style(&l).unwrap();
+        let said = codes(&written);
+        assert!(said.iter().all(|(c, t)| *c == Some(LossCode::ApproximatedQgisExport) && t.starts_with("its extrusion")), "{said:?}");
+        assert_eq!(said.iter().any(|(_, t)| t.starts_with("its extrusion's cast shadow")), x.shadows, "{said:?}");
+        // QGIS reads the height and angle, the layer's variables, only with its custom properties.
+        assert!(written.text.contains("styleCategories=\"Symbology|Rendering|CustomProperties\""), "{}", written.text);
+        // Drawn in the order QGIS's 2.5D renderer sorts its features by (farthest first).
+        assert!(written.text.contains("type=\"25dRenderer\"") && written.text.contains("enableorderby=\"1\""), "{}", written.text);
+        assert!(written.text.contains("<orderByClause asc=\"0\" nullsFirst=\"1\">distance("), "{}", written.text);
+        let (back, _) = round_trip(&l);
+        let b = back.extrusion.clone().expect("an extrusion");
+        assert_eq!((&b.field, b.lighting, b.shadows), (&x.field, x.lighting, x.shadows), "{}", written.text);
+        if x.field.is_some() {
+            // The factor and the height of a row whose field holds no number, each kept.
+            assert!(near(b.factor, x.factor) && near(b.height, x.height), "{b:?}");
+        } else {
+            assert!(near(b.height * b.factor, x.height * x.factor), "{b:?}");
+        }
+        assert!(matches!(&back.renderer, Renderer::Single(s) if s.fill == roof.fill), "{:?}", back.renderer);
+    }
+    // With classes: written flat, said.
+    l.renderer = Renderer::Graduated {
+        field: "v".into(),
+        breaks: vec![1.0],
+        symbols: vec![roof],
+        ramp: Default::default(),
+        method: Default::default(),
+        min: 0.0,
+        classes: 1,
+        class_labels: Default::default(),
+        class_strokes: Default::default(),
+        class_fills: Default::default(),
+        off: Default::default(),
+    };
+    let written = write_style(&l).unwrap();
+    assert!(
+        codes(&written)
+            .iter()
+            .any(|(c, t)| *c == Some(LossCode::DroppedQgisExport) && t.starts_with("its extrusion, whose symbols differ"))
+    );
+    assert!(!written.text.contains("25dRenderer"));
+    // Merged and filled outside, kept but not drawn under an extrusion: said.
+    l.renderer = Renderer::Single(roof);
+    l.merged = true;
+    l.inverted = true;
+    let written = write_style(&l).unwrap();
+    let said = codes(&written);
+    for start in ["its Merge features, kept but not drawn", "its Fill outside polygons, kept but not drawn"] {
+        assert!(said.iter().any(|(c, t)| *c == Some(LossCode::DroppedQgisExport) && t.starts_with(start)), "{start}: {said:?}");
+    }
+    // Of no height above 0 (drawn flat): written flat, said.
+    l.merged = false;
+    l.inverted = false;
+    l.extrusion = Some(Extrusion { field: None, height: 0.0, ..Extrusion::default() });
+    let written = write_style(&l).unwrap();
+    assert!(codes(&written).iter().any(|(c, t)| *c == Some(LossCode::DroppedQgisExport) && t.contains("can't take")));
+    assert!(!written.text.contains("25dRenderer") && !written.text.contains("CustomProperties"));
+    // A fixed height and factor both below 0 raise it by their product, as RustGIS draws it.
+    l.extrusion = Some(Extrusion { field: None, height: -5.0, factor: -2.0, ..Extrusion::default() });
+    let (back, _) = round_trip(&l);
+    let b = back.extrusion.expect("an extrusion");
+    assert!(near(b.height * b.factor, 10.0), "{b:?}");
+    // A field the layer hasn't (deleted since): its fixed height, as RustGIS draws every feature.
+    l.extrusion = Some(Extrusion { field: Some("gone".into()), height: 4.0, factor: 2.0, ..Extrusion::default() });
+    let (back, _) = round_trip(&l);
+    let b = back.extrusion.expect("an extrusion");
+    assert!(b.field.is_none() && near(b.height * b.factor, 8.0), "{b:?}");
+    // A name of quotes alone reads as that name; a lone quote inside makes an expression.
+    assert_eq!(super::renderer::field_name("\"\"\"\"").as_deref(), Some("\""));
+    assert_eq!(super::renderer::field_name("\"a\" + \"b\""), None);
+    // A field whose name holds a quote reads back.
+    let mut q = l.clone();
+    q.dataset.fields.push(rustgis_data::Field::new("roof\"height", rustgis_data::FieldType::Double));
+    q.extrusion = Some(Extrusion { field: Some("roof\"height".into()), height: 4.0, factor: 1.0, ..Extrusion::default() });
+    let written = write_style(&q).unwrap();
+    let mut report = Report::default();
+    let style = super::read_style(&written.text, "l", "", &mut |_, _| Err((super::IMAGE_UNOPENED, false)), &mut report).unwrap();
+    let mut back = q.clone();
+    back.extrusion = None;
+    style.apply(&mut back);
+    assert_eq!(back.extrusion.and_then(|b| b.field).as_deref(), Some("roof\"height"), "{}", written.text);
+    // One with a character XML can't hold: written without it, said.
+    q.dataset.fields.push(rustgis_data::Field::new("h\u{1}", rustgis_data::FieldType::Double));
+    q.extrusion = Some(Extrusion { field: Some("h\u{1}".into()), height: 4.0, factor: 1.0, ..Extrusion::default() });
+    let written = write_style(&q).unwrap();
+    assert!(codes(&written).iter().any(|(c, t)| *c == Some(LossCode::ApproximatedQgisExport) && t.contains("XML can't hold")));
+    // On a layer that isn't of polygons: kept but not drawn, said.
+    let mut line = layer(GeometryType::Polyline);
+    line.extrusion = Some(Extrusion { height: 10.0, ..Extrusion::default() });
+    let written = write_style(&line).unwrap();
+    assert!(codes(&written).iter().any(|(c, t)| *c == Some(LossCode::DroppedQgisExport) && t.contains("RustGIS raises only polygons")));
+    assert!(!written.text.contains("25dRenderer"));
+    // Also under a heat map, which takes the renderer's place.
+    let mut points = layer(GeometryType::Point);
+    points.extrusion = Some(Extrusion { height: 10.0, ..Extrusion::default() });
+    points.aggregation = Some(crate::effects::Aggregation {
+        hexagons: false,
+        size: 12.0,
+        heat: Some(crate::effects::HeatMap::default()),
+        cluster: None,
+        displacement: None,
+    });
+    let written = write_style(&points).unwrap();
+    assert!(codes(&written).iter().any(|(c, t)| *c == Some(LossCode::DroppedQgisExport) && t.contains("RustGIS raises only polygons")));
+    // On a layer in degrees: written flat, said.
+    let mut d = layer(GeometryType::Polygon);
+    d.extrusion = Some(Extrusion { height: 10.0, ..Extrusion::default() });
+    let written = write_style(&d).unwrap();
+    assert!(codes(&written).iter().any(|(c, t)| *c == Some(LossCode::DroppedQgisExport) && t.contains("in degrees")));
+    assert!(!written.text.contains("25dRenderer"));
 }

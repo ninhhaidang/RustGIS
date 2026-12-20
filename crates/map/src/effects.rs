@@ -748,6 +748,17 @@ pub fn cluster_point(g: &rustgis_data::Geometry) -> Option<rustgis_data::Coord> 
     }
 }
 
+/// The share of a heat map's densities, from none up, whose colours fade in from clear: a density
+/// `t` of the ramp is drawn with its colour's alpha times `t / HEAT_FADE` below it.
+pub const HEAT_FADE: f64 = 0.2;
+
+/// The heat map's colour at a density `t` (0 to 1) of `ramp`, as it is drawn: the ramp's colour,
+/// faded in from clear below [`HEAT_FADE`].
+pub fn heat_colour(ramp: &crate::Ramp, t: f64) -> crate::Rgba {
+    let c = ramp.at(t);
+    c.with_alpha((f64::from(c.a()) * (t / HEAT_FADE).clamp(0.0, 1.0)).round() as u8)
+}
+
 /// The smallest and largest heat map radius in points, and in metres.
 pub const HEAT_RADIUS_POINTS: (f64, f64) = (1.0, 200.0);
 pub const HEAT_RADIUS_METRES: (f64, f64) = (0.01, 1_000_000.0);
