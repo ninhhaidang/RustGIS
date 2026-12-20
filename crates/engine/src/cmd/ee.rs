@@ -1,15 +1,19 @@
 //! Signing in to Google Earth Engine (#3368) with the user's own OAuth client, as `arcgis.signIn`
 //! signs in to an ArcGIS Enterprise portal. The session is kept in memory for the session only,
-//! never in the project (see `rustgis_tiles::ee_auth`).
+//! never in the project (see `rustgis_tiles::ee_auth`). With it, `ee.add` shows an asset as a
+//! tile layer drawn by Earth Engine (see `rustgis_tiles::ee_maps`).
 
 use rustgis_data::error::ErrorCode;
 use serde_json::{Value, json};
 
+#[cfg(target_arch = "wasm32")]
+use super::reads::no_read as prepare_add;
 use super::{ps, required_parameter};
-use crate::render::rustgis_tiles::ee_auth;
+use crate::render::rustgis_tiles::{ee_auth, ee_maps};
 use crate::{CmdResult, CommandSpec as C, Session};
 
-/// Declares sign-in changes as reserved account operations, as the ArcGIS ones are.
+/// Declares sign-in changes as reserved account operations, as the ArcGIS ones are, and adding
+/// an asset as a network read.
 pub fn commands() -> Vec<C> {
     use crate::policy::{Effect, Effects};
     let account = Effects::NONE.with(Effect::Network).with(Effect::Reserved);
@@ -27,7 +31,171 @@ pub fn commands() -> Vec<C> {
         .effects(Effects::NONE.with(Effect::Reserved))
         .view(),
         C::new("ee.status", "Earth Engine Sign-In Status", "Command Search", |_s, _p| Ok(status())).roles(&[]).effects(Effects::NONE).view(),
+        C::new("ee.add", "Add Earth Engine Layer", "Command Search", add)
+            .roles(&[])
+            .effects(Effects::NONE.with(Effect::Network))
+            .read_ahead("Add Earth Engine Layer", true, prepare_add)
+            .params(
+            r##"{"asset": "an Earth Engine image's asset ID, such as USGS/SRTMGL1_003 or projects/…/assets/…", "bands"?: [band] | [red, green, blue] (band names; absent: as Earth Engine draws the image), "min"?: number, "max"?: number (the values drawn from the palette's first colour, or black, to its last, or full colour: both or neither), "palette"?: [colour] (hex colours such as "0000ff" or "#0000ff", for one band), "name"?: text (the asset ID's last part)} → a tile layer of the asset drawn by Earth Engine for the project signed in with ee.signIn; every tile is a request to Earth Engine, counted against that project's quota. The project saves the layer's address, never the sign-in; Earth Engine keeps the map for a limited time: after that, its tiles say the map has expired, and the asset is added again (without a sign-in for its project, they say they are refused). Reading a box of the asset as a raster (bbox, cellSize) isn't supported yet. Desktop and command line only"##,
+        ),
     ]
+}
+
+/// What `ee.add` says of its asset parameter.
+const ASSET: &str = "asset is an Earth Engine image's asset ID (text, such as USGS/SRTMGL1_003)";
+/// What `ee.add` says of its bands parameter.
+const BANDS: &str = "bands is one band name, or three for red, green and blue (a list of text without spaces or commas, such as [\"B4\", \"B3\", \"B2\"], or one text with commas, \"B4,B3,B2\")";
+/// What `ee.add` says of its palette parameter.
+const PALETTE: &str = "palette is a list of hex colours, such as [\"0000ff\", \"#ff0000\"], for one band";
+/// What `ee.add` says of a box to read.
+const NO_BOX: &str =
+    "bbox and cellSize (reading a box of the asset as a raster) aren't supported yet: ee.add shows the asset as tiles; leave them out";
+
+/// An `ee.add` request: the asset, how it is drawn and the layer's name.
+#[derive(Clone, Debug)]
+struct Request {
+    asset: String,
+    look: ee_maps::Look,
+    name: String,
+    name_cut: bool,
+}
+
+/// A tile layer's name takes at most 120 characters (see `TileLayer::sanitize` and `map.setTiles`).
+const MAX_TILE_NAME: usize = 120;
+
+/// Reads `ee.add`'s parameters, for the command and for the request made before it.
+fn request(p: &Value) -> Result<Request, String> {
+    let invalid = |m: &str| ErrorCode::InvalidParameter.message(m);
+    if ["bbox", "cellSize"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
+        return Err(invalid(NO_BOX));
+    }
+    let asset = ps(p, "asset").map(str::trim).filter(|v| !v.is_empty()).ok_or_else(|| required_parameter(p, "asset", ASSET))?;
+    if !ee_maps::valid_asset(asset) {
+        return Err(invalid(&format!(
+            "asset {asset:?} isn't an Earth Engine asset ID: parts of letters, digits, '_', '-' and '.' between single slashes, such as USGS/SRTMGL1_003"
+        )));
+    }
+    let texts = |key: &str, what: &str| -> Result<Option<Vec<String>>, String> {
+        match p.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            // "B4,B3,B2" as one text, as Earth Engine's own libraries take it.
+            Some(Value::String(one)) => Ok(Some(one.split(',').map(|t| t.trim().to_string()).collect())),
+            Some(Value::Array(list)) => list
+                .iter()
+                .map(|v| v.as_str().map(|t| t.trim().to_string()))
+                .collect::<Option<Vec<_>>>()
+                .map(Some)
+                .ok_or_else(|| invalid(what)),
+            Some(_) => Err(invalid(what)),
+        }
+    };
+    let bands = texts("bands", BANDS)?.unwrap_or_default();
+    if p.get("bands").is_some_and(|b| !b.is_null())
+        && (!matches!(bands.len(), 1 | 3) || bands.iter().any(|b| b.is_empty() || b.contains(',') || b.chars().any(char::is_whitespace)))
+    {
+        return Err(invalid(BANDS));
+    }
+    let number = |key: &str, what: &str| match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_f64().map(Some).ok_or_else(|| invalid(&format!("{key} is a number: {what}"))),
+    };
+    let min = number("min", "the value drawn in the palette's first colour, or black")?;
+    let max = number("max", "the value drawn in the palette's last colour, or full colour")?;
+    let range = match (min, max) {
+        (None, None) => None,
+        (Some(min), Some(max)) if min < max => Some((min, max)),
+        (Some(min), Some(max)) => return Err(invalid(&format!("min ({min}) must be less than max ({max})"))),
+        _ => return Err(invalid("min and max go together: give both, or neither")),
+    };
+    let palette = match texts("palette", PALETTE)? {
+        None => Vec::new(),
+        Some(list) => {
+            // A list's colours may have commas too.
+            let list: Vec<String> = list.iter().flat_map(|c| c.split(',')).map(|c| c.trim().to_string()).collect();
+            if list.iter().all(String::is_empty) {
+                return Err(invalid(PALETTE));
+            }
+            list.iter()
+                .map(|c| {
+                    ee_maps::palette_colour(c)
+                        .ok_or_else(|| invalid(&format!("palette colour {c:?} isn't a hex colour such as \"0000ff\" or \"#0000ff\"")))
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        }
+    };
+    if bands.len() == 3 && !palette.is_empty() {
+        return Err(invalid("a palette colours one band: give one band in bands, or no palette"));
+    }
+    let name = match p.get("name") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(n)) => Some(n.trim()).filter(|n| !n.is_empty()),
+        Some(_) => return Err(invalid("name is text: the layer's name")),
+    };
+    let (name, name_cut) = match name {
+        Some(n) => (super::within("name", "a tile layer's name", n, MAX_TILE_NAME)?, false),
+        None => {
+            let derived = asset.rsplit('/').next().unwrap_or(asset);
+            if derived.chars().count() > MAX_TILE_NAME {
+                (format!("{}\u{2026}", derived.chars().take(MAX_TILE_NAME - 1).collect::<String>()), true)
+            } else {
+                (derived.to_string(), false)
+            }
+        }
+    };
+    Ok(Request { asset: asset.to_string(), look: ee_maps::Look { bands, range, palette }, name, name_cut })
+}
+
+/// Makes the asset's map off the window's thread when the parameters are good (otherwise the
+/// command says what is wrong). The read-ahead always runs even with no session yet, and `add`
+/// takes whatever result the worker produced (including a missing-session error), so the window's
+/// thread never calls Earth Engine even if a sign-in finishes after the worker ran.
+/// `ee_maps::create_map` checks Cancel (`rustgis_data::progress::check`) between its up to four
+/// sequential HTTP requests (token renewal, map POST, and one 401 retry), while each blocking
+/// request itself has no Cancel check inside it and is bounded by `arcgis_auth`'s 30 s timeout.
+#[cfg(not(target_arch = "wasm32"))]
+fn prepare_add(_s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
+    let Ok(r) = request(p) else { return Ok(None.into()) };
+    Ok(Some(super::reads::ahead("Add Earth Engine Layer", "ee.add".into(), move || ee_maps::create_map(&r.asset, &r.look))).into())
+}
+
+/// What a saved project keeps of an Earth Engine layer, and what to do when it is reopened.
+fn kept_note(name: &str) -> String {
+    format!(
+        "{name}: Earth Engine keeps this layer's map for a limited time. The project saves its address, never the sign-in: reopened later, its tiles say when the map has expired (HTTP 404) or when there is no sign-in for its project (HTTP 401); then sign in (ee.signIn) if needed and add the asset again (ee.add)."
+    )
+}
+
+fn add(s: &mut Session, p: &Value) -> CmdResult {
+    let r = request(p)?;
+    let map = made(s, &r)?;
+    let tiles =
+        json!({"url": ee_maps::tiles_url(&map), "kind": "raster", "name": r.name, "overlay": true, "attribution": "Google Earth Engine"});
+    let mut added = s.run_part("map.addTiles", &tiles)?;
+    if r.name_cut {
+        s.notify_loss(
+            rustgis_data::loss::LossCode::ChangedCut,
+            crate::notice_text::NoticeText::format(
+                "{name}: layer name cut to {max} characters",
+                [("name", r.name.clone().into()), ("max", MAX_TILE_NAME.to_string().into())],
+            ),
+        );
+    }
+    s.notify(kept_note(&r.name), false);
+    added["map"] = json!(map);
+    Ok(added)
+}
+
+/// The map made before the command ran ([`prepare_add`]), or made here (the command line waits).
+#[cfg(not(target_arch = "wasm32"))]
+fn made(s: &mut Session, r: &Request) -> Result<String, String> {
+    super::reads::take::<Result<String, String>>(s, "ee.add").unwrap_or_else(|| ee_maps::create_map(&r.asset, &r.look))
+}
+
+/// The browser doesn't sign in to Earth Engine (`ee.signIn`), so it can't make a map.
+#[cfg(target_arch = "wasm32")]
+fn made(s: &mut Session, r: &Request) -> Result<String, String> {
+    let _ = (s, &r.asset, &r.look);
+    Err("adding an Earth Engine asset needs the desktop app or the command line, where ee.signIn signs in".into())
 }
 
 /// The session kept (never its tokens), and the sign-in under way or how the last one ended.
@@ -179,6 +347,252 @@ mod tests {
 
     fn refusal(p: Value) -> String {
         Session::new(crate::Project::default()).run("ee.signIn", &p).unwrap_err()
+    }
+
+    fn add_refusal(p: Value) -> String {
+        Session::new(crate::Project::default()).run("ee.add", &p).unwrap_err()
+    }
+
+    /// Each `ee.add` parameter is refused with what it takes; absent (or null), the request goes
+    /// on to the sign-in, which is missing.
+    #[test]
+    fn add_refuses_bad_parameters_and_a_missing_sign_in() {
+        let _turn = one_at_a_time();
+        let _ = ee_auth::sign_out();
+        let asset = "asset is an Earth Engine image's asset ID (text, such as USGS/SRTMGL1_003)";
+        assert_eq!(add_refusal(json!({})), format!("[error.missing-parameter] {asset}"));
+        for junk in [json!(null), json!(false), json!(7), json!("  ")] {
+            assert_eq!(add_refusal(json!({"asset": junk})), format!("[error.invalid-parameter] {asset}"), "{junk}");
+        }
+        assert_eq!(
+            add_refusal(json!({"asset": "USGS/SRTM GL1"})),
+            "[error.invalid-parameter] asset \"USGS/SRTM GL1\" isn't an Earth Engine asset ID: parts of letters, digits, '_', '-' and '.' between single slashes, such as USGS/SRTMGL1_003"
+        );
+        let with = |key: &str, v: Value| {
+            let mut p = json!({"asset": "USGS/SRTMGL1_003"});
+            p[key] = v;
+            add_refusal(p)
+        };
+        let bands = "[error.invalid-parameter] bands is one band name, or three for red, green and blue (a list of text without spaces or commas, such as [\"B4\", \"B3\", \"B2\"], or one text with commas, \"B4,B3,B2\")";
+        for junk in [
+            json!(false),
+            json!(4),
+            json!([]),
+            json!(["B4", "B3"]),
+            json!(["B 4"]),
+            json!([" "]),
+            json!([1]),
+            json!("B4,,B2"),
+            json!("B4,B3"),
+            json!(["B4,B3,B2"]),
+        ] {
+            assert_eq!(with("bands", junk.clone()), bands, "{junk}");
+        }
+        assert_eq!(
+            with("min", json!(false)),
+            "[error.invalid-parameter] min is a number: the value drawn in the palette's first colour, or black"
+        );
+        assert_eq!(
+            with("max", json!("9")),
+            "[error.invalid-parameter] max is a number: the value drawn in the palette's last colour, or full colour"
+        );
+        assert_eq!(with("min", json!(1)), "[error.invalid-parameter] min and max go together: give both, or neither");
+        let mut p = json!({"asset": "USGS/SRTMGL1_003", "min": 5, "max": 2});
+        assert_eq!(add_refusal(p.clone()), "[error.invalid-parameter] min (5) must be less than max (2)");
+        p["max"] = json!(5);
+        assert_eq!(add_refusal(p), "[error.invalid-parameter] min (5) must be less than max (5)");
+        let palette = "[error.invalid-parameter] palette is a list of hex colours, such as [\"0000ff\", \"#ff0000\"], for one band";
+        for junk in [json!(false), json!([]), json!(""), json!([7])] {
+            assert_eq!(with("palette", junk.clone()), palette, "{junk}");
+        }
+        assert_eq!(
+            with("palette", json!(["0000ff", "red"])),
+            "[error.invalid-parameter] palette colour \"red\" isn't a hex colour such as \"0000ff\" or \"#0000ff\""
+        );
+        assert_eq!(
+            add_refusal(json!({"asset": "A/b", "bands": ["B4", "B3", "B2"], "palette": ["0000ff"]})),
+            "[error.invalid-parameter] a palette colours one band: give one band in bands, or no palette"
+        );
+        assert_eq!(with("name", json!(false)), "[error.invalid-parameter] name is text: the layer's name");
+        assert_eq!(
+            with("name", json!("a".repeat(MAX_TILE_NAME + 1))),
+            format!(
+                "[error.invalid-parameter] name is {} characters: a tile layer's name takes at most {MAX_TILE_NAME}",
+                MAX_TILE_NAME + 1
+            )
+        );
+        let no_box = "[error.invalid-parameter] bbox and cellSize (reading a box of the asset as a raster) aren't supported yet: ee.add shows the asset as tiles; leave them out";
+        assert_eq!(with("bbox", json!([0, 0, 1, 1])), no_box);
+        assert_eq!(with("cellSize", json!(30)), no_box);
+        // Good parameters, null ones taken as absent: the sign-in is what's missing.
+        let good = json!({"asset": " USGS/SRTMGL1_003 ", "bands": "elevation", "min": -10, "max": 1e20, "palette": "#00f, ff0000",
+            "name": null, "bbox": null});
+        assert_eq!(add_refusal(good), "sign in to Earth Engine first (ee.signIn)");
+        assert_eq!(with("bands", json!(" B4, B3 ,B2 ")), "sign in to Earth Engine first (ee.signIn)");
+        for null in ["bands", "min", "palette"] {
+            assert_eq!(with(null, Value::Null), "sign in to Earth Engine first (ee.signIn)", "{null}");
+        }
+    }
+
+    /// Reads one request, head and body, from `stream`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_request(stream: &mut std::net::TcpStream) -> String {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = stream.read(&mut chunk).unwrap_or(0);
+            buf.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&buf).to_string();
+            if let Some(end) = text.find("\r\n\r\n") {
+                let length = text[..end]
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                    .unwrap_or(0);
+                if buf.len() >= end + 4 + length || n == 0 {
+                    return text;
+                }
+            } else if n == 0 {
+                return text;
+            }
+        }
+    }
+
+    /// A mock Earth Engine on 127.0.0.1 answering one request with `status` and `body`; the
+    /// request goes to the receiver.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn earth_engine(status: &str, body: &str) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let answer = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let _ = sent.send(read_request(&mut stream));
+                    let _ = stream.write_all(answer.as_bytes());
+                }
+            })
+            .unwrap();
+        (format!("http://{addr}"), received)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn signed_in(refresh: Option<&str>) {
+        use crate::render::rustgis_tiles::arcgis_auth::Grant;
+        let soon = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap().as_secs() as i64 + 3600;
+        let grant = Grant {
+            access_token: "ee-token".into(),
+            refresh_token: refresh.map(str::to_string),
+            expires_at: soon,
+            username: String::new(),
+        };
+        ee_auth::sign_in("my-ee-project", "1-a.apps.googleusercontent.com", None, grant);
+    }
+
+    /// `ee.add` makes a map of the asset in the session's project, with its bearer token, and
+    /// adds its tiles as a layer whose address holds no token; what a saved project keeps is said.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn add_makes_a_map_and_adds_its_tiles() {
+        let _turn = one_at_a_time();
+        let (base, asked) = earth_engine("200 OK", r#"{"name":"projects/my-ee-project/maps/m-1"}"#);
+        ee_maps::set_test_api(Some(&base));
+        signed_in(None);
+        let mut s = Session::new(crate::Project::default());
+        let p = json!({"asset": "USGS/SRTMGL1_003", "bands": ["elevation"], "min": 0, "max": 4000, "palette": ["#0000FF", "f00"]});
+        let added = s.run("ee.add", &p);
+        let request = asked.recv().unwrap();
+        // Signed out first: no request with its token goes to Google in between.
+        let _ = ee_auth::sign_out();
+        ee_maps::set_test_api(None);
+        let added = added.unwrap();
+        assert_eq!(added["map"], "projects/my-ee-project/maps/m-1");
+        let (head, body) = request.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("POST /v1/projects/my-ee-project/maps?fields=name HTTP/1.1"), "{head}");
+        assert!(head.to_ascii_lowercase().contains("authorization: bearer ee-token"), "{head}");
+        let look =
+            ee_maps::Look { bands: vec!["elevation".into()], range: Some((0.0, 4000.0)), palette: vec!["0000ff".into(), "f00".into()] };
+        assert_eq!(serde_json::from_str::<Value>(body).unwrap(), ee_maps::map_request("USGS/SRTMGL1_003", &look));
+        let tile = s.map().tiles.last().unwrap();
+        assert_eq!(tile.url, format!("{base}/v1/projects/my-ee-project/maps/m-1/tiles/{{z}}/{{x}}/{{y}}"));
+        assert_eq!(tile.name, "SRTMGL1_003");
+        assert!(!tile.url.contains("ee-token"));
+        let note = "SRTMGL1_003: Earth Engine keeps this layer's map for a limited time. The project saves its address, never the sign-in: reopened later, its tiles say when the map has expired (HTTP 404) or when there is no sign-in for its project (HTTP 401); then sign in (ee.signIn) if needed and add the asset again (ee.add).";
+        assert!(s.notices.iter().any(|n| n.text == note), "{:?}", s.notices);
+        assert!(s.notices.iter().all(|n| n.loss() != Some(rustgis_data::loss::LossCode::ChangedCut)), "{:?}", s.notices);
+    }
+
+    /// A default layer name derived from an asset segment past `MAX_TILE_NAME` is cut with a
+    /// `ChangedCut` loss notice.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn add_cuts_overlong_derived_name_with_loss_notice() {
+        let _turn = one_at_a_time();
+        let (base, asked) = earth_engine("200 OK", r#"{"name":"projects/my-ee-project/maps/m-cut"}"#);
+        ee_maps::set_test_api(Some(&base));
+        signed_in(None);
+        let long_seg = "x".repeat(MAX_TILE_NAME + 5);
+        let asset = format!("USGS/{long_seg}");
+        let mut s = Session::new(crate::Project::default());
+        let added = s.run("ee.add", &json!({"asset": asset}));
+        let _ = asked.recv().unwrap();
+        let _ = ee_auth::sign_out();
+        ee_maps::set_test_api(None);
+        assert!(added.is_ok(), "{added:?}");
+        let tile = s.map().tiles.last().unwrap();
+        assert_eq!(tile.name.chars().count(), MAX_TILE_NAME);
+        assert!(tile.name.ends_with('\u{2026}'), "{}", tile.name);
+        assert!(s.notices.iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::ChangedCut)), "{:?}", s.notices);
+    }
+
+    /// The map is asked for off the window's thread even when no session was kept then: one
+    /// signed in before the command runs isn't used on the window's thread, which never waits
+    /// for Earth Engine.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn add_never_asks_earth_engine_on_the_window_thread() {
+        let _turn = one_at_a_time();
+        let _ = ee_auth::sign_out();
+        let (base, asked) = earth_engine("200 OK", r#"{"name":"projects/my-ee-project/maps/m-2"}"#);
+        ee_maps::set_test_api(Some(&base));
+        let mut s = Session::new(crate::Project::default());
+        let p = json!({"asset": "USGS/SRTMGL1_003"});
+        let context = super::super::reads::ReadContext { command: "ee.add", name: "Add Earth Engine Layer", native: true };
+        let work = prepare_add(&mut s, &p, context).unwrap().work.expect("the map is asked for ahead");
+        // The worker, before any sign-in.
+        let ready = work.run_here().unwrap();
+        signed_in(None);
+        let result = super::super::reads::placing(&mut s, Some(ready), |s| s.run("ee.add", &p));
+        let reached = asked.recv_timeout(std::time::Duration::from_millis(300)).is_ok();
+        // Signed out first: no request with its token goes to Google in between.
+        let _ = ee_auth::sign_out();
+        ee_maps::set_test_api(None);
+        assert_eq!(result.unwrap_err(), "sign in to Earth Engine first (ee.signIn)");
+        assert!(!reached, "the window's thread asked Earth Engine");
+        assert!(s.map().tiles.is_empty());
+    }
+
+    /// Earth Engine refusing the token, with nothing to renew it: said, and no layer is added.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn add_says_a_refused_sign_in() {
+        let _turn = one_at_a_time();
+        let (base, asked) = earth_engine("401 Unauthorized", r#"{"error":{"code":401,"status":"UNAUTHENTICATED"}}"#);
+        ee_maps::set_test_api(Some(&base));
+        signed_in(None);
+        let mut s = Session::new(crate::Project::default());
+        let refused = s.run("ee.add", &json!({"asset": "USGS/SRTMGL1_003", "name": "Relief"}));
+        let _ = asked.recv();
+        // Signed out first: no request with its token goes to Google in between.
+        let _ = ee_auth::sign_out();
+        ee_maps::set_test_api(None);
+        assert_eq!(refused.unwrap_err(), "Earth Engine refused the sign-in (HTTP 401): sign in again (ee.signIn)");
+        assert!(s.map().tiles.is_empty());
     }
 
     /// Each parameter is refused, with what it takes, before any callback server listens.

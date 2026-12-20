@@ -7153,6 +7153,9 @@ fn hostile_skips(id: &str) -> bool {
                     | "ee.signOut"
                     // Cancels the sign-in `cmd::ee`'s tests check a sign-out cancels.
                     | "ee.cancelSignIn"
+                    // Asks Earth Engine with the session `cmd::ee`'s tests keep for their mock (its
+                    // junk is covered by add_refuses_bad_parameters_and_a_missing_sign_in).
+                    | "ee.add"
     )
 }
 

@@ -748,10 +748,20 @@ project, whose loopback redirect (`http://127.0.0.1:7291/`) needs no registratio
 that the client secret is missing, add `"clientSecret"`, shown beside the client ID; it stays in
 memory. It asks for read-only access to Earth Engine. The session lives in memory; `ee.status`
 shows it and says when its access token has expired, and `ee.signOut` forgets it and revokes it at
-Google. No command reads Earth Engine data with it yet. The sign-in waits for the browser while
+Google. The sign-in waits for the browser while
 RustGIS keeps running: a one-shot `rustgis-cli run --cmd 'ee.signIn={…}'` prints the sign-in address
 and exits before the browser comes back, so sign in from the desktop app, Python, or an MCP session
 (`rustgis-cli mcp`).
+
+Signed in, `ee.add` shows an image asset as a tile layer drawn by Earth Engine:
+`{"asset": "USGS/SRTMGL1_003", "bands": ["elevation"], "min": 0, "max": 4000, "palette": ["0000ff", "ff0000"]}`.
+`bands` takes one band, or three for red, green and blue (a list, or one text with commas); `min` and `max` go together; a palette
+colours one band. Earth Engine makes a map of the asset in your project, and every tile shown is a
+request to Earth Engine, counted against the project's quota. Earth Engine keeps that map for a
+limited time: the project saves the layer's address, never the sign-in. Reopened later, its tiles say
+when the map has expired (HTTP 404) or when there is no sign-in for its project (HTTP 401); then sign
+in if needed and add the asset again. Reading a box of an asset as a
+raster (`bbox`, `cellSize`) isn't supported yet.
 
 ### Catalogues
 

@@ -862,7 +862,7 @@ mod native {
     /// The agent for token requests (`forms`: an error status is answered, for the caller to
     /// read) or portal reads (an error status fails). Each is made once, so its TLS setup (the
     /// system's certificates, read from disk on Linux) is too; connections aren't kept, as before.
-    fn agent(forms: bool) -> &'static ureq::Agent {
+    pub(crate) fn agent(forms: bool) -> &'static ureq::Agent {
         static FORMS: OnceLock<ureq::Agent> = OnceLock::new();
         static READS: OnceLock<ureq::Agent> = OnceLock::new();
         (if forms { &FORMS } else { &READS }).get_or_init(|| {

@@ -4859,6 +4859,8 @@ mod native {
     ///   refusal status-only: a server may echo the token back.
     /// - An ArcGIS sign-in's token goes to the portal and the servers it covers, asked for at each
     ///   hop like Earthdata's, unless the connection's own ArcGIS token applies ([`implicit_arcgis`]).
+    /// - An Earth Engine sign-in's token goes to the tiles of its project's maps only, asked for at
+    ///   each hop and renewed first like Copernicus's, its refusal status-only too.
     pub(super) fn sign_ins(bare: bool, login: Option<&crate::logins::Applied>, at: &str) -> Vec<(&'static str, String, bool)> {
         let mut out = Vec::new();
         if bare {
@@ -4868,6 +4870,9 @@ mod native {
             out.push(("Authorization", auth, false));
         }
         if let Some(auth) = crate::copernicus::authorization_fresh(at) {
+            out.push(("Authorization", auth, true));
+        }
+        if let Some(auth) = crate::ee_maps::authorization_for(at) {
             out.push(("Authorization", auth, true));
         }
         if let Some(auth) = implicit_arcgis(bare, login, at) {
@@ -5089,6 +5094,10 @@ mod native {
                 }
                 if status == 401 && !prepared.anonymous && crate::copernicus::is_data_host(&at) {
                     return Err(Failure::without_answer("", crate::copernicus::refused_message(url), Reason::Status(status)));
+                }
+                // An Earth Engine map's tile refused, or its map gone (not a routine missing tile).
+                if !bare && let Some(message) = crate::ee_maps::tile_refused(&at, status) {
+                    return Err(Failure::without_answer("", message.to_string(), Reason::Status(status)));
                 }
                 // A store that serves ranges but not the last bytes by their count (GitHub's release
                 // files, on Azure storage, answer `bytes=-n` with 501): the file's length from a

@@ -855,10 +855,16 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     }
 
     // Reads made ahead that aren't run here, and why.
-    let exempt = [(
-        "layer.addDatabase",
-        "it reads a PostGIS server, which CI doesn't run, or converts a DuckDB file, which this sweep's fixtures don't hold (making one needs the duckdb program); both look at Cancel between tables (postgis_live tests in rustgis-engine, convert_file_tables)",
-    )];
+    let exempt = [
+        (
+            "layer.addDatabase",
+            "it reads a PostGIS server, which CI doesn't run, or converts a DuckDB file, which this sweep's fixtures don't hold (making one needs the duckdb program); both look at Cancel between tables (postgis_live tests in rustgis-engine, convert_file_tables)",
+        ),
+        (
+            "ee.add",
+            "its read ahead makes up to four sequential HTTP requests (token renewal, map POST, and one 401 retry) with Cancel checks (rustgis_data::progress::check) between them, while each blocking request itself has no check inside it and is bounded by the 30 s request timeout; the sweep's cases would each need a signed-in session and a mock Earth Engine, which its shared fixtures don't hold (cmd::ee and ee_maps tests cover it, including Cancel between requests)",
+        ),
+    ];
     let covered = covered.into_inner();
     for (command, why) in exempt {
         assert!(!covered.contains(command), "{command} is run here: take it out of the exemptions ({why})");

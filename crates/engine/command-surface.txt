@@ -129,6 +129,7 @@ edit.undo
 edit.updateBox layer? row featureId? box
 edit.updateCircle layer? row featureId? circle
 edit.vertex layer? row action part? ring? index lon? lat? x? y?
+ee.add asset bands? min? max? palette? name?
 ee.cancelSignIn
 ee.signIn project clientId clientSecret? port?
 ee.signOut

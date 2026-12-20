@@ -1,11 +1,10 @@
 use super::*;
 
 // The session and the sign-in's progress are shared by the process's tests: the tests that
-// change them take turns.
+// change them take turns, with those of `ee_maps` ([`turn`]).
 #[cfg(not(target_arch = "wasm32"))]
 fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
-    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    TURN.lock().unwrap_or_else(|e| e.into_inner())
+    turn()
 }
 
 /// The sign-in page asks Google for the read-only Earth Engine scope alone, with the PKCE
