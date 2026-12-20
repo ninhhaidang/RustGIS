@@ -973,3 +973,129 @@ fn a_pending_geographic_raster_map_stays_in_web_mercator_when_an_engineering_dra
     assert_eq!(s.map().projection, rustgis_map::Projection::Engineering);
     assert_eq!(s.project.maps[geo_map].projection, rustgis_map::Projection::WebMercator);
 }
+
+/// An imported project's layers come in through steps that add data, so the first gives a new
+/// project its system; the map the import made keeps the projection the imported project gave it,
+/// Web Mercator here, rather than following the layer's.
+#[test]
+fn an_imported_project_gives_its_first_layers_system_and_its_map_keeps_its_projection() {
+    let (dir, path) = lv95_file("qgis");
+    let qgs = format!(
+        r#"<qgis version="3.42.0"><projectCrs><spatialrefsys><authid>EPSG:3857</authid></spatialrefsys></projectCrs>
+        <projectlayers><maplayer type="vector"><id>b</id><datasource>{}</datasource><layername>Bern</layername><provider>ogr</provider></maplayer></projectlayers></qgis>"#,
+        path.display()
+    );
+    let mut s = Session::new(Project::default());
+    s.run("project.importQgis", &json!({"text": qgs})).unwrap();
+    assert!(s.map().layer_by_name("Bern").is_some());
+    assert_eq!((s.project.coordinate_system, s.map().projection.code()), (Some(LV95), "mercator".to_string()));
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!(s.project.coordinate_system, None);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A map made by `map.new` inside a script (`script.run` or `CallKind::Script`) or a plugin's
+/// shared transaction keeps Web Mercator when a later step adds the first layer that gives the
+/// project its system.
+#[test]
+fn a_map_made_by_a_script_or_plugin_keeps_its_projection() {
+    use crate::policy::{AgentAccess, Call, Effects, Revocation, Scope, Txn};
+    use std::sync::Arc;
+
+    struct Always;
+    impl Revocation for Always {
+        fn allows(&self, _: Effects) -> bool {
+            true
+        }
+    }
+
+    let (dir, path) = lv95_file("script-map");
+    let script = format!("map.new {{\"name\":\"Extra\"}}\nlayer.addData {}", json!({"path": path}));
+
+    // Registered `script.run`.
+    let mut s = Session::new(Project::default());
+    s.run("script.run", &json!({"script": script})).unwrap();
+    assert_eq!((s.project.coordinate_system, s.map().projection.code()), (Some(LV95), "mercator".to_string()));
+
+    // Non-registered `CallKind::Script` vehicle (enters `guarded` directly).
+    let mut s = Session::new(Project::default());
+    let agent = Scope::agent(AgentAccess::Full, true, "test", None, Arc::new(Always));
+    s.run_scoped(agent, &Call::script(&script)).unwrap();
+    assert_eq!((s.project.coordinate_system, s.map().projection.code()), (Some(LV95), "mercator".to_string()));
+
+    // Plugin-style outer `guarded` transaction with `Txn::Shared` steps.
+    let mut s = Session::new(Project::default());
+    s.guarded("Plugin", true, |s| {
+        let make = s.authorize("map.new", &json!({"name": "Extra"}))?;
+        s.invoke(make, Txn::Shared)?;
+        let add = s.authorize("layer.addData", &json!({"path": path}))?;
+        s.invoke(add, Txn::Shared)
+    })
+    .unwrap();
+    assert_eq!((s.project.coordinate_system, s.map().projection.code()), (Some(LV95), "mercator".to_string()));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Turning first-layer selection on partway through a script still protects maps created later in
+/// that same script (by `map.new` or `project.importQgis`), even when the project already had a
+/// coordinate system when the script started.
+#[test]
+fn enabling_first_layer_selection_mid_script_still_protects_maps_made_in_that_script() {
+    let (dir, path) = lv95_file("mid-enable");
+    let qgs = format!(
+        r#"<qgis version="3.42.0"><projectCrs><spatialrefsys><authid>EPSG:3857</authid></spatialrefsys></projectCrs>
+        <projectlayers><maplayer type="vector"><id>b</id><datasource>{}</datasource><layername>Bern</layername><provider>ogr</provider></maplayer></projectlayers></qgis>"#,
+        path.display()
+    );
+
+    // `map.new` + `layer.addData` after enabling `fromFirstLayer` mid-script.
+    let mut s = Session::new(Project::default());
+    s.run("project.coordinateSystem", &json!({"crs": "EPSG:32632", "fromFirstLayer": false})).unwrap();
+    let script = format!(
+        "project.coordinateSystem {{\"crs\":null,\"fromFirstLayer\":true}}\nmap.new {{\"name\":\"Extra\"}}\nlayer.addData {}",
+        json!({"path": path})
+    );
+    s.run("script.run", &json!({"script": script})).unwrap();
+    assert_eq!((s.project.coordinate_system, s.map().projection.code()), (Some(LV95), "mercator".to_string()));
+
+    // `project.importQgis` after enabling `fromFirstLayer` mid-script.
+    let mut s = Session::new(Project::default());
+    s.run("project.coordinateSystem", &json!({"crs": "EPSG:32632", "fromFirstLayer": false})).unwrap();
+    let import_script =
+        format!("project.coordinateSystem {{\"crs\":null,\"fromFirstLayer\":true}}\nproject.importQgis {}", json!({"text": qgs}));
+    s.run("script.run", &json!({"script": import_script})).unwrap();
+    assert_eq!((s.project.coordinate_system, s.map().projection.code()), (Some(LV95), "mercator".to_string()));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Replacing the project mid-script (`project.new`) resets the eligible map baseline to the new
+/// project's own maps, so the outgoing project's CRS state never changes the successor's map
+/// projection.
+#[test]
+fn a_new_project_made_mid_script_uses_its_own_default_map_regardless_of_outgoing_crs() {
+    let (dir, path) = lv95_file("mid-new");
+    let direct = format!("project.new {{}}\nlayer.addData {}", json!({"path": path}));
+    let extra = format!("project.new {{}}\nmap.new {{\"name\":\"Extra\"}}\nlayer.addData {}", json!({"path": path}));
+
+    for had_crs in [false, true] {
+        // Fresh default map follows the first layer in either starting state.
+        let mut s = Session::new(Project::default());
+        if had_crs {
+            s.run("project.coordinateSystem", &json!({"crs": "EPSG:32632"})).unwrap();
+        }
+        s.run("script.run", &json!({"script": direct})).unwrap();
+        assert_eq!((s.project.coordinate_system, s.map().projection.code()), (Some(LV95), "EPSG:2056".to_string()), "had_crs={had_crs}");
+
+        // A map added after `project.new` still keeps Web Mercator in either starting state.
+        let mut s = Session::new(Project::default());
+        if had_crs {
+            s.run("project.coordinateSystem", &json!({"crs": "EPSG:32632"})).unwrap();
+        }
+        s.run("script.run", &json!({"script": extra})).unwrap();
+        assert_eq!((s.project.coordinate_system, s.map().projection.code()), (Some(LV95), "mercator".to_string()), "had_crs={had_crs}");
+    }
+
+    std::fs::remove_dir_all(&dir).ok();
+}

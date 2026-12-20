@@ -1440,6 +1440,10 @@ pub struct Session {
     /// the command fails ([`PutAside`]); and how deep commands run within commands now.
     put_aside: Option<Box<PutAside>>,
     pub(crate) depth: u32,
+    /// The maps there when the outermost mutating transaction started, or when it replaced the
+    /// project: only one of them follows the first layer's coordinate system, not one a step inside
+    /// the transaction made ([`cmd::project::first_layer_watch`]).
+    pub(crate) first_layer_maps: Option<std::collections::HashSet<u64>>,
     /// Only the command's registered id, never its parameters. Nested commands restore this.
     pub(crate) diagnostic_source: Option<&'static str>,
     /// The top-level command running, as the messages it says remember it, and how many have run.
@@ -2123,6 +2127,7 @@ impl Session {
             merged: None,
             put_aside: None,
             depth: 0,
+            first_layer_maps: None,
             diagnostic_source: None,
             run: None,
             runs: 0,
@@ -3479,6 +3484,20 @@ impl Session {
         // The layer chosen before the command comes back with the project when it fails.
         let open_layer = self.active_layer;
         let files = mutates.then(|| self.project_files());
+        // The outermost mutating transaction records the maps present when it started so maps made
+        // inside it (by an import, script or plugin) keep their projection when a later step sets
+        // the project's coordinate system; nested mutating guards save it in case they roll back a
+        // project replacement.
+        let outer_first_layer_maps = if mutates {
+            if self.depth == 0 {
+                self.first_layer_maps = Some(crate::cmd::project::map_ids(&self.project));
+                None
+            } else {
+                self.first_layer_maps.clone()
+            }
+        } else {
+            None
+        };
         self.depth += 1;
         self.restorable += u32::from(mutates);
         // Edit counts roll back with the project when a command fails part way.
@@ -3508,6 +3527,9 @@ impl Session {
         });
         self.shared_steps = outer_steps;
         self.depth = self.depth.saturating_sub(1);
+        if self.depth == 0 {
+            self.first_layer_maps = None;
+        }
         let said_now = std::mem::replace(&mut self.reliefs_said_now, outer_said);
         if self.depth > 0 {
             self.reliefs_said_now.extend(said_now.iter().copied());
@@ -3619,6 +3641,9 @@ impl Session {
                 // What a project opened meanwhile left to land goes with it.
                 self.forget_open_reads_after(opened);
                 self.opened = opened;
+                if self.depth > 0 {
+                    self.first_layer_maps = outer_first_layer_maps;
+                }
                 self.constructions = construction_snapshot;
                 self.sync_policy_generation();
                 self.state = state;
