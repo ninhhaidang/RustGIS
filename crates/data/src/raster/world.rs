@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// A world file is six numbers: a larger file isn't one.
-const MAX_BYTES: u64 = 4096;
+pub(crate) const MAX_BYTES: u64 = 4096;
 
 /// The six numbers of a world file, as written.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -417,13 +417,23 @@ mod tests {
         std::fs::write(dir.join("p.pgw"), "0.5\n0\n0\n-0.5\n10.25\n49.75\n").unwrap();
         let r = crate::raster::read_path(&dir.join("p.png")).unwrap();
         assert!(!r.georeferenced);
-        assert!(r.lost.iter().any(|m| m.contains("p.pgw") && m.contains("no .prj")), "{:?}", r.lost);
+        assert!(
+            r.lost.iter().any(|m| m.loss == Some(crate::loss::LossCode::DroppedPlacement) && m.contains("p.pgw") && m.contains("no .prj")),
+            "{:?}",
+            r.lost
+        );
 
         std::fs::write(dir.join("p.pgw"), "0.5 0 0 -0.5 x 49.75").unwrap();
         std::fs::write(dir.join("p.prj"), PRJ).unwrap();
         let r = crate::raster::read_path(&dir.join("p.png")).unwrap();
         assert!(!r.georeferenced);
-        assert!(r.lost.iter().any(|m| m.contains("can't be read") && m.contains("without coordinates")), "{:?}", r.lost);
+        assert!(
+            r.lost.iter().any(|m| {
+                m.loss == Some(crate::loss::LossCode::DroppedPlacement) && m.contains("can't be read") && m.contains("without coordinates")
+            }),
+            "{:?}",
+            r.lost
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -453,7 +463,12 @@ mod tests {
         // Nor does it count as placing the picture (a camera JPEG with it stays a photo).
         assert!(!places(&dir.join("p.png")));
         assert!(
-            r.lost.iter().any(|m| m.contains("p.pgw") && m.contains("isn't used") && m.contains("without coordinates")),
+            r.lost.iter().any(|m| {
+                m.loss == Some(crate::loss::LossCode::DroppedPlacement)
+                    && m.contains("p.pgw")
+                    && m.contains("isn't used")
+                    && m.contains("without coordinates")
+            }),
             "{:?}",
             r.lost
         );
@@ -466,7 +481,7 @@ mod tests {
         .unwrap();
         let r = crate::raster::read_path(&dir.join("p.png")).unwrap();
         assert!(!r.georeferenced, "{:?}", r.lost);
-        assert!(r.lost.iter().any(|m| m.contains("p.pgw")), "{:?}", r.lost);
+        assert!(r.lost.iter().any(|m| m.loss == Some(crate::loss::LossCode::DroppedPlacement) && m.contains("p.pgw")), "{:?}", r.lost);
         // Nor does that .prj make the picture one a world file places (a JPEG stays a photo).
         assert!(!places(&dir.join("p.png")));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -570,7 +585,13 @@ mod tests {
         std::fs::write(dir.join("t.tfw"), "0.5\n0\n0\n-0.5\n20.25\n49.75\n").unwrap();
         let r = crate::raster::read_path(&tif).unwrap();
         assert_eq!(r.transform.origin_x, 10.0);
-        assert!(r.lost.iter().any(|m| m.contains("t.tfw") && m.contains("tags, which are used")), "{:?}", r.lost);
+        assert!(
+            r.lost.iter().any(|m| {
+                m.loss == Some(crate::loss::LossCode::DroppedPlacement) && m.contains("t.tfw") && m.contains("tags, which are used")
+            }),
+            "{:?}",
+            r.lost
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

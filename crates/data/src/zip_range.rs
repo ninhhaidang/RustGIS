@@ -2,8 +2,10 @@
 //! instead of the whole archive (#5084): its end record from its last bytes, then its central
 //! directory, then the records of the members asked for. What comes is put together as a zip of
 //! those members alone, which the zip readers read (and inflate) as they read the whole archive.
-//! Nothing is fetched here: the caller fetches each part this asks for, and reads the archive
-//! whole, as before, wherever this answers that only the whole archive tells.
+//! A ZIP64 archive's directory is found by its ZIP64 end record, and a member's sizes and place
+//! by its ZIP64 extra field; the zip put together is a plain one. Nothing is fetched here: the
+//! caller fetches each part this asks for, and reads the archive whole, as before, wherever this
+//! answers that only the whole archive tells.
 
 /// How many of an archive's last bytes are asked for: its end record and the longest comment.
 pub const TAIL: u64 = 22 + 65_535;
@@ -12,12 +14,22 @@ const END: u32 = 0x0605_4B50;
 const CENTRAL: u32 = 0x0201_4B50;
 const LOCAL: u32 = 0x0403_4B50;
 const LOCATOR64: u32 = 0x0706_4B50;
+const END64: u32 = 0x0606_4B50;
 /// The most a member's record may hold past its compressed data: its local header, a name and an
 /// extra field of up to 64 KiB each, and a data descriptor.
 const RECORD_EXTRA: u64 = 30 + 2 * 65_535 + 24;
 /// The most members fetched by range for one layer, one request each: past it, the archive is
 /// downloaded whole, as before.
 pub const MAX_PARTS: usize = 64;
+/// The largest central directory read by range: past it, the archive is downloaded whole, so a
+/// huge remote ZIP64 directory can't exhaust memory before selection.
+const MAX_DIRECTORY_BYTES: u64 = 64 << 20;
+/// The most entries indexed from a central directory by range, bounding memory in both desktop
+/// and browser builds.
+const MAX_DIRECTORY_ENTRIES: usize = 256_000;
+/// Digital signature header signature (`0x05054B50`) that may sit between the central directory
+/// and the end record.
+const DIGITAL_SIG: u32 = 0x0505_4B50;
 
 fn u16_at(b: &[u8], i: usize) -> Option<u16> {
     Some(u16::from_le_bytes(b.get(i..i.checked_add(2)?)?.try_into().ok()?))
@@ -25,6 +37,68 @@ fn u16_at(b: &[u8], i: usize) -> Option<u16> {
 
 fn u32_at(b: &[u8], i: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(i..i.checked_add(4)?)?.try_into().ok()?))
+}
+
+fn u64_at(b: &[u8], i: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(b.get(i..i.checked_add(8)?)?.try_into().ok()?))
+}
+
+/// An extra field's blocks, each its id and all its octets (its own header too), or `None` when
+/// they don't add up to the field.
+fn blocks(extra: &[u8]) -> Option<Vec<(u16, &[u8])>> {
+    let mut out = Vec::new();
+    let mut p = 0usize;
+    while p < extra.len() {
+        let end = p.checked_add(4)?.checked_add(usize::from(u16_at(extra, p + 2)?))?;
+        out.push((u16_at(extra, p)?, extra.get(p..end)?));
+        p = end;
+    }
+    Some(out)
+}
+
+/// The data of an extra field's ZIP64 block (id 1), or `None` when it has none or its blocks
+/// don't add up.
+fn zip64_block(extra: &[u8]) -> Option<&[u8]> {
+    blocks(extra)?.into_iter().find(|(id, _)| *id == 1).and_then(|(_, block)| block.get(4..))
+}
+
+/// What the ZIP64 end record that the locator at `locator` in `tail` points to says: how many
+/// members, the directory's size and place, where in `tail` the record starts, and the record's
+/// archive offset from the locator. `None` when the locator or the record isn't one, disagrees
+/// with `tail`, or speaks of several disks.
+fn end64(tail: &[u8], locator: usize) -> Option<(u64, u64, u64, usize, u64)> {
+    if u32_at(tail, locator + 4)? != 0 || u32_at(tail, locator + 16)? != 1 {
+        return None;
+    }
+    // The record ends where its locator starts: its size says how far back it starts.
+    let record = (0..=locator.checked_sub(56)?).rev().find(|&at| {
+        u32_at(tail, at) == Some(END64)
+            && u64_at(tail, at + 4).is_some_and(|size| size >= 44 && u64::try_from(locator - at - 12) == Ok(size))
+    })?;
+    let record_offset = u64_at(tail, locator + 8)?;
+    // The record's archive offset must be consistent with its position in `tail` and a valid u64
+    // archive end (rejecting corrupted offsets such as u64::MAX).
+    let tail_start = record_offset.checked_sub(record as u64)?;
+    tail_start.checked_add(tail.len() as u64)?;
+    let field64 = |at: usize| u64_at(tail, record + at);
+    let (here, entries, size, offset) = (field64(24)?, field64(32)?, field64(40)?, field64(48)?);
+    // The directory comes before the record, with nothing between them except an optional ZIP
+    // digital signature (whose header must lie in `tail` so it can be verified).
+    let cd_end = offset.checked_add(size)?;
+    let gap = record_offset.checked_sub(cd_end)?;
+    if gap > 0 {
+        let sig = usize::try_from(gap).ok().and_then(|g| record.checked_sub(g))?;
+        if u32_at(tail, sig) != Some(DIGITAL_SIG) || u16_at(tail, sig + 4).map(|n| u64::from(n) + 6) != Some(gap) {
+            return None;
+        }
+    }
+    (u32_at(tail, record + 16)? == 0 && u32_at(tail, record + 20)? == 0 && here == entries).then_some((
+        entries,
+        size,
+        offset,
+        record,
+        record_offset,
+    ))
 }
 
 /// What an archive's last [`TAIL`] bytes say comes next.
@@ -35,9 +109,10 @@ pub enum AfterTail {
     /// Its central directory was among them.
     Directory(Directory),
     /// Its central directory is at the octets `first..=last`: read with [`Directory::parse`].
-    Fetch { first: u64, last: u64, entries: u16 },
-    /// An archive not read by range (ZIP64, on several disks, without an end record): read whole,
-    /// as before, which reads it or says why it can't.
+    Fetch { first: u64, last: u64, entries: u64 },
+    /// An archive not read by range (on several disks, without an end record, a ZIP64 one whose
+    /// ZIP64 end record is damaged or isn't among the last bytes): read whole, as before, which
+    /// reads it or says why it can't.
     Unsupported(&'static str),
 }
 
@@ -55,27 +130,62 @@ pub fn after_tail(tail: &[u8], asked: u64) -> AfterTail {
     let field32 = |at: usize| u32_at(tail, end + at).unwrap_or(u32::MAX);
     let (disk, directory_disk, here, entries) = (field16(4), field16(6), field16(8), field16(10));
     let (size, offset) = (field32(12), field32(16));
-    let locator = end.checked_sub(20).is_some_and(|at| u32_at(tail, at) == Some(LOCATOR64));
-    if locator || entries == u16::MAX || size == u32::MAX || offset == u32::MAX {
+    // A ZIP64 archive's locator, just before its end record, points to its ZIP64 end record,
+    // which says how many members there are and where the directory is.
+    let locator = end.checked_sub(20).filter(|&at| u32_at(tail, at) == Some(LOCATOR64));
+    let (entries, size, offset, before, zip64_tail_start) = if let Some(locator) = locator {
+        match end64(tail, locator) {
+            Some((entries, size, offset, record, record_offset)) => {
+                let gap = record_offset - (offset + size);
+                let before = usize::try_from(gap).ok().and_then(|g| record.checked_sub(g));
+                (entries, size, offset, before, Some(record_offset - record as u64))
+            }
+            None => return AfterTail::Unsupported("a damaged ZIP64 end record"),
+        }
+    } else if entries == u16::MAX || size == u32::MAX || offset == u32::MAX {
         return AfterTail::Unsupported("ZIP64");
-    }
-    if disk != 0 || directory_disk != 0 || here != entries {
+    } else if disk != 0 || directory_disk != 0 || here != entries {
         return AfterTail::Unsupported("several disks");
-    }
+    } else {
+        (u64::from(entries), u64::from(size), u64::from(offset), Some(end), None)
+    };
     if entries == 0 || size == 0 {
         return AfterTail::Unsupported("no members");
     }
-    let size = size as usize;
-    // The directory is just before its end record, unless something comes between (a signature).
-    if let Some(start) = end.checked_sub(size).filter(|&s| u32_at(tail, s) == Some(CENTRAL))
-        && let Some(bytes) = tail.get(start..end)
+    if entries > MAX_DIRECTORY_ENTRIES as u64 || size > MAX_DIRECTORY_BYTES {
+        return AfterTail::Unsupported("too large a directory");
+    }
+    // The directory is just before its end record (a ZIP64 archive's ZIP64 one), unless something
+    // comes between (a signature). For ZIP64, if the locator places the directory inside `tail`,
+    // those exact bytes must hold it.
+    if let Some(tail_start) = zip64_tail_start
+        && offset >= tail_start
     {
-        return match Directory::parse(bytes.to_vec(), u64::from(offset), entries) {
+        let start = usize::try_from(offset - tail_start).ok();
+        let cd_end = before;
+        let Some(bytes) = start.zip(cd_end).filter(|&(s, _)| u32_at(tail, s) == Some(CENTRAL)).and_then(|(s, e)| tail.get(s..e)) else {
+            return AfterTail::Unsupported("a damaged ZIP64 end record");
+        };
+        return match Directory::parse(bytes.to_vec(), offset, entries) {
             Ok(directory) => AfterTail::Directory(directory),
             Err(why) => AfterTail::Unsupported(why),
         };
     }
-    AfterTail::Fetch { first: u64::from(offset), last: u64::from(offset) + size as u64 - 1, entries }
+    if zip64_tail_start.is_none()
+        && let Some(before) = before
+        && let Some(start) =
+            usize::try_from(size).ok().and_then(|size| before.checked_sub(size)).filter(|&s| u32_at(tail, s) == Some(CENTRAL))
+        && let Some(bytes) = tail.get(start..before)
+    {
+        return match Directory::parse(bytes.to_vec(), offset, entries) {
+            Ok(directory) => AfterTail::Directory(directory),
+            Err(why) => AfterTail::Unsupported(why),
+        };
+    }
+    match offset.checked_add(size - 1) {
+        Some(last) => AfterTail::Fetch { first: offset, last, entries },
+        None => AfterTail::Unsupported("a damaged ZIP64 end record"),
+    }
 }
 
 /// A member as the central directory records it.
@@ -87,6 +197,9 @@ struct Entry {
     /// Where its local header starts in the archive.
     local: u64,
     compressed: u64,
+    expanded: u64,
+    /// Whether its ZIP64 extra field gives its sizes or place.
+    wide: bool,
 }
 
 /// A zip's central directory.
@@ -120,27 +233,56 @@ impl Part {
 }
 
 impl Directory {
-    /// The directory of `entries` members in `bytes`, which start at the archive's octet `at`.
-    pub fn parse(bytes: Vec<u8>, at: u64, entries: u16) -> Result<Directory, &'static str> {
-        let mut found = Vec::with_capacity(usize::from(entries));
+    /// The directory of `entries` members in `bytes`, which start at the archive's octet `at`. A
+    /// member's sizes or place too large for their fields come from its ZIP64 extra field.
+    pub fn parse(bytes: Vec<u8>, at: u64, entries: u64) -> Result<Directory, &'static str> {
+        if bytes.len() as u64 > MAX_DIRECTORY_BYTES || entries > MAX_DIRECTORY_ENTRIES as u64 {
+            return Err("too large a directory");
+        }
+        let damaged = "a damaged directory";
+        // A record takes 46 octets at least: more than fit are a damaged count.
+        let entries = usize::try_from(entries).ok().filter(|&n| n <= bytes.len() / 46).ok_or(damaged)?;
+        let mut found = Vec::with_capacity(entries);
         let mut p = 0usize;
         for _ in 0..entries {
-            let damaged = "a damaged directory";
             if u32_at(&bytes, p) != Some(CENTRAL) {
                 return Err(damaged);
             }
             let field16 = |at: usize| u16_at(&bytes, p + at).map(usize::from).ok_or(damaged);
-            let field32 = |at: usize| u32_at(&bytes, p + at).ok_or(damaged);
-            let (compressed, expanded, local) = (field32(20)?, field32(24)?, field32(42)?);
-            if [compressed, expanded, local].contains(&u32::MAX) {
-                return Err("ZIP64");
-            }
+            let field32 = |at: usize| u32_at(&bytes, p + at).map(u64::from).ok_or(damaged);
+            let (mut expanded, mut compressed, mut local) = (field32(24)?, field32(20)?, field32(42)?);
             let (name_len, extra_len, comment_len) = (field16(28)?, field16(30)?, field16(32)?);
-            let end = p + 46 + name_len + extra_len + comment_len;
+            let disk_start = u16_at(&bytes, p + 34).ok_or(damaged)?;
+            if disk_start != 0 && disk_start != u16::MAX {
+                return Err("several disks");
+            }
+            let end = p
+                .checked_add(46)
+                .and_then(|v| v.checked_add(name_len))
+                .and_then(|v| v.checked_add(extra_len))
+                .and_then(|v| v.checked_add(comment_len))
+                .ok_or(damaged)?;
             let name = bytes.get(p + 46..p + 46 + name_len).filter(|_| end <= bytes.len()).ok_or(damaged)?;
+            let full = u64::from(u32::MAX);
+            let wide = [expanded, compressed, local].contains(&full) || disk_start == u16::MAX;
+            if wide {
+                let field = "a damaged ZIP64 extra field";
+                let extra = bytes.get(p + 46 + name_len..p + 46 + name_len + extra_len).ok_or(damaged)?;
+                let mut values = zip64_block(extra).ok_or(field)?;
+                // In the format's order, each there only when its own field is full.
+                for value in [&mut expanded, &mut compressed, &mut local] {
+                    if *value == full {
+                        *value = u64_at(values, 0).ok_or(field)?;
+                        values = values.get(8..).unwrap_or_default();
+                    }
+                }
+                if disk_start == u16::MAX && u32_at(values, 0).ok_or(field)? != 0 {
+                    return Err("several disks");
+                }
+            }
             // As the zip reader names a member.
             let name = String::from_utf8_lossy(name).into_owned();
-            found.push(Entry { name, record: p..end, local: u64::from(local), compressed: u64::from(compressed) });
+            found.push(Entry { name, record: p..end, local, compressed, expanded, wide });
             p = end;
         }
         Ok(Directory { bytes, at, entries: found })
@@ -164,7 +306,8 @@ impl Directory {
                 let e = self.entries.get(entry)?;
                 let next = *starts.iter().find(|&&s| s > e.local)?;
                 let end = next.min(e.local.saturating_add(e.compressed).saturating_add(RECORD_EXTRA));
-                (end - e.local >= 30 + e.compressed).then(|| Part { entry, first: e.local, last: end - 1 })
+                let need = e.compressed.checked_add(30)?;
+                (end - e.local >= need).then(|| Part { entry, first: e.local, last: end - 1 })
             })
             .collect()
     }
@@ -305,8 +448,30 @@ fn holds(method: u16, body: &[u8], crc: u32, expanded: u64, most: u64) -> bool {
     }
 }
 
+/// `central`, the directory record of `e`, whose ZIP64 extra field gives its sizes or place, as a
+/// plain zip's: its sizes in their own fields and the ZIP64 block taken out of its extra field
+/// (its place is written by [`Assembly::add`]). `None` when its sizes don't fit those fields.
+fn plain(central: &[u8], e: &Entry) -> Option<Vec<u8>> {
+    let name_end = 46 + usize::from(u16_at(central, 28)?);
+    let extra_end = name_end + usize::from(u16_at(central, 30)?);
+    let kept: Vec<u8> =
+        blocks(central.get(name_end..extra_end)?)?.into_iter().filter(|(id, _)| *id != 1).flat_map(|(_, b)| b.iter().copied()).collect();
+    let field = |n: u64| u32::try_from(n).ok().filter(|&n| n != u32::MAX).map(u32::to_le_bytes);
+    let mut out = central.get(..name_end)?.to_vec();
+    out.extend_from_slice(&kept);
+    out.extend_from_slice(central.get(extra_end..)?);
+    out.get_mut(20..24)?.copy_from_slice(&field(e.compressed)?);
+    out.get_mut(24..28)?.copy_from_slice(&field(e.expanded)?);
+    out.get_mut(30..32)?.copy_from_slice(&u16::try_from(kept.len()).ok()?.to_le_bytes());
+    // Its first disk, which a full field leaves to the ZIP64 block, is the only one.
+    out.get_mut(34..36)?.copy_from_slice(&[0, 0]);
+    Some(out)
+}
+
 /// The records fetched, put together as a zip of their own: each as it came, its directory record
-/// as the archive's (but for where it now starts).
+/// as the archive's but for where it now starts and, for a member whose ZIP64 extra field gives
+/// its sizes or place, those in their own fields ([`plain`]): a plain zip, which the zip readers
+/// read.
 #[derive(Debug)]
 pub struct Assembly {
     out: Vec<u8>,
@@ -348,22 +513,22 @@ impl Assembly {
         if usize::from(local_name) != name_len || record.get(30..30 + name_len) != central.get(46..46 + name_len) {
             return Err(wrong);
         }
-        if 30 + u64::from(local_name) + u64::from(local_extra) + e.compressed > record.len() as u64 {
+        let header = 30u64 + u64::from(local_name) + u64::from(local_extra);
+        if header.checked_add(e.compressed).is_none_or(|need| need > record.len() as u64) {
             return Err(wrong);
         }
         // Its data is what the directory says, or the archive changed between the answers.
         let start = 30 + usize::from(local_name) + usize::from(local_extra);
         let body = usize::try_from(e.compressed).ok().and_then(|n| record.get(start..start.checked_add(n)?)).ok_or(wrong)?;
-        let field = |at: usize| u32_at(central, at).ok_or(wrong);
+        let crc = u32_at(central, 16).ok_or(wrong)?;
         let (method, flags) = (u16_at(central, 10).ok_or(wrong)?, u16_at(central, 8).ok_or(wrong)?);
-        let expanded = u64::from(field(24)?);
-        let inflated = self.inflated.saturating_add(expanded);
-        if inflated > self.budget || flags & 1 != 0 || !holds(method, body, field(16)?, expanded, MOST_EXPANDED) {
+        let inflated = self.inflated.saturating_add(e.expanded);
+        if inflated > self.budget || flags & 1 != 0 || !holds(method, body, crc, e.expanded, MOST_EXPANDED) {
             return Err("a member's data isn't what the directory says");
         }
         self.inflated = inflated;
         let at = u32::try_from(self.out.len()).map_err(|_| "too large for a zip")?;
-        let mut central = central.to_vec();
+        let mut central = if e.wide { plain(central, e).ok_or("too large for a zip")? } else { central.to_vec() };
         central.get_mut(42..46).ok_or(wrong)?.copy_from_slice(&at.to_le_bytes());
         self.out.extend_from_slice(&record);
         self.central.extend_from_slice(&central);
@@ -442,10 +607,13 @@ mod tests {
         descriptor: bool,
         local_extra: u16,
         comment: u16,
+        /// Sizes and place in ZIP64 extra fields (and a descriptor's sizes of 8 octets), their own
+        /// fields full; the archive then ends with ZIP64 end records.
+        wide: bool,
     }
 
     fn member(name: &str, data: Vec<u8>) -> Member {
-        Member { name: name.to_string(), data, descriptor: false, local_extra: 0, comment: 0 }
+        Member { name: name.to_string(), data, descriptor: false, local_extra: 0, comment: 0, wide: false }
     }
 
     /// A zip of stored `members`.
@@ -453,52 +621,98 @@ mod tests {
         let (mut out, mut central) = (Vec::new(), Vec::new());
         let le16 = |v: &mut Vec<u8>, n: u16| v.extend_from_slice(&n.to_le_bytes());
         let le32 = |v: &mut Vec<u8>, n: u32| v.extend_from_slice(&n.to_le_bytes());
+        let le64 = |v: &mut Vec<u8>, n: u64| v.extend_from_slice(&n.to_le_bytes());
         for m in members {
             let (crc, len, at) = (crate::zip::crc32(&m.data), m.data.len() as u32, out.len() as u32);
             let flags = if m.descriptor { 8 } else { 0 };
+            let version = if m.wide { 45 } else { 20 };
             le32(&mut out, LOCAL);
-            le16(&mut out, 20);
+            le16(&mut out, version);
             le16(&mut out, flags);
             le16(&mut out, 0);
             le32(&mut out, 0);
-            for v in if m.descriptor { [0, 0, 0] } else { [crc, len, len] } {
+            let sizes = if m.wide { [u32::MAX, u32::MAX] } else { [len, len] };
+            for v in if m.descriptor && !m.wide { [0, 0, 0] } else { [if m.descriptor { 0 } else { crc }, sizes[0], sizes[1]] } {
                 le32(&mut out, v);
             }
             le16(&mut out, m.name.len() as u16);
-            le16(&mut out, m.local_extra);
+            le16(&mut out, m.local_extra + if m.wide { 20 } else { 0 });
             out.extend_from_slice(m.name.as_bytes());
+            if m.wide {
+                // A local ZIP64 block gives both sizes; zero when a descriptor follows.
+                le16(&mut out, 1);
+                le16(&mut out, 16);
+                let n = if m.descriptor { 0 } else { u64::from(len) };
+                le64(&mut out, n);
+                le64(&mut out, n);
+            }
             out.extend(std::iter::repeat_n(0u8, usize::from(m.local_extra)));
             out.extend_from_slice(&m.data);
             if m.descriptor {
-                for v in [0x0807_4B50, crc, len, len] {
-                    le32(&mut out, v);
+                le32(&mut out, 0x0807_4B50);
+                le32(&mut out, crc);
+                if m.wide {
+                    le64(&mut out, u64::from(len));
+                    le64(&mut out, u64::from(len));
+                } else {
+                    le32(&mut out, len);
+                    le32(&mut out, len);
                 }
             }
             le32(&mut central, CENTRAL);
-            le16(&mut central, 20);
-            le16(&mut central, 20);
+            le16(&mut central, version);
+            le16(&mut central, version);
             le16(&mut central, flags);
             le16(&mut central, 0);
             le32(&mut central, 0);
-            for v in [crc, len, len] {
+            for v in if m.wide { [crc, u32::MAX, u32::MAX] } else { [crc, len, len] } {
                 le32(&mut central, v);
             }
             le16(&mut central, m.name.len() as u16);
-            le16(&mut central, 0);
+            // Another block beside the ZIP64 one, kept as it is.
+            le16(&mut central, if m.wide { 4 + 24 + 8 } else { 0 });
             le16(&mut central, m.comment);
             central.extend_from_slice(&[0; 8]);
-            le32(&mut central, at);
+            le32(&mut central, if m.wide { u32::MAX } else { at });
             central.extend_from_slice(m.name.as_bytes());
+            if m.wide {
+                le16(&mut central, 1);
+                le16(&mut central, 24);
+                le64(&mut central, u64::from(len));
+                le64(&mut central, u64::from(len));
+                le64(&mut central, u64::from(at));
+                le16(&mut central, 0x7875);
+                le16(&mut central, 4);
+                le32(&mut central, 0x0403_0201);
+            }
             central.extend(std::iter::repeat_n(b'c', usize::from(m.comment)));
         }
         let (at, size, n) = (out.len() as u32, central.len() as u32, members.len() as u16);
         out.extend_from_slice(&central);
+        let wide = members.iter().any(|m| m.wide);
+        if wide {
+            let record = out.len() as u64;
+            le32(&mut out, END64);
+            le64(&mut out, 44);
+            le16(&mut out, 45);
+            le16(&mut out, 45);
+            le32(&mut out, 0);
+            le32(&mut out, 0);
+            le64(&mut out, u64::from(n));
+            le64(&mut out, u64::from(n));
+            le64(&mut out, u64::from(size));
+            le64(&mut out, u64::from(at));
+            le32(&mut out, LOCATOR64);
+            le32(&mut out, 0);
+            le64(&mut out, record);
+            le32(&mut out, 1);
+        }
         le32(&mut out, END);
         le32(&mut out, 0);
-        le16(&mut out, n);
-        le16(&mut out, n);
-        le32(&mut out, size);
-        le32(&mut out, at);
+        le16(&mut out, if wide { u16::MAX } else { n });
+        le16(&mut out, if wide { u16::MAX } else { n });
+        le32(&mut out, if wide { u32::MAX } else { size });
+        le32(&mut out, if wide { u32::MAX } else { at });
         le16(&mut out, 0);
         out
     }
@@ -596,7 +810,7 @@ mod tests {
     }
 
     #[test]
-    fn a_short_answer_is_the_whole_archive_and_zip64_is_read_whole() {
+    fn a_short_answer_is_the_whole_archive_and_a_damaged_zip64_end_is_read_whole() {
         assert!(matches!(after_tail(b"PK", TAIL), AfterTail::Whole));
         // As many as were asked for (fewer than TAIL, the most a download may take) aren't the whole archive.
         let mut short = vec![0u8; 100];
@@ -606,6 +820,91 @@ mod tests {
         let n = tail.len();
         tail[n - 22..n - 18].copy_from_slice(&END.to_le_bytes());
         tail[n - 42..n - 38].copy_from_slice(&LOCATOR64.to_le_bytes());
+        assert!(matches!(after_tail(&tail, TAIL), AfterTail::Unsupported("a damaged ZIP64 end record")));
+        // Full fields and no locator: no ZIP64 end record to read them from.
+        tail[n - 42..n - 38].fill(0);
+        tail[n - 6..n - 2].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(matches!(after_tail(&tail, TAIL), AfterTail::Unsupported("ZIP64")));
+    }
+
+    fn wide(name: &str, data: Vec<u8>) -> Member {
+        Member { wide: true, ..member(name, data) }
+    }
+
+    /// A ZIP64 archive (its end records, its members' ZIP64 fields in the directory and the local
+    /// headers, a descriptor of 8-octet sizes) is read by range, as a plain zip the zip reader
+    /// reads, though it refuses the archive itself. Before, it was read whole and refused.
+    #[test]
+    fn a_zip64_archive_is_read_by_range_as_a_plain_zip() {
+        let csv = b"lon,lat\n1,2\n".to_vec();
+        let streamed = Member { descriptor: true, local_extra: 6, ..wide("s.csv", b"x,y\n3,4\n".to_vec()) };
+        let archive =
+            build(&[wide("filler.bin", vec![7; 70_000]), wide("a.csv", csv.clone()), wide("a.prj", b"GEOGCS".to_vec()), streamed]);
+        assert!(crate::zip::read(&archive).unwrap_err().contains("ZIP64"));
+        assert!(matches!(after_tail(&archive[archive.len() - TAIL as usize..], TAIL), AfterTail::Directory(_)));
+        let read = by_range(&archive, "a").unwrap();
+        assert_eq!(read, [("a.csv".to_string(), csv), ("a.prj".to_string(), b"GEOGCS".to_vec())]);
+        assert_eq!(by_range(&archive, "s"), Some(vec![("s.csv".to_string(), b"x,y\n3,4\n".to_vec())]));
+        // A plain member beside them keeps its record as it is.
+        let mixed = build(&[filler(), wide("a.csv", b"v\n1\n".to_vec()), member("a.cpg", b"UTF-8".to_vec())]);
+        assert_eq!(by_range(&mixed, "a").unwrap().len(), 2);
+        // A directory past the last bytes is fetched by the place the ZIP64 end record gives.
+        let a = Member { comment: 40_000, ..wide("a.csv", b"x\n1\n".to_vec()) };
+        let b = Member { comment: 40_000, ..wide("b.csv", b"y\n2\n".to_vec()) };
+        let far = build(&[a, b]);
+        assert!(matches!(after_tail(&far[far.len() - TAIL as usize..], TAIL), AfterTail::Fetch { entries: 2, .. }));
+        assert_eq!(by_range(&far, "b"), Some(vec![("b.csv".to_string(), b"y\n2\n".to_vec())]));
+    }
+
+    /// A ZIP64 end record or field that isn't one: only the whole archive tells, and its read
+    /// says why it can't, as before.
+    #[test]
+    fn a_damaged_zip64_archive_is_read_whole() {
+        let archive = build(&[filler(), wide("a.csv", b"v\n1\n".to_vec())]);
+        let n = archive.len();
+        let (locator, record) = (n - 22 - 20, n - 22 - 20 - 56);
+        let unsupported = |bytes: &[u8]| matches!(after_tail(&bytes[bytes.len() - TAIL as usize..], TAIL), AfterTail::Unsupported(_));
+        assert!(!unsupported(&archive));
+        let damaged = |at: usize, bytes: &[u8]| {
+            let mut a = archive.clone();
+            a[at..at + bytes.len()].copy_from_slice(bytes);
+            a
+        };
+        // Several disks; a record that isn't one; members on this disk not all of them; a
+        // directory said to lie past the record; a locator offset that disagrees with the record.
+        assert!(unsupported(&damaged(locator + 16, &2u32.to_le_bytes())));
+        assert!(unsupported(&damaged(record, &0u32.to_le_bytes())));
+        assert!(unsupported(&damaged(record + 24, &1u64.to_le_bytes())));
+        assert!(unsupported(&damaged(record + 48, &u64::MAX.to_le_bytes())));
+        assert!(unsupported(&damaged(locator + 8, &u64::MAX.to_le_bytes())));
+        let shifted = u64_at(&archive, locator + 8).unwrap() + 100;
+        assert!(unsupported(&damaged(locator + 8, &shifted.to_le_bytes())));
+        // A locator shifted past `record` in `tail` so any claimed signature can't be verified.
+        let far_shifted = u64_at(&archive, locator + 8).unwrap() + 65_541;
+        assert!(unsupported(&damaged(locator + 8, &far_shifted.to_le_bytes())));
+        // A directory past the entry or byte cap is refused before fetching or indexing.
+        let mut many = archive.clone();
+        let too_many = (MAX_DIRECTORY_ENTRIES as u64) + 1;
+        many[record + 24..record + 32].copy_from_slice(&too_many.to_le_bytes());
+        many[record + 32..record + 40].copy_from_slice(&too_many.to_le_bytes());
+        assert!(matches!(after_tail(&many[many.len() - TAIL as usize..], TAIL), AfterTail::Unsupported("too large a directory")));
+        assert_eq!(Directory::parse(Vec::new(), 0, too_many).unwrap_err(), "too large a directory");
+        // A full field the ZIP64 block doesn't give: its block cut short.
+        let central = u64_at(&archive, record + 48).unwrap() as usize;
+        let mut short = archive.clone();
+        // The first record (the filler's, not wide) is 46 octets and its name; the second's block
+        // size follows its own.
+        let second = central + 46 + "filler.bin".len();
+        assert_eq!(u32_at(&short, second), Some(CENTRAL));
+        let block = second + 46 + "a.csv".len();
+        short[block + 2..block + 4].copy_from_slice(&8u16.to_le_bytes());
+        assert!(unsupported(&short));
+        // A hostile ZIP64 member whose compressed size is u64::MAX: pick must refuse it without
+        // overflowing `30 + compressed`.
+        let mut huge = archive.clone();
+        // In the ZIP64 extra field: header (4 bytes), expanded (8 bytes), compressed (8 bytes).
+        huge[block + 12..block + 20].copy_from_slice(&u64::MAX.to_le_bytes());
+        let directory = directory_of(&huge);
+        assert_eq!(directory.pick("a"), None);
     }
 }

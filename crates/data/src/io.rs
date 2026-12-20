@@ -7557,8 +7557,9 @@ pub struct ZipGeoTiff {
 /// The GeoTIFF member of a zip that `want` names, read as a raster: by its path, or by its file
 /// name when only one member has it (not told apart by case). Only that member and its
 /// `.aux.xml` sidecar are inflated, within the memory a zip's members are read in; the sidecar
-/// is applied as one beside a file is (this session only: said), and a `.ovr` or world file in
-/// the zip, which isn't read, is said. Inflating one member can't be interrupted.
+/// is applied as one beside a file is (this session only: said), and so is a world file in the zip
+/// with the `.prj` beside it; a `.ovr` in the zip, which isn't read, is said. Inflating one member
+/// can't be interrupted.
 pub fn read_zip_geotiff(zip_name: &str, bytes: &[u8], want: &str) -> Result<ZipGeoTiff> {
     let fail = |why: String| DataError::Format(format!("{zip_name}: {why}"));
     let files = zip_file_names(bytes).map_err(|e| fail(error_said(&e)))?;
@@ -7636,16 +7637,104 @@ pub fn read_zip_geotiff(zip_name: &str, bytes: &[u8], want: &str) -> Result<ZipG
             format!("{sidecar}: its settings apply to this session only; the project keeps the GeoTIFF as it is in the zip"),
         ));
     }
-    // Beside the member and not read: its world file (read when the GeoTIFF is unzipped and added by
-    // itself) and its external overviews (not read whether unzipped or not).
-    let world = beside(crate::raster::world::names(Path::new(&member)));
-    if !world.is_empty() {
-        let (are, them) = if world.len() == 1 { ("is", "it") } else { ("are", "them") };
+    // Its world file places a GeoTIFF without coordinates of its own, in the system of the `.prj`
+    // beside it, as when the GeoTIFF is unzipped and added by itself: each name in turn, as
+    // written, else in any case, so a stray `.tfw` doesn't hide a good `.wld`.
+    const MAX_CASE_VARIANTS: usize = 4;
+    let spelled =
+        |paths: Vec<std::path::PathBuf>| -> Vec<String> { paths.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect() };
+    let world_names = spelled(crate::raster::world::names(Path::new(&member)));
+    let world_most = usize::try_from(crate::raster::world::MAX_BYTES).unwrap_or(usize::MAX);
+    let mut world: Option<(String, std::result::Result<crate::raster::world::WorldFile, String>)> = None;
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut try_world = |name: &str| -> bool {
+        let read = one(name, left, world_most)
+            .inspect(|d| left = left.saturating_sub(d.len()))
+            .map_err(|e| error_said(&e))
+            .and_then(|d| String::from_utf8(d).map_err(|_| "it isn't text".to_string()))
+            .and_then(|t| crate::raster::world::WorldFile::parse(&t));
+        let ok = read.is_ok();
+        if ok || world.is_none() {
+            world = Some((name.to_string(), read));
+        }
+        ok
+    };
+    let mut matched = false;
+    for w in &world_names {
+        if files.contains(w) && seen.insert(w.as_str()) && try_world(w) {
+            matched = true;
+            break;
+        }
+    }
+    let mut skipped_world = 0usize;
+    if !matched {
+        let mut tried_lower: std::collections::HashSet<String> = std::collections::HashSet::new();
+        'spellings: for w in &world_names {
+            if !tried_lower.insert(w.to_ascii_lowercase()) {
+                continue;
+            }
+            let mut count = 0usize;
+            for f in files.iter().filter(|f| f.eq_ignore_ascii_case(w)) {
+                if seen.contains(f.as_str()) {
+                    continue;
+                }
+                if count < MAX_CASE_VARIANTS {
+                    seen.insert(f.as_str());
+                    count += 1;
+                    if try_world(f) {
+                        break 'spellings;
+                    }
+                } else {
+                    skipped_world += 1;
+                }
+            }
+        }
+    }
+    if let Some((name, read)) = world {
+        let prj_names = spelled(vec![Path::new(&member).with_extension("prj"), Path::new(&member).with_extension("PRJ")]);
+        let prj = prj_names
+            .iter()
+            .find(|w| files.contains(*w))
+            .or_else(|| prj_names.iter().find_map(|w| files.iter().find(|f| f.eq_ignore_ascii_case(w))))
+            .cloned();
+        let unplaced = !raster.georeferenced;
+        // The last member inflated: nothing after it takes from what is left.
+        let prj_crs = || match prj.as_deref().map(|p| one(p, left, 1 << 20)) {
+            None => crate::raster::prj_crs(None, false),
+            Some(Ok(d)) => crate::raster::prj_crs(String::from_utf8(d).ok().as_deref(), true),
+            // Damaged, or past what may be inflated: said as the zip's reader says it.
+            Some(Err(e)) => Ok((None, vec![crate::loss::Note::plain(error_said(&e))])),
+        };
+        let prj_name = Path::new(&file_name).with_extension("prj").to_string_lossy().into_owned();
+        let put_prj = format!("put a .prj named {} in the zip beside it", name_said(&prj_name));
+        raster = crate::raster::place_by_world_file(
+            &name_said(&name),
+            read,
+            raster,
+            prj_crs,
+            &put_prj,
+            crate::loss::LossCode::DroppedArchivedSidecar,
+        )?;
+        // A project keeps the member as the zip holds it and reads it again without them.
+        if unplaced && raster.georeferenced {
+            raster.lost.push(crate::loss::Note::loss(
+                crate::loss::LossCode::DroppedArchivedSidecar,
+                format!(
+                    "{} and {}: the place they give applies to this session only; the project keeps the GeoTIFF as it is in the zip",
+                    name_said(&name),
+                    name_said(prj.as_deref().unwrap_or_default())
+                ),
+            ));
+        }
+    }
+    if skipped_world > 0 {
+        let (spellings, were) = if skipped_world == 1 { ("spelling", "was") } else { ("spellings", "were") };
         raster.lost.push(crate::loss::Note::loss(
             crate::loss::LossCode::DroppedArchivedSidecar,
-            format!("{} in the archive {are} not read; unzip it and add the GeoTIFF by itself to use {them}", names_said(&world)),
+            format!("{skipped_world} more world-file {spellings} beside {} in the zip {were} not tried", name_said(&member)),
         ));
     }
+    // Beside the member and not read: its external overviews (not read whether unzipped or not).
     let ovr = beside(vec![std::path::PathBuf::from(format!("{member}.ovr"))]);
     if !ovr.is_empty() {
         let (are, them) = if ovr.len() == 1 { ("is", "it") } else { ("are", "them") };

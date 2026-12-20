@@ -2700,39 +2700,62 @@ pub fn read_path_part(path: &Path, part: Part, max: usize, same_as: Option<&Rast
 /// and says so when the world file places it differently. A world file the run's guard refuses,
 /// or a `.prj` it refuses that placing the picture consults, is the error instead: the read
 /// stops, saying why ([`crate::open_guard::check`]).
-pub fn apply_world_file(path: &Path, mut r: Raster) -> Result<Raster> {
+pub fn apply_world_file(path: &Path, r: Raster) -> Result<Raster> {
     let Some((found, read)) = world::beside(path) else { return Ok(r) };
+    // One the run's guard refuses stops the read, saying why (#4005).
+    if read.is_err() {
+        crate::open_guard::check(&found)?;
+    }
     let name = found.file_name().map_or_else(|| found.display().to_string(), |n| n.to_string_lossy().into_owned());
+    place_by_world_file(&name, read, r, || sidecar_crs(path), "put a .prj next to it", crate::loss::LossCode::DroppedPlacement)
+}
+
+/// `r` with the world file `name`, read as `read`, applied as [`apply_world_file`] applies one:
+/// in the coordinate system `crs` gives (the `.prj` beside it, and what it notes), or not, saying
+/// why with `loss`; `put_prj` says where a `.prj` goes when there is none. A `.prj` the run's
+/// guard refuses is the error.
+pub(crate) fn place_by_world_file(
+    name: &str,
+    read: std::result::Result<world::WorldFile, String>,
+    mut r: Raster,
+    crs: impl FnOnce() -> Result<(Option<Crs>, Vec<crate::loss::Note>)>,
+    put_prj: &str,
+    loss: crate::loss::LossCode,
+) -> Result<Raster> {
     let unplaced = "it opens without coordinates";
     let wf = match read {
         Ok(wf) => wf,
         Err(e) => {
-            // One the run's guard refuses stops the read, saying why (#4005).
-            crate::open_guard::check(&found)?;
             let then = if r.georeferenced { "the GeoTIFF's own coordinates are used" } else { unplaced };
-            r.lost.push(format!("the world file {name} can't be read ({e}): {then}"));
+            r.lost.push(crate::loss::Note::loss(loss, format!("the world file {name} can't be read ({e}): {then}")));
             return Ok(r);
         }
     };
     if r.georeferenced {
         if !world_file_agrees(&r, &wf) {
-            r.lost.push(format!("the world file {name} places it differently from the GeoTIFF's own tags, which are used"));
+            r.lost.push(crate::loss::Note::loss(
+                loss,
+                format!("the world file {name} places it differently from the GeoTIFF's own tags, which are used"),
+            ));
         }
         return Ok(r);
     }
-    let (crs, note) = match sidecar_crs(path) {
+    let (crs, note) = match crs() {
         Ok(found) => found,
         // A `.prj` the run's guard refuses stops the read too.
         Err(DataError::Io(e)) if crate::open_guard::refusal(&e) => return Err(DataError::Io(e)),
         Err(e) => {
-            r.lost.push(format!("the world file {name} isn't used ({e}): {unplaced}"));
+            r.lost.push(crate::loss::Note::loss(loss, format!("the world file {name} isn't used ({e}): {unplaced}")));
             return Ok(r);
         }
     };
     let Some(crs) = crs else {
         let why = note.first().map_or_else(String::new, |n| format!(" (the .prj file: {})", n.as_str()));
-        r.lost.push(format!(
-            "the world file {name} places it, but no .prj beside it says the coordinate system{why}: {unplaced}; put a .prj next to it and add it again"
+        r.lost.push(crate::loss::Note::loss(
+            loss,
+            format!(
+                "the world file {name} places it, but no .prj beside it says the coordinate system{why}: {unplaced}; {put_prj} and add it again"
+            ),
         ));
         return Ok(r);
     };
@@ -2744,7 +2767,7 @@ pub fn apply_world_file(path: &Path, mut r: Raster) -> Result<Raster> {
         Err((r, why)) => {
             crate::progress::check()?;
             let mut r = *r;
-            r.lost.push(format!("the world file {name} isn't used ({why}): {unplaced}"));
+            r.lost.push(crate::loss::Note::loss(loss, format!("the world file {name} isn't used ({why}): {unplaced}")));
             Ok(r)
         }
     }
@@ -3573,24 +3596,28 @@ pub(crate) fn read_ascii(path: &Path, text: &str, name: &str, nodata: Option<f64
 /// longitude/latitude.
 fn sidecar_crs(path: &Path) -> Result<(Option<Crs>, Vec<crate::loss::Note>)> {
     let found = prj_path(path);
-    let Some(prj) = found.as_deref().map(read_prj_file).transpose()?.flatten() else {
+    let prj = found.as_deref().map(read_prj_file).transpose()?.flatten();
+    prj_crs(prj.as_deref(), found.is_some())
+}
+
+/// The coordinate system a `.prj`'s text `prj` gives, with what it notes, as [`sidecar_crs`] reads
+/// one; `there`: a `.prj` is there, whose text is `None` when it can't be read as text.
+pub(crate) fn prj_crs(prj: Option<&str>, there: bool) -> Result<(Option<Crs>, Vec<crate::loss::Note>)> {
+    let Some(prj) = prj else {
         // One that is there but can't be read as text (not UTF-8, too large to be one) is said too.
-        return Ok((None, found.is_some().then(|| crate::loss::Note::plain("it can't be read as text")).into_iter().collect()));
+        return Ok((None, there.then(|| crate::loss::Note::plain("it can't be read as text")).into_iter().collect()));
     };
-    match wkt::read_wkt_noted(&prj) {
+    match wkt::read_wkt_noted(prj) {
         Ok((crs, notes)) => {
             // The raster's body channel reports planetary interpretation once; datum and
             // projection notices from this sidecar must otherwise be preserved, and so must a
             // shift the file gives that isn't applied, and a vertical system for heights that isn't kept
             // (#4859).
-            let notes = if crs.is_planetary() {
-                wkt::file_crs_note(&prj, crs).into_iter().chain(wkt::vertical_note(&prj)).collect()
-            } else {
-                notes
-            };
+            let notes =
+                if crs.is_planetary() { wkt::file_crs_note(prj, crs).into_iter().chain(wkt::vertical_note(prj)).collect() } else { notes };
             Ok((Some(crs), notes))
         }
-        Err(e) => match planetary::refused_wkt(&prj, &e) {
+        Err(e) => match planetary::refused_wkt(prj, &e) {
             Some(refused) => Err(DataError::Format(format!("the .prj file: {refused}"))),
             None => Ok((None, vec![crate::loss::Note::plain(e)])),
         },

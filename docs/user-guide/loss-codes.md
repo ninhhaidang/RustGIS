@@ -338,9 +338,9 @@ The PDF renderer could not draw some content, a mask or an annotation, so it was
 
 ### `dropped.placement` { #dropped.placement }
 
-A PDF page's coordinates were left out, because they are in a form RustGIS does not read (OGC /LGIDict): the page opens without them, or is placed by its ISO 32000 viewports alone.
+A PDF page's or world file's coordinates were left out, because the PDF stores them in a form RustGIS does not read (OGC /LGIDict), or the world file or its `.prj` could not be read or used, or differed from a GeoTIFF's own tags: the raster opens without them, or keeps its other coordinates.
 
-**What to do:** Export the map again as a PDF that stores its coordinates in an ISO 32000 viewport.
+**What to do:** For a PDF, export the map again with coordinates in an ISO 32000 viewport. For a world file, put a readable world file and matching .prj beside the image and add it again, or check which coordinates are right.
 
 ### `dropped.package-document` { #dropped.package-document }
 
@@ -426,11 +426,11 @@ A Shapefile had several spellings of a companion file and was read with just one
 
 ### `dropped.archived-sidecar` { #dropped.archived-sidecar }
 
-A file beside a GeoTIFF in a zip archive was not kept with the layer: its .aux.xml settings apply to this session only, or its world file or external overviews were not read.
+A file beside a GeoTIFF in a zip archive was not kept with the layer: its `.aux.xml` or world file applies to this session only, or its world file, `.prj` or external overviews were not used.
 
 **Where you see it:** adding a GeoTIFF member of a zip archive (`layer` naming the member) that has an `.aux.xml`, a world file or an `.ovr` beside it in the archive.
 
-**What to do:** Unzip the archive and add the GeoTIFF by itself, with its .aux.xml or world file beside it (external .ovr overviews aren't read for any GeoTIFF).
+**What to do:** Unzip the archive and add the GeoTIFF by itself, with a readable world file and .prj or .aux.xml beside it (external .ovr overviews aren't read for any GeoTIFF).
 
 ### `dropped.recovery-commands` { #dropped.recovery-commands }
 

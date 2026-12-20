@@ -418,3 +418,138 @@ fn a_member_that_is_not_what_the_directory_says_is_read_from_the_whole_archive()
     let asked = served.ranges.lock().unwrap().clone();
     assert_eq!(asked.iter().filter(|r| r.is_empty()).count(), 1, "{asked:?}");
 }
+
+/// `plain`, a zip [`zip`] wrote, as a ZIP64 archive: each directory record's sizes and place in a
+/// ZIP64 extra field (their own fields full), and ZIP64 end records before an end record whose
+/// fields are full too. Its local records are the same.
+fn zip64(plain: &[u8]) -> Vec<u8> {
+    let u16_at = |i: usize| usize::from(u16::from_le_bytes([plain[i], plain[i + 1]]));
+    let u32_at = |i: usize| u64::from(u32::from_le_bytes(plain[i..i + 4].try_into().unwrap()));
+    let end = plain.len() - 22;
+    let (n, at) = (u16_at(end + 10), u32_at(end + 16) as usize);
+    let mut out = plain[..at].to_vec();
+    let mut p = at;
+    for _ in 0..n {
+        let (nl, xl, cl) = (u16_at(p + 28), u16_at(p + 30), u16_at(p + 32));
+        let (compressed, expanded, local) = (u32_at(p + 20), u32_at(p + 24), u32_at(p + 42));
+        let mut record = plain[p..p + 46 + nl].to_vec();
+        record[20..28].fill(0xFF);
+        record[42..46].fill(0xFF);
+        record[30..32].copy_from_slice(&((xl + 28) as u16).to_le_bytes());
+        record.extend_from_slice(&1u16.to_le_bytes());
+        record.extend_from_slice(&24u16.to_le_bytes());
+        for v in [expanded, compressed, local] {
+            record.extend_from_slice(&v.to_le_bytes());
+        }
+        record.extend_from_slice(&plain[p + 46 + nl..p + 46 + nl + xl + cl]);
+        out.extend_from_slice(&record);
+        p += 46 + nl + xl + cl;
+    }
+    let (size, record) = ((out.len() - at) as u64, out.len() as u64);
+    out.extend_from_slice(&0x0606_4B50u32.to_le_bytes());
+    out.extend_from_slice(&44u64.to_le_bytes());
+    out.extend_from_slice(&[45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    for v in [n as u64, n as u64, size, at as u64] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&0x0706_4B50u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&record.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0]);
+    out
+}
+
+/// A ZIP64 archive, which the whole archive's read refuses, gives its table and its GeoTIFF by
+/// range, to the command and to the app's download, and its large member is never sent. Before,
+/// it was downloaded whole and refused. A damaged ZIP64 end record is downloaded whole, as before,
+/// and its read says why it can't.
+#[test]
+fn a_zip64_archive_gives_its_members_by_range() {
+    let whole = zip64(&archive());
+    let served = serve(whole.clone(), true);
+    let url = format!("{}/dados/t64.zip", served.base);
+    let mut s = world();
+    let table = s.run("layer.addUrl", &json!({"url": url, "layer": "escolas"})).unwrap();
+    assert_eq!(features(&s, &table["layer"]), 2_000, "{table}");
+    let raster = s.run("layer.addUrl", &json!({"url": url, "layer": "d/m.tif"})).unwrap();
+    let id = raster["layer"].as_u64().unwrap() as u32;
+    assert_eq!(s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().bands[0].data[0], 4.0);
+    let asked = served.ranges.lock().unwrap().clone();
+    // Each layer: the last bytes, which hold the directory, and its member.
+    assert_eq!(asked.len(), 4, "{asked:?}");
+    assert!(asked.iter().all(|r| !r.is_empty()), "{asked:?}");
+    let sent = served.sent.load(Ordering::SeqCst);
+    assert!(sent < FILLER / 2, "{sent} octets sent of an archive of {}", whole.len());
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::cmd::layer::download_data_picking(&url, false, Some("escolas"), 1 << 30, Box::new(move |r| drop(tx.send(r))));
+    let got = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap().unwrap();
+    assert_eq!(methods(&got), [("inep/escolas.csv".to_string(), 8)]);
+
+    // Its locator speaks of two disks: the whole archive, once, whose read refuses it.
+    let mut damaged = whole;
+    let n = damaged.len();
+    damaged[n - 22 - 4..n - 22].copy_from_slice(&2u32.to_le_bytes());
+    let served = serve(damaged, true);
+    let e = s.run("layer.addUrl", &json!({"url": format!("{}/t64.zip", served.base), "layer": "escolas"})).unwrap_err();
+    assert!(e.contains("the archive uses ZIP64, which can't be read yet"), "{e}");
+    let asked = served.ranges.lock().unwrap().clone();
+    assert_eq!(asked.iter().filter(|r| r.is_empty()).count(), 1, "{asked:?}");
+}
+
+/// A 2 × 2 grey TIFF without GeoTIFF tags, written by hand: little-endian, one strip.
+fn untagged_tiff() -> Vec<u8> {
+    let entries: [(u16, u16, u32, u32); 9] = [
+        (256, 3, 1, 2),
+        (257, 3, 1, 2),
+        (258, 3, 1, 8),
+        (259, 3, 1, 1),
+        (262, 3, 1, 1),
+        (273, 4, 1, 122),
+        (277, 3, 1, 1),
+        (278, 3, 1, 2),
+        (279, 4, 1, 4),
+    ];
+    let mut out = b"II*\0".to_vec();
+    out.extend_from_slice(&8u32.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    for (tag, kind, count, value) in entries {
+        out.extend_from_slice(&tag.to_le_bytes());
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out.extend_from_slice(&0u32.to_le_bytes());
+    assert_eq!(out.len(), 122);
+    out.extend_from_slice(&[10, 20, 30, 40]);
+    out
+}
+
+/// A GeoTIFF without tags, its world file and its `.prj` come by range together and place it
+/// where the whole archive's read does; the large member isn't sent, and only it is said left
+/// out. Before #5084 the world file in a zip wasn't read.
+#[test]
+fn a_geotiffs_world_file_comes_by_range_and_places_it_as_the_whole_read() {
+    let prj = br#"GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]"#;
+    let (tfw, picture, filler) = (b"0.5\n0\n0\n-0.5\n10.25\n49.75\n".to_vec(), untagged_tiff(), noise(FILLER));
+    let whole = zip(&[("d/m.tif", &picture, false), ("filler.bin", &filler, false), ("d/m.tfw", &tfw, true), ("d/m.prj", prj, true)]);
+    let placed = |s: &Session, r: &Value| {
+        let layer = s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap();
+        let data = layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+        assert!(data.georeferenced, "{r}");
+        format!("{:?} {:?}", data.transform, data.crs)
+    };
+    let mut s = world();
+    let plain = serve(whole.clone(), false);
+    let by_whole = s.run("layer.addUrl", &json!({"url": format!("{}/t.zip", plain.base), "layer": "d/m.tif"})).unwrap();
+    let ranged = serve(whole, true);
+    let mark = s.notice_mark();
+    let by_range = s.run("layer.addUrl", &json!({"url": format!("{}/t.zip", ranged.base), "layer": "d/m.tif"})).unwrap();
+    assert_eq!(placed(&s, &by_range), placed(&s, &by_whole));
+    let asked = ranged.ranges.lock().unwrap().clone();
+    assert_eq!(asked.len(), 4, "{asked:?}");
+    assert!(asked.iter().all(|r| !r.is_empty()), "{asked:?}");
+    assert!(ranged.sent.load(Ordering::SeqCst) < FILLER / 2);
+    assert_eq!(left_out(&s, mark), ["1 member of t.zip not read: only the files of layer 'd/m.tif' were fetched"]);
+}

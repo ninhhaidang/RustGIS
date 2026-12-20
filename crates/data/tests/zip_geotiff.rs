@@ -83,7 +83,7 @@ fn an_aux_xml_in_the_zip_is_applied_as_a_sidecar_is() {
 }
 
 #[test]
-fn an_ovr_and_a_world_file_in_the_zip_are_named_not_read() {
+fn an_ovr_in_the_zip_is_named_not_read_and_a_world_file_is_held_to_the_tags() {
     let bytes = zip(&[("d/m.tif", tiff(1.0)), ("d/m.tif.ovr", vec![1, 2, 3]), ("d/m.tfw", b"1\n0\n0\n-1\n0\n0\n".to_vec())]);
     let m = read_zip_geotiff("t.zip", &bytes, "d/m.tif").unwrap();
     let said = |name: &str| {
@@ -94,15 +94,140 @@ fn an_ovr_and_a_world_file_in_the_zip_are_named_not_read() {
             .map(|n| n.text.clone())
             .collect::<Vec<_>>()
     };
-    // Unzipping and adding the GeoTIFF by itself reads a world file: said so, for it alone.
-    let world = said("d/m.tfw");
-    assert_eq!(world.len(), 1, "{world:?}");
-    assert!(world[0].contains("not read; unzip it and add the GeoTIFF by itself") && !world[0].contains(".ovr"), "{}", world[0]);
+    // A GeoTIFF keeps its own tags, as one by itself does, and says the world file differs.
+    assert_eq!(said("d/m.tfw"), ["the world file d/m.tfw places it differently from the GeoTIFF's own tags, which are used"]);
+    assert_eq!((m.raster.transform.origin_x, m.raster.transform.pixel_width), (10.0, 0.5));
     // It doesn't read an external `.tif.ovr`: not offered as a way to use it.
     let ovr = said("d/m.tif.ovr");
     assert_eq!(ovr.len(), 1, "{ovr:?}");
     assert!(ovr[0].contains("aren't read for a GeoTIFF added by itself either") && !ovr[0].contains("d/m.tfw"), "{}", ovr[0]);
     assert!(!ovr[0].contains("unzip it and add"), "{}", ovr[0]);
+}
+
+/// A 2 × 2 grey TIFF without GeoTIFF tags: a scan, which a world file places.
+fn untagged() -> Vec<u8> {
+    use tiff::encoder::{TiffEncoder, colortype::Gray8};
+    let mut out = std::io::Cursor::new(Vec::new());
+    TiffEncoder::new(&mut out).unwrap().write_image::<Gray8>(2, 2, &[1, 2, 3, 4]).unwrap();
+    out.into_inner()
+}
+
+const WGS84_PRJ: &[u8] =
+    br#"GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]"#;
+
+const TFW: &[u8] = b"0.5\n0\n0\n-0.5\n10.25\n49.75\n";
+
+/// A world file in the zip, in any case, and the `.prj` beside it place a GeoTIFF without tags
+/// where unzipping it and adding it by itself does, for this session (the project keeps the
+/// member as the zip held it). Before #5084 they were named and not read.
+#[test]
+fn a_world_file_and_prj_in_the_zip_place_an_untagged_tiff_as_unzipped() {
+    let (picture, dir) = (untagged(), tempfile::tempdir().unwrap());
+    for (name, bytes) in [("m.tif", &picture[..]), ("m.tfw", TFW), ("m.prj", WGS84_PRJ)] {
+        std::fs::write(dir.path().join(name), bytes).unwrap();
+    }
+    let unzipped = rustgis_data::raster::read_path(&dir.path().join("m.tif")).unwrap();
+    assert!(unzipped.georeferenced);
+    let zipped = zip(&[("d/m.tif", picture.clone()), ("d/M.TFW", TFW.to_vec()), ("d/m.prj", WGS84_PRJ.to_vec())]);
+    let m = read_zip_geotiff("t.zip", &zipped, "d/m.tif").unwrap();
+    assert!(m.raster.georeferenced, "{:?}", m.raster.lost);
+    assert_eq!(format!("{:?}", m.raster.transform), format!("{:?}", unzipped.transform));
+    assert_eq!(format!("{:?}", m.raster.crs), format!("{:?}", unzipped.crs));
+    assert_eq!(m.bytes.as_slice(), picture.as_slice());
+    let session: Vec<&str> =
+        m.raster.lost.iter().filter(|n| n.loss == Some(LossCode::DroppedArchivedSidecar)).map(|n| n.text.as_str()).collect();
+    assert_eq!(
+        session,
+        ["d/M.TFW and d/m.prj: the place they give applies to this session only; the project keeps the GeoTIFF as it is in the zip"]
+    );
+    // A stray empty `.tfw` doesn't hide a good `.wld` (exact or mixed case).
+    let stray = zip(&[("m.tif", picture.clone()), ("m.tfw", Vec::new()), ("m.wld", TFW.to_vec()), ("m.prj", WGS84_PRJ.to_vec())]);
+    let m = read_zip_geotiff("t.zip", &stray, "m.tif").unwrap();
+    assert_eq!(format!("{:?}", m.raster.transform), format!("{:?}", unzipped.transform));
+    let stray_mixed = zip(&[("m.tif", picture.clone()), ("m.tfw", Vec::new()), ("M.WLD", TFW.to_vec()), ("m.prj", WGS84_PRJ.to_vec())]);
+    let m = read_zip_geotiff("t.zip", &stray_mixed, "m.tif").unwrap();
+    assert!(m.raster.georeferenced, "{:?}", m.raster.lost);
+    assert_eq!(format!("{:?}", m.raster.transform), format!("{:?}", unzipped.transform));
+    // Multiple mixed-case variants of the same world-file name are all tried in order (up to the
+    // per-spelling cap; any past the cap are counted with DroppedArchivedSidecar when none parses).
+    let mixed_variants = zip(&[("m.tif", picture.clone()), ("M.Tfw", Vec::new()), ("m.TfW", TFW.to_vec()), ("m.prj", WGS84_PRJ.to_vec())]);
+    let m = read_zip_geotiff("t.zip", &mixed_variants, "m.tif").unwrap();
+    assert!(m.raster.georeferenced, "{:?}", m.raster.lost);
+    assert_eq!(format!("{:?}", m.raster.transform), format!("{:?}", unzipped.transform));
+    // Five mixed-case variants (none in exact-case world::names): the first four fail and the
+    // fifth is skipped with a coded notice.
+    let five_failed = zip(&[
+        ("m.tif", picture.clone()),
+        ("M.TFW", Vec::new()),
+        ("M.TFw", Vec::new()),
+        ("M.TfW", Vec::new()),
+        ("M.Tfw", Vec::new()),
+        ("m.TfW", TFW.to_vec()),
+        ("m.prj", WGS84_PRJ.to_vec()),
+    ]);
+    let m = read_zip_geotiff("t.zip", &five_failed, "m.tif").unwrap();
+    assert!(!m.raster.georeferenced);
+    assert!(
+        m.raster.lost.iter().any(|n| {
+            n.loss == Some(LossCode::DroppedArchivedSidecar) && n.text == "1 more world-file spelling beside m.tif in the zip was not tried"
+        }),
+        "{:?}",
+        m.raster.lost
+    );
+    // When an earlier variant parses, nothing past the cap is reported as skipped.
+    let five_first_ok = zip(&[
+        ("m.tif", picture.clone()),
+        ("M.TFW", TFW.to_vec()),
+        ("M.TFw", Vec::new()),
+        ("M.TfW", Vec::new()),
+        ("M.Tfw", Vec::new()),
+        ("m.TfW", Vec::new()),
+        ("m.prj", WGS84_PRJ.to_vec()),
+    ]);
+    let m = read_zip_geotiff("t.zip", &five_first_ok, "m.tif").unwrap();
+    assert!(m.raster.georeferenced, "{:?}", m.raster.lost);
+    assert!(m.raster.lost.iter().all(|n| !n.text.contains("were not tried") && !n.text.contains("was not tried")), "{:?}", m.raster.lost);
+    // Without a `.prj` it isn't placed, and says so with DroppedArchivedSidecar; nothing is said of
+    // this session.
+    let m = read_zip_geotiff("t.zip", &zip(&[("m.tif", picture.clone()), ("m.tfw", TFW.to_vec())]), "m.tif").unwrap();
+    assert!(!m.raster.georeferenced);
+    assert!(
+        m.raster.lost.iter().any(|n| {
+            n.loss == Some(LossCode::DroppedArchivedSidecar)
+                && n.text
+                    == "the world file m.tfw places it, but no .prj beside it says the coordinate system: it opens without coordinates; put a .prj named m.prj in the zip beside it and add it again"
+        }),
+        "{:?}",
+        m.raster.lost
+    );
+    assert!(m.raster.lost.iter().all(|n| !n.text.contains("session only")), "{:?}", m.raster.lost);
+    // A damaged `.prj` is said as the zip's reader says it, with DroppedArchivedSidecar.
+    let mut damaged = zip(&[("m.tif", picture.clone()), ("m.tfw", TFW.to_vec()), ("m.prj", WGS84_PRJ.to_vec())]);
+    let record = damaged.windows(5).rposition(|w| w == b"m.prj").unwrap() - 46;
+    damaged[record + 16] ^= 0xFF;
+    let m = read_zip_geotiff("t.zip", &damaged, "m.tif").unwrap();
+    assert!(!m.raster.georeferenced);
+    assert!(
+        m.raster.lost.iter().any(|n| {
+            n.loss == Some(LossCode::DroppedArchivedSidecar)
+                && n.text
+                    == "the world file m.tfw places it, but no .prj beside it says the coordinate system (the .prj file: m.prj is damaged (checksum mismatch)): it opens without coordinates; put a .prj named m.prj in the zip beside it and add it again"
+        }),
+        "{:?}",
+        m.raster.lost
+    );
+    // One that can't be read is said with DroppedArchivedSidecar, and the scan opens without coordinates.
+    let m = read_zip_geotiff("t.zip", &zip(&[("m.tif", picture), ("m.tfw", b"1\n2\n".to_vec()), ("m.prj", WGS84_PRJ.to_vec())]), "m.tif")
+        .unwrap();
+    assert!(!m.raster.georeferenced);
+    assert!(
+        m.raster.lost.iter().any(|n| {
+            n.loss == Some(LossCode::DroppedArchivedSidecar)
+                && n.text == "the world file m.tfw can't be read (a world file holds six numbers, this one 2): it opens without coordinates"
+        }),
+        "{:?}",
+        m.raster.lost
+    );
 }
 
 #[test]
