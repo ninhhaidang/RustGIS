@@ -1280,7 +1280,10 @@ impl Agent {
             );
         let area_read = cfg!(not(target_arch = "wasm32"))
             && command.is_some_and(|c| rustgis_engine::cmd::design::measures_ambiguous_areas(s, c, params));
-        if allow && call.name == "run_command" && (raster_read || background_read || area_read) {
+        // An ArcGIS package is unpacked and its datasets listed on a read thread (#4650); other
+        // files are listed as the command runs.
+        let package_read = command == Some("info.fileLayers") && rustgis_engine::cmd::layer::lists_package_ahead(params);
+        if allow && call.name == "run_command" && (raster_read || background_read || area_read || package_read) {
             self.turn_touched_files = self.turn_touched_files || tools::may_touch_files(s, &call);
             let mut completion = tools::CommandCompletion::capture(s);
             let ahead = tools::policy_call(&call)

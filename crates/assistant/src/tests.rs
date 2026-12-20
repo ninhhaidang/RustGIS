@@ -7018,3 +7018,5 @@ fn layer_mentions_bound_the_field_list_for_wide_layers() {
 }
 
 mod open_guard;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod package_listing;

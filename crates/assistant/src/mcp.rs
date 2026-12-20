@@ -206,6 +206,7 @@ impl ArchiveBatch {
                                 | "style.apply"
                                 | "layer.pasteSymbology"
                                 | "edit.calculateGeometry"
+                                | "info.fileLayers"
                         )
                     )
                 {
@@ -228,6 +229,12 @@ impl ArchiveBatch {
                     rustgis_engine::cmd::design::AREA_COMMANDS.contains(&c)
                         && (cfg!(target_arch = "wasm32") || !rustgis_engine::cmd::design::measures_ambiguous_areas(s, c, &params))
                 }) {
+                    return None;
+                }
+                // Only an ArcGIS package is listed on a read thread (#4650), as the Assistant lists it.
+                if args.get("command").and_then(Value::as_str).map(str::trim) == Some("info.fileLayers")
+                    && !rustgis_engine::cmd::layer::lists_package_ahead(&params)
+                {
                     return None;
                 }
                 Some((id.clone(), ToolCall { id: request.clone(), name: name.into(), args }))

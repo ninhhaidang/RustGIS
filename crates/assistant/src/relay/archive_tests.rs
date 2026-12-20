@@ -785,3 +785,41 @@ fn shape_conversion_preview_uses_the_worker_without_implicitly_applying() {
     assert!(s.circle_spec(id, 0).is_none());
     relay.stop();
 }
+
+/// An attached agent's listing of an ArcGIS package, once approved, waits for its read: nothing is
+/// unpacked as the relay polls, and the reply carries the package's layer (#4650). A file that
+/// isn't a package is answered as the relay polls, as before.
+#[test]
+fn an_approved_package_listing_pauses_for_the_read_worker() {
+    use crate::tests::package_listing::{package, plain_file, towns_folder, unpacked};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, path) = package(dir.path());
+    let mark = s.notice_mark();
+    let relay = Relay::start(0).unwrap();
+    let grant = relay.grant_reviewed(false).unwrap();
+    let (id, rx) = queue(&relay, &grant, command(1, "info.fileLayers", json!({"path": path})));
+    assert_eq!(relay.poll(&mut s), 0);
+    assert_eq!(grant.pending().len(), 1);
+    grant.decide(id, true);
+    relay.poll(&mut s);
+    let ahead = relay.take_archive_read().expect("the package must be listed on a read thread");
+    assert!(!unpacked(dir.path()), "unpacked as the relay polled");
+    finish(&relay, &mut s, worker(ahead));
+    let answer = reply(&rx);
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    let listed: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(listed, json!({"count": 1, "folder": towns_folder(dir.path()), "layers": ["p30/towns.geojson"]}));
+
+    let (id, rx) = queue(&relay, &grant, command(2, "info.fileLayers", json!({"path": plain_file(dir.path())})));
+    relay.poll(&mut s);
+    assert_eq!(grant.pending().len(), 1);
+    grant.decide(id, true);
+    relay.poll(&mut s);
+    assert!(relay.take_archive_read().is_none(), "a plain file is listed as the relay polls");
+    let answer = reply(&rx);
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+    assert_eq!(answer["result"]["content"][0]["text"], r#"{"count":1,"layers":["plain"]}"#, "{answer}");
+    // Clean files: no warning, no loss, nothing said.
+    assert!(s.notices_since(mark).is_empty(), "{:?}", s.notices_since(mark));
+}
