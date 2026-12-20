@@ -9177,9 +9177,14 @@ impl RustGisApp {
                     if project {
                         *read_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Reach::Public);
                     }
-                    rustgis_engine::cmd::layer::download_data_from(
+                    // Of a zip, only the members "layer" picks, by range where the server answers
+                    // ranges (#5084); not for a byte range asked for, nor with "whole": true.
+                    let whole = p.get("whole").and_then(rustgis_engine::cmd::bool_value) == Some(true);
+                    let layer = p.get("layer").and_then(Value::as_str).filter(|_| range.is_none() && !project && !whole);
+                    rustgis_engine::cmd::layer::download_data_picking(
                         &url,
                         public,
+                        layer,
                         if q.get("geolibreProject").and_then(Value::as_bool) == Some(true) {
                             rustgis_engine::map::geolibre::MAX_TEXT
                         } else if let Some((first, last)) = range {

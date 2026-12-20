@@ -7,7 +7,7 @@ use crate::capped::{Limit, PIECE};
 /// Most entries read from an archive (plain zip holds at most 65,535; ZIP64 isn't read).
 const MAX_ENTRIES: usize = 65_535;
 /// Largest entry inflated (1 GiB).
-const MAX_ENTRY: usize = 1 << 30;
+pub(crate) const MAX_ENTRY: usize = 1 << 30;
 /// Most bytes inflated from one archive, all entries together (less in the browser).
 pub const MAX_TOTAL: usize = if cfg!(target_arch = "wasm32") { 256 << 20 } else { 1 << 30 };
 
@@ -28,11 +28,11 @@ const CRC_TABLE: [u32; 256] = {
     table
 };
 
-fn crc32(data: &[u8]) -> u32 {
+pub(crate) fn crc32(data: &[u8]) -> u32 {
     !crc32_update(u32::MAX, data)
 }
 
-fn crc32_update(mut c: u32, data: &[u8]) -> u32 {
+pub(crate) fn crc32_update(mut c: u32, data: &[u8]) -> u32 {
     for b in data {
         c = CRC_TABLE.get(((c ^ *b as u32) & 0xFF) as usize).copied().unwrap_or(0) ^ (c >> 8);
     }

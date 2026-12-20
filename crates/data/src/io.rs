@@ -7358,7 +7358,7 @@ pub fn zip_shapefile_parts(file_name: &str, shp: Vec<u8>, parts: Vec<(&str, Vec<
 }
 
 /// Whether a zip entry is a macOS resource fork (`__MACOSX/`, `._*`), which isn't read.
-fn is_resource_fork(name: &str) -> bool {
+pub(crate) fn is_resource_fork(name: &str) -> bool {
     name.split('/').any(|part| part == "__MACOSX" || part.starts_with("._"))
 }
 
@@ -7399,6 +7399,19 @@ pub fn shapefile_zip_lacks(bytes: &[u8]) -> Vec<(String, Vec<&'static str>)> {
             (!lacks.is_empty()).then(|| (n.clone(), lacks))
         })
         .collect()
+}
+
+/// Whether the zip reader reads a member named `n` as a layer (or a table): by its extension, not
+/// a GeoTIFF or another raster, a nested zip, a `.pbf` other than an OpenStreetMap extract, nor a
+/// macOS resource fork. A Shapefile's `.shp` and `.dbf` give it; their other parts don't.
+pub(crate) fn gives_zip_layer(n: &str) -> bool {
+    let e = Path::new(n).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    !is_resource_fork(n)
+        && !is_zip_geotiff(n)
+        && !is_zip_raster(n)
+        && (matches!(e.as_str(), "shp" | "dbf")
+            || (e == "pbf" && n.to_ascii_lowercase().ends_with(".osm.pbf"))
+            || (!matches!(e.as_str(), "zip" | "pbf" | "shx" | "prj" | "cpg" | "mid" | "cst") && READ_EXTENSIONS.contains(&e.as_str())))
 }
 
 /// Whether a zip member is a GeoTIFF (`.tif`, `.tiff`), not a macOS resource fork.

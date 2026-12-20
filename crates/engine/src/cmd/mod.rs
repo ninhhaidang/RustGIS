@@ -91,6 +91,7 @@ pub mod whole;
 pub mod workflows;
 pub mod workspace;
 pub mod zarr;
+pub(crate) mod zip_range;
 
 use std::collections::HashMap;
 use std::sync::OnceLock;

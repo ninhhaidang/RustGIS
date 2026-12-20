@@ -80,6 +80,7 @@ pub mod value;
 pub mod wkb;
 pub mod xml;
 pub mod zip;
+pub mod zip_range;
 
 pub use date::{Date, DateTime};
 pub use geometry::{Geometry, GeometryType, Measure, VertexId, ambiguous_area_message, pole_loop_count, pole_loop_message};
