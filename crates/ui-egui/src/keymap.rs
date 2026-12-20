@@ -278,12 +278,12 @@ impl Keymap {
             return false;
         }
         let trimmed = text.trim_start();
-        let (is_envelope, changes) = if trimmed.starts_with('[') {
+        let changes = if trimmed.starts_with('[') {
             if text.len() > MAX_PREF_BYTES {
                 return false;
             }
             let Ok(changes) = serde_json::from_str::<Vec<Value>>(text) else { return false };
-            (false, changes)
+            changes
         } else if trimmed.starts_with('{') {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -299,7 +299,7 @@ impl Keymap {
             if !serde_json::to_string(&env.bindings).is_ok_and(|s| s.len() <= MAX_PREF_BYTES) {
                 return false;
             }
-            (true, env.bindings)
+            env.bindings
         } else {
             return false;
         };
@@ -308,12 +308,10 @@ impl Keymap {
         }
         let mut readable = true;
         for record in changes {
-            // Unrecognized binding fields in a capability envelope may belong to a newer RustGIS:
-            // still apply what this build understands, but refuse to overwrite without Reset All.
-            // Bare legacy arrays stay forward-tolerant as existing preference tests require.
-            if is_envelope
-                && record.as_object().is_some_and(|o| o.keys().any(|k| !matches!(k.as_str(), "keys" | "command" | "params" | "remove")))
-            {
+            // Unrecognized binding fields (in either a capability envelope or a legacy array) may
+            // belong to a newer RustGIS: apply what this build understands, and keep the stored
+            // text untouched until an explicit Reset All (#5025).
+            if record.as_object().is_some_and(|o| o.keys().any(|k| !matches!(k.as_str(), "keys" | "command" | "params" | "remove"))) {
                 readable = false;
             }
             let Ok(mut change) = serde_json::from_value::<Change>(record) else {

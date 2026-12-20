@@ -523,6 +523,70 @@ pub fn update(key: &str, value: impl FnOnce(Option<&str>) -> Option<String>) -> 
     update_file(&dir.join(FILE), key, value)
 }
 
+/// Like [`update`], letting the caller refuse to overwrite a stored value written by a newer
+/// RustGIS or an unreadable setting (`Err(Updated::Newer)`). Uses the cross-process settings lock
+/// (falling back to an unlocked write with the existing once-a-session notice on shares that
+/// cannot be locked, matching [`update`]), and coordinates with [`PENDING`] / [`REFUSED`]:
+/// - On `Saved` or `Unchanged`, or on a post-replacement directory-sync failure, any queued write
+///   for `key` (such as an earlier busy Reset All) is cleared so it cannot later overwrite the
+///   newly committed value.
+/// - On `Newer`, any queued write for `key` is also cleared so a stale retry cannot overwrite the
+///   newer build's setting.
+/// - On pre-replacement failure or `Busy`, the file and any earlier queued write are left intact.
+pub fn update_checked(key: &str, value: impl FnOnce(Option<&str>) -> Result<Option<String>, Updated>) -> Result<Updated, String> {
+    let dir = rustgis_data::dirs::config_dir().ok_or("the settings folder isn't available")?;
+    update_checked_in(&dir.join(FILE), key, value, sync_directory)
+}
+
+fn update_checked_in(
+    path: &Path,
+    key: &str,
+    value: impl FnOnce(Option<&str>) -> Result<Option<String>, Updated>,
+    sync: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<Updated, String> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _held = match lock(path)? {
+        Locked::Busy => return Ok(Updated::Busy),
+        Locked::Held(held) => held,
+        Locked::Unlockable(why) => return Err(format!("the preferences can't be locked, so this change isn't saved: {why}")),
+    };
+    let replaced = std::cell::Cell::new(false);
+    let done = write_raw(
+        path,
+        key,
+        |held| {
+            let stored = held.flatten().and_then(Value::as_str);
+            let version = VERSIONED.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+            if let (Some(version), Some(text)) = (version, stored)
+                && !(if key == POINT_SCALE_KEY { text.trim_start() } else { text }).starts_with(version)
+            {
+                return Err(Updated::Newer);
+            }
+            let next = value(stored)?;
+            Ok(next.filter(|text| key != READ_BUDGET_KEY || Some(text.as_str()) != stored))
+        },
+        std::fs::read(path),
+        |p| {
+            replaced.set(true);
+            sync(p)
+        },
+    );
+    let id = (path.to_path_buf(), key.to_string());
+    // Clear any superseded queued write once the file was replaced (even if post-replace directory
+    // sync failed), when the file already matches, or when a newer build's setting is present.
+    let clear_pending = matches!(done, Ok(Updated::Saved(_) | Updated::Unchanged | Updated::Newer)) || (done.is_err() && replaced.get());
+    if clear_pending {
+        PENDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
+        BASES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
+        FAILED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
+        REFUSED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
+    }
+    if matches!(done, Ok(Updated::Saved(_) | Updated::Unchanged)) {
+        SAID_NEWER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
+    }
+    done
+}
+
 /// [`update`] of the file at `path` (a test folder in tests), with its lock.
 fn update_file(path: &Path, key: &str, value: impl FnOnce(Option<&str>) -> Option<String>) -> Result<Updated, String> {
     update_file_with(path, key, value, sync_directory)
@@ -1859,6 +1923,91 @@ mod tests {
         std::fs::write(&path, r#"["prefs-sentinel"]"#).unwrap();
         assert!(!read_at(&path).unwrap_err().contains("prefs-sentinel"));
         assert!(read_at(&dir).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn update_checked_refuses_newer_supersedes_pending_and_distinguishes_sync_failure() {
+        let dir = std::env::temp_dir().join(format!("rustgis-preferences-checked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        let key = "shortcut_changes";
+
+        // 1. A newer envelope on disk is refused under the lock without overwriting the file.
+        let newer = r#"{"requires":["future.cap"],"bindings":[]}"#;
+        assert_eq!(write_in(&path, key, newer).unwrap(), Updated::Saved(None));
+        let got = update_checked_in(
+            &path,
+            key,
+            |held| {
+                assert_eq!(held, Some(newer));
+                Err(Updated::Newer)
+            },
+            sync_directory,
+        )
+        .unwrap();
+        assert_eq!(got, Updated::Newer);
+        assert_eq!(read_at(&path).unwrap().get(key), Some(&Value::String(newer.into())));
+
+        // 2. While another holder keeps the lock, `write_in` queues a Reset All in PENDING, and
+        // `update_checked_in` returns Busy without overwriting.
+        let lock_path = path.with_extension("json.lock");
+        let held_lock = rustgis_data::io::open_lock_file(&lock_path, true, 0o600).unwrap();
+        held_lock.try_lock().unwrap();
+        assert_eq!(write_in(&path, key, "[]").unwrap(), Updated::Busy);
+        assert_eq!(pending_in(&path, key).as_deref(), Some("[]"));
+        assert_eq!(
+            update_checked_in(&path, key, |_| Ok(Some(r#"[{"keys":"F8","command":"ui.theme"}]"#.into())), sync_directory).unwrap(),
+            Updated::Busy
+        );
+        drop(held_lock);
+
+        // 3. A pre-replacement failure on `path` itself leaves PENDING intact so the queued write
+        // is not lost. Replace `path` with a directory temporarily so `std::fs::read(&path)` fails
+        // before any file replacement happens.
+        let saved_bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(update_checked_in(&path, key, |_| Ok(Some("x".into())), sync_directory).is_err());
+        assert_eq!(pending_in(&path, key).as_deref(), Some("[]"), "pre-replace failure must preserve PENDING");
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, &saved_bytes).unwrap();
+        // On the real path, a post-replace directory sync failure commits the new value AND clears
+        // the superseded queued Reset All so retry_pending cannot clobber the committed write.
+        let err = update_checked_in(
+            &path,
+            key,
+            |_| Ok(Some(r#"[{"keys":"F8","command":"ui.theme"}]"#.into())),
+            |_| Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "sync unavailable")),
+        )
+        .unwrap_err();
+        assert!(err.contains("preferences were replaced"), "{err}");
+        assert_eq!(pending_in(&path, key), None, "committed write must supersede queued Reset All even if sync fails");
+        assert_eq!(read_at(&path).unwrap().get(key), Some(&Value::String(r#"[{"keys":"F8","command":"ui.theme"}]"#.into())));
+
+        // 4. Clean `update_checked_in` also supersedes a queued Reset All and writes atomically.
+        let held_lock = rustgis_data::io::open_lock_file(&lock_path, true, 0o600).unwrap();
+        held_lock.try_lock().unwrap();
+        assert_eq!(write_in(&path, key, "[]").unwrap(), Updated::Busy);
+        assert_eq!(pending_in(&path, key).as_deref(), Some("[]"));
+        drop(held_lock);
+        assert_eq!(
+            update_checked_in(&path, key, |_| Ok(Some(r#"[{"keys":"F9","command":"select.clear"}]"#.into())), sync_directory).unwrap(),
+            Updated::Saved(None)
+        );
+        assert_eq!(pending_in(&path, key), None);
+        let (retried, left) = retry_pending_in(Some(&path), std::time::Duration::ZERO);
+        assert!(retried.is_empty() && !left);
+        assert_eq!(read_at(&path).unwrap().get(key), Some(&Value::String(r#"[{"keys":"F9","command":"select.clear"}]"#.into())));
+
+        // 5. When the lock file cannot be locked (e.g., a directory stands in its place),
+        // `update_checked_in` refuses the unlocked write and leaves the file untouched.
+        std::fs::remove_file(&lock_path).unwrap();
+        std::fs::create_dir(&lock_path).unwrap();
+        let err = update_checked_in(&path, key, |_| Ok(Some("[]".into())), sync_directory).unwrap_err();
+        assert!(err.contains("can't be locked"), "{err}");
+        assert_eq!(read_at(&path).unwrap().get(key), Some(&Value::String(r#"[{"keys":"F9","command":"select.clear"}]"#.into())));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

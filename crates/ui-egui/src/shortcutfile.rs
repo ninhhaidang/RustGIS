@@ -232,8 +232,28 @@ pub fn run(app: &mut RustGisApp, id: &str, p: &Value) -> Result<Value, String> {
                 if app.ui.shortcut_preferences_blocked {
                     return Err(tl!("Reset unreadable saved shortcuts before importing.").into());
                 }
-                app.ui.keymap = merged;
-                shortcutui::save(app);
+                if app.ui.shortcut_preferences_overtaken {
+                    return Err(tl!("Another copy of RustGIS changed saved shortcuts; Reset All before importing.").into());
+                }
+                let previous = std::mem::replace(&mut app.ui.keymap, merged);
+                let prev_retry = (app.ui.shortcut_preferences_retry, app.ui.shortcut_preferences_retry_at);
+                match shortcutui::save_checked(app) {
+                    crate::PrefUpdate::Refused => {
+                        app.ui.keymap = previous;
+                        let msg = if app.ui.shortcut_preferences_blocked {
+                            tl!("Reset unreadable saved shortcuts before importing.")
+                        } else {
+                            tl!("Another copy of RustGIS changed saved shortcuts; Reset All before importing.")
+                        };
+                        return Err(msg.into());
+                    }
+                    crate::PrefUpdate::Busy => {
+                        app.ui.keymap = previous;
+                        (app.ui.shortcut_preferences_retry, app.ui.shortcut_preferences_retry_at) = prev_retry;
+                        return Err(tl!("Settings are busy in another window; try importing again.").into());
+                    }
+                    crate::PrefUpdate::Saved | crate::PrefUpdate::Unchanged | crate::PrefUpdate::Failed => {}
+                }
                 app.ui.shortcut_editor.import = None;
                 shortcutui::report_skipped(app, &skipped);
             } else {
@@ -300,7 +320,11 @@ pub fn run(app: &mut RustGisApp, id: &str, p: &Value) -> Result<Value, String> {
                 return Err(tl!("Too many shortcut changes to save.").into());
             }
             app.ui.keymap = next;
-            shortcutui::save(app);
+            if reset_all {
+                shortcutui::save_reset(app);
+            } else {
+                shortcutui::save(app);
+            }
             app.ui.shortcut_editor.import = None;
             Ok(Value::Null)
         }

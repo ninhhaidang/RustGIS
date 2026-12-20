@@ -246,6 +246,28 @@ mod prefs {
                     }
                 }
             })),
+            update_pref_checked: Some(Box::new(|key: &str, value: &mut dyn FnMut(Option<&str>) -> Result<Option<String>, ()>| {
+                use rustgis_engine::prefs::Updated;
+                use rustgis_ui_egui::PrefUpdate;
+                match rustgis_engine::prefs::update_checked(key, |held| value(held).map_err(|()| Updated::Newer)) {
+                    Ok(Updated::Saved(set_aside)) => {
+                        saved(Ok(set_aside));
+                        PrefUpdate::Saved
+                    }
+                    Ok(Updated::Unchanged) => PrefUpdate::Unchanged,
+                    Ok(Updated::Busy) => PrefUpdate::Busy,
+                    Ok(Updated::Newer) => {
+                        log::warn!(
+                            "kept stored preference \"{key}\" because it changed concurrently, is unreadable, or is from a newer RustGIS"
+                        );
+                        PrefUpdate::Refused
+                    }
+                    Err(error) => {
+                        saved(Err(error));
+                        PrefUpdate::Failed
+                    }
+                }
+            })),
             // A value left to save is newer than the file's, as for `load_pref`.
             load_access_pref: Some(Box::new(|key: &str| match rustgis_engine::prefs::pending(key) {
                 Some(value) => Some(value),

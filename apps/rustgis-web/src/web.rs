@@ -1418,18 +1418,103 @@ fn services(
     let font_sink = font_inbox.clone();
     let fetch_ctx = ctx.clone();
     let http_ctx = ctx.clone();
+    let (pref_notes, pref_ctx) = (notes.clone(), ctx.clone());
+    let (checked_notes, checked_ctx) = (notes.clone(), ctx.clone());
+    // Report each distinct browser storage failure kind at most once per session (even when kinds
+    // alternate) so repeated edits under full or unavailable storage never flood notices or
+    // repaint loops.
+    let storage_errs_said: Rc<std::cell::RefCell<std::collections::BTreeSet<String>>> =
+        Rc::new(std::cell::RefCell::new(std::collections::BTreeSet::new()));
+    let checked_storage_errs = storage_errs_said.clone();
+    fn report_storage_err(
+        said: &std::cell::RefCell<std::collections::BTreeSet<String>>,
+        notes: &Notes,
+        ctx: &egui::Context,
+        key: &str,
+        detail: String,
+    ) {
+        log::warn!("couldn't save preference {key} to browser storage: {detail}");
+        if !said.borrow_mut().insert(detail.clone()) {
+            return;
+        }
+        let text = rustgis_ui_egui::i18n::fmt(
+            "Settings could not be saved in browser storage ({detail}). Changes apply only to this session.",
+            &[("detail", &detail)],
+        );
+        notes.lock().unwrap_or_else(|e| e.into_inner()).push((text, false));
+        ctx.request_repaint();
+    }
     let (load_pref, save_pref) = if preview && !embedded {
         crate::embed::visit_prefs()
     } else {
         crate::embed::pref_pair(
             embedded,
             |key: &str| storage().and_then(|s| s.get_item(&format!("rustgis.{key}")).ok().flatten()),
-            |key: &str, value: &str| {
-                if let Some(s) = storage() {
-                    let _ = s.set_item(&format!("rustgis.{key}"), value);
+            move |key: &str, value: &str| {
+                let Some(s) = storage() else {
+                    report_storage_err(
+                        &storage_errs_said,
+                        &pref_notes,
+                        &pref_ctx,
+                        key,
+                        rustgis_ui_egui::tl!("localStorage is unavailable").to_string(),
+                    );
+                    return;
+                };
+                if let Err(err) = s.set_item(&format!("rustgis.{key}"), value) {
+                    let detail =
+                        js_sys::Reflect::get(&err, &"name".into()).ok().and_then(|n| n.as_string()).unwrap_or_else(|| format!("{err:?}"));
+                    report_storage_err(&storage_errs_said, &pref_notes, &pref_ctx, key, detail);
                 }
             },
         )
+    };
+    // Browser `localStorage` has no cross-tab lock (HTML standard), so this adapter validates
+    // synchronously against the live `localStorage` entry immediately before writing rather than
+    // holding a cross-process lock as native desktop/mobile do.
+    let update_pref_checked: Option<
+        Box<dyn Fn(&str, &mut dyn FnMut(Option<&str>) -> Result<Option<String>, ()>) -> rustgis_ui_egui::PrefUpdate>,
+    > = if embedded || preview {
+        None
+    } else {
+        Some(Box::new(move |key: &str, value: &mut dyn FnMut(Option<&str>) -> Result<Option<String>, ()>| {
+            use rustgis_ui_egui::PrefUpdate;
+            let Some(s) = storage() else {
+                report_storage_err(
+                    &checked_storage_errs,
+                    &checked_notes,
+                    &checked_ctx,
+                    key,
+                    rustgis_ui_egui::tl!("localStorage is unavailable").to_string(),
+                );
+                return PrefUpdate::Failed;
+            };
+            let full_key = format!("rustgis.{key}");
+            let held = match s.get_item(&full_key) {
+                Ok(v) => v,
+                Err(err) => {
+                    let detail =
+                        js_sys::Reflect::get(&err, &"name".into()).ok().and_then(|n| n.as_string()).unwrap_or_else(|| format!("{err:?}"));
+                    report_storage_err(&checked_storage_errs, &checked_notes, &checked_ctx, key, detail);
+                    return PrefUpdate::Failed;
+                }
+            };
+            match value(held.as_deref()) {
+                Err(()) => PrefUpdate::Refused,
+                Ok(None) => PrefUpdate::Unchanged,
+                Ok(Some(next)) => match s.set_item(&full_key, &next) {
+                    Ok(()) => PrefUpdate::Saved,
+                    Err(err) => {
+                        let detail = js_sys::Reflect::get(&err, &"name".into())
+                            .ok()
+                            .and_then(|n| n.as_string())
+                            .unwrap_or_else(|| format!("{err:?}"));
+                        report_storage_err(&checked_storage_errs, &checked_notes, &checked_ctx, key, detail);
+                        PrefUpdate::Failed
+                    }
+                },
+            }
+        }))
     };
     // Plugins' settings, bound before `with_services` restores the plugins that were installed.
     rustgis_ui_egui::rustgis_engine::plugins::settings::set_browser_storage(plugin_settings_storage(embedded || preview));
@@ -1467,6 +1552,7 @@ fn services(
         save_pref: Some(save_pref),
         // One copy of RustGIS a page keeps its preferences: nothing stored to merge with.
         update_pref: None,
+        update_pref_checked,
         retry_prefs: None,
         // Nothing is left to save, so nothing is dropped.
         overtaken_prefs: None,
