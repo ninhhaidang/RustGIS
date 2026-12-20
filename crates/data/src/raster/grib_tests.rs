@@ -395,10 +395,10 @@ fn grib2_fields_south_to_north_with_a_bitmap() {
 fn grib2_other_packings_are_left_out_and_said() {
     let a = F2::new(2, 1, vec![1, 2]);
     let mut b = F2::new(2, 1, vec![1, 2]);
-    b.template5 = 42;
+    b.template5 = 41;
     let r = read_bytes(&grib2_message(&[a, b]), "t").unwrap();
     assert_eq!(r.bands.len(), 1);
-    assert!(r.lost.says("1 field left out: GRIB2 CCSDS (template 5.42), not read yet"), "{:?}", r.lost);
+    assert!(r.lost.says("1 field left out: GRIB2 PNG (template 5.41), not read yet"), "{:?}", r.lost);
     // A file with nothing readable is an error naming why.
     let mut c = F2::new(2, 1, vec![1, 2]);
     c.template5 = 40;
@@ -1765,6 +1765,9 @@ fn records_that_cant_be_read_by_rows_say_why() {
     assert_eq!(read_whole(&grib2_message(&[short])), "a bitmap shorter than its grid can't be read row by row");
     let complex = Cx::differenced(&[(0, 3, &[7, 0, 5, 7, 3]), (511, 0, &[0]), (0, 3, &[1])], &[100, 90], -4).message();
     assert_eq!(read_whole(&complex), "complex packing (template 5.3) can't be read row by row");
+    // A CCSDS record is read whole, and says so (not as complex packing).
+    let aec = Aec::new(8, 8, 1, 8);
+    assert_eq!(read_whole(&aec.message(&x, Pick::Auto)), "CCSDS packing (template 5.42) can't be read row by row");
     let mut columns = G1::new(5, 6, x.clone());
     columns.scan = 0x20;
     assert!(read_whole(&columns.bytes()).starts_with("columns stored one after another"));
@@ -1985,4 +1988,660 @@ fn columns_that_dont_meet_across_the_antimeridian_are_said() {
     assert_eq!((r.width, r.transform.origin_x, r.bands[0].data.first()), (1, 115.0, row.get(5)));
     let (r, _) = by_rows(&g.bytes(), [-180.0, -10.0, -170.0, 10.0]);
     assert_eq!((r.width, r.transform.origin_x, r.bands[0].data.first()), (1, -180.0, row.first()));
+}
+
+// CCSDS packing (template 5.42, data template 7.42): CCSDS 121.0-B-3's adaptive entropy coding,
+// as libaec writes it.
+
+/// Bits written most significant first.
+#[derive(Default)]
+struct Bits(Vec<bool>);
+
+impl Bits {
+    fn put(&mut self, value: u64, n: u32) {
+        self.0.extend((0..n).rev().map(|b| (value >> b) & 1 == 1));
+    }
+
+    /// A fundamental sequence: `n` zeros and a one.
+    fn fs(&mut self, n: u64) {
+        self.0.extend(std::iter::repeat_n(false, n as usize));
+        self.0.push(true);
+    }
+
+    fn pad(&mut self) {
+        while !self.0.len().is_multiple_of(8) {
+            self.0.push(false);
+        }
+    }
+
+    fn bytes(mut self) -> Vec<u8> {
+        self.pad();
+        self.0.chunks(8).map(|c| c.iter().fold(0u8, |v, b| (v << 1) | u8::from(*b))).collect()
+    }
+}
+
+/// Which code option the test encoder uses for each block.
+#[derive(Clone, Copy)]
+enum Pick {
+    /// The shortest of zero blocks, second extension, split and uncompressed, as an encoder does.
+    Auto,
+    Raw,
+    Split(u32),
+    /// Second extension where its codewords reach, else uncompressed.
+    Se,
+}
+
+/// A CCSDS packed field, and a test-only encoder for it (not the decoder's code: it follows the
+/// standard's forward mapping and the order of the bits libaec's decoder reads).
+#[derive(Clone)]
+struct Aec {
+    bits: u32,
+    block: usize,
+    rsi: usize,
+    flags: u8,
+    r: f32,
+    e: i64,
+    d: i64,
+}
+
+impl Aec {
+    fn new(bits: u32, block: usize, rsi: usize, flags: u8) -> Aec {
+        Aec { bits, block, rsi, flags, r: 0.0, e: 0, d: 0 }
+    }
+
+    fn id_len(&self) -> u32 {
+        if self.bits > 16 {
+            5
+        } else if self.bits > 8 {
+            4
+        } else {
+            3
+        }
+    }
+
+    /// The preprocessor's mapped value of `x` after `p`.
+    fn forward(p: u64, x: u64, xmax: u64) -> u64 {
+        let theta = p.min(xmax - p);
+        let (delta, odd) = if x >= p { (x - p, 0) } else { (p - x, 1) };
+        if delta <= theta { 2 * delta - odd } else { theta + delta }
+    }
+
+    fn encode(&self, x: &[u32], pick: Pick) -> Vec<u8> {
+        let (j, pp) = (self.block, self.flags & 8 != 0);
+        let xmax = (1u64 << self.bits) - 1;
+        let mut x = x.to_vec();
+        while !x.len().is_multiple_of(j) {
+            x.push(*x.last().unwrap());
+        }
+        let mut w = Bits::default();
+        for rsi in x.chunks(self.rsi * j) {
+            let d: Vec<u64> = (0..rsi.len())
+                .map(|i| match (pp, i) {
+                    (true, 1..) => Aec::forward(u64::from(rsi[i - 1]), u64::from(rsi[i]), xmax),
+                    _ => u64::from(rsi[i]),
+                })
+                .collect();
+            let blocks = rsi.len() / j;
+            let mut b = 0;
+            while b < blocks {
+                let first = pp && b == 0;
+                let body = |b: usize| &d[b * j + usize::from(pp && b == 0)..(b + 1) * j];
+                if matches!(pick, Pick::Auto) && body(b).iter().all(|v| *v == 0) {
+                    let run = (b..blocks).take_while(|k| body(*k).iter().all(|v| *v == 0)).count();
+                    let segment = (self.rsi - b).min(64 - b % 64);
+                    w.put(0, self.id_len());
+                    w.put(0, 1);
+                    if first {
+                        w.put(d[0], self.bits);
+                    }
+                    if run >= segment && segment <= blocks - b {
+                        w.fs(4);
+                        b += segment;
+                    } else {
+                        let n = run.min(segment);
+                        w.fs(if n < 5 { n as u64 - 1 } else { n as u64 });
+                        b += n;
+                    }
+                    continue;
+                }
+                self.block_of(&mut w, first.then_some(d[0]), &d[b * j..(b + 1) * j], pick);
+                b += 1;
+            }
+            if self.flags & 32 != 0 {
+                w.pad();
+            }
+        }
+        w.bytes()
+    }
+
+    /// One block's code: `all` are its `block` values (the first is the reference when `reference`).
+    fn block_of(&self, w: &mut Bits, reference: Option<u64>, all: &[u64], pick: Pick) {
+        let body = &all[usize::from(reference.is_some())..];
+        let ids = 1u64 << self.id_len();
+        // The costs of each option, in bits.
+        let split = |k: u32| (k, body.iter().map(|v| (v >> k) + 1 + u64::from(k)).sum::<u64>());
+        let top = u32::try_from(ids - 3).unwrap().min(self.bits.saturating_sub(2));
+        let best = (0..=top).map(split).min_by_key(|(_, c)| *c).unwrap();
+        // Second extension: pairs (the first pair of a block with a reference has a placeholder).
+        let padded: Vec<u64> = reference.map(|_| 0).into_iter().chain(body.iter().copied()).collect();
+        let pairs: Vec<(u64, u64)> = padded.chunks(2).map(|p| (p[0], p[1])).collect();
+        let se_ok = pairs.iter().all(|(a, b)| a + b <= 12);
+        // (Capped, for the sums that aren't used: no second extension.)
+        let m = |(a, b): &(u64, u64)| (a + b).min(13) * ((a + b).min(13) + 1) / 2 + (*b).min(13);
+        let se_cost = pairs.iter().map(|p| m(p) + 1).sum::<u64>();
+        let raw_cost = all.len() as u64 * u64::from(self.bits);
+        let choice = match pick {
+            Pick::Raw => 0,
+            Pick::Split(k) => 1 + u64::from(k),
+            Pick::Se if se_ok => ids,
+            Pick::Se => 0,
+            Pick::Auto if se_ok && se_cost <= best.1.min(raw_cost) => ids,
+            Pick::Auto if best.1 < raw_cost => 1 + u64::from(best.0),
+            Pick::Auto => 0,
+        };
+        match choice {
+            0 => {
+                w.put(ids - 1, self.id_len());
+                all.iter().for_each(|v| w.put(*v, self.bits));
+            }
+            c if c == ids => {
+                w.put(0, self.id_len());
+                w.put(1, 1);
+                if let Some(r) = reference {
+                    w.put(r, self.bits);
+                }
+                // A pair's codeword is its sum's row of the triangle, and its second value.
+                pairs.iter().for_each(|p| w.fs(m(p)));
+            }
+            c => {
+                let k = (c - 1) as u32;
+                w.put(c, self.id_len());
+                if let Some(r) = reference {
+                    w.put(r, self.bits);
+                }
+                body.iter().for_each(|v| w.fs(v >> k));
+                body.iter().for_each(|v| w.put(v & ((1u64 << k) - 1), k));
+            }
+        }
+    }
+
+    /// One row of `points` points: 0.05° apart, so thousands fit (a row of millions: a micro-degree).
+    fn row(points: usize, x: Vec<u32>) -> F2 {
+        let mut f = F2::new(points, 1, x);
+        let di = if points > 7000 { 1 } else { 50_000 };
+        (f.di, f.lon2) = (di, f.lon1 + (points as i64 - 1) * di as i64);
+        f
+    }
+
+    fn section5(&self, count: usize) -> Vec<u8> {
+        let mut s5 = u(25, 4);
+        s5.push(5);
+        s5.extend(u(count as u64, 4));
+        s5.extend(u(42, 2));
+        s5.extend(u(u64::from(self.r.to_bits()), 4));
+        s5.extend(sm(self.e, 2));
+        s5.extend(sm(self.d, 2));
+        s5.extend([self.bits as u8, 0, self.flags, self.block as u8]);
+        s5.extend(u(self.rsi as u64, 2));
+        s5
+    }
+
+    /// A message of one row of `points` values, `keep` the points a bitmap keeps.
+    fn message_of(points: usize, keep: Option<&[bool]>, s5: &[u8], payload: &[u8]) -> Vec<u8> {
+        let mut f = Aec::row(points, vec![]);
+        f.bits = 0;
+        f.keep = keep.map(<[bool]>::to_vec);
+        let plain = grib2_message(&[f]);
+        let (five, six, seven) = (section_at(&plain, 5), section_at(&plain, 6), section_at(&plain, 7));
+        let mut s7 = u(5 + payload.len() as u64, 4);
+        s7.push(7);
+        s7.extend(payload);
+        message_of(&[&plain[16 + 21..five], s5, &plain[six..seven], &s7].concat())
+    }
+
+    /// The message of `x` (all points kept, or those `keep` says).
+    fn message(&self, x: &[u32], pick: Pick) -> Vec<u8> {
+        Aec::message_of(x.len(), None, &self.section5(x.len()), &self.encode(x, pick))
+    }
+
+    fn masked(&self, x: &[u32], keep: &[bool], pick: Pick) -> Vec<u8> {
+        Aec::message_of(keep.len(), Some(keep), &self.section5(x.len()), &self.encode(x, pick))
+    }
+
+    /// A message of `count` values from this section 7.
+    fn payload(&self, count: usize, payload: &[u8]) -> Vec<u8> {
+        Aec::message_of(count, None, &self.section5(count), payload)
+    }
+}
+
+/// The values of a one-row message, its only notice the sphere's.
+fn aec_values(message: &[u8]) -> Vec<f32> {
+    let r = read_bytes(message, "t").unwrap();
+    assert!(r.lost.iter().all(|l| l.contains("sphere")), "{:?}", r.lost);
+    r.bands[0].data.to_vec()
+}
+
+/// A field in simple packing, to compare the same values to.
+fn simple_values(a: &Aec, x: &[u32], keep: Option<&[bool]>) -> Vec<f32> {
+    // Simple packing's values are those kept: the bitmap's length is the grid's.
+    let mut f = Aec::row(keep.map_or(x.len(), <[bool]>::len), x.to_vec());
+    (f.bits, f.r, f.e, f.d) = (a.bits, a.r, a.e, a.d);
+    f.keep = keep.map(<[bool]>::to_vec);
+    aec_values(&grib2_message(&[f]))
+}
+
+#[test]
+fn ccsds_reads_vectors_worked_out_by_hand() {
+    // 8 bits, blocks of 8, one block an interval, preprocessing. Split with k = 1 (ID 010), the
+    // reference sample 10, the fundamental sequences 1 1 0 3 1 0 4 of the halves of the mapped
+    // values 2 3 0 6 3 0 8, then their odd bits 0100100: the values 10 11 9 9 12 10 10 14.
+    let a = Aec::new(8, 8, 1, 8);
+    assert_eq!(aec_values(&a.payload(8, &[0x41, 0x4b, 0x16, 0x14, 0x80])), [10.0, 11.0, 9.0, 9.0, 12.0, 10.0, 10.0, 14.0]);
+    // Uncompressed (ID 111), without preprocessing: the samples as they are.
+    let a = Aec::new(8, 8, 1, 0);
+    let v = aec_values(&a.payload(8, &[0xe0, 0x20, 0x40, 0x60, 0x80, 0xa0, 0xc0, 0xff, 0xe0]));
+    assert_eq!(v, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 255.0]);
+    // A zero block (ID 000, bit 0, reference 200, FS 0): one block of the reference.
+    let a = Aec::new(8, 8, 1, 8);
+    assert_eq!(aec_values(&a.payload(8, &[0x0c, 0x88])), [200.0; 8]);
+    // The same with FS 4 (the rest of the segment): the four blocks of an interval of four.
+    let a = Aec::new(8, 8, 4, 8);
+    assert_eq!(aec_values(&a.payload(32, &[0x0c, 0x80, 0x80])), [200.0; 32]);
+    // Second extension (ID 000, bit 1, reference 5, codewords 2 | 0 3 2 of the single value 1 and
+    // the pairs (0, 0), (2, 0), (0, 1)): mapped values 1 0 0 2 0 0 1.
+    let a = Aec::new(8, 8, 1, 8);
+    assert_eq!(aec_values(&a.payload(8, &[0x10, 0x53, 0x12])), [5.0, 4.0, 4.0, 4.0, 5.0, 5.0, 5.0, 4.0]);
+}
+
+/// Values for the encoder: `kind` 0 smooth, 1 noisy, 2 constant runs, 3 extremes.
+fn aec_field(bits: u32, n: usize, kind: u32) -> Vec<u32> {
+    let max = ((1u64 << bits) - 1) as u32;
+    let mut seed = 12345u64 + u64::from(bits) + n as u64;
+    let mut noise = move || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as u32
+    };
+    let mut at = max / 2;
+    (0..n)
+        .map(|i| match kind {
+            0 => {
+                at = (i64::from(at) + i64::from(noise() % 5) - 2).clamp(0, i64::from(max)) as u32;
+                at
+            }
+            1 => noise() & max,
+            2 => {
+                if (i / 100) % 3 == 1 {
+                    max / 3
+                } else {
+                    max / 2
+                }
+            }
+            _ => {
+                if noise() % 2 == 0 {
+                    0
+                } else {
+                    max
+                }
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn ccsds_reads_the_values_simple_packing_does() {
+    for bits in [1, 2, 8, 9, 12, 16, 17, 24, 32] {
+        for (block, rsi) in [(8, 1), (16, 2), (32, 7), (64, 128)] {
+            for flags in [14u8, 0, 40] {
+                for kind in 0..4 {
+                    // Not a multiple of a block or of an interval.
+                    let x = aec_field(bits, 3 * block * rsi.min(5) + 5, kind);
+                    let mut a = Aec::new(bits, block, rsi, flags);
+                    (a.r, a.e, a.d) = (217.588, -2, 1);
+                    let want = simple_values(&a, &x, None);
+                    // Split with a small k writes long fundamental sequences: only for few bits.
+                    let k = if bits <= 12 { 0 } else { bits - 3 };
+                    let picks = [Pick::Auto, Pick::Raw, Pick::Se, Pick::Split(k)];
+                    for pick in picks {
+                        let got = aec_values(&a.message(&x, pick));
+                        assert_eq!(got, want, "{bits} bits, blocks of {block}, interval {rsi}, flags {flags}, kind {kind}");
+                    }
+                }
+            }
+        }
+    }
+    // The issue's record: 9 bits, flags 14, blocks of 32, an interval of 128, R = 217.588, E = −2, D = 0.
+    let mut a = Aec::new(9, 32, 128, 14);
+    (a.r, a.e, a.d) = (217.588, -2, 0);
+    let x = aec_field(9, 1440 * 5, 0);
+    let got = aec_values(&a.message(&x, Pick::Auto));
+    assert_eq!(got, simple_values(&a, &x, None));
+    assert!(got.iter().all(|v| (217.0..=346.0).contains(v)));
+    // Split with every k its ID allows (up to 5 in 8 bits).
+    let x = aec_field(8, 200, 1);
+    let a = Aec::new(8, 16, 4, 8);
+    for k in 0..=5 {
+        assert_eq!(aec_values(&a.message(&x, Pick::Split(k))), simple_values(&a, &x, None), "k = {k}");
+    }
+}
+
+#[test]
+fn ccsds_zero_blocks_run_to_the_end_of_a_segment_and_an_interval() {
+    // Runs of zero blocks (all values one), of 1 to 6 blocks and past a segment of 64 blocks, with
+    // others between them.
+    for rsi in [1, 4, 70, 200] {
+        let a = Aec::new(8, 8, rsi, 8);
+        let mut x = vec![9u32; 8 * 150 * rsi.min(3)];
+        for (at, len) in [(0, 1), (3, 2), (9, 4), (20, 5), (40, 6), (70, 130)] {
+            for v in x.iter_mut().skip(at * 8).take(len * 8) {
+                *v = 77;
+            }
+        }
+        x[13] = 3;
+        let got = aec_values(&a.message(&x, Pick::Auto));
+        assert_eq!(got, x.iter().map(|v| *v as f32).collect::<Vec<_>>(), "interval {rsi}");
+    }
+}
+
+#[test]
+fn ccsds_with_a_bitmap_has_no_value_where_it_masks() {
+    let keep: Vec<bool> = (0..300).map(|k| k % 7 != 3).collect();
+    let x = aec_field(12, keep.iter().filter(|k| **k).count(), 0);
+    let mut a = Aec::new(12, 16, 8, 14);
+    (a.r, a.e, a.d) = (100.0, 0, 0);
+    let got = aec_values(&a.masked(&x, &keep, Pick::Auto));
+    let want = simple_values(&a, &x, Some(&keep));
+    assert_eq!(got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), want.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    assert!(got[3].is_nan() && !got[4].is_nan());
+}
+
+#[test]
+fn a_ccsds_field_of_no_bits_is_constant() {
+    let mut a = Aec::new(0, 32, 128, 14);
+    (a.r, a.e, a.d) = (273.5, 0, 1);
+    let message = Aec::message_of(10, None, &a.section5(10), &[]);
+    assert!(aec_values(&message).iter().all(|v| (v - 27.35).abs() < 1e-5));
+}
+
+#[test]
+fn ccsds_this_reader_doesnt_read_is_said() {
+    let x = aec_field(8, 16, 0);
+    for (flag, why) in [(1u8, "signed values"), (16, "restricted code options")] {
+        let a = Aec::new(8, 8, 2, 8 | flag);
+        let e = read_bytes(&a.message(&x, Pick::Auto), "t").unwrap_err().to_string();
+        assert!(e.contains(&format!("1 field left out: GRIB2 CCSDS packing with {why} (template 5.42), not read yet")), "{e}");
+    }
+    refused(&Aec::new(33, 8, 2, 8).message(&x, Pick::Raw), "1 field left out: values of 33 bits");
+    // A readable field beside a refused one pins the notice and its LossCode.
+    let mut mixed = Aec::new(8, 8, 2, 8).message(&x, Pick::Auto);
+    mixed.extend(Aec::new(8, 8, 2, 8 | 1).message(&x, Pick::Auto));
+    let r = read_bytes(&mixed, "t").unwrap();
+    assert_eq!(r.bands.len(), 1);
+    assert_eq!(
+        r.lost.iter().filter(|l| !l.contains("sphere")).map(|l| (l.text.as_str(), l.loss)).collect::<Vec<_>>(),
+        [(
+            "1 field left out: GRIB2 CCSDS packing with signed values (template 5.42), not read yet",
+            Some(crate::loss::LossCode::DroppedFeature),
+        )]
+    );
+    // Clean input says nothing (`aec_values` fails on any notice but the sphere's).
+    aec_values(&Aec::new(8, 8, 2, 8).message(&x, Pick::Auto));
+}
+
+#[test]
+fn damaged_ccsds_is_said_as_damaged() {
+    let a = Aec::new(8, 8, 1, 8);
+    let good = [0x41, 0x4b, 0x16, 0x14, 0x80];
+    let said = |m: Vec<u8>, why: &str| refused(&m, &format!("1 field left out: damaged ({why})"));
+    let with = |octet: usize, value: &[u8]| {
+        let mut s5 = a.section5(8);
+        s5[octet..octet + value.len()].copy_from_slice(value);
+        Aec::message_of(8, None, &s5, &good)
+    };
+    said(with(22, &[0]), "a CCSDS block size of 0");
+    said(with(22, &[7]), "a CCSDS block size of 7");
+    said(with(22, &[255]), "a CCSDS block size of 255");
+    // Even, and libaec's limit, but not a size CCSDS 121.0 has: 8, 16, 32 and 64 only.
+    said(with(22, &[2]), "a CCSDS block size of 2");
+    said(with(22, &[128]), "a CCSDS block size of 128");
+    said(with(23, &[0, 0]), "a CCSDS reference sample interval of 0");
+    said(with(23, &[0x10, 0x01]), "a CCSDS reference sample interval of 4097");
+    let mut short = a.section5(8);
+    short.truncate(24);
+    short[3] = 24;
+    said(Aec::message_of(8, None, &short, &good), "a damaged data representation section");
+    // A section 7 that ends first, and fundamental sequences that never end.
+    let shorter = "a CCSDS data section shorter than its values";
+    said(a.payload(8, &good[..2]), shorter);
+    said(a.payload(8, &[]), shorter);
+    said(a.payload(8, &[0x00; 40]), shorter);
+    said(Aec::new(8, 8, 1, 8).payload(8, &[0xff; 1]), shorter);
+    // Second extension's codeword 91, past its table.
+    let mut w = Bits::default();
+    w.put(0b0001, 4);
+    w.put(5, 8);
+    w.fs(91);
+    said(a.payload(8, &w.bytes()), "a damaged CCSDS data section");
+    // Zero blocks past the interval (two, of an interval of one).
+    let mut w = Bits::default();
+    w.put(0, 4);
+    w.put(5, 8);
+    w.fs(1);
+    said(a.payload(16, &w.bytes()), "a damaged CCSDS data section");
+    // A mapped value of 300 past 8 bits (split with k = 0, ID 001).
+    let mut w = Bits::default();
+    w.put(1, 3);
+    w.put(5, 8);
+    w.fs(300);
+    (0..6).for_each(|_| w.fs(0));
+    said(a.payload(8, &w.bytes()), "a damaged CCSDS data section");
+}
+
+#[test]
+fn ccsds_values_past_what_the_data_can_hold_are_refused_before_they_are_decoded() {
+    // A kilobyte can't hold 16 million values, even as zero blocks (the densest code): refused as
+    // shorter than its values, not allocated and decoded.
+    let a = Aec::new(8, 8, 4096, 8);
+    let m = a.payload(16_000_000, &[0u8; 1024]);
+    refused(&m, "1 field left out: damaged (a CCSDS data section shorter than its values)");
+    // What the densest code does hold is read: 64 blocks of zeros in a few bits.
+    let a = Aec::new(8, 8, 64, 8);
+    let mut w = Bits::default();
+    w.put(0, 4);
+    w.put(9, 8);
+    w.fs(4);
+    assert_eq!(aec_values(&a.payload(512, &w.bytes())), [9.0; 512]);
+}
+
+#[test]
+fn ccsds_pads_between_intervals_only() {
+    // Zero blocks of an interval of one block each (ID 000, bit 0, the reference, FS 0), 8 bits,
+    // preprocessing and padding (flags 40): 13 bits a block, so 3 are skipped to the octet between
+    // two intervals, and none after the last.
+    let block = |w: &mut Bits, reference: u64| {
+        w.put(0, 4);
+        w.put(reference, 8);
+        w.fs(0);
+    };
+    let a = Aec::new(8, 8, 1, 40);
+    let mut w = Bits::default();
+    block(&mut w, 200);
+    w.pad();
+    block(&mut w, 7);
+    let padded = w.bytes();
+    // A partial last interval (5 of its 8 values) and a complete one.
+    let mut want = vec![200.0; 8];
+    want.extend([7.0; 5]);
+    assert_eq!(aec_values(&a.payload(13, &padded)), want);
+    want.extend([7.0; 3]);
+    assert_eq!(aec_values(&a.payload(16, &padded)), want);
+    // One interval: no octet is skipped after it, so its stream ends where its last block does.
+    assert_eq!(aec_values(&a.payload(8, &padded[..2])), [200.0; 8]);
+    // Non-zero bits in the padding before the next interval are refused as damage rather than
+    // silently skipped.
+    let mut bad_pad = padded.clone();
+    bad_pad[1] |= 0x01;
+    refused(&a.payload(16, &bad_pad), "1 field left out: damaged (a damaged CCSDS data section)");
+    // The same blocks with no padding between them, as a flag 32 that the writer ignored would
+    // leave them: the second starts 3 bits late and the stream ends inside it, said, not zero-filled.
+    let mut w = Bits::default();
+    block(&mut w, 200);
+    block(&mut w, 7);
+    refused(&a.payload(13, &w.bytes()), "1 field left out: damaged (a CCSDS data section shorter than its values)");
+}
+
+#[test]
+fn ccsds_counts_are_bounded_by_what_the_interval_can_hold() {
+    // 8 bits with preprocessing and blocks of 64 in intervals of one block: the least an interval
+    // takes is 13 bits (an identifier, a bit, the reference, a terminator), for 64 values. So 32 KiB
+    // can't hold 16 million values, whatever the code options say of runs of zeros.
+    let a = Aec::new(8, 64, 1, 8);
+    let packing = |s5: &[u8]| match ccsds::Ccsds::of(s5) {
+        Ok(Packing::Ccsds(p)) => p,
+        _ => panic!("not CCSDS"),
+    };
+    let p = packing(&a.section5(1));
+    let data = vec![0u8; 32 * 1024];
+    assert!(matches!(p.values(&data, 16_000_000), Err(Skip::Damaged(why)) if why == "a CCSDS data section shorter than its values"));
+    // What they can hold, they do: 100 intervals of one zero block each (13 bits a block) are read.
+    let mut w = Bits::default();
+    for k in 0..100 {
+        w.put(0, 4);
+        w.put(k, 8);
+        w.fs(0);
+    }
+    let v = aec_values(&a.payload(6400, &w.bytes()));
+    assert_eq!((v.first(), v.get(6399)), (Some(&0.0), Some(&99.0)));
+    // Without preprocessing there is no reference: 5 bits an interval of one block of 64 values.
+    let a = Aec::new(8, 64, 1, 0);
+    let mut w = Bits::default();
+    for _ in 0..100 {
+        w.put(0, 4);
+        w.fs(0);
+    }
+    assert_eq!(aec_values(&a.payload(6400, &w.bytes())), [0.0; 6400]);
+}
+
+#[test]
+fn ccsds_unary_scans_look_at_cancel() {
+    // Cancel arrives after the block's own check: a fundamental sequence of 64 KiB of zeros is
+    // scanned in steps that look again.
+    let a = Aec::new(8, 8, 1, 8);
+    let plain = a.payload(8, &vec![0u8; 64 * 1024]);
+    let first = (16 + 21, plain.len() - 4);
+    let msg = message_of(&plain[first.0..first.1]);
+    let probe = std::sync::Arc::new(crate::progress::tests::Counted { after_checks: Some(1), ..Default::default() });
+    let _guard = crate::progress::install(Some(probe));
+    let decoded = grib2(&msg, usize::MAX, None, Uncounted::default());
+    assert!(matches!(decoded.first(), Some(Err(Skip::Cancelled))), "expected Skip::Cancelled");
+}
+
+#[test]
+fn a_second_extension_pair_after_a_reference_starts_with_zero() {
+    // ID 000, bit 1, reference 5, then the codeword 1 (the pair (1, 0)) where the reference's
+    // place is: its first value has none, so the stream is damaged, not read with it dropped.
+    let a = Aec::new(8, 8, 1, 8);
+    let mut w = Bits::default();
+    w.put(0b0001, 4);
+    w.put(5, 8);
+    w.fs(1);
+    (0..3).for_each(|_| w.fs(0));
+    refused(&a.payload(8, &w.bytes()), "1 field left out: damaged (a damaged CCSDS data section)");
+    // With the pair (0, 0) there (codeword 0) the same block is read.
+    let mut w = Bits::default();
+    w.put(0b0001, 4);
+    w.put(5, 8);
+    (0..4).for_each(|_| w.fs(0));
+    assert_eq!(aec_values(&a.payload(8, &w.bytes())), [5.0; 8]);
+}
+
+#[test]
+fn ccsds_zero_blocks_may_run_across_a_segment_as_libaec_reads_them() {
+    // 70 blocks of zeros in one code (fundamental sequence 70), where the segment of 64 blocks
+    // ends: libaec's decoder only holds a run to its interval, and so does this one.
+    let a = Aec::new(8, 8, 70, 8);
+    let mut w = Bits::default();
+    w.put(0, 4);
+    w.put(5, 8);
+    w.fs(70);
+    assert_eq!(aec_values(&a.payload(560, &w.bytes())), [5.0; 560]);
+    // Past its interval it is damage.
+    let mut w = Bits::default();
+    w.put(0, 4);
+    w.put(5, 8);
+    w.fs(71);
+    refused(&a.payload(560, &w.bytes()), "1 field left out: damaged (a damaged CCSDS data section)");
+}
+
+#[test]
+fn a_ccsds_record_is_read_whole_and_cut_to_the_box() {
+    // `bytes` with `bbox` reads a 5.42 record whole (the reason is said) and cuts it: the cells of
+    // the box are those of the same field in simple packing.
+    let mut a = Aec::new(12, 16, 2, 14);
+    (a.r, a.e, a.d) = (200.0, -1, 0);
+    let x = aec_field(12, 60, 0);
+    let bbox = [-59.9, -10.2, -59.7, -9.8];
+    let file = a.message(&x, Pick::Auto);
+    assert!(matches!(planned(&file, bbox).0, Plan::Whole(why) if why == "CCSDS packing (template 5.42) can't be read row by row"));
+    let mut f = Aec::row(60, x);
+    (f.bits, f.r, f.e, f.d) = (a.bits, a.r, a.e, a.d);
+    let want = cut(read_bytes(&grib2_message(&[f]), "t").unwrap(), bbox).unwrap();
+    let got = cut(read_bytes(&file, "t").unwrap(), bbox).unwrap();
+    assert!(got.width > 1 && got.width < 60, "{}", got.width);
+    assert_eq!((got.width, got.height, got.transform), (want.width, want.height, want.transform));
+    let bits = |r: &Raster| r.bands[0].data.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&got), bits(&want));
+}
+
+#[test]
+fn hostile_ccsds_never_panics() {
+    let a = Aec::new(9, 16, 2, 14);
+    for pick in [Pick::Auto, Pick::Raw, Pick::Split(2), Pick::Se] {
+        let file = a.message(&aec_field(9, 100, 0), pick);
+        for n in 0..file.len() {
+            let _ = read_bytes(&file[..n], "t");
+        }
+        for i in 0..file.len() {
+            for x in [0x00, 0x01, 0x20, 0x7f, 0x80, 0xff] {
+                let mut bad = file.clone();
+                bad[i] = x;
+                let _ = read_bytes(&bad, "t");
+            }
+        }
+    }
+}
+
+#[test]
+fn ccsds_decoding_looks_at_cancel() {
+    struct AlwaysCancelled;
+    impl crate::progress::Probe for AlwaysCancelled {
+        fn cancelled(&self) -> bool {
+            true
+        }
+        fn begin(&self, _: u64) {}
+        fn advance(&self, _: u64) {}
+    }
+    let a = Aec::new(8, 8, 2, 8);
+    let first = a.message(&aec_field(8, 64, 0), Pick::Auto);
+    let mut two_fields = first[16 + 21..first.len() - 4].to_vec();
+    two_fields.extend(F2::new(2, 1, vec![1, 2]).sections());
+    let msg = message_of(&two_fields);
+    let _guard = crate::progress::install(Some(std::sync::Arc::new(AlwaysCancelled)));
+    let decoded = grib2(&msg, usize::MAX, None, Uncounted::default());
+    assert_eq!(decoded.len(), 1, "expected decoding to stop after cancellation");
+    assert!(matches!(decoded.first(), Some(Err(Skip::Cancelled))), "expected Skip::Cancelled");
+}
+
+#[test]
+fn field_values_stop_filling_when_the_source_fails() {
+    // A 16-million-point grid whose source reports Cancelled on its third value: the fill ends
+    // there with that error, instead of visiting every remaining point.
+    let grid = Grid { ni: 4096, nj: 4096, lat1: 0.0, lon1: 0.0, lat2: 1.0, lon2: 1.0, dx: 1.0, dy: 1.0, scan: 0, earth: None };
+    let points = grid.ni * grid.nj;
+    let mut asked = 0usize;
+    let out = field_values((points, &grid), None, points, Uncounted::default(), || {
+        asked += 1;
+        if asked == 3 { Err(Skip::Cancelled) } else { Ok(Some(1.0)) }
+    });
+    assert!(matches!(out, Err(Skip::Cancelled)), "expected Skip::Cancelled");
+    assert_eq!(asked, 3, "the fill went on after the source failed");
 }

@@ -291,7 +291,8 @@ fn grib2_head(b: &[u8], len: u64) -> std::result::Result<Found, Stop> {
                 _ => return Err(PREDEFINED.into()),
             };
             let (count, r, e, d, Packing::Simple(bits)) = packing else {
-                return Err(format!("complex packing (template 5.{template}) can't be read row by row").into());
+                let kind = if template == 42 { "CCSDS packing" } else { "complex packing" };
+                return Err(format!("{kind} (template 5.{template}) can't be read row by row").into());
             };
             if at as u64 + size as u64 + 4 != len || size < 5 {
                 return Err(NOT_ONE.into());
