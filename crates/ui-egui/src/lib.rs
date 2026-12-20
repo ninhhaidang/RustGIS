@@ -5903,10 +5903,49 @@ impl RustGisApp {
         }
     }
 
+    /// Remaps a window/bbox `layer.addDownload` parameter payload into the replayable
+    /// `layer.addUrl` parameter payload recorded by Record Task (shared by [`Self::records_command`]
+    /// and [`Self::record_step`] so both agree on window/bbox downloads, #5104).
+    fn remap_window_download(params: &Value) -> Option<Value> {
+        if !(params.get("window").is_some_and(Value::is_object) || params.get("bbox").is_some_and(Value::is_array)) {
+            return None;
+        }
+        let mut again = params.clone();
+        if let Some(o) = again.as_object_mut() {
+            let window = o.remove("window");
+            o.remove("id");
+            o.remove("request");
+            if let Some(Value::Object(window)) = window {
+                o.extend(window);
+            }
+            // The rows of a box of a GRIB record (#3055): the range marked on the address is its
+            // `"bytes"` again, and an address whose name doesn't say GRIB is one by `"format"`, as
+            // it was asked.
+            let marked = o.get("url").and_then(Value::as_str).map(rustgis_engine::render::rustgis_tiles::cache::split_range);
+            if let Some((url, Some((first, last)))) = marked.map(|(u, r)| (u.to_string(), r)) {
+                let named = rustgis_engine::data::raster::grib::is_grib_name(url.split(['?', '#']).next().unwrap_or(&url));
+                o.insert("url".into(), json!(url));
+                o.insert("bytes".into(), json!([first, last]));
+                if !named {
+                    o.insert("format".into(), json!("grib"));
+                }
+            }
+        }
+        Some(again)
+    }
+
     /// Whether `id` with `params` will append a step to an active task recording when it succeeds.
     /// Keep aligned with the skip rules in [`Self::record_step`].
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn records_command(&self, id: &str, params: &Value) -> bool {
+        let remapped;
+        let (id, params) = if id == "layer.addDownload"
+            && let Some(again) = Self::remap_window_download(params)
+        {
+            remapped = again;
+            ("layer.addUrl", &remapped)
+        } else {
+            (id, params)
+        };
         if id.starts_with("ui.")
             || id.starts_with("task.")
             || id.starts_with("project.")
@@ -5937,6 +5976,24 @@ impl RustGisApp {
             return false;
         }
         serde_json::to_vec(params).map_or(0, |b| b.len()) <= MAX_STEP_BYTES
+    }
+
+    /// Label of an in-flight window/bbox read (`ui.window_reads` or `ui.table_reads`) that will
+    /// append a `layer.addUrl` step to an active recording when it lands (#5104).
+    fn recorded_window_read_name(&self) -> Option<&'static str> {
+        let records = |url: &str, p: &Value| {
+            let mut params = p.clone();
+            if params.is_object() {
+                params["url"] = json!(url);
+            }
+            self.records_command("layer.addDownload", &params)
+        };
+        let window_pending = self.ui.window_reads.iter().any(|(id, url, p, _, left, _)| {
+            !left.load(std::sync::atomic::Ordering::Relaxed) && self.session.download_under_way(*id) && records(url, p)
+        });
+        let table_pending = self.ui.table_reads.iter().any(|t| self.session.download_under_way(t.id) && records(&t.url, &t.params));
+        (window_pending || table_pending)
+            .then(|| self.session.registry.get("layer.addUrl").map_or(tl_raw!("Add Layer from URL"), |c| c.label))
     }
 
     /// Record Task: adds a command that changed the project or exported a table as a step. Not
@@ -6025,31 +6082,10 @@ impl RustGisApp {
             finished = again;
             (id, &finished)
         } else if id == "layer.addDownload"
-            && (params.get("window").is_some_and(Value::is_object) || params.get("bbox").is_some_and(Value::is_array))
+            && let Some(again) = Self::remap_window_download(params)
         {
             // A window read on a thread: the step is the command that reads it, which a replay
             // runs again from its address.
-            let mut again = params.clone();
-            if let Some(o) = again.as_object_mut() {
-                let window = o.remove("window");
-                o.remove("id");
-                o.remove("request");
-                if let Some(Value::Object(window)) = window {
-                    o.extend(window);
-                }
-                // The rows of a box of a GRIB record (#3055): the range marked on the address is
-                // its `"bytes"` again, and an address whose name doesn't say GRIB is one by
-                // `"format"`, as it was asked.
-                let marked = o.get("url").and_then(Value::as_str).map(rustgis_engine::render::rustgis_tiles::cache::split_range);
-                if let Some((url, Some((first, last)))) = marked.map(|(u, r)| (u.to_string(), r)) {
-                    let named = rustgis_engine::data::raster::grib::is_grib_name(url.split(['?', '#']).next().unwrap_or(&url));
-                    o.insert("url".into(), json!(url));
-                    o.insert("bytes".into(), json!([first, last]));
-                    if !named {
-                        o.insert("format".into(), json!("grib"));
-                    }
-                }
-            }
             finished = again;
             ("layer.addUrl", &finished)
         } else {
@@ -7698,15 +7734,19 @@ impl RustGisApp {
             // Record Task: starts recording, or stops and makes the task (named `name`, else
             // "Recorded Task"). Says whether it is recording and how many steps it has.
             "ui.taskRecord" => {
-                #[cfg(not(target_arch = "wasm32"))]
-                if self.ws.recording.is_some()
-                    && let Some(tool) =
-                        crate::exportjob::recorded_running_name(self).or_else(|| crate::readjob::recorded_running_name(self))
-                {
-                    return Err(crate::i18n::fmt(
-                        "{tool} is still running: wait for it, or cancel it, before stopping recording.",
-                        &[("tool", tl_raw!(tool))],
-                    ));
+                if self.ws.recording.is_some() {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let running = crate::exportjob::recorded_running_name(self)
+                        .or_else(|| crate::readjob::recorded_running_name(self))
+                        .or_else(|| self.recorded_window_read_name());
+                    #[cfg(target_arch = "wasm32")]
+                    let running = self.recorded_window_read_name();
+                    if let Some(tool) = running {
+                        return Err(crate::i18n::fmt(
+                            "{tool} is still running: wait for it, or cancel it, before stopping recording.",
+                            &[("tool", tl_raw!(tool))],
+                        ));
+                    }
                 }
                 match self.ws.recording.take() {
                     None => {
@@ -12500,6 +12540,136 @@ mod record_tests {
         let step = &app.ws.recording.as_ref().unwrap()[2].params;
         assert_eq!(step, &json!({"url": unnamed, "bytes": [0, 87], "format": "grib", "bbox": [10, 59, 11, 60]}));
         assert_eq!(rustgis_engine::cmd::layer::byte_range(step, unnamed), Ok(Some((0, 87))), "replayed, the range is read");
+    }
+
+    /// Stopping Record Task while a recordable window/bbox download (`ui.window_reads`) is still
+    /// in flight is refused until the read lands, after which the remapped `layer.addUrl` step is
+    /// recorded cleanly (#5104).
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn stop_recording_waits_for_pending_window_download_and_records_it() {
+        use std::sync::atomic::Ordering;
+        let _turn = crate::fetching::turn();
+        let slow = crate::fetching::slow_ranges(rustgis_engine::data::raster::cog::example(1024, 256));
+        let url = format!("{}/scene.tif", slow.origin);
+        rustgis_engine::render::rustgis_tiles::cog::info_blocking(&url).unwrap();
+        slow.open.store(false, Ordering::Relaxed);
+
+        let mut app = RustGisApp::with_sample();
+        app.run("ui.taskRecord", json!({})).unwrap();
+
+        // Plain `layer.addDownload` without window/bbox and secret-bearing window URLs are not
+        // recordable, while clean window/bbox downloads are.
+        assert!(!app.records_command("layer.addDownload", &json!({"id": 1, "url": "https://example.com/a.geojson"})));
+        assert!(app.records_command(
+            "layer.addDownload",
+            &json!({"url": "https://example.com/scene.tif", "window": {"bbox": "view", "cellSize": 30}})
+        ));
+        assert!(app.records_command("layer.addDownload", &json!({"url": "https://example.com/scene.tif", "bbox": [0, 0, 1, 1]})));
+        assert!(!app.records_command(
+            "layer.addDownload",
+            &json!({"url": "https://example.com/scene.tif?token=secret", "window": {"bbox": "view"}})
+        ));
+
+        // Start a real window download and hold its tile read on the test server.
+        app.run("ui.addUrl", json!({"url": url, "bbox": [10.25, 45.5, 10.5, 45.75], "name": "RecordedWindow"})).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while slow.held.load(Ordering::Relaxed) == 0 {
+            assert!(std::time::Instant::now() < deadline, "no window range request held");
+            std::thread::sleep(std::time::Duration::from_millis(20)); // test-wait: wait for held window tile request
+        }
+        assert!(app.recorded_window_read_name().is_some());
+        let err = app.run("ui.taskRecord", json!({"name": "Early"})).unwrap_err();
+        assert!(err.contains("still running"), "unexpected stop error: {err}");
+        assert!(app.ws.recording.is_some(), "recording must stay active after refused stop");
+
+        // Release the window read and poll until it lands into the map.
+        slow.open.store(true, Ordering::Relaxed);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.ui.window_reads.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "window read did not land");
+            app.poll_data_downloads();
+            std::thread::sleep(std::time::Duration::from_millis(20)); // test-wait: wait for released window read to land
+        }
+        assert!(app.recorded_window_read_name().is_none());
+        assert!(app.session.map().layer_by_name("RecordedWindow").is_some());
+
+        // Stopping now succeeds and includes the remapped `layer.addUrl` step.
+        let done = app.run("ui.taskRecord", json!({"name": "Window Task"})).unwrap();
+        assert_eq!(done["recording"], json!(false));
+        assert_eq!(done["steps"], json!(1));
+        let task = app.session.project.tasks.last().expect("recorded task saved");
+        assert_eq!(task.name, "Window Task");
+        assert_eq!(task.steps.len(), 1);
+        assert_eq!(task.steps[0].command, "layer.addUrl");
+        assert_eq!(task.steps[0].params["url"], json!(url));
+        assert_eq!(task.steps[0].params["bbox"], json!([10.25, 45.5, 10.5, 45.75]));
+
+        // Cancelling an in-flight window download immediately unblocks stopping Record Task.
+        app.run("ui.taskRecord", json!({})).unwrap();
+        let cancel_id = app.start_url_download();
+        app.ui.window_reads.push((
+            cancel_id,
+            url.clone(),
+            json!({"name": "CancelWindow", "window": {"bbox": [10.25, 45.5, 10.5, 45.75]}}),
+            Default::default(),
+            Default::default(),
+            None,
+        ));
+        assert!(app.run("ui.taskRecord", json!({"name": "Blocked"})).is_err());
+        app.cancel_download(cancel_id);
+        assert!(app.recorded_window_read_name().is_none());
+        let stopped = app.run("ui.taskRecord", json!({"name": "Empty"})).unwrap();
+        assert_eq!(stopped["recording"], json!(false));
+
+        // An in-flight vector bbox read (`ui.table_reads`) also blocks Stop Recording until it
+        // lands or is cancelled, while a non-bbox or secret-bearing table read does not.
+        app.run("ui.taskRecord", json!({})).unwrap();
+        let plain_table = app.start_url_download();
+        app.ui.table_reads.push(crate::TableRead {
+            id: plain_table,
+            url: "https://example.com/data.parquet".into(),
+            probe: serde_json::Value::Null,
+            params: json!({"name": "TableOnly"}),
+            slot: Default::default(),
+            rows: None,
+        });
+        assert!(app.recorded_window_read_name().is_none(), "non-bbox table read must not block Stop");
+        app.cancel_download(plain_table);
+
+        let bbox_table = app.start_url_download();
+        let bbox_slot: crate::Slot<crate::TableReadResult> = Default::default();
+        app.ui.table_reads.push(crate::TableRead {
+            id: bbox_table,
+            url: "https://example.com/roads.fgb".into(),
+            probe: serde_json::Value::Null,
+            params: json!({"name": "Roads", "bbox": [10.0, 45.0, 11.0, 46.0]}),
+            slot: bbox_slot.clone(),
+            rows: None,
+        });
+        assert!(app.recorded_window_read_name().is_some());
+        let err = app.run("ui.taskRecord", json!({"name": "EarlyBbox"})).unwrap_err();
+        assert!(err.contains("still running"), "unexpected stop error for table_reads bbox: {err}");
+        let mut ds = rustgis_engine::data::Dataset::new(
+            "Roads",
+            rustgis_engine::data::GeometryType::Point,
+            vec![rustgis_engine::data::Field::new("n", rustgis_engine::data::FieldType::Integer)],
+        );
+        ds.push(
+            Some(rustgis_engine::data::Geometry::Point(rustgis_engine::data::Coord::new(10.5, 45.5))),
+            vec![rustgis_engine::data::Value::Int(1)],
+        );
+        *bbox_slot.lock().unwrap() = Some(Ok(Some((ds, rustgis_engine::data::ReadReport::default()))));
+        app.poll_data_downloads();
+        assert!(app.ui.table_reads.is_empty());
+        assert!(app.recorded_window_read_name().is_none());
+        let done = app.run("ui.taskRecord", json!({"name": "Bbox Task"})).unwrap();
+        assert_eq!(done["recording"], json!(false));
+        assert_eq!(done["steps"], json!(1));
+        let task = app.session.project.tasks.last().expect("recorded bbox task");
+        assert_eq!(task.steps[0].command, "layer.addUrl");
+        assert_eq!(task.steps[0].params["url"], json!("https://example.com/roads.fgb"));
+        assert_eq!(task.steps[0].params["bbox"], json!([10.0, 45.0, 11.0, 46.0]));
     }
 
     #[test]
