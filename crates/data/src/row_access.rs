@@ -534,6 +534,19 @@ impl Features {
         t.remove_column(field);
     }
 
+    /// Stores field `field` again as a read column is stored (numbers, packed text or a
+    /// dictionary, #3902) where writes left it as values: call it after writing most of a column
+    /// cell by cell (Calculate Field, Convert Field), which leaves a new field's chunks, and packed
+    /// text written with other text, as values for good. Chunks an Undo step or another copy of the
+    /// rows shares are left as they are, so nothing is copied; the values read the same. One pass
+    /// over the column's chunks, without a look at Cancel (about as long as reading it once).
+    pub fn pack_column(&mut self, field: usize) {
+        if let Some(t) = std::sync::Arc::get_mut(&mut self.table) {
+            t.changing();
+            t.pack_column(field);
+        }
+    }
+
     /// Replaces column `field` with `values`, one per row in order, returning the old column
     /// (Calculate Field): the change a column-shaped edit records. Gives `values` back, and
     /// nothing changes, when there isn't one per row or there is no field `field`.
@@ -1231,5 +1244,38 @@ mod tests {
         assert!(fired);
         assert_eq!(dst.features.len(), 3);
         assert_eq!(shared.len(), 4);
+    }
+
+    #[test]
+    fn packing_a_written_column_types_it_again_and_copies_no_shared_chunk() {
+        let n = crate::columns::PART * 2;
+        let text = |c: char, i: usize| Value::Text(format!("{c}{i:06}"));
+        let mut f = Features::from((0..n).map(|i| Feature::new(i as u64 + 1, None, vec![text('a', i)])).collect::<Vec<_>>());
+        f.try_add_columns(1, Value::Null, || Ok::<(), ()>(())).unwrap();
+        let snapshot = f.clone();
+        // Other text over the first part's packed text, and numbers into the new field's first part.
+        for r in 0..crate::columns::PART {
+            f.set_value(r, 0, text('b', r));
+            f.set_value(r, 1, Value::Float(r as f64 / 2.0));
+        }
+        let col = |f: &Features, part: usize, field: usize| f.table.parts()[part].cols[field].clone();
+        assert!(!col(&f, 0, 0).is_encoded() && !col(&f, 0, 1).is_encoded());
+        let held = f.held_bytes();
+        f.pack_column(0);
+        f.pack_column(1);
+        assert!(col(&f, 0, 0).is_typed() && col(&f, 0, 1).is_typed());
+        assert!(f.held_bytes() < held);
+        // The second part, which the snapshot shares, is left as it is: shared, not copied.
+        for field in 0..2 {
+            assert!(std::sync::Arc::ptr_eq(&col(&f, 1, field), &col(&snapshot, 1, field)));
+        }
+        assert!(col(&f, 1, 0).is_typed() && !col(&f, 1, 1).is_encoded());
+        for r in [0, crate::columns::PART - 1, crate::columns::PART, n - 1] {
+            let (want, number) =
+                if r < crate::columns::PART { (text('b', r), Value::Float(r as f64 / 2.0)) } else { (text('a', r), Value::Null) };
+            assert_eq!(f.value(r, 0).to_value(), want);
+            assert_eq!(f.value(r, 1).to_value(), number);
+            assert_eq!(snapshot.value(r, 0).to_value(), text('a', r));
+        }
     }
 }

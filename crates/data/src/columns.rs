@@ -2400,6 +2400,18 @@ impl Table {
         Ok(())
     }
 
+    /// Types or encodes again field `field`'s chunks that this table alone holds and keeps as
+    /// values, as a reader stores them: after writes that left them as values (a new field's
+    /// Nulls, or text written over packed text), so the column keeps no more than a read one
+    /// would. A chunk an Undo step or another copy shares is left as it is, so nothing is copied.
+    pub(crate) fn pack_column(&mut self, field: usize) {
+        for p in &mut self.parts {
+            if let Some(col) = p.cols.get_mut(field).and_then(Arc::get_mut) {
+                col.encode(None);
+            }
+        }
+    }
+
     /// The rows as features, moving them out of parts nothing else holds.
     pub(crate) fn into_rows(self) -> Vec<Feature> {
         let mut out = Vec::with_capacity(self.len());

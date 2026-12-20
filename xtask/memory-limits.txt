@@ -5,11 +5,11 @@
 # edits_growth is how much the peak grows from 24 to 32 one-cell edits, once Undo's memory budget
 # is full (#2431). load_mib, the one absolute limit, is loading's peak in MiB: the baseline every
 # ratio divides by, so a loader that held more can't pass by lowering them.
-load_mib = 135.00
+load_mib = 125.00
 join = 1.25
 calculate = 1.25
 export = 1.30
-export_filtered = 1.30
+export_filtered = 1.25
 edits_2 = 1.20
 edits_24 = 1.20
 edits_32 = 1.20

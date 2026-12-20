@@ -1826,6 +1826,7 @@ fn to_dates(ds: &mut Dataset, fi: usize, ty: FieldType, reader: &rustgis_data::d
             ds.features.set_value(row, fi, date);
         }
     }
+    ds.features.pack_column(fi);
     if let Some(f) = ds.fields.get_mut(fi) {
         f.ty = ty;
     }
@@ -2715,6 +2716,7 @@ fn calculate_table(input: &Dataset, fi: usize, p: &Json) -> Result<(Dataset, Wri
             losses.unwritten(r);
         }
     }
+    result.features.pack_column(fi);
     Ok((result, losses))
 }
 
@@ -2892,6 +2894,11 @@ fn calculate_field(s: &mut Session, p: &Json) -> CmdResult {
         changes.push(super::design::Change { before: Some(before), row: Some(r) });
     }
     super::design::apply_with(s, id, changes, false)?;
+    // Written cell by cell, a new field's chunks and packed text stay as values; stored again as
+    // read columns are, they keep half or less. One pass over the column, without Cancel.
+    if let Some(l) = s.map_mut().layer_mut(id) {
+        l.dataset.features.pack_column(fi);
+    }
     let field = s.map().layer(id).and_then(|l| l.dataset.fields.get(fi)).map(|f| f.name.clone()).unwrap_or_default();
     calculation_notices(s, &field, ty, &losses);
     Ok(json!({"rows": n}))
@@ -5351,5 +5358,34 @@ mod point_tests {
         s.run("edit.deleteField", &json!({"layer": id, "field": "many"})).unwrap();
         let many_notices: Vec<String> = s.notices_since(many_mark).iter().map(|n| n.text.clone()).collect();
         assert!(many_notices.iter().any(|t| t.contains("3 more")), "expected capped class list: {many_notices:?}");
+    }
+
+    /// Add Field then Calculate Field over a whole layer, and Calculate Field writing other text over
+    /// a read text field, keep the column as a read one is kept (#3902), not as a value per cell:
+    /// the layer holds no more than the same rows read afresh.
+    #[test]
+    fn a_calculated_column_is_kept_as_a_read_one_is() {
+        let n = 3 * 4096;
+        let fields = vec![Field::new("name", FieldType::Text), Field::new("n", FieldType::Integer)];
+        let mut ds = Dataset::new("w", rustgis_data::GeometryType::Point, fields);
+        ds.features = rustgis_data::Features::from(
+            (0..n)
+                .map(|i| {
+                    let geometry = Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(i as f64, 0.0)));
+                    rustgis_data::Feature::new(i as u64 + 1, geometry, vec![Value::Text(format!("parcel {i:06}")), Value::Int(i as i64)])
+                })
+                .collect::<Vec<_>>(),
+        );
+        let mut s = Session::new(crate::Project::default());
+        crate::cmd::layer::add_dataset(&mut s, ds);
+        s.map_mut().editing.settings.enabled = true;
+        s.run("edit.addField", &json!({"layer": "w", "name": "half", "type": "double"})).unwrap();
+        s.run("edit.calculateField", &json!({"layer": "w", "field": "half", "expression": "n / 2.0"})).unwrap();
+        s.run("edit.calculateField", &json!({"layer": "w", "field": "name", "expression": "upper(name)"})).unwrap();
+        let features = &s.map().layers[0].dataset.features;
+        assert_eq!(features.value(5, 0).to_value(), Value::Text("PARCEL 000005".into()));
+        assert_eq!(features.value(5, 2).to_value(), Value::Float(2.5));
+        let read = rustgis_data::Features::from(features.to_rows());
+        assert!(features.held_bytes() <= read.held_bytes(), "{} > {}", features.held_bytes(), read.held_bytes());
     }
 }
