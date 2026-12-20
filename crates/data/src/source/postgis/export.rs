@@ -128,12 +128,51 @@ fn cut(text: &str, bytes: usize) -> String {
     text.get(..end).unwrap_or_default().to_string()
 }
 
-/// The geometry column's type for `ds`, and whether its points are made multi to fit it: the
-/// layer's rows decide (RustGIS holds lines and polygons as multi-part), `Geometry` when they
-/// mix, and the layer's declared type when no row has a shape.
-fn geometry_column(ds: &Dataset) -> (&'static str, bool) {
+/// Compact per-row keep bitmap (1 bit per row) so filtered PostGIS exports never clone the dataset.
+struct RowMask {
+    bits: Vec<u64>,
+    kept: usize,
+}
+
+impl RowMask {
+    fn from_query(ds: &Dataset, query: &crate::rows::Query) -> Result<(Self, usize)> {
+        let len = ds.features.len();
+        let words = len.div_ceil(64);
+        let mut bits = Vec::new();
+        bits.try_reserve_exact(words).map_err(|_| DataError::Format("not enough memory to filter export rows".into()))?;
+        bits.resize(words, 0);
+        let mut kept = 0usize;
+        let mut filtered = 0usize;
+        for i in 0..len {
+            if i % 4096 == 0 {
+                crate::progress::check()?;
+            }
+            if query.matches_in_chunk(ds, i, 0) {
+                if let Some(word) = bits.get_mut(i / 64) {
+                    *word |= 1u64 << (i % 64);
+                }
+                kept += 1;
+            } else {
+                filtered += 1;
+            }
+        }
+        Ok((Self { bits, kept }, filtered))
+    }
+
+    fn is_kept(&self, row: usize) -> bool {
+        self.bits.get(row / 64).is_some_and(|w| (w & (1u64 << (row % 64))) != 0)
+    }
+}
+
+/// The geometry column's type for `ds` (restricted to `mask` when present), and whether its points
+/// are made multi to fit it: the kept rows decide (RustGIS holds lines and polygons as multi-part),
+/// `Geometry` when they mix, and the layer's declared type when no kept row has a shape.
+fn geometry_column(ds: &Dataset, mask: Option<&RowMask>) -> (&'static str, bool) {
     let (mut points, mut multipoints, mut lines, mut polygons) = (false, false, false, false);
-    for row in ds.features.rows() {
+    for (i, row) in ds.features.rows().enumerate() {
+        if mask.is_some_and(|m| !m.is_kept(i)) {
+            continue;
+        }
         match row.geometry() {
             Some(Geometry::Point(_)) => points = true,
             Some(Geometry::MultiPoint(_)) => multipoints = true,
@@ -200,8 +239,8 @@ fn replace_refusal(schema: &str, table: &str, kind: &str, spatial: bool) -> Opti
     (!spatial).then(|| format!("{schema}.{table} holds no geometry column, {rest}"))
 }
 
-/// Validates target names, column count and coordinates before any database call.
-fn validate_export(ds: &Dataset, target: &ExportTarget<'_>) -> Result<()> {
+/// Validates target names, column count and kept coordinates before any database call.
+fn validate_export(ds: &Dataset, target: &ExportTarget<'_>, mask: Option<&RowMask>) -> Result<()> {
     check_name("schema", target.schema)?;
     check_name("table", target.table)?;
     if target.schema.starts_with("pg_") || target.schema == "information_schema" {
@@ -221,6 +260,9 @@ fn validate_export(ds: &Dataset, target: &ExportTarget<'_>) -> Result<()> {
     for (n, row) in ds.features.rows().enumerate() {
         if n % 4096 == 0 {
             crate::progress::check()?;
+        }
+        if mask.is_some_and(|m| !m.is_kept(n)) {
+            continue;
         }
         if row.geometry().is_some_and(|g| !g.is_finite()) {
             return Err(DataError::Format(format!(
@@ -243,13 +285,36 @@ fn validate_export(ds: &Dataset, target: &ExportTarget<'_>) -> Result<()> {
 /// nothing behind; the index is built in one statement with no check for Cancel, and a dropped
 /// connection during commit may have committed.
 pub fn export_new_table(conn: &Conn, ds: &Dataset, target: &ExportTarget<'_>) -> Result<Exported> {
-    validate_export(ds, target)?;
+    export_new_table_filtered(conn, ds, target, None, None).map(|(exported, _)| exported)
+}
+
+/// Like [`export_new_table`], applying `definition_query` in place without cloning `ds` and
+/// running `before_replace` (given the live server-side cluster/database identity) right after
+/// `LOCK TABLE` and before `DROP TABLE` when replacing an existing table.
+pub fn export_new_table_filtered(
+    conn: &Conn,
+    ds: &Dataset,
+    target: &ExportTarget<'_>,
+    definition_query: Option<&str>,
+    before_replace: Option<&dyn Fn(Option<&str>) -> std::result::Result<(), String>>,
+) -> Result<(Exported, crate::export::QueryReport)> {
+    let (query, mut query_report) = crate::export::export_query(definition_query, ds);
+    let mask = match query.as_ref() {
+        Some(expr) => {
+            let (mask, filtered) = RowMask::from_query(ds, expr)?;
+            query_report.filtered = filtered;
+            Some(mask)
+        }
+        None => None,
+    };
+    validate_export(ds, target, mask.as_ref())?;
     if !conn.writable {
         return Err(DataError::Format("this connection only reads".into()));
     }
-    let (geometry, multi) = geometry_column(ds);
+    let (geometry, multi) = geometry_column(ds, mask.as_ref());
+    let kept_total = mask.as_ref().map_or(ds.features.len(), |m| m.kept);
     let (schema, table, srid) = (target.schema, target.table, target.srid);
-    conn.once(("export", "exported"), |c| {
+    let exported = conn.once(("export", "exported"), |c| {
         let mut t = c.build_transaction().start()?;
         if t.query_opt("SELECT 1 FROM pg_namespace WHERE nspname = $1", &[&schema])?.is_none() {
             return Ok(Err(DataError::Format(format!("the schema '{schema}' doesn't exist"))));
@@ -287,8 +352,8 @@ pub fn export_new_table(conn: &Conn, ds: &Dataset, target: &ExportTarget<'_>) ->
             if let Some(refusal) = replace_refusal(schema, table, &kind, spatial) {
                 return Ok(Err(DataError::Format(refusal)));
             }
-            // Lock the relation before re-checking kind and geometry, so concurrent DDL cannot
-            // replace an ordinary spatial table with a partitioned or non-spatial one before DROP.
+            // Lock the relation before re-checking kind, geometry and active session readers, so
+            // concurrent DDL or a concurrently loaded layer cannot race with DROP TABLE.
             t.batch_execute(&format!("LOCK TABLE {}.{} IN ACCESS EXCLUSIVE MODE", ident(schema), ident(table)))?;
             let Some(locked_kind) = relation_kind(&mut t)? else {
                 return Ok(Err(DataError::Format(format!(
@@ -298,6 +363,27 @@ pub fn export_new_table(conn: &Conn, ds: &Dataset, target: &ExportTarget<'_>) ->
             let locked_spatial = has_spatial(&mut t)?;
             if let Some(refusal) = replace_refusal(schema, table, &locked_kind, locked_spatial) {
                 return Ok(Err(DataError::Format(refusal)));
+            }
+            if let Some(check) = before_replace {
+                // Run the identity probe inside a savepoint so a restricted `pg_control_system()`
+                // permission error rolls back only the probe instead of aborting the replacement
+                // transaction.
+                let server_id = match t.savepoint("rustgis_server_id") {
+                    Ok(mut sp) => match super::server_identity_on(&mut sp) {
+                        Ok(id) => {
+                            let _ = sp.commit();
+                            id
+                        }
+                        Err(_) => {
+                            let _ = sp.rollback();
+                            None
+                        }
+                    },
+                    Err(_) => None,
+                };
+                if let Err(msg) = check(server_id.as_deref()) {
+                    return Ok(Err(DataError::Format(msg)));
+                }
             }
             t.batch_execute(&format!("DROP TABLE {}.{}", ident(schema), ident(table)))?;
             replaced = true;
@@ -314,7 +400,7 @@ pub fn export_new_table(conn: &Conn, ds: &Dataset, target: &ExportTarget<'_>) ->
         let mut saved = Saved::default();
         let per_row = columns.len() + 1;
         let max_rows = (MAX_PARAMS / per_row).clamp(1, MAX_BATCH_ROWS);
-        crate::progress::begin(ds.features.len());
+        crate::progress::begin(kept_total);
         let mut params: Vec<Param> = Vec::new();
         let (mut rows, mut bytes, mut written) = (0usize, 0usize, 0usize);
         let mut flush = |t: &mut postgres::Transaction<'_>, params: &mut Vec<Param>, rows: &mut usize, bytes: &mut usize| {
@@ -330,7 +416,10 @@ pub fn export_new_table(conn: &Conn, ds: &Dataset, target: &ExportTarget<'_>) ->
             (*rows, *bytes) = (0, 0);
             Ok::<_, postgres::Error>(Ok(()))
         };
-        for row in ds.features.rows() {
+        for (idx, row) in ds.features.rows().enumerate() {
+            if mask.as_ref().is_some_and(|m| !m.is_kept(idx)) {
+                continue;
+            }
             for (i, field) in ds.fields.iter().enumerate() {
                 let value = row.value(i);
                 count_offset(&mut saved, i, column_type(field.ty), value);
@@ -361,7 +450,8 @@ pub fn export_new_table(conn: &Conn, ds: &Dataset, target: &ExportTarget<'_>) ->
         }
         t.commit()?;
         Ok(Ok(Exported { features: written, replaced, renamed, saved }))
-    })?
+    })??;
+    Ok((exported, query_report))
 }
 
 #[cfg(test)]
@@ -486,12 +576,27 @@ mod tests {
         let point = Some(Geometry::Point(at));
         let multi = Some(Geometry::MultiPoint(vec![at, at]));
         let line = Some(Geometry::Line(vec![vec![at, Coord::new(3.0, 4.0)]]));
-        assert_eq!(geometry_column(&make(GeometryType::Point, vec![point.clone(), None])), ("Point", false));
-        assert_eq!(geometry_column(&make(GeometryType::Point, vec![point.clone(), multi])), ("MultiPoint", true));
-        assert_eq!(geometry_column(&make(GeometryType::Polyline, vec![line.clone()])), ("MultiLineString", false));
-        assert_eq!(geometry_column(&make(GeometryType::Polyline, vec![line, point])), ("Geometry", false));
-        assert_eq!(geometry_column(&make(GeometryType::Polygon, Vec::new())), ("MultiPolygon", false));
-        assert_eq!(geometry_column(&make(GeometryType::None, vec![None])), ("Geometry", false));
+        assert_eq!(geometry_column(&make(GeometryType::Point, vec![point.clone(), None]), None), ("Point", false));
+        assert_eq!(geometry_column(&make(GeometryType::Point, vec![point.clone(), multi]), None), ("MultiPoint", true));
+        assert_eq!(geometry_column(&make(GeometryType::Polyline, vec![line.clone()]), None), ("MultiLineString", false));
+        assert_eq!(geometry_column(&make(GeometryType::Polyline, vec![line, point]), None), ("Geometry", false));
+        assert_eq!(geometry_column(&make(GeometryType::Polygon, Vec::new()), None), ("MultiPolygon", false));
+        assert_eq!(geometry_column(&make(GeometryType::None, vec![None]), None), ("Geometry", false));
+    }
+
+    #[test]
+    fn row_mask_filters_geometry_column_and_validation_without_cloning() {
+        let mut ds = Dataset::new("L", GeometryType::Point, vec![Field::new("keep", FieldType::Integer)]);
+        ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![crate::Value::Int(1)]);
+        ds.push(Some(Geometry::Point(Coord::new(f64::NAN, 2.0))), vec![crate::Value::Int(0)]);
+        ds.push(Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(1.0, 1.0)]])), vec![crate::Value::Int(0)]);
+        let query = crate::rows::Query::compile(Some("keep = 1"), &ds).unwrap();
+        let (mask, filtered) = RowMask::from_query(&ds, &query).unwrap();
+        assert_eq!((mask.kept, filtered), (1, 2));
+        assert!(mask.is_kept(0) && !mask.is_kept(1) && !mask.is_kept(2));
+        let target = ExportTarget { schema: "public", table: "t", replace: false, srid: 4326 };
+        assert!(validate_export(&ds, &target, Some(&mask)).is_ok());
+        assert_eq!(geometry_column(&ds, Some(&mask)), ("Point", false));
     }
 
     #[test]
@@ -513,17 +618,17 @@ mod tests {
         let target = |schema, table| ExportTarget { schema, table, replace: false, srid: 4326 };
         let empty = Dataset::new("L", GeometryType::Point, Vec::new());
         for sys in ["pg_catalog", "pg_toast", "information_schema"] {
-            let e = validate_export(&empty, &target(sys, "t")).unwrap_err().to_string();
+            let e = validate_export(&empty, &target(sys, "t"), None).unwrap_err().to_string();
             assert!(e.contains("schema of the database's own"), "{sys}: {e}");
         }
         let wide =
             Dataset::new("Wide", GeometryType::Point, (0..MAX_COLUMNS - 1).map(|i| Field::new(format!("f{i}"), FieldType::Text)).collect());
-        let e = validate_export(&wide, &target("public", "t")).unwrap_err().to_string();
+        let e = validate_export(&wide, &target("public", "t"), None).unwrap_err().to_string();
         assert!(e.contains("don't fit a PostgreSQL table"), "{e}");
 
         let mut bad = Dataset::new("Bad", GeometryType::Point, Vec::new());
         bad.push(Some(Geometry::Point(Coord::new(1.0, f64::NAN))), Vec::new());
-        let e = validate_export(&bad, &target("public", "t")).unwrap_err().to_string();
+        let e = validate_export(&bad, &target("public", "t"), None).unwrap_err().to_string();
         assert!(e.contains("coordinate that isn't a number"), "{e}");
     }
 

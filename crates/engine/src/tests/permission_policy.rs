@@ -3885,8 +3885,40 @@ fn changing_the_postgis_connection_invalidates_an_approved_export() {
     s.postgis = Some("host=prod.invalid dbname=gis".into());
     let script = Call::script("pg.disconnect {}\npg.status {}");
     let approved_script = pending(&s, &full, &script);
-    let res = s.run_permitted(full, approved_script.allow(), &script).unwrap();
+    let res = s.run_permitted(full.clone(), approved_script.allow(), &script).unwrap();
     assert!(s.postgis.is_none(), "{res}");
+
+    // A single approved script running `pg.connect` followed by `pg.exportLayer` binds the
+    // planned connection (without leaking secrets) so the export stage verifies once connected.
+    let connect_export = Call::script(
+        "pg.connect {\"host\": \"dev.invalid\", \"database\": \"gis\", \"user\": \"u\", \"password\": \"s3cret\"}\n\
+         pg.exportLayer {\"layer\": \"Cities\", \"table\": \"cities_out\"}",
+    );
+    let planned_export_places = s.planned_child_places(&full, &connect_export, 1).unwrap();
+    let review = pending(&s, &full, &connect_export);
+    let review_json = serde_json::to_string(&review.review().details).unwrap();
+    assert!(review_json.contains("dev.invalid") && !review_json.contains("s3cret"), "{review_json}");
+    let export_params = json!({"layer": "Cities", "table": "cities_out"});
+    s.postgis = Some(
+        crate::cmd::pg::planned_connection(&json!({"host": "dev.invalid", "database": "gis", "user": "u", "password": "s3cret"})).unwrap(),
+    );
+    let runtime_places = s.command_places("pg.exportLayer", &export_params).unwrap();
+    assert_eq!(planned_export_places, runtime_places);
+    // Switching to another database after connect still invalidates the export stage.
+    s.postgis = Some("host=prod.invalid dbname=gis user=u".into());
+    let wrong_places = s.command_places("pg.exportLayer", &export_params).unwrap();
+    assert_ne!(planned_export_places, wrong_places);
+
+    // `pg.connect` -> `pg.disconnect` -> `pg.exportLayer` clears the planned PostGIS binding.
+    s.postgis = None;
+    let connect_disconnect_export = Call::script(
+        "pg.connect {\"host\": \"dev.invalid\", \"database\": \"gis\"}\n\
+         pg.disconnect {}\n\
+         pg.exportLayer {\"layer\": \"Cities\", \"table\": \"cities_out\"}",
+    );
+    let cleared_places = s.planned_child_places(&full, &connect_disconnect_export, 2).unwrap();
+    assert!(cleared_places.contains(&json!({"postgis": null})), "{cleared_places:?}");
+    assert!(!cleared_places.iter().any(|v| v.to_string().contains("dev.invalid")), "{cleared_places:?}");
 }
 
 /// A history's code written to a file (`path`) takes the file-write effect: at Ask an agent's call

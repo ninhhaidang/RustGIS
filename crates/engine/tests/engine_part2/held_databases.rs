@@ -8,7 +8,16 @@ use serde_json::json;
 /// Reads `RUSTGIS_TEST_POSTGIS`, stripping a `postgres:` label prefix without touching `postgres://` URIs.
 #[cfg(not(target_arch = "wasm32"))]
 fn test_postgis_url() -> Option<String> {
-    let url = std::env::var("RUSTGIS_TEST_POSTGIS").ok()?;
+    let url = match std::env::var("RUSTGIS_TEST_POSTGIS") {
+        Ok(url) if !url.trim().is_empty() => url,
+        _ => {
+            assert!(
+                std::env::var_os("RUSTGIS_REQUIRE_POSTGIS").is_none(),
+                "RUSTGIS_REQUIRE_POSTGIS is set but RUSTGIS_TEST_POSTGIS is missing or empty"
+            );
+            return None;
+        }
+    };
     Some(url.strip_prefix("postgres:").filter(|r| !r.starts_with("//")).unwrap_or(&url).to_string())
 }
 
@@ -600,4 +609,39 @@ fn postgis_export_layer_cancelled_at_each_check_creates_nothing_live() {
     // Nothing was left in the way: the same export runs through.
     assert!(start(&mut s).run(&Control::new()).is_ok());
     assert_eq!(live.count(&table), 3);
+}
+
+/// Definition-query filtering on `pg.exportLayer` exports only kept rows without cloning the
+/// dataset, and replacing a table that was loaded into the session after `export_start` and before
+/// the worker runs `DROP TABLE` is refused, leaving the existing table intact.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
+fn postgis_export_layer_filters_and_guards_mid_flight_loads_live() {
+    use rustgis_engine::analysis::control::Control;
+    let Some(mut live) = ExportDb::open(&["export_filtered_live"]) else { return };
+    let table = live.tables[0].clone();
+    let mut s = live.session();
+    squares(&mut s, "Squares", "name", &["a", "b", "c"]);
+    s.run("layer.definitionQuery", &json!({"layer": "Squares", "where": "n >= 10"})).unwrap();
+    let r = s.run("pg.exportLayer", &json!({"layer": "Squares", "table": table})).unwrap();
+    assert_eq!(r["features"].as_u64(), Some(2), "{r}");
+    assert_eq!(live.count(&table), 2);
+
+    // Prepare a background `replace: true` export while no layer reads the table yet, then load
+    // the target table into the session before running the worker: the worker re-checks active
+    // readers right before `DROP TABLE` and leaves the table untouched.
+    squares(&mut s, "Replacement", "name", &["only"]);
+    let job = rustgis_engine::cmd::exports::export_start(
+        &mut s,
+        "pg.exportLayer",
+        &json!({"layer": "Replacement", "table": table, "replace": true}),
+    )
+    .unwrap();
+    s.run("pg.addLayer", &json!({"table": format!("public.{table}"), "name": "LoadedMidFlight"})).unwrap();
+    let Err(err) = job.run(&Control::new()) else {
+        panic!("expected concurrently loaded table to refuse replace");
+    };
+    assert!(err.contains("LoadedMidFlight") && err.contains(&table), "{err}");
+    assert_eq!(live.count(&table), 2, "concurrently loaded table must remain untouched");
 }

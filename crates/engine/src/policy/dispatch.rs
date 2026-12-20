@@ -769,6 +769,8 @@ impl Session {
                         s.guarded("Run Script", true, |s| crate::cmd::workflows::run_script_as(s, &json!({"script":script}), true))
                     })
                 });
+                #[cfg(not(target_arch = "wasm32"))]
+                self.sync_live_postgis();
                 // Not a command, so no `command_epilogue`: its lines' declaration check is raised here.
                 #[cfg(any(test, feature = "declaration-check"))]
                 if self.depth == 0 {
@@ -1245,6 +1247,8 @@ impl Session {
         // where every command runs (a script's or a task's lines too), so the next one allocates
         // above them.
         self.keep_field_floors();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.sync_live_postgis();
         result
     }
     /// [`Self::invoke`], before field packages' id floors are kept.

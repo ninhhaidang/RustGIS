@@ -77,6 +77,7 @@ jobs:
       overlay: ${{ steps.scopes.outputs.overlay }}
       test_filter: ${{ steps.scopes.outputs.test_filter }}
       python_labelled: ${{ steps.scopes.outputs.python_labelled }}
+      postgis: ${{ steps.scopes.outputs.postgis }}
     steps:
       # The history, without file contents, to find where the branch left the base.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -156,6 +157,7 @@ jobs:
           wasm_browser=true
           programs=true
           overlay=true
+          postgis=true
           test_filter=""
           python_labelled=false
           ci_full=false
@@ -206,6 +208,11 @@ jobs:
                   if ! grep -zqE '^(crates/analysis/|crates/data/src/overlay|Cargo\.lock$|rust-toolchain|\.github/workflows/(ci|test-rust)\.yml)' "$changed_file"; then
                     overlay=false
                   fi
+                  # Live PostGIS integration tests (`held_databases`) run on PRs touching PostGIS
+                  # code or tests, pushes to main, ci:full, and manual runs.
+                  if ! grep -zqE '^(crates/data/src/source/(postgis|pgconn|pg_where|edits|mod\.rs)|crates/data/src/export|crates/engine/src/cmd/(pg|layer)\.rs|crates/engine/src/lib\.rs|crates/engine/src/policy/(plan|dispatch)\.rs|crates/map/src/(lib|source)\.rs|crates/engine/tests/engine_part2/held_databases\.rs|Cargo\.lock$|rust-toolchain|\.github/workflows/ci\.yml$)' "$changed_file"; then
+                    postgis=false
+                  fi
                   # Exhaustive slow suites that run on every push to main and nightly: skip on PRs
                   # unless their own crate/module changed.
                   excludes=()
@@ -241,10 +248,11 @@ jobs:
             echo "rows=$rows"
             echo "programs=$programs"
             echo "overlay=$overlay"
+            echo "postgis=$postgis"
             echo "test_filter=$test_filter"
             echo "python_labelled=$python_labelled"
           } >> "$GITHUB_OUTPUT"
-          echo "Job scopes: licenses=$licenses schema=$schema wasm=$wasm wasm_browser=$wasm_browser rows=$rows programs=$programs overlay=$overlay python_labelled=$python_labelled test_filter=${test_filter:-<all>}"
+          echo "Job scopes: licenses=$licenses schema=$schema wasm=$wasm wasm_browser=$wasm_browser rows=$rows programs=$programs overlay=$overlay postgis=$postgis python_labelled=$python_labelled test_filter=${test_filter:-<all>}"
       # Timer waits and ignored tests carry their reasons. Runs on the whole workspace every time
       # (reuses the xtask already built above, #2289).
       - name: Test hygiene
@@ -470,6 +478,46 @@ jobs:
       - name: Validate the fixture projects against the schema
         run: pipx run check-jsonschema==0.39.0 --schemafile schema/project.schema.json --default-filetype json schema/fixtures/*.rgis
 
+  # Live PostGIS integration tests (`held_databases`): rollback, cancellation, field renames,
+  # definition-query filtering, and replacement refusals against a real PostGIS container.
+  postgis:
+    name: PostGIS tests
+    needs: preflight
+    if: needs.preflight.outputs.postgis == 'true'
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -D warnings -C linker=clang -C link-arg=-fuse-ld=mold
+      CARGO_PROFILE_DEV_DEBUG: 0
+    services:
+      postgis:
+        image: postgis/postgis:17-3.5
+        env:
+          POSTGRES_USER: rustgis
+          POSTGRES_PASSWORD: rustgis_test_password
+          POSTGRES_DB: rustgis_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rustgis -d rustgis_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install mold linker
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends mold
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: false
+      - name: Run live PostGIS integration tests
+        env:
+          RUSTGIS_REQUIRE_POSTGIS: "1"
+          RUSTGIS_TEST_POSTGIS: postgresql://rustgis:rustgis_test_password@127.0.0.1:5432/rustgis_test
+        run: cargo test --locked -p rustgis-engine --test engine_part2 held_databases -- --ignored --nocapture --test-threads=1
+
   test:
     needs: preflight
     uses: ./.github/workflows/test-rust.yml
@@ -538,7 +586,7 @@ jobs:
   # each conditional job was meant to run, and `preflight`, `lint`, and `test` always run.
   tests_pass:
     name: Tests pass
-    needs: [preflight, lint, wasm, ios, android, licenses, schema, test, python_labelled]
+    needs: [preflight, lint, wasm, ios, android, licenses, schema, postgis, test, python_labelled]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
@@ -549,6 +597,7 @@ jobs:
           RUNS_LICENSES: ${{ needs.preflight.outputs.licenses }}
           RUNS_SCHEMA: ${{ needs.preflight.outputs.schema }}
           RUNS_WASM: ${{ needs.preflight.outputs.wasm }}
+          RUNS_POSTGIS: ${{ needs.preflight.outputs.postgis }}
           RUNS_PYTHON_LABELLED: ${{ needs.preflight.outputs.python_labelled }}
         run: |
           set -euo pipefail
@@ -559,6 +608,7 @@ jobs:
               licenses) echo "$RUNS_LICENSES" ;;
               schema) echo "$RUNS_SCHEMA" ;;
               wasm) echo "$RUNS_WASM" ;;
+              postgis) echo "$RUNS_POSTGIS" ;;
               python_labelled) echo "$RUNS_PYTHON_LABELLED" ;;
               *) echo true ;;
             esac

@@ -9172,9 +9172,14 @@ pub fn text_in_dates<'a>(features: impl IntoIterator<Item = crate::RowRef<'a>>, 
 /// For each field, how many values a GeoPackage export writes empty in a yes/no field, as they
 /// aren't yes or no ([`Value::as_yes_no`]): `0.5`, `maybe`, a date. Null and empty text aren't counted.
 pub fn unheld_yes_no(ds: &Dataset) -> Vec<usize> {
-    let mut counts = vec![0usize; ds.fields.len()];
-    for f in &ds.features {
-        for ((n, field), v) in counts.iter_mut().zip(&ds.fields).zip(f.values()) {
+    unheld_yes_no_rows(ds.features.rows(), &ds.fields)
+}
+
+/// [`unheld_yes_no`] over any row stream, for chunked GeoPackage exports.
+pub fn unheld_yes_no_rows<'a>(rows: impl IntoIterator<Item = crate::RowRef<'a>>, fields: &[Field]) -> Vec<usize> {
+    let mut counts = vec![0usize; fields.len()];
+    for f in rows {
+        for ((n, field), v) in counts.iter_mut().zip(fields).zip(f.values()) {
             *n += usize::from(field.ty == FieldType::Boolean && !v.asks_null() && v.as_yes_no().is_none());
         }
     }

@@ -463,6 +463,9 @@ struct Builder<'a> {
     dataset_outputs: std::collections::BTreeMap<String, (u16, u64)>,
     /// Whether the caller is an agent, for its relative paths ([`Session::given_paths`]).
     agent: bool,
+    /// PostGIS connection in effect for subsequent planned steps, updated by `pg.connect` and
+    /// `pg.disconnect` in strict multi-step scripts so `pg.connect` -> `pg.exportLayer` verifies.
+    planned_postgis: Option<String>,
 }
 impl Session {
     /// Expands a bounded ordered plan and binds project/defaults, namespaces and private identities.
@@ -483,6 +486,7 @@ impl Session {
             table_outputs: Default::default(),
             dataset_outputs: Default::default(),
             agent: scope.kind.is_agent(),
+            planned_postgis: self.postgis.clone(),
         };
         b.charge(&self.connections)?;
         let accounts = self.policy_accounts();
@@ -540,6 +544,7 @@ impl Session {
             table_outputs: Default::default(),
             dataset_outputs: Default::default(),
             agent: self.policy_agent(),
+            planned_postgis: self.postgis.clone(),
         }
         .call(scope, call)
         .map_err(String::from)
@@ -562,9 +567,21 @@ impl Session {
             table_outputs: Default::default(),
             dataset_outputs: Default::default(),
             agent: self.policy_agent(),
+            planned_postgis: self.postgis.clone(),
         }
         .command(id, params, 0)
         .map_err(String::from)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn planned_child_places(&self, scope: &Scope, call: &Call, child: usize) -> Result<Vec<Value>, String> {
+        let plan = self.plan(scope, call).map_err(String::from)?;
+        Ok(plan.root.children.get(child).map(|n| n.places.clone()).unwrap_or_default())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn command_places(&self, id: &str, params: &Value) -> Result<Vec<Value>, String> {
+        self.command_node(id, params).map(|n| n.places)
     }
     /// Resolves a single checked tool stage from its immutable runtime schema.
     pub(super) fn tool_node(&self, name: &str, params: &Value) -> Result<Node, String> {
@@ -584,6 +601,7 @@ impl Session {
             table_outputs: Default::default(),
             dataset_outputs: Default::default(),
             agent: self.policy_agent(),
+            planned_postgis: self.postgis.clone(),
         }
         .tool(name, params)
         .map_err(String::from)
@@ -799,6 +817,15 @@ impl<'a> Builder<'a> {
         {
             self.outputs.insert((self.context().map().instance_id(), name.trim().to_ascii_lowercase()));
             self.table_outputs.insert(name.trim().to_ascii_lowercase());
+        }
+        if self.strict {
+            if id == "pg.connect"
+                && let Ok(dsn) = crate::cmd::pg::planned_connection(params)
+            {
+                self.planned_postgis = Some(dsn);
+            } else if id == "pg.disconnect" {
+                self.planned_postgis = None;
+            }
         }
         if self.strict
             && let Some(transition) = spec.transition
@@ -1156,7 +1183,7 @@ impl<'a> Builder<'a> {
             n.places.push(json!({"locator":path}));
         }
         if n.id() == "pg.exportLayer" {
-            if let Some(dsn) = &self.s.postgis {
+            if let Some(dsn) = &self.planned_postgis {
                 let lower = dsn.trim().to_ascii_lowercase();
                 let shown = if lower.starts_with("postgresql://") || lower.starts_with("postgres://") {
                     rustgis_data::source::pgconn::public_label(dsn)

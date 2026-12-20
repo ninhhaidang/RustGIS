@@ -122,6 +122,7 @@ fn bare(layer: &Layer) -> Layer {
         cache_gen: _,
         levels_unread: _,
         stroke_reads: _,
+        postgis_server_id: _,
     } = layer;
     let crate::design::Design { domains, subtypes, rules, contingent, archive, templates } = design;
     let mut kept = Layer {
@@ -216,6 +217,7 @@ fn bare(layer: &Layer) -> Layer {
         cache_gen: 0,
         levels_unread: crate::LevelsUnread::default(),
         stroke_reads: Default::default(),
+        postgis_server_id: None,
     };
     kept.dataset.features = Default::default();
     kept.clear_cache();
@@ -333,6 +335,7 @@ impl LayerLook {
             cache_gen: _,
             levels_unread: _,
             stroke_reads: _,
+            postgis_server_id: _,
         } = &self.layer;
         let drawn = *id == layer.id
             && *name == layer.name

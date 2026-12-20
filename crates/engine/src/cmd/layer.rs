@@ -6417,7 +6417,7 @@ fn add_database(s: &mut Session, p: &Value) -> CmdResult {
                 return land_file_tables(s, p, &db, converted?);
             }
         } else if let Some(prepared) = super::reads::take::<PreparedDatabase>(s, &database_key(p)) {
-            let (live, listed, probed) = prepared?;
+            let (live, listed, probed, _reservations) = prepared?;
             return land_live(s, p, &db, &live, probed, listed);
         }
         add_tables(s, p, &db)
@@ -6427,7 +6427,7 @@ fn add_database(s: &mut Session, p: &Value) -> CmdResult {
 /// A PostGIS database's tables listed and probed ahead: the connection, the tables kept and
 /// each probed, or the add's error.
 #[cfg(not(target_arch = "wasm32"))]
-type PreparedDatabase = Result<(LiveDb, Listed, Vec<Probed>), String>;
+type PreparedDatabase = Result<(LiveDb, Listed, Vec<Probed>, Vec<crate::LivePostgisReservation>), String>;
 
 /// A DuckDB file's tables converted ahead (#4605), or the add's error.
 #[cfg(not(target_arch = "wasm32"))]
@@ -6498,7 +6498,7 @@ pub fn reads_database_ahead(p: &Value) -> bool {
 /// the read, as another add of the database may be queued behind it), which the command then
 /// remembers for the session as it lands.
 #[cfg(not(target_arch = "wasm32"))]
-fn add_database_ahead(_: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
+fn add_database_ahead(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
     use rustgis_data::source::duckdb::Database;
     // A DuckDB file: its tables listed and each converted on the read thread, Cancel looked at
     // between tables (#4605); the layers are added where the command runs.
@@ -6520,8 +6520,10 @@ fn add_database_ahead(_: &mut Session, p: &Value, _: super::reads::ReadContext) 
     let password = ps(p, "password").filter(|pw| !pw.is_empty()).map(str::to_string).or(inline);
     let wanted = ps(p, "layer").map(str::trim).filter(|l| !l.is_empty()).map(str::to_string);
     let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
+    let live_postgis = s.live_postgis.clone();
     let work = super::reads::ahead("Add Data From Database", database_key(p), move || -> PreparedDatabase {
         let label = db.short();
+        let original = db.label();
         let err = |e: rustgis_data::DataError| e.with_context(&label);
         let Database::Postgres(dsn) = &db else { return Err(format!("{label}: not a database read live")) };
         let live = LiveDb::Postgis(rustgis_data::source::postgis::connect_given(dsn, password.as_deref()).map_err(err)?);
@@ -6529,8 +6531,23 @@ fn add_database_ahead(_: &mut Session, p: &Value, _: super::reads::ReadContext) 
         let tables = list_live(&live, wanted.as_deref()).map_err(err)?;
         rustgis_data::progress::check().map_err(err)?;
         let mut listed = Listed::new(tables, 0, Vec::new(), &label)?;
+        // Reserve every PostGIS table fail-closed (`server_id: None`) before `probe_live` opens
+        // its source so a concurrent `pg.exportLayer(replace: true)` cannot slip between probe and
+        // `land_live` (#4975).
+        let reservations: Vec<_> = listed
+            .tables
+            .iter()
+            .map(|t| {
+                crate::LivePostgisReservation::new(
+                    live_postgis.clone(),
+                    t.label(),
+                    rustgis_map::source::PostgisOrigin { database: original.clone(), table: t.label(), family: None, crs: crs.clone() },
+                    None,
+                )
+            })
+            .collect();
         let probed = probe_live(&live, std::mem::take(&mut listed.tables), crs.as_deref()).map_err(err)?;
-        Ok((live, listed, probed))
+        Ok((live, listed, probed, reservations))
     });
     Ok(Some(work).into())
 }
@@ -7040,6 +7057,27 @@ fn add_live(s: &mut Session, p: &Value, db: &rustgis_data::source::duckdb::Datab
         _ => list_live(&live, wanted).map_err(err)?,
     };
     let mut listed = Listed::new(tables, unadded, said, &label)?;
+    let _reservations: Vec<_> = if matches!(live, LiveDb::Postgis(_)) {
+        let original = db.label();
+        listed
+            .tables
+            .iter()
+            .map(|t| {
+                s.reserve_live_postgis(
+                    t.label(),
+                    rustgis_map::source::PostgisOrigin {
+                        database: original.clone(),
+                        table: t.label(),
+                        family: None,
+                        crs: crs.map(str::to_string),
+                    },
+                    None,
+                )
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let probed = probe_live(&live, std::mem::take(&mut listed.tables), crs).map_err(err)?;
     land_live(s, p, db, &live, probed, listed)
 }
@@ -7236,6 +7274,10 @@ fn land_live(
                     Origin::Sqlserver(&ms)
                 }
             };
+            let _pg_reservation = match origin {
+                Origin::Postgis(pg) => Some(s.reserve_live_postgis(name.clone(), pg.clone(), None)),
+                _ => None,
+            };
             let mut q = json!({"name": name});
             if let Some(v) = p.get("stream") {
                 q["stream"] = v.clone();
@@ -7251,7 +7293,20 @@ fn land_live(
             added = true;
             features = features.saturating_add(r["features"].as_u64().unwrap_or(0));
             streamed |= r["streamed"].as_bool().unwrap_or(false);
-            ids.extend(r["layers"].as_array().into_iter().flatten().filter_map(Value::as_u64).filter_map(|i| u32::try_from(i).ok()));
+            let new_ids: Vec<u32> =
+                r["layers"].as_array().into_iter().flatten().filter_map(Value::as_u64).filter_map(|i| u32::try_from(i).ok()).collect();
+            if let LiveDb::Postgis(conn) = live {
+                // Re-read server identity after rows have been materialized so a reconnect during
+                // the read never leaves an earlier server's identity on the installed layer.
+                let server_id = rustgis_data::source::postgis::server_identity(conn);
+                for id in &new_ids {
+                    if let Some(layer) = s.map_mut().layer_mut(*id) {
+                        layer.postgis_server_id = server_id.clone();
+                    }
+                }
+                s.sync_live_postgis();
+            }
+            ids.extend(new_ids);
         }
         if !added && !failed {
             empty += 1;

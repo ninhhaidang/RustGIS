@@ -116,6 +116,15 @@ fn scenarios(dir: &Path) -> Vec<Scenario> {
             ],
             save: false,
         },
+        Scenario {
+            name: "export_filtered",
+            what: "Set a definition query, then Export Features to CSV without cloning",
+            cmds: vec![
+                r#"layer.definitionQuery={"layer":"rows","where":"f1 < 500000"}"#.into(),
+                format!(r#"share.exportLayer={{"layer":"rows","path":{}}}"#, path("filtered.csv")),
+            ],
+            save: false,
+        },
         Scenario { name: "edits_2", what: "2 one-cell edits", cmds: edits(2), save: false },
         Scenario { name: "edits_24", what: "24 one-cell edits: Undo holds as much as its budget", cmds: edits(24), save: false },
         Scenario { name: "edits_32", what: "32 one-cell edits", cmds: edits(32), save: false },

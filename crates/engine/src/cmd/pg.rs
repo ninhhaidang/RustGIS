@@ -143,7 +143,8 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         let conn = postgis::connect_writable(&dsn, ask)
             .map_err(|e| format!("{} (connect again: Home › Add Data › Database…, Load for editing)", e.with_context(&label)))?;
         let t = postgis::find_table(&conn, &table).map_err(err)?;
-        let src = postgis::PostgisSource::open(conn, t, edit.origin.family, edit.origin.crs.as_deref()).map_err(err)?;
+        let src =
+            postgis::PostgisSource::open(std::sync::Arc::clone(&conn), t, edit.origin.family, edit.origin.crs.as_deref()).map_err(err)?;
         let rows = changes.insert_rows.clone();
         let edits = rustgis_data::source::edits::Edits { updates: changes.updates, deletes: changes.deletes, inserts: changes.inserts };
         // In the system the layer holds its geometry in: the table's own, longitude/latitude for
@@ -340,7 +341,8 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
         let conn = postgis::connect(&dsn, ask)
             .map_err(|e| format!("{} (connect again: Home › Add Data › Database…, Load for editing)", e.with_context(&label)))?;
         let t = postgis::find_table(&conn, &edit.origin.table).map_err(err)?;
-        let src = postgis::PostgisSource::open(conn, t, edit.origin.family, edit.origin.crs.as_deref()).map_err(err)?;
+        let src =
+            postgis::PostgisSource::open(std::sync::Arc::clone(&conn), t, edit.origin.family, edit.origin.crs.as_deref()).map_err(err)?;
         let limit = if edit.limit == 0 { postgis::MAX_EDITABLE } else { edit.limit.clamp(1, postgis::MAX_EDITABLE) };
         let editable = src.read_editable(edit.condition.as_deref(), limit).map_err(err)?;
         let read: std::collections::HashMap<u64, i64> = editable.versions.iter().copied().collect();
@@ -363,6 +365,7 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
             pg.versions = baseline;
             pg.writable = editable.writable;
         }
+        l.postgis_server_id = postgis::server_identity(&conn);
         let schema_notes = schema_change_notes(l, &old_fields, partial);
         s.notify(format!("{name}: edits discarded; {n} rows loaded again from {}", edit.origin.table), false);
         emit_load_limit_notice(s, &name, n as u64, editable.matched, limit);
@@ -395,14 +398,39 @@ fn status(s: &mut Session, _: &Value) -> CmdResult {
 
 fn disconnect(s: &mut Session, _: &Value) -> CmdResult {
     let was = s.postgis.take();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        s.postgis_server_id = None;
+    }
     Ok(Value::Bool(was.is_some()))
+}
+
+/// Parses `pg.connect` parameters into the public (password-stripped) PostgreSQL DSN without
+/// remembering any password. Used by `policy::plan` to model `pg.connect` -> `pg.exportLayer`
+/// transitions inside a single approved multi-step script.
+pub(crate) fn planned_connection(p: &Value) -> Result<String, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        parse_connection_param(p, false)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = p;
+        Err("PostGIS is not available in the browser".into())
+    }
 }
 
 /// The connection the parameters give, without its password (which is remembered for the
 /// session): a whole connection string, or its parts.
 #[cfg(not(target_arch = "wasm32"))]
 fn connection_param(p: &Value) -> Result<String, String> {
-    use rustgis_data::source::duckdb::{Database, remember_password};
+    parse_connection_param(p, true)
+}
+
+/// Shared implementation for [`planned_connection`] and [`connection_param`].
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_connection_param(p: &Value, remember: bool) -> Result<String, String> {
+    use rustgis_data::source::duckdb::Database;
     let text = |k: &str| -> Option<String> {
         match p.get(k)? {
             Value::String(v) => Some(v.trim().to_string()).filter(|v| !v.is_empty()),
@@ -431,11 +459,16 @@ fn connection_param(p: &Value) -> Result<String, String> {
             format!("postgres:{}", parts.join(" "))
         }
     };
-    let Database::Postgres(dsn) = Database::parse(&spec) else {
+    let (Database::Postgres(dsn), inline_pw) = Database::parse_secret(&spec) else {
         return Err("not a PostgreSQL connection: host=… dbname=… user=…, or a postgresql:// address".into());
     };
-    if let Some(pw) = ps(p, "password").filter(|pw| !pw.is_empty()) {
-        remember_password(&dsn, pw);
+    if remember {
+        if let Some(pw) = inline_pw {
+            rustgis_data::source::duckdb::remember_password(&dsn, &pw);
+        }
+        if let Some(pw) = ps(p, "password").filter(|pw| !pw.is_empty()) {
+            rustgis_data::source::duckdb::remember_password(&dsn, pw);
+        }
     }
     Ok(dsn)
 }
@@ -462,6 +495,7 @@ fn connect(s: &mut Session, p: &Value) -> CmdResult {
         // Listing the tables checks the database has PostGIS.
         let tables = postgis::tables(&conn).map_err(|e| e.with_context(&label))?;
         s.postgis = Some(dsn);
+        s.postgis_server_id = postgis::server_identity(&conn);
         s.notify(format!("Connected to {label}: {} tables with geometry", tables.len()), false);
         Ok(json!({"connected": true, "connection": db.label(), "database": label, "tables": tables.len()}))
     }
@@ -522,6 +556,14 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
         }
         let mixed = families.len() > 1;
         let empty_before = super::map_is_empty(s);
+        // Reserve the table in `live_postgis` with `server_id: None` (fail-closed) before
+        // `read_editable` so a concurrent background `pg.exportLayer` (`replace: true`) refuses to
+        // drop the table even if this connection reconnects while reading.
+        let reservation = s.reserve_live_postgis(
+            table.label(),
+            PostgisOrigin { database: db.label(), table: table.label(), family: None, crs: crs.map(str::to_string) },
+            None,
+        );
         let (mut ids, mut loaded, mut matched, mut skipped, mut writable) = (Vec::new(), 0u64, 0u64, 0u64, true);
         for family in families {
             let src = postgis::PostgisSource::open(conn.clone(), table.clone(), Some(family), crs).map_err(err)?;
@@ -565,6 +607,7 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
                     limit,
                     versions,
                 });
+                l.postgis_server_id = postgis::server_identity(&conn);
             }
             ids.push(id);
             loaded += n;
@@ -572,6 +615,8 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
             skipped += editable.skipped;
             writable &= editable.writable;
         }
+        s.sync_live_postgis();
+        drop(reservation);
         if empty_before {
             let e = ids.iter().filter_map(|id| s.map().layer(*id)).fold(rustgis_geom::Extent::EMPTY, |e, l| e.union(&l.extent()));
             if !e.is_empty() {
@@ -647,24 +692,222 @@ fn matches_table(origin_table: &str, schema: &str, table: &str) -> bool {
     matches_base(&format!("{schema}.{table}")) || (schema.eq_ignore_ascii_case("public") && matches_base(table))
 }
 
-/// Whether layer `l` reads the PostGIS table `schema.table` of the database `label` (as loaded
-/// for editing or read in place), which dropping it would pull from under the layer.
+/// Whether a PostGIS origin (with optional observed server identity) targets the same database
+/// and table `(schema, table)` as `(label, target_server_id)`: when both sides know their
+/// PostgreSQL cluster/database identity (`pg_control_system()`), that comparison is authoritative
+/// across DNS aliases and LAN-IP vs localhost spellings; otherwise falls back to offline
+/// [`rustgis_data::source::postgis::same_database`].
 #[cfg(not(target_arch = "wasm32"))]
+fn origin_reads_table(
+    origin: &rustgis_map::source::PostgisOrigin,
+    origin_server_id: Option<&str>,
+    label: &str,
+    target_server_id: Option<&str>,
+    schema: &str,
+    table: &str,
+) -> bool {
+    if !matches_table(&origin.table, schema, table) {
+        return false;
+    }
+    match (origin_server_id, target_server_id) {
+        (Some(a), Some(b)) => a == b,
+        _ => rustgis_data::source::postgis::same_database(&origin.database, label),
+    }
+}
+
+/// Whether layer `l` reads the PostGIS table `schema.table` of the database `(label, server_id)`
+/// (as loaded for editing or read in place), which dropping it would pull from under the layer.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn reads_table_with_server(l: &rustgis_map::Layer, label: &str, target_server_id: Option<&str>, schema: &str, table: &str) -> bool {
+    let origin = l.postgis.as_ref().map(|edit| &edit.origin).or_else(|| l.source.as_ref().and_then(|src| src.postgis.as_ref()));
+    origin.is_some_and(|origin| origin_reads_table(origin, l.postgis_server_id.as_deref(), label, target_server_id, schema, table))
+}
+
+/// Offline convenience wrapper for [`reads_table_with_server`].
+#[cfg(all(test, not(target_arch = "wasm32")))]
 fn reads_table(l: &rustgis_map::Layer, label: &str, schema: &str, table: &str) -> bool {
-    let named = |origin: &rustgis_map::source::PostgisOrigin| {
-        rustgis_data::source::postgis::same_database(&origin.database, label) && matches_table(&origin.table, schema, table)
+    reads_table_with_server(l, label, None, schema, table)
+}
+
+/// Refuses an attribute-only (`GeometryType::None`) dataset with no geometries ahead of the EPSG
+/// check so users get a clear explanation instead of a missing-EPSG message. Checks Cancel while
+/// scanning rows so large attribute-only tables stay responsive.
+#[cfg(not(target_arch = "wasm32"))]
+fn require_geometry(layer_name: &str, ds: &rustgis_data::Dataset) -> Result<(), String> {
+    if ds.geometry_type == rustgis_data::GeometryType::None {
+        for (i, r) in ds.features.rows().enumerate() {
+            if i.is_multiple_of(4096) {
+                rustgis_data::progress::check().map_err(|e| e.to_string())?;
+            }
+            if r.geometry().is_some() {
+                return Ok(());
+            }
+        }
+        return Err(format!(
+            "{layer_name}: this layer has no geometry, so it can't be exported to a PostGIS geometry table; export it as a file (Export Features) instead"
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves the live server identity for a PostGIS origin whose cached `server_id` is absent
+/// (for example a layer reopened from a saved project before reconnecting), probing only on
+/// background worker threads when table names already match and offline names differ.
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_origin_server_id(
+    origin: &rustgis_map::source::PostgisOrigin,
+    cached: Option<&str>,
+    db_label: &str,
+    target_server_id: Option<&str>,
+    schema: &str,
+    table: &str,
+    probe: bool,
+) -> Option<String> {
+    if let Some(id) = cached {
+        return Some(id.to_string());
+    }
+    if !probe
+        || target_server_id.is_none()
+        || !matches_table(&origin.table, schema, table)
+        || rustgis_data::source::postgis::same_database(&origin.database, db_label)
+    {
+        return None;
+    }
+    let (rustgis_data::source::duckdb::Database::Postgres(dsn), _) = rustgis_data::source::duckdb::Database::parse_secret(&origin.database)
+    else {
+        return None;
     };
-    l.postgis.as_ref().is_some_and(|edit| named(&edit.origin)) || l.source.as_ref().and_then(|src| src.postgis.as_ref()).is_some_and(named)
+    rustgis_data::source::postgis::connect(&dsn, false).ok().and_then(|conn| rustgis_data::source::postgis::server_identity(&conn))
+}
+
+/// Pre-resolves missing `postgis_server_id` values for restored layers whose table matches
+/// `schema.table`, before `export_new_table_filtered` acquires `LOCK TABLE ... IN ACCESS EXCLUSIVE
+/// MODE` (so network connects never run while holding the table lock).
+#[cfg(not(target_arch = "wasm32"))]
+fn preresolve_origin_server_ids(
+    layer: &rustgis_map::Layer,
+    live_layers: &[crate::LivePostgisLayer],
+    db_label: &str,
+    target_server_id: Option<&str>,
+    schema: &str,
+    table: &str,
+) -> std::collections::HashMap<String, String> {
+    let mut resolved = std::collections::HashMap::new();
+    let mut resolve = |origin: &rustgis_map::source::PostgisOrigin, cached: Option<&str>| {
+        if cached.is_some() || resolved.contains_key(&origin.database) {
+            return;
+        }
+        if let Some(id) = resolve_origin_server_id(origin, None, db_label, target_server_id, schema, table, true) {
+            resolved.insert(origin.database.clone(), id);
+        }
+    };
+    let layer_origin =
+        layer.postgis.as_ref().map(|edit| &edit.origin).or_else(|| layer.source.as_ref().and_then(|src| src.postgis.as_ref()));
+    let layer_server_id = if let Some(src) = layer.source.as_ref() { src.postgis_server_id() } else { layer.postgis_server_id.clone() };
+    if let Some(origin) = layer_origin {
+        resolve(origin, layer_server_id.as_deref());
+    }
+    for entry in live_layers {
+        if entry.instance_id != layer.instance_id() {
+            let entry_sid = entry.current_server_id();
+            resolve(&entry.origin, entry_sid.as_deref());
+        }
+    }
+    resolved
+}
+
+/// Checks whether replacing `schema.table` on `(db_label, target_server_id)` would drop a table
+/// read by the exported `layer` itself or by any currently open PostGIS layer in `live_layers`.
+/// Pre-resolved server identities from [`preresolve_origin_server_ids`] supply ids for restored
+/// layers without opening network connections while a table lock is held. When `strict_unverified`
+/// is true (on the background worker right before `DROP TABLE`), a matching-table reader whose
+/// server identity could not be verified is refused conservatively so an unauthenticated DNS alias
+/// cannot bypass the guard.
+#[cfg(not(target_arch = "wasm32"))]
+#[expect(clippy::too_many_arguments, reason = "replace guard needs layer, live readers, pre-resolved ids, target, and mode")]
+fn check_replace_readers_with_resolved(
+    layer: &rustgis_map::Layer,
+    live_layers: &[crate::LivePostgisLayer],
+    resolved: &std::collections::HashMap<String, String>,
+    db_label: &str,
+    target_server_id: Option<&str>,
+    schema: &str,
+    table: &str,
+    strict_unverified: bool,
+) -> Result<(), String> {
+    let layer_origin =
+        layer.postgis.as_ref().map(|edit| &edit.origin).or_else(|| layer.source.as_ref().and_then(|src| src.postgis.as_ref()));
+    let layer_has_live_source = layer.source.as_ref().and_then(rustgis_map::source::SourceLayer::source_handle).is_some();
+    let layer_server_id = if let Some(src) = layer.source.as_ref() { src.postgis_server_id() } else { layer.postgis_server_id.clone() };
+    if let Some(origin) = layer_origin {
+        // For a live source handle, never fall back to pre-resolved identity when live identity is
+        // `None` (cleared on reconnect), preserving fail-closed behavior.
+        let sid = if layer_has_live_source {
+            layer_server_id.as_deref()
+        } else {
+            layer_server_id.as_deref().or_else(|| resolved.get(&origin.database).map(String::as_str))
+        };
+        if origin_reads_table(origin, sid, db_label, target_server_id, schema, table)
+            || (strict_unverified && (target_server_id.is_none() || sid.is_none()) && matches_table(&origin.table, schema, table))
+        {
+            return Err(format!(
+                "{}: the layer reads {schema}.{table}, so it can't be exported over it: export to another table name",
+                layer.name
+            ));
+        }
+    }
+    for entry in live_layers {
+        if entry.instance_id == layer.instance_id() {
+            continue;
+        }
+        let entry_sid = entry.current_server_id();
+        let sid = if entry.live_source.is_some() {
+            entry_sid.as_deref()
+        } else {
+            entry_sid.as_deref().or_else(|| resolved.get(&entry.origin.database).map(String::as_str))
+        };
+        if origin_reads_table(&entry.origin, sid, db_label, target_server_id, schema, table)
+            || (strict_unverified && (target_server_id.is_none() || sid.is_none()) && matches_table(&entry.origin.table, schema, table))
+        {
+            return Err(format!(
+                "{}: another open layer ({}) reads {schema}.{table}, so it can't be replaced: remove that layer or export to another table name",
+                layer.name, entry.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Offline-only wrapper for [`check_replace_readers_with_resolved`] (used on the UI thread and tests).
+#[cfg(not(target_arch = "wasm32"))]
+fn check_replace_readers(
+    layer: &rustgis_map::Layer,
+    live_layers: &[crate::LivePostgisLayer],
+    db_label: &str,
+    target_server_id: Option<&str>,
+    schema: &str,
+    table: &str,
+) -> Result<(), String> {
+    check_replace_readers_with_resolved(
+        layer,
+        live_layers,
+        &std::collections::HashMap::new(),
+        db_label,
+        target_server_id,
+        schema,
+        table,
+        false,
+    )
 }
 
 /// `pg.exportLayer`'s work, its inputs taken from the session ([`super::exports`]): writes layer
 /// `p` names to a new table of the database `pg.connect` connected to
-/// ([`rustgis_data::source::postgis::export_new_table`]), in the system the layer holds its
-/// coordinates in, which needs an EPSG code. A layer read in place is read whole first, within
-/// the memory planned for it; a definition query is applied and its exclusions said. Its work
-/// grows with the layer, so the desktop app runs it on a thread of its own with progress and
-/// Cancel; the index is built in one statement that doesn't look at Cancel. The database keeps
-/// the table: Undo doesn't reach it.
+/// ([`rustgis_data::source::postgis::export_new_table_filtered`]), in the system the layer holds
+/// its coordinates in, which needs an EPSG code. A layer read in place is read whole first, within
+/// the memory planned for it; a definition query is applied in place without cloning the dataset
+/// and its exclusions said. Its work grows with the layer, so the desktop app runs it on a thread
+/// of its own with progress and Cancel; the index is built in one statement that doesn't look at
+/// Cancel. The database keeps the table: Undo doesn't reach it.
 pub(crate) fn export_work(s: &Session, p: &Value) -> Result<Work, String> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -691,15 +934,21 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<Work, String> {
         postgis::check_name("schema", &schema).map_err(|e| e.to_string())?;
         postgis::check_name("table", &table).map_err(|e| e.to_string())?;
         let db = Database::Postgres(dsn.clone());
+        let db_label = db.label();
         let label = db.short();
-        if replace && reads_table(&layer, &db.label(), &schema, &table) {
-            return Err(format!(
-                "{}: the layer reads {schema}.{table}, so it can't be exported over it: export to another table name",
-                layer.name
-            ));
+        s.sync_live_postgis();
+        let live_postgis = s.live_postgis.clone();
+        if replace {
+            let live_snapshot = live_postgis.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            check_replace_readers(&layer, &live_snapshot, &db_label, s.postgis_server_id.as_deref(), &schema, &table)?;
         }
         Ok(Box::new(move || {
             let shown = format!("{schema}.{table}");
+            // Check attribute-only non-streamed layers on the background worker ahead of connect
+            // and EPSG checks so large untyped tables never scan on the UI thread.
+            if !layer.is_streamed() {
+                require_geometry(&layer.name, &layer.dataset)?;
+            }
             let conn =
                 postgis::connect_writable(&dsn, true).map_err(|e| format!("{} (connect again: pg.connect)", e.with_context(&label)))?;
             let refusal = format!(
@@ -707,7 +956,8 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<Work, String> {
                 layer.name
             );
             // The system is known without the rows, so a layer PostGIS couldn't be told about is
-            // refused before a streamed one is read whole.
+            // refused before a streamed one is read whole. An untyped streamed layer skips the
+            // upfront EPSG check so an attribute-only source still gets the geometry refusal first.
             let srid_of = |ds: &rustgis_data::Dataset| {
                 let crs = ds.coord_crs();
                 match i32::from(crs.epsg()) {
@@ -719,19 +969,40 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<Work, String> {
                     srid => Ok(srid),
                 }
             };
-            srid_of(&layer.dataset)?;
+            if layer.dataset.geometry_type != rustgis_data::GeometryType::None {
+                srid_of(&layer.dataset)?;
+            }
             let budget = rustgis_data::memory::planned(256 << 20, usize::try_from(16u64 << 30).unwrap_or(usize::MAX), 1) as u64;
-            let (mut ds, unreadable) = if layer.is_streamed() {
+            let (ds, unreadable) = if layer.is_streamed() {
                 let (read, unreadable) = layer.load_all_counted_up_to(budget, &refusal)?;
                 (std::borrow::Cow::Owned(read), unreadable)
             } else {
                 (std::borrow::Cow::Borrowed(&layer.dataset), rustgis_map::Unreadable::default())
             };
-            let query = rustgis_data::export::filter_dataset(&mut ds, layer.definition_query.as_deref())
-                .map_err(|e| e.with_context(&layer.name))?;
+            require_geometry(&layer.name, &ds)?;
             let srid = srid_of(&ds)?;
             let into = postgis::ExportTarget { schema: &schema, table: &table, replace, srid };
-            let done = postgis::export_new_table(&conn, &ds, &into).map_err(|e| e.with_context(&label))?;
+            // Pre-resolve missing origin identities before `export_new_table_filtered` acquires
+            // `LOCK TABLE ... IN ACCESS EXCLUSIVE MODE`.
+            let preresolved = if replace {
+                let target_id = postgis::server_identity(&conn);
+                let live_snapshot = live_postgis.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                preresolve_origin_server_ids(&layer, &live_snapshot, &db_label, target_id.as_deref(), &schema, &table)
+            } else {
+                std::collections::HashMap::new()
+            };
+            let guard = |server_id: Option<&str>| {
+                let live_snapshot = live_postgis.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                check_replace_readers_with_resolved(&layer, &live_snapshot, &preresolved, &db_label, server_id, &schema, &table, true)
+            };
+            let (done, query) = postgis::export_new_table_filtered(
+                &conn,
+                &ds,
+                &into,
+                layer.definition_query.as_deref(),
+                replace.then_some(&guard as &dyn Fn(Option<&str>) -> Result<(), String>),
+            )
+            .map_err(|e| e.with_context(&label))?;
             let mut notes = Notes::new();
             if !done.renamed.is_empty() {
                 notes.push(Note::loss(LossCode::ChangedFieldName, renamed_text(&layer.name, &shown, &done.renamed)));
@@ -920,6 +1191,68 @@ mod tests {
         crate::cmd::share::notify_written_query(&mut s, crate::cmd::share::query_export_note("public.pts", "Points", &filtered));
         assert_eq!(s.notices_since(mark).len(), 1);
         assert!(s.notices_since(mark).iter().all(|n| n.loss().is_none()));
+    }
+
+    /// Attribute-only (`GeometryType::None`) layers receive a dedicated refusal ahead of the EPSG
+    /// check, while an untyped layer that actually carries geometries passes `require_geometry`.
+    #[test]
+    fn attribute_only_layer_is_refused_with_dedicated_message_ahead_of_epsg() {
+        let mut s = crate::Session::new(crate::Project::default());
+        s.postgis = Some("host=127.0.0.1 dbname=gis".into());
+        let mut ds = rustgis_data::Dataset::new("Notes", rustgis_data::GeometryType::None, Vec::new());
+        ds.held_in = rustgis_data::raster::Crs::Engineering;
+        s.map_mut().add_dataset(ds);
+        let e = s.run("pg.exportLayer", &json!({"layer": "Notes", "table": "notes_out"})).unwrap_err();
+        assert!(e.contains("has no geometry") && !e.contains("EPSG"), "{e}");
+
+        let mut with_shape = rustgis_data::Dataset::new("Untyped", rustgis_data::GeometryType::None, Vec::new());
+        with_shape.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(1.0, 2.0))), Vec::new());
+        assert!(super::require_geometry("Untyped", &with_shape).is_ok());
+    }
+
+    /// Server-side database identity catches distinct DNS aliases / LAN-IP vs localhost pointing
+    /// to the same cluster and database, distinguishes separate clusters even with ambiguous DSNs,
+    /// and catches another open layer reading the target table.
+    #[test]
+    fn server_identity_and_live_readers_guard_replace_targets() {
+        let mut aliased = reading("postgres:host=db-alias.internal dbname=gis", "parcels", true);
+        aliased.postgis_server_id = Some("7001:gis".into());
+        // Offline DSNs differ, but matching server identities still refuse replacing the source.
+        assert!(super::reads_table_with_server(
+            &aliased,
+            "postgres:host=db-primary.internal dbname=gis",
+            Some("7001:gis"),
+            "public",
+            "parcels"
+        ));
+        // Distinct server identities do not falsely match even when DSNs look ambiguous.
+        assert!(!super::reads_table_with_server(&aliased, "postgres:host=10.0.0.12 dbname=gis", Some("7002:gis"), "public", "parcels"));
+
+        // A concurrently opened layer in `live_layers` reading the target table also stops replace.
+        let other = rustgis_map::Layer::new(9, rustgis_data::Dataset::new("Exported", rustgis_data::GeometryType::Point, Vec::new()));
+        let live = vec![crate::LivePostgisLayer {
+            instance_id: aliased.instance_id(),
+            name: "LiveParcels".into(),
+            origin: rustgis_map::source::PostgisOrigin {
+                database: "postgres:host=db-alias.internal dbname=gis".into(),
+                table: "parcels".into(),
+                family: None,
+                crs: None,
+            },
+            server_id: Some("7001:gis".into()),
+            live_source: None,
+            reservation_id: None,
+        }];
+        let err = super::check_replace_readers(
+            &other,
+            &live,
+            "postgres:host=db-primary.internal dbname=gis",
+            Some("7001:gis"),
+            "public",
+            "parcels",
+        )
+        .unwrap_err();
+        assert!(err.contains("LiveParcels") && err.contains("public.parcels"), "{err}");
     }
 
     #[test]

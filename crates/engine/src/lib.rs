@@ -1044,6 +1044,71 @@ struct Restored {
     layers: Vec<rustgis_map::LayerMark>,
 }
 
+/// A live PostGIS layer currently open in the session (loaded for editing or streamed), tracked
+/// in an `Arc<Mutex<...>>` so a background `pg.exportLayer` with `replace: true` can re-check
+/// right before `DROP TABLE` whether a layer was loaded from the target table while it ran.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub(crate) struct LivePostgisLayer {
+    pub(crate) instance_id: u64,
+    pub(crate) name: String,
+    pub(crate) origin: rustgis_map::source::PostgisOrigin,
+    pub(crate) server_id: Option<String>,
+    /// Live handle for streamed PostGIS layers so reconnect invalidation (`*slot = None`) is
+    /// observed immediately by background `pg.exportLayer` workers.
+    pub(crate) live_source: Option<std::sync::Arc<dyn rustgis_data::source::FeatureSource>>,
+    /// Non-`None` for temporary in-flight load reservations (`Session::reserve_live_postgis`).
+    pub(crate) reservation_id: Option<u64>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl LivePostgisLayer {
+    /// Current server identity, reading the live source handle when present so reconnect
+    /// invalidation is visible immediately without waiting for `sync_live_postgis`.
+    pub(crate) fn current_server_id(&self) -> Option<String> {
+        if let Some(src) = &self.live_source { src.postgis_server_id() } else { self.server_id.clone() }
+    }
+}
+
+/// RAII guard removing a temporary `live_postgis` reservation when a PostGIS load finishes or
+/// fails.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct LivePostgisReservation {
+    slot: std::sync::Arc<std::sync::Mutex<Vec<LivePostgisLayer>>>,
+    id: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl LivePostgisReservation {
+    /// Reserves a PostGIS table directly against a shared `live_postgis` slot (e.g. from a
+    /// background `add_database_ahead` worker before probing begins).
+    pub(crate) fn new(
+        slot: std::sync::Arc<std::sync::Mutex<Vec<LivePostgisLayer>>>,
+        name: String,
+        origin: rustgis_map::source::PostgisOrigin,
+        server_id: Option<String>,
+    ) -> Self {
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(LivePostgisLayer {
+            instance_id: u64::MAX,
+            name,
+            origin,
+            server_id,
+            live_source: None,
+            reservation_id: Some(id),
+        });
+        Self { slot, id }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for LivePostgisReservation {
+    fn drop(&mut self) {
+        self.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|e| e.reservation_id != Some(self.id));
+    }
+}
+
 pub struct Session {
     pub(crate) constructions: construction::Cache,
     policy: policy::State,
@@ -1272,6 +1337,14 @@ pub struct Session {
     /// The PostGIS database that layers loaded for editing work with (`pg.connect`): its
     /// connection, never with its password. Kept for the session, not in the project.
     pub postgis: Option<String>,
+    /// Server-side identity (`<system_identifier>:<datname>`) of the active [`Self::postgis`]
+    /// connection, when the server allows reading `pg_control_system()`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) postgis_server_id: Option<String>,
+    /// Live snapshot of PostGIS layers across every map in this session, shared with background
+    /// `pg.exportLayer` workers so `replace: true` re-checks active readers right before `DROP TABLE`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) live_postgis: std::sync::Arc<std::sync::Mutex<Vec<LivePostgisLayer>>>,
     /// Source layers' row versions that `pg.saveEdits` or `gpkg.saveEdits` saved over: a layer back on one
     /// (undone, or restored by a failed command, past a save) would write its edits again.
     /// Outside the project, so undo keeps it.
@@ -1791,6 +1864,49 @@ pub(crate) fn edits_features(id: &str) -> bool {
 }
 
 impl Session {
+    /// Reserves a PostGIS table in `live_postgis` while it is being loaded, so a concurrent
+    /// background `pg.exportLayer` (`replace: true`) cannot drop the table before the new layer
+    /// lands in the map.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn reserve_live_postgis(
+        &self,
+        name: String,
+        origin: rustgis_map::source::PostgisOrigin,
+        server_id: Option<String>,
+    ) -> LivePostgisReservation {
+        LivePostgisReservation::new(self.live_postgis.clone(), name, origin, server_id)
+    }
+
+    /// Refreshes the shared snapshot of open PostGIS layers across every map in this session, for
+    /// background `pg.exportLayer` workers checking concurrent loads before `DROP TABLE`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn sync_live_postgis(&self) {
+        let mut live = Vec::new();
+        for map in &self.project.maps {
+            for layer in &map.layers {
+                let origin =
+                    layer.postgis.as_ref().map(|edit| &edit.origin).or_else(|| layer.source.as_ref().and_then(|src| src.postgis.as_ref()));
+                if let Some(origin) = origin {
+                    let live_source = layer.source.as_ref().and_then(rustgis_map::source::SourceLayer::source_handle);
+                    live.push(LivePostgisLayer {
+                        instance_id: layer.instance_id(),
+                        name: layer.name.clone(),
+                        origin: origin.clone(),
+                        server_id: if let Some(src) = layer.source.as_ref() {
+                            src.postgis_server_id()
+                        } else {
+                            layer.postgis_server_id.clone()
+                        },
+                        live_source,
+                        reservation_id: None,
+                    });
+                }
+            }
+        }
+        let mut guard = self.live_postgis.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        live.extend(guard.iter().filter(|e| e.reservation_id.is_some()).cloned());
+        *guard = live;
+    }
     /// Attributes replayed selection effects to their initiating script/model. Ordinary
     /// synchronous actions take a fresh admission, so later user intent wins over queued work.
     pub(crate) fn selection_epoch(&self) -> u64 {
@@ -1973,6 +2089,10 @@ impl Session {
             #[cfg(not(target_arch = "wasm32"))]
             leaves_left_behind: false,
             postgis: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            postgis_server_id: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            live_postgis: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             saved_over: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -2599,6 +2719,7 @@ impl Session {
                     render::rustgis_tiles::cache::forget(gone);
                 }
                 render::rustgis_tiles::mbtiles::close_unused(files.into_iter());
+                self.sync_live_postgis();
             }
             // Pixels the command read in place (a project, an import) say what they lost.
             if res.is_ok() {

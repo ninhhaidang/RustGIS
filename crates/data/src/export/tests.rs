@@ -296,6 +296,8 @@ fn a_streamed_export_writes_what_a_whole_export_writes() {
                     not_utf8_in: src.text_encoding(),
                     utc_dates,
                     fine_dates: if ext == "gpkg" { crate::io::fine_dates(whole.features.rows(), &whole.fields) } else { Vec::new() },
+                    text_in_dates: if ext == "gpkg" { crate::io::text_in_dates(whole.features.rows(), &whole.fields) } else { Vec::new() },
+                    unheld_yes_no: if ext == "gpkg" { crate::io::unheld_yes_no(&whole) } else { Vec::new() },
                     written_values: if ext == "fgb" { crate::io::written_values(whole.features.rows(), &whole.fields) } else { Vec::new() },
                     date_messages: Vec::new(),
                     ..Default::default()
@@ -972,5 +974,40 @@ fn streamed_xml_matches_whole_writer_and_counts_losses() {
         let notes = crate::io::export_losses_notes(&ds, ext, name, &path.to_string_lossy()).unwrap();
         assert_eq!(exported.format_notes, notes, "{ext}");
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `write_dataset_filtered` streams an in-memory dataset without cloning it, matching the rows
+/// and `@row_number` semantics of `filter_dataset` + `write_path_placed` while preserving
+/// GeoPackage `text_in_dates` and `unheld_yes_no` counts.
+#[test]
+fn write_dataset_filtered_matches_whole_filter_and_gpkg_losses() {
+    let dir = folder("dataset-filtered");
+    let mut ds = Dataset::new(
+        "Pts",
+        GeometryType::Point,
+        vec![Field::new("n", FieldType::Integer), Field::new("when", FieldType::Date), Field::new("flag", FieldType::Boolean)],
+    );
+    for i in 0..5i64 {
+        let when = if i == 2 { Value::Text("not-a-date".into()) } else { Value::Text("2025-01-01".into()) };
+        let flag = if i == 4 { Value::Text("maybe".into()) } else { Value::Bool(true) };
+        ds.push(Some(Geometry::Point(Coord::new(i as f64, 10.0))), vec![Value::Int(i), when, flag]);
+    }
+    let query = Some("@row_number >= 2");
+    let csv_stream = dir.join("stream.csv");
+    let csv_whole = dir.join("whole.csv");
+    let (exported, _) = write_dataset_filtered(&ds, &csv_stream, Crs::LonLat, &GpkgTable::default(), query).unwrap();
+    let mut whole = std::borrow::Cow::Borrowed(&ds);
+    let report = filter_dataset(&mut whole, query).unwrap();
+    crate::io::write_path_placed(&whole, &csv_whole, Crs::LonLat, &GpkgTable::default()).unwrap();
+    assert_eq!(exported.query, report);
+    assert_eq!(exported.written, 4);
+    assert_eq!(std::fs::read_to_string(&csv_stream).unwrap(), std::fs::read_to_string(&csv_whole).unwrap());
+
+    let gpkg_path = dir.join("stream.gpkg");
+    let (gpkg_exp, _) = write_dataset_filtered(&ds, &gpkg_path, Crs::LonLat, &GpkgTable::default(), query).unwrap();
+    assert_eq!(gpkg_exp.written, 4);
+    assert_eq!(gpkg_exp.text_in_dates, vec![0, 1, 0]);
+    assert_eq!(gpkg_exp.unheld_yes_no, vec![0, 0, 1]);
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -2019,6 +2019,17 @@ impl SourceLayer {
         self.handle.as_ref().filter(|h| !self.schema_refused && h.streams_chunks()).cloned()
     }
 
+    /// Cached server identity of a live PostGIS source, non-blocking (safe on the UI thread).
+    pub fn postgis_server_id(&self) -> Option<String> {
+        self.handle.as_deref().and_then(FeatureSource::postgis_server_id)
+    }
+
+    /// Cloned live source handle, when open, so background guards can observe reconnect
+    /// invalidation directly without waiting for a session-side refresh.
+    pub fn source_handle(&self) -> Option<Arc<dyn FeatureSource>> {
+        self.handle.clone()
+    }
+
     /// Reuses a complete source's thinning decision for a projection and LOD level. Both
     /// outcomes are retained across render snapshots; failed calculations are retried. The
     /// bounded cache follows the open handle, and explicit source resets discard it.

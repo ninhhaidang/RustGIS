@@ -661,6 +661,12 @@ pub trait FeatureSource: Send + Sync {
     fn numbers_rows(&self) -> bool {
         false
     }
+    /// Cached PostGIS server-side cluster + database identity (`<system_identifier>:<datname>`),
+    /// non-blocking (never opens a connection or runs a query); `None` for non-PostGIS sources or
+    /// when unavailable.
+    fn postgis_server_id(&self) -> Option<String> {
+        None
+    }
     /// Whether the map draws the source by complete traversal ([`FeatureSource::visit_chunks`])
     /// on every render rather than from a sampled view window. Implies
     /// [`FeatureSource::visits_chunks`].
