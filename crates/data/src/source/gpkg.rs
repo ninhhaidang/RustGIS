@@ -17,6 +17,9 @@ use std::sync::{Arc, Mutex};
 mod add;
 mod coverage;
 pub mod edit;
+mod parallel;
+
+use parallel::Scope;
 
 pub use crate::io::{GpkgMode, GpkgTable, GpkgWritten};
 
@@ -1196,6 +1199,18 @@ impl FeatureSource for GpkgSource {
         ))
     }
 
+    /// On several threads where it can ([`GpkgSource::visit_whole_in_parts`]).
+    fn visit_whole_rows_in_parts(
+        &self,
+        check_workspace: &dyn Fn(usize) -> Result<()>,
+        workspace_left: &dyn Fn() -> usize,
+        visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
+        parts: &mut dyn FnMut(crate::columns::BuiltRows, usize) -> Result<()>,
+    ) -> Option<Result<Batch>> {
+        let split = parallel::Split::auto(self.info.count);
+        Some(self.visit_whole_in_parts(check_workspace, workspace_left, visit, parts, split))
+    }
+
     /// Only where the read names its order ([`GpkgSource::order_by`]): without an ORDER BY, SQLite
     /// may read fewer columns down an index that covers them, in that index's order, and the
     /// first and last rows a tool takes would change.
@@ -1237,13 +1252,35 @@ impl GpkgSource {
         workspace_left: Option<&dyn Fn() -> usize>,
         only: Option<&[Field]>,
     ) -> Result<Batch> {
+        let (mut out, part_kept) = self.visit_rows_in(extent, &mut sink, workspace_left, only, Scope::WHOLE)?;
+        out.notes.extend(super::split::lost_note(&sink, part_kept));
+        Ok(out)
+    }
+
+    /// [`GpkgSource::visit_rows`] of the rows `scope` names, with the features that kept only some
+    /// of their parts counted rather than said.
+    fn visit_rows_in(
+        &self,
+        extent: Option<Extent>,
+        sink: &mut super::chunk_memory::ReadRows<'_>,
+        workspace_left: Option<&dyn Fn() -> usize>,
+        only: Option<&[Field]>,
+        scope: Scope<'_>,
+    ) -> Result<(Batch, usize)> {
         let keep_geometry = only.is_none();
         let fields = only.unwrap_or(&self.info.fields);
-        let conn = self.traversal_connection()?;
+        let owned;
+        let conn = match scope.conn {
+            Some(conn) => conn,
+            None => {
+                owned = self.traversal_connection()?;
+                &owned
+            }
+        };
         let workspace = sink.workspace_check();
         // Keep the logical page count, including committed WAL pages, and the feature scan
-        // on one snapshot even while another connection writes.
-        let _snapshot = workspace.map(|_| conn.unchecked_transaction().map_err(err)).transpose()?;
+        // on one snapshot even while another connection writes. A connection given is in one.
+        let _snapshot = workspace.filter(|_| conn.is_autocommit()).map(|_| conn.unchecked_transaction().map_err(err)).transpose()?;
         let mut page_bytes = 0;
         let cache_bytes = if let Some(check) = workspace {
             let pragma = |name| {
@@ -1259,7 +1296,7 @@ impl GpkgSource {
                 page_bytes.min(cap).saturating_mul(2).saturating_add(overhead)
             };
             let page_kib = (page_size >> 10).max(1);
-            let mut cache_kib = PAGE_CACHE_KIB;
+            let mut cache_kib = scope.cache_kib.max(page_kib);
             // A caller with a small budget can scan a layer in a large file with a smaller
             // page cache. Leave at least half the allowance for row decoding and columns
             // when that is possible with at least one cached page.
@@ -1268,7 +1305,7 @@ impl GpkgSource {
             }
             let bytes = cache_bytes(cache_kib);
             check(bytes)?;
-            if cache_kib < PAGE_CACHE_KIB {
+            if cache_kib < PAGE_CACHE_KIB || scope.conn.is_some() {
                 conn.pragma_update(None, "cache_size", -(cache_kib as i64)).map_err(err)?;
             }
             bytes
@@ -1282,7 +1319,7 @@ impl GpkgSource {
         let width = fields.len();
         let mut out = Batch { complete: true, ..Batch::default() };
         let counts = sink.reserve_counts(width, [&mut out.unread_dates, &mut out.rounded_dates, &mut out.not_utf8], cache_bytes)?;
-        let guarded = workspace.is_some() && can_guard_row_lengths(&conn, &self.table, &self.geom)?;
+        let guarded = workspace.is_some() && can_guard_row_lengths(conn, &self.table, &self.geom)?;
         if let Some(check) = workspace {
             let names = fields
                 .iter()
@@ -1300,15 +1337,17 @@ impl GpkgSource {
             check(cache_bytes.saturating_add(counts).saturating_add(sql_bytes).saturating_add(guard_bytes))?;
         }
         let mut sql = format!("SELECT {} FROM {}", self.select_list_of(fields), quote(&self.table));
+        let (keys, bounds) = scope.keys.filter(self.split_key().as_deref())?;
+        sql.push_str(&keys);
         let mut row_bound = 0;
         let budget = if guarded {
             // A stored record fits in the database's logical pages. Account for SQLite's
             // per-field buffers, and for UTF-16 text and its UTF-8 conversion overlapping.
-            let copies = sqlite_cell_copies(&conn)?;
+            let copies = sqlite_cell_copies(conn)?;
             row_bound = page_bytes.saturating_mul(copies).saturating_add(width.saturating_add(2).saturating_mul(64));
-            sql.push_str(" WHERE ");
+            sql.push_str(if keys.is_empty() { " WHERE " } else { " AND " });
             sql.push_str(&self.row_length_check(fields, copies));
-            Some(SqliteRowBudget::install(&conn)?)
+            Some(SqliteRowBudget::install(conn)?)
         } else {
             None
         };
@@ -1324,12 +1363,14 @@ impl GpkgSource {
         // Bound that small workspace separately from actual column payloads.
         let lengths = if guarded { 128usize.saturating_mul(width.saturating_add(2)) } else { 0 };
         let fixed = cache_bytes.saturating_add(counts).saturating_add(prepared_bytes).saturating_add(lengths);
-        let mut rows = st.query([]).map_err(err)?;
+        let mut rows = st.query(rusqlite::params_from_iter(bounds)).map_err(err)?;
         // A whole read of a table the guard can't measure (a view, a generated geometry, a REAL
         // column) can't see a value's size before SQLite holds it, so SQLite is told the largest
         // value it may hold. It refuses a longer one (SQLITE_TOOBIG) before allocating it.
         let capped = (workspace.is_some() && !guarded).then(SqliteRowBudget::default);
-        crate::progress::begin(self.progress_total());
+        if !scope.begun {
+            crate::progress::begin(self.progress_total());
+        }
         let preflight = |bytes: usize| {
             if let Some(check) = workspace {
                 check(fixed.saturating_add(bytes))?;
@@ -1341,9 +1382,10 @@ impl GpkgSource {
         // `check` accepts, up to `upper` (`usize::MAX` for all of it).
         let room_for_row = |state: &SqliteRowBudget, upper: usize| -> Result<usize> {
             if let Some(left) = workspace_left {
-                let available = left();
+                let mut available = left();
                 if available < fixed {
                     preflight(0)?;
+                    available = left();
                 }
                 Ok(available.saturating_sub(fixed))
             } else {
@@ -1353,7 +1395,7 @@ impl GpkgSource {
         };
         // The statement's memory as SQLite last measured it, for an unguarded read whose
         // measure holds from row to row ([`statement_memory_holds`]).
-        let holds = workspace.is_some() && !guarded && statement_memory_holds(&conn, &self.table)?;
+        let holds = workspace.is_some() && !guarded && statement_memory_holds(conn, &self.table)?;
         let mut asked_statement: Option<usize> = None;
         let mut part_kept = 0usize;
         loop {
@@ -1426,15 +1468,14 @@ impl GpkgSource {
                         Ok(ValueRef::Blob(blob)) if part => split_blob(blob).map(|(_, body)| body),
                         _ => None,
                     };
-                    part_kept += usize::from(super::split::push(&mut sink, f, part, body, decoder)?);
+                    part_kept += usize::from(super::split::push(sink, f, part, body, decoder)?);
                 }
                 Row::Skip => {}
                 Row::Bad => out.skipped += 1,
             }
         }
         sink.finish()?;
-        out.notes.extend(super::split::lost_note(&sink, part_kept));
-        Ok(out)
+        Ok((out, part_kept))
     }
 }
 

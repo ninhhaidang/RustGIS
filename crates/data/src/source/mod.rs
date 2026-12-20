@@ -767,6 +767,19 @@ pub trait FeatureSource: Send + Sync {
     ) -> Option<Result<Batch>> {
         self.visit_whole_rows(check_workspace, visit)
     }
+    /// Like `visit_whole_rows_with_workspace`, for a source that may also build rows into columns
+    /// on threads of its own and hand them to `parts` whole, in order among the rows it gives
+    /// `visit`, each with the bytes its reader holds beside them.
+    #[doc(hidden)]
+    fn visit_whole_rows_in_parts(
+        &self,
+        check_workspace: &dyn Fn(usize) -> Result<()>,
+        workspace_left: &dyn Fn() -> usize,
+        visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
+        _parts: &mut dyn FnMut(crate::columns::BuiltRows, usize) -> Result<()>,
+    ) -> Option<Result<Batch>> {
+        self.visit_whole_rows_with_workspace(check_workspace, workspace_left, visit)
+    }
     /// Whether [`FeatureSource::visit_every_kind`] gives every type, asked before a read so that a
     /// source that can't is read only once. A source that can't keeps the first type and says so.
     #[doc(hidden)]
@@ -1964,26 +1977,37 @@ fn whole_read_refusal(info: &SourceInfo, budget: u64, cap: Option<u64>) -> Strin
 /// gives them.
 fn read_whole_rows(
     src: &dyn FeatureSource,
-    mut builder: crate::columns::ReadBuilder,
+    builder: crate::columns::ReadBuilder,
     budget: usize,
     too_large: impl Fn() -> DataError,
     split: Option<&split::SplitProgress>,
 ) -> Option<Result<(Batch, crate::Features)>> {
     let held = std::cell::Cell::new(builder.held_bytes());
+    let builder = std::cell::RefCell::new(builder);
     let check_workspace = |scratch: usize| {
         if held.get().saturating_add(scratch) > budget { Err(too_large()) } else { Ok(()) }
     };
     let workspace_left = || budget.saturating_sub(held.get());
+    // A source hands over rows and parts one at a time, never from inside another.
+    let taken = || DataError::Format(format!("{}: rows handed to the reader while it was taking others", src.info().name));
     let mut push = |row: Feature, decoder: usize| {
+        let mut builder = builder.try_borrow_mut().map_err(|_| taken())?;
         builder.push(row.id, row.geometry, row.attrs, budget.saturating_sub(decoder), &too_large)?;
         held.set(builder.held_bytes());
         Ok(())
     };
+    let mut parts = |rows: crate::columns::BuiltRows, beside: usize| {
+        let mut builder = builder.try_borrow_mut().map_err(|_| taken())?;
+        let result = builder.append(rows.0, budget.saturating_sub(beside), &too_large);
+        held.set(builder.held_bytes());
+        result
+    };
     let result = match split {
         Some(_) if !src.splits_kinds() => None,
         Some(split) => src.visit_every_kind(&check_workspace, &workspace_left, split, &mut push),
-        None => src.visit_whole_rows_with_workspace(&check_workspace, &workspace_left, &mut push),
+        None => src.visit_whole_rows_in_parts(&check_workspace, &workspace_left, &mut push, &mut parts),
     }?;
+    let builder = builder.into_inner();
     Some(result.and_then(|batch| {
         use crate::memory::allocation_block as block;
 
