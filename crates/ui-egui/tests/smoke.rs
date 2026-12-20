@@ -1233,14 +1233,16 @@ fn georeference_points_are_picked_on_the_image_and_the_map() {
     click(&mut h, 0.5, 1.75);
     click(&mut h, 10.0, 50.0);
     assert_eq!(h.state_mut().workflow.georef.pop().unwrap().1, ["1", "0.5", "10.0000000", "50.0000000"].map(String::from));
-    // Given other pixels between the two clicks (a reload), the image point is dropped.
     click(&mut h, 0.5, 1.75);
     assert_eq!(pending(&h), 1);
-    // The same grid in a new allocation (a revision set on the data) keeps it.
+    // A reload between the two clicks drops the image point, also onto the same grid (#5164).
     let copy = (*raster(&mut h).data.clone().unwrap()).clone();
     raster(&mut h).data = Some(std::sync::Arc::new(copy));
     h.step();
     h.step();
+    assert_eq!(pending(&h), 0);
+    // And onto another grid.
+    click(&mut h, 0.5, 1.75);
     assert_eq!(pending(&h), 1);
     raster(&mut h).data = Some(held);
     h.step();

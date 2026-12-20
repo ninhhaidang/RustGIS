@@ -28,6 +28,9 @@ type Grid = (rustgis_engine::data::raster::SampleGrid, (f64, f64), (f64, f64), r
 /// The map, layer instance and pixel grid an image point was clicked on.
 type PickedOn = (u64, Option<u64>, Option<Grid>);
 
+/// The pixels a layer held when an image point was clicked on it: each load's are its own.
+type PickedPixels = std::sync::Weak<rustgis_engine::data::raster::Raster>;
+
 /// The Georeference table: whether each point is used, and its column, row, x and y as typed.
 type GeorefRows = Vec<(bool, [String; 4])>;
 
@@ -63,7 +66,7 @@ pub struct Workflow {
     /// The recorded owner last found absent from the project, so its answer is forgotten once per removal.
     georef_gone: Option<(u64, u64)>,
     /// The image point of a Georeference pick that waits for its map click: where it was clicked, column, row.
-    georef_image: Option<(PickedOn, f64, f64)>,
+    georef_image: Option<(PickedOn, PickedPixels, f64, f64)>,
     /// What the latest Check Fit was asked of (layer, transformation, points): its residuals show
     /// beside the points while the table still holds them.
     georef_fit: Option<(String, String, GeorefRows)>,
@@ -765,23 +768,28 @@ fn georef_pick(app: &mut RustGisApp) {
         app.workflow.georef_image = None;
         return;
     };
-    // Another map or a replacement raster may share a name and grid, and a reload may give the layer another grid.
+    // Another map or a replacement raster may share a name and grid, and a reload or another time
+    // step may give the layer another grid, or other pixels on the same one.
     let active = georef_active_raster(app);
     let pixels = active.and_then(|l| l.raster.as_ref()?.data.as_ref());
     let grid = pixels.map(|r| (r.file_grid(), r.file_pixels(), r.file_origin(), r.transform));
     let target = (app.session.map().instance_id(), active.map(rustgis_engine::map::Layer::instance_id), grid);
-    let other_layer =
-        app.workflow.georef_image.as_ref().is_some_and(|((map, layer, on), ..)| (*map, *layer, on) != (target.0, target.1, &target.2));
+    let loaded = pixels.map(std::sync::Arc::downgrade).unwrap_or_default();
+    let other_layer = app
+        .workflow
+        .georef_image
+        .as_ref()
+        .is_some_and(|((map, layer, on), held, ..)| (*map, *layer, on) != (target.0, target.1, &target.2) || !held.ptr_eq(&loaded));
     if other_layer {
         app.workflow.error = Some(georef_changed_error());
     }
     if !other_layer && app.workflow.georef_image.is_none() {
         let found = image_position(app, first);
         app.workflow.error = found.as_ref().err().cloned();
-        app.workflow.georef_image = found.ok().map(|(col, row)| (target, col, row));
+        app.workflow.georef_image = found.ok().map(|(col, row)| (target, loaded, col, row));
     }
     let done = match (&app.workflow.georef_image, points.get(1)) {
-        (Some((_, col, row)), Some(m)) if !other_layer => {
+        (Some((.., col, row)), Some(m)) if !other_layer => {
             // A thousandth of a pixel is finer than a click resolves, and keeps the cell short.
             let thousandth = |v: f64| ((v * 1e3).round() / 1e3).to_string();
             let cells = [thousandth(*col), thousandth(*row), format!("{:.7}", m.x), format!("{:.7}", m.y)];
@@ -4591,6 +4599,54 @@ mod tests {
         georef_claim(&mut ended);
         georef_pick(&mut ended);
         assert!(ended.workflow.error.is_none() && ended.workflow.georef_image.is_none());
+    }
+
+    /// #5164: a pending image click belongs to the pixels that were loaded, not only to their grid:
+    /// reloading other pixels on the same grid drops it, while no reload and a style change keep it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn reloading_same_grid_pixels_drops_a_pending_image_click() {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+
+        let make = |pixels: [f32; 4]| {
+            let transform = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
+            Raster::new("scan", 2, 2, vec![pixels.to_vec()], transform, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap()
+        };
+        let start = |pixels: [f32; 4]| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("scan.tif");
+            std::fs::write(&path, geotiff::write(&make(pixels), 0).unwrap()).unwrap();
+            let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+            let id =
+                app.session.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap()["layer"].as_u64().unwrap() as u32;
+            app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+            app.workflow.pick = Some(Pick { purpose: GCP_PURPOSE, needed: 2, points: vec![rustgis_engine::geom::Coord::new(0.25, 0.75)] });
+            georef_pick(&mut app);
+            assert!(app.workflow.georef_image.is_some());
+            (app, dir, path, id)
+        };
+        let finish = |app: &mut RustGisApp| {
+            app.workflow.pick.as_mut().unwrap().points.push(rustgis_engine::geom::Coord::new(12.5, 34.25));
+            georef_pick(app);
+        };
+        let expected = (true, ["0.5".into(), "0.5".into(), "12.5000000".into(), "34.2500000".into()]);
+
+        let (mut reloaded, _dir, path, id) = start([1.0, 2.0, 3.0, 4.0]);
+        std::fs::write(&path, geotiff::write(&make([4.0, 3.0, 2.0, 1.0]), 0).unwrap()).unwrap();
+        reloaded.session.run("layer.reloadData", &json!({"layer": id})).unwrap();
+        finish(&mut reloaded);
+        assert_eq!(reloaded.workflow.georef.len(), 0);
+        assert!(reloaded.workflow.georef_image.is_none());
+        assert_eq!(reloaded.workflow.error.as_deref(), Some("The layer or map changed, so the image point was dropped; pick it again"));
+
+        let (mut unchanged, _dir, _path, _id) = start([1.0, 2.0, 3.0, 4.0]);
+        finish(&mut unchanged);
+        assert_eq!(unchanged.workflow.georef, std::slice::from_ref(&expected));
+
+        let (mut restyled, _dir, _path, id) = start([1.0, 2.0, 3.0, 4.0]);
+        restyled.session.run("raster.enhance", &json!({"layer": id, "brightness": 20})).unwrap();
+        finish(&mut restyled);
+        assert_eq!(restyled.workflow.georef, [expected]);
     }
 
     /// #5147: a layer that can't be selected leaves no question up for Discard Points to repeat.
