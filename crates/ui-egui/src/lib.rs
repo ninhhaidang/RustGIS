@@ -4066,6 +4066,7 @@ impl RustGisApp {
             None => return,
         };
         let mut held = 0usize;
+        let mut georef_held = 0usize;
         for picked in arrived {
             let PickedPaths { purpose, paths, kept } = picked;
             // Save/folder/plain-open pickers run their own continuation, keyed by request id.
@@ -4079,6 +4080,7 @@ impl RustGisApp {
             // A project replaced elsewhere may still have the old canvas's confirmation up; clear
             // it before it holds a path meant for the project now open.
             modeldesigner::forget_old_project(self);
+            analysispane::forget_gone_georef_question(self);
             if paths.is_empty() {
                 self.picked_paths_cancelled(&purpose);
                 continue;
@@ -4086,9 +4088,16 @@ impl RustGisApp {
             // A model's discard question keeps unrelated paths with it, as the save prompt does;
             // another picked model waits for its own confirmation instead.
             let model_import = purpose == "item" && self.ui.pending_open == Some("model.import");
-            if saveprompt::waiting(self) || (self.mb.asking() && !model_import) {
+            let save_asking = saveprompt::waiting(self);
+            let model_asking = self.mb.asking() && !model_import;
+            let georef_asking = self.workflow.georef_asking();
+            if save_asking || model_asking || georef_asking {
                 self.picked_paths_cancelled(&purpose);
-                held += 1;
+                if georef_asking && !save_asking && !model_asking {
+                    georef_held += paths.len();
+                } else {
+                    held += 1;
+                }
                 continue;
             }
             if let Err(e) = self.paths_picked(&purpose, &paths, ctx) {
@@ -4101,6 +4110,15 @@ impl RustGisApp {
             let text = crate::i18n::fmt(
                 "{n} other files weren't opened: open them again once you've answered about the unsaved changes.",
                 &[("n", &held.to_string())],
+            );
+            self.session.notify(text, false);
+        }
+        if georef_held == 1 {
+            self.session.notify(tl!("Another file wasn't opened: open it again once you've answered about the control points."), false);
+        } else if georef_held > 1 {
+            let text = crate::i18n::fmt(
+                "{n} other files weren't opened: open them again once you've answered about the control points.",
+                &[("n", &georef_held.to_string())],
             );
             self.session.notify(text, false);
         }
@@ -16604,6 +16622,16 @@ mod desktop_path_picker_tests {
         (app, inbox, asked)
     }
 
+    fn add_test_rasters(app: &mut RustGisApp) -> (u32, u32) {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
+        let mut add = |name: &str| {
+            let raster = Raster::new(name, 2, 2, vec![vec![0.0; 4]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+            app.session.map_mut().add_raster(name, rustgis_engine::map::RasterLayer::from_path(raster, "x.tif"))
+        };
+        (add("scan A"), add("scan B"))
+    }
+
     #[test]
     fn the_desktop_shell_installs_an_async_path_picker_and_keeps_opening_by_path() {
         let mut app = RustGisApp::with_sample();
@@ -16807,6 +16835,62 @@ mod desktop_path_picker_tests {
         app.take_picked_paths(&egui::Context::default());
         assert_eq!(app.session.project.name, before, "the project path waits for the model question");
         assert!(app.session.notices.iter().any(|notice| notice.text.contains("Another file wasn't opened")), "{:?}", app.session.notices);
+    }
+
+    #[test]
+    fn a_project_path_waits_while_georeference_asks() {
+        let (mut app, inbox, _asked) = app_with_path_picker();
+        let (a, b) = add_test_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        analysispane::type_georef_point_for_test(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": b})).unwrap();
+        assert!(app.workflow.georef_asking());
+        let path = std::path::PathBuf::from("/missing-georef-project.rgis");
+        inbox.lock().unwrap().push(PickedPaths::new("project", vec![path.clone()]));
+        app.take_picked_paths(&egui::Context::default());
+        assert_eq!(app.session.project.name, "World Atlas", "the project path waits for the Georeference question");
+        assert!(app.workflow.georef_asking(), "the question stays up");
+        assert!(
+            app.session.notices.iter().any(|notice| notice.text.contains("answered about the control points")),
+            "{:?}",
+            app.session.notices
+        );
+        assert!(!app.session.notices.iter().any(|notice| notice.error && notice.text.contains("missing-georef-project")));
+
+        // One answer of the picker may hold several files: each is counted.
+        let pictures = vec!["a.png".into(), "b.png".into(), "c.png".into()];
+        inbox.lock().unwrap().push(PickedPaths::new("assistantPicture", pictures));
+        app.take_picked_paths(&egui::Context::default());
+        assert!(
+            app.session
+                .notices
+                .iter()
+                .any(|n| { n.text == "3 other files weren't opened: open them again once you've answered about the control points." }),
+            "{:?}",
+            app.session.notices
+        );
+
+        // Returning to the owner is the same as cancelling the question; the same path is then taken.
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        assert!(!app.workflow.georef_asking());
+        app.run_ui("ui.georeference", &json!({"layer": b})).unwrap();
+        assert!(app.workflow.georef_asking(), "the typed point was kept");
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        inbox.lock().unwrap().push(PickedPaths::new("project", vec![path.clone()]));
+        app.take_picked_paths(&egui::Context::default());
+        assert!(app.session.notices.iter().any(|notice| notice.error && notice.text.contains("missing-georef-project")));
+
+        // A question for a raster removed meanwhile does not hold a path.
+        app.run_ui("ui.georeference", &json!({"layer": b})).unwrap();
+        app.session.map_mut().remove_layers(&[b]);
+        let gone_path = std::path::PathBuf::from("/missing-gone-georef-project.rgis");
+        inbox.lock().unwrap().push(PickedPaths::new("project", vec![gone_path]));
+        app.take_picked_paths(&egui::Context::default());
+        assert!(!app.workflow.georef_asking());
+        assert!(app.session.notices.iter().any(|notice| notice.error && notice.text.contains("missing-gone-georef-project")));
+        let (_, c) = add_test_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": c})).unwrap();
+        assert!(app.workflow.georef_asking(), "the typed point was kept when the stale question was dropped");
     }
 
     #[test]

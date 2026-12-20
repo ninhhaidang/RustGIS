@@ -60,6 +60,8 @@ pub struct Workflow {
     /// Whose points the table holds, as (map, layer) instance ids: `workflow.layer` is every section's, so it
     /// can't say.
     georef_owner: Option<(u64, u64)>,
+    /// The recorded owner last found absent from the project, so its answer is forgotten once per removal.
+    georef_gone: Option<(u64, u64)>,
     /// The image point of a Georeference pick that waits for its map click: where it was clicked, column, row.
     georef_image: Option<(PickedOn, f64, f64)>,
     /// What the latest Check Fit was asked of (layer, transformation, points): its residuals show
@@ -155,6 +157,13 @@ impl Workflow {
     /// The project the Script pane's script is for.
     pub(crate) fn script_project(&self) -> Option<u64> {
         self.script_project
+    }
+}
+
+/// Drops a Georeference question whose requested raster is no longer in the active map.
+pub(crate) fn forget_gone_georef_question(app: &mut RustGisApp) {
+    if app.workflow.georef_replace.is_some_and(|key| raster_of(app.session.map(), key).is_none()) {
+        app.workflow.georef_replace = None;
     }
 }
 
@@ -575,6 +584,12 @@ fn has_typed_points(w: &Workflow) -> bool {
     w.georef.iter().any(|(_, cells)| cells.iter().any(|c| !c.trim().is_empty()))
 }
 
+#[cfg(test)]
+pub(crate) fn type_georef_point_for_test(app: &mut RustGisApp) {
+    app.workflow.georef.push((true, ["1".into(), "2".into(), "3".into(), "4".into()]));
+    georef_claim(app);
+}
+
 /// The raster layer a (map, layer) instance pair names, if it is still in the active map.
 fn raster_of(map: &rustgis_engine::map::Map, key: (u64, u64)) -> Option<&rustgis_engine::map::Layer> {
     (map.instance_id() == key.0).then(|| map.layers.iter().find(|l| l.instance_id() == key.1 && l.is_raster())).flatten()
@@ -593,6 +608,11 @@ fn forget_georef_answer(w: &mut Workflow) {
     {
         w.georef_request = w.georef_request.wrapping_add(1);
     }
+}
+
+/// What a Pick on Map says when its image point can't be kept.
+fn georef_changed_error() -> String {
+    tl!("The layer or map changed, so the image point was dropped; pick it again").to_string()
 }
 
 /// The section's layer combo picked `picked` while the section showed another layer: typed points are not
@@ -630,6 +650,8 @@ fn georef_layer_picked(app: &mut RustGisApp, picked: &str) {
 /// silently reassigned to another raster: the owner stays recorded as gone and `workflow.layer` is cleared until
 /// the user discards or clears them. No rows, no owner.
 fn georef_claim(app: &mut RustGisApp) {
+    let owner_in_project =
+        app.workflow.georef_owner.is_some_and(|key| app.session.project.maps.iter().any(|map| raster_of(map, key).is_some()));
     let w = &mut app.workflow;
     let map = app.session.map();
     if w.georef.is_empty() {
@@ -641,8 +663,25 @@ fn georef_claim(app: &mut RustGisApp) {
     }
     match w.georef_owner {
         Some(key) => match raster_of(map, key) {
-            Some(l) => w.layer = l.name.clone(),
-            None if has_typed_points(w) => w.layer.clear(),
+            Some(l) => {
+                w.georef_gone = None;
+                w.layer = l.name.clone();
+            }
+            None if has_typed_points(w) => {
+                if owner_in_project {
+                    w.georef_gone = None;
+                } else if w.georef_gone != Some(key) {
+                    // Closing the pane or leaving the section ends a pick but leaves its image point behind.
+                    let image_was_pending =
+                        w.georef_image.is_some() && w.pick.as_ref().is_some_and(|p| p.purpose == GCP_PURPOSE && !p.points.is_empty());
+                    forget_georef_answer(w);
+                    if image_was_pending {
+                        w.error = Some(georef_changed_error());
+                    }
+                    w.georef_gone = Some(key);
+                }
+                w.layer.clear();
+            }
             None => {
                 forget_georef_answer(w);
                 w.georef_owner = map.layer_by_name(&w.layer).filter(|l| l.is_raster()).map(|l| (map.instance_id(), l.instance_id()));
@@ -687,12 +726,9 @@ fn show_georeference(app: &mut RustGisApp, key: (u64, u64)) -> Result<(), String
 
 /// Asks before Georeference… on another layer drops the points in the table.
 pub fn confirm_georeference(app: &mut RustGisApp, ctx: &egui::Context) {
+    forget_gone_georef_question(app);
     let Some(key) = app.workflow.georef_replace else { return };
-    // Gone meanwhile (a command, the assistant, another map): nothing left to ask.
-    let Some(name) = raster_of(app.session.map(), key).map(|l| l.name.clone()) else {
-        app.workflow.georef_replace = None;
-        return;
-    };
+    let Some(name) = raster_of(app.session.map(), key).map(|l| l.name.clone()) else { return };
     let t = Tokens::get(ctx);
     let mut decision = None;
     egui::Modal::new(egui::Id::unique("confirm_georeference")).show(ctx, |ui| {
@@ -739,7 +775,7 @@ fn georef_pick(app: &mut RustGisApp) {
     let other_layer =
         app.workflow.georef_image.as_ref().is_some_and(|((map, layer, on), ..)| (*map, *layer, on) != (target.0, target.1, &target.2));
     if other_layer {
-        app.workflow.error = Some(tl!("The layer or map changed, so the image point was dropped; pick it again").to_string());
+        app.workflow.error = Some(georef_changed_error());
     }
     if !other_layer && app.workflow.georef_image.is_none() {
         let found = image_position(app, first);
@@ -4277,13 +4313,43 @@ mod tests {
         app.workflow.layer = "scan B".into();
         georef_claim(&mut app);
         assert_eq!((app.workflow.layer.as_str(), app.workflow.georef.len()), ("scan A", 1));
+        let rows = app.workflow.georef.clone();
+        app.workflow.result = Some(json!({"rmse": 0.1}));
+        app.workflow.error = Some("old error".into());
+        app.workflow.georef_fit = Some(("scan A".into(), GEOREF_DEFAULT.into(), rows.clone()));
+        #[cfg(not(target_arch = "wasm32"))]
+        let request = app.workflow.georef_request;
+        let home = app.session.map().name.clone();
+        app.run("map.new", json!({"name": "Other"})).unwrap();
+        georef_claim(&mut app);
+        assert_eq!(app.workflow.layer, "");
+        assert_eq!(app.workflow.result, Some(json!({"rmse": 0.1})));
+        assert_eq!(app.workflow.error.as_deref(), Some("old error"));
+        assert_eq!(app.workflow.georef_fit.as_ref().map(|(_, _, rows)| rows.len()), Some(1));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert_eq!(app.workflow.georef_request, request, "a running fit still lands while its map is inactive");
+        app.run("map.activate", json!({"name": home})).unwrap();
+        georef_claim(&mut app);
+        assert_eq!(app.workflow.layer, "scan A");
+        assert_eq!(app.workflow.result, Some(json!({"rmse": 0.1})));
+        assert_eq!(app.workflow.georef_fit.as_ref().map(|(_, _, rows)| rows.len()), Some(1));
         // Removing the owner while scan B remains does not reassign typed points to scan B.
-        app.session.map_mut().remove_layers(&[a]);
+        app.run("layer.remove", json!({"layer": a})).unwrap();
         app.workflow.layer = "scan B".into();
         georef_claim(&mut app);
         assert_eq!(app.workflow.layer, "");
         assert_eq!(app.workflow.georef_owner, Some(key_a));
+        assert!(app.workflow.result.is_none() && app.workflow.error.is_none() && app.workflow.georef_fit.is_none());
         assert!(georef_target(&app).is_err(), "removed owner cannot target another raster");
+        // A fit made from the retained points after the owner went stays on later frames.
+        app.workflow.result = Some(json!({"rmse": 0.2}));
+        app.workflow.error = Some("new error".into());
+        app.workflow.georef_fit = Some(("scan A".into(), GEOREF_DEFAULT.into(), rows.clone()));
+        georef_claim(&mut app);
+        georef_claim(&mut app);
+        assert_eq!(app.workflow.result, Some(json!({"rmse": 0.2})));
+        assert_eq!(app.workflow.error.as_deref(), Some("new error"));
+        assert_eq!(app.workflow.georef_fit.as_ref().map(|(_, _, rows)| rows.len()), Some(1));
         // Opening scan B or picking it in the combo still asks before dropping points.
         app.run_ui("ui.georeference", &json!({"layer": b})).unwrap();
         assert_eq!(app.workflow.georef_replace, Some(key_of(&app, b)));
@@ -4302,6 +4368,17 @@ mod tests {
         app.run_ui("ui.georeference", &json!({"layer": replacement})).unwrap();
         assert_eq!(app.workflow.georef_replace, Some(key_of(&app, replacement)));
         app.workflow.georef_replace = None;
+        // Undo restores the same owner instance. Removing it again is a new transition.
+        app.run("edit.undo", Value::Null).unwrap();
+        georef_claim(&mut app);
+        assert_eq!(app.workflow.layer, "scan A");
+        app.workflow.result = Some(json!({"rmse": 0.3}));
+        app.workflow.error = Some("restored error".into());
+        app.workflow.georef_fit = Some(("scan A".into(), GEOREF_DEFAULT.into(), rows));
+        app.session.map_mut().remove_layers(&[a]);
+        georef_claim(&mut app);
+        assert!(app.workflow.result.is_none() && app.workflow.error.is_none() && app.workflow.georef_fit.is_none());
+        assert_eq!((app.workflow.georef_owner, app.workflow.layer.as_str()), (Some(key_a), ""));
         // Deleting the rows after the owner is removed drops the earlier layer's stale result too.
         app.workflow.result = Some(json!({"rmse": 0.1}));
         app.workflow.georef.clear();
@@ -4439,6 +4516,53 @@ mod tests {
         app.session.map_mut().add_raster("scan A", rustgis_engine::map::RasterLayer::from_path(r, "x.tif"));
         georef_pick(&mut app);
         assert!(app.workflow.georef_image.is_none(), "pending image click bound to instance_id, not name and grid");
+    }
+
+    /// #5156: when the owner is removed after the image half of a map pick, claiming the table clears the
+    /// coordinates but leaves the same explanation that the pick would have given later in the frame.
+    #[test]
+    fn removing_the_georeference_owner_explains_a_dropped_image_pick() {
+        let mut app = RustGisApp::with_sample();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        type_points(&mut app);
+        app.workflow.pick = Some(Pick { purpose: GCP_PURPOSE, needed: 2, points: vec![rustgis_engine::geom::Coord::new(0.25, 0.75)] });
+        georef_pick(&mut app);
+        assert!(app.workflow.georef_image.is_some());
+
+        app.session.map_mut().remove_layers(&[a]);
+        georef_claim(&mut app);
+        georef_pick(&mut app);
+        let message = "The layer or map changed, so the image point was dropped; pick it again";
+        assert_eq!(app.workflow.error.as_deref(), Some(message));
+        assert!(app.workflow.georef_image.is_none());
+        assert!(app.workflow.pick.as_ref().is_some_and(|pick| pick.points.is_empty()));
+        georef_claim(&mut app);
+        georef_pick(&mut app);
+        assert_eq!(app.workflow.error.as_deref(), Some(message));
+
+        let mut without_pick = RustGisApp::with_sample();
+        let (owner, _) = two_rasters(&mut without_pick);
+        without_pick.run_ui("ui.georeference", &json!({"layer": owner})).unwrap();
+        type_points(&mut without_pick);
+        without_pick.session.map_mut().remove_layers(&[owner]);
+        georef_claim(&mut without_pick);
+        georef_pick(&mut without_pick);
+        assert!(without_pick.workflow.error.is_none(), "removal without a pending image point has no pick error");
+
+        // A pick that had already ended (another section opened) says nothing about its image point.
+        let mut ended = RustGisApp::with_sample();
+        let (owner, _) = two_rasters(&mut ended);
+        ended.run_ui("ui.georeference", &json!({"layer": owner})).unwrap();
+        type_points(&mut ended);
+        ended.workflow.pick = Some(Pick { purpose: GCP_PURPOSE, needed: 2, points: vec![rustgis_engine::geom::Coord::new(0.25, 0.75)] });
+        georef_pick(&mut ended);
+        ended.workflow.pick = None;
+        assert!(ended.workflow.georef_image.is_some());
+        ended.session.map_mut().remove_layers(&[owner]);
+        georef_claim(&mut ended);
+        georef_pick(&mut ended);
+        assert!(ended.workflow.error.is_none() && ended.workflow.georef_image.is_none());
     }
 
     /// #5147: a layer that can't be selected leaves no question up for Discard Points to repeat.
