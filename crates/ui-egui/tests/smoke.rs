@@ -1498,6 +1498,94 @@ fn georeference_pane_sends_the_chosen_transform_and_checks_the_fit() {
     assert_eq!(h.state().workflow.format, "kml");
 }
 
+/// #5159: on a Web Mercator map the points are given in metres: Pick on Map writes them so, with the headings that say
+/// it, and Apply sends `pointsCrs`, so the warp lands where the metres are.
+#[test]
+fn georeference_points_are_given_in_the_maps_system() {
+    use egui::accesskit::Role;
+    use rustgis_engine::geom::Coord;
+    let mut h = harness();
+    let grid = "bmNvbHMgMgpucm93cyAyCnhsbGNvcm5lciAwCnlsbGNvcm5lciAwCmNlbGxzaXplIDEKTk9EQVRBX3ZhbHVlIC05OTk5CjEgMgozIDQK";
+    h.state_mut().run("layer.addDataBytes", json!({"fileName":"grid.asc", "data":grid})).unwrap();
+    search_layer_command(&mut h, "raster.georeference");
+    h.state_mut().workflow.transform = "Affine".into();
+    h.step();
+    h.get_by_label("Pick on Map").click();
+    h.step();
+    h.step();
+    for at in [Coord::new(0.5, 1.75), Coord::new(10.0, 50.0)] {
+        h.state_mut().workflow.pick.as_mut().unwrap().points.push(at);
+        h.step();
+        h.step();
+    }
+    assert_eq!(h.state().workflow.georef.len(), 1, "{:?}", h.state().workflow.error);
+    assert_eq!(h.state().workflow.georef[0].1[2..], ["1113194.908", "6446275.841"].map(String::from));
+    assert!(h.query_by_role_and_label(Role::Label, "X").is_some() && h.query_by_role_and_label(Role::Label, "Lon").is_none());
+    // A place Web Mercator can't hold isn't a row, and the image point waits for another click.
+    for at in [Coord::new(0.5, 1.75), Coord::new(10.0, 89.9)] {
+        h.state_mut().workflow.pick.as_mut().unwrap().points.push(at);
+        h.step();
+        h.step();
+    }
+    assert_eq!(h.state().workflow.georef.len(), 1);
+    assert!(h.state().workflow.error.as_deref().is_some_and(|e| e.contains("EPSG:3857")), "{:?}", h.state().workflow.error);
+    assert_eq!(h.state().workflow.pick.as_ref().unwrap().points.len(), 1, "the image point waits");
+    // A place it can hold takes the waiting image point, and the refusal is no longer shown.
+    h.state_mut().workflow.pick.as_mut().unwrap().points.push(Coord::new(10.01, 49.99));
+    h.step();
+    h.step();
+    assert_eq!(h.state().workflow.georef.len(), 2);
+    assert!(h.state().workflow.error.is_none(), "{:?}", h.state().workflow.error);
+    // Three points in metres: Compare All and Check Fit note the points' system, and Apply puts the raster there, in
+    // the system they were given in.
+    h.get_by_label("Pick on Map").click();
+    h.step();
+    h.state_mut().workflow.georef = rows("0 0 1113194.908 6446275.841\n2 0 1115421.298 6446275.841\n0 2 1113194.908 6442812.914\n");
+    h.step();
+    h.get_by_label("Compare All").click();
+    h.step();
+    h.step();
+    assert!(h.state().workflow.result.as_ref().unwrap()["transforms"].is_array());
+    assert!(h.query_by_role_and_label(Role::Label, "Residuals in map units are in EPSG:3857").is_some());
+    h.get_by_label("Check Fit").click();
+    h.step();
+    h.step();
+    assert!(h.state().workflow.result.as_ref().unwrap()["residuals"].is_array());
+    assert!(h.query_by_role_and_label(Role::Label, "Residuals in map units are in EPSG:3857").is_some());
+    h.get_by_label("Apply Control Points").click();
+    h.step();
+    h.step();
+    assert!(h.state().workflow.error.is_none(), "{:?}", h.state().workflow.error);
+    assert_eq!(h.state().workflow.result.as_ref().unwrap()["crs"], "EPSG:3857");
+}
+
+/// #5159: a number typed in a blank row is read in the system the table was in when it was typed, also when the map's
+/// system changes before the next frame.
+#[test]
+fn georeference_typed_numbers_keep_the_system_they_were_typed_in() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness();
+    let grid = "bmNvbHMgMgpucm93cyAyCnhsbGNvcm5lciAwCnlsbGNvcm5lciAwCmNlbGxzaXplIDEKTk9EQVRBX3ZhbHVlIC05OTk5CjEgMgozIDQK";
+    h.state_mut().run("layer.addDataBytes", json!({"fileName":"grid.asc", "data":grid})).unwrap();
+    search_layer_command(&mut h, "raster.georeference");
+    h.state_mut().workflow.transform = "Affine".into();
+    h.step();
+    h.get_by_label("Add Row").click();
+    h.step();
+    h.step();
+    assert!(h.query_by_role_and_label(Role::Label, "X").is_some(), "Web Mercator: metres");
+    let cell = h.get_all_by_role_and_label(Role::TextInput, "X").next().unwrap();
+    cell.focus();
+    cell.type_text("5");
+    // One frame takes the edit; the map's system changes before the next one.
+    h.step();
+    h.state_mut().session.map_mut().projection = rustgis_engine::map::Projection::Globe;
+    h.step();
+    h.step();
+    assert!(h.query_by_role_and_label(Role::Label, "X").is_some() && h.query_by_role_and_label(Role::Label, "Lon").is_none());
+}
+
 /// Clipping follows a selection until the user explicitly opts out, even after changing it.
 #[test]
 fn polygon_clip_defaults_to_selection_and_honors_opt_out() {

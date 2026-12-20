@@ -387,6 +387,19 @@ fn surfaces() -> Vec<Surface> {
         app.ui.left = Some(LeftPane::Sources);
         app.ui.right = None;
     }));
+    all.push(Surface::new("confirm points system", vec![], |app, _| app.workflow.georef_asking()).then(|app, _| {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
+        let Ok(r) = Raster::new("scan A", 2, 2, vec![vec![0.0; 4]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32") else { return };
+        let a = app.session.map_mut().add_raster("scan A", rustgis_engine::map::RasterLayer::from_path(r, "x.tif"));
+        let _ = app.run_ui("ui.georeference", &json!({"layer": a}));
+        // Points typed in the map's system (Web Mercator), then asked for in degrees.
+        app.workflow.transform = "Affine".into();
+        app.workflow.georef.push((true, ["1".into(), "2".into(), "-412305".into(), "4926696".into()]));
+        crate::analysispane::request_points_crs(app, Crs::LonLat);
+        app.ui.left = Some(LeftPane::Sources);
+        app.ui.right = None;
+    }));
     all.push(Surface::new("assistant offer", vec![("ui.pane.assistant", Value::Null)], |a, _| {
         a.ui.right == Some(RightPane::Assistant) && a.connect.detected.as_ref().is_some_and(|names| !names.is_empty())
     }));
