@@ -1117,32 +1117,67 @@ fn save_web_link_chart_work(s: &Session, p: &Value) -> Result<super::exports::Wo
 /// File created atomically with `create_new(true)` on the worker thread for `share.upload`:
 /// works on every filesystem (including FAT/exFAT/SMB/FUSE mounts without hard-link support),
 /// never overwrites an existing file or symbolic link, removes itself on drop if the worker fails,
-/// is cancelled, or landing fails/refuses (verifying `(dev, ino)` on Unix before unlinking and
-/// skipping removal if identity metadata could not be read), and disarms with zero I/O on the
-/// window thread once the `SharedItem` is recorded.
+/// is cancelled, or landing fails/refuses, and disarms with zero disk I/O on the window thread
+/// once the `SharedItem` is recorded.
+///
+/// Ownership verification on drop:
+/// - On Unix, records both the created file's `(dev, ino)` and its resolved parent directory's
+///   `(dev, ino)`, and verifies ancestor safety (`open_guard::check`), parent `(dev, ino)`,
+///   regular-file type, and file `(dev, ino)` before unlinking (skipping removal if metadata
+///   cannot be read).
+/// - On Windows, opens the staged file with `FILE_SHARE_READ` (allowing readers while blocking
+///   external writes, deletes, and rename-overs) and retains the open handle across worker
+///   completion and landing; on drop, releases the handle and verifies ancestor safety,
+///   regular-file type, and post-sync `(file_size, creation_time, last_write_time)` before
+///   unlinking (skipping removal if post-sync metadata could not be read so a foreign file is
+///   never removed without ownership proof).
 #[cfg(not(target_arch = "wasm32"))]
 struct StagedUpload {
     path: Option<PathBuf>,
     #[cfg(unix)]
     id: Option<(u64, u64)>,
+    #[cfg(unix)]
+    parent_id: Option<(u64, u64)>,
+    #[cfg(windows)]
+    handle: Option<std::fs::File>,
+    #[cfg(windows)]
+    fingerprint: Option<(u64, u64, u64)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl StagedUpload {
     fn create(dest: &Path, store: &str, file: &str) -> Result<(Self, std::fs::File), String> {
         rustgis_data::open_guard::check(dest).map_err(|e| super::exports::io_error(&e, dest.display()))?;
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(dest) {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_SHARE_READ: u32 = 0x1;
+            // Allow concurrent reads while preventing external writes, deletes, or rename-overs.
+            opts.share_mode(FILE_SHARE_READ);
+        }
+        match opts.open(dest) {
             Ok(f) => {
                 #[cfg(unix)]
-                let id = {
+                let (id, parent_id) = {
                     use std::os::unix::fs::MetadataExt;
-                    f.metadata().ok().map(|m| (m.dev(), m.ino()))
+                    let id = f.metadata().ok().map(|m| (m.dev(), m.ino()));
+                    // Follow store-folder symlinks (`share.dataStore` accepts symlinked folders).
+                    let parent_id = dest.parent().and_then(|p| std::fs::metadata(p).ok()).map(|m| (m.dev(), m.ino()));
+                    (id, parent_id)
                 };
                 Ok((
                     Self {
                         path: Some(dest.to_path_buf()),
                         #[cfg(unix)]
                         id,
+                        #[cfg(unix)]
+                        parent_id,
+                        #[cfg(windows)]
+                        handle: None,
+                        #[cfg(windows)]
+                        fingerprint: None,
                     },
                     f,
                 ))
@@ -1152,9 +1187,24 @@ impl StagedUpload {
         }
     }
 
-    /// Keeps the uploaded file once delivery succeeds, with zero filesystem I/O on the UI thread.
+    /// Captures final post-write metadata and retains the `FILE_SHARE_READ` handle on Windows
+    /// (blocking external writes, deletes, and rename-overs) until [`Self::disarm`] or [`Drop`].
+    fn seal(&mut self, file: std::fs::File) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            self.fingerprint = file.metadata().ok().map(|m| (m.file_size(), m.creation_time(), m.last_write_time()));
+            self.handle = Some(file);
+        }
+        #[cfg(not(windows))]
+        drop(file);
+    }
+
+    /// Keeps the uploaded file once delivery succeeds, with zero disk I/O on the UI thread.
     fn disarm(mut self) {
         self.path = None;
+        #[cfg(windows)]
+        drop(self.handle.take());
     }
 }
 
@@ -1162,13 +1212,37 @@ impl StagedUpload {
 impl Drop for StagedUpload {
     fn drop(&mut self) {
         if let Some(path) = self.path.take() {
+            #[cfg(windows)]
+            drop(self.handle.take());
+            if rustgis_data::open_guard::check(&path).is_err() {
+                return;
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
-                let Some(expected) = self.id else {
+                let (Some(expected), Some(expected_parent)) = (self.id, self.parent_id) else {
                     return;
                 };
-                if !std::fs::symlink_metadata(&path).is_ok_and(|m| (m.dev(), m.ino()) == expected) {
+                if !path
+                    .parent()
+                    .and_then(|p| std::fs::metadata(p).ok())
+                    .is_some_and(|m| m.is_dir() && (m.dev(), m.ino()) == expected_parent)
+                {
+                    return;
+                }
+                if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file() && (m.dev(), m.ino()) == expected) {
+                    return;
+                }
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                let Some(expected) = self.fingerprint else {
+                    return;
+                };
+                if !std::fs::symlink_metadata(&path)
+                    .is_ok_and(|m| m.file_type().is_file() && (m.file_size(), m.creation_time(), m.last_write_time()) == expected)
+                {
                     return;
                 }
             }
@@ -1199,33 +1273,37 @@ fn upload_work(s: &Session, p: &Value) -> Result<super::exports::Work, String> {
         }
         rustgis_data::progress::begin(usize::try_from(len).unwrap_or(usize::MAX));
         let mut from = Read::take(from, MAX_UPLOAD + 1);
-        let (staged, mut to) = StagedUpload::create(&dest, &store, &file)?;
-        let mut buf = [0u8; 64 * 1024];
-        let mut bytes = 0u64;
-        loop {
-            rustgis_data::progress::check().map_err(|e| e.to_string())?;
-            match from.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    bytes = bytes.saturating_add(n as u64);
-                    if bytes > MAX_UPLOAD {
-                        return Err(format!("{src}: uploads are at most {} MB", MAX_UPLOAD >> 20));
+        let (mut staged, mut to) = StagedUpload::create(&dest, &store, &file)?;
+        let copied = (|| -> Result<u64, String> {
+            let mut buf = [0u8; 64 * 1024];
+            let mut bytes = 0u64;
+            loop {
+                rustgis_data::progress::check().map_err(|e| e.to_string())?;
+                match from.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        bytes = bytes.saturating_add(n as u64);
+                        if bytes > MAX_UPLOAD {
+                            return Err(format!("{src}: uploads are at most {} MB", MAX_UPLOAD >> 20));
+                        }
+                        to.write_all(&buf[..n]).map_err(|e| {
+                            super::exports::data_error(&rustgis_data::DataError::Io(e), format!("copying {src} to {}", dest.display()))
+                        })?;
+                        rustgis_data::progress::step(n).map_err(|e| e.to_string())?;
                     }
-                    to.write_all(&buf[..n]).map_err(|e| {
-                        super::exports::data_error(&rustgis_data::DataError::Io(e), format!("copying {src} to {}", dest.display()))
-                    })?;
-                    rustgis_data::progress::step(n).map_err(|e| e.to_string())?;
-                }
-                Err(e) => {
-                    return Err(super::exports::data_error(
-                        &rustgis_data::DataError::Io(e),
-                        format!("copying {src} to {}", dest.display()),
-                    ));
+                    Err(e) => {
+                        return Err(super::exports::data_error(
+                            &rustgis_data::DataError::Io(e),
+                            format!("copying {src} to {}", dest.display()),
+                        ));
+                    }
                 }
             }
-        }
-        to.sync_all().map_err(|e| super::exports::io_error(&e, dest.display()))?;
-        drop(to);
+            to.sync_all().map_err(|e| super::exports::io_error(&e, dest.display()))?;
+            Ok(bytes)
+        })();
+        staged.seal(to);
+        let bytes = copied?;
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
         let path = dest.display().to_string();
         let control = rustgis_analysis::control::current();
@@ -3236,6 +3314,50 @@ mod tests {
             assert!(replace_err.contains("was removed or changed"), "{replace_err}");
             assert_eq!(std::fs::read(&dest).unwrap(), b"external-replacement");
             std::fs::remove_file(&dest).unwrap();
+            s.project.data_stores[0].this_session = true;
+
+            // A symlinked data store folder must still clean up its staged upload on refused landing.
+            let real_store = dir.join("real_store");
+            let link_store = dir.join("link_store");
+            std::fs::create_dir_all(&real_store).unwrap();
+            std::os::unix::fs::symlink(&real_store, &link_store).unwrap();
+            s.run("share.dataStore", &json!({"name": "Linked", "path": link_store.to_string_lossy().as_ref()})).unwrap();
+            let link_run = crate::cmd::exports::export_start(
+                &mut s,
+                "share.upload",
+                &json!({"path": src.to_string_lossy().as_ref(), "store": "Linked"}),
+            )
+            .unwrap();
+            let link_started = link_run.started();
+            let link_wrote = link_run.run(&rustgis_analysis::control::Control::stoppable());
+            let linked_dest = link_store.join("Places.json");
+            assert!(linked_dest.exists());
+            if let Some(ds) = s.project.data_stores.iter_mut().find(|d| d.name == "Linked") {
+                ds.this_session = false;
+            }
+            assert!(crate::cmd::exports::export_land(&mut s, link_started, link_wrote).is_err());
+            assert!(!linked_dest.exists(), "refused landing into a symlinked data store must remove staged file");
+            assert!(std::fs::read_dir(&real_store).unwrap().next().is_none());
+            s.project.data_stores.retain(|d| d.name != "Linked");
+        }
+        // On Windows, the staged file keeps a FILE_SHARE_READ handle until landing succeeds or
+        // drops, so another process cannot delete, overwrite, or rename over `dest` before landing.
+        #[cfg(windows)]
+        {
+            let lock_run = crate::cmd::exports::export_start(
+                &mut s,
+                "share.upload",
+                &json!({"path": src.to_string_lossy().as_ref(), "store": "Local"}),
+            )
+            .unwrap();
+            let lock_started = lock_run.started();
+            let lock_wrote = lock_run.run(&rustgis_analysis::control::Control::stoppable());
+            assert!(std::fs::OpenOptions::new().write(true).open(&dest).is_err(), "staged upload must block external writes");
+            assert!(std::fs::remove_file(&dest).is_err(), "staged upload must block external deletion");
+            s.project.data_stores[0].this_session = false;
+            let lock_err = crate::cmd::exports::export_land(&mut s, lock_started, lock_wrote).unwrap_err();
+            assert!(lock_err.contains("was removed or changed"), "{lock_err}");
+            assert!(!dest.exists(), "refused landing must remove the staged upload once the handle drops");
             s.project.data_stores[0].this_session = true;
         }
 
