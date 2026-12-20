@@ -744,8 +744,9 @@ impl<'a> Builder<'a> {
         // the access check all see the file the command will use (#3390).
         let resolved = self.s.given_paths(self.agent, id, params)?;
         let params = &*resolved;
-        // Add Tile Layer and Add Service Layer bind a layer by name only through a mask (#2530).
-        let names_layers = spec.inputs.is_some() && !crate::cmd::tiles::binds_no_name(spec.id, params);
+        // Add Tile Layer, Add Service Layer and Identify WMS Layer bind a layer by name only
+        // through a mask (#2530).
+        let names_layers = spec.inputs.is_some() && !crate::cmd::tiles::binds_no_name(self.context().map(), spec.id, params);
         if self.strict && self.selection.names_changed && (names_layers || params.get("map").is_some()) {
             return Err(
                 "a later map selector follows a rename whose namespace cannot be frozen; split the request or run it yourself".into()

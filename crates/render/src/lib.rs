@@ -10920,8 +10920,7 @@ fn polygon_mask(
     failed_source: &mut Option<u64>,
     m: &mut tiny_skia::Mask,
 ) -> Option<()> {
-    let found =
-        by.and_then(|n| map.layers.iter().position(|l| l.name.eq_ignore_ascii_case(n) && l.geometry_type() == GeometryType::Polygon));
+    let found = by.and_then(|n| map.mask_polygon_layer(n));
     // No (or no usable) mask layer: everything shows.
     let Some(mi) = found else {
         if let Some(r) = tiny_skia::Rect::from_xywh(0.0, 0.0, m.width() as f32, m.height() as f32) {

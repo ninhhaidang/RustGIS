@@ -5752,6 +5752,46 @@ impl Map {
         }
     }
 
+    /// The place of the polygon layer a mask names (a layer's or a tile layer's, #2530): the first
+    /// polygon layer of that name, whatever its case, as `layer.mask` finds it. `None` when there
+    /// is none, so the mask leaves nothing out.
+    pub fn mask_polygon_layer(&self, name: &str) -> Option<usize> {
+        self.layers.iter().position(|l| l.name.eq_ignore_ascii_case(name) && l.geometry_type() == GeometryType::Polygon)
+    }
+
+    /// Whether the mask `by` names ([`Map::mask_polygon_layer`]) leaves out a point in the camera's
+    /// coordinates, as a frame fills it: outside its polygons, which are filled even-odd, all
+    /// rings together, so where two of them overlap is outside too. Every feature counts, as for
+    /// the frame. Only the shapes whose kept box ([`Layer::projected_extents`]) holds the point are
+    /// read. `None` when it leaves nothing out there that this can tell: no polygon layer has that
+    /// name (the layer is drawn whole), or its shapes are streamed from their source, which only
+    /// a frame reads.
+    pub fn mask_leaves_out(&mut self, by: &str, p: Coord) -> Option<bool> {
+        let (flat, key) = (self.flat(), self.projection.code());
+        let mi = self.mask_polygon_layer(by)?;
+        let l = self.layers.get_mut(mi)?;
+        if l.source.is_some() || l.dataset.windowed {
+            return None;
+        }
+        l.projected_in(&flat, &key);
+        let boxes = l.projected_extents();
+        let mut inside = false;
+        for (row, g) in l.projected_cache().iter().enumerate() {
+            if let Some(Geometry::Polygon(polys)) = g
+                && boxes.get(row).is_none_or(|e| e.contains(p))
+            {
+                for ring in polys.iter().flatten() {
+                    // Split at non-finite vertices and close each finite run, matching the
+                    // renderer's `Ctx::ring_path`.
+                    for run in ring.split(|c| !c.is_finite()) {
+                        inside ^= rustgis_data::geometry::ring_contains(run, p);
+                    }
+                }
+            }
+        }
+        Some(!inside)
+    }
+
     /// The feature drawn on top under a point in the camera's coordinates, among the visible layers
     /// `keep` accepts: (layer id, row). Draw order and the rows drawn are those of [`Map::hits_at`].
     pub fn hit(&mut self, p: Coord, tol: f64, scale: f64, keep: impl Fn(&Layer) -> bool) -> Option<(u32, usize)> {
@@ -9068,6 +9108,29 @@ mod tests {
         m.layers[0].projected_extents = Default::default();
         assert_eq!(m.hits_at(b, 1.0, 1e6, |_| true, false, 10), vec![(id, 1)]);
         assert_eq!(m.hits_in(&Extent::from_points(a, b), 1e6), vec![(id, vec![0, 1])]);
+    }
+
+    /// A mask layer with non-finite projected vertices splits at them and closes each finite run,
+    /// matching the renderer; a streamed or windowed mask layer returns `None` rather than judging
+    /// from partial resident rows (#2530).
+    #[test]
+    fn mask_leaves_out_closes_finite_runs_and_skips_streamed_masks() {
+        let mut m = Map::new("Map");
+        let mut d = Dataset::new("Mask", GeometryType::Polygon, vec![]);
+        let ring = [(f64::NAN, f64::NAN), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0), (10.0, 0.0), (f64::NAN, f64::NAN)];
+        d.push(Some(Geometry::Polygon(vec![vec![ring.iter().map(|(x, y)| Coord::new(*x, *y)).collect()]])), vec![]);
+        m.add_dataset(d);
+        let inside = lonlat_to_merc(Coord::new(5.0, 5.0));
+        let outside = lonlat_to_merc(Coord::new(15.0, 5.0));
+        assert_eq!(m.mask_leaves_out("Mask", inside), Some(false));
+        assert_eq!(m.mask_leaves_out("Mask", outside), Some(true));
+        // A windowed (streamed) mask layer holds only partial resident rows: ask as before.
+        m.layers[0].dataset.windowed = true;
+        assert_eq!(m.mask_leaves_out("Mask", outside), None);
+        m.layers[0].dataset.windowed = false;
+        // Any source-backed mask (even non-chunk or unopened) returns None too.
+        m.layers[0].source = Some(source::SourceLayer::default());
+        assert_eq!(m.mask_leaves_out("Mask", outside), None);
     }
 
     /// A ring with a place the projection can't show has a gap, through which its inside runs on
