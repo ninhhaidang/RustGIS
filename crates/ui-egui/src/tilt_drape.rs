@@ -5,11 +5,11 @@
 //! tessellated once, then projected, lit and ordered far to near for each view; while the map
 //! pans or zooms that is done off the UI thread, the last mesh placed meanwhile (see `Extruded`). Point markers stand
 //! upright over it, facing the viewer, as in the settled frame. The exact frame is drawn again
-//! once the map settles. When the map moves past the drape, or tiles arrive, the next one is drawn
-//! off the UI thread from a copy of the map (it shares the features and caches) while the last one
-//! stays on screen: drawn on the UI thread, a busy map (a tiled overlay, many buildings) stopped
-//! the gesture for a few hundred milliseconds each time. In the browser there are no threads: it
-//! is drawn at once.
+//! once the map settles. When the map moves past the drape, tiles arrive or the map changes, the
+//! next one is drawn off the UI thread from a copy of the map (it shares the features and caches)
+//! while the last one stays on screen: drawn on the UI thread, a busy map (a tiled overlay, many
+//! buildings) stopped the gesture for a few hundred milliseconds each time, and a city's first
+//! drape for seconds. In the browser there are no threads: it is drawn at once.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -217,8 +217,8 @@ pub(crate) struct TiltDrape {
     /// is for, and the stop flag of the mesh it builds after.
     #[cfg(not(target_arch = "wasm32"))]
     job: Option<(DrapeKey, std::sync::mpsc::Receiver<(Drawn, Map)>, Stop)>,
-    /// A job let go (its map change is past) whose worker may still be drawing: no other starts
-    /// until it ends, so one worker draws at a time.
+    /// A job let go (its map change is past, or the map no longer tilts) whose worker is stopping:
+    /// no other starts until it ends, so one worker draws at a time.
     #[cfg(not(target_arch = "wasm32"))]
     let_go: Option<std::sync::mpsc::Receiver<(Drawn, Map)>>,
     /// The map change whose drape couldn't be drawn off the UI thread (it panicked): the last one
@@ -322,8 +322,8 @@ impl TiltDrape {
         }
     }
 
-    /// Lets go of the drape being drawn; its worker draws on to the end (see the `let_go` field),
-    /// but builds no mesh after.
+    /// Lets go of the drape being drawn and sets its stop flag, so its worker stops at the
+    /// renderer's next check (see the `let_go` field) and builds no mesh after.
     #[cfg(not(target_arch = "wasm32"))]
     fn let_job_go(&mut self) {
         if let Some((_, rx, _stop)) = self.job.take() {
@@ -344,6 +344,24 @@ impl TiltDrape {
     /// Whether there is a drape to paint.
     pub fn drawn(&self) -> bool {
         self.drape.is_some()
+    }
+
+    /// Whether a drape is being drawn off the UI thread, or one let go is still stopping before it
+    /// can start: with none of this map change shown, the caller shows its last frame meanwhile
+    /// rather than draw the view on the UI thread. Reaps a finished let-go worker so callers that
+    /// do not invoke `prepare_with` or `warm` do not observe a stale pending state.
+    pub fn pending(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.job.is_some() || self.let_go_running();
+        #[cfg(target_arch = "wasm32")]
+        return false;
+    }
+
+    /// Tests: holds the process's slot for builds off the UI thread, so a drape being drawn with
+    /// extruded features waits to build its mesh (and lands) until it is let go.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn hold_mesh_slot(&self) -> Option<impl Drop + use<>> {
+        self.slot.try_hold()
     }
 
     /// Whether the next drape is being drawn.
@@ -422,7 +440,14 @@ impl TiltDrape {
         let (stop, flag) = Stop::new();
         let ctx = ctx.clone();
         let detail = render::rustgis_tiles::template::detail(ctx.pixels_per_point());
-        let work = move || render::rustgis_tiles::template::with_optional_detail(Some(detail), move || work(&flag));
+        let work = move || {
+            render::rustgis_tiles::template::with_optional_detail(Some(detail), move || {
+                // A job let go (its map change is past, or the map no longer tilts) is stopped: the
+                // renderer looks between the bands and their layers (`render::cancel`).
+                let _stop = render::cancel::install(Arc::clone(&flag));
+                work(&flag)
+            })
+        };
         let work = std::panic::AssertUnwindSafe(work);
         let diagnostics = rustgis_engine::data::diagnostics::Capture::current();
         let spawned = std::thread::Builder::new().name("rustgis-tilt-drape".into()).spawn(move || {
@@ -553,11 +578,33 @@ impl TiltDrape {
         let _ = (ctx, map, key, tiles, w, h, ppp, time);
     }
 
-    /// Makes sure the drape covers the tilted `w × h` view of `map`, drawing it again when the
-    /// view has moved or zoomed past it or the map changed. The first drape of a map change is
-    /// drawn at once; one following the view is drawn off the UI thread, the last staying on
-    /// screen meanwhile. False when there is nothing to drape.
+    /// [`TiltDrape::prepare_with`], the first drape of a map change drawn at once.
+    #[cfg(test)]
     pub fn prepare(&mut self, ctx: &egui::Context, map: &mut Map, key: DrapeKey, tiles: u64, w: f64, h: f64, ppp: f32, time: f64) -> bool {
+        self.prepare_with(ctx, map, key, tiles, w, h, ppp, time, false)
+    }
+
+    /// Makes sure the drape covers the tilted `w × h` view of `map`, drawing it again when the
+    /// view has moved or zoomed past it or the map changed. One following the view is drawn off
+    /// the UI thread, the last staying on screen meanwhile. So, with `first_off_frame`, is the
+    /// first of a map change (the first tilt, a zoom command, an edit), with its extrusion mesh:
+    /// drawn here, a city's buildings held the window for seconds. The last drape, of the change
+    /// before, shows until it lands; with none (the first tilt), false and [`TiltDrape::pending`]
+    /// meanwhile, while the caller shows its last frame. A newer map change, or the map no longer
+    /// tilting, stops it. Without `first_off_frame`, and in the browser (no threads), it is drawn
+    /// at once. False when there is nothing to drape.
+    pub fn prepare_with(
+        &mut self,
+        ctx: &egui::Context,
+        map: &mut Map,
+        key: DrapeKey,
+        tiles: u64,
+        w: f64,
+        h: f64,
+        ppp: f32,
+        time: f64,
+        first_off_frame: bool,
+    ) -> bool {
         let cam = map.camera;
         // A screen's worth of detail at most: the settled frame is sharp.
         let drape_ppp = ppp.min(1.0);
@@ -569,18 +616,27 @@ impl TiltDrape {
         let max_side = ctx.input(|i| i.max_texture_side).clamp(256, 4096) as u32;
         let view = View { width: w, height: h, pixels_per_point: f64::from(drape_ppp), camera: cam, sky: true };
         // The view moved on, or tiles came: the last drape shows until the next is drawn. One
-        // that couldn't be drawn off the UI thread is drawn here.
+        // that couldn't be drawn off the UI thread is drawn here. So is the first of a map change,
+        // unless it is to be drawn off the UI thread too: then the last drape, of the change
+        // before, shows meanwhile (every command is a change, a zoom too), or none.
         #[cfg(not(target_arch = "wasm32"))]
-        if self.drape.as_ref().is_some_and(|d| d.key == key && d.ppp == drape_ppp) && self.failed != Some(key) {
+        if self.failed != Some(key) && (first_off_frame || self.drape.as_ref().is_some_and(|d| d.key == key && d.ppp == drape_ppp)) {
             if self.busy() || self.let_go_running() {
-                return true;
+                return self.drape.is_some();
+            }
+            // Nothing to drape where the view is: not drawn again until it moves (each would wake
+            // the next frame).
+            if self.drape.is_none() && self.empty == Some((key, cam)) {
+                return false;
             }
             // Read what the view shows into the map itself, as the settled frame does.
             render::sync_tilted_view(map, &view);
             if self.start(ctx, map.clone(), view, max_side, key, tiles, time) {
-                return true;
+                return self.drape.is_some();
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = first_off_frame;
         #[cfg(not(target_arch = "wasm32"))]
         let drawn = if self.failed == Some(key) {
             if self.broken == Some(key) {
@@ -1137,7 +1193,8 @@ fn draw(map: &mut Map, view: &View, max_side: u32, key: DrapeKey, tiles: u64, ti
     let patches = render::render_tilt_drape(map, view, MARGIN, max_side);
     // What its bands approximated, for the map view to say (Never silent): drawn on a worker.
     relay.hand_over();
-    if patches.is_empty() {
+    // One stopped part-way (let go: nobody shows it) goes no further.
+    if patches.is_empty() || render::cancel::requested() {
         return Drawn {
             key,
             ppp,
@@ -2202,6 +2259,114 @@ mod tests {
         d.mesh_panics = None;
         let built = d.extrusions(&ctx, rect, &m.camera, fog).expect("built in the frame for the new drape");
         assert_eq!(*built, at_once(&d, rect, &m.camera, fog));
+    }
+
+    /// The first drape of a map change (the first tilt, a zoom command, an edit) is drawn off the
+    /// UI thread, its extrusion mesh with it: nothing is drawn or built in the frame. With no drape
+    /// yet nothing shows until it lands; after that the last one shows meanwhile. A view with
+    /// nothing to drape isn't drawn again until it moves.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_first_drape_of_a_map_change_is_drawn_off_the_ui_thread() {
+        let ctx = egui::Context::default();
+        let (mut m, _) = blocks(&ctx);
+        let mut d = TiltDrape::default();
+        let (rect, fog) = (Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(800.0, 600.0)), render::tilt_sky(&m).1);
+        let prepare =
+            |d: &mut TiltDrape, m: &mut Map, key: DrapeKey, time: f64| d.prepare_with(&ctx, m, key, 0, 800.0, 600.0, 1.0, time, true);
+        let until_shown = |d: &mut TiltDrape, m: &mut Map, key: DrapeKey, time: f64| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while d.drape.as_ref().is_none_or(|d| d.key != key) {
+                assert!(d.pending(), "it lands or is still being drawn");
+                assert!(std::time::Instant::now() < end, "the drape never came");
+                std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: polling for the first drape's worker
+                prepare(d, m, key, time);
+            }
+        };
+        // The first tilt: nothing to show until it lands.
+        let tilt = DrapeKey::new(1, 0);
+        assert!(!prepare(&mut d, &mut m, tilt, 1.0), "nothing to show yet");
+        assert!(d.pending() && d.busy() && d.drape.is_none(), "not drawn in the frame");
+        until_shown(&mut d, &mut m, tilt, 1.1);
+        assert!(prepare(&mut d, &mut m, tilt, 1.2) && !d.pending());
+        let first = d.drape.as_ref().map(|d| d.serial);
+        assert!(d.extruded.as_ref().is_some_and(|e| Some(e.of.serial) == first), "its mesh came with it");
+        let mesh = d.extrusions(&ctx, rect, &m.camera, fog).expect("the blocks stand up");
+        assert!(d.mesh_job.is_none(), "nothing built for the view it was drawn for");
+        assert_eq!(*mesh, at_once(&d, rect, &m.camera, fog));
+        // A zoom command (a change, as every command is): the last drape shows meanwhile, its mesh
+        // placed for the new camera, nothing built in the frame.
+        let zoom = DrapeKey::new(2, 0);
+        m.camera.res /= 1.5;
+        assert!(prepare(&mut d, &mut m, zoom, 2.0), "the last drape stands in");
+        assert!(d.busy() && d.drape.as_ref().map(|d| d.serial) == first);
+        assert!(d.extrusions(&ctx, rect, &m.camera, fog).is_some() && d.mesh_job.is_none(), "placed, not built");
+        until_shown(&mut d, &mut m, zoom, 2.1);
+        assert!(d.extruded.as_ref().is_some_and(|e| e.of.key == zoom && e.of.cam == m.camera), "the new drape's own mesh");
+        // Nothing to drape where the view is: not drawn again, frame after frame.
+        let other = DrapeKey::new(3, 0);
+        let (copy, cam) = (m.clone(), m.camera);
+        let archives = render::archive_revisions([&m]);
+        assert!(d.start_with(&ctx, other, move |_| (Drawn { archives, built: 3.0, ..nothing(other, cam) }, copy)));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while d.busy() {
+            assert!(std::time::Instant::now() < end, "the worker never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: polling for the empty drape's worker
+            prepare(&mut d, &mut m, other, 3.0);
+        }
+        assert!(!prepare(&mut d, &mut m, other, 3.1) && d.drape.is_none());
+        assert!(!d.pending(), "the same view isn't drawn again");
+    }
+
+    /// A first drape being drawn for a map change that is past (another change, or the map no
+    /// longer tilting) is stopped: the renderer's next look ends it, and the next one starts once
+    /// it has.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_first_drape_for_a_map_change_past_is_stopped() {
+        let ctx = egui::Context::default();
+        let key = DrapeKey::new(0, 0);
+        let mut m = tilted(60.0);
+        let mut d = TiltDrape::default();
+        let (started, running) = std::sync::mpsc::channel();
+        let (cancelled, saw_cancel) = std::sync::mpsc::channel();
+        let (release, wait_release) = std::sync::mpsc::channel::<()>();
+        let copy = m.clone();
+        let cam = m.camera;
+        assert!(d.start_with(&ctx, key, move |_| {
+            let _ = started.send(());
+            // As the renderer looks between bands and layers.
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !render::cancel::requested() && std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(1)); // test-wait: a renderer drawing until it is stopped
+            }
+            assert!(render::cancel::requested(), "never stopped");
+            let _ = cancelled.send(());
+            let _ = wait_release.recv_timeout(std::time::Duration::from_secs(30));
+            (nothing(key, cam), copy)
+        }));
+        running.recv_timeout(std::time::Duration::from_secs(30)).expect("the worker started");
+        // Another map change: the job is let go and stopped; the next waits for it to end.
+        let next = DrapeKey::new(1, 0);
+        assert!(!d.prepare_with(&ctx, &mut m, next, 0, 800.0, 600.0, 1.0, 0.1, true));
+        saw_cancel.recv_timeout(std::time::Duration::from_secs(30)).expect("the worker saw cancel");
+        assert!(d.job.is_none() && d.let_go.is_some() && d.pending(), "one worker at a time");
+        drop(release);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !d.busy() {
+            assert!(std::time::Instant::now() < end, "the stopped worker never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: polling for the stopped worker to end
+            assert!(!d.prepare_with(&ctx, &mut m, next, 0, 800.0, 600.0, 1.0, 0.2, true));
+        }
+        assert!(d.job.as_ref().is_some_and(|(k, _, _)| *k == next), "the next map change's drape is being drawn");
+        // The map no longer tilts: it is stopped too, and `pending()` reaps it once finished.
+        d.clear();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while d.pending() {
+            assert!(std::time::Instant::now() < end, "the cleared worker never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: polling for the cleared worker to end
+        }
+        assert!(d.let_go.is_none() && d.drape.is_none());
     }
 
     /// Prepares `d` until the drape being drawn is shown.
