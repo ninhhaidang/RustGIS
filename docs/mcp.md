@@ -10,6 +10,7 @@ documentation. RustGIS needs no model API key in this mode: the MCP client suppl
 rustgis-cli mcp --sample                # the World Atlas sample
 rustgis-cli mcp --data parcels.geojson  # your own data (--data more than once, or --project p.rgis)
 rustgis-cli mcp --access project        # use the saved project's folder
+rustgis-cli mcp --folder ~/maps         # Project folder access in ~/maps, without a saved project
 rustgis-cli mcp --access full           # Full access in a private session
 rustgis-cli mcp --yes                   # file, network and plugin calls within the original --yes grant
 rustgis-cli mcp --attach                # the desktop app that is already open (its MCP Relay)
@@ -95,18 +96,20 @@ it first. Download the `.mcpb` file for your computer from the
 [latest release](https://github.com/opengeos/RustGIS/releases/latest)
 (`rustgis-mcp-<version>-macos-aarch64.mcpb` for a Mac with Apple silicon, `-windows-x86_64` for
 most Windows PCs) and open it in Claude Desktop. The bundle holds `rustgis-cli` and starts
-`rustgis-cli mcp --sample` at Ask, so the agent works on the World Atlas sample and can't read or
-write your files or reach the internet through RustGIS. Like any `rustgis-cli mcp`, it offers the
-agent the [skills](user-guide/assistant.md#skills) you have turned on. To work on your own data,
-install RustGIS and configure `rustgis-cli mcp` as above.
+`rustgis-cli mcp --sample --folder <data folder>`: the agent works on the World Atlas sample, with
+Project folder access in the **Data folder** you choose during setup. It adds data from files there
+and exports to new files there, and can't overwrite a file, open a hidden one, or reach your other
+files or the internet through RustGIS. Like any `rustgis-cli mcp`, it offers the agent the
+[skills](user-guide/assistant.md#skills) you have turned on. For another access level, install
+RustGIS and configure `rustgis-cli mcp` as above.
 
 Then ask, for example:
 
 - "Which 5 countries have the largest GDP? Show them on the map."
 - "Buffer the cities by 200 km, colour the result by population and show me the map."
 - "Load ~/data/parcels.geojson, label the parcels with their owner and export the map to
-  parcels.png." (this reads and writes files, so it needs `--access full`, or `--access project`
-  for files in the saved project's folder; see [What the agent may do](#what-the-agent-may-do))
+  parcels.png." (this reads and writes files, so it needs `--access full`, or `--folder` or
+  `--access project` for files in that folder; see [What the agent may do](#what-the-agent-may-do))
 
 ### From the MCP Registry, in Docker
 
@@ -143,6 +146,10 @@ The agent can still load the World Atlas sample on request. Set up by hand, the 
   }
 }
 ```
+
+With `"mcp", "--folder", "/data"` in place of `"--access", "full"`, the agent gets
+[Project folder access](#project-folder-without-a-project) in `/data` instead: it can't overwrite
+files there or use the internet, and Shapefiles ask, so they are refused.
 
 The container can't reach the desktop app: `--attach` needs the app's relay on this computer's
 loopback address and its token file, and the container has neither. To work in the open app,
@@ -491,7 +498,8 @@ per result. Read large documentation results in sections or continue with `next_
 
 The standalone stdio server starts at **Ask**. Choose a level with `--access ask`,
 `--access project` or `--access full`. Start it with `--project path/to/atlas.rgis` to give
-Project folder a saved project. At Full access, adding a local file when RustGIS can list the
+Project folder a saved project, or with `--folder DIR` for Project folder access in `DIR` without
+one (see [Project folder without a project](#project-folder-without-a-project)). At Full access, adding a local file when RustGIS can list the
 files its read opens in advance (a GeoTIFF with its `.aux.xml`, world file and `.prj`, a
 Shapefile with its `.shx`, `.dbf`, `.prj` and `.cpg`, a CSV, a GeoJSON, a GeoPackage), and saving
 to a new `.rgis`, or to the open project's own, run without approval, as in `rustgis-cli run`.
@@ -503,6 +511,30 @@ wherever the level still requires it. The error says what held the call back and
 run. At Full access it names the file when RustGIS can identify it (not, for example, a raster
 or Shapefile in a folder of more than 10,000 entries). It can start a new project or load the sample in its own
 session at any level. Use the desktop relay to approve requests to replace the open desktop project.
+
+### Project folder without a project
+
+`--folder DIR` gives the server Project folder access with `DIR` as the folder, by the same rules
+as a saved project's folder at `--access project` (see
+[the assistant's access levels](user-guide/assistant.md#access)). In `DIR` and the folders below
+it, the agent adds data from CSV, TSV, text, Excel, GeoJSON, FlatGeobuf, GeoParquet, GeoPackage and
+GPX files, and exports maps, features, tables and history scripts to new files. Anything else needs
+approval, which the standalone server can't ask for, so those calls return an error: overwriting a
+file, hidden files and folders, links, other formats (Shapefiles and rasters among them), files
+elsewhere and the internet. Give the agent full paths inside `DIR`; the server names the folder in
+its instructions.
+
+- `DIR` must be a folder that exists, inside your home folder or beside it: not the home folder
+  itself, one above it, a filesystem's root, or a hidden folder (or one inside one). `~` and
+  relative paths are read as in your shell. Links on the way to `DIR` are resolved at the start to
+  record the target folder and checked again on each file operation; while `DIR` is gone, no longer
+  a folder, or a link leads elsewhere, files ask again.
+- It sets the level, so it can't be combined with `--yes` or another `--access` (`--access project`
+  is allowed), nor with `--attach`, where the desktop app's own setting holds.
+- `--sample`, `--project` and `--data` open what they name as before, from anywhere. With
+  `--project`, `DIR` takes the place of that project's folder, and stays the folder if the agent
+  opens or saves another project.
+- `--save` follows its usual rules and may name a file outside `DIR`.
 
 The older standalone `--yes` option still works. It grants file, network and plugin access in a
 private session with the same file and SQL checks as `--access full`, and keeps the original

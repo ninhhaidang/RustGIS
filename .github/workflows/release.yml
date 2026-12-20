@@ -384,6 +384,9 @@ jobs:
               cmd="$(jq -r .server.mcp_config.command "$d/manifest.json")"
               cmd="${cmd//'${__dirname}'/$d}"
               mapfile -t args < <(jq -r '.server.mcp_config.args[]' "$d/manifest.json")
+              # The data folder a client fills in from the user's settings.
+              mkdir -p "$RUNNER_TEMP/mcpb-data"
+              args=("${args[@]//'${user_config.data_folder}'/$RUNNER_TEMP/mcpb-data}")
               printf '%s\n' \
                 '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"release","version":"1"}}}' \
                 '{"jsonrpc":"2.0","method":"notifications/initialized"}' \

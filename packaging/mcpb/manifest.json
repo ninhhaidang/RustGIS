@@ -4,7 +4,7 @@
   "display_name": "RustGIS",
   "version": "@VERSION@",
   "description": "Open-source GIS: open, analyze and map geospatial data, with access control and Undo",
-  "long_description": "Runs `rustgis-cli mcp --sample`: the agent gets its own RustGIS project, held in memory and opened on the World Atlas sample. It runs RustGIS commands and geoprocessing tools, reads attribute tables, looks at the map as an image and searches the RustGIS documentation. Every change is a step it can undo. Access starts at Ask, so the agent can't read or write your files or reach the internet through RustGIS (the RustGIS skills you have turned on are offered to it); to work on your own data, or on the project open in the RustGIS app, configure `rustgis-cli mcp` yourself as https://rustgis.app/mcp/ describes.",
+  "long_description": "Runs `rustgis-cli mcp --sample --folder <data folder>`: the agent gets its own RustGIS project, held in memory and opened on the World Atlas sample. It runs RustGIS commands and geoprocessing tools, reads attribute tables, looks at the map as an image and searches the RustGIS documentation. Every change is a step it can undo. It has Project folder access in the data folder you choose: it adds data from files there and exports to new files there, and can't overwrite a file, open a hidden one or reach files elsewhere or the internet through RustGIS (the RustGIS skills you have turned on are offered to it). To work on the project open in the RustGIS app, or with another access level, configure `rustgis-cli mcp` yourself as https://rustgis.app/mcp/ describes.",
   "author": {
     "name": "OpenGEOS",
     "url": "https://github.com/opengeos"
@@ -22,8 +22,16 @@
     "entry_point": "rustgis-cli@EXE@",
     "mcp_config": {
       "command": "${__dirname}/rustgis-cli@EXE@",
-      "args": ["mcp", "--sample"],
+      "args": ["mcp", "--sample", "--folder", "${user_config.data_folder}"],
       "env": {}
+    }
+  },
+  "user_config": {
+    "data_folder": {
+      "type": "directory",
+      "title": "Data folder",
+      "description": "The folder the agent may add data from and export new files to without asking. It can't overwrite files, open hidden files or reach files elsewhere. Choose a dedicated folder (not your home folder itself or a hidden folder).",
+      "required": true
     }
   },
   "tools_generated": true,

@@ -286,8 +286,9 @@ VS Code, which then run commands, look at the map and search the documentation t
 claude mcp add rustgis -- rustgis-cli mcp --sample
 ```
 
-The private server starts at Ask. Use `--access project` to use the saved project's folder
-or `--access full` for Full access. The older `--yes` still works, with the file checks of
+The private server starts at Ask. Use `--access project` to use the saved project's folder,
+`--folder DIR` for the same access in `DIR` without a saved project
+([details](mcp.md#project-folder-without-a-project)), or `--access full` for Full access. The older `--yes` still works, with the file checks of
 `--access full`. The server refuses actions that need interactive approval, and the error says
 what held the call back and what lets it run.
 See [What the agent may do](mcp.md#what-the-agent-may-do). It can start a new project or load the
@@ -296,7 +297,7 @@ disconnects or stops the server (SIGTERM or SIGINT on Unix, Ctrl+C on Windows). 
 The path must be a new `.rgis` file, or a project `--project` or `--data` opened.
 
 To use the already-open desktop project instead, enable its MCP Relay and register
-`rustgis-cli mcp --attach`. Do not combine `--attach` with `--sample`, `--project`, `--data` or `--save`.
+`rustgis-cli mcp --attach`. Do not combine `--attach` with `--sample`, `--project`, `--data`, `--folder` or `--save`.
 Attached commands follow the desktop app's **Connected agent access** setting. With
 `--attach`, `--yes` applies only to legacy relays.
 

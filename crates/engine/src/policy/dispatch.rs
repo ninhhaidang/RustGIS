@@ -69,6 +69,9 @@ pub(crate) struct State {
     cursor: Option<Cursor>,
     epoch: Arc<std::sync::atomic::AtomicU64>,
     pub(super) work: super::downloads::Work,
+    /// The folder Project folder access works in instead of the saved project's
+    /// ([`crate::Session::grant_assistant_folder`]).
+    pub(super) folder: Option<super::GrantedFolder>,
 }
 struct Cursor {
     plan: Arc<Plan>,

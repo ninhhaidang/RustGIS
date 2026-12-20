@@ -499,8 +499,20 @@ impl Server {
         let base = format!("{INSTRUCTIONS}{}{INSTRUCTIONS_END}", namespaces(s));
         if self.users_project {
             format!("{base}{LIVE}")
-        } else if self.access_level.is_some() {
-            format!("{base}\nThis server uses the access level selected at startup. It refuses operations that need interactive approval.")
+        } else if let Some(level) = self.access_level {
+            let mut text = format!(
+                "{base}\nThis server uses the access level selected at startup. It refuses operations that need interactive approval."
+            );
+            // Project folder access needs full paths to name files in its folder.
+            if level == AssistantAccess::ProjectFolder
+                && let Ok(folder) = s.assistant_project_folder()
+            {
+                text.push_str(&format!(
+                    " Adding data from files in {} and exporting to new files there run; give full paths. Overwriting, hidden files and files elsewhere are refused.",
+                    json!(folder.to_string_lossy())
+                ));
+            }
+            text
         } else {
             base
         }

@@ -376,3 +376,110 @@ fn mcp_save_refuses_attach() {
     assert!(err.contains("cannot be combined with --save"), "{err}");
     assert!(!dir.0.join("out.rgis").exists());
 }
+
+/// `--folder` gives Project folder access, so it is refused with another level, with `--attach`,
+/// twice, and for a folder that is missing, is a file or is the home folder, before serving.
+#[test]
+fn mcp_folder_refuses_conflicts_and_unusable_folders() {
+    let dir = TempDir::new("mcp-folder-refused");
+    std::fs::create_dir_all(dir.0.join("data")).unwrap();
+    std::fs::create_dir_all(dir.0.join(".hidden")).unwrap();
+    std::fs::create_dir_all(dir.0.join(".config/sub")).unwrap();
+    std::fs::write(dir.0.join("file.geojson"), "{}").unwrap();
+    for (args, said) in [
+        (&["mcp", "--folder", "data", "--yes"][..], "mcp: choose either --yes or --folder"),
+        (
+            &["mcp", "--folder", "data", "--access", "full"],
+            "mcp --folder gives Project folder access in that folder; leave out --access full",
+        ),
+        (&["mcp", "--access", "ask", "--folder", "data"], "leave out --access ask"),
+        (&["mcp", "--attach", "--folder", "data"], "mcp --attach uses the desktop app's Connected agent access setting"),
+        (&["mcp", "--folder", "data", "--folder", "data"], "mcp --folder: give one folder"),
+        (&["mcp", "--folder", "missing"], "mcp --folder missing: that folder doesn't exist"),
+        (&["mcp", "--folder", "file.geojson"], "mcp --folder file.geojson: that is a file, not a folder"),
+        (&["mcp", "--folder", "~"], "mcp --folder ~: that is the home folder, one above it or a filesystem's root"),
+        (&["mcp", "--folder", ".hidden"], "mcp --folder .hidden: that is a hidden folder, or inside one"),
+        (&["mcp", "--folder", ".config/sub"], "mcp --folder .config/sub: that is a hidden folder, or inside one"),
+        (&["mcp", "--folder=data", "--access", "full"], "give the folder after a space"),
+        (&["mcp", "--folder=data"], "give the folder after a space"),
+        (&["ask", "--folder", "data", "hi"], "--folder belongs to mcp"),
+        (&["run", "--folder", "data"], "--folder belongs to mcp"),
+        (&["explain", "--folder", "data"], "--folder belongs to mcp"),
+        (&["mcp", "--folder", "--sample"], "mcp --folder: expected a value, found the option --sample"),
+    ] {
+        let out = command(&dir, args).env("HOME", &dir.0).env("USERPROFILE", &dir.0).stdin(Stdio::null()).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.contains(said), "{args:?}: {err}");
+        assert!(!err.contains("MCP server ready"), "{args:?}: {err}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+    }
+    // `--access project` says the same as `--folder`.
+    let out = command(&dir, &["mcp", "--access", "project", "--folder", "data"]).stdin(Stdio::null()).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && err.contains("access: project, in "), "{err}");
+}
+
+/// With `--folder`, an agent adds data from the folder and exports new files there without asking;
+/// a file outside it, a Shapefile (whose parts Project folder access doesn't read) and an export
+/// outside are refused, as nothing can approve them over stdio.
+#[test]
+fn mcp_folder_reads_and_exports_inside_the_folder_only() {
+    let dir = TempDir::new("mcp-folder-inside");
+    // Not `data`: that is the test's app data folder, which RustGIS protects.
+    let data = dir.0.join("maps");
+    std::fs::create_dir_all(&data).unwrap();
+    let point = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"n":1},"geometry":{"type":"Point","coordinates":[1,2]}}]}"#;
+    std::fs::write(data.join("inside.geojson"), point).unwrap();
+    std::fs::write(dir.0.join("outside.geojson"), point).unwrap();
+    let gpkg = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/map/testdata/qgis/generated/data/sample.gpkg");
+    std::fs::copy(gpkg, data.join("sample.gpkg")).unwrap();
+    let shp = data.join("cities.shp");
+    let export = format!("share.exportLayer={}", json!({"layer": "Cities", "path": shp}));
+    let out = command(&dir, &["run", "--sample", "--cmd", &export]).output().unwrap();
+    assert!(out.status.success() && shp.is_file(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let real = data.canonicalize().unwrap();
+    let call = |id: u32, command: &str, params: Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"run_command","arguments":{"command":command,"params":params}}});
+    let (made, outside) = (real.join("made.geojson"), dir.0.join("made.geojson"));
+    let messages = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
+        call(2, "layer.addData", json!({"path": real.join("inside.geojson")})),
+        call(3, "layer.addData", json!({"path": real.join("sample.gpkg")})),
+        call(4, "layer.addData", json!({"path": dir.0.join("outside.geojson")})),
+        call(5, "layer.addData", json!({"path": real.join("cities.shp")})),
+        call(6, "share.exportLayer", json!({"layer": "inside", "path": made})),
+        call(7, "share.exportLayer", json!({"layer": "inside", "path": outside})),
+    ];
+    let mut child =
+        command(&dir, &["mcp", "--folder", "maps"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for message in messages {
+        writeln!(stdin, "{message}").unwrap();
+    }
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(err.contains(&format!("access: project, in {}", real.display())), "{err}");
+    let replies: Vec<Value> = String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(replies.len(), 7, "{replies:?}");
+    // The agent is told the folder.
+    let instructions = replies[0]["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains(&json!(real.to_string_lossy()).to_string()), "{instructions}");
+    let outcome = |reply: &Value| {
+        (reply["result"]["isError"] == true, reply["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string())
+    };
+    for reply in &replies[1..3] {
+        let (failed, text) = outcome(reply);
+        assert!(!failed, "{text}");
+    }
+    for reply in &replies[3..5] {
+        let (failed, text) = outcome(reply);
+        assert!(failed && text.contains("approval"), "{text}");
+    }
+    let (failed, text) = outcome(&replies[5]);
+    assert!(!failed && made.is_file(), "{text}");
+    let (failed, text) = outcome(&replies[6]);
+    assert!(failed && text.contains("approval") && !outside.exists(), "{text}");
+}
