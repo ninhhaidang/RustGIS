@@ -2239,6 +2239,9 @@ pub struct RustGisApp {
     /// An export writing its file on its own thread (see [`exportjob`]).
     #[cfg(not(target_arch = "wasm32"))]
     export_job: Option<exportjob::ExportJob>,
+    /// Completed STAC downloads whose mosaics wait for their map or the raster-workflow slot.
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_mosaics: Vec<exportjob::PendingMosaic>,
     /// Add Data's and Load All's reads on their own thread, and those waiting (see [`readjob`]).
     #[cfg(not(target_arch = "wasm32"))]
     reads: readjob::Reads,
@@ -2696,6 +2699,8 @@ impl RustGisApp {
             workflow: analysispane::Workflow::default(),
             #[cfg(not(target_arch = "wasm32"))]
             export_job: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_mosaics: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             reads: readjob::Reads::default(),
             #[cfg(any(target_arch = "wasm32", test))]

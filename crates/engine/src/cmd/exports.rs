@@ -59,6 +59,11 @@ pub struct Wrote {
 }
 
 impl Wrote {
+    /// The mosaic list a STAC download saved, when it saved one.
+    pub fn saved_list(&self) -> Option<&str> {
+        self.answer.get("list").and_then(Value::as_str)
+    }
+
     /// What it will say or has said of the file, as plain text.
     pub(crate) fn completion_notes(&self) -> Vec<String> {
         self.notes
@@ -1195,6 +1200,28 @@ fn export_land_floored(s: &mut Session, started: Started, done: Result<Wrote, St
 mod tests {
     use super::*;
     use rustgis_analysis::control::Control;
+
+    #[test]
+    fn a_wrote_exposes_only_a_saved_mosaic_list() {
+        let wrote = |answer| Wrote {
+            answer,
+            notes: Default::default(),
+            diagnostics: Vec::new(),
+            refused_notes: Vec::new(),
+            written_path: Some("out".into()),
+            download: None,
+            then: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            owner: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            crs_used: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            crs_converted: Vec::new(),
+        };
+        assert_eq!(wrote(serde_json::json!({"list": "mosaic.json"})).saved_list(), Some("mosaic.json"));
+        assert_eq!(wrote(serde_json::json!({"list": 3})).saved_list(), None);
+        assert_eq!(wrote(serde_json::json!({"folder": "out"})).saved_list(), None);
+    }
 
     #[test]
     fn output_storage_codes_follow_typed_causes_only() {
