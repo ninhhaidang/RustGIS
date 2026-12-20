@@ -595,6 +595,9 @@ fn add_layer(
     // (not a raster, tiles, a layer left out or one lying flat). Tiles leave the active layer as
     // it was, perhaps a layer raised before: only one this added counts.
     let this = matches!(added, Ok(Some(_))) && s.active_layer != before;
+    if !(this && feature_layer(s, s.active_layer)) {
+        layer.style.not_pictured(&layer.name, report);
+    }
     if !(this && raised(s, s.active_layer)) {
         let features = this && feature_layer(s, s.active_layer);
         layer.style.left_flat(&layer.name, features, report);
@@ -1311,6 +1314,7 @@ fn add_annotations(
     report: &mut Report,
 ) -> Result<(String, Drawn), String> {
     let name = layer.name.as_str();
+    layer.style.not_pictured(name, report);
     let crs = match layer.crs.as_deref() {
         Some(c) => Some(c),
         // Its own system can't be read: the annotations aren't placed in the project's, and the
@@ -3191,7 +3195,8 @@ pub(crate) fn takes_style_beside(path: &std::path::Path) -> bool {
 }
 
 /// Why a picture a style given with a file's contents names by its file isn't read: that style
-/// has no folder, and Add Data from contents reads no files.
+/// has no folder, and Add Data from contents reads no files. The picture is reported with
+/// [`LossCode::DroppedMarkerPicture`], for the user's own call and every other caller.
 const NOT_EMBEDDED: &str = "whose image is a file (a style given with a file's contents reads only images embedded in it)";
 
 /// Whether a QGIS style read for the call running in `s` reads only the images embedded in it:
@@ -3301,11 +3306,7 @@ pub(crate) fn apply_style_beside(s: &mut Session, beside: StyleBeside, layers: &
         let Some(name) = s.map().layer(id).map(|l| l.name.clone()) else { continue };
         // The notes made as it was read name the file's base name: each layer's own name here.
         let mut own = read_report.clone();
-        for note in &mut own.notes {
-            if note.layer == stem {
-                note.layer.clone_from(&name);
-            }
-        }
+        own.rename_layer(&stem, &name);
         // A raster the style doesn't fit is left as it was: its note says so, the notice doesn't
         // name it as styled.
         match apply_style(s, id, &name, &style, &mut own) {
@@ -3759,6 +3760,13 @@ fn import_style(s: &mut Session, p: &Value) -> CmdResult {
 /// the rest onto a feature layer, each layer's opacity and scale range onto either.
 fn apply_style(s: &mut Session, id: u32, name: &str, style: &qgis::Style, report: &mut Report) -> Result<bool, String> {
     let applied = apply_style_to(s, id, name, style, report);
+    // Marker-picture losses are provisional until the destination is known. A raster never takes
+    // feature symbols, a graphics layer keeps each graphic's own and a failed apply takes nothing,
+    // so none of them lost the parsed pictures.
+    let graphics = s.map().layer(id).is_some_and(|l| l.graphics);
+    if !matches!(applied, Ok(true)) || graphics || !feature_layer(s, Some(id)) {
+        style.not_pictured(name, report);
+    }
     // A 2.5D renderer's notes on how the layer is raised stand only for a layer that was raised.
     if !raised(s, Some(id)) {
         style.left_flat(name, feature_layer(s, Some(id)), report);
@@ -3857,6 +3865,37 @@ fn apply_style_to(s: &mut Session, id: u32, name: &str, style: &qgis::Style, rep
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Picture losses parsed for a project layer belong only to that layer, even when another
+    /// layer has its name. A feature layer uses its circle approximation; layers that use no
+    /// feature symbols take their provisional losses back.
+    #[test]
+    fn a_projects_picture_losses_stay_with_the_same_named_layer_that_uses_them() {
+        let marker = r#"<renderer-v2 type="singleSymbol"><symbols><symbol type="marker" name="0"><layer class="SvgMarker"><Option type="Map"><Option name="name" value="/no/such/marker.svg"/></Option></layer></symbol></symbols></renderer-v2>"#;
+        let qgs = format!(
+            r#"<qgis><projectCrs><spatialrefsys><authid>EPSG:4326</authid></spatialrefsys></projectCrs>
+            <layer-tree-group><layer-tree-group checked="Qt::Checked" groupLayer="places-group" name="Places"/></layer-tree-group>
+            <projectlayers>
+            <maplayer type="vector" geometry="Point"><id>shown</id><layername>Places</layername><datasource>Point</datasource><provider>memory</provider>{marker}</maplayer>
+            <maplayer type="vector"><id>left-out</id><layername>Places</layername><datasource>anything</datasource><provider>not-supported</provider>{marker}</maplayer>
+            <maplayer type="raster"><id>tiles</id><layername>Places</layername><datasource>type=xyz&amp;url=https://tiles.example/%7Bz%7D/%7Bx%7D/%7By%7D.png</datasource><provider>wms</provider>{marker}</maplayer>
+            <maplayer type="annotation"><id>notes</id><layername>Places</layername>{marker}<items><item type="pointtext" text="note" x="1" y="2"/></items></maplayer>
+            <maplayer type="group"><id>places-group</id><layername>Places</layername>{marker}</maplayer>
+            </projectlayers>
+            <main-annotation-layer>{marker}<items><item type="pointtext" text="main note" x="3" y="4"/></items></main-annotation-layer>
+            </qgis>"#
+        );
+        let mut s = Session::new(crate::Project::default());
+        let answer = import_project(&mut s, &json!({"text": qgs})).unwrap();
+        let code = LossCode::DroppedMarkerPicture.spec().id;
+        let picture: Vec<_> = answer["notes"].as_array().unwrap().iter().filter(|note| note["loss"] == code).collect();
+        assert_eq!(picture.len(), 1, "{answer}");
+        assert_eq!(picture[0]["count"], 1, "{answer}");
+        assert_eq!(answer["layers"], json!(["Places", "Places", "Places (2)", "Annotations"]));
+        assert_eq!(s.map().layers.iter().filter(|l| l.graphics).count(), 2, "both annotation layers come in");
+        assert!(s.map().groups.iter().any(|g| g.name == "Places"), "the group comes in");
+        assert_eq!(s.losses_given().iter().filter(|(loss, _)| *loss == LossCode::DroppedMarkerPicture).count(), 1);
+    }
 
     /// A style beside a file of many tables names the first few layers in its notice and counts
     /// the rest.

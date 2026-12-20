@@ -595,6 +595,25 @@ plugin, counting the markers drawn as circles. Your own call reads the pictures.
 
 **What to do:** Run Add Data, Import QGIS Style or Import QGIS Project yourself in RustGIS to read the pictures; or embed the pictures in the style or project.
 
+### `dropped.marker-picture` { #dropped.marker-picture }
+
+A marker of a QGIS style or project was drawn as a circle because the picture it names couldn't be read. For any caller, this can happen when RustGIS doesn't read its address, its file is missing or unreadable, the import has no folder for its relative name, it isn't a PNG, JPEG or SVG RustGIS reads, or it is past an import, image, pixel or memory limit.
+
+**Where you see it:** Add Data's answer (its `qgisStyle` notes), or Import QGIS Style's or Import
+QGIS Project's answer, and the notice it gives, whenever a named raster or SVG marker picture
+cannot be read. This includes pictures at web addresses or network shares, pictures inside a
+`.qgz`, relative names when the import has no folder, missing or unreadable files, images RustGIS
+does not read, and pictures past an import or image limit. A style supplied as `qgisStyleText`
+has no folder and reads only its embedded pictures, for every caller. Markers with no picture and
+markers whose picture comes from a field or expression are plain notes instead, because they do
+not name an unread picture. An empty `base64:` value also names no picture. Print layout shapes and
+lines take only a symbol's fill, stroke, width and dash (they do not draw marker layers or look up
+marker pictures), so a picture named inside a layout symbol gets a plain note instead. A raster
+layer does not use a vector style's symbols, so pictures named only by those symbols do not give
+this loss; the skipped note says that the symbols were left out.
+
+**What to do:** Embed the picture in the QGIS style or project, or put a readable picture file within the limits beside the style or project and import that style or project from its file.
+
 ### `dropped.element` { #dropped.element }
 
 An element of an XML file that this reader doesn't keep was left out, such as the extensions, links and satellite counts of GPX points.

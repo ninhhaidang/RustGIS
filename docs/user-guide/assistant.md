@@ -105,6 +105,9 @@ web addresses they name cannot be reviewed before opening them. If you approve a
 QGIS style import, only the marker pictures embedded in the style are read, not those it names by
 file; a marker this leaves without its picture is reported as `dropped.style-picture`. A connected
 agent's QGIS project import can run under its explicit full grant and follows the same picture rule.
+A style passed with `layer.addDataText` or `layer.addDataBytes` as `qgisStyleText` has no folder,
+so a picture it names by file cannot be read for any caller and is reported as
+`dropped.marker-picture`; embed that picture instead.
 
 With full access, a layer or web page written to mislead the model can have it overwrite data
 files or send data out without asking. Use it with data and models you trust, and check what the

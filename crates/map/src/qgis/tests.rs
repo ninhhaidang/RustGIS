@@ -356,6 +356,35 @@ fn a_note_past_many_past_the_cap_can_be_withdrawn() {
     assert_eq!(closing(&merged).map(|c| c.1), Some(1), "under its old layer it isn't found");
     merged.forget("print layouts", NoteKind::Skipped, "provisional");
     assert_eq!(closing(&merged), None, "the closing note goes with its last note");
+    // A style remembers its own picture loss even past the cap, and withdraws that occurrence,
+    // including after renaming from its file's base name to the layer's name.
+    let mut pictures = Report::default();
+    for i in 0..MAX_NOTES {
+        pictures.approximated("other", format!("note {i}"));
+    }
+    let loss = rustgis_data::loss::LossCode::DroppedMarkerPicture;
+    let twice = format!("{0}{0}", svg_marker("missing.svg", ""));
+    let style = read_style(&marker_qml("1", &twice), "stem", &mut pictures).unwrap();
+    assert!(pictures.images.is_empty(), "temporary image cache is cleared after parsing");
+    assert_eq!(style.picture_notes.values().copied().collect::<Vec<_>>(), [2], "kept once, with its count");
+    assert!(pictures.notes.iter().any(|n| n.loss == Some(loss)));
+    pictures.rename_layer("stem", "places");
+    style.not_pictured("places", &mut pictures);
+    assert!(!pictures.notes.iter().any(|n| n.loss == Some(loss)), "{:?}", pictures.notes.last());
+    // When the same note appears both past the cap and (after a withdrawal frees a slot) in the
+    // listed notes, withdrawing a style's count removes the listed entry and the remainder from past.
+    let mut split = Report::default();
+    for i in 0..MAX_NOTES {
+        split.approximated("other", format!("note {i}"));
+    }
+    let first = read_style(&marker_qml("1", &twice), "places", &mut split).unwrap();
+    // Free two slots (the closing note plus one listed note drop `notes.len()` below `MAX_NOTES`).
+    split.forget("other", NoteKind::Approximated, "note 0");
+    split.forget("other", NoteKind::Approximated, "note 1");
+    let second = read_style(&marker_qml("1", &svg_marker("missing.svg", "")), "places", &mut split).unwrap();
+    first.not_pictured("places", &mut split);
+    second.not_pictured("places", &mut split);
+    assert!(!split.notes.iter().any(|n| n.loss == Some(loss)), "{:?}", split.notes.last());
     // A report that never reached the cap has no closing note, and withdrawing changes nothing.
     let mut few = Report::default();
     few.approximated("a", "provisional");
@@ -2546,13 +2575,6 @@ fn svg_markers_draw_their_file_read_once_from_the_style_folder() {
 
 #[test]
 fn svg_markers_rustgis_cant_draw_are_circles_in_their_colour_and_say_why() {
-    let circle = |file: &str, dir: &str, read: &mut super::ReadImage| {
-        let mut report = Report::default();
-        let s = super::read_style(&marker_qml("1", &svg_marker(file, "")), "Pins", dir, read, &mut report).unwrap();
-        let Some(Renderer::Single(sym)) = &s.renderer else { panic!("{:?}", s.renderer) };
-        assert_eq!((sym.marker, sym.fill), (Marker::Circle, Rgba::rgb(30, 150, 60)), "{file}");
-        report.notes.iter().map(|n| n.text.clone()).collect::<Vec<_>>()
-    };
     let unopened = |_: &str, _: Option<&SvgColours>| Err((super::IMAGE_UNOPENED, false));
     for (file, dir, note) in [
         ("", "/styles", "SVG markers with no image, drawn as circles"),
@@ -2576,13 +2598,25 @@ fn svg_markers_rustgis_cant_draw_are_circles_in_their_colour_and_say_why() {
         ("arrows/Arrow_01.svg", "/styles", SVG_LIBRARY),
         ("/gone/a.svg", "/styles", "SVG markers whose image file doesn't open, drawn as circles"),
     ] {
-        assert_eq!(circle(file, dir, &mut { unopened }), [note], "{file}");
+        let mut report = Report::default();
+        let s = super::read_style(&marker_qml("1", &svg_marker(file, "")), "Pins", dir, &mut { unopened }, &mut report).unwrap();
+        let Some(Renderer::Single(sym)) = &s.renderer else { panic!("{:?}", s.renderer) };
+        assert_eq!((sym.marker, sym.fill), (Marker::Circle, Rgba::rgb(30, 150, 60)), "{file}");
+        assert_eq!(report.notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), [note], "{file}");
+        assert_eq!(report.notes[0].loss, (!file.is_empty()).then_some(rustgis_data::loss::LossCode::DroppedMarkerPicture), "{file}");
     }
     // What the check refuses is said in its words.
     let refused = |_: &str, _: Option<&SvgColours>| Err(("whose image has more pixels than 2048 × 2048", false));
+    let mut report = Report::default();
+    let s = super::read_style(&marker_qml("1", &svg_marker("a.svg", "")), "Pins", "/styles", &mut { refused }, &mut report).unwrap();
+    let Some(Renderer::Single(sym)) = &s.renderer else { panic!("{:?}", s.renderer) };
+    assert_eq!((sym.marker, sym.fill), (Marker::Circle, Rgba::rgb(30, 150, 60)));
     assert_eq!(
-        circle("a.svg", "/styles", &mut { refused }),
-        ["SVG markers whose image has more pixels than 2048 × 2048, drawn as circles"]
+        report.notes.iter().map(|n| (n.text.as_str(), n.loss)).collect::<Vec<_>>(),
+        [(
+            "SVG markers whose image has more pixels than 2048 × 2048, drawn as circles",
+            Some(rustgis_data::loss::LossCode::DroppedMarkerPicture)
+        )]
     );
 }
 
@@ -2882,6 +2916,7 @@ fn raster_image_markers_read_a_file_address_as_the_file_it_names() {
         report.notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
         ["raster image markers whose image is a relative file name with `://` in it, which RustGIS doesn't read, drawn as circles"]
     );
+    assert_eq!(report.notes[0].loss, Some(rustgis_data::loss::LossCode::DroppedMarkerPicture));
     // A relative name that starts with a separator isn't joined to a project at a drive's root into a share
     // (`.//host/share` from `/` is `//host/share`), though a project that is itself on a share reads its own.
     for (file, dir, refused) in [
@@ -2903,6 +2938,7 @@ fn raster_image_markers_read_a_file_address_as_the_file_it_names() {
                 ["raster image markers whose image is on a network share, which RustGIS doesn't open, drawn as circles"],
                 "{file} from {dir}"
             );
+            assert_eq!(report.notes[0].loss, Some(rustgis_data::loss::LossCode::DroppedMarkerPicture));
         } else {
             assert_eq!(sym.marker, Marker::Picture(crate::symbology::Picture::new("QUJD")), "{file} from {dir}");
             assert_eq!(asked.borrow().len(), 1, "{file} from {dir}");
@@ -2966,6 +3002,7 @@ fn a_raster_image_from_an_expression_is_noted_as_one_not_as_no_image() {
     let notes: Vec<&str> = report.notes.iter().map(|n| n.text.as_str()).collect();
     assert!(notes.contains(&from), "{notes:?}");
     assert!(!notes.iter().any(|n| n.contains("no image")), "{notes:?}");
+    assert!(report.notes.iter().all(|n| n.text != from || n.loss.is_none()), "{:?}", report.notes);
     // Along a line, the same.
     let line = format!(
         r#"<qgis version="4.2.3"><renderer-v2 type="singleSymbol"><symbols><symbol type="line" name="0" alpha="1">
@@ -2988,6 +3025,17 @@ fn a_raster_image_from_an_expression_is_noted_as_one_not_as_no_image() {
     let mut report = Report::default();
     super::read_style(&marker_qml("1", &raster_marker("", "")), "Pins", "", &mut read, &mut report).unwrap();
     assert_eq!(report.notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["raster image markers with no image, drawn as circles"]);
+    assert_eq!(report.notes[0].loss, None);
+
+    // An empty embedded value names no image either. Its words come from the reader, but its
+    // value, not those words, keeps the note plain.
+    let mut report = Report::default();
+    let mut empty = |_: &str, _: Option<&SvgColours>| Err(("with no image", false));
+    super::read_style(&marker_qml("1", &raster_marker("base64:", "")), "Pins", "", &mut empty, &mut report).unwrap();
+    assert_eq!(
+        report.notes.iter().map(|n| (n.text.as_str(), n.loss)).collect::<Vec<_>>(),
+        [("raster image markers with no image, drawn as circles", None)]
+    );
 }
 
 #[test]
@@ -3042,6 +3090,7 @@ fn raster_image_markers_that_cant_be_drawn_are_circles_saying_why() {
         let Some(Renderer::Single(sym)) = &s.renderer else { panic!() };
         assert_eq!(sym.marker, Marker::Circle, "{file}");
         assert_eq!(report.notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), [note], "{file}");
+        assert_eq!(report.notes[0].loss, (!file.is_empty()).then_some(rustgis_data::loss::LossCode::DroppedMarkerPicture), "{file}");
     }
     assert_eq!(asked, ["/data/gone.png"], "neither a web address, a network share nor a relative path without a folder is looked for");
 
@@ -3066,6 +3115,73 @@ fn raster_image_markers_that_cant_be_drawn_are_circles_saying_why() {
     let mut report = Report::default();
     super::read_style(&qml, "Pins", "", &mut read, &mut report).unwrap();
     assert_eq!((asked, report.notes.len()), (1, 0), "{:?}", report.notes);
+}
+
+/// The picture past the number one import reads is a circle under the same coded loss as every
+/// other unread named marker picture. A caller-specific refusal keeps its narrower code.
+#[test]
+fn unread_named_marker_pictures_have_their_loss_code_past_the_import_limit_too() {
+    let mut symbols = String::new();
+    for i in 0..crate::symbology::MAX_PICTURES {
+        symbols.push_str(&format!(
+            r#"<symbol type="marker" name="unused-{i}" alpha="1">{}</symbol>"#,
+            raster_marker(&format!("/data/picture-{i}.png"), "")
+        ));
+    }
+    symbols.push_str(&format!(
+        r#"<symbol type="marker" name="shown" alpha="1">{}</symbol>"#,
+        raster_marker("/data/picture-past-the-limit.png", "")
+    ));
+    let qml = format!(
+        r#"<qgis version="4.2.3"><renderer-v2 type="categorizedSymbol" attr="kind"><categories><category value="shown" symbol="shown" render="true"/></categories><symbols>{symbols}</symbols></renderer-v2></qgis>"#
+    );
+    let mut read = |_: &str, _: Option<&SvgColours>| Ok(("QUJD".to_string(), 1.0, false));
+    let mut report = Report::default();
+    let style = super::read_style(&qml, "Pins", "/styles", &mut read, &mut report).unwrap();
+    let Some(Renderer::Unique { classes, .. }) = style.renderer else { panic!("a categorized renderer") };
+    assert_eq!(classes.len(), 1);
+    assert_eq!(classes[0].1.marker, Marker::Circle);
+    assert_eq!(
+        report.notes.iter().map(|n| (n.text.as_str(), n.count, n.loss)).collect::<Vec<_>>(),
+        [(
+            "raster image markers past the images an import reads, drawn as circles",
+            1,
+            Some(rustgis_data::loss::LossCode::DroppedMarkerPicture)
+        )]
+    );
+
+    // One SVG in red, read before the limit, is still drawn where it is named in another spelling
+    // after a layer past the limit named that spelling in other colours.
+    let pin = |file: &str, outline: &str| svg_marker(file, &format!(r#"<Option name="outline_color" value="{outline}"/>"#));
+    let mut symbols = format!(r#"<symbol type="marker" name="first" alpha="1">{}</symbol>"#, pin("./pin.svg", "200,0,0,255"));
+    for i in 1..crate::symbology::MAX_PICTURES {
+        symbols.push_str(&format!(
+            r#"<symbol type="marker" name="unused-{i}" alpha="1">{}</symbol>"#,
+            raster_marker(&format!("/data/picture-{i}.png"), "")
+        ));
+    }
+    for (name, outline) in [("blue", "0,0,200,255"), ("red", "200,0,0,255")] {
+        symbols.push_str(&format!(r#"<symbol type="marker" name="{name}" alpha="1">{}</symbol>"#, pin("pin.svg", outline)));
+    }
+    let qml = format!(
+        r#"<qgis version="4.2.3"><renderer-v2 type="categorizedSymbol" attr="kind"><categories><category value="blue" symbol="blue" render="true"/><category value="red" symbol="red" render="true"/></categories><symbols>{symbols}</symbols></renderer-v2></qgis>"#
+    );
+    let mut report = Report::default();
+    // One picture for all: what is kept counts for the whole run of these tests.
+    let mut read = |_: &str, colours: Option<&SvgColours>| Ok(("QUJD".to_string(), 1.0, colours.is_some()));
+    let style = super::read_style(&qml, "Pins", "/styles", &mut read, &mut report).unwrap();
+    let Some(Renderer::Unique { classes, .. }) = style.renderer else { panic!("a categorized renderer") };
+    assert_eq!(classes[0].1.marker, Marker::Circle, "blue is past the limit");
+    assert!(matches!(classes[1].1.marker, Marker::Picture(_)), "red was read before it");
+
+    let mut not_listed = |_: &str, _: Option<&SvgColours>| Err((super::IMAGE_NOT_LISTED, false));
+    let mut report = Report::default();
+    let style =
+        super::read_style(&marker_qml("1", &raster_marker("/data/picture.png", "")), "Pins", "/styles", &mut not_listed, &mut report)
+            .unwrap();
+    let Some(Renderer::Single(symbol)) = style.renderer else { panic!("a single symbol") };
+    assert_eq!(symbol.marker, Marker::Circle);
+    assert_eq!(report.notes[0].loss, Some(rustgis_data::loss::LossCode::DroppedStylePicture));
 }
 
 /// Gradient and shapeburst fills carry over: their two colours (or their ramp's, with its stops,

@@ -708,6 +708,10 @@ For a call by the Assistant, an MCP agent or a plugin, Import QGIS Style reads o
 pictures embedded in the style; a picture named by file is drawn as a circle and noted as
 `dropped.style-picture`, whatever approval the user gave. A QGIS project import from an attached
 agent with an explicit full grant follows the same rule. The user's own imports read the pictures.
+A picture that cannot be read for any caller is drawn as a circle and noted as
+[`dropped.marker-picture`](loss-codes.md#dropped.marker-picture). This includes a missing or
+unreadable file, an address RustGIS does not read, an image or import limit, and a relative name
+when the import has no folder.
 
 A file added with a QGIS style of its base name beside it (`landuse.qml` beside `landuse.tif`,
 `roads.qml` beside `roads.shp`) takes that style, as QGIS applies it when it opens the file: Add
@@ -727,7 +731,9 @@ layers in the same way, a ZIP's included, and isn't opened as a file of its own.
 embedded in such a style are read; one it names by its file is noted. A file that opens a dialog
 first (a DXF drawing, a text opened with Add Delimited Text) or doesn't open doesn't take it,
 and that is said: once its layer is added, apply the style with Import QGIS Style. The same style can be given
-to `layer.addDataBytes` and `layer.addDataText` as `"qgisStyleText"`.
+to `layer.addDataBytes` and `layer.addDataText` as `"qgisStyleText"`. Such style text reads only
+embedded pictures for every caller; a picture it names by file is reported as
+[`dropped.marker-picture`](loss-codes.md#dropped.marker-picture).
 
 RustGIS works out a map's scale with the OGC's 0.28 mm screen pixel, QGIS at 96 pixels to the
 inch, so the same view is a larger scale in QGIS; scales from QGIS (reference scales, visibility

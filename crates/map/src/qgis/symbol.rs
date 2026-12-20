@@ -1579,6 +1579,8 @@ pub(super) fn read_images(root: Node, dir: &str, read: &mut ReadImage, report: &
             continue;
         }
         if source.is_ok() && (reads >= MAX_PICTURES || bytes >= MAX_PICTURES_BYTES) {
+            // For these colours alone: the same file read before in others is still found for a layer giving those.
+            report.images.insert((file.to_string(), paints[0]), Err("past the images an import reads".to_string()));
             continue;
         }
         let got = match &source {
@@ -1664,7 +1666,7 @@ fn painted(l: Node, report: &Report) -> bool {
         return false;
     }
     let file = prop(&props(l), "name").map(str::trim).unwrap_or_default().to_string();
-    report.images.contains_key(&(file, Paint::of(Some(&svg_colours(l)))[0]))
+    matches!(report.images.get(&(file, Paint::of(Some(&svg_colours(l)))[0])), Some(Ok(_)))
 }
 
 /// The setting naming a marker layer `class`'s image file; none for one that shows no file.
@@ -1677,7 +1679,9 @@ fn image_file_key(class: &str) -> Option<&'static str> {
 }
 
 /// The image of a raster image or SVG marker layer `l` (its settings `p`; read before the symbols:
-/// [`read_images`]), or `None` for one drawn as a circle (noted).
+/// [`read_images`]), or `None` for one drawn as a circle (noted, with
+/// [`rustgis_data::loss::LossCode::DroppedMarkerPicture`] when it names a picture that was not
+/// read).
 fn marker_image(l: Node, p: &[(String, String)], layer: &str, report: &mut Report) -> Option<MarkerImage> {
     let class = l.attribute("class").unwrap_or_default();
     let file = image_file_key(class).and_then(|key| prop(p, key)).map(str::trim).unwrap_or_default();
@@ -1685,12 +1689,12 @@ fn marker_image(l: Node, p: &[(String, String)], layer: &str, report: &mut Repor
     let kind = if svg { "SVG markers" } else { "raster image markers" };
     let colours = svg.then(|| svg_colours(l));
     let read = Paint::of(colours.as_ref()).iter().find_map(|&paint| report.images.get(&(file.to_string(), paint)));
-    let why = match read {
+    let (why, loss) = match read {
         // QGIS's image path as a field or an expression (`name`) has nothing in its setting to read.
         _ if file.is_empty() && name_from_expression(l) => {
-            "whose image comes from a field or an expression, which RustGIS doesn't evaluate".to_string()
+            ("whose image comes from a field or an expression, which RustGIS doesn't evaluate".to_string(), None)
         }
-        _ if file.is_empty() => "with no image".to_string(),
+        _ if file.is_empty() => ("with no image".to_string(), None),
         Some(Ok(image)) => {
             let image = *image;
             // QGIS's `fixedAspectRatio`: 0 keeps the image's own.
@@ -1710,18 +1714,32 @@ fn marker_image(l: Node, p: &[(String, String)], layer: &str, report: &mut Repor
         }
         // QGIS names its own library's SVGs relative to that library, which RustGIS doesn't bring; a
         // file missing beside the project or style looks the same, so the note covers both.
-        Some(Err(why)) if svg && why == super::IMAGE_UNOPENED && !file.starts_with("file:") && super::is_relative(file) => {
-            "whose file isn't beside the project or style (or is one of QGIS's own SVG library, which RustGIS doesn't include)".to_string()
-        }
-        Some(Err(why)) if why == super::IMAGE_NOT_LISTED => {
-            let text = format!("{kind} {why}, drawn as circles");
-            report.lost(layer, NoteKind::Approximated, rustgis_data::loss::LossCode::DroppedStylePicture, text);
-            return None;
-        }
-        Some(Err(why)) => why.clone(),
-        None => "past the images an import reads".to_string(),
+        // `base64:` names no picture, just as an empty file setting names none. The reader's
+        // words are the same as this note, but the value decides that this is not an unread image.
+        Some(Err(why)) if file.strip_prefix("base64:").is_some_and(|value| value.trim().is_empty()) => (why.clone(), None),
+        Some(Err(why)) if svg && why == super::IMAGE_UNOPENED && !file.starts_with("file:") && super::is_relative(file) => (
+            "whose file isn't beside the project or style (or is one of QGIS's own SVG library, which RustGIS doesn't include)".to_string(),
+            Some(rustgis_data::loss::LossCode::DroppedMarkerPicture),
+        ),
+        Some(Err(why)) => (
+            why.clone(),
+            Some(if why == super::IMAGE_NOT_LISTED {
+                rustgis_data::loss::LossCode::DroppedStylePicture
+            } else {
+                rustgis_data::loss::LossCode::DroppedMarkerPicture
+            }),
+        ),
+        // Print layout shapes and lines take only a symbol's fill, stroke, width and dash
+        // (`layout::fill_of`, `layout::line_item`) and pass a fresh `tally.notes` without
+        // `read_images`; they never draw marker layers, so a picture named inside a layout symbol
+        // is drawing-only and gets a plain note rather than a loss code.
+        None => ("whose image isn't read for a layout's symbol".to_string(), None),
     };
-    report.approximated(layer, format!("{kind} {why}, drawn as circles"));
+    let text = format!("{kind} {why}, drawn as circles");
+    match loss {
+        Some(code) => report.lost(layer, NoteKind::Approximated, code, text),
+        None => report.approximated(layer, text),
+    }
     None
 }
 

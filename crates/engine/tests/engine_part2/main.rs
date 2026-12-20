@@ -14585,7 +14585,12 @@ fn dbf_encoding_rejects_values_of_the_wrong_type() {
 fn a_qgis_style_given_with_a_files_contents_is_applied_to_its_layers() {
     use base64::Engine;
     let points = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"n":1},"geometry":{"type":"Point","coordinates":[8.5,47.4]}}]}"#;
-    let qml = r#"<qgis version="3.40.0"><layerOpacity>0.4</layerOpacity><renderer-v2 type="singleSymbol"><symbols><symbol type="marker" name="0"><layer class="SvgMarker"><Option type="Map"><Option name="name" value="/etc/hostname" type="QString"/></Option></layer></symbol></symbols></renderer-v2></qgis>"#;
+    let marker =
+        r#"<layer class="SvgMarker"><Option type="Map"><Option name="name" value="/etc/hostname" type="QString"/></Option></layer>"#;
+    let qml = format!(
+        r#"<qgis version="3.40.0"><layerOpacity>0.4</layerOpacity><renderer-v2 type="singleSymbol"><symbols><symbol type="marker" name="0">{marker}{marker}</symbol></symbols></renderer-v2></qgis>"#
+    );
+    let code = rustgis_data::loss::LossCode::DroppedMarkerPicture;
     let transparency = |s: &Session, r: &Value| s.map().layer(r["layer"].as_u64().unwrap() as u32).map(|l| l.transparency);
 
     let mut s = new_session(rustgis_engine::Project::default());
@@ -14597,6 +14602,12 @@ fn a_qgis_style_given_with_a_files_contents_is_applied_to_its_layers() {
     assert_eq!(r["qgisStyle"]["file"], "sites.qml", "{r}");
     let notes = serde_json::to_string(&r["qgisStyle"]["notes"]).unwrap();
     assert!(notes.contains("reads only images embedded in it"), "{notes}");
+    assert_eq!(r["qgisStyle"]["notes"][0]["loss"], code.spec().id, "{r}");
+    assert_eq!(r["qgisStyle"]["notes"][0]["count"], 2, "{r}");
+    assert!(s.losses_given().iter().any(|(given, _)| *given == code), "{:?}", s.losses_given());
+    let losses: Vec<_> = s.notices_since(mark).iter().filter(|notice| notice.loss() == Some(code)).collect();
+    assert_eq!(losses.len(), 1, "{losses:?}");
+    assert!(losses[0].text.contains("count 2"), "{}", losses[0].text);
     let said: Vec<_> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
     assert!(said.iter().any(|t| t.contains("Applied the QGIS style beside the file (sites.qml) to sites")), "{said:?}");
     s.run("edit.undo", &Value::Null).unwrap();
@@ -14608,6 +14619,17 @@ fn a_qgis_style_given_with_a_files_contents_is_applied_to_its_layers() {
     let r = s.run("layer.addDataBytes", &json!({"fileName": "sites.geojson", "data": data, "qgisStyleText": qml})).unwrap();
     assert_eq!(transparency(&s, &r), Some(60.0));
     assert_eq!(r["qgisStyle"]["file"], "sites.qml", "{r}");
+    assert_eq!(r["qgisStyle"]["notes"][0]["loss"], code.spec().id, "{r}");
+    assert!(s.losses_given().iter().any(|(given, _)| *given == code), "{:?}", s.losses_given());
+
+    // Embedded in the style, the same picture needs no file or folder and gives no picture loss.
+    let svg = base64::engine::general_purpose::STANDARD
+        .encode(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 4"><rect width="8" height="4" fill="#c81e1e"/></svg>"##);
+    let embedded = qml.replace("/etc/hostname", &format!("base64:{svg}"));
+    let mut s = new_session(rustgis_engine::Project::default());
+    let r = s.run("layer.addDataText", &json!({"fileName": "sites.geojson", "text": points, "qgisStyleText": embedded})).unwrap();
+    assert!(r["qgisStyle"]["notes"].as_array().is_some_and(|notes| notes.iter().all(|note| note["loss"] != code.spec().id)), "{r}");
+    assert!(!s.losses_given().iter().any(|(given, _)| *given == code), "{:?}", s.losses_given());
 
     // One that doesn't read: the layer as it is, and that said.
     let mut s = new_session(rustgis_engine::Project::default());
@@ -14640,17 +14662,47 @@ fn a_qgis_style_beside_a_raster_it_doesnt_fit_is_noted_not_applied() {
     std::fs::write(&file, "ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\nNODATA_value -9999\n1 2\n3 4\n").unwrap();
     std::fs::write(
         dir.join("grid.qml"),
-        r#"<qgis version="4.2.3" layerType="Raster"><pipe><rasterrenderer type="singlebandgray" grayBand="5"/></pipe><layerOpacity>0.2</layerOpacity></qgis>"#,
+        r#"<qgis version="4.2.3" layerType="Raster"><renderer-v2 type="singleSymbol"><symbols><symbol type="marker" name="0"><layer class="SvgMarker"><Option type="Map"><Option name="name" value="missing.svg"/></Option></layer></symbol></symbols></renderer-v2><pipe><rasterrenderer type="singlebandgray" grayBand="5"/></pipe><layerOpacity>0.2</layerOpacity></qgis>"#,
     )
     .unwrap();
     let mut s = new_session(rustgis_engine::Project::default());
     let mark = s.notice_mark();
     let r = s.run("layer.addData", &json!({"path": file.display().to_string()})).unwrap();
     let l = s.map().layers.iter().find(|l| l.raster.is_some()).unwrap();
+    let layer_id = l.id;
     assert_eq!(l.transparency, 0.0, "the raster is left as it was, its opacity too");
     assert!(serde_json::to_string(&r["qgisStyle"]["notes"]).unwrap().contains("band 5 of a raster with 1"), "{r}");
+    let picture_codes = [rustgis_data::loss::LossCode::DroppedMarkerPicture, rustgis_data::loss::LossCode::DroppedStylePicture];
+    assert!(
+        r["qgisStyle"]["notes"]
+            .as_array()
+            .is_some_and(|notes| notes.iter().all(|note| picture_codes.iter().all(|code| note["loss"] != code.spec().id))),
+        "{r}"
+    );
+    assert!(s.losses_given().iter().all(|(given, _)| !picture_codes.contains(given)), "{:?}", s.losses_given());
     let said: Vec<_> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
     assert!(!said.iter().any(|t| t.contains("Applied the QGIS style beside the file")), "{said:?}");
+
+    // Importing a vector style onto the raster likewise applies none of its symbols. The skipped
+    // note says that; the picture parsed for those symbols was not lost from the raster.
+    std::fs::write(
+        dir.join("vector.qml"),
+        r#"<qgis version="4.2.3"><renderer-v2 type="singleSymbol"><symbols><symbol type="marker" name="0"><layer class="SvgMarker"><Option type="Map"><Option name="name" value="missing.svg"/></Option></layer></symbol></symbols></renderer-v2></qgis>"#,
+    )
+    .unwrap();
+    let imported = s.run("style.importQgis", &json!({"layer": layer_id, "path": dir.join("vector.qml").display().to_string()})).unwrap();
+    assert!(
+        imported["notes"].as_array().is_some_and(|notes| {
+            notes.iter().any(|note| note["text"].as_str().is_some_and(|text| text.contains("feature layer's symbols")))
+                && notes.iter().all(|note| picture_codes.iter().all(|code| note["loss"] != code.spec().id))
+        }),
+        "{imported}"
+    );
+    // A graphics layer keeps each graphic's own symbol, so it lost no picture either.
+    s.run("graphics.add", &json!({"shape": "point", "points": [[0, 45]]})).unwrap();
+    let graphics = s.map().layers.iter().find(|l| l.graphics).map(|l| l.id).unwrap();
+    s.run("style.importQgis", &json!({"layer": graphics, "path": dir.join("vector.qml").display().to_string()})).unwrap();
+    assert!(s.losses_given().iter().all(|(given, _)| !picture_codes.contains(given)), "{:?}", s.losses_given());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

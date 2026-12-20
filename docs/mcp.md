@@ -515,6 +515,9 @@ An Import QGIS Style call by an MCP agent likewise reads only marker pictures em
 style. A QGIS project import from an attached agent with an explicit full grant follows the same
 rule. A marker whose picture this leaves unread is drawn as a circle and reported as
 `dropped.style-picture`.
+For `layer.addDataText` or `layer.addDataBytes`, a style supplied as `qgisStyleText` has no folder.
+A picture it names by file is unread for every caller and is reported as
+`dropped.marker-picture`; an embedded picture is read.
 
 ### Project folder without a project
 

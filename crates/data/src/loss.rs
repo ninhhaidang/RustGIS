@@ -401,6 +401,12 @@ loss_codes! {
         "A marker a QGIS style or project draws with a picture it names by file was drawn as a circle: for a call by the Assistant, an agent or a plugin, RustGIS reads only the pictures embedded in the style or project, since one it names by file may be anywhere and isn't among the files the call lists.",
         "Run Add Data, Import QGIS Style or Import QGIS Project yourself in RustGIS to read the pictures; or embed the pictures in the style or project.",
     ),
+    DroppedMarkerPicture => (
+        "dropped.marker-picture",
+        Dropped,
+        "A marker of a QGIS style or project was drawn as a circle because the picture it names couldn't be read. For any caller, this can happen when RustGIS doesn't read its address, its file is missing or unreadable, the import has no folder for its relative name, it isn't a PNG, JPEG or SVG RustGIS reads, or it is past an import, image, pixel or memory limit.",
+        "Embed the picture in the QGIS style or project, or put a readable picture file within the limits beside the style or project and import that style or project from its file.",
+    ),
     DroppedColorTable => (
         "dropped.color-table",
         Dropped,

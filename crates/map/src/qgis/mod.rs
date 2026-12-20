@@ -104,7 +104,15 @@ pub struct Report {
     /// passing them beside it would add a parameter to each reader and to each of their callers.
     #[serde(skip)]
     images: HashMap<(String, symbol::Paint), Result<symbol::MarkerImage, String>>,
+    /// The marker-picture losses said since the last [`Style`] was read, each with how often
+    /// (those past [`MAX_NOTES`] too). The style takes them, so a destination that uses none of its
+    /// feature symbols can take back only its own.
+    #[serde(skip)]
+    picture_notes: PictureNotes,
 }
+
+/// Marker-picture losses (kind, code and text), each with how often it was said.
+pub type PictureNotes = HashMap<(NoteKind, LossCode, String), usize>;
 
 /// A [`ReadImage`]'s reason for a file that doesn't open.
 pub const IMAGE_UNOPENED: &str = "whose image file doesn't open";
@@ -131,6 +139,9 @@ pub struct SvgColours {
 /// those colours were set in it (if not, it is the same image whatever they are), or why it isn't
 /// drawn, as the end of a note's "raster image markers …, drawn as circles" or "SVG markers …,
 /// drawn as circles" (such as [`IMAGE_UNOPENED`]), and whether that is so for these colours alone.
+/// A named picture refused for any such reason is reported with
+/// [`LossCode::DroppedMarkerPicture`], except [`IMAGE_NOT_LISTED`], which keeps its caller-specific
+/// [`LossCode::DroppedStylePicture`].
 pub type ReadImage<'a> = dyn FnMut(&str, Option<&SvgColours>) -> Result<(String, f32, bool), (&'static str, bool)> + 'a;
 
 /// One thing an import couldn't carry over as QGIS has it.
@@ -188,6 +199,31 @@ impl Report {
     /// Notes `text` about `layer`, counting a repeat rather than listing it again.
     pub fn note(&mut self, layer: &str, kind: NoteKind, text: impl Into<String>) {
         self.note_coded(layer, kind, None, text.into());
+    }
+
+    /// Moves notes recorded for `from` (including any counted past [`MAX_NOTES`]) to `to`, when a
+    /// style read under its file's base name is applied to a layer of another name.
+    pub fn rename_layer(&mut self, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        for (i, note) in self.notes.iter_mut().enumerate() {
+            if note.layer == from && !self.closing.values().any(|&c| c == i) {
+                note.layer = to.to_string();
+            }
+        }
+        let index = std::mem::take(&mut self.index);
+        for ((layer, kind, loss, text), i) in index {
+            let layer = if layer == from { to.to_string() } else { layer };
+            self.index.entry((layer, kind, loss, text)).or_insert(i);
+        }
+        let (old_hash, new_hash) = (text_hash(from), text_hash(to));
+        let past = std::mem::take(&mut self.past);
+        for ((kind, loss, layer_hash, text), count) in past {
+            let layer_hash = if layer_hash == old_hash { new_hash } else { layer_hash };
+            let entry = self.past.entry((kind, loss, layer_hash, text)).or_default();
+            *entry = entry.saturating_add(count);
+        }
     }
 
     /// Takes `other`'s notes as notes about `layer`, each with its count and loss code.
@@ -268,7 +304,11 @@ impl Report {
     /// how it is drawn where a code says it (`approximated.levels`). A coded note never merges
     /// with a plain one.
     pub fn lost(&mut self, layer: &str, kind: NoteKind, code: LossCode, text: impl Into<String>) {
-        self.note_coded(layer, kind, Some(code), text.into());
+        let text = text.into();
+        if matches!(code, LossCode::DroppedMarkerPicture | LossCode::DroppedStylePicture) {
+            *self.picture_notes.entry((kind, code, text.clone())).or_default() += 1;
+        }
+        self.note_coded(layer, kind, Some(code), text);
     }
 
     /// How many times `text` was noted for `layer` (plain).
@@ -286,31 +326,43 @@ impl Report {
 
     /// [`Self::forget`] for a note said with the loss code `loss` (`None`: a plain one).
     fn forget_coded(&mut self, layer: &str, kind: NoteKind, loss: Option<LossCode>, text: &str) {
-        let Some(at) = self.notes.iter().position(|n| n.layer == layer && n.kind == kind && n.loss == loss && n.text == text) else {
-            // Not listed: if said past the cap, counted in its closing note.
-            if let Some(n) = self.past.get_mut(&past_key(layer, kind, loss, text)).filter(|n| **n > 0) {
-                *n -= 1;
-                self.uncount_past_cap(kind, loss);
-            }
-            return;
-        };
-        if let Some(note) = self.notes.get_mut(at)
-            && note.count > 1
-        {
-            note.count -= 1;
-            return;
-        }
-        self.remove_note(at);
+        self.forget_counted(layer, kind, loss, text, 1);
     }
 
-    /// Takes one note of `kind` and `loss` back out of the closing note it was counted in past the
-    /// cap ([`Self::count_past_cap`]); the closing note goes with its last one.
-    fn uncount_past_cap(&mut self, kind: NoteKind, loss: Option<LossCode>) {
+    /// [`Self::forget_coded`] for a note said `count` times.
+    fn forget_counted(&mut self, layer: &str, kind: NoteKind, loss: Option<LossCode>, text: &str, mut count: usize) {
+        if count == 0 {
+            return;
+        }
+        if let Some(at) = self.notes.iter().position(|n| n.layer == layer && n.kind == kind && n.loss == loss && n.text == text) {
+            if let Some(note) = self.notes.get_mut(at)
+                && note.count > count
+            {
+                note.count -= count;
+                return;
+            }
+            let listed = self.notes.get(at).map_or(0, |n| n.count);
+            self.remove_note(at);
+            count = count.saturating_sub(listed);
+        }
+        // Any remaining count was counted past the cap in its closing note.
+        if count > 0
+            && let Some(n) = self.past.get_mut(&past_key(layer, kind, loss, text)).filter(|n| **n > 0)
+        {
+            let gone = count.min(*n);
+            *n -= gone;
+            self.uncount_past_cap(kind, loss, gone);
+        }
+    }
+
+    /// Takes `count` notes of `kind` and `loss` back out of the closing note they were counted in
+    /// past the cap ([`Self::count_past_cap`]); the closing note goes with its last one.
+    fn uncount_past_cap(&mut self, kind: NoteKind, loss: Option<LossCode>, count: usize) {
         let at = (kind, loss);
         let Some(more) = self.more.get(&at).copied().filter(|&m| m > 0) else {
             return;
         };
-        let more = more - 1;
+        let more = more.saturating_sub(count);
         self.more.insert(at, more);
         let Some(i) = self.closing.get(&at).copied() else {
             return;
@@ -319,7 +371,7 @@ impl Report {
             self.remove_note(i);
         } else if let Some(closing) = self.notes.get_mut(i) {
             closing.text = format!("{more} more note(s) not listed");
-            closing.count = closing.count.saturating_sub(1);
+            closing.count = closing.count.saturating_sub(count);
         }
     }
 
@@ -409,6 +461,9 @@ pub struct Style {
     /// taken back where the layer they go on draws neither ([`Style::not_grouped`]). Import
     /// metadata only.
     pub grouping_notes: Vec<(NoteKind, Option<LossCode>, String)>,
+    /// Named marker pictures drawn as circles, noted where the style was read and taken back when
+    /// its destination uses none of its feature symbols. Import metadata only.
+    pub picture_notes: PictureNotes,
     /// Its renderer draws no feature (QGIS's null renderer, a rule-based one with no rule that
     /// draws, or categories by an expression that doesn't read with none switched on): a point cluster or displacement renderer around it has no point to group, as in
     /// QGIS. Import metadata only.
@@ -1069,6 +1124,14 @@ impl Style {
         }
     }
 
+    /// For a style whose feature symbols were not used (a raster, tiles, or a layer left out):
+    /// takes back only this style's provisional marker-picture losses.
+    pub fn not_pictured(&self, name: &str, report: &mut Report) {
+        for ((kind, loss, text), count) in &self.picture_notes {
+            report.forget_counted(name, *kind, Some(*loss), text, *count);
+        }
+    }
+
     /// Says a style's clusters or displacement that the layer they were applied to can't draw:
     /// a layer that isn't of points, which draws with the renderer inside them.
     pub fn check_grouping(&self, layer: &crate::Layer, name: &str, report: &mut Report) {
@@ -1398,6 +1461,7 @@ pub fn read_project(text: &str, dir: &str, images: &mut ReadImage, report: &mut 
         {
             // Its notes (a blending mode RustGIS hasn't, say) go under its name.
             let style = read_style_node(ml, &name, report);
+            style.not_pictured(&name, report);
             g.group.transparency = style.transparency.filter(|t| *t > 0.0);
             g.group.min_scale = style.min_scale.flatten();
             g.group.max_scale = style.max_scale.flatten();
@@ -1501,6 +1565,7 @@ pub fn read_project(text: &str, dir: &str, images: &mut ReadImage, report: &mut 
     for l in &mut project.layers {
         l.style.heat_units.clone_from(&project.crs);
     }
+    report.images.clear();
     Ok(project)
 }
 
@@ -1728,11 +1793,14 @@ pub fn read_style(text: &str, layer: &str, dir: &str, images: &mut ReadImage, re
         return Err("not a QGIS layer style (.qml): its root element isn't qgis".into());
     }
     symbol::read_images(root, dir, images, report);
-    Ok(read_style_node(root, layer, report))
+    let style = read_style_node(root, layer, report);
+    report.images.clear();
+    Ok(style)
 }
 
 /// A layer's style from its `<maplayer>` (a project's) or a style file's `<qgis>` root.
 fn read_style_node(node: Node, layer: &str, report: &mut Report) -> Style {
+    report.picture_notes.clear();
     let mut style = Style::default();
     let number = |tag: &str| child(node, tag).and_then(|n| n.text()).and_then(|t| t.trim().parse::<f32>().ok()).filter(|v| v.is_finite());
     // Its opacity: 0 to 1; QGIS 2's transparency 0 to 100; QGIS 1's opacity 0 to 255.
@@ -1783,6 +1851,7 @@ fn read_style_node(node: Node, layer: &str, report: &mut Report) -> Style {
     } else if old_labels(node) {
         report.skipped(layer, "its labels, in the format of QGIS 2 and before");
     }
+    style.picture_notes = std::mem::take(&mut report.picture_notes);
     style
 }
 

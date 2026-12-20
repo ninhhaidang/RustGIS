@@ -4122,6 +4122,26 @@ fn permission_policy_assistant_import_qgis_style_reads_only_embedded_pictures() 
     assert!(answer.contains(skipped) && answer.contains(code.spec().id), "{answer}");
     assert!(agent.losses_given().iter().any(|(given, _)| *given == code), "{:?}", agent.losses_given());
 
+    // A raster does not take the vector style's symbols. Its skipped note says so, and the
+    // caller-specific picture refusal parsed for those unused symbols is withdrawn.
+    let mut raster_agent = world();
+    raster_agent
+        .run(
+            "layer.addDataText",
+            &json!({
+                "fileName": "grid.asc",
+                "text": "ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\nNODATA_value -9999\n1 2\n3 4\n",
+                "qgisStyle": false
+            }),
+        )
+        .unwrap();
+    let raster_call = Call::command("style.importQgis", json!({"layer": "grid", "path": named}));
+    let raster_scope = assistant(35697).0;
+    let permit = pending(&raster_agent, &raster_scope, &raster_call).allow();
+    let answer = raster_agent.run_permitted(raster_scope, permit, &raster_call).unwrap().to_string();
+    assert!(answer.contains("feature layer's symbols") && !answer.contains(skipped) && !answer.contains(code.spec().id), "{answer}");
+    assert!(!raster_agent.losses_given().iter().any(|(given, _)| *given == code), "{:?}", raster_agent.losses_given());
+
     let embedded_call = Call::command("style.importQgis", json!({"layer": "Cities", "path": embedded}));
     let embedded_scope = assistant(35696).0;
     let mut embedded_agent = world();
@@ -4135,6 +4155,58 @@ fn permission_policy_assistant_import_qgis_style_reads_only_embedded_pictures() 
     assert!(!answer.contains(skipped) && !answer.contains(code.spec().id), "{answer}");
     assert!(matches!(own.map().layer_by_name("Cities").unwrap().symbol(0).marker, rustgis_map::Marker::Picture(_)));
     assert!(!own.losses_given().iter().any(|(given, _)| *given == code), "{:?}", own.losses_given());
+}
+
+/// A style supplied with a file's contents has no folder for every caller. An agent gets the same
+/// coded picture loss from Add Data Text and Add Data Bytes as the user, while an embedded picture
+/// is read without that loss.
+#[test]
+fn permission_policy_agent_add_data_text_and_bytes_report_unread_qgis_style_pictures() {
+    use base64::Engine;
+    let points =
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1,2]}}]}"#;
+    let style = |picture: &str| {
+        format!(
+            r#"<qgis version="3.40.0"><renderer-v2 type="singleSymbol"><symbols><symbol type="marker" name="0"><layer class="SvgMarker"><Option type="Map"><Option name="name" value="{picture}"/></Option></layer></symbol></symbols></renderer-v2></qgis>"#
+        )
+    };
+    let code = rustgis_data::loss::LossCode::DroppedMarkerPicture;
+    let agent = || Scope::agent(AgentAccess::Full, false, "qgis-style-text", None, Arc::new(Live(AtomicBool::new(true))));
+
+    for call in [
+        Call::command("layer.addDataText", json!({"fileName": "sites.geojson", "text": points, "qgisStyleText": style("picture.svg")})),
+        Call::command(
+            "layer.addDataBytes",
+            json!({
+                "fileName": "sites.geojson",
+                "data": base64::engine::general_purpose::STANDARD.encode(points),
+                "qgisStyleText": style("picture.svg")
+            }),
+        ),
+    ] {
+        let mut session = world();
+        let scope = agent();
+        assert!(matches!(session.review(&scope, &call), Outcome::Allowed));
+        let answer = session.run_scoped(scope, &call).unwrap();
+        assert_eq!(answer["qgisStyle"]["notes"][0]["loss"], code.spec().id, "{answer}");
+        assert!(session.losses_given().iter().any(|(given, _)| *given == code), "{:?}", session.losses_given());
+    }
+
+    let svg = base64::engine::general_purpose::STANDARD
+        .encode(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 4"><rect width="8" height="4" fill="#c81e1e"/></svg>"##);
+    let call = Call::command(
+        "layer.addDataText",
+        json!({"fileName": "sites.geojson", "text": points, "qgisStyleText": style(&format!("base64:{svg}"))}),
+    );
+    let mut session = world();
+    let answer = session.run_scoped(agent(), &call).unwrap();
+    let layer_id = answer["layer"].as_u64().unwrap() as u32;
+    assert!(matches!(session.map().layer(layer_id).unwrap().symbol(0).marker, rustgis_map::Marker::Picture(_)));
+    assert!(
+        answer["qgisStyle"]["notes"].as_array().is_some_and(|notes| notes.iter().all(|note| note["loss"] != code.spec().id)),
+        "{answer}"
+    );
+    assert!(!session.losses_given().iter().any(|(given, _)| *given == code), "{:?}", session.losses_given());
 }
 
 /// Import QGIS Project from a connected agent with an explicit full grant leaves marker pictures
