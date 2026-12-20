@@ -6540,6 +6540,9 @@ impl RustGisApp {
             "ui.pane.webData" => toggle_right(&mut self.ui, RightPane::WebData),
             "ui.pane.bookmarks" => toggle_right(&mut self.ui, RightPane::Bookmarks),
             "ui.pane.format" => toggle_right(&mut self.ui, RightPane::Format),
+            // The Georeference section on a raster layer, from its right-click menu; asks before dropping
+            // the points of another.
+            "ui.georeference" => analysispane::open_georeference(self, p)?,
             // The Labeling pane, on `{"layer": id}` when given (a layer's right-click menu).
             "ui.pane.labeling" => {
                 // The layer given, else the selected one; checked before it is selected, so a
@@ -10901,6 +10904,7 @@ impl RustGisApp {
         workspacepanes::end_frame(self, &ctx);
         detach::end_frame(self, &ctx);
         mapview::confirm_delete(self, &ctx);
+        analysispane::confirm_georeference(self, &ctx);
         autosave::offer(self, &ctx);
         saveprompt::show(self, &ctx);
         #[cfg(not(target_arch = "wasm32"))]

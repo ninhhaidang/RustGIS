@@ -374,7 +374,7 @@ fn inside_the_app<P: Part>(app: &mut RustGisApp, ctx: &egui::Context, area: Rect
 }
 
 /// The dialog up in the main window, and what else it may have up to be answered or used.
-type Asked = (Option<&'static str>, [bool; 6]);
+type Asked = (Option<&'static str>, [bool; 7]);
 
 /// Holds what the window's keys type or run while the part waits. Disabled, it drops the keys:
 /// they are given back once the main window is answered, as is a call for them that came
@@ -394,6 +394,7 @@ fn asked_of_the_main_window(app: &RustGisApp) -> Asked {
         app.map.deleting.is_some(),
         app.mb.asking(),
         app.ui.shortcut_editor.capturing(),
+        app.workflow.georef_asking(),
     ];
     (app.dialogs.open, up)
 }
@@ -691,5 +692,22 @@ mod tests {
         read_entry(&mut junk, Some(&json!({"out": "yes", "x": "a", "w": -3})));
         assert!(!junk.out);
         assert_eq!(junk.saved, None);
+    }
+
+    #[test]
+    fn georeference_question_registers_as_asked_of_the_main_window() {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let mut app = RustGisApp::with_sample();
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
+        let mut add = |name: &str| {
+            let r = Raster::new(name, 2, 2, vec![vec![0.0; 4]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+            app.session.map_mut().add_raster(name, rustgis_engine::map::RasterLayer::from_path(r, "x.tif"))
+        };
+        let (a, b) = (add("scan A"), add("scan B"));
+        assert_eq!(asked_of_the_main_window(&app), Asked::default());
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        app.workflow.georef.push((true, ["1".into(), "2".into(), "3".into(), "4".into()]));
+        app.run_ui("ui.georeference", &json!({"layer": b})).unwrap();
+        assert_ne!(asked_of_the_main_window(&app), Asked::default());
     }
 }

@@ -1253,8 +1253,10 @@ fn georeference_points_are_picked_on_the_image_and_the_map() {
     click(&mut h, 10.0, 50.0);
     assert_eq!(h.state().workflow.georef, vec![(true, ["0.5", "0.25", "10.0000000", "50.0000000"].map(String::from))]);
     assert_eq!(pending(&h), 0, "picking goes on");
-    // Another layer drops the image point that was waiting.
+    // Another layer drops the image point that was waiting. (With points typed the combo asks first, and the
+    // points keep their layer; here none are, so the pick is the layer.)
     click(&mut h, 0.5, 1.75);
+    h.state_mut().workflow.georef.clear();
     h.state_mut().run("layer.addDataBytes", json!({"fileName":"other.asc", "data":grid})).unwrap();
     h.state_mut().workflow.layer = "other".into();
     h.step();
@@ -1272,14 +1274,14 @@ fn georeference_points_are_picked_on_the_image_and_the_map() {
     assert_eq!(pending(&h), 0);
     // A click on the new map then starts over on its image, rather than finishing the old one.
     click(&mut h, 0.5, 1.75);
-    assert_eq!(h.state().workflow.georef.len(), 1);
+    assert!(h.state().workflow.georef.is_empty(), "no row from the old image point");
     // Turned off, nothing is left waiting.
     assert_eq!(pending(&h), 1);
     h.get_by_label("Pick on Map").click();
     h.step();
     h.step();
     assert!(h.state().workflow.pick.is_none());
-    assert_eq!(h.state().workflow.georef.len(), 1);
+    assert!(h.state().workflow.georef.is_empty());
     // The residuals of Check Fit are a column of the table while it holds the points that were fitted.
     h.state_mut().workflow.georef = rows("0 0 10 50\n2 0 10.02 50\n0 2 10 49.98\n2 2 10.02 49.98\n");
     h.state_mut().workflow.transform = "Affine".into();

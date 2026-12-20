@@ -369,6 +369,24 @@ fn surfaces() -> Vec<Surface> {
     all.push(Surface::new("recovery result", vec![], |app, _| app.autosave.replay_summary.is_some()).then(|app, _| {
         app.autosave.replay_summary = Some("Changes before “Add Feature” are back. Do that step and any after it again.".into());
     }));
+    all.push(Surface::new("confirm georeference", vec![], |app, _| app.workflow.georef_asking()).then(|app, _| {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
+        let mut add = |name: &str| {
+            let Ok(r) = Raster::new(name, 2, 2, vec![vec![0.0; 4]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32") else {
+                return None;
+            };
+            Some(app.session.map_mut().add_raster(name, rustgis_engine::map::RasterLayer::from_path(r, "x.tif")))
+        };
+        let (Some(a), Some(b)) = (add("scan A"), add("scan B")) else { return };
+        let _ = app.run_ui("ui.georeference", &json!({"layer": a}));
+        app.workflow.georef.push((true, ["1".into(), "2".into(), "3".into(), "4".into()]));
+        let _ = app.run_ui("ui.georeference", &json!({"layer": b}));
+        // Switch away from Contents and close Workflows behind the modal so layout_reach checks
+        // the modal itself without trying to right-click layer rows blocked by the modal backdrop.
+        app.ui.left = Some(LeftPane::Sources);
+        app.ui.right = None;
+    }));
     all.push(Surface::new("assistant offer", vec![("ui.pane.assistant", Value::Null)], |a, _| {
         a.ui.right == Some(RightPane::Assistant) && a.connect.detected.as_ref().is_some_and(|names| !names.is_empty())
     }));

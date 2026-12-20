@@ -1405,7 +1405,7 @@ pub(crate) fn behind_a_dialog(app: &RustGisApp, ctx: &egui::Context) -> bool {
 fn dialogs_up(app: &RustGisApp) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    let asked = (app.map.deleting.is_some(), app.mb.asking(), crate::saveprompt::waiting(app));
+    let asked = (app.map.deleting.is_some(), app.mb.asking(), crate::saveprompt::waiting(app), app.workflow.georef_asking());
     (app.dialogs.open, asked, app.ui.command_search.is_some(), app.ui.backstage, app.session.opened).hash(&mut hasher);
     hasher.finish()
 }
