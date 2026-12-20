@@ -79,6 +79,8 @@ use rustgis_data::{Dataset, Geometry, GeometryType};
 use rustgis_geom::{Coord, Extent};
 use serde::{Deserialize, Serialize};
 
+const RENUMBERED_SELECTION_CLEARED: &str = "the selection was cleared: the layer's source has no key, so its features are numbered as read, and the new definition query numbers them anew";
+
 /// The backdrop drawn under every layer. Each is drawn from the built-in world outline.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Basemap {
@@ -1143,17 +1145,15 @@ impl Layer {
         let Some(src) = &mut self.source else { return false };
         src.window_fields = Some(self.dataset.fields.len());
         // The view keeps up to its limit of the features the query keeps (#1456). A table without
-        // a key whose rows the new query numbers anew gives its features other ids: the selection,
-        // by id, would land on other features, so it is let go, with a notice; `SourceLayer` also
-        // marks `renumber_pending` so `install` bumps `replacement_revision` atomically with the
-        // new rows (#5064).
+        // a key whose rows the new query numbers anew gives its features other ids: selections
+        // already present are let go here, and selections made or parked while the read is pending
+        // are let go when its non-empty rows install. `SourceLayer` marks `renumber_pending` so
+        // that install also bumps `replacement_revision` atomically with the new rows (#5064).
         let selected = !self.selection.is_empty() || !src.saved_selection.is_empty();
         if src.set_query(self.definition_query.as_deref(), &self.dataset.fields, env) && selected {
             self.selection.clear();
             // Said on each clearing, not once for the opening: each is a new action of the user's.
-            src.say(rustgis_data::loss::Note::plain(
-                "the selection was cleared: the layer's source has no key, so its features are numbered as read, and the new definition query numbers them anew",
-            ));
+            src.say(rustgis_data::loss::Note::plain(RENUMBERED_SELECTION_CLEARED));
         }
         // A failed read leaves nothing drawn for it (its error shows in Layers), not the
         // previous view's features.
@@ -1200,13 +1200,26 @@ impl Layer {
         ids
     }
 
-    /// Replaces a streamed layer's features, keeping the selection (by feature id).
+    /// Replaces a streamed layer's features, keeping the selection by feature id, except that a
+    /// non-empty renumbered install drops selections whose ids belong to the old numbering.
     fn install(&mut self, features: Vec<rustgis_data::Feature>) {
         let areas = self.source.as_ref().and_then(|source| source.ready_cache.as_ref()).map(|cache| cache.areas).unwrap_or_default();
-        let mut ids: std::collections::HashSet<u64> =
-            self.selection.iter().filter_map(|r| self.dataset.features.row(*r)).map(|f| f.id()).collect();
-        if let Some(src) = &mut self.source {
-            ids.extend(std::mem::take(&mut src.saved_selection));
+        let renumbered = !features.is_empty() && self.source.as_mut().is_some_and(|src| std::mem::take(&mut src.renumber_pending));
+        let mut ids = std::collections::HashSet::new();
+        if renumbered {
+            let selected = self.selection.iter().any(|row| self.dataset.features.row(*row).is_some());
+            if let Some(src) = &mut self.source {
+                let parked = !src.saved_selection.is_empty();
+                src.saved_selection.clear();
+                if selected || parked {
+                    src.say(rustgis_data::loss::Note::plain(RENUMBERED_SELECTION_CLEARED));
+                }
+            }
+        } else {
+            ids.extend(self.selection.iter().filter_map(|r| self.dataset.features.row(*r)).map(|f| f.id()));
+            if let Some(src) = &mut self.source {
+                ids.extend(std::mem::take(&mut src.saved_selection));
+            }
         }
         let fields = self.dataset.fields.len();
         self.clear_cache();
@@ -1226,7 +1239,7 @@ impl Layer {
             self.dataset.features.rows().enumerate().filter(|(_, f)| ids.contains(&f.id())).map(|(i, _)| i).collect()
         };
         self.touch_geometry();
-        if self.source.as_mut().is_some_and(|s| std::mem::take(&mut s.renumber_pending)) {
+        if renumbered {
             self.touch_replacement();
         }
         if let Some(cache) = self.source.as_mut().and_then(|s| s.ready_cache.take()) {
