@@ -24,7 +24,7 @@ pub fn commands() -> Vec<C> {
         C::new("map.setTiles", "Tile Layer Properties", "Home › Add", set).inputs(set_inputs).roles(TILE_ROLES).effects(crate::policy::Effects::NONE).param_effects(|p| {
             if sets_legend(p) { crate::policy::Effects::NONE.with(crate::policy::Effect::Network) } else { crate::policy::Effects::NONE }
         }).params(
-            r#"{"name"?: text | "index"?: number (0 = top) | "id"?: catalog id, "visible"?: bool, "opacity"?: 0–1, "blend"?: "normal"|"multiply"|"screen"|"overlay"|"darken"|"lighten"|"difference", "resampling"?: "nearest"|"bilinear" (how picture tiles are drawn at a size other than their own: each pixel a block, or blended, the default), "move"?: "up"|"down"|"top"|"bottom" (past the next layer in the drawing order of all the map's layers, a feature or raster layer too), "to"?: number (its place in that order among the other layers, 0 = top; the Layers pane lists it), "rename"?: text, "bands"?: [red, green, blue] | [band] (a cloud-optimised GeoTIFF's bands shown, from 1; [] for its own), "range"?: [low, high] (the values shown from black to full colour; null: each band's 2nd–98th percentile), "dequantize"?: "aef" (AlphaEarth's quantised embeddings) | "none", "scaled"?: bool (a dated series' or data cube's values drawn in physical units, each band's scale and offset applied, or as stored; a fixed range is put in the new units, or refused when its bands' scales differ, its scale is negative, its dates are files of their own or its header isn't read yet; a range given with it is taken as is; not embeddings), "legend"?: as map.addTiles's, or null for none, "hiddenLayers"?: [source layer name] (vector tiles' source layers not drawn or identified, as map.tiles's sourceLayers names them; replaces the list, [] or null for none), "singleImage"?: bool (as map.addTiles's), "tileSize"?: 256|512|1024 (a WMS or map service asked for in Web Mercator: its tiles' size), "minZoom"?: 0–24 (not drawn zoomed out past it), "maxZoom"?: 0–24 (its finest tiles, drawn larger past it) (whole numbers, minZoom at most maxZoom; one given keeps the other; for tile addresses; a TileJSON, style, archive or GeoTIFF gives its own)}"#,
+            r#"{"name"?: text | "index"?: number (0 = top) | "id"?: catalog id, "visible"?: bool, "opacity"?: 0–1, "blend"?: "normal"|"multiply"|"screen"|"overlay"|"darken"|"lighten"|"difference", "resampling"?: "nearest"|"bilinear" (how picture tiles are drawn at a size other than their own: each pixel a block, or blended, the default), "move"?: "up"|"down"|"top"|"bottom" (past the next layer in the drawing order of all the map's layers, a feature or raster layer too), "to"?: number (its place in that order among the other layers, 0 = top; the Layers pane lists it), "rename"?: text, "bands"?: [red, green, blue] | [band] (a cloud-optimised GeoTIFF's bands shown, from 1; [] for its own), "range"?: [low, high] (the values shown from black to full colour; null: each band's 2nd–98th percentile), "dequantize"?: "aef" (AlphaEarth's quantised embeddings) | "none", "scaled"?: bool (a dated series' or data cube's values drawn in physical units, each band's scale and offset applied, or as stored; a fixed range is put in the new units, or refused when its bands' scales differ, its scale is negative, its dates are files of their own or its header isn't read yet; a range given with it is taken as is; not embeddings), "legend"?: as map.addTiles's, or null for none, "hiddenLayers"?: [source layer name] (vector tiles' source layers not drawn or identified, as map.tiles's sourceLayers names them; replaces the list, [] or null for none), "singleImage"?: bool (as map.addTiles's), "tileSize"?: 256|512|1024 (a WMS or map service asked for in Web Mercator: its tiles' size), "minZoom"?: 0–24 (not drawn zoomed out past it), "maxZoom"?: 0–24 (its finest tiles, drawn larger past it) (whole numbers, minZoom at most maxZoom; one given keeps the other; for tile addresses; a TileJSON, style, archive or GeoTIFF gives its own), "mask"?: polygon layer|null (drawn only inside its polygons, as layer.mask masks a feature or raster layer; null or "" for none)}"#,
         ),
         C::new("map.tiles", "Tile Layers", "Home › Add", |s, _| Ok(list(s, !s.policy_user()))).inputs(listing_inputs).roles(&[]).effects(crate::policy::Effects::NONE).view(),
         // As `layer.expand` for a layer's classes: what the pane shows, not an edit to undo.
@@ -165,6 +165,10 @@ pub(crate) fn list(s: &Session, redact: bool) -> Value {
                 }
                 if !t.hidden_layers.is_empty() {
                     o["hiddenLayers"] = json!(t.hidden_layers);
+                }
+                // The polygon layer it shows only inside of (#2530).
+                if let Some(mask) = &t.mask {
+                    o["mask"] = json!(mask);
                 }
                 // Picked in the Layers pane (`map.selectTiles`).
                 if picked == Some(i) {
@@ -742,7 +746,9 @@ fn set_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Input
     if !indices.contains(&i) {
         indices.push(i);
     }
-    Ok(tile_inputs(input.map(), indices))
+    let mut inputs = tile_inputs(input.map(), indices);
+    super::effects::tile_mask_inputs(input.map(), p, &mut inputs)?;
+    Ok(inputs)
 }
 
 /// An uploaded MBTiles archive is already in memory; only unwrapped local archives read files.
@@ -1220,6 +1226,7 @@ fn set(s: &mut Session, p: &Value) -> CmdResult {
     }
     let hidden = hidden_layers(p)?;
     let (min_zoom, max_zoom) = (zoom_level(p, "minZoom")?, zoom_level(p, "maxZoom")?);
+    let mask = super::effects::tile_mask(s.map(), p)?;
     let old_name = s.map().tiles.get(i).map(|t| t.name.clone());
     let m = s.map_mut();
     let Some(t) = m.tiles.get_mut(i) else { return Err("no tile layer at that index".into()) };
@@ -1300,6 +1307,9 @@ fn set(s: &mut Session, p: &Value) -> CmdResult {
     }
     if let Some(r) = sampling {
         t.resampling = r;
+    }
+    if let Some(mask) = mask {
+        t.mask = mask;
     }
     if let Some(r) = rename {
         t.name = r;

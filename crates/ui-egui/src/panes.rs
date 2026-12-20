@@ -2047,6 +2047,21 @@ fn tile_row(app: &mut RustGisApp, ui: &mut Ui, i: usize, moves: [bool; 2], reord
             }
         })
         .on_hover_text(tl!("How the layer's colours combine with the tile layers and basemap beneath."));
+        // Shown only inside a polygon layer's shapes (#2530), as a layer's Masking menu offers.
+        crate::widgets::submenu(ui, tl!("Masking"), |ui| {
+            if ui.radio(tile.mask.is_none(), tl!("No mask")).clicked() {
+                action = Some(("map.setTiles", json!({"index": i, "mask": null})));
+                ui.close();
+            }
+            let polygons = app.session.map().layers.iter().filter(|l| l.geometry_type() == GeometryType::Polygon);
+            for name in polygons.map(|l| l.name.clone()).collect::<Vec<_>>() {
+                let on = tile.mask.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(&name));
+                if ui.radio(on, crate::i18n::shaped(&name)).clicked() {
+                    action = Some(("map.setTiles", json!({"index": i, "mask": name})));
+                    ui.close();
+                }
+            }
+        });
         // Picture tiles drawn larger or smaller than their own pixels: blended, or each a block (#2804).
         // Only for pictures: not vector tiles, a style, or an archive holding vector tiles or not
         // read yet.

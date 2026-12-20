@@ -947,6 +947,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     (super::LINE_ARROWS, command_draws_arrows),
     ("layer-glow", command_casts_glow),
     ("tile-resampling", command_resamples_tiles),
+    ("tile-mask", command_masks_tiles),
     ("raster-scaled", command_scales_tiles),
     ("tile-style-file", command_adds_style_file),
     ("layout-page-color", command_colours_the_page),
@@ -1445,6 +1446,17 @@ fn command_resamples_tiles(id: &str, params: &Value) -> bool {
             crate::cmd::tiles::resampling(params).ok().flatten() == Some(rustgis_map::raster::Resampling::Nearest)
         }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_resamples_tiles)),
+        _ => false,
+    }
+}
+
+/// A saved `map.setTiles` masking a tile layer by a polygon layer (#2530): an older reader runs it
+/// without the key, saying nothing, so the layer would draw whole. Null or "" is what an older
+/// reader keeps.
+fn command_masks_tiles(id: &str, params: &Value) -> bool {
+    match id {
+        "map.setTiles" => params.get("mask").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty()),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_masks_tiles)),
         _ => false,
     }
 }
@@ -3824,6 +3836,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type, mut flats, mut generalize) =
         (false, false, false, false, false, false, false, false);
     let mut style_file = false;
+    let mut tile_mask = false;
     let mut ascii_crs = false;
     let mut tiff_crs = false;
     let mut light_color = false;
@@ -3868,6 +3881,8 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         parquet_columns |= map.layers.iter().any(has_parquet_columns);
         // A tile layer drawn nearest (#2804), which an older reader would draw and save blended.
         crisp |= map.tiles.iter().any(|t| t.resampling != rustgis_map::raster::Resampling::Bilinear);
+        // A tile layer masked by a polygon layer (#2530), which an older reader would draw whole.
+        tile_mask |= map.tiles.iter().any(|t| t.mask.is_some());
         ascii_crs |= map.layers.iter().any(ascii_grid_crs);
         tiff_crs |= map.layers.iter().any(geotiff_crs);
         // An older reader doesn't know the MGRS graticule (#1042 piece 8): it refuses the
@@ -3996,6 +4011,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (ranked, "label-priority"),
         (callout_lines, "label-callout-line"),
         (crisp, "tile-resampling"),
+        (tile_mask, "tile-mask"),
         (style_file, "tile-style-file"),
         (offline_area_id, "offline-map-area-id"),
         (paper, "blank-paper"),
@@ -5125,6 +5141,23 @@ mod tests {
         assert!(!command_resamples_tiles("map.setTiles", &json!({"index": 0, "resampling": "bilinear"})));
     }
 
+    /// A tile layer masked by a polygon layer (#2530) reads back with its mask and saving names
+    /// `tile-mask`; one unmasked, as an older reader would save it, names nothing.
+    #[test]
+    fn tile_mask_fixture_reads_its_mask() {
+        let fixture = Project::from_json(include_str!("../../../schema/fixtures/tile_mask.rgis")).unwrap();
+        let saved = serde_json::to_value(&fixture).unwrap();
+        assert_eq!(saved["requires"], json!(["tile-mask"]));
+        assert_eq!(fixture.maps[0].tiles[0].mask.as_deref(), Some("Study area"));
+        let reopened = Project::from_json(&saved.to_string()).unwrap();
+        assert_eq!(serde_json::to_value(&reopened).unwrap(), saved);
+        let mut plain = fixture;
+        plain.maps[0].tiles[0].mask = None;
+        let plain = serde_json::to_value(&plain).unwrap();
+        assert!(plain.get("requires").is_none());
+        assert!(plain["maps"][0]["tiles"][0].get("mask").is_none(), "no mask, no key");
+    }
+
     /// A data cube drawn in physical units (#3955) reads back with its look and saving names
     /// `raster-scaled`, as a map file's header does; one drawn as stored names nothing, as a
     /// project saved before opens. So does a saved step switching a tile layer to physical units.
@@ -5781,6 +5814,9 @@ mod tests {
             (&[], "labels.placement", json!({"lineStyle": "simple"})),
             (&[], "labels.placement", json!({"lineStyle": null})),
             (&["tile-resampling"], "map.addTiles", json!({"resampling": "nearest"})),
+            (&["tile-mask"], "map.setTiles", json!({"index": 0, "mask": "Countries"})),
+            (&[], "map.setTiles", json!({"index": 0, "mask": null})),
+            (&[], "map.setTiles", json!({"index": 0, "mask": " "})),
             (&["raster-scaled"], "map.setTiles", json!({"index": 0, "scaled": true})),
             (&["raster-scaled"], "layer.addUrl", json!({"url": "https://x.org/b.tif", "cube": true, "scaled": true})),
             (&[], "map.setTiles", json!({"index": 0, "scaled": false})),

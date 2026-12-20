@@ -11743,6 +11743,12 @@ fn references_follow_layer(s: &mut Session, old: &str, new: &str) {
             replace(&mut values.raster);
         }
     }
+    // A tile layer's mask too (#2530).
+    for tile in &mut s.map_mut().tiles {
+        if let Some(mask) = &mut tile.mask {
+            replace(mask);
+        }
+    }
     // The terrain's water layer (#1915), kept by name as a mask is.
     if let Some(water) = s.map_mut().view.terrain.as_mut().and_then(|t| t.water.as_mut()) {
         replace(&mut water.layer);
@@ -11986,6 +11992,7 @@ fn follow_removal(s: &mut Session, names: &[String]) {
     square_labels_follow_removal(s, names);
     layouts_follow_removal(s, names);
     pages_follow_removal(s, names);
+    tiles_follow_removal(s, names);
     // A legend that left it out forgets it.
     for n in names {
         legends_follow_layer(s, n, None);
@@ -12046,6 +12053,31 @@ fn layouts_follow_removal(s: &mut Session, names: &[String]) {
     ];
     if let Some(notice) = removed_notice(keys, count, &named) {
         s.notify_text(notice, false);
+    }
+}
+
+/// After layers called `names` are removed: a tile layer masked by one of them (#2530), with no
+/// polygon layer of that name left, loses its mask, so it draws whole as it is shown and saved,
+/// and isn't masked unseen by a layer of that name added later: how many tile layers, said once.
+/// Undo brings the mask back with the layer.
+fn tiles_follow_removal(s: &mut Session, names: &[String]) {
+    let polygon =
+        |s: &Session, n: &str| s.map().layers.iter().any(|l| l.name.eq_ignore_ascii_case(n) && l.geometry_type() == GeometryType::Polygon);
+    let gone: Vec<&String> = names.iter().filter(|n| !polygon(s, n)).collect();
+    let mut named: Vec<&str> = Vec::new();
+    let mut count = 0usize;
+    for t in &mut s.map_mut().tiles {
+        if t.mask.as_deref().is_some_and(|m| reads_removed(&[m], &gone, &mut named)) {
+            t.mask = None;
+            count += 1;
+        }
+    }
+    let keys = [
+        "{count} tile layer(s) were masked by the removed layer {names}: their mask is taken off, so they draw whole",
+        "{count} tile layer(s) were masked by the removed layers {names}: their mask is taken off, so they draw whole",
+    ];
+    if let Some(notice) = removed_notice(keys, count, &named) {
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedMask, notice);
     }
 }
 

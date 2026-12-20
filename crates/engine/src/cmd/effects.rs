@@ -856,6 +856,30 @@ fn mask_layer<'a>(map: &'a rustgis_map::Map, name: &str, values: bool, id: Optio
     }
 }
 
+/// A tile layer's `mask` (#2530), checked as `layer.mask` checks a polygon mask: `None` when it is
+/// left out, `Some(None)` for null or "" (no mask), the polygon layer's own name otherwise. A
+/// raster's values don't mask a tile layer.
+pub(super) fn tile_mask(map: &rustgis_map::Map, p: &Value) -> Result<Option<Option<String>>, String> {
+    match p.get("mask") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(n)) if n.trim().is_empty() => Ok(Some(None)),
+        Some(Value::String(n)) => Ok(Some(Some(mask_layer(map, n, false, None)?.name.clone()))),
+        Some(_) => Err("a tile layer's mask is a polygon layer's name, or null for none".into()),
+    }
+}
+
+/// The layer a tile layer's `mask` names (#2530), bound as `layer.mask` binds a polygon mask's.
+pub(super) fn tile_mask_inputs(map: &rustgis_map::Map, p: &Value, inputs: &mut super::Inputs) -> Result<(), String> {
+    let Some(name) = ps(p, "mask").filter(|n| !n.trim().is_empty()) else { return Ok(()) };
+    if map.layer_by_name(name).is_some() {
+        inputs.extend(super::Inputs::layers([(map, mask_layer(map, name, false, None)?)]));
+    } else {
+        inputs.extend(super::Inputs::named(map, [name])?);
+    }
+    Ok(())
+}
+
 /// Resolves and validates the literal mask against the actual execution map: a polygon layer's
 /// name, or a raster's values, under the layer's own name.
 fn mask_of(input: &impl super::InputSource, p: &Value, id: u32) -> Result<(Option<String>, Option<ValueMask>), String> {

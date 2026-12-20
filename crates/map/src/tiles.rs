@@ -149,6 +149,10 @@ pub struct TileLayer {
     /// tile layer was before, or crisp, each of the picture's pixels a block (#2804).
     #[serde(default = "smooth", skip_serializing_if = "is_smooth")]
     pub resampling: crate::raster::Resampling,
+    /// A polygon layer (by name) outside whose shapes this layer is hidden (#2530), as a feature
+    /// or raster layer's `mask` hides it; no polygon layer of that name, and it draws whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<String>,
     /// The catalog entry it came from (`osm`, `esri-imagery`), when it came from one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
@@ -448,6 +452,7 @@ impl TileLayer {
             over: None,
             blend: crate::effects::Blend::Normal,
             resampling: smooth(),
+            mask: None,
             id: String::new(),
             layers: Vec::new(),
             style_layers: String::new(),
@@ -785,6 +790,7 @@ impl TileLayer {
             over: _,
             blend: _,
             resampling: _,
+            mask: _,
             id: _,
             layers: _,
             style_layers: _,

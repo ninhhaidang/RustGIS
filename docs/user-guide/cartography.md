@@ -1439,7 +1439,9 @@ the Layers pane, it changes what that pane shows, not the layer, so it isn't a s
 
 ## Layer effects
 
-On the **Style** tab, **Masking** shows a layer only inside another layer's polygons;
+On the **Style** tab, **Masking** shows a layer only inside another layer's polygons (a tile
+layer, such as a WMS map, takes one from **Masking** in its menu in the Layers pane, or
+`map.setTiles` with `"mask"`);
 **Display Filters** show different features at different scales (a SQL condition per scale
 range); **Aggregation** draws points as hexagon or square bins coloured by count (the darkest for the most points a bin on the map holds),
 as a heat map, or near points as clusters.

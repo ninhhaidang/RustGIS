@@ -133,6 +133,13 @@ pub(crate) fn frame_requires_complete(map: &Map, view: &View) -> bool {
                 })
                 .and_then(|mask| mask.source.as_ref())
                 .is_some_and(complete)
+    }) || map.tiles.iter().filter(|t| t.draws() && t.opacity > 0.0).filter_map(|t| t.mask.as_deref()).any(|name| {
+        // A drawn tile layer's mask layer (#2530), as a layer's.
+        map.layers
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case(name) && m.geometry_type() == GeometryType::Polygon)
+            .and_then(|mask| mask.source.as_ref())
+            .is_some_and(complete)
     })
 }
 

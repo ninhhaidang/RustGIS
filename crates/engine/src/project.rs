@@ -208,6 +208,7 @@ pub const CAPABILITIES: &[&str] = &[
     FILL_LEVELS,
     LINE_ARROWS,
     "tile-resampling",
+    "tile-mask",
     "layout-page-color",
     "layout-day-first-date",
     "layout-publication-language",

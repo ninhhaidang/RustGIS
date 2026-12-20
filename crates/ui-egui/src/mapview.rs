@@ -6523,7 +6523,7 @@ fn shown_layers(session: &rustgis_engine::Session) -> u64 {
         (g.id, g.visible, g.min_scale.map(f64::to_bits), g.max_scale.map(f64::to_bits), &g.children, g.parent).hash(&mut h);
     }
     for t in &map.tiles {
-        (&t.name, &t.url, t.draws(), t.over).hash(&mut h);
+        (&t.name, &t.url, t.draws(), t.over, &t.mask).hash(&mut h);
     }
     // What is drawn, not how it looks: view effects and colour vision, like a layer's style,
     // keep the frame until the exact one (at most `KEEP_FRAME_S`).
