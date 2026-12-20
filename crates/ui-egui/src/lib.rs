@@ -4928,7 +4928,7 @@ impl RustGisApp {
     }
 
     /// Whether background work is running that the user is shown, with its Cancel: an export, a
-    /// file or a layer being read, a download. A shell that draws its own interface
+    /// tool run, a file or a layer being read, a download. A shell that draws its own interface
     /// ([`RustGisApp::chrome`]) shows [`RustGisApp::background_status`] while it is.
     pub fn background_busy(&self) -> bool {
         chrome::background_busy(self)
@@ -4951,6 +4951,24 @@ impl RustGisApp {
     /// shell's interface in place ([`RustGisApp::chrome`]), at a finger's size.
     pub fn background_status(&mut self, ui: &mut egui::Ui) {
         chrome::background_status(self, ui);
+    }
+
+    /// How many rows need attention, open and needs rechecking alike (the count the desktop's
+    /// status-bar badge shows), for a shell's own badge ([`RustGisApp::chrome`]). Called each
+    /// frame, as that badge is, so the list's Resolved group sees what was fixed.
+    pub fn needs_attention_count(&mut self) -> usize {
+        self.ui.resolved_attention.observe(&self.session)
+    }
+
+    /// The badge's words for `count` rows that need attention.
+    pub fn needs_attention_label(count: usize) -> String {
+        diagnosticlog::badge_label(count)
+    }
+
+    /// The Needs attention list, with the rows' actions, for a shell's own sheet: every control at
+    /// least `finger` points on a side, and no action that opens a pane the shell doesn't draw.
+    pub fn needs_attention_sheet(&mut self, ui: &mut egui::Ui, finger: f32) {
+        diagnosticlog::sheet(self, ui, finger);
     }
 
     /// Whether this shell opens files by path (the desktop app; the web app picks them in the

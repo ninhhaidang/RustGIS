@@ -48,6 +48,11 @@ fn surfaces() -> Vec<Surface> {
         // With a layout, the sheet lists the project's views too.
         sheet_surface("phone layers, views", vec![layout], Sheet::Layers),
         sheet_surface("phone more", Vec::new(), Sheet::More),
+        // A missing file and a geometry check's row, each with its actions and Details.
+        sheet_surface("phone needs attention", Vec::new(), Sheet::Attention).then(|app, ctx| {
+            crate::tests::needing_attention(app);
+            set_sheet(ctx, Sheet::Attention);
+        }),
         // The position's rows, shown while it is.
         sheet_surface("phone more, position", Vec::new(), Sheet::More).then(|app, ctx| {
             app.locate = true;
