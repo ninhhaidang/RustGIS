@@ -1306,6 +1306,29 @@ do Clip and the overlay tools when the layer is their mask or overlay; a Shapefi
 them out, saying how many; and a GeoPackage export keeps them in a column that holds any kind of
 geometry. The tool says how many hulls have no area.
 
+**Feature To Point** (`featureToPoint`) creates a point for each feature of `input`, keeping its
+attributes. When `input` is held in a projected system other than a world projection (see *Which
+coordinate system a tool works in* above), the output stays in that system; otherwise the tool
+works in longitude/latitude and the output is held in the project's coordinate system when one is
+set (other than a geocentric one), falling back to longitude/latitude with a notice if it cannot be
+held there. `location` chooses where each point goes:
+
+- `inside` (default): a point guaranteed to lie inside each polygon (or a line or multipoint's label
+  point).
+- `centroid`: the area-weighted centroid of a polygon or multipolygon, the length-weighted centroid
+  of a line or multiline, and the mean of a multipoint, computed in the layer's own coordinates
+  when it is held in a projected system other than a world projection, and in the analysis plane
+  (Web Mercator metres) otherwise. When a polygon's centroid falls outside it (for instance a
+  crescent, U shape, or polygon with a central hole), the point is kept where it is and the run
+  reports how many centroids fell outside their polygons.
+
+A feature for which no finite point can be computed (for instance an empty geometry or non-finite
+coordinates) is written without geometry and reported with a `dropped.geometry` notice.
+
+```text
+gp.run={"tool":"featureToPoint","params":{"input":"Parcels","location":"centroid","output":"parcel_centroids"}}
+```
+
 **Dissolve** (`dissolve`) merges polygons or lines sharing a value of `field` into one feature for
 each value, or all of them into one without a field; point layers and tables are refused. Each
 feature has the value and `count`, the features merged; records with no value form a feature of
