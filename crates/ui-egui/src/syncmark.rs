@@ -49,7 +49,8 @@ impl Drop for Job {
 }
 
 /// A thread's Cancel, as the readers' progress checks look at it: the hash thread's
-/// (`Synced::digest_of`), a download's read ([`crate::read_download`]).
+/// (`Synced::digest_of`), a download's read ([`crate::read_download`]) and a window's read
+/// ([`crate::window_read`]).
 pub(crate) struct Stop(pub(crate) Arc<AtomicBool>);
 
 impl rustgis_engine::data::progress::Probe for Stop {

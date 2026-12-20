@@ -861,6 +861,24 @@ fn read_download(
     .unwrap_or_else(|payload| Err(crate::bug(tl!("Reading the download"), payload.as_ref())))
 }
 
+/// Runs a window's read with its Cancel installed for data decoding and writing, and says a stop
+/// the same way as one from its range requests.
+#[cfg(not(target_arch = "wasm32"))]
+fn window_read<T>(leaving: &std::sync::Arc<std::sync::atomic::AtomicBool>, read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let _probe = rustgis_engine::data::progress::install(Some(std::sync::Arc::new(syncmark::Stop(leaving.clone()))));
+    read().map_err(|e| {
+        let cancelled = rustgis_engine::data::DataError::Cancelled.to_string();
+        // Readers may wrap cancellation with the address they actually read.
+        if leaving.load(std::sync::atomic::Ordering::Relaxed)
+            && (e.contains(rustgis_engine::render::rustgis_tiles::cog::STOPPED) || e == cancelled || e.ends_with(": cancelled"))
+        {
+            tl!("given up during its read: its project was closed, or more than 64 downloads started after it").to_string()
+        } else {
+            e
+        }
+    })
+}
+
 /// A shell's overrides of the Settings › Start-up preferences for one launch.
 #[derive(Clone, Debug, Default)]
 pub struct Start {
@@ -9725,25 +9743,16 @@ impl RustGisApp {
                 let turn = window_turn(&leaving);
                 let read = if turn.is_some() {
                     use rustgis_engine::render::rustgis_tiles::cache;
-                    // On a thread no command's catch reaches: a bug must not leave it running forever.
-                    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        cache::with_optional_still(claimed, || {
-                            cache::with_optional_still(wanted, || {
-                                cache::with_progress(counted, || rustgis_engine::cmd::layer::read_cog_window_until(&asked, &leaving))
+                    window_read(&leaving, || {
+                        // On a thread no command's catch reaches: a bug must not leave it running forever.
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            cache::with_optional_still(claimed, || {
+                                cache::with_optional_still(wanted, || {
+                                    cache::with_progress(counted, || rustgis_engine::cmd::layer::read_cog_window_until(&asked, &leaving))
+                                })
                             })
-                        })
-                    }));
-                    let read = read.unwrap_or_else(|payload| Err(crate::bug(tl!("Reading the window"), payload.as_ref())));
-                    // Stopped by `left`: said as one given up before its turn is. A read that failed
-                    // for its own reason keeps it.
-                    read.map_err(|e| {
-                        if leaving.load(std::sync::atomic::Ordering::Relaxed)
-                            && e.contains(rustgis_engine::render::rustgis_tiles::cog::STOPPED)
-                        {
-                            tl!("given up during its read: its project was closed, or more than 64 downloads started after it").to_string()
-                        } else {
-                            e
-                        }
+                        }))
+                        .unwrap_or_else(|payload| Err(crate::bug(tl!("Reading the window"), payload.as_ref())))
                     })
                 } else {
                     Err(tl!("given up before its read began: its project was closed, or more than 64 downloads started after it")
@@ -13322,6 +13331,38 @@ mod record_tests {
         left.store(true, Ordering::Relaxed);
         let cancelled = crate::read_download("t.grb", &bytes, (None, true, false), &serde_json::Value::Null, &left).err().unwrap();
         assert!(cancelled.to_lowercase().contains("cancel"), "{cancelled}");
+    }
+
+    /// A window worker's data progress follows its Cancel, while success and another failure keep
+    /// their own answers.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_window_read_installs_its_cancel_probe() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let leaving = Arc::new(AtomicBool::new(false));
+        let address = "https://example.com/run.grb";
+        let read = crate::window_read(&leaving, || Ok(7));
+        assert_eq!(read, Ok(7));
+
+        // A GRIB2 message whose length runs past these bytes: the real reader checks Cancel while
+        // it searches the cut-short message.
+        let mut bytes = b"GRIB\0\0\0\x02".to_vec();
+        bytes.extend(1000u64.to_be_bytes());
+        bytes.resize(64, 0);
+        let stopped = crate::window_read(&leaving, || {
+            leaving.store(true, Ordering::Relaxed);
+            rustgis_engine::data::raster::grib::read_bytes(&bytes, "run.grb")
+                .map(|_| ())
+                .map_err(|e| rustgis_engine::sources::message_with_address(address, &e.to_string()))
+        });
+        assert_eq!(
+            stopped,
+            Err("given up during its read: its project was closed, or more than 64 downloads started after it".to_string())
+        );
+
+        let failed = crate::window_read(&leaving, || Err::<(), _>("the record is damaged".to_string()));
+        assert_eq!(failed, Err("the record is damaged".to_string()));
     }
 
     /// A downloaded Parquet file is read on a thread before it is added, as a PDF's page is drawn

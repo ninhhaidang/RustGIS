@@ -10737,9 +10737,9 @@ pub(crate) fn read_window_raster_admitted(
 
 /// [`read_cog_window`], giving up within a moment of `stop` being set (the app's Cancel of the
 /// download, or its project closed): in the wait on the header, before each batch of bands and in
-/// the wait on their tiles. Making the raster and writing its GeoTIFF, once the values are in,
-/// don't look. With a GRIB record's range (`"bytes"`), its rows of the box instead
-/// ([`read_grib_rows_until`]).
+/// the wait on their tiles. Making the raster, once the values are in, doesn't look; writing its
+/// GeoTIFF looks at the progress probe its caller installed. With a GRIB record's range
+/// (`"bytes"`), its rows of the box instead ([`read_grib_rows_until`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_cog_window_until(asked: &WindowAsked, stop: &std::sync::atomic::AtomicBool) -> Result<CogWindow, String> {
     if let Some(rows) = &asked.rows {
