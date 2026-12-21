@@ -115,13 +115,13 @@ pub(crate) fn preview_waits(kept: &str) -> bool {
     kept.contains("#shadows@")
 }
 
-/// A busy indicator centred at `at`: an arc turned an eighth on each repaint the page's wait asks
-/// for. Not [`egui::Spinner`], which repaints the window every frame for as long as a slow server
-/// takes.
-fn busy_mark(ui: &mut Ui, at: Pos2) {
+/// A busy indicator centred at `at`, named `name`: an arc turned an eighth on each repaint the
+/// wait asks for. Not [`egui::Spinner`], which repaints the window every frame for as long as a
+/// slow server takes.
+pub(crate) fn busy_mark(ui: &mut Ui, at: Pos2, name: &str) {
     let rect = Rect::from_center_size(at, vec2(18.0, 18.0));
     let response = ui.allocate_rect(rect, Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ProgressIndicator, true, tl!("Page still loading")));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ProgressIndicator, true, name));
     let turn = (ui.input(|i| i.time) / FRAMES_REDRAW_S).floor() as f32 * std::f32::consts::FRAC_PI_4;
     let points = (0..=24).map(|i| at + 7.0 * egui::Vec2::angled(turn + i as f32 * (4.2 / 24.0))).collect();
     ui.painter().add(egui::Shape::line(points, Stroke::new(3.0, ui.visuals().strong_text_color())));
@@ -886,7 +886,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     // The page is short of something still on its way (`page_wait`): a busy mark in the view's
     // corner, so it doesn't pass for the whole page.
     if (app.layout.page_wait.is_some() && app.layout.page_error.is_none()) || app.layout.worker.drawing() {
-        busy_mark(ui, area.right_top() + vec2(-20.0, inset + 20.0));
+        busy_mark(ui, area.right_top() + vec2(-20.0, inset + 20.0), tl!("Page still loading"));
     }
     // Status: page size, zoom and hint.
     let hint = match app.layout.tool {
