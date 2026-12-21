@@ -8872,6 +8872,37 @@ Connection: close
         assert_eq!(native::get(&agent, &format!("{}/a.tif{RANGE}0-99", serve_bytes(vec![response])), &[]).unwrap(), data);
     }
 
+    /// The last bytes of a file answered whole (200) are read one byte past what was asked, no
+    /// further: a longer file is refused as a server without ranges before it all comes (#5216: a
+    /// zip's tail, asked for a window of one of its members).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_last_bytes_answered_whole_read_no_further_than_asked() {
+        use std::io::Write;
+        // Larger than any socket buffers: Linux lets a loopback connection's grow to tens of MiB
+        // (`tcp_rmem`, `tcp_wmem`), so a quarter of this is past what they can hold. The server
+        // stops when the connection closes, so the size costs nothing when the fetch refuses.
+        const BODY: usize = 256 << 20;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {BODY}\r\nConnection: close\r\n\r\n");
+            let chunk = [0u8; 64 << 10];
+            let mut sent = 0;
+            while sent < BODY && stream.write_all(&chunk).is_ok() {
+                sent += chunk.len();
+            }
+            sent
+        });
+        let e = native::get(&native::agent(), &format!("{DOWNLOAD}http://{addr}/a.zip{TAIL}65536"), &[]).unwrap_err();
+        assert!(e.contains(super::NO_RANGES), "{e}");
+        // What the socket buffers hold, at most: far less than the body the server offered.
+        let sent = server.join().unwrap();
+        assert!(sent < BODY / 4, "{sent} of {BODY} bytes sent");
+    }
+
     /// A refused request keeps who refused it (#509); the plain error reads as it always has.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
