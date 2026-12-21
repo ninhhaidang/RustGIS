@@ -409,6 +409,7 @@ pub(crate) fn isolate_process_test_with(name: &str, vars: &[(&str, &std::path::P
     if std::env::var("RUSTGIS_ISOLATED_SCENARIO").as_deref() == Ok(name) {
         return false;
     }
+    let started = std::time::Instant::now();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name])
         .env("RUSTGIS_ISOLATED_SCENARIO", name)
@@ -416,15 +417,54 @@ pub(crate) fn isolate_process_test_with(name: &str, vars: &[(&str, &std::path::P
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
+    if let Some(why) = isolated_run_failure(output.status, &stdout) {
+        panic!(
+            "isolated process scenario {why} ({:.1} s in all):\n{stdout}\n{}",
+            started.elapsed().as_secs_f64(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    true
+}
+
+/// Why a fresh instance's run of one test failed, or `None` when it ran that test and passed. Says
+/// how the instance ended (its exit code, or on Unix the signal that stopped it), as an instance can
+/// pass its test and still end badly: in #5186 one ended non-zero after `test result: ok`, with
+/// nothing on standard error, and the message didn't say how.
+#[cfg(not(target_arch = "wasm32"))]
+fn isolated_run_failure(status: std::process::ExitStatus, stdout: &str) -> Option<String> {
     let mut summaries = stdout.lines().filter(|line| line.starts_with("test result:"));
     let ran_one = summaries.next().is_some_and(|line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;"))
         && summaries.next().is_none();
-    assert!(
-        output.status.success() && ran_one,
-        "isolated process scenario failed or ran no test:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    true
+    match (status.success(), ran_one) {
+        (true, true) => None,
+        (true, false) => Some("ran no test, or not just the one".to_string()),
+        (false, true) => Some(format!("passed its test, then the instance ended with {status}")),
+        (false, false) => Some(format!("failed: the instance ended with {status}")),
+    }
+}
+
+/// #5186: a fresh instance that passes its test and still ends badly is reported with how it
+/// ended, a signal by name, so a flaky failure says whether the instance was stopped from outside.
+#[cfg(unix)]
+#[test]
+fn an_isolated_run_says_how_its_instance_ended() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+    let passed = "running 1 test\ntest tests::x ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 1.00s\n";
+    let failed = "running 1 test\ntest tests::x ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 1.00s\n";
+    let (ok, code_101, sigkill) = (ExitStatus::from_raw(0), ExitStatus::from_raw(101 << 8), ExitStatus::from_raw(9));
+    assert_eq!(isolated_run_failure(ok, passed), None);
+    // The status's own wording (the standard library's) is taken as it is; that it is the one passed
+    // in, a signal or a code, is what is checked.
+    let killed = isolated_run_failure(sigkill, passed);
+    assert_eq!(killed, Some(format!("passed its test, then the instance ended with {sigkill}")));
+    assert!(sigkill.signal() == Some(9) && sigkill.code().is_none());
+    let exited = isolated_run_failure(code_101, failed);
+    assert_eq!(exited, Some(format!("failed: the instance ended with {code_101}")));
+    assert_eq!(code_101.code(), Some(101));
+    assert_eq!(isolated_run_failure(ok, "running 0 tests\n").as_deref(), Some("ran no test, or not just the one"));
+    assert_eq!(isolated_run_failure(ok, &format!("{passed}{passed}")).as_deref(), Some("ran no test, or not just the one"));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
