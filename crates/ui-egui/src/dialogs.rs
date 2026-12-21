@@ -2327,6 +2327,33 @@ fn add_service(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
                 ui.checkbox(&mut browse.area, tl!("Only the map's area"))
                     .on_hover_text(tl!("Feature layers: ask the service only for the features that cross the map's view"));
             }
+            // Map tile layers can be added masked by one of the map's polygon layers (#2530).
+            // (In the listing, or found by the search shown, as the rows below are.)
+            let found =
+                searched(conn, &browse.filter).and_then(|v| v.get("layers")).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+            if let Some(polygons) = crate::serviceui::mask_offer(app.session.map(), &mut browse.mask, layers, found) {
+                let enabled = !polygons.is_empty() || browse.mask.is_some();
+                ui.add_enabled_ui(enabled, |ui| {
+                    ui.horizontal(|ui| {
+                        let input_label = ui.label(tl!("Mask"));
+                        let shown = browse.mask.as_deref().map_or_else(|| tl!("No mask").to_string(), crate::i18n::shaped);
+                        egui::ComboBox::from_id_salt("service_mask")
+                            .selected_text(shown)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut browse.mask, None, tl!("No mask"));
+                                for name in polygons {
+                                    let text = crate::i18n::shaped(&name);
+                                    ui.selectable_value(&mut browse.mask, Some(name), text);
+                                }
+                            })
+                            .response
+                            .labelled_by(input_label.id);
+                    });
+                })
+                .response
+                .on_hover_text(tl!("Map tile layers added from here (WMS, WMTS, OGC API map tiles, map services) are drawn only inside this polygon layer's shapes. Other layers (features, coverages, styles, vector tiles) can't be masked: they are refused while a mask is chosen."))
+                .on_disabled_hover_text(tl!("Add a polygon layer to the map to mask map tile layers with it"));
+            }
             if grouped && layers.iter().any(|l| l["offer"]["type"] == "features") {
                 ui.horizontal(|ui| {
                     let input_label = ui.label(tl!("Name"));
@@ -2477,6 +2504,14 @@ fn add_service(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
             Err(e) => app.dialogs.error = Some(e),
         }
     }
+    // Import All adds feature collections, which can't be given a mask (#2530).
+    let import = match crate::serviceui::mask_refused(app.ui.service_browse.mask.as_deref(), None) {
+        Err(e) if import.is_some() => {
+            app.dialogs.error = Some(e);
+            None
+        }
+        _ => import,
+    };
     if let Some(mut p) = import {
         let connection = app.ui.service.as_ref().and_then(|source| source.connection.clone());
         let url = p.get("url").and_then(Value::as_str).unwrap_or("");
@@ -2537,7 +2572,8 @@ fn add_service(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         // way then lands without it, so it can't hide this add's error.
         app.dialogs.info = None;
         app.dialogs.error = None;
-        match area.and_then(|area| crate::serviceui::add_layer(app, &src, &l, &time, area, true)) {
+        let mask = app.ui.service_browse.mask.clone();
+        match area.and_then(|area| crate::serviceui::add_layer(app, &src, &l, &time, area, true, mask.as_deref())) {
             Ok(line) => app.dialogs.info = Some(line),
             Err(e) => app.dialogs.error = Some(e),
         }

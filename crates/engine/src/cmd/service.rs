@@ -1585,7 +1585,7 @@ fn notify_withheld(s: &mut Session, count: u32) {
 }
 
 /// Refuses a mask (#2530) given to a service layer that isn't added as map tiles.
-const MASK_NOT_TILES: &str =
+pub const MASK_NOT_TILES: &str =
     "mask is only supported for a layer added as map tiles, such as a WMS, WMTS, OGC API map tiles or map service layer";
 
 /// Checks a service layer's `mask` (#2530) as map.setTiles checks it, before the service is read,

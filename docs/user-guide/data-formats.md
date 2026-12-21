@@ -383,6 +383,12 @@ the service's address, shows **Add**; RustGIS won't guess by name. A service's d
 are grouped under the service's host in the Layers pane's **Data Source** view, and **Copy Path**
 gives that address without its keys or tokens.
 
+**Mask**, shown when the service lists a layer added as map tiles (a WMS, WMTS, OGC API map tiles
+or map service layer), picks one of the map's polygon layers: such a layer is then added drawn only
+inside its shapes (`service.add` with `"mask"`), and another layer (features, a coverage, a style
+or vector tiles) is refused until **No mask** is picked again, as is **Import All**. Another
+service starts with **No mask**.
+
 Adding a layer or importing a group leaves the view where it is: only the first content added to an
 empty map (beyond its basemap) is framed. A map holds content once it has a layer (hidden or not), a
 tile overlay, or a cloud-optimised GeoTIFF, PMTiles or MBTiles tile layer (hidden, or drawn as a

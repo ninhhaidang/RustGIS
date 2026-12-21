@@ -334,7 +334,7 @@ pub(crate) fn add_from(
     }
     match (source, child.get("layer").filter(|l| l.is_object())) {
         (Some(source), Some(layer)) => {
-            serviceui::add_layer_from(app, source, layer, "", None, false, origin, connection)?;
+            serviceui::add_layer_from(app, source, layer, "", None, false, origin, connection, None)?;
         }
         _ => match command {
             "layer.addUrl" => {
@@ -1075,7 +1075,7 @@ mod tests {
         app.dialogs.connection = two["id"].as_str().map(str::to_string);
         let src = wms(&url);
         let feature = json!({"name":"points", "offer":{"type":"features", "url":format!("{base}/points.geojson")}});
-        serviceui::add_layer(app, &src, &feature, "", None, true).unwrap();
+        serviceui::add_layer(app, &src, &feature, "", None, true, None).unwrap();
         until(&mut h, |app| app.session.map().layer_by_name("points").is_some());
         assert_eq!(h.state().session.map().layer_by_name("points").unwrap().connection, one["id"].as_str().unwrap());
     }
@@ -1334,6 +1334,7 @@ mod tests {
             *slot.lock().unwrap() = Some(Err("unreachable".to_string()));
             let params = json!({"url": api, "layer": "relief (map tiles)", "text": tiled, "name": "Relief"});
             let resolve = crate::TilesResolve {
+                owner: None,
                 params,
                 list: "l".into(),
                 doc: "l".into(),

@@ -147,11 +147,49 @@ pub(crate) fn request_from(app: &mut RustGisApp, connection: Option<&str>, base:
     }
 }
 
+/// Whether a listed layer `l` is added as map tiles, the only kind `service.add` takes a mask for
+/// (#2530): a WMS, WMTS, OGC API map tiles or map service layer.
+pub(crate) fn takes_mask(l: &Value) -> bool {
+    l["offer"]["type"] == "tiles"
+}
+
+/// Refuses a mask (#2530), before anything is asked for, for what isn't added as map tiles: a
+/// listed layer `l` that isn't, or (`None`) Import All's feature collections.
+pub(crate) fn mask_refused(mask: Option<&str>, l: Option<&Value>) -> Result<(), String> {
+    match mask {
+        Some(_) if !l.is_some_and(takes_mask) => Err(rustgis_engine::cmd::service::MASK_NOT_TILES.into()),
+        _ => Ok(()),
+    }
+}
+
+/// What Add From Service's Mask offers (#2530): the map's polygon layers, when the service lists a
+/// layer added as map tiles (`listed`, or `found` by the search shown) or a mask is picked; `None`
+/// when it isn't shown. A pick whose layer has left the map is dropped, so the Mask shows No mask.
+pub(crate) fn mask_offer(
+    map: &rustgis_engine::map::Map,
+    mask: &mut Option<String>,
+    listed: &[Value],
+    found: &[Value],
+) -> Option<Vec<String>> {
+    let polygons = mask_layers(map);
+    if mask.as_ref().is_some_and(|m| !polygons.contains(m)) {
+        *mask = None;
+    }
+    (mask.is_some() || listed.iter().chain(found).any(takes_mask)).then_some(polygons)
+}
+
+/// The names of the map's polygon layers, which a tile layer can be masked by (#2530), as the
+/// Layers pane's Masking menu lists them.
+pub(crate) fn mask_layers(map: &rustgis_engine::map::Map) -> Vec<String> {
+    use rustgis_engine::data::GeometryType;
+    map.layers.iter().filter(|l| l.geometry_type() == GeometryType::Polygon).map(|l| l.name.clone()).collect()
+}
+
 /// Adds one of a service's layers (as `service.layers` lists it): features are downloaded in the
 /// background as From URL… does, map layers are added now, and an OGC API layer or a WCS coverage
 /// waits on a document (a step the app moves along). A feature layer is asked only for the
 /// features crossing `area` (longitude/latitude) when given, whole otherwise. `dialog` tells where
-/// the result is reported.
+/// the result is reported. `mask` names the polygon layer a map tile layer is drawn inside (#2530).
 pub(crate) fn add_layer(
     app: &mut RustGisApp,
     src: &ServiceSource,
@@ -159,9 +197,10 @@ pub(crate) fn add_layer(
     time: &str,
     area: Option<[f64; 4]>,
     dialog: bool,
+    mask: Option<&str>,
 ) -> Result<String, String> {
     let connection = dialog.then(|| app.ui.service.as_ref().and_then(|source| source.connection.clone())).flatten();
-    add_layer_from(app, src, l, time, area, dialog, None, connection.as_deref())
+    add_layer_from(app, src, l, time, area, dialog, None, connection.as_deref(), mask)
 }
 
 /// [`add_layer`] for a saved connection: `connection` is its id, recorded on the resulting layer;
@@ -175,6 +214,7 @@ pub(crate) fn add_layer_from(
     dialog: bool,
     origin: Option<&str>,
     connection: Option<&str>,
+    mask: Option<&str>,
 ) -> Result<String, String> {
     let anonymous = rustgis_engine::cmd::asks_anonymous(l);
     let public = from_public(l);
@@ -182,6 +222,8 @@ pub(crate) fn add_layer_from(
     let name = l.get("name").and_then(Value::as_str).unwrap_or("").to_string();
     let title = l.get("title").and_then(Value::as_str).unwrap_or(&name).to_string();
     let offer = l.get("offer").cloned().unwrap_or_default();
+    // A mask is a map tile layer's (#2530): another layer is refused one, not added without it.
+    mask_refused(mask, Some(l))?;
     if offer.get("type").and_then(Value::as_str) == Some("features") {
         let items = offer.get("url").and_then(Value::as_str).unwrap_or("");
         // Over an area when its request can carry one (not a WFS 1.0's, nor across the
@@ -241,20 +283,7 @@ pub(crate) fn add_layer_from(
         app.ui.service_steps.push(crate::ServiceStep::Coverage { params: p, describe, slot, dialog, origin, opened: app.session.opened });
         return Ok(describing(&title));
     }
-    let mut p = json!({"url": src.url, "layer": name, "text": src.text, "documents": src.documents, "source_url": l.get("source_url")});
-    if src.kind != "auto" {
-        p["type"] = json!(src.kind);
-    }
-    if let Some(connection) = connection {
-        p["connection"] = json!(connection);
-    }
-    if anonymous {
-        p["anonymous"] = json!(true);
-        p["url"] = json!(rustgis_engine::data::login_address::inner(&src.url));
-    }
-    if l.get("time").is_some() && !time.is_empty() {
-        p["time"] = json!(time);
-    }
+    let mut p = service_params(src, l, &name, time, connection, anonymous, mask);
     match l.get("tilesets").and_then(Value::as_str) {
         // An OGC API layer: its tileset's advertised template is read first, off the frame (a
         // step adds the layer).
@@ -284,6 +313,7 @@ pub(crate) fn add_layer_from(
                 vector,
                 fallback,
                 slot,
+                owner: mask.is_some().then(|| crate::dialogs::MapOwner::of(&app.session)),
             };
             app.ui.service_steps.push(crate::ServiceStep::Tiles { resolve, dialog, origin, opened: app.session.opened });
             Ok(reading_tileset(&title))
@@ -296,6 +326,37 @@ pub(crate) fn add_layer_from(
             crate::connectiontree::run_named(app, "service.add", p, origin.as_deref()).map(|_| added(&title))
         }
     }
+}
+
+/// `service.add`'s parameters for a listed layer `l` (named `name`) added as a map, now or once an
+/// OGC API layer's tileset is read: `mask` is the polygon layer its tiles are drawn inside (#2530).
+fn service_params(
+    src: &ServiceSource,
+    l: &Value,
+    name: &str,
+    time: &str,
+    connection: Option<&str>,
+    anonymous: bool,
+    mask: Option<&str>,
+) -> Value {
+    let mut p = json!({"url": src.url, "layer": name, "text": src.text, "documents": src.documents, "source_url": l.get("source_url")});
+    if src.kind != "auto" {
+        p["type"] = json!(src.kind);
+    }
+    if let Some(connection) = connection {
+        p["connection"] = json!(connection);
+    }
+    if anonymous {
+        p["anonymous"] = json!(true);
+        p["url"] = json!(rustgis_engine::data::login_address::inner(&src.url));
+    }
+    if l.get("time").is_some() && !time.is_empty() {
+        p["time"] = json!(time);
+    }
+    if let Some(mask) = mask {
+        p["mask"] = json!(mask);
+    }
+    p
 }
 
 /// Whether the document a listed layer `l` comes from (its `source_url`) was read from the
@@ -879,7 +940,7 @@ mod tests {
                 text: conn.text.clone().unwrap(),
                 documents: conn.documents.clone(),
             };
-            add_layer_from(&mut app, &src, layer, "", None, false, None, None).unwrap();
+            add_layer_from(&mut app, &src, layer, "", None, false, None, None, None).unwrap();
             // The features are read off the frame, page by page, within what their address records.
             let asked = layer["offer"]["url"].as_str().unwrap();
             assert!(asked.starts_with(items), "{asked}");
@@ -1036,7 +1097,7 @@ mod tests {
             let layer = listing["layers"].as_array().and_then(|l| l.iter().find(|l| l.get("tilesets").is_some())).unwrap().clone();
             assert!(!from_public(&layer), "the listing is the user's own: {listing}");
             let src = ServiceSource { url: root.into(), kind: "ogcapi", text, documents: Vec::new() };
-            add_layer_from(&mut app, &src, &layer, "", None, false, None, None).unwrap();
+            add_layer_from(&mut app, &src, &layer, "", None, false, None, None, None).unwrap();
             app.poll_service_steps();
             app.poll_service_steps();
             assert!(app.ui.service_steps.is_empty(), "both tile set documents were read");
@@ -1083,7 +1144,7 @@ mod tests {
             let listing = app.session.run("service.layers", &json!({"url": root, "type": "ogcapi", "text": text})).unwrap();
             let layer = listing["layers"].as_array().and_then(|l| l.iter().find(|l| l.get("tilesets").is_some())).unwrap().clone();
             let src = ServiceSource { url: root.clone(), kind: "ogcapi", text, documents: Vec::new() };
-            add_layer_from(&mut app, &src, &layer, "", None, false, None, None).unwrap();
+            add_layer_from(&mut app, &src, &layer, "", None, false, None, None, None).unwrap();
             app.poll_service_steps();
             app.poll_service_steps();
             let asked = asked.lock().unwrap().clone();
@@ -1216,7 +1277,7 @@ mod tests {
                 let listed = app.session.run("service.layers", &json!({"url":url,"type":kind,"text":src.text,"connection":id})).unwrap();
                 let mut layer = listed["layers"][0].clone();
                 layer["anonymous"] = json!(anonymous);
-                add_layer_from(&mut app, &src, &layer, "", None, false, None, Some(&id)).unwrap();
+                add_layer_from(&mut app, &src, &layer, "", None, false, None, Some(&id), None).unwrap();
                 {
                     let seen = seen.lock().unwrap();
                     assert_eq!(seen.len(), 1);
@@ -1326,5 +1387,129 @@ mod tests {
         // The linked documents and the layers' features (`Import::discover`, `Import::next`) are
         // requested through the task's connection.
         assert_eq!(task.connection.as_ref().and_then(Value::as_str), Some(a.as_str()));
+    }
+
+    /// Add From Service's Mask (#2530) goes to `service.add` as `"mask"`, and isn't there when
+    /// none is picked.
+    #[test]
+    fn a_map_layer_is_added_with_the_mask_picked_only() {
+        let src = ServiceSource { url: "https://maps.example.com/wms".into(), kind: "wms", text: "<caps/>".into(), documents: vec![] };
+        let l = json!({"name": "roads", "offer": {"type": "tiles", "url": "x"}, "source_url": "https://maps.example.com/wms"});
+        let plain = json!({"url": "https://maps.example.com/wms", "layer": "roads", "text": "<caps/>", "documents": [],
+            "source_url": "https://maps.example.com/wms", "type": "wms"});
+        assert_eq!(service_params(&src, &l, "roads", "", None, false, None), plain);
+        let mut masked = plain.clone();
+        masked["mask"] = json!("Area");
+        assert_eq!(service_params(&src, &l, "roads", "", None, false, Some("Area")), masked);
+    }
+
+    /// The Mask offers the map's polygon layers only, and only for a service layer added as map
+    /// tiles (#2530).
+    #[test]
+    fn the_mask_offers_polygon_layers_for_map_tiles_only() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.run("layer.template", json!({"template": "points", "name": "Cities"})).unwrap();
+        app.run("layer.template", json!({"template": "polygons", "name": "Area"})).unwrap();
+        assert_eq!(mask_layers(app.session.map()), ["Area"]);
+        assert!(takes_mask(&json!({"offer": {"type": "tiles"}})));
+        for kind in ["features", "coverage", "style", "vectorTiles", "service"] {
+            assert!(!takes_mask(&json!({"offer": {"type": kind}})), "{kind}");
+        }
+    }
+
+    /// A WMS layer added from the dialog with a mask is drawn inside it; a feature layer is refused
+    /// the mask with the command's text, before anything is asked for (#2530).
+    #[test]
+    fn the_dialog_adds_a_map_layer_masked_and_refuses_a_feature_layer_its_mask() {
+        const WMS: &str = r#"<WMS_Capabilities version="1.3.0" xmlns="http://www.opengis.net/wms" xmlns:xlink="http://www.w3.org/1999/xlink"><Service><Title>Local</Title></Service><Capability><Request><GetMap><Format>image/png</Format><DCPType><HTTP><Get><OnlineResource xlink:href="http://127.0.0.1:9/wms?"/></Get></HTTP></DCPType></GetMap></Request><Layer><CRS>EPSG:3857</CRS><Layer><Name>a</Name><Title>A</Title></Layer></Layer></Capability></WMS_Capabilities>"#;
+        let _turn = crate::fetching::turn();
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.run("layer.template", json!({"template": "polygons", "name": "Area"})).unwrap();
+        let src = ServiceSource { url: "http://127.0.0.1:9/wms".into(), kind: "wms", text: WMS.into(), documents: vec![] };
+        let listed = app.session.run("service.layers", &json!({"url": src.url, "type": "wms", "text": WMS})).unwrap();
+        let layer = &listed["layers"][0];
+        assert!(takes_mask(layer));
+        add_layer(&mut app, &src, layer, "", None, true, Some("Area")).unwrap();
+        let tiles = &app.session.map().tiles;
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(tiles[0].mask.as_deref(), Some("Area"));
+        let refused = "mask is only supported for a layer added as map tiles, such as a WMS, WMTS, OGC API map tiles or map service layer";
+        let feature = json!({"name": "points", "offer": {"type": "features", "url": "http://127.0.0.1:9/points.geojson"}});
+        assert_eq!(add_layer(&mut app, &src, &feature, "", None, true, Some("Area")), Err(refused.into()));
+        // Vector tiles from an OGC API tileset: refused before their tileset is asked for.
+        let vector = json!({"name": "roads", "offer": {"type": "vectorTiles", "url": "http://127.0.0.1:9/{z}/{x}/{y}.pbf"},
+            "tilesets": "http://127.0.0.1:9/collections/roads/tiles"});
+        assert_eq!(add_layer(&mut app, &src, &vector, "", None, true, Some("Area")), Err(refused.into()));
+        assert!(app.ui.service_steps.is_empty());
+        // Import All adds feature collections: refused while a mask is chosen.
+        assert_eq!(mask_refused(Some("Area"), None), Err(refused.into()));
+        assert_eq!(mask_refused(None, None), Ok(()));
+        assert_eq!(app.session.map().layers.len(), 1);
+    }
+
+    /// Another service, opened or reached by Open or Back, starts with no mask (#2530): one kept
+    /// would refuse its layers while the Mask may be hidden.
+    #[test]
+    fn another_service_starts_unmasked() {
+        let _turn = crate::fetching::turn();
+        cache::set_fetcher(|_, done| done(Err("held".into())));
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.ui.service_browse.mask = Some("Area".into());
+        app.run("ui.addService", json!({"url": "http://127.0.0.1:9/wfs", "type": "wfs"})).unwrap();
+        assert_eq!(app.ui.service_browse.mask, None);
+    }
+
+    /// The Mask shows for map tiles in the listing or found by a search, and while a mask is
+    /// picked; a pick whose layer has left the map is dropped (#2530).
+    #[test]
+    fn the_mask_follows_the_search_and_the_map() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.run("layer.template", json!({"template": "polygons", "name": "Area"})).unwrap();
+        let features = [json!({"offer": {"type": "features"}})];
+        let tiles = [json!({"offer": {"type": "tiles"}})];
+        let map = app.session.map();
+        let mut mask = None;
+        assert_eq!(mask_offer(map, &mut mask, &features, &[]), None);
+        assert_eq!(mask_offer(map, &mut mask, &features, &tiles), Some(vec!["Area".to_string()]));
+        mask = Some("Area".into());
+        assert_eq!(mask_offer(map, &mut mask, &features, &[]), Some(vec!["Area".to_string()]));
+        mask = Some("Gone".into());
+        assert_eq!(mask_offer(map, &mut mask, &features, &[]), None);
+        assert_eq!(mask, None);
+    }
+
+    /// A masked OGC API layer whose tileset lands after another map came into view isn't added
+    /// there, where a polygon layer of the same name would clip it, and that is said (#2530).
+    #[test]
+    fn a_masked_tileset_read_is_given_up_for_another_map() {
+        use rustgis_engine::render::rustgis_tiles::cache;
+        let _turn = crate::fetching::turn();
+        cache::set_fetcher(|_, done| done(Err("held".into())));
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.run("layer.template", json!({"template": "polygons", "name": "Area"})).unwrap();
+        let url = "https://masked-tileset.invalid/collections";
+        let text = json!({"collections":[{"id":"relief","links":[{"rel":"tilesets-map","href":"https://masked-tileset.invalid/list"}]}]})
+            .to_string();
+        let src = ServiceSource { url: url.into(), kind: "ogcapi", text, documents: vec![] };
+        let listed = app.session.run("service.layers", &json!({"url": url, "type": "ogcapi", "text": src.text})).unwrap();
+        add_layer_from(&mut app, &src, &listed["layers"][0], "", None, false, None, None, Some("Area")).unwrap();
+        let first = app.session.map().name.clone();
+        app.run("map.new", json!({"name": "Second"})).unwrap();
+        app.run("layer.template", json!({"template": "polygons", "name": "Area"})).unwrap();
+        let crate::ServiceStep::Tiles { resolve, .. } = &app.ui.service_steps[0] else { panic!("a tileset read") };
+        let doc =
+            br#"{"links":[{"rel":"item","type":"image/png","href":"https://masked-tileset.invalid/{tileMatrix}/{tileRow}/{tileCol}"}]}"#;
+        *resolve.slot.lock().unwrap() = Some(Ok((doc.to_vec(), Reach::Local)));
+        let mark = app.session.notice_mark();
+        app.poll_service_steps();
+        assert!(app.ui.service_steps.is_empty());
+        assert!(app.session.map().tiles.is_empty());
+        let said: Vec<_> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert_eq!(
+            said,
+            ["relief (map tiles): the map in view changed while its tileset was read, so it wasn't added with that map's mask"]
+        );
+        app.run("map.activate", json!({"name": first})).unwrap();
+        assert!(app.session.map().tiles.is_empty());
     }
 }
