@@ -14,9 +14,20 @@ pub const POINT_SCALE_KEY: &str = "point_zoom_scale";
 /// The form of [`POINT_SCALE_KEY`] this version writes; another is a newer RustGIS's.
 pub const POINT_SCALE_VERSION: &str = "v1:";
 
+/// Settings › Zoom › Scale List: `v1:default`, or `v1:` and scale denominators separated by commas.
+pub const SCALE_LIST_KEY: &str = "status_scale_list";
+/// The form of [`SCALE_LIST_KEY`] this version writes; another is a newer RustGIS's.
+pub const SCALE_LIST_VERSION: &str = "v1:";
+
 /// Keys whose text starts with their version: a write finding another version's stored, with the
 /// file locked, leaves it as it is.
-const VERSIONED: &[(&str, &str)] = &[(READ_BUDGET_KEY, READ_BUDGET_VERSION), (POINT_SCALE_KEY, POINT_SCALE_VERSION)];
+const VERSIONED: &[(&str, &str)] =
+    &[(READ_BUDGET_KEY, READ_BUDGET_VERSION), (POINT_SCALE_KEY, POINT_SCALE_VERSION), (SCALE_LIST_KEY, SCALE_LIST_VERSION)];
+
+/// Versioned keys whose readers take their value with spaces around it, so the version check does too.
+fn trims(key: &str) -> bool {
+    key == POINT_SCALE_KEY || key == SCALE_LIST_KEY
+}
 
 pub const FILE: &str = "prefs.json";
 
@@ -188,6 +199,7 @@ pub const DROPPED_WHEN_OVERTAKEN: &[&str] = &[
     "download_datum_grids",
     "sharp_tiles",
     POINT_SCALE_KEY,
+    SCALE_LIST_KEY,
     READ_BUDGET_KEY,
 ];
 
@@ -558,7 +570,7 @@ fn update_checked_in(
             let stored = held.flatten().and_then(Value::as_str);
             let version = VERSIONED.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
             if let (Some(version), Some(text)) = (version, stored)
-                && !(if key == POINT_SCALE_KEY { text.trim_start() } else { text }).starts_with(version)
+                && !(if trims(key) { text.trim_start() } else { text }).starts_with(version)
             {
                 return Err(Updated::Newer);
             }
@@ -626,8 +638,8 @@ fn update_file_raw(
             let stored = held.flatten().and_then(Value::as_str);
             let version = VERSIONED.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
             if let (Some(version), Some(text)) = (version, stored)
-                // The point scale's reader takes its value with spaces around it, so this does too.
-                && !(if key == POINT_SCALE_KEY { text.trim_start() } else { text }).starts_with(version)
+                // The point scale's and scale list's readers take their values with spaces around them.
+                && !(if trims(key) { text.trim_start() } else { text }).starts_with(version)
             {
                 return Err(Updated::Newer);
             }
@@ -1602,6 +1614,24 @@ mod tests {
         let newer = r#"{"point_zoom_scale":"v2:1000;snap"}"#;
         std::fs::write(&path, newer).unwrap();
         assert_eq!(write_in(&path, POINT_SCALE_KEY, "v1:500").unwrap(), Updated::Newer);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
+        forget_values(&path);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A scale list a newer RustGIS saved is never written over, checked with the file locked;
+    /// this version's is replaced.
+    #[test]
+    fn a_newer_scale_list_is_kept() {
+        let dir = std::env::temp_dir().join(format!("rustgis-preferences-scale-list-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        std::fs::write(&path, r#"{"status_scale_list":" v1:500,1000 "}"#).unwrap();
+        assert_eq!(write_in(&path, SCALE_LIST_KEY, "v1:2500").unwrap(), Updated::Saved(None));
+        assert_eq!(read_at(&path).unwrap()[SCALE_LIST_KEY], "v1:2500");
+        let newer = r#"{"status_scale_list":"v2:500,1000;named"}"#;
+        std::fs::write(&path, newer).unwrap();
+        assert_eq!(write_in(&path, SCALE_LIST_KEY, "v1:500").unwrap(), Updated::Newer);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
         forget_values(&path);
         std::fs::remove_dir_all(dir).unwrap();

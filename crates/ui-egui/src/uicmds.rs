@@ -201,6 +201,7 @@ pub(crate) const UI_COMMANDS: &[UiCommand] = &[
     UiCommand { label: Some("Save Project As…"), shortcut: Shortcut::Portable, ..UiCommand::new("ui.saveAs") },
     UiCommand::new("ui.saveItem"),
     UiCommand::new("ui.saveLayout"),
+    UiCommand::new("ui.scaleList"),
     UiCommand::new("ui.share"),
     UiCommand { shortcut: Shortcut::Portable, ..UiCommand::new("ui.shortcuts") },
     UiCommand { shortcut: Shortcut::Portable, ..UiCommand::new("ui.shortcuts.reset") },

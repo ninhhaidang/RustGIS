@@ -1143,6 +1143,12 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
   next start and isn't saved with a project. **Full Extent**, the framing of a layer just added or
   opened, **By Coordinates** (which keeps the current scale unless you give one) and a globe keep
   their own views.
+  **Settings › Zoom › Scale List** sets the scales the status bar's scale drop-down (**▾** beside
+  the scale) offers, such as 1:500, 1:1,000 and 1:2,500 for detailed work: type one scale a line
+  (1:1,000, 1000 or 1k), up to 40 of them, and click **Apply**; **Use Default** brings back the
+  default list (1:5,000 to 1:100,000,000). The list is sorted and a repeated scale is left out
+  (`ui.scaleList={"scales": [500, 1000, 2500]}`, `null` for the default list). It is remembered for
+  the next start and isn't saved with a project.
 - **Start-up**: **Settings › Start-up** sets what RustGIS opens with: **Start With** the World Atlas
   sample or a blank map, or, in the desktop app, **Last Project** (the `.rgis` project last opened
   or saved) or **Choose Project…** (one you pick once), the **Projection** the map opens in (a

@@ -616,16 +616,24 @@ fn readouts(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             None => app.session.notify(crate::i18n::fmt("'{text}' isn't a scale: type one such as 1:12,345", &[("text", &text)]), true),
         }
     }
-    let presets = ui.add(egui::Button::new("▾").small().frame(false)).on_hover_text(tl!("Common scales"));
+    let presets = ui
+        .add(egui::Button::new("▾").small().frame(false))
+        .on_hover_text(tl!("Scale list (set the scales in Settings › Zoom › Scale List)"));
     egui::Popup::menu(&presets).show(|ui| {
-        for s in
-            [5_000.0, 25_000.0, 100_000.0, 500_000.0, 1_000_000.0, 5_000_000.0, 10_000_000.0, 25_000_000.0, 50_000_000.0, 100_000_000.0]
-        {
-            if ui.selectable_label(false, format!("1:{}", crate::ribbon::fmt_thousands(s))).clicked() {
-                let _ = app.run("map.setScale", json!({"scale": s}));
-                ui.close();
+        // The list set in Settings, or the default; the one closest to the map's scale, when it
+        // is that scale but for rounding, is marked.
+        let scales = crate::scalelistui::scales(app).to_vec();
+        let off = |s: f64| (scale / s - 1.0).abs();
+        let current = scales.iter().copied().filter(|s| off(*s) < 1e-6).min_by(|a, b| off(*a).total_cmp(&off(*b)));
+        // A list of up to 40 scales is taller than a short window: it scrolls.
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for s in scales {
+                if ui.selectable_label(current == Some(s), format!("1:{}", crate::ribbon::fmt_thousands(s))).clicked() {
+                    let _ = app.run("map.setScale", json!({"scale": s}));
+                    ui.close();
+                }
             }
-        }
+        });
     });
     // The map's zoom level, bearing and pitch; clicking them on a turned or tilted map
     // faces north and looks straight down again.

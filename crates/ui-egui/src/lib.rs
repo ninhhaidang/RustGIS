@@ -106,6 +106,7 @@ mod portalsui;
 mod problemreport;
 mod publicationwizard;
 mod readbudgetui;
+mod scalelistui;
 #[cfg(not(target_arch = "wasm32"))]
 pub use readbudgetui::read_budget_save_pending;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1876,6 +1877,9 @@ pub struct UiState {
     pub copy_image: Option<egui::ColorImage>,
     /// The scale being typed into the status bar, while its box has focus.
     pub scale_text: Option<String>,
+    /// The scales the status bar's drop-down offers (Settings › Zoom › Scale List); None: the
+    /// default list (`scalelistui::DEFAULT`). Kept for the next start, not in the project.
+    pub scale_list: Option<Vec<f64>>,
     /// A field chosen in the Symbology pane before applying Unique Values.
     pub symbology_pending: Option<PendingUniqueSymbology>,
 }
@@ -2103,6 +2107,7 @@ impl Default for UiState {
             layers_view: LayersView::DrawingOrder,
             dynamic_text: None,
             scale_text: None,
+            scale_list: None,
             symbology_pending: None,
         }
     }
@@ -2865,6 +2870,7 @@ impl RustGisApp {
         threadsui::load(&mut self);
         readbudgetui::load(&mut self, readbudgetui::OnMissing::Keep);
         pointscaleui::load(&mut self);
+        scalelistui::load(&mut self);
         // A stored value that is neither `auto` nor a known worldview means `auto`; `china`, as
         // earlier versions saved it, is China's view. One this version doesn't know (from a newer
         // RustGIS) is said, and stays saved until another is chosen.
@@ -4637,6 +4643,7 @@ impl RustGisApp {
                 }
                 rustgis_engine::READ_BUDGET_KEY => readbudgetui::load(self, readbudgetui::OnMissing::Reset),
                 pointscaleui::PREF => pointscaleui::load(self),
+                scalelistui::PREF => scalelistui::load(self),
                 "sharp_tiles" => {
                     self.ui.sharp_tiles = load(self, key).is_none_or(|v| v != "off");
                     self.sharp_tiles_changed();
@@ -6819,6 +6826,7 @@ impl RustGisApp {
             "ui.threads" => return threadsui::command(self, p),
             "ui.readBudget" => return readbudgetui::command(self, p),
             "ui.pointScale" => return pointscaleui::command(self, p),
+            "ui.scaleList" => return scalelistui::command(self, p),
             // Adds a file as a drop or Add Data does: one holding several layers asks which (#934).
             "ui.addFile" => {
                 let path = p.get("path").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).ok_or("path is required")?;

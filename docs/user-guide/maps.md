@@ -44,8 +44,9 @@ removes a bookmark with the button beside it, and exports or imports them as a `
 file. Imported bookmarks show the same place on a map in another projection; places that projection
 can't show are skipped. Type a scale in the status bar to jump to it: the map zooms from the whole
 world in past 2:1, close enough for site plans at 1:20 and finds drawings at 1:1 (type `2:1` for twice
-life size). Beside it are the zoom level, bearing and pitch; click them to face north and look
-straight down again. More navigation tools are under [View effects](#view-effects) below.
+life size), or pick one from the list beside it, whose scales you can set in
+[**Settings › Zoom › Scale List**](workspace.md#views-and-tools). Beside it are the zoom level,
+bearing and pitch; click them to face north and look straight down again. More navigation tools are under [View effects](#view-effects) below.
 
 **Measurement units.** In **Home › Inspect › Measure**, choose **Metric** or **Imperial**.
 The choice is remembered and updates existing distance and area measurements, the live
