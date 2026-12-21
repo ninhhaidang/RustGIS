@@ -1771,6 +1771,13 @@ impl Raster {
         Ok(self)
     }
 
+    /// The size of the whole file in its own pixels: what an `overview` read stands for (or the pixels held), with the
+    /// sides swapped for a scan turned by its EXIF orientation, which is drawn the other way round.
+    pub fn file_size(&self) -> (u32, u32) {
+        let (w, h) = self.overview.unwrap_or((self.width, self.height));
+        oriented_size(self.scan_orientation.unwrap_or(Orientation::NoTransforms), w, h)
+    }
+
     /// Maps control points in file order to the samples held in display order.
     pub fn file_grid(&self) -> SampleGrid {
         SampleGrid { width: self.width, height: self.height, orientation: self.scan_orientation.unwrap_or(Orientation::NoTransforms) }
@@ -3864,6 +3871,20 @@ fn extent_of(transform: &GeoTransform, transformer: &Transformer, width: u32, he
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A scan names its file's own size: the overview's for a reduced read, with the sides swapped when the file is
+    /// stored turned (what is drawn is the other way round), the pixels held otherwise.
+    #[test]
+    fn a_scans_file_size_is_in_the_files_own_pixels() {
+        let mut r = Raster::new("s", 5, 3, vec![vec![0.0; 15]], unreferenced(5, 3), Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        assert_eq!(r.file_size(), (5, 3));
+        r.overview = Some((10, 6));
+        assert_eq!(r.file_size(), (10, 6));
+        r.scan_orientation = Some(Orientation::Rotate90);
+        assert_eq!(r.file_size(), (6, 10));
+        r.scan_orientation = Some(Orientation::Rotate180);
+        assert_eq!(r.file_size(), (10, 6));
+    }
 
     /// A part given in whole pixels of the full image is those pixels at the full size, whatever
     /// its fractions round to: blocks of a file next to each other share no pixel (#2865). A part

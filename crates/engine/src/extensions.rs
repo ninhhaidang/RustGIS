@@ -55,6 +55,8 @@ pub const IMAGERY: Extension = Extension {
         "imagery.hostedImagery",
         "raster.georeference",
         "raster.gcpFit",
+        "raster.gcpRead",
+        "raster.gcpWrite",
         "raster.change",
         "raster.spectral",
         "raster.classify",

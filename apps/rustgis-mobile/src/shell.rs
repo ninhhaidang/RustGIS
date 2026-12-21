@@ -172,6 +172,8 @@ enum Problem {
     ShortcutTooLarge { name: String },
     /// The script file `name`, picked for the Script pane's Load…, is over `SCRIPT_FILE_MAX_BYTES`.
     ScriptTooLarge { name: String },
+    /// The control point file `name`, picked for the Georeference section's Load Points…, is over `GCP_FILE_MAX_BYTES`.
+    GcpTooLarge { name: String },
     /// The image picked for a marker's «Image…» is over `MARKER_FILE_MAX_BYTES`.
     MarkerTooLarge,
     /// The pictures `names`, picked for the AI Assistant's message, are over
@@ -304,6 +306,7 @@ impl<P: Phone> App<P> {
                     i18n::fmt("{name} wasn't opened: a shortcut file is at most {limit} bytes.", &[("name", &name), ("limit", &limit)])
                 }
                 Problem::ScriptTooLarge { name } => i18n::fmt("{file} is larger than 1 MB", &[("file", &name)]),
+                Problem::GcpTooLarge { name } => rustgis_ui_egui::gcp_file_too_large(&name),
                 Problem::MarkerTooLarge => rustgis_ui_egui::marker_file_too_large().to_string(),
                 Problem::PicturesTooLarge { names } => {
                     let n = names.len();
@@ -491,6 +494,8 @@ fn read_batch(purpose: &str, mut files: Vec<(String, PathBuf)>, inbox: &Inbox, p
         } else if mark == rustgis_ui_egui::SCRIPT_PICK && size > rustgis_ui_egui::SCRIPT_FILE_MAX_BYTES as u64 {
             // Refused before it is read, as the pane would refuse it after.
             say(Problem::ScriptTooLarge { name });
+        } else if mark.starts_with(rustgis_ui_egui::GCP_PICK) && size > rustgis_ui_egui::GCP_FILE_MAX_BYTES as u64 {
+            say(Problem::GcpTooLarge { name });
         } else if mark.starts_with(rustgis_ui_egui::MARKER_PICK) && size > rustgis_ui_egui::MARKER_FILE_MAX_BYTES as u64 {
             say(Problem::MarkerTooLarge);
         } else if mark == rustgis_ui_egui::ASSISTANT_PICK && size > rustgis_ui_egui::ASSISTANT_FILE_MAX_BYTES as u64 {
@@ -544,9 +549,11 @@ fn remove_copy(path: &Path) {
 }
 
 /// Whether a request for files (`purpose`) has something waiting on its answer, which an empty
-/// one ends: Import DXF (`dxf:<id>`) or a marker's «Image…» (`marker:<id>`).
+/// one ends: Import DXF (`dxf:<id>`), a marker's «Image…» (`marker:<id>`) or a Georeference Load Points…
+/// (`georefPoints:<id>`). The browser's own list (`picker::answers_empty`, over the marks of the answers) has one more,
+/// Add Delimited Text, whose request carries no id here (`mark` gives it no id), so it isn't one of these.
 fn waits(purpose: &str) -> bool {
-    purpose.starts_with("dxf:") || purpose.starts_with("marker:")
+    purpose.starts_with("dxf:") || purpose.starts_with("marker:") || purpose.starts_with("georefPoints:")
 }
 
 /// Ends a request for files that got none (`purpose`): a dialog or marker waiting for its answer
@@ -1606,6 +1613,24 @@ mod tests {
         read_batch("shapefile", files, &inbox, &problems, &mut 0);
         assert!(inbox.lock().unwrap().is_empty());
         assert!(matches!(problems.lock().unwrap().as_slice(), [Problem::Unread { name, .. }] if name == "roads.dbf"));
+        assert!(!dir.exists());
+    }
+
+    /// A control point file over the engine's limit is refused before it is read, naming it; one within it reaches the
+    /// inbox marked for the Georeference section.
+    #[test]
+    fn a_control_point_file_over_the_limit_is_refused_before_it_is_read() {
+        let dir = std::env::temp_dir().join(format!("rustgis-mobile-gcp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (big, small) = (dir.join("big.csv"), dir.join("small.csv"));
+        std::fs::write(&big, vec![b'#'; rustgis_ui_egui::GCP_FILE_MAX_BYTES + 1]).unwrap();
+        std::fs::write(&small, "1,2,3,4\n").unwrap();
+        let (inbox, problems) = (Inbox::default(), Problems::default());
+        let files = vec![("big.csv".to_string(), big), ("small.csv".to_string(), small)];
+        read_batch("georefPoints:4", files, &inbox, &problems, &mut 0);
+        assert!(matches!(problems.lock().unwrap().as_slice(), [Problem::GcpTooLarge { name }] if name == "big.csv"));
+        let names: Vec<String> = inbox.lock().unwrap().iter().map(|(n, _)| n.clone()).collect();
+        assert_eq!(names, [format!("{}4:small.csv", rustgis_ui_egui::GCP_PICK)]);
         assert!(!dir.exists());
     }
 

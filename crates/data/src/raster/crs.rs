@@ -882,6 +882,15 @@ impl Crs {
         stated("+vunits=", "+vto_meter=").or_else(|| if geographic { None } else { stated("+units=", "+to_meter=") }).flatten()
     }
 
+    /// The system as text a command reads back as this very system: its code for an ordinary one, and for one built from a
+    /// definition that definition ([`Crs::definition_text`]; its PROJ string has lost what its WKT says).
+    pub fn definition_or_code(self) -> String {
+        match self {
+            Crs::Custom(_) => self.definition_text(),
+            _ => self.code(),
+        }
+    }
+
     /// The system as text that [`Crs::parse`] reads back as this very system: a custom one by the
     /// WKT it was read from (or its PROJ definition, without one), else its name.
     pub fn definition_text(self) -> String {

@@ -165,6 +165,7 @@ mod desktop {
             "plugin" => (with_filter(dialog, crate::tl!("RustGIS plugin"), PLUGIN), false),
             "shortcuts" => (with_filter(dialog, crate::tl!("Keyboard shortcuts"), SHORTCUTS), false),
             "script" => (with_filter(dialog, crate::tl!("Script"), SCRIPT), false),
+            "georefPoints" => (with_filter(dialog, crate::tl!("Control points"), crate::GCP_FILE_EXTENSIONS), false),
             "assistantPicture" => (with_filter(dialog, crate::tl!("Pictures"), crate::rustgis_assistant::attach::EXTENSIONS), true),
             "marker" => (with_filter(dialog, crate::tl!("Pictures"), crate::MARKER_EXTENSIONS), false),
             "picture" => (with_filter(dialog, crate::tl!("Pictures"), PICTURES), false),

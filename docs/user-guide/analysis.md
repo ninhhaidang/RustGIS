@@ -2745,6 +2745,14 @@ commands described here aren't on the tab or part of the extension, and run whet
   it holds: each point's residual in pixels and map units, the RMSE, and each point's error when
   it is left out of the fit. With `compare` it fits them all and recommends the simplest whose
   leave-one-out error is close to the best.
+- **Load Points…** and **Save Points…** in the Georeference section read and write the control points
+  table as a QGIS `.points` file, an IIIF Georeference Annotation (`.json`) or a CSV/TXT file, in
+  the desktop app, the browser and on a phone (see Control point files in [Rasters](data-formats.md#rasters)).
+  A table with typed points asks first: **Replace**, **Add** (the file's points are brought to the
+  table's system) or **Cancel**. Numbers in a CSV/TXT file take a decimal point; a file with decimal
+  commas is refused. **Read Control Points** (`raster.gcpRead`, the file's text in, the
+  points out) and **Write Control Points** (`raster.gcpWrite`, the points in, the text out) are the
+  commands behind them, for the command line, Python and MCP.
 - **Spectral Analysis** (`raster.spectral`) charts a multiband raster's spectral profile: every
   band's value at points on the map, to compare the signatures of water, vegetation, soil or roofs
   before drawing training samples for a classification. Pick the raster, turn on **Pick Points** and

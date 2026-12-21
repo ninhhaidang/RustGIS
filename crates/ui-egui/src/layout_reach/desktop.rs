@@ -434,6 +434,18 @@ fn surfaces() -> Vec<Surface> {
         app.ui.left = Some(LeftPane::Sources);
         app.ui.right = None;
     }));
+    all.push(Surface::new("confirm points file", vec![], |app, _| app.workflow.georef_asking()).then(|app, _| {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
+        let Ok(r) = Raster::new("scan A", 2, 2, vec![vec![0.0; 4]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32") else { return };
+        let a = app.session.map_mut().add_raster("scan A", rustgis_engine::map::RasterLayer::from_path(r, "x.tif"));
+        let _ = app.run_ui("ui.georeference", &json!({"layer": a}));
+        let point = (true, ["1", "2", "3", "4"].map(String::from));
+        app.workflow.georef.push(point.clone());
+        crate::analysispane::ask_about_points_file(app, "control-points-of-a-long-file-name.points", vec![point]);
+        app.ui.left = Some(LeftPane::Sources);
+        app.ui.right = None;
+    }));
     all.push(Surface::new("assistant offer", vec![("ui.pane.assistant", Value::Null)], |a, _| {
         a.ui.right == Some(RightPane::Assistant) && a.connect.detected.as_ref().is_some_and(|names| !names.is_empty())
     }));

@@ -414,6 +414,13 @@ pub const SHORTCUT_PICK: &str = "\u{1}shortcuts:";
 /// Script pane's Load….
 pub const SCRIPT_PICK: &str = "\u{1}script:";
 
+/// Starts the name of a control point file the shell's `"georefPoints:<id>"` picker put in the inbox, for the
+/// Georeference section's Load Points…, followed by the request's id and `:` (the table it was for is kept by it).
+pub const GCP_PICK: &str = "\u{1}gcppoints:";
+
+/// The extensions of a control point file, for the pickers of the desktop, the browser and the phone.
+pub const GCP_FILE_EXTENSIONS: &[&str] = &["points", "json", "jsonld", "csv", "txt"];
+
 /// Starts the name of an image the shell's `"marker:<id>"` picker put in the inbox, followed by
 /// `<id>:`: it goes to the marker whose «Image…» asked for it, and only a file so marked, for the
 /// request still waiting, does.
@@ -552,6 +559,15 @@ const OPEN_ITEMS: &[(&str, &str, &[&str], &str, &str)] = &[
 /// The largest script file the Script pane's Load… reads, as the assistant's command file; the
 /// browser's shell refuses a larger one before reading it.
 pub const SCRIPT_FILE_MAX_BYTES: usize = 1024 * 1024;
+
+/// The largest control point file Load Points… reads: what the engine takes, so a shell refuses a larger one before it reads it.
+pub const GCP_FILE_MAX_BYTES: usize = rustgis_engine::data::gcp_file::MAX_BYTES;
+
+/// The notice for a control point file over [`GCP_FILE_MAX_BYTES`], as every shell says it.
+pub fn gcp_file_too_large(file: &str) -> String {
+    let mb = (GCP_FILE_MAX_BYTES >> 20).to_string();
+    i18n::fmt("{file} is larger than {mb} MB", &[("file", file), ("mb", &mb)])
+}
 
 /// Maximum portable shortcut document size: saved overrides plus room for version metadata.
 pub const SHORTCUT_FILE_MAX_BYTES: usize = keymap::MAX_PREF_BYTES + keymap::MAX_PREF_ENVELOPE_BYTES + 100;
@@ -3752,6 +3768,11 @@ impl RustGisApp {
         if name.starts_with(SHORTCUT_PICK) {
             return shortcutfile::picked(self, bytes);
         }
+        if let Some(rest) = name.strip_prefix(GCP_PICK) {
+            // `<request id>:<file name>`; an answer with no name is a cancelled picker.
+            let (id, name) = rest.split_once(':').unwrap_or_default();
+            return analysispane::georef_points_picked(self, id, name, bytes);
+        }
         if let Some(name) = name.strip_prefix(SCRIPT_PICK) {
             // An answer with no name is a cancelled picker.
             return if name.is_empty() { Ok(Value::Null) } else { analysispane::script_picked(self, name, bytes) };
@@ -4073,6 +4094,9 @@ impl RustGisApp {
                 }
             }
             "shapefile" => self.ui.pending_shapefile = None,
+            p if p.starts_with("georefPoints:") => {
+                analysispane::georef_points_cancelled(self, p.strip_prefix("georefPoints:").unwrap_or_default());
+            }
             "item" | "geolibre" | "qgisProject" | "ramp" | "video" => self.ui.pending_open = None,
             "picture" => {
                 self.ui.pending_layout_picture = false;
@@ -4143,7 +4167,7 @@ impl RustGisApp {
             let model_import = purpose == "item" && self.ui.pending_open == Some("model.import");
             let save_asking = saveprompt::waiting(self);
             let model_asking = self.mb.asking() && !model_import;
-            let georef_asking = self.workflow.georef_asking();
+            let georef_asking = self.workflow.georef_blocks_picks();
             if save_asking || model_asking || georef_asking {
                 self.picked_paths_cancelled(&purpose);
                 if georef_asking && !save_asking && !model_asking {
@@ -4286,6 +4310,10 @@ impl RustGisApp {
             "shortcuts" => shortcutfile::run(self, "ui.shortcuts.import", &json!({"path": path})),
             "script" => {
                 analysispane::open_script_path(self, ctx, path.to_string());
+                Ok(Value::Null)
+            }
+            p if p.starts_with("georefPoints:") => {
+                analysispane::georef_points_path(self, p.strip_prefix("georefPoints:").unwrap_or_default(), path);
                 Ok(Value::Null)
             }
             p if p.starts_with(TOOL_FILE_PURPOSE) => {
@@ -11089,6 +11117,7 @@ impl RustGisApp {
         mapview::confirm_delete(self, &ctx);
         analysispane::confirm_georeference(self, &ctx);
         analysispane::confirm_georef_crs(self, &ctx);
+        analysispane::confirm_georef_load(self, &ctx);
         autosave::offer(self, &ctx);
         saveprompt::show(self, &ctx);
         #[cfg(not(target_arch = "wasm32"))]

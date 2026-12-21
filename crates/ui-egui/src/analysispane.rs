@@ -42,6 +42,21 @@ type PickedOn = (u64, Option<u64>, Option<Grid>);
 /// The pixels a layer held when an image point was clicked on it: each load's are its own.
 type PickedPixels = std::sync::Weak<rustgis_engine::data::raster::Raster>;
 
+mod georefpoints;
+#[cfg(test)]
+pub(crate) use georefpoints::ask_about as ask_about_points_file;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use georefpoints::cancelled as georef_points_cancelled;
+pub use georefpoints::confirm_georef_load;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use georefpoints::open_path as georef_points_path;
+pub(crate) use georefpoints::picked as georef_points_picked;
+
+/// A table the points are in: whose they are, the raster the section works on, as (map, layer) instance ids, and the map
+/// itself (one with no raster has no other identity), so another layer, a project replaced or a raster removed is another
+/// table.
+type GeorefTable = (Option<(u64, u64)>, Option<(u64, u64)>, u64);
+
 /// The Georeference table: whether each point is used, and its column, row, x and y as typed.
 type GeorefRows = Vec<(bool, [String; 4])>;
 
@@ -89,6 +104,13 @@ pub struct Workflow {
     georef_crs_other_error: Option<String>,
     /// A change of the points' system asked for while the table holds typed points, with its owner: waits for the user's answer.
     georef_crs_replace: Option<(Option<(u64, u64)>, CrsChange)>,
+    /// The points a file gave while the table holds typed ones: wait for the user's Replace, Add or Cancel.
+    georef_loaded: Option<georefpoints::Loaded>,
+    /// The tables the Load Points… pickers still waited on were opened for, by the id of each request: an answer goes to
+    /// the table its request was for, and another table by then ends the load.
+    georef_loads: Vec<(u64, GeorefTable)>,
+    /// The id the next Load Points… request takes.
+    georef_load_next: u64,
     /// The recorded owner last found absent from the project, so its answer is forgotten once per removal.
     georef_gone: Option<(u64, u64)>,
     /// The image point of a Georeference pick that waits for its map click: where it was clicked, column, row.
@@ -192,6 +214,8 @@ impl Workflow {
 /// Drops questions for a gone raster or another owner.
 /// Keeps a fresh CRS question for a gone owner only while its map is active.
 pub(crate) fn forget_gone_georef_question(app: &mut RustGisApp) {
+    // A file waiting for its answer is dropped too, so it doesn't make a picker's unrelated answer look like a second question.
+    georefpoints::drop_stale(app);
     if app.workflow.georef_replace.is_some_and(|key| raster_of(app.session.map(), key).is_none()) {
         app.workflow.georef_replace = None;
     }
@@ -612,6 +636,13 @@ pub(crate) fn open_georeference(app: &mut RustGisApp, p: &Value) -> Result<(), S
 impl Workflow {
     /// Whether a Georeference question is up.
     pub(crate) fn georef_asking(&self) -> bool {
+        self.georef_replace.is_some() || self.georef_crs_replace.is_some() || self.georef_loaded.is_some()
+    }
+
+    /// Whether a question that holds back the files other pickers bring is up: the one about another layer's points or
+    /// the points' system. The Load Points… question isn't one: it ends itself when its table changes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn georef_blocks_picks(&self) -> bool {
         self.georef_replace.is_some() || self.georef_crs_replace.is_some()
     }
 }
@@ -661,7 +692,7 @@ fn georef_entry_error(app: &RustGisApp) -> Option<String> {
 /// The `pointsCrs` Apply sends for points in `crs`: every system but WGS 84, the engine's default (another
 /// geographic system, NAD83 say, differs from it by datum).
 fn georef_points_crs_param(crs: Crs) -> Option<String> {
-    (crs != Crs::LonLat).then(|| crate::georefcrs::code(crs))
+    (crs != Crs::LonLat).then(|| crate::georefcrs::definition(crs))
 }
 
 /// The names of the table's four columns for points in `crs`.
@@ -2565,6 +2596,29 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 }
                 if ui.button(tl!("Add Row")).on_hover_text(tl!("Type the point's numbers yourself")).clicked() {
                     app.workflow.georef.push((true, Default::default()));
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(tl!("Load Points…")).clicked() {
+                    georefpoints::load(app);
+                }
+                let mut format = None;
+                ui.menu_button(tl!("Save Points…"), |ui| {
+                    if ui.button(tl!("QGIS points (.points)")).clicked() {
+                        format = Some("points");
+                    }
+                    if ui.button(tl!("IIIF Georeference Annotation (.json)")).clicked() {
+                        format = Some("iiif");
+                    }
+                    if ui.button(tl!("CSV (.csv)")).clicked() {
+                        format = Some("csv");
+                    }
+                    if format.is_some() {
+                        ui.close();
+                    }
+                });
+                if let Some(format) = format {
+                    georefpoints::save(app, format);
                 }
             });
             georef_pick(app);

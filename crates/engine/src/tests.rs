@@ -13480,6 +13480,146 @@ fn a_fit_made_ahead_lands_what_the_command_answers_here() {
     assert_eq!(said(&s, mark), 0, "a parameter the comparison ignores isn't said");
 }
 
+/// #5207: a control point file's text goes in and out of the table: the points come back as they went, a switched-off
+/// point stays off, the residuals are the fit's, and what a format can't hold or a row can't be read is said with its code.
+#[test]
+fn control_point_files_round_trip_and_say_what_they_lose() {
+    let mut s = world();
+    let points = json!([
+        [10.0, 20.0, -74.0, 4.5],
+        [300.5, 40.25, -73.0, 4.4, 1],
+        [50.0, 400.0, -74.1, 3.9, 0],
+        [320.0, 410.0, -72.9, 3.8, true],
+        [5.0, 205.0, -74.05, 4.2]
+    ]);
+    let target = json!({"id": "file:scan.tif", "width": 640, "height": 480});
+    for format in ["points", "csv"] {
+        let mark = s.notice_mark();
+        let w = s.run("raster.gcpWrite", &json!({"points": points, "crs": "EPSG:4326", "format": format, "transform": "affine"})).unwrap();
+        // The points are all written; neither format holds the transformation, and that is the one thing said.
+        assert_eq!(s.notices_since(mark).len(), 1, "{format}: {:?}", s.notices_since(mark));
+        assert!(s.notices_since(mark).iter().all(|n| n.text.contains("doesn't hold the transformation")), "{format}");
+        let mark = s.notice_mark();
+        s.run("raster.gcpWrite", &json!({"points": points, "crs": "EPSG:4326", "format": format, "transform": "similarity"})).unwrap();
+        assert_eq!(s.notices_since(mark).len(), 1);
+        let mark = s.notice_mark();
+        s.run("raster.gcpWrite", &json!({"points": points, "crs": "EPSG:4326", "format": format})).unwrap();
+        // With none given the residuals are those of `raster.gcpFit`'s default fit and no transformation is named: nothing said.
+        assert_eq!(s.notices_since(mark).len(), 0, "{format}: {:?}", s.notices_since(mark));
+        // "shift" is Shift and scale only: it makes no fit, so a `.points` file has 0 for its residuals, and says so.
+        let mark = s.notice_mark();
+        s.run("raster.gcpWrite", &json!({"points": points, "crs": "EPSG:4326", "format": format, "transform": "shift"})).unwrap();
+        assert_eq!(s.notices_since(mark).len(), usize::from(format == "points"), "{format}: {:?}", s.notices_since(mark));
+        assert!(s.notices_since(mark).iter().all(|n| n.text.contains("Shift and scale only makes no fit")), "{format}");
+        let r = s.run("raster.gcpRead", &json!({"text": w["text"]})).unwrap();
+        assert_eq!((r["format"].as_str(), r["count"].as_u64(), r["crs"].as_str()), (Some(format), Some(5), Some("EPSG:4326")));
+        assert_eq!(r["points"][2], json!([50.0, 400.0, -74.1, 3.9, false]), "{format}: the switch stays off");
+        assert_eq!(r["points"][1], json!([300.5, 40.25, -73.0, 4.4, true]));
+    }
+    let mark = s.notice_mark();
+    let w = s
+        .run("raster.gcpWrite", &json!({"points": points, "crs": "EPSG:4326", "format": "iiif", "transform": "affine", "target": target}))
+        .unwrap();
+    assert_eq!(s.notices_since(mark).len(), 1, "the switched-off point has no place in IIIF: {:?}", s.notices_since(mark));
+    assert_eq!(w["count"], 4, "the points the file holds: the one switched off is left out");
+    let r = s.run("raster.gcpRead", &json!({"text": w["text"], "format": "iiif"})).unwrap();
+    assert_eq!((r["count"].as_u64(), r["transformation"].as_str(), r["crs"].as_str()), (Some(4), Some("affine"), Some("EPSG:4326")));
+
+    // The names QGIS and GDAL give a transformation are read, and IIIF holds the ones it has: no notice of a lost one.
+    for (alias, order) in [("polynomial1", 1), ("affine", 1), ("polynomial2", 2)] {
+        let mark = s.notice_mark();
+        let w = s
+            .run("raster.gcpWrite", &json!({"points": points, "crs": "EPSG:4326", "format": "iiif", "transform": alias, "target": target}))
+            .unwrap();
+        let v: Value = serde_json::from_str(w["text"].as_str().unwrap()).unwrap();
+        assert_eq!(v["body"]["transformation"]["options"]["order"], order, "{alias}");
+        assert!(s.notices_since(mark).iter().all(|n| !n.text.contains("IIIF has no transformation")), "{alias}");
+    }
+    let mark = s.notice_mark();
+    let r = s.run("raster.gcpRead", &json!({"text": "sourceX,sourceY,mapX,mapY\n1,2,3,4\nx,2,3,4\n5,6,7,8\n"})).unwrap();
+    assert_eq!(r["count"], 2);
+    assert_eq!(s.notices_since(mark).len(), 2, "the row skipped and the system assumed are losses: {:?}", s.notices_since(mark));
+
+    // A system typed as a definition keeps the note it has, and the command says it.
+    let bound = r#"BOUNDCRS[SOURCECRS[PROJCRS["unknown",BASEGEOGCRS["unknown",DATUM["North American Datum 1927",ELLIPSOID["Clarke 1866",6378206.4,294.978698213898,LENGTHUNIT["metre",1]],ID["EPSG",6267]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8901]]],CONVERSION["UTM zone 17N",METHOD["Transverse Mercator",ID["EPSG",9807]],PARAMETER["Latitude of natural origin",0,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8801]],PARAMETER["Longitude of natural origin",-81,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8802]],PARAMETER["Scale factor at natural origin",0.9996,SCALEUNIT["unity",1],ID["EPSG",8805]],PARAMETER["False easting",500000,LENGTHUNIT["metre",1],ID["EPSG",8806]],PARAMETER["False northing",0,LENGTHUNIT["metre",1],ID["EPSG",8807]],ID["EPSG",16017]],CS[Cartesian,2],AXIS["(E)",east,ORDER[1],LENGTHUNIT["metre",1,ID["EPSG",9001]]],AXIS["(N)",north,ORDER[2],LENGTHUNIT["metre",1,ID["EPSG",9001]]]]],TARGETCRS[GEOGCRS["WGS 84",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563,LENGTHUNIT["metre",1]]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],CS[ellipsoidal,2],AXIS["latitude",north,ORDER[1],ANGLEUNIT["degree",0.0174532925199433]],AXIS["longitude",east,ORDER[2],ANGLEUNIT["degree",0.0174532925199433]],ID["EPSG",4326]]],ABRIDGEDTRANSFORMATION["unknown to WGS84",METHOD["NTv2",ID["EPSG",9615]],PARAMETERFILE["Latitude and longitude difference file","conus",ID["EPSG",8656]]]]"#;
+    // A system read from a definition is answered as that definition, which parses back as the same system: its PROJ
+    // string has lost the units and axes, and a grid it names makes it unreadable.
+    let r = s.run("raster.gcpRead", &json!({"text": format!("#CRS: {bound}\n500000,5000000,1,2\n"), "format": "csv"})).unwrap();
+    assert!(r["crs"].as_str().is_some_and(|c| c.starts_with("BOUNDCRS[")), "{}", r["crs"]);
+    assert_eq!(rustgis_data::raster::Crs::parse(r["crs"].as_str().unwrap()), rustgis_data::raster::Crs::parse(bound));
+    let mark = s.notice_mark();
+    s.run("raster.gcpWrite", &json!({"points": points, "crs": bound, "format": "csv"})).unwrap();
+    assert!(s.notices_since(mark).iter().any(|n| n.text.starts_with("crs: ")), "{:?}", s.notices_since(mark));
+
+    for bad in [
+        json!({"points": points, "crs": "EPSG:4326", "format": "iiif"}),
+        json!({"points": points, "crs": "EPSG:4326", "format": "shp"}),
+        json!({"points": points, "crs": "nowhere", "format": "csv"}),
+        json!({"points": [], "crs": "EPSG:4326", "format": "csv"}),
+        json!({"points": points, "crs": "EPSG:4326", "format": "csv", "transform": "magic"}),
+        json!({"points": points, "crs": "EPSG:4326", "format": "iiif", "target": {"id": "", "width": 1, "height": 1}}),
+        json!({"points": points, "crs": "EPSG:4326", "format": "iiif", "target": {"id": "a", "width": 0, "height": 1}}),
+    ] {
+        assert!(s.run("raster.gcpWrite", &bad).is_err(), "{bad}");
+    }
+    for bad in [json!({}), json!({"text": ""}), json!({"text": "1,2,3,4", "format": "shp"}), json!({"text": 5})] {
+        assert!(s.run("raster.gcpRead", &bad).is_err(), "{bad}");
+    }
+}
+
+/// #5207: the residuals of a `.points` file come from a fit made here, on the window's thread: a spline over what its
+/// leave-one-out takes isn't fitted, its file says 0, and a notice says so; a smaller one writes them.
+#[test]
+fn a_spline_too_big_to_fit_here_writes_zero_residuals_and_says_so() {
+    let mut s = world();
+    let points = |n: usize| -> Vec<Value> {
+        (0..n)
+            .map(|i| {
+                json!([
+                    (i % 20) as f64 * 10.0 + (i % 7) as f64,
+                    (i / 20) as f64 * 10.0 + (i % 5) as f64,
+                    -74.0 + i as f64 * 0.001,
+                    4.0 + (i % 13) as f64 * 0.001
+                ])
+            })
+            .collect()
+    };
+    let big = s.notice_mark();
+    let w =
+        s.run("raster.gcpWrite", &json!({"points": points(251), "crs": "EPSG:4326", "format": "points", "transform": "spline"})).unwrap();
+    // The residuals not written, and the transformation the format doesn't hold.
+    let said = |s: &Session, mark| s.notices_since(mark).iter().map(|n| n.text.clone()).collect::<Vec<_>>();
+    assert!(said(&s, big).iter().any(|t| t.contains("aren't written")) && said(&s, big).len() == 2, "{:?}", said(&s, big));
+    assert!(w["text"].as_str().unwrap().lines().skip(2).all(|l| l.ends_with(",0,0,0")));
+    let small = s.notice_mark();
+    s.run("raster.gcpWrite", &json!({"points": points(40), "crs": "EPSG:4326", "format": "points", "transform": "spline"})).unwrap();
+    assert!(said(&s, small).iter().all(|t| !t.contains("aren't written")) && said(&s, small).len() == 1, "{:?}", said(&s, small));
+}
+
+/// #5207: a point the fit can't take through has no residual: a `.points` file writes it as 0 and says how many; a clean fit
+/// says nothing of the kind.
+#[test]
+fn a_point_with_no_residual_is_written_as_zero_and_said() {
+    let mut s = world();
+    // A strong perspective (x = c / (1 + c/2), y = r / (1 + c/2)): four points fit it exactly, and a point off the fit, at
+    // x = 2 where the inverse has its horizon, can't be taken to a pixel.
+    let clean = json!([[0.0, 0.0, 0.0, 0.0], [2.0, 0.0, 1.0, 0.0], [0.0, -2.0, 0.0, 2.0], [2.0, -2.0, 1.0, 1.0]]);
+    let mark = s.notice_mark();
+    s.run("raster.gcpWrite", &json!({"points": clean, "crs": "EPSG:4326", "format": "points", "transform": "projective"})).unwrap();
+    assert!(s.notices_since(mark).iter().all(|n| !n.text.contains("no residual")), "{:?}", s.notices_since(mark));
+    let horizon =
+        json!([[0.0, 0.0, 0.0, 0.0], [2.0, 0.0, 1.0, 0.0], [0.0, -2.0, 0.0, 2.0], [2.0, -2.0, 1.0, 1.0], [1.0, -1.0, 2.0, 1.0, 0]]);
+    let mark = s.notice_mark();
+    let w =
+        s.run("raster.gcpWrite", &json!({"points": horizon, "crs": "EPSG:4326", "format": "points", "transform": "projective"})).unwrap();
+    assert!(
+        s.notices_since(mark).iter().any(|n| n.text.contains("1 point(s) have no residual") && n.loss().is_some()),
+        "{:?}",
+        s.notices_since(mark)
+    );
+    assert!(w["text"].as_str().unwrap().lines().last().unwrap().ends_with(",0,0,0"));
+}
+
 /// #4714: a warp made ahead on a thread (the desktop app, with Cancel) lands the layer the command
 /// makes here, bit for bit and with what it says besides; a Cancel stops it before a layer is added;
 /// a request that writes a file is made where the command runs.

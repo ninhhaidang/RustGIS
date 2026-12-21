@@ -104,6 +104,16 @@ pub(crate) fn data_extensions() -> Vec<&'static str> {
 pub(crate) const SHAPEFILE_EXTS: &[&str] = &["shp", "dbf", "shx", "prj", "cpg", "cst", "zip"];
 pub(crate) const SHORTCUT_EXTS: &[&str] = &["json", "rgisshortcuts"];
 pub(crate) const SCRIPT_EXTS: &[&str] = &["txt"];
+/// Whether the request a file's `mark` belongs to is answered with an empty answer when it ends with no file (cancelled,
+/// too large or unreadable): the requests that carry an id (an Import DXF dialog, a marker's «Image…», Add Delimited Text,
+/// a Georeference Load Points…) wait for it to stop waiting, and keep what they hold for it until then.
+pub(crate) fn answers_empty(mark: &str) -> bool {
+    [rustgis_ui_egui::DXF_PICK, rustgis_ui_egui::MARKER_PICK, rustgis_ui_egui::DELIMITED_REQUEST_PICK, rustgis_ui_egui::GCP_PICK]
+        .iter()
+        .any(|kind| mark.starts_with(kind))
+}
+
+pub(crate) const GCP_POINTS_EXTS: &[&str] = rustgis_ui_egui::GCP_FILE_EXTENSIONS;
 pub(crate) const QGIS_PROJECT_EXTS: &[&str] = &["qgs", "qgz"];
 pub(crate) const RAMP_EXTS: &[&str] = &["rgisramp", "xml", "qml", "txt", "clr", "cpt"];
 pub(crate) const LAYOUT_EXTS: &[&str] = &["rgislayout"];
@@ -120,6 +130,7 @@ pub(crate) fn fixed_extensions(word: &str) -> Option<&'static [&'static str]> {
         "shapefile" => Some(SHAPEFILE_EXTS),
         "shortcuts" => Some(SHORTCUT_EXTS),
         "script" => Some(SCRIPT_EXTS),
+        "georefPoints" => Some(GCP_POINTS_EXTS),
         "qgisProject" => Some(QGIS_PROJECT_EXTS),
         "ramp" => Some(RAMP_EXTS),
         "layout" => Some(LAYOUT_EXTS),
@@ -147,6 +158,20 @@ pub(crate) fn filter_extensions(purpose: &str) -> Option<&'static [&'static str]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The requests that carry an id are answered empty when they end with no file, so what they keep for it is let go
+    /// (a Load Points… request that isn't answered stays in the pane until later ones push it out); the others aren't.
+    #[test]
+    fn the_requests_with_an_id_are_answered_empty() {
+        for kind in
+            [rustgis_ui_egui::DXF_PICK, rustgis_ui_egui::MARKER_PICK, rustgis_ui_egui::DELIMITED_REQUEST_PICK, rustgis_ui_egui::GCP_PICK]
+        {
+            assert!(answers_empty(&format!("{kind}7:")), "{kind:?}");
+        }
+        for kind in [rustgis_ui_egui::SCRIPT_PICK, rustgis_ui_egui::SHORTCUT_PICK, rustgis_ui_egui::SHAPEFILE_PICK, ""] {
+            assert!(!answers_empty(kind), "{kind:?}");
+        }
+    }
 
     #[test]
     fn data_upload_limit_allows_the_boundary_and_refuses_the_next_byte() {

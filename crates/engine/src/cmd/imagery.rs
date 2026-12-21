@@ -65,6 +65,13 @@ pub fn commands() -> Vec<C> {
         C::new("raster.gcpFit", "Control Point Fit", "Imagery › Alignment", gcp_fit).roles(&[]).effects(crate::policy::Effects::NONE).view().read_ahead("Control Point Fit", true, |s, p, _| gcp_fit_ahead(s, p).map(Into::into)).params(
             r#"{"points": [[column, row, x, y, on?], …] (column and row in the file's pixels; on: 1/0 or true/false, default on), "transform"?: "similarity"|"affine"|"projective"|"polynomial2"|"polynomial3"|"spline" (default: similarity under 3 points, else affine), "compare"?: bool (fit every transform and recommend one; transform and leaveOneOut are then ignored), "leaveOneOut"?: bool (default true)}"#,
         ),
+        // Reading and writing a control point file is text in, text out: the program picks the file.
+        C::new("raster.gcpRead", "Read Control Points", "Imagery › Alignment", gcp_read).roles(&[]).effects(crate::policy::Effects::NONE).view().params(
+            r#"{"text": the file's text (QGIS .points, an IIIF Georeference Annotation, or CSV/TXT; up to 8 MB and 1000 points), "format"?: "points"|"iiif"|"csv" (default: what the text looks like)}. Answers the file's format, count, target (the width and height in pixels of the image an IIIF annotation was made for, or null), points ([[column, row, x, y, on], …], as raster.gcpFit takes them), crs (the system of x and y when the file gives one; an IIIF annotation: EPSG:4326) and transformation (the transform the file names, as raster.gcpFit calls it, or null); rows it can't read are said, with their lines"#,
+        ),
+        C::new("raster.gcpWrite", "Write Control Points", "Imagery › Alignment", gcp_write).roles(&[]).effects(crate::policy::Effects::NONE).view().params(
+            r#"{"points": [[column, row, x, y, on?], …] (as raster.gcpFit), "crs": the system of x and y (EPSG code, "EPSG:n" or WKT), "format": "points"|"iiif"|"csv", "transform"?: as raster.gcpFit, or "shift" (Shift and scale only, which makes no fit: a .points file then has 0 for its residuals, and says so); named in an IIIF annotation; a .points file gets the pixel residuals of its fit when it can be made, those of raster.gcpFit's default fit (similarity under 3 points switched on, else affine) when none is given, "target"?: {"id": the image's address, "width", "height"} (required for iiif: an annotation names the image it georeferences)}. Answers text (the file's text), format and count; what the format can't hold is said"#,
+        ),
         C::new("raster.change", "Change Detection", "Imagery › Image Analysis", change).inputs(change_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .raster("Change Detection", change_work)
             .params(r#"{"before": raster, "after": raster, "band"?: 1-based, "method"?: "difference"|"ratio"|"percent", "name"?, "ran"?: (internal: a raster the app has worked out)}"#),
@@ -1650,6 +1657,140 @@ fn fit_answer(pts: &[Gcp], kind: Option<Kind>, leave_one_out: bool) -> CmdResult
     };
     let r = georef::assess(kind, pts, leave_one_out)?;
     fit_report(&r)
+}
+
+/// `raster.gcpRead`: the control points a file's text holds (see [`rustgis_data::gcp_file`]). Bounded by its 8 MB and
+/// 1000 points; no Cancel, as nothing in it waits. It runs on the window's thread because the pane needs its answer in
+/// the frame that picked the file: one pass over at most 8 MB. A table stops at the 1001st point (a few milliseconds); an
+/// annotation is parsed whole first (some tens of milliseconds at that size).
+fn gcp_read(s: &mut Session, p: &Value) -> CmdResult {
+    use rustgis_data::gcp_file;
+    let text = ps(p, "text").ok_or("text is required: the file's text")?;
+    let format = match ps(p, "format") {
+        Some(f) => Some(gcp_file::Format::parse(f).ok_or_else(|| format!("unknown format '{f}': give points, iiif or csv"))?),
+        None => None,
+    };
+    let loaded = gcp_file::read(text, format)?;
+    for note in loaded.notes {
+        s.say(note);
+    }
+    // The command can't tell which system the points are then read in: the caller does, and says it too if it wants.
+    if loaded.crs.is_none() {
+        s.say(rustgis_data::loss::Note::loss(
+            LossCode::AssumedCrs,
+            "the file gives no coordinate system: its numbers are read in the system the points are given in",
+        ));
+    }
+    let points: Vec<Value> = loaded.points.iter().map(|g| json!([g.col, g.row, g.x, g.y, g.on])).collect();
+    let target = loaded.target_size.map(|(width, height)| json!({"width": width, "height": height}));
+    Ok(json!({
+        "format": loaded.format.id(),
+        "count": points.len(),
+        "points": points,
+        // A system built from a definition is answered as the definition it was read from, which `Crs::parse` reads back as
+        // that system: its PROJ string has lost the units and axes, and `Crs::parse` refuses one that names a grid.
+        "crs": loaded.crs.map(Crs::definition_or_code),
+        "transformation": loaded.transformation,
+        "target": target,
+    }))
+}
+
+/// `raster.gcpWrite`: the text of a control point file (see [`rustgis_data::gcp_file`]). A fit for the residuals of a
+/// `.points` file is one fit of at most 1000 points (a spline's, cubic in its points, only up to 250 of them), with no
+/// leave-one-out. It runs on the window's thread because the pane saves the file as it is asked.
+fn gcp_write(s: &mut Session, p: &Value) -> CmdResult {
+    use rustgis_data::gcp_file;
+    let pts = gcps(p)?;
+    let format = ps(p, "format").ok_or("format is required: points, iiif or csv")?;
+    let format = gcp_file::Format::parse(format).ok_or_else(|| format!("unknown format '{format}': give points, iiif or csv"))?;
+    // The system as a typed definition is read with the note it keeps (a shift it can't apply, a datum with no conversion).
+    let (crs, crs_note) = crs_param_read(p, "crs")?;
+    let crs = crs.ok_or("crs is required: the system of x and y")?;
+    if let Some(note) = crs_note {
+        s.say(note);
+    }
+    let transform = ps(p, "transform");
+    let target = match p.get("target") {
+        None | Some(Value::Null) => None,
+        Some(t) => {
+            let side = |k: &str| {
+                t.get(k).and_then(Value::as_u64).filter(|v| (1..=u64::from(u32::MAX)).contains(v)).and_then(|v| u32::try_from(v).ok())
+            };
+            match (t.get("id").and_then(Value::as_str).filter(|i| !i.is_empty()), side("width"), side("height")) {
+                (Some(id), Some(width), Some(height)) => Some((id.to_string(), width, height)),
+                _ => return Err("target is {\"id\": the image's address, \"width\": pixels, \"height\": pixels}".into()),
+            }
+        }
+    };
+    let points: Vec<gcp_file::Point> = pts.iter().map(|g| gcp_file::Point { col: g.col, row: g.row, x: g.x, y: g.y, on: g.on }).collect();
+    // "shift" is Shift and scale only, which makes no fit. With no `transform` the residuals are those of `raster.gcpFit`'s
+    // default fit (similarity under 3 points switched on, else affine), and no transformation is named.
+    let shift = transform == Some("shift");
+    let named =
+        if shift { None } else { transform.map(|t| Kind::parse(t).ok_or_else(|| format!("unknown transform '{t}'"))).transpose()? };
+    let default = if pts.iter().filter(|g| g.on).count() < 3 { Kind::Similarity } else { Kind::Affine };
+    let kind = if shift { None } else { Some(named.unwrap_or(default)) };
+    // The residuals are the fit's, where one can be made: a file without them says 0, as QGIS does with no fit.
+    // A spline's fit is cubic in the points it uses (Check Fit makes it on a thread of its own). This is one fit, on the
+    // window's thread: past the size Check Fit bounds its spline work at, the file says 0 and the answer says so, rather
+    // than hold the window on one solve of that size.
+    const MAX_SPLINE_RESIDUALS: usize = georef::MAX_SPLINE_LEAVE_ONE_OUT;
+    let too_big = kind == Some(Kind::Spline) && pts.iter().filter(|g| g.on).count() > MAX_SPLINE_RESIDUALS;
+    if too_big && format == gcp_file::Format::Points {
+        s.say(rustgis_data::loss::Note::loss(
+            LossCode::DroppedValue,
+            format!("the residuals of a thin plate spline fit over {MAX_SPLINE_RESIDUALS} points aren't written: they are 0"),
+        ));
+    }
+    // Only a `.points` file holds them: the other formats don't fit anything.
+    let residuals: Vec<Option<(f64, f64)>> =
+        match kind.filter(|_| !too_big && format == gcp_file::Format::Points).map(|k| georef::assess(k, &pts, false)) {
+            Some(Ok(r)) => {
+                // A point the fit can't take through (a position on its horizon) has no residual: it is written as 0, said.
+                let missing = r.residuals.iter().filter(|x| x.is_none()).count();
+                if missing > 0 {
+                    s.say(rustgis_data::loss::Note::loss(
+                        LossCode::DroppedValue,
+                        format!("{missing} point(s) have no residual this fit can give: they are written as 0"),
+                    ));
+                }
+                r.residuals.iter().map(|x| x.map(|x| x.pixels)).collect()
+            }
+            Some(Err(e)) => {
+                if format == gcp_file::Format::Points {
+                    s.say(rustgis_data::loss::Note::loss(
+                        LossCode::DroppedValue,
+                        format!("the residuals are written as 0: the fit can't be made ({e})"),
+                    ));
+                }
+                Vec::new()
+            }
+            None => {
+                // Shift and scale only is no fit here: a file with offsets says 0, and that is said. (A spline too big
+                // to fit, or a format with no residuals, has said its own.)
+                if shift && format == gcp_file::Format::Points {
+                    s.say(rustgis_data::loss::Note::loss(
+                        LossCode::DroppedValue,
+                        "the residuals are written as 0: Shift and scale only makes no fit",
+                    ));
+                }
+                Vec::new()
+            }
+        };
+    let out = gcp_file::Out {
+        points: &points,
+        residuals: &residuals,
+        crs,
+        transformation: named.map(Kind::id),
+        target: target.as_ref().map(|(id, width, height)| gcp_file::Target { id, width: *width, height: *height }),
+    };
+    let (text, notes) = gcp_file::write(format, &out)?;
+    for note in notes {
+        s.say(note);
+    }
+    // The points the file holds: IIIF leaves out those switched off.
+    let written = if format == gcp_file::Format::Iiif { points.iter().filter(|g| g.on).count() } else { points.len() };
+    Ok(json!({"text": text, "format": format.id(), "count": written}))
 }
 
 fn compare_answer(pts: &[Gcp]) -> CmdResult {
