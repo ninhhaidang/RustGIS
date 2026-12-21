@@ -2,8 +2,9 @@
 //! (#882 piece 14a): its renderer (Single Symbol, Unique Values, Graduated Colors), its symbols'
 //! markers, strokes and fills with their symbol levels, its opacity, blending, visibility range
 //! and reference scale, and what wraps the renderer or takes its place ([`outer`]: shadows and
-//! glows, heat maps, clusters, displacement, extrusion, merged and inverted polygons). What a
-//! style can't hold yet is said with a loss code, never left out silently.
+//! glows, heat maps, clusters, displacement, extrusion, merged and inverted polygons), and its
+//! labels ([`labels`]). What a style can't hold yet is said with a loss code, never left out
+//! silently.
 //!
 //! Sizes are written in millimetres, which QGIS takes at 96 dots to the inch as RustGIS's points
 //! are, so a style read back gives the sizes it was written with.
@@ -19,6 +20,7 @@ use crate::fills::{FillLayer, FillPattern};
 use crate::symbology::{LineCap, LineJoin, LineMark, LineStroke, MIN_MARKER_SIZE, Marker, OTHER_VALUES, range_label};
 use crate::{Layer, Renderer, Rgba, Symbol};
 
+mod labels;
 mod outer;
 
 /// The QGIS version a written style says it is from: one every QGIS since 3.40 reads.
@@ -94,15 +96,19 @@ pub fn write_style_within(layer: &Layer, most: usize) -> Result<Option<Written>,
     let qgis_scale = |s: Option<f64>| s.map_or_else(|| "0".to_string(), |s| num(s / QGIS_SCALE));
     let _ = writeln!(
         out,
-        "<qgis version=\"{VERSION}\" styleCategories=\"Symbology|Rendering{}\" hasScaleBasedVisibilityFlag=\"{}\" minScale=\"{}\" maxScale=\"{}\">",
+        "<qgis version=\"{VERSION}\" styleCategories=\"Symbology|Labeling|Rendering{}\" labelsEnabled=\"{}\" hasScaleBasedVisibilityFlag=\"{}\" minScale=\"{}\" maxScale=\"{}\">",
         // A 2.5D renderer's height and angle are the layer's variables, which QGIS reads from a
         // style only with its custom properties.
         if outer::extruded(layer, g).is_ok() { "|CustomProperties" } else { "" },
+        u8::from(layer.labels.enabled && labels::set_up(layer)),
         u8::from(scaled),
         qgis_scale(layer.min_scale),
         qgis_scale(layer.max_scale),
     );
     if !outer::renderers(&mut out, layer, g, &mut said, most) {
+        return Ok(None);
+    }
+    if !labels::labeling(&mut out, layer, g, &mut said, most) {
         return Ok(None);
     }
     let _ = writeln!(out, "  <blendMode>{}</blendMode>", blend_mode(layer.blend));
@@ -120,9 +126,6 @@ pub fn write_style_within(layer: &Layer, most: usize) -> Result<Option<Written>,
 
 /// What of `layer` the style doesn't hold yet, each said.
 fn left_out(layer: &Layer, said: &mut Said) {
-    if layer.labels.enabled {
-        said.dropped("its labels, which a QGIS style written by RustGIS doesn't hold yet");
-    }
     // (Heat maps, clusters and displacement are written as QGIS's renderers, `outer`.)
     if layer.aggregation.as_ref().is_some_and(|a| a.heat.is_none() && a.cluster.is_none() && a.displacement.is_none()) {
         said.dropped("its hexagon or square bins, which QGIS has no renderer for");

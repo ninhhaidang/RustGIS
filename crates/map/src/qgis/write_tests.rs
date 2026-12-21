@@ -3,7 +3,8 @@
 use super::*;
 use crate::Symbol;
 use crate::fills::{FillLayer, FillPattern};
-use crate::symbology::{Dash, Glyph, LineCap, LineJoin, LineStroke, MIN_MARKER_SIZE, Marker};
+use crate::layout::TextAlign;
+use crate::symbology::{Dash, Glyph, LabelClass, LineCap, LineJoin, LineStroke, MIN_MARKER_SIZE, Marker};
 use rustgis_data::GeometryType;
 use rustgis_data::loss::LossCode;
 
@@ -220,6 +221,8 @@ fn graduated_polygons_with_stacked_fills_read_back_as_written() {
 fn what_a_style_cant_hold_is_said_with_its_code() {
     let mut l = layer(GeometryType::Point);
     l.labels.enabled = true;
+    l.labels.default.field = "name".into();
+    l.labels.default.stack = true;
     l.shadow = Some(Default::default());
     l.aggregation = Some(crate::effects::Aggregation { hexagons: true, size: 20.0, heat: None, cluster: None, displacement: None });
     l.renderer = Renderer::Proportional {
@@ -233,7 +236,7 @@ fn what_a_style_cant_hold_is_said_with_its_code() {
     let written = write_style(&l).unwrap();
     let said = codes(&written);
     let has = |code: LossCode, start: &str| said.iter().any(|(c, t)| *c == Some(code) && t.starts_with(start));
-    assert!(has(LossCode::DroppedQgisExport, "its labels"), "{said:?}");
+    assert!(has(LossCode::DroppedQgisExport, "its label settings QGIS has no setting for (two lines"), "{said:?}");
     assert!(has(LossCode::DroppedQgisExport, "its hexagon or square bins"), "{said:?}");
     assert!(has(LossCode::ApproximatedQgisExport, "its proportional symbols"), "{said:?}");
     assert!(said.iter().all(|(c, _)| c.is_some()), "every note has its code: {said:?}");
@@ -869,7 +872,7 @@ fn corpus_styles_write_back_the_same() {
         assert_eq!(once.text, twice.text, "{name}");
         checked += 1;
     }
-    assert!(checked >= 96, "{checked} corpus styles checked, {} said something left out: {skipped:?}", skipped.len());
+    assert!(checked >= 120, "{checked} corpus styles checked, {} said something left out: {skipped:?}", skipped.len());
 }
 
 fn near(a: f64, b: f64) -> bool {
@@ -1354,7 +1357,7 @@ fn an_extrusion_reads_back_as_written() {
         assert!(said.iter().all(|(c, t)| *c == Some(LossCode::ApproximatedQgisExport) && t.starts_with("its extrusion")), "{said:?}");
         assert_eq!(said.iter().any(|(_, t)| t.starts_with("its extrusion's cast shadow")), x.shadows, "{said:?}");
         // QGIS reads the height and angle, the layer's variables, only with its custom properties.
-        assert!(written.text.contains("styleCategories=\"Symbology|Rendering|CustomProperties\""), "{}", written.text);
+        assert!(written.text.contains("styleCategories=\"Symbology|Labeling|Rendering|CustomProperties\""), "{}", written.text);
         // Drawn in the order QGIS's 2.5D renderer sorts its features by (farthest first).
         assert!(written.text.contains("type=\"25dRenderer\"") && written.text.contains("enableorderby=\"1\""), "{}", written.text);
         assert!(written.text.contains("<orderByClause asc=\"0\" nullsFirst=\"1\">distance("), "{}", written.text);
@@ -1459,4 +1462,206 @@ fn an_extrusion_reads_back_as_written() {
     let written = write_style(&d).unwrap();
     assert!(codes(&written).iter().any(|(c, t)| *c == Some(LossCode::DroppedQgisExport) && t.contains("in degrees")));
     assert!(!written.text.contains("25dRenderer"));
+}
+
+/// A point layer's Default class read back as written: its text, font, size, colour, weight and
+/// slant, letter spacing, halo, background, wrapping, line alignment, placement and offset, weight,
+/// scale range, and its size, colour and angle by expression (#882 piece 14a-3).
+#[test]
+fn simple_labels_read_back_as_written() {
+    use crate::symbology::{LabelBackground, LabelPlacement};
+    let mut l = layer(GeometryType::Point);
+    l.labels.enabled = true;
+    let c = &mut l.labels.default;
+    c.field = "name".into();
+    c.size = 12.5;
+    c.color = Rgba::new(20, 40, 60, 200);
+    c.bold = true;
+    c.italic = true;
+    c.font = Some("Noto Serif".into());
+    c.halo = true;
+    c.halo_color = Some(Rgba::rgb(250, 240, 230));
+    c.halo_width = Some(1.5);
+    c.spacing = 0.75;
+    c.background = Some(LabelBackground { radius: 1.25, ..LabelBackground::default() });
+    c.wrap_char = Some(";".into());
+    c.wrap_length = 12;
+    c.line_align = TextAlign::Center;
+    c.placement = LabelPlacement::AboveRight;
+    c.offset = [3.0, -2.0];
+    c.weight = 8;
+    c.min_scale = Some(200_000.0);
+    c.max_scale = Some(1_000.0);
+    c.by.size = Some("\"pop\" / 1000".into());
+    c.by.color = Some("'#ff0000'".into());
+    c.by.angle = Some("\"turn\"".into());
+    let written = write_style(&l).unwrap();
+    assert!(written.text.contains("labelsEnabled=\"1\"") && written.text.contains("<labeling type=\"simple\">"), "{}", written.text);
+    // Its weight as QGIS's label priority, its features no obstacle (RustGIS's default).
+    assert!(written.text.contains("priority=\"8\"") && written.text.contains("obstacle=\"0\""), "{}", written.text);
+    let (back, report) = round_trip(&l);
+    let (a, b) = (&l.labels.default, &back.labels.default);
+    assert!(back.labels.enabled && back.labels.classes.is_empty(), "{:?}", back.labels);
+    assert_eq!((&b.field, b.bold, b.italic, &b.font), (&a.field, a.bold, a.italic, &a.font));
+    assert!(close(b.size, a.size) && close(b.spacing, a.spacing), "{b:?}");
+    assert_eq!((b.color, b.halo, b.halo_color), (a.color, a.halo, a.halo_color));
+    assert!(close(b.halo_width.unwrap(), 1.5), "{b:?}");
+    assert_eq!(b.background, a.background);
+    assert_eq!((&b.wrap_char, b.wrap_length, b.line_align, b.placement), (&a.wrap_char, a.wrap_length, a.line_align, a.placement));
+    assert!(close(b.offset[0], 3.0) && close(b.offset[1], -2.0), "{b:?}");
+    assert!(near(b.min_scale.unwrap(), 200_000.0) && near(b.max_scale.unwrap(), 1_000.0), "{b:?}");
+    assert_eq!(b.by, a.by);
+    // (Its priority, which the import doesn't read yet, is all it says.)
+    assert!(report.notes.iter().all(|n| n.text.starts_with("label priorities")), "{:?}", report.notes);
+}
+
+/// Label classes as rule-based labels: each class a rule by its clause, a class switched off
+/// written switched off, the Default class last; labels switched off read back switched off.
+#[test]
+fn label_classes_read_back_as_rules() {
+    let mut l = layer(GeometryType::Polygon);
+    l.labels.enabled = false;
+    l.labels.default.field = "name".into();
+    l.labels.default.where_ = Some("\"kind\" = 'b'".into());
+    let class = |name: &str, clause: &str, size: f32| LabelClass {
+        name: name.into(),
+        where_: Some(clause.into()),
+        size,
+        ..l.labels.default.clone()
+    };
+    let big = class("Big", "\"pop\" > 1000", 14.0);
+    let off = LabelClass { visible: false, ..class("Off", "\"kind\" = 'c'", 9.0) };
+    l.labels.classes = vec![big.clone(), off];
+    let written = write_style(&l).unwrap();
+    assert!(written.text.contains("labelsEnabled=\"0\"") && written.text.contains("<labeling type=\"rule-based\">"), "{}", written.text);
+    assert!(written.text.contains("description=\"Off\" filter=\"&quot;kind&quot; = &apos;c&apos;\" active=\"0\""), "{}", written.text);
+    assert!(written.notes.is_empty(), "{:?}", written.notes);
+    let (back, _) = round_trip(&l);
+    assert!(!back.labels.enabled, "{:?}", back.labels);
+    // (The switched-off rule isn't read: it labels nothing.)
+    let got: Vec<(&str, Option<&str>, f32)> = back.labels.classes.iter().map(|c| (c.name.as_str(), c.where_.as_deref(), c.size)).collect();
+    assert_eq!(got, vec![("Big", Some("\"pop\" > 1000"), 14.0), ("Default", Some("\"kind\" = 'b'"), l.labels.default.size)]);
+    assert!(!back.labels.default.visible, "{:?}", back.labels.default);
+}
+
+/// A line's labels along it: their repeat and overrun read back; their distance from the line is
+/// written as QGIS's, above or below the line as it runs; placements QGIS has none of are said.
+#[test]
+fn line_labels_read_back_as_written() {
+    use crate::symbology::LabelPlacement;
+    let mut l = layer(GeometryType::Polyline);
+    l.labels.enabled = true;
+    let c = &mut l.labels.default;
+    c.field = "name".into();
+    c.placement = LabelPlacement::Curved;
+    c.repeat = Some(150.0);
+    c.overrun = Some(6.0);
+    c.line_offset = -3.0;
+    let written = write_style(&l).unwrap();
+    assert!(
+        written.text.contains("placement=\"3\"") && written.text.contains("dist=\"3\" distUnits=\"Point\" placementFlags=\"12\""),
+        "{}",
+        written.text
+    );
+    assert!(written.notes.is_empty(), "{:?}", written.notes);
+    // No font of its own: QGIS's sans-serif (an empty family QGIS draws in a serif on some systems).
+    assert!(written.text.contains("fontFamily=\"Sans Serif\""), "{}", written.text);
+    let (back, _) = round_trip(&l);
+    let b = &back.labels.default;
+    assert_eq!(b.placement, LabelPlacement::Curved);
+    assert!(close(b.repeat.unwrap(), 150.0) && close(b.overrun.unwrap(), 6.0), "{b:?}");
+    // Above the line uses MapOrientation too (8 | 2 = 10), and an unset overrun writes RustGIS's
+    // drawn default (size / 1.33 points) while an explicit 0 stays 0.
+    l.labels.default.line_offset = 3.0;
+    l.labels.default.size = 12.0;
+    l.labels.default.overrun = None;
+    let unset_overrun = write_style(&l).unwrap();
+    assert!(unset_overrun.text.contains("dist=\"3\" distUnits=\"Point\" placementFlags=\"10\""), "{}", unset_overrun.text);
+    let (back_unset, _) = round_trip(&l);
+    assert!(close(back_unset.labels.default.overrun.unwrap(), (12.0_f64 / 1.33) as f32), "{:?}", back_unset.labels.default.overrun);
+    l.labels.default.overrun = Some(0.0);
+    assert!(write_style(&l).unwrap().text.contains("overrunDistance=\"0\""));
+    // On the line at 0 (QGIS's own default is above it).
+    l.labels.default.line_offset = 0.0;
+    assert!(write_style(&l).unwrap().text.contains("placementFlags=\"1\""));
+    // Beside a line's middle: centred on it, said.
+    l.labels.default.placement = LabelPlacement::Above;
+    let said = codes(&write_style(&l).unwrap()).into_iter().map(|(c, t)| (c, t.to_string())).collect::<Vec<_>>();
+    assert_eq!(
+        said,
+        vec![(Some(LossCode::ApproximatedQgisExport), "labels above their lines' middles, written centred on them".to_string())]
+    );
+    // A polygon's curved along its centre line: centred, said.
+    let mut p = layer(GeometryType::Polygon);
+    p.labels.default.field = "name".into();
+    p.labels.default.placement = LabelPlacement::Curved;
+    let said = codes(&write_style(&p).unwrap()).into_iter().map(|(_, t)| t.to_string()).collect::<Vec<_>>();
+    assert_eq!(said, vec!["polygon labels curved along their centre lines, written centred".to_string()]);
+}
+
+/// The label settings QGIS has none of, or a style doesn't hold yet, are said with their code;
+/// labels by expressions QGIS may read otherwise are said too.
+#[test]
+fn label_settings_left_out_are_said() {
+    use crate::symbology::MovedLabel;
+    let mut l = layer(GeometryType::Point);
+    l.labels.enabled = true;
+    l.labels.obstacle_weight = 4;
+    let c = &mut l.labels.default;
+    c.field = "name".into();
+    c.stack = true;
+    c.min_size = Some(6.0);
+    c.closest = Some(100.0);
+    c.other_positions = true;
+    c.show_all = true;
+    c.callout = Some(20.0);
+    c.moved = vec![MovedLabel { id: 1, at: [8.0, 47.0] }];
+    c.by.text = Some("upper(\"name\") || ' ' || to_string(@map_scale)".into());
+    c.offset = [0.0, -4.0];
+    let written = write_style(&l).unwrap();
+    // Automatic: centred above the point, from its symbol's edge (QGIS's cartographic placement
+    // with only its top).
+    assert!(
+        written.text.contains("placement=\"6\" quadOffset=\"4\" offsetType=\"1\"")
+            && written.text.contains("predefinedPositionOrder=\"T\""),
+        "{}",
+        written.text
+    );
+    let said = codes(&written);
+    let has = |code: LossCode, start: &str| said.iter().any(|(c, t)| *c == Some(code) && t.starts_with(start));
+    assert!(has(LossCode::DroppedQgisExport, "its label settings QGIS has no setting for (viewing distances, two lines"), "{said:?}");
+    assert!(has(LossCode::DroppedQgisExport, "its label settings other places tried round a point, every label drawn"), "{said:?}");
+    assert!(has(LossCode::DroppedQgisExport, "its labels moved by hand"), "{said:?}");
+    assert!(has(LossCode::ApproximatedQgisExport, "how much its labels keep off its features"), "{said:?}");
+    assert!(has(LossCode::ApproximatedQgisExport, "its label text by the expression"), "{said:?}");
+    assert!(has(LossCode::ApproximatedQgisExport, "label offsets of labels QGIS doesn't offset"), "{said:?}");
+    assert!(written.text.contains("obstacle=\"1\" obstacleFactor=\"0.8\""), "{}", written.text);
+    assert!(written.text.contains("isExpression=\"1\""), "{}", written.text);
+    // `other_positions` is also said on non-repeated line labels and inside-polygon labels, and
+    // left quiet when the renderer doesn't use it (a repeated line).
+    let mut line = layer(GeometryType::Polyline);
+    line.labels.enabled = true;
+    line.labels.default.field = "name".into();
+    line.labels.default.placement = crate::symbology::LabelPlacement::Curved;
+    line.labels.default.other_positions = true;
+    let line_written = write_style(&line).unwrap();
+    assert!(
+        codes(&line_written).iter().any(|(c, t)| *c == Some(LossCode::DroppedQgisExport) && t.contains("other places tried along a line")),
+        "{:?}",
+        codes(&line_written)
+    );
+    line.labels.default.repeat = Some(100.0);
+    assert!(codes(&write_style(&line).unwrap()).is_empty());
+    let mut poly = layer(GeometryType::Polygon);
+    poly.labels.enabled = true;
+    poly.labels.default.field = "name".into();
+    poly.labels.default.other_positions = true;
+    let poly_written = write_style(&poly).unwrap();
+    assert!(
+        codes(&poly_written)
+            .iter()
+            .any(|(c, t)| *c == Some(LossCode::DroppedQgisExport) && t.contains("other places tried inside a polygon")),
+        "{:?}",
+        codes(&poly_written)
+    );
 }

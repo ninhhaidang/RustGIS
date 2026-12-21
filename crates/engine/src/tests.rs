@@ -2252,20 +2252,23 @@ fn a_style_exported_as_qgis_reads_back() {
     let one = rustgis_map::Symbol { size: 9.5, ..rustgis_map::Symbol::default_for(rustgis_data::GeometryType::Point, 3) };
     let l = s.map_mut().layer_mut(id).unwrap();
     l.renderer = rustgis_map::Renderer::Single(one);
+    // (Labels stacked on two lines where one doesn't fit, which QGIS has no setting for.)
     l.labels.enabled = true;
+    l.labels.default.field = "name".into();
+    l.labels.default.stack = true;
     let before = symbol(&s);
     let mark = s.notice_mark();
     let r = s.run("style.exportQgis", &json!({"layer": "Cities", "path": path})).unwrap();
     assert_eq!(r["path"], path.as_str());
     assert_eq!(r["notes"][0]["loss"], "dropped.qgis-export", "{r}");
     assert!(
-        s.notices_since(mark)
-            .iter()
-            .any(|n| n.text.starts_with("Cities: its labels") && n.loss() == Some(rustgis_data::loss::LossCode::DroppedQgisExport)),
+        s.notices_since(mark).iter().any(|n| n.text.starts_with("Cities: its label settings QGIS has no setting for")
+            && n.loss() == Some(rustgis_data::loss::LossCode::DroppedQgisExport)),
         "{:?}",
         s.notices_since(mark)
     );
-    assert!(std::fs::read_to_string(&path).unwrap().contains("<renderer-v2 type=\"singleSymbol\""));
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(written.contains("<renderer-v2 type=\"singleSymbol\"") && written.contains("<labeling type=\"simple\">"), "{written}");
     // Another symbol, then the style read back: the one exported.
     s.run("layer.color", &json!({"layer": "Cities", "color": "#102030"})).unwrap();
     assert_ne!(symbol(&s), before);

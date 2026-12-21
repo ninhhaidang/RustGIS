@@ -770,24 +770,36 @@ turns (a custom ramp's own stops, the edges between a qualitative ramp's swatche
 counting nothing where it gives no number, as RustGIS counts it; and an extrusion as QGIS's 2.5D
 renderer, its height in the layer's units (with its fixed height for rows whose field holds no
 number, and for every row where the layer no longer has the field), the walls in the roof's colour,
-lit where RustGIS lights them, with QGIS's shadow for a cast shadow, raised straight up the map.
-Graduated Colors' first and last classes are written open, as RustGIS draws a value below the first
-bound or above the last in those classes. Sizes are written in millimetres, which QGIS takes at 96
-pixels to the inch as RustGIS's points are, and scales divided by 0.945. What the style can't hold
-yet (labels, diagrams, sizes, colours and angles by field or expression, masks, points' hash marks,
-lines of markers and arrows), isn't in a style at all (definition queries, which QGIS keeps on the
-layer as its filter, and time windows), QGIS has no setting for (bins, display filters, draw
-priority, an extrusion's base and walls facing away), a style can't keep undrawn (Merge features or
-Fill outside kept but not drawn, clusters or displacement kept under a heat map) or a 2.5D renderer
-can't draw (an extrusion of a layer with classes, or of a layer in degrees, written flat) is said
-with [`dropped.qgis-export`](loss-codes.md#dropped.qgis-export), as are the point symbols kept under
-a heat map; proportional symbols, written as one symbol, classes by an expression, written as
-RustGIS has it, image markers, written as circles, gradient and shapeburst fills, written as their
-first colour, and an extrusion, raised by QGIS on the map rather than in RustGIS's oblique view,
-with [`approximated.qgis-export`](loss-codes.md#approximated.qgis-export). A heat map's weight gets
-a plain notice: a weight below 0, if there is one, takes heat off in QGIS (RustGIS adds nothing),
-and a field of text's values that aren't numbers count 1 there. A raster's or a graphics layer's
-style isn't written.
+lit where RustGIS lights them, with QGIS's shadow for a cast shadow, raised straight up the map. Its
+labels are written as QGIS's: the Default class alone (on and with no clause) as simple labels, else
+each class a rule of rule-based labels by its clause (a class switched off, switched off), with its
+text (a field or an expression), font (QGIS's Sans Serif where it has none), size, colour, weight
+and slant, letter spacing, halo as QGIS's buffer, background, wrapping and line alignment,
+placement, offset, distance from its line, repeat and overrun along a line, weight as QGIS's label
+priority, scale range, and size, colour and angle by expression; the layer's features are an
+obstacle to labels only where RustGIS's are. Graduated Colors' first and last classes are written
+open, as RustGIS draws a value below the first bound or above the last in those classes. Symbol
+sizes are written in millimetres, which QGIS takes at 96 pixels to the inch as RustGIS's points are,
+label sizes in points, and scales divided by 0.945. What the style can't hold yet (label callouts,
+other places tried round a point, every label drawn where they crowd, diagrams, sizes, colours and
+angles by field or expression, masks, points' hash marks, lines of markers and arrows), isn't in a
+style at all (definition queries, which QGIS keeps on the layer as its filter, and time windows),
+QGIS has no setting for (bins, display filters, draw priority, an extrusion's base and walls facing
+away, and labels' viewing distances, stacking, smaller sizes, order by expression, room round them,
+duplicates left out, repel, guides, names fitted to their lines and other places tried along a line
+or inside a polygon), a style can't keep undrawn (Merge features or Fill outside kept but not drawn,
+clusters or
+displacement kept under a heat map) or a 2.5D renderer can't draw (an extrusion of a layer with
+classes, or of a layer in degrees, written flat) is said with
+[`dropped.qgis-export`](loss-codes.md#dropped.qgis-export), as are the point symbols kept under a
+heat map; proportional symbols, written as one symbol, classes, label classes, label text, sizes,
+colours and angles by an expression, written as RustGIS has it, labels beside a line's middle,
+written centred on it, image markers, written as circles, gradient and shapeburst fills, written as
+their first colour, and an extrusion, raised by QGIS on the map rather than in RustGIS's oblique
+view, with [`approximated.qgis-export`](loss-codes.md#approximated.qgis-export). A heat map's weight
+gets a plain notice: a weight below 0, if there is one, takes heat off in QGIS (RustGIS adds
+nothing), and a field of text's values that aren't numbers count 1 there. A raster's or a graphics
+layer's style isn't written.
 
 ## Layers pane terminology
 
