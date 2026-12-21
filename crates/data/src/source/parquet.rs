@@ -874,15 +874,12 @@ impl FeatureSource for ParquetSource {
         {
             return None;
         }
-        let scale = decimal_scale(&desc).map_or(1.0, |s| 10f64.powi(-s));
+        let scale = decimal_scale(&desc);
         let (lo, hi) = (0..md.num_row_groups()).try_fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), g| {
             let rg = md.row_group(g);
             let s = rg.columns().get(col)?.statistics()?;
-            match (number_stat(s, false), number_stat(s, true)) {
-                (Some(a), Some(b)) => {
-                    let (a, b) = (a * scale, b * scale);
-                    (a.is_finite() && b.is_finite() && a <= b).then(|| (lo.min(a), hi.max(b)))
-                }
+            match (number_stat(s, scale, false), number_stat(s, scale, true)) {
+                (Some(a), Some(b)) => (a.is_finite() && b.is_finite() && a <= b).then(|| (lo.min(a), hi.max(b))),
                 // A row group of nulls only has no bounds.
                 _ if s.null_count_opt() == Some(u64::try_from(rg.num_rows()).ok()?) => Some((lo, hi)),
                 _ => None,
@@ -2655,19 +2652,66 @@ fn stat(s: Option<&Statistics>, max: bool) -> Option<f64> {
 }
 
 /// A numeric column's smallest or largest value in a row group's statistics.
-fn number_stat(s: &Statistics, max: bool) -> Option<f64> {
+fn number_stat(s: &Statistics, scale: Option<i32>, max: bool) -> Option<f64> {
     match s {
-        Statistics::Int32(v) => (if max { v.max_opt() } else { v.min_opt() }).map(|x| f64::from(*x)),
+        Statistics::Int32(v) => (if max { v.max_opt() } else { v.min_opt() }).and_then(|&x| match scale {
+            Some(sc) => scale_i128(i128::from(x), sc),
+            None => Some(f64::from(x)),
+        }),
         // Past 2^53, the next double out, so the bound still holds every value.
-        Statistics::Int64(v) => (if max { v.max_opt() } else { v.min_opt() }).map(|&x| {
-            let y = x as f64;
-            match (y as i128).cmp(&i128::from(x)) {
-                std::cmp::Ordering::Less if max => y.next_up(),
-                std::cmp::Ordering::Greater if !max => y.next_down(),
-                _ => y,
+        Statistics::Int64(v) => (if max { v.max_opt() } else { v.min_opt() }).and_then(|&x| match scale {
+            Some(sc) => {
+                let y = scale_i128(i128::from(x), sc)?;
+                Some(if x.unsigned_abs() > (1 << 53) { step_out(y, max) } else { y })
+            }
+            None => {
+                let y = x as f64;
+                Some(match (y as i128).cmp(&i128::from(x)) {
+                    std::cmp::Ordering::Less if max => y.next_up(),
+                    std::cmp::Ordering::Greater if !max => y.next_down(),
+                    _ => y,
+                })
             }
         }),
+        // A number field's bytes are a decimal's.
+        Statistics::ByteArray(v) => {
+            let sc = scale?;
+            (if max { v.max_opt() } else { v.min_opt() }).and_then(|b| decimal_bound(b.data(), sc, max))
+        }
+        Statistics::FixedLenByteArray(v) => {
+            let sc = scale?;
+            (if max { v.max_opt() } else { v.min_opt() }).and_then(|b| decimal_bound(b.data(), sc, max))
+        }
         _ => stat(Some(s), max),
+    }
+}
+
+/// A byte-stored decimal's bound, moved out by one step past 2^53 (or past 16 bytes) where
+/// rounding could have moved it in.
+fn decimal_bound(b: &[u8], scale: i32, max: bool) -> Option<f64> {
+    if let Some(v) = decimal_i128(b) {
+        let y = scale_i128(v, scale)?;
+        return Some(if v.unsigned_abs() <= (1u128 << 53) { y } else { step_out(y, max) });
+    }
+    // Values over 256 significant bytes with a non-zero scale use approximate pow5 scaling, so
+    // leave their range unknown rather than risk a bound inside the true extreme.
+    let negative = b.first()? & 0x80 != 0;
+    let sign = if negative { 0xff } else { 0x00 };
+    let sig_len = b.len().saturating_sub(b.iter().position(|&x| x != sign).unwrap_or(b.len()));
+    if sig_len > 256 && scale != 0 {
+        return None;
+    }
+    let y = decimal_bytes_scaled(b, scale)?;
+    Some(step_out(y, max))
+}
+
+fn step_out(v: f64, max: bool) -> f64 {
+    if max {
+        if v == f64::MAX { f64::MAX } else { v.next_up() }
+    } else if v == f64::MIN {
+        f64::MIN
+    } else {
+        v.next_down()
     }
 }
 
@@ -2706,27 +2750,237 @@ fn decimal_scale(c: &ColumnDescPtr) -> Option<i32> {
     }
 }
 
-/// The note for the decimal fields a Double may round (#3539): those stored as 64-bit integers
-/// whose values, before the scale, pass 2^53 in a row group's statistics, or may (a row group
-/// without them, and a precision of more than 15 digits). `cols` holds each field's leaf column.
+/// A decimal's unscaled value from its big-endian two's complement bytes, as FIXED_LEN_BYTE_ARRAY
+/// and BYTE_ARRAY decimals hold it, when it fits 16 bytes (a precision up to 38): longer bytes
+/// whose first ones only extend the sign do.
+fn decimal_i128(b: &[u8]) -> Option<i128> {
+    let (high, low) = b.split_at(b.len().saturating_sub(16));
+    let &first = low.first()?;
+    let sign = if first & 0x80 == 0 { 0 } else { 0xff };
+    if high.iter().any(|&x| x != sign) {
+        return None;
+    }
+    Some(low.iter().fold(if sign == 0 { 0 } else { -1 }, |v: i128, &x| (v << 8) | i128::from(x)))
+}
+
+/// Exact powers of ten held without rounding by an `f64` (10^0 to 10^22).
+const POW10: [f64; 23] =
+    [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22];
+
+/// `n × 10^-scale` as the nearest finite `f64`, avoiding intermediate factor rounding or underflow.
+fn scale_i128(n: i128, scale: i32) -> Option<f64> {
+    if n == 0 {
+        return Some(0.0);
+    }
+    if scale == 0 {
+        return Some(n as f64);
+    }
+    if n.unsigned_abs() <= (1u128 << 53) {
+        if let Ok(s) = usize::try_from(scale)
+            && let Some(&p) = POW10.get(s)
+        {
+            return Some(n as f64 / p);
+        }
+        if scale < 0
+            && let Some(&p) = POW10.get(usize::try_from(scale.unsigned_abs()).unwrap_or(usize::MAX))
+        {
+            let v = n as f64 * p;
+            return v.is_finite().then_some(v);
+        }
+    }
+    let exp = -i64::from(scale);
+    let v: f64 = format!("{n}e{exp}").parse().ok()?;
+    v.is_finite().then_some(if v == 0.0 { 0.0 } else { v })
+}
+
+/// Converts an unsigned big-endian integer (`mag`, at most 257 bytes) scaled by `10^-scale`
+/// (with sign `negative`) to the exact nearest finite `f64`.
+fn exact_bytes_scaled(mag: &[u8], negative: bool, scale: i32) -> Option<f64> {
+    use std::fmt::Write;
+    const BASE: u64 = 1_000_000_000;
+    let mut limbs: Vec<u32> = Vec::with_capacity(mag.len() / 3 + 2);
+    for &byte in mag {
+        let mut carry = u64::from(byte);
+        for limb in &mut limbs {
+            let v = (u64::from(*limb) << 8) | carry;
+            *limb = (v % BASE) as u32;
+            carry = v / BASE;
+        }
+        if carry > 0 {
+            limbs.push(carry as u32);
+        }
+    }
+    let Some((&most, rest)) = limbs.split_last() else {
+        return Some(0.0);
+    };
+    let mut text = String::with_capacity(limbs.len().saturating_mul(9).saturating_add(16));
+    if negative {
+        text.push('-');
+    }
+    let _ = write!(text, "{most}");
+    for &limb in rest.iter().rev() {
+        let _ = write!(text, "{limb:09}");
+    }
+    let exp = -i64::from(scale);
+    let _ = write!(text, "e{exp}");
+    let v: f64 = text.parse().ok()?;
+    v.is_finite().then_some(if v == 0.0 { 0.0 } else { v })
+}
+
+/// Splits a positive normal `f64` into `(m, e)` with `m` in `[1.0, 2.0)` and `x = m * 2^e`.
+fn split_f64(x: f64) -> (f64, i64) {
+    let bits = x.to_bits();
+    let e = ((bits >> 52) & 0x7ff) as i64 - 1023;
+    let m = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | (1023u64 << 52));
+    (m, e)
+}
+
+/// `5^k` as `(m, e)` with `m` in `[1.0, 2.0)` and `5^k ≈ m * 2^e`, without intermediate overflow.
+fn pow5(mut k: u32) -> (f64, i64) {
+    let (mut rm, mut re) = (1.0f64, 0i64);
+    let (mut bm, mut be) = (1.25f64, 2i64);
+    while k > 0 {
+        if k & 1 != 0 {
+            let (m, e) = split_f64(rm * bm);
+            (rm, re) = (m, re.saturating_add(be).saturating_add(e));
+        }
+        k >>= 1;
+        if k > 0 {
+            let (m, e) = split_f64(bm * bm);
+            (bm, be) = (m, be.saturating_mul(2).saturating_add(e));
+        }
+    }
+    (rm, re)
+}
+
+/// `m * 2^e` for `m` in `[0.5, 4.0)`, keeping intermediate steps in normal range.
+fn scale_pow2(mut m: f64, mut e: i64) -> Option<f64> {
+    if e > 1030 {
+        return None;
+    }
+    if e < -1080 {
+        return Some(0.0);
+    }
+    while e > 500 {
+        m *= 2f64.powi(500);
+        e -= 500;
+    }
+    while e < -500 {
+        m *= 2f64.powi(-500);
+        e += 500;
+    }
+    let v = m * 2f64.powi(i32::try_from(e).unwrap_or(0));
+    v.is_finite().then_some(v)
+}
+
+/// A big-endian two's complement decimal scaled by `10^-scale` as a finite double. Values up to
+/// 256 significant bytes (over 600 decimal digits, covering Decimal128, Decimal256, and extreme
+/// scales near `f64::MAX`) are converted to the exact nearest double. Wider values keep the top
+/// 16 significant bytes with a sticky bit (nearest double at scale 0, within a few rounding steps
+/// for large scales). `None` for no bytes, or past the largest double.
+fn decimal_bytes_scaled(b: &[u8], scale: i32) -> Option<f64> {
+    if let Some(v) = decimal_i128(b) {
+        return scale_i128(v, scale);
+    }
+    let negative = b.first()? & 0x80 != 0;
+    let sign = if negative { 0xff } else { 0x00 };
+    let start = b.iter().position(|&x| x != sign).unwrap_or(b.len());
+    let sig = b.get(start..)?;
+    if sig.is_empty() {
+        return None;
+    }
+    if sig.len() <= 256 {
+        if !negative {
+            return exact_bytes_scaled(sig, false, scale);
+        }
+        let mut mag: Vec<u8> = sig.iter().map(|&x| !x).collect();
+        let mut carry = 1u16;
+        for byte in mag.iter_mut().rev() {
+            let sum = u16::from(*byte) + carry;
+            *byte = sum as u8;
+            carry = sum >> 8;
+            if carry == 0 {
+                break;
+            }
+        }
+        if carry > 0 {
+            mag.insert(0, 1);
+        }
+        return exact_bytes_scaled(&mag, true, scale);
+    }
+    let (head, tail) = sig.split_at(sig.len().min(16));
+    let exp2 = i64::try_from(tail.len()).unwrap_or(i64::MAX).saturating_mul(8);
+    let (mut m, mut e) = if negative {
+        let raw = head.iter().fold(0u128, |v, &x| (v << 8) | u128::from(!x));
+        if tail.iter().all(|&x| x == 0) {
+            match raw.checked_add(1) {
+                Some(top) => {
+                    let (m, e) = split_f64(top as f64);
+                    (m, e.saturating_add(exp2))
+                }
+                None => (1.0, exp2.saturating_add(128)),
+            }
+        } else {
+            let (m, e) = split_f64((raw | 1) as f64);
+            (m, e.saturating_add(exp2))
+        }
+    } else {
+        let raw = head.iter().fold(0u128, |v, &x| (v << 8) | u128::from(x));
+        let top = if tail.iter().any(|&x| x != 0) { raw | 1 } else { raw };
+        let (m, e) = split_f64(top as f64);
+        (m, e.saturating_add(exp2))
+    };
+    if scale > 0 {
+        let (pm, pe) = pow5(scale.unsigned_abs());
+        (m, e) = (m / pm, e.saturating_sub(pe).saturating_sub(i64::from(scale)));
+    } else if scale < 0 {
+        let (pm, pe) = pow5(scale.unsigned_abs());
+        (m, e) = (m * pm, e.saturating_add(pe).saturating_add(i64::from(scale.unsigned_abs())));
+    }
+    let mag = scale_pow2(m, e)?;
+    Some(if negative && mag != 0.0 { -mag } else { mag })
+}
+
+/// The note for the decimal fields a Double may round (#3539): those stored as 64-bit integers or
+/// as bytes whose values, before the scale, pass 2^53 in a row group's statistics, or may (a row
+/// group without them, and a precision of more than 15 digits). `cols` holds each field's leaf column.
 /// `None` when no field may be rounded.
 pub(super) fn rounded_decimals_note(md: &ParquetMetaData, fields: &[Field], cols: &[usize]) -> Option<crate::loss::Note> {
     const EXACT: u64 = 1 << 53;
     let schema = md.file_metadata().schema_descr();
-    let counts: Vec<usize> = cols
+    let counts: Vec<usize> = fields
         .iter()
-        .map(|&col| {
+        .zip(cols)
+        .map(|(field, &col)| {
+            // Nested columns are read as exact JSON text, never rounded to a Double.
+            if field.ty != FieldType::Double {
+                return 0;
+            }
             let c = schema.column(col);
-            if c.physical_type() != Physical::INT64 || decimal_scale(&c).is_none() {
+            let wide = matches!(c.physical_type(), Physical::INT64 | Physical::FIXED_LEN_BYTE_ARRAY | Physical::BYTE_ARRAY);
+            if !wide || decimal_scale(&c).is_none() {
                 return 0;
             }
             let precision = match c.logical_type_ref() {
                 Some(LogicalType::Decimal(d)) => d.precision,
                 _ => c.type_precision(),
             };
+            // Bounds of no bytes say nothing; past 16 bytes, one is taken to pass.
+            let past_bytes = |lo: &[u8], hi: &[u8]| match lo.is_empty() || hi.is_empty() {
+                true => precision > 15,
+                false => [lo, hi].iter().any(|b| decimal_i128(b).is_none_or(|v| v.unsigned_abs() > u128::from(EXACT))),
+            };
             let past = |rg: &parquet::file::metadata::RowGroupMetaData| match rg.columns().get(col).and_then(|m| m.statistics()) {
                 Some(Statistics::Int64(v)) => match (v.min_opt(), v.max_opt()) {
                     (Some(lo), Some(hi)) => lo.unsigned_abs() > EXACT || hi.unsigned_abs() > EXACT,
+                    _ => precision > 15,
+                },
+                Some(Statistics::ByteArray(v)) => match (v.min_opt(), v.max_opt()) {
+                    (Some(lo), Some(hi)) => past_bytes(lo.data(), hi.data()),
+                    _ => precision > 15,
+                },
+                Some(Statistics::FixedLenByteArray(v)) => match (v.min_opt(), v.max_opt()) {
+                    (Some(lo), Some(hi)) => past_bytes(lo.data(), hi.data()),
                     _ => precision > 15,
                 },
                 _ => precision > 15,
@@ -2827,7 +3081,8 @@ fn clock_value(n: i64, (unit, utc): (parquet::basic::TimeUnit, bool)) -> Value {
     Value::Text(text)
 }
 
-/// A field type for a top-level column; `None` for types not read (binary, fixed-length).
+/// A field type for a top-level column; `None` for types not read (binary, fixed-length, unless
+/// they hold decimals).
 fn field_type(c: &ColumnDescPtr) -> Option<FieldType> {
     if clock_kind(c).is_some() {
         return Some(FieldType::Text);
@@ -2843,7 +3098,9 @@ fn field_type(c: &ColumnDescPtr) -> Option<FieldType> {
     }
     Some(match c.physical_type() {
         Physical::BOOLEAN => FieldType::Boolean,
-        Physical::INT32 | Physical::INT64 if decimal_scale(c).is_some() => FieldType::Double,
+        Physical::INT32 | Physical::INT64 | Physical::FIXED_LEN_BYTE_ARRAY | Physical::BYTE_ARRAY if decimal_scale(c).is_some() => {
+            FieldType::Double
+        }
         Physical::INT32 | Physical::INT64 => FieldType::Integer,
         Physical::FLOAT | Physical::DOUBLE => FieldType::Double,
         Physical::BYTE_ARRAY if is_text(c) => FieldType::Text,
@@ -3079,12 +3336,44 @@ impl ColumnValues {
 fn read_values(rg: &dyn RowGroupReader, col: usize, take: &[bool], budget: &Budget<'_>) -> Result<ColumnValues> {
     let desc = rg.metadata().column(col).column_descr_ptr();
     let max_def = desc.max_def_level();
-    let scale = decimal_scale(&desc).map(|s| 10f64.powi(-s));
+    let scale = decimal_scale(&desc);
     // The column's kind, worked out once rather than for each value.
     let clock = clock_kind(&desc);
     let temporal = matches!(field_type(&desc), Some(FieldType::Date | FieldType::DateTime));
     let mut flags = Vec::new();
     let name = rg.metadata().column(col).column_path().string();
+    if let Some(scale) = scale.filter(|_| matches!(desc.physical_type(), Physical::FIXED_LEN_BYTE_ARRAY | Physical::BYTE_ARRAY)) {
+        // A decimal stored as bytes. A value its bytes can't give (none, or past the largest
+        // double) is read as empty and said as one that isn't a number.
+        let mut number = |b: Option<&[u8]>| {
+            let v = b.map(|b| decimal_bytes_scaled(b, scale));
+            flags.push(if matches!(v, Some(None)) { INVALID } else { 0 });
+            v.flatten().map(Value::Float).unwrap_or_default()
+        };
+        let values = match read_binary(rg, col, take, budget, <[u8]>::len, None)? {
+            Some(bytes) => bytes.iter().map(|v| number(v.as_ref().map(ByteArray::data))).collect(),
+            None => {
+                let (reader, note) = column_reader_within(rg, col, budget.limit)?;
+                match reader {
+                    ColumnReader::FixedLenByteArrayColumnReader(mut r) => {
+                        let place = format!("row group {}, column '{name}'", budget.group);
+                        note.left.store(budget.left.get(), Ordering::Relaxed);
+                        let mut charge = |b: &parquet::data_type::FixedLenByteArray| {
+                            budget.charge(b.data().len(), &name)?;
+                            note.left.store(budget.left.get(), Ordering::Relaxed);
+                            Ok(())
+                        };
+                        read_column_with(&mut r, take, max_def, &Pace { watch: None }, Some(&place), &mut charge)?
+                            .iter()
+                            .map(|v| number(v.as_ref().map(|b| b.data())))
+                            .collect()
+                    }
+                    _ => return Err(DataError::Format(format!("GeoParquet: column '{name}' can't be read as decimal bytes"))),
+                }
+            }
+        };
+        return Ok(ColumnValues { values, flags });
+    }
     let mut int = |v: Option<i64>| {
         flags.push(0u8);
         if let Some(unit) = clock {
@@ -3119,7 +3408,15 @@ fn read_values(rg: &dyn RowGroupReader, col: usize, take: &[bool], budget: &Budg
         }
         match (v, scale) {
             (None, _) => Value::Null,
-            (Some(i), Some(f)) => Value::Float(i as f64 * f),
+            (Some(i), Some(s)) => match scale_i128(i128::from(i), s) {
+                Some(f) => Value::Float(f),
+                None => {
+                    if let Some(flag) = flags.last_mut() {
+                        *flag = INVALID;
+                    }
+                    Value::Null
+                }
+            },
             (Some(i), None) => Value::Int(i),
         }
     };

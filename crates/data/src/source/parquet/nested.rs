@@ -4,13 +4,14 @@
 //! read through the same checked pages and decoded-byte budget as the other fields.
 //!
 //! A list is a JSON array, a map an object (its keys as text), a struct an object of its fields.
-//! Leaves of booleans, integers, floats and text are read; a non-finite float is written as text
-//! (`"NaN"`, `"Infinity"`, `"-Infinity"`), which JSON has no number for. A column holding binary
-//! values, decimals, dates or times, or text in DELTA pages, isn't read.
+//! Leaves of booleans, integers, floats, decimals and text are read; a non-finite float is written
+//! as text (`"NaN"`, `"Infinity"`, `"-Infinity"`), which JSON has no number for, and a decimal
+//! exactly, as its digits. A column holding binary values, decimals of more than 38 digits, dates
+//! or times, or text in DELTA pages, isn't read.
 
 use super::{
-    Budget, ColumnValues, Levels, NESTED_LEVEL_BYTES, Pace, clock_kind, column_reader_within, decimal_scale, is_text, read_binary,
-    read_column_levels, text_len,
+    Budget, ColumnValues, Levels, NESTED_LEVEL_BYTES, Pace, clock_kind, column_reader_within, decimal_i128, decimal_scale, is_text,
+    read_binary, read_column_levels, text_len,
 };
 use crate::{DataError, Result, Value};
 use parquet::basic::{ConvertedType, Encoding, LogicalType, Repetition, Type as Physical};
@@ -63,6 +64,8 @@ enum Kind {
     Unsigned,
     Float,
     Text,
+    /// A decimal of this scale, held as integers or bytes.
+    Decimal(u32),
 }
 
 fn repetition(t: &Type) -> Repetition {
@@ -256,8 +259,26 @@ fn kind(c: &ColumnDescPtr) -> std::result::Result<Kind, String> {
     if clock_kind(c).is_some() {
         return refused("times of day");
     }
-    if decimal_scale(c).is_some() {
-        return refused("decimals");
+    if let Some(scale) = decimal_scale(c) {
+        let precision = match c.logical_type_ref() {
+            Some(LogicalType::Decimal(d)) => d.precision,
+            _ => c.type_precision(),
+        };
+        if precision > 38 {
+            return refused("decimals of more than 38 digits");
+        }
+        return match u32::try_from(scale) {
+            Ok(s)
+                if scale <= precision
+                    && matches!(
+                        c.physical_type(),
+                        Physical::INT32 | Physical::INT64 | Physical::FIXED_LEN_BYTE_ARRAY | Physical::BYTE_ARRAY
+                    ) =>
+            {
+                Ok(Kind::Decimal(s))
+            }
+            _ => refused("decimals"),
+        };
     }
     match c.physical_type() {
         Physical::BOOLEAN => Ok(Kind::Bool),
@@ -316,7 +337,11 @@ impl Leaf {
                 Slots::$slots(read_column_levels(&mut $r, take, max_def, &pace, Some(&place), &mut |_| Ok(()), Some(&mut levels))?)
             };
         }
-        let slots = match read_binary(rg, col, take, budget, |b| crate::memory::allocation_block(text_len(b)), Some(&mut levels))? {
+        let size: fn(&[u8]) -> usize = match kind {
+            Kind::Decimal(_) => |b| crate::memory::allocation_block(b.len()),
+            _ => |b| crate::memory::allocation_block(text_len(b)),
+        };
+        let slots = match read_binary(rg, col, take, budget, size, Some(&mut levels))? {
             // Each value is copied out of its page, so the pages aren't kept while the rows are
             // written: what stays is what `read_binary` charged.
             Some(text) => Slots::Text(text.into_iter().map(|v| v.map(|b| ByteArray::from(b.data().to_vec()))).collect()),
@@ -324,13 +349,27 @@ impl Leaf {
                 let (reader, note) = column_reader_within(rg, col, budget.limit)?;
                 // The levels of its pages are held against what the budget has left.
                 note.left.store(budget.left.get(), std::sync::atomic::Ordering::Relaxed);
-                levels.note = Some(note);
+                levels.note = Some(note.clone());
                 match reader {
                     ColumnReader::BoolColumnReader(mut r) => read!(r, Bool),
                     ColumnReader::Int32ColumnReader(mut r) => read!(r, I32),
                     ColumnReader::Int64ColumnReader(mut r) => read!(r, I64),
                     ColumnReader::FloatColumnReader(mut r) => read!(r, F32),
                     ColumnReader::DoubleColumnReader(mut r) => read!(r, F64),
+                    // A decimal's bytes, charged as they are read and copied out of their pages.
+                    ColumnReader::FixedLenByteArrayColumnReader(mut r) => {
+                        let mut charge = |b: &parquet::data_type::FixedLenByteArray| {
+                            budget.charge(crate::memory::allocation_block(b.data().len()), &name)?;
+                            note.left.store(budget.left.get(), std::sync::atomic::Ordering::Relaxed);
+                            Ok(())
+                        };
+                        Slots::Text(
+                            read_column_levels(&mut r, take, max_def, &pace, Some(&place), &mut charge, Some(&mut levels))?
+                                .into_iter()
+                                .map(|v| v.map(|b| ByteArray::from(b.data().to_vec())))
+                                .collect(),
+                        )
+                    }
                     _ => return Err(DataError::Format(format!("GeoParquet: column '{name}' can't be read as JSON text"))),
                 }
             }
@@ -468,6 +507,37 @@ impl Rows<'_> {
         let at = leaf.at;
         leaf.at += 1;
         let unsigned = matches!(leaf.kind, Kind::Unsigned);
+        if let Kind::Decimal(scale) = leaf.kind {
+            let value = match &leaf.slots {
+                Slots::I32(v) => v.get(at).map(|n| n.map(i128::from)),
+                Slots::I64(v) => v.get(at).map(|n| n.map(i128::from)),
+                Slots::Text(v) => match v.get(at) {
+                    Some(Some(b)) => match decimal_i128(b.data()) {
+                        Some(n) => Some(Some(n)),
+                        None if b.data().is_empty() => {
+                            return Err(DataError::Format(format!("GeoParquet: column '{name}' holds an empty decimal")));
+                        }
+                        None => {
+                            return Err(DataError::Format(format!("GeoParquet: column '{name}' holds a decimal longer than 38 digits")));
+                        }
+                    },
+                    Some(None) => Some(None),
+                    None => None,
+                },
+                _ => None,
+            };
+            return match value {
+                Some(Some(n)) => {
+                    push_decimal(out, n, scale);
+                    Ok(())
+                }
+                Some(None) => {
+                    out.push_str("null");
+                    Ok(())
+                }
+                None => Err(broken(name)),
+            };
+        }
         let written = match &leaf.slots {
             Slots::Bool(v) => v.get(at).map(|b| b.map(|b| out.push_str(if b { "true" } else { "false" }))),
             // An unsigned integer is stored in the bits of a signed one.
@@ -511,6 +581,24 @@ impl Rows<'_> {
 /// The refusal of a column whose levels don't make whole rows (a corrupt file).
 fn broken(name: &str) -> DataError {
     DataError::Format(format!("GeoParquet: the levels of column '{name}' don't fit together"))
+}
+
+/// The decimal `n` × 10^-`scale` as a JSON number, exactly: `1234` of scale 2 is `12.34`.
+fn push_decimal(out: &mut String, n: i128, scale: u32) {
+    if n < 0 {
+        out.push('-');
+    }
+    let digits = n.unsigned_abs().to_string();
+    let scale = usize::try_from(scale).unwrap_or(usize::MAX);
+    if scale == 0 {
+        out.push_str(&digits);
+        return;
+    }
+    let padded = format!("{digits:0>width$}", width = scale.saturating_add(1));
+    let (whole, fraction) = padded.split_at(padded.len() - scale);
+    out.push_str(whole);
+    out.push('.');
+    out.push_str(fraction);
 }
 
 /// A float as JSON: its shortest text when finite, else as text JSON has no number for.
@@ -671,6 +759,44 @@ mod tests {
         w.write(&RecordBatch::try_new(schema, cols).unwrap()).unwrap();
         w.close().unwrap();
         out
+    }
+
+    /// Decimals as pyarrow writes them, in fixed-length bytes: a top-level column read as numbers,
+    /// and a list of them read as JSON text, exactly.
+    #[test]
+    fn decimals_in_fixed_length_bytes_are_read() {
+        use arrow_array::builder::Decimal128Builder;
+        let wkbs: Vec<Vec<u8>> = (0..2).map(|i| wkb::encode(&Geometry::Point(Coord { x: f64::from(i), y: 0.0 }))).collect();
+        let mut price = Decimal128Builder::new().with_precision_and_scale(20, 2).unwrap();
+        price.append_value(-123_456);
+        price.append_null();
+        let mut prices = ListBuilder::new(Decimal128Builder::new().with_precision_and_scale(38, 4).unwrap());
+        prices.values().append_value(12_345);
+        prices.values().append_value(-1);
+        prices.values().append_value(100_000_000_000_000_000_001);
+        prices.values().append_null();
+        prices.append(true);
+        prices.append(false);
+        let cols: Vec<ArrayRef> = vec![
+            Arc::new(Int64Array::from(vec![1, 2])),
+            Arc::new(BinaryArray::from(wkbs.iter().map(Vec::as_slice).collect::<Vec<_>>())),
+            Arc::new(price.finish()),
+            Arc::new(prices.finish()),
+        ];
+        let names = ["id", "geometry", "price", "prices"];
+        let schema =
+            Arc::new(Schema::new(names.iter().zip(&cols).map(|(n, c)| Field::new(*n, c.data_type().clone(), true)).collect::<Vec<_>>()));
+        let mut out = Vec::new();
+        let mut w = ::parquet::arrow::ArrowWriter::try_new(&mut out, schema.clone(), None).unwrap();
+        w.write(&RecordBatch::try_new(schema, cols).unwrap()).unwrap();
+        w.close().unwrap();
+        let src = ParquetSource::open_bytes(out, "t").unwrap().with_columns(&["prices"]);
+        let fields = src.info().fields.clone();
+        assert_eq!(fields.iter().find(|f| f.name == "price").map(|f| f.ty), Some(crate::FieldType::Double));
+        let features = src.read(&ALL).unwrap().features;
+        assert_eq!(column(&fields, &features, "price"), [Value::Float(-1234.56), Value::Null]);
+        assert_eq!(column(&fields, &features, "prices"), [text("[1.2345,-0.0001,10000000000000000.0001,null]"), Value::Null]);
+        assert!(src.info().notes.iter().all(|n| !n.text.contains("decimal") && !n.text.contains("left out")), "{:?}", src.info().notes);
     }
 
     /// The values of `field` in the rows read, by id.
@@ -930,9 +1056,12 @@ mod tests {
         // Read cleanly, nothing is said to be left out of what was asked for.
         assert!(src.info().notes.iter().all(|n| !n.text.contains("asked for")), "{:?}", src.info().notes);
         let src = ParquetSource::open_bytes(legacy_file(&[vec![1], vec![]]), "t").unwrap().with_columns(&["dec", "dl"]);
-        let refused = "2 columns asked for were left out: dec (dec.d holds decimals), \
+        let refused = "1 column asked for was left out: \
             dl (dl.array holds text in DELTA pages, which a list or struct read as JSON doesn't take)";
         assert!(src.info().notes.iter().any(|n| n.text == refused), "{:?}", src.info().notes);
+        // A decimal is written exactly, as its digits.
+        let fields = src.info().fields.clone();
+        assert_eq!(column(&fields, &src.read(&ALL).unwrap().features, "dec"), [text(r#"{"d":12.34}"#), Value::Null]);
     }
 
     #[test]
@@ -1023,5 +1152,221 @@ mod tests {
         let whole = read(2 << 20).unwrap();
         let expected = format!(r#"{{"t":"{}"}}"#, r"\u0001".repeat(100 << 10));
         assert_eq!(column(&fields, &whole.features, "s"), [text(&expected)]);
+    }
+
+    /// Wide dictionary-encoded fixed-length decimals are charged to the decoded-column budget on
+    /// both top-level and nested paths, and nested BYTE_ARRAY / sign-extended / invalid byte
+    /// decimals behave as declared.
+    #[test]
+    fn byte_decimals_budget_and_nested_variants() {
+        use ::parquet::data_type::{ByteArray, ByteArrayType, FixedLenByteArray, FixedLenByteArrayType};
+        use ::parquet::file::writer::SerializedFileWriter;
+        let geo = r#"{"version":"1.0.0","primary_column":"geometry","columns":{"geometry":{"encoding":"WKB","geometry_types":["Point"]}}}"#;
+        let props = ::parquet::file::properties::WriterProperties::builder()
+            .set_key_value_metadata(Some(vec![::parquet::file::metadata::KeyValue::new("geo".to_string(), geo.to_string())]))
+            .set_dictionary_enabled(true)
+            .build();
+        let schema = Arc::new(
+            ::parquet::schema::parser::parse_message_type(
+                "message m {
+                    REQUIRED BINARY geometry;
+                    REQUIRED FIXED_LEN_BYTE_ARRAY (2048) top (DECIMAL(10,2));
+                    OPTIONAL group nested (LIST) {
+                        REPEATED group list {
+                            OPTIONAL FIXED_LEN_BYTE_ARRAY (2048) element (DECIMAL(10,2));
+                        }
+                    }
+                }",
+            )
+            .unwrap(),
+        );
+        let mut wide = vec![0u8; 2048];
+        wide[2047] = 42;
+        let wide_val = FixedLenByteArray::from(ByteArray::from(wide));
+        let n = 200;
+        let mut bytes = Vec::new();
+        let mut w = SerializedFileWriter::new(&mut bytes, schema, Arc::new(props)).unwrap();
+        let mut rg = w.next_row_group().unwrap();
+        let geom = ByteArray::from(wkb::encode(&Geometry::Point(Coord { x: 0.0, y: 0.0 })));
+        let mut col = rg.next_column().unwrap().unwrap();
+        col.typed::<ByteArrayType>().write_batch(&vec![geom; n], None, None).unwrap();
+        col.close().unwrap();
+        let mut col = rg.next_column().unwrap().unwrap();
+        col.typed::<FixedLenByteArrayType>().write_batch(&vec![wide_val.clone(); n], None, None).unwrap();
+        col.close().unwrap();
+        let mut col = rg.next_column().unwrap().unwrap();
+        col.typed::<FixedLenByteArrayType>().write_batch(&vec![wide_val; n], Some(&vec![3; n]), Some(&vec![0; n])).unwrap();
+        col.close().unwrap();
+        rg.close().unwrap();
+        w.close().unwrap();
+
+        let all = Request { extent: None, limit: n, own: None };
+        // Top-level fixed-length decimal: 200 * 2048 = ~400 kB exceeds a 100 kB budget.
+        let top_err =
+            ParquetSource::open_bytes(bytes.clone(), "t").unwrap().with_decoded_bytes(100 << 10).read(&all).unwrap_err().to_string();
+        assert!(top_err.contains("decoded-column budget") && top_err.contains("'top'"), "{top_err}");
+
+        // Nested fixed-length decimal: refused under a 500 kB budget (after top-level takes ~400 kB),
+        // succeeds under a 2 MB budget.
+        let nested_err = ParquetSource::open_bytes(bytes.clone(), "t")
+            .unwrap()
+            .with_columns(&["nested"])
+            .with_decoded_bytes(500 << 10)
+            .read(&all)
+            .unwrap_err()
+            .to_string();
+        assert!(nested_err.contains("decoded-column budget") && nested_err.contains("nested"), "{nested_err}");
+        let ok = ParquetSource::open_bytes(bytes, "t").unwrap().with_columns(&["nested"]).with_decoded_bytes(2 << 20).read(&all).unwrap();
+        assert_eq!(ok.features.len(), n);
+
+        // Extreme scale (324, where 10^-324 underflows to 0.0) keeps accurate field_range bounds.
+        let tiny_schema = Arc::new(
+            ::parquet::schema::parser::parse_message_type("message m { REQUIRED BINARY geometry; REQUIRED BINARY d (DECIMAL(324,324)); }")
+                .unwrap(),
+        );
+        let tiny_props = ::parquet::file::properties::WriterProperties::builder()
+            .set_key_value_metadata(Some(vec![::parquet::file::metadata::KeyValue::new("geo".to_string(), geo.to_string())]))
+            .build();
+        let mut tiny_bytes = Vec::new();
+        let mut w = SerializedFileWriter::new(&mut tiny_bytes, tiny_schema, Arc::new(tiny_props)).unwrap();
+        let mut rg = w.next_row_group().unwrap();
+        let geom = ByteArray::from(wkb::encode(&Geometry::Point(Coord { x: 0.0, y: 0.0 })));
+        let mut col = rg.next_column().unwrap().unwrap();
+        col.typed::<ByteArrayType>().write_batch(&[geom], None, None).unwrap();
+        col.close().unwrap();
+        let ten38: i128 = 100_000_000_000_000_000_000_000_000_000_000_000_000;
+        let mut col = rg.next_column().unwrap().unwrap();
+        col.typed::<ByteArrayType>().write_batch(&[ByteArray::from(ten38.to_be_bytes().to_vec())], None, None).unwrap();
+        col.close().unwrap();
+        rg.close().unwrap();
+        w.close().unwrap();
+        let tiny_src = ParquetSource::open_bytes(tiny_bytes, "t").unwrap();
+        let (lo, hi) = tiny_src.field_range("d").unwrap();
+        assert!(lo <= 1e-286 && hi >= 1e-286 && lo > 0.0, "{lo:?} {hi:?}");
+
+        // Exact f64::MAX stored as BYTE_ARRAY DECIMAL(332, 23): integer(f64::MAX) * 10^23 stays
+        // finite (f64::MAX) in both read_values and field_range, while a value past f64::MAX reads
+        // as empty with DroppedValue.
+        let mut fmax_be = vec![0u8; 128];
+        // f64::MAX = (2^53 - 1) * 2^971 = (2^53 - 1) << 971 = 0x1f_ffff_ffff_ffff << 971.
+        // Byte 0 (bits 1023..1016) = 0xff, ..., byte 6 (bits 975..968) = 0xf8, rest 0.
+        let top56: u64 = ((1u64 << 53) - 1) << 3;
+        fmax_be[..7].copy_from_slice(&top56.to_be_bytes()[1..8]);
+        // Multiply big-endian unsigned bytes by 10^23 (in 23 steps of *10).
+        let mul10 = |buf: &mut Vec<u8>| {
+            let mut carry = 0u16;
+            for b in buf.iter_mut().rev() {
+                let v = u16::from(*b) * 10 + carry;
+                *b = v as u8;
+                carry = v >> 8;
+            }
+            if carry > 0 {
+                buf.insert(0, carry as u8);
+            }
+        };
+        for _ in 0..23 {
+            mul10(&mut fmax_be);
+        }
+        // Ensure positive two's complement sign bit.
+        if fmax_be[0] & 0x80 != 0 {
+            fmax_be.insert(0, 0);
+        }
+        let mut past_max = fmax_be.clone();
+        mul10(&mut past_max);
+        if past_max[0] & 0x80 != 0 {
+            past_max.insert(0, 0);
+        }
+        let max_schema = Arc::new(
+            ::parquet::schema::parser::parse_message_type("message m { REQUIRED BINARY geometry; REQUIRED BINARY d (DECIMAL(332,23)); }")
+                .unwrap(),
+        );
+        let max_props = ::parquet::file::properties::WriterProperties::builder()
+            .set_key_value_metadata(Some(vec![::parquet::file::metadata::KeyValue::new("geo".to_string(), geo.to_string())]))
+            .build();
+        let make_max = |vals: &[Vec<u8>]| -> Vec<u8> {
+            let mut out = Vec::new();
+            let mut w = SerializedFileWriter::new(&mut out, max_schema.clone(), Arc::new(max_props.clone())).unwrap();
+            let mut rg = w.next_row_group().unwrap();
+            let geom = ByteArray::from(wkb::encode(&Geometry::Point(Coord { x: 0.0, y: 0.0 })));
+            let mut col = rg.next_column().unwrap().unwrap();
+            col.typed::<ByteArrayType>().write_batch(&vec![geom; vals.len()], None, None).unwrap();
+            col.close().unwrap();
+            let mut col = rg.next_column().unwrap().unwrap();
+            let ba: Vec<ByteArray> = vals.iter().cloned().map(ByteArray::from).collect();
+            col.typed::<ByteArrayType>().write_batch(&ba, None, None).unwrap();
+            col.close().unwrap();
+            rg.close().unwrap();
+            w.close().unwrap();
+            out
+        };
+        let max_src = ParquetSource::open_bytes(make_max(&[fmax_be.clone()]), "t").unwrap();
+        let max_fields = max_src.info().fields.clone();
+        assert_eq!(column(&max_fields, &max_src.read(&ALL).unwrap().features, "d"), [Value::Float(f64::MAX)]);
+        assert_eq!(max_src.field_range("d"), Some((f64::MAX.next_down(), f64::MAX)));
+        let over_src = ParquetSource::open_bytes(make_max(&[past_max]), "t").unwrap();
+        let over_fields = over_src.info().fields.clone();
+        let over_batch = over_src.read(&ALL).unwrap();
+        assert_eq!(column(&over_fields, &over_batch.features, "d"), [Value::Null]);
+        assert_eq!(over_src.field_range("d"), None);
+
+        // Nested BYTE_ARRAY decimal, 32-byte sign-extended decimal, empty bytes, and >16-byte overflow.
+        let nested_file = |var_bytes: Vec<u8>, fixed32: Vec<u8>| -> Vec<u8> {
+            let schema = Arc::new(
+                ::parquet::schema::parser::parse_message_type(
+                    "message m {
+                        REQUIRED BINARY geometry;
+                        OPTIONAL group s {
+                            OPTIONAL BINARY v (DECIMAL(10,1));
+                            OPTIONAL FIXED_LEN_BYTE_ARRAY (32) w (DECIMAL(38,2));
+                        }
+                    }",
+                )
+                .unwrap(),
+            );
+            let props = ::parquet::file::properties::WriterProperties::builder()
+                .set_key_value_metadata(Some(vec![::parquet::file::metadata::KeyValue::new("geo".to_string(), geo.to_string())]))
+                .build();
+            let mut out = Vec::new();
+            let mut w = SerializedFileWriter::new(&mut out, schema, Arc::new(props)).unwrap();
+            let mut rg = w.next_row_group().unwrap();
+            let geom = ByteArray::from(wkb::encode(&Geometry::Point(Coord { x: 0.0, y: 0.0 })));
+            let mut col = rg.next_column().unwrap().unwrap();
+            col.typed::<ByteArrayType>().write_batch(&[geom], None, None).unwrap();
+            col.close().unwrap();
+            let mut col = rg.next_column().unwrap().unwrap();
+            col.typed::<ByteArrayType>().write_batch(&[ByteArray::from(var_bytes)], Some(&[2]), None).unwrap();
+            col.close().unwrap();
+            let mut col = rg.next_column().unwrap().unwrap();
+            col.typed::<FixedLenByteArrayType>()
+                .write_batch(&[FixedLenByteArray::from(ByteArray::from(fixed32))], Some(&[2]), None)
+                .unwrap();
+            col.close().unwrap();
+            rg.close().unwrap();
+            w.close().unwrap();
+            out
+        };
+        let mut neg_sign_ext = vec![0xffu8; 32];
+        neg_sign_ext[31] = 0x9c; // -100 => -1.00
+        let ok = ParquetSource::open_bytes(nested_file(vec![3], neg_sign_ext.clone()), "t").unwrap().with_columns(&["s"]);
+        let fields = ok.info().fields.clone();
+        assert_eq!(column(&fields, &ok.read(&ALL).unwrap().features, "s"), [text(r#"{"v":0.3,"w":-1.00}"#)]);
+
+        let empty_err = ParquetSource::open_bytes(nested_file(Vec::new(), neg_sign_ext), "t")
+            .unwrap()
+            .with_columns(&["s"])
+            .read(&ALL)
+            .unwrap_err()
+            .to_string();
+        assert!(empty_err.contains("empty decimal"), "{empty_err}");
+
+        let mut too_wide = vec![0u8; 32];
+        too_wide[0] = 1;
+        let wide_err = ParquetSource::open_bytes(nested_file(vec![3], too_wide), "t")
+            .unwrap()
+            .with_columns(&["s"])
+            .read(&ALL)
+            .unwrap_err()
+            .to_string();
+        assert!(wide_err.contains("longer than 38 digits"), "{wide_err}");
     }
 }

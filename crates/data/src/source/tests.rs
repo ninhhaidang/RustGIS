@@ -4738,9 +4738,9 @@ fn a_sampled_geoparquet_says_only_what_its_features_lose() {
     }
 }
 
-/// A GeoParquet whose columns RustGIS has no field type for (a decimal too wide for a 64-bit
-/// integer, binary, a list, a struct, a leaf beside the bbox covering's box) are said and left
-/// out, while dates and timestamps become native values; the box's
+/// A GeoParquet whose columns RustGIS has no field type for (binary, a list, a struct, a leaf
+/// beside the bbox covering's box) are said and left out, while dates and timestamps become native
+/// values and a decimal stored as bytes a number; the box's
 /// zmin and zmax aren't, and a file of ordinary columns says nothing.
 #[test]
 fn geoparquet_columns_not_kept_or_read_as_numbers_are_said() {
@@ -4801,15 +4801,15 @@ fn geoparquet_columns_not_kept_or_read_as_numbers_are_said() {
     w.write(&RecordBatch::try_new(schema, cols).unwrap()).unwrap();
     w.close().unwrap();
 
-    let left_out = "5 columns of types RustGIS has no field for were left out: \
-                    price (decimal), photo (binary), tags (list), extra (struct), geometry_bbox (struct)";
+    let left_out = "4 columns of types RustGIS has no field for were left out: \
+                    photo (binary), tags (list), extra (struct), geometry_bbox (struct)";
     // Read in place: the source's notes, which adding the layer gives as notices.
     let src = open_path(&path, None).unwrap();
     let info = src.info();
     assert_eq!(info.notes[0].loss, Some(crate::loss::LossCode::DroppedColumn));
     assert_eq!(info.notes.texts().collect::<Vec<_>>(), vec![left_out.to_string()]);
     let names: Vec<&str> = info.fields.iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(names, ["name", "seen", "logged", "day"]);
+    assert_eq!(names, ["name", "price", "seen", "logged", "day"]);
     // Read whole: the same, in the read's report, and the values as said.
     let (ds, report) = materialize(src.as_ref()).unwrap();
     assert_eq!(report.messages.texts().collect::<Vec<_>>(), vec![format!("columns: {left_out}")]);
@@ -4817,6 +4817,7 @@ fn geoparquet_columns_not_kept_or_read_as_numbers_are_said() {
         ds.features[0].attrs,
         vec![
             Value::Text("a".into()),
+            Value::Float(123.45),
             Value::DateTime(crate::DateTime::with_offset(1_790_856_000_000_000, 0).unwrap()),
             Value::DateTime(crate::DateTime::local(1_790_856_000_000_000).unwrap()),
             Value::Date(crate::Date::from_days(20_727).unwrap())
@@ -7301,7 +7302,7 @@ fn geoparquet_field_range_refuses_unsigned_and_missing_statistics() {
     assert!(kinds.contains(&("count", FieldType::Integer)) && kinds.contains(&("bare", FieldType::Double)), "{kinds:?}");
     assert_eq!(source.field_range("count"), None);
     assert_eq!(source.field_range("bare"), None);
-    assert_eq!(source.field_range("price"), Some((-50.0 * 10f64.powi(-2), 12_345.0 * 10f64.powi(-2))));
+    assert_eq!(source.field_range("price"), Some((-0.5, 123.45)));
     let (lo, hi) = source.field_range("big").unwrap();
     assert!(i128::from(big) <= hi as i128 && lo as i128 <= -i128::from(big), "{lo} {hi}");
 }

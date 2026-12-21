@@ -438,4 +438,101 @@ mod tests {
         t.keep_fields(&["big".into(), "small".into()]).unwrap();
         assert_eq!(said(&t), [format!("1 decimal column may be read rounded ('big'): {rule}")]);
     }
+
+    /// Decimals stored as bytes (FIXED_LEN_BYTE_ARRAY, as pyarrow writes them, and BYTE_ARRAY) are
+    /// read as numbers, to 76 digits and past: exact ones say nothing; ones past 2^53 before the
+    /// scale are said to be read rounded, and a value whose bytes give no number is said as one
+    /// that isn't, each with its code.
+    #[test]
+    fn decimals_stored_as_bytes_are_read_as_numbers() {
+        use crate::loss::LossCode;
+        use parquet::data_type::{ByteArray, ByteArrayType, FixedLenByteArray, FixedLenByteArrayType};
+        let schema = "message m { REQUIRED FIXED_LEN_BYTE_ARRAY (9) money (DECIMAL(20,2)); \
+             OPTIONAL BINARY var (DECIMAL(15,3)); REQUIRED FIXED_LEN_BYTE_ARRAY (32) wide (DECIMAL(76,0)); }";
+        // Big-endian two's complement, `len` bytes long.
+        let be = |v: i128, len: usize| -> Vec<u8> {
+            let fill = if v < 0 { 0xff } else { 0 };
+            let mut b = vec![fill; len.saturating_sub(16)];
+            b.extend_from_slice(&v.to_be_bytes()[16usize.saturating_sub(len)..]);
+            b
+        };
+        let file = |money: [i128; 2], var: [Option<Vec<u8>>; 2], wide: [Vec<u8>; 2]| -> ParquetTable {
+            let schema = parquet::schema::parser::parse_message_type(schema).unwrap();
+            let mut w = parquet::file::writer::SerializedFileWriter::new(Vec::new(), Arc::new(schema), Arc::default()).unwrap();
+            let mut rg = w.next_row_group().unwrap();
+            let fixed = |v: Vec<u8>| FixedLenByteArray::from(ByteArray::from(v));
+            let mut col = rg.next_column().unwrap().unwrap();
+            col.typed::<FixedLenByteArrayType>().write_batch(&money.map(|v| fixed(be(v, 9))), None, None).unwrap();
+            col.close().unwrap();
+            let defs: Vec<i16> = var.iter().map(|v| i16::from(v.is_some())).collect();
+            let values: Vec<ByteArray> = var.into_iter().flatten().map(ByteArray::from).collect();
+            let mut col = rg.next_column().unwrap().unwrap();
+            col.typed::<ByteArrayType>().write_batch(&values, Some(&defs), None).unwrap();
+            col.close().unwrap();
+            let mut col = rg.next_column().unwrap().unwrap();
+            col.typed::<FixedLenByteArrayType>().write_batch(&wide.map(fixed), None, None).unwrap();
+            col.close().unwrap();
+            rg.close().unwrap();
+            let reader = SerializedFileReader::new(bytes::Bytes::from(w.into_inner().unwrap())).unwrap();
+            ParquetTable::new(Arc::new(reader), "t", None)
+        };
+        let codes =
+            |notes: &crate::loss::Notes| -> Vec<(Option<LossCode>, String)> { notes.iter().map(|n| (n.loss, n.text.clone())).collect() };
+
+        let exact = file([1_234_567_890, -5], [Some(be(3, 1)), None], [be(-7, 32), be(42, 32)]);
+        assert_eq!(exact.info().fields.iter().map(|f| f.ty).collect::<Vec<_>>(), [FieldType::Double; 3]);
+        assert_eq!(codes(&exact.info().notes), []);
+        let (ds, report) = crate::source::materialize(&exact).unwrap();
+        assert_eq!(codes(&report.messages), []);
+        let rows: Vec<Vec<Value>> = ds.features.iter().map(|f| f.attrs.clone()).collect();
+        assert_eq!(
+            rows,
+            [
+                vec![Value::Float(12_345_678.9), Value::Float(0.003), Value::Float(-7.0)],
+                vec![Value::Float(-0.05), Value::Null, Value::Float(42.0)],
+            ]
+        );
+
+        // Past 16 bytes, the top 16 significant bytes give 2^200 and -2^200 - 1 (which rounds to -2^200).
+        let mut big = vec![0u8; 32];
+        big[6] = 1;
+        let negative: Vec<u8> = big.iter().map(|b| !b).collect();
+        let lossy = file([(1 << 53) + 1, 0], [Some(Vec::new()), None], [big, negative]);
+        let rounded = "2 decimal columns may be read rounded ('money', 'wide'): a number field holds whole numbers exactly only up to \
+            2^53 (9007199254740992), before the decimal point is placed";
+        assert_eq!(codes(&lossy.info().notes), [(Some(LossCode::ChangedRounded), rounded.to_string())]);
+        let (ds, report) = crate::source::materialize(&lossy).unwrap();
+        let rows: Vec<Vec<Value>> = ds.features.iter().map(|f| f.attrs.clone()).collect();
+        assert_eq!(
+            rows,
+            [
+                vec![Value::Float(90_071_992_547_409.93), Value::Null, Value::Float(2f64.powi(200))],
+                vec![Value::Float(0.0), Value::Null, Value::Float(-(2f64.powi(200)))],
+            ]
+        );
+        // The report's notices carry the table's name.
+        let unread = (Some(LossCode::DroppedValue), "t: 1 value isn't a number and was read as empty, in 'var'".to_string());
+        assert!(codes(&report.messages).contains(&unread), "{:?}", codes(&report.messages));
+
+        // Extreme scale (324, where 10^-324 underflows to 0.0 as a standalone factor) still scales
+        // accurately instead of collapsing to 0.0.
+        let tiny_schema = parquet::schema::parser::parse_message_type(
+            "message m { REQUIRED BINARY d (DECIMAL(324,324)); REQUIRED INT32 tenth (DECIMAL(4,1)); }",
+        )
+        .unwrap();
+        let mut w = parquet::file::writer::SerializedFileWriter::new(Vec::new(), Arc::new(tiny_schema), Arc::default()).unwrap();
+        let mut rg = w.next_row_group().unwrap();
+        let mut col = rg.next_column().unwrap().unwrap();
+        let ten38: i128 = 100_000_000_000_000_000_000_000_000_000_000_000_000;
+        col.typed::<ByteArrayType>().write_batch(&[ByteArray::from(ten38.to_be_bytes().to_vec())], None, None).unwrap();
+        col.close().unwrap();
+        let mut col = rg.next_column().unwrap().unwrap();
+        col.typed::<parquet::data_type::Int32Type>().write_batch(&[3], None, None).unwrap();
+        col.close().unwrap();
+        rg.close().unwrap();
+        let reader = SerializedFileReader::new(bytes::Bytes::from(w.into_inner().unwrap())).unwrap();
+        let tiny = ParquetTable::new(Arc::new(reader), "t", None);
+        let (ds, _) = crate::source::materialize(&tiny).unwrap();
+        assert_eq!(ds.features[0].attrs, [Value::Float(1e-286), Value::Float(0.3)]);
+    }
 }
