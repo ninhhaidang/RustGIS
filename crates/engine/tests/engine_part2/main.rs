@@ -7,6 +7,7 @@ use common::*;
 use rustgis_engine::{Project, Session, sample};
 use serde_json::{Value, json};
 
+mod arc_grid;
 mod city_model_group;
 #[cfg(not(target_arch = "wasm32"))]
 mod export_own_source;

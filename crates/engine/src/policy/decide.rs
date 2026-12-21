@@ -413,7 +413,7 @@ fn why_text(why: Why<'_>, (yourself, full_level): (&str, &str)) -> String {
             "{} has too many entries for RustGIS to list a file's companion files (a raster's world file, .aux.xml and .prj, a Shapefile's .shx, .dbf and .prj) before it runs; move the file and its companion files to a smaller folder, or {yourself}",
             dir.display()
         ),
-        Why::Files(Held::No | Held::Unlisted(Unlisted::Unknown)) => {
+        Why::Files(Held::No | Held::Unlisted(Unlisted::Unknown | Unlisted::UnlistedFolder(_))) => {
             format!("RustGIS can't list every file it would read or write before it runs; {yourself}")
         }
         Why::Files(Held::UnknownRoots) => {
@@ -537,6 +537,7 @@ mod tests {
         let replaces = Unlisted::Replaces(path.into());
         let unchecked = Unlisted::Unchecked(path.into());
         let large = Unlisted::LargeFolder("C:/data".into());
+        let unreadable = Unlisted::UnlistedFolder("C:/data".into());
         let refused = Unlisted::Refused("this project hasn't been saved yet; use Save As (project.saveAs with a path)".into());
         let way_out = ("run it yourself", "Full access");
         let cases: Vec<(Why<'_>, &str)> = vec![
@@ -554,6 +555,7 @@ mod tests {
             (Why::Files(Held::Unlisted(&replaces)), "dem.tif already exists and isn't the open project's file"),
             (Why::Files(Held::Unlisted(&unchecked)), "couldn't check C:/data/dem.tif against the open project's file"),
             (Why::Files(Held::Unlisted(&refused)), "this project hasn't been saved yet; use Save As (project.saveAs with a path)"),
+            (Why::Files(Held::Unlisted(&unreadable)), "can't list every file it would read or write"),
             (Why::Files(Held::Unlisted(&large)), "C:/data has too many entries for RustGIS to list a file's companion files"),
             (Why::Files(Held::UnknownRoots), "couldn't list its own settings and plugin folders"),
             (Why::Files(Held::Protected { path, with: false }), "C:/data/dem.tif is in, or links into, RustGIS's own settings"),

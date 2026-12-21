@@ -437,6 +437,12 @@ loss_codes! {
         "A raster's class names were not kept because resampling can mix the values they describe.",
         "Use nearest-neighbour or mode resampling to keep class names, or set the class names again on the resampled values.",
     ),
+    DroppedValueTable => (
+        "dropped.value-table",
+        Dropped,
+        "An Arc/Info binary grid's value attribute table (vat.adf or a .vat.dbf beside the folder) was not read, so only the grid's integer cell values were loaded.",
+        "Keep the source files; add a .vat.dbf beside the grid folder as a standalone table to inspect its class attributes, or convert the grid to GeoTIFF.",
+    ),
     DroppedElevationTiles => (
         "dropped.elevation-tiles",
         Dropped,

@@ -28,6 +28,7 @@ Formats](data-formats.md).
 | ASCII grid (`.asc`, with an optional `.prj`) | Yes | No |
 | GRIB editions 1 and 2, simple packing, GRIB2's complex packing and its CCSDS packing on latitude/longitude grids (`.grb`, `.grib`, `.grb2`, `.grib2`) | Yes | No |
 | SRTM height tiles (`.hgt`) and DTED (`.dt0`–`.dt2`) | Yes | No |
+| Arc/Info binary grids (a folder with `hdr.adf`; integer cells, by path) | Yes (desktop, command line and Python) | No |
 | GrADS gridded binary (a `.ctl` descriptor and the data file it names) | Yes (by path on the desktop, command line and Python; by address) | By address (the same download path; not yet tried in a browser) |
 | Unreferenced TIFF and PNG scans; JPEG with `"as": "scan"` | Yes | GeoTIFF after georeferencing |
 | PDF pages: GeoPDFs placed by their coordinates, other pages as scans; a page with PDF layers as a group of them | Yes (desktop, command line and Python) | GeoTIFF after georeferencing |

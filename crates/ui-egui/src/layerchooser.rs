@@ -85,7 +85,12 @@ pub fn lists_layers(path: &str) -> bool {
     if cfg!(target_arch = "wasm32") {
         return false;
     }
-    let lower = path.trim().trim_end_matches(['/', '\\']).to_ascii_lowercase();
+    let trimmed = path.trim().trim_end_matches(['/', '\\']);
+    #[cfg(not(target_arch = "wasm32"))]
+    if rustgis_engine::data::raster::aig::is_grid_path(trimmed) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
     if lower.ends_with(".gdb") || lower.ends_with(".gdbtable") {
         return true;
     }
@@ -98,18 +103,20 @@ pub fn lists_layers(path: &str) -> bool {
     }
     // An ArcGIS package, unpacked to list the datasets it holds (#4159).
     #[cfg(not(target_arch = "wasm32"))]
-    if is_package(&lower) {
+    if is_package(trimmed) {
         return true;
     }
     // Of the formats read in place, only a GeoPackage holds several layers.
     lower.ends_with(".gpkg")
 }
 
-/// Whether `path` names an ArcGIS package (#4159).
+/// Whether `path` names an ArcGIS package (#4159), skipping an Arc/Info grid folder named like one (#4633).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn is_package(path: &str) -> bool {
-    let lower = path.trim().to_ascii_lowercase();
+    let trimmed = path.trim().trim_end_matches(['/', '\\']);
+    let lower = trimmed.to_ascii_lowercase();
     crate::ESRI_PACKAGE_EXTS.iter().any(|ext| lower.ends_with(&format!(".{ext}")))
+        && !rustgis_engine::data::raster::aig::is_grid_path(trimmed)
 }
 
 /// Adds a file the user dropped, picked or double-clicked: a project opens, and a file with
@@ -1013,6 +1020,15 @@ mod tests {
             assert!(!lists_layers(p), "{p}");
         }
         assert!(is_package("C:/data/Chile.PPKX") && !is_package("Chile.ppkx.zip") && !is_package("ppkx"));
+        // An Arc/Info grid folder named like a package goes straight to Add Data, not the package chooser (#4633).
+        let grid_dir = std::env::temp_dir().join(format!("rustgis-LayerChooser-aig-{}", std::process::id())).join("Rain.LPK");
+        let _ = std::fs::remove_dir_all(grid_dir.parent().unwrap());
+        std::fs::create_dir_all(&grid_dir).unwrap();
+        std::fs::write(grid_dir.join("hdr.adf"), b"GRID1.2").unwrap();
+        let grid_path = grid_dir.display().to_string();
+        assert!(!is_package(&grid_path), "grid folder named .lpk must not be treated as a package");
+        assert!(!lists_layers(&grid_path), "grid folder named .lpk must not open the layer chooser");
+        let _ = std::fs::remove_dir_all(grid_dir.parent().unwrap());
     }
 
     /// The datasets ticked of a package go in one request (one Undo step, one look through the

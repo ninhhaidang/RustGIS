@@ -665,6 +665,14 @@ Display filters that could not be read on a layer's reloaded fields were removed
 
 **What to do:** Add the display filters again (Style › Drawing › Display Filters) once the fields return, or rewrite them for the current fields.
 
+### `dropped.value-table` { #dropped.value-table }
+
+An Arc/Info binary grid's value attribute table (`vat.adf` or a `.vat.dbf` beside the folder) was not read, so only the grid's integer cell values were loaded.
+
+**Where you see it:** reading an Arc/Info binary grid folder that holds a `vat.adf` file or has a `<grid>.vat.dbf` beside it.
+
+**What to do:** Keep the source files; add a .vat.dbf beside the grid folder as a standalone table to inspect its class attributes, or convert the grid to GeoTIFF.
+
 ## Changed
 
 Changed means data is still there but was altered, such as cut short or rounded.
@@ -1130,9 +1138,11 @@ The file does not say which coordinate system its coordinates are in, or says on
 
 The output of a GeoLibre tool is taken to be in the coordinate system of the tool's input instead, where that is known.
 
-**Where you see it:** XY Table To Point; reading a Shapefile with an unusable .prj file, GeoPackage, GeoParquet, the output of a GeoLibre tool, PostGIS or SQL Server data, Zarr stores, GrADS grids and point-cloud files.
+**Where you see it:** XY Table To Point; reading a Shapefile with an unusable .prj file, GeoPackage, GeoParquet, the output of a GeoLibre tool, PostGIS or SQL Server data, Zarr stores, GrADS grids, Arc/Info binary grids (their `prj.adf` isn't read) and point-cloud files.
 
 **What to do:** Give the coordinate system the coordinates are in ("crs" when adding the data, or Define Projection).
+
+An Arc/Info binary grid takes no "crs" (its `prj.adf` isn't read yet): if it isn't WGS 84, convert it to GeoTIFF with its own coordinate system (`gdal_translate` reads it, with the `prj.adf` beside it) and add that GeoTIFF.
 
 ### `assumed.engineering-crs` { #assumed.engineering-crs }
 

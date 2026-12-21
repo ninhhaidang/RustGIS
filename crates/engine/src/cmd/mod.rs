@@ -791,6 +791,9 @@ pub enum Unlisted {
     Refused(String),
     /// A raster's or Shapefile's companion files weren't listed: its folder has more entries than RustGIS looks through.
     LargeFolder(std::path::PathBuf),
+    /// An Arc/Info grid's folder couldn't be listed (it can be searched, not read): nothing more is known of its files, but
+    /// the folder is bound, so the files read there are checked as they are opened.
+    UnlistedFolder(std::path::PathBuf),
 }
 
 /// Pure references selected by an executor, before it loads data or changes the session.

@@ -51,7 +51,7 @@ impl Guard {
         self.inside.as_deref()
     }
 
-    /// Whether `path` (absolute) is one of its files, or is in the same folder as one and named
+    /// Whether `path` (absolute) is one of its files, or is in a folder it binds, or is in the same folder as one and named
     /// after it, in any case: its name, or its stem and a dot (a raster's sidecars, a Shapefile's
     /// other parts). Those are opened under the spelling their reader makes, which needn't be the
     /// one bound, and may be made after the admission: they are checked as the file is.
@@ -59,6 +59,8 @@ impl Guard {
         let folded = |name: &std::ffi::OsStr| name.to_string_lossy().chars().flat_map(char::to_lowercase).collect::<String>();
         self.bound.iter().any(|bound| {
             bound.as_path() == path
+                // A folder bound (a grid's, which opens a file of its own for each part) binds the files in it.
+                || (path.parent() == Some(bound.as_path()) && bound.is_dir())
                 || (bound.parent() == path.parent()
                     && path.file_name().zip(bound.file_name()).zip(bound.file_stem()).is_some_and(|((name, own), stem)| {
                         let name = folded(name);
@@ -676,6 +678,28 @@ mod tests {
             assert!(check(&ordinary.join("sub").join("dem.prj")).is_ok());
             assert_eq!(check(&bare).unwrap_err().to_string(), protected_text(&bare));
             assert_eq!(check(&up).unwrap_err().to_string(), protected_text(&up));
+        });
+    }
+
+    /// A folder a call names (a grid's, which opens a file of its own for each part) binds the files in it:
+    /// one made after the admission, or listed under no spelling the call knew, and linked into a protected
+    /// folder, is refused as it is opened. A file in a folder beside it, or inside one of its own folders, isn't bound.
+    #[test]
+    fn a_guard_checks_the_files_in_a_folder_it_binds() {
+        let (_dir, protected, ordinary) = folders("children").unwrap();
+        let grid = ordinary.join("koppen");
+        std::fs::create_dir_all(grid.join("deeper")).unwrap();
+        std::fs::write(grid.join("hdr.adf"), "x").unwrap();
+        let linked = grid.join("DBLBND.ADF");
+        link_into(&protected, &linked).unwrap();
+        let guard = Guard::new(vec![protected.clone()], std::slice::from_ref(&grid), YOURSELF);
+        with_guard(Some(guard), || {
+            assert!(check(&grid.join("hdr.adf")).is_ok());
+            assert!(check(&grid.join("w001001.adf")).is_ok(), "not there yet: opening says so");
+            assert_eq!(check(&linked).unwrap_err().to_string(), protected_text(&linked));
+            // Not the folder's own files: a neighbour's, and the inside of a folder in it.
+            assert!(check(&ordinary.join("other.adf")).is_ok());
+            assert!(check(&grid.join("deeper").join("x.adf")).is_ok());
         });
     }
 

@@ -276,6 +276,166 @@ fn open_guard_refuses_each_swapped_format_for_the_assistant_at_full_access() {
     }
 }
 
+/// An Arc/Info grid's files: a 4 x 2 block of one value, in one tile.
+fn grid_files() -> Vec<(&'static str, Vec<u8>)> {
+    let mut hdr = vec![0u8; 308];
+    hdr[..8].copy_from_slice(b"GRID1.2\0");
+    hdr[16..20].copy_from_slice(&1i32.to_be_bytes());
+    hdr[256..264].copy_from_slice(&0.5f64.to_be_bytes());
+    hdr[264..272].copy_from_slice(&0.5f64.to_be_bytes());
+    for (at, v) in [(288, 1i32), (292, 1), (296, 4), (304, 2)] {
+        hdr[at..at + 4].copy_from_slice(&v.to_be_bytes());
+    }
+    let bounds: Vec<u8> = [10.0f64, 40.0, 12.0, 41.0].iter().flat_map(|v| v.to_be_bytes()).collect();
+    let payload = [0x00u8, 1, 9, 0];
+    let mut data = vec![0u8; 100];
+    data.extend_from_slice(&((payload.len() / 2) as u16).to_be_bytes());
+    data.extend_from_slice(&payload);
+    let mut index = vec![0u8; 100];
+    index[..6].copy_from_slice(&[0, 0, 0x27, 0x0A, 0xFF, 0xFF]);
+    index[24..28].copy_from_slice(&(108i32 / 2).to_be_bytes());
+    index.extend_from_slice(&50u32.to_be_bytes());
+    index.extend_from_slice(&((payload.len() / 2) as u32).to_be_bytes());
+    vec![("hdr.adf", hdr), ("dblbnd.adf", bounds), ("w001001.adf", data), ("w001001x.adf", index)]
+}
+
+/// A grid in a folder of its own, and the same files in the plugin folder: a swap whose file is `hdr.adf`.
+fn grid_swap(test: &str) -> Swap {
+    let files = grid_files();
+    let swap = Swap::fresh(test, "hdr.adf", &files[0].1);
+    for dir in [&swap.folder, &swap.protected] {
+        for (name, bytes) in &files[1..] {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+    }
+    swap
+}
+
+/// A standalone server at full access can't ask: an Arc/Info grid, named by its folder or its
+/// `hdr.adf`, is a call whose files RustGIS lists, so it is added when they are outside its folders.
+#[test]
+fn open_guard_admits_an_arc_info_grid_by_folder_or_header_for_a_standalone_server_at_full_access() {
+    if isolate_process_test(
+        "tests::open_guard::open_guard_admits_an_arc_info_grid_by_folder_or_header_for_a_standalone_server_at_full_access",
+    ) {
+        return;
+    }
+    let mut s = world();
+    let swap = grid_swap("grid-admitted");
+    let scope = standalone(AgentAccess::Level(AssistantAccess::Full));
+    for p in
+        [json!({"path": swap.folder}), json!({"path": swap.folder, "qgisStyle": false}), json!({"path": swap.file, "qgisStyle": false})]
+    {
+        let outcome = s.review(&scope, &Call::command("layer.addData", p.clone()));
+        assert!(matches!(outcome, Outcome::Allowed), "{p}");
+    }
+    // A grid with one file linked into the plugin folder is not: it is held back.
+    std::fs::remove_file(swap.folder.join("dblbnd.adf")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(swap.protected.join("dblbnd.adf"), swap.folder.join("dblbnd.adf")).unwrap();
+        let call = Call::command("layer.addData", json!({"path": swap.folder}));
+        let error = s.run_scoped(standalone(AgentAccess::Level(AssistantAccess::Full)), &call).unwrap_err();
+        assert!(error.contains("was not run") && error.contains("is in, or links into, RustGIS's own settings"), "{error}");
+    }
+}
+
+/// An Arc/Info grid admitted and then swapped for a link into the plugin folder is refused as
+/// its first file is opened, by either spelling.
+#[test]
+fn open_guard_refuses_an_arc_info_grid_swapped_after_admission_by_either_spelling() {
+    if isolate_process_test("tests::open_guard::open_guard_refuses_an_arc_info_grid_swapped_after_admission_by_either_spelling") {
+        return;
+    }
+    for (test, header) in [("grid-swapped-folder", false), ("grid-swapped-header", true)] {
+        let mut s = world();
+        let swap = grid_swap(test);
+        let path = if header { swap.file.clone() } else { swap.folder.clone() };
+        let p = json!({"path": path, "qgisStyle": false});
+        let scope = standalone(AgentAccess::Level(AssistantAccess::Full));
+        let ahead = s.with_scope(scope, |s| read_ahead(s, "layer.addData", &p)).unwrap().unwrap();
+        swap.swap();
+        let before = s.map().layers.len();
+        let landed = ahead.run(&Control::new()).and_then(|read| read_land(&mut s, read));
+        let error = landed.unwrap_err();
+        assert!(error.contains(&swap.refusal(STANDALONE)), "{test}: {error}");
+        assert_eq!(s.map().layers.len(), before);
+    }
+}
+
+/// A grid whose folder is too large to list is asked about, and the folder is bound by either spelling, so a tile
+/// linked into the plugin folder after the user approved is refused as it is opened (`hdr.adf` alone binds only the
+/// files named after it).
+#[cfg(unix)]
+#[test]
+fn open_guard_refuses_a_tile_linked_after_approval_in_a_folder_too_large_to_list_by_either_spelling() {
+    if isolate_process_test(
+        "tests::open_guard::open_guard_refuses_a_tile_linked_after_approval_in_a_folder_too_large_to_list_by_either_spelling",
+    ) {
+        return;
+    }
+    for (test, header) in [("grid-large-folder", false), ("grid-large-header", true)] {
+        let mut s = world();
+        let swap = grid_swap(test);
+        std::fs::remove_file(swap.folder.join("w001001.adf")).unwrap();
+        // More entries than a folder is looked through for (10,000).
+        for i in 0..10_000 {
+            std::fs::create_dir(swap.folder.join(format!("d{i}"))).unwrap();
+        }
+        let path = if header { swap.file.clone() } else { swap.folder.clone() };
+        let call = Call::command("layer.addData", json!({"path": path, "qgisStyle": false}));
+        let scope = assistant(AssistantAccess::Ask);
+        let Outcome::NeedsApproval(approved) = s.review(&scope, &call) else { panic!("{test}: a folder too large to list asks") };
+        std::os::unix::fs::symlink(swap.protected.join("w001001.adf"), swap.folder.join("w001001.adf")).unwrap();
+        let before = s.map().layers.len();
+        let error = s.run_permitted(scope, approved.allow(), &call).map_err(String::from).unwrap_err();
+        assert!(error.contains("w001001.adf is in, or links into, RustGIS's own settings"), "{test}: {error}");
+        assert_eq!(s.map().layers.len(), before);
+    }
+}
+
+/// A grid whose folder can be searched but not listed is asked about, and the folder is bound by the `hdr.adf` spelling
+/// too (the header binds only itself), so a tile of it that links into the plugin folder is refused as it is opened.
+#[cfg(unix)]
+#[test]
+fn open_guard_binds_the_folder_of_a_grid_header_that_cannot_be_listed() {
+    use std::os::unix::fs::PermissionsExt;
+    if isolate_process_test("tests::open_guard::open_guard_binds_the_folder_of_a_grid_header_that_cannot_be_listed") {
+        return;
+    }
+    /// Gives the folder its permissions back so that it can be removed.
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+    // The header is also tried with a style beside it left on (the default): that must not drop the folder's binding.
+    for (test, header, style) in
+        [("grid-unlisted-folder", false, false), ("grid-unlisted-header", true, false), ("grid-unlisted-header-style", true, true)]
+    {
+        let mut s = world();
+        let swap = grid_swap(test);
+        let _restore = Restore(swap.folder.clone());
+        // The tile is a link into the plugin folder, the folder searchable (x) but not readable (r).
+        std::fs::remove_file(swap.folder.join("w001001.adf")).unwrap();
+        std::os::unix::fs::symlink(swap.protected.join("w001001.adf"), swap.folder.join("w001001.adf")).unwrap();
+        std::fs::set_permissions(&swap.folder, std::fs::Permissions::from_mode(0o111)).unwrap();
+        if std::fs::read_dir(&swap.folder).is_ok() {
+            return; // Running as root: a folder is listed whatever its permissions.
+        }
+        let path = if header { swap.file.clone() } else { swap.folder.clone() };
+        let params = if style { json!({"path": path}) } else { json!({"path": path, "qgisStyle": false}) };
+        let call = Call::command("layer.addData", params);
+        let scope = assistant(AssistantAccess::Ask);
+        let Outcome::NeedsApproval(approved) = s.review(&scope, &call) else { panic!("{test}: a folder that can't be listed asks") };
+        let before = s.map().layers.len();
+        let error = s.run_permitted(scope, approved.allow(), &call).map_err(String::from).unwrap_err();
+        assert!(error.contains("w001001.adf is in, or links into, RustGIS's own settings"), "{test}: {error}");
+        assert_eq!(s.map().layers.len(), before);
+    }
+}
+
 /// A guarded run still adds a file nothing swapped.
 #[test]
 fn open_guard_adds_a_file_left_in_place_at_full_access() {

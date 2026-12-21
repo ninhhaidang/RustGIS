@@ -25,12 +25,18 @@ const NAME: &str = "Add Data";
 /// The most datasets of a package an error names.
 const MAX_NAMED: usize = 12;
 
-/// Whether `path` names an ArcGIS package (by its extension, in any case).
-pub(crate) fn is_package(path: &str) -> bool {
+/// Whether `path` is named like an ArcGIS package (by its extension, in any case).
+fn has_package_name(path: &str) -> bool {
     Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| rustgis_data::formats::esri_package(&e.to_ascii_lowercase()).is_some())
+}
+
+/// Whether `path` is an ArcGIS package: named like one (by its extension, in any case), and not a folder holding an
+/// Arc/Info grid (`rain.lpk/`, whose `hdr.adf` isn't named like one), which is a raster whatever its name ends in (#4633).
+pub(crate) fn is_package(path: &str) -> bool {
+    has_package_name(path) && !rustgis_data::raster::aig::is_grid_path(path)
 }
 
 /// A package unpacked, with what it holds and the datasets Add Data opens from it.
@@ -267,7 +273,7 @@ fn resolve(
         // A file the package holds that isn't added with the rest (a text file), by itself. Not a
         // package: its own unpack belongs on Add Data's read thread, not here.
         None => match file_inside(unpacked, want) {
-            Some(item) if is_package(want) => Err(Miss::Nested(unpacked.join(item))),
+            Some(item) if has_package_name(want) => Err(Miss::Nested(unpacked.join(item))),
             Some(item) => Ok((item, want.to_string(), None)),
             None => Err(Miss::Absent),
         },

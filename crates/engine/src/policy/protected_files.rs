@@ -35,7 +35,13 @@ pub(super) fn held_place<'a>(node: &'a Node, roots: &std::cell::OnceCell<Option<
 /// ([`Node::file_read`]) is bound too, though [`held_place`] doesn't look at it: it changes neither
 /// the decision nor its message.
 pub(super) fn bound(node: &Node) -> Vec<PathBuf> {
-    node.file_given.iter().chain(node.file_read.iter()).chain(node.file_places.iter().flatten()).cloned().collect()
+    // A raster's folder too large to list, or a grid's that can't be listed, is bound itself: the files read there are
+    // checked as they are opened.
+    let folder = match &node.unlisted {
+        crate::cmd::Unlisted::LargeFolder(dir) | crate::cmd::Unlisted::UnlistedFolder(dir) => Some(dir),
+        _ => None,
+    };
+    node.file_given.iter().chain(node.file_read.iter()).chain(node.file_places.iter().flatten()).chain(folder).cloned().collect()
 }
 
 fn protected_roots() -> Option<Vec<PathBuf>> {

@@ -1126,8 +1126,10 @@ fn add_path_read(
     undef: bool,
 ) -> CmdResult {
     let ReadRaster { raster: mut r, admission } = read?;
-    // Kept with the layer only when a no-data value was taken: a NaN UNDEF has none to take.
-    let undef_kept = !undef && raster::grads::is_descriptor_name(path) && raster::grads::keep_undef(&mut r);
+    // Kept with the layer only when a no-data value was taken: a NaN UNDEF has none to take,
+    // and an Arc/Info grid folder named `.ctl` is not a GrADS descriptor.
+    let undef_kept =
+        !undef && !raster::aig::is_grid_path(path) && raster::grads::is_descriptor_name(path) && raster::grads::keep_undef(&mut r);
     let keep_crs = keeps_crs(path, scan, &r);
     #[cfg(not(target_arch = "wasm32"))]
     let preview = matches!(&admission, RasterAdmission::Preview(_));
@@ -1224,6 +1226,17 @@ pub fn given_crs<'a>(p: &'a Value, name: &str, scan: bool) -> Result<Option<&'a 
         return crs_text(p);
     }
     ascii_crs(p, name)
+}
+
+/// [`given_crs`] for a file or folder on this computer (`path`): an Arc/Info grid, named by its folder or its `hdr.adf`
+/// (a folder may be called `x.asc` or `x.tif`), takes none, the same answer for both spellings, so the read made before the
+/// command and the command look it up by one key. Bytes (an upload, a download) have only a name, whatever a folder of that name
+/// holds here, and keep [`given_crs`]'s.
+pub fn given_crs_of_path<'a>(p: &'a Value, path: &str, scan: bool) -> Result<Option<&'a str>, String> {
+    if raster::aig::is_grid_path(path) {
+        return Ok(None);
+    }
+    given_crs(p, path, scan)
 }
 
 /// Whether a layer keeps the `"crs"` it was added with to read its file again: not a scan's, which
