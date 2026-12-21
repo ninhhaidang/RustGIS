@@ -4446,7 +4446,7 @@ fn command_uses_lidar_crs_override(id: &str, params: &Value) -> bool {
     let text = |key| params.get(key).and_then(Value::as_str);
     let lidar = match id {
         "script.run" => return text("script").is_some_and(|s| script_uses(s, command_uses_lidar_crs_override)),
-        "layer.addData" => text("path").is_some_and(is_lidar_name),
+        "layer.addData" => text("path").is_some_and(rustgis_data::vpc::is_cloud_path),
         "layer.addDataBytes" => text("fileName").and_then(crate::cmd::raster::bytes_file_name).is_some_and(is_lidar_name),
         "layer.addUrl" => text("url").map(str::trim).is_some_and(url_may_supply_lidar),
         "layer.addDownload" => url_may_supply_lidar(text("url").unwrap_or("data")),

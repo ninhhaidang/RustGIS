@@ -1809,7 +1809,7 @@ impl SourceLayer {
         }
         let mut new = SourceLayer {
             shapefile_crs: self.shapefile_crs,
-            lidar_crs: self.lidar_crs.filter(|_| rustgis_data::lidar::is_lidar_name(path)),
+            lidar_crs: self.lidar_crs.filter(|_| rustgis_data::vpc::is_cloud_path(path)),
             dbf_encoding: self.dbf_encoding.clone().filter(|_| path.to_ascii_lowercase().ends_with(".shp")),
             // A GeoParquet's nested columns, for a GeoParquet only.
             columns: self
@@ -2381,7 +2381,7 @@ impl SourceLayer {
             return false;
         }
         let name = if self.embedded.is_some() { self.file_name.as_deref() } else { self.path.as_deref() };
-        name.is_some_and(rustgis_data::lidar::is_lidar_name)
+        name.is_some_and(rustgis_data::vpc::is_cloud_path)
     }
 
     fn open_fields(&mut self, fields: &[rustgis_data::Field], restoring: bool) -> Result<(), String> {

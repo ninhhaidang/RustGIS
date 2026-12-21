@@ -77,6 +77,7 @@ pub mod threads;
 pub mod time;
 pub mod topojson;
 pub mod value;
+pub mod vpc;
 pub mod wkb;
 pub mod xml;
 pub mod zip;

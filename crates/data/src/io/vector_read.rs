@@ -442,6 +442,11 @@ pub(crate) fn lidar_path(path: &Path, options: ReadOptions<'_>) -> Result<Vec<La
     Ok(plain([crate::lidar::read(BufReader::new(crate::provenance::open(path)?), stem(path, "layer"), options.csv.crs)?]))
 }
 
+pub(crate) fn vpc_path(path: &Path, options: ReadOptions<'_>) -> Result<Vec<LayerRead>> {
+    let source = crate::source::lidar::LidarSource::open_vpc(path, stem(path, "layer"), options.csv.crs)?;
+    Ok(plain([crate::source::materialize(&source)?]))
+}
+
 pub(crate) fn provider(input: BytesInput<'_>) -> Result<Vec<LayerRead>> {
     // The provider uses the suffix to select its decoder and the stem for the layer's name.
     let name = if Path::new(input.file_name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case(input.extension)) {
@@ -665,12 +670,16 @@ mod tests {
         point.push(Some(crate::Geometry::Point(crate::Coord::new(1.0, 2.0))), vec![]);
         crate::io::write_path(&point, &dir.0.join("sites.shp")).unwrap();
         crate::io::write_path(&point, &dir.0.join("sites.gpkg")).unwrap();
+        // A list names its tiles by path, so it and one of them are files.
+        std::fs::write(dir.0.join("tile.las"), crate::lidar::tests::las(2, 0, &[(1.0, 2.0, 3.0, 2)], None)).unwrap();
+        let list = r#"{"type":"FeatureCollection","features":[{"assets":{"data":{"href":"tile.las"}}}]}"#;
+        std::fs::write(dir.0.join("sites.vpc"), list).unwrap();
 
         let declared = FORMATS.iter().filter(|format| format.reads_natively()).flat_map(|format| format.extensions);
         for &ext in declared {
             let file_name = sample_name("sites", ext);
             let layers = match ext {
-                "shp" | "gpkg" => read(ReadInput::path(&dir.0.join(&file_name))),
+                "shp" | "gpkg" | "vpc" => read(ReadInput::path(&dir.0.join(&file_name))),
                 "dbf" => read(ReadInput::owned(&file_name, std::fs::read(dir.0.join(&file_name)).unwrap())),
                 _ => {
                     let (_, bytes) = samples.iter().find(|(sample, _)| *sample == ext).expect(ext);

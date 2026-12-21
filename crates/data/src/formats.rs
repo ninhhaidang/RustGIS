@@ -344,6 +344,14 @@ pub const FORMATS: &[Format] = &[
         linked_files: LinkedFiles::Single,
         ..READ
     },
+    // A list of point cloud tiles: its files aren't known from its name, so none are bound.
+    Format {
+        name: "Virtual Point Cloud",
+        extensions: &["vpc"],
+        read: Some(ReadBackend::Native(Reader::path_only(vector_read::vpc_path, crate::vpc::NEEDS_ITS_TILES))),
+        source: true,
+        ..READ
+    },
     Format { name: "DWG", extensions: &["dwg"], read: Some(ReadBackend::Gdal), ..READ },
     Format { name: "File Geodatabase", extensions: &["gdb"], read: Some(ReadBackend::Gdal), ..READ },
     Format { name: "MapInfo TAB", extensions: &["tab"], read: Some(ReadBackend::Gdal), ..READ },

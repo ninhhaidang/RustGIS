@@ -98,6 +98,12 @@ pub fn check(path: &Path) -> std::io::Result<()> {
     check_for(path, path)
 }
 
+/// [`check`] of a file that `list` names (a tile of a virtual point cloud): the admission checked
+/// only the list, so a file it names is refused as the list itself would be.
+pub fn check_named_by(path: &Path, list: &Path) -> std::io::Result<()> {
+    check_for(path, list)
+}
+
 /// [`check`] of `path`, bound as `named` is: refused as `path` would be when the guard binds
 /// `named`.
 fn check_for(path: &Path, named: &Path) -> std::io::Result<()> {

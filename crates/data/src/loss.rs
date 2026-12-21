@@ -845,6 +845,12 @@ loss_codes! {
         "The computer's time zone could not be read, so {date} and {time} printed the time in UTC.",
         "Set the computer's time zone (on Linux, a TZ that names a zone the system has, or its time zone data installed), then draw or export again."
     ),
+    AssumedColourDepth => (
+        "assumed.colour-depth",
+        Assumed,
+        "A virtual point cloud (.vpc) lists tiles whose colours pass 255 and tiles whose colours never do, so all were read as 16-bit colours, as LAS asks: if the dimmer tiles hold 8-bit colours, they show dark.",
+        "Write the tiles with colours of one depth (16-bit, as LAS asks), or add a dimmer tile by itself, which reads colours that never pass 255 as 8-bit."
+    ),
     AssumedVerticalCrs => (
         "assumed.vertical-crs",
         Assumed,

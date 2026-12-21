@@ -1192,6 +1192,14 @@ The computer's time zone could not be read, so `{date}` and `{time}` printed the
 
 **What to do:** Set the computer's time zone (on Linux, a TZ that names a zone the system has, or its time zone data installed), then draw or export again.
 
+### `assumed.colour-depth` { #assumed.colour-depth }
+
+A virtual point cloud (`.vpc`) lists tiles whose colours pass 255 and tiles whose colours never do, so all were read as 16-bit colours, as LAS asks: if the dimmer tiles hold 8-bit colours, they show dark.
+
+**Where you see it:** adding a virtual point cloud (`.vpc`) whose LAS or LAZ tiles have colours, when some tiles' colours pass 255 and others' never do. A LAS or LAZ file added by itself whose colours never pass 255 is read as 8-bit, without this notice.
+
+**What to do:** Write the tiles with colours of one depth (16-bit, as LAS asks), or add a dimmer tile by itself, which reads colours that never pass 255 as 8-bit.
+
 ### `assumed.vertical-crs` { #assumed.vertical-crs }
 
 A layer's or table's heights are recorded in a vertical coordinate system RustGIS cannot use, so RustGIS takes them as in an unknown vertical system.
