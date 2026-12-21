@@ -190,6 +190,35 @@ fn add_sql_in_task_and_script_prepares_and_lands_in_step_order() {
     assert!(s_eng.map().layer_by_name("Path").is_some(), "analysis.route must land on bound geographic map");
 }
 
+/// A replayed SQL read keeps its read-time name so a notice is renamed to the unique layer name.
+#[test]
+fn add_sql_copy_ahead_rewrites_a_notice_to_the_unique_layer_name() {
+    if !rustgis_data::source::duckdb::test_runs().unwrap() {
+        return;
+    }
+
+    let rounded_sql = "SELECT ST_Point(3, 4) AS geom, CAST(90071992547409.93 AS DECIMAL(18, 2)) AS amount";
+    let script = format!(
+        "layer.addSql {}\nlayer.addSql {}",
+        json!({"sql": SAMPLE_SQL, "name": "Query", "stream": false}),
+        json!({"sql": rounded_sql, "name": "Query", "stream": false})
+    );
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    let read = read_ahead(&mut s, "script.run", &json!({"script": script})).unwrap().run(&Control::stoppable()).unwrap();
+    read_land(&mut s, read).unwrap();
+
+    assert!(s.map().layer_by_name("Query").is_some());
+    assert!(s.map().layer_by_name("Query (2)").is_some());
+    let rounded = s.notices_since(mark).iter().find(|n| n.text.contains("decimal column may be read rounded")).map(|n| n.text.as_str());
+    assert_eq!(
+        rounded,
+        Some(
+            "Query (2): 1 decimal column may be read rounded ('amount'): a number field holds whole numbers exactly only up to 2^53 (9007199254740992), before the decimal point is placed"
+        )
+    );
+}
+
 /// Offline test (runs even without the `duckdb` binary installed) verifying that a prepared
 /// `layer.addSql` result is consumed ONLY when both SQL and database (and CRS) match, and that a
 /// mismatch is refused rather than running DuckDB on the window thread (#4846).
