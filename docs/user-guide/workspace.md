@@ -760,7 +760,9 @@ class's symbol and label, its markers (shapes and font characters) and points' s
 lines' stacked strokes with their dashes, offsets, caps and joins, markers and hash marks along
 them (as QGIS's marker and hashed lines) and arrows (as its arrow lines), its polygons' fills
 (colours, hatch lines, dots, and gradient and shapeburst fills with their colour stops) and outline,
-its symbol levels, opacity, blending and visibility range, and its reference scale. Around the renderer it writes the layer's drop shadow and outer glow as the
+sizes, colours and angles from fields or expressions (and a point's angle from a field) on a plain
+marker, line or fill, its symbol levels, opacity, blending and visibility range, and its reference
+scale. Around the renderer it writes the layer's drop shadow and outer glow as the
 renderer's effects; Merge features and Fill outside polygons as QGIS's merged feature and inverted
 polygon renderers (both: "Merge polygons before rendering"); point clusters and point displacement
 as QGIS's renderers of them, with the cluster's circle and number, filled with the points' own
@@ -782,8 +784,9 @@ obstacle to labels only where RustGIS's are. Graduated Colors' first and last cl
 open, as RustGIS draws a value below the first bound or above the last in those classes. Symbol
 sizes are written in millimetres, which QGIS takes at 96 pixels to the inch as RustGIS's points are,
 label sizes in points, and scales divided by 0.945. What the style can't hold yet (label callouts,
-other places tried round a point, every label drawn where they crowd, diagrams, sizes, colours and
-angles by field or expression, masks, points' hash marks, lines of markers and arrows), isn't in a
+other places tried round a point, every label drawn where they crowd, diagrams, sizes and widths by
+a field's range, sizes, colours and angles by field or expression on stacked symbols, masks, points'
+hash marks, lines of markers and arrows), isn't in a
 style at all (definition queries, which QGIS keeps on the layer as its filter, and time windows),
 QGIS has no setting for (bins, display filters, draw priority, an extrusion's base and walls facing
 away, and labels' viewing distances, stacking, smaller sizes, order by expression, room round them,

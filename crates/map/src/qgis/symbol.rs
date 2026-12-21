@@ -1869,6 +1869,10 @@ pub(super) fn active_properties_in<'a, 'i>(node: Node<'a, 'i>, tag: &str) -> Vec
 /// A data-defined property's expression: a field's (`type` 2) quoted, or the expression's own
 /// (`type` 3); `None` for a fixed value or text too long to read.
 pub(super) fn property_text(property: Node) -> Option<String> {
+    property_text_within(property, rustgis_data::query::MAX_LEN - 32)
+}
+
+fn property_text_within(property: Node, max: usize) -> Option<String> {
     let named = |name: &str| {
         property.children().find(|c| c.has_tag_name("Option") && c.attribute("name") == Some(name)).and_then(|o| o.attribute("value"))
     };
@@ -1877,7 +1881,7 @@ pub(super) fn property_text(property: Node) -> Option<String> {
         Some("3") => super::expr::rustgis_scales(named("expression")?.trim()),
         _ => return None,
     };
-    Some(text).filter(|t| !t.is_empty() && t != "\"\"" && t.chars().count() <= rustgis_data::query::MAX_LEN - 32)
+    Some(text).filter(|t| !t.is_empty() && t != "\"\"" && t.chars().count() <= max)
 }
 
 /// Takes the data-defined property `name` of a symbol layer (its settings `p`) of a `kind`
@@ -1898,9 +1902,15 @@ fn by_expression(
     let sized = |key: &str, text: String, report: &mut Report| {
         let unit = p.and_then(|p| prop(p, &format!("{key}_unit")).or(prop(p, SYMBOL_UNIT)));
         let k = super::in_points(1.0, unit, reference, layer, report);
-        if (k - 1.0).abs() < 1e-9 || !k.is_finite() { text } else { format!("({text}) * {}", (k * 1e6).round() / 1e6) }
+        if (k - 1.0).abs() < 1e-9 || !k.is_finite() {
+            text
+        } else {
+            // An expression RustGIS's export turned into millimetres reads back as it was.
+            unscaled(&text, k).unwrap_or_else(|| format!("({text}) * {}", (k * 1e6).round() / 1e6))
+        }
     };
-    let Some(text) = property_text(property) else { return false };
+    // Allow the export's millimetre factor through so `unscaled` can strip it before enforcing `MAX_LEN`.
+    let Some(text) = property_text_within(property, rustgis_data::query::MAX_LEN + 32) else { return false };
     let (slot, text) = match name {
         "size" if marker => (&mut by.size, sized("size", text, report)),
         "fillColor" if marker || fill => (&mut by.fill, text),
@@ -1910,6 +1920,9 @@ fn by_expression(
         "angle" if marker => (&mut by.angle, text),
         _ => return false,
     };
+    if text.chars().count() > rustgis_data::query::MAX_LEN {
+        return false;
+    }
     match slot {
         Some(had) if *had != text => {
             report.approximated(layer, "symbol layers with different data-defined settings, drawn with the first's")
@@ -1918,6 +1931,31 @@ fn by_expression(
         None => *slot = Some(text),
     }
     true
+}
+
+/// `text` without the factor RustGIS writes a size expression into another unit with: `inner`
+/// of `(inner) * f` where `f` undoes `k`, the unit's points; `None` for any other.
+fn unscaled(text: &str, k: f64) -> Option<String> {
+    let (inner, f) = text.strip_prefix('(')?.rsplit_once(") * ")?;
+    let f: f64 = f.trim().parse().ok()?;
+    // The brackets round `inner` must be its own: open nowhere below 0 inside it.
+    // (Brackets in quoted text and names don't count.)
+    let (mut depth, mut quote) = (0i32, None);
+    for c in inner.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '(') => depth += 1,
+            (None, ')') => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return None;
+        }
+    }
+    let depth = if quote.is_some() { -1 } else { depth };
+    ((f * k - 1.0).abs() < 1e-9 && depth == 0 && !inner.trim().is_empty()).then(|| inner.to_string())
 }
 
 /// A data-defined angle that is a field's value (a field property, or the expression `"field"`,

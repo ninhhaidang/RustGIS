@@ -8,12 +8,9 @@ use std::fmt::Write as _;
 
 use rustgis_data::GeometryType;
 
-use super::{Said, color, esc, num, renderer, renderer_open, symbol};
+use super::{MM_PER_POINT, Said, color, esc, num, renderer, renderer_open, symbol};
 use crate::effects::{Cluster, Displacement, DropShadow, Extrusion, HeatMap, OuterGlow, Placement};
 use crate::{Layer, Renderer, Rgba};
-
-/// Millimetres in a RustGIS point (1/96 inch).
-const MM_PER_POINT: f64 = 25.4 / 96.0;
 
 /// A length in RustGIS points as millimetres.
 fn mm(points: f64) -> String {
