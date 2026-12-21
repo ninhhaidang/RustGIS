@@ -3534,7 +3534,6 @@ fn saved_in_a_folder(name: &str) -> (Session, std::path::PathBuf) {
     {
         use std::os::unix::fs::symlink;
         symlink(outside.join("out.csv"), project.join("linked.csv")).unwrap();
-        std::fs::hard_link(outside.join("out.csv"), project.join("hardlink.csv")).unwrap();
         symlink(&outside, project.join("elsewhere")).unwrap();
         symlink(project.join("sub"), project.join("linked-inside")).unwrap();
         symlink(&project, root.join("project-alias")).unwrap();
@@ -3659,17 +3658,15 @@ fn permission_policy_assistant_project_folder_asks_about_the_rest() {
     #[cfg(unix)]
     calls.extend([
         read(at("linked.csv")),
-        read(at("hardlink.csv")),
         read(at("elsewhere/out.csv")),
         read(at("linked-inside/inner.csv")),
         read(root.join("project-alias/data.csv").display().to_string()),
         // Its .prj is a link out of the folder.
         read(at("parts.csv")),
-        // A Shapefile whose .dbf is a link out of the folder, or a hard link to a file there; a
-        // GeoTIFF whose world file is a link out of it.
+        // A Shapefile whose .dbf is a link out of the folder; a GeoTIFF whose world file is a
+        // link out of it.
         read(at("linked-part.shp")),
         Call::command("info.fileLayers", json!({"path": at("linked-part.shp")})),
-        read(at("hard-part.shp")),
         read(at("linked-world.tif")),
         write(at("dangling.geojson")),
         write(at("elsewhere/new.geojson")),
@@ -3677,7 +3674,7 @@ fn permission_policy_assistant_project_folder_asks_about_the_rest() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
-        for (stem, part) in [("linked-part", "dbf"), ("hard-part", "dbf"), ("linked-world", "tfw")] {
+        for (stem, part) in [("linked-part", "dbf"), ("linked-world", "tfw")] {
             let ext = if part == "tfw" { "tif" } else { "shp" };
             for from in std::fs::read_dir(&project).unwrap().map(|entry| entry.unwrap().path()) {
                 let name = from.file_name().unwrap().to_string_lossy().into_owned();
@@ -3686,9 +3683,6 @@ fn permission_policy_assistant_project_folder_asks_about_the_rest() {
                     let to = project.join(format!("{stem}.{rest}"));
                     if rest != part {
                         std::fs::copy(&from, &to).unwrap();
-                    } else if stem == "hard-part" {
-                        std::fs::copy(&from, root.join("outside").join(format!("{stem}.{part}"))).unwrap();
-                        std::fs::hard_link(root.join("outside").join(format!("{stem}.{part}")), &to).unwrap();
                     } else {
                         let out = root.join("outside").join(format!("{stem}.{part}"));
                         std::fs::copy(&from, &out).unwrap();
@@ -3724,17 +3718,58 @@ fn permission_policy_assistant_project_folder_asks_about_the_rest() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Project folder access refuses hard-linked files (and Shapefiles with a hard-linked sibling)
+/// on both Unix and Windows (#5158), while allowing a plain single-link file in the same folder.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn permission_policy_assistant_project_folder_refuses_hard_links() {
+    let (mut s, root) = saved_in_a_folder("hard-links");
+    let (project, outside) = (root.join("project"), root.join("outside"));
+    std::fs::hard_link(outside.join("out.csv"), project.join("a.csv")).unwrap();
+    std::fs::write(project.join("b.csv"), "name,lon,lat\na,1,2\n").unwrap();
+    for from in std::fs::read_dir(&project).unwrap().map(|entry| entry.unwrap().path()) {
+        let name = from.file_name().unwrap().to_string_lossy().into_owned();
+        if let Some(rest) = name.strip_prefix("cities.") {
+            let to = project.join(format!("hard-part.{rest}"));
+            if rest != "dbf" {
+                std::fs::copy(&from, &to).unwrap();
+            } else {
+                let out = outside.join("hard-part.dbf");
+                std::fs::copy(&from, &out).unwrap();
+                std::fs::hard_link(&out, &to).unwrap();
+            }
+        }
+    }
+    let folder = assistant(51580).0.with_access(AssistantAccess::ProjectFolder);
+    let agent = outside_agent(AssistantAccess::ProjectFolder);
+    let read = |name: &str| Call::command("layer.addData", json!({"path": project.join(name), "qgisStyle": false}));
+
+    for name in ["a.csv", "hard-part.shp"] {
+        let call = read(name);
+        assert!(!matches!(s.review(&agent, &call), Outcome::Allowed), "outside agent {name} would run without asking");
+        assert!(!matches!(s.review(&folder, &call), Outcome::Allowed), "{name} would run without asking");
+        assert!(s.run_scoped(folder.clone(), &call).is_err(), "{name} ran");
+    }
+
+    let plain = read("b.csv");
+    assert!(matches!(s.review(&agent, &plain), Outcome::Allowed));
+    assert!(matches!(s.review(&folder, &plain), Outcome::Allowed));
+    s.run_scoped(folder, &plain).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A Shapefile Project folder access linked from its folder stays kept to it: a part swapped
 /// afterwards for a link out of the folder is refused as the layer reads it again, though the
 /// file it leads to is an ordinary one, and a hard link is too. Added by the user, it is read.
-#[cfg(unix)]
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn permission_policy_assistant_project_folder_keeps_a_linked_shapefile_to_the_folder() {
     let (mut s, root) = saved_in_a_folder("kept");
     let (project, outside) = (root.join("project"), root.join("outside"));
     let folder = assistant(35693).0.with_access(AssistantAccess::ProjectFolder);
     let add = |name: &str| Call::command("layer.addData", json!({"path": project.join("cities.shp"), "name": name, "stream": true}));
-    for name in ["Linked", "Hard"] {
+    let names: &[&str] = if cfg!(unix) { &["Linked", "Hard"] } else { &["Hard"] };
+    for name in names {
         assert!(matches!(s.review(&folder, &add(name)), Outcome::Allowed));
         s.run_scoped(folder.clone(), &add(name)).unwrap();
         assert!(s.map().layer_by_name(name).is_some_and(rustgis_map::Layer::is_streamed), "{name}");
@@ -3742,14 +3777,19 @@ fn permission_policy_assistant_project_folder_keeps_a_linked_shapefile_to_the_fo
     s.run("layer.addData", &json!({"path": project.join("cities.shp"), "name": "Own", "stream": true})).unwrap();
     let dbf = project.join("cities.dbf");
     std::fs::rename(&dbf, outside.join("cities.dbf")).unwrap();
-    std::os::unix::fs::symlink(outside.join("cities.dbf"), &dbf).unwrap();
-    let error = s.run("layer.loadAll", &json!({"layer": "Linked"})).unwrap_err();
-    assert!(error.contains(&format!("{} is no longer a plain file in the project folder", dbf.display())), "{error}");
-    s.run("layer.loadAll", &json!({"layer": "Own"})).unwrap();
-    std::fs::remove_file(&dbf).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(outside.join("cities.dbf"), &dbf).unwrap();
+        let error = s.run("layer.loadAll", &json!({"layer": "Linked"})).unwrap_err();
+        assert!(error.contains(&format!("{} is no longer a plain file in the project folder", dbf.display())), "{error}");
+        s.run("layer.loadAll", &json!({"layer": "Own"})).unwrap();
+        std::fs::remove_file(&dbf).unwrap();
+    }
     std::fs::hard_link(outside.join("cities.dbf"), &dbf).unwrap();
     let error = s.run("layer.loadAll", &json!({"layer": "Hard"})).unwrap_err();
     assert!(error.contains("no longer a plain file in the project folder"), "{error}");
+    #[cfg(not(unix))]
+    s.run("layer.loadAll", &json!({"layer": "Own"})).unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
 

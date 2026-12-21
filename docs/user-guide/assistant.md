@@ -88,7 +88,7 @@ checked again as it is opened, also when a linked layer reads it later. The Assi
 only the pictures embedded in that style, never one it names by file. Formats with unresolved
 companion files or external references, such as VRT and KML, still ask. Saving a project directly in
 Documents makes the whole Documents tree available for these operations. Checks are made just
-before the command runs. They exclude hard-linked files on Unix, and cannot prevent concurrent
+before the command runs. They exclude hard-linked files, and cannot prevent concurrent
 changes to files or links after the check. The desktop default changed from **Ask** to
 **Project folder** for profiles without a saved choice, including profiles from older versions.
 To go back to **Ask**, choose it in **Access** above the message box. RustGIS remembers an

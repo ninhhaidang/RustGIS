@@ -99,6 +99,10 @@ rustls-native-certs = "0.8"
 # Safe effective-UID and no-follow operations for private Shapefile index caches.
 rustix = { version = "1.1", features = ["process", "fs"] }
 
+# File link count on Windows via GetFileInformationByHandle without unsafe (#5158).
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"
+
 [features]
 # PDF pages read as rasters, GeoPDFs placed by their coordinates (#2336): the desktop, command line
 # and Python apps turn it on; the browser and phone apps leave it off, where it would add megabytes

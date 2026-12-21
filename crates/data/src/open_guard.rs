@@ -153,7 +153,7 @@ fn plain_inside(path: &Path, folder: &Path) -> bool {
         dir = up;
     }
     match std::fs::symlink_metadata(&absolute) {
-        Ok(metadata) => plain_file(&metadata),
+        Ok(metadata) => is_plain_file(&absolute, &metadata),
         Err(error) => error.kind() == ErrorKind::NotFound,
     }
 }
@@ -179,17 +179,44 @@ fn plain_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_dir() && visible_metadata(&metadata))
 }
 
-/// A regular file, not a link, with no other hard link on Unix, and neither hidden nor a reparse
+/// A regular visible file, not a link, with no other hard link, and neither hidden nor a reparse
 /// point on Windows.
-fn plain_file(metadata: &std::fs::Metadata) -> bool {
+pub fn is_plain_file(path: &Path, metadata: &std::fs::Metadata) -> bool {
+    if !metadata.file_type().is_file() || !visible_metadata(metadata) {
+        return false;
+    }
     #[cfg(unix)]
     {
+        let _ = path;
         use std::os::unix::fs::MetadataExt;
-        if metadata.nlink() != 1 {
-            return false;
-        }
+        metadata.nlink() == 1
     }
-    metadata.file_type().is_file() && visible_metadata(metadata)
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE: query attributes even while
+        // another handle holds the file open.
+        const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+        // Open the entry itself without following a link or reparse point.
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        // Re-check attributes on the opened handle in case the entry changed after symlink_metadata.
+        const HIDDEN: u64 = 0x2;
+        const DIRECTORY: u64 = 0x10;
+        const REPARSE_POINT: u64 = 0x400;
+        std::fs::OpenOptions::new()
+            .access_mode(0)
+            .share_mode(SHARE_ALL)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .and_then(|file| winapi_util::file::information(&file))
+            .is_ok_and(|info| info.number_of_links() == 1 && info.file_attributes() & (HIDDEN | DIRECTORY | REPARSE_POINT) == 0)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        true
+    }
 }
 
 /// Why `path` isn't opened by a run Project folder access admitted ([`Guard::inside`]).
@@ -1215,5 +1242,28 @@ mod tests {
         std::os::unix::fs::symlink(&folder, &sub).unwrap();
         let err = with_guard(Some(guard), || check(&file)).unwrap_err().to_string();
         assert_eq!(err, outside(&file, YOURSELF));
+    }
+
+    /// A guard kept to a folder refuses a hard-linked file inside the folder on both Unix and
+    /// Windows (#5158), while allowing a plain single-link file beside it.
+    #[test]
+    fn guard_inside_refuses_hard_linked_file() {
+        let (_dir, protected, ordinary) = folders("inside-hardlink").unwrap();
+        let folder = ordinary.join("project");
+        let outside_dir = ordinary.join("outside");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(&outside_dir).unwrap();
+        let folder = folder.canonicalize().unwrap();
+        let secret = outside_dir.join("secret.csv");
+        let hard = folder.join("hard.csv");
+        let plain = folder.join("plain.csv");
+        std::fs::write(&secret, "a\n1\n").unwrap();
+        std::fs::hard_link(&secret, &hard).unwrap();
+        std::fs::write(&plain, "a\n2\n").unwrap();
+        let guard = Guard::new(vec![protected], &[plain.clone(), hard.clone()], YOURSELF).inside(folder);
+        with_guard(Some(guard), || {
+            assert!(check(&plain).is_ok());
+            assert_eq!(check(&hard).unwrap_err().to_string(), outside(&hard, YOURSELF));
+        });
     }
 }
