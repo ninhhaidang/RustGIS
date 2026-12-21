@@ -15,6 +15,7 @@
 '{date}' isn't a date: write it as YYYY-MM-DD	‘{date}’ is geen datum: schrijf het als YYYY-MM-DD
 '{size}' isn't a cell size: give a number	‘{size}’ is geen celgrootte: geef een getal op
 '{text}' isn't a scale: type one such as 1:12,345	‘{text}’ is geen schaal: typ er een zoals 1:12,345
+'{t}' isn't an EPSG code this program knows	‘{t}’ is geen EPSG-code die dit programma kent
 (b4-b3)/(b4+b3)	(b4-b3)/(b4+b3)
 (can't be checked)	(kan niet worden gecontroleerd)
 (changed on disk)	(gewijzigd op schijf)
@@ -47,6 +48,7 @@
 1 catalog link was refused by the document's network reach	1 cataloguslink is geweigerd door het netwerkbereik van het document
 1 copy of a picked file ({size}) isn't named by this project. A project saved on this phone that names it won't find it, nor will Undo bring back a layer that reads from it.	1 kopie van een gekozen bestand ({size}) wordt niet door dit project genoemd. Een op deze telefoon opgeslagen project dat het noemt, vindt het niet, en Ongedaan maken brengt geen laag terug die eruit leest.
 1 entry	1 item
+1 feature has invalid geometry.	1 object heeft ongeldige geometrie.
 1 line doesn't fit the box	1 regel past niet in het kader
 1 line isn't drawn: a text draws 200 at most	1 regel wordt niet getekend: een tekst tekent er hoogstens 200
 1 more class isn't listed: the list's limit doesn't change how it's drawn	1 klasse meer staat niet in de lijst: de limiet van de lijst verandert niet hoe er getekend wordt
@@ -62,6 +64,7 @@
 18TWL8395907350 · 2600000 mE 1200000 mN EPSG:2056	18TWL8395907350 · 2600000 mE 1200000 mN EPSG:2056
 2. Click where it belongs on the map	2. Klik waar het op de kaart hoort
 3010, lv95	3010, lv95
+3D layers still being drawn	3D-lagen worden nog getekend
 3D mesh	3D-mesh
 40.7128 · 40°42′46″N	40.7128 · 40°42′46″N
 <br />	<br />
@@ -110,6 +113,7 @@ A flat scene centred on the view (azimuthal equidistant).	Een vlakke scène gece
 A GeoLens server's datasets, read as features.	De datasets van een GeoLens-server, gelezen als objecten.
 A globe scene.	Een wereldbolscène.
 A hidden class leaves its features unlabelled.	Een verborgen klasse laat haar objecten zonder label.
+A JPEG with a GPS position is otherwise read as a geotagged photo: tick this for a map or plan to place with Georeference.	Een JPEG met een gps-positie wordt anders gelezen als foto met geotag: vink dit aan voor een kaart of plattegrond die u met Georefereren wilt plaatsen.
 A key comes from {url}	Een sleutel is te krijgen via {url}
 A key entered now will be kept for this session only.	Een sleutel die je nu invoert, wordt alleen voor deze sessie bewaard.
 A key map and up to six detail maps, each numbered on it.	Een overzichtskaart en tot zes detailkaarten, elk daarop genummerd.
@@ -132,13 +136,16 @@ A line for the Script pane	Een regel voor het scriptvenster
 A line joins a moved label to its point (a polygon's label point) when it ends farther from it than this. With Callouts on, the line is drawn from 1 point away.	Een lijn verbindt een verplaatst label met zijn punt (bij een polygoon het labelpunt) als het er verder vandaan komt te staan dan deze afstand. Met Verwijslijnen aan wordt de lijn vanaf 1 punt afstand getekend.
 A line or polygon can't cross the 180° meridian: draw it in two parts, one on each side	Een lijn of polygoon kan de meridiaan van 180° niet kruisen: teken hem in twee delen, één aan elke kant
 A line, markers or hash marks along it, or an arrow	Een lijn, markeringen of dwarsstreepjes erlangs, of een pijl
+A local engineering drawing's map has no coordinate system to give the points in	De kaart van een lokale technische tekening heeft geen coördinatenstelsel om de punten in op te geven
 A local engineering drawing's map has no place on the globe to measure on: the Measure tool measures it in metres	De kaart van een lokale technische tekening heeft geen plek op de wereldbol om op te meten: het gereedschap Meten meet haar in meters
 A local engineering drawing's map has no place on the globe to pick a point on	De kaart van een lokale technische tekening heeft geen plek op de wereldbol om een punt op te kiezen
 A local engineering drawing's map has no place on the globe to pick points on	De kaart van een lokale technische tekening heeft geen plek op de wereldbol om punten op te kiezen
 A local engineering drawing's map has no place on the globe to trace a river from	De kaart van een lokale technische tekening heeft geen plek op de wereldbol om een rivier vanaf te volgen
+A local engineering drawing's map reads in its own metres	De kaart van een lokale technische tekening wordt in haar eigen meters gelezen
 A lone point of weight 1 gives 1 at its centre.	Een los punt met gewicht 1 geeft 1 in zijn middelpunt.
 A magnifying lens that follows the pointer.	Een vergrootglas dat de aanwijzer volgt.
 A map frame outlines at most {max} other frames	Een kaartkader omlijnt hoogstens {max} andere kaders
+A map of another body has no Earth coordinate system to give the points in	De kaart van een ander hemellichaam heeft geen aards coördinatenstelsel om de punten in op te geven
 A map of the whole globe draws no scale bar.	Een kaart van de hele wereldbol tekent geen schaalbalk.
 A map on the globe takes no coordinates: pick another map extent.	Een kaart op de wereldbol neemt geen coördinaten aan: kies een andere kaartextent.
 A map, feature or coverage service's address: WMS, WMTS, WFS, WCS, OGC API Features or Tiles, or an ArcGIS FeatureServer, MapServer, ImageServer or VectorTileServer (or a services directory, to browse).	Het adres van een kaart-, object- of coveragedienst: WMS, WMTS, WFS, WCS, OGC API Features of Tiles, of een ArcGIS FeatureServer, MapServer, ImageServer of VectorTileServer (of een dienstenmap, om te bladeren).
@@ -190,6 +197,7 @@ A Save As picker is already open.	Er is al een kiezer voor Opslaan als geopend.
 A saved key could not be read. A key entered now will be kept for this session only.	Een opgeslagen sleutel kon niet worden gelezen. Een sleutel die je nu invoert, wordt alleen voor deze sessie bewaard.
 A search area holds at most {n} shapes: Clear it to start again	Een zoekgebied bevat hoogstens {n} vormen: wis het om opnieuw te beginnen
 A service import or refresh is already running.	Er wordt al een service geïmporteerd of vernieuwd.
+A service sends a limited number of features at once: read the rest page by page, drawn as the service draws them.	Een service stuurt een beperkt aantal objecten tegelijk: lees de rest pagina voor pagina, getekend zoals de service ze tekent.
 A service's layers stay in their service group.	De lagen van een service blijven in hun servicegroep.
 a sign-in is already open: finish it in its window, or close that window	er is al een aanmelding geopend: voltooi die in haar venster, of sluit dat venster
 a sign-in is already under way	er is al een aanmelding bezig
@@ -260,6 +268,7 @@ Add a page	Een pagina toevoegen
 Add a page layout for printing and exporting the map.	Een paginalay-out toevoegen om de kaart af te drukken en te exporteren.
 Add a page to the presentation.	Een pagina aan de presentatie toevoegen.
 Add a PNG or JPEG picture to the page.	Een PNG- of JPEG-afbeelding aan de pagina toevoegen.
+Add a polygon layer to the map to mask map tile layers with it	Voeg een polygoonlaag aan de kaart toe om er kaarttegellagen mee te maskeren
 Add a presentation file.	Een presentatiebestand toevoegen.
 Add a raster and a polygon layer to calculate zonal statistics.	Voeg een rasterlaag en een polygoonlaag toe om zonale statistieken te berekenen.
 Add a raster of two or more bands first, such as a Landsat or Sentinel-2 scene.	Voeg eerst een raster met twee of meer banden toe, zoals een Landsat- of Sentinel-2-scène.
@@ -313,6 +322,7 @@ Add Data…	Gegevens toevoegen…
 Add Delimited Text	Tekst met scheidingstekens toevoegen
 Add Delimited Text…	Tekst met scheidingstekens toevoegen…
 Add Downloaded Data	Gedownloade gegevens toevoegen
+Add Earth Engine Layer	Earth Engine-laag toevoegen
 Add Element	Element toevoegen
 Add Encoded Polyline	Gecodeerde polylijn toevoegen
 Add Field	Veld toevoegen
@@ -337,6 +347,7 @@ Add Job	Job toevoegen
 Add Keyframe	Sleutelframe toevoegen
 Add Label Class	Labelklasse toevoegen
 Add Layer File	Laagbestand toevoegen
+Add Layer from URL	Laag toevoegen uit URL
 Add Mark	Merkteken toevoegen
 Add more with plugins:	Voeg er meer toe met plugins:
 Add Open Data	Open data toevoegen
@@ -549,8 +560,11 @@ Annotate	Annoteren
 Annotation export uses GeoJSON.	Annotaties worden geëxporteerd als GeoJSON.
 Annotations	Annotaties
 Another AI…	Een andere AI…
+Another copy of RustGIS changed saved shortcuts. Changes apply only to this session; Reset All replaces the saved shortcuts.	Een andere kopie van RustGIS heeft de opgeslagen sneltoetsen gewijzigd. Wijzigingen gelden alleen voor deze sessie; ‘Alles herstellen’ vervangt de opgeslagen sneltoetsen.
+Another copy of RustGIS changed saved shortcuts; Reset All before importing.	Een andere kopie van RustGIS heeft de opgeslagen sneltoetsen gewijzigd; kies ‘Alles herstellen’ vóór het importeren.
 another copy of RustGIS kept its preferences busy	een andere kopie van RustGIS hield de voorkeuren bezet
 Another dropped file wasn't opened: drop it again once you've answered about the unsaved changes.	Een ander neergezet bestand is niet geopend: zet het opnieuw neer zodra u de vraag over de niet-opgeslagen wijzigingen hebt beantwoord.
+Another file wasn't opened: open it again once you've answered about the control points.	Een ander bestand is niet geopend: open het opnieuw zodra je de vraag over de controlepunten hebt beantwoord.
 Another file wasn't opened: open it again once you've answered about the unsaved changes.	Een ander bestand is niet geopend: open het opnieuw zodra je hebt geantwoord over de niet-opgeslagen wijzigingen.
 Another layer has a listed layer's name: rename one of them	Een andere laag heeft de naam van een vermelde laag: hernoem een van beide
 Another map has that name: open the map and use Reload Data from the Layers pane.	Een andere kaart heeft die naam: open de kaart en gebruik Gegevens opnieuw laden in het lagenvenster.
@@ -558,6 +572,7 @@ Another project is open now: open the dialog again from its table.	Er is nu een 
 another project was asked for	er is een ander project aangevraagd
 another project was opened	er is een ander project geopend
 Another run is under way.	Er loopt al een andere uitvoering.
+Another tool is running. Try again when it has finished.	Er draait een ander gereedschap. Probeer het opnieuw als het klaar is.
 Any	Willekeurig
 any	elke
 Any files this reply touched stay where they are.	Bestanden die dit antwoord heeft aangeraakt, blijven waar ze zijn.
@@ -878,6 +893,7 @@ Cancel	Annuleren
 Cancel ArcGIS Sign-In	ArcGIS-aanmelding annuleren
 Cancel ArcGIS Token	ArcGIS-token annuleren
 Cancel Caching	Cachen annuleren
+Cancel Earth Engine Sign-In	Earth Engine-aanmelding annuleren
 Cancel Fitting	Passen annuleren
 Cancel Grid Read	Raster lezen annuleren
 Cancel preview	Voorbeeld annuleren
@@ -885,6 +901,7 @@ Cancel token request	Tokenaanvraag annuleren
 Cancelled	Geannuleerd
 cancelled	geannuleerd
 Cancelling the preview…	Voorbeeld wordt geannuleerd…
+Cancelling {tool}…	{tool} wordt geannuleerd…
 Cancelling… {size}	Annuleren… {size}
 Cap	Uiteinde
 Capture	Vastleggen
@@ -961,17 +978,26 @@ ChatGPT usage is temporarily unavailable. Keep your sign-in and try again later.
 CHE	CHE
 Check	Controleren
 Check Again	Opnieuw controleren
+Check again	Opnieuw controleren
 Check DEM	DEM controleren
 Check Fit	Passing controleren
 Check for\nUpdates	Updates\nzoeken
 Check for Updates	Naar updates zoeken
 Check for Updates…	Naar updates zoeken…
 Check Geometry	Geometrie controleren
+Check Geometry found no invalid geometry this time.	‘Geometrie controleren’ heeft deze keer geen ongeldige geometrie gevonden.
+Check Mosaic List	Mozaïeklijst controleren
 Check the address and the service type.	Controleer het adres en het diensttype.
 Check the address and your connection.	Controleer het adres en je verbinding.
 Check the address.	Controleer het adres.
 Check the clause, and count the features it takes.	De clausule controleren en de objecten tellen die ze selecteert.
 Check the integration's client, permissions, workspace policy and route configuration.	Controleer de client, machtigingen, het werkruimtebeleid en de routeconfiguratie van de integratie.
+Checked only the {checked} of its {of} features its definition query keeps: 1 has invalid geometry. The rest weren't checked.	Alleen de {checked} van de {of} objecten gecontroleerd die de definitiequery behoudt: 1 heeft ongeldige geometrie. De rest is niet gecontroleerd.
+Checked only the {checked} of its {of} features its definition query keeps: {count} have invalid geometry. The rest weren't checked.	Alleen de {checked} van de {of} objecten gecontroleerd die de definitiequery behoudt: {count} hebben ongeldige geometrie. De rest is niet gecontroleerd.
+Checked only the {checked} selected of its {of} features: 1 has invalid geometry. The rest weren't checked.	Alleen de {checked} geselecteerde van de {of} objecten gecontroleerd: 1 heeft ongeldige geometrie. De rest is niet gecontroleerd.
+Checked only the {checked} selected of its {of} features: {count} have invalid geometry. The rest weren't checked.	Alleen de {checked} geselecteerde van de {of} objecten gecontroleerd: {count} hebben ongeldige geometrie. De rest is niet gecontroleerd.
+Checked only {checked} of its {of} features: 1 has invalid geometry. The rest weren't checked.	Slechts {checked} van de {of} objecten gecontroleerd: 1 heeft ongeldige geometrie. De rest is niet gecontroleerd.
+Checked only {checked} of its {of} features: {count} have invalid geometry. The rest weren't checked.	Slechts {checked} van de {of} objecten gecontroleerd: {count} hebben ongeldige geometrie. De rest is niet gecontroleerd.
 Checking for updates…	Zoeken naar updates…
 Checking linked files for changes on disk couldn't start ({error}); it is tried again every few seconds.	Het controleren van gekoppelde bestanden op wijzigingen op schijf kon niet starten ({error}); het wordt om de paar seconden opnieuw geprobeerd.
 Checking linked files for changes on disk is waiting for a file that doesn't answer (a network drive?). Changes aren't reported until it does, and reloading, saving or exporting a file there may wait for it too.	Het controleren van gekoppelde bestanden op wijzigingen op schijf wacht op een bestand dat niet antwoordt (een netwerkstation?). Wijzigingen worden pas gemeld als het antwoordt, en opnieuw laden, opslaan of exporteren van een bestand daar moet er mogelijk ook op wachten.
@@ -1204,6 +1230,7 @@ Colour ramps (RustGIS, QGIS, GDAL, GMT)	Kleurverlopen (RustGIS, QGIS, GDAL, GMT)
 Colour up to a density of your own, so maps of several places compare. Off: up to the densest place in the view.	Kleur tot een zelfgekozen dichtheid, zodat kaarten van verschillende plaatsen vergelijkbaar zijn. Uit: tot de dichtste plek in het beeld.
 Coloured light	Gekleurd licht
 Colours	Kleuren
+Colours: {ramp}	Kleuren: {ramp}
 Column	Kolom
 Column heading	Kolomkop
 Column Statistics	Kolomstatistieken
@@ -1286,6 +1313,7 @@ Convert a layer to another format	Een laag naar een ander formaat converteren
 Convert Field to Dates	Veld omzetten naar datums
 Convert Now	Nu converteren
 Convert Now fits and applies immediately. Preview Conversion lets you review or adjust first.	Nu converteren past de vorm en past hem meteen toe. Voorbeeld van conversie laat u eerst bekijken of aanpassen.
+Convert Points	Punten omrekenen
 Convert Polygon to Shape…	Polygoon naar vorm converteren…
 Convert Position	Positie omrekenen
 Convert Selected Polygon…	Geselecteerde polygoon converteren…
@@ -1303,6 +1331,7 @@ Coordinate	Coördinaat
 Coordinate System	Coördinatenstelsel
 Coordinate system	Coördinatensysteem
 Coordinate system (blank: longitude/latitude)	Coördinatensysteem (leeg: lengte/breedte)
+Coordinate system of the points	Coördinatenstelsel van de punten
 Coordinate system of {what}	Coördinatenstelsel van {what}
 Coordinate Systems	Coördinatenstelsels
 Coordinate systems	Coördinatenstelsels
@@ -1403,6 +1432,7 @@ Couldn't read {layer}.	Kon {layer} niet lezen.
 Couldn't restore: {error}	Herstellen mislukt: {error}
 Couldn't run {command} on {layer}.	Kon {command} niet uitvoeren op {layer}.
 Couldn't run {command}.	Kon {command} niet uitvoeren.
+Couldn't scan the field range: {e}	Kon het bereik van het veld niet bepalen: {e}
 couldn't start reading it: {error}	kon het lezen niet starten: {error}
 Couldn't start reading: {e}	Kon het lezen niet starten: {e}
 Couldn't start the search: {e}	Kon de zoekopdracht niet starten: {e}
@@ -1437,8 +1467,8 @@ Create Point by Coordinates	Punt maken via coördinaten
 Create Polygon	Polygoon maken
 Create Profile	Profiel maken
 Create Thumbnail	Miniatuur maken
+Creates a point at each feature's centroid, or inside it.	Maakt een punt op het zwaartepunt van elk object, of erbinnen.
 Creates a point at each vertex of the input features.	Maakt een punt op elk hoekpunt van de invoerobjecten.
-Creates a point inside each input feature.	Maakt een punt binnen elk invoerobject.
 Creates points at a set distance along each line, or each polygon ring.	Maakt punten op een vaste afstand langs elke lijn of elke polygoonring.
 Creates points from a table's x and y coordinate fields.	Maakt punten van de x- en y-coördinaatvelden van een tabel.
 Creates polygons around input features at a given distance.	Maakt polygonen rond invoerobjecten op een opgegeven afstand.
@@ -1449,6 +1479,7 @@ Credit: {credit}	Bron: {credit}
 Credits keep up to 500 characters.	Bronvermeldingen bewaren tot 500 tekens.
 Cross Section	Dwarsdoorsnede
 Cross Section (2 clicks)	Dwarsdoorsnede (2 klikken)
+Cross-Validation	Kruisvalidatie
 CSV	CSV
 Ctrl+	Ctrl+
 Ctrl+Enter	Ctrl+Enter
@@ -1645,6 +1676,7 @@ Discard Edits and Reload	Bewerkingen verwerpen en opnieuw laden
 Discard GeoPackage Edits	GeoPackage-bewerkingen verwerpen
 Discard GeoPackage Edits…	GeoPackage-bewerkingen verwerpen…
 discard is true or false	discard is true of false
+Discard Points	Punten verwerpen
 Discard PostGIS Edits	PostGIS-bewerkingen verwerpen
 Discard PostGIS Edits…	PostGIS-bewerkingen verwerpen…
 Discard unsaved changes to the current model?	Niet-opgeslagen wijzigingen aan het huidige model verwerpen?
@@ -1856,6 +1888,7 @@ Each geoprocessing run becomes a step, chained by its outputs	Elke geoverwerking
 Each line's whole result, to read or copy	Het volledige resultaat van elke regel, om te lezen of te kopiëren
 Each panel is a detail map, numbered on the key map. Areas are in degrees (longitude and latitude), on any map.	Elk paneel is een detailkaart, genummerd op de overzichtskaart. Gebieden zijn in graden (lengte en breedte), op elke kaart.
 Earliest available state	Vroegst beschikbare toestand
+Earth Engine Sign-In Status	Earth Engine-aanmeldstatus
 Earth Index has no points in the view	Earth Index heeft geen punten in de weergave
 Earth Search	Earth Search
 Earthdata Cloud	Earthdata Cloud
@@ -1950,6 +1983,7 @@ End date	Einddatum
 End Offset	Eindverschuiving
 End width	Eindbreedte
 Endpoint	Eindpunt
+Engineering (local metres)	Technisch (lokale meters)
 Enhancement	Verbetering
 Enter	Enter
 Enter a code page name or number, such as Shift_JIS or 932.	Voer een naam of nummer van een codetabel in, zoals Shift_JIS of 932.
@@ -2056,6 +2090,8 @@ Export Orbit takes an object of parameters	Orbit exporteren verwacht een object 
 Export Orbit…	Orbit exporteren…
 Export Presentation	Presentatie exporteren
 Export Presentation…	Presentatie exporteren…
+Export QGIS Style	QGIS-stijl exporteren
+Export QGIS Style…	QGIS-stijl exporteren…
 Export Raster	Raster exporteren
 Export Raster…	Raster exporteren…
 Export Report	Rapport exporteren
@@ -2139,6 +2175,7 @@ Feature Templates	Objectsjablonen
 Feature templates: default values for new features.	Objectsjablonen: standaardwaarden voor nieuwe objecten.
 Feature To Point	Object naar punt
 Feature Vertices To Points	Objecthoekpunten naar punten
+Feature {id}	Object {id}
 featured products	uitgelichte producten
 Features	Objecten
 features	objecten
@@ -2163,6 +2200,7 @@ Field name	Veldnaam
 field names (separated by commas)	veldnamen (gescheiden door komma's)
 Field Prefix	Veldvoorvoegsel
 Field to Sum and Average	Veld voor som en gemiddelde
+Field: {field}	Veld: {field}
 Fields	Velden
 Fields are drawn from zoom 9: zoom in to see them.	Percelen worden getekend vanaf zoomniveau 9: zoom in om ze te zien.
 Fields colored by score, drawn from zoom 9	Percelen gekleurd op score, getekend vanaf zoomniveau 9
@@ -2240,6 +2278,7 @@ First-Person Navigation	Navigatie in eerste persoon
 Fit	Passend maken
 Fit this polygon as an editable circle or rotated box.	Deze polygoon passen als bewerkbare cirkel of gedraaide rechthoek.
 Fit To Map View	Passend in kaartweergave
+Fit Variogram	Variogram aanpassen
 Fit: centre of the vertex bounds, radius enclosing all vertices. This is not recovery of the original circle.	Passing: midden van de grenzen van de hoekpunten, straal die alle hoekpunten omsluit. Dit herstelt de oorspronkelijke cirkel niet.
 Fit: minimum-area enclosing rectangle of the vertices in the chosen grid.	Passing: omsluitende rechthoek met minimale oppervlakte van de hoekpunten in het gekozen raster.
 Fitting in progress. Cancel is also available in the status bar.	Bezig met passen. Annuleren is ook beschikbaar in de statusbalk.
@@ -2394,6 +2433,9 @@ Geoprocessing	Geoverwerking
 Geoprocessing history.	Geschiedenis van geoverwerking.
 Georeference	Georefereren
 Georeference PDF	PDF georefereren
+Georeference takes a raster layer: this one holds features	Georefereren vraagt een rasterlaag: deze bevat objecten
+Georeference {name}?	{name} georefereren?
+Georeference…	Georefereren…
 Geostatistical Wizard	Geostatistische wizard
 GeoTIFF	GeoTIFF
 Germany	Duitsland
@@ -2411,6 +2453,7 @@ Give each action of the assistant's a line of its own, instead of one line for t
 Give the catalogue's web address	Geef het webadres van de catalogus op
 Give the file's web address	Geef het webadres van het bestand op
 Give the formula a name	Geef de formule een naam
+Give the points in {crs}?	Punten opgeven in {crs}?
 Give the service's web address	Geef het webadres van de dienst op
 give the text's layer and row, or the lon and lat to place one	geef de laag en rij van de tekst op, of de lon en lat om er een te plaatsen
 given up before it was read: it was cancelled, or its project was closed	opgegeven voordat het gelezen was: het werd geannuleerd of het project werd gesloten
@@ -2463,6 +2506,7 @@ Grid {n}	Raster {n}
 Ground	Grond
 Ground\nTo Grid	Grond\nnaar raster
 Ground heights	Grondhoogten
+Ground metres ({system}, the UTM zone around the view)	Meters op de grond ({system}, de UTM-zone rond de weergave)
 Ground Search Radius	Zoekstraal voor grondpunten
 Ground To Grid	Grond naar raster
 Group	Groeperen
@@ -2772,6 +2816,8 @@ Into the group just above it, as its last item	In de groep er direct boven, als 
 Invalid Add Delimited Text picker request	Ongeldige kiezeraanvraag voor Tekst met scheidingstekens toevoegen
 invalid child id	ongeldige id van onderliggend proces
 Invalid DXF picker request	Ongeldig DXF-keuzeverzoek
+Invalid geometry in {layer} in {map}.	Ongeldige geometrie in {layer} in {map}.
+Invalid geometry in {layer}.	Ongeldige geometrie in {layer}.
 Invalid or reserved shortcut key.	Ongeldige of gereserveerde sneltoets.
 Invalid selection outline · draw a smaller area	Ongeldige selectieomtrek · teken een kleiner gebied
 Invalid selection outline · draw a smaller radius	Ongeldige selectieomtrek · teken een kleinere straal
@@ -2784,6 +2830,7 @@ Invert color scheme	Kleurenschema omkeren
 Invert the selection.	De selectie omkeren.
 IS	IS
 IS NULL	IS NULL
+isn't at its row as checked: moved, deleted, or its id changed	staat niet meer op de gecontroleerde rij: verplaatst, verwijderd of id gewijzigd
 Israel	Israël
 It can't run in a script	Het kan niet in een script worden uitgevoerd
 it changed since it was installed: install it again from the Plugin Manager	hij is gewijzigd sinds de installatie: installeer hem opnieuw vanuit Pluginbeheer
@@ -2858,6 +2905,7 @@ keep current	huidige behouden
 Keep Field Package Rows	Veldpakketrijen behouden
 Keep it from being moved, resized, deleted or edited by mistake	Voorkomen dat het per ongeluk wordt verplaatst, van grootte veranderd, verwijderd of bewerkt
 Keep it on a place of a map frame's map: it follows the place when the map moves	Het op een plaats van de kaart van een kaartkader houden: het volgt de plaats als de kaart beweegt
+Keep Numbers	Getallen behouden
 Keep one value of each point's vector as its value field	Eén waarde van de vector van elk punt bewaren als waardeveld
 Keep Result	Resultaat bewaren
 Keep the data shown now. The layer stays marked; a newer change is reported again.	De nu getoonde gegevens behouden. De laag blijft gemarkeerd; een nieuwere wijziging wordt opnieuw gemeld.
@@ -2930,6 +2978,8 @@ Labels at	Labels op
 Labels by Expression	Labels via expressie
 Labels keep off this layer: weight	Labels mijden deze laag: gewicht
 Labels left out or put elsewhere for want of room are moved apart together, with those round them of classes that do the same, where that shows more of them; a line joins one moved far to its feature. It can be used with trying other places, stacking and callouts, but a label stacked or made smaller to fit stays where it is. Not for a label turned, curved or moved by hand, nor for a class that shows all labels or removes duplicates. Turning it off sets its settings back to the usual ones.	Labels die door ruimtegebrek worden weggelaten of elders worden geplaatst, worden samen uit elkaar geschoven, met de labels eromheen van klassen met dezelfde instelling, als er daardoor meer zichtbaar worden; een lijn verbindt een ver verplaatst label met zijn object. Dit kan samen met het proberen van andere plekken, afbreken over meer regels en verwijslijnen, maar een label dat is afgebroken of verkleind om te passen, blijft op zijn plek. Niet voor een gedraaid, gebogen of met de hand verplaatst label, en niet voor een klasse die alle labels toont of duplicaten verwijdert. Uitschakelen zet de bijbehorende instellingen terug op de gebruikelijke waarden.
+Labels were locked while these layers were still loading or couldn't be read ({count}): {layers}. Features that arrive later have no label; turn Lock off and on once they have loaded.	Labels zijn vergrendeld terwijl deze lagen nog laadden of niet gelezen konden worden ({count}): {layers}. Objecten die later binnenkomen hebben geen label; zet ‘Vergrendelen’ uit en weer aan zodra ze geladen zijn.
+Lag Size	Lag-grootte
 Lagoon	Lagune
 Lambert Conformal Conic	Lambert conforme kegelprojectie
 Lambert Cylindrical Equal Area	Lambert cilindrisch oppervlaktegetrouw
@@ -3062,6 +3112,7 @@ Line alignment	Regeluitlijning
 Line color	Lijnkleur
 Line from	Lijn vanaf
 Line layer	Lijnlaag
+line layer	lijnlaag
 Line Of Sight	Zichtlijn
 Line of sight between two points	Zichtlijn tussen twee punten
 Line Of Sight From Here	Zichtlijn vanaf hier
@@ -3148,6 +3199,7 @@ Loads the layer's rows again as they are in the database now. Its edits that wer
 Loads the layer's rows again as they are in the file now. Its edits that weren't saved are dropped (Undo brings them back).	Laadt de rijen van de laag opnieuw zoals ze nu in het bestand staan. De niet-opgeslagen bewerkingen ervan vervallen (Ongedaan maken brengt ze terug).
 Load…	Laden…
 Local	Lokaal
+localStorage is unavailable	localStorage is niet beschikbaar
 Locate	Lokaliseren
 Locate GeoLibre Runner	GeoLibre-runner zoeken
 Locate the GeoLibre runner	GeoLibre-runner zoeken
@@ -3216,6 +3268,7 @@ Map	Kaart
 map	kaart
 Map\nFrame	Kaart-\nkader
 Map (the current view)	Kaart (de huidige weergave)
+Map ({code})	Kaart ({code})
 map by date	kaart op datum
 Map centre	Kaartmidden
 map coordinates	kaartcoördinaten
@@ -3240,6 +3293,7 @@ Map series page name	Naam van kaartreekspagina
 Map style (JSON)	Kaartstijl (JSON)
 Map Surrounds	Kaartelementen
 Map Thumbnail	Kaartminiatuur
+Map tile layers added from here (WMS, WMTS, OGC API map tiles, map services) are drawn only inside this polygon layer's shapes. Other layers (features, coverages, styles, vector tiles) can't be masked: they are refused while a mask is chosen.	Kaarttegellagen die hier worden toegevoegd (WMS, WMTS, OGC API-kaarttegels, kaartdiensten) worden alleen binnen de vormen van deze polygoonlaag getekend. Andere lagen (objecten, coverages, stijlen, vectortegels) kunnen niet worden gemaskeerd: ze worden geweigerd zolang er een masker is gekozen.
 Map Tiles	Kaarttegels
 Map tiles of the whole world	Kaarttegels van de hele wereld
 Map Tool: {tool}	Kaartgereedschap: {tool}
@@ -3396,6 +3450,7 @@ More	Meer
 More basemaps:	Meer basiskaarten:
 More Quick Access commands	Meer opdrachten voor Snelle toegang
 More room between the middle and the ring, or between a grid's places.	Meer ruimte tussen het midden en de ring, of tussen de plaatsen van een raster.
+More than one layer is named {name}: rename one first	Meer dan één laag heet {name}: hernoem er eerst een
 More than one saved connection could read these buckets. Choose the one that reads each; the project's sources that read it stay closed until you do.	Meer dan één opgeslagen verbinding kan deze buckets lezen. Kies voor elke bucket de verbinding die hem leest; de bronnen van het project die hem lezen, blijven gesloten tot je dat doet.
 more than {bound}	meer dan {bound}
 more than {n}	meer dan {n}
@@ -3491,7 +3546,10 @@ Neatline	Kaderlijn
 Needed to make a token from a password	Nodig om een token te maken van een wachtwoord
 Needs a Web Mercator map and a view of at least {side} m inside the world; not for a block cut to polygons	Vereist een Web Mercator-kaart en een weergave van minstens {side} m binnen de wereld; niet voor een blok dat op polygonen is uitgesneden
 Needs Attention	Aandacht nodig
+Needs attention	Vraagt aandacht
 Needs attention ({count})	Aandacht nodig ({count})
+Needs Attention Features	Objecten die aandacht vragen
+Needs rechecking	Opnieuw te controleren
 Needs RustGIS {min}	Vereist RustGIS {min}
 Needs three or more bands.	Vereist drie of meer banden.
 Needs two or more numeric fields.	Vereist twee of meer numerieke velden.
@@ -3557,6 +3615,7 @@ Next Extent	Volgend bereik
 Next match (Enter)	Volgende overeenkomst (Enter)
 Next month	Volgende maand
 Next Page	Volgende pagina
+Next page	Volgende pagina
 NLDI result cleared.	NLDI-resultaat gewist.
 NLDI returned no plottable navigation source.	NLDI gaf geen plotbare navigatiebron terug.
 No	Nee
@@ -3669,6 +3728,7 @@ no spectral layer	geen spectrale laag
 No standalone tables	Geen zelfstandige tabellen
 no step took {ms} or more	geen enkele stap duurde {ms} of meer
 No styles yet	Nog geen stijlen
+no such layer	laag bestaat niet
 no such table	tabel bestaat niet
 No such tile layer	Geen tegellaag met deze naam
 no surfaces to test	geen oppervlakken om te testen
@@ -3731,6 +3791,7 @@ not an anchor	geen anker
 Not applied yet.	Nog niet toegepast.
 Not available for {platform}	Niet beschikbaar voor {platform}
 Not bound	Niet gekoppeld
+not compared since the edit	niet vergeleken sinds de bewerking
 Not drawn: {why}	Niet getekend: {why}
 Not filled outside on the globe: the flat map fills outside them	Op de wereldbol wordt de buitenkant niet gevuld: de platte kaart vult buiten de polygonen
 Not filled outside while features are styled one by one (by expression, by field or proportional) or extruded	De buitenkant wordt niet gevuld zolang objecten één voor één worden gestileerd (op expressie, op veld of proportioneel) of geëxtrudeerd
@@ -3795,6 +3856,7 @@ Nugget	Nugget
 NULL	NULL
 Nulls	Null-waarden
 number	getal
+Number of Lags	Aantal lags
 number out of range	getal buiten bereik
 Number them	Nummeren
 Observations (observer, date, species, count)	Waarnemingen (waarnemer, datum, soort, aantal)
@@ -3886,6 +3948,7 @@ Open a RustGIS or Jupyter notebook.	Een RustGIS- of Jupyter-notebook openen.
 open a standalone table first	open eerst een zelfstandige tabel
 Open an attribute table first.	Open eerst een attributentabel.
 Open an offline area to edit.	Een offline gebied openen om te bewerken.
+Open as a scan (a picture with no coordinates)	Openen als scan (een afbeelding zonder coördinaten)
 Open Attribute Table	Attributentabel openen
 Open browser again	Browser opnieuw openen
 Open Custom Template	Aangepast sjabloon openen
@@ -3974,11 +4037,13 @@ Original image pixels	Oorspronkelijke afbeeldingspixels
 Origins	Herkomsten
 Ortho Mapping	Orthokartering
 Other	Overig
+Other ({code})	Ander ({code})
 Other areas	Andere gebieden
 Other bar	Overige staaf
 Other changes or history moves interrupted this reply.	Andere wijzigingen of sprongen in de geschiedenis hebben dit antwoord onderbroken.
 Other class…	Andere klasse…
 Other Data	Overige gegevens
+Other EPSG…	Andere EPSG-code…
 Out Beyond	Uitgezoomd voorbij
 Out of its group, just below that group	Uit de groep, direct onder die groep
 out of memory	onvoldoende geheugen
@@ -4064,6 +4129,7 @@ Paper color	Papierkleur
 Parallel	Parallel
 Parameter name	Parameternaam
 parameters are an object	parameters zijn een object
+Parcels	Percelen
 Parent folder	Bovenliggende map
 Parks	Parken
 parks, bike lanes, flood zones…	parken, fietspaden, overstromingsgebieden…
@@ -4195,9 +4261,12 @@ point layer	puntlaag
 Point Scale	Puntschaal
 point scale	puntschaal
 Point the selected layer at its file after the file moved or was renamed.	De geselecteerde laag naar zijn bestand laten verwijzen nadat het bestand is verplaatst of hernoemd.
+Point {n} has no place in {crs}, so nothing was converted	Punt {n} heeft geen plaats in {crs}, dus er is niets omgerekend
 Point {n}: {field} isn't a number	Punt {n}: {field} is geen getal
+Point {n}: {field} isn't a number, so nothing was converted	Punt {n}: {field} is geen getal, dus er is niets omgerekend
 Points	Punten
 Points Along Lines	Punten langs lijnen
+Points CRS	Stelsel van de punten
 Points each	Punten per object
 points each	punten elk
 Points of 1/96 inch, 3/4 of a text point	Punten van 1/96 inch, 3/4 van een typografische punt
@@ -4248,6 +4317,7 @@ Presentation	Presentatie
 Presentation File	Presentatiebestand
 Presentation Pane	Presentatievenster
 Preserve Attributes	Attributen behouden
+Preserve Topology	Topologie behouden
 Preset	Voorinstelling
 Preset name	Naam van voorinstelling
 Press a key combination to assign it. Escape cancels.	Druk op een toetscombinatie om die toe te wijzen. Escape annuleert.
@@ -4264,6 +4334,7 @@ Previous Extent	Vorig bereik
 Previous match (Shift+Enter)	Vorige overeenkomst (Shift+Enter)
 Previous month	Vorige maand
 Previous Page	Vorige pagina
+Previous page	Vorige pagina
 Primary\nSymbology	Primaire\nsymbologie
 Primary symbology	Primaire symbologie
 Print	Afdrukken
@@ -4393,6 +4464,7 @@ Read about a tool	Over een gereedschap gelezen
 Read and write files on this computer	Bestanden op deze computer lezen en schrijven
 Read Connection File	Verbindingsbestand lezen
 Read error	Leesfout
+Read every page (up to the limit)	Elke pagina lezen (tot de limiet)
 Read failed	Lezen mislukt
 Read features	Objecten gelezen
 Read features of {layer}	Objecten van {layer} gelezen
@@ -4573,6 +4645,7 @@ Repair\nSource	Bron\nrepareren
 Repair Data Source	Gegevensbron repareren
 Repair Data Source…	Gegevensbron repareren…
 Repair Geometry	Geometrie repareren
+Repair Geometry…	Geometrie repareren…
 Repair Tile Archive	Tegelarchief repareren
 Repaired {name}	{name} gerepareerd
 Repeat	Herhalen
@@ -4608,6 +4681,7 @@ Resampling Type	Resamplingtype
 Resampling: {how}	Resampling: {how}
 Reset	Herstellen
 Reset All	Alles herstellen
+Reset All replaced shortcut changes saved by another copy of RustGIS.	‘Alles herstellen’ heeft sneltoetswijzigingen vervangen die een andere kopie van RustGIS had opgeslagen.
 Reset brightness, contrast and gamma.	Helderheid, contrast en gamma herstellen.
 Reset Default	Standaard herstellen
 Reset Effects	Effecten herstellen
@@ -4621,6 +4695,7 @@ Reset {key}	{key} herstellen
 Reshape	Vorm wijzigen
 Residual	Residu
 Residual in the file's pixels	Residu in pixels van het bestand
+Residuals in map units are in {crs}	Residuen in kaarteenheden zijn in {crs}
 Resolution	Resolutie
 Resolved ({count})	Opgelost ({count})
 Response	Antwoord
@@ -4707,6 +4782,7 @@ Run Tool	Gereedschap uitvoeren
 Run {name}	{name} uitvoeren
 Running the query for the map…	Query voor de kaart uitvoeren…
 Running {command}…	{command} wordt uitgevoerd…
+Running {tool} for {command}…	{tool} wordt uitgevoerd voor {command}…
 Running…	Bezig…
 Runs with this provider no longer pause by their steps. The settings turn it back on.	Runs met deze aanbieder pauzeren niet meer na hun stappen. In de instellingen zet je dit weer aan.
 Runs {agent} on this computer. Its own sign-in, limits and costs apply. Its shell, files and web access follow its permissions.	Voert {agent} uit op deze computer. Zijn eigen aanmelding, limieten en kosten gelden. Zijn shell-, bestands- en webtoegang volgen zijn machtigingen.
@@ -4815,6 +4891,7 @@ Save Project As	Project opslaan als
 Save Project As…	Project opslaan als…
 Save Project Template	Projectsjabloon opslaan
 Save Relief Preset	Reliëfvoorinstelling opslaan
+Save Session As Script	Sessie opslaan als script
 Save Style Items	Stijlitems opslaan
 Save Task Item	Taakitem opslaan
 Save the active map (with its data) as a map file.	De actieve kaart (met de gegevens) opslaan als kaartbestand.
@@ -4839,6 +4916,7 @@ Save the project's setup, without its features, as a template.	De opzet van het 
 Save the project's styles to a style file.	De stijlen van het project opslaan in een stijlbestand.
 Save the raster as a GeoTIFF.	Het raster opslaan als GeoTIFF.
 Save the selected layer with its symbology as a layer file.	De geselecteerde laag met haar symbologie opslaan als laagbestand.
+Save this layer's look as a QGIS layer style file (.qml)	Het uiterlijk van deze laag opslaan als QGIS-laagstijlbestand (.qml)
 Save to GeoPackage	Opslaan in GeoPackage
 Save to GeoPackage…	Opslaan in GeoPackage…
 Save to PostGIS	Opslaan in PostGIS
@@ -4870,7 +4948,9 @@ Saved relief presets left out: {count} (not usable by this version, a second nam
 Saved S3 keys are unavailable. Enter the keys for this session.	Opgeslagen S3-sleutels zijn niet beschikbaar. Voer de sleutels voor deze sessie in.
 Saved S3 keys could not be forgotten. The connection was not changed.	Opgeslagen S3-sleutels konden niet worden vergeten. De verbinding is niet gewijzigd.
 Saved S3 keys could not be used. Enter the keys again.	Opgeslagen S3-sleutels konden niet worden gebruikt. Voer de sleutels opnieuw in.
+Saved shortcuts are from a newer RustGIS and cannot be replaced by this version. Changes apply only to this session.	De opgeslagen sneltoetsen komen van een nieuwere RustGIS en kunnen door deze versie niet worden vervangen. Wijzigingen gelden alleen voor deze sessie.
 Saved shortcuts are unreadable or exceed the limit. Changes apply only to this session; Reset All replaces the saved shortcuts.	Opgeslagen sneltoetsen zijn onleesbaar of overschrijden de limiet. Wijzigingen gelden alleen voor deze sessie; Alles herstellen vervangt de opgeslagen sneltoetsen.
+Saved shortcuts are unreadable or from a newer RustGIS. Changes apply only to this session; Reset All replaces the saved shortcuts.	De opgeslagen sneltoetsen zijn onleesbaar of komen van een nieuwere RustGIS. Wijzigingen gelden alleen voor deze sessie; ‘Alles herstellen’ vervangt de opgeslagen sneltoetsen.
 Saved symbology: apply it to the selected layer, or save the layer's.	Opgeslagen symbologie: toepassen op de geselecteerde laag, of die van de laag opslaan.
 Saved View	Opgeslagen weergave
 Saved {name}	{name} opgeslagen
@@ -5011,6 +5091,8 @@ Select exactly one annotation to change its class.	Selecteer precies één annot
 Select features by their spatial relationship.	Objecten selecteren op hun ruimtelijke relatie.
 Select features that intersect another layer.	Objecten selecteren die een andere laag snijden.
 Select features with a SQL expression.	Objecten selecteren met een SQL-expressie.
+Select flagged	Gemarkeerde selecteren
+Select Flagged Features	Gemarkeerde objecten selecteren
 Select for download	Selecteren om te downloaden
 Select Layer	Laag selecteren
 Select layer	Laag selecteren
@@ -5036,6 +5118,7 @@ Selectable on the map: the Select tool picks its features	Selecteerbaar op de ka
 Selected	Geselecteerd
 Selected class: {value}	Geselecteerde klasse: {value}
 Selected features	Geselecteerde objecten
+Selected Features Only	Alleen geselecteerde objecten
 Selected Features: {n}	Geselecteerde objecten: {n}
 Selected in Layers	Geselecteerd in Lagen
 Selected only	Alleen geselecteerde
@@ -5097,7 +5180,9 @@ Set the pixels inside a polygon	De pixels binnen een polygoon instellen
 Set the pixels inside a polygon.	De pixels binnen een polygoon instellen.
 Set Up the Assistant	De Assistent instellen
 Settings	Instellingen
+Settings are busy in another window; try importing again.	De instellingen zijn bezet in een ander venster; probeer opnieuw te importeren.
 Settings are busy. The whole-read memory cap changed for this run. RustGIS will retry saving it.	De instellingen zijn bezig. De geheugenlimiet voor volledig lezen is voor deze sessie gewijzigd. RustGIS probeert hem opnieuw op te slaan.
+Settings could not be saved in browser storage ({detail}). Changes apply only to this session.	De instellingen konden niet in de browseropslag worden opgeslagen ({detail}). Wijzigingen gelden alleen voor deze sessie.
 Settings › Customize	Instellingen › Aanpassen
 Settings › Customize › Keyboard Shortcuts	Instellingen › Aanpassen › Sneltoetsen
 Settings › Datum Grids	Instellingen › Datumrasters
@@ -5142,6 +5227,7 @@ sharp right	scherp rechtsaf
 Sharp Tiles on HiDPI Displays	Scherpe tegels op HiDPI-schermen
 Shells	Schillen
 Shift and scale only	Alleen verschuiven en schalen
+Shift and scale only takes degrees: choose another transformation to give the points in a projected system	‘Alleen verschuiven en schalen’ werkt alleen met graden: kies een andere transformatie om de punten in een geprojecteerd stelsel op te geven
 Shift+	Shift+
 Shift+drag	Shift+slepen
 Shift+Enter starts a new line.	Shift+Enter begint een nieuwe regel.
@@ -5169,6 +5255,7 @@ Show each line that doesn't fit one row as its beginning and …, except the one
 Show every field again in the layer's order	Alle velden weer in de volgorde van de laag tonen
 Show every field listed	Elk vermeld veld tonen
 Show every step	Elke stap tonen
+Show features ({count})	Objecten tonen ({count})
 Show grid	Raster tonen
 Show Group	Groep tonen
 Show how to connect	Tonen hoe te verbinden
@@ -5263,10 +5350,12 @@ Sign In to ArcGIS	Aanmelden bij ArcGIS
 Sign in to ArcGIS	Aanmelden bij ArcGIS
 Sign in to choose a model.	Meld je aan om een model te kiezen.
 Sign In to Copernicus Data Space	Aanmelden bij Copernicus Data Space
+Sign In to Earth Engine	Aanmelden bij Earth Engine
 Sign in with your ChatGPT account.	Meld u aan met uw ChatGPT-account.
 Sign out	Afmelden
 Sign Out of ArcGIS	Afmelden bij ArcGIS
 Sign Out of Copernicus Data Space	Afmelden bij Copernicus Data Space
+Sign Out of Earth Engine	Afmelden bij Earth Engine
 Sign-in	Aanmelding
 Sign-in cancelled.	Aanmelding geannuleerd.
 Sign-in timed out. Start again and allow the browser to reach this computer's loopback address.	De aanmeldtijd is verstreken. Begin opnieuw en geef de browser toegang tot het loopback-adres van deze computer.
@@ -5515,7 +5604,7 @@ Street Trees	Straatbomen
 street, city, country	straat, plaats, land
 Stretch	Stretch
 Stretch\nType	Stretch-\ntype
-Stretch it over the map view, or give control points: the column and row in the raster, and the longitude and latitude (WGS 84, whatever the map uses) where it belongs.	Over de kaartweergave uitrekken, of controlepunten opgeven: de kolom en rij in het raster, en de lengte- en breedtegraad (WGS 84, wat de kaart ook gebruikt) waar het punt hoort.
+Stretch it over the map view, or give control points: the column and row in the raster, and the coordinates where it belongs, in the system chosen below (the map's own, or WGS 84 longitude and latitude).	Over de kaartweergave uitrekken, of controlepunten opgeven: de kolom en rij in het raster, en de coördinaten waar het punt hoort, in het hieronder gekozen stelsel (dat van de kaart, of lengte- en breedtegraad in WGS 84).
 Stretch the heights, or cut the relief into a block diagram with walls.	De hoogten uitrekken, of het reliëf uitsnijden als blokdiagram met wanden.
 Stretch Type	Stretchtype
 Stretch type	Stretchtype
@@ -5648,6 +5737,7 @@ That approval was no longer waiting, so nothing was run or declined.	Die goedkeu
 That connection would create a loop.	Die verbinding zou een lus maken.
 That model is unavailable now.	Dat model is nu niet beschikbaar.
 That name is a built-in index's	Die naam hoort bij een ingebouwde index
+That place can't be given in {crs}: click another	Die plek kan niet in {crs} worden opgegeven: klik op een andere
 That saved formula has changed since it was listed, so it is kept	Die opgeslagen formule is gewijzigd sinds de lijst werd getoond, dus hij blijft behouden
 The 1 selected row	De 1 geselecteerde rij
 the 100 km square letters aren't used in this zone	de letters van het 100 km-vierkant worden in deze zone niet gebruikt
@@ -5740,6 +5830,7 @@ The connection test's token file path isn't valid text	Het pad naar het tokenbes
 The connection's address has no http:// or https:// origin a login can go to.	Het adres van de verbinding heeft geen http://- of https://-oorsprong waar een aanmelding naartoe kan.
 The constant base: used where no field is chosen, or the field holds no number.	De constante basis: gebruikt waar geen veld is gekozen of het veld geen getal bevat.
 The construction grid changed. Preview the conversion again.	Het constructieraster is gewijzigd. Bekijk opnieuw een voorbeeld van de conversie.
+The control points in the table belong to another layer and will be lost.	De controlepunten in de tabel horen bij een andere laag en gaan verloren.
 The coordinate format must be map, layer, decimal, dms, utm or mgrs	De coördinatennotatie moet map, layer, decimal, dms, utm of mgrs zijn
 The coordinates typed were out of order and can't be converted: they start again on the view.	De getypte coördinaten stonden in de verkeerde volgorde en kunnen niet worden omgezet: ze beginnen opnieuw bij de weergave.
 The Copernicus Data Space Ecosystem publishes the Copernicus Land Monitoring Service's global products (NDVI, LAI, Burnt Area, Water Bodies, Land Cover…) and the Sentinel-1 and Sentinel-2 mosaics as COGs. Its STAC catalog is open, but reading its files needs a sign-in with a free account.	Het Copernicus Data Space Ecosystem publiceert de wereldwijde producten van de Copernicus Land Monitoring Service (NDVI, LAI, verbrande oppervlakte, waterlichamen, landbedekking…) en de Sentinel-1- en Sentinel-2-mozaïeken als COGs. De STAC-catalogus is open, maar voor het lezen van de bestanden is een aanmelding met een gratis account nodig.
@@ -5769,6 +5860,8 @@ the document is more than {n} MB once laid out	het document is opgemaakt meer da
 the document is nested too deeply to read ({e})	het document is te diep genest om te lezen ({e})
 The document-copy owner is invalid.	De eigenaar van de documentkopie is ongeldig.
 The document-copy owner was already initialized.	De eigenaar van de documentkopie was al geïnitialiseerd.
+The download did not save a mosaic list, so the mosaic was not added.	De download heeft geen mozaïeklijst opgeslagen, dus het mozaïek is niet toegevoegd.
+The downloaded files and mosaic list {path} were saved, but the mosaic was not added. To add it, run this in the Script pane: {line}	De gedownloade bestanden en de mozaïeklijst {path} zijn opgeslagen, maar het mozaïek is niet toegevoegd. Voer dit uit in het scriptvenster om het toe te voegen: {line}
 The downloaded translations name none of these tools: they may be for another GeoLibre version.	De gedownloade vertalingen noemen geen van deze gereedschappen: ze zijn mogelijk voor een andere GeoLibre-versie.
 the DXF being imported	de DXF die wordt geïmporteerd
 the Earthdata Login token	het Earthdata Login-token
@@ -5855,6 +5948,7 @@ The layer or map changed, so the image point was dropped; pick it again	De laag 
 the layer or tile layer	de laag of tegellaag
 The layer picked is no longer in the map: pick the map extent again.	De gekozen laag staat niet meer in de kaart: kies de kaartextent opnieuw.
 The layer shows the step the time slider is at, and turns the slider on over the variable's dates.	De laag toont de stap waarop de tijdschuifregelaar staat, en zet de regelaar aan over de datums van de variabele.
+The layer these control points belong to is no longer in the map	De laag waar deze controlepunten bij horen staat niet meer in de kaart
 The layer's file couldn't be read: {error}	Het bestand van de laag kon niet worden gelezen: {error}
 The layer's fills	De vullingen van de laag
 The layer's pixels aren't read yet	De pixels van de laag zijn nog niet gelezen
@@ -5913,6 +6007,8 @@ The model is ready to run.	Het model is klaar om uit te voeren.
 The model sent an empty reply; ask again, or try another model.	Het model stuurde een leeg antwoord; vraag het opnieuw of probeer een ander model.
 The model's name	De naam van het model
 the model's name	de naam van het model
+The mosaic from {path} will be added when the map {map} is active again.	Het mozaïek uit {path} wordt toegevoegd wanneer de kaart {map} weer actief is.
+The mosaic was not added because its list {path} was changed or removed after its download.	Het mozaïek is niet toegevoegd omdat de lijst {path} na de download is gewijzigd of verwijderd.
 The most cloud cover is a number from 0 to 100	De maximale bewolking is een getal van 0 tot 100
 The most lines a crowded name may be broken into, at its spaces. 1: none is broken.	Het maximale aantal regels waarover een naam in een druk gebied bij zijn spaties mag worden afgebroken. 1: er wordt niets afgebroken.
 The most threads a tool, a raster read or a map drawing uses: fewer keep cores free for other work.	Het maximum aantal threads dat een hulpmiddel, een rasterlezing of een kaartweergave gebruikt: minder threads houden kernen vrij voor ander werk.
@@ -5957,6 +6053,8 @@ The plugin {id} wasn't loaded. Open Plugins › Plugin Manager to see it.	De plu
 The plugins installed in this browser can't be read, so this change isn't remembered: fix or remove "plugins_web" in the browser's saved preferences.	De plugins die in deze browser zijn geïnstalleerd kunnen niet worden gelezen, dus deze wijziging wordt niet onthouden: herstel of verwijder ‘plugins_web’ in de opgeslagen voorkeuren van de browser.
 The plugins installed in this browser couldn't be read (they aren't a JSON list): none is loaded, and plugins installed or removed now aren't remembered.	De plugins die in deze browser zijn geïnstalleerd konden niet worden gelezen (ze zijn geen JSON-lijst): er wordt er geen geladen, en plugins die nu worden geïnstalleerd of verwijderd worden niet onthouden.
 The point scale changed for this run. The saved value is kept because this version can't read it.	De puntschaal is voor deze sessie gewijzigd. De opgeslagen waarde blijft behouden omdat deze versie hem niet kan lezen.
+The points are in {crs}, which a map of another body doesn't have	De punten staan in {crs}, dat een kaart van een ander hemellichaam niet heeft
+The points in the table are in {crs}. Convert them to the new system, or keep their numbers and only change the system they are read in.	De punten in de tabel staan in {crs}. Reken ze om naar het nieuwe stelsel, of behoud hun getallen en wijzig alleen het stelsel waarin ze worden gelezen.
 The polygon layer doesn't draw at this scale. Zoom in or out until it draws, then draw.	De polygoonlaag wordt op deze schaal niet getekend. Zoom in of uit tot hij getekend wordt en teken dan.
 the portal	het portaal
 The portal's OAuth app	De OAuth-app van de portal
@@ -6292,6 +6390,7 @@ This map's thumbnail, from the view.	De miniatuur van deze kaart, uit de weergav
 This platform does not report the system theme	Dit platform geeft het systeemthema niet door
 This plugin can:	Deze plugin kan:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	Deze plugin draait als programma op je computer, buiten de sandbox van RustGIS. Hij kan alles wat jij kunt: je bestanden lezen en wijzigen, het netwerk gebruiken en andere programma's starten. Installeer hem alleen als je de maker vertrouwt.
+This point is outside the coordinate range Center Map Here and Zoom In Here reach	Dit punt ligt buiten het coördinatenbereik dat ‘Kaart hier centreren’ en ‘Hier inzoomen’ bereiken
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	Deze polygoon is begonnen in Bewerken. Kies Aan geselecteerde annotatie toewijzen om de actieve klasse toe te passen.
 This project	Dit project
 This project uses a connection for {origin} that is not saved on this computer.	Dit project gebruikt een verbinding voor {origin} die niet op deze computer is opgeslagen.
@@ -6307,6 +6406,7 @@ This row isn't selected.	Deze rij is niet geselecteerd.
 This run has no tool form to open	Deze uitvoering heeft geen gereedschapsformulier om te openen
 This S3 connection choice is no longer available.	Deze S3-verbindingskeuze is niet meer beschikbaar.
 This service layer isn't recorded: its tile discovery crossed origins, and a task could use a different login.	Deze servicelaag wordt niet vastgelegd: de tegeldetectie ging over meerdere origins, en een taak zou een andere aanmelding kunnen gebruiken.
+This shortcut file needs a newer RustGIS ({caps}).	Dit sneltoetsbestand vereist een nieuwere RustGIS ({caps}).
 This step	Deze stap
 This step names no tool to show.	Deze stap noemt geen gereedschap om te tonen.
 This value cannot be shown as a list. Edit its JSON below.	Deze waarde kan niet als lijst worden getoond. Bewerk de JSON hieronder.
@@ -6754,6 +6854,7 @@ Website	Website
 Weekly usage	Wekelijks gebruik
 Weight	Gewicht
 Weight Statistics	Statistieken wegen
+Weight: {field}	Gewicht: {field}
 Weights	Gewichten
 Welcome to RustGIS	Welkom bij RustGIS
 West	West
@@ -6761,6 +6862,7 @@ West must be less than East, and South less than North.	West moet kleiner zijn d
 West {west}, South {south}, East {east}, North {north}	West {west}, Zuid {south}, Oost {east}, Noord {north}
 West {west}, South {south}, East {east}, North {north} ({crs})	West {west}, Zuid {south}, Oost {east}, Noord {north} ({crs})
 WFS	WFS
+WGS 84 ({code})	WGS 84 ({code})
 WGS 84 / Globe	WGS 84 / Wereldbol
 WGS 84 / Web Mercator	WGS 84 / Web Mercator
 What each slice or bar says beside it: its value, its share in percent, or both	Wat er naast elk segment of elke staaf staat: de waarde, het aandeel in procent of beide
@@ -6815,6 +6917,7 @@ Which 5 countries have the largest GDP?	Welke 5 landen hebben het hoogste bbp?
 While drawing, click two points on a feature's edge to follow the edge between them	Klik tijdens het tekenen op twee punten op de rand van een object om de rand ertussen te volgen
 While drawing, click two points on a feature's edge to follow the edge between them.	Klik tijdens het tekenen op twee punten op de rand van een object om de rand ertussen te volgen.
 While it has none, take it from the first layer added	Zolang het er geen heeft, het overnemen van de eerste toegevoegde laag
+While Lock is on, a flat Web Mercator map draws no labels from these tile layers ({count}): {layers}. Turn Lock off to see them again, and Pause too if it is on.	Zolang ‘Vergrendelen’ aan staat, tekent een platte Web Mercator-kaart geen labels uit deze tegellagen ({count}): {layers}. Zet ‘Vergrendelen’ uit om ze weer te zien, en ook ‘Pauzeren’ als dat aan staat.
 While typing, shortcuts without Ctrl/⌘ are paused. First-person navigation keeps Escape, Home and Delete.	Tijdens het typen zijn sneltoetsen zonder Ctrl/⌘ gepauzeerd. Navigatie in eerste persoon behoudt Escape, Home en Delete.
 White	Wit
 White behind dark text, dark behind light.	Wit achter donkere tekst, donker achter lichte tekst.
@@ -6903,6 +7006,7 @@ Writes the contour lines of a raster band, contour polygons (the bands between t
 Writes the features with invalid geometry, such as self-intersecting or unclosed rings, holes outside their shell or overlapping parts, and says what is wrong with each.	Schrijft de objecten met ongeldige geometrie, zoals zichzelf snijdende of niet-gesloten ringen, gaten buiten hun buitenring of overlappende delen, en vermeldt wat er met elk mis is.
 Writes the texture of an elevation model (Leland Brown's texture shading, a fractional Laplacian): ridges light and valleys dark at every scale, with no light direction, stretched to 0–1.	Schrijft de textuur van een hoogtemodel (texture shading van Leland Brown, een fractionele Laplaciaan): ruggen licht en dalen donker op elke schaal, zonder lichtrichting, uitgerekt tot 0–1.
 Writing its reply…	Schrijft zijn antwoord…
+X	X
 X (mm)	X (mm)
 X / Longitude	X / Lengte
 X column	X-kolom
@@ -6913,6 +7017,7 @@ X-API-Key	X-API-Key
 XY Table To Point	XY-tabel naar punt
 XY Table To Point…	XY-tabel naar punt…
 XYZ tiles	XYZ-tegels
+Y	Y
 Y (mm)	Y (mm)
 Y / Latitude	Y / Breedte
 Y column	Y-kolom
@@ -6967,9 +7072,11 @@ Zoom out	Uitzoomen
 Zoom out from the centre of the map.	Uitzoomen vanuit het midden van de kaart.
 Zoom range	Zoombereik
 Zoom To	Zoomen naar
+Zoom to	Zoomen naar
 Zoom To\nLayer	Zoomen\nnaar laag
 Zoom to a box (Explore)	Zoomen naar een kader (Verkennen)
 Zoom To Extent	Zoomen naar bereik
+Zoom To Flagged Feature	Zoomen naar gemarkeerd object
 Zoom To Layer	Zoomen naar laag
 Zoom To Layers	Zoomen naar lagen
 Zoom To Map View	Zoomen naar kaartweergave
@@ -7013,6 +7120,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {count} directory entry error(s)	Fouten in mapvermeldingen: {count}
 {count} entries	{count} items
 {count} failed	{count} mislukt
+{count} features have invalid geometry.	{count} objecten hebben ongeldige geometrie.
 {count} folder(s) reached the scan limit	Mappen die de scanlimiet bereikten: {count}
 {count} more: type part of a name	Nog {count}: typ een deel van de naam
 {count} need attention	{count} aandachtspunten
@@ -7022,6 +7130,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {count} sets of unsaved changes need a newer version of RustGIS.	{count} sets niet-opgeslagen wijzigingen vereisen een nieuwere versie van RustGIS.
 {count} systems	{count} systemen
 {count} unreadable folder(s)	Onleesbare mappen: {count}
+{crs} can't be used to convert the points, so nothing was converted	{crs} kan niet worden gebruikt om de punten om te rekenen, dus er is niets omgerekend
 {c}° (in degrees only)	{c}° (alleen in graden)
 {date}: {n} features	{date}: {n} objecten
 {distance} ft	{distance} ft
@@ -7060,6 +7169,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {layers}: at least {count} of the selected features have a place that can't be given in longitude/latitude, so their vertices can't be edited there	{layers}: minstens {count} van de geselecteerde objecten hebben een plek die niet in lengte/breedte kan worden uitgedrukt, dus hun hoekpunten kunnen daar niet worden bewerkt
 {layers}: {count} of the selected features have a place that can't be given in longitude/latitude, so their vertices can't be edited there	{layers}: {count} van de geselecteerde objecten hebben een plek die niet in lengte/breedte kan worden uitgedrukt, dus hun hoekpunten kunnen daar niet worden bewerkt
 {layer} (first rows only)	{layer} (alleen eerste rijen)
+{layer} changed after the check. Run Check Geometry again to update this.	{layer} is na de controle gewijzigd. Voer ‘Geometrie controleren’ opnieuw uit om dit bij te werken.
 {layer} has no fields to chart	{layer} heeft geen velden voor een grafiek
 {layer} is in step with {file}	{layer} komt overeen met {file}
 {layer} was edited since it was read from {file}	{layer} is bewerkt sinds de laag uit {file} is gelezen
@@ -7080,6 +7190,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {name} (download)	{name} (downloaden)
 {name} (downloading…)	{name} (wordt gedownload…)
 {name} (not in the layer)	{name} (niet in de laag)
+{name} (not in the map)	{name} (niet in de kaart)
 {name} (not installed)	{name} (niet geïnstalleerd)
 {name} (numbered: a layout has that name)	{name} (genummerd: een lay-out heeft die naam al)
 {name} (panel)	{name} (paneel)
@@ -7115,6 +7226,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {name}: not in it: {said}	{name}: niet opgenomen: {said}
 {name}: the download doesn't match the registry; it wasn't installed.	{name}: de download komt niet overeen met het register; de plugin is niet geïnstalleerd.
 {name}: the download is a different plugin; it wasn't installed.	{name}: de download is een andere plugin; de plugin is niet geïnstalleerd.
+{name}: the map in view changed while its tileset was read, so it wasn't added with that map's mask	{name}: de getoonde kaart is gewijzigd terwijl de tegelset werd gelezen, dus het is niet met het masker van die kaart toegevoegd
 {newer} sets of unsaved changes need a newer version of RustGIS. One set of unsaved changes is damaged.	{newer} sets niet-opgeslagen wijzigingen vereisen een nieuwere versie van RustGIS. Eén set niet-opgeslagen wijzigingen is beschadigd.
 {newer} sets of unsaved changes need a newer version of RustGIS. {damaged} sets of unsaved changes are damaged.	{newer} sets niet-opgeslagen wijzigingen vereisen een nieuwere versie van RustGIS. {damaged} sets niet-opgeslagen wijzigingen zijn beschadigd.
 {n} additional geocoding candidates were not used; the first match was kept for each address.	{n} extra geocodeerkandidaten zijn niet gebruikt; voor elk adres is de eerste treffer behouden.
@@ -7176,6 +7288,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {n} or more lines don't fit the box	{n} of meer regels passen niet in het kader
 {n} or more lines don't fit the box or the 200 a text draws	{n} of meer regels passen niet in het kader of vallen buiten de 200 die een tekst tekent
 {n} other dropped files weren't opened: drop them again once you've answered about the unsaved changes.	{n} andere neergezette bestanden zijn niet geopend: zet ze opnieuw neer zodra je de vraag over de niet-opgeslagen wijzigingen hebt beantwoord.
+{n} other files weren't opened: open them again once you've answered about the control points.	{n} andere bestanden zijn niet geopend: open ze opnieuw zodra je de vraag over de controlepunten hebt beantwoord.
 {n} other files weren't opened: open them again once you've answered about the unsaved changes.	{n} andere bestanden zijn niet geopend: open ze opnieuw zodra je de vraag over de niet-opgeslagen wijzigingen hebt beantwoord.
 {n} picks are still being copied into and were kept.	Naar {n} gekozen bestanden wordt nog gekopieerd; ze zijn bewaard.
 {n} picks couldn't be read in full and were kept.	{n} gekozen bestanden konden niet volledig worden gelezen en zijn bewaard.
@@ -7210,6 +7323,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {pick}: click the map · Esc cancels	{pick}: klik op de kaart · Esc annuleert
 {pick}: drag a box on the map · Esc cancels	{pick}: sleep een kader op de kaart · Esc annuleert
 {place} {count} commands.	{place} {count} opdrachten.
+{plugin} asked to show its panel, but a panel opens only for a command that answers at once, not after waiting for the web: open it from its ribbon button.	{plugin} vroeg om zijn paneel te tonen, maar een paneel opent alleen bij een opdracht die meteen antwoordt, niet na wachten op het web: open het via de knop op het lint.
 {px} px	{px} px
 {px} px / {map}	{px} px / {map}
 {raster} values	Waarden van {raster}
@@ -7230,6 +7344,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {time} UTC · {project}	{time} UTC · {project}
 {time} · {distance} to go	{time} · nog {distance}
 {tool} didn't start	{tool} is niet gestart
+{tool} finished after its task recording ended, so it was not added to the current recording.	{tool} was klaar nadat de taakopname was beëindigd en is daarom niet aan de huidige opname toegevoegd.
 {tool} is still running: wait for it, or cancel it, before stopping recording.	{tool} is nog bezig: wacht erop of annuleer het voordat je de opname stopt.
 {tool} is still running: wait for it, or cancel it, then save.	{tool} is nog bezig: wacht erop of annuleer het, en sla dan op.
 {tool} is still running: wait for it, or cancel it.	{tool} is nog bezig: wacht erop of annuleer het.

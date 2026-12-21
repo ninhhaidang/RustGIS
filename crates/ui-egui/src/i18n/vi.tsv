@@ -15,6 +15,7 @@
 '{date}' isn't a date: write it as YYYY-MM-DD	'{date}' không phải là ngày: hãy viết theo dạng YYYY-MM-DD
 '{size}' isn't a cell size: give a number	'{size}' không phải là kích thước ô: hãy nhập một số
 '{text}' isn't a scale: type one such as 1:12,345	'{text}' không phải là tỷ lệ: hãy nhập một tỷ lệ như 1:12,345
+'{t}' isn't an EPSG code this program knows	'{t}' không phải là mã EPSG mà chương trình này biết
 (b4-b3)/(b4+b3)	(b4-b3)/(b4+b3)
 (can't be checked)	(không thể kiểm tra)
 (changed on disk)	(đã thay đổi trên đĩa)
@@ -47,6 +48,7 @@
 1 catalog link was refused by the document's network reach	1 liên kết danh mục bị từ chối do phạm vi mạng của tài liệu
 1 copy of a picked file ({size}) isn't named by this project. A project saved on this phone that names it won't find it, nor will Undo bring back a layer that reads from it.	1 bản sao của một tệp đã chọn ({size}) không được dự án này nhắc đến. Một dự án lưu trên điện thoại này có nhắc đến nó sẽ không tìm thấy nó, và Hoàn tác cũng không khôi phục được lớp đọc từ nó.
 1 entry	1 mục
+1 feature has invalid geometry.	1 đối tượng có hình học không hợp lệ.
 1 line doesn't fit the box	1 dòng không vừa hộp
 1 line isn't drawn: a text draws 200 at most	1 dòng không được vẽ: một văn bản vẽ tối đa 200 dòng
 1 more class isn't listed: the list's limit doesn't change how it's drawn	Còn 1 lớp phân loại không được liệt kê: giới hạn của danh sách không thay đổi cách vẽ
@@ -62,6 +64,7 @@
 18TWL8395907350 · 2600000 mE 1200000 mN EPSG:2056	18TWL8395907350 · 2600000 mE 1200000 mN EPSG:2056
 2. Click where it belongs on the map	2. Nhấp vào vị trí của điểm đó trên bản đồ
 3010, lv95	3010, lv95
+3D layers still being drawn	Các lớp 3D vẫn đang được vẽ
 3D mesh	Lưới 3D
 40.7128 · 40°42′46″N	40.7128 · 40°42′46″N
 <br />	<br />
@@ -110,6 +113,7 @@ A flat scene centred on the view (azimuthal equidistant).	Cảnh phẳng có tâ
 A GeoLens server's datasets, read as features.	Các tập dữ liệu của một máy chủ GeoLens, được đọc thành đối tượng.
 A globe scene.	Cảnh quả địa cầu.
 A hidden class leaves its features unlabelled.	Các đối tượng thuộc lớp nhãn bị ẩn sẽ không được gán nhãn.
+A JPEG with a GPS position is otherwise read as a geotagged photo: tick this for a map or plan to place with Georeference.	Nếu không, JPEG có vị trí GPS được đọc như ảnh gắn thẻ địa lý: hãy chọn mục này cho bản đồ hoặc sơ đồ cần đặt bằng Nắn chỉnh địa lý.
 A key comes from {url}	Khóa lấy từ {url}
 A key entered now will be kept for this session only.	Khóa nhập bây giờ sẽ chỉ được giữ trong phiên này.
 A key map and up to six detail maps, each numbered on it.	Một bản đồ chỉ dẫn và tối đa sáu bản đồ chi tiết, mỗi bản đồ được đánh số trên đó.
@@ -132,13 +136,16 @@ A line for the Script pane	Một dòng cho khung Script
 A line joins a moved label to its point (a polygon's label point) when it ends farther from it than this. With Callouts on, the line is drawn from 1 point away.	Một đường nối nhãn đã dời với điểm của nó (điểm nhãn, nếu là vùng) khi nhãn nằm xa điểm hơn khoảng này. Khi bật Đường dẫn nhãn, đường được vẽ từ khoảng cách 1 điểm.
 A line or polygon can't cross the 180° meridian: draw it in two parts, one on each side	Đường hoặc vùng không thể cắt qua kinh tuyến 180°: hãy vẽ thành hai phần, mỗi phần một bên
 A line, markers or hash marks along it, or an arrow	Một đường, điểm đánh dấu hay vạch gạch dọc theo nó, hoặc một mũi tên
+A local engineering drawing's map has no coordinate system to give the points in	Bản đồ của bản vẽ kỹ thuật cục bộ không có hệ tọa độ để nhập các điểm
 A local engineering drawing's map has no place on the globe to measure on: the Measure tool measures it in metres	Bản đồ của bản vẽ kỹ thuật cục bộ không có vị trí trên địa cầu để đo: công cụ Đo sẽ đo nó bằng mét
 A local engineering drawing's map has no place on the globe to pick a point on	Bản đồ của bản vẽ kỹ thuật cục bộ không có vị trí trên địa cầu để chọn một điểm
 A local engineering drawing's map has no place on the globe to pick points on	Bản đồ của bản vẽ kỹ thuật cục bộ không có vị trí trên địa cầu để chọn các điểm
 A local engineering drawing's map has no place on the globe to trace a river from	Bản đồ của bản vẽ kỹ thuật cục bộ không có vị trí trên địa cầu để dò một con sông
+A local engineering drawing's map reads in its own metres	Bản đồ của bản vẽ kỹ thuật cục bộ được đọc theo mét riêng của nó
 A lone point of weight 1 gives 1 at its centre.	Một điểm đơn lẻ có trọng số 1 cho giá trị 1 tại tâm của nó.
 A magnifying lens that follows the pointer.	Kính lúp di chuyển theo con trỏ.
 A map frame outlines at most {max} other frames	Một khung bản đồ chỉ viền tối đa {max} khung khác
+A map of another body has no Earth coordinate system to give the points in	Bản đồ của thiên thể khác không có hệ tọa độ Trái Đất để nhập các điểm
 A map of the whole globe draws no scale bar.	Bản đồ toàn cầu không vẽ thước tỷ lệ.
 A map on the globe takes no coordinates: pick another map extent.	Bản đồ trên quả địa cầu không nhận tọa độ: hãy chọn phạm vi bản đồ khác.
 A map, feature or coverage service's address: WMS, WMTS, WFS, WCS, OGC API Features or Tiles, or an ArcGIS FeatureServer, MapServer, ImageServer or VectorTileServer (or a services directory, to browse).	Địa chỉ của một dịch vụ bản đồ, đối tượng hoặc coverage: WMS, WMTS, WFS, WCS, OGC API Features hoặc Tiles, hoặc ArcGIS FeatureServer, MapServer, ImageServer hoặc VectorTileServer (hoặc một thư mục dịch vụ để duyệt).
@@ -190,6 +197,7 @@ A Save As picker is already open.	Một hộp chọn Lưu thành đang mở rồ
 A saved key could not be read. A key entered now will be kept for this session only.	Không thể đọc khóa đã lưu. Khóa nhập bây giờ sẽ chỉ được giữ trong phiên này.
 A search area holds at most {n} shapes: Clear it to start again	Vùng tìm kiếm chứa tối đa {n} hình: hãy Xóa để bắt đầu lại
 A service import or refresh is already running.	Đang nhập hoặc làm mới một dịch vụ.
+A service sends a limited number of features at once: read the rest page by page, drawn as the service draws them.	Dịch vụ chỉ gửi một số lượng đối tượng giới hạn mỗi lần: đọc phần còn lại theo từng trang, vẽ như dịch vụ vẽ.
 A service's layers stay in their service group.	Các lớp của một dịch vụ được giữ trong nhóm dịch vụ của chúng.
 a sign-in is already open: finish it in its window, or close that window	một lần đăng nhập đã được mở: hãy hoàn tất trong cửa sổ của nó, hoặc đóng cửa sổ đó
 a sign-in is already under way	một lần đăng nhập đang diễn ra
@@ -260,6 +268,7 @@ Add a page	Thêm trang
 Add a page layout for printing and exporting the map.	Thêm bố cục trang để in và xuất bản đồ.
 Add a page to the presentation.	Thêm một trang vào bản trình bày.
 Add a PNG or JPEG picture to the page.	Thêm ảnh PNG hoặc JPEG vào trang.
+Add a polygon layer to the map to mask map tile layers with it	Thêm một lớp vùng vào bản đồ để dùng nó làm mặt nạ cho các lớp ô bản đồ
 Add a presentation file.	Thêm tệp bản trình bày.
 Add a raster and a polygon layer to calculate zonal statistics.	Thêm một lớp raster và một lớp vùng để tính thống kê theo vùng.
 Add a raster of two or more bands first, such as a Landsat or Sentinel-2 scene.	Hãy thêm trước một raster có từ hai kênh trở lên, chẳng hạn như cảnh Landsat hoặc Sentinel-2.
@@ -313,6 +322,7 @@ Add Data…	Thêm dữ liệu…
 Add Delimited Text	Thêm văn bản phân tách
 Add Delimited Text…	Thêm văn bản phân tách…
 Add Downloaded Data	Thêm dữ liệu đã tải xuống
+Add Earth Engine Layer	Thêm lớp Earth Engine
 Add Element	Thêm phần tử
 Add Encoded Polyline	Thêm đường gấp khúc mã hóa
 Add Field	Thêm trường
@@ -337,6 +347,7 @@ Add Job	Thêm tác vụ
 Add Keyframe	Thêm khung hình chính
 Add Label Class	Thêm lớp nhãn
 Add Layer File	Thêm tệp lớp
+Add Layer from URL	Thêm lớp từ URL
 Add Mark	Thêm dấu
 Add more with plugins:	Thêm nhiều hơn bằng plugin:
 Add Open Data	Thêm dữ liệu mở
@@ -549,8 +560,11 @@ Annotate	Chú thích
 Annotation export uses GeoJSON.	Xuất chú thích dùng GeoJSON.
 Annotations	Chú thích
 Another AI…	AI khác…
+Another copy of RustGIS changed saved shortcuts. Changes apply only to this session; Reset All replaces the saved shortcuts.	Một bản RustGIS khác đã thay đổi các phím tắt đã lưu. Thay đổi chỉ áp dụng cho phiên này; Đặt lại tất cả sẽ thay thế các phím tắt đã lưu.
+Another copy of RustGIS changed saved shortcuts; Reset All before importing.	Một bản RustGIS khác đã thay đổi các phím tắt đã lưu; hãy Đặt lại tất cả trước khi nhập.
 another copy of RustGIS kept its preferences busy	một bản RustGIS khác đang giữ tùy chọn của nó
 Another dropped file wasn't opened: drop it again once you've answered about the unsaved changes.	Một tệp được thả khác chưa được mở: hãy thả lại sau khi bạn trả lời về các thay đổi chưa lưu.
+Another file wasn't opened: open it again once you've answered about the control points.	Một tệp khác chưa được mở: hãy mở lại sau khi bạn đã trả lời về các điểm khống chế.
 Another file wasn't opened: open it again once you've answered about the unsaved changes.	Một tệp khác chưa được mở: hãy mở lại sau khi bạn đã trả lời về các thay đổi chưa lưu.
 Another layer has a listed layer's name: rename one of them	Một lớp khác có tên của một lớp trong danh sách: hãy đổi tên một trong hai
 Another map has that name: open the map and use Reload Data from the Layers pane.	Một bản đồ khác đã có tên đó: hãy mở bản đồ đó và dùng Tải lại dữ liệu từ ngăn Các lớp.
@@ -558,6 +572,7 @@ Another project is open now: open the dialog again from its table.	Hiện đang 
 another project was asked for	đã có yêu cầu mở một dự án khác
 another project was opened	một dự án khác đã được mở
 Another run is under way.	Một lượt chạy khác đang diễn ra.
+Another tool is running. Try again when it has finished.	Một công cụ khác đang chạy. Hãy thử lại khi nó hoàn tất.
 Any	Bất kỳ
 any	bất kỳ
 Any files this reply touched stay where they are.	Mọi tệp mà câu trả lời này đã động đến vẫn ở nguyên chỗ.
@@ -878,6 +893,7 @@ Cancel	Hủy
 Cancel ArcGIS Sign-In	Hủy đăng nhập ArcGIS
 Cancel ArcGIS Token	Hủy token ArcGIS
 Cancel Caching	Hủy lưu bộ đệm
+Cancel Earth Engine Sign-In	Hủy đăng nhập Earth Engine
 Cancel Fitting	Hủy khớp
 Cancel Grid Read	Hủy đọc lưới
 Cancel preview	Hủy xem trước
@@ -885,6 +901,7 @@ Cancel token request	Hủy yêu cầu token
 Cancelled	Đã hủy
 cancelled	đã hủy
 Cancelling the preview…	Đang hủy xem trước…
+Cancelling {tool}…	Đang hủy {tool}…
 Cancelling… {size}	Đang hủy… {size}
 Cap	Đầu mút
 Capture	Chụp
@@ -961,17 +978,26 @@ ChatGPT usage is temporarily unavailable. Keep your sign-in and try again later.
 CHE	CHE
 Check	Kiểm tra
 Check Again	Kiểm tra lại
+Check again	Kiểm tra lại
 Check DEM	Kiểm tra DEM
 Check Fit	Kiểm tra độ khớp
 Check for\nUpdates	Kiểm tra\ncập nhật
 Check for Updates	Kiểm tra cập nhật
 Check for Updates…	Kiểm tra cập nhật…
 Check Geometry	Kiểm tra hình học
+Check Geometry found no invalid geometry this time.	Lần này Kiểm tra hình học không tìm thấy hình học không hợp lệ nào.
+Check Mosaic List	Kiểm tra danh sách khảm
 Check the address and the service type.	Hãy kiểm tra địa chỉ và loại dịch vụ.
 Check the address and your connection.	Hãy kiểm tra địa chỉ và kết nối của bạn.
 Check the address.	Hãy kiểm tra địa chỉ.
 Check the clause, and count the features it takes.	Kiểm tra mệnh đề và đếm số đối tượng mà nó lấy.
 Check the integration's client, permissions, workspace policy and route configuration.	Kiểm tra ứng dụng khách, quyền, chính sách không gian làm việc và cấu hình định tuyến của tích hợp.
+Checked only the {checked} of its {of} features its definition query keeps: 1 has invalid geometry. The rest weren't checked.	Chỉ kiểm tra {checked} trong số {of} đối tượng mà truy vấn định nghĩa giữ lại: 1 có hình học không hợp lệ. Phần còn lại chưa được kiểm tra.
+Checked only the {checked} of its {of} features its definition query keeps: {count} have invalid geometry. The rest weren't checked.	Chỉ kiểm tra {checked} trong số {of} đối tượng mà truy vấn định nghĩa giữ lại: {count} có hình học không hợp lệ. Phần còn lại chưa được kiểm tra.
+Checked only the {checked} selected of its {of} features: 1 has invalid geometry. The rest weren't checked.	Chỉ kiểm tra {checked} đối tượng được chọn trong số {of} đối tượng: 1 có hình học không hợp lệ. Phần còn lại chưa được kiểm tra.
+Checked only the {checked} selected of its {of} features: {count} have invalid geometry. The rest weren't checked.	Chỉ kiểm tra {checked} đối tượng được chọn trong số {of} đối tượng: {count} có hình học không hợp lệ. Phần còn lại chưa được kiểm tra.
+Checked only {checked} of its {of} features: 1 has invalid geometry. The rest weren't checked.	Chỉ kiểm tra {checked} trong số {of} đối tượng: 1 có hình học không hợp lệ. Phần còn lại chưa được kiểm tra.
+Checked only {checked} of its {of} features: {count} have invalid geometry. The rest weren't checked.	Chỉ kiểm tra {checked} trong số {of} đối tượng: {count} có hình học không hợp lệ. Phần còn lại chưa được kiểm tra.
 Checking for updates…	Đang kiểm tra cập nhật…
 Checking linked files for changes on disk couldn't start ({error}); it is tried again every few seconds.	Không thể bắt đầu kiểm tra thay đổi trên đĩa của các tệp liên kết ({error}); sẽ thử lại sau mỗi vài giây.
 Checking linked files for changes on disk is waiting for a file that doesn't answer (a network drive?). Changes aren't reported until it does, and reloading, saving or exporting a file there may wait for it too.	Việc kiểm tra thay đổi trên đĩa của các tệp liên kết đang chờ một tệp không phản hồi (ổ đĩa mạng?). Các thay đổi sẽ không được báo cho đến khi nó phản hồi, và việc tải lại, lưu hoặc xuất một tệp ở đó cũng có thể phải chờ.
@@ -1204,6 +1230,7 @@ Colour ramps (RustGIS, QGIS, GDAL, GMT)	Dải màu (RustGIS, QGIS, GDAL, GMT)
 Colour up to a density of your own, so maps of several places compare. Off: up to the densest place in the view.	Tô màu đến mật độ do bạn chọn, để bản đồ của nhiều nơi có thể so sánh. Tắt: đến nơi dày đặc nhất trong khung nhìn.
 Coloured light	Ánh sáng màu
 Colours	Màu
+Colours: {ramp}	Màu: {ramp}
 Column	Cột
 Column heading	Tiêu đề cột
 Column Statistics	Thống kê cột
@@ -1286,6 +1313,7 @@ Convert a layer to another format	Chuyển đổi lớp sang định dạng khá
 Convert Field to Dates	Chuyển trường thành ngày
 Convert Now	Chuyển đổi ngay
 Convert Now fits and applies immediately. Preview Conversion lets you review or adjust first.	Chuyển đổi ngay sẽ khớp và áp dụng tức thì. Xem trước chuyển đổi cho phép bạn xem lại hoặc điều chỉnh trước.
+Convert Points	Chuyển đổi điểm
 Convert Polygon to Shape…	Chuyển vùng thành hình…
 Convert Position	Chuyển đổi vị trí
 Convert Selected Polygon…	Chuyển đổi vùng đã chọn…
@@ -1303,6 +1331,7 @@ Coordinate	Tọa độ
 Coordinate System	Hệ tọa độ
 Coordinate system	Hệ tọa độ
 Coordinate system (blank: longitude/latitude)	Hệ tọa độ (để trống: kinh độ/vĩ độ)
+Coordinate system of the points	Hệ tọa độ của các điểm
 Coordinate system of {what}	Hệ tọa độ của {what}
 Coordinate Systems	Hệ tọa độ
 Coordinate systems	Hệ tọa độ
@@ -1403,6 +1432,7 @@ Couldn't read {layer}.	Không thể đọc {layer}.
 Couldn't restore: {error}	Không thể khôi phục: {error}
 Couldn't run {command} on {layer}.	Không thể chạy {command} trên {layer}.
 Couldn't run {command}.	Không thể chạy {command}.
+Couldn't scan the field range: {e}	Không thể quét khoảng giá trị của trường: {e}
 couldn't start reading it: {error}	không thể bắt đầu đọc nó: {error}
 Couldn't start reading: {e}	Không thể bắt đầu đọc: {e}
 Couldn't start the search: {e}	Không thể bắt đầu tìm kiếm: {e}
@@ -1437,8 +1467,8 @@ Create Point by Coordinates	Tạo điểm theo tọa độ
 Create Polygon	Tạo vùng
 Create Profile	Tạo mặt cắt
 Create Thumbnail	Tạo ảnh thu nhỏ
+Creates a point at each feature's centroid, or inside it.	Tạo một điểm tại trọng tâm của mỗi đối tượng, hoặc bên trong nó.
 Creates a point at each vertex of the input features.	Tạo một điểm tại mỗi đỉnh của đối tượng đầu vào.
-Creates a point inside each input feature.	Tạo một điểm bên trong mỗi đối tượng đầu vào.
 Creates points at a set distance along each line, or each polygon ring.	Tạo điểm cách nhau một khoảng cố định dọc theo mỗi đường, hoặc mỗi vòng của vùng.
 Creates points from a table's x and y coordinate fields.	Tạo các điểm từ các trường tọa độ x và y của một bảng.
 Creates polygons around input features at a given distance.	Tạo các vùng bao quanh đối tượng đầu vào theo khoảng cách cho trước.
@@ -1449,6 +1479,7 @@ Credit: {credit}	Ghi công: {credit}
 Credits keep up to 500 characters.	Ghi công chứa tối đa 500 ký tự.
 Cross Section	Mặt cắt ngang
 Cross Section (2 clicks)	Mặt cắt ngang (2 lần nhấp)
+Cross-Validation	Kiểm định chéo
 CSV	CSV
 Ctrl+	Ctrl+
 Ctrl+Enter	Ctrl+Enter
@@ -1645,6 +1676,7 @@ Discard Edits and Reload	Hủy bỏ chỉnh sửa và tải lại
 Discard GeoPackage Edits	Hủy bỏ chỉnh sửa GeoPackage
 Discard GeoPackage Edits…	Hủy bỏ chỉnh sửa GeoPackage…
 discard is true or false	discard phải là true hoặc false
+Discard Points	Hủy bỏ điểm
 Discard PostGIS Edits	Hủy bỏ chỉnh sửa PostGIS
 Discard PostGIS Edits…	Hủy bỏ chỉnh sửa PostGIS…
 Discard unsaved changes to the current model?	Hủy bỏ các thay đổi chưa lưu của mô hình hiện tại?
@@ -1856,6 +1888,7 @@ Each geoprocessing run becomes a step, chained by its outputs	Mỗi lần chạy
 Each line's whole result, to read or copy	Toàn bộ kết quả của từng dòng, để đọc hoặc sao chép
 Each panel is a detail map, numbered on the key map. Areas are in degrees (longitude and latitude), on any map.	Mỗi ô là một bản đồ chi tiết, được đánh số trên bản đồ chỉ mục. Các vùng tính bằng độ (kinh độ và vĩ độ), trên bất kỳ bản đồ nào.
 Earliest available state	Trạng thái sớm nhất có sẵn
+Earth Engine Sign-In Status	Trạng thái đăng nhập Earth Engine
 Earth Index has no points in the view	Earth Index không có điểm nào trong khung nhìn
 Earth Search	Earth Search
 Earthdata Cloud	Earthdata Cloud
@@ -1950,6 +1983,7 @@ End date	Ngày kết thúc
 End Offset	Độ lệch cuối
 End width	Độ rộng kết thúc
 Endpoint	Điểm cuối
+Engineering (local metres)	Kỹ thuật (mét cục bộ)
 Enhancement	Tăng cường
 Enter	Enter
 Enter a code page name or number, such as Shift_JIS or 932.	Hãy nhập tên hoặc số của bảng mã, chẳng hạn Shift_JIS hoặc 932.
@@ -2056,6 +2090,8 @@ Export Orbit takes an object of parameters	Xuất quỹ đạo nhận một đ�
 Export Orbit…	Xuất quỹ đạo…
 Export Presentation	Xuất bản trình bày
 Export Presentation…	Xuất bản trình bày…
+Export QGIS Style	Xuất kiểu QGIS
+Export QGIS Style…	Xuất kiểu QGIS…
 Export Raster	Xuất raster
 Export Raster…	Xuất raster…
 Export Report	Xuất báo cáo
@@ -2139,6 +2175,7 @@ Feature Templates	Mẫu đối tượng
 Feature templates: default values for new features.	Mẫu đối tượng: giá trị mặc định cho đối tượng mới.
 Feature To Point	Đối tượng thành điểm
 Feature Vertices To Points	Đỉnh đối tượng thành điểm
+Feature {id}	Đối tượng {id}
 featured products	sản phẩm nổi bật
 Features	Đối tượng
 features	đối tượng
@@ -2163,6 +2200,7 @@ Field name	Tên trường
 field names (separated by commas)	tên trường (phân cách bằng dấu phẩy)
 Field Prefix	Tiền tố trường
 Field to Sum and Average	Trường để tính tổng và trung bình
+Field: {field}	Trường: {field}
 Fields	Trường
 Fields are drawn from zoom 9: zoom in to see them.	Ruộng được vẽ từ mức thu phóng 9: hãy phóng to để thấy.
 Fields colored by score, drawn from zoom 9	Ruộng tô màu theo điểm số, vẽ từ mức thu phóng 9
@@ -2240,6 +2278,7 @@ First-Person Navigation	Điều hướng góc nhìn thứ nhất
 Fit	Vừa khít
 Fit this polygon as an editable circle or rotated box.	Khớp vùng này thành một hình tròn hoặc hộp xoay có thể chỉnh sửa.
 Fit To Map View	Vừa khung nhìn bản đồ
+Fit Variogram	Khớp variogram
 Fit: centre of the vertex bounds, radius enclosing all vertices. This is not recovery of the original circle.	Khớp: tâm của khung bao các đỉnh, bán kính bao mọi đỉnh. Đây không phải là khôi phục hình tròn gốc.
 Fit: minimum-area enclosing rectangle of the vertices in the chosen grid.	Khớp: hình chữ nhật bao có diện tích nhỏ nhất của các đỉnh trong lưới đã chọn.
 Fitting in progress. Cancel is also available in the status bar.	Đang khớp. Cũng có thể hủy trên thanh trạng thái.
@@ -2394,6 +2433,9 @@ Geoprocessing	Xử lý không gian
 Geoprocessing history.	Lịch sử xử lý không gian.
 Georeference	Nắn chỉnh địa lý
 Georeference PDF	Định vị địa lý PDF
+Georeference takes a raster layer: this one holds features	Nắn chỉnh địa lý cần một lớp raster: lớp này chứa các đối tượng
+Georeference {name}?	Nắn chỉnh địa lý {name}?
+Georeference…	Nắn chỉnh địa lý…
 Geostatistical Wizard	Trình hướng dẫn địa thống kê
 GeoTIFF	GeoTIFF
 Germany	Đức
@@ -2411,6 +2453,7 @@ Give each action of the assistant's a line of its own, instead of one line for t
 Give the catalogue's web address	Hãy nhập địa chỉ web của danh mục
 Give the file's web address	Hãy nhập địa chỉ web của tệp
 Give the formula a name	Đặt tên cho công thức
+Give the points in {crs}?	Nhập các điểm theo {crs}?
 Give the service's web address	Hãy nhập địa chỉ web của dịch vụ
 give the text's layer and row, or the lon and lat to place one	cho biết lớp và hàng của văn bản, hoặc kinh độ và vĩ độ để đặt một văn bản
 given up before it was read: it was cancelled, or its project was closed	bị bỏ trước khi được đọc: nó đã bị hủy, hoặc dự án của nó đã đóng
@@ -2463,6 +2506,7 @@ Grid {n}	Lưới {n}
 Ground	Mặt đất
 Ground\nTo Grid	Mặt đất\nsang lưới
 Ground heights	Độ cao mặt đất
+Ground metres ({system}, the UTM zone around the view)	Mét mặt đất ({system}, múi UTM quanh khung nhìn)
 Ground Search Radius	Bán kính tìm kiếm mặt đất
 Ground To Grid	Mặt đất sang lưới
 Group	Nhóm
@@ -2772,6 +2816,8 @@ Into the group just above it, as its last item	Vào nhóm ngay phía trên, làm
 Invalid Add Delimited Text picker request	Yêu cầu bộ chọn Thêm văn bản phân cách không hợp lệ
 invalid child id	id tiến trình con không hợp lệ
 Invalid DXF picker request	Yêu cầu bộ chọn DXF không hợp lệ
+Invalid geometry in {layer} in {map}.	Hình học không hợp lệ trong {layer} ở {map}.
+Invalid geometry in {layer}.	Hình học không hợp lệ trong {layer}.
 Invalid or reserved shortcut key.	Phím tắt không hợp lệ hoặc đã được dành riêng.
 Invalid selection outline · draw a smaller area	Đường viền chọn không hợp lệ · vẽ vùng nhỏ hơn
 Invalid selection outline · draw a smaller radius	Đường viền chọn không hợp lệ · vẽ bán kính nhỏ hơn
@@ -2784,6 +2830,7 @@ Invert color scheme	Đảo ngược bảng màu
 Invert the selection.	Đảo ngược vùng chọn.
 IS	IS
 IS NULL	IS NULL
+isn't at its row as checked: moved, deleted, or its id changed	không còn ở hàng như lúc kiểm tra: đã bị di chuyển, xóa, hoặc id đã thay đổi
 Israel	Israel
 It can't run in a script	Không thể chạy trong script
 it changed since it was installed: install it again from the Plugin Manager	nó đã thay đổi kể từ khi cài đặt: hãy cài đặt lại từ Trình quản lý plugin
@@ -2858,6 +2905,7 @@ keep current	giữ nguyên
 Keep Field Package Rows	Giữ các hàng của gói hiện trường
 Keep it from being moved, resized, deleted or edited by mistake	Ngăn nó bị di chuyển, đổi kích thước, xóa hoặc chỉnh sửa do nhầm lẫn
 Keep it on a place of a map frame's map: it follows the place when the map moves	Giữ nó tại một vị trí trên bản đồ của khung bản đồ: nó đi theo vị trí đó khi bản đồ di chuyển
+Keep Numbers	Giữ số
 Keep one value of each point's vector as its value field	Giữ một giá trị trong vectơ của mỗi điểm làm trường giá trị của nó
 Keep Result	Giữ kết quả
 Keep the data shown now. The layer stays marked; a newer change is reported again.	Giữ dữ liệu đang hiển thị. Lớp vẫn được đánh dấu; thay đổi mới hơn sẽ được báo lại.
@@ -2930,6 +2978,8 @@ Labels at	Nhãn tại
 Labels by Expression	Nhãn theo biểu thức
 Labels keep off this layer: weight	Nhãn tránh lớp này: trọng số
 Labels left out or put elsewhere for want of room are moved apart together, with those round them of classes that do the same, where that shows more of them; a line joins one moved far to its feature. It can be used with trying other places, stacking and callouts, but a label stacked or made smaller to fit stays where it is. Not for a label turned, curved or moved by hand, nor for a class that shows all labels or removes duplicates. Turning it off sets its settings back to the usual ones.	Các nhãn bị bỏ hoặc phải đặt chỗ khác vì thiếu chỗ được tách ra cùng nhau, cùng với các nhãn xung quanh thuộc những lớp nhãn cũng bật tùy chọn này, khi làm vậy hiển thị được nhiều nhãn hơn; nhãn bị dời xa có đường nối với đối tượng của nó. Có thể dùng cùng với thử vị trí khác, xếp dòng và đường dẫn nhãn, nhưng nhãn đã xếp dòng hoặc thu nhỏ cho vừa thì giữ nguyên chỗ. Không áp dụng cho nhãn được xoay, uốn cong hoặc di chuyển bằng tay, cũng không cho lớp nhãn hiện tất cả nhãn hoặc loại bỏ nhãn trùng. Khi tắt, các thiết lập của nó trở về mặc định.
+Labels were locked while these layers were still loading or couldn't be read ({count}): {layers}. Features that arrive later have no label; turn Lock off and on once they have loaded.	Nhãn đã bị khóa khi các lớp này vẫn đang tải hoặc không đọc được ({count}): {layers}. Các đối tượng đến sau sẽ không có nhãn; hãy tắt rồi bật lại Khóa khi chúng đã tải xong.
+Lag Size	Kích thước bước trễ
 Lagoon	Đầm phá
 Lambert Conformal Conic	Hình nón đồng góc Lambert
 Lambert Cylindrical Equal Area	Phép chiếu trụ đồng diện tích Lambert
@@ -3062,6 +3112,7 @@ Line alignment	Căn chỉnh đường
 Line color	Màu đường
 Line from	Vẽ đường nối từ
 Line layer	Lớp đường
+line layer	lớp đường
 Line Of Sight	Đường ngắm
 Line of sight between two points	Đường ngắm giữa hai điểm
 Line Of Sight From Here	Đường ngắm từ đây
@@ -3148,6 +3199,7 @@ Loads the layer's rows again as they are in the database now. Its edits that wer
 Loads the layer's rows again as they are in the file now. Its edits that weren't saved are dropped (Undo brings them back).	Tải lại các hàng của lớp như hiện có trong tệp. Các chỉnh sửa chưa lưu bị bỏ (Hoàn tác sẽ khôi phục chúng).
 Load…	Tải…
 Local	Cục bộ
+localStorage is unavailable	localStorage không khả dụng
 Locate	Định vị
 Locate GeoLibre Runner	Tìm trình chạy GeoLibre
 Locate the GeoLibre runner	Tìm trình chạy GeoLibre
@@ -3216,6 +3268,7 @@ Map	Bản đồ
 map	bản đồ
 Map\nFrame	Khung\nbản đồ
 Map (the current view)	Bản đồ (khung nhìn hiện tại)
+Map ({code})	Bản đồ ({code})
 map by date	bản đồ theo ngày
 Map centre	Tâm bản đồ
 map coordinates	tọa độ bản đồ
@@ -3240,6 +3293,7 @@ Map series page name	Tên trang chuỗi bản đồ
 Map style (JSON)	Kiểu bản đồ (JSON)
 Map Surrounds	Thành phần quanh bản đồ
 Map Thumbnail	Ảnh thu nhỏ bản đồ
+Map tile layers added from here (WMS, WMTS, OGC API map tiles, map services) are drawn only inside this polygon layer's shapes. Other layers (features, coverages, styles, vector tiles) can't be masked: they are refused while a mask is chosen.	Các lớp ô bản đồ thêm từ đây (WMS, WMTS, ô bản đồ OGC API, dịch vụ bản đồ) chỉ được vẽ bên trong các hình của lớp vùng này. Các lớp khác (đối tượng, coverage, kiểu, ô vector) không thể dùng mặt nạ: chúng bị từ chối khi đang chọn mặt nạ.
 Map Tiles	Ô bản đồ
 Map tiles of the whole world	Ô bản đồ của toàn thế giới
 Map Tool: {tool}	Công cụ bản đồ: {tool}
@@ -3396,6 +3450,7 @@ More	Thêm nữa
 More basemaps:	Thêm bản đồ nền:
 More Quick Access commands	Thêm lệnh truy cập nhanh
 More room between the middle and the ring, or between a grid's places.	Thêm khoảng cách giữa tâm và vòng, hoặc giữa các vị trí của lưới.
+More than one layer is named {name}: rename one first	Có nhiều hơn một lớp tên {name}: hãy đổi tên một lớp trước
 More than one saved connection could read these buckets. Choose the one that reads each; the project's sources that read it stay closed until you do.	Có nhiều kết nối đã lưu có thể đọc các bucket này. Hãy chọn kết nối đọc từng bucket; các nguồn của dự án đọc bucket đó sẽ đóng cho đến khi bạn chọn.
 more than {bound}	lớn hơn {bound}
 more than {n}	hơn {n}
@@ -3491,7 +3546,10 @@ Neatline	Đường viền khung
 Needed to make a token from a password	Cần để tạo token từ mật khẩu
 Needs a Web Mercator map and a view of at least {side} m inside the world; not for a block cut to polygons	Cần bản đồ Web Mercator và khung nhìn rộng ít nhất {side} m mỗi chiều nằm trong phạm vi thế giới; không dùng cho khối cắt theo vùng
 Needs Attention	Cần chú ý
+Needs attention	Cần chú ý
 Needs attention ({count})	Cần chú ý ({count})
+Needs Attention Features	Đối tượng cần chú ý
+Needs rechecking	Cần kiểm tra lại
 Needs RustGIS {min}	Cần RustGIS {min}
 Needs three or more bands.	Cần ba kênh trở lên.
 Needs two or more numeric fields.	Cần hai trường số trở lên.
@@ -3557,6 +3615,7 @@ Next Extent	Phạm vi tiếp theo
 Next match (Enter)	Kết quả khớp tiếp theo (Enter)
 Next month	Tháng sau
 Next Page	Trang sau
+Next page	Trang tiếp
 NLDI result cleared.	Đã xóa kết quả NLDI.
 NLDI returned no plottable navigation source.	NLDI không trả về nguồn điều hướng nào có thể vẽ.
 No	Không
@@ -3669,6 +3728,7 @@ no spectral layer	không có lớp phổ
 No standalone tables	Không có bảng độc lập
 no step took {ms} or more	không bước nào mất {ms} trở lên
 No styles yet	Chưa có kiểu nào
+no such layer	không có lớp như vậy
 no such table	không có bảng như vậy
 No such tile layer	Không có lớp ô bản đồ như vậy
 no surfaces to test	không có bề mặt giao diện nào để kiểm thử
@@ -3731,6 +3791,7 @@ not an anchor	không phải điểm neo
 Not applied yet.	Chưa được áp dụng.
 Not available for {platform}	Không có cho {platform}
 Not bound	Chưa liên kết
+not compared since the edit	chưa so sánh kể từ lần chỉnh sửa
 Not drawn: {why}	Không được vẽ: {why}
 Not filled outside on the globe: the flat map fills outside them	Không tô bên ngoài trên quả địa cầu: bản đồ phẳng thì có tô
 Not filled outside while features are styled one by one (by expression, by field or proportional) or extruded	Không tô bên ngoài khi đối tượng được định kiểu riêng từng cái (theo biểu thức, theo trường hoặc theo tỷ lệ) hoặc được đùn khối
@@ -3795,6 +3856,7 @@ Nugget	Hiệu ứng nugget
 NULL	NULL
 Nulls	Giá trị rỗng
 number	số
+Number of Lags	Số bước trễ
 number out of range	số nằm ngoài phạm vi
 Number them	Đánh số chúng
 Observations (observer, date, species, count)	Quan sát (người quan sát, ngày, loài, số lượng)
@@ -3886,6 +3948,7 @@ Open a RustGIS or Jupyter notebook.	Mở sổ tay RustGIS hoặc Jupyter.
 open a standalone table first	hãy mở một bảng độc lập trước
 Open an attribute table first.	Hãy mở một bảng thuộc tính trước.
 Open an offline area to edit.	Mở một khu vực ngoại tuyến để chỉnh sửa.
+Open as a scan (a picture with no coordinates)	Mở dưới dạng bản quét (ảnh không có tọa độ)
 Open Attribute Table	Mở bảng thuộc tính
 Open browser again	Mở lại trình duyệt
 Open Custom Template	Mở mẫu tùy chỉnh
@@ -3974,11 +4037,13 @@ Original image pixels	Điểm ảnh gốc
 Origins	Điểm xuất phát
 Ortho Mapping	Lập bản đồ trực giao
 Other	Khác
+Other ({code})	Khác ({code})
 Other areas	Các khu vực khác
 Other bar	Cột "Khác"
 Other changes or history moves interrupted this reply.	Các thay đổi khác hoặc thao tác di chuyển lịch sử đã làm gián đoạn câu trả lời này.
 Other class…	Lớp phân loại khác…
 Other Data	Dữ liệu khác
+Other EPSG…	EPSG khác…
 Out Beyond	Khi thu nhỏ hơn
 Out of its group, just below that group	Ra khỏi nhóm của nó, ngay dưới nhóm đó
 out of memory	hết bộ nhớ
@@ -4064,6 +4129,7 @@ Paper color	Màu giấy
 Parallel	Song song
 Parameter name	Tên tham số
 parameters are an object	tham số là một đối tượng
+Parcels	Thửa đất
 Parent folder	Thư mục cha
 Parks	Công viên
 parks, bike lanes, flood zones…	công viên, làn xe đạp, vùng ngập lụt…
@@ -4195,9 +4261,12 @@ point layer	lớp điểm
 Point Scale	Tỷ lệ điểm
 point scale	tỷ lệ điểm
 Point the selected layer at its file after the file moved or was renamed.	Trỏ lớp đã chọn tới tệp của nó sau khi tệp được chuyển hoặc đổi tên.
+Point {n} has no place in {crs}, so nothing was converted	Điểm {n} không có vị trí trong {crs}, nên không có gì được chuyển đổi
 Point {n}: {field} isn't a number	Điểm {n}: {field} không phải là số
+Point {n}: {field} isn't a number, so nothing was converted	Điểm {n}: {field} không phải là số, nên không có gì được chuyển đổi
 Points	Điểm
 Points Along Lines	Điểm dọc theo đường
+Points CRS	Hệ tọa độ của điểm
 Points each	Số điểm mỗi đối tượng
 points each	điểm mỗi vùng
 Points of 1/96 inch, 3/4 of a text point	Điểm bằng 1/96 inch, 3/4 của một điểm văn bản
@@ -4248,6 +4317,7 @@ Presentation	Bản trình bày
 Presentation File	Tệp bản trình bày
 Presentation Pane	Ngăn bản trình bày
 Preserve Attributes	Giữ thuộc tính
+Preserve Topology	Giữ topo
 Preset	Thiết lập sẵn
 Preset name	Tên thiết lập sẵn
 Press a key combination to assign it. Escape cancels.	Nhấn một tổ hợp phím để gán. Escape để hủy.
@@ -4264,6 +4334,7 @@ Previous Extent	Phạm vi trước
 Previous match (Shift+Enter)	Kết quả khớp trước (Shift+Enter)
 Previous month	Tháng trước
 Previous Page	Trang trước
+Previous page	Trang trước
 Primary\nSymbology	Ký hiệu\nchính
 Primary symbology	Ký hiệu chính
 Print	In
@@ -4393,6 +4464,7 @@ Read about a tool	Đã đọc về một công cụ
 Read and write files on this computer	Đọc và ghi tệp trên máy tính này
 Read Connection File	Đọc tệp kết nối
 Read error	Lỗi đọc
+Read every page (up to the limit)	Đọc mọi trang (đến giới hạn)
 Read failed	Đọc thất bại
 Read features	Đã đọc đối tượng
 Read features of {layer}	Đã đọc đối tượng của {layer}
@@ -4573,6 +4645,7 @@ Repair\nSource	Sửa\nnguồn
 Repair Data Source	Sửa nguồn dữ liệu
 Repair Data Source…	Sửa nguồn dữ liệu…
 Repair Geometry	Sửa hình học
+Repair Geometry…	Sửa hình học…
 Repair Tile Archive	Sửa kho ô bản đồ
 Repaired {name}	Đã sửa {name}
 Repeat	Lặp lại
@@ -4608,6 +4681,7 @@ Resampling Type	Kiểu lấy mẫu lại
 Resampling: {how}	Lấy mẫu lại: {how}
 Reset	Đặt lại
 Reset All	Đặt lại tất cả
+Reset All replaced shortcut changes saved by another copy of RustGIS.	Đặt lại tất cả đã thay thế các thay đổi phím tắt do một bản RustGIS khác lưu.
 Reset brightness, contrast and gamma.	Đặt lại độ sáng, độ tương phản và gamma.
 Reset Default	Đặt lại mặc định
 Reset Effects	Đặt lại hiệu ứng
@@ -4621,6 +4695,7 @@ Reset {key}	Đặt lại {key}
 Reshape	Định hình lại
 Residual	Phần dư
 Residual in the file's pixels	Phần dư tính bằng điểm ảnh của tệp
+Residuals in map units are in {crs}	Phần dư theo đơn vị bản đồ tính trong {crs}
 Resolution	Độ phân giải
 Resolved ({count})	Đã giải quyết ({count})
 Response	Phản hồi
@@ -4707,6 +4782,7 @@ Run Tool	Chạy công cụ
 Run {name}	Chạy {name}
 Running the query for the map…	Đang chạy truy vấn cho bản đồ…
 Running {command}…	Đang chạy {command}…
+Running {tool} for {command}…	Đang chạy {tool} cho {command}…
 Running…	Đang chạy…
 Runs with this provider no longer pause by their steps. The settings turn it back on.	Các lượt chạy với nhà cung cấp này không còn tạm dừng theo số bước. Có thể bật lại trong cài đặt.
 Runs {agent} on this computer. Its own sign-in, limits and costs apply. Its shell, files and web access follow its permissions.	Chạy {agent} trên máy tính này. Đăng nhập, giới hạn và chi phí riêng của nó được áp dụng. Quyền truy cập shell, tệp và web của nó tuân theo quyền hạn của nó.
@@ -4815,6 +4891,7 @@ Save Project As	Lưu dự án thành
 Save Project As…	Lưu dự án thành…
 Save Project Template	Lưu mẫu dự án
 Save Relief Preset	Lưu thiết lập sẵn địa hình
+Save Session As Script	Lưu phiên dưới dạng script
 Save Style Items	Lưu mục kiểu
 Save Task Item	Lưu mục nhiệm vụ
 Save the active map (with its data) as a map file.	Lưu bản đồ đang hoạt động (cùng dữ liệu) thành tệp bản đồ.
@@ -4839,6 +4916,7 @@ Save the project's setup, without its features, as a template.	Lưu thiết lậ
 Save the project's styles to a style file.	Lưu các kiểu của dự án vào tệp kiểu.
 Save the raster as a GeoTIFF.	Lưu raster dưới dạng GeoTIFF.
 Save the selected layer with its symbology as a layer file.	Lưu lớp được chọn cùng ký hiệu thành tệp lớp.
+Save this layer's look as a QGIS layer style file (.qml)	Lưu giao diện của lớp này thành tệp kiểu lớp QGIS (.qml)
 Save to GeoPackage	Lưu vào GeoPackage
 Save to GeoPackage…	Lưu vào GeoPackage…
 Save to PostGIS	Lưu vào PostGIS
@@ -4870,7 +4948,9 @@ Saved relief presets left out: {count} (not usable by this version, a second nam
 Saved S3 keys are unavailable. Enter the keys for this session.	Khóa S3 đã lưu không khả dụng. Hãy nhập khóa cho phiên này.
 Saved S3 keys could not be forgotten. The connection was not changed.	Không thể quên khóa S3 đã lưu. Kết nối không bị thay đổi.
 Saved S3 keys could not be used. Enter the keys again.	Không thể dùng khóa S3 đã lưu. Hãy nhập lại khóa.
+Saved shortcuts are from a newer RustGIS and cannot be replaced by this version. Changes apply only to this session.	Các phím tắt đã lưu đến từ một phiên bản RustGIS mới hơn và phiên bản này không thể thay thế chúng. Thay đổi chỉ áp dụng cho phiên này.
 Saved shortcuts are unreadable or exceed the limit. Changes apply only to this session; Reset All replaces the saved shortcuts.	Không đọc được các phím tắt đã lưu hoặc chúng vượt quá giới hạn. Thay đổi chỉ áp dụng cho phiên này; Đặt lại tất cả sẽ thay thế các phím tắt đã lưu.
+Saved shortcuts are unreadable or from a newer RustGIS. Changes apply only to this session; Reset All replaces the saved shortcuts.	Không đọc được các phím tắt đã lưu hoặc chúng đến từ một phiên bản RustGIS mới hơn. Thay đổi chỉ áp dụng cho phiên này; Đặt lại tất cả sẽ thay thế các phím tắt đã lưu.
 Saved symbology: apply it to the selected layer, or save the layer's.	Ký hiệu đã lưu: áp dụng cho lớp được chọn, hoặc lưu ký hiệu của lớp.
 Saved View	Khung nhìn đã lưu
 Saved {name}	Đã lưu {name}
@@ -5011,6 +5091,8 @@ Select exactly one annotation to change its class.	Hãy chọn đúng một chú
 Select features by their spatial relationship.	Chọn đối tượng theo quan hệ không gian.
 Select features that intersect another layer.	Chọn đối tượng giao với lớp khác.
 Select features with a SQL expression.	Chọn đối tượng bằng biểu thức SQL.
+Select flagged	Chọn mục bị đánh dấu
+Select Flagged Features	Chọn đối tượng bị đánh dấu
 Select for download	Chọn để tải xuống
 Select Layer	Chọn lớp
 Select layer	Chọn lớp
@@ -5036,6 +5118,7 @@ Selectable on the map: the Select tool picks its features	Có thể chọn trên
 Selected	Đã chọn
 Selected class: {value}	Lớp phân loại đã chọn: {value}
 Selected features	Đối tượng được chọn
+Selected Features Only	Chỉ đối tượng được chọn
 Selected Features: {n}	Đối tượng được chọn: {n}
 Selected in Layers	Được chọn trong Lớp
 Selected only	Chỉ mục đã chọn
@@ -5097,7 +5180,9 @@ Set the pixels inside a polygon	Đặt các điểm ảnh bên trong một vùng
 Set the pixels inside a polygon.	Đặt các điểm ảnh bên trong một vùng.
 Set Up the Assistant	Thiết lập Trợ lý
 Settings	Thiết lập
+Settings are busy in another window; try importing again.	Thiết lập đang bận ở cửa sổ khác; hãy thử nhập lại.
 Settings are busy. The whole-read memory cap changed for this run. RustGIS will retry saving it.	Thiết lập đang bận. Giới hạn bộ nhớ đọc toàn bộ đã thay đổi cho lần chạy này. RustGIS sẽ thử lưu lại.
+Settings could not be saved in browser storage ({detail}). Changes apply only to this session.	Không thể lưu thiết lập vào bộ nhớ trình duyệt ({detail}). Thay đổi chỉ áp dụng cho phiên này.
 Settings › Customize	Thiết lập › Tùy chỉnh
 Settings › Customize › Keyboard Shortcuts	Thiết lập › Tùy chỉnh › Phím tắt
 Settings › Datum Grids	Thiết lập › Lưới datum
@@ -5142,6 +5227,7 @@ sharp right	rẽ gắt sang phải
 Sharp Tiles on HiDPI Displays	Ô bản đồ sắc nét trên màn hình HiDPI
 Shells	Vỏ
 Shift and scale only	Chỉ dịch chuyển và co giãn
+Shift and scale only takes degrees: choose another transformation to give the points in a projected system	Chỉ dịch chuyển và co giãn chỉ nhận độ: hãy chọn phép biến đổi khác để nhập các điểm theo hệ phép chiếu
 Shift+	Shift+
 Shift+drag	Shift+kéo
 Shift+Enter starts a new line.	Shift+Enter để xuống dòng.
@@ -5169,6 +5255,7 @@ Show each line that doesn't fit one row as its beginning and …, except the one
 Show every field again in the layer's order	Hiện lại mọi trường theo thứ tự của lớp
 Show every field listed	Hiện mọi trường được liệt kê
 Show every step	Hiện mọi bước
+Show features ({count})	Hiện đối tượng ({count})
 Show grid	Hiện lưới
 Show Group	Hiện nhóm
 Show how to connect	Xem cách kết nối
@@ -5263,10 +5350,12 @@ Sign In to ArcGIS	Đăng nhập ArcGIS
 Sign in to ArcGIS	Đăng nhập ArcGIS
 Sign in to choose a model.	Đăng nhập để chọn mô hình.
 Sign In to Copernicus Data Space	Đăng nhập Copernicus Data Space
+Sign In to Earth Engine	Đăng nhập Earth Engine
 Sign in with your ChatGPT account.	Hãy đăng nhập bằng tài khoản ChatGPT của bạn.
 Sign out	Đăng xuất
 Sign Out of ArcGIS	Đăng xuất khỏi ArcGIS
 Sign Out of Copernicus Data Space	Đăng xuất khỏi Copernicus Data Space
+Sign Out of Earth Engine	Đăng xuất khỏi Earth Engine
 Sign-in	Đăng nhập
 Sign-in cancelled.	Đã hủy đăng nhập.
 Sign-in timed out. Start again and allow the browser to reach this computer's loopback address.	Đã hết thời gian đăng nhập. Hãy bắt đầu lại và cho phép trình duyệt truy cập địa chỉ loopback của máy tính này.
@@ -5515,7 +5604,7 @@ Street Trees	Cây đường phố
 street, city, country	đường, thành phố, quốc gia
 Stretch	Kéo giãn
 Stretch\nType	Kiểu\nkéo giãn
-Stretch it over the map view, or give control points: the column and row in the raster, and the longitude and latitude (WGS 84, whatever the map uses) where it belongs.	Kéo giãn nó trên khung nhìn bản đồ, hoặc nhập các điểm khống chế: cột và hàng trong raster, cùng kinh độ và vĩ độ của vị trí tương ứng (WGS 84, bất kể bản đồ dùng hệ nào).
+Stretch it over the map view, or give control points: the column and row in the raster, and the coordinates where it belongs, in the system chosen below (the map's own, or WGS 84 longitude and latitude).	Kéo giãn nó trên khung nhìn bản đồ, hoặc nhập các điểm khống chế: cột và hàng trong raster, cùng tọa độ của vị trí tương ứng, theo hệ được chọn bên dưới (hệ của bản đồ, hoặc kinh độ và vĩ độ WGS 84).
 Stretch the heights, or cut the relief into a block diagram with walls.	Phóng đại độ cao, hoặc cắt địa hình thành sơ đồ khối có tường bao.
 Stretch Type	Kiểu kéo giãn
 Stretch type	Kiểu kéo giãn
@@ -5648,6 +5737,7 @@ That approval was no longer waiting, so nothing was run or declined.	Yêu cầu 
 That connection would create a loop.	Kết nối đó sẽ tạo thành một vòng lặp.
 That model is unavailable now.	Mô hình đó hiện không khả dụng.
 That name is a built-in index's	Tên đó thuộc về một chỉ số có sẵn
+That place can't be given in {crs}: click another	Vị trí đó không thể biểu diễn theo {crs}: hãy nhấp vào chỗ khác
 That saved formula has changed since it was listed, so it is kept	Công thức đã lưu đó đã thay đổi kể từ khi được liệt kê, nên được giữ lại
 The 1 selected row	1 hàng đã chọn
 the 100 km square letters aren't used in this zone	các chữ cái ô vuông 100 km không được dùng trong múi này
@@ -5740,6 +5830,7 @@ The connection test's token file path isn't valid text	Đường dẫn tệp tok
 The connection's address has no http:// or https:// origin a login can go to.	Địa chỉ của kết nối không có gốc (origin) http:// hoặc https:// nào để gửi thông tin đăng nhập tới.
 The constant base: used where no field is chosen, or the field holds no number.	Đáy hằng số: dùng khi không chọn trường, hoặc trường không chứa số.
 The construction grid changed. Preview the conversion again.	Lưới dựng hình đã thay đổi. Hãy xem trước chuyển đổi lại.
+The control points in the table belong to another layer and will be lost.	Các điểm khống chế trong bảng thuộc về một lớp khác và sẽ bị mất.
 The coordinate format must be map, layer, decimal, dms, utm or mgrs	Định dạng tọa độ phải là map, layer, decimal, dms, utm hoặc mgrs
 The coordinates typed were out of order and can't be converted: they start again on the view.	Các tọa độ đã nhập sai thứ tự và không thể chuyển đổi: chúng bắt đầu lại từ khung nhìn.
 The Copernicus Data Space Ecosystem publishes the Copernicus Land Monitoring Service's global products (NDVI, LAI, Burnt Area, Water Bodies, Land Cover…) and the Sentinel-1 and Sentinel-2 mosaics as COGs. Its STAC catalog is open, but reading its files needs a sign-in with a free account.	Copernicus Data Space Ecosystem xuất bản các sản phẩm toàn cầu của Dịch vụ Giám sát Đất đai Copernicus (NDVI, LAI, Diện tích cháy, Mặt nước, Lớp phủ đất…) và các ảnh khảm Sentinel-1 và Sentinel-2 dưới dạng COG. Danh mục STAC của nó là mở, nhưng đọc các tệp cần đăng nhập bằng tài khoản miễn phí.
@@ -5769,6 +5860,8 @@ the document is more than {n} MB once laid out	tài liệu lớn hơn {n} MB khi
 the document is nested too deeply to read ({e})	tài liệu lồng nhau quá sâu để đọc ({e})
 The document-copy owner is invalid.	Chủ sở hữu bản sao tài liệu không hợp lệ.
 The document-copy owner was already initialized.	Chủ sở hữu bản sao tài liệu đã được khởi tạo.
+The download did not save a mosaic list, so the mosaic was not added.	Bản tải xuống không lưu danh sách khảm, nên ảnh khảm không được thêm.
+The downloaded files and mosaic list {path} were saved, but the mosaic was not added. To add it, run this in the Script pane: {line}	Các tệp đã tải xuống và danh sách khảm {path} đã được lưu, nhưng ảnh khảm chưa được thêm. Để thêm, hãy chạy dòng này trong khung Script: {line}
 The downloaded translations name none of these tools: they may be for another GeoLibre version.	Bản dịch đã tải không gọi tên công cụ nào trong số này: có thể chúng dành cho phiên bản GeoLibre khác.
 the DXF being imported	tệp DXF đang được nhập
 the Earthdata Login token	token Earthdata Login
@@ -5855,6 +5948,7 @@ The layer or map changed, so the image point was dropped; pick it again	Lớp ho
 the layer or tile layer	lớp hoặc lớp ô bản đồ
 The layer picked is no longer in the map: pick the map extent again.	Lớp đã chọn không còn trong bản đồ: hãy chọn lại phạm vi bản đồ.
 The layer shows the step the time slider is at, and turns the slider on over the variable's dates.	Lớp hiển thị bước mà thanh trượt thời gian đang ở, và bật thanh trượt trên các ngày của biến.
+The layer these control points belong to is no longer in the map	Lớp chứa các điểm khống chế này không còn trong bản đồ
 The layer's file couldn't be read: {error}	Không thể đọc tệp của lớp: {error}
 The layer's fills	Phần tô của lớp
 The layer's pixels aren't read yet	Các điểm ảnh của lớp chưa được đọc
@@ -5913,6 +6007,8 @@ The model is ready to run.	Mô hình đã sẵn sàng để chạy.
 The model sent an empty reply; ask again, or try another model.	Mô hình gửi về một câu trả lời trống; hãy hỏi lại hoặc thử mô hình khác.
 The model's name	Tên của mô hình
 the model's name	tên của mô hình
+The mosaic from {path} will be added when the map {map} is active again.	Ảnh khảm từ {path} sẽ được thêm khi bản đồ {map} hoạt động trở lại.
+The mosaic was not added because its list {path} was changed or removed after its download.	Ảnh khảm chưa được thêm vì danh sách {path} của nó đã bị thay đổi hoặc gỡ bỏ sau khi tải xuống.
 The most cloud cover is a number from 0 to 100	Độ che phủ mây tối đa là một số từ 0 đến 100
 The most lines a crowded name may be broken into, at its spaces. 1: none is broken.	Số dòng tối đa mà một tên bị chen chỗ có thể được ngắt thành, tại các khoảng trắng. 1: không ngắt tên nào.
 The most threads a tool, a raster read or a map drawing uses: fewer keep cores free for other work.	Số luồng nhiều nhất mà một công cụ, một lần đọc raster hoặc một lần vẽ bản đồ sử dụng: ít hơn sẽ để lại nhân CPU cho công việc khác.
@@ -5957,6 +6053,8 @@ The plugin {id} wasn't loaded. Open Plugins › Plugin Manager to see it.	Plugin
 The plugins installed in this browser can't be read, so this change isn't remembered: fix or remove "plugins_web" in the browser's saved preferences.	Không thể đọc các plugin đã cài trong trình duyệt này, nên thay đổi này không được ghi nhớ: hãy sửa hoặc xóa "plugins_web" trong tùy chọn đã lưu của trình duyệt.
 The plugins installed in this browser couldn't be read (they aren't a JSON list): none is loaded, and plugins installed or removed now aren't remembered.	Không thể đọc các plugin đã cài trong trình duyệt này (chúng không phải danh sách JSON): không plugin nào được tải, và plugin cài hoặc gỡ bây giờ sẽ không được ghi nhớ.
 The point scale changed for this run. The saved value is kept because this version can't read it.	Tỷ lệ điểm đã thay đổi cho lần chạy này. Giá trị đã lưu được giữ vì phiên bản này không đọc được.
+The points are in {crs}, which a map of another body doesn't have	Các điểm đang theo {crs}, hệ mà bản đồ của thiên thể khác không có
+The points in the table are in {crs}. Convert them to the new system, or keep their numbers and only change the system they are read in.	Các điểm trong bảng đang theo {crs}. Hãy chuyển đổi chúng sang hệ mới, hoặc giữ nguyên các số và chỉ đổi hệ dùng để đọc chúng.
 The polygon layer doesn't draw at this scale. Zoom in or out until it draws, then draw.	Lớp vùng không được vẽ ở tỷ lệ này. Hãy phóng to hoặc thu nhỏ đến khi nó được vẽ, rồi vẽ.
 the portal	cổng thông tin
 The portal's OAuth app	Ứng dụng OAuth của cổng
@@ -6292,6 +6390,7 @@ This map's thumbnail, from the view.	Ảnh thu nhỏ của bản đồ này, t�
 This platform does not report the system theme	Nền tảng này không báo chủ đề hệ thống
 This plugin can:	Plugin này có thể:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	Plugin này chạy như một chương trình trên máy tính của bạn, bên ngoài hộp cát của RustGIS. Nó có thể làm mọi việc bạn làm được: đọc và thay đổi tệp của bạn, dùng mạng và chạy các chương trình khác. Chỉ cài đặt nếu bạn tin tưởng tác giả của nó.
+This point is outside the coordinate range Center Map Here and Zoom In Here reach	Điểm này nằm ngoài phạm vi tọa độ mà Đặt tâm bản đồ tại đây và Phóng to tại đây có thể tới
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	Vùng này được bắt đầu trong Chỉnh sửa. Để áp dụng lớp phân loại đang dùng, hãy chọn Gán cho chú thích đã chọn.
 This project	Dự án này
 This project uses a connection for {origin} that is not saved on this computer.	Dự án này dùng một kết nối cho {origin} chưa được lưu trên máy tính này.
@@ -6307,6 +6406,7 @@ This row isn't selected.	Hàng này chưa được chọn.
 This run has no tool form to open	Lần chạy này không có biểu mẫu công cụ để mở
 This S3 connection choice is no longer available.	Lựa chọn kết nối S3 này không còn khả dụng.
 This service layer isn't recorded: its tile discovery crossed origins, and a task could use a different login.	Lớp dịch vụ này không được ghi lại: việc dò tìm ô bản đồ của nó đã vượt nguồn gốc, và một tác vụ có thể dùng thông tin đăng nhập khác.
+This shortcut file needs a newer RustGIS ({caps}).	Tệp phím tắt này cần phiên bản RustGIS mới hơn ({caps}).
 This step	Bước này
 This step names no tool to show.	Bước này không nêu công cụ nào để chỉ ra.
 This value cannot be shown as a list. Edit its JSON below.	Không thể hiển thị giá trị này dưới dạng danh sách. Hãy sửa JSON của nó bên dưới.
@@ -6754,6 +6854,7 @@ Website	Trang web
 Weekly usage	Mức sử dụng hằng tuần
 Weight	Trọng số
 Weight Statistics	Thống kê có trọng số
+Weight: {field}	Trọng số: {field}
 Weights	Trọng số
 Welcome to RustGIS	Chào mừng đến với RustGIS
 West	Tây
@@ -6761,6 +6862,7 @@ West must be less than East, and South less than North.	Tây phải nhỏ hơn �
 West {west}, South {south}, East {east}, North {north}	Tây {west}, Nam {south}, Đông {east}, Bắc {north}
 West {west}, South {south}, East {east}, North {north} ({crs})	Tây {west}, Nam {south}, Đông {east}, Bắc {north} ({crs})
 WFS	WFS
+WGS 84 ({code})	WGS 84 ({code})
 WGS 84 / Globe	WGS 84 / Quả địa cầu
 WGS 84 / Web Mercator	WGS 84 / Web Mercator
 What each slice or bar says beside it: its value, its share in percent, or both	Nội dung hiển thị cạnh mỗi lát hoặc cột: giá trị, tỷ lệ phần trăm, hoặc cả hai
@@ -6815,6 +6917,7 @@ Which 5 countries have the largest GDP?	5 quốc gia nào có GDP lớn nhất?
 While drawing, click two points on a feature's edge to follow the edge between them	Khi vẽ, nhấp hai điểm trên cạnh của một đối tượng để đi theo cạnh giữa chúng
 While drawing, click two points on a feature's edge to follow the edge between them.	Khi vẽ, nhấp hai điểm trên cạnh của một đối tượng để đi theo cạnh giữa chúng.
 While it has none, take it from the first layer added	Khi chưa có, lấy từ lớp đầu tiên được thêm
+While Lock is on, a flat Web Mercator map draws no labels from these tile layers ({count}): {layers}. Turn Lock off to see them again, and Pause too if it is on.	Khi Khóa đang bật, bản đồ Web Mercator phẳng không vẽ nhãn từ các lớp ô bản đồ này ({count}): {layers}. Hãy tắt Khóa để thấy lại chúng, và tắt cả Tạm dừng nếu nó đang bật.
 While typing, shortcuts without Ctrl/⌘ are paused. First-person navigation keeps Escape, Home and Delete.	Khi đang gõ, các phím tắt không có Ctrl/⌘ tạm dừng. Điều hướng góc nhìn thứ nhất giữ Escape, Home và Delete.
 White	Trắng
 White behind dark text, dark behind light.	Trắng phía sau chữ tối, tối phía sau chữ sáng.
@@ -6903,6 +7006,7 @@ Writes the contour lines of a raster band, contour polygons (the bands between t
 Writes the features with invalid geometry, such as self-intersecting or unclosed rings, holes outside their shell or overlapping parts, and says what is wrong with each.	Ghi các đối tượng có hình học không hợp lệ, như vòng tự giao cắt hoặc không khép kín, lỗ nằm ngoài vỏ hoặc phần chồng lấn, và cho biết lỗi của từng đối tượng.
 Writes the texture of an elevation model (Leland Brown's texture shading, a fractional Laplacian): ridges light and valleys dark at every scale, with no light direction, stretched to 0–1.	Ghi kết cấu của mô hình độ cao (texture shading của Leland Brown, toán tử Laplace phân thứ): sống núi sáng và thung lũng tối ở mọi tỷ lệ, không có hướng chiếu sáng, giãn về 0–1.
 Writing its reply…	Đang viết câu trả lời…
+X	X
 X (mm)	X (mm)
 X / Longitude	X / Kinh độ
 X column	Cột X
@@ -6913,6 +7017,7 @@ X-API-Key	X-API-Key
 XY Table To Point	Bảng XY thành điểm
 XY Table To Point…	Bảng XY thành điểm…
 XYZ tiles	Ô XYZ
+Y	Y
 Y (mm)	Y (mm)
 Y / Latitude	Y / Vĩ độ
 Y column	Cột Y
@@ -6967,9 +7072,11 @@ Zoom out	Thu nhỏ
 Zoom out from the centre of the map.	Thu nhỏ từ tâm bản đồ.
 Zoom range	Phạm vi thu phóng
 Zoom To	Thu phóng tới
+Zoom to	Thu phóng tới
 Zoom To\nLayer	Thu phóng\ntới lớp
 Zoom to a box (Explore)	Thu phóng tới hộp (Khám phá)
 Zoom To Extent	Thu phóng tới phạm vi
+Zoom To Flagged Feature	Thu phóng tới đối tượng bị đánh dấu
 Zoom To Layer	Thu phóng tới lớp
 Zoom To Layers	Thu phóng tới các lớp
 Zoom To Map View	Thu phóng tới khung nhìn bản đồ
@@ -7013,6 +7120,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {count} directory entry error(s)	{count} lỗi mục thư mục
 {count} entries	{count} mục
 {count} failed	{count} thất bại
+{count} features have invalid geometry.	{count} đối tượng có hình học không hợp lệ.
 {count} folder(s) reached the scan limit	{count} thư mục đã đạt giới hạn quét
 {count} more: type part of a name	còn {count} nữa: hãy nhập một phần của tên
 {count} need attention	{count} mục cần chú ý
@@ -7022,6 +7130,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {count} sets of unsaved changes need a newer version of RustGIS.	{count} bộ thay đổi chưa lưu cần phiên bản RustGIS mới hơn.
 {count} systems	{count} hệ thống
 {count} unreadable folder(s)	{count} thư mục không đọc được
+{crs} can't be used to convert the points, so nothing was converted	Không thể dùng {crs} để chuyển đổi các điểm, nên không có gì được chuyển đổi
 {c}° (in degrees only)	{c}° (chỉ khi tính bằng độ)
 {date}: {n} features	{date}: {n} đối tượng
 {distance} ft	{distance} ft
@@ -7060,6 +7169,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {layers}: at least {count} of the selected features have a place that can't be given in longitude/latitude, so their vertices can't be edited there	{layers}: ít nhất {count} đối tượng được chọn có vị trí không thể biểu diễn bằng kinh độ/vĩ độ, nên không thể sửa đỉnh của chúng ở đó
 {layers}: {count} of the selected features have a place that can't be given in longitude/latitude, so their vertices can't be edited there	{layers}: {count} đối tượng được chọn có vị trí không thể biểu diễn bằng kinh độ/vĩ độ, nên không thể sửa đỉnh của chúng ở đó
 {layer} (first rows only)	{layer} (chỉ các hàng đầu)
+{layer} changed after the check. Run Check Geometry again to update this.	{layer} đã thay đổi sau lần kiểm tra. Hãy chạy lại Kiểm tra hình học để cập nhật.
 {layer} has no fields to chart	{layer} không có trường nào để vẽ biểu đồ
 {layer} is in step with {file}	{layer} đang khớp với {file}
 {layer} was edited since it was read from {file}	{layer} đã được chỉnh sửa kể từ khi được đọc từ {file}
@@ -7080,6 +7190,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {name} (download)	{name} (tải xuống)
 {name} (downloading…)	{name} (đang tải xuống…)
 {name} (not in the layer)	{name} (không có trong lớp)
+{name} (not in the map)	{name} (không có trong bản đồ)
 {name} (not installed)	{name} (chưa cài đặt)
 {name} (numbered: a layout has that name)	{name} (thêm số: đã có bố cục mang tên này)
 {name} (panel)	{name} (bảng bên)
@@ -7115,6 +7226,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {name}: not in it: {said}	{name}: không có trong đó: {said}
 {name}: the download doesn't match the registry; it wasn't installed.	{name}: bản tải xuống không khớp với kho plugin; chưa được cài đặt.
 {name}: the download is a different plugin; it wasn't installed.	{name}: bản tải xuống là một plugin khác; chưa được cài đặt.
+{name}: the map in view changed while its tileset was read, so it wasn't added with that map's mask	{name}: bản đồ đang xem đã thay đổi trong khi đọc bộ ô bản đồ của nó, nên nó không được thêm cùng mặt nạ của bản đồ đó
 {newer} sets of unsaved changes need a newer version of RustGIS. One set of unsaved changes is damaged.	{newer} bộ thay đổi chưa lưu cần phiên bản RustGIS mới hơn. Một bộ thay đổi chưa lưu bị hỏng.
 {newer} sets of unsaved changes need a newer version of RustGIS. {damaged} sets of unsaved changes are damaged.	{newer} bộ thay đổi chưa lưu cần phiên bản RustGIS mới hơn. {damaged} bộ thay đổi chưa lưu bị hỏng.
 {n} additional geocoding candidates were not used; the first match was kept for each address.	{n} kết quả mã hóa địa lý bổ sung không được dùng; kết quả khớp đầu tiên được giữ cho mỗi địa chỉ.
@@ -7176,6 +7288,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {n} or more lines don't fit the box	{n} dòng trở lên không vừa hộp
 {n} or more lines don't fit the box or the 200 a text draws	{n} dòng trở lên không vừa hộp hoặc vượt quá 200 dòng mà một văn bản vẽ được
 {n} other dropped files weren't opened: drop them again once you've answered about the unsaved changes.	{n} tệp khác được thả vào không được mở: hãy thả lại sau khi bạn đã trả lời về các thay đổi chưa lưu.
+{n} other files weren't opened: open them again once you've answered about the control points.	{n} tệp khác chưa được mở: hãy mở lại chúng sau khi bạn đã trả lời về các điểm khống chế.
 {n} other files weren't opened: open them again once you've answered about the unsaved changes.	{n} tệp khác không được mở: hãy mở lại sau khi bạn đã trả lời về các thay đổi chưa lưu.
 {n} picks are still being copied into and were kept.	{n} tệp đã chọn vẫn đang được sao chép nên được giữ lại.
 {n} picks couldn't be read in full and were kept.	{n} tệp đã chọn không thể đọc trọn vẹn nên được giữ lại.
@@ -7210,6 +7323,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {pick}: click the map · Esc cancels	{pick}: nhấp vào bản đồ · Esc để hủy
 {pick}: drag a box on the map · Esc cancels	{pick}: kéo một khung trên bản đồ · Esc để hủy
 {place} {count} commands.	{place} {count} lệnh.
+{plugin} asked to show its panel, but a panel opens only for a command that answers at once, not after waiting for the web: open it from its ribbon button.	{plugin} đã yêu cầu hiện bảng điều khiển của nó, nhưng bảng điều khiển chỉ mở cho lệnh phản hồi ngay, không phải sau khi chờ web: hãy mở nó từ nút trên ribbon.
 {px} px	{px} px
 {px} px / {map}	{px} px / {map}
 {raster} values	Giá trị của {raster}
@@ -7230,6 +7344,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {time} UTC · {project}	{time} UTC · {project}
 {time} · {distance} to go	{time} · còn {distance}
 {tool} didn't start	{tool} không khởi động được
+{tool} finished after its task recording ended, so it was not added to the current recording.	{tool} hoàn tất sau khi bản ghi tác vụ của nó kết thúc, nên không được thêm vào bản ghi hiện tại.
 {tool} is still running: wait for it, or cancel it, before stopping recording.	{tool} vẫn đang chạy: hãy đợi hoặc hủy nó trước khi dừng ghi.
 {tool} is still running: wait for it, or cancel it, then save.	{tool} vẫn đang chạy: hãy đợi hoặc hủy nó, rồi lưu.
 {tool} is still running: wait for it, or cancel it.	{tool} vẫn đang chạy: hãy đợi hoặc hủy nó.

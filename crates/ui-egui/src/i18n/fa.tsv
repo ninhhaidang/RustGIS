@@ -15,6 +15,7 @@
 '{date}' isn't a date: write it as YYYY-MM-DD	«{date}» تاریخ نیست: آن را به شکل YYYY-MM-DD بنویسید
 '{size}' isn't a cell size: give a number	«{size}» اندازه سلول نیست: یک عدد وارد کنید
 '{text}' isn't a scale: type one such as 1:12,345	مقیاس «{text}» معتبر نیست: مقیاسی مانند ۱:۱۲٬۳۴۵ وارد کنید
+'{t}' isn't an EPSG code this program knows	کد EPSG «{t}» برای این برنامه شناخته‌شده نیست
 (b4-b3)/(b4+b3)	(b4-b3)/(b4+b3)
 (can't be checked)	(قابل بررسی نیست)
 (changed on disk)	(روی دیسک تغییر کرده)
@@ -47,6 +48,7 @@
 1 catalog link was refused by the document's network reach	1 پیوند کاتالوگ با دامنه دسترسی شبکه سند رد شد
 1 copy of a picked file ({size}) isn't named by this project. A project saved on this phone that names it won't find it, nor will Undo bring back a layer that reads from it.	۱ نسخه از یک فایل انتخاب‌شده ({size}) در این پروژه نام برده نشده است. پروژه‌ای که روی این گوشی ذخیره شده و آن را نام می‌برد، آن را پیدا نخواهد کرد و واگرد نیز لایه‌ای را که از آن می‌خواند بازنمی‌گرداند.
 1 entry	1 مورد
+1 feature has invalid geometry.	یک عنصر هندسه نامعتبر دارد.
 1 line doesn't fit the box	1 خط در کادر جا نمی‌شود
 1 line isn't drawn: a text draws 200 at most	1 خط کشیده نشد: یک متن حداکثر 200 خط می‌کشد
 1 more class isn't listed: the list's limit doesn't change how it's drawn	1 کلاس دیگر فهرست نشده است: محدودیت فهرست، نحوه ترسیم را تغییر نمی‌دهد
@@ -62,6 +64,7 @@
 18TWL8395907350 · 2600000 mE 1200000 mN EPSG:2056	18TWL8395907350 · 2600000 mE 1200000 mN EPSG:2056
 2. Click where it belongs on the map	2. روی جای آن در نقشه کلیک کنید
 3010, lv95	3010, lv95
+3D layers still being drawn	لایه‌های سه‌بعدی هنوز در حال ترسیم هستند
 3D mesh	مش سه‌بعدی
 40.7128 · 40°42′46″N	40.7128 · 40°42′46″N
 <br />	<br />
@@ -110,6 +113,7 @@ A flat scene centred on the view (azimuthal equidistant).	یک صحنهٔ تخت
 A GeoLens server's datasets, read as features.	مجموعه‌داده‌های یک سرور GeoLens، خوانده‌شده به‌صورت عنصر.
 A globe scene.	یک صحنه کره‌ای.
 A hidden class leaves its features unlabelled.	عناصر کلاس پنهان بدون برچسب می‌مانند.
+A JPEG with a GPS position is otherwise read as a geotagged photo: tick this for a map or plan to place with Georeference.	در غیر این صورت، فایل JPEG دارای موقعیت GPS به‌صورت عکس برچسب‌دار جغرافیایی خوانده می‌شود: برای نقشه یا پلانی که باید با زمین‌مرجع‌دهی جای‌گذاری شود این را علامت بزنید.
 A key comes from {url}	کلید از {url} می‌آید
 A key entered now will be kept for this session only.	کلیدی که اکنون وارد شود فقط برای این نشست نگه داشته می‌شود.
 A key map and up to six detail maps, each numbered on it.	یک نقشه راهنما و حداکثر شش نقشه جزئیات که هرکدام روی آن شماره‌گذاری شده‌اند.
@@ -132,13 +136,16 @@ A line for the Script pane	یک خط برای پنل Script
 A line joins a moved label to its point (a polygon's label point) when it ends farther from it than this. With Callouts on, the line is drawn from 1 point away.	وقتی برچسب جابه‌جاشده دورتر از این مقدار از نقطه‌اش (برای چندضلعی، نقطه برچسب آن) قرار گیرد، خطی آن را به نقطه‌اش وصل می‌کند. با روشن بودن «خط‌های راهنما»، خط از فاصله 1 پوینت به بعد رسم می‌شود.
 A line or polygon can't cross the 180° meridian: draw it in two parts, one on each side	خط یا چندضلعی نمی‌تواند از نصف‌النهار 180° عبور کند: آن را در دو بخش، هر کدام در یک سو، رسم کنید
 A line, markers or hash marks along it, or an arrow	یک خط، نشانه‌ها یا خط‌های نشان در امتداد آن، یا یک فلش
+A local engineering drawing's map has no coordinate system to give the points in	نقشه یک ترسیم مهندسی محلی سیستم مختصاتی برای بیان نقاط ندارد
 A local engineering drawing's map has no place on the globe to measure on: the Measure tool measures it in metres	نقشه یک ترسیم مهندسی محلی جایی روی کره برای اندازه‌گیری ندارد: ابزار «اندازه گیری» آن را به متر اندازه می‌گیرد
 A local engineering drawing's map has no place on the globe to pick a point on	نقشه یک ترسیم مهندسی محلی جایی روی کره برای انتخاب نقطه ندارد
 A local engineering drawing's map has no place on the globe to pick points on	نقشه یک ترسیم مهندسی محلی جایی روی کره برای انتخاب نقاط ندارد
 A local engineering drawing's map has no place on the globe to trace a river from	نقشه یک ترسیم مهندسی محلی جایی روی کره برای شروع ردگیری رود ندارد
+A local engineering drawing's map reads in its own metres	نقشه یک ترسیم مهندسی محلی به متر خودش خوانده می‌شود
 A lone point of weight 1 gives 1 at its centre.	یک نقطه تنها با وزن 1 در مرکزش مقدار 1 می‌دهد.
 A magnifying lens that follows the pointer.	یک لنز بزرگنمایی که نشانگر را دنبال می‌کند.
 A map frame outlines at most {max} other frames	هر قاب نقشه حداکثر {max} قاب دیگر را مشخص می‌کند
+A map of another body has no Earth coordinate system to give the points in	نقشه یک جرم آسمانی دیگر سیستم مختصات زمینی برای بیان نقاط ندارد
 A map of the whole globe draws no scale bar.	نقشه کل کره هیچ نوار مقیاسی رسم نمی‌کند.
 A map on the globe takes no coordinates: pick another map extent.	نقشه روی کره مختصات نمی‌گیرد: گستره نقشه دیگری انتخاب کنید.
 A map, feature or coverage service's address: WMS, WMTS, WFS, WCS, OGC API Features or Tiles, or an ArcGIS FeatureServer, MapServer, ImageServer or VectorTileServer (or a services directory, to browse).	آدرس یک سرویس نقشه، عنصر یا پوشش: WMS، WMTS، WFS، WCS، OGC API Features or Tiles، یا یک FeatureServer، MapServer، ImageServer یا VectorTileServer ArcGIS (یا یک فهرست سرویس، برای مرور).
@@ -190,6 +197,7 @@ A Save As picker is already open.	یک انتخابگر «ذخیره به‌عن
 A saved key could not be read. A key entered now will be kept for this session only.	یک کلید ذخیره‌شده خوانده نشد. کلیدی که اکنون وارد شود فقط برای همین نشست نگه داشته می‌شود.
 A search area holds at most {n} shapes: Clear it to start again	پهنه جستجو حداکثر {n} شکل را نگه می‌دارد: برای شروع دوباره آن را پاک کنید
 A service import or refresh is already running.	واردسازی یا تازه‌سازی سرویس در حال اجراست
+A service sends a limited number of features at once: read the rest page by page, drawn as the service draws them.	هر سرویس در هر بار تعداد محدودی عارضه می‌فرستد: بقیه را صفحه به صفحه بخوانید، همان‌طور که سرویس ترسیم می‌کند ترسیم می‌شود.
 A service's layers stay in their service group.	لایه‌های یک سرویس در گروه سرویس خود می‌مانند.
 a sign-in is already open: finish it in its window, or close that window	یک ورود از قبل باز است: آن را در پنجره‌اش به پایان برسانید یا آن پنجره را ببندید
 a sign-in is already under way	یک ورود از قبل در جریان است
@@ -260,6 +268,7 @@ Add a page	افزودن صفحه
 Add a page layout for printing and exporting the map.	افزودن چیدمان صفحه برای چاپ و برون‌بری نقشه
 Add a page to the presentation.	افزودن صفحه به ارائه.
 Add a PNG or JPEG picture to the page.	افزودن تصویر PNG یا JPEG به صفحه.
+Add a polygon layer to the map to mask map tile layers with it	یک لایه چندضلعی به نقشه اضافه کنید تا لایه‌های کاشی نقشه را با آن ماسک کنید
 Add a presentation file.	افزودن فایل ارائه.
 Add a raster and a polygon layer to calculate zonal statistics.	برای محاسبه آمار ناحیه‌ای یک لایه رستر و یک لایه چندضلعی اضافه کنید.
 Add a raster of two or more bands first, such as a Landsat or Sentinel-2 scene.	ابتدا یک رستر با دو باند یا بیشتر اضافه کنید، مانند صحنه Landsat یا Sentinel-2.
@@ -313,6 +322,7 @@ Add Data…	افزودن داده…
 Add Delimited Text	افزودن متن جداشده
 Add Delimited Text…	افزودن متن جداشده…
 Add Downloaded Data	افزودن دانلود شده داده
+Add Earth Engine Layer	افزودن لایه Earth Engine
 Add Element	افزودن عنصر
 Add Encoded Polyline	افزودن چندخطه کدگذاری شده
 Add Field	افزودن فیلد
@@ -337,6 +347,7 @@ Add Job	افزودن وظیفه
 Add Keyframe	افزودن کلیدفریم
 Add Label Class	افزودن کلاس برچسب
 Add Layer File	افزودن پرونده لایه
+Add Layer from URL	افزودن لایه از URL
 Add Mark	افزودن نشان
 Add more with plugins:	با افزونه‌ها موارد بیشتری اضافه کنید:
 Add Open Data	افزودن داده باز
@@ -549,8 +560,11 @@ Annotate	حاشیه‌نویسی
 Annotation export uses GeoJSON.	خروجی حاشیه‌نویسی از GeoJSON استفاده می‌کند.
 Annotations	حاشیه‌نویسی‌ها
 Another AI…	هوش مصنوعی دیگر…
+Another copy of RustGIS changed saved shortcuts. Changes apply only to this session; Reset All replaces the saved shortcuts.	نسخه دیگری از RustGIS میان‌برهای ذخیره‌شده را تغییر داد. تغییرات فقط در این نشست اعمال می‌شوند؛ «بازنشانی همه» میان‌برهای ذخیره‌شده را جایگزین می‌کند.
+Another copy of RustGIS changed saved shortcuts; Reset All before importing.	نسخه دیگری از RustGIS میان‌برهای ذخیره‌شده را تغییر داد؛ پیش از درون‌بری، «بازنشانی همه» را بزنید.
 another copy of RustGIS kept its preferences busy	نسخه دیگری از RustGIS تنظیمات ترجیحی‌اش را مشغول نگه داشته بود
 Another dropped file wasn't opened: drop it again once you've answered about the unsaved changes.	یک فایل رهاشده‌ی دیگر باز نشد: پس از پاسخ درباره‌ی تغییرات ذخیره‌نشده، آن را دوباره رها کنید.
+Another file wasn't opened: open it again once you've answered about the control points.	فایل دیگری باز نشد: پس از پاسخ دادن درباره نقاط کنترل، آن را دوباره باز کنید.
 Another file wasn't opened: open it again once you've answered about the unsaved changes.	فایل دیگری باز نشد: پس از پاسخ به پرسش درباره تغییرات ذخیره‌نشده، دوباره آن را باز کنید.
 Another layer has a listed layer's name: rename one of them	لایه دیگری نام یکی از لایه‌های فهرست را دارد: نام یکی از آن‌ها را تغییر دهید
 Another map has that name: open the map and use Reload Data from the Layers pane.	نقشه دیگری این نام را دارد: نقشه را باز کنید و از پنل Layers گزینه «بارگذاری دوباره داده‌ها» را به کار ببرید.
@@ -558,6 +572,7 @@ Another project is open now: open the dialog again from its table.	اکنون پ
 another project was asked for	باز کردن پروژه دیگری درخواست شد
 another project was opened	پروژه دیگری باز شد
 Another run is under way.	یک اجرای دیگر در حال انجام است.
+Another tool is running. Try again when it has finished.	ابزار دیگری در حال اجراست. پس از پایان آن دوباره تلاش کنید.
 Any	هر
 any	هر
 Any files this reply touched stay where they are.	هر فایلی که این پاسخ به آن دست زده، سر جای خود می‌ماند.
@@ -878,6 +893,7 @@ Cancel	لغو
 Cancel ArcGIS Sign-In	لغو ورود به ArcGIS
 Cancel ArcGIS Token	لغو توکن ArcGIS
 Cancel Caching	لغو کش کردن
+Cancel Earth Engine Sign-In	لغو ورود به Earth Engine
 Cancel Fitting	لغو برازش
 Cancel Grid Read	لغو خواندن شبکه
 Cancel preview	لغو پیش‌نمایش
@@ -885,6 +901,7 @@ Cancel token request	لغو درخواست توکن
 Cancelled	لغو شد
 cancelled	لغو شد
 Cancelling the preview…	در حال لغو پیش‌نمایش…
+Cancelling {tool}…	در حال لغو ابزار {tool}…
 Cancelling… {size}	در حال لغو… {size}
 Cap	پوشش
 Capture	برداشت
@@ -961,17 +978,26 @@ ChatGPT usage is temporarily unavailable. Keep your sign-in and try again later.
 CHE	CHE
 Check	بررسی
 Check Again	دوباره بررسی کن
+Check again	بررسی دوباره
 Check DEM	بررسی DEM
 Check Fit	بررسی برازش
 Check for\nUpdates	بررسی\nبه‌روزرسانی‌ها
 Check for Updates	بررسی به‌روزرسانی‌ها
 Check for Updates…	بررسی به‌روزرسانی‌ها…
 Check Geometry	بررسی هندسه
+Check Geometry found no invalid geometry this time.	«بررسی هندسه» این بار هیچ هندسه نامعتبری پیدا نکرد.
+Check Mosaic List	بررسی فهرست موزاییک
 Check the address and the service type.	نشانی و نوع سرویس را بررسی کنید.
 Check the address and your connection.	نشانی و اتصال خود را بررسی کنید.
 Check the address.	نشانی را بررسی کنید.
 Check the clause, and count the features it takes.	بند را بررسی کنید و عناصری را که در بر می‌گیرد بشمارید.
 Check the integration's client, permissions, workspace policy and route configuration.	کلاینت یکپارچه‌سازی، مجوزها، خط‌مشی فضای کاری و پیکربندی مسیر را بررسی کنید.
+Checked only the {checked} of its {of} features its definition query keeps: 1 has invalid geometry. The rest weren't checked.	فقط {checked} عنصری که پرسش تعریف از {of} عنصر آن نگه می‌دارد بررسی شد: یکی هندسه نامعتبر دارد. بقیه بررسی نشدند.
+Checked only the {checked} of its {of} features its definition query keeps: {count} have invalid geometry. The rest weren't checked.	فقط {checked} عنصری که پرسش تعریف از {of} عنصر آن نگه می‌دارد بررسی شد: {count} عنصر هندسه نامعتبر دارند. بقیه بررسی نشدند.
+Checked only the {checked} selected of its {of} features: 1 has invalid geometry. The rest weren't checked.	فقط {checked} عنصر انتخاب‌شده از {of} عنصر آن بررسی شد: یکی هندسه نامعتبر دارد. بقیه بررسی نشدند.
+Checked only the {checked} selected of its {of} features: {count} have invalid geometry. The rest weren't checked.	فقط {checked} عنصر انتخاب‌شده از {of} عنصر آن بررسی شد: {count} عنصر هندسه نامعتبر دارند. بقیه بررسی نشدند.
+Checked only {checked} of its {of} features: 1 has invalid geometry. The rest weren't checked.	فقط {checked} عنصر از {of} عنصر آن بررسی شد: یکی هندسه نامعتبر دارد. بقیه بررسی نشدند.
+Checked only {checked} of its {of} features: {count} have invalid geometry. The rest weren't checked.	فقط {checked} عنصر از {of} عنصر آن بررسی شد: {count} عنصر هندسه نامعتبر دارند. بقیه بررسی نشدند.
 Checking for updates…	در حال بررسی به‌روزرسانی‌ها…
 Checking linked files for changes on disk couldn't start ({error}); it is tried again every few seconds.	بررسی تغییرات فایل‌های پیوندشده روی دیسک آغاز نشد ({error})؛ هر چند ثانیه دوباره تلاش می‌شود.
 Checking linked files for changes on disk is waiting for a file that doesn't answer (a network drive?). Changes aren't reported until it does, and reloading, saving or exporting a file there may wait for it too.	بررسی تغییرات فایل‌های پیوندشده روی دیسک منتظر فایلی است که پاسخ نمی‌دهد (درایو شبکه؟). تا وقتی پاسخ ندهد تغییرات گزارش نمی‌شوند، و بارگذاری دوباره، ذخیره یا خروجی گرفتن از فایلی در آنجا نیز ممکن است منتظر آن بماند.
@@ -1204,6 +1230,7 @@ Colour ramps (RustGIS, QGIS, GDAL, GMT)	طیف‌های رنگی (RustGIS، QGIS
 Colour up to a density of your own, so maps of several places compare. Off: up to the densest place in the view.	رنگ‌آمیزی تا تراکمی که خودتان تعیین می‌کنید، تا نقشه‌های چند مکان قابل مقایسه باشند. خاموش: تا متراکم‌ترین مکان در نما.
 Coloured light	نور رنگی
 Colours	رنگ‌ها
+Colours: {ramp}	رنگ‌ها: {ramp}
 Column	ستون
 Column heading	سرستون
 Column Statistics	آمار ستون
@@ -1286,6 +1313,7 @@ Convert a layer to another format	تبدیل یک لایه به فرمت دیگ�
 Convert Field to Dates	تبدیل فیلد به تاریخ
 Convert Now	اکنون تبدیل کن
 Convert Now fits and applies immediately. Preview Conversion lets you review or adjust first.	«اکنون تبدیل کن» بی‌درنگ برازش و اعمال می‌کند. «پیش‌نمایش تبدیل» اجازه می‌دهد ابتدا بازبینی یا تنظیم کنید.
+Convert Points	تبدیل نقاط
 Convert Polygon to Shape…	تبدیل چندضلعی به شکل…
 Convert Position	تبدیل موقعیت
 Convert Selected Polygon…	تبدیل چندضلعی انتخاب‌شده…
@@ -1303,6 +1331,7 @@ Coordinate	مختصات
 Coordinate System	سیستم مختصات
 Coordinate system	سیستم مختصات
 Coordinate system (blank: longitude/latitude)	سیستم مختصات (خالی: طول/عرض جغرافیایی)
+Coordinate system of the points	سیستم مختصات نقاط
 Coordinate system of {what}	سیستم مختصات {what}
 Coordinate Systems	سیستم‌های مختصات
 Coordinate systems	سیستم‌های مختصات
@@ -1403,6 +1432,7 @@ Couldn't read {layer}.	لایه {layer} خوانده نشد.
 Couldn't restore: {error}	بازیابی نشد: {error}
 Couldn't run {command} on {layer}.	فرمان {command} روی {layer} اجرا نشد.
 Couldn't run {command}.	فرمان {command} اجرا نشد.
+Couldn't scan the field range: {e}	پیمایش بازه فیلد ممکن نشد: {e}
 couldn't start reading it: {error}	خواندن آن آغاز نشد: {error}
 Couldn't start reading: {e}	شروع خواندن ممکن نشد: {e}
 Couldn't start the search: {e}	شروع جستجو ممکن نشد: {e}
@@ -1437,8 +1467,8 @@ Create Point by Coordinates	ایجاد نقطه با مختصات
 Create Polygon	ایجاد چندضلعی
 Create Profile	ایجاد پروفایل
 Create Thumbnail	ایجاد تصویر بندانگشتی
+Creates a point at each feature's centroid, or inside it.	در مرکزوار هر عنصر، یا درون آن، یک نقطه ایجاد می‌کند.
 Creates a point at each vertex of the input features.	در هر رأس عناصر ورودی یک نقطه ایجاد می‌کند.
-Creates a point inside each input feature.	در هر عنصر ورودی یک نقطه ایجاد می‌کند.
 Creates points at a set distance along each line, or each polygon ring.	نقاطی را در فاصله‌ای معین در امتداد هر خط یا هر حلقه چندضلعی می‌سازد.
 Creates points from a table's x and y coordinate fields.	نقاط را از فیلدهای مختصات x و y یک جدول ایجاد می‌کند.
 Creates polygons around input features at a given distance.	پلی‌گون‌هایی را در فاصله مشخص شده دور عناصر ورودی ایجاد می‌کند.
@@ -1449,6 +1479,7 @@ Credit: {credit}	اعتبار: {credit}
 Credits keep up to 500 characters.	اعتبارها حداکثر 500 نویسه نگه می‌دارند.
 Cross Section	برش عرضی
 Cross Section (2 clicks)	برش عرضی (۲ کلیک)
+Cross-Validation	اعتبارسنجی متقابل
 CSV	CSV
 Ctrl+	Ctrl+
 Ctrl+Enter	Ctrl+Enter
@@ -1645,6 +1676,7 @@ Discard Edits and Reload	دورانداختن ویرایش‌ها و بارگذ�
 Discard GeoPackage Edits	دورانداختن ویرایش‌های GeoPackage
 Discard GeoPackage Edits…	دورانداختن ویرایش‌های GeoPackage…
 discard is true or false	discard باید true یا false باشد
+Discard Points	دورانداختن نقاط
 Discard PostGIS Edits	دورانداختن ویرایش‌های PostGIS
 Discard PostGIS Edits…	دورانداختن ویرایش‌های PostGIS…
 Discard unsaved changes to the current model?	تغییرات ذخیره‌نشده مدل فعلی دور انداخته شود؟
@@ -1856,6 +1888,7 @@ Each geoprocessing run becomes a step, chained by its outputs	هر اجرای ز
 Each line's whole result, to read or copy	نتیجه کامل هر خط، برای خواندن یا کپی
 Each panel is a detail map, numbered on the key map. Areas are in degrees (longitude and latitude), on any map.	هر پنل یک نقشه جزئیات است که روی نقشه راهنما شماره‌گذاری شده. محدوده‌ها بر حسب درجه (طول و عرض جغرافیایی) هستند، روی هر نقشه‌ای.
 Earliest available state	قدیمی‌ترین وضعیت موجود
+Earth Engine Sign-In Status	وضعیت ورود به Earth Engine
 Earth Index has no points in the view	در این نما هیچ نقطه‌ای از Earth Index نیست
 Earth Search	Earth Search
 Earthdata Cloud	Earthdata Cloud
@@ -1950,6 +1983,7 @@ End date	تاریخ پایان
 End Offset	جابه‌جایی پایان
 End width	عرض پایان
 Endpoint	نقطه پایانی
+Engineering (local metres)	مهندسی (متر محلی)
 Enhancement	بهبود
 Enter	Enter
 Enter a code page name or number, such as Shift_JIS or 932.	نام یا شماره یک کدپیج را وارد کنید، مانند Shift_JIS یا 932.
@@ -2056,6 +2090,8 @@ Export Orbit takes an object of parameters	برون‌بری مدار یک شی�
 Export Orbit…	برون‌بری مدار…
 Export Presentation	برون‌بری Presentation
 Export Presentation…	برون‌بری Presentation…
+Export QGIS Style	خروجی سبک QGIS
+Export QGIS Style…	خروجی سبک QGIS…
 Export Raster	برون‌بری رستر
 Export Raster…	برون‌بری رستر…
 Export Report	برون‌بری Report
@@ -2139,6 +2175,7 @@ Feature Templates	قالب‌های عنصر
 Feature templates: default values for new features.	قالب‌های عنصر: مقادیر پیش‌فرض برای عناصر جدید.
 Feature To Point	عنصر به نقطه
 Feature Vertices To Points	رئوس عناصر به نقطه
+Feature {id}	عنصر {id}
 featured products	محصولات ویژه
 Features	عناصر
 features	عناصر
@@ -2163,6 +2200,7 @@ Field name	نام فیلد
 field names (separated by commas)	نام فیلدها (جداشده با ویرگول)
 Field Prefix	پیشوند فیلد
 Field to Sum and Average	فیلد برای مجموع و میانگین
+Field: {field}	فیلد: {field}
 Fields	فیلدها
 Fields are drawn from zoom 9: zoom in to see them.	مزارع از بزرگ‌نمایی 9 ترسیم می‌شوند: برای دیدنشان بزرگ‌نمایی کنید.
 Fields colored by score, drawn from zoom 9	مزارع رنگ‌شده بر اساس امتیاز، از بزرگ‌نمایی 9 ترسیم می‌شوند
@@ -2240,6 +2278,7 @@ First-Person Navigation	ناوبری اول‌شخص
 Fit	کلاف
 Fit this polygon as an editable circle or rotated box.	این چندضلعی را به‌صورت دایره یا کادر چرخیده قابل ویرایش برازش دهید.
 Fit To Map View	برازش به نمای نقشه
+Fit Variogram	برازش واریوگرام
 Fit: centre of the vertex bounds, radius enclosing all vertices. This is not recovery of the original circle.	برازش: مرکز کرانه‌های رأس‌ها، شعاعی که همه رأس‌ها را در بر می‌گیرد. این بازیابی دایره اصلی نیست.
 Fit: minimum-area enclosing rectangle of the vertices in the chosen grid.	برازش: مستطیل محیطی با کمترین مساحت برای رأس‌ها در شبکه انتخاب‌شده.
 Fitting in progress. Cancel is also available in the status bar.	برازش در جریان است. لغو در نوار وضعیت نیز در دسترس است.
@@ -2394,6 +2433,9 @@ Geoprocessing	زمین‌پردازش
 Geoprocessing history.	تاریخچه زمین‌پردازش.
 Georeference	زمین‌مرجع‌دهی
 Georeference PDF	زمین‌مرجع‌کردن PDF
+Georeference takes a raster layer: this one holds features	زمین‌مرجع‌دهی یک لایه رستر می‌گیرد: این لایه عنصر دارد
+Georeference {name}?	زمین‌مرجع‌دهی {name}؟
+Georeference…	زمین‌مرجع‌دهی…
 Geostatistical Wizard	ویزارد زمین‌آمار
 GeoTIFF	GeoTIFF
 Germany	آلمان
@@ -2411,6 +2453,7 @@ Give each action of the assistant's a line of its own, instead of one line for t
 Give the catalogue's web address	نشانی وب فهرست را بدهید
 Give the file's web address	نشانی وب فایل را بدهید
 Give the formula a name	برای فرمول نامی بگذارید
+Give the points in {crs}?	نقاط در {crs} داده شوند؟
 Give the service's web address	نشانی وب سرویس را بدهید
 give the text's layer and row, or the lon and lat to place one	لایه و ردیف متن را بدهید، یا طول و عرض جغرافیایی را برای جای‌گذاری آن
 given up before it was read: it was cancelled, or its project was closed	پیش از خوانده‌شدن رها شد: لغو شد، یا پروژه‌اش بسته شد
@@ -2463,6 +2506,7 @@ Grid {n}	شبکه {n}
 Ground	زمین
 Ground\nTo Grid	زمین\nبه شبکه
 Ground heights	ارتفاع‌های زمین
+Ground metres ({system}, the UTM zone around the view)	متر زمینی ({system}، ناحیه UTM پیرامون نما)
 Ground Search Radius	شعاع جستجوی زمین
 Ground To Grid	زمین به شبکه
 Group	گروه
@@ -2772,6 +2816,8 @@ Into the group just above it, as its last item	به داخل گروه درست �
 Invalid Add Delimited Text picker request	درخواست نامعتبر انتخابگر «افزودن متن جداشده»
 invalid child id	شناسه فرزند نامعتبر
 Invalid DXF picker request	درخواست نامعتبر انتخاب‌گر DXF
+Invalid geometry in {layer} in {map}.	هندسه نامعتبر در لایه {layer} در نقشه {map}.
+Invalid geometry in {layer}.	هندسه نامعتبر در لایه {layer}.
 Invalid or reserved shortcut key.	کلید میان‌بر نامعتبر یا رزروشده است.
 Invalid selection outline · draw a smaller area	مرز انتخاب نامعتبر است · ناحیهٔ کوچک‌تری رسم کنید
 Invalid selection outline · draw a smaller radius	مرز انتخاب نامعتبر است · شعاع کوچک‌تری رسم کنید
@@ -2784,6 +2830,7 @@ Invert color scheme	وارونه‌کردن طرح رنگ
 Invert the selection.	وارونه‌کردن انتخاب.
 IS	IS
 IS NULL	IS NULL
+isn't at its row as checked: moved, deleted, or its id changed	در ردیفی که بررسی شد نیست: جابه‌جا یا حذف شده، یا شناسه‌اش تغییر کرده
 Israel	اسرائیل
 It can't run in a script	نمی‌تواند در یک اسکریپت اجرا شود
 it changed since it was installed: install it again from the Plugin Manager	پس از نصب تغییر کرده است: آن را دوباره از مدیریت افزونه نصب کنید
@@ -2858,6 +2905,7 @@ keep current	فعلی بماند
 Keep Field Package Rows	نگه داشتن ردیف‌های بسته میدانی
 Keep it from being moved, resized, deleted or edited by mistake	جلوگیری از جابه‌جایی، تغییر اندازه، حذف یا ویرایش اشتباهی آن
 Keep it on a place of a map frame's map: it follows the place when the map moves	آن را روی مکانی از نقشه قاب نقشه نگه دار: هنگام جابه‌جایی نقشه، از آن مکان پیروی می‌کند
+Keep Numbers	حفظ اعداد
 Keep one value of each point's vector as its value field	یکی از مقادیر بردار هر نقطه را به‌عنوان فیلد مقدارش نگه دار
 Keep Result	نگه‌داشتن نتیجه
 Keep the data shown now. The layer stays marked; a newer change is reported again.	داده‌ای که اکنون نشان داده می‌شود را نگه دار. لایه علامت‌خورده می‌ماند؛ تغییر جدیدتر دوباره گزارش می‌شود.
@@ -2930,6 +2978,8 @@ Labels at	برچسب‌ها در
 Labels by Expression	برچسب‌ها بر اساس عبارت
 Labels keep off this layer: weight	برچسب‌ها از این لایه دوری می‌کنند: وزن
 Labels left out or put elsewhere for want of room are moved apart together, with those round them of classes that do the same, where that shows more of them; a line joins one moved far to its feature. It can be used with trying other places, stacking and callouts, but a label stacked or made smaller to fit stays where it is. Not for a label turned, curved or moved by hand, nor for a class that shows all labels or removes duplicates. Turning it off sets its settings back to the usual ones.	برچسب‌هایی که به‌خاطر کمبود جا کنار گذاشته شده یا جای دیگری قرار گرفته‌اند، همراه با برچسب‌های اطرافشان از کلاس‌هایی که همین تنظیم را دارند، هر جا که برچسب‌های بیشتری نمایش داده شود از هم دور می‌شوند؛ خطی برچسبِ دورشده را به عنصرش وصل می‌کند. می‌توان آن را همراه با امتحان جاهای دیگر، چندخطی کردن و خط‌های راهنما به کار برد، اما برچسبی که برای جا شدن چندخطی یا کوچک شده سر جایش می‌ماند. برای برچسب چرخانده، خمیده یا جابه‌جاشده با دست، و برای کلاسی که همه برچسب‌ها را نشان می‌دهد یا موارد تکراری را حذف می‌کند، کاربرد ندارد. خاموش کردن آن تنظیماتش را به حالت معمول برمی‌گرداند.
+Labels were locked while these layers were still loading or couldn't be read ({count}): {layers}. Features that arrive later have no label; turn Lock off and on once they have loaded.	برچسب‌ها وقتی قفل شدند که این لایه‌ها هنوز در حال بارگذاری بودند یا خوانده نشدند ({count}): {layers}. عناصری که بعداً می‌رسند برچسب ندارند؛ پس از بارگذاری آن‌ها، «قفل» را خاموش و دوباره روشن کنید.
+Lag Size	اندازه گام (Lag)
 Lagoon	تالاب
 Lambert Conformal Conic	لامبرت هم‌شکل مخروطی
 Lambert Cylindrical Equal Area	لامبرت استوانه‌ای هم‌مساحت
@@ -3062,6 +3112,7 @@ Line alignment	چینش خط
 Line color	رنگ خط
 Line from	خط از فاصله
 Line layer	لایه خطی
+line layer	لایه خطی
 Line Of Sight	خط دید
 Line of sight between two points	خط دید بین دو نقطه
 Line Of Sight From Here	خط دید از این‌جا
@@ -3148,6 +3199,7 @@ Loads the layer's rows again as they are in the database now. Its edits that wer
 Loads the layer's rows again as they are in the file now. Its edits that weren't saved are dropped (Undo brings them back).	ردیف‌های لایه را دوباره همان‌طور که اکنون در فایل هستند بارگذاری می‌کند. ویرایش‌های ذخیره‌نشده‌اش دور انداخته می‌شوند (واگرد آن‌ها را برمی‌گرداند).
 Load…	بارگذاری…
 Local	محلی
+localStorage is unavailable	حافظه localStorage در دسترس نیست
 Locate	مکان‌یابی
 Locate GeoLibre Runner	مکان‌یابی اجراکننده GeoLibre
 Locate the GeoLibre runner	مکان‌یابی اجراکننده GeoLibre
@@ -3216,6 +3268,7 @@ Map	نقشه
 map	نقشه
 Map\nFrame	قاب\nنقشه
 Map (the current view)	نقشه (نمای فعلی)
+Map ({code})	نقشه ({code})
 map by date	نقشه بر اساس تاریخ
 Map centre	مرکز نقشه
 map coordinates	مختصات نقشه
@@ -3240,6 +3293,7 @@ Map series page name	نام صفحه سری نقشه
 Map style (JSON)	استایل نقشه (JSON)
 Map Surrounds	عناصر پیرامونی نقشه
 Map Thumbnail	تصویر بندانگشتی نقشه
+Map tile layers added from here (WMS, WMTS, OGC API map tiles, map services) are drawn only inside this polygon layer's shapes. Other layers (features, coverages, styles, vector tiles) can't be masked: they are refused while a mask is chosen.	لایه‌های کاشی نقشه که از این‌جا افزوده می‌شوند (WMS، WMTS، کاشی‌های نقشه OGC API، سرویس‌های نقشه) فقط درون شکل‌های این لایه چندضلعی ترسیم می‌شوند. لایه‌های دیگر (عناصر، پوشش‌ها، سبک‌ها، کاشی‌های برداری) را نمی‌توان ماسک کرد: تا وقتی ماسکی انتخاب شده است، پذیرفته نمی‌شوند.
 Map Tiles	کاشی‌های نقشه
 Map tiles of the whole world	کاشی‌های نقشه سراسر جهان
 Map Tool: {tool}	ابزار نقشه: {tool}
@@ -3396,6 +3450,7 @@ More	بیشتر
 More basemaps:	نقشه‌های پایه بیشتر:
 More Quick Access commands	فرمان‌های بیشتر دسترسی سریع
 More room between the middle and the ring, or between a grid's places.	فضای بیشتر بین میانه و حلقه، یا بین جایگاه‌های شبکه.
+More than one layer is named {name}: rename one first	بیش از یک لایه به نام {name} وجود دارد: ابتدا نام یکی را تغییر دهید
 More than one saved connection could read these buckets. Choose the one that reads each; the project's sources that read it stay closed until you do.	بیش از یک اتصال ذخیره‌شده می‌تواند این باکت‌ها را بخواند. برای هر کدام اتصالی را که آن را می‌خواند انتخاب کنید؛ منابع پروژه که آن را می‌خوانند تا آن زمان بسته می‌مانند.
 more than {bound}	بیش از {bound}
 more than {n}	بیش از {n}
@@ -3491,7 +3546,10 @@ Neatline	خط تمیز
 Needed to make a token from a password	برای ساخت توکن از رمز لازم است
 Needs a Web Mercator map and a view of at least {side} m inside the world; not for a block cut to polygons	به نقشه Web Mercator و نمایی دست‌کم {side} متری درون جهان نیاز دارد؛ نه برای بلوکی که با چندضلعی‌ها بریده شده است
 Needs Attention	نیازمند توجه
+Needs attention	نیازمند توجه
 Needs attention ({count})	نیازمند توجه ({count})
+Needs Attention Features	عناصر نیازمند توجه
+Needs rechecking	نیازمند بررسی دوباره
 Needs RustGIS {min}	به RustGIS {min} نیاز دارد
 Needs three or more bands.	به سه باند یا بیشتر نیاز دارد.
 Needs two or more numeric fields.	به دو فیلد عددی یا بیشتر نیاز دارد.
@@ -3557,6 +3615,7 @@ Next Extent	گستره بعدی
 Next match (Enter)	مورد منطبق بعدی (Enter)
 Next month	ماه بعد
 Next Page	صفحه بعد
+Next page	صفحه بعدی
 NLDI result cleared.	نتیجه NLDI پاک شد.
 NLDI returned no plottable navigation source.	هیچ منبع ناوبری قابل رسمی از NLDI برنگشت.
 No	No
@@ -3669,6 +3728,7 @@ no spectral layer	بدون لایه طیفی
 No standalone tables	بدون جدول مستقل
 no step took {ms} or more	هیچ گامی {ms} یا بیشتر طول نکشید
 No styles yet	هنوز استایلی نیست
+no such layer	چنین لایه‌ای وجود ندارد
 no such table	چنین جدولی وجود ندارد
 No such tile layer	چنین لایه کاشی‌ای وجود ندارد
 no surfaces to test	سطحی برای آزمون نیست
@@ -3731,6 +3791,7 @@ not an anchor	لنگر (anchor) نیست
 Not applied yet.	هنوز اعمال نشده است.
 Not available for {platform}	برای {platform} در دسترس نیست
 Not bound	پیوند نخورده
+not compared since the edit	از زمان ویرایش مقایسه نشده
 Not drawn: {why}	رسم نشد: {why}
 Not filled outside on the globe: the flat map fills outside them	روی کره بیرون آن‌ها پر نمی‌شود: نقشه تخت بیرونشان را پر می‌کند
 Not filled outside while features are styled one by one (by expression, by field or proportional) or extruded	وقتی عناصر تک‌تک سبک‌دهی شده‌اند (با عبارت، با فیلد یا تناسبی) یا برجسته شده‌اند، بیرون پر نمی‌شود
@@ -3795,6 +3856,7 @@ Nugget	اثر قطعه‌ای (Nugget)
 NULL	NULL
 Nulls	تهی‌ها
 number	عدد
+Number of Lags	تعداد گام‌ها (Lags)
 number out of range	عدد خارج از محدوده
 Number them	شماره‌گذاری آن‌ها
 Observations (observer, date, species, count)	مشاهدات (ناظر، تاریخ، گونه، تعداد)
@@ -3886,6 +3948,7 @@ Open a RustGIS or Jupyter notebook.	بازکردن یک Notebook از RustGIS ی
 open a standalone table first	ابتدا یک جدول مستقل باز کنید
 Open an attribute table first.	ابتدا یک جدول ویژگی‌ها باز کنید.
 Open an offline area to edit.	بازکردن یک پهنه آفلاین برای ویرایش.
+Open as a scan (a picture with no coordinates)	باز کردن به‌صورت اسکن (تصویری بدون مختصات)
 Open Attribute Table	باز کردن جدول ویژگی‌ها
 Open browser again	بازکردن دوباره مرورگر
 Open Custom Template	بازکردن قالب سفارشی
@@ -3974,11 +4037,13 @@ Original image pixels	پیکسل‌های تصویر اصلی
 Origins	مبدأها
 Ortho Mapping	ارثومپینگ
 Other	سایر
+Other ({code})	دیگر ({code})
 Other areas	محدوده‌های دیگر
 Other bar	میله دیگر
 Other changes or history moves interrupted this reply.	تغییرات دیگر یا جابه‌جایی در تاریخچه این پاسخ را قطع کرد.
 Other class…	کلاس دیگر…
 Other Data	داده‌های دیگر
+Other EPSG…	کد EPSG دیگر…
 Out Beyond	دورتر از
 Out of its group, just below that group	بیرون از گروهش، درست زیر آن گروه
 out of memory	کمبود حافظه
@@ -4064,6 +4129,7 @@ Paper color	رنگ کاغذ
 Parallel	موازی
 Parameter name	نام پارامتر
 parameters are an object	پارامترها یک شیء هستند
+Parcels	قطعات زمین
 Parent folder	پوشه والد
 Parks	پارک‌ها
 parks, bike lanes, flood zones…	پارک‌ها، مسیر دوچرخه، پهنه‌های سیل…
@@ -4195,9 +4261,12 @@ point layer	لایه نقطه‌ای
 Point Scale	مقیاس نقطه
 point scale	مقیاس نقطه
 Point the selected layer at its file after the file moved or was renamed.	لایه انتخاب‌شده را پس از جابه‌جایی یا تغییر نام فایل، به فایلش ارجاع می‌دهد.
+Point {n} has no place in {crs}, so nothing was converted	نقطه {n} در {crs} جایی ندارد، پس چیزی تبدیل نشد
 Point {n}: {field} isn't a number	نقطه {n}: مقدار {field} عدد نیست
+Point {n}: {field} isn't a number, so nothing was converted	نقطه {n}: مقدار {field} عدد نیست، پس چیزی تبدیل نشد
 Points	نقاط
 Points Along Lines	نقاط در امتداد خطوط
+Points CRS	سیستم مختصات نقاط
 Points each	نقاط هر عنصر
 points each	نقطه در هر یک
 Points of 1/96 inch, 3/4 of a text point	پوینت‌های 1/96 اینچی، برابر 3/4 پوینت متن
@@ -4248,6 +4317,7 @@ Presentation	Presentation
 Presentation File	فایل Presentation
 Presentation Pane	پنل Presentation
 Preserve Attributes	حفظ ویژگی‌ها
+Preserve Topology	حفظ توپولوژی
 Preset	پری‌ست
 Preset name	نام پری‌ست
 Press a key combination to assign it. Escape cancels.	برای اختصاص، یک ترکیب کلید فشار دهید. Escape لغو می‌کند.
@@ -4264,6 +4334,7 @@ Previous Extent	گستره قبلی
 Previous match (Shift+Enter)	مورد منطبق قبلی (Shift+Enter)
 Previous month	ماه قبل
 Previous Page	صفحه قبل
+Previous page	صفحه قبلی
 Primary\nSymbology	نمادگذاری\nاصلی
 Primary symbology	نمادگذاری اصلی
 Print	چاپ
@@ -4393,6 +4464,7 @@ Read about a tool	درباره یک ابزار خواند
 Read and write files on this computer	خواندن و نوشتن فایل‌ها روی این رایانه
 Read Connection File	خواندن فایل اتصال
 Read error	خطای خواندن
+Read every page (up to the limit)	خواندن همه صفحه‌ها (تا سقف مجاز)
 Read failed	خواندن ناموفق بود
 Read features	عناصر را خواند
 Read features of {layer}	عناصر {layer} را خواند
@@ -4573,6 +4645,7 @@ Repair\nSource	ترمیم\nمنبع
 Repair Data Source	ترمیم منبع داده
 Repair Data Source…	ترمیم منبع داده…
 Repair Geometry	ترمیم هندسه
+Repair Geometry…	ترمیم هندسه…
 Repair Tile Archive	ترمیم بایگانی کاشی
 Repaired {name}	ترمیم شد: {name}
 Repeat	تکرار
@@ -4608,6 +4681,7 @@ Resampling Type	نوع بازنمونه‌برداری
 Resampling: {how}	بازنمونه‌برداری: {how}
 Reset	بازنشانی
 Reset All	بازنشانی همه
+Reset All replaced shortcut changes saved by another copy of RustGIS.	«بازنشانی همه» تغییرات میان‌برهایی را که نسخه دیگری از RustGIS ذخیره کرده بود جایگزین کرد.
 Reset brightness, contrast and gamma.	بازنشانی روشنایی، کنتراست و گاما.
 Reset Default	بازنشانی پیش‌فرض
 Reset Effects	بازنشانی جلوه‌ها
@@ -4621,6 +4695,7 @@ Reset {key}	بازنشانی {key}
 Reshape	تغییر شکل
 Residual	باقی‌مانده
 Residual in the file's pixels	باقی‌مانده بر حسب پیکسل‌های فایل
+Residuals in map units are in {crs}	باقی‌مانده‌ها بر حسب واحد نقشه در {crs} هستند
 Resolution	تفکیک‌پذیری
 Resolved ({count})	حل‌شده ({count})
 Response	پاسخ
@@ -4707,6 +4782,7 @@ Run Tool	اجرای ابزار
 Run {name}	اجرای {name}
 Running the query for the map…	در حال اجرای پرس‌وجو برای نقشه…
 Running {command}…	در حال اجرای {command}…
+Running {tool} for {command}…	در حال اجرای ابزار {tool} برای {command}…
 Running…	در حال اجرا…
 Runs with this provider no longer pause by their steps. The settings turn it back on.	اجراها با این ارائه‌دهنده دیگر بر اساس گام‌ها مکث نمی‌کنند. در تنظیمات می‌توان آن را دوباره روشن کرد.
 Runs {agent} on this computer. Its own sign-in, limits and costs apply. Its shell, files and web access follow its permissions.	{agent} را روی این رایانه اجرا می‌کند. ورود، محدودیت‌ها و هزینه‌های خود آن اعمال می‌شود. دسترسی آن به پوسته، فایل‌ها و وب از مجوزهایش پیروی می‌کند.
@@ -4815,6 +4891,7 @@ Save Project As	ذخیره پروژه به‌عنوان
 Save Project As…	ذخیره پروژه به‌عنوان…
 Save Project Template	ذخیره قالب پروژه
 Save Relief Preset	ذخیره پری‌ست ناهمواری
+Save Session As Script	ذخیره نشست به‌صورت اسکریپت
 Save Style Items	ذخیره آیتم‌های استایل
 Save Task Item	ذخیره آیتم تسک
 Save the active map (with its data) as a map file.	ذخیره نقشه فعال (با داده‌هایش) به‌عنوان فایل نقشه.
@@ -4839,6 +4916,7 @@ Save the project's setup, without its features, as a template.	ذخیره پیک
 Save the project's styles to a style file.	ذخیره استایل‌های پروژه در یک فایل استایل.
 Save the raster as a GeoTIFF.	ذخیره رستر به‌عنوان GeoTIFF.
 Save the selected layer with its symbology as a layer file.	ذخیره لایه انتخاب‌شده همراه نمادگذاری‌اش به‌عنوان فایل لایه.
+Save this layer's look as a QGIS layer style file (.qml)	ذخیره ظاهر این لایه به‌صورت فایل سبک لایه QGIS (.qml)
 Save to GeoPackage	ذخیره در GeoPackage
 Save to GeoPackage…	ذخیره در GeoPackage…
 Save to PostGIS	ذخیره در PostGIS
@@ -4870,7 +4948,9 @@ Saved relief presets left out: {count} (not usable by this version, a second nam
 Saved S3 keys are unavailable. Enter the keys for this session.	کلیدهای S3 ذخیره‌شده در دسترس نیستند. کلیدها را برای این نشست وارد کنید.
 Saved S3 keys could not be forgotten. The connection was not changed.	کلیدهای S3 ذخیره‌شده فراموش نشدند. اتصال تغییر نکرد.
 Saved S3 keys could not be used. Enter the keys again.	کلیدهای S3 ذخیره‌شده قابل استفاده نبودند. کلیدها را دوباره وارد کنید.
+Saved shortcuts are from a newer RustGIS and cannot be replaced by this version. Changes apply only to this session.	میان‌برهای ذخیره‌شده از نسخه جدیدتر RustGIS هستند و این نسخه نمی‌تواند آن‌ها را جایگزین کند. تغییرات فقط در این نشست اعمال می‌شوند.
 Saved shortcuts are unreadable or exceed the limit. Changes apply only to this session; Reset All replaces the saved shortcuts.	میان‌برهای ذخیره‌شده خوانا نیستند یا از حد مجاز فراترند. تغییرات فقط برای این نشست اعمال می‌شوند؛ «بازنشانی همه» میان‌برهای ذخیره‌شده را جایگزین می‌کند.
+Saved shortcuts are unreadable or from a newer RustGIS. Changes apply only to this session; Reset All replaces the saved shortcuts.	میان‌برهای ذخیره‌شده خوانا نیستند یا از نسخه جدیدتر RustGIS هستند. تغییرات فقط در این نشست اعمال می‌شوند؛ «بازنشانی همه» میان‌برهای ذخیره‌شده را جایگزین می‌کند.
 Saved symbology: apply it to the selected layer, or save the layer's.	نمادگذاری ذخیره‌شده: اعمال آن روی لایه انتخاب‌شده، یا ذخیره نمادگذاری لایه.
 Saved View	نمای ذخیره‌شده
 Saved {name}	ذخیره شد: {name}
@@ -5011,6 +5091,8 @@ Select exactly one annotation to change its class.	برای تغییر کلاس�
 Select features by their spatial relationship.	انتخاب عناصر بر اساس رابطه فضایی‌شان.
 Select features that intersect another layer.	انتخاب عناصری که لایه دیگری را قطع می‌کنند.
 Select features with a SQL expression.	انتخاب عناصر با یک عبارت SQL.
+Select flagged	انتخاب علامت‌خورده‌ها
+Select Flagged Features	انتخاب عناصر علامت‌خورده
 Select for download	انتخاب برای دانلود
 Select Layer	انتخاب لایه
 Select layer	انتخاب لایه
@@ -5036,6 +5118,7 @@ Selectable on the map: the Select tool picks its features	روی نقشه قاب
 Selected	انتخاب‌شده
 Selected class: {value}	کلاس انتخاب‌شده: {value}
 Selected features	عناصر انتخاب‌شده
+Selected Features Only	فقط عناصر انتخاب‌شده
 Selected Features: {n}	عناصر انتخاب‌شده: {n}
 Selected in Layers	انتخاب‌شده در Layers
 Selected only	فقط انتخاب‌شده‌ها
@@ -5097,7 +5180,9 @@ Set the pixels inside a polygon	تنظیم پیکسل‌های داخل یک چ�
 Set the pixels inside a polygon.	پیکسل‌های داخل یک چندضلعی را تنظیم می‌کند.
 Set Up the Assistant	راه‌اندازی دستیار
 Settings	تنظیمات
+Settings are busy in another window; try importing again.	تنظیمات در پنجره دیگری مشغول است؛ درون‌بری را دوباره امتحان کنید.
 Settings are busy. The whole-read memory cap changed for this run. RustGIS will retry saving it.	تنظیمات مشغول است. سقف حافظه خواندن کامل برای این اجرا تغییر کرد. RustGIS دوباره ذخیره‌اش را امتحان می‌کند.
+Settings could not be saved in browser storage ({detail}). Changes apply only to this session.	تنظیمات در حافظه مرورگر ذخیره نشد ({detail}). تغییرات فقط در این نشست اعمال می‌شوند.
 Settings › Customize	تنظیمات › شخصی‌سازی
 Settings › Customize › Keyboard Shortcuts	تنظیمات › شخصی‌سازی › میان‌برهای صفحه‌کلید
 Settings › Datum Grids	تنظیمات › شبکه‌های دیتوم
@@ -5142,6 +5227,7 @@ sharp right	پیچ تند به راست
 Sharp Tiles on HiDPI Displays	کاشی‌های تیز روی نمایشگرهای HiDPI
 Shells	پوسته‌ها
 Shift and scale only	فقط جابه‌جایی و مقیاس
+Shift and scale only takes degrees: choose another transformation to give the points in a projected system	«فقط جابه‌جایی و مقیاس» فقط درجه می‌پذیرد: برای بیان نقاط در یک سیستم تصویرشده، تبدیل دیگری انتخاب کنید
 Shift+	Shift+
 Shift+drag	کشیدن با Shift
 Shift+Enter starts a new line.	برای خط جدید، Shift+Enter را بزنید.
@@ -5169,6 +5255,7 @@ Show each line that doesn't fit one row as its beginning and …, except the one
 Show every field again in the layer's order	نمایش دوباره همه فیلدها به ترتیب لایه
 Show every field listed	نمایش همه فیلدهای فهرست‌شده
 Show every step	نمایش همه گام‌ها
+Show features ({count})	نمایش عناصر ({count})
 Show grid	نمایش شبکه
 Show Group	نمایش گروه
 Show how to connect	نمایش نحوه اتصال
@@ -5263,10 +5350,12 @@ Sign In to ArcGIS	ورود به ArcGIS
 Sign in to ArcGIS	ورود به ArcGIS
 Sign in to choose a model.	برای انتخاب مدل وارد شوید.
 Sign In to Copernicus Data Space	ورود به Copernicus Data Space
+Sign In to Earth Engine	ورود به Earth Engine
 Sign in with your ChatGPT account.	با حساب ChatGPT خود وارد شوید.
 Sign out	خروج
 Sign Out of ArcGIS	خروج از ArcGIS
 Sign Out of Copernicus Data Space	خروج از Copernicus Data Space
+Sign Out of Earth Engine	خروج از Earth Engine
 Sign-in	ورود
 Sign-in cancelled.	ورود لغو شد.
 Sign-in timed out. Start again and allow the browser to reach this computer's loopback address.	ورود با وقفه زمانی مواجه شد. دوباره شروع کنید و اجازه دهید مرورگر به نشانی loopback این رایانه دسترسی داشته باشد.
@@ -5515,7 +5604,7 @@ Street Trees	درختان خیابان
 street, city, country	خیابان، شهر، کشور
 Stretch	کشش
 Stretch\nType	نوع\nکشش
-Stretch it over the map view, or give control points: the column and row in the raster, and the longitude and latitude (WGS 84, whatever the map uses) where it belongs.	آن را روی نمای نقشه بکشید، یا نقاط کنترل بدهید: ستون و ردیف در رستر، و طول و عرض جغرافیایی جای آن (WGS 84، هر چه نقشه به کار ببرد).
+Stretch it over the map view, or give control points: the column and row in the raster, and the coordinates where it belongs, in the system chosen below (the map's own, or WGS 84 longitude and latitude).	آن را روی نمای نقشه بکشید، یا نقاط کنترل بدهید: ستون و ردیف در رستر، و مختصات جای آن، در سیستمی که پایین‌تر انتخاب می‌شود (سیستم خود نقشه، یا طول و عرض جغرافیایی WGS 84).
 Stretch the heights, or cut the relief into a block diagram with walls.	ارتفاع‌ها را اغراق‌آمیز کنید، یا ناهمواری را به شکل بلوک‌دیاگرامی با دیواره ببرید.
 Stretch Type	نوع کشش
 Stretch type	نوع کشش
@@ -5648,6 +5737,7 @@ That approval was no longer waiting, so nothing was run or declined.	آن تأی
 That connection would create a loop.	آن اتصال یک حلقه می‌سازد.
 That model is unavailable now.	آن مدل اکنون در دسترس نیست.
 That name is a built-in index's	این نام متعلق به یک شاخص داخلی است
+That place can't be given in {crs}: click another	آن مکان را نمی‌توان در {crs} بیان کرد: جای دیگری را کلیک کنید
 That saved formula has changed since it was listed, so it is kept	آن فرمول ذخیره‌شده از زمان فهرست شدن تغییر کرده است، پس نگه داشته می‌شود
 The 1 selected row	۱ ردیف انتخاب‌شده
 the 100 km square letters aren't used in this zone	حروف مربع 100 کیلومتری در این ناحیه به کار نمی‌روند
@@ -5740,6 +5830,7 @@ The connection test's token file path isn't valid text	مسیر فایل توک�
 The connection's address has no http:// or https:// origin a login can go to.	نشانی اتصال مبدأ http:// یا https:// ندارد که اطلاعات ورود بتواند به آن برود.
 The constant base: used where no field is chosen, or the field holds no number.	پایه ثابت: جایی به کار می‌رود که فیلدی انتخاب نشده، یا فیلد عددی ندارد.
 The construction grid changed. Preview the conversion again.	شبکه ساخت تغییر کرد. تبدیل را دوباره پیش‌نمایش کنید.
+The control points in the table belong to another layer and will be lost.	نقاط کنترل جدول متعلق به لایه دیگری هستند و از دست خواهند رفت.
 The coordinate format must be map, layer, decimal, dms, utm or mgrs	قالب مختصات باید map، layer، decimal، dms، utm یا mgrs باشد
 The coordinates typed were out of order and can't be converted: they start again on the view.	مختصات واردشده نامرتب بودند و قابل تبدیل نیستند: دوباره از نما آغاز می‌شوند.
 The Copernicus Data Space Ecosystem publishes the Copernicus Land Monitoring Service's global products (NDVI, LAI, Burnt Area, Water Bodies, Land Cover…) and the Sentinel-1 and Sentinel-2 mosaics as COGs. Its STAC catalog is open, but reading its files needs a sign-in with a free account.	Copernicus Data Space Ecosystem محصولات جهانی Copernicus Land Monitoring Service (NDVI، LAI، Burnt Area، Water Bodies، Land Cover…) و موزاییک‌های Sentinel-1 و Sentinel-2 را به‌صورت COG منتشر می‌کند. کاتالوگ STAC آن باز است، اما خواندن فایل‌هایش به ورود با یک حساب رایگان نیاز دارد.
@@ -5769,6 +5860,8 @@ the document is more than {n} MB once laid out	سند پس از چیده شدن 
 the document is nested too deeply to read ({e})	سند برای خواندن بیش از حد تودرتو است ({e})
 The document-copy owner is invalid.	مالک کپی سند نامعتبر است.
 The document-copy owner was already initialized.	مالک کپی سند از قبل مقداردهی شده بود.
+The download did not save a mosaic list, so the mosaic was not added.	دانلود فهرست موزاییک را ذخیره نکرد، پس موزاییک افزوده نشد.
+The downloaded files and mosaic list {path} were saved, but the mosaic was not added. To add it, run this in the Script pane: {line}	فایل‌های دانلودشده و فهرست موزاییک {path} ذخیره شدند، اما موزاییک افزوده نشد. برای افزودن آن، این را در پنل Script اجرا کنید: {line}
 The downloaded translations name none of these tools: they may be for another GeoLibre version.	ترجمه‌های دانلودشده نام هیچ‌یک از این ابزارها را ندارند: ممکن است برای نسخه دیگری از GeoLibre باشند.
 the DXF being imported	DXF در حال درون‌بری
 the Earthdata Login token	توکن Earthdata Login
@@ -5855,6 +5948,7 @@ The layer or map changed, so the image point was dropped; pick it again	لایه
 the layer or tile layer	لایه یا لایه کاشی
 The layer picked is no longer in the map: pick the map extent again.	لایه انتخاب‌شده دیگر در نقشه نیست: گستره نقشه را دوباره انتخاب کنید.
 The layer shows the step the time slider is at, and turns the slider on over the variable's dates.	لایه گامی را نشان می‌دهد که لغزنده زمان روی آن است، و لغزنده را روی تاریخ‌های متغیر روشن می‌کند.
+The layer these control points belong to is no longer in the map	لایه‌ای که این نقاط کنترل به آن تعلق دارند دیگر در نقشه نیست
 The layer's file couldn't be read: {error}	فایل لایه خوانده نشد: {error}
 The layer's fills	پرکننده‌های لایه
 The layer's pixels aren't read yet	پیکسل‌های لایه هنوز خوانده نشده‌اند
@@ -5913,6 +6007,8 @@ The model is ready to run.	مدل آماده اجراست.
 The model sent an empty reply; ask again, or try another model.	مدل پاسخی خالی فرستاد؛ دوباره بپرسید یا مدل دیگری را امتحان کنید.
 The model's name	نام مدل
 the model's name	نام مدل
+The mosaic from {path} will be added when the map {map} is active again.	موزاییک از {path} وقتی افزوده می‌شود که نقشه {map} دوباره فعال شود.
+The mosaic was not added because its list {path} was changed or removed after its download.	موزاییک افزوده نشد، چون فهرست آن {path} پس از دانلود تغییر کرد یا حذف شد.
 The most cloud cover is a number from 0 to 100	بیشترین پوشش ابر عددی از 0 تا 100 است
 The most lines a crowded name may be broken into, at its spaces. 1: none is broken.	بیشترین تعداد خط‌هایی که یک نام فشرده می‌تواند در فاصله‌هایش به آن‌ها شکسته شود. 1: هیچ‌کدام شکسته نمی‌شود.
 The most threads a tool, a raster read or a map drawing uses: fewer keep cores free for other work.	بیشترین تعداد رشته‌ای که یک ابزار، خواندن رستر یا ترسیم نقشه به کار می‌برد: کمتر باشد، هسته‌ها برای کارهای دیگر آزاد می‌مانند.
@@ -5957,6 +6053,8 @@ The plugin {id} wasn't loaded. Open Plugins › Plugin Manager to see it.	افز
 The plugins installed in this browser can't be read, so this change isn't remembered: fix or remove "plugins_web" in the browser's saved preferences.	افزونه‌های نصب‌شده در این مرورگر قابل خواندن نیستند، پس این تغییر به خاطر سپرده نمی‌شود: «plugins_web» را در ترجیحات ذخیره‌شده مرورگر اصلاح یا حذف کنید.
 The plugins installed in this browser couldn't be read (they aren't a JSON list): none is loaded, and plugins installed or removed now aren't remembered.	افزونه‌های نصب‌شده در این مرورگر خوانده نشدند (فهرست JSON نیستند): هیچ‌کدام بارگذاری نشد، و افزونه‌هایی که اکنون نصب یا حذف شوند به خاطر سپرده نمی‌شوند.
 The point scale changed for this run. The saved value is kept because this version can't read it.	مقیاس نقطه برای این اجرا تغییر کرد. مقدار ذخیره‌شده نگه داشته می‌شود چون این نسخه نمی‌تواند آن را بخواند.
+The points are in {crs}, which a map of another body doesn't have	نقاط در {crs} هستند که نقشه یک جرم آسمانی دیگر آن را ندارد
+The points in the table are in {crs}. Convert them to the new system, or keep their numbers and only change the system they are read in.	نقاط جدول در {crs} هستند. آن‌ها را به سیستم جدید تبدیل کنید، یا اعدادشان را نگه دارید و فقط سیستمی را که با آن خوانده می‌شوند تغییر دهید.
 The polygon layer doesn't draw at this scale. Zoom in or out until it draws, then draw.	لایه چندضلعی در این مقیاس رسم نمی‌شود. بزرگ‌نمایی یا کوچک‌نمایی کنید تا رسم شود، سپس رسم کنید.
 the portal	پورتال
 The portal's OAuth app	برنامه OAuth پورتال
@@ -6292,6 +6390,7 @@ This map's thumbnail, from the view.	تصویر بندانگشتی این نقش
 This platform does not report the system theme	این سکو پوسته سیستم را گزارش نمی‌دهد
 This plugin can:	این افزونه می‌تواند:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	این افزونه مثل یک برنامه روی رایانه شما، بیرون از سندباکس RustGIS اجرا می‌شود. هر کاری را که شما می‌توانید می‌کند: خواندن و تغییر فایل‌هایتان، استفاده از شبکه و اجرای برنامه‌های دیگر. فقط اگر به نویسنده‌اش اعتماد دارید نصبش کنید.
+This point is outside the coordinate range Center Map Here and Zoom In Here reach	این نقطه بیرون از بازه مختصاتی است که «مرکز نقشه در این‌جا» و «بزرگ‌نمایی از این‌جا» به آن می‌رسند
 This polygon was started in Edit. To apply the active class, choose Assign to selected annotation.	این چندضلعی در ویرایش آغاز شده است. برای اعمال کلاس فعال، «اختصاص به حاشیه‌نویسی انتخاب‌شده» را انتخاب کنید.
 This project	این پروژه
 This project uses a connection for {origin} that is not saved on this computer.	این پروژه از اتصالی برای {origin} استفاده می‌کند که روی این رایانه ذخیره نشده است.
@@ -6307,6 +6406,7 @@ This row isn't selected.	این ردیف انتخاب نشده است.
 This run has no tool form to open	این اجرا فرم ابزاری برای بازکردن ندارد
 This S3 connection choice is no longer available.	این انتخاب اتصال S3 دیگر در دسترس نیست.
 This service layer isn't recorded: its tile discovery crossed origins, and a task could use a different login.	این لایه سرویس ثبت نمی‌شود: کشف کاشی‌هایش از چند مبدأ گذشته است و یک کار ممکن است ورود دیگری به کار ببرد.
+This shortcut file needs a newer RustGIS ({caps}).	این فایل میان‌بر به نسخه جدیدتر RustGIS نیاز دارد ({caps}).
 This step	این گام
 This step names no tool to show.	این گام ابزاری برای نمایش نام نبرده است.
 This value cannot be shown as a list. Edit its JSON below.	این مقدار را نمی‌توان به‌صورت فهرست نشان داد. JSON آن را در زیر ویرایش کنید.
@@ -6754,6 +6854,7 @@ Website	وب‌سایت
 Weekly usage	مصرف هفتگی
 Weight	وزن
 Weight Statistics	آمار وزنی
+Weight: {field}	وزن: {field}
 Weights	وزن‌ها
 Welcome to RustGIS	به RustGIS خوش آمدید
 West	غرب
@@ -6761,6 +6862,7 @@ West must be less than East, and South less than North.	غرب باید کمتر
 West {west}, South {south}, East {east}, North {north}	غرب {west}، جنوب {south}، شرق {east}، شمال {north}
 West {west}, South {south}, East {east}, North {north} ({crs})	غرب {west}، جنوب {south}، شرق {east}، شمال {north} ({crs})
 WFS	WFS
+WGS 84 ({code})	WGS 84 ({code})
 WGS 84 / Globe	کره (WGS 84)
 WGS 84 / Web Mercator	مرکاتور وب (WGS 84)
 What each slice or bar says beside it: its value, its share in percent, or both	آنچه کنار هر برش یا میله نوشته می‌شود: مقدارش، سهمش به درصد، یا هر دو
@@ -6815,6 +6917,7 @@ Which 5 countries have the largest GDP?	کدام 5 کشور بیشترین GDP �
 While drawing, click two points on a feature's edge to follow the edge between them	هنگام ترسیم، روی دو نقطه از لبه یک عنصر کلیک کنید تا لبه میان آن‌ها دنبال شود
 While drawing, click two points on a feature's edge to follow the edge between them.	هنگام ترسیم، روی دو نقطه از لبه یک عنصر کلیک کنید تا لبه میان آن‌ها دنبال شود.
 While it has none, take it from the first layer added	تا وقتی سیستمی ندارد، آن را از نخستین لایه افزوده‌شده بگیر
+While Lock is on, a flat Web Mercator map draws no labels from these tile layers ({count}): {layers}. Turn Lock off to see them again, and Pause too if it is on.	وقتی «قفل» روشن است، نقشه تخت وب مرکاتور هیچ برچسبی از این لایه‌های کاشی ترسیم نمی‌کند ({count}): {layers}. برای دیدن دوباره آن‌ها «قفل» را خاموش کنید، و اگر «توقف موقت» روشن است آن را هم.
 While typing, shortcuts without Ctrl/⌘ are paused. First-person navigation keeps Escape, Home and Delete.	هنگام تایپ، میان‌برهای بدون Ctrl/⌘ متوقف می‌شوند. ناوبری اول‌شخص Escape، Home و Delete را نگه می‌دارد.
 White	سفید
 White behind dark text, dark behind light.	سفید پشت متن تیره، تیره پشت متن روشن.
@@ -6903,6 +7006,7 @@ Writes the contour lines of a raster band, contour polygons (the bands between t
 Writes the features with invalid geometry, such as self-intersecting or unclosed rings, holes outside their shell or overlapping parts, and says what is wrong with each.	عناصری با هندسه نامعتبر، مانند حلقه‌های خودمتقاطع یا بسته‌نشده، حفره‌های بیرون از حلقه بیرونی یا بخش‌های هم‌پوشان، را می‌نویسد و می‌گوید هر کدام چه مشکلی دارد.
 Writes the texture of an elevation model (Leland Brown's texture shading, a fractional Laplacian): ridges light and valleys dark at every scale, with no light direction, stretched to 0–1.	بافت یک مدل ارتفاعی را می‌نویسد (سایه‌زنی بافت Leland Brown، یک لاپلاسین کسری): خط‌الرأس‌ها روشن و دره‌ها تیره در هر مقیاس، بدون جهت نور، کشیده‌شده به 0–1.
 Writing its reply…	در حال نوشتن پاسخ…
+X	X
 X (mm)	X (mm)
 X / Longitude	X / طول جغرافیایی
 X column	ستون X
@@ -6913,6 +7017,7 @@ X-API-Key	X-API-Key
 XY Table To Point	جدول XY به نقطه
 XY Table To Point…	جدول XY به نقطه…
 XYZ tiles	تایل‌های XYZ
+Y	Y
 Y (mm)	Y (mm)
 Y / Latitude	Y / عرض جغرافیایی
 Y column	ستون Y
@@ -6967,9 +7072,11 @@ Zoom out	کوچک‌نمایی
 Zoom out from the centre of the map.	کوچک‌نمایی از مرکز نقشه.
 Zoom range	بازه بزرگ‌نمایی
 Zoom To	بزرگ‌نمایی به
+Zoom to	بزرگ‌نمایی به
 Zoom To\nLayer	بزرگ‌نمایی به\nلایه
 Zoom to a box (Explore)	بزرگ‌نمایی به یک کادر (کاوش)
 Zoom To Extent	بزرگ‌نمایی به گستره
+Zoom To Flagged Feature	بزرگ‌نمایی به عنصر علامت‌خورده
 Zoom To Layer	بزرگ‌نمایی به لایه
 Zoom To Layers	بزرگ‌نمایی به لایه‌ها
 Zoom To Map View	بزرگ‌نمایی به نمای نقشه
@@ -7013,6 +7120,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {count} directory entry error(s)	{count} خطای مدخل پوشه
 {count} entries	{count} مورد
 {count} failed	{count} مورد ناموفق
+{count} features have invalid geometry.	{count} عنصر هندسه نامعتبر دارند.
 {count} folder(s) reached the scan limit	{count} پوشه به سقف پویش رسید
 {count} more: type part of a name	{count} مورد دیگر: بخشی از نام را تایپ کنید
 {count} need attention	{count} مورد نیازمند توجه
@@ -7022,6 +7130,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {count} sets of unsaved changes need a newer version of RustGIS.	{count} مجموعه تغییرات ذخیره‌نشده به نسخه جدیدتری از RustGIS نیاز دارد.
 {count} systems	{count} سیستم
 {count} unreadable folder(s)	{count} پوشه خوانده‌نشدنی
+{crs} can't be used to convert the points, so nothing was converted	از سیستم {crs} نمی‌توان برای تبدیل نقاط استفاده کرد، پس چیزی تبدیل نشد
 {c}° (in degrees only)	{c}° (فقط بر حسب درجه)
 {date}: {n} features	{date}: {n} عنصر
 {distance} ft	{distance} ft
@@ -7060,6 +7169,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {layers}: at least {count} of the selected features have a place that can't be given in longitude/latitude, so their vertices can't be edited there	لایه‌های {layers}: دست‌کم {count} عنصر از عناصر انتخاب‌شده جایی دارد که نمی‌توان آن را با طول/عرض جغرافیایی داد، پس رأس‌هایشان در آنجا ویرایش‌پذیر نیست
 {layers}: {count} of the selected features have a place that can't be given in longitude/latitude, so their vertices can't be edited there	لایه‌های {layers}: {count} عنصر از عناصر انتخاب‌شده جایی دارد که نمی‌توان آن را با طول/عرض جغرافیایی داد، پس رأس‌هایشان در آنجا ویرایش‌پذیر نیست
 {layer} (first rows only)	لایه {layer} (فقط ردیف‌های نخست)
+{layer} changed after the check. Run Check Geometry again to update this.	لایه {layer} پس از بررسی تغییر کرد. برای به‌روزرسانی این، «بررسی هندسه» را دوباره اجرا کنید.
 {layer} has no fields to chart	لایه {layer} فیلدی برای نمودار ندارد
 {layer} is in step with {file}	لایه {layer} با {file} همگام است
 {layer} was edited since it was read from {file}	لایه {layer} پس از خوانده شدن از {file} ویرایش شده است
@@ -7080,6 +7190,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {name} (download)	دانلود {name}
 {name} (downloading…)	در حال دانلود {name}…
 {name} (not in the layer)	در لایه نیست: {name}
+{name} (not in the map)	رستر {name} (در نقشه نیست)
 {name} (not installed)	نصب نشده: {name}
 {name} (numbered: a layout has that name)	نام {name} (شماره‌گذاری‌شده: یک صفحه‌آرایی همین نام را دارد)
 {name} (panel)	پنل {name}
@@ -7115,6 +7226,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {name}: not in it: {said}	فایل {name}: آنچه در فایل نیست: {said}
 {name}: the download doesn't match the registry; it wasn't installed.	نصب {name} انجام نشد؛ دانلود با فهرست مطابقت ندارد.
 {name}: the download is a different plugin; it wasn't installed.	نصب {name} انجام نشد؛ دانلود افزونهٔ دیگری است.
+{name}: the map in view changed while its tileset was read, so it wasn't added with that map's mask	لایه {name}: نقشه در نما هنگام خواندن مجموعه کاشی‌هایش تغییر کرد، پس با ماسک آن نقشه افزوده نشد
 {newer} sets of unsaved changes need a newer version of RustGIS. One set of unsaved changes is damaged.	{newer} مجموعه تغییرات ذخیره‌نشده به نسخه جدیدتری از RustGIS نیاز دارد. یک مجموعه تغییرات ذخیره‌نشده آسیب دیده است.
 {newer} sets of unsaved changes need a newer version of RustGIS. {damaged} sets of unsaved changes are damaged.	{newer} مجموعه تغییرات ذخیره‌نشده به نسخه جدیدتری از RustGIS نیاز دارد. {damaged} مجموعه تغییرات ذخیره‌نشده آسیب دیده است.
 {n} additional geocoding candidates were not used; the first match was kept for each address.	{n} نامزد اضافی نشانی‌یابی استفاده نشد؛ برای هر نشانی نخستین تطابق نگه داشته شد.
@@ -7176,6 +7288,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {n} or more lines don't fit the box	{n} خط یا بیشتر در کادر جا نمی‌شود
 {n} or more lines don't fit the box or the 200 a text draws	{n} خط یا بیشتر در کادر یا در 200 خطی که یک متن می‌کشد جا نمی‌شود
 {n} other dropped files weren't opened: drop them again once you've answered about the unsaved changes.	{n} فایل رهاشده دیگر باز نشد: پس از پاسخ دادن درباره تغییرات ذخیره‌نشده دوباره آن‌ها را رها کنید.
+{n} other files weren't opened: open them again once you've answered about the control points.	{n} فایل دیگر باز نشدند: پس از پاسخ دادن درباره نقاط کنترل، آن‌ها را دوباره باز کنید.
 {n} other files weren't opened: open them again once you've answered about the unsaved changes.	{n} فایل دیگر باز نشد: پس از پاسخ دادن درباره تغییرات ذخیره‌نشده دوباره آن‌ها را باز کنید.
 {n} picks are still being copied into and were kept.	{n} فایل انتخاب‌شده هنوز در حال کپی شدن است و نگه داشته شد.
 {n} picks couldn't be read in full and were kept.	{n} فایل انتخاب‌شده به‌طور کامل خوانده نشد و نگه داشته شد.
@@ -7210,6 +7323,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {pick}: click the map · Esc cancels	انتخاب {pick}: روی نقشه کلیک کنید · Esc برای لغو
 {pick}: drag a box on the map · Esc cancels	انتخاب {pick}: کادری روی نقشه بکشید · Esc برای لغو
 {place} {count} commands.	{count} فرمان. {place}
+{plugin} asked to show its panel, but a panel opens only for a command that answers at once, not after waiting for the web: open it from its ribbon button.	افزونه {plugin} خواست پنل خود را نشان دهد، اما پنل فقط برای دستوری باز می‌شود که بی‌درنگ پاسخ دهد، نه پس از انتظار برای وب: آن را از دکمه‌اش در نوار (Ribbon) باز کنید.
 {px} px	{px} px
 {px} px / {map}	{px} px / {map}
 {raster} values	مقادیر {raster}
@@ -7230,6 +7344,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 {time} UTC · {project}	{time} UTC · {project}
 {time} · {distance} to go	{time} · {distance} مانده
 {tool} didn't start	ابزار {tool} آغاز نشد
+{tool} finished after its task recording ended, so it was not added to the current recording.	ابزار {tool} پس از پایان ضبط تسک تمام شد، پس به ضبط فعلی افزوده نشد.
 {tool} is still running: wait for it, or cancel it, before stopping recording.	ابزار {tool} هنوز در حال اجراست: پیش از توقف ضبط، منتظر بمانید یا آن را لغو کنید.
 {tool} is still running: wait for it, or cancel it, then save.	ابزار {tool} هنوز در حال اجراست: منتظر بمانید یا آن را لغو کنید، سپس ذخیره کنید.
 {tool} is still running: wait for it, or cancel it.	ابزار {tool} هنوز در حال اجراست: منتظر بمانید یا آن را لغو کنید.
