@@ -635,6 +635,37 @@ pub(crate) fn forget_untracked(tracked: &HashMap<String, u64>) -> impl Sized + u
     (removed_archives, removed_leaves)
 }
 
+/// Diagnostic/test snapshot of what the archive header cache holds, without starting a read.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub enum CachedInfo {
+    /// No entry is cached for this archive.
+    Absent,
+    /// A header read is currently in flight.
+    Loading,
+    /// A cached header is ready.
+    Ready(Arc<Info>),
+    /// The last read failed, or the login covering the archive is no longer valid.
+    Failed(String),
+}
+
+/// Diagnostic/test inspection of what the archive header cache holds for `archive`, without
+/// starting a read. Unlike [`info`], this skips [`crate::cache::check_still`] and the
+/// `archive_epoch` / `if_archive_current` gates, so it must not drive loading or production
+/// behaviour.
+#[doc(hidden)]
+pub fn peek_info(archive: &str) -> CachedInfo {
+    if let Err(e) = crate::logins::check(archive) {
+        return CachedInfo::Failed(e.to_string());
+    }
+    match archives().lock().unwrap_or_else(|e| e.into_inner()).get(archive) {
+        None => CachedInfo::Absent,
+        Some(State::Loading(_)) => CachedInfo::Loading,
+        Some(State::Ready(i)) => CachedInfo::Ready(Arc::clone(i)),
+        Some(State::Failed(e, _)) => CachedInfo::Failed(e.clone()),
+    }
+}
+
 /// An archive's header and metadata: `Ok(None)` while they are read (the map draws again once
 /// they arrive).
 pub fn info(archive: &str) -> Result<Option<Arc<Info>>, String> {
@@ -2353,5 +2384,50 @@ pub(crate) mod tests {
         assert_eq!(get(&tile).unwrap(), b"tile-payload");
         crate::cache::clear();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn peek_info_reports_cache_state_without_starting_a_read() {
+        struct Remove(&'static str);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                archives().lock().unwrap_or_else(|e| e.into_inner()).remove(self.0);
+            }
+        }
+        let _turn = crate::cache::turn();
+        crate::cache::clear();
+        crate::cache::set_fetcher(|url, _done| panic!("peek_info must not fetch {url}"));
+        let url = "https://example.invalid/peek-info-test.pmtiles";
+        let _cleanup = Remove(url);
+        assert!(matches!(peek_info(url), CachedInfo::Absent));
+        assert!(!archives().lock().unwrap().contains_key(url), "peek_info must not insert Loading");
+        archives().lock().unwrap().insert(url.into(), State::Loading(Vec::new()));
+        assert!(matches!(peek_info(url), CachedInfo::Loading));
+        let ready = Arc::new(Info {
+            tile_type: TileType::Mvt,
+            min_zoom: 0,
+            max_zoom: 0,
+            bounds: [-180.0, -85.0, 180.0, 85.0],
+            metadata: Value::Null,
+            vector_layers: Vec::new(),
+            root: Arc::new(Vec::new()),
+            leaf_offset: 0,
+            leaf_length: 0,
+            data_offset: 0,
+            data_length: 0,
+            internal: Compression::None,
+            tile: Compression::None,
+            epoch: 0,
+        });
+        archives().lock().unwrap().insert(url.into(), State::Ready(Arc::clone(&ready)));
+        match peek_info(url) {
+            CachedInfo::Ready(got) => assert!(Arc::ptr_eq(&ready, &got)),
+            other => panic!("expected Ready, got {other:?}"),
+        }
+        archives().lock().unwrap().insert(url.into(), State::Failed("boom".into(), Instant::now()));
+        match peek_info(url) {
+            CachedInfo::Failed(msg) => assert_eq!(msg, "boom"),
+            other => panic!("expected Failed, got {other:?}"),
+        }
     }
 }

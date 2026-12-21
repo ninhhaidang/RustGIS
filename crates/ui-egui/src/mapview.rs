@@ -11225,18 +11225,21 @@ mod tests {
             h.state_mut().map.last_interaction = now;
             step(&mut h, "the drape did not land");
         }
-        while h.state().map.key.is_none_or(|k| k.draft || k.cam.4 == 0) || h.state().map.drawing() {
+        // Also wait for any resting `warm` drape job to finish so it neither holds the mesh slot
+        // nor lingers as a let-go worker when the zoom command starts the next drape (#5220).
+        while h.state().map.key.is_none_or(|k| k.draft || k.cam.4 == 0) || h.state().map.drawing() || h.state_mut().map.tilt_drape.pending()
+        {
             step(&mut h, "the tilted frame did not arrive");
         }
         let held = h.state().map.tilt_drape.hold_mesh_slot();
         assert!(held.is_some());
         let zoomed = h.state().session.map().camera.res / 2.0;
         h.state_mut().run("map.zoomIn", json!({})).unwrap();
-        // The frame that starts the next drape (the exact frame, drawn off the UI thread too, can
-        // land in any later one).
+        // With no prior drape worker running, the first frame starts the next drape off the UI
+        // thread while the last drape stands in (before the exact zoomed frame can land).
         h.step();
         assert!(h.state().map.drape_painted, "the last drape stands in");
-        assert!(h.state_mut().map.tilt_drape.pending(), "the next is drawn off the UI thread");
+        assert!(h.state().map.tilt_drape.busy(), "the next is drawn off the UI thread");
         drop(held);
         while h.state().map.key.is_none_or(|k| k.draft || k.cam.2 != (zoomed * 1000.0) as i64) || h.state().map.drawing() {
             step(&mut h, "the zoomed frame did not arrive");

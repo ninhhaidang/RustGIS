@@ -5,7 +5,7 @@ use super::*;
 use rustgis_engine::{
     Project,
     cmd::reads,
-    render::rustgis_tiles::{mvt, pmtiles},
+    render::rustgis_tiles::{cache, mvt, pmtiles},
 };
 use serde_json::json;
 use std::sync::mpsc::Receiver;
@@ -30,6 +30,22 @@ fn fixture() -> (tempfile::TempDir, Session, PathBuf, PathBuf) {
     let mut session = Session::new(Project::default());
     session.run("map.addTiles", &json!({"url":original,"name":"Linked","overlay":true})).unwrap();
     (root, session, original, replacement)
+}
+
+/// Whether the archive was neither invalidated nor read again before the command landed.
+/// Checking `archive_revision` catches premature `cache::reload_archive` even if another test in
+/// the process cleared the cache (a login's change, #5222), while `peek_info` inspects the cache
+/// without starting a read and rejects any `Loading`, `Failed`, or replaced `Ready` entry.
+fn no_new_reading(retained: &Arc<pmtiles::Info>, path: &std::path::Path, revision: u64) -> bool {
+    let url = path.to_str().unwrap();
+    if cache::archive_revision([url]) != revision {
+        return false;
+    }
+    match pmtiles::peek_info(url) {
+        pmtiles::CachedInfo::Ready(info) => Arc::ptr_eq(retained, &info),
+        pmtiles::CachedInfo::Absent => true,
+        pmtiles::CachedInfo::Loading | pmtiles::CachedInfo::Failed(_) => false,
+    }
 }
 
 fn command(id: u64, name: &str, params: Value) -> Value {
@@ -250,13 +266,14 @@ fn direct_allowed_archive_reload_keeps_its_scoped_owner_without_a_permit() {
     let relay = Relay::start(0).unwrap();
     let grant = relay.grant(true).unwrap();
     let retained = pmtiles::info_blocking(original.to_str().unwrap(), Duration::from_secs(10)).unwrap();
+    let revision = cache::archive_revision([original.to_str().unwrap()]);
     archive(&original, "Allowed scoped reload");
     let (_, rx) = queue(&relay, &grant, command(1, "map.reloadTiles", json!({"index":0})));
     assert_eq!(relay.poll(&mut s), 0);
     assert!(grant.pending().is_empty());
     let done = worker(relay.take_archive_read().unwrap());
     assert!(rx.try_recv().is_err());
-    assert!(Arc::ptr_eq(&retained, &pmtiles::info_blocking(original.to_str().unwrap(), Duration::from_secs(10)).unwrap()));
+    assert!(no_new_reading(&retained, &original, revision));
     finish(&relay, &mut s, done);
     let answer = reply(&rx);
     assert_eq!(answer["result"]["isError"], false, "{answer}");
@@ -365,13 +382,14 @@ fn batch_reload_holds_observer_and_later_requests_until_real_landing() {
     let grant = relay.grant(true).unwrap();
     // A real retained metadata object distinguishes validation from installation.
     let retained = pmtiles::info_blocking(original.to_str().unwrap(), Duration::from_secs(10)).unwrap();
+    let revision = cache::archive_revision([original.to_str().unwrap()]);
     archive(&original, "Fresh metadata after manual reload");
     s.map_mut().tiles[0].error = Some("Observer must not see the retained error".into());
     let (_, rx) = queue(&relay, &grant, json!([command(7, "map.reloadTiles", json!({"index":0})), command(7, "map.tiles", json!({}))]));
     assert_eq!(relay.poll(&mut s), 0);
     let done = worker(relay.take_archive_read().unwrap());
     assert_eq!(s.map().tiles[0].error.as_deref(), Some("Observer must not see the retained error"));
-    assert!(Arc::ptr_eq(&retained, &pmtiles::info_blocking(original.to_str().unwrap(), Duration::from_secs(10)).unwrap()));
+    assert!(no_new_reading(&retained, &original, revision));
     let (_, later) = queue(&relay, &grant, json!({"jsonrpc":"2.0","id":9,"method":"ping"}));
     assert_eq!(relay.poll(&mut s), 0);
     assert!(later.try_recv().is_err());
@@ -419,6 +437,7 @@ fn padded_archive_commands_use_the_worker_and_keep_admission_and_landing_boundar
         for repair in [false, true] {
             let (_root, mut s, original, replacement) = fixture();
             let retained = pmtiles::info_blocking(original.to_str().unwrap(), Duration::from_secs(10)).unwrap();
+            let revision = cache::archive_revision([original.to_str().unwrap()]);
             archive(&original, "Reloaded");
             let relay = Relay::start(0).unwrap();
             let grant = if reviewed { relay.grant_reviewed(false).unwrap() } else { relay.grant(true).unwrap() };
@@ -439,7 +458,7 @@ fn padded_archive_commands_use_the_worker_and_keep_admission_and_landing_boundar
             assert!(rx.try_recv().is_err());
             assert_eq!(s.undo_depth(), depth);
             assert_eq!(s.map().tiles[0].url, original.to_str().unwrap());
-            assert!(Arc::ptr_eq(&retained, &pmtiles::info_blocking(original.to_str().unwrap(), Duration::from_secs(10)).unwrap()));
+            assert!(no_new_reading(&retained, &original, revision));
             finish(&relay, &mut s, done);
             let answer = reply(&rx);
             assert_eq!(answer["result"]["isError"], false, "{answer}");
