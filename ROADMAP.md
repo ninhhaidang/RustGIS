@@ -1,6 +1,6 @@
 # Roadmap
 
-_Last reviewed: 2026-12-13 (v0.11.0). Reviewed at each release; if this date is old, trust the
+_Last reviewed: 2026-12-21 (v0.12.0). Reviewed at each release; if this date is old, trust the
 linked issues over this page._
 
 This page lists the work planned for RustGIS and where help is most useful; details of each item
@@ -163,8 +163,9 @@ What plugin authors have asked for. An addition that plugins declare through
 In the order of the work: add data, style it, edit it, analyse it, lay it out and share it.
 
 ### Add data
-- Georeferencer: side-by-side window, transform picker, more formats
-  ([#609](https://github.com/opengeos/RustGIS/issues/609)).
+- Georeferencer: a side-by-side window and more output formats
+  ([#609](https://github.com/opengeos/RustGIS/issues/609)) (control points picked on the image
+  and the map, a transformation picker and each point's residual are done).
 - ArcGIS: browsing a signed-in portal's own content (Hub search, sign-in and adding by address
   work today); Esri JSON for layers that offer neither protocol buffers nor GeoJSON (older
   servers; GeoJSON is asked for whenever `supportedQueryFormats` lacks PBF, in
@@ -185,7 +186,8 @@ In the order of the work: add data, style it, edit it, analyse it, lay it out an
 On top of the expression language:
 - Dates in expressions: date functions and arithmetic, once the date types land
   ([#853](https://github.com/opengeos/RustGIS/issues/853)).
-- Expression labels: case, priority and number formats (text, size, colour and angle are done).
+- Expression labels: case and number formats (text, size, colour, angle and a class's priority
+  are done).
 - Rule-based renderer: ordered rules with an expression, symbol and scale range, edited as such
   (QGIS's rules import as Unique Values by expression).
 - Quick filters in the attribute table; pop-up templates: chosen fields, a title and date formats
@@ -196,15 +198,16 @@ And alongside it:
   ([#995](https://github.com/opengeos/RustGIS/issues/995)) (a weight and clearance per label
   class, duplicate labels removed, a polygon's label where its text fits best, line labels that
   try the other side or stretch along the line, point and polygon labels on two lines or at a
-  smaller size, and labels that keep off other layers' points, lines and fills by an obstacle
-  weight are done).
+  smaller size, labels that keep off other layers' points, lines and fills by an obstacle
+  weight, and crowded labels moved apart with callout lines are done).
 - QGIS SVG markers from QGIS's own SVG library, brought in by the style importer (PNG, JPEG and
   SVG marker images are done, an SVG in its style's colours,
   [#2266](https://github.com/opengeos/RustGIS/issues/2266)), image fill patterns and a symbol
   library.
 - A legend and colour bar on the map (layouts have both).
 - Extend QGIS QML style import beyond the supported renderers
-  ([#882](https://github.com/opengeos/RustGIS/issues/882)); add SLD styles.
+  ([#882](https://github.com/opengeos/RustGIS/issues/882)) (inverted polygons, merged features
+  and arrow lines import, and styles export as QML, today); add SLD styles.
 - A histogram for raster stretches.
 - What [#1042](https://github.com/opengeos/RustGIS/issues/1042) leaves open of UTM and MGRS
   grids: MGRS square labels in layout frames north of 84° N or south of 80° S, where MGRS uses UPS
@@ -237,8 +240,6 @@ attributes kept.
   answers. Follow the [ribbon guidelines](docs/contributing.md#ribbon-guidelines) for where it
   goes.
 - Hot-spot statistics (Getis-Ord Gi\*), and emerging hot spots on the time slider.
-- Kriging with a fitted variogram and leave-one-out cross-validation (the variogram is a default
-  estimated from the points and extent today, not fitted; `kriging.rs`).
 - Charts linked to the selection: histogram, scatter, bar and box plots of a layer's fields
   (Infographics draws bar charts by group and scatter plots of two fields, over the whole layer
   or the view, today).

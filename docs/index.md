@@ -31,9 +31,10 @@ Map operations are commands you can script from the command line, Python or the 
 -   **Your data, any source**
 
     GeoJSON, Shapefile, GeoPackage, GeoParquet, GeoTIFF, LiDAR and Zarr; on the desktop, File
-    Geodatabases and live PostGIS, MySQL, MariaDB and SQL Server; STAC catalogs, Overture Maps and
-    open-data portals; saved connections and QGIS projects. Each layer keeps its own coordinate
-    system, and whatever a read leaves out or assumes is said with a [loss code](user-guide/loss-codes.md).
+    Geodatabases and live PostGIS, MySQL, MariaDB and SQL Server; STAC catalogs, Google Earth
+    Engine, Overture Maps and open-data portals; saved connections and QGIS projects. Each layer
+    keeps its own coordinate system, site plans in local engineering metres get a map of their
+    own, and whatever a read leaves out or assumes is said with a [loss code](user-guide/loss-codes.md).
     [Data](user-guide/data.md) · [Web Data](user-guide/web-data.md) · [Formats](user-guide/data-formats.md)
 
 -   **Cartography and 3D**
@@ -78,8 +79,9 @@ Map operations are commands you can script from the command line, Python or the 
 
 -   **Scriptable and extensible**
 
-    `rustgis-cli` and the `rustgis` Python package run commands and render maps; MCP connects AI
-    agents to headless sessions or the open app. Plugins add tools, commands and assistant skills,
+    `rustgis-cli` and the `rustgis` Python package run commands and render maps, and a session
+    saves as a script that replays it; MCP connects AI agents to headless sessions or the open app
+    (`uvx rustgis-mcp`, or an MCP bundle for a private sample session). Plugins add tools, commands and assistant skills,
     sandboxed in WebAssembly or as unsandboxed desktop processes.
     [Command Line](cli.md) · [Python](python.md) · [MCP](mcp.md) · [Plugins](plugins.md)
 
