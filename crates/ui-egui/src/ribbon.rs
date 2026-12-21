@@ -8862,6 +8862,38 @@ mod tests {
         assert_eq!(cities_heat(&h).weight, None, "a drag picks nothing");
     }
 
+    /// The Primary Symbology submenu, in a menu that closes on any click, scrolls a long field list
+    /// within the window, stays open on a press on its bar, and reaches its last field (#5182).
+    #[test]
+    fn a_long_graduated_colors_submenu_reaches_its_last_field() {
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(2400.0, 900.0));
+        let mut h = tab_harness(cities_sixty_fields(), feature_style_groups);
+        h.query_all_by_label_contains("Primary").next().unwrap().click();
+        h.run();
+        h.query_all_by_label_contains("Graduated Colors").next().unwrap().hover();
+        h.run_steps(3);
+        let r = h.get_by_label("n59").rect();
+        assert!(!window.contains_rect(r), "the last field starts out of the window: {r:?}");
+        // A press on the submenu's scroll bar keeps the whole menu open.
+        let row = h.get_by_label("n03").rect();
+        let bar = egui::pos2(row.max.x + 7.0, row.center().y);
+        h.event(egui::Event::PointerMoved(bar));
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: bar, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            h.run();
+        }
+        h.run_steps(2);
+        assert!(h.query_by_label("n59").is_some(), "a press on the submenu bar keeps the menu open");
+        h.get_by_label("n59").scroll_to_me();
+        h.run();
+        let r = h.get_by_label("n59").rect();
+        assert!(window.contains_rect(r), "the last field is in the window: {r:?}");
+        h.get_by_label("n59").click();
+        h.run_steps(3);
+        assert!(h.query_all_by_label_contains("Graduated Colors").next().is_none(), "the menu closes");
+    }
+
     /// Two rasters, "DEM A" then "DEM B" (each added on top, so "DEM B" is listed first).
     fn add_two_rasters(app: &mut RustGisApp) {
         use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
