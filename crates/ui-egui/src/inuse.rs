@@ -315,6 +315,14 @@ pub fn held_in(app: &RustGisApp, key: Key) -> Option<Pane> {
     app.ui.in_use.held.iter().find(|(held, _)| *held == key).map(|(_, pane)| *pane)
 }
 
+/// Drops repeats of `key` until it is released or pressed again (for example, when Escape closes a
+/// popup so holding the key does not trigger a second Escape action on the next frame).
+pub fn drop_repeats(app: &mut RustGisApp, key: Key) {
+    if !app.ui.in_use.orphaned.contains(&key) {
+        app.ui.in_use.orphaned.push(key);
+    }
+}
+
 /// Takes from `events` the key presses and repeats that `take` wants, given each with the pane it
 /// belongs to, and gives them back in order. In a window of its own (`window`), every key is that
 /// window's pane's; otherwise each is matched to its own of this frame's keys ([`follow`]), which

@@ -1,6 +1,6 @@
 //! Checkbox menus stay open for consecutive edits; choosing an action still dismisses them.
 use egui_kittest::kittest::{NodeT, Queryable};
-use rustgis_engine::{Project, Session, data::io::read_geojson};
+use rustgis_engine::{Project, Session, Tool, data::io::read_geojson};
 use rustgis_ui_egui::RustGisApp;
 use serde_json::json;
 
@@ -25,6 +25,14 @@ fn empty_app() -> RustGisApp {
 
 fn click(h: &mut Harness, label: &str) {
     h.get_by_role_and_label(egui::accesskit::Role::Button, label).click();
+    h.run();
+}
+
+fn click_map(h: &mut Harness, at: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+    }
     h.run();
 }
 
@@ -89,6 +97,83 @@ fn visual_effect_checkboxes_allow_consecutive_changes() {
     }
     h.run();
     assert!(!egui::Popup::is_any_open(&h.ctx), "an outside click still dismisses the menu");
+}
+
+#[test]
+fn escape_closes_a_ribbon_menu_before_running_its_shortcut() {
+    let mut app = empty_app();
+    app.ui.tab = "View".into();
+    app.run("tool.set", json!({"tool": "select"})).unwrap();
+    let mut h = harness(app);
+    click(&mut h, "Visual Effect");
+    assert!(egui::Popup::is_any_open(&h.ctx), "the ribbon menu is open before Escape");
+
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert_eq!(h.state().session.tool, Tool::Select, "Escape over an open menu must leave Select active");
+    assert!(!egui::Popup::is_any_open(&h.ctx), "Escape closes the ribbon menu");
+
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert_eq!(h.state().session.tool, Tool::Explore, "without a menu, Escape still switches to Explore");
+}
+
+#[test]
+fn escape_closing_a_ribbon_menu_keeps_an_unfinished_polygon_selection() {
+    let mut app = empty_app();
+    app.ui.tab = "View".into();
+    app.run("tool.set", json!({"tool": "selectPolygon"})).unwrap();
+    let mut h = harness(app);
+    let center = h.state().map.view_rect.expect("map view").0.center();
+    click_map(&mut h, center - egui::vec2(80.0, 40.0));
+    click_map(&mut h, center + egui::vec2(80.0, 40.0));
+    assert_eq!(h.state().map.sketch_len(), 2, "two selection vertices are waiting for the polygon to close");
+    click(&mut h, "Visual Effect");
+
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(!egui::Popup::is_any_open(&h.ctx), "Escape closes the ribbon menu");
+    assert_eq!(h.state().map.sketch_len(), 2, "closing the menu must not cancel the polygon selection");
+}
+
+#[test]
+fn held_escape_repeat_after_closing_a_ribbon_menu_keeps_tool_and_polygon_selection() {
+    let mut app = empty_app();
+    app.ui.tab = "View".into();
+    app.run("tool.set", json!({"tool": "selectPolygon"})).unwrap();
+    let mut h = harness(app);
+    let center = h.state().map.view_rect.expect("map view").0.center();
+    click_map(&mut h, center - egui::vec2(80.0, 40.0));
+    click_map(&mut h, center + egui::vec2(80.0, 40.0));
+    assert_eq!(h.state().map.sketch_len(), 2);
+    click(&mut h, "Visual Effect");
+    assert!(egui::Popup::is_any_open(&h.ctx));
+
+    let escape = |pressed, repeat| egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed,
+        repeat,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(escape(true, false));
+    h.run();
+    assert!(!egui::Popup::is_any_open(&h.ctx), "Escape closes the ribbon menu");
+    assert_eq!(h.state().session.tool, Tool::SelectPolygon);
+    assert_eq!(h.state().map.sketch_len(), 2);
+
+    // Key repeats from holding Escape must not switch tools or cancel the sketch.
+    h.event(escape(true, true));
+    h.run();
+    assert_eq!(h.state().session.tool, Tool::SelectPolygon, "held Escape repeat must not switch tools");
+    assert_eq!(h.state().map.sketch_len(), 2, "held Escape repeat must not cancel the polygon selection");
+
+    // Releasing and pressing Escape again still switches back to Explore.
+    h.event(escape(false, false));
+    h.run();
+    h.event(escape(true, false));
+    h.run();
+    assert_eq!(h.state().session.tool, Tool::Explore, "a fresh Escape press still switches to Explore");
 }
 
 #[test]
