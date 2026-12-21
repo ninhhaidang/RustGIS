@@ -17,7 +17,8 @@ use crate::theme::Tokens;
 struct ExportDone {
     wrote: Result<Wrote, String>,
     write: Option<crate::diskwatch::Write>,
-    /// Hash of the mosaic list a STAC download wrote, computed on the export worker thread.
+    /// Hash of the mosaic or point cloud list a STAC download wrote, computed on the export worker
+    /// thread.
     list_hash: Option<u64>,
 }
 
@@ -28,19 +29,19 @@ pub struct ExportJob {
     name: &'static str,
     control: Arc<Control>,
     /// What it wrote (or why it failed), the watched file it wrote into as looked at on its
-    /// thread just before and after, and any saved mosaic list hash computed on that thread.
+    /// thread just before and after, and any saved list hash computed on that thread.
     slot: crate::Slot<ExportDone>,
     /// The watched file it writes, if any: what scans see there meanwhile is RustGIS's own write.
     writes: Option<String>,
     /// Export Table's replayable parameters and active layer, captured before it runs.
     table_step: Option<TableStep>,
-    /// A Download as mosaic request, until the download lands. Kept here rather than in the
-    /// replaceable STAC pane state.
-    mosaic_after: Option<MosaicFor>,
+    /// A Download as mosaic or as point cloud request, until the download lands. Kept here rather
+    /// than in the replaceable STAC pane state.
+    list_after: Option<(MosaicFor, crate::stacui::ListFor)>,
 }
 
 /// The project ([`rustgis_engine::Session::opened`]) and the map (`instance_id`) a Download as
-/// mosaic was asked for in: its layer goes there and nowhere else.
+/// mosaic or as point cloud was asked for in: its layer goes there and nowhere else.
 #[derive(Clone, Copy)]
 pub(crate) struct MosaicFor {
     opened: u64,
@@ -53,19 +54,20 @@ impl MosaicFor {
     }
 }
 
-/// Maximum bytes a mosaic list fingerprint read consumes, matching
+/// Maximum bytes a list fingerprint read consumes, matching
 /// `rustgis_data::raster::mosaic::MAX_LIST_BYTES` (64 MiB).
 const MAX_MOSAIC_LIST_BYTES: u64 = 64 << 20;
 
-/// A downloaded mosaic waiting for its map to be active and for the raster-workflow slot. The
-/// download itself has already landed and no longer occupies the export slot.
+/// A downloaded mosaic or point cloud waiting for its map to be active and for its background
+/// runner. The download itself has already landed and no longer occupies the export slot.
 pub(crate) struct PendingMosaic {
     to: MosaicFor,
+    kind: crate::stacui::ListFor,
     list: String,
     /// The list as the download left it, so one replaced while this waits isn't added as its own.
     wrote: Option<u64>,
     /// Off-frame check of the list's current bytes, in flight while its map is active and the
-    /// raster slot is free.
+    /// target slot is free.
     check: Option<crate::Slot<bool>>,
     /// The wait for its map has been said, which is done once.
     said: bool,
@@ -104,8 +106,8 @@ fn list_contents_within(list: &str, max_bytes: u64) -> Option<u64> {
 }
 
 impl PendingMosaic {
-    fn new(to: MosaicFor, list: String, wrote: Option<u64>) -> Self {
-        Self { to, list, wrote, check: None, said: false }
+    fn new(to: MosaicFor, kind: crate::stacui::ListFor, list: String, wrote: Option<u64>) -> Self {
+        Self { to, kind, list, wrote, check: None, said: false }
     }
 }
 
@@ -226,26 +228,31 @@ pub fn start(app: &mut RustGisApp, command: &'static str, p: Value) -> Result<Va
             *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ExportDone { wrote, write, list_hash });
         })
         .map_err(|e| e.to_string())?;
-    app.export_job = Some(ExportJob { started, command, name, control, slot, writes, table_step, mosaic_after: None });
+    app.export_job = Some(ExportJob { started, command, name, control, slot, writes, table_step, list_after: None });
     Ok(json!({"started": name}))
 }
 
-/// Marks an admitted STAC download as Download as mosaic, asked for in `to`. An off-frame download
-/// keeps the request on its export job (whose worker hashes the saved list off the window thread);
-/// a synchronous answer (`reads_off_frame == false`, or direct tests) hashes the list here and
-/// queues the add.
-pub(crate) fn add_mosaic_after_download(app: &mut RustGisApp, answer: &Value, to: MosaicFor) {
+/// Marks an admitted STAC download as Download as mosaic or as point cloud, asked for in `to`. An
+/// off-frame download keeps the request on its export job (whose worker hashes the saved list off
+/// the window thread); a synchronous answer (`reads_off_frame == false`, or direct tests) hashes
+/// the list here and queues the add.
+pub(crate) fn add_list_after_download(app: &mut RustGisApp, answer: &Value, to: MosaicFor, kind: crate::stacui::ListFor) {
     if let Some(job) = &mut app.export_job
         && job.command == "stac.download"
     {
-        job.mosaic_after = Some(to);
+        job.list_after = Some((to, kind));
     } else if let Some(list) = answer.get("list").and_then(Value::as_str) {
         let wrote = list_contents(list);
-        app.pending_mosaics.push(PendingMosaic::new(to, list.to_string(), wrote));
+        app.pending_mosaics.push(PendingMosaic::new(to, kind, list.to_string(), wrote));
         poll_pending_mosaics(app);
     } else {
-        missing_mosaic_list_notice(app);
+        missing_list_notice(app, kind);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn add_mosaic_after_download(app: &mut RustGisApp, answer: &Value, to: MosaicFor) {
+    add_list_after_download(app, answer, to, crate::stacui::ListFor::Mosaic);
 }
 
 #[cfg(test)]
@@ -277,10 +284,10 @@ fn land_export(app: &mut RustGisApp) -> bool {
     let (started, command, name) = (job.started.clone(), job.command, job.name);
     let cancelled = job.control.is_cancelled();
     let table_step = job.table_step.take();
-    let mosaic_after = job.mosaic_after.take();
+    let list_after = job.list_after.take();
     // Read before delivery: replacing the project can refuse the answer after the worker has
     // already written the files and list.
-    let saved_list = (command == "stac.download" && mosaic_after.is_some())
+    let saved_list = (command == "stac.download" && list_after.is_some())
         .then(|| done.as_ref().ok().and_then(Wrote::saved_list).map(str::to_string))
         .flatten();
     app.export_job = None;
@@ -314,13 +321,13 @@ fn land_export(app: &mut RustGisApp) -> bool {
             crate::diskwatch::wrote(app, write, answer);
         }
     }
-    // A download asked to add its files as a mosaic does so now, from the list it saved: another
-    // background step, so the window isn't held for the tiles. A download that failed or was
-    // cancelled adds nothing.
+    // A download asked to add its files as a mosaic or a point cloud does so now, from the list it
+    // saved: another background step, so the window isn't held for the tiles. A download that failed
+    // or was cancelled adds nothing.
     if command == "stac.download"
-        && let Some(to) = mosaic_after
+        && let Some((to, kind)) = list_after
     {
-        finish_mosaic_download(app, to, saved_list.as_deref(), list_hash, cancelled || landed.is_err());
+        finish_list_download(app, to, kind, saved_list.as_deref(), list_hash, cancelled || landed.is_err());
     }
     if matches!(command, "project.save" | "project.saveAs") {
         if landed.is_ok() {
@@ -332,48 +339,79 @@ fn land_export(app: &mut RustGisApp) -> bool {
     false
 }
 
-/// Says how to add a downloaded mosaic whose layer isn't added: no button takes a list already
-/// saved, so it gives the Script pane's line.
-fn saved_mosaic_notice(app: &mut RustGisApp, list: &str) {
-    let line = format!("stac.addMosaic {}", json!({"path": list}));
-    let text = crate::i18n::fmt(
-        "The downloaded files and mosaic list {path} were saved, but the mosaic was not added. To add it, run this in the Script pane: {line}",
-        &[("path", list), ("line", &line)],
-    );
+/// Says how to add a downloaded mosaic or point cloud whose layer isn't added.
+fn saved_list_notice(app: &mut RustGisApp, kind: crate::stacui::ListFor, list: &str) {
+    let text = match kind {
+        crate::stacui::ListFor::Mosaic => {
+            let line = format!("stac.addMosaic {}", json!({"path": list}));
+            crate::i18n::fmt(
+                "The downloaded files and mosaic list {path} were saved, but the mosaic was not added. To add it, run this in the Script pane: {line}",
+                &[("path", list), ("line", &line)],
+            )
+        }
+        crate::stacui::ListFor::PointCloud => {
+            let line = format!("layer.addData {}", json!({"path": list}));
+            crate::i18n::fmt(
+                "The downloaded files and point cloud list {path} were saved, but the point cloud was not added. To add it, open it with Add Data or run this in the Script pane: {line}",
+                &[("path", list), ("line", &line)],
+            )
+        }
+    };
     app.session.notify(text, false);
 }
 
-/// Says why a Download as mosaic request has nothing it can add.
-fn missing_mosaic_list_notice(app: &mut RustGisApp) {
-    app.session.notify(tl!("The download did not save a mosaic list, so the mosaic was not added.").to_string(), false);
+/// Says why a Download as mosaic or as point cloud request has nothing it can add.
+fn missing_list_notice(app: &mut RustGisApp, kind: crate::stacui::ListFor) {
+    let text = match kind {
+        crate::stacui::ListFor::Mosaic => tl!("The download did not save a mosaic list, so the mosaic was not added."),
+        crate::stacui::ListFor::PointCloud => tl!("The download did not save a point cloud list, so the point cloud was not added."),
+    };
+    app.session.notify(text.to_string(), false);
 }
 
-/// Keeps or says a mosaic request after its download worker has finished. A download that failed
-/// before saving a list has said so itself; one cancelled before saving a list needs no second notice.
-fn finish_mosaic_download(app: &mut RustGisApp, to: MosaicFor, saved_list: Option<&str>, list_hash: Option<u64>, could_not_add: bool) {
+/// Keeps or says a mosaic or point cloud request after its download worker has finished. A download
+/// that failed before saving a list has said so itself; one cancelled before saving a list needs no
+/// second notice.
+fn finish_list_download(
+    app: &mut RustGisApp,
+    to: MosaicFor,
+    kind: crate::stacui::ListFor,
+    saved_list: Option<&str>,
+    list_hash: Option<u64>,
+    could_not_add: bool,
+) {
     match saved_list {
-        Some(list) if could_not_add => saved_mosaic_notice(app, list),
-        Some(list) => app.pending_mosaics.push(PendingMosaic::new(to, list.to_string(), list_hash)),
+        Some(list) if could_not_add => saved_list_notice(app, kind, list),
+        Some(list) => app.pending_mosaics.push(PendingMosaic::new(to, kind, list.to_string(), list_hash)),
         None if could_not_add => {}
-        None => missing_mosaic_list_notice(app),
+        None => missing_list_notice(app, kind),
     }
 }
 
-/// Says that a waiting mosaic was skipped because its list changed or disappeared on disk.
-fn list_changed_notice(app: &mut RustGisApp, list: &str) {
-    let text =
-        crate::i18n::fmt("The mosaic was not added because its list {path} was changed or removed after its download.", &[("path", list)]);
+/// Says that a waiting mosaic or point cloud was skipped because its list changed or disappeared on
+/// disk.
+fn list_changed_notice(app: &mut RustGisApp, kind: crate::stacui::ListFor, list: &str) {
+    let text = match kind {
+        crate::stacui::ListFor::Mosaic => crate::i18n::fmt(
+            "The mosaic was not added because its list {path} was changed or removed after its download.",
+            &[("path", list)],
+        ),
+        crate::stacui::ListFor::PointCloud => crate::i18n::fmt(
+            "The point cloud was not added because its list {path} was changed or removed after its download.",
+            &[("path", list)],
+        ),
+    };
     app.session.notify(text, false);
 }
 
-/// Verifies a waiting mosaic list's bytes off the interface thread so slow or stalled storage
-/// cannot hold the window.
+/// Verifies a waiting list's bytes off the interface thread so slow or stalled storage cannot hold
+/// the window.
 fn start_list_check(list: &str, expected: u64) -> Result<crate::Slot<bool>, String> {
     let path = list.to_string();
     let slot = crate::Slot::default();
     let out = slot.clone();
     std::thread::Builder::new()
-        .name("Check Mosaic List".into())
+        .name("Check STAC List".into())
         .spawn(move || {
             let same = list_contents(&path) == Some(expected);
             *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(same);
@@ -382,8 +420,9 @@ fn start_list_check(list: &str, expected: u64) -> Result<crate::Slot<bool>, Stri
     Ok(slot)
 }
 
-/// Starts the first waiting mosaic whose map is active, once the raster-workflow slot is free and
-/// its saved list is verified unchanged. `true` while one waits for that slot or a check.
+/// Starts the first waiting mosaic or point cloud whose map is active, once its background runner
+/// is ready and its saved list is verified unchanged. `true` while one waits for that runner or a
+/// check.
 fn poll_pending_mosaics(app: &mut RustGisApp) -> bool {
     let active = MosaicFor::active(app);
     let mut ready = None;
@@ -395,11 +434,17 @@ fn poll_pending_mosaics(app: &mut RustGisApp) -> bool {
             .then(|| app.session.project.maps.iter().find(|m| m.instance_id() == pending.to.map).map(|m| m.name.clone()))
             .flatten();
         let Some(map) = map else {
-            saved_mosaic_notice(app, &pending.list);
+            saved_list_notice(app, pending.kind, &pending.list);
             continue;
         };
         if pending.to.map == active.map {
-            if ready.is_none() && !checking && app.workflow.job.is_none() {
+            let slot_free = match pending.kind {
+                crate::stacui::ListFor::Mosaic => app.workflow.job.is_none(),
+                // While another project is opening, `readjob::run("layer.addData", …)` holds the
+                // add for the incoming project; wait for the open to finish so `opened` decides.
+                crate::stacui::ListFor::PointCloud => !crate::readjob::opening(app),
+            };
+            if ready.is_none() && !checking && slot_free {
                 match (pending.wrote, app.reads_off_frame) {
                     (Some(expected), true) => {
                         if let Some(slot) = &pending.check {
@@ -414,7 +459,7 @@ fn poll_pending_mosaics(app: &mut RustGisApp) -> bool {
                                     continue;
                                 }
                                 Some(false) => {
-                                    list_changed_notice(app, &pending.list);
+                                    list_changed_notice(app, pending.kind, &pending.list);
                                     continue;
                                 }
                             }
@@ -426,7 +471,7 @@ fn poll_pending_mosaics(app: &mut RustGisApp) -> bool {
                                 }
                                 Err(error) => {
                                     app.session.notify(error, true);
-                                    saved_mosaic_notice(app, &pending.list);
+                                    saved_list_notice(app, pending.kind, &pending.list);
                                     continue;
                                 }
                             }
@@ -434,7 +479,7 @@ fn poll_pending_mosaics(app: &mut RustGisApp) -> bool {
                     }
                     (Some(expected), false) => {
                         if list_contents(&pending.list) != Some(expected) {
-                            list_changed_notice(app, &pending.list);
+                            list_changed_notice(app, pending.kind, &pending.list);
                             continue;
                         }
                         ready = Some(pending);
@@ -446,36 +491,54 @@ fn poll_pending_mosaics(app: &mut RustGisApp) -> bool {
                     }
                 }
             } else {
-                // Another job took the slot or another mosaic went ahead: discard any stale check
+                // Another job took the slot or another request went ahead: discard any stale check
                 // so the file is verified again once this request is next.
                 pending.check = None;
             }
         } else {
             pending.check = None;
             if !std::mem::replace(&mut pending.said, true) {
-                let text = crate::i18n::fmt(
-                    "The mosaic from {path} will be added when the map {map} is active again.",
-                    &[("path", &pending.list), ("map", &map)],
-                );
+                let text = match pending.kind {
+                    crate::stacui::ListFor::Mosaic => crate::i18n::fmt(
+                        "The mosaic from {path} will be added when the map {map} is active again.",
+                        &[("path", &pending.list), ("map", &map)],
+                    ),
+                    crate::stacui::ListFor::PointCloud => crate::i18n::fmt(
+                        "The point cloud from {path} will be added when the map {map} is active again.",
+                        &[("path", &pending.list), ("map", &map)],
+                    ),
+                };
                 app.session.notify(text, false);
             }
         }
         app.pending_mosaics.push(pending);
     }
     if let Some(pending) = ready {
-        // The run it waited for may have just landed, with its answer or error only in the Workflows
-        // pane, which this start clears: the error is said, and the answer stays until the mosaic lands.
-        let answer = app.workflow.result.take();
-        if let Some(error) = app.workflow.error.take() {
-            app.session.notify(error, true);
+        match pending.kind {
+            crate::stacui::ListFor::Mosaic => {
+                // The run it waited for may have just landed, with its answer or error only in the
+                // Workflows pane, which this start clears: the error is said, and the answer stays
+                // until the mosaic lands.
+                let answer = app.workflow.result.take();
+                if let Some(error) = app.workflow.error.take() {
+                    app.session.notify(error, true);
+                }
+                if app.run("stac.addMosaic", json!({"path": &pending.list})).is_err() {
+                    saved_list_notice(app, pending.kind, &pending.list);
+                }
+                if answer.is_some() {
+                    app.workflow.result = answer;
+                }
+                return app.workflow.job.is_some() || app.pending_mosaics.iter().any(|p| p.to.map == active.map);
+            }
+            crate::stacui::ListFor::PointCloud => {
+                // Read off the window, as Add Data reads a file.
+                if crate::readjob::run(app, "layer.addData", json!({"path": &pending.list})).is_err() {
+                    saved_list_notice(app, pending.kind, &pending.list);
+                }
+                return crate::readjob::under_way(app).is_some() || app.pending_mosaics.iter().any(|p| p.to.map == active.map);
+            }
         }
-        if app.run("stac.addMosaic", json!({"path": &pending.list})).is_err() {
-            saved_mosaic_notice(app, &pending.list);
-        }
-        if answer.is_some() {
-            app.workflow.result = answer;
-        }
-        return app.workflow.job.is_some() || app.pending_mosaics.iter().any(|p| p.to.map == active.map);
     }
     app.pending_mosaics.iter().any(|p| p.to.map == active.map)
 }
@@ -547,7 +610,7 @@ mod tests {
         std::fs::write(&list, b"list").unwrap();
         let list = list.display().to_string();
 
-        finish_mosaic_download(&mut app, to, Some(&list), None, true);
+        finish_list_download(&mut app, to, crate::stacui::ListFor::Mosaic, Some(&list), None, true);
         assert!(tile.is_file());
         assert!(
             app.session.notices.iter().any(|notice| !notice.error && notice.text.contains(&list) && notice.text.contains("stac.addMosaic"))
@@ -561,9 +624,9 @@ mod tests {
         let mut app = RustGisApp::with_sample();
         let to = MosaicFor::active(&app);
         let mark = app.session.notice_mark();
-        finish_mosaic_download(&mut app, to, None, None, true);
+        finish_list_download(&mut app, to, crate::stacui::ListFor::Mosaic, None, None, true);
         assert!(app.session.notices_since(mark).is_empty());
-        finish_mosaic_download(&mut app, to, None, None, false);
+        finish_list_download(&mut app, to, crate::stacui::ListFor::Mosaic, None, None, false);
         assert!(app.session.notices.iter().any(|notice| !notice.error && notice.text.contains("did not save a mosaic list")));
         assert!(app.session.notices.iter().all(|notice| !notice.text.contains("stac.addMosaic")));
     }
@@ -707,7 +770,7 @@ mod tests {
                 slot,
                 writes: None,
                 table_step: Some(TableStep { params, active, recording_gen: app.ws.recording_gen }),
-                mosaic_after: None,
+                list_after: None,
             });
             assert!(!land(&mut app));
             assert!(app.export_job.is_none());
@@ -930,7 +993,7 @@ mod tests {
             slot,
             writes: None,
             table_step: None,
-            mosaic_after: None,
+            list_after: None,
         });
         let mark = app.session.notice_mark();
         assert!(!land(&mut app));
@@ -938,6 +1001,47 @@ mod tests {
         assert_eq!(notice.command(), Some("share.exportLayer"));
         let failed = notice.failed().expect("real error must keep its Failed record even when Cancel was pressed");
         assert_eq!(failed.outcome, Outcome::ProjectUnchanged);
+    }
+
+    /// A pending point cloud download waits while another project is opening (never riding
+    /// `readjob::opening` into the incoming project), and names its saved `.vpc` list once the
+    /// project is replaced.
+    #[test]
+    fn a_pending_point_cloud_never_attaches_to_an_opening_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("incoming.rgis");
+        let list = dir.path().join("points.vpc");
+        std::fs::write(&list, r#"{"type":"FeatureCollection","features":[]}"#).unwrap();
+        let list_str = list.display().to_string();
+        // Save a real project to open off the UI thread.
+        let mut saver = RustGisApp::with_sample();
+        saver.run("project.saveAs", json!({"path": &project})).unwrap();
+
+        let mut app = RustGisApp::with_sample();
+        app.reads_off_frame = true;
+        let to = MosaicFor::active(&app);
+        crate::readjob::run(&mut app, "project.open", json!({"path": &project})).unwrap();
+        assert!(crate::readjob::opening(&app), "project.open must be in flight on the read worker");
+
+        // The point cloud finishes downloading while project.open is in flight: it must wait, not
+        // enqueue onto `readjob`'s `after_open` list for the incoming project.
+        add_list_after_download(&mut app, &json!({"list": &list_str}), to, crate::stacui::ListFor::PointCloud);
+        assert_eq!(app.pending_mosaics.len(), 1);
+
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while crate::readjob::land(&mut app) {
+            assert!(std::time::Instant::now() < end, "project.open never landed");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the read worker publishes project.open to its polled slot
+        }
+        assert!(!land(&mut app));
+        assert!(app.pending_mosaics.is_empty());
+        assert!(crate::readjob::under_way(&app).is_none(), "must not start Add Data in the incoming project");
+        assert!(app.session.map().layer_by_name("points").is_none());
+        assert!(
+            app.session.notices.iter().any(|n| !n.error && n.text.contains(&list_str) && n.text.contains("layer.addData")),
+            "expected a notice naming the saved .vpc and layer.addData: {:?}",
+            app.session.notices
+        );
     }
 
     /// The ribbon's Export Map to a `.tif` writes a GeoTIFF on a thread like the PNG, at 192 DPI

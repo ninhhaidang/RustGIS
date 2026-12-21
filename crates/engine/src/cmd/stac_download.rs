@@ -2,7 +2,8 @@
 //! an export: off the window, with progress by file and Cancel between files and between the chunks
 //! of one. Each file is written to disk as it arrives, so none is held in memory and one may be as
 //! large as `MAX_FILE`. With `list` it also writes a STAC ItemCollection of what it saved beside the
-//! files, which `stac.addMosaic` reads as one layer.
+//! files: a `.json` one, which `stac.addMosaic` reads as one raster layer, or a `.vpc` (a virtual
+//! point cloud, each tile's file its `data` asset), which `layer.addData` reads as one LiDAR layer.
 
 use serde_json::Value;
 
@@ -18,7 +19,7 @@ pub fn commands() -> Vec<C> {
             .opens(open_login)
             .view()
             .params(
-                r#"{"items": [STAC items as stac.search returns them, or {"url": an item's address}, each with its own "asset"?: key], "asset"?: key for those without one (default: each item's, as stac.addAsset picks it), "folder": where the files are saved (made when missing; a file already downloaded there from the same address is kept and not fetched again), "list"?: a .json file name in the folder (a STAC ItemCollection of the items saved, naming their files, for stac.addMosaic; replaces an earlier list of that name, and is refused if the name holds anything else), "connection"?: "as service.add: the saved web-service connection whose login the items and files at its own address are read with (others are read without it; none is sent when it is left out)", "anonymous"?: bool (read without any saved login or implicit credentials)}"#,
+                r#"{"items": [STAC items as stac.search returns them, or {"url": an item's address}, each with its own "asset"?: key], "asset"?: key for those without one (default: each item's, as stac.addAsset picks it), "folder": where the files are saved (made when missing; a file already downloaded there from the same address is kept and not fetched again), "list"?: a .json or .vpc file name in the folder (a STAC ItemCollection of the items saved, naming their files: a .json one for stac.addMosaic, a .vpc one, a virtual point cloud of LAS, LAZ or COPC files, for layer.addData; replaces an earlier list of that name, and is refused if the name holds anything else), "connection"?: "as service.add: the saved web-service connection whose login the items and files at its own address are read with (others are read without it; none is sent when it is left out)", "anonymous"?: bool (read without any saved login or implicit credentials)}"#,
             ),
     ]
 }
@@ -144,13 +145,16 @@ mod desktop {
         Ok(Box::new(move || download(&items, asset.as_deref(), &folder, anonymous, login.as_ref(), list.as_deref())))
     }
 
-    /// The file name a list is saved as: a plain `.json` name, which can't climb out of the folder.
+    /// The file name a list is saved as: a plain `.json` or `.vpc` name, which can't climb out of
+    /// the folder.
     fn list_name(name: &str) -> Result<String, String> {
         let plain = !name.contains(['/', '\\', ':']) && name != "." && name != ".." && name.len() <= MAX_NAME;
-        if plain && name.to_ascii_lowercase().ends_with(".json") && name.len() > ".json".len() {
+        let lower = name.to_ascii_lowercase();
+        let named = [".json", ".vpc"].iter().any(|end| lower.ends_with(end) && name.len() > end.len());
+        if plain && named {
             Ok(name.to_string())
         } else {
-            Err("list is a file name ending in .json, such as mosaic.json: it is saved in the folder".into())
+            Err("list is a file name ending in .json or .vpc, such as mosaic.json or points.vpc: it is saved in the folder".into())
         }
     }
 
@@ -388,6 +392,10 @@ mod desktop {
         if let Some(bbox) = item.bbox {
             entry["bbox"] = json!(bbox);
         }
+        // A point cloud's count, which a virtual point cloud's readers share their points by.
+        if let Some(count) = item.properties.as_ref().and_then(|p| p.get("pc:count")).and_then(Value::as_u64) {
+            entry["properties"]["pc:count"] = json!(count);
+        }
         if !item.collection.is_empty() {
             entry["collection"] = json!(item.collection);
         }
@@ -429,9 +437,25 @@ mod desktop {
         // Looked at again: the folder may have changed while the files were fetched.
         rustgis_data::open_guard::check(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let replaced = replaces_a_list(&path)?;
+        // A virtual point cloud names each tile's file as its `data` asset, as PDAL writes it and
+        // the readers of one look for it.
+        let entries = if rustgis_data::vpc::is_vpc_name(name) { entries.into_iter().map(as_data_asset).collect() } else { entries };
         let text = serde_json::to_vec_pretty(&json!({"type": "FeatureCollection", "features": entries})).map_err(|e| e.to_string())?;
         rustgis_data::io::write_atomic(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok((path.display().to_string(), replaced))
+    }
+
+    /// An entry whose one asset is under its own key, as the item named it, with that asset under
+    /// `data` instead and the `data` role set.
+    fn as_data_asset(mut entry: Value) -> Value {
+        if let Some(assets) = entry.get_mut("assets").and_then(Value::as_object_mut)
+            && let Some(key) = assets.keys().next().cloned()
+            && let Some(mut asset) = assets.remove(&key)
+        {
+            asset["roles"] = json!(["data"]);
+            assets.insert("data".into(), asset);
+        }
+        entry
     }
 
     /// Reads an optional `"asset"` key name, refusing non-string, non-null values rather than
@@ -462,10 +486,21 @@ mod desktop {
         let last = clean(address.rsplit('/').next().unwrap_or_default());
         let id = clean(id);
         let stem = last.rsplit_once('.').map_or(last.as_str(), |(s, _)| s);
-        let extension = match last.rsplit_once('.') {
-            Some((_, e)) if !e.is_empty() && e.len() <= 8 => e.to_string(),
+        // A point cloud keeps an extension the readers of a virtual point cloud know it by, even
+        // when its address ends in another (`.bin`).
+        let media_lower = media.to_ascii_lowercase();
+        let cloud = if media_lower.contains("laszip") || media_lower.contains("copc") {
+            Some("laz")
+        } else if media_lower.contains("vnd.las") {
+            Some("las")
+        } else {
+            None
+        };
+        let extension = match (last.rsplit_once('.'), cloud) {
+            (Some((_, e)), _) if matches!(e.to_ascii_lowercase().as_str(), "las" | "laz") => e.to_string(),
+            (_, Some(cloud)) => cloud.to_string(),
+            (Some((_, e)), None) if !e.is_empty() && e.len() <= 8 => e.to_string(),
             _ if media.contains("tiff") => "tif".into(),
-            _ if media.contains("las") => "laz".into(),
             _ => "dat".into(),
         };
         let named = id.is_empty() || stem == id || stem.starts_with(&format!("{id}_"));
@@ -763,6 +798,18 @@ mod desktop {
                 let why = download_work(&s, &p).err().expect("an unreadable anonymous flag took a connection");
                 assert!(why.contains("anonymous must be true or false"), "{unreadable}: {why}");
             }
+        }
+
+        #[test]
+        fn a_point_cloud_is_named_by_its_type_when_its_address_isnt() {
+            let ext = |href: &str, media: &str| super::file_name("t", href, media).0.rsplit_once('.').map(|(_, e)| e.to_string());
+            assert_eq!(ext("https://x.org/t.bin", "application/vnd.las").as_deref(), Some("las"));
+            assert_eq!(ext("https://x.org/t.bin", "application/vnd.laszip+copc").as_deref(), Some("laz"));
+            assert_eq!(ext("https://x.org/t", "application/vnd.las").as_deref(), Some("las"));
+            assert_eq!(ext("https://x.org/t.LAZ", "application/vnd.las").as_deref(), Some("LAZ"));
+            assert_eq!(ext("https://x.org/t.copc.laz", "application/vnd.laszip+copc").as_deref(), Some("laz"));
+            assert_eq!(ext("https://x.org/t.bin", "application/octet-stream").as_deref(), Some("bin"));
+            assert_eq!(ext("https://x.org/t", "image/tiff").as_deref(), Some("tif"));
         }
 
         #[test]

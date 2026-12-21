@@ -19228,6 +19228,49 @@ fn stac_download_opens_a_remembered_login_and_keeps_its_continuation_valid() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `stac.download` with a `.vpc` list saves a virtual point cloud of the LAS, LAZ or COPC files it
+/// saved: each tile's file as its `data` asset, with the item's point count, which `layer.addData`
+/// then adds as one LiDAR layer.
+#[test]
+fn stac_download_writes_a_virtual_point_cloud() {
+    let dir = std::env::temp_dir().join(format!("rustgis-stac-vpc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut files = Vec::new();
+    for (id, key, points) in
+        [("a", "pointcloud", vec![(10.0, 50.5, 300.0, 2), (10.1, 50.5, 310.0, 6)]), ("b", "data", vec![(10.5, 50.5, 320.0, 2)])]
+    {
+        let item = json!({"type": "Feature", "stac_version": "1.0.0", "id": id, "geometry": null,
+            "properties": {"datetime": "2025-01-01T00:00:00Z", "pc:count": points.len()}, "links": [],
+            "assets": {key: {"href": format!("./{id}.las"), "type": "application/vnd.las", "roles": ["data"]}}});
+        files.push((format!("/{id}.json"), item.to_string().into_bytes()));
+        files.push((format!("/{id}.las"), las_bytes(&points)));
+    }
+    let (base, _) = serve_files(files);
+    let items: Vec<_> = ["a", "b"].iter().map(|id| json!({"url": format!("{base}/{id}.json")})).collect();
+    let mut s = Session::new(Project::default());
+    let r = s.run("stac.download", &json!({"items": items, "folder": dir, "list": "points.vpc"})).unwrap();
+    let path = dir.join("points.vpc");
+    assert_eq!(r["list"].as_str().map(std::path::Path::new), Some(path.as_path()), "{r}");
+    let list: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for (feature, count) in list["features"].as_array().unwrap().iter().zip([2, 1]) {
+        let assets = feature["assets"].as_object().unwrap();
+        assert!(assets.len() == 1 && assets["data"]["href"].as_str().is_some_and(|h| h.ends_with(".las")), "{feature}");
+        assert_eq!(assets["data"]["roles"], json!(["data"]), "{feature}");
+        assert_eq!(feature["properties"]["pc:count"], count, "{feature}");
+    }
+    // The list is one layer of both tiles' points, read in place.
+    let mark = s.notice_mark();
+    let added = s.run("layer.addData", &json!({"path": path})).unwrap();
+    assert_eq!((added["streamed"].as_bool(), added["features"].as_u64()), (Some(true), Some(3)), "{added}");
+    assert!(s.notices_since(mark).iter().all(|n| n.loss().is_none()), "{:?}", s.notices_since(mark));
+    assert!(s.map().layer_by_name("points").is_some());
+    // A mosaic's list keeps each asset's own key.
+    let r = s.run("stac.download", &json!({"items": items, "folder": dir, "list": "mosaic.json"})).unwrap();
+    let list: Value = serde_json::from_slice(&std::fs::read(r["list"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(list["features"][0]["assets"].get("pointcloud").is_some(), "{list}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `stac.download` with `list` (#4543) saves a STAC ItemCollection of what it saved beside the files:
 /// each item names its file in the folder, an earlier list is replaced, and nothing else is.
 #[test]

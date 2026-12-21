@@ -133,7 +133,8 @@ sent for the items and files at the connection's own address, and for no other a
 From the command line or Python it is `stac.download`, with `items` (as `stac.search` returns
 them, or `{"url": …}`), an optional `asset` key and a `folder`. Add `"list": "mosaic.json"` and it
 also saves a STAC ItemCollection beside the files, one item for each file it saved, which the next
-section reads. A file of that name that isn't a list is never replaced. `connection` is a saved
+section reads; `"list": "points.vpc"` saves it as a virtual point cloud instead (see
+[Adding downloaded point clouds as one layer](#adding-downloaded-point-clouds-as-one-layer)). A file of that name that isn't a list is never replaced. `connection` is a saved
 connection's id: its login is sent to the items and files at that connection's address and to no
 other, and none is sent when it is left out. It can't be given with `anonymous`, and a connection
 whose login isn't open and can't be read is refused before anything is fetched.
@@ -171,6 +172,31 @@ rustgis-cli run --cmd 'stac.download={"items":[…],"folder":"tiles","list":"mos
   the tiles have to stay where they are.
 - It runs off the window, with progress by tile and Cancel. It isn't in the web app, which can't
   read files on this computer. Undo removes the layer.
+
+### Adding downloaded point clouds as one layer
+
+For LiDAR collections (LAS, LAZ or COPC files), **Download as point cloud** next to **Download as
+mosaic** does the same download, saves a `points.vpc` list in the folder (`points-2.vpc` and so on
+if that name is taken) and, when the files have landed, adds them to the map as **one point cloud
+layer** named after the list, as Add Data adds a [virtual point cloud](data-formats.md). A download
+that fails or is cancelled adds nothing.
+
+The list is a virtual point cloud as PDAL writes it: each item names its file as its `data` asset,
+with the item's point count (`pc:count`) when the catalog gives one, so other programs that read
+`.vpc` files open it too.
+
+```
+rustgis-cli run --cmd 'stac.download={"items":[…],"folder":"lidar","list":"points.vpc"}' --cmd 'layer.addData={"path":"lidar/points.vpc"}'
+```
+
+- The tiles share the 2 million point sample of a single LAS file, by their point counts; a LAZ or
+  COPC tile is decompressed up to its last sampled point, so many large tiles take a while to add.
+- All tiles must be in one coordinate system; `crs` on `layer.addData` gives one to all of them. An
+  item whose file isn't a LAS, LAZ or COPC file is named in a notice and the rest are shown.
+- A saved project keeps the list's path and reads the tiles again when it is opened, so the list and
+  the tiles have to stay where they are.
+- The download and the reading run off the window, with progress and Cancel. It isn't in the web
+  app, which can't read files on this computer. Undo removes the layer.
 
 ### Searching by shape
 
