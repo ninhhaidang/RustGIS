@@ -131,7 +131,7 @@ edit.updateCircle layer? row featureId? circle
 edit.vertex layer? row action part? ring? index lon? lat? x? y?
 ee.add asset bands? min? max? palette? bbox? cellSize? name?
 ee.cancelSignIn
-ee.signIn project clientId clientSecret? port?
+ee.signIn project clientId? clientSecret? port? serviceAccountKey?
 ee.signOut
 ee.status
 embeddings.add dataset url? year? bands? stretch? dimension? bbox? name? ran?

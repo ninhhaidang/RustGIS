@@ -16,8 +16,10 @@
 //! refresh token at Google.
 //!
 //! The requests and answers are built and read here (sans I/O); the callback server, the renewal
-//! and the revocation are desktop only.
+//! and the revocation are desktop only, as is signing in with a service account's key
+//! (`service`), for scripts and the command line without a browser.
 
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde_json::Value;
@@ -160,6 +162,19 @@ struct Session {
     forcing: bool,
     /// The access token came from such a renewal: a refusal of it isn't renewed again.
     came_by_force: bool,
+    /// A service account's sign-in: renewed with its key, read again from the file each time.
+    service: Option<Service>,
+    /// Why the last renewal failed while the session was kept, until one lands.
+    renewal_error: Option<String>,
+    /// Which sign-in this is: a renewal made for an earlier one never lands in it.
+    generation: u64,
+}
+
+/// A service account's sign-in: its key file and its address. The key itself is never kept.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+struct Service {
+    path: PathBuf,
+    email: String,
 }
 
 /// A test's turn at the session, which the process's tests share.
@@ -190,19 +205,35 @@ pub struct Info {
     /// Whether the access token has expired: no request works with it until it is renewed or
     /// the user signs in again.
     pub expired: bool,
+    /// A service account's sign-in: the account's address (`None`: a user's, in the browser).
+    pub account: Option<String>,
+    /// Why the last renewal failed (Google not reached, a key file that can't be read), until one
+    /// lands: never a token or a key.
+    pub renewal_error: Option<String>,
+}
+
+impl Session {
+    fn info(&self, now: i64) -> Info {
+        Info {
+            project: self.project.clone(),
+            expires_at: self.expires_at,
+            renews: self.refresh_token.is_some() || self.service.is_some(),
+            expired: self.expires_at <= now,
+            account: self.service.as_ref().map(|k| k.email.clone()),
+            renewal_error: self.renewal_error.clone(),
+        }
+    }
 }
 
 /// Keeps a sign-in for `project` for the session, replacing the one kept before. The one replaced
 /// isn't revoked: Google revokes an account's whole grant to a client, so revoking it could end the
 /// new sign-in too. Gives what may be shown of it.
 pub fn sign_in(project: &str, client_id: &str, client_secret: Option<&str>, grant: Grant) -> Info {
-    let info = Info {
-        project: project.to_string(),
-        expires_at: grant.expires_at,
-        renews: grant.refresh_token.is_some(),
-        expired: grant.expires_at <= now_secs(),
-    };
-    *session() = Some(Session {
+    keep_session(project, client_id, client_secret, None, grant)
+}
+
+fn keep_session(project: &str, client_id: &str, client_secret: Option<&str>, service: Option<Service>, grant: Grant) -> Info {
+    let s = Session {
         project: project.to_string(),
         client_id: client_id.to_string(),
         client_secret: client_secret.map(str::to_string),
@@ -212,19 +243,22 @@ pub fn sign_in(project: &str, client_id: &str, client_secret: Option<&str>, gran
         retry_at: 0,
         forcing: false,
         came_by_force: false,
-    });
+        service,
+        renewal_error: None,
+        generation: {
+            static SIGN_INS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            SIGN_INS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+        },
+    };
+    let info = s.info(now_secs());
+    *session() = Some(s);
     info
 }
 
 /// The session kept, if any.
 pub fn signed_in() -> Option<Info> {
     let now = now_secs();
-    session().as_ref().map(|s| Info {
-        project: s.project.clone(),
-        expires_at: s.expires_at,
-        renews: s.refresh_token.is_some(),
-        expired: s.expires_at <= now,
-    })
+    session().as_ref().map(|s| s.info(now))
 }
 
 /// Whether the session kept was signed in with `client_id`.
@@ -259,10 +293,17 @@ pub struct Renewal {
     pub endpoint: String,
     pub body: String,
     refresh: String,
+    /// A service account's renewal: the key file whose signed request is the form, made when it
+    /// is sent (`body` is then empty).
+    key: Option<PathBuf>,
+    /// The service account's address, for a service account's renewal.
+    account: Option<String>,
+    /// The sign-in it renews ([`Session::generation`]).
+    generation: u64,
 }
 
-/// The renewal the session needs: it has a refresh token, its access token is about to expire,
-/// and Google wasn't just found unreachable.
+/// The renewal the session needs: it has a refresh token or a service account's key, its access
+/// token is about to expire, and Google wasn't just found unreachable.
 pub fn renewal_due() -> Option<Renewal> {
     renewal_due_for(None)
 }
@@ -274,12 +315,42 @@ fn renewal_due_for(project: Option<&str>) -> Option<Renewal> {
     if project.is_some_and(|p| s.project != p) {
         return None;
     }
-    let refresh = s.refresh_token.as_ref()?;
+    let key = s.service.as_ref().map(|k| k.path.clone());
+    let refresh = match (&s.refresh_token, &key) {
+        (Some(refresh), _) => refresh.clone(),
+        (None, Some(_)) => String::new(),
+        (None, None) => return None,
+    };
     ((s.forcing || s.expires_at - now <= REFRESH_MARGIN) && now >= s.retry_at).then(|| Renewal {
-        endpoint: TOKEN.to_string(),
-        body: refresh_body(&s.client_id, s.client_secret.as_deref(), refresh),
-        refresh: refresh.clone(),
+        endpoint: token_endpoint(TOKEN),
+        body: if key.is_some() { String::new() } else { refresh_body(&s.client_id, s.client_secret.as_deref(), &refresh) },
+        refresh,
+        key,
+        account: s.service.as_ref().map(|k| k.email.clone()),
+        generation: s.generation,
     })
+}
+
+/// Where a token request goes: `url`, Google's, or a test's Earth Engine on 127.0.0.1 (`testing`
+/// feature, [`set_test_api`](crate::ee_maps::set_test_api)).
+fn token_endpoint(url: &str) -> String {
+    #[cfg(any(test, feature = "testing"))]
+    if crate::ee_maps::api() != crate::ee_maps::API {
+        return format!("{}/token", crate::ee_maps::api());
+    }
+    url.to_string()
+}
+
+impl Renewal {
+    /// Whether `s` is the session this renewal was made for: the same sign-in, not a later one
+    /// with the same key file or refresh token.
+    fn renews(&self, s: &Session) -> bool {
+        s.generation == self.generation
+            && match &self.key {
+                Some(path) => s.service.as_ref().is_some_and(|k| &k.path == path && Some(&k.email) == self.account.as_ref()),
+                None => s.refresh_token.as_deref() == Some(self.refresh.as_str()),
+            }
+    }
 }
 
 /// Lands a renewal's answer: a new access token is kept; a refusal ends the session; Google not
@@ -287,7 +358,7 @@ fn renewal_due_for(project: Option<&str>) -> Option<Renewal> {
 /// holds off renewing for a while. Nothing changes for a session signed out or replaced since.
 pub fn renewal_done(r: &Renewal, answer: Result<&[u8], String>) {
     let mut guard = session();
-    let Some(s) = guard.as_mut().filter(|s| s.refresh_token.as_deref() == Some(r.refresh.as_str())) else { return };
+    let Some(s) = guard.as_mut().filter(|s| r.renews(s)) else { return };
     let answer = answer.and_then(|body| {
         if serde_json::from_slice::<Value>(body).is_ok_and(|v| v.is_object()) {
             Ok(body)
@@ -303,6 +374,14 @@ pub fn renewal_done(r: &Renewal, answer: Result<&[u8], String>) {
                 s.refresh_token = grant.refresh_token;
             }
             s.came_by_force = std::mem::take(&mut s.forcing);
+            s.renewal_error = None;
+        }
+        // A service account's key can be fixed (or its access granted again) and the next renewal
+        // tried: its session is kept, saying why, until the token expires.
+        Ok(Err(e)) if s.service.is_some() => {
+            log::warn!("{}: Google refused to renew the Earth Engine sign-in: {e}", s.project);
+            s.retry_at = now_secs() + RETRY_RENEWAL;
+            s.renewal_error = Some(e.chars().take(300).collect());
         }
         Ok(Err(e)) => {
             log::warn!("{}: the Earth Engine sign-in ended: {e}", s.project);
@@ -311,6 +390,7 @@ pub fn renewal_done(r: &Renewal, answer: Result<&[u8], String>) {
         Err(e) => {
             log::warn!("{}: couldn't renew the Earth Engine sign-in: {e}", s.project);
             s.retry_at = now_secs() + RETRY_RENEWAL;
+            s.renewal_error = Some(e.chars().take(300).collect());
         }
     }
 }
@@ -322,7 +402,11 @@ pub fn renewal_done(r: &Renewal, answer: Result<&[u8], String>) {
 pub fn refused(sent: Option<&str>) -> bool {
     let mut guard = session();
     let Some(s) = guard.as_mut() else { return false };
-    if s.refresh_token.is_none() || s.forcing || s.came_by_force || sent.is_some_and(|a| a != format!("Bearer {}", s.access_token)) {
+    if (s.refresh_token.is_none() && s.service.is_none())
+        || s.forcing
+        || s.came_by_force
+        || sent.is_some_and(|a| a != format!("Bearer {}", s.access_token))
+    {
         return false;
     }
     s.forcing = true;
@@ -335,14 +419,19 @@ fn revocation(access_token: &str, refresh_token: Option<&str>) -> Revocation {
     Revocation { endpoint: REVOKE.to_string(), body: form(&[("token", refresh_token.unwrap_or(access_token))]) }
 }
 
-/// Forgets the session. Returns the revocation to send, or `None` when none was kept.
+/// Forgets the session. Returns the revocation to send, or `None` when none was kept or it was a
+/// service account's (see [`sign_out_client`]).
 pub fn sign_out() -> Option<Revocation> {
-    sign_out_client().map(|(_, r)| r)
+    sign_out_client().and_then(|(_, r)| r)
 }
 
-/// [`sign_out`], with the client the session was signed in with.
-pub fn sign_out_client() -> Option<(String, Revocation)> {
-    session().take().map(|s| (s.client_id, revocation(&s.access_token, s.refresh_token.as_deref())))
+/// [`sign_out`], with the client the session was signed in with. A service account's access token
+/// isn't revoked (`None`): it stays valid at Google until it expires.
+pub fn sign_out_client() -> Option<(String, Option<Revocation>)> {
+    session().take().map(|s| {
+        let revocation = s.service.is_none().then(|| revocation(&s.access_token, s.refresh_token.as_deref()));
+        (s.client_id, revocation)
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -379,6 +468,8 @@ mod native {
         Sending,
         Done,
         Failed(String),
+        /// A service account's sign-out: its access token was forgotten, not revoked.
+        NotRevoked,
     }
 
     pub(super) const CANCELLED: &str = "the sign-in was cancelled";
@@ -395,12 +486,15 @@ mod native {
         /// until a sign-out of that client is confirmed revoked (Google then revokes the account's
         /// whole grant to it).
         unrevoked: Vec<(String, String)>,
-        revoked: Option<Revoked>,
+        pub(super) revoked: Option<Revoked>,
+        /// Which sign-out [`revoked`] tells: a revocation still under way for an earlier one doesn't
+        /// replace what a later sign-in or sign-out said.
+        pub(super) revocations: u64,
     }
 
     pub(super) fn flow() -> std::sync::MutexGuard<'static, Flow> {
         static F: Mutex<Flow> =
-            Mutex::new(Flow { progress: Progress::Idle, cancel: None, started: 0, unrevoked: Vec::new(), revoked: None });
+            Mutex::new(Flow { progress: Progress::Idle, cancel: None, started: 0, unrevoked: Vec::new(), revoked: None, revocations: 0 });
         F.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -593,23 +687,51 @@ mod native {
         }
     }
 
+    /// Tells a service account's sign-out: its token was forgotten here, not revoked at Google.
+    pub fn not_revoked() {
+        let mut f = flow();
+        f.revoked = Some(Revoked::NotRevoked);
+        f.revocations += 1;
+    }
+
     /// Sends a sign-out's revocation off the caller's thread; [`revoked`] tells how it went. A
     /// thread refused is told at once.
     pub fn revoke(client_id: String, r: Revocation) {
-        flow().revoked = Some(Revoked::Sending);
+        let generation = {
+            let mut f = flow();
+            f.revoked = Some(Revoked::Sending);
+            f.revocations += 1;
+            f.revocations
+        };
         let spawned = std::thread::Builder::new()
             .name("rustgis-ee-revoke".into())
-            .spawn(move || revoke_with(&client_id, &r, |url, body| post_form_status("Google", url, body)));
+            .spawn(move || revoke_as(generation, &client_id, &r, |url, body| post_form_status("Google", url, body)));
         if let Err(e) = spawned {
-            flow().revoked =
-                Some(Revoked::Failed(unrevoked("the signed-out token", &format!("the system refused a thread to send it on: {e}"))));
+            let mut f = flow();
+            if f.revocations == generation {
+                f.revoked =
+                    Some(Revoked::Failed(unrevoked("the signed-out token", &format!("the system refused a thread to send it on: {e}"))));
+            }
         }
     }
 
     /// Sends `r`, the revocation of a session signed in with `client_id`, with `post` (a test's
     /// endpoint) and tells how it went. Confirmed, Google has revoked the account's whole grant to
     /// that client: the tokens cancelled sign-ins left valid with it are no longer said.
+    #[cfg(test)]
     pub(super) fn revoke_with(client_id: &str, r: &Revocation, post: impl FnOnce(&str, &str) -> Result<(u16, Vec<u8>), String>) {
+        let generation = flow().revocations;
+        revoke_as(generation, client_id, r, post);
+    }
+
+    /// [`revoke_with`] for sign-out number `generation`: its outcome is told only while no later
+    /// sign-in or sign-out has said something else.
+    pub(super) fn revoke_as(
+        generation: u64,
+        client_id: &str,
+        r: &Revocation,
+        post: impl FnOnce(&str, &str) -> Result<(u16, Vec<u8>), String>,
+    ) {
         let outcome = match unconfirmed(post(&r.endpoint, &r.body)) {
             None => Revoked::Done,
             Some(why) => Revoked::Failed(unrevoked("the signed-out token", &why)),
@@ -618,7 +740,9 @@ mod native {
         if outcome == Revoked::Done {
             f.unrevoked.retain(|(c, _)| c != client_id);
         }
-        f.revoked = Some(outcome);
+        if f.revocations == generation {
+            f.revoked = Some(outcome);
+        }
     }
 
     /// Why Google's answer to a revocation doesn't confirm it, if it doesn't. Google answers a
@@ -655,6 +779,29 @@ mod native {
         format!("{what} wasn't revoked at Google ({why}): it stays valid there until its access is removed in your Google Account")
     }
 
+    /// Reads the service account key file at `path` and trades a request signed with it for an
+    /// access token at Google's token endpoint: the account's address and the grant. Blocking: run
+    /// it off the window's thread.
+    pub fn service_grant(path: &std::path::Path) -> Result<(String, Grant), String> {
+        super::service::grant_using(path, |url, body| post_form_to("Google", &super::token_endpoint(url), body))
+    }
+
+    /// Keeps `grant`, the service account `email`'s, with its key file at `path` for renewals, as
+    /// the sign-in for `project`, replacing the one kept before: a browser sign-in under way is
+    /// cancelled, as signing in again does.
+    pub fn sign_in_service(project: &str, path: &std::path::Path, email: String, grant: Grant) -> Info {
+        cancel_sign_in();
+        let mut f = flow();
+        f.started += 1;
+        // What an earlier sign-out's revocation said belongs to a sign-in no longer shown.
+        f.revoked = None;
+        f.revocations += 1;
+        let service = super::Service { path: path.to_path_buf(), email };
+        let info = super::keep_session(project, "", None, Some(service), grant);
+        f.progress = Progress::Done(info.clone());
+        info
+    }
+
     /// Like [`authorization`](super::authorization), renewing the access token first when it is
     /// about to expire. A refused renewal ends the session; Google not reached keeps it.
     pub fn authorization_fresh() -> Option<String> {
@@ -685,16 +832,31 @@ mod native {
 
     fn authorization_fresh_inner(project: Option<&str>, post: impl FnOnce(&str, &str) -> Result<Vec<u8>, String>) -> Option<String> {
         if super::renewal_due_for(project).is_some() {
-            // One renewal at a time: the others wait for it, then find the token fresh.
+            // One renewal at a time: the others wait for it, then find the token fresh. A service
+            // account's renewal reads its key file under this lock too: only a regular file of at
+            // most 64 KiB is read, never a pipe that could hold the others.
             let _one = renewing().lock().unwrap_or_else(|e| e.into_inner());
             if let Some(r) = super::renewal_due_for(project) {
-                let answer = post(&r.endpoint, &r.body);
+                let answer = match &r.key {
+                    // A key file that can't be read or signed with now, or that holds another
+                    // account's key, is told as Google not reached: the token kept stays until it expires.
+                    Some(path) => super::service::request(path, super::now_secs()).and_then(|(body, email)| {
+                        if super::signed_in().and_then(|i| i.account).as_deref() != Some(email.as_str()) {
+                            return Err(format!("{} now holds another service account's key: sign in again (ee.signIn)", path.display()));
+                        }
+                        post(&r.endpoint, &body)
+                    }),
+                    None => post(&r.endpoint, &r.body),
+                };
                 super::renewal_done(&r, answer.as_deref().map_err(String::clone));
             }
         }
         super::authorization_inner(project)
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod service;
 
 #[cfg(test)]
 mod tests;

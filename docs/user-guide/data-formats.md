@@ -762,6 +762,16 @@ RustGIS keeps running: a one-shot `rustgis-cli run --cmd 'ee.signIn={…}'` prin
 and exits before the browser comes back, so sign in from the desktop app, Python, or an MCP session
 (`rustgis-cli mcp`).
 
+Scripts and the command line can sign in without a browser with a Google service account's key:
+`ee.signIn` with `"project"` and `"serviceAccountKey"`, the path of the account's JSON key file
+(Google Cloud console › IAM & Admin › Service Accounts › Keys), in place of `"clientId"`; the account
+needs Earth Engine access in the project. RustGIS signs a request with the key and trades it at
+Google's token endpoint for a read-only access token, renewed the same way. The session lives in memory, so a one-shot
+`rustgis-cli run` holds it only for the commands chained after `ee.signIn` in the same run. The file is read again for each token and
+never kept, shown or saved; a key whose `token_uri` isn't Google's token endpoint is refused.
+`ee.status` shows the account's address and why the last renewal failed, if it did, and `ee.signOut` forgets the token without revoking it:
+it stays valid at Google until it expires. Not in the browser.
+
 Signed in, `ee.add` shows an image asset as a tile layer drawn by Earth Engine:
 `{"asset": "USGS/SRTMGL1_003", "bands": ["elevation"], "min": 0, "max": 4000, "palette": ["0000ff", "ff0000"]}`.
 `bands` takes one band, or three for red, green and blue (a list, or one text with commas); `min` and `max` go together; a palette

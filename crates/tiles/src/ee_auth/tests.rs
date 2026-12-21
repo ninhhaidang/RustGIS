@@ -281,3 +281,322 @@ fn a_sign_in_started_over_another_cancels_it() {
     cancel_sign_in();
     assert!(second.load(Ordering::SeqCst));
 }
+
+/// An RSA key made for these tests (PKCS #8), once per run: no real key is ever used.
+#[cfg(not(target_arch = "wasm32"))]
+fn test_der() -> &'static [u8] {
+    use aws_lc_rs::encoding::AsDer;
+    static DER: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    DER.get_or_init(|| {
+        let pair = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048).unwrap();
+        AsDer::<aws_lc_rs::encoding::Pkcs8V1Der>::as_der(&pair).unwrap().as_ref().to_vec()
+    })
+}
+
+/// The test key's base64, as a key file's PEM holds it.
+#[cfg(not(target_arch = "wasm32"))]
+fn test_b64() -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(test_der())
+}
+
+/// A service account key file's text, as Google Cloud gives them, with the test key and `token_uri`.
+#[cfg(not(target_arch = "wasm32"))]
+fn key_file(token_uri: &str) -> String {
+    let b64 = test_b64();
+    let lines: Vec<&str> = b64.as_bytes().chunks(64).map(|c| std::str::from_utf8(c).unwrap()).collect();
+    let pem = format!("-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", lines.join("\n"));
+    serde_json::json!({
+        "type": "service_account",
+        "project_id": "my-ee-project",
+        "private_key_id": "0123456789abcdef",
+        "private_key": pem,
+        "client_email": SA,
+        "client_id": "1234567890",
+        "token_uri": token_uri,
+    })
+    .to_string()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const SA: &str = "ee-reader@my-ee-project.iam.gserviceaccount.com";
+
+/// Writes `text` as a key file of its own in the temporary folder.
+#[cfg(not(target_arch = "wasm32"))]
+fn written(name: &str, text: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("rustgis-ee-{}-{name}.json", std::process::id()));
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+/// The header and claims of a signed request, checked against the test key's public half.
+#[cfg(not(target_arch = "wasm32"))]
+fn verified(jwt: &str) -> (Value, Value) {
+    use base64::Engine;
+    let b64 = |t: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(t).unwrap();
+    let (signed, signature) = jwt.rsplit_once('.').unwrap();
+    let (header, claims) = signed.split_once('.').unwrap();
+    let pair = ring::signature::RsaKeyPair::from_pkcs8(test_der()).unwrap();
+    let public = ring::signature::UnparsedPublicKey::new(&ring::signature::RSA_PKCS1_2048_8192_SHA256, pair.public().as_ref());
+    public.verify(signed.as_bytes(), &b64(signature)).unwrap();
+    (serde_json::from_slice(&b64(header)).unwrap(), serde_json::from_slice(&b64(claims)).unwrap())
+}
+
+/// A service account's request is a JWT signed with its key (RS256) asking for read-only Earth
+/// Engine for an hour, addressed to Google's token endpoint.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_service_account_s_request_is_signed_for_read_only_earth_engine() {
+    let key = service::parse_key(key_file(TOKEN).as_bytes(), "k.json").unwrap();
+    assert_eq!(key.email, SA);
+    let jwt = service::assertion(&key, 1_700_000_000).unwrap();
+    let (header, claims) = verified(&jwt);
+    assert_eq!(header, serde_json::json!({"alg": "RS256", "typ": "JWT"}));
+    assert_eq!(claims, serde_json::json!({"iss": SA, "scope": SCOPE, "aud": TOKEN, "iat": 1_699_999_990, "exp": 1_700_003_590}));
+    assert_eq!(service::token_body("a.b.c"), "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=a.b.c");
+}
+
+/// A key file that isn't a service account's is refused with what is wrong, naming the file and
+/// the field, never repeating what it holds.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_key_file_is_refused_with_what_is_wrong_never_its_text() {
+    let good: Value = serde_json::from_str(&key_file(TOKEN)).unwrap();
+    let with = |k: &str, v: Value| {
+        let mut f = good.clone();
+        f[k] = v;
+        f.to_string()
+    };
+    let without = |k: &str| {
+        let mut f = good.clone();
+        f.as_object_mut().unwrap().remove(k);
+        f.to_string()
+    };
+    let not = "k.json isn't a service account key: ";
+    let other_host = format!("{not}its token_uri isn't Google's token endpoint (https://oauth2.googleapis.com/token)");
+    let random = "-----BEGIN PRIVATE KEY-----\nAAECAwQFBgcICQ==\n-----END PRIVATE KEY-----";
+    for (text, said) in [
+        ("{\"type\": ".to_string(), format!("{not}it isn't JSON")),
+        ("[1]".to_string(), format!("{not}it isn't a JSON object")),
+        (with("type", "authorized_user".into()), format!("{not}its type isn't service_account")),
+        (without("client_email"), format!("{not}it has no client_email")),
+        (with("client_email", " ".into()), format!("{not}it has no client_email")),
+        (with("client_email", "a b@x.example".into()), format!("{not}its client_email isn't an account's address")),
+        (without("token_uri"), format!("{not}it has no token_uri")),
+        (with("token_uri", "https://evil.example/token".into()), other_host.clone()),
+        (with("token_uri", "https://oauth2.googleapis.com/token.evil.example".into()), other_host.clone()),
+        (with("token_uri", "http://oauth2.googleapis.com/token".into()), other_host),
+        (without("private_key"), format!("{not}it has no private_key")),
+        (with("private_key", 7.into()), format!("{not}it has no private_key")),
+        (with("private_key", "MIIEvQ".into()), format!("{not}its private_key isn't a PEM private key")),
+        (
+            with("private_key", "-----BEGIN PRIVATE KEY-----\n%%%\n-----END PRIVATE KEY-----".into()),
+            format!("{not}its private_key isn't a PEM private key"),
+        ),
+        (with("private_key", random.into()), format!("{not}its private_key isn't an RSA key")),
+    ] {
+        let err = service::parse_key(text.as_bytes(), "k.json").err().unwrap();
+        assert_eq!(err, said, "{text}");
+        assert!(!err.contains("PRIVATE KEY") && !err.contains(&test_b64()[..40]) && !err.contains("AAECAwQF"), "{err}");
+    }
+}
+
+/// A key whose token_uri isn't Google's sends nothing; one that can't be read says so with its path.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_key_for_another_token_endpoint_sends_nothing() {
+    let path = written("elsewhere", &key_file("https://token.evil.example/token"));
+    let sent = std::cell::Cell::new(false);
+    let got = service::grant_using(&path, |_, _| {
+        sent.set(true);
+        Ok(b"{\"access_token\": \"t\"}".to_vec())
+    });
+    std::fs::remove_file(&path).unwrap();
+    let err = got.err().unwrap();
+    assert!(!sent.get());
+    assert_eq!(
+        err,
+        format!(
+            "{} isn't a service account key: its token_uri isn't Google's token endpoint (https://oauth2.googleapis.com/token)",
+            path.display()
+        )
+    );
+    let missing = std::env::temp_dir().join("rustgis-ee-no-such-key.json");
+    let err = service::grant_using(&missing, |_, _| panic!("nothing is sent")).err().unwrap();
+    assert!(err.starts_with(&format!("couldn't read the service account key {}: ", missing.display())), "{err}");
+}
+
+/// A service account's sign-in trades its signed request for a token, renews the same way when
+/// Earth Engine refuses the token (the key read again), says whose it is, and is forgotten by a
+/// sign-out, which revokes nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_service_account_s_sign_in_renews_with_its_key_and_a_sign_out_forgets_it() {
+    let _turn = one_at_a_time();
+    let _ = sign_out();
+    let path = written("renews", &key_file(TOKEN));
+    let asked = std::cell::RefCell::new(Vec::new());
+    let answer = |token: &str| format!("{{\"access_token\": \"{token}\", \"expires_in\": 3599, \"token_type\": \"Bearer\"}}").into_bytes();
+    let (email, grant) = service::grant_using(&path, |url, body| {
+        asked.borrow_mut().push((url.to_string(), body.to_string()));
+        Ok(answer("sa-1"))
+    })
+    .unwrap();
+    let info = sign_in_service("my-ee-project", &path, email, grant);
+    assert_eq!((info.account.as_deref(), info.renews, info.expired), (Some(SA), true, false));
+    assert_eq!(authorization().as_deref(), Some("Bearer sa-1"));
+    assert!(refused(Some("Bearer sa-1")));
+    let fresh = authorization_fresh_using(|url, body| {
+        asked.borrow_mut().push((url.to_string(), body.to_string()));
+        Ok(answer("sa-2"))
+    });
+    let kept = signed_in();
+    let out = sign_out_client();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(fresh.as_deref(), Some("Bearer sa-2"));
+    assert_eq!(kept.and_then(|i| i.account).as_deref(), Some(SA));
+    assert!(matches!(&out, Some((client, None)) if client.is_empty()));
+    assert_eq!((signed_in(), authorization()), (None, None));
+    let asked = asked.into_inner();
+    assert_eq!(asked.len(), 2);
+    for (url, body) in asked {
+        assert_eq!(url, TOKEN);
+        let jwt = body.strip_prefix("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=").unwrap();
+        assert_eq!(verified(jwt).1["iss"], SA);
+    }
+}
+
+/// A key file that holds another account's key by the time of a renewal renews nothing: the token
+/// kept stays until it expires, and no request is sent.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_renewal_with_another_account_s_key_sends_nothing() {
+    let _turn = one_at_a_time();
+    let _ = sign_out();
+    let path = written("swapped", &key_file(TOKEN));
+    let soon = now_secs() + 30;
+    let grant = Grant { access_token: "sa-1".into(), refresh_token: None, expires_at: soon, username: String::new() };
+    sign_in_service("my-ee-project", &path, SA.into(), grant);
+    let mut other: Value = serde_json::from_str(&key_file(TOKEN)).unwrap();
+    other["client_email"] = "someone-else@my-ee-project.iam.gserviceaccount.com".into();
+    std::fs::write(&path, other.to_string()).unwrap();
+    let sent = std::cell::Cell::new(false);
+    let fresh = authorization_fresh_using(|_, _| {
+        sent.set(true);
+        Err("not sent".into())
+    });
+    let error = signed_in().and_then(|i| i.renewal_error);
+    let _ = sign_out();
+    std::fs::remove_file(&path).unwrap();
+    assert!(!sent.get());
+    assert_eq!(fresh.as_deref(), Some("Bearer sa-1"));
+    let said = format!("{} now holds another service account's key: sign in again (ee.signIn)", path.display());
+    assert_eq!(error, Some(said));
+}
+
+/// A service account's sign-in after a browser sign-in's sign-out no longer shows that sign-out's
+/// revocation; its own sign-out says its token wasn't revoked.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_service_account_s_sign_out_says_its_own_outcome() {
+    let _turn = one_at_a_time();
+    let _ = sign_out();
+    let r = Revocation { endpoint: REVOKE.into(), body: "token=t".into() };
+    revoke_with("42-x.apps.googleusercontent.com", &r, |_, _| Ok((200, Vec::new())));
+    assert_eq!(revoked(), Some(Revoked::Done));
+    let grant = Grant { access_token: "sa-1".into(), refresh_token: None, expires_at: i64::MAX, username: String::new() };
+    sign_in_service("my-ee-project", std::path::Path::new("k.json"), SA.into(), grant);
+    let while_signed_in = revoked();
+    let out = sign_out_client();
+    not_revoked();
+    assert_eq!(while_signed_in, None);
+    assert!(matches!(&out, Some((_, None))));
+    assert_eq!(revoked(), Some(Revoked::NotRevoked));
+}
+
+/// A service account's sign-in expiring within the renewal margin, its key file at `path`.
+#[cfg(not(target_arch = "wasm32"))]
+fn expiring(path: &std::path::Path, token: &str) {
+    let grant = Grant { access_token: token.into(), refresh_token: None, expires_at: now_secs() + 30, username: String::new() };
+    sign_in_service("my-ee-project", path, SA.into(), grant);
+}
+
+/// A renewal made for one sign-in never lands in a later one, even with the same key file and
+/// account: the later sign-in keeps its own token.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_renewal_for_an_earlier_sign_in_doesn_t_land_in_a_later_one() {
+    let _turn = one_at_a_time();
+    let _ = sign_out();
+    let path = std::path::Path::new("k.json");
+    expiring(path, "x-1");
+    let r = renewal_due().unwrap();
+    expiring(path, "y-1");
+    renewal_done(&r, Ok(br#"{"access_token": "x-2", "expires_in": 3599}"#));
+    let auth = authorization();
+    let _ = sign_out();
+    assert_eq!(auth.as_deref(), Some("Bearer y-1"));
+}
+
+/// A revocation still under way for an earlier sign-out doesn't replace what a later service
+/// account's sign-out said.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_late_revocation_doesn_t_replace_a_later_sign_out_s_outcome() {
+    let _turn = one_at_a_time();
+    let _ = sign_out();
+    let earlier = {
+        let mut f = flow();
+        f.revoked = Some(Revoked::Sending);
+        f.revocations += 1;
+        f.revocations
+    };
+    expiring(std::path::Path::new("k.json"), "sa-1");
+    let _ = sign_out_client();
+    not_revoked();
+    let r = Revocation { endpoint: REVOKE.into(), body: "token=t".into() };
+    revoke_as(earlier, "42-x.apps.googleusercontent.com", &r, |_, _| Ok((200, Vec::new())));
+    assert_eq!(revoked(), Some(Revoked::NotRevoked));
+}
+
+/// Google refusing a service account's renewal keeps its session until the token expires, saying
+/// why, so a fixed key or access can renew it; a test's Earth Engine gets the renewal.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_refused_service_renewal_keeps_the_session_and_says_why() {
+    let _turn = one_at_a_time();
+    let _ = sign_out();
+    let path = written("refused", &key_file(TOKEN));
+    crate::ee_maps::set_test_api(Some("http://127.0.0.1:9"));
+    expiring(&path, "sa-1");
+    let endpoint = renewal_due().map(|r| r.endpoint);
+    crate::ee_maps::set_test_api(None);
+    let fresh =
+        authorization_fresh_using(|_, _| Ok(br#"{"error": "invalid_grant", "error_description": "Invalid JWT Signature."}"#.to_vec()));
+    let kept = signed_in();
+    let _ = sign_out();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(endpoint.as_deref(), Some("http://127.0.0.1:9/token"));
+    assert_eq!(fresh.as_deref(), Some("Bearer sa-1"));
+    let said = "Google refused the sign-in: invalid_grant (Invalid JWT Signature.)";
+    assert_eq!(kept.and_then(|i| i.renewal_error).as_deref(), Some(said));
+}
+
+/// A key path that isn't a regular file (a folder, a pipe that would block) is refused before
+/// it is opened.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_key_path_that_isn_t_a_regular_file_is_refused() {
+    let not = |p: &std::path::Path| format!("{} isn't a service account key: it isn't a regular file", p.display());
+    let folder = std::env::temp_dir();
+    assert_eq!(service::grant_using(&folder, |_, _| panic!("nothing is sent")).err(), Some(not(&folder)));
+    #[cfg(unix)]
+    {
+        let pipe = std::env::temp_dir().join(format!("rustgis-ee-{}-pipe", std::process::id()));
+        let _ = std::fs::remove_file(&pipe);
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let got = service::grant_using(&pipe, |_, _| panic!("nothing is sent")).err();
+        std::fs::remove_file(&pipe).unwrap();
+        assert_eq!(got, Some(not(&pipe)));
+    }
+}

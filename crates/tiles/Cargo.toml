@@ -34,6 +34,8 @@ base64 = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip", "platform-verifier"] }
 getrandom = "0.4"
+# Earth Engine sign-ins with a service account's key: RS256 signatures; already used by rustls.
+ring = "0.17"
 
 # Browser and worker login bindings use Web Crypto, never a uniqueness-only fallback.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -42,6 +44,10 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 [features]
 # Lets other crates' tests point Copernicus and Earth Engine endpoints at a fake server on 127.0.0.1.
 testing = []
+
+# Tests make the RSA keys of fake service account keys (ring can't); already used by rustls.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 
 [dev-dependencies]
 # Tests write MBTiles archives.
