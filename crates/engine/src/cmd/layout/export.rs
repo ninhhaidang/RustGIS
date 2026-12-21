@@ -113,6 +113,12 @@ pub(super) fn layout_page(
     if let Some(r) = region {
         profiles.retain(|n, _| shown.element(n.element).is_some_and(|e| rustgis_render::layout::meets(e, r, 0.0)));
     }
+    // Colorbars of a vector layer drawn empty, or leaving bounds unwritten (#5197): those in the
+    // region.
+    let mut colorbars = rustgis_render::layout::colorbars_said(&layout, &s.project.maps);
+    if let Some(r) = region {
+        colorbars.retain(|(id, _)| shown.element(*id).is_some_and(|e| rustgis_render::layout::meets(e, r, 0.0)));
+    }
     let (((img, mut unfitted), mut charts), mut credits) = rustgis_render::layout::cut_credits(|| {
         rustgis_render::layout::drawn_charts(|| {
             rustgis_render::layout::unfitted_legends(|| {
@@ -155,6 +161,9 @@ pub(super) fn layout_page(
     }
     say_pictures_not_drawn(s, &grey, "");
     for note in rustgis_render::layout::profiles_notice(&profiles, 1) {
+        s.warn(note);
+    }
+    for (_, note) in colorbars {
         s.warn(note);
     }
     // A region has a budget of its own: of it, only what it draws a turned element below.
@@ -296,6 +305,8 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
     let mut anchored_off = Vec::<rustgis_render::layout::OffPage>::new();
     let mut gaps = SectionGaps::new();
     let mut profiles = ProfileNotes::new();
+    // A series' pages move its frame only: its colorbars say the same on every page (#5197).
+    let colorbars = rustgis_render::layout::colorbars_said(&saved, &s.project.maps);
     // Each table cut on a page, as its first such page cut it.
     let mut cut = BTreeMap::<u32, rustgis_render::layout::TableCut>::new();
     let render_pages = || -> Result<(Vec<rustgis_render::pdf::Page>, Option<Vec<u8>>), String> {
@@ -437,6 +448,9 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
     // A series' pages move its frame only: its pictures are the same on every page.
     say_pictures_not_drawn(s, &grey_pages, "");
     for note in rustgis_render::layout::profiles_notice(&profiles, pages.len()) {
+        s.warn(note);
+    }
+    for (_, note) in colorbars {
         s.warn(note);
     }
     say_unfitted_legends(s, &unfitted);
@@ -719,6 +733,7 @@ fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd
     let gaps = rustgis_render::layout::sections_not_drawn(layout, &s.project.maps).into_iter().map(|g| (g, 1)).collect();
     let grey = rustgis_render::layout::pictures_not_drawn(layout, &s.project.maps);
     let profiles: ProfileNotes = rustgis_render::layout::profiles_not_drawn(layout, &s.project.maps).into_iter().map(|n| (n, 1)).collect();
+    let colorbars = rustgis_render::layout::colorbars_said(layout, &s.project.maps);
     let ((((drawn, said), unfitted), charts), credits) = rustgis_render::layout::cut_credits(|| {
         rustgis_render::layout::drawn_charts(|| {
             rustgis_render::layout::unfitted_legends(|| {
@@ -744,6 +759,9 @@ fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd
     say_anchored_hidden(s, &hidden);
     say_pictures_not_drawn(s, &grey, "");
     for note in rustgis_render::layout::profiles_notice(&profiles, 1) {
+        s.warn(note);
+    }
+    for (_, note) in colorbars {
         s.warn(note);
     }
     say_unfitted_legends(s, &unfitted);

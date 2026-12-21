@@ -142,6 +142,10 @@ impl Project {
                 required.push(name);
             }
         }
+        // A colorbar of a vector layer's classes (#5197), which an older reader draws empty.
+        if !required.contains(&COLORBAR_CLASSES) && colorbars_of_classes(&self.layouts, &self.maps) {
+            required.push(COLORBAR_CLASSES);
+        }
         // A presentation's map page draws its title over its map frame, where a layer statistic is
         // filled in (#2853); the title of a page with no map frame is drawn as written.
         if !required.contains(&"layout-text-statistics") && self.presentations.iter().any(presentation_uses_text_statistics) {
@@ -4334,9 +4338,36 @@ fn map_file_requires(map: &Map) -> Vec<&'static str> {
 /// A layout file has its own header, as a map file has: what its elements use, as the project
 /// holding it requires for them (#2277). Indented, as layout files have always been written. No
 /// `crs-wkt`: a layout holds no coordinate system, only a measured grid's as text.
-pub(crate) fn layout_file_within(layout: &rustgis_map::layout::Layout, out: Output<'_>) -> Result<Vec<u8>, String> {
-    let requires = layout_capabilities(std::slice::from_ref(layout));
+/// `layout` as a layout file. Its frames' maps (`maps`) aren't saved with it, but tell a colorbar
+/// of a vector layer's classes, which requires `layout-colorbar-classes` (#5197).
+pub(crate) fn layout_file_within(layout: &rustgis_map::layout::Layout, maps: &[Map], out: Output<'_>) -> Result<Vec<u8>, String> {
+    let layouts = std::slice::from_ref(layout);
+    let mut requires = layout_capabilities(layouts);
+    if colorbars_of_classes(layouts, maps) {
+        requires.push(COLORBAR_CLASSES);
+    }
     out.json_pretty(&Item { format: FORMAT, requires, value: layout })
+}
+
+/// A layout colorbar of a vector layer's Graduated Colors classes (#5197): an older reader takes
+/// rasters only, and draws an empty placeholder.
+const COLORBAR_CLASSES: &str = "layout-colorbar-classes";
+
+/// Whether a colorbar of `layouts` names a vector layer of its frame's map, among `maps`, that it
+/// can show ([`COLORBAR_CLASSES`]): one it can't is drawn as a placeholder by any reader. A saved command naming one needs no capability: an older reader
+/// refuses it, saying it has no raster layer of that name.
+fn colorbars_of_classes(layouts: &[rustgis_map::layout::Layout], maps: &[Map]) -> bool {
+    use rustgis_map::layout::ElementKind;
+    layouts.iter().any(|l| {
+        l.elements.iter().any(|e| {
+            let ElementKind::Colorbar { frame, layer: Some(name), .. } = &e.kind else { return false };
+            let Some(ElementKind::MapFrame { map, .. }) = l.element(*frame).map(|f| &f.kind) else { return false };
+            maps.iter()
+                .find(|m| m.name.eq_ignore_ascii_case(map))
+                .and_then(|m| m.layer_by_name(name))
+                .is_some_and(|l| !l.is_raster() && rustgis_map::layout::colorbar_shows(l))
+        })
+    })
 }
 
 /// What the elements of `layouts` use that an older reader would draw without and save again
@@ -6649,11 +6680,19 @@ mod tests {
         for name in ONLY_FOR_COMMANDS {
             assert!(crate::project::CAPABILITIES.contains(&name), "{name} is exempt but is not a capability");
         }
+        // A capability read from the frames' maps as well as the layout, which a layout imported
+        // on its own doesn't bring: `layout_colorbar` (engine tests) checks the project and the
+        // layout file ask for it.
+        const NEEDS_THE_MAPS: [&str; 1] = ["layout-colorbar-classes"];
+        let exempt = |c: &&str| ONLY_FOR_COMMANDS.contains(c) || NEEDS_THE_MAPS.contains(c);
+        for name in NEEDS_THE_MAPS {
+            assert!(crate::project::CAPABILITIES.contains(&name), "{name} is exempt but is not a capability");
+        }
         assert!(crate::project::CAPABILITIES.iter().any(|c| c.starts_with("layout-")), "no layout capability is read");
         let wrong: Vec<_> = crate::project::CAPABILITIES
             .iter()
             .filter(|c| c.starts_with("layout-"))
-            .filter(|c| imported.contains(*c) == ONLY_FOR_COMMANDS.contains(c))
+            .filter(|c| imported.contains(*c) == exempt(c))
             .collect();
         assert!(wrong.is_empty(), "no layout fixture asks for these, or an exempt one is asked for: {wrong:?}");
         // A layout named, or read from a file with its own header (#2277), needs nothing.
@@ -7491,7 +7530,7 @@ mod tests {
         let sources: Vec<Option<&str>> = reread.layouts.iter().map(|l| l.elements[0].kind.picture_source()).collect();
         assert_eq!(sources, [Some("/data/logos/north.png"), Some("/data/logos/inset.png")]);
         assert_eq!(
-            layout_file_within(&fixture.layouts[1], Output::UNLIMITED)
+            layout_file_within(&fixture.layouts[1], &fixture.maps, Output::UNLIMITED)
                 .map(|b| String::from_utf8_lossy(&b).contains("layout-picture-source")),
             Ok(true)
         );

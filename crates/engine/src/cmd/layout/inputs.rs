@@ -166,7 +166,7 @@ fn element_reads(input: &crate::cmd::InputContext<'_>, p: &Value, kind: &str) ->
         let name = frame_layer_name(input, layout, frame, p)?;
         inputs.extend(crate::cmd::Inputs::named(map, [name.as_str()])?);
     } else if kind == "colorbar" {
-        if let Some(name) = colorbar_layer(input, layout, frame, given_layer_in(map, p, "a raster layer's name")?)? {
+        if let Some(name) = colorbar_layer(input, layout, frame, given_layer_in(map, p, COLORBAR_LAYER_NAMES)?)? {
             inputs.extend(crate::cmd::Inputs::named(map, [name.as_str()])?);
         }
     } else {
@@ -337,7 +337,7 @@ fn update_reads(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate
     match l.element(id).map(|e| &e.kind) {
         Some(ElementKind::MapFrame { .. }) if ps(p, "map").is_some() => inputs.maps.push(added_frame_map(input, p)?.instance_id()),
         Some(ElementKind::Colorbar { frame, .. }) if gives_layer(p) => {
-            let named = given_layer_in(frame_map(input, l, *frame)?, p, "a raster layer's name")?;
+            let named = given_layer_in(frame_map(input, l, *frame)?, p, COLORBAR_LAYER_NAMES)?;
             if let Some(name) = colorbar_layer(input, l, *frame, named)? {
                 inputs.extend(crate::cmd::Inputs::named(frame_map(input, l, *frame)?, [name.as_str()])?);
             }

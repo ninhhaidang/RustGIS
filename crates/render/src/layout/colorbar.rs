@@ -114,6 +114,21 @@ pub(super) fn colorbar_plan(r: Rect, scale: &ColorScale, bar: &Bar, ppp: f32) ->
             let labels = edges.iter().enumerate().map(|(i, v)| (i as f32 / n, written(*v, rustgis_map::symbology::fmt_num(*v)))).collect();
             (colors.clone(), labels)
         }
+        // A box per class, its bounds at its edges as Steps' are: two where a class is left out
+        // between them, none at an open end (#5197).
+        ColorScale::Classes { edges, colors } => {
+            let n = colors.len().max(1) as f32;
+            let labels = edges
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| !e.is_empty())
+                .map(|(i, e)| {
+                    let text: Vec<String> = e.iter().map(|v| written(*v, rustgis_map::symbology::fmt_num(*v))).collect();
+                    (i as f32 / n, text.join(" / "))
+                })
+                .collect();
+            (colors.clone(), labels)
+        }
         ColorScale::Values(v) => {
             let n = v.len().max(1) as f32;
             let labels = v

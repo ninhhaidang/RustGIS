@@ -1222,8 +1222,7 @@ fn draw_page(
                 let scale = frame(*f)
                     .and_then(|fr| maps.get(fr.1))
                     .and_then(|m| rustgis_map::layout::colorbar_layer(m, layer.as_deref()))
-                    .and_then(|l| l.raster.as_ref())
-                    .and_then(rustgis_map::layout::color_scale);
+                    .and_then(rustgis_map::layout::colorbar_scale);
                 match scale {
                     Some(sc) => colorbar(
                         &mut pm,

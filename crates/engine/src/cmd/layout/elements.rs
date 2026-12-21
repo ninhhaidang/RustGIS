@@ -791,7 +791,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
         }
         "colorbar" => {
             let frame = frame_of(l, p)?;
-            let named = given_layer_in(frame_map(s, l, frame)?, p, "a raster layer's name")?;
+            let named = given_layer_in(frame_map(s, l, frame)?, p, COLORBAR_LAYER_NAMES)?;
             let layer = colorbar_layer(s, l, frame, named)?;
             let title = match given_name(p, "title", "text")? {
                 Some(t) => crate::cmd::within("title", "a colorbar's title", t, 200)?,
@@ -1156,6 +1156,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     if let Some(said) = empty_colorbar {
         s.warn(said);
     }
+    say_colorbar_classes_off(s, i, id);
     if unremembered {
         s.notify(picture_unremembered(), false);
     }

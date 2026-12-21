@@ -10009,7 +10009,14 @@ fn layout_colorbars_follow_a_raster() {
     // No raster yet: it follows the top visible one once there is one.
     let id = s.run("layout.addElement", &json!({"kind": "colorbar"})).unwrap()["element"].as_u64().unwrap() as u32;
     assert!(matches!(kind(&s, id), ElementKind::Colorbar { layer: None, ticks: 5, reverse: false, .. }), "{:?}", kind(&s, id));
-    assert!(s.run("layout.addElement", &json!({"kind": "colorbar", "layer": "Countries"})).is_err(), "a feature layer has no colour scale");
+    // A feature layer without Graduated Colors has no scale, and the refusal says what a colorbar shows (#5197).
+    let err = s.run("layout.addElement", &json!({"kind": "colorbar", "layer": "Lakes"})).unwrap_err();
+    assert_eq!(err, format!("'Lakes' is drawn by a single symbol: {}", rustgis_map::layout::COLORBAR_SHOWS));
+    // Countries is drawn by Graduated Colors: its colorbar shows its classes.
+    let classes =
+        s.run("layout.addElement", &json!({"kind": "colorbar", "layer": "Countries"})).unwrap()["element"].as_u64().unwrap() as u32;
+    assert!(matches!(kind(&s, classes), ElementKind::Colorbar { layer: Some(ref l), .. } if l == "Countries"), "{:?}", kind(&s, classes));
+    s.run("layout.removeElement", &json!({"element": classes})).unwrap();
     // A tick count out of range is refused, not held to 2 or 21; one in range says nothing.
     let count = s.project.layouts[0].elements.len();
     for ticks in [json!(100), json!(1e9), json!(0), json!(1), json!(3.6)] {
@@ -10048,8 +10055,7 @@ fn layout_colorbars_follow_a_raster() {
         k => panic!("{k:?}"),
     }
     // Edited: a bad value changes nothing.
-    for bad in [json!({"orientation": "diagonal"}), json!({"tickSide": "inside"}), json!({"layer": "Countries"}), json!({"layer": "nope"})]
-    {
+    for bad in [json!({"orientation": "diagonal"}), json!({"tickSide": "inside"}), json!({"layer": "Lakes"}), json!({"layer": "nope"})] {
         let mut p = bad.clone();
         p["element"] = json!(named);
         assert!(s.run("layout.update", &p).is_err(), "{bad}");

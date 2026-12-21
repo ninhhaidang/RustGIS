@@ -129,6 +129,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-table-rows",
     "layout-table-in-frame",
     "layout-colorbar-labels",
+    "layout-colorbar-classes",
     "layout-north-arrow-font",
     "layout-scale-bar-font",
     "layout-scale-bar-halo",

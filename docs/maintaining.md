@@ -485,6 +485,13 @@ text size outside 4 to 100 points or a count of decimals past 6 is brought into 
 one that is no count reads as automatic. Saved `layout.addElement` commands for a colorbar with
 either require it too, as does a saved `layout.import` whose `text` has such a colorbar.
 
+Projects with a layout colorbar whose `layer` names a vector layer of its frame's map (its
+Graduated Colors classes, #5197) require `layout-colorbar-classes`, so an older reader, which
+takes rasters only, refuses them instead of drawing an empty placeholder; a layout file saved
+from such a project requires it too (the file doesn't hold the maps, so it is told when saved).
+Saved `layout.addElement` and `layout.update` commands naming such a layer need nothing: an older
+reader refuses them, as it has no raster layer of that name.
+
 Projects with a layout north arrow whose `N` has a font of its own (`font` or `font_name` on a
 north arrow) require `layout-north-arrow-font`, so an older reader refuses them instead of drawing
 the sans-serif and saving the arrow again without (#3467). Saved `layout.addElement` commands for a

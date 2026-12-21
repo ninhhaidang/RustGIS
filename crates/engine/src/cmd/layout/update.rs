@@ -445,8 +445,8 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     };
     // What its form doesn't read of what it is given (#2860), kept for its bars.
     let chart_unread = new_chart.as_ref().and_then(|o| unread_by_form(p, o));
-    // A colorbar's new layer must be a raster in its frame's map; empty follows the top visible
-    // raster with a colour scale, not drawn by classes.
+    // A colorbar's new layer must be a raster, or a vector layer drawn by Graduated Colors, in its
+    // frame's map; empty follows the top visible raster with a colour scale, not drawn by classes.
     let colorbar = {
         let l = s.project.layouts.get(li).ok_or("no layout")?;
         match l.element(id).map(|e| &e.kind) {
@@ -457,7 +457,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
                     None => None,
                     Some(Value::String(n)) if n.trim().is_empty() => Some(None),
                     Some(_) => {
-                        let named = given_layer_in(frame_map(s, l, *frame)?, p, "a raster layer's name")?;
+                        let named = given_layer_in(frame_map(s, l, *frame)?, p, COLORBAR_LAYER_NAMES)?;
                         Some(colorbar_layer(s, l, *frame, named)?)
                     }
                 };
@@ -468,6 +468,8 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     };
     // Set back to no layer: it follows the map's default, which may have nothing to show (#1679).
     let emptied_colorbar = matches!(&colorbar, Some((Some(None), ..)));
+    // Given a layer, it says which classes switched off it leaves out (#5197).
+    let named_colorbar = matches!(&colorbar, Some((Some(Some(_)), ..)));
     // A north arrow's or scale bar's new look, and a map frame's grid: `"grid": false` removes it,
     // `true` adds the default one, an object changes the options it names, and null (not set)
     // leaves it as it is.
@@ -1395,6 +1397,9 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         // Resized, retitled (`null` too, its given title back), turned or given values, it says
         // only whether its bars still have room.
         say_chart_crowded(s, li, id);
+    }
+    if named_colorbar {
+        say_colorbar_classes_off(s, li, id);
     }
     if emptied_colorbar {
         let frame = s.project.layouts.get(li).and_then(|l| match l.element(id).map(|e| &e.kind) {

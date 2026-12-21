@@ -156,7 +156,10 @@ fn pictures_save_and_say_as_before() {
         ("layouts".to_string(), super::fnv_bytes(serde_json::to_string(&s.project.layouts).unwrap().as_bytes())),
         (
             "layout file".to_string(),
-            super::fnv_bytes(&crate::project::layout_file_within(&s.project.layouts[li], crate::cmd::exports::Output::UNLIMITED).unwrap()),
+            super::fnv_bytes(
+                &crate::project::layout_file_within(&s.project.layouts[li], &s.project.maps, crate::cmd::exports::Output::UNLIMITED)
+                    .unwrap(),
+            ),
         ),
         (format!("project requires {requires}"), super::fnv_bytes(requires.as_bytes())),
     ];
