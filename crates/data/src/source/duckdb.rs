@@ -2,10 +2,12 @@
 //! addresses and the tables of a DuckDB database) and the tables of DuckDB database files, run
 //! through the `duckdb` program when it is installed.
 //!
-//! A query's result is written as GeoParquet in the cache folder, in longitude/latitude, sorted
-//! along a Hilbert curve and with a bounding-box covering, so the GeoParquet provider reads a large
-//! one a view at a time. A result mixing geometry types becomes one file per type. Nothing links to
-//! DuckDB: without the program, queries report how to get it.
+//! A query's result is written as GeoParquet in the cache folder, in longitude/latitude or kept in
+//! its own coordinate system, sorted along a Hilbert curve and with a bounding-box covering, so the
+//! GeoParquet provider reads a large one a view at a time. The system is said both in the `geo`
+//! metadata and on the geometry column's Parquet type (`GEOPARQUET_VERSION 'BOTH'`, DuckDB 1.5),
+//! so readers of either find it. A result mixing geometry types becomes one file per type. Nothing
+//! links to DuckDB: without the program, queries report how to get it.
 //!
 //! The SQL reaches DuckDB only as a string literal handed to its `query()` table function, which
 //! runs a single SELECT: it can't end the statement, run other statements (`COPY`, `ATTACH`,
@@ -49,9 +51,9 @@ const ZM: &str = "__rustgis_zm";
 
 /// What a converted table is written as: raised when that changes (dates as dates in 2, nanosecond
 /// timestamps as timestamps in 3, the rows that lost Z or M values counted in 4, kept in its own
-/// coordinate system in 5), so a table converted before is converted again rather than kept as it
-/// was.
-const CONVERSION: u32 = 5;
+/// coordinate system in 5, that system on the geometry column's Parquet type too in 6), so a table
+/// converted before is converted again rather than kept as it was.
+const CONVERSION: u32 = 6;
 
 /// A database named by commands: DuckDB files, PostgreSQL connections (also queryable through
 /// DuckDB's `postgres` extension), or live-only MySQL, MariaDB and SQL Server connections.
@@ -1074,7 +1076,7 @@ fn run_kept_in(dir: &Path, q: &Query<'_>, confined: bool, selected: Option<Famil
     };
     for f in Family::ALL {
         script.push_str(&format!(
-            " COPY (SELECT * EXCLUDE ({DIM}, {ZM}){bbox} FROM r WHERE {DIM} = {} ORDER BY ST_Hilbert({g}, {hilbert})) TO {} (FORMAT parquet, ROW_GROUP_SIZE 16384);",
+            " COPY (SELECT * EXCLUDE ({DIM}, {ZM}){bbox} FROM r WHERE {DIM} = {} ORDER BY ST_Hilbert({g}, {hilbert})) TO {} (FORMAT parquet, ROW_GROUP_SIZE 16384, GEOPARQUET_VERSION 'BOTH');",
             dimension(f),
             literal(&tmp(f).display().to_string())
         ));
@@ -1845,6 +1847,21 @@ mod tests {
         // placed where it is in longitude/latitude…
         let first = |path: &Path| {
             let source = open(path);
+            // Read back with nothing assumed, and the system said on the column's type as well as
+            // in the `geo` metadata.
+            assert!(source.info().notes.is_empty(), "{:?}", source.info().notes);
+            let md = parquet::file::reader::FileReader::metadata(
+                &parquet::file::reader::SerializedFileReader::new(std::fs::File::open(path).unwrap()).unwrap(),
+            )
+            .clone();
+            let column = md.file_metadata().schema_descr().columns().iter().find(|c| c.name() == "g").unwrap().clone();
+            let Some(parquet::basic::LogicalType::Geometry(native)) = column.logical_type_ref() else { panic!("{column:?}") };
+            let geo: serde_json::Value = serde_json::from_str(
+                md.file_metadata().key_value_metadata().unwrap().iter().find(|kv| kv.key == "geo").unwrap().value.as_deref().unwrap(),
+            )
+            .unwrap();
+            let projected = source.coord_crs() != crate::raster::Crs::LonLat;
+            assert_eq!((native.crs.is_some(), geo["columns"]["g"].get("crs").is_some()), (projected, projected), "{native:?} {geo}");
             let batch = source.read(&crate::source::Request { extent: None, limit: 1, own: None }).unwrap();
             let Some(crate::Geometry::Point(c)) = batch.features.into_iter().next().unwrap().geometry else { panic!() };
             (source.coord_crs(), c, source.info().extent)

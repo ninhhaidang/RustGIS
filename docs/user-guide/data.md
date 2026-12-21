@@ -613,7 +613,8 @@ RustGIS doesn't link to DuckDB: it runs `duckdb`, which writes the result as Geo
 cache folder (`~/.cache/rustgis/duckdb` on Linux, `~/Library/Caches/RustGIS/duckdb` on macOS,
 `%LOCALAPPDATA%\RustGIS\cache\duckdb` on Windows, or `RUSTGIS_DUCKDB_CACHE`), sorted along a
 Hilbert curve with a bounding-box covering, so large results stream like any large GeoParquet
-(below). DuckDB Spatial is installed the first time (a download from DuckDB's extension
+(below). The file says its coordinate system both in its `geo` metadata and on its geometry
+column's Parquet type, so other programs reading the cached file find it either way. DuckDB Spatial is installed the first time (a download from DuckDB's extension
 repository). A database table is converted once and reused until the file changes; a query runs
 afresh each time. Projects convert a table again if the cached result is gone, but never run a
 query when they open: run it again. A database is read on its own, shut out of other files and web
