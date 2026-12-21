@@ -278,7 +278,7 @@ jobs:
           name: overlay-findings
           path: ${{ runner.temp }}/overlay-findings
           if-no-files-found: ignore
-      # The command line's peak memory per workflow, as a multiple of loading alone, against
+      # The command line's peak memory: loading's, and what each workflow adds to it, against
       # xtask/memory-limits.txt (xtask/src/memory.rs). On Linux (GNU time), when the tests cover
       # rustgis-cli (as they do whenever a package it uses changes) or xtask itself (such as
       # changes to memory-limits.txt or memory.rs). Reuses the rustgis-cli binary built with the

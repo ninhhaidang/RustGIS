@@ -6,13 +6,17 @@
 //! peaks little above the table it reads (reading CSV briefly holds about twice the table, which
 //! would hide a later copy under the load's peak). Then it runs `rustgis-cli run` once per
 //! scenario, each in its own process under GNU `time` (`/usr/bin/time`, which reports the child's
-//! peak resident memory), and divides each scenario's peak by the peak of the scenario that only
-//! loads the table. Those ratios depend less on the machine than megabytes do; they are checked
-//! against `xtask/memory-limits.txt`.
+//! peak resident memory), and subtracts the peak of the scenario that only loads the table from
+//! each scenario's: what the workflow adds over loading, in MiB. That leaves out what every
+//! scenario shares (the program's own pages, the loaded table), so a cheaper load doesn't move it,
+//! and it varies less between runs and machines than the peak does. These, the load peak itself
+//! and the growth from 24 to 32 edits are checked against `xtask/memory-limits.txt`. Each scenario's
+//! peak as a multiple of the load's is printed too, for a pull request to give what a change holds
+//! as a multiple of the layer.
 //!
-//! A ratio over its limit fails the check: something now holds more memory than it did. A ratio
+//! A value over its limit fails the check: something now holds more memory than it did. A value
 //! well under its limit is reported, so the limit can come down with the fix that lowered it
-//! (`--update` writes the measured ratios plus the margin). The limits only ever move down.
+//! (`--update` writes the measured values plus their headroom). The limits only ever move down.
 //!
 //! Without `--cli`, it builds the release `rustgis-cli` first.
 //!
@@ -40,28 +44,33 @@ const FIELDS: usize = 60;
 const MEMORY: u64 = 8 << 30;
 /// Threads the command line may use, so a runner's core count doesn't change the peak.
 const THREADS: &str = "4";
-/// Headroom over a measured ratio: 0.10 plus 5% of it. Repeated runs of one binary agree within
-/// 0.06, and the dev-profile binary CI runs measures up to 4% under the release one (its larger
-/// program raises the baseline). One more copy of the table adds about 0.75, more than the margin
-/// of every ratio but the full Undo history's (0.94 at 17); there `edits_growth`, near 0, catches
-/// a history that grows past its budget, and `edits_2` an edit that copies more.
-fn margin(ratio: f64) -> f64 {
-    0.10 + ratio * 0.05
+/// Headroom over what a scenario adds, in MiB: 15 plus 5% of it, about what the earlier limits on
+/// ratios allowed (0.10 plus 5% of a ratio, at a load peak of 106 MiB). Over 40 runs on GitHub
+/// runners what a scenario adds moved by up to 14 MiB between runs, and the release build this
+/// check makes without `--cli` adds within 1.5 MiB of the dev build CI runs, though its peaks are
+/// 36 MiB lower. A copy of half the table (the export scenario) adds about 26 MiB, past every
+/// limit's headroom.
+fn margin(added: f64) -> f64 {
+    15.0 + added * 0.05
 }
 
-/// The one absolute limit: loading's peak in MiB. Every ratio divides by it, so a loader that
-/// held twice as much would lower them all and pass; the generated table is the same every run,
-/// so its load peak is too (168 MiB here, 172 on a GitHub runner's dev build).
+/// The load peak in MiB, the one absolute limit: every other value subtracts it, so a loader that
+/// held twice as much would lower them all and pass. The generated table is the same every run,
+/// so its load peak is too, within a few MiB of the program's own pages (106 MiB on a GitHub
+/// runner's dev build).
 const LOAD: &str = "load_mib";
 
-/// Headroom over a measured value: 15% for the load peak in MiB, else [`margin`].
-fn headroom(name: &str, value: f64) -> f64 {
-    if name == LOAD { value * 0.15 } else { margin(value) }
+/// The growth from 24 to 32 one-cell edits in MiB, once Undo's memory budget is full (#2431).
+const GROWTH: &str = "edits_growth_mib";
+
+/// The name of a scenario's line in [`LIMITS`]: what it adds over loading, in MiB.
+fn key(scenario: &str) -> String {
+    if scenario == "load" { LOAD.to_string() } else { format!("{scenario}_added_mib") }
 }
 
-/// How a value reads in messages: MiB for the load peak, else a multiple of it.
-fn unit(name: &str) -> &'static str {
-    if name == LOAD { " MiB" } else { "× the baseline" }
+/// Headroom over a measured value: 15% for the load peak, else [`margin`].
+fn headroom(name: &str, value: f64) -> f64 {
+    if name == LOAD { value * 0.15 } else { margin(value) }
 }
 /// The file of limits, from the workspace root.
 pub(crate) const LIMITS: &str = "xtask/memory-limits.txt";
@@ -226,7 +235,7 @@ fn isolate(cmd: &mut Command, dir: &Path) -> Result<(), String> {
 }
 
 /// Prints the notices a successful run gave (fields cut, rows skipped, a CRS assumed), so a
-/// change in what the generated tables load as shows in the log beside the ratios.
+/// change in what the generated tables load as shows in the log beside the peaks.
 fn echo_notices(label: &str, stderr: &[u8]) {
     for line in String::from_utf8_lossy(stderr).lines().filter(|l| !l.trim().is_empty()) {
         println!("  {label}: {line}");
@@ -274,7 +283,7 @@ fn peak_of(cli: &Path, dir: &Path, name: &str, cmds: &[String], save: Option<&Pa
         .ok_or_else(|| format!("scenario {name}: no peak memory in /usr/bin/time's report: {text:?}"))
 }
 
-/// The limits file: `name = ratio` lines; `#` starts a comment.
+/// The limits file: `name = MiB` lines; `#` starts a comment.
 pub(crate) fn parse_limits(text: &str) -> Result<Vec<(String, f64)>, String> {
     let mut out = Vec::new();
     for (n, line) in text.lines().enumerate() {
@@ -282,46 +291,44 @@ pub(crate) fn parse_limits(text: &str) -> Result<Vec<(String, f64)>, String> {
         if line.is_empty() {
             continue;
         }
-        let (name, value) = line.split_once('=').ok_or_else(|| format!("{LIMITS}:{}: expected `name = ratio`", n + 1))?;
+        let (name, value) = line.split_once('=').ok_or_else(|| format!("{LIMITS}:{}: expected `name = MiB`", n + 1))?;
         let value: f64 = value.trim().parse().map_err(|e| format!("{LIMITS}:{}: {e}", n + 1))?;
         if !(value.is_finite() && value > 0.0) {
-            return Err(format!("{LIMITS}:{}: the ratio must be a positive number", n + 1));
+            return Err(format!("{LIMITS}:{}: the limit must be a positive number", n + 1));
         }
         out.push((name.trim().to_string(), value));
     }
     Ok(out)
 }
 
-/// The ratios to check: each scenario's peak over the baseline's, and the growth from 24 to 32
-/// edits. Each edit's Undo step holds a copy of the table (about 0.75 of the baseline), and from
-/// about 21 edits on the 2 GiB the Undo history keeps at [`MEMORY`] is full, so more edits should
-/// add nothing.
-pub(crate) fn ratios(peaks: &[(&str, u64)]) -> Result<Vec<(String, f64)>, String> {
-    let get = |n: &str| peaks.iter().find(|(p, _)| *p == n).map(|(_, kib)| *kib as f64);
+/// The values to check, in MiB: the load peak, what each other scenario adds over it, and the growth
+/// from 24 to 32 edits. Each edit's Undo step holds a copy of the table (about 0.75 of the load
+/// peak), and from about 21 edits on the 2 GiB the Undo history keeps at [`MEMORY`] is full, so
+/// more edits should add nothing.
+pub(crate) fn measures(peaks: &[(&str, u64)]) -> Result<Vec<(String, f64)>, String> {
+    let mib = |kib: u64| kib as f64 / 1024.0;
+    let get = |n: &str| peaks.iter().find(|(p, _)| *p == n).map(|(_, kib)| mib(*kib));
     let base = get("load").filter(|b| *b > 0.0).ok_or("no baseline peak")?;
-    let mut out: Vec<(String, f64)> = vec![(LOAD.to_string(), base / 1024.0)];
-    out.extend(peaks.iter().filter(|(n, _)| *n != "load").map(|(n, kib)| (n.to_string(), *kib as f64 / base)));
+    let mut out: Vec<(String, f64)> = vec![(LOAD.to_string(), base)];
+    out.extend(peaks.iter().filter(|(n, _)| *n != "load").map(|(n, kib)| (key(n), (mib(*kib) - base).max(0.0))));
     if let (Some(full), Some(more)) = (get("edits_24"), get("edits_32")) {
-        out.push(("edits_growth".into(), (more - full).max(0.0) / base));
+        out.push((GROWTH.into(), (more - full).max(0.0)));
     }
     Ok(out)
 }
 
-/// Compares measured ratios with the limits: the failures, and the notes on limits that could
+/// Compares measured values with the limits: the failures, and the notes on limits that could
 /// come down.
 pub(crate) fn compare(measured: &[(String, f64)], limits: &[(String, f64)]) -> (Vec<String>, Vec<String>) {
     let (mut over, mut under) = (Vec::new(), Vec::new());
-    for (name, ratio) in measured {
+    for (name, value) in measured {
         match limits.iter().find(|(n, _)| n == name) {
-            None => over.push(format!("{name}: {ratio:.2}{}, but {LIMITS} has no limit for it", unit(name))),
-            Some((_, limit)) if *ratio > *limit => over.push(format!(
-                "{name}: {ratio:.2}{u}, over its limit of {limit:.2}{u} by {:.2} (+{:.0}%)",
-                ratio - limit,
-                (ratio / limit - 1.0) * 100.0,
-                u = unit(name)
-            )),
-            Some((_, limit)) if *ratio + 2.0 * headroom(name, *ratio) < *limit => {
-                under.push(format!("{name}: {ratio:.2}{u}, well under its limit of {limit:.2}{u}", u = unit(name)))
+            None => over.push(format!("{name}: {value:.1} MiB, but {LIMITS} has no limit for it")),
+            Some((_, limit)) if *value > *limit => {
+                over.push(format!("{name}: {value:.1} MiB, over its limit of {limit:.1} MiB by {:.1} MiB", value - limit))
+            }
+            Some((_, limit)) if *value + 2.0 * headroom(name, *value) < *limit => {
+                under.push(format!("{name}: {value:.1} MiB, well under its limit of {limit:.1} MiB"))
             }
             Some(_) => {}
         }
@@ -334,13 +341,12 @@ pub(crate) fn compare(measured: &[(String, f64)], limits: &[(String, f64)]) -> (
     (over, under)
 }
 
-/// The limits file `--update` writes: each measured value plus its headroom, rounded up (to 0.05,
-/// or 5 MiB for the load peak), never above the current limit.
+/// The limits file `--update` writes: each measured value plus its headroom, rounded up to 5 MiB,
+/// never above the current limit.
 fn updated(text: &str, measured: &[(String, f64)], limits: &[(String, f64)]) -> String {
     let mut out: String = text.lines().take_while(|l| l.starts_with('#') || l.trim().is_empty()).map(|l| format!("{l}\n")).collect();
-    for (name, ratio) in measured {
-        let step = if name == LOAD { 0.2 } else { 20.0 };
-        let new = ((ratio + headroom(name, *ratio)) * step).ceil() / step;
+    for (name, value) in measured {
+        let new = ((value + headroom(name, *value)) / 5.0).ceil() * 5.0;
         let limit = limits.iter().find(|(n, _)| n == name).map_or(new, |(_, l)| l.min(new));
         let _ = writeln!(out, "{name} = {limit:.2}");
     }
@@ -369,8 +375,8 @@ fn build_cli(root: &Path) -> Result<PathBuf, String> {
 }
 
 /// `cargo xtask memory`: writes the data, runs every scenario once under GNU time with the memory
-/// override, prints each ratio against its limit, and fails when one is over; `--update` lowers
-/// limits that fell, never raising one.
+/// override, prints what each adds over loading against its limit, and fails when one is over;
+/// `--update` lowers limits that fell, never raising one.
 pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: cargo xtask memory [--cli <rustgis-cli>] [--update] [--formats]";
     if !cfg!(target_os = "linux") {
@@ -407,18 +413,27 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     let peaks = result?;
 
     let named: Vec<(&str, u64)> = peaks.iter().map(|(s, kib)| (s.name, *kib)).collect();
-    let measured = ratios(&named)?;
-    println!("{:<14} {:>9} {:>8} {:>8}  what", "scenario", "peak MiB", "ratio", "limit");
+    let measured = measures(&named)?;
+    let base = named.iter().find(|(n, _)| *n == "load").map_or(1.0, |(_, kib)| (*kib).max(1) as f64);
+    let fmt = |v: Option<f64>| v.map_or("-".to_string(), |v| format!("{v:.1}"));
+    let limit_of = |name: &str| limits.iter().find(|(n, _)| n == name).map(|(_, l)| *l);
+    // The value checked is the added MiB, or the peak for the load; × load is for pull requests.
+    println!("{:<22} {:>8} {:>9} {:>7} {:>8}  what", "scenario", "peak MiB", "added MiB", "× load", "limit");
     for (s, kib) in &peaks {
-        let ratio = measured.iter().find(|(n, _)| n == s.name).map(|(_, r)| *r);
-        let key = if s.name == "load" { LOAD } else { s.name };
-        let limit = limits.iter().find(|(n, _)| n == key).map(|(_, l)| *l);
-        let fmt = |v: Option<f64>| v.map_or("-".to_string(), |v| format!("{v:.2}"));
-        println!("{:<14} {:>9.0} {:>8} {:>8}  {}", s.name, *kib as f64 / 1024.0, fmt(ratio), fmt(limit), s.what);
+        let added = (s.name != "load").then(|| measured.iter().find(|(n, _)| *n == key(s.name)).map_or(0.0, |(_, v)| *v));
+        let limit = limit_of(&key(s.name));
+        let times = *kib as f64 / base;
+        println!("{:<22} {:>8.1} {:>9} {:>7.2} {:>8}  {}", s.name, *kib as f64 / 1024.0, fmt(added), times, fmt(limit), s.what);
     }
-    if let Some((_, g)) = measured.iter().find(|(n, _)| n == "edits_growth") {
-        let limit = limits.iter().find(|(n, _)| n == "edits_growth").map_or("-".to_string(), |(_, l)| format!("{l:.2}"));
-        println!("{:<14} {:>9} {:>8.2} {:>8}  the peak's growth from 24 to 32 edits", "edits_growth", "", g, limit);
+    if let Some((_, g)) = measured.iter().find(|(n, _)| n == GROWTH) {
+        println!(
+            "{:<22} {:>8} {:>9.1} {:>7} {:>8}  the peak's growth from 24 to 32 edits",
+            "edits_growth",
+            "",
+            g,
+            "",
+            fmt(limit_of(GROWTH))
+        );
     }
 
     let (mut over, under) = compare(&measured, &limits);
@@ -602,46 +617,60 @@ mod tests {
         let text = include_str!("../memory-limits.txt");
         let limits = parse_limits(text).unwrap();
         let mut names: Vec<String> = vec![LOAD.to_string()];
-        names.extend(scenarios(Path::new("/x")).iter().filter(|s| s.name != "load").map(|s| s.name.to_string()));
-        names.push("edits_growth".into());
+        names.extend(scenarios(Path::new("/x")).iter().filter(|s| s.name != "load").map(|s| key(s.name)));
+        names.push(GROWTH.into());
         let limited: Vec<String> = limits.iter().map(|(n, _)| n.clone()).collect();
         assert_eq!(names, limited);
     }
 
     #[test]
-    fn ratios_compare_with_their_limits() {
-        let peaks = [("load", 100), ("edits_2", 150), ("edits_24", 150), ("edits_32", 300)];
-        let measured = ratios(&peaks).unwrap();
+    fn added_memory_compares_with_its_limits() {
+        // Peaks in KiB: loading 100 MiB, two edits 150 MiB, 24 edits 150 MiB, 32 edits 300 MiB.
+        let peaks = [("load", 100 << 10), ("edits_2", 150 << 10), ("edits_24", 150 << 10), ("edits_32", 300 << 10)];
+        let measured = measures(&peaks).unwrap();
         assert_eq!(
             measured,
             vec![
-                (LOAD.into(), 100.0 / 1024.0),
-                ("edits_2".into(), 1.5),
-                ("edits_24".into(), 1.5),
-                ("edits_32".into(), 3.0),
-                ("edits_growth".into(), 1.5)
+                (LOAD.into(), 100.0),
+                ("edits_2_added_mib".into(), 50.0),
+                ("edits_24_added_mib".into(), 50.0),
+                ("edits_32_added_mib".into(), 200.0),
+                (GROWTH.into(), 150.0)
             ]
         );
-        let limits =
-            parse_limits("# c\nload_mib = 0.12\nedits_2 = 2.0\nedits_24 = 1.6\nedits_32 = 2.5 # grows\nedits_growth = 1.6\n").unwrap();
+        let limits = parse_limits(
+            "# c\nload_mib = 120\nedits_2_added_mib = 90\nedits_24_added_mib = 60\nedits_32_added_mib = 150 # grows\nedits_growth_mib = 160\n",
+        )
+        .unwrap();
         let (over, under) = compare(&measured, &limits);
         assert_eq!(over.len(), 1, "{over:?}");
-        assert!(over[0].starts_with("edits_32: 3.00× the baseline, over its limit of 2.50×"), "{over:?}");
+        assert!(over[0].starts_with("edits_32_added_mib: 200.0 MiB, over its limit of 150.0 MiB by 50.0 MiB"), "{over:?}");
         assert_eq!(under.len(), 1, "{under:?}");
-        assert!(under[0].starts_with("edits_2"), "{under:?}");
-        assert!(parse_limits("edits_2 = -1").is_err() && parse_limits("edits_2").is_err());
+        assert!(under[0].starts_with("edits_2_added_mib"), "{under:?}");
+        assert!(parse_limits("edits_2_added_mib = -1").is_err() && parse_limits("edits_2_added_mib").is_err());
 
-        // A loader holding twice as much lowers every ratio, but its own limit catches it.
+        // A loader holding twice as much lowers what every scenario adds, but its own limit catches it.
         let (over, _) = compare(&[(LOAD.into(), 344.0)], &[(LOAD.into(), 200.0)]);
-        assert!(over[0].starts_with("load_mib: 344.00 MiB, over its limit of 200.00 MiB"), "{over:?}");
+        assert!(over[0].starts_with("load_mib: 344.0 MiB, over its limit of 200.0 MiB"), "{over:?}");
+    }
+
+    #[test]
+    fn a_cheaper_load_leaves_what_a_scenario_adds_alone() {
+        // The same 60 MiB on top of a load of 150 MiB and of 100: a peak ratio would rise from 1.40
+        // to 1.60 and fail a limit set before the load got cheaper; what the scenario adds stays.
+        let before = measures(&[("load", 150 << 10), ("publish_geojson", 210 << 10)]).unwrap();
+        let after = measures(&[("load", 100 << 10), ("publish_geojson", 160 << 10)]).unwrap();
+        assert_eq!(before[1], ("publish_geojson_added_mib".to_string(), 60.0));
+        assert_eq!(after[1], before[1]);
     }
 
     #[test]
     fn update_only_lowers_limits() {
-        let text = "# head\n\nedits_2 = 2.00\nedits_8 = 2.50\n";
+        let text = "# head\n\nedits_2_added_mib = 40.00\nedits_8_added_mib = 20.00\n";
         let limits = parse_limits(text).unwrap();
-        let measured = vec![("edits_2".to_string(), 1.5), ("edits_8".to_string(), 3.0)];
-        assert_eq!(updated(text, &measured, &limits), "# head\n\nedits_2 = 1.70\nedits_8 = 2.50\n");
+        let measured = vec![("edits_2_added_mib".to_string(), 12.0), ("edits_8_added_mib".to_string(), 30.0)];
+        // 12 MiB gets 15 plus 5% and rounds up to 5 MiB; 30 MiB would get 50, over its limit of 20.
+        assert_eq!(updated(text, &measured, &limits), "# head\n\nedits_2_added_mib = 30.00\nedits_8_added_mib = 20.00\n");
         // The load peak gets 15% and rounds up to 5 MiB.
         assert_eq!(updated("", &[(LOAD.into(), 172.0)], &[]), "load_mib = 200.00\n");
     }

@@ -5,7 +5,9 @@ committed limits that AGENTS.md says only come down: the xtask checks fail when 
 its limit, but nothing stopped a pull request from editing the limit up to make them pass. This
 check compares each limit with the one on the base commit (the pull request's base branch, or the
 merge queue entry's parent) and fails when one is higher or has been removed. A new line (a new
-memory scenario) is fine. Lowering a limit is what the files are for.
+memory scenario) is fine. Lowering a limit is what the files are for. A memory limit's name gives
+its unit (`load_mib`, `join_added_mib`), so a limit measured another way takes a new name, and the
+old one reads as removed.
 
 A limit may need to rise for a reason a maintainer accepts. A maintainer overrides the check for
 one change by commenting on the pull request, or reviewing it, with a line of its own that the

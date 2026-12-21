@@ -1,19 +1,19 @@
-# Peak memory of `rustgis-cli run` per scenario, as a multiple of the peak for loading the table
-# alone (`cargo xtask memory`, xtask/src/memory.rs), with the limits of an 8 GiB computer
-# (RUSTGIS_MEMORY_BYTES). A measured ratio over its limit fails CI. Limits only come down: when a
-# change lowers a ratio, run `cargo xtask memory --update` and commit this file with it.
-# edits_growth is how much the peak grows from 24 to 32 one-cell edits, once Undo's memory budget
-# is full (#2431). load_mib, the one absolute limit, is loading's peak in MiB: the baseline every
-# ratio divides by, so a loader that held more can't pass by lowering them.
+# Peak memory of `rustgis-cli run` per scenario (`cargo xtask memory`, xtask/src/memory.rs), in
+# MiB, with the limits of an 8 GiB computer (RUSTGIS_MEMORY_BYTES). load_mib, the one absolute
+# limit, is the peak for loading the table alone; each `<scenario>_added_mib` is what that
+# scenario's peak adds to it, so a cheaper load leaves them where they are. edits_growth_mib is
+# how much the peak grows from 24 to 32 one-cell edits, once Undo's memory budget is full (#2431).
+# A value over its limit fails CI. Limits only come down: when a change lowers a value, run
+# `cargo xtask memory --update` and commit this file with it.
 load_mib = 125.00
-join = 1.25
-calculate = 1.25
-export = 1.30
-export_filtered = 1.25
-edits_2 = 1.20
-edits_24 = 1.20
-edits_32 = 1.20
-save = 1.20
-publish_geojson = 1.85
-project_open_embedded = 1.20
-edits_growth = 0.10
+join_added_mib = 25.00
+calculate_added_mib = 25.00
+export_added_mib = 35.00
+export_filtered_added_mib = 25.00
+edits_2_added_mib = 20.00
+edits_24_added_mib = 20.00
+edits_32_added_mib = 20.00
+save_added_mib = 20.00
+publish_geojson_added_mib = 85.00
+project_open_embedded_added_mib = 20.00
+edits_growth_mib = 10.00

@@ -3,8 +3,8 @@
 //! - `layers`: enforces the crate layering (nothing below L6 may depend on egui/eframe/rfd, a
 //!   crate may only depend on lower layers, and every crate under `crates/` has a layer).
 //! - `attribution`: every image and font file has a row in `ATTRIBUTION.md` (see `attribution.rs`).
-//! - `memory [--cli <path>] [--update]`: the command line's peak memory on generated data, per
-//!   workflow and as a multiple of loading alone, checked against `xtask/memory-limits.txt`
+//! - `memory [--cli <path>] [--update]`: the command line's peak memory on generated data: loading's
+//!   peak and what each workflow adds to it, in MiB, checked against `xtask/memory-limits.txt`
 //!   (Linux; see `memory.rs`).
 //! - `rows [--update] [--list]`: direct uses of a layer's rows outside `rustgis-data`, which
 //!   may not rise above the count in `xtask/row-uses.txt` (see `rows.rs`).

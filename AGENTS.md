@@ -199,8 +199,9 @@ The engine test `command_surface_matches_the_snapshot` fails on any difference b
 commands and `crates/engine/command-surface.txt` (each command id with its parameter keys and optional
 marks, not the help text): a pull request that adds, removes or renames a command or a parameter runs
 `cargo xtask commands` and commits the file. A removal or rename is a coordinate-first change.
-`cargo xtask memory` (in CI on Linux) fails when a command line workflow's peak memory grows past
-its limit in `xtask/memory-limits.txt`; a change that lowers one commits the lower limit with it.
+`cargo xtask memory` (in CI on Linux) fails when what a command line workflow adds to loading's peak
+memory, or that peak itself, grows past its limit in MiB in `xtask/memory-limits.txt`; a change that
+lowers one commits the lower limit with it.
 `cargo xtask rows` (also in CI) fails when code outside `rustgis-data` reads or sets a `Feature`'s
 fields directly: `xtask/row-uses.txt` allows none, as a layer's rows are kept in columns (#2431). Use
 the accessors on `Features` (`row`, `rows`, `value`, `set_value`, …) and `Feature::new`/`into_parts`.
