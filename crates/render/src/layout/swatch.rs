@@ -620,6 +620,19 @@ pub(super) fn composited(
     opacity: f32,
     draw: impl FnOnce(&mut Canvas, (f32, f32)),
 ) -> bool {
+    composited_cut(pm, (x, y, w, h), None, opacity, draw)
+}
+
+/// [`composited`], cut to `cut` (in the canvas's pixels, within the box) rather than to the box
+/// when given: a picture cut to a circle, an ellipse or a rounded rectangle (#5200).
+#[must_use]
+pub(super) fn composited_cut(
+    pm: &mut Canvas,
+    (x, y, w, h): (f32, f32, f32, f32),
+    cut: Option<tiny_skia::Path>,
+    opacity: f32,
+    draw: impl FnOnce(&mut Canvas, (f32, f32)),
+) -> bool {
     // A box wholly off the canvas shows nothing: not drawn, so its marks left out aren't said as if
     // they showed (#4079).
     if x >= pm.width() as f32 || y >= pm.height() as f32 || x + w <= 0.0 || y + h <= 0.0 {
@@ -638,13 +651,14 @@ pub(super) fn composited(
     let Some(r) = Rect::from_xywh(x, y, w, h) else { return true };
     let Some(mut picture) = pm.sub(cw, ch) else { return false };
     draw(&mut picture, (left, top));
+    let path = cut.unwrap_or_else(|| PathBuilder::from_rect(r));
     let clip = if picture.is_recording() {
         // A recording keeps what lies past its picture's edge, so it is cut here, at the box.
-        Some(crate::vector::Clip { path: PathBuilder::from_rect(r), rule: FillRule::Winding, transform: Transform::identity() })
+        Some(crate::vector::Clip { path, rule: FillRule::Winding, transform: Transform::identity() })
     } else {
         // Pixels are cut in the picture, by a mask its size rather than the page's.
         if let Some(mut m) = Mask::new(cw, ch) {
-            m.fill_path(&PathBuilder::from_rect(r), FillRule::Winding, true, Transform::from_translate(-left, -top));
+            m.fill_path(&path, FillRule::Winding, true, Transform::from_translate(-left, -top));
             picture.pixels().apply_mask(&m);
         }
         None

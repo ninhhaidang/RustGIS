@@ -380,6 +380,16 @@ pub enum ElementKind {
         /// Left out when none, so layouts saved before keep their bytes.
         #[serde(default, deserialize_with = "de_picture_source", skip_serializing_if = "picture_source_unkept")]
         source: Option<String>,
+        /// The shape its image is cut to (#5200): a rectangle, the default, fits the whole image
+        /// in its box as pictures always drew; any other shape is covered by the image, centred
+        /// and cut, never stretched. Left out when a rectangle, so layouts saved before keep their
+        /// bytes.
+        #[serde(default, skip_serializing_if = "is_default")]
+        clip: PictureClip,
+        /// Its corners rounded by this much, in millimetres, when `clip` is rounded (0: square
+        /// corners; drawn at most half its shorter side). Left out when 0.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        radius: f64,
     },
     /// The attribute table of a layer in a frame's map.
     Table {

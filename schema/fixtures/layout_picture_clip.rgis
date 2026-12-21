@@ -1,0 +1,26 @@
+{
+  "format": 2,
+  "name": "Pictures cut to shapes",
+  "requires": ["layout-picture-clip"],
+  "active_map": 0,
+  "maps": [
+    {
+      "name": "Map",
+      "layers": [],
+      "basemap": "Paper",
+      "camera": {"center": {"x": 0, "y": 0}, "res": 30000}
+    }
+  ],
+  "layouts": [
+    {
+      "name": "Site photos",
+      "width": 200,
+      "height": 100,
+      "elements": [
+        {"id": 1, "name": "Circle", "x": 5, "y": 5, "w": 30, "h": 30, "kind": {"Picture": {"image": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "clip": "circle"}}},
+        {"id": 2, "name": "Ellipse", "x": 45, "y": 5, "w": 40, "h": 25, "kind": {"Picture": {"image": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "clip": "ellipse"}}},
+        {"id": 3, "name": "Rounded", "x": 95, "y": 5, "w": 40, "h": 30, "kind": {"Picture": {"image": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "clip": "rounded", "radius": 4.0}}}
+      ]
+    }
+  ]
+}

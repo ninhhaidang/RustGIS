@@ -29,7 +29,7 @@ use north::*;
 use picture::*;
 use rustgis_engine::map::layout::{
     Element, ElementKind, FrameShape, INK, LAYOUT_TEXT_SIZE, Layout, MAX_BACKGROUND_PADDING, MAX_BACKGROUND_RADIUS, MAX_BACKGROUND_WIDTH,
-    Orientation,
+    Orientation, PictureClip,
 };
 use rustgis_engine::map::symbology::Dash;
 use scalebar::*;
@@ -414,7 +414,7 @@ pub(super) fn properties(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li:
                     ElementKind::Colorbar { .. } => colorbar_rows(app, ui, layout, li, &e, &update),
                     ElementKind::MapFrame { .. } => frame_rows(app, ui, li, &e, &update),
                     ElementKind::NorthArrow { .. } => north_arrow_rows(app, ui, &e, &update),
-                    ElementKind::Picture { .. } => picture_rows(app, ui, &e, &update),
+                    ElementKind::Picture { .. } => picture_rows(app, ui, li, &e, &update),
                     ElementKind::ScaleBar { .. } => scale_bar_rows(app, ui, layout, li, &e, &update),
                     ElementKind::Chart { .. } => chart_rows(app, ui, layout, li, &e, &update),
                     ElementKind::Table { .. } => table_look(app, ui, li, &e, &update),
@@ -594,14 +594,18 @@ pub(super) fn first_ink(layout: &Layout, e: &Element) -> rustgis_engine::map::Rg
 /// Whether `e` is a map or a picture covering a page point (mm): what lies under it there doesn't
 /// show, and it has no one colour of its own. A map covers its shape, a picture its image as drawn,
 /// fitted and centred in its box (transparent pixels counted as covering), or the whole box where
-/// it doesn't decode and a placeholder is drawn. Only a picture whose box holds the point is
-/// decoded.
+/// it doesn't decode and a placeholder is drawn; a picture cut to a shape (#5200) covers that
+/// shape, with its image or its placeholder, turned as the picture is. Only an uncut picture whose
+/// box holds the point is decoded.
 fn hides(e: &Element, (x, y): (f64, f64)) -> bool {
+    // A turned picture is drawn turned about its centre, so the point is read in its unturned box.
+    let (x, y) = e.unturned(x, y);
     // The point in the box's unit square, and from the box's centre in millimetres.
     let (u, v) = ((x - e.x) / e.w, (y - e.y) / e.h);
     let (dx, dy) = (x - e.x - e.w / 2.0, y - e.y - e.h / 2.0);
     let in_box = (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v);
     match &e.kind {
+        ElementKind::Picture { clip, radius, .. } if *clip != PictureClip::Rectangle => clip.holds((e.x, e.y, e.w, e.h), *radius, (x, y)),
         ElementKind::Picture { image, .. } => {
             in_box
                 && rustgis_engine::render::picture_drawn_size(image).is_none_or(|(iw, ih)| {
@@ -639,12 +643,20 @@ fn winds_around(points: &[(f64, f64)], (x, y): (f64, f64)) -> bool {
 }
 
 /// The fills `e` draws at a page point (mm), the lower first: its background's, rounded corners
-/// counted as square, then a rectangle's or an ellipse's own. Maps, pictures, text and lines have
-/// no one fill to read.
+/// counted as square (a cut picture's along its shape, #5200), then a rectangle's or an ellipse's
+/// own. Maps, pictures, text and lines have no one fill to read.
 fn fills_at(e: &Element, (x, y): (f64, f64)) -> impl Iterator<Item = rustgis_engine::map::Rgba> {
     let (x, y) = e.unturned(x, y);
     let inside = |(bx, by, bw, bh): (f64, f64, f64, f64)| x >= bx && x <= bx + bw && y >= by && y <= by + bh;
-    let background = e.background.filter(|_| inside(e.background_box())).map(|b| b.fill);
+    let holds = |b: &rustgis_engine::map::layout::Background| match e.kind.picture_clip() {
+        Some((clip, radius)) if clip != PictureClip::Rectangle => {
+            // As the page draws it: the clip's corners grown by the padding, or the background's own.
+            let corner = if radius > 0.0 { radius + b.padding } else { 0.0 };
+            clip.holds(e.background_box(), b.radius.max(corner), (x, y))
+        }
+        _ => inside(e.background_box()),
+    };
+    let background = e.background.filter(holds).map(|b| b.fill);
     // The point from the box's centre, in half widths and half heights: within 1 of it, the ellipse.
     let from_centre = (((x - e.x) / e.w) * 2.0 - 1.0).hypot(((y - e.y) / e.h) * 2.0 - 1.0);
     let shape = match e.kind {

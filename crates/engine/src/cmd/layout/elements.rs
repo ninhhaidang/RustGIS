@@ -385,6 +385,8 @@ pub(in crate::cmd::layout) enum Shape {
     Rectangle,
     Ellipse,
     Line,
+    /// A picture, whose `radius` rounds its corners when it is cut to a rounded rectangle (#5200).
+    Picture,
 }
 
 impl Shape {
@@ -393,6 +395,7 @@ impl Shape {
             ElementKind::Rectangle { .. } => Some(Shape::Rectangle),
             ElementKind::Ellipse { .. } => Some(Shape::Ellipse),
             ElementKind::Line { .. } => Some(Shape::Line),
+            ElementKind::Picture { .. } => Some(Shape::Picture),
             _ => None,
         }
     }
@@ -402,6 +405,7 @@ impl Shape {
             "rectangle" => Some(Shape::Rectangle),
             "ellipse" | "circle" => Some(Shape::Ellipse),
             "line" | "arrow" => Some(Shape::Line),
+            "picture" => Some(Shape::Picture),
             _ => None,
         }
     }
@@ -421,11 +425,11 @@ pub(in crate::cmd::layout) fn held_to_limits(p: &Value, shape: Option<Shape>) ->
         }
     };
     if let Some(shape) = shape {
-        if let Some(w) = f(p, "width") {
+        if let Some(w) = f(p, "width").filter(|_| shape != Shape::Picture) {
             let (least, most) = if shape == Shape::Line { LINE_WIDTH } else { SHAPE_WIDTH };
             hold("width", w, w.clamp(least, most), &format!("{least} to {most} points"));
         }
-        if shape == Shape::Rectangle
+        if matches!(shape, Shape::Rectangle | Shape::Picture)
             && let Some(r) = p.get("radius").and_then(Value::as_f64).filter(|r| r.is_finite() && *r >= 0.0)
         {
             hold("radius", r, r.min(MAX_CORNER_RADIUS), &format!("up to {MAX_CORNER_RADIUS} mm"));
@@ -598,8 +602,11 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     if !matches!(kind, "text" | "dynamicText" | "northArrow" | "scaleBar" | "legend") && gives_font(p) {
         return Err(ONLY_TEXT_FONT.into());
     }
-    if kind != "rectangle" && p.get("radius").is_some_and(|v| !v.is_null()) {
+    if !matches!(kind, "rectangle" | "picture") && p.get("radius").is_some_and(|v| !v.is_null()) {
         return Err(ONLY_RECTANGLE_RADIUS.into());
+    }
+    if kind != "picture" && gives(p, "clip") {
+        return Err(ONLY_PICTURE_CLIP.into());
     }
     // `null` too: on a line it means solid, so elsewhere it is refused rather than ignored.
     if !matches!(kind, "line" | "arrow" | "section" | "rectangle" | "ellipse" | "circle") && p.get("dash").is_some() {
@@ -692,6 +699,9 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     };
     // A picture's image, read and checked to draw before anything is added.
     let picture = if kind == "picture" { Some(picture_given(p)?.ok_or(NO_PICTURE)?) } else { None };
+    // Its shape (#5200), checked before anything is added.
+    let unclipped = (rustgis_map::layout::PictureClip::Rectangle, 0.0);
+    let (clip, radius) = if kind == "picture" { picture_clip_param(p, unclipped)?.unwrap_or(unclipped) } else { unclipped };
     let unremembered = picture.as_ref().is_some_and(|g| g.unremembered);
     let l = s.project.layouts.get(i).ok_or("no layout")?;
     let (pw, ph) = (l.width, l.height);
@@ -844,7 +854,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
         }
         "picture" => {
             let GivenPicture { image, source, .. } = picture.ok_or(NO_PICTURE)?;
-            ("Picture", place(p, l, (pw - 60.0, ph - 50.0, 45.0, 35.0))?, ElementKind::Picture { image, source })
+            ("Picture", place(p, l, (pw - 60.0, ph - 50.0, 45.0, 35.0))?, ElementKind::Picture { image, source, clip, radius })
         }
         "table" => {
             let frame = frame_of(l, p)?;
@@ -1385,9 +1395,9 @@ pub(in crate::cmd::layout) fn element_dash(p: &Value) -> Result<Option<Option<Da
     }
 }
 
-/// Rounded corners are a rectangle's: refused elsewhere, as a family is, so a script doesn't take
-/// them as applied.
-pub(in crate::cmd::layout) const ONLY_RECTANGLE_RADIUS: &str = "only a rectangle rounds its corners";
+/// Rounded corners are a rectangle's, and a picture's cut to a rounded rectangle (#5200): refused
+/// elsewhere, as a family is, so a script doesn't take them as applied.
+pub(in crate::cmd::layout) const ONLY_RECTANGLE_RADIUS: &str = "only a rectangle or a picture rounds its corners";
 
 /// Colours are refused for the elements that don't draw them, as a family is, so a script doesn't
 /// take them as applied: "color" is a text's, a line's, an arrow's, a scale bar's or a shape's
@@ -1682,7 +1692,7 @@ const ADD_TEXT_KEYS: &[&str] = &[
 ];
 
 /// Keys read by `layout.addElement` for a picture (#3074).
-const ADD_PICTURE_KEYS: &[&str] = &["layout", "kind", "x", "y", "w", "h", "background", "rotation", "image", "path"];
+const ADD_PICTURE_KEYS: &[&str] = &["layout", "kind", "x", "y", "w", "h", "background", "rotation", "image", "path", "clip", "radius"];
 
 /// Keys read by `layout.addElement` for a table (#3074).
 const ADD_TABLE_KEYS: &[&str] = &[

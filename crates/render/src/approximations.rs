@@ -813,6 +813,16 @@ pub(crate) fn legend_shadow_left_out(name: &str, what: &str) {
     );
 }
 
+/// Layout picture `named` (its layout, name and id), cut to a shape (#5200), isn't drawn: the
+/// picture it is recorded in, no larger than the page, couldn't be allocated.
+pub(crate) fn cut_picture_left_out(named: &str) {
+    note_loss(
+        format!("\0cut picture\0{named}"),
+        LossCode::DroppedPicture,
+        format!("{named}: its picture, cut to its shape, isn't drawn, as there isn't memory for it; a smaller export may draw it"),
+    );
+}
+
 /// Layer `name`'s legend swatch isn't drawn (#4127): the picture it is composited in couldn't be
 /// allocated.
 pub(crate) fn legend_swatch_left_out(name: &str) {

@@ -1690,7 +1690,7 @@ fn add_layouts(
                 Some(Ok(b64)) => {
                     if let Some(e) = layout.element_mut(p.element) {
                         let source = (!p.source.starts_with("base64:")).then(|| p.source.clone());
-                        e.kind = rustgis_map::layout::ElementKind::Picture { image: b64, source };
+                        e.kind = rustgis_map::layout::ElementKind::picture(b64, source);
                         for note in &p.notes {
                             match picture_notes.iter_mut().find(|(n, _)| n == note) {
                                 Some((_, count)) => *count += 1,
@@ -4123,11 +4123,8 @@ mod tests {
         for i in 0..4 {
             let path = dir.join(format!("bad{i}.png"));
             std::fs::write(&path, vec![b'x'; 600]).unwrap();
-            let element = layout.add(
-                format!("Picture {i}"),
-                (1.0, 1.0, 5.0, 5.0),
-                rustgis_map::layout::ElementKind::Picture { image: String::new(), source: None },
-            );
+            let element =
+                layout.add(format!("Picture {i}"), (1.0, 1.0, 5.0, 5.0), rustgis_map::layout::ElementKind::picture(String::new(), None));
             list.push(qgis::LayoutPicture { element, source: path.display().to_string(), notes: Vec::new() });
         }
         project.layouts.push(qgis::ProjectLayout { layout, frames: Vec::new(), pictures: list, tables: Vec::new(), series: None });
@@ -4167,11 +4164,8 @@ mod tests {
         let turned = "pictures whose image is turned inside their box, drawn upright";
         for (source, comes_in) in [(png.display().to_string(), true), ("/home/someone/no/such/x.png".to_string(), false)] {
             let mut layout = rustgis_map::layout::Layout::new("P".to_string(), 210.0, 297.0);
-            let element = layout.add(
-                "Picture".to_string(),
-                (1.0, 1.0, 5.0, 5.0),
-                rustgis_map::layout::ElementKind::Picture { image: String::new(), source: None },
-            );
+            let element =
+                layout.add("Picture".to_string(), (1.0, 1.0, 5.0, 5.0), rustgis_map::layout::ElementKind::picture(String::new(), None));
             let mut project = qgis::Project::default();
             project.layouts.push(qgis::ProjectLayout {
                 layout,

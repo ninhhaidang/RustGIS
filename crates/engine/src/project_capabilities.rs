@@ -978,6 +978,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-element-shadow", command_shadows_element),
     ("layout-ellipse-shadow", command_shadows_ellipse),
     (super::TABLE_DEFINITION_QUERY, command_sets_table_definition_query),
+    ("layout-picture-clip", command_clips_picture),
 ];
 
 /// A saved `layer.definitionQuery` targeting a standalone table via `"table"` (#4075): an older
@@ -2957,6 +2958,28 @@ fn command_shadows_element(id: &str, params: &Value) -> bool {
     }
 }
 
+/// Whether a layout element is a picture cut to a shape (#5200), or one that keeps a rounded
+/// clip's radius while it is a rectangle: an older reader would draw it whole in its box and save
+/// it again without its shape or its radius.
+fn clipped_pictures(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.picture_clip().is_some_and(|(clip, radius)| clip != rustgis_map::layout::PictureClip::Rectangle || radius > 0.0)
+}
+
+/// Whether a command cuts a picture to a shape (#5200): a `clip` given to `layout.addElement` or
+/// `layout.update` (only a picture takes one; an older reader may not refuse it) other than
+/// "rectangle" alone, which draws as before, or a layout brought in with a cut picture.
+fn command_clips_picture(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" | "layout.update" => params.get("clip").filter(|v| !v.is_null()).is_some_and(|clip| {
+            let rectangle = clip.as_str().is_some_and(|c| c.trim().eq_ignore_ascii_case("rectangle"));
+            !rectangle || params.get("radius").is_some_and(|r| !r.is_null())
+        }),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"clip\"", "\"radius\""], clipped_pictures),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_clips_picture)),
+        _ => false,
+    }
+}
+
 /// Whether a layout element is an ellipse with a soft shadow (#3458): a reader whose rectangles
 /// alone cast one would drop it.
 fn ellipse_shadow(e: &rustgis_map::layout::Element) -> bool {
@@ -4339,6 +4362,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(legend_breaks_columns), "layout-legend-column-breaks"),
         (elements().any(legend_in_one_row), "layout-legend-one-row"),
         (elements().any(pictures_with_files), "layout-picture-source"),
+        (elements().any(clipped_pictures), "layout-picture-clip"),
         (elements().any(bar_details), "layout-scale-bar-details"),
         (layouts.iter().any(|l| l.paper.is_some()), "layout-page-color"),
         (layouts.iter().any(|l| l.day_first_date), "layout-day-first-date"),
@@ -5878,6 +5902,12 @@ mod tests {
             (&["layout-legend-column-breaks"], "layout.update", json!({"element": 1, "columnBreaks": ["a"]})),
             (&["layout-legend-one-row"], "layout.update", json!({"element": 1, "oneRow": true})),
             (&["layout-picture-source"], "layout.update", json!({"element": 1, "path": "logo.png"})),
+            (&["layout-picture-clip"], "layout.update", json!({"element": 1, "clip": "circle"})),
+            (&["layout-picture-clip"], "layout.addElement", json!({"kind": "picture", "image": "iVBORw0KGgo=", "clip": "rounded"})),
+            (&[], "layout.update", json!({"element": 1, "clip": "rectangle"})),
+            (&[], "layout.update", json!({"element": 1, "clip": " Rectangle "})),
+            (&["layout-picture-clip"], "layout.update", json!({"element": 1, "clip": "rectangle", "radius": 2})),
+            (&["layout-picture-clip"], "layout.update", json!({"element": 1, "clip": "star"})),
             (&[crate::project::LIDAR_CRS_OVERRIDE], "layer.addData", json!({"path": "survey.las", "crs": "EPSG:31980"})),
             (&[crate::project::DBF_ENCODING], "layer.addData", json!({"path": "places.shp", "encoding": 932})),
             (&[crate::project::PARQUET_COLUMNS], "layer.addUrl", json!({"url": "https://x.org/a.parquet", "columns": ["names.primary"]})),

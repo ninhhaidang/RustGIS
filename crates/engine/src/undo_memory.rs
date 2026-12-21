@@ -1426,7 +1426,7 @@ mod tests {
         let picture_bytes = image.len();
         assert!(picture_bytes > 32 << 10);
         let mut layout = Layout::new("Picture", 100.0, 100.0);
-        layout.add("Embedded", (0.0, 0.0, 50.0, 50.0), ElementKind::Picture { image, source: None });
+        layout.add("Embedded", (0.0, 0.0, 50.0, 50.0), ElementKind::picture(image, None));
         (layout, picture_bytes)
     }
 

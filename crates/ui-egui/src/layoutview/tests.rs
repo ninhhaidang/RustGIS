@@ -5,7 +5,7 @@ use super::{
 use crate::RustGisApp;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
 use rustgis_engine::map::Rgba;
-use rustgis_engine::map::layout::{Background, ElementKind, FrameShape, INK, Layout};
+use rustgis_engine::map::layout::{Background, ElementKind, FrameShape, INK, Layout, PictureClip};
 use serde_json::json;
 use std::{cell::Cell, rc::Rc};
 
@@ -148,13 +148,89 @@ fn ink_reads_each_shape_as_drawn() {
     assert_eq!(inked(PAGE, None, turned(0.0), nothing), INK);
 }
 
+/// A picture cut to a shape (#5200) hides what lies under it only inside its shape, with its image
+/// or its placeholder: the element's centre (30, 30) near the corner of the box is outside it.
+#[test]
+fn ink_reads_a_cut_picture_by_its_shape() {
+    let picture = |rect, clip: PictureClip, image: &'static str| {
+        move |l: &mut Layout| {
+            let mut kind = ElementKind::picture(image.into(), None);
+            if let ElementKind::Picture { clip: c, radius, .. } = &mut kind {
+                (*c, *radius) = (clip, 20.0);
+            }
+            l.add("Picture", rect, kind);
+        }
+    };
+    let wide = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAIAAAB2XpiaAAAAC0lEQVR4nGP4jwQATb8L9davaZUAAAAASUVORK5CYII=";
+    let corner = (28.0, 28.0, 60.0, 60.0);
+    let over_dark = |rect, clip, image| {
+        let under = move |l: &mut Layout| {
+            covering(DARK)(l);
+            picture(rect, clip, image)(l);
+        };
+        inked(PAGE, None, under, nothing)
+    };
+    assert_eq!(over_dark(corner, PictureClip::Rectangle, ""), INK, "hidden by the uncut placeholder");
+    for clip in [PictureClip::Circle, PictureClip::Ellipse, PictureClip::Rounded] {
+        for image in ["", wide] {
+            assert_eq!(over_dark(corner, clip, image), PAGE, "outside the {clip:?} {image:?}");
+        }
+        // The 4 × 1 image, fitted, would leave (30, 30) bare in a 100 mm box; cut, it covers it.
+        assert_eq!(over_dark((0.0, 0.0, 100.0, 100.0), clip, wide), INK, "inside the {clip:?}");
+    }
+    assert_eq!(over_dark((0.0, 0.0, 100.0, 100.0), PictureClip::Rectangle, wide), PAGE, "beside the fitted image");
+}
+
+/// A turned cut picture (#5200) is read as it is drawn, turned about its centre: an ellipse 80 by
+/// 20 mm centred 16 mm below the table's centre, turned a quarter, covers that centre.
+#[test]
+fn ink_reads_a_turned_cut_picture_as_drawn() {
+    let under = |rotation: f64| {
+        move |l: &mut Layout| {
+            covering(DARK)(l);
+            let mut kind = ElementKind::picture(String::new(), None);
+            if let ElementKind::Picture { clip, .. } = &mut kind {
+                *clip = PictureClip::Ellipse;
+            }
+            let id = l.add("Picture", (-10.0, 36.0, 80.0, 20.0), kind);
+            if let Some(e) = l.elements.iter_mut().find(|e| e.id == id) {
+                e.set_rotation(rotation);
+            }
+        }
+    };
+    assert_eq!(inked(PAGE, None, under(0.0), nothing), PAGE, "beside the unturned ellipse, over the dark");
+    assert_eq!(inked(PAGE, None, under(90.0), nothing), INK, "inside the turned ellipse");
+}
+
+/// A cut picture's background (#5200) is read along its shape, grown by its padding: a dark one
+/// 3 mm round a picture at (32, 32) has the element's centre (30, 30) in its box, not its shape.
+#[test]
+fn ink_reads_a_cut_pictures_background_by_its_shape() {
+    let picture = |clip: PictureClip, background: Option<Background>| {
+        move |l: &mut Layout| {
+            let mut kind = ElementKind::picture(String::new(), None);
+            if let ElementKind::Picture { clip: c, radius, .. } = &mut kind {
+                (*c, *radius) = (clip, 20.0);
+            }
+            let id = l.add("Picture", (32.0, 32.0, 40.0, 40.0), kind);
+            l.element_mut(id).unwrap().background = background;
+        }
+    };
+    let ring = Some(Background { padding: 3.0, ..Background::filled(DARK) });
+    let on = |clip| inked(PAGE, None, picture(clip, ring), nothing);
+    assert_eq!(on(PictureClip::Rectangle), PAGE, "on the uncut picture's background");
+    for clip in [PictureClip::Circle, PictureClip::Ellipse, PictureClip::Rounded] {
+        assert_eq!(on(clip), INK, "outside the {clip:?}'s background");
+    }
+}
+
 /// A map or a picture under an element has no one fill to read, and hides whatever lies under it
 /// where it covers: the page decides, as before.
 #[test]
 fn ink_reads_no_map_or_picture() {
     let picture = |rect| {
         move |l: &mut Layout| {
-            l.add("Picture", rect, ElementKind::Picture { image: String::new(), source: None });
+            l.add("Picture", rect, ElementKind::picture(String::new(), None));
         }
     };
     let map = |rect, shape: FrameShape| {
@@ -186,7 +262,7 @@ fn ink_reads_no_map_or_picture() {
     // tall, and leaving it bare in one 100 mm tall.
     let image = |h: f64, data: &'static str| {
         move |l: &mut Layout| {
-            l.add("Picture", (0.0, 0.0, 100.0, h), ElementKind::Picture { image: data.into(), source: None });
+            l.add("Picture", (0.0, 0.0, 100.0, h), ElementKind::picture(data.into(), None));
         }
     };
     let wide = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAIAAAB2XpiaAAAAC0lEQVR4nGP4jwQATb8L9davaZUAAAAASUVORK5CYII=";
@@ -5049,6 +5125,41 @@ fn a_text_element_has_no_picture_rows() {
     h.get_by_label("Name");
     assert!(h.query_by_label("Choose File…").is_none());
     assert!(h.query_by_label("No file").is_none());
+    assert!(h.query_by_label("Shape").is_none());
+}
+
+/// A picture's Shape row cuts it to a circle or a rounded rectangle (#5200), one undo step each;
+/// Corner radius shows only for a rounded one, and starts at 3 mm.
+#[test]
+fn a_pictures_shape_is_picked_in_the_format_pane() {
+    use base64::Engine as _;
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::layout::PictureClip;
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Photos", "template": "blank"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let image = base64::engine::general_purpose::STANDARD.encode(png_bytes([0x30, 0x90, 0x40]));
+    let added = app.run("layout.addElement", json!({"layout": li, "kind": "picture", "image": image})).unwrap();
+    let id = added["element"].as_u64().unwrap() as u32;
+    app.layout.selected = Some(id);
+    let clip = |app: &RustGisApp| app.session.project.layouts[li].element(id).unwrap().kind.picture_clip();
+    let mut h = format_harness(app);
+    h.run_steps(3);
+    let depth = h.state().session.undo_depth();
+    assert!(h.query_by_label("Corner radius").is_none(), "a rectangle has no corner radius");
+    for (label, expected, steps) in [("Circle", (PictureClip::Circle, 0.0), 1), ("Rounded rectangle", (PictureClip::Rounded, 3.0), 2)] {
+        h.get_by_label("Shape").click();
+        h.run_steps(2);
+        h.get_by_label(label).click();
+        h.run_steps(3);
+        assert_eq!(clip(h.state()), Some(expected), "{label}");
+        assert_eq!(h.state().session.undo_depth(), depth + steps, "{label}");
+    }
+    h.get_by_label("Corner radius");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(clip(h.state()), Some((PictureClip::Circle, 0.0)));
+    assert!(h.query_by_label("Corner radius").is_none());
 }
 
 /// The layout view says the pictures it draws as a grey box once, again only when that changes,
@@ -5061,7 +5172,7 @@ fn the_layout_view_says_a_picture_drawn_as_a_grey_box_once() {
     let mut app = RustGisApp::with_sample();
     let mut grey = Layout::new("Grey", 297.0, 210.0);
     let source = Some("/data/logos/north.png".to_string());
-    grey.add("North", (10.0, 10.0, 30.0, 15.0), ElementKind::Picture { image: String::new(), source });
+    grey.add("North", (10.0, 10.0, 30.0, 15.0), ElementKind::picture(String::new(), source));
     app.run("layout.import", json!({"text": serde_json::to_string(&grey).unwrap()})).unwrap();
     let li = app.session.project.layouts.iter().position(|l| l.name == "Grey").unwrap();
     // What the view says of the layout's pictures when its page is drawn twice as it is.
@@ -5080,7 +5191,7 @@ fn the_layout_view_says_a_picture_drawn_as_a_grey_box_once() {
     assert!(!first[0].contains("/data/logos"), "never the folders: {first:?}");
     assert!(app.layout.picture_warning.is_some());
     // A second grey picture: the text changes, so it is said again, once.
-    app.session.project.layouts[li].add("Blank", (50.0, 10.0, 30.0, 15.0), ElementKind::Picture { image: String::new(), source: None });
+    app.session.project.layouts[li].add("Blank", (50.0, 10.0, 30.0, 15.0), ElementKind::picture(String::new(), None));
     let second = said(&mut app);
     assert_eq!(second.len(), 1, "{second:?}");
     assert!(second[0].starts_with("2 layout picture(s) have no image"), "{second:?}");
@@ -5102,7 +5213,7 @@ fn the_layout_view_checks_its_pictures_once_a_change() {
     let mut app = RustGisApp::with_sample();
     let mut grey = Layout::new("Grey", 297.0, 210.0);
     let source = Some("/data/logos/north.png".to_string());
-    grey.add("North", (10.0, 10.0, 30.0, 15.0), ElementKind::Picture { image: String::new(), source });
+    grey.add("North", (10.0, 10.0, 30.0, 15.0), ElementKind::picture(String::new(), source));
     app.run("layout.import", json!({"text": serde_json::to_string(&grey).unwrap()})).unwrap();
     let li = app.session.project.layouts.iter().position(|l| l.name == "Grey").unwrap();
     let id = app.session.project.layouts[li].elements.iter().find(|e| e.name == "North").unwrap().id;

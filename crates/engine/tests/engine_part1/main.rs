@@ -9488,13 +9488,13 @@ fn publication_layouts_take_a_style() {
     assert!(!serde_json::to_string(&rect(&s)).unwrap().contains("radius"), "square corners aren't saved");
     assert!(s.run("layout.update", &json!({"element": id, "radius": -1})).is_err());
     assert!(s.run("layout.addElement", &json!({"kind": "rectangle", "radius": "x"})).is_err());
-    // Anything but a rectangle refuses rounded corners, rather than taking them as applied.
+    // Anything but a rectangle or a picture refuses rounded corners, rather than taking them as applied.
     let n = s.project.layouts.last().unwrap().elements.len();
     let e = s.run("layout.addElement", &json!({"kind": "ellipse", "radius": 4})).unwrap_err();
-    assert!(e.contains("only a rectangle rounds its corners") && s.project.layouts.last().unwrap().elements.len() == n, "{e}");
+    assert!(e.contains("only a rectangle or a picture rounds its corners") && s.project.layouts.last().unwrap().elements.len() == n, "{e}");
     let oval = s.run("layout.addElement", &json!({"kind": "circle"})).unwrap()["element"].clone();
     let e = s.run("layout.update", &json!({"element": oval, "radius": 4, "fill": "#FF0000"})).unwrap_err();
-    assert!(e.contains("only a rectangle rounds its corners"), "{e}");
+    assert!(e.contains("only a rectangle or a picture rounds its corners"), "{e}");
     let fill = |s: &Session| {
         s.project.layouts.last().unwrap().elements.iter().find(|e| json!(e.id) == oval).and_then(|e| match e.kind {
             ElementKind::Ellipse { fill, .. } => Some(fill),

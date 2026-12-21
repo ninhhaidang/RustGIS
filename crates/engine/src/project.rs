@@ -252,6 +252,7 @@ pub const CAPABILITIES: &[&str] = &[
     EMPTY_GROUP_ORDER,
     TABLE_DEFINITION_QUERY,
     "shaded-relief-tones",
+    "layout-picture-clip",
 ];
 /// A standalone table with a definition query (`Table::definition_query`, #4075): an older reader
 /// would open the table without it and save the project again without the query.

@@ -890,7 +890,9 @@ impl Layout {
             let mut before = Element {
                 name: e.name.clone(),
                 kind: match &e.kind {
-                    ElementKind::Picture { source, .. } => ElementKind::Picture { image: String::new(), source: source.clone() },
+                    ElementKind::Picture { source, clip, radius, .. } => {
+                        ElementKind::Picture { image: String::new(), source: source.clone(), clip: *clip, radius: *radius }
+                    }
                     kind => kind.clone(),
                 },
                 ..*e
@@ -1233,7 +1235,10 @@ impl Layout {
             // draw nothing: it goes. One out of range is brought into it, as it draws. Both counted.
             e.shadow = e.shadow.filter(|_| e.kind.casts_shadow()).map(|s| s.drawn());
             let kind_changed = match (&e.kind, &before.kind) {
-                (ElementKind::Picture { source, .. }, ElementKind::Picture { source: was, .. }) => source != was,
+                // Its image isn't copied for this: its file, clip and radius are (#5200).
+                (ElementKind::Picture { source, clip, radius, .. }, ElementKind::Picture { source: was, clip: c, radius: r, .. }) => {
+                    (source, clip) != (was, c) || radius.to_bits() != r.to_bits()
+                }
                 (kind, was) => kind != was,
             };
             changed.push((

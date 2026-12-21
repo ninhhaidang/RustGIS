@@ -1480,7 +1480,8 @@
           "shaded-relief-z-scaling",
           "empty-group-order",
           "table-definition-query",
-          "shaded-relief-tones"
+          "shaded-relief-tones",
+          "layout-picture-clip"
         ],
         "type": "string"
       },
@@ -1714,7 +1715,8 @@
     "shaded-relief-z-scaling",
     "empty-group-order",
     "table-definition-query",
-    "shaded-relief-tones"
+    "shaded-relief-tones",
+    "layout-picture-clip"
   ],
   "x-rustgis-reads-format": 2,
   "x-rustgis-writes-format": 2

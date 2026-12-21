@@ -2,6 +2,7 @@
 //! what they refuse.
 
 use super::*;
+use rustgis_map::layout::PictureClip;
 
 /// `image` or `path` given to an element that isn't a picture.
 pub(in crate::cmd::layout) const ONLY_PICTURE_FILE: &str = "only pictures take an image or a path";
@@ -19,6 +20,40 @@ pub(in crate::cmd::layout) const PICTURE_PATH_IN_BROWSER: &str =
 pub(in crate::cmd::layout) const PICTURE_FILE_UNNAMED: &str = "the picture's file";
 /// Both `image` and `path` given.
 pub(in crate::cmd::layout) const PICTURE_BOTH: &str = "give a picture an image or a path, not both";
+
+/// `clip` given to an element that isn't a picture.
+pub(in crate::cmd::layout) const ONLY_PICTURE_CLIP: &str = "only pictures take a clip";
+/// A `clip` that names no shape.
+pub(in crate::cmd::layout) const PICTURE_CLIP: &str = r#"clip is "rectangle", "circle", "ellipse" or "rounded""#;
+/// A `radius` given to a picture whose clip isn't rounded.
+pub(in crate::cmd::layout) const PICTURE_RADIUS_UNROUNDED: &str = r#"a picture's radius rounds its corners only with "clip": "rounded""#;
+/// The radius, in millimetres, of a picture's corners rounded without one given.
+pub(in crate::cmd::layout) const PICTURE_ROUNDED_RADIUS: f64 = 3.0;
+
+/// A picture's `clip` and `radius` in `p` (#5200) over its own, `current`: none when neither is
+/// given (absent or null). The radius is kept whatever the clip, for a clip changed back to rounded
+/// to have its corners again (only a rounded clip draws it); a rounded one takes `radius` as a
+/// rectangle does ([`corner_radius`]), else keeps its own, else, never rounded and with none,
+/// [`PICTURE_ROUNDED_RADIUS`]. Refused: a clip that names no shape (by name, any case), a radius
+/// that isn't millimetres, 0 or more, or one given in the same call as a clip that isn't rounded,
+/// or to a picture whose clip isn't.
+pub(in crate::cmd::layout) fn picture_clip_param(p: &Value, current: (PictureClip, f64)) -> Result<Option<(PictureClip, f64)>, String> {
+    let given = match p.get("clip").filter(|v| !v.is_null()) {
+        None => None,
+        Some(Value::String(name)) => Some(PictureClip::from_name(&name.trim().to_ascii_lowercase()).ok_or(PICTURE_CLIP)?),
+        Some(_) => return Err(PICTURE_CLIP.into()),
+    };
+    let radius_given = p.get("radius").is_some_and(|v| !v.is_null());
+    if given.is_none() && !radius_given {
+        return Ok(None);
+    }
+    let clip = given.unwrap_or(current.0);
+    if clip != PictureClip::Rounded {
+        return if radius_given { Err(PICTURE_RADIUS_UNROUNDED.into()) } else { Ok(Some((clip, current.1))) };
+    }
+    let kept = if current.0 == PictureClip::Rounded || current.1 > 0.0 { current.1 } else { PICTURE_ROUNDED_RADIUS };
+    Ok(Some((clip, corner_radius(p, kept)?)))
+}
 
 /// A picture whose header reads but whose image can't be drawn: damaged, declaring too many
 /// pixels a side, or needing more memory once decoded than the decoder may take.

@@ -220,6 +220,9 @@ mod tiled_files;
 #[path = "tests/layout_pictures.rs"]
 mod layout_pictures;
 
+#[path = "tests/layout_picture_clip.rs"]
+mod layout_picture_clip;
+
 #[path = "tests/layout_anchor.rs"]
 mod layout_anchor;
 

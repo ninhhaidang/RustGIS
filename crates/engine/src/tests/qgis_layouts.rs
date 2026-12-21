@@ -56,7 +56,7 @@ fn a_qgis_projects_layouts_come_in_showing_its_map() {
     // Its picture read from its file.
     let a4 = s.project.layouts.iter().find(|l| l.name == "Sheet A4").unwrap();
     let picture = a4.elements.iter().find_map(|e| match &e.kind {
-        ElementKind::Picture { image, source } => Some((image.clone(), source.clone())),
+        ElementKind::Picture { image, source, .. } => Some((image.clone(), source.clone())),
         _ => None,
     });
     let (image, source) = picture.unwrap();

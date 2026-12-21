@@ -1309,11 +1309,8 @@ fn picture_item(
         // centres it, which moves one whose aspect isn't its box's.
         notes.push("pictures fitted at a corner or side of their box, drawn centred in it");
     }
-    let element = target.layout.add(
-        name_or(id, "Picture"),
-        (place.x, place.y, place.w, place.h),
-        ElementKind::Picture { image: String::new(), source: None },
-    );
+    let element =
+        target.layout.add(name_or(id, "Picture"), (place.x, place.y, place.w, place.h), ElementKind::picture(String::new(), None));
     if let Some(e) = target.layout.element_mut(element) {
         e.background = backdrop(item, true, place.dpi, &fade);
     }

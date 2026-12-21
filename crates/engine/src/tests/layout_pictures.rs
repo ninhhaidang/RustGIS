@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 /// A `w` x `h` PNG, each pixel the opaque colour `colours` gives it, as base64: made when the test
 /// runs, for a picture whose declared size alone decides what it is answered.
 #[cfg(not(target_arch = "wasm32"))]
-fn png_b64(w: u32, h: u32, colours: impl Fn(u32, u32) -> [u8; 3]) -> String {
+pub(super) fn png_b64(w: u32, h: u32, colours: impl Fn(u32, u32) -> [u8; 3]) -> String {
     use base64::Engine as _;
     let mut pm = tiny_skia::Pixmap::new(w, h).unwrap();
     for (i, px) in pm.pixels_mut().iter_mut().enumerate() {
@@ -89,7 +89,7 @@ fn mismatches(what: &str, got: &[(String, u64)], pinned: &[u64]) -> Vec<String> 
 
 /// Removed however the test ends.
 #[cfg(not(target_arch = "wasm32"))]
-struct Dir(std::path::PathBuf);
+pub(super) struct Dir(pub(super) std::path::PathBuf);
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for Dir {
@@ -325,7 +325,7 @@ fn pictures_save_and_say_as_before() {
 
 /// A folder of the test's own, removed however it ends, and a session with a layout "L".
 #[cfg(not(target_arch = "wasm32"))]
-fn picture_world(test: &str) -> (Dir, Session) {
+pub(super) fn picture_world(test: &str) -> (Dir, Session) {
     let dir = Dir(std::env::temp_dir().join(format!("rustgis-{test}-{}", std::process::id())));
     std::fs::create_dir_all(&dir.0).unwrap();
     let mut s = super::world();
@@ -348,7 +348,7 @@ fn png_file(dir: &Dir, name: &str, (w, h): (u32, u32), colour: [u8; 3]) -> (Stri
 fn picture_in(s: &Session, layout: &str, id: &Value) -> (String, Option<String>) {
     let l = s.project.layouts.iter().find(|l| l.name == layout).unwrap();
     match &l.element(id.as_u64().unwrap() as u32).unwrap().kind {
-        rustgis_map::layout::ElementKind::Picture { image, source } => (image.clone(), source.clone()),
+        rustgis_map::layout::ElementKind::Picture { image, source, .. } => (image.clone(), source.clone()),
         k => panic!("not a picture: {k:?}"),
     }
 }

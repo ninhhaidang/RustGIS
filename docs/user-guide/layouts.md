@@ -1204,6 +1204,20 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   can't be opened by an older RustGIS, and a layout file with one lists it in its header. In the
   browser, which has no file paths, a picture is added from the file's contents and doesn't remember
   the file, and a script's `"path"` is refused before anything is read: give its `"image"`.
+  A picture's **Shape** in the **Format** pane cuts it to a **Circle** (the largest one centred in
+  its box), an **Ellipse** (filling its box) or a **Rounded rectangle**, whose **Corner radius** is
+  0 to 50 mm (3 mm to start with). **Rectangle**, the default, draws it as before: the whole image
+  fitted in its box. Cut to any other shape, the image covers the shape, centred and cut at its
+  edges, never stretched. Outside the shape the page shows through, and a PNG of the picture alone
+  is transparent there; a PDF or SVG cuts the image itself with a clip path rather than holding a
+  picture of it cut. A background follows the shape, grown by its padding, its fill under the
+  image and its outline drawn round the shape over it. A picture keeps its corner radius when its
+  shape changes, so going back to a rounded rectangle gives the same corners. Scripts give
+  `layout.addElement` and `layout.update` `"clip": "rectangle"`, `"circle"`, `"ellipse"` or
+  `"rounded"` and, with `"rounded"`, `"radius"` in millimetres; another name, or a radius that is
+  negative, not a number, or given with another shape, is refused, and `null` leaves each as it
+  is. Each change is one undo step. A project or layout file with a cut picture can't be opened by
+  an older RustGIS.
 - **Map Series**: one page per feature of an index layer; see [Map series](#map-series) for setup,
   page names, scales and a locator.
 - Click an element to select it, drag to move, drag its handles to resize, and edit it in the

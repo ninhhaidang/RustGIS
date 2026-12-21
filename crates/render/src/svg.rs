@@ -316,6 +316,7 @@ fn elements(
                         if turned.is_some() {
                             s.push_str("</g>\n");
                         }
+                        background_over(&mut s, (layout, &*maps), e, ppp * PT_PER_MM);
                         s.push_str("</g>\n");
                         continue;
                     }
@@ -330,6 +331,7 @@ fn elements(
         if turned.is_some() {
             s.push_str("</g>\n");
         }
+        background_over(&mut s, (layout, &*maps), e, ppp * PT_PER_MM);
         s.push_str("</g>\n");
     }
     defs.fits(s.len())?;
@@ -484,9 +486,17 @@ fn shadow(s: &mut String, layout: &Layout, e: &rustgis_map::layout::Element, dpi
 /// rounded as the page rounds them (at most half the shorter side), turned with a turned text.
 /// A scale bar's follows what it draws, measured at `k` pixels a millimetre as the page draws it
 /// ([`crate::layout::drawn_background_box`]).
+/// A picture cut to a shape (#5200) has its background along its shape, as the page draws it
+/// ([`crate::layout::picture_background_shape`]): its fill here, under the image, and its outline
+/// over the image ([`background_over`]).
 fn background(s: &mut String, (layout, maps): (&Layout, &[Map]), e: &rustgis_map::layout::Element, k: f64) {
     let Some(b) = e.background else { return };
     let (x, y, w, h) = crate::layout::drawn_background_box(layout, maps, e, k);
+    if let Some(shape) = picture_background_tag(e, (x, y, w, h)) {
+        let _ = write!(s, r#"{shape}{} stroke="none""#, paint("fill", b.fill));
+        turned_shape(s, e);
+        return;
+    }
     let _ = write!(
         s,
         r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{}"{}{}"#,
@@ -498,6 +508,40 @@ fn background(s: &mut String, (layout, maps): (&Layout, &[Map]), e: &rustgis_map
         paint("fill", b.fill),
         stroke(b.outline, b.width, None)
     );
+    turned_shape(s, e);
+}
+
+/// The outline of the background of a picture cut to a shape (#5200), along its shape over the
+/// image; nothing for any other element, or without an outline.
+fn background_over(s: &mut String, (layout, maps): (&Layout, &[Map]), e: &rustgis_map::layout::Element, k: f64) {
+    let Some(b) = e.background.filter(|b| b.width > 0.0) else { return };
+    let (x, y, w, h) = crate::layout::drawn_background_box(layout, maps, e, k);
+    if let Some(shape) = picture_background_tag(e, (x, y, w, h)) {
+        let _ = write!(s, r#"{shape} fill="none"{}"#, stroke(b.outline, b.width, None));
+        turned_shape(s, e);
+    }
+}
+
+/// The start of the SVG shape a picture cut to a shape (#5200) gives its background, whose box
+/// grown by its padding is (`x`, `y`, `w`, `h`), in millimetres: its clip grown by the padding;
+/// none for any other element.
+fn picture_background_tag(e: &rustgis_map::layout::Element, (x, y, w, h): (f64, f64, f64, f64)) -> Option<String> {
+    use rustgis_map::layout::PictureClip;
+    let (clip, radius) = e.kind.picture_clip()?;
+    let (cx, cy) = (num(x + w / 2.0), num(y + h / 2.0));
+    Some(match clip {
+        PictureClip::Rectangle => return None,
+        PictureClip::Circle => format!(r#"<ellipse cx="{cx}" cy="{cy}" rx="{0}" ry="{0}""#, num(w.min(h) / 2.0)),
+        PictureClip::Ellipse => format!(r#"<ellipse cx="{cx}" cy="{cy}" rx="{}" ry="{}""#, num(w / 2.0), num(h / 2.0)),
+        PictureClip::Rounded => {
+            let rx = crate::layout::picture_background_corner(e, radius).min(w.min(h) / 2.0).max(0.0);
+            format!(r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{}""#, num(x), num(y), num(w), num(h), num(rx))
+        }
+    })
+}
+
+/// Ends a background's shape, turned with its element.
+fn turned_shape(s: &mut String, e: &rustgis_map::layout::Element) {
     if e.rotation() != 0.0 {
         let _ = write!(s, r#" transform="rotate({} {} {})""#, num(e.rotation()), num(e.x + e.w / 2.0), num(e.y + e.h / 2.0));
     }
@@ -919,7 +963,7 @@ mod tests {
     #[test]
     fn cropped_images_use_their_actual_pixel_bounds() {
         let (mut layout, mut maps, _) = page();
-        let id = layout.add("Picture", (-5.3, 70.2, 20.7, 20.0), ElementKind::Picture { image: String::new(), source: None });
+        let id = layout.add("Picture", (-5.3, 70.2, 20.7, 20.0), ElementKind::picture(String::new(), None));
         let info = PageInfo::default();
         let (pm, bounds) = render_element(&layout, id, &mut maps, 36.0, (&info, &Default::default()), &mut None).unwrap().unwrap();
         let [x, y, w, h] = bounds;

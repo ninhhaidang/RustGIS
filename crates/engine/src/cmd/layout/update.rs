@@ -709,7 +709,10 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         None => asked.filter(|_| gives_font(p)).and_then(|(f, n, style)| font_warning(f, n, fallback_given, style)),
     };
     if p.get("radius").is_some_and(|v| !v.is_null())
-        && !matches!(s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind), Some(ElementKind::Rectangle { .. }))
+        && !matches!(
+            s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind),
+            Some(ElementKind::Rectangle { .. } | ElementKind::Picture { .. })
+        )
     {
         return Err(ONLY_RECTANGLE_RADIUS.into());
     }
@@ -910,6 +913,12 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         // (`restyle` has refused an `image` for a north arrow already.)
         Some(ElementKind::NorthArrow { .. }) => None,
         _ if gives_picture(p) => return Err(ONLY_PICTURE_FILE.into()),
+        _ => None,
+    };
+    // Its shape (#5200), checked before anything changes.
+    let new_clip = match kind_now {
+        Some(ElementKind::Picture { clip, radius, .. }) => picture_clip_param(p, (*clip, *radius))?,
+        _ if p.get("clip").is_some_and(|v| !v.is_null()) => return Err(ONLY_PICTURE_CLIP.into()),
         _ => None,
     };
     let unremembered = new_picture.as_ref().is_some_and(|g| g.unremembered);
@@ -1315,9 +1324,12 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
                 *field = f;
             }
         }
-        ElementKind::Picture { image, source } => {
+        ElementKind::Picture { image, source, clip, radius } => {
             if let Some(g) = new_picture {
                 (*image, *source) = (g.image, g.source);
+            }
+            if let Some(c) = new_clip {
+                (*clip, *radius) = c;
             }
         }
         _ => {}
