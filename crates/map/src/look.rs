@@ -430,6 +430,8 @@ fn same_dataset(a: &Dataset, b: &Dataset) -> bool {
         // Recorded, not applied: nothing drawn depends on it.
         crs_block: _,
         shown_in,
+        // Read by the tools and the measures, not by drawing: the map draws the ring as it is.
+        polygon_on_left: _,
     } = a;
     *name == b.name
         && *geometry_type == b.geometry_type

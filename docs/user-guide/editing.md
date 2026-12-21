@@ -64,8 +64,9 @@ a full-turn edge, -180° to 180° along a parallel that the ring reaches down on
 back up the other (a globe-wide band, or a cap closed along the pole),
 counts that whole parallel, as long as the ring's turns leave it closed around the globe; an edge
 from 180° to -180° anywhere else is a seam along the antimeridian (a polygon split there), so a 1°
-cell written that way is the cell. A ring winding around a pole is measured as the region it traces,
-where [Geoprocessing](analysis.md#geoprocessing-tools) gives the smaller polar cap.
+cell written that way is the cell. A ring that loops around a pole without being cut at ±180° is
+measured as its smaller side, as in [Geoprocessing](analysis.md#geoprocessing-tools), or the side
+on its left where the source says each polygon lies there.
 
 Undo (++ctrl+z++) and Redo (++ctrl+y++ or ++ctrl+shift+z++) restore project changes, not just
 feature edits; use ++cmd++ instead of ++ctrl++ on macOS. While typing in a text field, those

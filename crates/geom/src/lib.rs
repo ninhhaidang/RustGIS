@@ -558,21 +558,132 @@ pub fn ring_pole_turns(ring: &[Coord]) -> i64 {
     if ring.len() < 3 || !ring.iter().all(|c| c.is_finite() && c.y.abs() <= 90.0) || ring.iter().any(|c| at_pole(c.y)) {
         return 0;
     }
-    let short = |d: f64| if d.abs() > 180.0 { wrap_lon(d) } else { d };
-    let edges = || ring.iter().zip(ring.iter().cycle().skip(1));
-    // Every step goes the short way round, however far it was written; only an edge of exactly a
-    // whole turn may be one (a seam at ±180° is not), which [`ring_lon_steps`] decides. Most rings
-    // have none, and are summed without building a list.
-    let whole = |d: f64| (d.abs() - 360.0).abs() <= NEAR_DEG;
-    let total: f64 = if edges().any(|(a, b)| whole(b.x - a.x)) {
-        let read = ring_lon_steps(ring);
-        edges().enumerate().map(|(i, (a, b))| if whole(b.x - a.x) { read.get(i).map_or(0.0, |&(d, _)| d) } else { short(b.x - a.x) }).sum()
-    } else {
-        edges().map(|(a, b)| short(b.x - a.x)).sum()
-    };
+    let total: f64 = pole_loop_steps(ring).sum();
     let turns = (total / 360.0).round();
     // A ring's steps are finite, so its turns are too; a loop winds at most once per vertex.
     if turns.is_finite() && turns.abs() <= ring.len() as f64 { turns as i64 } else { 0 }
+}
+
+/// Each edge's step of longitude (degrees) as [`ring_pole_turns`] sums it, closed back to the
+/// first vertex: the short way round, however far it was written; only an edge of exactly a whole
+/// turn may be one (a seam at ±180° is not), which [`ring_lon_steps`] decides. Most rings have
+/// none, and their steps are taken without building a list. Added up from the first vertex's
+/// longitude, they unwrap a loop around a pole into a path through its turns.
+pub fn pole_loop_steps(ring: &[Coord]) -> impl Iterator<Item = f64> + '_ {
+    let short = |d: f64| if d.abs() > 180.0 { wrap_lon(d) } else { d };
+    let whole = |d: f64| (d.abs() - 360.0).abs() <= NEAR_DEG;
+    let edges = || ring.iter().zip(ring.iter().cycle().skip(1));
+    let read = if edges().any(|(a, b)| whole(b.x - a.x)) { ring_lon_steps(ring) } else { Vec::new() };
+    edges().enumerate().map(move |(i, (a, b))| if whole(b.x - a.x) { read.get(i).map_or(0.0, |&(d, _)| d) } else { short(b.x - a.x) })
+}
+
+/// The most times a ring may wind around a pole ([`ring_pole_turns`]) and still be read as the
+/// area it goes around ([`pole_loop`]): each turn is one more piece of work for the analysis, and
+/// a ring written more than a few times round is no outline a format writes.
+pub const MAX_LOOP_TURNS: i64 = 16;
+
+/// Which side of a ring that loops around a pole ([`ring_pole_turns`]) is inside it (#1354).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LoopSide {
+    /// The side with the smaller area, as BigQuery reads a ring by default: for a source that
+    /// doesn't say which way its rings wind, as most don't (RFC 7946 §3.1.6 asks for
+    /// counterclockwise outer rings, but tells readers not to refuse others).
+    #[default]
+    Smaller,
+    /// The side on the left of the direction of travel: an outer ring of a source that says its
+    /// rings wind that way (GeoParquet's `orientation`, SQL Server's left-hand rule).
+    Left,
+    /// The side on the right of the direction of travel: a hole of such a source, whose polygon
+    /// lies on its left.
+    Right,
+}
+
+/// What a ring that loops around a pole encloses ([`pole_loop`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PoleLoop {
+    /// The ring doesn't loop around a pole ([`ring_pole_turns`] is 0).
+    NotALoop,
+    /// The ring loops around a pole, but has no side to read: its two sides are within 1% of half
+    /// the Earth each (a loop near the equator, which could be either hemisphere), as #1666 refuses
+    /// a ring through both poles that winds beyond one surface, or it winds more than
+    /// [`MAX_LOOP_TURNS`] times.
+    Refused,
+    /// The side inside: the one towards the North Pole (`north`) or the South Pole, its area on the
+    /// WGS 84 ellipsoid with edges straight in longitude and latitude (square metres), and how
+    /// many times the ring winds around the pole, east positive.
+    Inside { north: bool, area_m2: f64, turns: i64 },
+}
+
+/// What a lon/lat ring that loops around a pole without being cut at ±180° ([`ring_pole_turns`])
+/// encloses, `side` deciding which of its two sides is inside (#1354): the side towards the pole
+/// it closes along, the cap or the rest of the globe. Its edges are straight in longitude and
+/// latitude, as a ring cut at ±180° and closed along the pole reads, so the loop reads as that
+/// ring does: a loop along 80° N is the cap north of the parallel, the same as the ring along 80° N
+/// from -180° to 180° closed along the pole.
+///
+/// The areas come from the authalic integral of [`authalic_ring_area_m2`]: the side towards the
+/// North Pole is R_q² |2πk − ∮ sin ξ dλ|, towards the South Pole R_q² |2πk + ∮ sin ξ dλ|, for a
+/// ring winding k times east; the two add up to the Earth. A ring written k times round counts each
+/// turn once (divided by k), which for one written twice over is the area it goes round. A ring
+/// whose sides are within 1% of half the Earth is [`PoleLoop::Refused`].
+pub fn pole_loop(ring: &[Coord], side: LoopSide) -> PoleLoop {
+    let q_pole = authalic_q(90.0);
+    let rq2 = WGS84_A * WGS84_A * q_pole / 2.0;
+    pole_loop_on(ring, side, rq2, |steps| authalic_integral(ring, steps.iter().copied()))
+}
+
+/// [`pole_loop`] on a surface of `r2` times 4π, its integral ∮ sin(latitude) dλ given by
+/// `integral` from the ring's steps of longitude (degrees).
+fn pole_loop_on(ring: &[Coord], side: LoopSide, r2: f64, integral: impl Fn(&[f64]) -> f64) -> PoleLoop {
+    let turns = ring_pole_turns(ring);
+    if turns == 0 {
+        return PoleLoop::NotALoop;
+    }
+    if turns.abs() > MAX_LOOP_TURNS {
+        return PoleLoop::Refused;
+    }
+    let steps: Vec<f64> = pole_loop_steps(ring).collect();
+    let i = integral(&steps);
+    let k = turns as f64;
+    let turn = 2.0 * std::f64::consts::PI * k;
+    let north = r2 * (turn - i).abs() / k.abs();
+    let south = r2 * (turn + i).abs() / k.abs();
+    let half = 2.0 * std::f64::consts::PI * r2;
+    if !(north.is_finite() && south.is_finite()) || (north - half).abs() <= 0.01 * half {
+        return PoleLoop::Refused;
+    }
+    // Travelling east (k > 0), the North Pole is on the left.
+    let north_side = match side {
+        LoopSide::Smaller => north < south,
+        LoopSide::Left => turns > 0,
+        LoopSide::Right => turns < 0,
+    };
+    PoleLoop::Inside { north: north_side, area_m2: if north_side { north } else { south }, turns }
+}
+
+/// Whether a ring loops around a pole with no side to read ([`PoleLoop::Refused`]): its area is
+/// NaN, as an ambiguous winding's is ([`ring_area_is_ambiguous`]), whichever side a source says is
+/// inside.
+pub fn ring_loop_is_refused(ring: &[Coord]) -> bool {
+    pole_loop(ring, LoopSide::Smaller) == PoleLoop::Refused
+}
+
+/// The perimeter and area of a ring that loops around a pole, as [`wgs84_ring_perimeter_area_m2`]
+/// gives them: the perimeter along its edges, and the area of the side `side` takes
+/// ([`pole_loop`]), NaN where it is refused. `None` for a ring that doesn't loop.
+fn wgs84_loop_perimeter_area_m2(ring: &[Coord], side: LoopSide) -> Option<(f64, f64)> {
+    let area = match pole_loop(ring, side) {
+        PoleLoop::NotALoop => return None,
+        PoleLoop::Refused => f64::NAN,
+        PoleLoop::Inside { area_m2, .. } => area_m2,
+    };
+    let perimeter = ring
+        .iter()
+        .zip(ring.iter().cycle().skip(1))
+        .zip(ring_lon_steps(ring))
+        .map(|((p, r), (dlon, full))| if full { wgs84_parallel_m((p.y + r.y) / 2.0, dlon) } else { wgs84_distance_m(*p, *r) })
+        .sum();
+    Some((perimeter, area))
 }
 
 /// The perimeter (metres) and the unsigned enclosed area (square metres) of a lon/lat ring on the
@@ -584,7 +695,17 @@ pub fn ring_pole_turns(ring: &[Coord]) -> i64 {
 /// parallel); reversing the ring gives the same magnitude. An edge along the ±180° meridian (a
 /// polygon split at the antimeridian) is a seam, measured as the meridian it runs along.
 /// An ambiguous winding ([`ring_area_is_ambiguous`]) has NaN area and keeps its perimeter.
+/// A ring that loops around a pole without being cut at ±180° ([`ring_pole_turns`]) encloses its
+/// smaller side, with its edges straight in longitude and latitude ([`pole_loop`]), and has NaN
+/// area where its sides are within 1% of half the Earth.
 pub fn wgs84_ring_perimeter_area_m2(ring: &[Coord]) -> (f64, f64) {
+    wgs84_ring_perimeter_area_sided_m2(ring, LoopSide::Smaller)
+}
+
+/// [`wgs84_ring_perimeter_area_m2`], `side` deciding which side of a ring that loops around a pole
+/// is inside ([`pole_loop`]): for a source that says which way its rings wind. Other rings measure
+/// alike whatever `side` is.
+pub fn wgs84_ring_perimeter_area_sided_m2(ring: &[Coord], side: LoopSide) -> (f64, f64) {
     // A broken vertex is no place: NaN, never a plausible number (see [`haversine_m`]).
     if !ring.iter().all(|c| c.is_finite()) {
         return (f64::NAN, f64::NAN);
@@ -595,6 +716,11 @@ pub fn wgs84_ring_perimeter_area_m2(ring: &[Coord]) -> (f64, f64) {
     // A two-vertex ring is a segment there and back: twice its length, and no area.
     if let [a, b] = ring {
         return (2.0 * wgs84_distance_m(*a, *b), 0.0);
+    }
+    // A loop around a pole encloses the side `side` takes, with its edges straight in longitude and
+    // latitude, as the same ring cut at ±180° and closed along the pole does (#1354).
+    if let Some(measured) = wgs84_loop_perimeter_area_m2(ring, side) {
+        return measured;
     }
     // An edge of a full turn of longitude (-180° to 180° along a parallel, as a globe-wide band or a
     // cap closed along the pole has) joins two coordinates that name the same place, which a
@@ -856,10 +982,16 @@ fn authalic_q(lat_deg: f64) -> f64 {
 /// longitude are [`ring_lon_steps`]': the short way, a full turn kept, a seam none.
 fn authalic_ring_area_m2(ring: &[Coord]) -> f64 {
     let a = WGS84_A;
+    let rq2 = a * a * authalic_q(90.0) / 2.0;
+    (authalic_integral(ring, ring_lon_steps(ring).into_iter().map(|(d, _)| d)) * rq2).abs()
+}
+
+/// ∮ sin ξ dλ (radians) around a lon/lat ring, each edge's step of longitude (degrees) given:
+/// [`authalic_ring_area_m2`]'s integral, signed, before it is scaled by R_q².
+fn authalic_integral(ring: &[Coord], steps: impl Iterator<Item = f64>) -> f64 {
     let q_pole = authalic_q(90.0);
-    let rq2 = a * a * q_pole / 2.0;
     let sin_xi = |lat: f64| authalic_q(lat) / q_pole;
-    let terms = ring.iter().zip(ring.iter().cycle().skip(1)).zip(ring_lon_steps(ring)).map(|((p, r), (dlon, _))| {
+    let terms = ring.iter().zip(ring.iter().cycle().skip(1)).zip(steps).map(|((p, r), dlon)| {
         let dlat = r.y - p.y;
         // An edge to or from a pole runs along a meridian ([`pole_sine`]); sin ξ is ±1 there too.
         let mean = if let Some(s) = pole_sine(p.y, r.y) {
@@ -877,7 +1009,7 @@ fn authalic_ring_area_m2(ring: &[Coord]) -> f64 {
         };
         dlon.to_radians() * mean
     });
-    (compensated_sum(terms) * rq2).abs()
+    compensated_sum(terms)
 }
 
 /// Surface area 2πa²(1 + (1 − e²) atanh(e) / e) for WGS 84 (square metres).
@@ -945,13 +1077,30 @@ impl Aeqd {
 /// Area of a lon/lat ring on the sphere (square metres, always positive).
 ///
 /// Uses the spherical-excess approximation from Chamberlain & Duquette (JPL, 2007).
-/// Returns NaN for an ambiguous winding ([`ring_area_is_ambiguous`]).
+/// Returns NaN for an ambiguous winding ([`ring_area_is_ambiguous`]). A ring that loops around a
+/// pole ([`ring_pole_turns`]) encloses its smaller side, as [`wgs84_ring_perimeter_area_m2`] reads
+/// it, and is NaN where its sides are within 1% of half the sphere.
 pub fn geodesic_ring_area_m2(ring: &[Coord]) -> f64 {
     if ring.len() < 3 {
         return 0.0;
     }
     if ring_area_is_ambiguous(ring) {
         return f64::NAN;
+    }
+    // A loop around a pole encloses its smaller side, as on the ellipsoid ([`pole_loop`]), with
+    // the sphere's sines of latitude, each edge's taken as the mean of its ends' as below.
+    let sines = |steps: &[f64]| {
+        compensated_sum(
+            ring.iter()
+                .zip(ring.iter().cycle().skip(1))
+                .zip(steps)
+                .map(|((p, r), dlon)| dlon.to_radians() * (p.y.to_radians().sin() + r.y.to_radians().sin()) / 2.0),
+        )
+    };
+    match pole_loop_on(ring, LoopSide::Smaller, EARTH_RADIUS_M * EARTH_RADIUS_M, sines) {
+        PoleLoop::NotALoop => {}
+        PoleLoop::Refused => return f64::NAN,
+        PoleLoop::Inside { area_m2, .. } => return area_m2,
     }
     // An edge that jumps across the antimeridian (179° to -179°) is a short hop east, not 358°
     // west. A full turn (-180° to 180° along a parallel, as a world-wide rectangle has) is kept as
@@ -1221,21 +1370,41 @@ mod tests {
         }
     }
 
+    /// A ring of 36 vertices along 60° N or 60° S, closed by a wrapped 10° edge (no full-turn
+    /// edge), loops around the pole: it encloses its smaller side, the cap beyond the parallel,
+    /// whichever way it winds and whichever pole it goes round (#1354). Until then it measured the
+    /// side south of the ring, so a loop along 60° N gave everything but the Arctic and one along
+    /// 60° S the Antarctic.
     #[test]
-    fn wgs84_rings_keep_full_turn_edges_and_large_areas() {
+    fn wgs84_rings_keep_full_turn_edges_and_loops_take_the_smaller_side() {
         let c = Coord::new;
         // A globe-wide band: its -180° to 180° edges are parallels, not zero-length hops. Measured
         // on the sphere: 2πR²(sin 10° − sin −10°) ≈ 8.85e13 m².
         let band = [c(-180.0, -10.0), c(180.0, -10.0), c(180.0, 10.0), c(-180.0, 10.0)];
         let (_, area) = wgs84_ring_perimeter_area_m2(&band);
         assert!(area > 8.5e13 && area < 9.2e13, "{area}");
-        // A ring of 36 vertices at 60° N, closed by a wrapped 10° edge (no full-turn edge): it traces
-        // the southern cap of latitude < 60°, more than half the Earth, so it must not come back as
-        // the northern cap. Its area agrees with the sphere's, as the ring's own edges define it.
-        let big: Vec<Coord> = (0..36).map(|i| c(-180.0 + f64::from(i) * 10.0, 60.0)).collect();
-        let area = wgs84_ring_perimeter_area_m2(&big).1;
-        assert!(area > WGS84_AREA_M2 / 2.0, "{area}");
-        assert!((area / geodesic_ring_area_m2(&big) - 1.0).abs() < 0.01, "{area}");
+        // The cap north of 60° N cut at ±180° and closed along the pole: what the loop reads as.
+        let cut = [c(-180.0, 60.0), c(180.0, 60.0), c(180.0, 90.0), c(-180.0, 90.0)];
+        let cap = wgs84_ring_perimeter_area_m2(&cut).1;
+        assert!(cap < WGS84_AREA_M2 / 2.0, "{cap}");
+        for lat in [60.0, -60.0] {
+            let big: Vec<Coord> = (0..36).map(|i| c(-180.0 + f64::from(i) * 10.0, lat)).collect();
+            for ring in [big.clone(), big.iter().rev().copied().collect()] {
+                let area = wgs84_ring_perimeter_area_m2(&ring).1;
+                assert!((area / cap - 1.0).abs() < 1e-9, "{lat}: {area} vs {cap}");
+                // The sphere's, on its own surface: within the two models' difference.
+                assert!((area / geodesic_ring_area_m2(&ring) - 1.0).abs() < 0.01, "{area}");
+                // Where the source says which way it winds, the left of travel is inside: east
+                // along 60° N leaves the Arctic on the left.
+                let east = ring_pole_turns(&ring) > 0;
+                let left = wgs84_ring_perimeter_area_sided_m2(&ring, LoopSide::Left).1;
+                let right = wgs84_ring_perimeter_area_sided_m2(&ring, LoopSide::Right).1;
+                let (towards_north, towards_south) = if east { (left, right) } else { (right, left) };
+                let (small, large) = if lat > 0.0 { (towards_north, towards_south) } else { (towards_south, towards_north) };
+                assert!((small / cap - 1.0).abs() < 1e-9, "{lat}: {small}");
+                assert!(((small + large) / WGS84_AREA_M2 - 1.0).abs() < 1e-9, "{lat}: {large}");
+            }
+        }
         // A broken latitude is no pole.
         assert!(wgs84_length_m(&[c(0.0, 0.0), c(0.0, f64::INFINITY)]).is_nan());
         assert!(wgs84_distance_m(c(0.0, f64::NEG_INFINITY), c(0.0, 0.0)).is_nan());
@@ -1494,18 +1663,33 @@ mod tests {
         assert!(lonlat_to_merc_folded(Coord::new(f64::INFINITY, 0.0)).x.is_infinite());
     }
 
+    /// A loop around a pole whose two sides are within 1% of half the Earth has no side to read
+    /// (#1354): its area is NaN on the ellipsoid and the sphere, either way round, and its
+    /// perimeter is kept. Until then the side was picked by the sphere's area, so a loop just north
+    /// of the equator measured the southern side and one just south of it the northern. Further from
+    /// the equator, the smaller side is read.
     #[test]
-    fn wgs84_near_hemisphere_rings_keep_the_spherical_side() {
-        // Both sides of the equator: the spherical and ellipsoidal hemisphere areas differ.
-        // Compare each model with its own hemisphere, independently of winding.
-        for latitude in [-0.00001, 0.00001] {
-            let ring: Vec<_> = (0..36).map(|i| Coord::new(-180.0 + f64::from(i) * 10.0, latitude)).collect();
+    fn wgs84_near_hemisphere_loops_are_refused() {
+        let parallel = |latitude: f64| -> Vec<Coord> { (0..36).map(|i| Coord::new(-180.0 + f64::from(i) * 10.0, latitude)).collect() };
+        for latitude in [-0.5, -0.00001, 0.00001, 0.5] {
+            let ring = parallel(latitude);
+            assert_eq!(pole_loop(&ring, LoopSide::Smaller), PoleLoop::Refused, "{latitude}");
+            assert_eq!(pole_loop(&ring, LoopSide::Left), PoleLoop::Refused, "{latitude}");
             let (perimeter, area) = wgs84_ring_perimeter_area_m2(&ring);
-            assert_eq!(area > WGS84_AREA_M2 / 2.0, latitude > 0.0, "{latitude}: {area}");
+            assert!(area.is_nan() && perimeter > 4.0e7, "{latitude}: {perimeter} {area}");
             let reversed: Vec<_> = ring.iter().rev().copied().collect();
             let (reverse_perimeter, reverse_area) = wgs84_ring_perimeter_area_m2(&reversed);
-            assert!((reverse_area - area).abs() < 1.0);
+            assert!(reverse_area.is_nan());
             assert!((reverse_perimeter - perimeter).abs() < 1e-6);
+            assert!(geodesic_ring_area_m2(&ring).is_nan());
+        }
+        // 1.5° from the equator, the sides are 2.6% from half the Earth: the smaller is read.
+        for latitude in [-1.5, 1.5] {
+            let ring = parallel(latitude);
+            let PoleLoop::Inside { north, area_m2, .. } = pole_loop(&ring, LoopSide::Smaller) else { panic!("{latitude}") };
+            assert_eq!(north, latitude > 0.0);
+            assert!(area_m2 < WGS84_AREA_M2 / 2.0 * 0.99, "{area_m2}");
+            assert!((wgs84_ring_perimeter_area_m2(&ring).1 - area_m2).abs() < 1.0);
         }
     }
 

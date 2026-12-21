@@ -1974,6 +1974,12 @@ impl SourceLayer {
         self.handle.as_ref().map_or(rustgis_data::raster::Crs::LonLat, |h| h.coord_crs())
     }
 
+    /// Whether the source says each polygon lies on the left of its rings
+    /// ([`rustgis_data::source::FeatureSource::polygon_on_left`]); `None` while it isn't open.
+    pub fn polygon_on_left(&self) -> Option<bool> {
+        self.handle.as_ref().map(|h| h.polygon_on_left())
+    }
+
     /// A numeric field's range across the whole source, when it states one ([`FeatureSource::field_range`]);
     /// `None` while the source isn't open (before a project's reopen finishes, say).
     pub fn field_range(&self, field: &str) -> Option<(f64, f64)> {

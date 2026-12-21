@@ -186,6 +186,7 @@ pub fn features_in(src: &Dataset, rows: &[usize], target: Option<Crs>) -> Result
         held_in: if own { src.coord_crs() } else { Crs::LonLat },
         crs_block: None,
         shown_in: None,
+        polygon_on_left: src.polygon_on_left,
     };
     let Some(crs) = target else { return Ok((ds, None)) };
     // Only a system `host.addLayer` can read back is named, so a round trip works.

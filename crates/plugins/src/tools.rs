@@ -252,6 +252,7 @@ fn layer_geojson(inputs: &dyn Inputs, key: &str, name: &str, fields: &mut InputF
         held_in: ds.held_in,
         crs_block: None,
         shown_in: None,
+        polygon_on_left: ds.polygon_on_left,
     };
     encode(&sub)
 }

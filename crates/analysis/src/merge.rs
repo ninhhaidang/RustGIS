@@ -21,6 +21,9 @@ pub(crate) fn run(inputs: &dyn Inputs, params: &Json) -> Result<ToolResult, Stri
     let mut out = Dataset::new(name, first.geometry_type, vec![]);
     out.crs = first.crs;
     out.crs_incomplete = layers.iter().any(|ds| ds.crs_incomplete);
+    // Polygons on the left of their rings where every input's source says so (#1354).
+    out.polygon_on_left = layers.iter().all(|ds| ds.polygon_on_left);
+    let side_loss = if out.polygon_on_left { None } else { ring_side_loss(&names, &layers, inputs) };
     let mut original_fields: Vec<Field> = Vec::new();
     let mut mappings = Vec::new();
     let mut pace = crate::control::Pace::default();
@@ -91,9 +94,42 @@ pub(crate) fn run(inputs: &dyn Inputs, params: &Json) -> Result<ToolResult, Stri
     }
     Ok(ToolResult {
         findings: None,
-        losses: Vec::new(),
+        losses: side_loss.into_iter().collect(),
         output: Output::Layer(out),
         messages: vec![format!("Merge: {n} features from {} layers", layers.len())],
+    })
+}
+
+/// What Merge says when some of its inputs' sources say their polygons lie on the left of their
+/// rings and others don't: the merged layer can't say so, and reads those inputs' rings that loop
+/// around a pole as their smaller side. `None` where no such ring is merged.
+fn ring_side_loss(names: &[&str], layers: &[&Dataset], inputs: &dyn Inputs) -> Option<rustgis_data::loss::LossMessage> {
+    let (mut rings, mut left) = (0usize, Vec::new());
+    for (name, ds) in names.iter().zip(layers).filter(|(_, ds)| ds.polygon_on_left) {
+        // The rows Merge copies: the selected ones, or all where none is.
+        let selection = inputs.selection(name);
+        let all = 0..if selection.is_empty() { ds.features.len() } else { 0 };
+        let looping: usize = selection
+            .iter()
+            .copied()
+            .chain(all)
+            .filter_map(|i| ds.features.geometry(i))
+            .map(|g| match g {
+                Geometry::Polygon(polys) => polys.iter().flatten().filter(|r| rustgis_geom::ring_pole_turns(r) != 0).count(),
+                _ => 0,
+            })
+            .sum();
+        if looping > 0 {
+            rings += looping;
+            left.push(*name);
+        }
+    }
+    (rings > 0).then(|| rustgis_data::loss::LossMessage {
+        code: rustgis_data::loss::LossCode::DroppedRingSide,
+        text: format!(
+            "Merge: the sources of {} say their polygons lie on the left of their rings and the other inputs' don't, so the merged layer reads their {rings} ring(s) going around a pole as their smaller side",
+            left.join(", ")
+        ),
     })
 }
 

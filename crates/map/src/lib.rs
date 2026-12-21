@@ -1027,6 +1027,7 @@ impl Layer {
         let mut ds = Dataset::new(name, ty, fields);
         ds.crs = crs;
         ds.windowed = true;
+        ds.polygon_on_left = source.polygon_on_left().unwrap_or(false);
         ds.source = source
             .path
             .clone()
@@ -1250,6 +1251,9 @@ impl Layer {
         // Held as the source gives them, in its own system.
         if let Some(src) = &self.source {
             self.dataset.held_in = src.coord_crs();
+            if let Some(left) = src.polygon_on_left() {
+                self.dataset.polygon_on_left = left;
+            }
         }
         if let Some(src) = &mut self.source {
             src.reads = src.reads.wrapping_add(1);
@@ -1638,6 +1642,8 @@ impl Layer {
         ds.crs = info.coordinate_system();
         // Rows copied into it come in the source's own system.
         ds.held_in = src.coord_crs();
+        // Its polygons lie on the left of their rings where the source or the layer says so (#1354).
+        ds.polygon_on_left = src.polygon_on_left() || self.dataset.polygon_on_left;
         // What reading the source drops, the export lacks (see `Dataset::zm_dropped`).
         ds.zm_dropped = info.zm_dropped || self.dataset.zm_dropped;
         ds.fields = self.fields_from_source(&info.fields, info.format)?;
@@ -6545,6 +6551,7 @@ impl Layer {
             held_in: _,
             crs_block: _,
             shown_in: _,
+            polygon_on_left: _,
         } = dataset;
         if let Some(v) = provenance {
             out.push((LayerRole::Dataset, v.as_str(), true, paths::is_local(v)));

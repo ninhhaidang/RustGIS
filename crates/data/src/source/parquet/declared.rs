@@ -853,6 +853,24 @@ mod tests {
         assert_eq!(notes(&open(&[("geometry", None)], DEGREES, &[geo("2.0.0", json!({"edges": "planar"}))])), []);
     }
 
+    /// A file whose `geo` metadata says its rings wind counterclockwise (`orientation`) gives
+    /// datasets whose polygons lie on the left of their rings, which a ring looping around a pole
+    /// reads by (#1354); without it, or with another value, they don't, and nothing is said either
+    /// way.
+    #[test]
+    fn orientation_counterclockwise_puts_polygons_on_the_left() {
+        for (orientation, left) in
+            [(Some("counterclockwise"), true), (Some("Counterclockwise"), true), (Some("clockwise"), false), (None, false)]
+        {
+            let more = orientation.map_or_else(|| json!({}), |o| json!({"orientation": o}));
+            let s = open(&[("geometry", None)], DEGREES, &[geo("1.1.0", more)]);
+            assert_eq!(s.polygon_on_left(), left, "{orientation:?}");
+            assert_eq!(notes(&s), [], "{orientation:?}");
+            let (ds, _) = crate::source::materialize(&s).unwrap();
+            assert_eq!(ds.polygon_on_left, left, "{orientation:?}");
+        }
+    }
+
     /// The statistics of every row group say that a geography holds points alone.
     #[test]
     fn a_geography_of_points_by_its_statistics_has_no_edges() {

@@ -119,6 +119,7 @@ fn converted_dataset(ds: &Dataset, p: &Json, suffix: &str, kind: GeometryType) -
     let mut out = copy_schema(ds, out_name(p, format!("{}_{suffix}", ds.name)), kind);
     out.crs = ds.crs;
     out.crs_incomplete = ds.crs_incomplete;
+    out.polygon_on_left = ds.polygon_on_left;
     out.zm_dropped = ds.zm_dropped;
     out
 }

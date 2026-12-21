@@ -72,6 +72,7 @@ fn run_with_room(
     let mut out = copy_schema(ds, out_name(p, format!("{}_check", ds.name)), ds.geometry_type);
     out.crs = ds.crs;
     out.crs_incomplete = ds.crs_incomplete;
+    out.polygon_on_left = ds.polygon_on_left;
     out.zm_dropped = ds.zm_dropped;
     let mut notes = Vec::new();
     let mut problem_field = String::new();

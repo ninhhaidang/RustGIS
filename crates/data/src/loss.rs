@@ -71,6 +71,12 @@ loss_codes! {
         "A polygon ring was left out. Rings that could not be read, or that have no area, are skipped, and a format with no holes keeps only the outer edge of each polygon.",
         "Correct the unreadable polygon ring in the source, or write to a format that holds holes, such as GeoPackage.",
     ),
+    DroppedRingSide => (
+        "dropped.ring-side",
+        Dropped,
+        "A layer's source said its polygons lie on the left of their rings, and the file written doesn't keep that. A ring that goes around a pole without being cut at 180 degrees is read back as its smaller side, which may not be the side meant.",
+        "Cut such rings at 180 degrees and close them along the pole on the side meant before exporting, or save the project, which keeps it.",
+    ),
     DroppedExtraAttributes => (
         "dropped.extra-attributes",
         Dropped,

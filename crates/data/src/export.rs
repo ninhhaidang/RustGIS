@@ -406,6 +406,8 @@ fn write_chunks_as(
         let mut input = Dataset::new(layer.name.clone(), layer.geometry_type, layer.fields.clone());
         input.crs = layer.crs;
         input.held_in = held;
+        // `$area` takes the side the source says is inside (#1354).
+        input.polygon_on_left = layer.polygon_on_left;
         (expr, Cow::<Dataset>::Owned(input))
     });
     let mut feed_owned = |writing: bool, add: &mut dyn FnMut(Vec<Feature>) -> Result<()>| -> Result<()> {

@@ -167,11 +167,12 @@ projected system for the area, or add vertices first.
 Areas, lengths, perimeters and distances on the Earth are measured on the WGS 84 ellipsoid, by
 Karney's geodesic algorithms, through geographiclib-rs, a port of GeographicLib's. Measure, `$area`
 and `$length`, the attribute table's Calculate Geometry, Mensuration, Spatial Join's largest
-overlap and the network tools agree for the same feature. The Calculate Geometry Attributes tool
-does too, except for a ring that winds around a pole, which it measures as the smaller polar cap
-where the others measure the region the ring traces. A ring through both poles bounds no single
-region, so Calculate Geometry, Calculate Geometry Attributes and Spatial Join's largest overlap
-refuse it ([Analysis](analysis.md#geoprocessing-tools)).
+overlap and the network tools agree for the same feature, and so does the Calculate Geometry
+Attributes tool. A ring that loops around a pole without being cut at ±180° is measured as its
+smaller side, or the side on its left where the source says so. A ring through both poles that
+winds beyond one whole surface bounds no single region, and neither does a loop around a pole whose
+two sides are each within 1% of half the Earth, so Calculate Geometry, Calculate Geometry Attributes
+and Spatial Join's largest overlap refuse them ([Analysis](analysis.md#geoprocessing-tools)).
 
 The exceptions:
 

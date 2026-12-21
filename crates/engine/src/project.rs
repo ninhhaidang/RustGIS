@@ -159,6 +159,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-profile",
     NATIVE_COORDINATES,
     CRS_BLOCK,
+    POLYGON_ON_LEFT,
     ENGINEERING_CRS,
     "layout-text-size",
     "layout-legend-fit",
@@ -282,6 +283,10 @@ pub(crate) const NATIVE_COORDINATES: &str = "native-coordinates";
 /// A layer or table with a coordinate system block (`Dataset::crs_block`, #1853 piece 7): the
 /// vertical system of its heights, which an older reader would save again without.
 pub(crate) const CRS_BLOCK: &str = "crs-block";
+/// A layer or table whose source says each polygon lies on the left of its rings
+/// (`Dataset::polygon_on_left`, #1354): an older reader would read a ring looping around a pole as
+/// its smaller side, and save the project again without saying which side is inside.
+pub(crate) const POLYGON_ON_LEFT: &str = "polygon-on-left";
 /// A local engineering system (`Crs::Engineering`, `Projection::Engineering`, #1971): an older
 /// reader can't read it.
 pub(crate) const ENGINEERING_CRS: &str = "engineering-crs";
@@ -878,6 +883,9 @@ struct TableFile {
     /// The vertical system of its heights (`Dataset::crs_block`).
     #[serde(default)]
     crs_block: Option<rustgis_data::crs_block::CrsBlock>,
+    /// Its source says each polygon lies on the left of its rings (`Dataset::polygon_on_left`).
+    #[serde(default)]
+    polygon_on_left: bool,
     /// SQL where clause filtering the table's rows for tools and exports (`Table::definition_query`).
     #[serde(default)]
     definition_query: Option<String>,
@@ -899,6 +907,7 @@ impl From<TableFile> for Table {
             zm_dropped,
             held_in,
             crs_block,
+            polygon_on_left,
             definition_query,
         } = t;
         Table {
@@ -921,6 +930,7 @@ impl From<TableFile> for Table {
                 held_in: held_in.unwrap_or(rustgis_data::raster::Crs::LonLat),
                 crs_block,
                 shown_in: None,
+                polygon_on_left,
             },
         }
     }
@@ -4354,6 +4364,7 @@ impl Durable for Table {
             held_in: _,
             crs_block: _,
             shown_in: _,
+            polygon_on_left: _,
         } = dataset;
         if let Some(v) = provenance {
             p.string(Leaf::Table, v, true, rustgis_map::paths::is_local(v));

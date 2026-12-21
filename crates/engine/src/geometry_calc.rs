@@ -388,13 +388,13 @@ fn measure(plan: &Plan, ds: &rustgis_data::Dataset) -> Result<Measured, String> 
                     * metres.powi(if m == Measure::Area { 2 } else { 1 });
                 // Far from where the system is true, the plane stretches the shape: counted, against
                 // the ellipsoid, so a code meant for somewhere else doesn't pass unseen.
-                if g.wgs84_measure(m).is_some_and(|e| e > 0.0 && (on_plane / e - 1.0).abs() > DISTORTED) {
+                if g.wgs84_measure_sided(m, ds.polygon_on_left).is_some_and(|e| e > 0.0 && (on_plane / e - 1.0).abs() > DISTORTED) {
                     distorted += 1;
                 }
                 on_plane_count += 1;
                 Some(on_plane / divisor)
             } else {
-                measure.and_then(|m| g.wgs84_measure(m)).map(|v| v / divisor)
+                measure.and_then(|m| g.wgs84_measure_sided(m, ds.polygon_on_left)).map(|v| v / divisor)
             }
         } else {
             None

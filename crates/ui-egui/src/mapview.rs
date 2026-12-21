@@ -5055,6 +5055,11 @@ fn overlays(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, t:
                         "Area cannot be measured: ring winds beyond one whole surface · Perimeter {perimeter}",
                         &[("perimeter", &crate::measure_units::distance(perimeter, app.ui.measurement_imperial))],
                     )
+                } else if !engineering && rustgis_engine::geom::ring_loop_is_refused(&ring) {
+                    crate::i18n::fmt(
+                        "Area cannot be measured: the ring goes around a pole with two sides each about half the Earth, or winds around it more than 16 times · Perimeter {perimeter}",
+                        &[("perimeter", &crate::measure_units::distance(perimeter, app.ui.measurement_imperial))],
+                    )
                 } else {
                     crate::i18n::fmt(
                         "Area {area}   ·   Perimeter {perimeter}",

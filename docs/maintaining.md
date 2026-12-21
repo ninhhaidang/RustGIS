@@ -894,6 +894,13 @@ taken as unknown, said once as the file is read (`assumed.vertical-crs`), and sa
 Nothing writes the block yet: the reader came first, and heights (#726) and `held_in` (#2032) move
 into it later. A coordinate epoch is left for a capability of its own.
 
+A layer or table whose source says each polygon lies on the left of its rings (GeoParquet's
+`"orientation": "counterclockwise"`, SQL Server's `geography`) is saved with `polygon_on_left: true`
+(`Dataset::polygon_on_left`, #1354), a window onto a streamed source too: a ring that loops around a
+pole then encloses the side on its left rather than its smaller side. Projects, map files and layer
+files with it require `polygon-on-left`, as an older reader would read such a ring as its smaller
+side and save the project again without the flag.
+
 A coordinate system read from WKT is saved with its PROJ definition, which older readers read,
 and its WKT beside it (`wkt`), which this release reads first. Projects, map files and layer
 files require `crs-wkt` when a saved system's definition doesn't place points as its WKT does

@@ -175,6 +175,8 @@ mod browser_exports;
 mod crs_block;
 #[path = "tests/held_layers.rs"]
 mod held_layers;
+#[path = "tests/polygon_on_left.rs"]
+mod polygon_on_left;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/engineering_crs.rs"]

@@ -921,6 +921,13 @@ pub trait FeatureSource: Send + Sync {
     fn lost_to_crs(&self) -> bool {
         false
     }
+    /// Whether the source says each polygon lies on the left of its rings as they run (GeoParquet's
+    /// `orientation: counterclockwise`, SQL Server's `geography`): what a dataset read from it
+    /// keeps ([`Dataset::polygon_on_left`]), so that a ring looping around a pole encloses the side
+    /// on its left rather than the smaller one (#1354).
+    fn polygon_on_left(&self) -> bool {
+        false
+    }
     /// How many features the source left out when it was opened (and from every read), for a
     /// whole read's `ReadReport::skipped` to count with what reads skip.
     fn skipped_at_open(&self) -> usize {
@@ -1447,6 +1454,10 @@ impl FeatureSource for Fetching {
         self.0.lost_to_crs()
     }
 
+    fn polygon_on_left(&self) -> bool {
+        self.0.polygon_on_left()
+    }
+
     fn text_encoding(&self) -> &'static str {
         self.0.text_encoding()
     }
@@ -1495,6 +1506,10 @@ impl FeatureSource for FieldsOnly<'_> {
 
     fn lost_to_crs(&self) -> bool {
         self.source.lost_to_crs()
+    }
+
+    fn polygon_on_left(&self) -> bool {
+        self.source.polygon_on_left()
     }
 
     fn text_encoding(&self) -> &'static str {
@@ -1811,6 +1826,7 @@ fn batch_dataset(
     // Define Projection unable to place them.
     ds.crs_incomplete = src.lost_to_crs();
     ds.zm_dropped = info.zm_dropped;
+    ds.polygon_on_left = src.polygon_on_left();
     ds.features = match held {
         Some(held) => held,
         None => {

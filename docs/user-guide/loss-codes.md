@@ -32,6 +32,14 @@ A polygon ring was left out. Rings that could not be read, or that have no area,
 
 **What to do:** Correct the unreadable polygon ring in the source, or write to a format that holds holes, such as GeoPackage.
 
+### `dropped.ring-side` { #dropped.ring-side }
+
+A layer's source said its polygons lie on the left of their rings, and the file written doesn't keep that. A ring that goes around a pole without being cut at 180 degrees is read back as its smaller side, which may not be the side meant.
+
+**Where you see it:** exporting a layer read from GeoParquet that declares `orientation: counterclockwise`, or from SQL Server geography, whose polygons have rings looping around a pole.
+
+**What to do:** Cut such rings at 180 degrees and close them along the pole on the side meant before exporting, or save the project, which keeps it.
+
 ### `dropped.extra-attributes` { #dropped.extra-attributes }
 
 A row had more attribute values than the layer has fields, and the extra values were not kept.

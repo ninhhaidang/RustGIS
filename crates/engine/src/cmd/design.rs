@@ -245,9 +245,10 @@ pub(crate) fn display_area_messages<'a>(layers: impl Iterator<Item = &'a rustgis
     }
     let scope = if windowed { "; streamed-layer counts cover only decoded features for the current views" } else { "" };
     Some(format!(
-        "{} layer(s) ({}): area is ambiguous for {rings} ring(s) in {features} feature(s): a ring through both poles winds beyond one whole surface{scope}; area values for affected features are unavailable; saved display expressions are retained",
+        "{} layer(s) ({}): area is ambiguous for {rings} ring(s) in {features} feature(s): {}{scope}; area values for affected features are unavailable; saved display expressions are retained",
         names.len(),
-        crate::names_said(&names)
+        crate::names_said(&names),
+        rustgis_data::AMBIGUOUS_WHY
     ))
 }
 

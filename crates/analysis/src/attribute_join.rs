@@ -531,6 +531,7 @@ pub(crate) fn join_field_prepared(
     let mut out = Dataset::new(opts.output_name.clone(), target.geometry_type, target.fields.clone());
     out.crs = target.crs;
     out.crs_incomplete = target.crs_incomplete;
+    out.polygon_on_left = target.polygon_on_left;
     out.windowed = false;
 
     // Helper: generate a unique field name in `out`

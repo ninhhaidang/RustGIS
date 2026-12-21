@@ -1483,6 +1483,11 @@ impl FeatureSource for SqlServerSource {
         &self.info
     }
 
+    /// A `geography` column's polygons lie on the left of their rings, SQL Server's left-hand rule.
+    fn polygon_on_left(&self) -> bool {
+        self.geography
+    }
+
     fn numbers_rows(&self) -> bool {
         self.projection.numbered
     }

@@ -31,6 +31,7 @@ pub mod network;
 pub mod neural;
 mod parallel;
 mod parameters;
+mod pole_loops;
 pub mod rasterops;
 mod repair;
 pub mod selection;
@@ -880,7 +881,10 @@ pub fn run(id: &str, inputs: &dyn Inputs, params: &Value) -> Result<ToolResult, 
     // A bug in a tool must not take the app down.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         in_plane(inputs, || {
+            // The latitudes checked as they were read, before a loop is read as its area.
             validate_pole_inputs(spec, inputs, &p)?;
+            let read = LoopsRead::of(spec, inputs, &p)?;
+            let inputs: &dyn Inputs = &read;
             let result = match source_of(spec) {
                 Some((_, runner)) => runner(spec, inputs, &p),
                 None => (spec.run)(inputs, &p),
@@ -930,6 +934,151 @@ fn with_pole_loop_notes(result: Result<ToolResult, String>, spec: &ToolSpec, inp
     }
 }
 
+/// A tool's inputs with the polygons that loop around a pole read as the areas they enclose
+/// ([`pole_loops`], #1354), for the tools that read areas in the analysis plane
+/// ([`READ_AREAS_IN_THE_PLANE`]): each layer the tool names that has such a polygon is given as a
+/// copy that shares its rows but for those polygons ([`pole_loops::read_layer`]), and a layer read
+/// a piece at a time has each piece read so. Everything else is the inputs' own: every method of
+/// [`Inputs`] is passed on here, so one added to it must be too.
+struct LoopsRead<'a> {
+    inner: &'a dyn Inputs,
+    /// Whether the tool reads areas in the analysis plane, so its loops are read.
+    active: bool,
+    /// The layers read anew, by the name the tool gave, in ASCII lowercase, as layer names are
+    /// matched.
+    read: Vec<(String, Dataset)>,
+    /// The rings around a pole left in the pieces of each layer read a piece at a time, and their
+    /// features ([`Inputs::pieces_pole_loops`]): those with no side to read. By layer name, in
+    /// ASCII lowercase.
+    pieced_loops: std::cell::RefCell<Vec<(String, (usize, usize))>>,
+}
+
+impl<'a> LoopsRead<'a> {
+    /// The inputs of `spec`'s run with `p`: as they are for a tool that doesn't read areas in the
+    /// analysis plane, or in a run in a projected system's own plane, which has no pole.
+    fn of(spec: &ToolSpec, inner: &'a dyn Inputs, p: &Value) -> Result<Self, String> {
+        let mut read: Vec<(String, Dataset)> = Vec::new();
+        let active = READ_AREAS_IN_THE_PLANE.contains(&spec.id) && convert::plane() == convert::Plane::Analysis;
+        if active {
+            let names = spec
+                .params
+                .iter()
+                .filter(|param| matches!(param.kind, ParamKind::Layer | ParamKind::PolygonLayer | ParamKind::VectorLayer))
+                .filter_map(|param| p.get(param.name).and_then(Value::as_str));
+            for name in names {
+                let key = name.to_ascii_lowercase();
+                if read.iter().any(|(k, _)| *k == key) {
+                    continue;
+                }
+                if let Some(ds) = inner.dataset(name)
+                    && ds.geometry_type == rustgis_data::GeometryType::Polygon
+                    && let Some(copy) = pole_loops::read_layer(ds)?
+                {
+                    read.push((key, copy));
+                }
+            }
+        }
+        Ok(LoopsRead { inner, active, read, pieced_loops: std::cell::RefCell::new(Vec::new()) })
+    }
+}
+
+impl Inputs for LoopsRead<'_> {
+    fn dataset(&self, layer: &str) -> Option<&Dataset> {
+        let key = layer.to_ascii_lowercase();
+        match self.read.iter().find(|(k, _)| *k == key) {
+            Some((_, ds)) => Some(ds),
+            None => self.inner.dataset(layer),
+        }
+    }
+    fn work_crs(&self) -> rustgis_data::raster::Crs {
+        self.inner.work_crs()
+    }
+    fn project_crs(&self) -> Option<rustgis_data::raster::Crs> {
+        self.inner.project_crs()
+    }
+    fn table(&self, id: u32) -> Option<&Dataset> {
+        self.inner.table(id)
+    }
+    fn table_selection(&self, id: u32) -> &[usize] {
+        self.inner.table_selection(id)
+    }
+    fn selection(&self, layer: &str) -> &[usize] {
+        self.inner.selection(layer)
+    }
+    fn query_rows(&self, layer: &str) -> &[usize] {
+        self.inner.query_rows(layer)
+    }
+    fn pieces(&self, layer: &str, visit: &mut dyn FnMut(&Dataset) -> Result<(), String>) -> Option<Result<(), String>> {
+        // A tool whose loops aren't read: the pieces as they are.
+        if !self.active {
+            return self.inner.pieces(layer, visit);
+        }
+        let (mut rings, mut features) = (0, 0);
+        let done = self.inner.pieces(layer, &mut |piece| {
+            let read = if piece.geometry_type == rustgis_data::GeometryType::Polygon { pole_loops::read_layer(piece)? } else { None };
+            let piece = read.as_ref().unwrap_or(piece);
+            let (r, f) = rustgis_data::pole_loop_count((0..piece.features.len()).filter_map(|i| piece.features.geometry(i)));
+            (rings, features) = (rings + r, features + f);
+            visit(piece)
+        });
+        if done.is_some() {
+            let key = layer.to_ascii_lowercase();
+            let mut counts = self.pieced_loops.borrow_mut();
+            counts.retain(|(k, _)| *k != key);
+            counts.push((key, (rings, features)));
+        }
+        done
+    }
+    fn pieces_pole_loops(&self, layer: &str) -> Option<(usize, usize)> {
+        // What the pieces this read left around a pole; the inputs' own count, of the pieces as
+        // they were, where none were read here.
+        let key = layer.to_ascii_lowercase();
+        let read = self.pieced_loops.borrow().iter().find(|(k, _)| *k == key).map(|(_, counts)| *counts);
+        self.inner.pieces_pole_loops(layer).map(|own| read.unwrap_or(own))
+    }
+    fn raster(&self, layer: &str) -> Option<RasterInput<'_>> {
+        self.inner.raster(layer)
+    }
+    fn is_raster(&self, layer: &str) -> bool {
+        self.inner.is_raster(layer)
+    }
+    fn own_dataset(&self, layer: &str) -> Option<Result<&Dataset, String>> {
+        self.inner.own_dataset(layer)
+    }
+    fn map_crs(&self) -> Result<rustgis_data::raster::Crs, String> {
+        self.inner.map_crs()
+    }
+    fn projection_name(&self) -> Option<String> {
+        self.inner.projection_name()
+    }
+    fn project(&self, c: rustgis_geom::Coord) -> Option<rustgis_geom::Coord> {
+        self.inner.project(c)
+    }
+    fn unproject(&self, m: rustgis_geom::Coord) -> Option<rustgis_geom::Coord> {
+        self.inner.unproject(m)
+    }
+    fn map_edge(&self) -> Option<f64> {
+        self.inner.map_edge()
+    }
+    fn view_extent(&self) -> Option<rustgis_geom::Extent> {
+        self.inner.view_extent()
+    }
+    fn vector_to_pmtiles(
+        &self,
+        dataset: &Dataset,
+        rows: &[usize],
+        min_zoom: u8,
+        max_zoom: u8,
+        source_layer: &str,
+        file_name: &str,
+    ) -> Result<(Vec<u8>, Vec<String>), String> {
+        self.inner.vector_to_pmtiles(dataset, rows, min_zoom, max_zoom, source_layer, file_name)
+    }
+    fn raster_to_pmtiles(&self, layer: &str, min_zoom: u8, max_zoom: u8, file_name: &str) -> Result<Vec<u8>, String> {
+        self.inner.raster_to_pmtiles(layer, min_zoom, max_zoom, file_name)
+    }
+}
+
 /// Tools that read polygons as areas in the analysis plane, where longitude and latitude are x
 /// and y: overlays, joins, containment, zones, buffers and distances from inside. Others copy a
 /// geometry, read only its attributes, or measure it on the ground (Calculate Geometry), so a loop
@@ -961,9 +1110,11 @@ fn reads_all_rows(tool: &str, param: &str) -> bool {
 }
 
 /// What a tool's vector inputs hold that it can't read as areas: rings that loop around a pole
-/// without being cut at ±180° (#1354), in one notice with a count naming each layer that has
-/// them, for the tools that read areas in the analysis plane ([`READ_AREAS_IN_THE_PLANE`]), which
-/// takes longitude and latitude as x and y and so doesn't see the area such a ring goes around.
+/// without being cut at ±180° (#1354) and that [`LoopsRead`] left as they were, having no side to
+/// read ([`rustgis_geom::PoleLoop::Refused`]), in one notice with a count naming each layer that
+/// has them, for the tools that read areas in the analysis plane ([`READ_AREAS_IN_THE_PLANE`]),
+/// which takes longitude and latitude as x and y and so doesn't see the area such a ring goes
+/// around. The rings read as areas are no loops in the inputs the tool was given.
 /// Only the layers whose stored name `read` accepts are read. The rows counted are those the tool
 /// reads, each once: the layer's selection, or every row without one or where the tool reads them
 /// all ([`reads_all_rows`]). The walk over their vertices looks at Cancel between features, and
@@ -1109,6 +1260,8 @@ pub fn run_resolved(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             in_plane(inputs, || {
                 validate_pole_inputs(tool.spec, inputs, &params)?;
+                let read = LoopsRead::of(tool.spec, inputs, &params)?;
+                let inputs: &dyn Inputs = &read;
                 let result = match tool.runner {
                     Some(runner) => runner(tool.spec, inputs, &params),
                     None => (tool.spec.run)(inputs, &params),

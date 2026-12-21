@@ -168,6 +168,9 @@ pub struct ParquetSource {
     declared_notes: usize,
     /// Every row group meeting a read's extent is read (a catalog's index), never a sample of them.
     exact: bool,
+    /// The `geo` metadata says the rings wind counterclockwise (`orientation`), each polygon on
+    /// their left ([`FeatureSource::polygon_on_left`]).
+    polygon_on_left: bool,
     /// The most rows read from one row group: `MAX_GROUP_ROWS`, lowered by tests.
     group_rows: usize,
     /// Decoded-column budget for an unbounded spatial scan; lowered by tests.
@@ -580,6 +583,10 @@ impl ParquetSource {
             reproject,
             remote,
             declared_notes: column.notes.iter().count(),
+            polygon_on_left: col_meta
+                .and_then(|c| c.get("orientation"))
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|o| o.eq_ignore_ascii_case("counterclockwise")),
             exact: false,
             group_rows: MAX_GROUP_ROWS,
             scan_bytes: MAX_SCAN_BYTES,
@@ -792,6 +799,10 @@ impl ParquetSource {
 impl FeatureSource for ParquetSource {
     fn info(&self) -> &SourceInfo {
         &self.info
+    }
+
+    fn polygon_on_left(&self) -> bool {
+        self.polygon_on_left
     }
 
     fn read_columns(&mut self, paths: &[String]) -> bool {

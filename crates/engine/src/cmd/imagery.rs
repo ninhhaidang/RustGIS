@@ -3848,6 +3848,9 @@ fn measure(s: &mut Session, p: &Value) -> CmdResult {
             if rustgis_geom::ring_area_is_ambiguous(&ring) {
                 return Err("the area is ambiguous: 1 ring winds beyond one whole surface".into());
             }
+            if earth && rustgis_geom::ring_loop_is_refused(&ring) {
+                return Err("the area is ambiguous: 1 ring goes around a pole with two sides each within 1% of half the Earth, or winds around it more than 16 times".into());
+            }
             #[expect(clippy::disallowed_methods, reason = "another body measures on its sphere, scaled by `Body`")]
             let (perimeter, area) = if earth {
                 rustgis_geom::wgs84_ring_perimeter_area_m2(&ring)
