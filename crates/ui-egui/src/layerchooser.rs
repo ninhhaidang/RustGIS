@@ -21,6 +21,9 @@ pub struct Chooser {
     pick: bool,
     /// Copy into the project or link to the file, for a file Add Data can link (`"link"`).
     link: Option<Link>,
+    /// A GeoParquet's nested columns, read as fields only when ticked (`"columns"`, #3889): each
+    /// path with its kind, none ticked at first, as reading them takes memory for every row.
+    columns: Vec<(String, String, bool)>,
     /// The project it was opened for (`Session::opened`): another project opened since drops it,
     /// so its layers never go to the wrong project.
     opened: u64,
@@ -37,6 +40,30 @@ impl Chooser {
     /// The file it asks about.
     pub(crate) fn path(&self) -> &str {
         &self.path
+    }
+}
+
+#[cfg(test)]
+impl Chooser {
+    /// A chooser whose listing (`listing`) has landed, for the project `opened`, as the layout
+    /// test shows it.
+    pub(crate) fn landed(opened: u64, path: &str, listing: Value) -> Self {
+        let slot: crate::Slot<Result<Value, String>> = crate::Slot::default();
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(listing));
+        Chooser {
+            path: path.to_string(),
+            listing: Some(slot),
+            layers: Vec::new(),
+            filter: String::new(),
+            encoding: String::new(),
+            pick: false,
+            link: None,
+            columns: Vec::new(),
+            opened,
+            #[cfg(not(target_arch = "wasm32"))]
+            follows_open: false,
+            stop: Default::default(),
+        }
     }
 }
 
@@ -159,6 +186,7 @@ pub fn add_file(app: &mut RustGisApp, path: &str) -> Result<Value, String> {
         encoding: String::new(),
         pick,
         link: None,
+        columns: Vec::new(),
         opened,
         #[cfg(not(target_arch = "wasm32"))]
         follows_open,
@@ -229,13 +257,16 @@ pub(crate) fn add(app: &mut RustGisApp, p: Value) -> Result<Value, String> {
 /// user answered (#2350). Each is by name (a failure is told, by the command, and the rest still
 /// added), but for the datasets of a package, two or more of them in one request: its Undo step,
 /// its look through the package and its memory check are one for the selection (#4652).
-fn requests(path: &str, layers: &[String], linked: Option<bool>, encoding: &str) -> Vec<Value> {
+fn requests(path: &str, layers: &[String], linked: Option<bool>, encoding: &str, columns: &[String]) -> Vec<Value> {
     let with = |mut p: Value| {
         if let Some(linked) = linked {
             p["stream"] = json!(linked);
         }
         if !encoding.is_empty() {
             p["encoding"] = json!(encoding);
+        }
+        if !columns.is_empty() {
+            p["columns"] = json!(columns);
         }
         p
     };
@@ -250,8 +281,8 @@ fn requests(path: &str, layers: &[String], linked: Option<bool>, encoding: &str)
 }
 
 /// Adds the layers ticked ([`requests`]), after any file read before them, in turn.
-fn add_chosen(app: &mut RustGisApp, path: &str, layers: &[String], linked: Option<bool>, encoding: &str) {
-    for p in requests(path, layers, linked, encoding) {
+fn add_chosen(app: &mut RustGisApp, path: &str, layers: &[String], linked: Option<bool>, encoding: &str, columns: &[String]) {
+    for p in requests(path, layers, linked, encoding, columns) {
         let _ = add(app, p);
     }
     app.map.invalidate();
@@ -353,6 +384,12 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                     let rule = v["link"]["linked"] == true;
                     Link { linked: !copy || rule, copy, rule, tables: several(&v), answered: false }
                 });
+                c.columns = v["columns"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| Some((c["path"].as_str()?.to_string(), c["kind"].as_str().unwrap_or_default().to_string(), false)))
+                    .collect();
                 c.listing = None;
             }
             // One layer, or a listing error: layer.addData adds it, or says what is wrong.
@@ -402,6 +439,9 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 && c.layers.is_empty()
             {
                 link_choice(ui, link, &t);
+                if !c.columns.is_empty() {
+                    column_choice(ui, &mut c.columns, &t);
+                }
                 if c.path.to_ascii_lowercase().ends_with(".shp") {
                     ui.horizontal_wrapped(|ui| {
                         let label = ui.label(tl!("dBASE encoding"));
@@ -471,6 +511,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
         let geojson = path.trim().to_ascii_lowercase().ends_with(".geojson");
         let linked = c.link.as_ref().filter(|l| geojson || l.answered || l.linked != l.rule).map(|l| l.linked);
         let encoding = c.encoding.trim().to_owned();
+        let columns: Vec<String> = c.columns.iter().filter(|(_, _, on)| *on).map(|(p, _, _)| p.clone()).collect();
         // Asked for the project open before another started opening: not added to that one. It
         // stays, to answer once the open ends.
         #[cfg(not(target_arch = "wasm32"))]
@@ -482,7 +523,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
             return;
         }
         app.ui.choosing.remove(0);
-        add_chosen(app, &path, &layers, linked, &encoding);
+        add_chosen(app, &path, &layers, linked, &encoding, &columns);
     } else if cancel || !open {
         app.ui.choosing.remove(0);
     }
@@ -514,6 +555,38 @@ fn link_choice(ui: &mut egui::Ui, link: &mut Link, t: &Tokens) {
                 .wrap(),
         );
     }
+}
+
+/// A GeoParquet's nested columns (#3889), each a checkbox, none ticked at first: one ticked is
+/// read as a field too, a list, map or struct as its JSON text. At most as many as
+/// `layer.addData` reads can be ticked; past that the others are greyed out.
+fn column_choice(ui: &mut egui::Ui, columns: &mut [(String, String, bool)], t: &Tokens) {
+    ui.label(egui::RichText::new(tl!("Nested columns")).strong());
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(crate::i18n::fmt(
+                "Read the ones ticked as fields too: a list, map or struct as its JSON text. Each takes memory for every row. At most {n} at once.",
+                &[("n", &rustgis_engine::data::source::parquet::MAX_COLUMNS.to_string())],
+            ))
+            .color(t.text_dim),
+        )
+        .wrap(),
+    );
+    egui::Frame::NONE.stroke(egui::Stroke::new(1.0, t.border)).corner_radius(6).inner_margin(6).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("nested_columns").max_height(132.0).auto_shrink([false, true]).show(ui, |ui| {
+            let full = columns.iter().filter(|(_, _, on)| *on).count() >= rustgis_engine::data::source::parquet::MAX_COLUMNS;
+            for (path, kind, on) in columns.iter_mut() {
+                let kind = match kind.as_str() {
+                    "list" => tl!("list"),
+                    "map" => tl!("map"),
+                    "struct" => tl!("struct"),
+                    _ => tl!("value"),
+                };
+                let label = crate::i18n::fmt("{path} ({kind})", &[("path", path.as_str()), ("kind", kind)]);
+                ui.add_enabled(*on || !full, egui::Checkbox::new(on, label));
+            }
+        });
+    });
 }
 
 #[cfg(test)]
@@ -586,6 +659,7 @@ mod tests {
             encoding: String::new(),
             pick: true,
             link: None,
+            columns: Vec::new(),
             opened,
             #[cfg(not(target_arch = "wasm32"))]
             follows_open: false,
@@ -855,6 +929,38 @@ mod tests {
         assert!(layers[..2].iter().all(|l| !l.is_streamed()));
     }
 
+    /// A GeoParquet's nested columns are offered unticked (#3889): added untouched, none is asked
+    /// for; one ticked goes in `"columns"` (here a path the file hasn't, which the add then says).
+    #[test]
+    fn a_geoparquets_nested_columns_are_read_only_when_ticked() {
+        use egui_kittest::kittest::Queryable;
+        let path = format!("{}/../engine/testdata/reading-losses/xy.parquet", env!("CARGO_MANIFEST_DIR"));
+        let mut h = harness(RustGisApp::new(Session::new(Project::default())));
+        let asked = |h: &mut egui_kittest::Harness<'static, RustGisApp>, tick: bool| {
+            let opened = h.state().session.opened;
+            let listing = json!({"count": 1, "layers": ["xy"], "link": {"linked": false, "copy": true},
+                "columns": [{"path": "names", "kind": "struct"}, {"path": "names.primary", "kind": "value"}]});
+            h.state_mut().ui.choosing.push(listed(opened, &path, Ok(listing)));
+            h.run_steps(2);
+            h.get_by_label("Nested columns");
+            let name = h.get_by_label("names.primary (value)");
+            use egui_kittest::kittest::NodeT;
+            assert_eq!(name.accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
+            if tick {
+                name.click();
+                h.run_steps(2);
+            }
+            let mark = h.state().session.notice_mark();
+            h.get_by_label("Add").click();
+            h.run_steps(4);
+            assert!(h.state().ui.choosing.is_empty());
+            h.state().session.notices_since(mark).iter().any(|n| n.text.contains("1 column asked for isn't in the file: names.primary"))
+        };
+        assert!(!asked(&mut h, false), "nothing ticked: no column asked for");
+        assert!(asked(&mut h, true), "the one ticked is asked for");
+        assert_eq!(h.state().session.map().layers.len(), 2);
+    }
+
     /// A GeoPackage whose question starts at "Link to the file" for a rule that links some table
     /// says, until the user answers, that each table follows its own size (#2977), with the list of
     /// tables or without it (Ask Which Layers to Add off); a file answered, one that copies all,
@@ -1039,22 +1145,22 @@ mod tests {
     fn a_package_s_ticked_datasets_are_one_request() {
         let ticked = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
         let two = ticked(&["p30/a.geojson", "p30/b.geojson"]);
-        assert_eq!(requests("C:/data/Chile.ppkx", &two, None, ""), [json!({"path": "C:/data/Chile.ppkx", "layers": two})]);
+        assert_eq!(requests("C:/data/Chile.ppkx", &two, None, "", &[]), [json!({"path": "C:/data/Chile.ppkx", "layers": two})]);
         // The answers go with it.
         assert_eq!(
-            requests("Chile.mpkx", &two, Some(true), "cp1252"),
+            requests("Chile.mpkx", &two, Some(true), "cp1252", &[]),
             [json!({"path": "Chile.mpkx", "layers": two, "stream": true, "encoding": "cp1252"})]
         );
         // One ticked is added by its name, as a layer of a package is exempt from the sizing of all of it.
         let one = ticked(&["p30/a.geojson"]);
-        assert_eq!(requests("Chile.ppkx", &one, None, ""), [json!({"path": "Chile.ppkx", "layer": "p30/a.geojson"})]);
-        assert_eq!(requests("Chile.ppkx", &[], None, ""), [json!({"path": "Chile.ppkx"})]);
+        assert_eq!(requests("Chile.ppkx", &one, None, "", &[]), [json!({"path": "Chile.ppkx", "layer": "p30/a.geojson"})]);
+        assert_eq!(requests("Chile.ppkx", &[], None, "", &[]), [json!({"path": "Chile.ppkx"})]);
         // A GeoPackage's tables, and what isn't a package, one request each.
         let tables = ticked(&["roads", "rivers"]);
         assert_eq!(
-            requests("two.gpkg", &tables, None, ""),
+            requests("two.gpkg", &tables, None, "", &[]),
             [json!({"path": "two.gpkg", "layer": "roads"}), json!({"path": "two.gpkg", "layer": "rivers"})]
         );
-        assert_eq!(requests("Chile.ppkx.zip", &two, None, "").len(), 2);
+        assert_eq!(requests("Chile.ppkx.zip", &two, None, "", &[]).len(), 2);
     }
 }

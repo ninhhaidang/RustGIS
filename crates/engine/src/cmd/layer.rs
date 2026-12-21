@@ -37,7 +37,7 @@ pub fn commands() -> Vec<C> {
         C::new("info.fileLayers", "List Layers in File", "Home › Add › Add Data", file_layers).inputs(file_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .read_ahead("List Layers in File", true, file_layers_prepare)
             .view()
-            .params(r#"{"path": "string; an ArcGIS package is unpacked (as layer.addData) and its datasets listed by their paths inside it, a file holding several layers by each of them (p30/chile.gdb/roads), with the folder it was unpacked to", "crs"?: "EPSG:… (or ENGINEERING for a model in local metres) for a CityJSON model (.city.json, a .json, or in a zip) or a CityGML model (.gml, .xml, or in a zip): it replaces the system a model file names; in a zip, it is used for a model naming none RustGIS knows (as layer.addData)", "link"?: "bool: for a file Add Data can link instead of copying (GeoPackage, GeoParquet, FlatGeobuf, Shapefile, .geojson; desktop), also say how it would take it, as link: linked (what it does without stream; for a .geojson, by its size alone, so Add Data sends the answer, as layer.addData unasked also looks at its count) and copy (whether it can be read whole); it opens the tables, up to the first read in place, so only when asked"}"#),
+            .params(r#"{"path": "string; an ArcGIS package is unpacked (as layer.addData) and its datasets listed by their paths inside it, a file holding several layers by each of them (p30/chile.gdb/roads), with the folder it was unpacked to; for a GeoParquet (not in the browser), the answer's columns lists the nested columns it doesn't read unless asked, each {path, kind}: lists, maps and structs, and a struct's own columns (kind list, map, struct or value), which layer.addData's columns takes", "crs"?: "EPSG:… (or ENGINEERING for a model in local metres) for a CityJSON model (.city.json, a .json, or in a zip) or a CityGML model (.gml, .xml, or in a zip): it replaces the system a model file names; in a zip, it is used for a model naming none RustGIS knows (as layer.addData)", "link"?: "bool: for a file Add Data can link instead of copying (GeoPackage, GeoParquet, FlatGeobuf, Shapefile, .geojson; desktop), also say how it would take it, as link: linked (what it does without stream; for a .geojson, by its size alone, so Add Data sends the answer, as layer.addData unasked also looks at its count) and copy (whether it can be read whole); it opens the tables, up to the first read in place, so only when asked"}"#),
         C::new("info.fileColumns", "List Columns in File", "Home › Add › Add Data › Delimited Text", file_columns).inputs(file_columns_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).view().params(
             r#"{"path": "a delimited text file (CSV, TSV, TXT, DAT, or gzip-compressed text) or a spreadsheet", "delimiter"?: ","|";"|"\\t"|"|", "layer"?: "a spreadsheet's sheet (the first by default)", "crs"?: "EPSG:… (or WKT), as layer.addData: a projected system keeps the columns found by name"}"#,
         ),
@@ -5254,7 +5254,27 @@ fn file_layers(s: &mut Session, p: &Value) -> CmdResult {
             v["link"] = link;
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = ps(p, "path") {
+        let columns = nested_columns(path);
+        if !columns.is_empty() {
+            v["columns"] = json!(columns);
+        }
+    }
     Ok(v)
+}
+
+/// A GeoParquet's nested columns that `layer.addData`'s `"columns"` reads, each `{"path", "kind"}`
+/// ([`rustgis_data::source::FeatureSource::nested_columns`]): none for another file, or one that
+/// doesn't open (adding it says why). The file is opened, not read.
+#[cfg(not(target_arch = "wasm32"))]
+fn nested_columns(path: &str) -> Vec<Value> {
+    let lower = path.trim().to_ascii_lowercase();
+    if !(lower.ends_with(".parquet") || lower.ends_with(".geoparquet")) || rustgis_data::progress::check().is_err() {
+        return Vec::new();
+    }
+    let Ok(src) = rustgis_data::source::open_path(Path::new(path.trim()), None) else { return Vec::new() };
+    src.nested_columns().into_iter().map(|(path, kind)| json!({"path": path, "kind": kind})).collect()
 }
 
 /// Whether `info.fileLayers` with `p` is read ahead ([`file_layers_prepare`]): an ArcGIS package.

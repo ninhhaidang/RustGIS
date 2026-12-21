@@ -742,10 +742,24 @@ mod tests {
         assert_eq!(names, ["id"]);
         let left = "7 columns of types RustGIS has no field for were left out: names (struct), levels (list), tags (list), nums (list), vals (list), counts (list), blob (list)";
         assert_eq!(src.info().notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), [left]);
-        // A column read whole leaves the notice; a struct's field alone doesn't.
+        // Those it can read are offered, a struct's own columns after it; a list of binary values isn't.
+        let offered = |src: &ParquetSource| src.nested_columns().into_iter().map(|(p, k)| format!("{p} {k}")).collect::<Vec<_>>();
+        let all = [
+            "names struct",
+            "names.primary value",
+            "names.common map",
+            "levels list",
+            "tags list",
+            "nums list",
+            "vals list",
+            "counts list",
+        ];
+        assert_eq!(offered(&src), all);
+        // A column read whole leaves the notice; a struct's field alone doesn't. Neither is offered again.
         let src = src.with_columns(&["levels", "names.primary"]);
         let left = "6 columns of types RustGIS has no field for were left out: names (struct), tags (list), nums (list), vals (list), counts (list), blob (list)";
         assert_eq!(src.info().notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), [left]);
+        assert_eq!(offered(&src), ["names struct", "names.common map", "tags list", "nums list", "vals list", "counts list"]);
     }
 
     #[test]

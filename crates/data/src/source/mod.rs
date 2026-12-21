@@ -1009,6 +1009,12 @@ pub trait FeatureSource: Send + Sync {
     fn read_columns(&mut self, _paths: &[String]) -> bool {
         false
     }
+    /// The nested columns [`FeatureSource::read_columns`] can read that aren't read yet, each by
+    /// its path with its kind (a GeoParquet's, [`parquet::ParquetSource::nested_columns`]): none
+    /// for a source that has none.
+    fn nested_columns(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 /// Opens a file through its provider. `layer` names a table in a GeoPackage (default: the first).

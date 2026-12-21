@@ -283,6 +283,22 @@ fn surfaces() -> Vec<Surface> {
             }
         }),
     );
+    // Add Data's question for a GeoParquet with nested columns (#3889): copy or link, and the columns to read.
+    let parquet = "places.parquet";
+    all.push(
+        Surface::new("add data, GeoParquet with nested columns", vec![], move |_, ctx| {
+            ctx.memory(|m| m.area_rect(Id::unique(("choose_layers", parquet))).is_some())
+        })
+        .then(move |app, _| {
+            let columns: Vec<Value> =
+                ["names", "names.primary", "names.common", "categories", "brand", "sources", "addresses", "socials", "websites"]
+                    .iter()
+                    .map(|p| json!({"path": p, "kind": if p.contains('.') { "value" } else { "list" }}))
+                    .collect();
+            let listing = json!({"count": 1, "layers": ["places"], "link": {"linked": true, "copy": true}, "columns": columns});
+            app.ui.choosing.push(crate::layerchooser::Chooser::landed(app.session.opened, parquet, listing));
+        }),
+    );
     let table = ("table.open", json!({"layer": "Cities"}));
     let layout = ("layout.new", json!({"page": "a4", "template": "map"}));
     let designer = ("ui.modelDesigner", Value::Null);
