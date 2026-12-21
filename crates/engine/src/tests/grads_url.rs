@@ -572,7 +572,7 @@ fn the_apps_download_of_a_grads_data_file_is_read_with_the_descriptor_given() {
     assert!(crate::cmd::raster::download_page(&url, &json!({}), &bytes).is_none());
 }
 
-/// `"ctl"` other than a descriptor's text, or given where it doesn't apply, is refused before
+/// `"ctl"` other than a descriptor's text (`null` is left out), or given where it doesn't apply, is refused before
 /// anything is fetched.
 #[test]
 fn a_bad_ctl_is_refused_before_anything_is_fetched() {
@@ -581,7 +581,6 @@ fn a_bad_ctl_is_refused_before_anything_is_fetched() {
     let reads = "\"ctl\" reads a GrADS data file (.bin, .dat, .grd…) whole with the descriptor given";
     let long = format!("{RAIN}{}", "*".repeat(1 << 20));
     let cases = [
-        (json!({"url": bin, "ctl": null}), crate::cmd::raster::GRADS_CTL_TAKES.to_string()),
         (json!({"url": bin, "ctl": false}), crate::cmd::raster::GRADS_CTL_TAKES.to_string()),
         (json!({"url": bin, "ctl": 5}), crate::cmd::raster::GRADS_CTL_TAKES.to_string()),
         (json!({"url": bin, "ctl": ""}), crate::cmd::raster::GRADS_CTL_EMPTY.to_string()),

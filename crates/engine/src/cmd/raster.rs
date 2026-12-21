@@ -1607,17 +1607,44 @@ pub(crate) const GRADS_CTL_EMPTY: &str = "\"ctl\" is empty: give the text of a G
 /// What every refusal of `"ctl"` for the file or address it is given with starts with.
 const GRADS_CTL_READS: &str = "\"ctl\" reads a GrADS data file (.bin, .dat, .grd…) whole with the descriptor given";
 
+/// The read options `"ctl"` leaves unread: a GrADS data file has no columns, layers, pages, box or
+/// dates to choose, so any given is said ignored ([`grads_given_ignored`]).
+const GRADS_CTL_IGNORES: &[&str] =
+    &["x", "y", "wkt", "delimiter", "where", "cellSize", "paperSpace", "blocks", "pdfLayers", "start", "end", "unit", "interval"];
+
+/// Says, once, the read options given with `"ctl"` for the data file `name` that it doesn't read
+/// ([`GRADS_CTL_IGNORES`]): any but `null`, `false` or blank text.
+fn grads_given_ignored(s: &mut Session, p: &Value, name: &str) {
+    let given: Vec<String> = GRADS_CTL_IGNORES
+        .iter()
+        .filter(|k| {
+            p.get(**k).is_some_and(|v| !v.is_null() && v.as_bool() != Some(false) && v.as_str().is_none_or(|t| !t.trim().is_empty()))
+        })
+        .map(|k| format!("\"{k}\""))
+        .collect();
+    if !given.is_empty() {
+        let isnt = if given.len() == 1 { "isn't" } else { "aren't" };
+        s.notify(
+            format!(
+                "{name}: {} given {isnt} applied: a GrADS data file is read whole with the descriptor given (\"ctl\")",
+                given.join(", ")
+            ),
+            false,
+        );
+    }
+}
+
 /// The parameters that read a file or address another way than whole, which `"ctl"` doesn't take.
 const GRADS_CTL_NOT_WITH: &[&str] = &["as", "bbox", "bytes", "cog", "cube", "dates", "service", "allPages", "coverage", "stream", "layers"];
 
 /// A GrADS descriptor given as text (`"ctl"`, #3888) for the data file named `name`, published
-/// without its `.ctl`: `None` when left out. Anything but text, empty text or text longer than a
+/// without its `.ctl`: `None` when left out or `null`. Anything but text, empty text or text longer than a
 /// descriptor is read to is refused, and so is `"ctl"` for a `.ctl` (which names its own data file),
-/// for a file whose name says another format RustGIS reads, GDAL's rasters included on all targets
-/// (`.dat` and `.grd` stay GrADS's), and with a
+/// for a file whose name says another format RustGIS reads, GDAL's rasters and an Arc/Info grid's
+/// `.adf` files included on all targets (`.dat` and `.grd` stay GrADS's), and with a
 /// parameter that reads the file another way than whole ([`GRADS_CTL_NOT_WITH`]).
 pub(crate) fn grads_ctl<'a>(p: &'a Value, name: &str) -> Result<Option<&'a str>, String> {
-    let Some(v) = p.get("ctl") else { return Ok(None) };
+    let Some(v) = p.get("ctl").filter(|v| !v.is_null()) else { return Ok(None) };
     let text = v.as_str().ok_or(GRADS_CTL_TAKES)?;
     if text.trim().is_empty() {
         return Err(GRADS_CTL_EMPTY.into());
@@ -1632,7 +1659,9 @@ pub(crate) fn grads_ctl<'a>(p: &'a Value, name: &str) -> Result<Option<&'a str>,
     }
     // A raster GDAL reads is another format too on both desktop and browser, but a `.grd` is GrADS's as often.
     let gdal = ext != "grd" && raster::is_gdal_raster_name(name);
+    // An Arc/Info grid's files (`hdr.adf`, `w001001.adf`) are another format too, though in no format list.
     if gdal
+        || ext == "adf"
         || rustgis_data::formats::esri_package(&ext).is_some()
         || (ext != "dat" && (super::layer::url_names_format(name, &ext) || rustgis_data::formats::by_extension(&ext).is_some()))
     {
@@ -1682,6 +1711,7 @@ pub(crate) fn add_grads_given_path(s: &mut Session, p: &Value, path: &str, ctl: 
     let read =
         super::reads::take::<GradsGiven>(s, &grads_given_key(path, ctl, undef)).unwrap_or_else(|| read_grads_given_path(path, ctl, undef));
     let (r, tiff) = read?;
+    grads_given_ignored(s, p, path);
     add_grads_written(s, p, r, tiff, None, GRADS_GIVEN_KEPT)
 }
 
@@ -1714,6 +1744,7 @@ fn add_grads_given(
             grads_given_written(name, read, grads_undef(p)?)?
         }
     };
+    grads_given_ignored(s, p, name);
     add_grads_written(s, p, r, tiff, zoom, GRADS_GIVEN_KEPT)
 }
 
@@ -1782,7 +1813,7 @@ fn add_grads_pack(
 /// Adds a GrADS grid `r` with the GeoTIFF the project keeps of it (`tiff`), saying `kept` of it.
 fn add_grads_written(s: &mut Session, p: &Value, mut r: Raster, tiff: Vec<u8>, zoom: Option<bool>, kept: &str) -> CmdResult {
     // What a "layer" or "crs" given means for it, said as it is for the descriptor by path.
-    r.lost.extend(raster::elevation_ignores("given.ctl", ps(p, "layer"), ps(p, "crs")));
+    r.lost.extend(raster::grads_ignores(ps(p, "layer"), ps(p, "crs")));
     r.lost.push(kept.to_string());
     let title = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| r.name.clone());
     let stem = r.name.clone();
@@ -5748,12 +5779,24 @@ mod tests {
         );
     }
 
-    /// `"ctl"` refuses GDAL raster extensions such as `.nc` and `.hdf` on every target (desktop
-    /// and wasm alike), while still accepting `.bin`, `.dat` and `.grd`.
+    /// `"ctl"` refuses GDAL raster extensions such as `.nc` and `.hdf`, and an Arc/Info grid's
+    /// `.adf` files, on every target (desktop and wasm alike), while still accepting `.bin`, `.dat`
+    /// and `.grd`.
     #[test]
     fn grads_ctl_refuses_gdal_raster_names_on_all_targets() {
         let p = json!({"ctl": "XDEF 1 LINEAR 0 1\n"});
-        for name in ["rain.nc", "rain.nc4", "rain.hdf", "rain.h5", "scene.img", "tile.jp2", "rain.json", "model.city.json"] {
+        for name in [
+            "rain.nc",
+            "rain.nc4",
+            "rain.hdf",
+            "rain.h5",
+            "scene.img",
+            "tile.jp2",
+            "rain.json",
+            "model.city.json",
+            "rain/hdr.adf",
+            "rain/w001001.adf",
+        ] {
             let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap();
             assert_eq!(grads_ctl(&p, name).unwrap_err(), format!("{GRADS_CTL_READS}, and this names a .{ext} file: leave out \"ctl\""));
         }

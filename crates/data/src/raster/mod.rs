@@ -2965,14 +2965,7 @@ const MOSAIC_DESKTOP_ONLY: &str = "a raster mosaic names tile files on this comp
 pub fn elevation_ignores(name: &str, subdataset: Option<&str>, crs: Option<&str>) -> Option<String> {
     let given = |v: Option<&str>| v.is_some_and(|v| !v.trim().is_empty());
     if grads::is_descriptor_name(name) {
-        const FIRST: &str = "a GrADS descriptor is read at its first variable, level and time";
-        const PLACE: &str = "a GrADS grid is read as WGS 84 longitude/latitude";
-        return match (given(subdataset), given(crs)) {
-            (true, true) => Some(format!("the \"layer\" and \"crs\" given are ignored: {FIRST}, and {PLACE}")),
-            (true, false) => Some(format!("the \"layer\" given is ignored: {FIRST}")),
-            (false, true) => Some(format!("the \"crs\" given is ignored: {PLACE}")),
-            (false, false) => None,
-        };
+        return grads_ignores(subdataset, crs);
     }
     if !is_elevation_name(name) {
         return None;
@@ -2986,6 +2979,20 @@ pub fn elevation_ignores(name: &str, subdataset: Option<&str>, crs: Option<&str>
         (false, true) => format!("the \"crs\" given is ignored: SRTM and DTED files {PLACE}"),
         (false, false) => return None,
     })
+}
+
+/// What a GrADS grid's read says of a `"layer"` (`subdataset`) or `"crs"` given, which it ignores:
+/// a `.ctl` (by [`elevation_ignores`]) or a data file read with a descriptor given as text alike.
+pub fn grads_ignores(subdataset: Option<&str>, crs: Option<&str>) -> Option<String> {
+    let given = |v: Option<&str>| v.is_some_and(|v| !v.trim().is_empty());
+    const FIRST: &str = "a GrADS descriptor is read at its first variable, level and time";
+    const PLACE: &str = "a GrADS grid is read as WGS 84 longitude/latitude";
+    match (given(subdataset), given(crs)) {
+        (true, true) => Some(format!("the \"layer\" and \"crs\" given are ignored: {FIRST}, and {PLACE}")),
+        (true, false) => Some(format!("the \"layer\" given is ignored: {FIRST}")),
+        (false, true) => Some(format!("the \"crs\" given is ignored: {PLACE}")),
+        (false, false) => None,
+    }
 }
 
 /// [`elevation_ignores`] for a file or folder on this computer (`path`): an Arc/Info grid folder

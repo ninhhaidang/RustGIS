@@ -13276,7 +13276,8 @@ mod record_tests {
         for bad in [
             json!({"url": format!("{}/S1.bin", server.origin), "ctl": ctl, "cube": true, "whole": true}),
             json!({"url": format!("{}/S1.bin", server.origin), "ctl": ctl, "layers": ["a"]}),
-            json!({"url": format!("{}/S1.ctl", server.origin), "ctl": null}),
+            json!({"url": format!("{}/S1.bin", server.origin), "ctl": 5}),
+            json!({"url": format!("{}/S1.ctl", server.origin), "ctl": ctl}),
         ] {
             assert!(app.add_url(&bad, None, None).is_err(), "{bad}");
         }
