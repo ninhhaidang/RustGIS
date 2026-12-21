@@ -9034,16 +9034,21 @@ impl RustGisApp {
             }
             // A byte range of a GRIB file (`"bytes"`), checked as the command checks it: only that
             // range is downloaded (below), never probed, and read as the file.
-            let area = rustgis_engine::cmd::layer::vector_url_extent(p, bound_url).map_err(|e| connectionui::translated(&e))?;
-            let range = rustgis_engine::cmd::layer::byte_range(p, url)?;
-            // "fields" (#3539), checked as the command checks it, so one it would refuse is
-            // refused before anything is probed or fetched.
-            rustgis_engine::cmd::layer::url_fields_heard(p, url)?;
             // A GrADS data file with its descriptor given as text (#3888), checked as the command
             // checks it so invalid or conflicting options are refused before anything is probed or
             // fetched, and an extensionless address isn't probed as a COG.
             let given =
                 rustgis_engine::cmd::layer::grads_given(p, url).map_err(|e| rustgis_engine::sources::message_with_address(url, &e))?;
+            // It has no area (its "bbox" is refused): a "where" given is said ignored when it is read.
+            let area = if given.is_some() {
+                None
+            } else {
+                rustgis_engine::cmd::layer::vector_url_extent(p, bound_url).map_err(|e| connectionui::translated(&e))?
+            };
+            let range = rustgis_engine::cmd::layer::byte_range(p, url)?;
+            // "fields" (#3539), checked as the command checks it, so one it would refuse is
+            // refused before anything is probed or fetched.
+            rustgis_engine::cmd::layer::url_fields_heard(p, url)?;
             // A window of a cloud-optimised GeoTIFF is read off the frame (below), with no
             // probe: it is refused unless it is one. In the browser the command refuses it.
             // With a range, the rows of the box of a GRIB record are read off the frame the same
@@ -9170,6 +9175,15 @@ impl RustGisApp {
             ] {
                 if let Some(v) = p.get(k).filter(|v| !v.is_null()) {
                     q[k] = v.clone();
+                }
+            }
+            // With "ctl", the read options it doesn't read go on as given, for the command adding
+            // the download to say them ignored.
+            if given.is_some() {
+                for k in rustgis_engine::cmd::raster::GRADS_CTL_IGNORES {
+                    if let Some(v) = p.get(*k).filter(|v| !v.is_null()) {
+                        q[*k] = v.clone();
+                    }
                 }
             }
             if claim.is_some() {
@@ -13270,7 +13284,9 @@ mod record_tests {
             ZDEF 1 LEVELS 1\nTDEF 1 LINEAR 00Z01JAN2000 1dy\nVARS 1\nrr 0 -1,40,2,1 rain\nENDVARS\n";
         let mut app = RustGisApp::with_sample();
         let mark = app.session.notice_mark();
-        app.add_url(&json!({"url": format!("{}/S1.bin", server.origin), "ctl": ctl, "name": "given"}), None, None).unwrap();
+        // Read options it doesn't read reach the command, which says them ignored once.
+        let p = json!({"url": format!("{}/S1.bin", server.origin), "ctl": ctl, "name": "given", "where": "rr > 0", "cellSize": 2, "start": "2000-01-01"});
+        app.add_url(&p, None, None).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while app.session.map().layer_by_name("given").is_none() {
             assert!(std::time::Instant::now() < deadline, "the file wasn't added: {:?}", app.session.notices_since(mark));
@@ -13279,6 +13295,10 @@ mod record_tests {
         }
         let grid = app.session.map().layer_by_name("given").and_then(|l| l.raster.as_ref()).and_then(|r| r.data.clone()).unwrap();
         assert_eq!((grid.width, grid.height, grid.value(0, 1, 0)), (4, 3, Some(603.0)));
+        let unread = "S1.bin: \"where\", \"cellSize\", \"start\" given aren't applied: a GrADS data file is read whole with the descriptor given (\"ctl\")";
+        let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert_eq!(said.iter().filter(|t| t.ends_with(unread)).count(), 1, "{said:?}");
+        assert!(!said.iter().any(|t| t.contains("ignores ")), "{said:?}");
 
         // Direct ui.addUrl enforces the engine's ctl refusal rules before probing or downloading.
         for bad in [

@@ -232,7 +232,7 @@ layer.addData path name? layer? layers? pdfLayers? paperSpace? blocks? stream? a
 layer.addDataBytes fileName data zoom? layer? name? x? y? wkt? crs? encoding? delimiter? paperSpace? blocks? stream? as? pdfLayers? fields? columns? qgisStyleText? qgisStyleFile? scaled?
 layer.addDataText fileName text name? x? y? wkt? crs? delimiter? layer? paperSpace? blocks? qgisStyleText? qgisStyleFile?
 layer.addDatabase database password? layer? crs? name? stream?
-layer.addDownload id url name? layer? zoom? x? y? wkt? crs? encoding? delimiter? paperSpace? blocks? stream? as? pdfLayers? fields? columns? service? bounds? coverage? coverageCrs? drawingInfo? geolibreProject? geolibreLayer? geolibreZarr? connection? anonymous? request? bbox? where? window? scaled? undef? ctl?
+layer.addDownload id url name? layer? zoom? x? y? wkt? crs? encoding? delimiter? paperSpace? blocks? stream? as? pdfLayers? fields? columns? service? bounds? coverage? coverageCrs? drawingInfo? geolibreProject? geolibreLayer? geolibreZarr? connection? anonymous? request? bbox? where? window? scaled? undef? ctl? cellSize? start? end? unit? interval? format?
 layer.addEncodedPolyline polyline precision? name?
 layer.addLayerFile path? text? data? group? to?
 layer.addPhotos paths? folder? name?
