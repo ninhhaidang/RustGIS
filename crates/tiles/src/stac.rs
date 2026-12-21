@@ -267,6 +267,9 @@ pub struct Item {
     /// missing, and `datetime` stands in with `start_datetime` (which an API sorting on
     /// `datetime` did not sort by).
     pub own_datetime: bool,
+    /// `properties.end_datetime` when present as non-empty text, kept outside `properties`'s
+    /// display cap so range items (`datetime: null`) do not lose their end date.
+    pub end_datetime: Option<String>,
     /// West, south, east, north.
     pub bbox: Option<[f64; 4]>,
     /// Its footprint, a GeoJSON geometry.
@@ -770,6 +773,8 @@ pub(crate) fn item_with_reach(f: &Value, from: Option<&str>, reach: Option<crate
         .chars()
         .take(40)
         .collect();
+    let end_datetime =
+        props.and_then(|p| p.get("end_datetime")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(|s| s.chars().take(40).collect());
     let mut assets: Vec<Asset> = f
         .get("assets")
         .and_then(Value::as_object)
@@ -846,6 +851,7 @@ pub(crate) fn item_with_reach(f: &Value, from: Option<&str>, reach: Option<crate
         collection: text(f.get("collection")),
         datetime,
         own_datetime,
+        end_datetime,
         bbox,
         geometry,
         cloud,

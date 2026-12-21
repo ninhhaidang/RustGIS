@@ -19365,6 +19365,163 @@ fn stac_download_writes_a_list_of_what_it_saved() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// `stac.download` with `list` (#4763): a range item (`datetime: null`) keeps its `start_datetime`
+/// and `end_datetime`, and never invents an end when the item has none.
+#[test]
+fn stac_download_list_keeps_range_dates_when_datetime_is_null() {
+    let dir = std::env::temp_dir().join(format!("rustgis-stac-list-range-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let full = json!({
+        "type": "Feature", "stac_version": "1.0.0", "id": "range", "geometry": null,
+        "properties": {"datetime": null, "start_datetime": "2025-01-01T00:00:00Z", "end_datetime": "2025-01-31T23:59:59Z"},
+        "links": [],
+        "assets": {"data": {"href": "./range.tif", "type": "image/tiff", "roles": ["data"]}},
+    });
+    let open = json!({
+        "type": "Feature", "stac_version": "1.0.0", "id": "open", "geometry": null,
+        "properties": {"datetime": null, "start_datetime": "2025-02-01T00:00:00Z"},
+        "links": [],
+        "assets": {"data": {"href": "./open.tif", "type": "image/tiff", "roles": ["data"]}},
+    });
+    let (base, _) = serve_files(vec![
+        ("/range.json".into(), full.to_string().into_bytes()),
+        ("/range.tif".into(), b"range".to_vec()),
+        ("/open.json".into(), open.to_string().into_bytes()),
+        ("/open.tif".into(), b"open".to_vec()),
+    ]);
+    let mut s = Session::new(Project::default());
+    let items = json!([{"url": format!("{base}/range.json")}, {"url": format!("{base}/open.json")}]);
+    s.run("stac.download", &json!({"items": items, "folder": dir, "list": "mosaic.json"})).unwrap();
+    let list: Value = serde_json::from_slice(&std::fs::read(dir.join("mosaic.json")).unwrap()).unwrap();
+    let features = list["features"].as_array().unwrap();
+    assert_eq!(features.len(), 2, "{list}");
+    assert_eq!(features[0]["properties"].get("datetime"), Some(&Value::Null), "{list}");
+    assert_eq!(features[0]["properties"]["start_datetime"], "2025-01-01T00:00:00Z", "{list}");
+    assert_eq!(features[0]["properties"]["end_datetime"], "2025-01-31T23:59:59Z", "{list}");
+    assert_eq!(features[1]["properties"].get("datetime"), Some(&Value::Null), "{list}");
+    assert_eq!(features[1]["properties"]["start_datetime"], "2025-02-01T00:00:00Z", "{list}");
+    assert!(features[1]["properties"].get("end_datetime").is_none(), "{list}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `stac.download` with `list` (#4763): an item at a STAC API `/collections/<c>/items/<id>` address
+/// keeps its `collection` field together with a `collection` link (without query or fragment).
+#[test]
+fn stac_download_list_links_collection_from_stac_api_address() {
+    let dir = std::env::temp_dir().join(format!("rustgis-stac-list-coll-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let plain = json!({
+        "type": "Feature", "stac_version": "1.0.0", "id": "tile1", "collection": "sentinel-2", "geometry": null,
+        "properties": {"datetime": "2025-03-01T00:00:00Z"},
+        "links": [],
+        "assets": {"data": {"href": "./tile1.tif", "type": "image/tiff", "roles": ["data"]}},
+    });
+    let encoded = json!({
+        "type": "Feature", "stac_version": "1.0.0", "id": "tile 2", "collection": "my coll", "geometry": null,
+        "properties": {"datetime": "2025-03-02T00:00:00Z"},
+        "links": [],
+        "assets": {"data": {"href": "./tile2.tif", "type": "image/tiff", "roles": ["data"]}},
+    });
+    let (base, _) = serve_files(vec![
+        ("/v1/collections/sentinel-2/items/tile1?f=json".into(), plain.to_string().into_bytes()),
+        ("/v1/collections/sentinel-2/items/tile1.tif".into(), b"t1".to_vec()),
+        ("/v1/collections/my%20coll/items/tile%202".into(), encoded.to_string().into_bytes()),
+        ("/v1/collections/my%20coll/items/tile2.tif".into(), b"t2".to_vec()),
+    ]);
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    let items = json!([
+        {"url": format!("{base}/v1/collections/sentinel-2/items/tile1?f=json#top")},
+        {"url": format!("{base}/v1/collections/my%20coll/items/tile%202")},
+    ]);
+    s.run("stac.download", &json!({"items": items, "folder": dir, "list": "mosaic.json"})).unwrap();
+    assert!(s.notices_since(mark).iter().all(|n| n.loss().is_none()), "{:?}", s.notices_since(mark));
+    let list: Value = serde_json::from_slice(&std::fs::read(dir.join("mosaic.json")).unwrap()).unwrap();
+    let features = list["features"].as_array().unwrap();
+    assert_eq!(features.len(), 2, "{list}");
+    assert_eq!(features[0]["collection"], "sentinel-2", "{list}");
+    assert_eq!(features[0]["links"], json!([{"rel": "collection", "href": format!("{base}/v1/collections/sentinel-2")}]), "{list}");
+    assert_eq!(features[1]["collection"], "my coll", "{list}");
+    assert_eq!(features[1]["links"], json!([{"rel": "collection", "href": format!("{base}/v1/collections/my%20coll")}]), "{list}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `stac.download` with `list` (#4763): an item whose address does not match STAC API layout
+/// (or names another collection) omits `collection` so the entry does not carry one without a link.
+#[test]
+fn stac_download_list_omits_collection_without_api_address() {
+    let dir = std::env::temp_dir().join(format!("rustgis-stac-list-nocoll-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let plain = json!({
+        "type": "Feature", "stac_version": "1.0.0", "id": "a", "collection": "sentinel-2", "geometry": null,
+        "properties": {"datetime": "2025-04-01T00:00:00Z"},
+        "links": [],
+        "assets": {"data": {"href": "./a.tif", "type": "image/tiff", "roles": ["data"]}},
+    });
+    let mismatch = json!({
+        "type": "Feature", "stac_version": "1.0.0", "id": "b", "collection": "sentinel-2", "geometry": null,
+        "properties": {"datetime": "2025-04-02T00:00:00Z"},
+        "links": [],
+        "assets": {"data": {"href": "./b.tif", "type": "image/tiff", "roles": ["data"]}},
+    });
+    let (base, _) = serve_files(vec![
+        ("/a.json".into(), plain.to_string().into_bytes()),
+        ("/a.tif".into(), b"a".to_vec()),
+        ("/v1/collections/other/items/b".into(), mismatch.to_string().into_bytes()),
+        ("/v1/collections/other/items/b.tif".into(), b"b".to_vec()),
+    ]);
+    let mut s = Session::new(Project::default());
+    let items = json!([
+        {"url": format!("{base}/a.json")},
+        {"url": format!("{base}/v1/collections/other/items/b")},
+    ]);
+    let mark = s.notice_mark();
+    s.run("stac.download", &json!({"items": items, "folder": dir, "list": "mosaic.json"})).unwrap();
+    let notices = s.notices_since(mark);
+    let dropped: Vec<_> = notices.iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedReference)).collect();
+    assert!(dropped.len() == 1 && dropped[0].text.contains("2 item(s)") && dropped[0].text.contains("mosaic.json"), "{notices:?}");
+    let list: Value = serde_json::from_slice(&std::fs::read(dir.join("mosaic.json")).unwrap()).unwrap();
+    let features = list["features"].as_array().unwrap();
+    let ids: Vec<_> = features.iter().map(|f| f["id"].as_str()).collect();
+    assert_eq!(ids, [Some("a"), Some("b")], "{list}");
+    for feature in features {
+        assert!(feature.get("collection").is_none(), "{feature}");
+        assert_eq!(feature["links"], json!([]), "{feature}");
+    }
+    // Without `list`, no list is written and no DroppedReference notice is emitted.
+    let mark = s.notice_mark();
+    s.run("stac.download", &json!({"items": items, "folder": dir})).unwrap();
+    assert!(s.notices_since(mark).iter().all(|n| n.loss().is_none()), "{:?}", s.notices_since(mark));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `stac.download` with `list` (#4763): an item with its own `datetime` stays unchanged, with no
+/// `start_datetime` or `end_datetime` added.
+#[test]
+fn stac_download_list_keeps_own_datetime_without_range_fields() {
+    let dir = std::env::temp_dir().join(format!("rustgis-stac-list-own-dt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let item = json!({
+        "type": "Feature", "stac_version": "1.0.0", "id": "dated", "geometry": null,
+        "properties": {
+            "datetime": "2025-05-01T12:00:00Z",
+            "start_datetime": "2025-05-01T00:00:00Z",
+            "end_datetime": "2025-05-01T23:59:59Z",
+        },
+        "links": [],
+        "assets": {"data": {"href": "./dated.tif", "type": "image/tiff", "roles": ["data"]}},
+    });
+    let (base, _) = serve_files(vec![("/dated.json".into(), item.to_string().into_bytes()), ("/dated.tif".into(), b"d".to_vec())]);
+    let mut s = Session::new(Project::default());
+    s.run("stac.download", &json!({"items": [{"url": format!("{base}/dated.json")}], "folder": dir, "list": "mosaic.json"})).unwrap();
+    let list: Value = serde_json::from_slice(&std::fs::read(dir.join("mosaic.json")).unwrap()).unwrap();
+    let props = &list["features"][0]["properties"];
+    assert_eq!(props["datetime"], "2025-05-01T12:00:00Z", "{list}");
+    assert!(props.get("start_datetime").is_none(), "{list}");
+    assert!(props.get("end_datetime").is_none(), "{list}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// `stac.addMosaic` (#4543): the tiles a list names are one layer that keeps the list and the asset
 /// to be read again with the project, a tile left out is said, and Undo removes the layer.
 #[test]
