@@ -6,4 +6,10 @@
     <glob pattern="*.rgis"/>
     <glob pattern="*.rgisx"/>
   </mime-type>
+  <!-- A project package is a ZIP archive holding the project and its files, not JSON. -->
+  <mime-type type="application/x-rustgis-package">
+    <comment>RustGIS project package</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.rgispkg"/>
+  </mime-type>
 </mime-info>

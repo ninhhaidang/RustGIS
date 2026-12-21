@@ -65,8 +65,8 @@ On Windows, `setup.exe` installs for your account in `%LOCALAPPDATA%\Programs\Ru
 no admin rights; the `.msi` installs for every user in `Program Files` and suits managed
 deployment (`msiexec /i RustGIS-<version>-windows-<arch>.msi /qn`, where `<arch>` is `x86_64` or
 `aarch64`). Both add a Start menu
-entry, open `.rgis` projects, list RustGIS under **Open with** for `.geojson`, and
-uninstall from **Settings › Apps**.
+entry, open `.rgis` projects and `.rgispkg` project packages, list RustGIS under **Open with** for
+`.geojson`, and uninstall from **Settings › Apps**.
 
 RustGIS installed with `setup.exe` (by hand or by winget, which runs it) updates itself: **Help ›
 Check for Updates** shows a newer release's version and notes, and **Download and Install**

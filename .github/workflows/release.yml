@@ -220,9 +220,14 @@ jobs:
           if (-not (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\RustGIS.lnk")) {
             throw 'no Start menu shortcut'
           }
+          if ((Get-ItemProperty 'HKLM:\Software\Classes\.rgispkg').'(default)' -ne 'RustGIS.Package') {
+            throw '.rgispkg is not associated by the .msi'
+          }
           $p = Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait -PassThru
           if ($p.ExitCode) { throw "msiexec /x exited with $($p.ExitCode)" }
           Gone $dir 'Machine'
+          if (Test-Path 'HKLM:\Software\Classes\RustGIS.Package') { throw 'the .msi left RustGIS.Package behind' }
+          if (Test-Path 'HKLM:\Software\Classes\.rgispkg') { throw 'the .msi left .rgispkg behind' }
 
           $setup = (Get-Item dist\*-setup.exe).FullName
           Start-Process $setup -ArgumentList '/S' -Wait
@@ -231,9 +236,13 @@ jobs:
           if ((Get-ItemProperty 'HKCU:\Software\Classes\.rgis').'(default)' -ne 'RustGIS.Project') {
             throw '.rgis is not associated'
           }
+          if ((Get-ItemProperty 'HKCU:\Software\Classes\.rgispkg').'(default)' -ne 'RustGIS.Package') {
+            throw '.rgispkg is not associated'
+          }
           # _?= keeps the uninstaller in place, so -Wait waits for it.
           Start-Process "$dir\uninstall.exe" -ArgumentList '/S', "_?=$dir" -Wait
           Gone $dir 'User'
+          if (Test-Path 'HKCU:\Software\Classes\.rgispkg') { throw '.rgispkg is still associated after uninstalling' }
 
       - name: Check the .deb installs
         if: runner.os == 'Linux'

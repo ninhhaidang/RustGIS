@@ -25,6 +25,13 @@
       <key>LSHandlerRank</key><string>Owner</string>
     </dict>
     <dict>
+      <key>CFBundleTypeName</key><string>RustGIS project package</string>
+      <key>CFBundleTypeExtensions</key><array><string>rgispkg</string></array>
+      <key>LSItemContentTypes</key><array><string>org.rustgis.package</string></array>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+    </dict>
+    <dict>
       <key>CFBundleTypeName</key><string>Spatial data</string>
       <key>CFBundleTypeExtensions</key><array><string>geojson</string><string>csv</string></array>
       <key>CFBundleTypeRole</key><string>Viewer</string>
@@ -40,6 +47,15 @@
       <key>UTTypeTagSpecification</key>
       <dict>
         <key>public.filename-extension</key><array><string>rgis</string><string>rgisx</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>org.rustgis.package</string>
+      <key>UTTypeDescription</key><string>RustGIS project package</string>
+      <key>UTTypeConformsTo</key><array><string>public.zip-archive</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key><array><string>rgispkg</string></array>
       </dict>
     </dict>
   </array>

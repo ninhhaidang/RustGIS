@@ -7,6 +7,6 @@ Exec=rustgis %F
 Icon=rustgis
 Terminal=false
 Categories=Science;Geography;Education;
-MimeType=application/x-rustgis-project;application/geo+json;
+MimeType=application/x-rustgis-project;application/x-rustgis-package;application/geo+json;
 StartupWMClass=org.rustgis.RustGIS
 Keywords=GIS;map;geospatial;GeoJSON;shapefile;

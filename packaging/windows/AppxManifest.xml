@@ -35,6 +35,14 @@
           </uap:FileTypeAssociation>
         </uap:Extension>
         <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="rgispkg">
+            <uap:DisplayName>RustGIS project package</uap:DisplayName>
+            <uap:SupportedFileTypes>
+              <uap:FileType>.rgispkg</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category="windows.fileTypeAssociation">
           <uap:FileTypeAssociation Name="spatialdata">
             <uap:DisplayName>Spatial data</uap:DisplayName>
             <uap:SupportedFileTypes>
