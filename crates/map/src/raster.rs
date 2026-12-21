@@ -718,8 +718,11 @@ impl RasterLayer {
             placement: self.placement,
             scan_exif: self.placement.and(self.scan_exif),
             rows: None,
-            // Kept for a GrADS descriptor only: another file has no UNDEF.
-            undef_kept: self.undef_kept && rustgis_data::raster::grads::is_descriptor_name(path),
+            // Kept for a GrADS descriptor whose read kept its UNDEF cells: another file has no
+            // UNDEF, and one with none to keep (a NaN UNDEF, no cell equal to it) has no choice.
+            undef_kept: self.undef_kept
+                && rustgis_data::raster::grads::is_descriptor_name(path)
+                && rustgis_data::raster::grads::undef_kept_in(&r),
             style,
             data: Some(Arc::new(r)),
             error: None,
@@ -2387,8 +2390,13 @@ impl RasterLayer {
             self.subdataset = None;
             self.crs = None;
         }
-        // Only a GrADS descriptor has an UNDEF to keep.
-        if self.undef_kept && !self.path.as_deref().is_some_and(rustgis_data::raster::grads::is_descriptor_name) {
+        // Only a GrADS descriptor has an UNDEF to keep, and only a read that kept its cells keeps
+        // the choice (a NaN UNDEF, or no cell equal to it now, has none); a read that failed
+        // doesn't come here, so the layer keeps it.
+        if self.undef_kept
+            && (!self.path.as_deref().is_some_and(rustgis_data::raster::grads::is_descriptor_name)
+                || !rustgis_data::raster::grads::undef_kept_in(read))
+        {
             self.undef_kept = false;
         }
         self.forget_set_aside_crs(read);

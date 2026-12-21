@@ -413,6 +413,8 @@ fn open(path: &str, packages: &Path, p: &Value) -> Result<Opened, String> {
         }
         template.remove("layer");
         template.remove("layers");
+        // Said ignored once, of the package itself (`"undef"`, #3888), not again of each dataset.
+        template.remove("undef");
     }
     let mut members = Vec::with_capacity(picks.len());
     for (item, name, layer) in picks {

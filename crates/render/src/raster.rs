@@ -229,7 +229,7 @@ impl ViewStats {
                     }
                     sum.0 += x;
                     sum.1 += x * x;
-                    if x.fract() != 0.0 {
+                    if !rustgis_data::raster::is_whole(x) {
                         s.categories = None;
                     }
                     if let Some(c) = &mut s.categories {
@@ -2596,6 +2596,19 @@ mod tests {
         for (b, s) in got.bands.iter().enumerate() {
             let whole = BandStats::from_values(&values.iter().skip(b).step_by(2).copied().collect::<Vec<_>>());
             assert_eq!(*s, whole);
+        }
+    }
+
+    #[test]
+    fn view_stats_matches_band_stats_past_i64_range() {
+        let big = 4_611_686_018_427_387_904.0f32;
+        for (sample, expected) in [([-1e30f32, 1.0, 2.0], None), ([big, 1.0, 2.0], Some(vec![1.0, 2.0, f64::from(big)]))] {
+            let mut got = ViewStats::default();
+            got.add(&sample, 1);
+            got.histogram();
+            got.add(&sample, 1);
+            assert_eq!(got.bands[0].categories, expected);
+            assert_eq!(got.bands[0], BandStats::from_values(&sample));
         }
     }
 

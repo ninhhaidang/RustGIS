@@ -100,6 +100,28 @@ fn undef_false_keeps_a_descriptors_undef_cells_as_values_and_reopens_so() {
     let st = &r.bands[0].stats;
     assert_eq!((st.count, st.min, st.no_value), (12, 0.0, 0), "counted again as reopened");
     assert!(r.lost.texts().any(|t| t == "7 of its 12 cells are UNDEF (0), kept as values"), "{:?}", r.lost.texts().collect::<Vec<_>>());
+
+    // A Reload that fails keeps the choice; one of a descriptor that now has nothing to keep (its
+    // UNDEF NaN) drops it, and the project no longer requires a reader that knows it.
+    fn kept(t: &mut Session) -> &mut rustgis_engine::map::raster::RasterLayer {
+        t.project.maps[0].layers.iter_mut().find(|l| l.name == "S11166352").and_then(|l| l.raster.as_mut()).unwrap()
+    }
+    std::fs::rename(dir.join("rain.bin"), dir.join("away.bin")).unwrap();
+    assert!(kept(&mut t).reload().is_err());
+    assert!(kept(&mut t).undef_kept, "kept as the read failed");
+    std::fs::rename(dir.join("away.bin"), dir.join("rain.bin")).unwrap();
+    std::fs::write(dir.join("S11166352.ctl"), RAIN.replace("UNDEF 0", "UNDEF NaN")).unwrap();
+    // Reopening the saved project against the changed descriptor drops the choice and requirement too.
+    let mut reopened = crate::common::new_session(Project::default());
+    reopened.run("project.openText", &json!({"text": saved.to_string()})).unwrap();
+    let reopened_layer = reopened.map().layer_by_name("S11166352").and_then(|l| l.raster.as_ref()).unwrap();
+    assert!(!reopened_layer.undef_kept, "reopened with nothing kept");
+    let resaved = serde_json::to_value(&reopened.project).unwrap();
+    assert!(!resaved["requires"].as_array().is_some_and(|r| r.contains(&json!("grads-undef-kept"))), "{resaved}");
+    kept(&mut t).reload().unwrap();
+    assert!(!kept(&mut t).undef_kept, "nothing kept");
+    let saved = serde_json::to_value(&t.project).unwrap();
+    assert!(!saved["requires"].as_array().is_some_and(|r| r.contains(&json!("grads-undef-kept"))), "{saved}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -153,11 +175,20 @@ fn undef_of_another_type_is_refused_and_said_ignored_for_other_files() {
     assert!(!s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().undef_kept);
     let saved = serde_json::to_value(&s.project).unwrap();
     assert!(!saved["requires"].as_array().is_some_and(|r| r.contains(&json!("grads-undef-kept"))), "{saved}");
+    // A finite UNDEF no cell equals: nothing to keep, so no choice and nothing required.
+    std::fs::write(dir.join("dry.ctl"), RAIN.replace("^rain.bin", "^dry.bin")).unwrap();
+    std::fs::write(dir.join("dry.bin"), [5u16; 12].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+    let mut s = crate::common::new_session(Project::default());
+    let result = s.run("layer.addData", &json!({"path": dir.join("dry.ctl"), "undef": false})).unwrap();
+    let layer = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap();
+    assert_eq!((layer.undef_kept, layer.data.as_ref().unwrap().nodata), (false, Some(0.0)));
+    let saved = serde_json::to_value(&s.project).unwrap();
+    assert!(!saved["requires"].as_array().is_some_and(|r| r.contains(&json!("grads-undef-kept"))), "{saved}");
+    let ignored = "the \"undef\" given is ignored: only a GrADS descriptor (.ctl) has an UNDEF value";
     let mut s = crate::common::new_session(Project::default());
     let result = s.run("layer.addData", &json!({"path": dir.join("grid.asc"), "undef": false})).unwrap();
     let r = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
     assert_eq!(r.nodata, Some(-9999.0));
-    let ignored = "the \"undef\" given is ignored: only a GrADS descriptor (.ctl) has an UNDEF value";
     assert_eq!(s.notices.iter().filter(|n| n.text == ignored).count(), 1, "{:?}", s.notices);
     std::fs::remove_dir_all(dir).unwrap();
 }

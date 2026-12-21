@@ -1527,7 +1527,8 @@ pub(crate) fn read_grads_pack(name: &str, pack: &[u8], undef: bool) -> Result<Ra
     let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("grads");
     let mut r = raster::grads::read_pack(pack, stem, raster::max_samples()).map_err(|e| format!("{name}: {e}"))?;
     if !undef {
-        // The GeoTIFF written of it says no no-data value either way.
+        // Its UNDEF cells, when it has any, kept as values: the GeoTIFF written of it then has no
+        // no-data value.
         let _ = raster::grads::keep_undef(&mut r);
     }
     Ok(r)

@@ -151,6 +151,27 @@ fn a_package_of_data_alone_says_nothing_was_left_out() {
     assert!(s.notices_since(mark).iter().all(|n| !n.text.contains("left out")));
 }
 
+/// A GrADS `"undef"` given with a package is said ignored once, of the package, and not again of
+/// each dataset it adds (#3888).
+#[test]
+fn undef_given_with_a_package_is_said_ignored_once() {
+    let dir = dir("package-undef");
+    let path = dir.0.join("Towns.lpkx");
+    let files = [
+        ("esriinfo/item.pkinfo", PKINFO.replace("Project Package", "Layer Package")),
+        ("p30/towns.geojson", point("A", 1.0, 2.0)),
+        ("p30/roads.geojson", point("B", 3.0, 4.0)),
+    ];
+    std::fs::write(&path, package(&files.iter().map(|(n, t)| (*n, t.as_str())).collect::<Vec<_>>())).unwrap();
+    let mut s = session(&dir);
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "undef": false})).unwrap();
+    let ignored = "the \"undef\" given is ignored: only a GrADS descriptor (.ctl) has an UNDEF value";
+    let notices = s.notices_since(mark);
+    assert_eq!(notices.iter().filter(|n| n.text == ignored).count(), 1, "{notices:?}");
+    assert_eq!(names(&s).len(), 2, "{:?}", names(&s));
+}
+
 #[test]
 fn a_package_is_listed_by_its_datasets_and_layers_and_one_is_added_by_its_name() {
     let dir = dir("package-list");

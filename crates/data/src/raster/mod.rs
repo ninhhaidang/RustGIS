@@ -573,11 +573,13 @@ struct Tally {
 /// million.
 const PARALLEL_VALUES: usize = 1 << 20;
 
-/// Whether `x` is a whole number: `x.fract() == 0.0`, without the call to the C library
-/// that `fract` makes where the processor has no instruction for it (x86-64's baseline). From 2⁵²
-/// up every `f64` is whole.
-fn is_whole(x: f64) -> bool {
-    x.is_finite() && (x.abs() >= 4_503_599_627_370_496.0 || x == x as i64 as f64)
+/// Whether `x` is a whole number an `i64` holds, as a band's distinct values are kept: `x.fract()
+/// == 0.0`, without the call to the C library that `fract` makes where the processor has no
+/// instruction for it (x86-64's baseline). From 2⁵² up every `f64` is whole; past `i64`'s range
+/// (a GrADS `UNDEF` of −1e30 kept as a value) one is taken as not, as a fraction is, so it never
+/// turns into another number as a class.
+pub fn is_whole(x: f64) -> bool {
+    (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&x) && (x.abs() >= 4_503_599_627_370_496.0 || x == x as i64 as f64)
 }
 
 /// `x.round()` for `x` from 0 to 2⁵², halves away from zero, without the call to the C library
@@ -1189,6 +1191,9 @@ pub struct Raster {
     /// By band, the scale and offset the file gives it ([`Raster::apply_pam`]) and where from,
     /// not yet applied: [`Raster::to_physical`] applies them. Empty when none is given.
     scales: Vec<Option<(pam::Scaling, String)>>,
+    /// Whether [`grads::keep_undef`] took this grid's no-data value away to keep cells equal to
+    /// `UNDEF` as values: what a reload or relink checks to keep or drop the layer's choice.
+    pub(crate) undef_kept: bool,
     /// The notices [`Raster::apply_pam`] left in `lost` that they aren't applied, which
     /// [`Raster::to_physical`] takes back.
     unscaled_said: Vec<String>,
@@ -1398,6 +1403,7 @@ impl Raster {
             in_physical_units: false,
             applied_scales: Vec::new(),
             scales: Vec::new(),
+            undef_kept: false,
             unscaled_said: Vec::new(),
             transformer,
             extent: Extent::EMPTY,
@@ -3937,6 +3943,17 @@ pub(crate) mod tests {
         let got = BandStats::of_band(&data, valid, Some(&alpha), 255.0, None);
         assert_eq!((got.count, got.no_value), (120_000, 120_000));
         assert_eq!(BandStats::of_band(&data, valid, None, 255.0, None).no_value, 120_000);
+    }
+
+    /// A value past `i64`'s range (a GrADS `UNDEF` of −1e30 kept as a value, #3888) isn't a class:
+    /// the band isn't one of classes, as one with a fraction isn't, rather than one whose −1e30 is
+    /// taken for −2⁶³. Whole values `i64` holds, 2⁶² among them, stay classes.
+    #[test]
+    fn a_value_past_i64_is_not_taken_for_a_class() {
+        assert_eq!(BandStats::from_values(&[-1e30, 1.0, 2.0]).categories, None);
+        assert_eq!(BandStats::from_values(&[1.5, 1.0, 2.0]).categories, None);
+        let big = 4_611_686_018_427_387_904.0f32;
+        assert_eq!(BandStats::from_values(&[big, 1.0, 2.0]).categories, Some(vec![1.0, 2.0, f64::from(big)]));
     }
 
     /// A band of whole numbers to 255 has the same statistics, to the bit, from how many cells

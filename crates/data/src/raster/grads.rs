@@ -589,12 +589,17 @@ const UNDEF_KEPT: &str = ", kept as values";
 /// `UNDEF` as values (`"undef": false`, #3888): `r` is left with no no-data value, its bands'
 /// statistics are worked out again with those cells in, and the notice counting them says they are
 /// kept. The reader holds each cell's stored value, `UNDEF`'s too, so no cell is read again or
-/// copied. An `UNDEF` that isn't a finite number gives no no-data value to take away, and its cells
-/// are left as the read left them, as its notice says. Whether it took one.
+/// copied. Returns whether it took the no-data value away: not for an `UNDEF` that isn't a finite
+/// number (there is none to take, and its cells are left as the read left them, as its notice
+/// says), nor when no cell equals `UNDEF` (nothing is hidden, so the grid is left as read).
 pub fn keep_undef(r: &mut Raster) -> bool {
-    if r.nodata.take().is_none() {
+    let Some(undef) = r.nodata.map(|v| v as f32).filter(|v| v.is_finite()) else { return false };
+    // The cells the no-data value hides, as the statistics leave them out (compared in `f32`).
+    if !r.bands.iter().any(|b| b.data.contains(&undef)) {
         return false;
     }
+    r.nodata = None;
+    r.undef_kept = true;
     // A GrADS grid has one band and no alpha: each band counts every finite cell now.
     for band in &mut r.bands {
         band.stats = super::BandStats::of_band(&band.data, f32::is_finite, None, 0.0, None);
@@ -605,6 +610,12 @@ pub fn keep_undef(r: &mut Raster) -> bool {
         r.lost.push(if counted { note.map_text(|t| format!("{}{UNDEF_KEPT}", t.strip_suffix(UNDEF_NO_DATA).unwrap_or(&t))) } else { note });
     }
     true
+}
+
+/// Whether `r`, a grid [`read_file`] or [`read_pack`] read, had its cells equal to `UNDEF` kept as
+/// values by [`keep_undef`]: what a read of a layer again tells it to keep its choice, or not.
+pub fn undef_kept_in(r: &Raster) -> bool {
+    r.undef_kept
 }
 
 /// A degree value for a notice, without the noise of its binary sum (359.95000000000005).
@@ -795,17 +806,36 @@ mod tests {
             ["TDEF gives 31 times, but the data file holds 1 time", "7 of its 12 cells are UNDEF (0), kept as values"]
         );
         assert_eq!(r.lost.get(2).and_then(|n| n.loss), None, "nothing is lost");
-        // A grid with no UNDEF cell has no count to change, and no no-data value either.
+        assert!(undef_kept_in(&r));
+        // A grid with no UNDEF cell has nothing to keep: it is left as read, its no-data value too.
         let mut clean = read_bytes(RAIN, &[1u8, 0].repeat(12)).unwrap();
-        assert!(keep_undef(&mut clean));
-        assert_eq!(clean.nodata, None);
+        assert!(!keep_undef(&mut clean));
+        assert_eq!(clean.nodata, Some(0.0));
+        assert!(!undef_kept_in(&clean));
         assert!(!texts(&clean).iter().any(|t| t.contains("UNDEF")), "{:?}", clean.lost);
         // A NaN UNDEF gives no no-data value: its cells stay what the read made them, as said.
         let nan = "DSET ^f.bin\nUNDEF NaN\nXDEF 1 LINEAR 0 1\nYDEF 1 LINEAR 0 1\nZDEF 1 LINEAR 1 1\nTDEF 1 LINEAR 00Z01JAN2000 1hr\n\
             VARS 1\nv 0 99 v\nENDVARS\n";
         let mut r = read_bytes(nan, &f32::NAN.to_le_bytes()).unwrap();
         assert!(!keep_undef(&mut r), "nothing taken");
+        assert!(!undef_kept_in(&r));
         assert!(texts(&r).iter().any(|t| t == "1 of its 1 cells is UNDEF (NaN), read as no data"), "{:?}", r.lost);
+        // An Int32 cell that rounds onto UNDEF in f32 is masked as no data without an UNDEF notice:
+        // keep_undef still takes the no-data value away and undef_kept_in records that it did.
+        let int32 = "DSET ^f.bin\nUNDEF 16777216\nXDEF 1 LINEAR 0 1\nYDEF 1 LINEAR 0 1\nZDEF 1 LINEAR 1 1\nTDEF 1 LINEAR 00Z01JAN2000 1hr\n\
+            VARS 1\nv 0 -1,40,4 v\nENDVARS\n";
+        let mut r = read_bytes(int32, &16_777_217i32.to_le_bytes()).unwrap();
+        assert_eq!((r.nodata, r.bands[0].stats.count, r.bands[0].stats.no_value), (Some(16_777_216.0), 0, 1));
+        assert!(!texts(&r).iter().any(|t| t.contains("UNDEF")), "{:?}", r.lost);
+        assert!(keep_undef(&mut r));
+        assert_eq!((r.nodata, r.bands[0].stats.count, r.bands[0].stats.no_value), (None, 1, 0));
+        assert!(undef_kept_in(&r));
+        // An UNDEF that overflows f32 to infinity cannot keep a finite value, even if a cell is inf.
+        let inf = "DSET ^f.bin\nUNDEF 1e39\nXDEF 1 LINEAR 0 1\nYDEF 1 LINEAR 0 1\nZDEF 1 LINEAR 1 1\nTDEF 1 LINEAR 00Z01JAN2000 1hr\n\
+            VARS 1\nv 0 99 v\nENDVARS\n";
+        let mut r = read_bytes(inf, &f32::INFINITY.to_le_bytes()).unwrap();
+        assert!(!keep_undef(&mut r));
+        assert!(!undef_kept_in(&r));
     }
 
     #[test]
