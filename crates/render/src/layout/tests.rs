@@ -16,6 +16,7 @@ mod legend_flush;
 mod legend_font;
 mod legend_frame;
 mod legend_halo;
+mod legend_headings;
 mod legend_hidden;
 mod legend_levels;
 mod legend_own_patch;
@@ -37,12 +38,15 @@ thread_local! {
     /// [`LegendRow::text_width`] a row's name or label: what a legend's layout costs, counted.
     pub(super) static SYMBOL_SIDES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static TEXT_MEASURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// While a test counts them (`Some`): the column counts [`measure`] laid a legend's rows
+    /// While a test counts them (`Some`): the column counts [`measure_within`] laid a legend's rows
     /// into on this thread, in turn.
     pub(super) static LAYOUTS_MEASURED: std::cell::RefCell<Option<Vec<usize>>> = const { std::cell::RefCell::new(None) };
     /// While a test collects them (`Some`): each line of text a legend drew in ink on this
     /// thread, with its size in pixels, as [`legend_line`] was given them.
     pub(super) static LINES_DRAWN: std::cell::RefCell<Option<Vec<(String, f32)>>> = const { std::cell::RefCell::new(None) };
+    /// While a test collects them (`Some`): as [`LINES_DRAWN`], each line with where it was drawn,
+    /// `(text, x, y, px)`.
+    pub(super) static LINES_AT: std::cell::RefCell<Option<Vec<(String, f32, f32, f32)>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// `rows` at 1:`scale`, measured at `size` times the default as the drawing measures them
@@ -55,12 +59,12 @@ fn measured<T>(rows: &[LegendRow], (scale, size): (f64, f32), with: impl FnOnce(
 
 /// [`flow`] of `rows` measured at `at` ([`measured`]).
 fn flow_at(rows: &[LegendRow], columns: usize, limit: f32, at: (f64, f32)) -> (Vec<usize>, bool) {
-    measured(rows, at, |m| flow(m, columns, limit))
+    measured(rows, at, |m| flow(m, columns, limit, limit))
 }
 
 /// [`balanced`] of `rows` measured at `at` ([`measured`]).
 fn balanced_at(rows: &[LegendRow], columns: usize, at: (f64, f32)) -> (Vec<usize>, f32) {
-    measured(rows, at, |m| balanced(m, columns))
+    measured(rows, at, |m| balanced(m, columns, f32::INFINITY))
 }
 
 /// [`widest`] of `rows` measured at `at` ([`measured`]).
@@ -1142,6 +1146,7 @@ fn layout_text_clipping_uses_ink_and_visibility() {
             show_layer_names: rustgis_map::layout::LayerNames::Shown,
             class_labels: Default::default(),
             hidden_classes: Default::default(),
+            headings: Default::default(),
             patches: Default::default(),
             show_counts: Default::default(),
             subtitle: Default::default(),
@@ -1212,6 +1217,7 @@ fn legend_page(url: &str) -> (Layout, Vec<Map>) {
             show_layer_names: rustgis_map::layout::LayerNames::Shown,
             class_labels: Default::default(),
             hidden_classes: Default::default(),
+            headings: Default::default(),
             patches: Default::default(),
             show_counts: Default::default(),
             subtitle: Default::default(),
@@ -1338,6 +1344,7 @@ fn an_svg_export_gives_up_on_held_legends_at_one_deadline() {
             show_layer_names: rustgis_map::layout::LayerNames::Shown,
             class_labels: Default::default(),
             hidden_classes: Default::default(),
+            headings: Default::default(),
             patches: Default::default(),
             show_counts: Default::default(),
             subtitle: Default::default(),
@@ -2588,6 +2595,7 @@ fn row_kinds(rows: &[LegendRow]) -> Vec<String> {
             LegendRow::Sizes(..) => "Sizes".into(),
             LegendRow::Break | LegendRow::OneRow => "Break".into(),
             LegendRow::Under => "Under".into(),
+            LegendRow::Heading(_) => "Heading".into(),
         })
         .collect()
 }
@@ -2640,6 +2648,7 @@ fn layer_names_can_be_left_off_a_legend() {
             labels: &NO_LABELS,
             class_labels: &NO_CLASS_LABELS,
             hidden_classes: &NO_HIDDEN_CLASSES,
+            headings: &[],
             patches: &NO_PATCHES,
             show_counts: false,
             sizes: Default::default(),
@@ -2754,6 +2763,7 @@ fn fit_page(map: Map, (w, h): (f64, f64), (columns, fit): (usize, LegendFit), (t
             show_layer_names: rustgis_map::layout::LayerNames::Shown,
             class_labels: Default::default(),
             hidden_classes: Default::default(),
+            headings: Default::default(),
             patches: Default::default(),
             show_counts: Default::default(),
             subtitle: Default::default(),
@@ -2791,6 +2801,7 @@ fn a_legends_fit_is_the_same_at_every_resolution() {
         labels: &NO_LABELS,
         class_labels: &NO_CLASS_LABELS,
         hidden_classes: &NO_HIDDEN_CLASSES,
+        headings: &[],
         patches: &NO_PATCHES,
         show_counts: false,
         sizes: Default::default(),
@@ -2841,6 +2852,7 @@ fn a_fitted_legend_exports_as_a_manual_legend_of_its_fitted_size() {
         labels: &NO_LABELS,
         class_labels: &NO_CLASS_LABELS,
         hidden_classes: &NO_HIDDEN_CLASSES,
+        headings: &[],
         patches: &NO_PATCHES,
         show_counts: false,
         sizes: Default::default(),
@@ -3181,6 +3193,7 @@ fn a_legend_measured_in_its_own_columns_lays_out_only_those() {
         labels: &NO_LABELS,
         class_labels: &NO_CLASS_LABELS,
         hidden_classes: &NO_HIDDEN_CLASSES,
+        headings: &[],
         patches: &NO_PATCHES,
         show_counts: false,
         sizes: Default::default(),
@@ -4205,6 +4218,7 @@ fn a_legend_lists_a_classified_rasters_classes() {
                 LegendRow::Sizes(..) => "sizes".into(),
                 LegendRow::Break | LegendRow::OneRow => "break".into(),
                 LegendRow::Under => "under".into(),
+                LegendRow::Heading(h) => format!("# {h}"),
             })
             .collect()
     };
@@ -6112,6 +6126,7 @@ fn a_legends_title_lines_past_its_box_are_left_out_and_said() {
             labels: BTreeMap::new(),
             class_labels: Default::default(),
             hidden_classes: Default::default(),
+            headings: Default::default(),
             patches: Default::default(),
             color: None,
             text_size: rustgis_map::layout::LEGEND_TEXT_PT,
@@ -6188,6 +6203,7 @@ fn a_legends_subtitle_is_checked_under_its_wrapped_title() {
             labels: BTreeMap::new(),
             class_labels: Default::default(),
             hidden_classes: Default::default(),
+            headings: Default::default(),
             patches: Default::default(),
             color: None,
             text_size: rustgis_map::layout::LEGEND_TEXT_PT,
@@ -6246,6 +6262,7 @@ fn a_legends_wrapped_title_leaves_its_subtitle_room_in_the_box() {
             labels: BTreeMap::new(),
             class_labels: Default::default(),
             hidden_classes: Default::default(),
+            headings: Default::default(),
             patches: Default::default(),
             color: None,
             text_size: rustgis_map::layout::LEGEND_TEXT_PT,
@@ -6320,6 +6337,7 @@ fn a_transparent_legends_title_is_not_lost_text() {
             labels: BTreeMap::new(),
             class_labels: Default::default(),
             hidden_classes: Default::default(),
+            headings: Default::default(),
             patches: Default::default(),
             color,
             text_size: 9.0,
@@ -10913,6 +10931,7 @@ fn a_legend_labels_a_layers_classes_itself() {
             labels: &NO_LABELS,
             class_labels,
             hidden_classes: &NO_HIDDEN_CLASSES,
+            headings: &[],
             patches: &NO_PATCHES,
             show_counts: false,
             sizes: Default::default(),
@@ -11070,6 +11089,7 @@ fn a_legend_counts_the_features_of_each_row() {
                 LegendRow::Sizes(..) => "sizes".into(),
                 LegendRow::Break | LegendRow::OneRow => "break".into(),
                 LegendRow::Under => "under".into(),
+                LegendRow::Heading(h) => format!("# {h}"),
             })
             .collect()
     };

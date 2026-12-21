@@ -832,6 +832,7 @@ fn layout_export_keeps_all_drawn_legend_classes() {
             show_layer_names: rustgis_map::layout::LayerNames::Shown,
             class_labels: Default::default(),
             hidden_classes: Default::default(),
+            headings: Default::default(),
             patches: Default::default(),
             show_counts: Default::default(),
             subtitle: Default::default(),

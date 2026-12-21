@@ -228,6 +228,11 @@ pub enum ElementKind {
         /// gives them. Left out when empty, so layouts saved before keep their bytes.
         #[serde(default, skip_serializing_if = "HiddenClasses::is_empty")]
         hidden_classes: HiddenClasses,
+        /// Its headings (#5196), each over a block of the layers and classes it names; what none
+        /// names stays before the first. Left out when none, so layouts saved before keep their
+        /// bytes.
+        #[serde(default, skip_serializing_if = "LegendHeadings::is_empty")]
+        headings: LegendHeadings,
         /// Its own patches for layers and classes (#3735), drawn in place of their symbols' colours,
         /// width and form. Left out when empty, so layouts saved before keep their bytes.
         #[serde(default, skip_serializing_if = "LegendPatches::is_empty")]
@@ -879,6 +884,11 @@ impl ElementKind {
     pub fn legend_hides_classes(&self) -> bool {
         let ElementKind::Legend { hidden_classes, .. } = self else { return false };
         hidden_classes.by_layer.values().any(|classes| !classes.is_empty())
+    }
+
+    /// Whether this is a legend with headings (#5196).
+    pub fn legend_has_headings(&self) -> bool {
+        matches!(self, ElementKind::Legend { headings, .. } if !headings.is_empty())
     }
 
     /// Whether this is a legend that gives a layer or class a patch of its own (#3735).

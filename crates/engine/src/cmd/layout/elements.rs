@@ -611,6 +611,9 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     if kind != "legend" && gives(p, "hiddenClasses") {
         return Err(ONLY_LEGEND_HIDDEN_CLASSES.into());
     }
+    if kind != "legend" && gives(p, "headings") {
+        return Err(ONLY_LEGEND_HEADINGS.into());
+    }
     if kind != "legend" && gives(p, "patches") {
         return Err(ONLY_LEGEND_PATCHES.into());
     }
@@ -765,6 +768,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                 Some(given) => with_hidden_classes(&HiddenClasses::default(), given)?,
                 None => HiddenClasses::default(),
             };
+            let headings = LegendHeadings::new(legend_headings(s, (l, frame), &[], p)?.unwrap_or_default());
             let patches = match legend_patches(s, (l, frame), &LegendPatches::NONE, p)? {
                 Some(given) => with_patches(&LegendPatches::default(), given)?,
                 None => LegendPatches::default(),
@@ -782,6 +786,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             let wrap_width = legend_wrap_width_param(p)?.flatten();
             let one_row = legend_one_row_param(p)?.unwrap_or(false);
             columns_set_elsewhere(one_row, (&column_breaks, true), (columns, true), (fit, true))?;
+            headings_beside_breaks(!headings.is_empty(), one_row, &column_breaks)?;
             let (font, font_name) = text_font(p, (rustgis_map::layout::FontFamily::Sans, None))?;
             let styles = legend_styles_param(p, Default::default())?;
             let halo = text_halo(p, TextHalo::default())?;
@@ -806,6 +811,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                     show_layer_names,
                     class_labels,
                     hidden_classes,
+                    headings,
                     patches,
                     show_counts,
                     subtitle,
@@ -1649,6 +1655,7 @@ const ADD_LEGEND_KEYS: &[&str] = &[
     "labels",
     "classLabels",
     "hiddenClasses",
+    "headings",
     "patches",
     "textSize",
     "fit",

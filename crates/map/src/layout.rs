@@ -1066,6 +1066,7 @@ impl Layout {
                     show_layer_names,
                     class_labels,
                     hidden_classes,
+                    headings,
                     patches,
                     show_counts,
                     subtitle,
@@ -1094,6 +1095,7 @@ impl Layout {
                         .map(|w| w.clamp(*LEGEND_WRAP_RANGE.start(), *LEGEND_WRAP_RANGE.end()));
                     cut |= class_labels.clamp();
                     cut |= hidden_classes.clamp();
+                    cut |= headings.clamp();
                     cut |= patches.clamp();
                     *text_size = layout_text_in_range(*text_size, LEGEND_TEXT_PT);
                     // A file's unknown name or wrong kind of value is read as a marker: back to the
@@ -1118,8 +1120,13 @@ impl Layout {
                     column_breaks.truncate(MAX_LEGEND_COLUMNS - 1);
                     cut |= column_breaks.len() < broken;
                     *columns = legend_columns_in_range(*columns);
-                    // One row sets the columns: what the commands refuse beside it goes.
-                    if *one_row {
+                    // Headings lay their blocks in the columns (#5196): what the commands refuse
+                    // beside them goes, before one row could set the columns and fit.
+                    if !headings.is_empty() {
+                        *one_row = false;
+                        column_breaks.clear();
+                    } else if *one_row {
+                        // One row sets the columns: what the commands refuse beside it goes.
                         *columns = 1;
                         column_breaks.clear();
                         *fit = match *fit {

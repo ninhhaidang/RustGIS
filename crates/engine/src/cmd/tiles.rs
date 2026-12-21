@@ -96,6 +96,7 @@ fn body(s: &mut Session, p: &Value) -> CmdResult {
     } else {
         basemap.or_else(|| if body.is_earth() { Some(&planets::EARTH_BASEMAP) } else { planets::basemaps_of(body.id).next() })
     };
+    let before = names(s);
     let m = s.map_mut();
     m.body = body.id.to_string();
     // Other bodies' basemaps always go (with `keep`, this body's and the Earth's web basemaps
@@ -106,6 +107,7 @@ fn body(s: &mut Session, p: &Value) -> CmdResult {
             "maxZoom": b.max_zoom, "tms": b.tms, "id": b.id, "replace": true});
         add(s, &tile)?;
     }
+    legends_drop_gone(s, &before);
     Ok(json!({"body": body.id, "name": body.name, "meanRadius": body.mean_radius_m(), "basemap": basemap.map(|b| b.id)}))
 }
 
@@ -419,6 +421,7 @@ pub(crate) fn add_with_metadata_wait(s: &mut Session, p: &Value, metadata_wait: 
     // (#1971): they go to a map of their own, said.
     let name = t.name.clone();
     super::navigate::map_for_system(s, rustgis_data::raster::Crs::LonLat, &name);
+    let before = names(s);
     let m = s.map_mut();
     if replace {
         m.tiles.retain(|o| o.overlay);
@@ -451,6 +454,7 @@ pub(crate) fn add_with_metadata_wait(s: &mut Session, p: &Value, metadata_wait: 
     let repaired_name = t.name.clone();
     let tms_notice = ignored_tms(&t);
     m.tiles.insert(at, t);
+    legends_drop_gone(s, &before);
     // A file's header is read now (natively), so a script's next command sees the map moved; a
     // file slower than a second to answer (a network mount) is framed when it does, as a web
     // address is, and one that can't be read says so when the layer draws.
@@ -920,6 +924,20 @@ fn select_tiles(s: &mut Session, p: &Value) -> CmdResult {
         t.selected = j == i;
     }
     Ok(json!({"index": i}))
+}
+
+/// The names of the active map's tile layers, for [`legends_drop_gone`].
+pub(crate) fn names(s: &Session) -> Vec<String> {
+    s.map().tiles.iter().map(|t| t.name.clone()).collect()
+}
+
+/// Legends follow the tile layers of the names `before` that the active map no longer has, replaced
+/// by another basemap, as they do one removed ([`super::layer::legends_follow_layer`], which leaves
+/// alone a name the map still has).
+pub(crate) fn legends_drop_gone(s: &mut Session, before: &[String]) {
+    for name in before {
+        super::layer::legends_follow_layer(s, name, None);
+    }
 }
 
 fn remove(s: &mut Session, p: &Value) -> CmdResult {

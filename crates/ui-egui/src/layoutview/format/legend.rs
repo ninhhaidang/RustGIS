@@ -42,6 +42,7 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         font_name,
         color,
         halo,
+        headings,
         ..
     } = &e.kind
     else {
@@ -59,6 +60,27 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         update(app, json!({"subtitle": text}));
     }
     ui.end_row();
+    // Its headings (#5196), each with what it names on hover; given by the commands, taken off here.
+    for (k, h) in headings.list.iter().enumerate() {
+        ui.label(if k == 0 { tl!("Headings") } else { Default::default() });
+        ui.horizontal(|ui| {
+            let shown = ui.label(egui::RichText::new(&h.text).strong());
+            if h.names() > 0 {
+                // Built only while hovered, not every frame.
+                shown.on_hover_ui(|ui| {
+                    let classes = h.classes.iter().map(|(layer, classes)| format!("{layer}: {}", classes.join(", ")));
+                    let named: Vec<String> = h.layers.iter().cloned().chain(classes).collect();
+                    ui.label(named.join("; "));
+                });
+            }
+            let remove = ui.button(tl!("Remove"));
+            if remove.on_hover_text(tl!("Take this heading off: what it names goes back before the first heading")).clicked() {
+                let rest: Vec<_> = headings.list.iter().enumerate().filter(|&(i, _)| i != k).map(|(_, h)| h).collect();
+                update(app, json!({"headings": rest}));
+            }
+        });
+        ui.end_row();
+    }
     // Off, the legend lists only what the frame draws (#207).
     let input_label = ui.label(tl!("All classes"));
     let mut all = *all_classes;
@@ -97,10 +119,12 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
     ui.end_row();
     let input_label = ui.label(tl!("One row"));
     let mut one = *one_row;
+    // Headings (#5196) lay the legend's blocks in its columns, so the command refuses one row beside them.
     if ui
-        .checkbox(&mut one, "")
+        .add_enabled(headings.is_empty(), egui::Checkbox::new(&mut one, ""))
         .labelled_by(input_label.id)
         .on_hover_text(tl!("Every entry side by side in one row, the layers' names over their classes"))
+        .on_disabled_hover_text(tl!("Take the legend's headings off first: they lay out its columns"))
         .changed()
     {
         update(app, one_row_change((*columns, *fit), broken, one));
@@ -441,7 +465,7 @@ pub(super) fn legend_layers(
     // The layers a legend lists: a checkbox for each vector layer of its frame's map, each raster
     // drawn by classes (#1679) and each WMS or WMTS layer with a legend, ticked when listed. Names
     // gone from the map drop out of the list as it's written back.
-    if let ElementKind::Legend { frame, exclude, layer_order, column_breaks, one_row, columns, fit, .. } = &e.kind {
+    if let ElementKind::Legend { frame, exclude, layer_order, column_breaks, one_row, columns, fit, headings, .. } = &e.kind {
         let frame_map = layout.element(*frame).and_then(|f| match &f.kind {
             ElementKind::MapFrame { map, .. } => Some(map),
             _ => None,
@@ -499,7 +523,12 @@ pub(super) fn legend_layers(
                             on,
                             name: crate::i18n::fmt("{name} starts a column", &[("name", n.as_str())]),
                             hover: tl!("Starts a column"),
-                            disabled: break_mark(!left_out(n), first == Some(i), on, breaks_kept.len(), *one_row),
+                            // Headings (#5196) lay out the columns: the command refuses breaks beside them.
+                            disabled: if headings.is_empty() || on {
+                                break_mark(!left_out(n), first == Some(i), on, breaks_kept.len(), *one_row)
+                            } else {
+                                Some(tl!("Take the legend's headings off first: they lay out its columns").into())
+                            },
                         };
                         Row {
                             name: n.clone(),

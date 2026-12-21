@@ -96,7 +96,7 @@ fn a_name_wider_than_its_classes_pushes_the_next_entry_and_no_class_of_its_own()
     let map = layers(name, 2);
     let rows = legend_rows(&map, None, &row(true));
     measured(&rows, (1e6, 1.0), |m| {
-        let starts = balanced(m, 1).0;
+        let starts = balanced(m, 1, f32::INFINITY).0;
         let widths = column_widths(m, &starts);
         assert_eq!(widths.len(), 4);
         let at = rows.iter().position(|r| matches!(r, LegendRow::Class(_, e, _) if e.label == "x0")).unwrap();

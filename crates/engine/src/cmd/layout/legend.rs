@@ -17,6 +17,8 @@ pub(in crate::cmd::layout) const ONLY_FIT: &str = "only legends and scale bars t
 /// Refuse the optional no-data key on an element that cannot display it.
 pub(in crate::cmd::layout) const ONLY_LEGEND_NO_DATA: &str = "only legends take showNoData";
 pub(in crate::cmd::layout) const ONLY_LEGEND_LABELS: &str = "only legends label layers";
+/// A legend's headings given to another element (#5196).
+pub(in crate::cmd::layout) const ONLY_LEGEND_HEADINGS: &str = "only legends take headings";
 
 /// A box sized to its content, less the padding again, can come out a rounding error short of it:
 /// that still fits.
@@ -135,6 +137,7 @@ pub(in crate::cmd::layout) fn tells_legend_fit(kind: &ElementKind, p: &Value) ->
         .any(|k| given(k));
     ["columns", "showNoData", "labels", "classLabels", "hiddenClasses", "patches", "fit", "showLayerNames", "showCounts", "title", "subtitle", "sizes", "oneRow"]
         .iter()
+        .chain(&["headings"])
         .any(|k| given(k))
         || given("patchWidth")
         || given("patchHeight")
@@ -148,8 +151,21 @@ pub(in crate::cmd::layout) fn tells_legend_fit(kind: &ElementKind, p: &Value) ->
         || given("columnBreaks")
 }
 
+/// Says what a legend's headings name that it doesn't show under them (#5196), the first ten.
+fn say_unshown(s: &mut Session, unshown: &[String]) {
+    if unshown.is_empty() {
+        return;
+    }
+    let more = unshown.len().saturating_sub(10);
+    let mut said = unshown.iter().take(10).cloned().collect::<Vec<_>>().join("; ");
+    if more > 0 {
+        said.push_str(&format!("; and {more} more"));
+    }
+    s.warn(format!("the legend's headings name what it doesn't show under them, so they leave it out: {said}"));
+}
+
 /// Says what a legend loses in its box, as `layout.publication` does for its own, or that it can't
-/// tell.
+/// tell; and what its headings name that it doesn't show under them (#5196).
 ///
 /// It runs on the UI thread, within the `layout.addElement` or `layout.update` that changed the
 /// legend: a notice belongs to that command's run. As before #4495, it classes every row the
@@ -165,6 +181,18 @@ pub(in crate::cmd::layout) fn tells_legend_fit(kind: &ElementKind, p: &Value) ->
 /// ([`crate::render::layout::legend_fitted_mm`]), in the room its wrapped title leaves, so it says
 /// nothing when the page draws it whole and what it tried when it can't.
 pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32) {
+    say_legend(s, li, id, true);
+}
+
+/// What a legend's headings name that it doesn't show under them (#5196), alone: said when what a
+/// legend with headings lists is changed, which [`tells_legend_fit`] needn't cover. It builds the
+/// legend's rows, as the fit's check does; a move or a change of its look doesn't call it.
+pub(in crate::cmd::layout) fn say_legend_headings(s: &mut Session, li: usize, id: u32) {
+    say_legend(s, li, id, false);
+}
+
+/// [`say_legend_fit`], or with `whole` false its headings' notice alone.
+fn say_legend(s: &mut Session, li: usize, id: u32, whole: bool) {
     let Some(l) = s.project.layouts.get(li) else { return };
     let Some(e) = l.element(id) else { return };
     let ElementKind::Legend {
@@ -184,6 +212,7 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
         show_layer_names,
         class_labels,
         hidden_classes,
+        headings,
         patches,
         show_counts,
         subtitle,
@@ -228,10 +257,15 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
     let styles = *styles;
     let wrap = *wrap_width;
     let one_row = *one_row;
+    let headings = headings.list.clone();
     let found = shown
         .and_then(|(name, center, scale)| Some((s.project.maps.iter_mut().find(|m| m.name.eq_ignore_ascii_case(&name))?, center, scale)));
     let Some((map, center, scale)) = found else {
-        s.warn("the legend's frame shows no map of this project, so the legend lists nothing");
+        if whole {
+            s.warn("the legend's frame shows no map of this project, so the legend lists nothing");
+        }
+        // Listing nothing, it shows nothing its headings name.
+        say_unshown(s, &crate::render::layout::legend_headings_named(&headings));
         return;
     };
     let at = crate::render::layout::frame_render_scale(map, center, scale);
@@ -250,6 +284,7 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
         labels: &labels,
         class_labels: &class_labels,
         hidden_classes: &hidden_classes,
+        headings: &headings,
         patches: &patches,
         show_counts,
         sizes,
@@ -259,15 +294,30 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
         wrap,
         ground: ground.as_ref(),
     };
-    // Broken into columns or in one row, how many it draws is the drawing's to say.
+    const UNCHECKED: &str = "a layer's source couldn't be read through, so the legend's fit in its box wasn't checked; exporting says why";
+    // Its headings' notice alone comes from its rows: nothing measured or fitted (#5196).
+    if !whole {
+        match crate::render::layout::legend_headings_unshown(map, at, &asked) {
+            Some(unshown) => say_unshown(s, &unshown),
+            None => s.warn(UNCHECKED),
+        }
+        return;
+    }
+    // Broken into columns or in one row, how many it draws is the drawing's to say. Measured in the
+    // room its rows have, as the drawing splits a heading's block taller than that (#5196).
     let measured = if fit == LegendFit::Manual && column_breaks.is_empty() && !one_row {
         let n = rustgis_map::layout::legend_columns_in_range(columns);
-        crate::render::layout::legend_size_asked_mm(map, at, &asked, n).map(|size| (n, overflows(size, room)))
+        crate::render::layout::legend_size_asked_unshown_mm(map, at, &asked, n, room.1)
+            .map(|(size, unshown)| ((n, overflows(size, room)), unshown))
     } else {
-        crate::render::layout::legend_fitted_mm(map, at, &asked, (columns, fit), room).map(|f| (f.columns, (f.too_wide, f.too_tall)))
+        crate::render::layout::legend_fitted_unshown_mm(map, at, &asked, (columns, fit), room)
+            .map(|(f, unshown)| ((f.columns, (f.too_wide, f.too_tall)), unshown))
     };
+    // What the headings name and the legend doesn't show, from the same pass (#5196).
+    let (measured, unshown) = measured.map_or((None, Vec::new()), |(m, unshown)| (Some(m), unshown));
+    say_unshown(s, &unshown);
     let Some((drawn, verdict)) = measured else {
-        s.warn("a layer's source couldn't be read through, so the legend's fit in its box wasn't checked; exporting says why");
+        s.warn(UNCHECKED);
         return;
     };
     for said in legend_fit_warnings(fit, drawn, verdict) {
@@ -680,6 +730,134 @@ pub(in crate::cmd::layout) fn columns_set_elsewhere(
         );
     }
     Ok(())
+}
+
+/// Refuses headings (#5196) beside what sets a legend's columns otherwise, its column breaks or its
+/// one row: what the legend would end with.
+pub(in crate::cmd::layout) fn headings_beside_breaks(headings: bool, one_row: bool, breaks: &[String]) -> Result<(), String> {
+    if headings && (one_row || !breaks.is_empty()) {
+        return Err(
+            r#"headings lay the legend's blocks in its columns: give "oneRow": false and "columnBreaks": [], or "headings": []"#.into()
+        );
+    }
+    Ok(())
+}
+
+/// The shape a legend's `headings` takes.
+const HEADINGS_SHAPE: &str =
+    r#"headings is a list of {"text": "<heading>", "layers"?: ["<layer>"], "classes"?: {"<layer>": ["<class label>"]}}"#;
+
+/// A legend's `headings` from `p` (#5196): `None` when not given or `null`; an empty list for `[]`,
+/// which takes them off. Each heading's text is not blank and at most
+/// [`rustgis_map::layout::MAX_LEGEND_HEADING_CHARS`] characters, refused rather than cut, and it
+/// names at least one layer or class; at most [`rustgis_map::layout::MAX_LEGEND_HEADINGS`] headings
+/// naming at most [`MAX_LEGEND_LABELS`] layers and classes. A layer the map hasn't, a class its layer
+/// doesn't list (by the label the layer gives it, as `hiddenClasses` names it), a layer or class
+/// named twice, or another key is an error, but a name the legend's headings hold already (`kept`)
+/// is taken as it is: one gone stale since, its layer removed or its class no longer listed, must
+/// not block an edit of the rest, and the legend says it doesn't show it.
+pub(in crate::cmd::layout) fn legend_headings(
+    input: &impl crate::cmd::InputSource,
+    (l, frame): (&Layout, u32),
+    kept: &[rustgis_map::layout::LegendHeading],
+    p: &Value,
+) -> Result<Option<Vec<rustgis_map::layout::LegendHeading>>, String> {
+    use rustgis_map::layout::{LegendHeading, MAX_LEGEND_HEADING_CHARS, MAX_LEGEND_HEADINGS};
+    let Some(v) = p.get("headings").filter(|v| !v.is_null()) else { return Ok(None) };
+    let given = v.as_array().ok_or(HEADINGS_SHAPE)?;
+    if given.len() > MAX_LEGEND_HEADINGS {
+        return Err(format!("a legend has at most {MAX_LEGEND_HEADINGS} headings ({} given)", given.len()));
+    }
+    // Looked up by name, as the names given are checked against them and each other one at a time:
+    // a layer in any case, a class by its label as given.
+    let kept_layers: std::collections::HashSet<String> = kept.iter().flat_map(|h| &h.layers).map(|x| x.to_ascii_lowercase()).collect();
+    let kept_classes: std::collections::HashSet<(String, &str)> = kept
+        .iter()
+        .flat_map(|h| &h.classes)
+        .flat_map(|(x, classes)| classes.iter().map(move |c| (x.to_ascii_lowercase(), c.as_str())))
+        .collect();
+    let kept_layer = |n: &str| kept_layers.contains(&n.to_ascii_lowercase());
+    let kept_class = |n: &str, c: &str| kept_classes.contains(&(n.to_ascii_lowercase(), c));
+    let map = if given.is_empty() { None } else { Some(legend_map(input, l, frame)?) };
+    let mut out = Vec::new();
+    // Taken a name at a time, so a list past the limit is refused at the name that passes it.
+    let mut room = MAX_LEGEND_LABELS;
+    let mut take = || {
+        room = room.checked_sub(1).ok_or_else(|| format!("a legend's headings name at most {MAX_LEGEND_LABELS} layers and classes"))?;
+        Ok::<(), String>(())
+    };
+    let (mut layers_named, mut classes_named) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+    for h in given {
+        let h = h.as_object().ok_or(HEADINGS_SHAPE)?;
+        if h.keys().any(|k| !matches!(k.as_str(), "text" | "layers" | "classes")) {
+            return Err(HEADINGS_SHAPE.into());
+        }
+        let text = h.get("text").and_then(Value::as_str).ok_or(HEADINGS_SHAPE)?;
+        if text.trim().is_empty() {
+            return Err("a legend's heading needs a text that isn't blank".into());
+        }
+        let chars = text.chars().count();
+        if chars > MAX_LEGEND_HEADING_CHARS {
+            return Err(format!(
+                "a legend's heading is at most {MAX_LEGEND_HEADING_CHARS} characters ('{}…' has {chars})",
+                text.chars().take(20).collect::<String>()
+            ));
+        }
+        let Some(map) = map else { break };
+        let mut heading = LegendHeading { text: text.to_string(), ..Default::default() };
+        if let Some(v) = h.get("layers").filter(|v| !v.is_null()) {
+            for n in v.as_array().ok_or(HEADINGS_SHAPE)? {
+                let n = n.as_str().ok_or(HEADINGS_SHAPE)?;
+                take()?;
+                let name = match legend_layer(map, n) {
+                    Ok(name) => name.clone(),
+                    Err(_) if kept_layer(n) => n.to_string(),
+                    Err(e) => return Err(e),
+                };
+                if !layers_named.insert(name.to_ascii_lowercase()) {
+                    return Err(format!("headings name layer '{name}' twice"));
+                }
+                heading.layers.push(name);
+            }
+        }
+        if let Some(v) = h.get("classes").filter(|v| !v.is_null()) {
+            for (n, classes) in v.as_object().ok_or(HEADINGS_SHAPE)? {
+                let classes = classes.as_array().ok_or(HEADINGS_SHAPE)?;
+                let classes = classes.iter().map(|c| c.as_str().ok_or(HEADINGS_SHAPE)).collect::<Result<Vec<&str>, _>>()?;
+                let stale = !classes.is_empty() && classes.iter().all(|c| kept_class(n, c));
+                let name = match legend_layer(map, n) {
+                    Ok(name) => name.clone(),
+                    Err(_) if stale => n.clone(),
+                    Err(e) => return Err(e),
+                };
+                let listed = class_rows(map, &name);
+                let mut named = Vec::new();
+                for class in classes {
+                    take()?;
+                    if !kept_class(&name, class) {
+                        if listed.is_empty() {
+                            return Err(format!("'{name}' has no classes to put under a heading; give its name in layers"));
+                        }
+                        if !listed.iter().any(|c| c == class) {
+                            return Err(not_listed(&name, class, &listed));
+                        }
+                    }
+                    if !classes_named.insert((name.to_ascii_lowercase(), class.to_string())) {
+                        return Err(format!("headings name class '{class}' of '{name}' twice"));
+                    }
+                    named.push(class.to_string());
+                }
+                if !named.is_empty() {
+                    heading.classes.entry(name).or_default().extend(named);
+                }
+            }
+        }
+        if heading.names() == 0 {
+            return Err(format!(r#"the legend's heading '{text}' names no layer or class to put under it: give "layers" or "classes""#));
+        }
+        out.push(heading);
+    }
+    Ok(Some(out))
 }
 
 /// The layers of `map` that `v`, a legend's `exclude`, names, as the map spells them, each once.

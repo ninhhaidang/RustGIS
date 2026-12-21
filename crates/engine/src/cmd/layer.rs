@@ -12018,6 +12018,94 @@ fn copy_listed(names: &mut Vec<String>, old: &str, new: &str) -> bool {
     false
 }
 
+/// What [`headings_follow_layer`] did to one legend's headings.
+#[derive(Default)]
+struct HeadingsFollowed {
+    /// The renamed layer's places under headings were not carried to its new name: another layer
+    /// bears it, or a heading names it already.
+    dropped: bool,
+    /// Copying them would pass [`rustgis_map::layout::MAX_LEGEND_LABELS`] names.
+    capped: bool,
+    /// Headings left naming nothing, taken off.
+    emptied: usize,
+}
+
+/// What a legend's headings (#5196) name of layer `old` follows it as its class labels do
+/// ([`follow_name`]): moved to the new name, or copied beside `old` while another layer bears it
+/// (`copy`), unless the new name is taken — another layer bears it (`shared`) or a heading names
+/// it already — when they are dropped (left on `old` when copying), or copying would pass
+/// [`rustgis_map::layout::MAX_LEGEND_LABELS`] names; or (`new` is `None`) dropped with the layer.
+/// Every spelling of `old` among a heading's class keys goes, its classes together. A heading left
+/// naming nothing is taken off.
+fn headings_follow_layer(
+    list: &mut Vec<rustgis_map::layout::LegendHeading>,
+    old: &str,
+    new: Option<&str>,
+    (copy, shared): (bool, bool),
+) -> HeadingsFollowed {
+    use rustgis_map::layout::{LegendHeading, MAX_LEGEND_LABELS};
+    let names = |h: &LegendHeading, n: &str| {
+        h.layers.iter().any(|x| x.eq_ignore_ascii_case(n)) || h.classes.keys().any(|k| k.eq_ignore_ascii_case(n))
+    };
+    let mut out = HeadingsFollowed::default();
+    if !list.iter().any(|h| names(h, old)) {
+        return out;
+    }
+    // A heading's classes of `old`, under every spelling of the name, each once.
+    let classes_of = |h: &LegendHeading| {
+        let mut all: Vec<String> = Vec::new();
+        for c in h.classes.iter().filter(|(k, _)| k.eq_ignore_ascii_case(old)).flat_map(|(_, c)| c) {
+            if !all.contains(c) {
+                all.push(c.clone());
+            }
+        }
+        all
+    };
+    let before = list.len();
+    let drop_old = |h: &mut LegendHeading| {
+        h.layers.retain(|x| !x.eq_ignore_ascii_case(old));
+        h.classes.retain(|k, _| !k.eq_ignore_ascii_case(old));
+    };
+    match new {
+        Some(n) if shared || list.iter().any(|h| names(h, n)) => {
+            out.dropped = true;
+            if !copy {
+                list.iter_mut().for_each(drop_old);
+            }
+        }
+        Some(n) if copy => {
+            let named: usize = list.iter().map(LegendHeading::names).sum();
+            let adds: usize =
+                list.iter().map(|h| usize::from(h.layers.iter().any(|x| x.eq_ignore_ascii_case(old))) + classes_of(h).len()).sum();
+            if named + adds > MAX_LEGEND_LABELS {
+                out.capped = true;
+            } else {
+                for h in list.iter_mut() {
+                    out.capped |= copy_listed(&mut h.layers, old, n);
+                    let classes = classes_of(h);
+                    if !classes.is_empty() {
+                        h.classes.insert(n.to_string(), classes);
+                    }
+                }
+            }
+        }
+        Some(n) => {
+            for h in list.iter_mut() {
+                rename_listed(&mut h.layers, old, n);
+                let classes = classes_of(h);
+                h.classes.retain(|k, _| !k.eq_ignore_ascii_case(old));
+                if !classes.is_empty() {
+                    h.classes.insert(n.to_string(), classes);
+                }
+            }
+        }
+        None => list.iter_mut().for_each(drop_old),
+    }
+    list.retain(|h| h.names() > 0);
+    out.emptied = before - list.len();
+    out
+}
+
 /// Legends that leave out, order or label layer `old` of the active map, in the frames that show it,
 /// follow it: to its new name, or (`None`, the layer deleted) by dropping it, so a later layer of
 /// that name isn't left out or labelled unasked. Called once the layer is renamed or gone: while
@@ -12042,6 +12130,7 @@ pub(crate) fn legends_follow_layer(s: &mut Session, old: &str, new: Option<&str>
     let map = s.map().name.clone();
     let (mut unlabelled, mut unclassed, mut unhidden, mut unpatched) = (0usize, 0usize, 0usize, 0usize);
     let (mut labels_capped, mut listed_capped, mut class_labels_capped, mut hidden_classes_capped) = (0usize, 0usize, 0usize, 0usize);
+    let (mut unheaded, mut headings_capped, mut headings_emptied) = (0usize, 0usize, 0usize);
     let mut patches_capped = 0usize;
     for layout in &mut s.project.layouts {
         let frames: Vec<u32> = layout
@@ -12059,11 +12148,18 @@ pub(crate) fn legends_follow_layer(s: &mut Session, old: &str, new: Option<&str>
                 labels,
                 class_labels,
                 hidden_classes,
+                headings,
                 patches,
                 ..
             } = &mut e.kind
                 && frames.contains(frame)
             {
+                // What its headings name (#5196) goes the same way as its order: copied beside the old
+                // name, renamed with it, or dropped with the layer.
+                let followed = headings_follow_layer(&mut headings.list, old, new, (copy, shared));
+                unheaded += usize::from(followed.dropped);
+                headings_capped += usize::from(followed.capped);
+                headings_emptied += followed.emptied;
                 // Its label (#1654), moved off the old name — or copied when another layer still
                 // bears it (#4142) — onto the new one unless another layer bears that name, whose
                 // label (or none) the renamed layer then shares, or copying would push the legend
@@ -12274,6 +12370,41 @@ pub(crate) fn legends_follow_layer(s: &mut Session, old: &str, new: Option<&str>
                 ],
             ),
         );
+    }
+    if let Some(n) = new.filter(|_| unheaded > 0) {
+        s.notify_loss(
+            rustgis_data::loss::LossCode::DroppedLegendSetting,
+            crate::notice_text::NoticeText::format(
+                "'{old}', renamed '{new}', lost its place under its heading in {count} legend(s): another layer is called '{new}' or a heading names it already, and a legend's headings name layers by name",
+                [("old", old.to_string().into()), ("new", n.to_string().into()), ("count", unheaded.to_string().into())],
+            ),
+        );
+    }
+    if let Some(n) = new.filter(|_| headings_capped > 0) {
+        s.notify_loss(
+            rustgis_data::loss::LossCode::DroppedLegendSetting,
+            crate::notice_text::NoticeText::format(
+                "'{old}', renamed '{new}', did not get its place under a heading in {count} legend(s): the legend's headings would pass their limit of {limit} layers and classes",
+                [
+                    ("old", old.to_string().into()),
+                    ("new", n.to_string().into()),
+                    ("count", headings_capped.to_string().into()),
+                    ("limit", rustgis_map::layout::MAX_LEGEND_LABELS.to_string().into()),
+                ],
+            ),
+        );
+    }
+    // A heading the rename or removal left naming nothing is taken off: said.
+    if headings_emptied > 0 {
+        let (text, mut values) = match new {
+            Some(n) => (
+                "'{old}', renamed '{new}', left {count} legend heading(s) naming nothing, so they were taken off",
+                vec![("new", n.to_string().into())],
+            ),
+            None => ("'{old}', removed, left {count} legend heading(s) naming nothing, so they were taken off", Vec::new()),
+        };
+        values.extend([("old", old.to_string().into()), ("count", headings_emptied.to_string().into())]);
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedLegendSetting, crate::notice_text::NoticeText::format(text, values));
     }
 }
 

@@ -190,7 +190,7 @@ fn a_wrapped_row_stays_in_one_column() {
     let sides = symbol_sides(&rows, 1e6);
     let sizes = RowSizes::of(&rows, &sides, 1.0, wrapping(WRAP).look());
     let m = Measured::new(&rows, &sides, &sizes);
-    let (starts, tallest) = balanced(m, 2);
+    let (starts, tallest) = balanced(m, 2, f32::INFINITY);
     assert_eq!(starts.len(), 2);
     let columns: f32 = column_widths(m, &starts).iter().sum();
     assert!(columns < 2.0 * width_of(&map, plain()));
@@ -308,7 +308,7 @@ fn in_one_row_a_wrapped_name_spans_its_columns() {
         let sides = symbol_sides(&rows, o.scale);
         let sizes = RowSizes::of(&rows, &sides, o.size, o.look());
         let m = Measured::new(&rows, &sides, &sizes);
-        across(m, &balanced(m, 1).0)
+        across(m, &balanced(m, 1, f32::INFINITY).0)
     };
     let one_row = |mm: Option<f64>| LegendOptions { one_row: true, wrap: mm, hide_other: true, ..opts(true) };
     assert!(across_of(one_row(Some(WRAP))) < across_of(one_row(None)) - 40.0);

@@ -227,6 +227,154 @@ impl<'de> Deserialize<'de> for HiddenClasses {
     }
 }
 
+/// The most headings a legend has (#5196).
+pub const MAX_LEGEND_HEADINGS: usize = 100;
+
+/// The longest text of a legend's heading, in characters (#5196).
+pub const MAX_LEGEND_HEADING_CHARS: usize = 200;
+
+/// A heading of a legend (#5196): it starts a block holding the `layers` it names (by name, any
+/// case) and the `classes` of a layer it names, by the label the layer gives each, as
+/// [`HiddenClasses`] names them. A class named here goes under it whichever heading names its layer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct LegendHeading {
+    pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub classes: BTreeMap<String, Vec<String>>,
+}
+
+impl LegendHeading {
+    /// How many layers and classes it names.
+    pub fn names(&self) -> usize {
+        self.layers.len() + self.classes.values().map(Vec::len).sum::<usize>()
+    }
+}
+
+/// A legend's headings, in order (#5196). A file's value of another shape is read keeping its good
+/// entries and marked `damaged`, so the read never fails; [`Layout::clamp`] clears the mark and
+/// counts the element.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LegendHeadings {
+    pub list: Vec<LegendHeading>,
+    damaged: bool,
+}
+
+impl LegendHeadings {
+    /// The headings `list`, as given.
+    pub fn new(list: Vec<LegendHeading>) -> Self {
+        LegendHeadings { list, damaged: false }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Brought into range: a text is cut to [`MAX_LEGEND_HEADING_CHARS`], and a heading whose text is
+    /// then blank goes; a layer or class named twice is kept where it is named first (a legend puts
+    /// it under one heading); at most [`MAX_LEGEND_HEADINGS`] headings naming at most
+    /// [`MAX_LEGEND_LABELS`] layers and classes in all; a heading left naming nothing goes, as the
+    /// commands refuse one. A name is never cut: it would no longer match. Whether anything was cut.
+    pub(super) fn clamp(&mut self) -> bool {
+        self.damaged = false;
+        let given = self.list.len();
+        let mut cut = false;
+        for h in &mut self.list {
+            let end = h.text.char_indices().nth(MAX_LEGEND_HEADING_CHARS).map_or(h.text.len(), |(i, _)| i);
+            cut |= end < h.text.len();
+            h.text.truncate(end);
+        }
+        self.list.retain(|h| !h.text.trim().is_empty());
+        self.list.truncate(MAX_LEGEND_HEADINGS);
+        let mut room = MAX_LEGEND_LABELS;
+        let (mut layers_seen, mut classes_seen) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+        for h in &mut self.list {
+            let before = h.names();
+            h.layers.retain(|n| layers_seen.insert(n.to_ascii_lowercase()));
+            for (layer, classes) in &mut h.classes {
+                classes.retain(|c| classes_seen.insert((layer.to_ascii_lowercase(), c.clone())));
+            }
+            cut |= h.names() < before;
+            h.classes.retain(|_, classes| !classes.is_empty());
+            let named = h.names();
+            if named > room {
+                cut = true;
+                h.layers.truncate(room);
+                let mut left = room - h.layers.len();
+                h.classes.retain(|_, classes| {
+                    classes.truncate(left);
+                    left -= classes.len();
+                    !classes.is_empty()
+                });
+            }
+            room -= h.names();
+        }
+        self.list.retain(|h| h.names() > 0);
+        cut || self.list.len() < given
+    }
+}
+
+impl Serialize for LegendHeadings {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.list.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for LegendHeadings {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<LegendHeadings, D::Error> {
+        use serde_json::Value;
+        let mut read = LegendHeadings::default();
+        let names = |v: Value, damaged: &mut bool| -> Vec<String> {
+            let Value::Array(names) = v else {
+                *damaged = true;
+                return Vec::new();
+            };
+            let mut out = Vec::new();
+            for n in names {
+                match n {
+                    Value::String(n) => out.push(n),
+                    _ => *damaged = true,
+                }
+            }
+            out
+        };
+        match Value::deserialize(d)? {
+            Value::Null => {}
+            Value::Array(headings) => {
+                for h in headings {
+                    let Value::Object(mut h) = h else {
+                        read.damaged = true;
+                        continue;
+                    };
+                    let Some(Value::String(text)) = h.remove("text") else {
+                        read.damaged = true;
+                        continue;
+                    };
+                    let mut heading = LegendHeading { text, ..Default::default() };
+                    if let Some(layers) = h.remove("layers") {
+                        heading.layers = names(layers, &mut read.damaged);
+                    }
+                    match h.remove("classes") {
+                        None => {}
+                        Some(Value::Object(classes)) => {
+                            for (layer, classes) in classes {
+                                heading.classes.insert(layer, names(classes, &mut read.damaged));
+                            }
+                        }
+                        Some(_) => read.damaged = true,
+                    }
+                    // An unknown key is left out of what is saved again, so it counts as damage too.
+                    read.damaged |= !h.is_empty();
+                    read.list.push(heading);
+                }
+            }
+            _ => read.damaged = true,
+        }
+        Ok(read)
+    }
+}
+
 /// The widest outline a legend's own patch takes, in points (#3735).
 pub const LEGEND_PATCH_OUTLINE_MAX_PT: f64 = 20.0;
 
