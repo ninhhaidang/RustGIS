@@ -11149,6 +11149,15 @@ mod fields_alone_tests {
         ds
     }
 
+    /// A table of some of [`points`]' notes, and one they don't have, to join their fields to.
+    fn keys() -> Dataset {
+        let mut ds = Dataset::new("keys", GeometryType::None, vec![Field::new("note", FieldType::Text)]);
+        for note in ["n1", "n5", "n299", "n400"] {
+            ds.push_next(None, vec![Value::Text(note.into())]);
+        }
+        ds
+    }
+
     /// A tool that reads only the fields it names reads only those of a GeoPackage or GeoParquet
     /// read in place, with no geometry, and gives the same table and notices as on the layer read
     /// whole.
@@ -11163,10 +11172,18 @@ mod fields_alone_tests {
             let open = |stream: bool| {
                 let mut s = Session::new(crate::Project::default());
                 s.run("layer.addData", &json!({"path": path, "name": "pts", "stream": stream})).unwrap();
+                s.map_mut().add_dataset(keys());
                 s
             };
             let (mut streamed, mut whole) = (open(true), open(false));
             assert!(streamed.map().layer_by_name("pts").unwrap().is_streamed());
+            // The view holds every feature, so a selection lands on the same features in both.
+            streamed.view_size = (800.0, 600.0);
+            streamed.zoom_to(&rustgis_geom::Extent::new(-1.0, -1.0, 21.0, 16.0));
+            let view =
+                crate::render::View { width: 800.0, height: 600.0, pixels_per_point: 1.0, camera: streamed.map().camera, sky: false };
+            crate::render::render_png(streamed.map_mut(), &view).unwrap();
+            assert_eq!(streamed.map().layer_by_name("pts").unwrap().dataset.features.len(), 300);
             for (tool, params, read) in [
                 ("summaryStatistics", json!({"input": "pts", "field": "value", "case": "zone"}), vec!["zone", "value"]),
                 (
@@ -11179,6 +11196,12 @@ mod fields_alone_tests {
                     json!({"input": "pts", "fields": "zone", "pivot": "tag", "value": "value", "statistic": "SUM"}),
                     vec!["zone", "value", "tag"],
                 ),
+                (
+                    "joinField",
+                    json!({"target": "keys", "targetField": "note", "joinTable": "pts", "fields": "value, TAG", "output": "joined"}),
+                    vec!["note", "value", "tag"],
+                ),
+                ("selectByAttributes", json!({"input": "pts", "where": "value > 100 AND tag = 't1'"}), vec!["value", "tag"]),
             ] {
                 let spec = rustgis_analysis::TOOLS.iter().find(|t| t.id == tool);
                 let (data, _) = streamed_inputs(streamed.map(), spec, &params, false, None).unwrap();
@@ -11196,15 +11219,39 @@ mod fields_alone_tests {
                 let (a, b) = (&streamed.project.tables.last().unwrap().dataset, &whole.project.tables.last().unwrap().dataset);
                 assert_eq!((&a.name, &a.fields), (&b.name, &b.fields), "{tool} {}", path.display());
                 assert_eq!(a.features, b.features, "{tool} {}", path.display());
+                let selected = |s: &Session| {
+                    let l = s.map().layer_by_name("pts").unwrap();
+                    let mut ids: Vec<u64> = l.selection.iter().filter_map(|&r| l.dataset.features.row(r)).map(|f| f.id()).collect();
+                    ids.sort_unstable();
+                    ids
+                };
+                assert_eq!(selected(&streamed), selected(&whole), "{tool} {}", path.display());
             }
+            // value > 100 and tag t1: i past 66 with i % 3 == 1.
+            assert_eq!(whole.map().layer_by_name("pts").unwrap().selection.len(), 78, "{}", path.display());
+            for s in [&mut streamed, &mut whole] {
+                let id = s.map().layer_by_name("pts").unwrap().id;
+                s.map_mut().layer_mut(id).unwrap().selection.clear();
+            }
+
+            // Join Field without Transfer Fields transfers every field: read whole, which is no slower.
+            let spec = rustgis_analysis::TOOLS.iter().find(|t| t.id == "joinField");
+            let params = json!({"target": "keys", "targetField": "note", "joinTable": "pts"});
+            let (data, _) = streamed_inputs(streamed.map(), spec, &params, false, None).unwrap();
+            assert_eq!(data["pts"].fields.len(), 4);
 
             // A definition query tests its own fields: the layer is read whole.
             let id = streamed.map().layer_by_name("pts").unwrap().id;
             streamed.map_mut().layer_mut(id).unwrap().definition_query = Some("note <> 'n0'".into());
-            let spec = rustgis_analysis::TOOLS.iter().find(|t| t.id == "summaryStatistics");
-            let params = json!({"input": "pts", "field": "value"});
-            let (data, _) = streamed_inputs(streamed.map(), spec, &params, false, None).unwrap();
-            assert_eq!(data["pts"].fields.len(), 4);
+            for (tool, params) in [
+                ("summaryStatistics", json!({"input": "pts", "field": "value"})),
+                ("joinField", json!({"target": "keys", "targetField": "note", "joinTable": "pts", "fields": "value"})),
+                ("selectByAttributes", json!({"input": "pts", "where": "value > 100"})),
+            ] {
+                let spec = rustgis_analysis::TOOLS.iter().find(|t| t.id == tool);
+                let (data, _) = streamed_inputs(streamed.map(), spec, &params, false, None).unwrap();
+                assert_eq!(data["pts"].fields.len(), 4, "{tool}");
+            }
         };
         for file in ["pts.gpkg", "pts.parquet"] {
             check(&dir.join(file));

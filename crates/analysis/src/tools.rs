@@ -10691,6 +10691,30 @@ pub fn fields_read(tool: &str, param: &str, schema: &Dataset, params: &Json) -> 
             }
             keep
         }
+        // Join Field reads the key and the fields it transfers of its source, and nothing of its
+        // geometry. Without Transfer Fields it transfers them all, and a read of every field
+        // without geometry measured no faster than a whole read (slower in a GeoPackage, whose
+        // whole read runs on several threads): read whole then.
+        ("joinField", "joinTable") => {
+            let mut p = params.as_object()?.clone();
+            normalize_join_field_params(&mut p);
+            let p = Json::Object(p);
+            let mut keep = vec![find_field_case_insensitive(schema, s(&p, "joinField")).ok()?];
+            for name in transfer_fields(&p).ok()?? {
+                keep.push(find_field_case_insensitive(schema, &name).ok()?);
+            }
+            keep
+        }
+        // Select Layer By Attribute reads the fields its clause names, and the geometry only to
+        // measure it; its selection is of rows, which a read of fields alone gives as a whole read
+        // does, with the same ids.
+        ("selectByAttributes", "input") => {
+            let clause = rustgis_data::query::parse_fields(s(params, "where"), schema).ok()?;
+            if rustgis_data::query::uses_geometry(&clause) {
+                return None;
+            }
+            (0..schema.fields.len()).filter(|&f| rustgis_data::query::reads_field(&clause, f)).collect()
+        }
         _ => return None,
     };
     keep.sort_unstable();
@@ -13044,6 +13068,34 @@ pub(crate) fn normalize_join_field_params(p: &mut serde_json::Map<String, Json>)
     }
 }
 
+/// Join Field's Transfer Fields: the source fields named, as a list, a comma-separated text or a
+/// JSON array in text; `None` (all fields but the key) when none is given.
+fn transfer_fields(p: &Json) -> Result<Option<Vec<String>>, String> {
+    let names = |names: Vec<String>| names.into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
+    match p.get("fields") {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Array(arr)) => {
+            let given = arr
+                .iter()
+                .map(|v| v.as_str().map(str::to_string).ok_or_else(|| "Transfer Fields: array entries must be strings".to_string()))
+                .collect::<Result<Vec<String>, String>>()?;
+            Ok(Some(names(given)))
+        }
+        Some(Json::String(str_val)) => {
+            let text = str_val.trim();
+            if text.is_empty() {
+                Ok(None)
+            } else if text.starts_with('[') {
+                let given = serde_json::from_str::<Vec<String>>(text).map_err(|e| format!("Transfer Fields: invalid JSON array: {e}"))?;
+                Ok(Some(names(given)))
+            } else {
+                Ok(Some(names(text.split(',').map(str::to_string).collect())))
+            }
+        }
+        Some(_) => Err("Transfer Fields must be a string or JSON array".to_string()),
+    }
+}
+
 fn join_field_tool(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let mut normalized_storage;
     let p = match p.as_object() {
@@ -13107,39 +13159,7 @@ fn join_field_tool(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let duplicate_strategy = crate::attribute_join::DuplicateStrategy::parse(s(p, "duplicates"))?;
     let prefix = s(p, "prefix");
 
-    let explicit_fields: Option<Vec<String>> = match p.get("fields") {
-        None | Some(Json::Null) => None,
-        Some(Json::Array(arr)) => {
-            let names: Vec<String> = arr
-                .iter()
-                .map(|v| {
-                    v.as_str().map(|s| s.trim().to_string()).ok_or_else(|| "Transfer Fields: array entries must be strings".to_string())
-                })
-                .collect::<Result<Vec<String>, String>>()?
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect();
-            Some(names)
-        }
-        Some(Json::String(str_val)) => {
-            let text = str_val.trim();
-            if text.is_empty() {
-                None
-            } else if text.starts_with('[') {
-                let names: Vec<String> = serde_json::from_str::<Vec<String>>(text)
-                    .map_err(|e| format!("Transfer Fields: invalid JSON array: {e}"))?
-                    .into_iter()
-                    .map(|n| n.trim().to_string())
-                    .filter(|n| !n.is_empty())
-                    .collect();
-                Some(names)
-            } else {
-                let names: Vec<String> = text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-                Some(names)
-            }
-        }
-        Some(_) => return Err("Transfer Fields must be a string or JSON array".to_string()),
-    };
+    let explicit_fields = transfer_fields(p)?;
 
     let default_out_name = format!("{}_JoinField", target.name);
     let output_name = out_name(p, default_out_name);
