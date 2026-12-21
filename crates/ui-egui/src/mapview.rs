@@ -8561,7 +8561,7 @@ mod tests {
         assert!(h.query_by_label("Convert to Shape…").is_none());
         h.get_by_label("Change class").click();
         h.run();
-        h.get_by_role_and_label(egui::accesskit::Role::Button, "shrub").click();
+        h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "shrub").click();
         h.run();
         assert_eq!(crate::annotation_classes::drawing_attributes(h.state()).unwrap(), json!({"class":"tree"}));
         let after = geojson(h.state());

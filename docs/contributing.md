@@ -290,6 +290,10 @@ is reorganised, is an interim exception: record it in the issue that tracks the 
 - Put everyday actions and quick adjustments on the ribbon; keep deeper, less frequent options
   in a pane. A pane holds the full set of settings; its ribbon controls are shortcuts to the
   same settings and selected layer or class, not separate state.
+- Mark a menu's current choice by what a pick does. Where picking closes the menu, put a dot
+  before the current choice (`widgets::choice_row`) and don't fill its row, so a filled choice
+  there means the pointer or the keyboard. Where picking leaves the menu open, use radio buttons.
+  A gallery of tiles highlights the current tile. Dropdowns (`ComboBox`) keep their own look.
 - Use a split button only when there is a clear everyday default. The main action stays fixed;
   choosing an alternative never changes it to “last used”. The arrow opens related alternatives.
   Without an obvious default, use a plain dropdown. For example, Select's main action is click

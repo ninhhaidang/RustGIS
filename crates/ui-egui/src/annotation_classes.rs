@@ -267,6 +267,7 @@ fn choices(app: &RustGisApp) -> (std::collections::BTreeMap<String, Option<egui:
     (choices, more)
 }
 
+/// A row of the Active class dropdown.
 /// One full-width hit target for the label, colour swatch and trailing space.
 fn class_row(ui: &mut egui::Ui, name: &str, color: Option<egui::Color32>, selected: bool) -> egui::Response {
     let mut label = egui::text::LayoutJob::default();
@@ -277,6 +278,20 @@ fn class_row(ui: &mut egui::Ui, name: &str, color: Option<egui::Color32>, select
     {
         ui.painter().circle_filled(crate::widgets::menu_icon_rect(ui, &response).center(), 5., color);
     }
+    response
+}
+
+/// A row of the Change class menu: the dot of the current class, the colour swatch and the name,
+/// as one full-width hit target.
+fn class_choice(ui: &mut egui::Ui, name: &str, color: Option<egui::Color32>, selected: bool) -> egui::Response {
+    let swatch = egui::Atom::paint(egui::vec2(10., 0.), move |ui, args| {
+        if let Some(color) = color {
+            ui.painter().circle_filled(args.rect.center(), 5., color);
+        }
+    });
+    let button = crate::widgets::choice_button(ui, selected, (swatch, name)).min_size(egui::vec2(ui.available_width(), 24.));
+    let response = ui.add(button);
+    crate::widgets::choice_info(ui, &response, selected, name);
     response
 }
 
@@ -305,7 +320,7 @@ pub(crate) fn menu(app: &mut RustGisApp, ui: &mut egui::Ui, layer: u32, row: usi
         // widgets::submenu lays rows out without wrapping, so keep long class names and the note within the 220 pt cap as on main.
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         for (value, color) in &choices {
-            if class_row(ui, value, *color, current.as_ref() == Some(value)).clicked() {
+            if class_choice(ui, value, *color, current.as_ref() == Some(value)).clicked() {
                 let _ = app.run("ui.annotationAssignClass", json!({"value":value}));
                 ui.close();
             }
@@ -531,8 +546,18 @@ mod tests {
             let depth = h.state().session.undo_depth();
             h.get_by_label("Change class").click();
             h.run();
-            let bounds = h.get_by_role_and_label(egui::accesskit::Role::Button, value).rect();
+            let bounds = h.get_by_role_and_label(egui::accesskit::Role::RadioButton, value).rect();
             let menu_row = h.get_by_label("Other class…").rect();
+            // The current class has the dot, before its swatch; the other class has its swatch alone.
+            let current = if row == 0 { "car" } else { "truck" };
+            let current = h.get_by_role_and_label(egui::accesskit::Role::RadioButton, current).rect();
+            let shapes = crate::widgets::menu_shapes(h.output(), current.union(bounds).union(menu_row));
+            let radii = |row| crate::widgets::dots_in(&shapes, row).iter().map(|(_, r)| *r).collect::<Vec<_>>();
+            let swatch: &[f32] = if reset { &[] } else { &[5.] };
+            assert_eq!(radii(current), [&[3.2], swatch].concat(), "the current class");
+            assert_eq!(radii(bounds), swatch, "the class picked next");
+            let dots = crate::widgets::dots_in(&shapes, current);
+            assert!(dots.is_sorted_by(|a, b| a.0.x + a.1 < b.0.x - b.1), "the dot is before the swatch: {dots:?}");
             let at = egui::pos2(if row == 0 { menu_row.left() + 10. } else { menu_row.right() - 3. }, bounds.center().y);
             assert!(bounds.contains(at), "the class button covers both the swatch and the menu's trailing space");
             h.event(egui::Event::PointerMoved(at));
@@ -673,7 +698,7 @@ mod tests {
         h.run_steps(2);
         h.get_by_label("Change class").click();
         h.run_steps(4);
-        let long_rect = h.get_by_role_and_label(egui::accesskit::Role::Button, &long).rect();
+        let long_rect = h.get_by_role_and_label(egui::accesskit::Role::RadioButton, &long).rect();
         assert!(long_rect.width() <= 240.0, "the wrapped long class row is only {} px wide: {long_rect:?}", long_rect.width());
         let note = h.get_by_label("Showing the first 64 styled classes and recent choices.").rect();
         assert!(note.width() <= 240.0, "the wrapped 64-class note is only {} px wide: {note:?}", note.width());
@@ -695,9 +720,9 @@ mod tests {
         assert!(window.contains_rect(rect), "Other class… scrolls into the window: {rect:?}");
         assert!(rect.width() <= 240.0, "the bounded Other class row is only {} px wide: {rect:?}", rect.width());
 
-        h.get_by_role_and_label(egui::accesskit::Role::Button, &long).scroll_to_me();
+        h.get_by_role_and_label(egui::accesskit::Role::RadioButton, &long).scroll_to_me();
         h.run();
-        let rect = h.get_by_role_and_label(egui::accesskit::Role::Button, &long).rect();
+        let rect = h.get_by_role_and_label(egui::accesskit::Role::RadioButton, &long).rect();
         let at = egui::pos2(rect.right() - 3.0, rect.center().y);
         assert!(rect.contains(at), "the class row contains its trailing-edge click at {at:?}: {rect:?}");
         h.event(egui::Event::PointerMoved(at));

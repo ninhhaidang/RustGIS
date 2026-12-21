@@ -628,7 +628,7 @@ fn readouts(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         // A list of up to 40 scales is taller than a short window: it scrolls.
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
             for s in scales {
-                if ui.selectable_label(current == Some(s), format!("1:{}", crate::ribbon::fmt_thousands(s))).clicked() {
+                if crate::widgets::choice_row(ui, current == Some(s), format!("1:{}", crate::ribbon::fmt_thousands(s))).clicked() {
                     let _ = app.run("map.setScale", json!({"scale": s}));
                     ui.close();
                 }

@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 
 use crate::theme::{Tokens, regular, semibold};
 use crate::widgets::{
-    CONTENT_H, Dragged, LABEL_H, big, big_form_menu, big_menu, big_split_form_menu, big_split_menu, col, group, menu_item, small,
-    small_form_menu, small_menu, submenu, submenu_row, text_w,
+    CONTENT_H, Dragged, LABEL_H, big, big_form_menu, big_menu, big_split_form_menu, big_split_menu, choice_row, col, group, menu_item,
+    small, small_form_menu, small_menu, submenu, submenu_row, text_w,
 };
 use crate::{RightPane, RustGisApp, icons};
 
@@ -489,11 +489,11 @@ fn home_tab(app: &mut RustGisApp, ui: &mut Ui) {
                 if fp { "First-Person" } else { "Planar" },
                 "Navigate with the mouse (planar) or walk with W A S D, Q and E (first-person).",
                 move |ui, app| {
-                    if ui.radio(!fp, tl!("Planar Navigation")).clicked() {
+                    if choice_row(ui, !fp, tl!("Planar Navigation")).clicked() {
                         let _ = app.run("map.navigation", json!({"mode": "planar"}));
                         ui.close();
                     }
-                    if ui.radio(fp, tl!("First-Person Navigation")).clicked() {
+                    if choice_row(ui, fp, tl!("First-Person Navigation")).clicked() {
                         let _ = app.run("map.navigation", json!({"mode": "firstPerson"}));
                         ui.close();
                     }
@@ -502,7 +502,7 @@ fn home_tab(app: &mut RustGisApp, ui: &mut Ui) {
             let mode = app.session.map().popup_mode;
             small_menu(ui, app, "popup", "Identify", "Choose which layers a click identifies.", |ui, app| {
                 for m in rustgis_engine::map::PopupMode::ALL {
-                    if ui.radio(mode == m, tl!(m.label())).clicked() {
+                    if choice_row(ui, mode == m, tl!(m.label())).clicked() {
                         let _ = app.run("map.popupMode", json!({"mode": m.code()}));
                         ui.close();
                     }
@@ -617,7 +617,7 @@ fn home_tab(app: &mut RustGisApp, ui: &mut Ui) {
             true,
             |ui, app| {
                 for tool in [Tool::SelectPolygon, Tool::SelectLasso, Tool::SelectRadius] {
-                    let row = ui.add(egui::Button::selectable(app.session.tool == tool, tl!(tool.label())));
+                    let row = choice_row(ui, app.session.tool == tool, tl!(tool.label()));
                     let row = if tool == Tool::SelectRadius {
                         row.on_hover_text(tl!(
                             "Approximate local-distance selection. The retained geographic prefilter can exclude features near the outline."
@@ -678,7 +678,7 @@ fn home_tab(app: &mut RustGisApp, ui: &mut Ui) {
             ui.separator();
             ui.label(tl!("Measurement units"));
             for (imperial, units, label) in [(false, "metric", "Metric"), (true, "imperial", "Imperial")] {
-                if ui.radio(app.ui.measurement_imperial == imperial, tl!(label)).clicked() {
+                if choice_row(ui, app.ui.measurement_imperial == imperial, tl!(label)).clicked() {
                     let _ = app.run("ui.measurementUnits", json!({"units": units}));
                     ui.close();
                 }
@@ -913,7 +913,7 @@ pub fn body_menu(ui: &mut Ui, app: &mut RustGisApp) {
     ui.label(egui::RichText::new(tl!("Celestial Body")).font(semibold(12.0)));
     let current = app.session.map().body().id;
     for b in rustgis_engine::geom::BODIES {
-        if ui.add(egui::Button::selectable(b.id == current, tl!(b.name))).clicked() {
+        if choice_row(ui, b.id == current, tl!(b.name)).clicked() {
             let _ = app.run("map.body", json!({"name": b.id}));
             ui.close();
         }
@@ -2372,7 +2372,7 @@ fn view_tab(app: &mut RustGisApp, ui: &mut Ui) {
             let mut items: Vec<(String, String)> = vec![("mercator".into(), "Web Mercator".into())];
             items.extend(rustgis_engine::map::projection::PRESETS.iter().map(|(id, label, _)| (id.to_string(), label.to_string())));
             for (id, label) in items {
-                if ui.add(egui::Button::selectable(is_projection(&current, &id), tl!(label.as_str()))).clicked() {
+                if choice_row(ui, is_projection(&current, &id), tl!(label.as_str())).clicked() {
                     if app.run("map.projection", json!({"type": id})).is_ok() {
                         let _ = app.run("map.zoomFull", Value::Null);
                     }
@@ -2380,7 +2380,7 @@ fn view_tab(app: &mut RustGisApp, ui: &mut Ui) {
                 }
             }
             // A local engineering drawing's plane, in metres with no basemap (#1971).
-            if ui.add(egui::Button::selectable(current == "engineering", tl!("Engineering (local metres)"))).clicked() {
+            if choice_row(ui, current == "engineering", tl!("Engineering (local metres)")).clicked() {
                 if app.run("map.projection", json!({"type": "engineering"})).is_ok() {
                     let _ = app.run("map.zoomFull", Value::Null);
                 }
@@ -2411,7 +2411,7 @@ fn view_tab(app: &mut RustGisApp, ui: &mut Ui) {
         col(ui, |ui| {
             let sun = v.effects.sun_time.is_some();
             small_menu(ui, app, "brightness", "Illumination", "Day and night shading for a time.", move |ui, app| {
-                if ui.radio(!sun, tl!("Off")).clicked() {
+                if choice_row(ui, !sun, tl!("Off")).clicked() {
                     let _ = app.run("map.effects", json!({"sunTime": null}));
                     ui.close();
                 }
@@ -2437,7 +2437,7 @@ fn view_tab(app: &mut RustGisApp, ui: &mut Ui) {
                     ("Rain", "rain", Weather::Rain),
                     ("Snow", "snow", Weather::Snow),
                 ] {
-                    if ui.radio(wx == w, tl!(label)).clicked() {
+                    if choice_row(ui, wx == w, tl!(label)).clicked() {
                         let _ = app.run("map.effects", json!({"weather": code}));
                         ui.close();
                     }
@@ -2499,7 +2499,7 @@ fn view_tab(app: &mut RustGisApp, ui: &mut Ui) {
             let cv = v.color_vision;
             small_menu(ui, app, "eye", "Color Vision", "See the map as people with colour vision deficiencies do.", move |ui, app| {
                 for c in rustgis_engine::map::view::ColorVision::ALL {
-                    if ui.radio(cv == c, tl!(c.label())).clicked() {
+                    if choice_row(ui, cv == c, tl!(c.label())).clicked() {
                         let _ = app.run("map.colorVision", json!({"mode": c.code()}));
                         ui.close();
                     }
@@ -2566,13 +2566,12 @@ fn view_tab(app: &mut RustGisApp, ui: &mut Ui) {
         col(ui, |ui| {
             let clip = v.clip_distance;
             small_menu(ui, app, "scale_range", "View Clipping", "Hide features far from the view's centre.", move |ui, app| {
-                if ui.radio(clip.is_none(), tl!("None")).clicked() {
+                if choice_row(ui, clip.is_none(), tl!("None")).clicked() {
                     let _ = app.run("map.clipping", json!({"mode": "none"}));
                     ui.close();
                 }
                 for km in [100.0, 500.0, 1000.0, 3000.0] {
-                    if ui
-                        .radio(clip == Some(km * 1000.0), crate::measure_units::distance(km * 1000.0, app.ui.measurement_imperial))
+                    if choice_row(ui, clip == Some(km * 1000.0), crate::measure_units::distance(km * 1000.0, app.ui.measurement_imperial))
                         .clicked()
                     {
                         let _ = app.run("map.clipping", json!({"mode": "distance", "distance": km * 1000.0}));
@@ -3786,7 +3785,7 @@ fn layout_groups(app: &mut RustGisApp, ui: &mut Ui) {
                 .unwrap_or_default();
             small_menu(ui, app, "bookmark", "Map Series", "One page per feature of an index layer.", |ui, app| {
                 for n in &names {
-                    if ui.radio(layout.series.as_ref().is_some_and(|s| s.layer == *n), crate::i18n::shaped(n)).clicked() {
+                    if choice_row(ui, layout.series.as_ref().is_some_and(|s| s.layer == *n), crate::i18n::shaped(n)).clicked() {
                         let _ = app.run("layout.series", json!({"layout": li, "layer": n, "frame": frame}));
                         ui.close();
                     }
@@ -4456,7 +4455,7 @@ fn threads_menu(app: &mut RustGisApp, ui: &mut Ui) {
     let label = format!("{}\n{}", tl!("Threads"), threads_label(setting));
     let tip = "The most threads a tool, a raster read or a map drawing uses: fewer keep cores free for other work.";
     big_menu(ui, app, "settings", &label, tip, move |ui, app| {
-        if ui.add(egui::Button::selectable(setting.is_none(), threads_label(None))).clicked() {
+        if choice_row(ui, setting.is_none(), threads_label(None)).clicked() {
             let _ = app.run("ui.threads", json!({"threads": null}));
             ui.close();
         }
@@ -4470,7 +4469,7 @@ fn threads_menu(app: &mut RustGisApp, ui: &mut Ui) {
         }
         for n in choices {
             let on = setting.is_some_and(|s| s.min(threads::cores()) == n);
-            if ui.add(egui::Button::selectable(on, n.to_string())).clicked() {
+            if choice_row(ui, on, n.to_string()).clicked() {
                 let _ = app.run("ui.threads", json!({"threads": n}));
                 ui.close();
             }
@@ -4497,11 +4496,11 @@ fn point_scale_menu(app: &mut RustGisApp, ui: &mut Ui) {
                 false
             }
         };
-        if ui.add(egui::Button::selectable(setting.is_none(), tl!("Automatic"))).clicked() && set(ui, app, Value::Null) {
+        if choice_row(ui, setting.is_none(), tl!("Automatic")).clicked() && set(ui, app, Value::Null) {
             return;
         }
         for s in [500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0] {
-            if ui.add(egui::Button::selectable(setting == Some(s), scale_label(Some(s)))).clicked() && set(ui, app, json!(s)) {
+            if choice_row(ui, setting == Some(s), scale_label(Some(s))).clicked() && set(ui, app, json!(s)) {
                 return;
             }
         }
@@ -4589,7 +4588,7 @@ fn read_budget_menu(app: &mut RustGisApp, ui: &mut Ui) {
     let tip = "Memory cap for reading all features from a source that can be read in chunks, given up to three-quarters of the memory less what RustGIS holds.";
     big_form_menu(ui, app, "settings", &label, tip, move |ui, app| {
         let draft = ui.scope_id().with("whole-read cap");
-        if ui.add(egui::Button::selectable(setting.is_none(), tl!("Automatic"))).clicked() {
+        if choice_row(ui, setting.is_none(), tl!("Automatic")).clicked() {
             ui.data_mut(|data| data.remove::<u32>(draft));
             let _ = app.run("ui.readBudget", json!({"mib": null}));
             ui.close();
@@ -4622,7 +4621,7 @@ fn autosave_menu(app: &mut RustGisApp, ui: &mut Ui) {
     let tip = "How often RustGIS keeps a copy of unsaved work, to offer it back after a crash.";
     big_menu(ui, app, "save", &label, tip, move |ui, app| {
         for m in crate::autosave::CHOICES {
-            if ui.add(egui::Button::selectable(minutes == m, autosave_interval(m))).clicked() {
+            if choice_row(ui, minutes == m, autosave_interval(m)).clicked() {
                 let _ = app.run("ui.autosave", json!({"minutes": m}));
                 ui.close();
             }
@@ -4651,7 +4650,7 @@ fn theme_menu(app: &mut RustGisApp, ui: &mut Ui) {
         &label,
         "The interface colours, spacing and text sizes: a built-in theme or a file from the themes folder.",
         move |ui, app| {
-            let mut follow = ui.add_enabled(system, egui::Button::selectable(follows, tl!("Follow the System")));
+            let mut follow = ui.add_enabled(system, |ui: &mut Ui| choice_row(ui, follows, tl!("Follow the System")));
             if !system {
                 follow = follow.on_disabled_hover_text(tl!("This platform does not report the system theme"));
             }
@@ -4661,11 +4660,11 @@ fn theme_menu(app: &mut RustGisApp, ui: &mut Ui) {
             }
             if let Some(name) = &fallback {
                 let label = crate::i18n::fmt("{name} (built-in fallback)", &[("name", &crate::theme::label(name))]);
-                ui.add_enabled(false, egui::Button::selectable(!follows, label));
+                ui.add_enabled(false, |ui: &mut Ui| choice_row(ui, !follows, label));
             }
             for name in &themes {
                 let picked = !follows && drawn.as_deref() == Some(name.as_str());
-                if ui.add(egui::Button::selectable(picked, crate::theme::label(name))).clicked() {
+                if choice_row(ui, picked, crate::theme::label(name)).clicked() {
                     run_notified(app, "ui.themeFile", json!({ "name": name }));
                     ui.close();
                 }
@@ -4708,7 +4707,7 @@ fn scale_menu(app: &mut RustGisApp, ui: &mut Ui) {
         for percent in [80, 90, 100, 110, 125, 150, 175, 200] {
             let factor = percent as f32 / 100.0;
             let picked = (app.ui.interface_scale - factor).abs() < 0.001;
-            if ui.add(egui::Button::selectable(picked, format!("{percent}%"))).clicked() {
+            if choice_row(ui, picked, format!("{percent}%")).clicked() {
                 run_notified(app, "ui.scale", json!({ "factor": factor }));
                 ui.close();
             }
@@ -4741,7 +4740,7 @@ fn start_project_menu(app: &mut RustGisApp, ui: &mut Ui) {
     };
     big_menu(ui, app, "map", &label, tip, move |ui, app| {
         for (w, name) in [(StartWith::Sample, tl!("World Atlas")), (StartWith::Blank, tl!("Blank Map"))] {
-            if ui.add(egui::Button::selectable(with == w, name)).clicked() {
+            if choice_row(ui, with == w, name).clicked() {
                 let _ = app.run("ui.startup", json!({"project": w.json()}));
                 ui.close();
             }
@@ -4752,7 +4751,9 @@ fn start_project_menu(app: &mut RustGisApp, ui: &mut Ui) {
         // Last Project: offered once there is one (or while it's the choice).
         let last = app.ui.last_project.clone();
         let item = ui
-            .add_enabled(last.is_some() || with == StartWith::Last, egui::Button::selectable(with == StartWith::Last, tl!("Last Project")))
+            .add_enabled(last.is_some() || with == StartWith::Last, |ui: &mut Ui| {
+                choice_row(ui, with == StartWith::Last, tl!("Last Project"))
+            })
             .on_hover_text(last.clone().unwrap_or_else(|| tl!("No project opened or saved yet").to_string()))
             .on_disabled_hover_text(tl!("No project opened or saved yet"));
         if item.clicked() {
@@ -4763,7 +4764,7 @@ fn start_project_menu(app: &mut RustGisApp, ui: &mut Ui) {
             StartWith::File(p) => p.clone(),
             _ => String::new(),
         };
-        let item = ui.add(egui::Button::selectable(matches!(with, StartWith::File(_)), tl!("Choose Project…")));
+        let item = choice_row(ui, matches!(with, StartWith::File(_)), tl!("Choose Project…"));
         let item = if chosen.is_empty() { item } else { item.on_hover_text(chosen) };
         if item.clicked() {
             ui.close();
@@ -4786,7 +4787,7 @@ fn start_extent_menu(app: &mut RustGisApp, ui: &mut Ui) {
     let current = if saved.is_some() { tl!("Saved View") } else { tl!("Full Extent") };
     let label = format!("{}\n{current}", tl!("Extent"));
     big_menu(ui, app, "zoom_full", &label, "Where the map opens: the full extent or a view you saved.", move |ui, app| {
-        if ui.add(egui::Button::selectable(saved.is_none(), tl!("Full Extent"))).clicked() {
+        if choice_row(ui, saved.is_none(), tl!("Full Extent")).clicked() {
             let _ = app.run("ui.startup", json!({"extent": null}));
             ui.close();
         }
@@ -4854,7 +4855,7 @@ fn start_projection_menu(app: &mut RustGisApp, ui: &mut Ui) {
         // within the window.
         if app.ui.start_projection_input.trim().is_empty() || !crate::crspicker::list_is_shown(ui.ctx()) {
             for (id, label) in items {
-                if ui.add(egui::Button::selectable(is_projection(&current, &id), tl!(label.as_str()))).clicked() {
+                if choice_row(ui, is_projection(&current, &id), tl!(label.as_str())).clicked() {
                     let _ = app.run("ui.startup", json!({"projection": id}));
                     ui.close();
                 }
@@ -4889,7 +4890,7 @@ fn start_projection_menu(app: &mut RustGisApp, ui: &mut Ui) {
         if let Ok(rustgis_engine::map::Projection::Custom(c)) = rustgis_engine::map::Projection::from_code(&current)
             && (c.starts_with("EPSG:") || c.starts_with("ESRI:"))
         {
-            ui.add(egui::Button::selectable(true, c.as_str()));
+            choice_row(ui, true, c.as_str());
         }
     });
 }
@@ -4994,12 +4995,12 @@ fn mask_menu(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgis_engine::map::Lay
     let unmasked = cur.is_none() && layer.raster_mask.is_none();
     let desc = "Show the layer only inside another layer's polygons, or where a raster's values are in a range.";
     small_form_menu(ui, app, "polygon_layer", "Masking", desc, |ui, app| {
-        if ui.radio(unmasked, tl!("No mask")).clicked() {
+        if choice_row(ui, unmasked, tl!("No mask")).clicked() {
             let _ = app.run("layer.mask", json!({"mask": null}));
             ui.close();
         }
         for n in &polys {
-            if ui.radio(cur.as_deref() == Some(n.as_str()), crate::i18n::shaped(n)).clicked() {
+            if choice_row(ui, cur.as_deref() == Some(n.as_str()), crate::i18n::shaped(n)).clicked() {
                 let _ = app.run("layer.mask", json!({"mask": n}));
                 ui.close();
             }
@@ -5189,7 +5190,7 @@ fn effects_groups(app: &mut RustGisApp, ui: &mut Ui, layer: &rustgis_engine::map
                                 ("square", Some(a)) => bins(a) && !a.hexagons,
                                 _ => false,
                             };
-                            if ui.radio(on, tl!(label)).clicked() {
+                            if choice_row(ui, on, tl!(label)).clicked() {
                                 let p = match shape {
                                     "heatmap" | "cluster" | "displacement" | "none" => json!({"shape": shape}),
                                     _ => json!({"shape": shape, "size": cur.as_ref().map_or(24.0, |a| a.size)}),
@@ -5244,7 +5245,7 @@ fn effects_groups(app: &mut RustGisApp, ui: &mut Ui, layer: &rustgis_engine::map
         group(ui, "Extrusion", |ui| {
             let (cur, fields) = (x.clone(), numeric.clone());
             big_menu(ui, app, "polygon_layer", "Type", "Raise polygons by a height or a field.", move |ui, app| {
-                if extrusion_type_choices(ui, app, id, cur.as_ref(), &fields) {
+                if extrusion_type_choices(ui, app, id, cur.as_ref(), &fields, choice_row) {
                     ui.close();
                 }
             });
@@ -5261,7 +5262,7 @@ fn effects_groups(app: &mut RustGisApp, ui: &mut Ui, layer: &rustgis_engine::map
                         "Base",
                         "What the walls stand on: the ground, a field or the constant Base (m).",
                         move |ui, app| {
-                            if extrusion_base_choices(ui, app, id, &on, &numeric) {
+                            if extrusion_base_choices(ui, app, id, &on, &numeric, choice_row) {
                                 ui.close();
                             }
                         },
@@ -5683,7 +5684,10 @@ pub(crate) fn numeric_fields(layer: &rustgis_engine::map::Layer) -> Vec<String> 
     layer.dataset.fields.iter().filter(|f| f.ty.is_numeric()).map(|f| f.name.clone()).collect()
 }
 
-/// The extrusion types of layer `id` as radio buttons, shared by the ribbon's Type menu and the
+/// How a list of choices draws one: whether it is the current one, and its label.
+pub(crate) type ChoiceRow = fn(&mut Ui, bool, String) -> egui::Response;
+
+/// The extrusion types of layer `id`, each drawn by `row`, shared by the ribbon's Type menu and the
 /// Layer Properties pane: None, Constant height, and By <field> for each of `fields`. Choosing the
 /// type the layer has changes nothing, so a constant height isn't reset to 50 km by choosing it
 /// again. Whether one was clicked, so a menu can close.
@@ -5693,17 +5697,18 @@ pub(crate) fn extrusion_type_choices(
     id: u32,
     cur: Option<&rustgis_engine::map::effects::Extrusion>,
     fields: &[String],
+    row: ChoiceRow,
 ) -> bool {
     let mut clicked = false;
     let on = cur.is_none();
-    if ui.radio(on, tl!("None")).clicked() {
+    if row(ui, on, tl!("None").to_string()).clicked() {
         clicked = true;
         if !on {
             let _ = app.run("layer.extrusion", json!({"layer": id, "type": "none"}));
         }
     }
     let on = cur.is_some_and(|x| x.field.is_none());
-    if ui.radio(on, tl!("Constant height")).clicked() {
+    if row(ui, on, tl!("Constant height").to_string()).clicked() {
         clicked = true;
         if !on {
             let _ = app.run("layer.extrusion", json!({"layer": id, "type": "height", "height": 50_000}));
@@ -5711,7 +5716,7 @@ pub(crate) fn extrusion_type_choices(
     }
     for f in fields {
         let on = cur.and_then(|x| x.field.as_deref()) == Some(f.as_str());
-        if ui.radio(on, crate::i18n::fmt("By {field}", &[("field", f)])).clicked() {
+        if row(ui, on, crate::i18n::fmt("By {field}", &[("field", f)])).clicked() {
             clicked = true;
             if !on {
                 let _ = app.run("layer.extrusion", json!({"layer": id, "type": "field", "field": f}));
@@ -5721,7 +5726,7 @@ pub(crate) fn extrusion_type_choices(
     clicked
 }
 
-/// What layer `id`'s walls stand on, as radio buttons shared by the ribbon's Base menu and the
+/// What layer `id`'s walls stand on, each drawn by `row`, shared by the ribbon's Base menu and the
 /// Layer Properties pane: the ground, the constant Base (m) once it is set, or By <field> for each
 /// of `fields`. As with the type, choosing the base the layer has changes nothing. Whether one was
 /// clicked, so a menu can close.
@@ -5731,10 +5736,11 @@ pub(crate) fn extrusion_base_choices(
     id: u32,
     x: &rustgis_engine::map::effects::Extrusion,
     fields: &[String],
+    row: ChoiceRow,
 ) -> bool {
     let mut clicked = false;
     let on = x.base_field.is_none() && (x.base <= 0.0 || x.base.is_nan());
-    if ui.radio(on, tl!("Ground")).clicked() {
+    if row(ui, on, tl!("Ground").to_string()).clicked() {
         clicked = true;
         if !on {
             let _ = app.run("layer.extrusionBase", json!({"layer": id, "field": null, "base": 0}));
@@ -5744,7 +5750,7 @@ pub(crate) fn extrusion_base_choices(
     if x.base > 0.0 {
         let label = crate::i18n::fmt("Constant ({m} m)", &[("m", &x.base.to_string())]);
         let on = x.base_field.is_none();
-        if ui.radio(on, label).clicked() {
+        if row(ui, on, label).clicked() {
             clicked = true;
             if !on {
                 let _ = app.run("layer.extrusionBase", json!({"layer": id, "field": null}));
@@ -5753,7 +5759,7 @@ pub(crate) fn extrusion_base_choices(
     }
     for f in fields {
         let on = x.base_field.as_deref() == Some(f.as_str());
-        if ui.radio(on, crate::i18n::fmt("By {field}", &[("field", f)])).clicked() {
+        if row(ui, on, crate::i18n::fmt("By {field}", &[("field", f)])).clicked() {
             clicked = true;
             if !on {
                 let _ = app.run("layer.extrusionBase", json!({"layer": id, "field": f}));
@@ -6271,7 +6277,7 @@ fn raster_style_groups(app: &mut RustGisApp, ui: &mut Ui) {
             let cur = layer.blend;
             small_menu(ui, app, "transparency", "Layer Blend", "How the layer's colours combine with what's beneath.", move |ui, app| {
                 for b in rustgis_engine::map::effects::Blend::ALL {
-                    if ui.radio(cur == b, tl!(b.label())).clicked() {
+                    if choice_row(ui, cur == b, tl!(b.label())).clicked() {
                         let _ = app.run("layer.blend", json!({"mode": b.code()}));
                         ui.close();
                     }
@@ -6304,7 +6310,7 @@ fn raster_style_groups(app: &mut RustGisApp, ui: &mut Ui) {
                     _ => true,
                 };
                 let checked = kind == code;
-                if ui.add_enabled(ok, egui::Button::selectable(checked, tl!(label))).clicked() {
+                if ui.add_enabled(ok, |ui: &mut Ui| choice_row(ui, checked, tl!(label))).clicked() {
                     let _ = app.run("raster.symbology", json!({"type": code}));
                     ui.close();
                 }
@@ -6318,7 +6324,7 @@ fn raster_style_groups(app: &mut RustGisApp, ui: &mut Ui) {
         let current = style.stretch;
         big_menu(ui, app, "stretch", "Stretch\nType", "Choose a contrast stretch for the raster layer.", move |ui, app| {
             for (code, label) in Stretch::KINDS {
-                if ui.add(egui::Button::selectable(current.code() == code, tl!(label))).clicked() {
+                if choice_row(ui, current.code() == code, tl!(label)).clicked() {
                     let _ = app.run("raster.stretch", json!({"type": code}));
                     ui.close();
                 }
@@ -6338,7 +6344,7 @@ fn raster_style_groups(app: &mut RustGisApp, ui: &mut Ui) {
             let res = style.resampling;
             small_menu(ui, app, "resample", "Resampling", "Choose a resampling type for the raster layer.", move |ui, app| {
                 for r in Resampling::ALL {
-                    if ui.add(egui::Button::selectable(r == res, tl!(r.label()))).clicked() {
+                    if choice_row(ui, r == res, tl!(r.label())).clicked() {
                         let _ = app.run("raster.resampling", json!({"type": format!("{r:?}")}));
                         ui.close();
                     }
@@ -6354,11 +6360,11 @@ fn raster_style_groups(app: &mut RustGisApp, ui: &mut Ui) {
                     ui.label(tl!("Needs three or more bands."));
                     return;
                 }
-                if ui.add(egui::Button::selectable(cur == Some([0, 1, 2]), tl!("Natural Color (1, 2, 3)"))).clicked() {
+                if choice_row(ui, cur == Some([0, 1, 2]), tl!("Natural Color (1, 2, 3)")).clicked() {
                     let _ = app.run("raster.bands", json!({"preset": "natural"}));
                     ui.close();
                 }
-                if bands.len() >= 4 && ui.add(egui::Button::selectable(cur == Some([3, 0, 1]), tl!("Color Infrared (4, 1, 2)"))).clicked() {
+                if bands.len() >= 4 && choice_row(ui, cur == Some([3, 0, 1]), tl!("Color Infrared (4, 1, 2)")).clicked() {
                     let _ = app.run("raster.bands", json!({"preset": "colorInfrared"}));
                     ui.close();
                 }
@@ -6366,13 +6372,7 @@ fn raster_style_groups(app: &mut RustGisApp, ui: &mut Ui) {
                 for (key, label, slot) in [("red", "Red", 0usize), ("green", "Green", 1), ("blue", "Blue", 2)] {
                     submenu(ui, tl!(label), |ui| {
                         for (i, b) in bands.iter().enumerate() {
-                            if ui
-                                .add(egui::Button::selectable(
-                                    cur.and_then(|c| c.get(slot).copied()) == Some(i),
-                                    crate::panes::band_name(b),
-                                ))
-                                .clicked()
-                            {
+                            if choice_row(ui, cur.and_then(|c| c.get(slot).copied()) == Some(i), crate::panes::band_name(b)).clicked() {
                                 let _ = app.run("raster.bands", json!({ key: i + 1 }));
                                 ui.close();
                             }
@@ -6676,7 +6676,7 @@ fn label_groups(app: &mut RustGisApp, ui: &mut Ui) {
         let cur = c.it.placement;
         big_menu(ui, app, "placement", "Placement", "Where labels sit relative to their features.", |ui, app| {
             for pl in rustgis_engine::map::LabelPlacement::ALL {
-                if ui.radio(cur == pl, tl!(pl.label())).clicked() {
+                if choice_row(ui, cur == pl, tl!(pl.label())).clicked() {
                     let _ = app.run("labels.placement", c.params(json!({"position": pl.code()})));
                     ui.close();
                 }
@@ -6734,7 +6734,7 @@ fn label_groups(app: &mut RustGisApp, ui: &mut Ui) {
                         let text = d
                             .map(|d| crate::measure_units::distance(d, app.ui.measurement_imperial))
                             .unwrap_or_else(|| tl!("<None>").to_string());
-                        if ui.radio(cur == d, text).clicked() {
+                        if choice_row(ui, cur == d, text).clicked() {
                             let _ = app.run("labels.distanceRange", c.params(json!({key: d})));
                             ui.close();
                         }
@@ -6948,14 +6948,14 @@ fn language_menu(app: &mut RustGisApp, ui: &mut Ui) {
         shown_name(ui, current).to_string()
     };
     big_menu(ui, app, "globe_lang", &label, "Choose the interface language.", move |ui, app| {
-        if ui.selectable_label(auto, tl!("Automatic (system language)")).clicked() {
+        if choice_row(ui, auto, tl!("Automatic (system language)")).clicked() {
             let _ = app.run("ui.language", json!({"code": crate::i18n::AUTO}));
             ui.close();
         }
         ui.separator();
         for l in sorted_langs(ui) {
             let sel = !auto && l == current;
-            if ui.selectable_label(sel, shown_name(ui, l)).on_hover_text(other_name(ui, l)).clicked() {
+            if choice_row(ui, sel, shown_name(ui, l)).on_hover_text(other_name(ui, l)).clicked() {
                 let _ = app.run("ui.language", json!({"code": l.code()}));
                 ui.close();
             }
@@ -7024,6 +7024,62 @@ mod tests {
         );
         h.run();
         h
+    }
+
+    /// A menu that closes on a pick marks its current choice with a dot before the label, without
+    /// filling the row, and names each row as a radio button (#5286).
+    #[test]
+    fn a_menu_that_closes_on_a_pick_marks_its_choice_with_a_dot() {
+        use egui::accesskit::{Role, Toggled};
+        use egui_kittest::kittest::NodeT;
+        type Case = (fn(&mut RustGisApp, &mut Ui), fn() -> RustGisApp, &'static str, &'static str, &'static str);
+        let cases: [Case; 5] = [
+            (settings_tab, RustGisApp::with_sample, "Interface Scale", "100%", "110%"),
+            (view_tab, RustGisApp::with_sample, "Projection", "Web Mercator", "Robinson"),
+            (view_tab, RustGisApp::with_sample, "Weather", "None", "Haze"),
+            (feature_style_groups, cities, "Aggregation", "None", "Hexagons"),
+            (feature_style_groups, cities, "Masking", "No mask", "Countries"),
+        ];
+        let mut wrong = Vec::new();
+        for (theme, tokens) in [("light", Tokens::light()), ("dark", Tokens::dark())] {
+            for (tab, app, menu, current, other) in &cases {
+                let mut h = tab_harness(app(), *tab);
+                crate::theme::apply(&h.ctx, &tokens, &crate::theme::Metrics::standard());
+                h.run_steps(2);
+                h.get_by_label_contains(menu).click();
+                h.run_steps(3);
+                // The pointer fills the row it is on, so that one shows that the check sees a fill.
+                h.hover_at(h.get_by_label(other).rect().center());
+                h.run_steps(3);
+                let (on, off) = (h.get_by_label(current), h.get_by_label(other));
+                let (row, off_row) = (on.rect(), off.rect());
+                let shapes = crate::widgets::menu_shapes(h.output(), row.union(off_row));
+                let mut check = |ok: bool, what: String| {
+                    if !ok {
+                        wrong.push(format!("{menu} ({theme}): {what}"));
+                    }
+                };
+                // Any fill counts: `shapes` starts after the menu's own frame.
+                let filled = |row| shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill.a() > 0 && r.rect.intersects(row)));
+                check(!filled(row), format!("\"{current}\" is filled"));
+                check(filled(off_row), format!("\"{other}\", under the pointer, isn't filled"));
+                let label_x = shapes.iter().find_map(|s| match s {
+                    egui::Shape::Text(t) if t.galley.text() == *current && row.contains(t.pos) => Some(t.pos.x),
+                    _ => None,
+                });
+                let dots = crate::widgets::dots_in(&shapes, row);
+                let dotted = matches!((dots.as_slice(), label_x), ([(at, r)], Some(x)) if (r - 3.2).abs() < 0.01 && at.x + r < x);
+                check(dotted, format!("\"{current}\" has no dot before its label at {label_x:?}: {dots:?}"));
+                let dots = crate::widgets::dots_in(&shapes, off_row);
+                check(dots.is_empty(), format!("\"{other}\" has {dots:?}"));
+                for (node, state) in [(&on, Toggled::True), (&off, Toggled::False)] {
+                    let node = node.accesskit_node();
+                    let said = (node.role(), node.toggled());
+                    check(said == (Role::RadioButton, Some(state)), format!("{:?} is said as {said:?}", node.label()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// Settings' long Worldview menu uses the ribbon menu's solid scroll bar, and a press on that

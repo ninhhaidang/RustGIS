@@ -388,7 +388,7 @@ fn extrusion(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
             .selected_text(shown)
             .width(160.0)
             .show_ui(ui, |ui| {
-                crate::ribbon::extrusion_type_choices(ui, app, l.id, x, &fields);
+                crate::ribbon::extrusion_type_choices(ui, app, l.id, x, &fields, |ui, on, label| ui.radio(on, label));
             })
             .response
             .labelled_by(input_label.id);
@@ -409,7 +409,7 @@ fn extrusion(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
             .selected_text(shown)
             .width(160.0)
             .show_ui(ui, |ui| {
-                crate::ribbon::extrusion_base_choices(ui, app, l.id, x, &fields);
+                crate::ribbon::extrusion_base_choices(ui, app, l.id, x, &fields, |ui, on, label| ui.radio(on, label));
             })
             .response
             .labelled_by(input_label.id)
