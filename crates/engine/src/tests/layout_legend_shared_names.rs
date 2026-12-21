@@ -46,6 +46,7 @@ fn every_legend_list_binds_all_the_layers_of_a_name() {
         json!({"labels": {"Rivers": "Water"}}),
         json!({"classLabels": {"Rivers": null}}),
         json!({"hiddenClasses": {"Rivers": null}}),
+        json!({"patches": {"Rivers": null}}),
         json!({"exclude": ["RIVERS"]}),
         // Two lists that name them bind each once.
         json!({"exclude": ["Rivers"], "labels": {"rivers": "Water"}}),
@@ -319,6 +320,66 @@ fn copying_hidden_classes_respects_the_limit() {
     };
     assert_eq!(hidden_classes.by_layer.get("Rivers"), Some(&fits));
     assert_eq!(hidden_classes.by_layer.get("Brooks"), Some(&fits));
+}
+
+#[test]
+fn copying_patches_respects_the_limit() {
+    let limit = rustgis_map::layout::MAX_LEGEND_LABELS;
+    let over = limit / 2 + 100;
+    let (mut s, legend, cities, _) = shared_rivers();
+    let sample = rustgis_map::layout::LegendPatch { width: Some(1.0), ..Default::default() };
+    let own = rustgis_map::layout::LayerPatches::Classes((0..over).map(|i| (format!("c{i}"), sample)).collect());
+    let el = s.project.layouts[0].elements.iter_mut().find(|e| e.id == legend as u32).unwrap();
+    let rustgis_map::layout::ElementKind::Legend { patches, .. } = &mut el.kind else {
+        panic!("expected legend");
+    };
+    patches.by_layer.clear();
+    patches.by_layer.insert("Rivers".into(), own.clone());
+
+    let mark = s.notice_mark();
+    s.run("layer.rename", &json!({"layer": cities, "name": "Brooks"})).unwrap();
+
+    let notices = s.notices_since(mark);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0].loss, Some(rustgis_data::loss::LossCode::DroppedLegendSetting));
+    assert!(
+        notices[0].text.contains("'Rivers', renamed 'Brooks', did not get its patches in 1 legend(s)")
+            && notices[0].text.contains(&limit.to_string()),
+        "{:?}",
+        notices[0].text
+    );
+    assert!(matches!(
+        &notices[0].localized,
+        Some(crate::notice_text::NoticeText::Format { key, .. }) if key.contains("did not get its patches")
+    ));
+    let el = s.project.layouts[0].elements.iter().find(|e| e.id == legend as u32).unwrap();
+    let rustgis_map::layout::ElementKind::Legend { patches, .. } = &el.kind else {
+        panic!("expected legend");
+    };
+    assert_eq!(patches.by_layer.get("Rivers"), Some(&own));
+    assert!(!patches.by_layer.contains_key("Brooks"));
+
+    // Within the limit, patches copy cleanly with no notice.
+    let half = limit / 2;
+    let (mut s, legend, cities, _) = shared_rivers();
+    let fits = rustgis_map::layout::LayerPatches::Classes((0..half).map(|i| (format!("c{i}"), sample)).collect());
+    let el = s.project.layouts[0].elements.iter_mut().find(|e| e.id == legend as u32).unwrap();
+    let rustgis_map::layout::ElementKind::Legend { patches, .. } = &mut el.kind else {
+        panic!("expected legend");
+    };
+    patches.by_layer.clear();
+    patches.by_layer.insert("Rivers".into(), fits.clone());
+
+    let mark = s.notice_mark();
+    s.run("layer.rename", &json!({"layer": cities, "name": "Brooks"})).unwrap();
+
+    assert!(s.notices_since(mark).is_empty(), "{:?}", s.notices_since(mark));
+    let el = s.project.layouts[0].elements.iter().find(|e| e.id == legend as u32).unwrap();
+    let rustgis_map::layout::ElementKind::Legend { patches, .. } = &el.kind else {
+        panic!("expected legend");
+    };
+    assert_eq!(patches.by_layer.get("Rivers"), Some(&fits));
+    assert_eq!(patches.by_layer.get("Brooks"), Some(&fits));
 }
 
 #[test]

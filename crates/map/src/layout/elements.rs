@@ -228,6 +228,10 @@ pub enum ElementKind {
         /// gives them. Left out when empty, so layouts saved before keep their bytes.
         #[serde(default, skip_serializing_if = "HiddenClasses::is_empty")]
         hidden_classes: HiddenClasses,
+        /// Its own patches for layers and classes (#3735), drawn in place of their symbols' colours,
+        /// width and form. Left out when empty, so layouts saved before keep their bytes.
+        #[serde(default, skip_serializing_if = "LegendPatches::is_empty")]
+        patches: LegendPatches,
         /// Whether its rows end in the number of features each stands for (#3237). Left out when
         /// not, so layouts saved before keep their bytes.
         #[serde(default, skip_serializing_if = "FeatureCounts::is_hidden")]
@@ -875,6 +879,12 @@ impl ElementKind {
     pub fn legend_hides_classes(&self) -> bool {
         let ElementKind::Legend { hidden_classes, .. } = self else { return false };
         hidden_classes.by_layer.values().any(|classes| !classes.is_empty())
+    }
+
+    /// Whether this is a legend that gives a layer or class a patch of its own (#3735).
+    pub fn legend_has_patches(&self) -> bool {
+        let ElementKind::Legend { patches, .. } = self else { return false };
+        patches.changes_any()
     }
 
     /// Whether this is a legend that shows feature counts: what a layout file needs a newer reader

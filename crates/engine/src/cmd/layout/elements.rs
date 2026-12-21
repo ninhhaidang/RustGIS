@@ -611,6 +611,9 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     if kind != "legend" && gives(p, "hiddenClasses") {
         return Err(ONLY_LEGEND_HIDDEN_CLASSES.into());
     }
+    if kind != "legend" && gives(p, "patches") {
+        return Err(ONLY_LEGEND_PATCHES.into());
+    }
     // A family is a text's: refused elsewhere, as a legend's left-out layers are, so a script
     // doesn't take it as applied.
     if !matches!(kind, "text" | "dynamicText" | "northArrow" | "scaleBar" | "legend") && gives_font(p) {
@@ -762,6 +765,10 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                 Some(given) => with_hidden_classes(&HiddenClasses::default(), given)?,
                 None => HiddenClasses::default(),
             };
+            let patches = match legend_patches(s, (l, frame), &LegendPatches::NONE, p)? {
+                Some(given) => with_patches(&LegendPatches::default(), given)?,
+                None => LegendPatches::default(),
+            };
             let text_size =
                 text_size_param(p, "textSize", rustgis_map::layout::LEGEND_TEXT_PT)?.unwrap_or(rustgis_map::layout::LEGEND_TEXT_PT);
             let fit = legend_fit_param(p)?.unwrap_or_default();
@@ -799,6 +806,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                     show_layer_names,
                     class_labels,
                     hidden_classes,
+                    patches,
                     show_counts,
                     subtitle,
                     sizes,
@@ -1641,6 +1649,7 @@ const ADD_LEGEND_KEYS: &[&str] = &[
     "labels",
     "classLabels",
     "hiddenClasses",
+    "patches",
     "textSize",
     "fit",
     "showLayerNames",

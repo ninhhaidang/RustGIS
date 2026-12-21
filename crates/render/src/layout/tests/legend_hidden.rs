@@ -17,7 +17,7 @@ fn rows_of(map: &Map, hidden: &HiddenClasses) -> Vec<String> {
     rows.iter()
         .map(|r| match r {
             LegendRow::Head(name) => format!("head {name}"),
-            LegendRow::Class(_, e) => e.label.clone(),
+            LegendRow::Class(_, e, _) => e.label.clone(),
             _ => "other".into(),
         })
         .collect()
@@ -42,7 +42,7 @@ fn a_legend_leaves_out_the_classes_it_hides() {
     let c1 = hiding("pts", &["c1"]);
     let rows = legend_rows(&map, None, &LegendOptions { hidden_classes: &c1, class_labels: &own, ..opts(true) });
     assert_eq!(rows.len(), 4);
-    assert!(!rows.iter().any(|r| matches!(r, LegendRow::Class(_, e) if e.label == "X")));
+    assert!(!rows.iter().any(|r| matches!(r, LegendRow::Class(_, e, _) if e.label == "X")));
     // With every class hidden, the layer goes, its name too.
     assert!(rows_of(&map, &hiding("pts", &["c0", "c1", "c2", "c99"])).is_empty());
     // The layer still has its three classes and its fallback row.
@@ -68,6 +68,7 @@ fn a_hidden_class_is_not_measured() {
             labels: &NO_LABELS,
             class_labels: &NO_CLASS_LABELS,
             hidden_classes: hidden,
+            patches: &rustgis_map::layout::LegendPatches::NONE,
             show_counts: false,
             sizes: Default::default(),
             patch: (16.0, 9.0),

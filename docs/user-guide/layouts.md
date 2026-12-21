@@ -717,7 +717,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     short fills each column in turn and leaves out the last rows (a **Fit**, below, can change
     that).
     A legend says when its box loses rows or closes its columns up when it is given `"columns"`,
-    `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"hiddenClasses"`, `"fit"`, `"showLayerNames"`, `"showCounts"`, `"title"`, `"subtitle"`, `"sizes"`, `"patchWidth"`, `"patchHeight"`, `"wrapWidth"`, `"font"`, `"fallback"`, `"titleBold"`, `"layerNameBold"`,
+    `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"hiddenClasses"`, `"patches"`, `"fit"`, `"showLayerNames"`, `"showCounts"`, `"title"`, `"subtitle"`, `"sizes"`, `"patchWidth"`, `"patchHeight"`, `"wrapWidth"`, `"font"`, `"fallback"`, `"titleBold"`, `"layerNameBold"`,
     `"labelBold"`, `"titleSizeFactor"`, `"layerNameSizeFactor"` or `"labelSizeFactor"` (each of these six
     also when it is `null`), and,
     in columns, at a text size of its own or with a fit, when its box, the order of its layers or
@@ -872,6 +872,31 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     layer leaves out what the legend leaves out for that name. If the layer's label for a class
     changes later, the legend lists that class again. A project or layout file with such a legend lists it in its
     `requires`.
+  - **Patches** (`"patches"`, or the colour button beside a class in the Layers section): a patch
+    of the legend's own for a layer or a class, drawn in place of its symbol's colours while the map
+    keeps the symbol, a white outline on white paper say:
+    `layout.update {"element": 3, "patches": {"Study area": {"fill": "#8C8C8C", "outline": "#FFFFFF", "width": 2}}}`
+    gives the layer's row a grey box with a white outline. A patch takes `"fill"` (an area's or a
+    point's), `"outline"` (a line's colour, an area's or a point's outline), `"width"` (of the line
+    or outline, 0 to 20 points) and, for a line or polygon layer, `"shape"`: `"box"` or `"line"`
+    draws the row as a polygon's patch or a line's zigzag (a line drawn as a box is clear inside
+    unless given a fill). Each key left out keeps the symbol's, and a point marker keeps its shape
+    and size.
+    A patched row is drawn plain: the layer's stacked strokes and fills, with their dashes and
+    hatches, aren't drawn in it. In a block of nested sizes a patched marker takes the patch too,
+    and one whose patch gives a width gets no edge in the legend's ink. `{"<layer>": {…}}` gives one patch to all of a layer's rows, and
+    `{"<layer>": {"<class label>": {…}}}` one to a class, named as in `"classLabels"`. A layer's
+    patch replaces what it had, a class's that class's; a class's patch on a layer of one patch
+    keeps the layer patch's keys it doesn't give (rather than the symbol's) and gives that patch to
+    its other classes, each its own from then on. A layer's or class's `null`
+    or `{}` gives back its symbol (as does a layer's object of only `null`s for the patch's keys:
+    a class labelled `fill`, `outline`, `width` or `shape` is given its patch as an object), and
+    `{}` every layer's. A layer or class it can't find is refused, and so is a
+    shape for a point layer or a patch for a web layer, whose legend is its service's picture. In the
+    Format pane, the colour button sets the fill (a line's colour) of a class, or of a layer drawn
+    in one symbol, one undo step a press; **Reset** beside it gives back the symbol. The patches
+    follow a renamed layer as `"hiddenClasses"` does, and a project or layout file with them lists
+    them in its `requires`.
   - **Text size** (`"textSize"`, 4 to 100 points, 9 by default; a size outside that range is
     refused): the size of its layers' names. Its class labels and subtitle are drawn at 17/18 of
     it (8.5 points at the default 9). Its title, rows, indents and the
@@ -927,7 +952,8 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     list, beside the label the layer shows for it (also the box's hint while empty). Leaving a box
     sets that text, one undo step, and emptying it shows the original again, as `"labels"` and
     `"classLabels"` do. The box before a class's label leaves it out of the legend when unticked,
-    as `"hiddenClasses"` does, one undo step each.
+    as `"hiddenClasses"` does, one undo step each. The colour button beside it sets the colour of
+    its patch, as `"patches"` does.
   - **Layer order** (`"layerOrder"`, or ▲ and ▼ in the Layers section): a legend lists its layers as the
     map draws them, top first, unless it is given its own order:
     `layout.update {"element": 3, "layerOrder": ["Rivers", "Roads"]}` lists those layers first, in

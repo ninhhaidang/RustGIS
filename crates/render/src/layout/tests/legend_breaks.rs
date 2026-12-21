@@ -48,8 +48,8 @@ fn columns_of(map: &Map, opts: &LegendOptions, columns: usize) -> Vec<Vec<String
         .map(|part| {
             part.iter()
                 .filter_map(|r| match r {
-                    LegendRow::Head(n) | LegendRow::Plain(_, n) => Some(n.to_string()),
-                    LegendRow::Class(_, e) => Some(e.label.clone()),
+                    LegendRow::Head(n) | LegendRow::Plain(_, n, _) => Some(n.to_string()),
+                    LegendRow::Class(_, e, _) => Some(e.label.clone()),
                     _ => None,
                 })
                 .collect()

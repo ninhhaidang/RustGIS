@@ -62,7 +62,7 @@ fn a_rows_text_is_measured_in_the_face() {
     for row in &rows {
         let (label, pt, bold) = match row {
             LegendRow::Head(name) => (name.as_ref(), LEGEND_NAME_PT, true),
-            LegendRow::Class(_, entry) => (entry.label.as_str(), LEGEND_LABEL_PT, false),
+            LegendRow::Class(_, entry, _) => (entry.label.as_str(), LEGEND_LABEL_PT, false),
             _ => panic!("a raster drawn by classes lists its name and its classes"),
         };
         assert_eq!(

@@ -798,6 +798,18 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             _ => None,
         }
     };
+    // And its own patches (#3735), each layer's in place of its own, a class's class by class.
+    let new_patches = {
+        let l = s.project.layouts.get(li).ok_or("no layout")?;
+        match l.element(id).map(|e| &e.kind) {
+            Some(ElementKind::Legend { frame, patches, .. }) => match legend_patches(s, (l, *frame), patches, p)? {
+                Some(given) => Some(with_patches(patches, given)?),
+                None => None,
+            },
+            _ if p.get("patches").is_some_and(|v| !v.is_null()) => return Err(ONLY_LEGEND_PATCHES.into()),
+            _ => None,
+        }
+    };
     // Its background (#2257): the keys given over those it has, or none with null.
     let new_background = {
         let e = s.project.layouts.get(li).and_then(|l| l.element(id)).ok_or_else(|| format!("no element {id}"))?;
@@ -1119,6 +1131,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             show_layer_names,
             class_labels,
             hidden_classes,
+            patches,
             show_counts,
             subtitle,
             sizes,
@@ -1165,6 +1178,9 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             }
             if let Some(given) = new_hidden_classes {
                 *hidden_classes = given;
+            }
+            if let Some(given) = new_patches {
+                *patches = given;
             }
             if let Some(names) = new_exclude {
                 *exclude = names;

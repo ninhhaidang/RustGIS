@@ -50,11 +50,11 @@ fn entries(rows: &[LegendRow]) -> Vec<(Vec<String>, f32)> {
         .map(|part| {
             let (mut texts, mut top, mut y) = (Vec::new(), None, 0.0);
             for r in part {
-                if let LegendRow::Plain(_, n) = r {
+                if let LegendRow::Plain(_, n, _) = r {
                     top.get_or_insert(y);
                     texts.push(n.to_string());
                 }
-                if let LegendRow::Class(_, e) = r {
+                if let LegendRow::Class(_, e, _) = r {
                     top.get_or_insert(y);
                     texts.push(e.label.clone());
                 }
@@ -99,7 +99,7 @@ fn a_name_wider_than_its_classes_pushes_the_next_entry_and_no_class_of_its_own()
         let starts = balanced(m, 1).0;
         let widths = column_widths(m, &starts);
         assert_eq!(widths.len(), 4);
-        let at = rows.iter().position(|r| matches!(r, LegendRow::Class(_, e) if e.label == "x0")).unwrap();
+        let at = rows.iter().position(|r| matches!(r, LegendRow::Class(_, e, _) if e.label == "x0")).unwrap();
         let first_class = widest_at(&rows[at..=at], (1e6, 1.0));
         let named = rows.iter().find(|r| matches!(r, LegendRow::Head(n) if n == name)).unwrap().text_width(1.0, Look::default());
         // The first class's column is as wide as the class, not the name over it.
@@ -167,7 +167,8 @@ fn kinds_and_heights(rows: &[LegendRow]) -> (Vec<String>, Vec<f32>) {
 fn a_legend_picture_stays_under_its_name_and_keeps_its_height() {
     let map = layers("b", 1);
     let picture = std::sync::Arc::new(rustgis_tiles::cache::Payload::Image(Pixmap::new(40, 60).unwrap()));
-    let rows = in_one_row(vec![LegendRow::Head("web".into()), LegendRow::Picture(picture), LegendRow::Plain(&map.layers[0], "c".into())]);
+    let rows =
+        in_one_row(vec![LegendRow::Head("web".into()), LegendRow::Picture(picture), LegendRow::Plain(&map.layers[0], "c".into(), None)]);
     let (kinds, heights) = kinds_and_heights(&rows);
     assert_eq!(kinds, ["Break", "Head", "Picture", "Break", "Head", "Plain(c)"]);
     assert_eq!((heights[2], heights[5]), (60.0, LEGEND_ROW));

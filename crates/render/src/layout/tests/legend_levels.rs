@@ -124,7 +124,7 @@ fn a_rows_text_is_measured_in_its_levels_weight() {
     for (row, got) in rows.iter().zip(measured(&classes, styles)) {
         let expected = match row {
             LegendRow::Head(name) => width(name, LEGEND_NAME_PT, false),
-            LegendRow::Class(_, entry) => width(&entry.label, LEGEND_LABEL_PT, true),
+            LegendRow::Class(_, entry, _) => width(&entry.label, LEGEND_LABEL_PT, true),
             _ => panic!("a raster drawn by classes lists its name and its classes"),
         };
         assert_eq!(got, expected);
@@ -209,7 +209,7 @@ fn a_larger_level_makes_its_rows_taller_and_its_text_wider() {
     let polygons = shape_legend_map(GeometryType::Polygon, |_| {});
     assert_eq!(row_heights(&polygons, &opts(true), names), [2.0 * r]);
     for row in legend_rows(&classes, None, &opts(true)) {
-        if let LegendRow::Class(_, entry) = &row {
+        if let LegendRow::Class(_, entry, _) = &row {
             assert_eq!(row.text_width(1.0, labels), text::measure_in(&entry.label, LEGEND_LABEL_PT * 1.5, Default::default()));
         }
     }
@@ -224,7 +224,7 @@ fn a_smaller_level_keeps_its_rows_height() {
     let small = LegendStyles { layer: sized(0.5), label: sized(0.5), ..Default::default() };
     assert_eq!(row_heights(&classes, &opts(true), with(small)), [LEGEND_ROW; 4]);
     for row in legend_rows(&classes, None, &opts(true)) {
-        if let LegendRow::Class(_, entry) = &row {
+        if let LegendRow::Class(_, entry, _) = &row {
             assert_eq!(row.text_width(1.0, with(small)), text::measure_in(&entry.label, LEGEND_LABEL_PT * 0.5, Default::default()));
         }
     }
@@ -272,7 +272,7 @@ fn class_labels_are_drawn_at_17_18_of_the_text_size_as_documented() {
     let classes = classes_map(3);
     let mut labels = 0;
     for row in legend_rows(&classes, None, &opts(true)) {
-        if let LegendRow::Class(_, entry) = &row {
+        if let LegendRow::Class(_, entry, _) = &row {
             let want = text::measure_in(&entry.label, 24.0 * 17.0 / 18.0, Default::default());
             assert!(near(row.text_width(size, look), want), "{}: {} for {want}", entry.label, row.text_width(size, look));
             labels += 1;
@@ -305,7 +305,7 @@ fn a_legend_draws_its_names_labels_and_subtitle_at_the_documented_sizes() {
     let name = px(&classes.layers[0].name);
     let labels: Vec<_> = legend_rows(&classes, None, &o)
         .into_iter()
-        .filter_map(|row| if let LegendRow::Class(_, entry) = row { Some(entry.label) } else { None })
+        .filter_map(|row| if let LegendRow::Class(_, entry, _) = row { Some(entry.label) } else { None })
         .collect();
     assert_eq!(labels.len(), 3);
     for label in &labels {

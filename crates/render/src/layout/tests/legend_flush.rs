@@ -142,6 +142,7 @@ fn the_size_a_legend_is_asked_for_follows_its_names() {
             labels: &NO_LABELS,
             class_labels: &NO_CLASS_LABELS,
             hidden_classes: &rustgis_map::layout::HiddenClasses::NONE,
+            patches: &rustgis_map::layout::LegendPatches::NONE,
             show_counts: false,
             sizes: Default::default(),
             patch: (16.0, 9.0),

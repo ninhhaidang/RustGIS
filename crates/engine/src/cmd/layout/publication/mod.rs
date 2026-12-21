@@ -2327,6 +2327,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                     show_layer_names: LayerNames::Shown,
                     class_labels: Default::default(),
                     hidden_classes: Default::default(),
+                    patches: Default::default(),
                     show_counts: Default::default(),
                     subtitle: Default::default(),
                     sizes: Default::default(),

@@ -133,7 +133,7 @@ pub(in crate::cmd::layout) fn tells_legend_fit(kind: &ElementKind, p: &Value) ->
     let refitted = ["w", "h", "title", "allClasses", "hideOther", "exclude", "layerOrder", "labels", "classLabels", "hiddenClasses"]
         .iter()
         .any(|k| given(k));
-    ["columns", "showNoData", "labels", "classLabels", "hiddenClasses", "fit", "showLayerNames", "showCounts", "title", "subtitle", "sizes", "oneRow"]
+    ["columns", "showNoData", "labels", "classLabels", "hiddenClasses", "patches", "fit", "showLayerNames", "showCounts", "title", "subtitle", "sizes", "oneRow"]
         .iter()
         .any(|k| given(k))
         || given("patchWidth")
@@ -184,6 +184,7 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
         show_layer_names,
         class_labels,
         hidden_classes,
+        patches,
         show_counts,
         subtitle,
         sizes,
@@ -216,8 +217,8 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
     let room = (e.w, e.h - head);
     let (all_classes, hide_other, show_no_data, exclude, columns, labels, text_size) =
         (*all_classes, *hide_other, *show_no_data, exclude.clone(), *columns, labels.clone(), *text_size);
-    let (fit, layer_names, class_labels, hidden_classes) =
-        (fit.kept(), show_layer_names.shown(), class_labels.clone(), hidden_classes.clone());
+    let (fit, layer_names, class_labels, hidden_classes, patches) =
+        (fit.kept(), show_layer_names.shown(), class_labels.clone(), hidden_classes.clone(), patches.clone());
     let show_counts = show_counts.shown();
     let layer_order = layer_order.clone();
     let column_breaks = column_breaks.clone();
@@ -249,6 +250,7 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
         labels: &labels,
         class_labels: &class_labels,
         hidden_classes: &hidden_classes,
+        patches: &patches,
         show_counts,
         sizes,
         patch,
@@ -966,6 +968,184 @@ pub(in crate::cmd::layout) fn with_hidden_classes(kept: &HiddenClasses, given: G
     }
     if out.by_layer.values().map(std::collections::BTreeSet::len).sum::<usize>() > MAX_LEGEND_LABELS {
         return Err(format!("a legend can leave out at most {MAX_LEGEND_LABELS} classes"));
+    }
+    Ok(out)
+}
+
+/// The refusal for `patches` on an element other than a legend.
+pub(in crate::cmd::layout) const ONLY_LEGEND_PATCHES: &str = "only legends take patches";
+
+/// The shape a legend's `patches` takes.
+const PATCHES_SHAPE: &str = r#"patches is an object of layer names and patches: {"<layer>": {"fill"?, "outline"?, "width"?, "shape"?} | {"<class label>": {…} | null} | null}"#;
+
+/// What `patches` gives one layer (#3735).
+#[derive(Clone, Debug, serde::Serialize)]
+pub(in crate::cmd::layout) enum GivenLayerPatch {
+    /// Its own symbol again, for all its rows.
+    Clear,
+    /// One patch for all its rows.
+    Layer(LegendPatch),
+    /// A patch for each class named; none, the class's own symbol again.
+    Classes(Vec<(String, Option<LegendPatch>)>),
+}
+
+/// A legend's `patches` as given: each layer, as the map spells it, with what it gives it.
+pub(in crate::cmd::layout) type GivenPatches = Vec<(String, GivenLayerPatch)>;
+
+/// One patch from `v` for the layer `name` of `map`: its colours, width (0 to
+/// [`rustgis_map::layout::LEGEND_PATCH_OUTLINE_MAX_PT`] points) and form; a key it doesn't take, a
+/// value of the wrong kind, or a form for a point layer is an error.
+fn given_patch(map: &Map, name: &str, v: &serde_json::Map<String, Value>) -> Result<LegendPatch, String> {
+    if let Some(k) = v.keys().find(|k| !LegendPatch::KEYS.contains(&k.as_str())) {
+        return Err(format!("a patch takes fill, outline, width and shape, not '{k}'"));
+    }
+    let p = Value::Object(v.clone());
+    let fill = given_color(&p, "fill")?;
+    let outline = given_color(&p, "outline")?;
+    let most = rustgis_map::layout::LEGEND_PATCH_OUTLINE_MAX_PT;
+    let width = match v.get("width").filter(|w| !w.is_null()) {
+        Some(w) => Some(w.as_f64().filter(|w| (0.0..=most).contains(w)).ok_or_else(|| format!("a patch's width is 0 to {most} points"))?),
+        None => None,
+    };
+    let shape = match v.get("shape").filter(|s| !s.is_null()) {
+        Some(s) => Some(s.as_str().and_then(PatchForm::from_name).ok_or("a patch's shape is \"box\" or \"line\"")?),
+        None => None,
+    };
+    if shape.is_some()
+        && map.layers.iter().any(|l| l.name.eq_ignore_ascii_case(name) && l.geometry_type() == rustgis_data::GeometryType::Point)
+    {
+        return Err(format!("'{name}' is a point layer: a patch's shape is for a line or polygon row"));
+    }
+    Ok(LegendPatch { fill, outline, width, shape })
+}
+
+/// A legend's `patches` from `p` (#3735): `None` when not given; an empty list for `{}`, which gives
+/// every row its symbol again. For a layer, `null` or `{}` gives its rows their symbols again; an
+/// object of patch keys (`fill`, `outline`, `width`, `shape`) is one patch for all its rows; an
+/// object of class labels and patches (or `null`) is a patch for each class, matched by the label
+/// the layer shows for it, as `classLabels` names them. A class the layer doesn't list (unless the
+/// legend, whose patches are `kept`, already gives it one), a layer the map hasn't, a web layer, or a
+/// layer named twice is an error.
+pub(in crate::cmd::layout) fn legend_patches(
+    input: &impl crate::cmd::InputSource,
+    (l, frame): (&Layout, u32),
+    kept: &LegendPatches,
+    p: &Value,
+) -> Result<Option<GivenPatches>, String> {
+    let Some(v) = p.get("patches").filter(|v| !v.is_null()) else { return Ok(None) };
+    let given = v.as_object().ok_or(PATCHES_SHAPE)?;
+    let too_many = || format!("a legend gives at most {MAX_LEGEND_LABELS} patches");
+    if given.len() > MAX_LEGEND_LABELS {
+        return Err(format!("patches names at most {MAX_LEGEND_LABELS} layers"));
+    }
+    let map = legend_map(input, l, frame)?;
+    let mut room = MAX_LEGEND_LABELS;
+    let mut out: GivenPatches = Vec::new();
+    for (n, patch) in given {
+        let name = legend_layer(map, n)?;
+        if out.iter().any(|(o, _)| o.eq_ignore_ascii_case(name)) {
+            return Err(format!("patches names layer '{name}' twice"));
+        }
+        let entry = match patch {
+            Value::Null => GivenLayerPatch::Clear,
+            Value::Object(o) if o.is_empty() => GivenLayerPatch::Clear,
+            Value::Object(o) => {
+                if map.layer_by_name(name).is_none() {
+                    return Err(format!("'{name}' shows its service's legend picture, which takes no patch"));
+                }
+                // Classes, unless only `null`s for a patch's own keys, which give the layer's
+                // patch nothing (a class named as a key takes an object).
+                let keys = o.keys().all(|k| LegendPatch::KEYS.contains(&k.as_str()));
+                let objects = o.values().any(Value::is_object);
+                if o.values().all(|c| c.is_object() || c.is_null()) && (objects || !keys) {
+                    let listed = class_rows(map, name);
+                    let (before, spread) = match kept.of(name) {
+                        Some(LayerPatches::Classes(c)) => (Some(c), None),
+                        Some(LayerPatches::Layer(p)) => (None, Some(*p)),
+                        None => (None, None),
+                    };
+                    let mut classes = Vec::new();
+                    // A layer's one patch goes on to its other classes, each its own now.
+                    if let Some(p) = spread {
+                        for class in listed.iter().filter(|c| !o.contains_key(c.as_str())) {
+                            if !classes.iter().any(|(x, _): &(String, Option<LegendPatch>)| x == class) {
+                                classes.push((class.clone(), Some(p)));
+                            }
+                        }
+                    }
+                    for (class, c) in o {
+                        let had = before.is_some_and(|b| b.contains_key(class));
+                        if !had && listed.is_empty() {
+                            return Err(format!(r##"'{name}' has no classes; give it one patch: {{"{name}": {{"fill": "#RRGGBB"}}}}"##));
+                        }
+                        if !had && !listed.iter().any(|x| x == class) {
+                            return Err(not_listed(name, class, &listed));
+                        }
+                        // Over a layer's one patch, a class's keeps the keys it doesn't give.
+                        let patch = match c {
+                            Value::Object(c) => {
+                                let g = given_patch(map, name, c)?;
+                                Some(match spread {
+                                    Some(p) if !g.is_empty() => LegendPatch {
+                                        fill: g.fill.or(p.fill),
+                                        outline: g.outline.or(p.outline),
+                                        width: g.width.or(p.width),
+                                        shape: g.shape.or(p.shape),
+                                    },
+                                    _ => g,
+                                })
+                            }
+                            _ => None,
+                        };
+                        classes.push((class.clone(), patch));
+                    }
+                    // What it keeps counts, not what it takes away.
+                    let kept = classes.iter().filter(|(_, p)| p.is_some_and(|p| !p.is_empty())).count();
+                    room = room.checked_sub(kept).ok_or_else(too_many)?;
+                    GivenLayerPatch::Classes(classes)
+                } else {
+                    room = room.checked_sub(1).ok_or_else(too_many)?;
+                    GivenLayerPatch::Layer(given_patch(map, name, o)?)
+                }
+            }
+            _ => return Err(PATCHES_SHAPE.into()),
+        };
+        out.push((name.clone(), entry));
+    }
+    Ok(Some(out))
+}
+
+/// A legend's patches with those `given` ([`legend_patches`]) put in: a layer's one patch in place
+/// of what it had, its classes' class by class; none at all for an empty list. More than a legend
+/// keeps is an error.
+pub(in crate::cmd::layout) fn with_patches(kept: &LegendPatches, given: GivenPatches) -> Result<LegendPatches, String> {
+    let mut out = if given.is_empty() { LegendPatches::default() } else { kept.clone() };
+    for (name, entry) in given {
+        let had = out.of(&name).cloned();
+        out.by_layer.retain(|n, _| !n.eq_ignore_ascii_case(&name));
+        let next = match entry {
+            GivenLayerPatch::Clear => None,
+            GivenLayerPatch::Layer(patch) => (!patch.is_empty()).then_some(LayerPatches::Layer(patch)),
+            GivenLayerPatch::Classes(given) => {
+                let mut classes = match had {
+                    Some(LayerPatches::Classes(c)) => c,
+                    _ => BTreeMap::new(),
+                };
+                for (class, patch) in given {
+                    match patch.filter(|p| !p.is_empty()) {
+                        Some(patch) => classes.insert(class, patch),
+                        None => classes.remove(&class),
+                    };
+                }
+                Some(LayerPatches::Classes(classes)).filter(|c| c.count() > 0)
+            }
+        };
+        if let Some(next) = next {
+            out.by_layer.insert(name, next);
+        }
+    }
+    if out.count() > MAX_LEGEND_LABELS {
+        return Err(format!("a legend gives at most {MAX_LEGEND_LABELS} patches"));
     }
     Ok(out)
 }
