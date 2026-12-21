@@ -68,7 +68,7 @@ fn send_with(req: &HttpRequest, timeout: std::time::Duration, mut on_chunk: Opti
     };
     let mut resp = result.map_err(|e| transport_error(&e, url))?;
     let status = resp.status().as_u16();
-    let headers = crate::provider::KEPT_HEADERS
+    let headers: Vec<_> = crate::provider::KEPT_HEADERS
         .into_iter()
         .filter_map(|name| Some((name.to_string(), resp.headers().get(name)?.to_str().ok()?.to_string())))
         .collect();
@@ -80,6 +80,11 @@ fn send_with(req: &HttpRequest, timeout: std::time::Duration, mut on_chunk: Opti
             if let Some(f) = on_chunk.as_mut() {
                 f(chunk);
             }
+        })
+        .map_err(|mut error| {
+            error.status = Some(status);
+            error.request_id = headers.iter().find(|(name, _)| name == "x-amzn-requestid").map(|(_, id)| id.clone());
+            error
         })?;
         return Ok(HttpResponse { status, body, headers });
     }
@@ -100,7 +105,13 @@ fn send_with(req: &HttpRequest, timeout: std::time::Duration, mut on_chunk: Opti
     if converse {
         body = crate::bedrock::reply::completion(&body)?;
     }
-    Ok(HttpResponse { status, body, headers })
+    crate::bedrock::catalog::merge(req, HttpResponse { status, body, headers }, |page| {
+        let remaining = deadline.saturating_duration_since(web_time::Instant::now());
+        if remaining.is_zero() {
+            return Err(Error::transport(TransportFailure::Timeout, "Timed out listing Bedrock profiles."));
+        }
+        send_timeout(page, remaining)
+    })
 }
 
 /// The scheme and authority of an already-sanitized address, without its omission suffix. A

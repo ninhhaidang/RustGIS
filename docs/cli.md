@@ -252,6 +252,14 @@ AWS_REGION=us-east-1 rustgis-cli ask --sample --provider bedrock --model us.amaz
 AWS_REGION=us-east-1 rustgis-cli ask --sample --provider bedrock-mantle --model openai.gpt-oss-20b "List the layers"
 ```
 
+Use `rustgis-cli ask --provider bedrock --models` to list active text models
+available on demand and their regional or global inference profile choices.
+Pass the entire listed ID to `--model`. If profile listing fails or reaches
+its limit, the CLI prints the available IDs to standard output and a warning
+to standard error. You can still enter a known profile ID or ARN directly. See the
+[Bedrock guide](user-guide/assistant.md#amazon-bedrock) for permissions,
+map pictures and signed conversation history.
+
 The provider is `--provider` (`anthropic`, `openai`, `chatgpt`, `gemini`, `openrouter`, `ollama`, `custom`, `requesty`, `trustedrouter`, `opper`, `mistral`, `ollama-cloud`, `bedrock`, `bedrock-mantle`),
 else `RUSTGIS_ASSISTANT_PROVIDER`, else the first with a key in the environment (not Ollama Cloud,
 which `OLLAMA_API_KEY` alone never selects), else the app's
@@ -263,8 +271,10 @@ can use a remembered API key.
 standard output and each command the assistant ran to standard error. Commands that read or write
 files or use the network are declined unless you pass `--yes`; plugin commands, scripts, tasks,
 models and replacing the project are always declined here. `--trace log.txt` appends each request
-and response body (never the headers, which carry the key) to a file; the bodies can contain your
-data and prompts. `--login` prints a browser sign-in URL so `--provider chatgpt` uses your ChatGPT
+and response body to a file. Headers and Bedrock's private reasoning fields are omitted or
+redacted. The trace omits the whole content of a replayed assistant message
+that carries Bedrock reasoning. The bodies can contain your data and prompts.
+`--login` prints a browser sign-in URL so `--provider chatgpt` uses your ChatGPT
 plan. `--another-account` starts a new registration, `--accounts` lists saved registrations,
 `--account <client-id>` selects one, `--remove-account <client-id>` signs it out and forgets it,
 and `--logout` signs out. Without `--use-saved-secrets`, the command line has no system keychain:

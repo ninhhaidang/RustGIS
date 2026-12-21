@@ -293,10 +293,46 @@ OpenAI Chat Completions. These presets are available on desktop, mobile and
 the command line. A Bedrock key alone never selects either provider.
 
 Enter the model ID as AWS gives it. Runtime also accepts an inference profile ID
-or ARN. Refresh lists foundation models with text output on Runtime and models
-on Mantle. A listing doesn't guarantee access or support for tools and pictures.
+or ARN. On Runtime, Refresh lists active text models available on demand and
+active [inference profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles.html)
+for those and other active text models. For a model that requires a profile,
+choose the full ID, such as `us.openai.gpt-5.4`. Check the routing scope before
+choosing a geographic or global profile. Refresh needs `bedrock:ListFoundationModels`
+and uses `bedrock:ListInferenceProfiles` to include profiles. If profile listing
+fails or reaches the limit of 100 pages or 2,000 model choices, RustGIS keeps
+the available choices and reports the cause, including the HTTP status and
+AWS request ID when available. Refresh again or enter a known profile ID
+or ARN manually. Mantle uses its own model list.
+A listing doesn't guarantee access or support for tools and pictures.
 For example, Mantle's `openai.gpt-oss-20b` takes text only. For pictures, try
 `openai.gpt-5.4` on Mantle or `us.amazon.nova-lite-v1:0` on Runtime.
+
+On Runtime, `view_map` needs a model that accepts pictures in tool results.
+RustGIS offers it for recognized Nova and Claude 3/4 IDs. Other IDs, including
+opaque application profile IDs, use text tool results. If you switch to
+one of these models, the Assistant tells you when it sends captions for
+earlier map pictures. You can still attach a picture to a model that
+accepts user images, such as
+[GPT-5.4](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-54.html).
+On Mantle, RustGIS sends the map picture in a separate user message after
+the tool's text result, linked by the call ID.
+
+Runtime hides leading thinking and reasoning sections from the answer and
+preview. Models that return signed reasoning need their previous messages
+unchanged. RustGIS keeps those blocks for the same model and address. Use
+**Compact** or start a new conversation before switching away from a signed
+conversation. If a long tool run exceeds the model's context and shortening
+the unsigned results isn't enough, the run stops. Use **Compact** while idle
+to replace the conversation, including signed turns, with a summary of the
+visible text.
+
+RustGIS rejects malformed JSON, non-object tool arguments, missing
+required fields and duplicate call IDs before running the batch;
+individual argument types are still checked when each call runs. A
+Runtime stream can retry a temporary capacity or
+throttling error before content starts. After content starts, a failed
+stream stops without running its calls. Keep the AWS request ID if shown
+when reporting an error.
 
 Set the region with `AWS_REGION` or `AWS_DEFAULT_REGION` before starting RustGIS.
 The default is `us-east-1`. **Address** overrides the region. Use the corresponding

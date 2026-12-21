@@ -1,8 +1,10 @@
 //! Native Amazon Bedrock presets. Mantle speaks Chat Completions directly.
 //! Converse uses the same reply parser and preview after decoding on the HTTP worker.
-use crate::provider::{Config, HttpRequest};
+use crate::provider::{Api, Config, HttpRequest, Turn};
 use rustgis_engine::render::rustgis_tiles::s3;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod catalog;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod reply;
 mod request;
@@ -10,8 +12,33 @@ mod request;
 pub(crate) mod sign;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
+#[cfg(not(target_arch = "wasm32"))]
+mod visible;
 
 pub(crate) use request::converse;
+
+const FOUNDATION: &str = "/foundation-models?byOutputModality=TEXT";
+
+/// Only Converse restricts nested images and status to Nova and Claude 3/4.
+/// Other routes keep their own image handling, e.g. a user message on Mantle.
+pub(crate) fn rich_results(cfg: &Config) -> bool {
+    if cfg.api() != crate::Api::Converse {
+        return true;
+    }
+    let model = cfg.model.trim().rsplit('/').next().unwrap_or_default();
+    let id = model
+        .split_once('.')
+        .filter(|(prefix, _)| matches!(*prefix, "us" | "eu" | "apac" | "global" | "jp" | "au" | "us-gov"))
+        .map_or(model, |(_, id)| id);
+    id.starts_with("amazon.nova")
+        || id.strip_prefix("anthropic.claude-").is_some_and(|name| name.split('-').take(2).any(|part| matches!(part, "3" | "4")))
+}
+
+/// A signed turn covers the entire conversation up to and including it.
+pub(crate) fn signed_prefix(turns: &[Turn]) -> usize {
+    let signed = |t: &Turn| matches!(t, Turn::Assistant { native: Some((Api::Converse, content)), .. } if content.is_array());
+    turns.iter().rposition(signed).map_or(0, |i| i + 1)
+}
 
 pub(crate) const PRIVACY: &str = "Amazon Web Services (US) runs the models. Prompts and replies aren't used to train them. AWS may retain them for abuse checks depending on model and account settings.";
 const SIGV4: &str = "AWS4-HMAC-SHA256";
@@ -96,11 +123,7 @@ pub(crate) fn request(cfg: &Config, body: Option<String>) -> HttpRequest {
     let origin = if runtime { base } else { base.strip_suffix("/openai/v1").or_else(|| base.strip_suffix("/v1")).unwrap_or(base) };
     let mut headers = Vec::new();
     let url = if body.is_none() {
-        if runtime {
-            format!("https://bedrock.{region}.amazonaws.com/foundation-models?byOutputModality=TEXT")
-        } else {
-            format!("{origin}/v1/models")
-        }
+        if runtime { format!("https://bedrock.{region}.amazonaws.com{FOUNDATION}") } else { format!("{origin}/v1/models") }
     } else {
         headers.push(("Content-Type".into(), "application/json".into()));
         let stream = streaming();

@@ -743,7 +743,11 @@ fn ask(s: &mut Session, args: &[String], saved: Option<&Saved>, env: &Environmen
                 out!("{}\t{}", m.id, m.name);
             }
         } else {
-            for m in provider::parse_models(cfg.api(), &r)? {
+            let (ids, notice) = provider::parse_models_with_notice(cfg.api(), &r)?;
+            if let Some(why) = notice {
+                eprintln!("rustgis-cli: {why}");
+            }
+            for m in ids {
                 out!("{m}");
             }
         }
@@ -874,9 +878,19 @@ fn scrub_json_value(value: &mut Value, key: &str, depth: usize) {
             }
         }
         Value::Object(map) => {
+            // Signed rounds must be replayed verbatim. Their text can also
+            // contain private sections split across several sibling blocks.
+            if map.get("role").and_then(Value::as_str) == Some("assistant")
+                && let Some(content) = map.get_mut("content")
+                && content.as_array().is_some_and(|blocks| blocks.iter().any(|b| b.get("reasoningContent").is_some()))
+            {
+                *content = Value::String("[redacted]".into());
+            }
             let entries = std::mem::take(map);
             for (k, mut v) in entries {
-                let sensitive = rustgis_engine::data::address::log_sensitive(&k);
+                // The native Converse replay and the next request's signed blocks are private.
+                let sensitive = matches!(k.as_str(), "converseContent" | "reasoningContent" | "reasoning_content")
+                    || rustgis_engine::data::address::log_sensitive(&k);
                 let k = mask_trace_secrets(&rustgis_engine::data::diagnostics::redact_parameter(&k), key);
                 if sensitive {
                     v = Value::String("[redacted]".into());
@@ -1975,6 +1989,34 @@ mod tests {
             let _ = ask(&mut s, &args(management), Some(&opted_in), &env);
         }
         assert!(store.accounts().is_empty(), "asked for {:?}", store.accounts());
+    }
+
+    #[test]
+    fn trace_omits_signed_assistant_text_even_when_tags_span_blocks() {
+        let body = serde_json::json!({"messages":[
+            {"role":"user","content":[{"text":"visible question"}]},
+            {"role":"assistant","content":[
+                {"reasoningContent":{"reasoningText":{"text":"private","signature":"opaque"}}},
+                {"text":"<think"},{"text":"ing>secret</thinking>answer"}
+            ]},
+            {"role":"assistant","content":[{"text":"ordinary answer"}]}
+        ]});
+        let trace = scrub_trace_body(&body.to_string(), "");
+        assert!(trace.contains("visible question") && trace.contains("ordinary answer"));
+        assert!(!trace.contains("private") && !trace.contains("opaque") && !trace.contains("secret"));
+    }
+
+    #[test]
+    fn trace_hides_bedrock_reasoning_on_both_turns() {
+        for body in [
+            r#"{"converseContent":[{"reasoningContent":{"reasoningText":{"text":"private","signature":"opaque"}}}],"content":"visible"}"#,
+            r#"{"messages":[{"content":[{"reasoningContent":{"redactedContent":"opaque"}},{"text":"visible"}]}]}"#,
+            r#"data: {"choices":[{"delta":{"reasoning_content":"private","content":"visible"}}]}"#,
+        ] {
+            let trace = scrub_trace_body(body, "");
+            assert!(trace.contains("visible"));
+            assert!(!trace.contains("private") && !trace.contains("opaque"));
+        }
     }
 
     #[test]

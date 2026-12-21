@@ -1509,13 +1509,13 @@ pub(crate) fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
                 }
                 let ids = catalog.iter().map(|m| m.id.clone()).collect();
                 app.assistant.catalog = catalog;
-                Ok(ids)
+                Ok((ids, None))
             } else {
-                provider::parse_models(api, &r).map_err(Into::into)
+                provider::parse_models_with_notice(api, &r).map_err(Into::into)
             }
         });
         match models {
-            Ok(m) => {
+            Ok((m, notice)) => {
                 // A signed-in account's catalog says which models it may use: the first is
                 // the one to suggest when the chosen one isn't offered.
                 if let Some(a) = app.assistant.agent.as_mut()
@@ -1527,7 +1527,7 @@ pub(crate) fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
                     app.assistant.unsaved = true;
                 }
                 app.assistant.models = m;
-                app.assistant.models_error = None;
+                app.assistant.models_error = notice.map(Into::into);
             }
             Err(e) => {
                 app.assistant.models_error = Some(e);
@@ -2181,6 +2181,25 @@ pub(crate) fn peer_replaced(app: &mut RustGisApp) {
     // Not sent into the peer's project: it stays in the box.
     app.assistant.hold();
     app.assistant.always = false;
+}
+
+#[cfg(test)]
+#[test]
+fn bedrock_partial_refresh_keeps_choices_and_clears_the_notice_on_success() {
+    let mut app = RustGisApp::with_sample();
+    let cfg = Config::from_env("bedrock");
+    app.assistant.agent = Some(Agent::new(cfg, &app.session));
+    app.assistant.loaded = true;
+    let ctx = egui::Context::default();
+    for partial in [true, false] {
+        let slot: Reply = Slot::default();
+        let catalog = serde_json::json!({"data":[{"id":"direct"}],"profilesIncomplete":partial});
+        *slot.lock().unwrap() = Some(Ok(HttpResponse { status: 200, headers: vec![], body: catalog.to_string().into_bytes() }));
+        app.assistant.models_slot = Some(slot);
+        poll(&mut app, &ctx);
+        assert_eq!(app.assistant.models, ["direct"]);
+        assert_eq!(app.assistant.models_error.is_some(), partial);
+    }
 }
 
 #[cfg(test)]

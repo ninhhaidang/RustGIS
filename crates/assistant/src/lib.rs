@@ -3,7 +3,7 @@
 //! (Anthropic, OpenAI, a ChatGPT account, Gemini, OpenRouter, Ollama or any OpenAI-compatible
 //! server).
 //!
-//! - [`provider`]: the four wire formats, as plain request/response data.
+//! - [`provider`]: the wire formats, as plain request/response data.
 //! - [`chatgpt`]: signing in with ChatGPT, so the user's ChatGPT plan is used instead of a key.
 //! - [`tools`]: what the model may call, and which calls need the user's approval.
 //! - [`agent`]: the conversation loop, without I/O, so the desktop (a thread), the browser

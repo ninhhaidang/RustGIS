@@ -5,11 +5,13 @@ use serde_json::{Value, json};
 pub(crate) fn converse(cfg: &Config, system: &str, turns: &[Turn], tools: &[ToolDef]) -> HttpRequest {
     let image = |format: &str, bytes: String| json!({"image":{"format":format,"source":{"bytes":bytes}}});
     let mut messages: Vec<Value> = Vec::new();
+    let rich = super::rich_results(cfg);
     for turn in turns {
         let (role, blocks) = match turn {
             Turn::User(text, pictures) => {
                 ("user", user_parts(text, pictures, |s| json!({"text":s}), |p| image(p.mime.trim_start_matches("image/"), p.base64())))
             }
+            Turn::Assistant { native: Some((crate::Api::Converse, Value::Array(blocks))), .. } => ("assistant", blocks.clone()),
             Turn::Assistant { text, calls, .. } => {
                 let mut parts = Vec::new();
                 if !text.trim().is_empty() {
@@ -24,10 +26,17 @@ pub(crate) fn converse(cfg: &Config, system: &str, turns: &[Turn], tools: &[Tool
                 let mut parts = Vec::new();
                 for result in results {
                     let text = if result.content.trim().is_empty() { "(no output)" } else { &result.content };
-                    let mut content = vec![json!({"text":text})];
-                    content.extend(result.images.iter().map(|i| image("png", i.base64())));
+                    let first = if !rich && result.error { json!({"text":format!("Tool failed: {text}")}) } else { json!({"text":text}) };
+                    let mut content = vec![first];
+                    if rich {
+                        content.extend(result.images.iter().map(|i| image("png", i.base64())));
+                    } else {
+                        for picture in &result.images {
+                            content.push(json!({"text":format!("{} (this model does not support tool images)", picture.caption())}));
+                        }
+                    }
                     let mut block = json!({"toolUseId":result.id,"content":content});
-                    if result.error {
+                    if result.error && rich {
                         block["status"] = json!("error");
                     }
                     parts.push(json!({"toolResult":block}));
@@ -48,9 +57,14 @@ pub(crate) fn converse(cfg: &Config, system: &str, turns: &[Turn], tools: &[Tool
         body["system"] = json!([{"text":system}]);
     }
     if !tools.is_empty() {
-        let specs: Vec<_> =
-            tools.iter().map(|t| json!({"toolSpec":{"name":t.name,"description":t.description,"inputSchema":{"json":t.schema}}})).collect();
-        body["toolConfig"] = json!({"tools":specs});
+        let specs: Vec<_> = tools
+            .iter()
+            .filter(|t| rich || t.name != "view_map")
+            .map(|t| json!({"toolSpec":{"name":t.name,"description":t.description,"inputSchema":{"json":t.schema}}}))
+            .collect();
+        if !specs.is_empty() {
+            body["toolConfig"] = json!({"tools":specs});
+        }
     }
     super::request(cfg, Some(body.to_string()))
 }
