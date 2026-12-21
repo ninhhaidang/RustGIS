@@ -490,15 +490,18 @@ fn mcp_folder_reads_and_exports_inside_the_folder_only() {
 #[test]
 fn mcp_folder_given_as_a_link_reads_through_it_but_no_link_below() {
     let dir = TempDir::new("mcp-folder-link");
-    let real = dir.0.join("maps");
+    // Spelled as the server's working folder is (on macOS the temporary folder is under `/var`, a
+    // link to `/private/var`, #5217): the paths below go through the one link the test makes.
+    let base = dir.0.canonicalize().unwrap();
+    let real = base.join("maps");
     std::fs::create_dir_all(real.join("sub")).unwrap();
     let point =
         r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1,2]}}]}"#;
     std::fs::write(real.join("a.geojson"), point).unwrap();
     std::fs::write(real.join("sub/b.geojson"), point).unwrap();
-    std::os::unix::fs::symlink(&real, dir.0.join("alias")).unwrap();
+    std::os::unix::fs::symlink(&real, base.join("alias")).unwrap();
     std::os::unix::fs::symlink(real.join("sub"), real.join("inner")).unwrap();
-    let alias = dir.0.join("alias");
+    let alias = base.join("alias");
     let call = |id: u32, path: std::path::PathBuf| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"run_command","arguments":{"command":"layer.addData","params":{"path":path}}}});
     let mut child =
         command(&dir, &["mcp", "--folder", "alias"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();

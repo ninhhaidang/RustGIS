@@ -320,7 +320,7 @@ fn open_guard_admits_an_arc_info_grid_by_folder_or_header_for_a_standalone_serve
     ) {
         return;
     }
-    let mut s = world();
+    let s = world();
     let swap = grid_swap("grid-admitted");
     let scope = standalone(AgentAccess::Level(AssistantAccess::Full));
     for p in
@@ -333,6 +333,7 @@ fn open_guard_admits_an_arc_info_grid_by_folder_or_header_for_a_standalone_serve
     std::fs::remove_file(swap.folder.join("dblbnd.adf")).unwrap();
     #[cfg(unix)]
     {
+        let mut s = s;
         std::os::unix::fs::symlink(swap.protected.join("dblbnd.adf"), swap.folder.join("dblbnd.adf")).unwrap();
         let call = Call::command("layer.addData", json!({"path": swap.folder}));
         let error = s.run_scoped(standalone(AgentAccess::Level(AssistantAccess::Full)), &call).unwrap_err();
