@@ -201,6 +201,12 @@ pub fn fetch_error(t: &TileLayer) -> Option<String> {
     rustgis_tiles::fetch_error(&spec(t))
 }
 
+/// Attribution known for a tile layer without starting network fetches or waiting on disk I/O.
+pub(crate) fn known_attributions(t: &TileLayer) -> rustgis_tiles::source::KnownAttribution {
+    let _guard = t.open_guard.enter();
+    rustgis_tiles::source::known_attribution(&spec(t))
+}
+
 /// Whether a tile layer draws pictures (`Some(true)`) rather than vector shapes (`Some(false)`):
 /// raster tiles and a cloud-optimised GeoTIFF do, vector tiles and a style don't, and an archive
 /// is known once its header is read (`None` until then; its error when it can't be).

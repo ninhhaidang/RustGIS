@@ -261,6 +261,8 @@ mod layer_credit;
 mod layout_credits;
 #[path = "tests/layout_page_scale.rs"]
 mod layout_page_scale;
+#[path = "tests/layout_publication_sources.rs"]
+mod layout_publication_sources;
 #[path = "tests/map_credits.rs"]
 mod map_credits;
 
@@ -9898,7 +9900,7 @@ fn legend_notices_and_publications_are_as_before() {
     }
     let mut laid = Vec::new();
     let mut columns = Vec::new();
-    for p in [json!({}), json!({"style": "panel"}), json!({"profile": "thesis-half"})] {
+    for p in [json!({"sources": []}), json!({"style": "panel", "sources": []}), json!({"profile": "thesis-half", "sources": []})] {
         let mut s = world();
         let r = s.run("layout.publication", &p).unwrap();
         let layout = s.project.layouts.last().unwrap();
@@ -10945,7 +10947,7 @@ fn publication_surrounds_keep_off_the_data() {
     // No data in any corner: each in its own.
     let mut s = Session::new(Project::default());
     s.run("layer.addData", &json!({"path": square("middle", (4.0, 4.0, 6.0, 6.0))})).unwrap();
-    let r = s.run("layout.publication", &json!({"extent": extent, "author": ""})).unwrap();
+    let r = s.run("layout.publication", &json!({"extent": extent, "author": "", "sources": []})).unwrap();
     let corners: Vec<_> = ["Locator", "North Arrow", "Legend Box", "Scale Box"].iter().map(|n| corner_of(&s, n)).collect();
     assert_eq!(corners, ["top left", "top right", "bottom left", "bottom right"], "{r}");
     assert!(r["warnings"].as_array().unwrap().is_empty() && r["moved"] == json!([]), "{r}");
@@ -10957,7 +10959,7 @@ fn publication_surrounds_keep_off_the_data() {
     // look covered (a closed port, never asked).
     s.map_mut().basemap = rustgis_map::Basemap::Ocean;
     s.map_mut().tiles.push(rustgis_map::TileLayer::new("Streets", rustgis_map::TileKind::Raster, "http://127.0.0.1:9/{z}/{x}/{y}.png"));
-    let r = s.run("layout.publication", &json!({"extent": extent, "author": ""})).unwrap();
+    let r = s.run("layout.publication", &json!({"extent": extent, "author": "", "sources": []})).unwrap();
     assert!(s.map().basemap == rustgis_map::Basemap::Ocean && s.map().label_lock.is_none() && s.map().tiles.len() == 1);
     assert_ne!(corner_of(&s, "Legend Box"), "bottom left", "{r}");
     s.map_mut().tiles.clear();
@@ -10971,14 +10973,14 @@ fn publication_surrounds_keep_off_the_data() {
     pale.run("layer.addData", &json!({"path": square("pale", (-20.0, -20.0, 5.0, 5.0))})).unwrap();
     pale.run("layer.color", &json!({"layer": "pale", "color": "#FAFAF5"})).unwrap();
     pale.run("layer.outline", &json!({"layer": "pale", "color": "#00000000", "width": 0})).unwrap();
-    let rp = pale.run("layout.publication", &json!({"extent": extent, "author": ""})).unwrap();
+    let rp = pale.run("layout.publication", &json!({"extent": extent, "author": "", "sources": []})).unwrap();
     assert_ne!(corner_of(&pale, "Legend Box"), "bottom left", "{rp}");
     s.run("layout.export", &json!({"path": dir.join("corner.png").display().to_string(), "dpi": 72})).unwrap();
     // Data everywhere (a context layer filling the frame): nowhere better, so nothing said and each
     // in its own corner.
     let mut s = Session::new(Project::default());
     s.run("layer.addData", &json!({"path": square("all", (-30.0, -30.0, 40.0, 40.0))})).unwrap();
-    let r = s.run("layout.publication", &json!({"extent": extent, "author": "", "decimal": ","})).unwrap();
+    let r = s.run("layout.publication", &json!({"extent": extent, "author": "", "sources": [], "decimal": ","})).unwrap();
     assert!(!r["warnings"].to_string().contains("on what the map shows") && r["moved"] == json!([]), "{r}");
     assert_eq!(corner_of(&s, "Legend Box"), "bottom left");
     // A decimal comma, set by the command and by layout.page; anything else refused.

@@ -203,6 +203,64 @@ pub fn cached_zoom_error(spec: &Spec) -> Option<String> {
     cached_notices(spec, Source::zoom_error)
 }
 
+/// What is known of a tile source's attribution without starting network fetches or waiting on I/O.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KnownAttribution {
+    /// Attribution is known; an empty list means the source carries no credit.
+    Known(Vec<String>),
+    /// The source's style, TileJSON or local archive metadata has not been read yet (or a cached
+    /// style still has a pending elevation source); any credits already known are carried alongside.
+    Pending(Vec<String>),
+    /// Reading the archive's metadata or a style source failed; any credits already known are
+    /// carried alongside the failure reason.
+    Failed(Vec<String>, String),
+}
+
+/// Attribution known for `spec` without starting network fetches or waiting on disk I/O: from its
+/// cached resolution when already drawn, else `spec.attribution`, else a cached local archive's
+/// metadata when ready.
+pub fn known_attribution(spec: &Spec) -> KnownAttribution {
+    if let Some(r) = resolved().lock().unwrap_or_else(|e| e.into_inner()).get(&spec.key()).cloned() {
+        if r.waiting {
+            return KnownAttribution::Pending(r.attribution.clone());
+        }
+        if r.retry {
+            let reason = if r.left_out.is_empty() { "a source failed to resolve".to_string() } else { r.left_out.join("; ") };
+            return KnownAttribution::Failed(r.attribution.clone(), reason);
+        }
+        return KnownAttribution::Known(r.attribution.clone());
+    }
+    let own = plain_text(&spec.attribution);
+    if !own.is_empty() {
+        // A style's own sources keep their attributions alongside the layer's (#2244), so until
+        // the style resolves, its full credits are not yet known.
+        return if spec.kind == Kind::Style { KnownAttribution::Pending(vec![own]) } else { KnownAttribution::Known(vec![own]) };
+    }
+    let archive_credit = |text: &str| {
+        let a = plain_text(text);
+        KnownAttribution::Known(if a.is_empty() { Vec::new() } else { vec![a] })
+    };
+    match spec.kind {
+        Kind::MbTiles => match mbtiles::info_ready(&spec.url, web_time::Duration::ZERO) {
+            Ok(Some(i)) => archive_credit(&i.attribution),
+            Ok(None) => KnownAttribution::Pending(Vec::new()),
+            Err(e) => KnownAttribution::Failed(Vec::new(), e),
+        },
+        Kind::PmTiles if pmtiles::is_local(&spec.url) => match pmtiles::info(&spec.url) {
+            Ok(Some(i)) => archive_credit(&i.attribution()),
+            Ok(None) => KnownAttribution::Pending(Vec::new()),
+            Err(e) => KnownAttribution::Failed(Vec::new(), e),
+        },
+        // Remote styles, remote PMTiles and TileJSON documents carry attribution in metadata that
+        // has not been fetched yet: do not misreport them as having no credit.
+        Kind::Style | Kind::PmTiles => KnownAttribution::Pending(Vec::new()),
+        Kind::Raster if template::is_tilejson(&spec.url) => KnownAttribution::Pending(Vec::new()),
+        Kind::Vector if !spec.url.contains("{z}") => KnownAttribution::Pending(Vec::new()),
+        // Direct tile templates and COGs have no separate attribution document.
+        Kind::Raster | Kind::Vector | Kind::Cog => KnownAttribution::Known(Vec::new()),
+    }
+}
+
 /// The most resolved styles kept.
 const MAX_RESOLVED: usize = 64;
 

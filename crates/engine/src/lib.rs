@@ -590,7 +590,7 @@ pub(crate) fn listed_text(v: Vec<notice_text::NoticeText>) -> notice_text::Notic
 }
 
 /// Layer names for a notice: the first [`NAMES_SAID`], each clipped, and how many more.
-fn names_said(names: &[String]) -> String {
+pub(crate) fn names_said(names: &[String]) -> String {
     let shown: Vec<String> = names.iter().take(NAMES_SAID).map(|n| clip(n, 80)).collect();
     match names.len().saturating_sub(NAMES_SAID) {
         0 => shown.join(", "),
