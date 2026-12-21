@@ -300,8 +300,10 @@ pub(crate) fn menu(app: &mut RustGisApp, ui: &mut egui::Ui, layer: u32, row: usi
         l.dataset.features.row(row).map(|feature| feature.value(fi).to_string())
     });
     let (choices, more) = choices(app);
-    ui.menu_button(tl!("Change class"), |ui| {
+    crate::widgets::submenu(ui, tl!("Change class"), |ui| {
         ui.set_max_width(220.);
+        // widgets::submenu lays rows out without wrapping, so keep long class names and the note within the 220 pt cap as on main.
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         for (value, color) in &choices {
             if class_row(ui, value, *color, current.as_ref() == Some(value)).clicked() {
                 let _ = app.run("ui.annotationAssignClass", json!({"value":value}));
@@ -641,6 +643,76 @@ mod tests {
         select_field(h.state_mut(), &json!({"field":null})).unwrap();
         h.step();
         assert!(h.query_by_label("Change class").is_none());
+    }
+
+    /// A Change class list beyond its 64-style limit keeps main's width, scrolls within the
+    /// window, and keeps its full-width class hit targets (#5257).
+    #[test]
+    fn a_long_change_class_menu_stays_narrow_and_scrolls_other_class_into_the_window() {
+        use egui_kittest::kittest::Queryable;
+        use rustgis_engine::data::Value as Cell;
+
+        let mut data = Dataset::new("Annotations", GeometryType::Polygon, vec![Field::new("class", FieldType::Text)]);
+        data.push(None, vec![Cell::Text("Class 00".into())]);
+        let long = format!("A very long class {}", "x".repeat(180));
+        data.push(None, vec![Cell::Text(long.clone())]);
+        for i in 1..64 {
+            data.push(None, vec![Cell::Text(format!("Class {i:02}"))]);
+        }
+        let mut session = Session::new(Project::default());
+        let id = session.map_mut().add_dataset(data);
+        session.active_layer = Some(id);
+        let mut app = RustGisApp::new(session);
+        app.run("select.rows", json!({"rows":[0]})).unwrap();
+        app.run("layer.symbology", json!({"type":"unique","field":"class","maxClasses":65})).unwrap();
+        let (offered, more) = choices(&app);
+        assert_eq!(offered.len(), 64, "the menu has the first 64 styled class rows");
+        assert!(more, "the menu explains that additional styled classes were omitted");
+        let mut h =
+            egui_kittest::Harness::builder().with_size(egui::vec2(420.0, 500.0)).build_ui_state(move |ui, app| menu(app, ui, id, 0), app);
+        h.run_steps(2);
+        h.get_by_label("Change class").click();
+        h.run_steps(4);
+        let long_rect = h.get_by_role_and_label(egui::accesskit::Role::Button, &long).rect();
+        assert!(long_rect.width() <= 240.0, "the wrapped long class row is only {} px wide: {long_rect:?}", long_rect.width());
+        let note = h.get_by_label("Showing the first 64 styled classes and recent choices.").rect();
+        assert!(note.width() <= 240.0, "the wrapped 64-class note is only {} px wide: {note:?}", note.width());
+        let top = h.get_by_label("Class 00").rect().min.y;
+        h.hover_at(h.get_by_label("Class 00").rect().center());
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -80.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        h.run_steps(3);
+        assert!(h.get_by_label("Class 00").rect().min.y < top, "the long Change class menu scrolls");
+        h.get_by_label("Other class…").scroll_to_me();
+        h.run();
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 500.0));
+        let rect = h.get_by_label("Other class…").rect();
+        assert!(window.contains_rect(rect), "Other class… scrolls into the window: {rect:?}");
+        assert!(rect.width() <= 240.0, "the bounded Other class row is only {} px wide: {rect:?}", rect.width());
+
+        h.get_by_role_and_label(egui::accesskit::Role::Button, &long).scroll_to_me();
+        h.run();
+        let rect = h.get_by_role_and_label(egui::accesskit::Role::Button, &long).rect();
+        let at = egui::pos2(rect.right() - 3.0, rect.center().y);
+        assert!(rect.contains(at), "the class row contains its trailing-edge click at {at:?}: {rect:?}");
+        h.event(egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+        }
+        h.run();
+        assert!(h.query_by_label(&long).is_none(), "picking a long class closes the submenu");
+        assert_eq!(h.state().session.map().layer(id).unwrap().dataset.value(0, 0), &Cell::Text(long));
     }
 
     #[test]
