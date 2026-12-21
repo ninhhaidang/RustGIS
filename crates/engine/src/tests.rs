@@ -31,6 +31,9 @@ mod style_file_label_losses;
 mod symbology_copy;
 
 #[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/add_sql_ahead.rs"]
+mod add_sql_ahead;
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/ascii_grid_urls.rs"]
 mod ascii_grid_urls;
 #[cfg(all(feature = "geolibre", not(target_arch = "wasm32")))]

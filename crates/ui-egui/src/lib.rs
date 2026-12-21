@@ -5408,6 +5408,14 @@ impl RustGisApp {
             if id == "layer.addDatabase" && rustgis_engine::cmd::layer::reads_database_ahead(&params) {
                 return readjob::run(self, "layer.addDatabase", params);
             }
+            // SQL queries run DuckDB off the frame unless the SQL pane already ran them (#4846).
+            if id == "layer.addSql" && params.get("ran").is_none_or(Value::is_null) {
+                return readjob::run(self, "layer.addSql", params);
+            }
+            // Tasks containing `layer.addSql` prepare their SQL queries off the frame (#4846).
+            if id == "task.run" && rustgis_engine::cmd::items::task_reads_ahead(&self.session, &params) {
+                return readjob::run(self, "task.run", params);
+            }
             // Parquet files and point clouds are decoded, opened and read off the frame.
             if id == "layer.addDataBytes" && rustgis_engine::cmd::raster::reads_bytes_ahead(&params) {
                 return readjob::run(self, "layer.addDataBytes", params);

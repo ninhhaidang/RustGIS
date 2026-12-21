@@ -1672,6 +1672,10 @@ pub struct Session {
     /// Full-resolution spectral points read by a script worker, consumed without live file I/O.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) points_ahead: Option<cmd::imagery::PointsAhead>,
+    /// Trailing `layer.addSql` queries prepared by a script worker past its copy-ahead prefix,
+    /// consumed by line number when the live script reaches each line (#4846).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) sql_ahead: std::collections::VecDeque<(usize, cmd::layer::PreparedSql)>,
     /// Where the requests a copy of the session makes for a model's run ahead go
     /// ([`cmd::workflows::ahead_on_copy`]): the session's own Diagnostics, as when they're made
     /// there. Its notices stay its own: the run there says them.
@@ -2236,6 +2240,8 @@ impl Session {
             zones_ahead: None,
             #[cfg(not(target_arch = "wasm32"))]
             points_ahead: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            sql_ahead: std::collections::VecDeque::new(),
             requests_into: None,
             #[cfg(not(target_arch = "wasm32"))]
             import_opened: None,

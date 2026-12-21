@@ -161,6 +161,12 @@ enum Completion {
     ImageGrid(u64),
     InfoChart(u64),
     DelimitedText(Box<crate::dialogs::CsvRetry>),
+    #[cfg(not(target_arch = "wasm32"))]
+    TaskStep {
+        task: String,
+        step: usize,
+        request: u64,
+    },
 }
 impl Completion {
     fn deliver(self, app: &mut RustGisApp, result: Landed) {
@@ -178,6 +184,8 @@ impl Completion {
             Self::InfoChart(request) => crate::infocharts::landed(app, request, result),
             Self::ImageGrid(request) => crate::annotation::landed(app, request, result),
             Self::DelimitedText(retry) => crate::dialogs::csv_add_landed(app, *retry, result),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::TaskStep { task, step, request } => crate::workspacepanes::task_step_ran(app, &task, step, request, result),
         }
     }
 }
@@ -273,6 +281,13 @@ pub(crate) fn run_delimited_text(app: &mut RustGisApp, p: Value, retry: crate::d
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn run_service(app: &mut RustGisApp, p: Value, name: &str, origin: Option<&str>) -> Result<Value, String> {
     run_presented(app, "service.add", p, None, Some((name.to_string(), origin.map(str::to_string))), None)
+}
+
+/// Runs one step from the Tasks pane off the window thread when it prepares SQL work, updating
+/// the pane's current step and message once it lands if that task and request still own it (#4846).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn run_task_step(app: &mut RustGisApp, p: Value, task: String, step: usize, request: u64) -> Result<Value, String> {
+    run_presented(app, "task.run", p, Some(Completion::TaskStep { task, step, request }), None, None)
 }
 
 /// Converts only the rows whose date interpretation the user previewed.
@@ -406,6 +421,7 @@ fn run_presented(
         None if archive.is_some() => archive.as_ref().map(|(_, tile)| tile.name.clone()).unwrap_or_default(),
         // A model by its name (one drawn but not yet named has none: see `called`).
         None if command == "model.run" => p.get("name").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string(),
+        None if command == "task.run" => p.get("task").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string(),
         None if command == "service.add" => {
             p.get("name").or_else(|| p.get("layer")).and_then(Value::as_str).unwrap_or_default().to_string()
         }
@@ -589,6 +605,8 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (false, _) => what,
         (true, "script.run") => tl_raw!("Run Script"),
         (true, "model.run") => tl_raw!("Run Model"),
+        (true, "task.run") => tl_raw!("Run Task"),
+        (true, "layer.addSql") => tl_raw!("Add Data From SQL"),
         (true, "topology.validate") => tl_raw!("Error Inspector"),
         (true, "table.statistics") => tl_raw!("Column Statistics"),
         (true, "info.chart") => tl_raw!("Chart a Layer"),

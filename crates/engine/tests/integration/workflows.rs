@@ -849,3 +849,75 @@ fn network_routes_report_invalid_segments_but_clean_networks_are_quiet() {
         }
     }
 }
+
+/// `layer.addSql` prepares off the window thread directly, inside `task.run`, and inside
+/// `script.run`, landing the same layer in step order with one Undo step (#4846).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn task_and_script_add_sql_run_off_window_in_step_order() {
+    use rustgis_engine::analysis::control::Control;
+    use rustgis_engine::cmd::reads::{read_ahead, read_land};
+
+    let sql = "SELECT ST_Point(1, 2) AS geom, 1 AS id";
+    let add_params = json!({"sql": sql, "name": "SqlPts", "stream": false});
+
+    // Direct read_ahead + Cancel works even without DuckDB installed.
+    let mut s = Session::new(Project::default());
+    let ahead = read_ahead(&mut s, "layer.addSql", &add_params).unwrap();
+    assert!(ahead.reads());
+    let control = Control::cancelled_once_started();
+    let err = ahead.run(&control).err().expect("cancelled addSql must fail");
+    assert!(err.contains("cancelled"), "{err}");
+    assert!(control.looked() > 0);
+
+    // Task containing `layer.addSql` + following step.
+    s.run(
+        "task.new",
+        &json!({
+            "name": "SqlWorkflow",
+            "steps": [
+                {"title": "Query", "command": "layer.addSql", "params": add_params},
+                {"title": "Hide", "command": "layer.visibility", "params": {"layer": "SqlPts", "visible": false}}
+            ]
+        }),
+    )
+    .unwrap();
+    let task_ahead = read_ahead(&mut s, "task.run", &json!({"task": "SqlWorkflow"})).unwrap();
+    assert!(task_ahead.reads());
+    let control = Control::cancelled_once_started();
+    assert!(task_ahead.run(&control).err().is_some_and(|e| e.contains("cancelled")));
+    assert!(control.looked() > 0);
+
+    // Script containing `layer.addSql` + following step.
+    let script = format!("layer.addSql {add_params}\nlayer.visibility {{\"layer\":\"SqlPts\",\"visible\":false}}");
+    let script_ahead = read_ahead(&mut s, "script.run", &json!({"script": script})).unwrap();
+    assert!(script_ahead.reads());
+    let control = Control::cancelled_once_started();
+    assert!(script_ahead.run(&control).err().is_some_and(|e| e.contains("cancelled")));
+    assert!(control.looked() > 0);
+
+    if !rustgis_engine::data::source::duckdb::test_runs().unwrap() {
+        return;
+    }
+
+    let mut direct = Session::new(Project::default());
+    direct.run("layer.addSql", &add_params).unwrap();
+    direct.run("layer.visibility", &json!({"layer": "SqlPts", "visible": false})).unwrap();
+    let expected = direct.map().layer_by_name("SqlPts").unwrap();
+
+    let depth = s.undo_depth();
+    let done = read_ahead(&mut s, "task.run", &json!({"task": "SqlWorkflow"})).unwrap().run(&Control::stoppable()).unwrap();
+    read_land(&mut s, done).unwrap();
+    assert_eq!(s.undo_depth(), depth + 1);
+    let from_task = s.map().layer_by_name("SqlPts").unwrap();
+    assert!(!from_task.visible);
+    assert_eq!(from_task.dataset.features, expected.dataset.features);
+
+    let mut s2 = Session::new(Project::default());
+    let done = read_ahead(&mut s2, "script.run", &json!({"script": script})).unwrap().run(&Control::stoppable()).unwrap();
+    read_land(&mut s2, done).unwrap();
+    assert_eq!(s2.undo_depth(), 1);
+    let from_script = s2.map().layer_by_name("SqlPts").unwrap();
+    assert!(!from_script.visible);
+    assert_eq!(from_script.dataset.features, expected.dataset.features);
+}

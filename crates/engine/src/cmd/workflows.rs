@@ -1943,6 +1943,18 @@ const SCRIPT_AHEAD: &str = "script.run";
 /// line that may reach outside the session ([`runs_on_a_copy`]): from there the run here runs
 /// them as it always has. What it says and how it ends are the run here's to say.
 pub(crate) fn ahead_on_copy(s: &Session, command: &'static str, p: &Value) -> super::reads::ReadWork {
+    ahead_on_copy_with_sql(s, command, p, Vec::new())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Like [`ahead_on_copy`], also preparing `trailing_sql` (`layer.addSql` lines appearing past the
+/// script's copy-ahead prefix and before any external-file step, #4846).
+fn ahead_on_copy_with_sql(
+    s: &Session,
+    command: &'static str,
+    p: &Value,
+    trailing_sql: Vec<(usize, super::layer::SqlSpec)>,
+) -> super::reads::ReadWork {
     let name = if command == SCRIPT_AHEAD { "Run Script" } else { "Run Model" };
     let (project, trusted) = (s.project.clone(), s.trusted_models.clone());
     let readers = s.undo_memory.readers();
@@ -1989,17 +2001,78 @@ pub(crate) fn ahead_on_copy(s: &Session, command: &'static str, p: &Value) -> su
         copy.grids_ahead = Some(crate::image_grid::Ahead::Recording(Vec::new()));
         copy.zones_ahead = Some(super::imagery::ZonesAhead::Recording(Vec::new()));
         copy.points_ahead = Some(super::imagery::PointsAhead::Recording(Vec::new()));
-        let _ = copy.run(command, &p);
-        let mut ran = super::gp::ran_ahead(&mut copy);
-        ran.retained = Some(retained);
-        ran
+        rustgis_data::source::duckdb::with_local_passwords(|| {
+            let prefix = copy.run(command, &p);
+            let mut ran = super::gp::ran_ahead(&mut copy);
+            ran.retained = Some(retained);
+            // Only prepare trailing SQL when the copy prefix finished cleanly or stopped at the
+            // first non-copy line (`NOT_AHEAD`), never after an earlier prefix error (#4846).
+            let prefix_reached_tail = match &prefix {
+                Ok(_) => true,
+                Err(e) => e == super::gp::NOT_AHEAD,
+            };
+            if prefix_reached_tail && !trailing_sql.is_empty() {
+                ran.sql_steps = prepare_sql_steps(trailing_sql);
+            }
+            ran
+        })
     })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-/// Prepares a native script's replayable prefix. Grid queries and table writes must fit within it;
-/// otherwise refuse before any line runs, so neither header reads nor table edits reach the UI thread.
-/// Restricted callers keep their existing authority and dispatch those operations individually.
+/// Runs prepared `layer.addSql` steps sequentially on a worker thread inside a worker-local
+/// password scope, checking Cancel between steps, stopping after the first failing query, and
+/// advancing progress when multiple queries are queued (#4846).
+pub(crate) fn prepare_sql_steps(
+    specs: Vec<(usize, super::layer::SqlSpec)>,
+) -> std::collections::VecDeque<(usize, super::layer::PreparedSql)> {
+    rustgis_data::source::duckdb::with_local_passwords(|| {
+        let total = if specs.len() > 1 { specs.len() } else { 0 };
+        rustgis_data::progress::begin(total);
+        let mut done = std::collections::VecDeque::with_capacity(specs.len());
+        for (idx, spec) in specs {
+            if rustgis_data::progress::check().is_err() {
+                break;
+            }
+            let prepared = super::layer::run_sql_spec(spec);
+            let failed = prepared.is_err();
+            done.push_back((idx, prepared));
+            if failed {
+                break;
+            }
+            if total > 0 && rustgis_data::progress::step(1).is_err() {
+                break;
+            }
+        }
+        done
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Collects `layer.addSql` lines past the script's copy-ahead prefix (`lines[from..]`), stopping
+/// before any non-`layer.addSql` command that reaches outside the project (e.g. an export that a
+/// later query could read from, #4846).
+fn trailing_script_sql(s: &Session, lines: &[(usize, String, Value)], from: usize) -> Vec<(usize, super::layer::SqlSpec)> {
+    let mut specs = Vec::new();
+    for (line, id, params) in lines.iter().skip(from) {
+        if id == "layer.addSql" {
+            if let Some(spec) = super::layer::sql_spec_from_params(params) {
+                specs.push((*line, spec));
+            } else if params.get("ran").is_none_or(Value::is_null) {
+                break;
+            }
+        } else if super::items::touches_files(s, id, params) {
+            break;
+        }
+    }
+    specs
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Prepares a native script's replayable prefix and any trailing `layer.addSql` queries. Grid
+/// queries and table writes must fit within the copy-ahead prefix; otherwise refuse before any
+/// line runs, so neither header reads nor table edits reach the UI thread. Restricted callers keep
+/// their existing authority and dispatch those operations individually (#4846).
 pub(crate) fn script_ahead(s: &Session, p: &Value, native: bool) -> Result<Option<super::reads::ReadWork>, String> {
     let Some(script) = ps(p, "script") else { return Ok(None) };
     let Ok(lines) = script_commands(script) else { return Ok(None) };
@@ -2012,8 +2085,20 @@ pub(crate) fn script_ahead(s: &Session, p: &Value, native: bool) -> Result<Optio
         }
         check_prepared_prefix(s, &lines)?;
     }
-    let Some((_, id, params)) = lines.first() else { return Ok(None) };
-    Ok((native && runs_on_a_copy(s, id, params)).then(|| ahead_on_copy(s, SCRIPT_AHEAD, p)))
+    if !native || lines.is_empty() {
+        return Ok(None);
+    }
+    let prefix_end = lines.iter().position(|(_, id, params)| !runs_on_a_copy(s, id, params)).unwrap_or(lines.len());
+    let trailing = trailing_script_sql(s, &lines, prefix_end);
+    if prefix_end > 0 {
+        Ok(Some(ahead_on_copy_with_sql(s, SCRIPT_AHEAD, p, trailing)))
+    } else if !trailing.is_empty() {
+        Ok(Some(super::reads::ahead("Run Script", SCRIPT_AHEAD.into(), move || {
+            super::gp::RanAheads::from_sql_steps(prepare_sql_steps(trailing))
+        })))
+    } else {
+        Ok(None)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2057,6 +2142,10 @@ fn check_prepared_prefix(s: &Session, lines: &[(usize, String, Value)]) -> Resul
 fn runs_on_a_copy(s: &Session, id: &str, params: &Value) -> bool {
     if super::edit::table_edit_in_background(id).is_some() {
         return params.get("table").is_some_and(|t| !t.is_null()) && params.get("layer").is_none_or(Value::is_null);
+    }
+    // SQL pane results (`"ran"`) live on the live session, not on a copy (#4846).
+    if id == "layer.addSql" && params.get("ran").is_some_and(|v| !v.is_null()) {
+        return false;
     }
     match super::spec(id).map(|spec| spec.on_a_copy).unwrap_or(OnACopy::No) {
         OnACopy::No => false,
@@ -2326,6 +2415,10 @@ fn run_script_here(s: &mut Session, p: &Value, prepared: bool, asked: bool) -> C
         #[cfg(not(target_arch = "wasm32"))]
         let r = if super::edit::table_edit_in_background(&id).is_some() && params.get("table").is_some_and(|t| !t.is_null()) {
             super::edit::script_table(s, &id, &params, prepared, invoke)
+        } else if id == "layer.addSql"
+            && let Some(sql_ready) = super::gp::take_script_sql(s, n)
+        {
+            super::reads::taking(s, super::layer::ADD_SQL_AHEAD, sql_ready, invoke)
         } else {
             invoke(s)
         };
@@ -4569,10 +4662,14 @@ impl RouteInput {
         #[cfg(not(target_arch = "wasm32"))]
         let layer_identity =
             layer_identity || super::gp::replayed_layer_matches(s, self.map, self.layer_id, self.instance, now.layer_id, now.instance);
+        #[cfg(not(target_arch = "wasm32"))]
+        let map_identity = super::gp::replayed_map_matches(s, self.map, now.map);
+        #[cfg(target_arch = "wasm32")]
+        let map_identity = self.map == now.map;
         #[cfg(target_arch = "wasm32")]
         let _ = s;
         self.opened == now.opened
-            && self.map == now.map
+            && map_identity
             && layer_identity
             && self.source_name == now.source_name
             && self.out_name == now.out_name
@@ -4708,6 +4805,8 @@ fn route(s: &mut Session, p: &Value) -> CmdResult {
         Some(ahead) => Some(ahead),
         None => super::gp::take_read::<RouteAhead>(s, "analysis.route", p)?,
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    let worker_map = ahead.as_ref().map(|a| a.input.map);
     let (done, converted, worker_created) = match ahead {
         Some(a) if a.input.same(&input, s) => {
             #[cfg(not(target_arch = "wasm32"))]
@@ -4750,7 +4849,7 @@ fn route(s: &mut Session, p: &Value) -> CmdResult {
     if let (Some((worker_id, worker_instance)), Some(live_instance)) =
         (worker_created, s.map().layer(nid).map(rustgis_map::Layer::instance_id))
     {
-        super::gp::bind_replayed_layer(s, input.map, worker_id, worker_instance, nid, live_instance);
+        super::gp::bind_replayed_layer(s, worker_map.unwrap_or(input.map), worker_id, worker_instance, nid, live_instance);
     }
     #[cfg(not(target_arch = "wasm32"))]
     if recording {

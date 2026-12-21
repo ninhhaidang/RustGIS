@@ -502,8 +502,12 @@ impl Stamp {
             let _ = s;
             same_instance
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let map_identity = super::gp::replayed_map_matches(s, self.map, now.map);
+        #[cfg(target_arch = "wasm32")]
+        let map_identity = self.map == now.map;
         self.opened == now.opened
-            && self.map == now.map
+            && map_identity
             && self.view == now.view
             && self.camera == now.camera
             && self.display == now.display
@@ -2073,6 +2077,8 @@ fn convert(s: &mut Session, p: &Value) -> CmdResult {
     let stamp = recording.then(|| Stamp::of(s, id));
     #[cfg(not(target_arch = "wasm32"))]
     let map_instance = s.map().instance_id();
+    #[cfg(not(target_arch = "wasm32"))]
+    let worker_map = ahead.as_ref().map(|a| a.stamp.map);
     let (built, worker_created, approximated): (Result<Built, String>, Option<(u32, u64)>, Vec<(String, String)>) = match ahead {
         Some(made) => {
             if !made.stamp.same(&Stamp::of(s, id), s) || made.asked != given.name {
@@ -2142,7 +2148,7 @@ fn convert(s: &mut Session, p: &Value) -> CmdResult {
         if let (Some((worker_id, worker_instance)), Some(live_instance)) =
             (worker_created, s.map().layer(new_id).map(rustgis_map::Layer::instance_id))
         {
-            super::gp::bind_replayed_layer(s, map_instance, worker_id, worker_instance, new_id, live_instance);
+            super::gp::bind_replayed_layer(s, worker_map.unwrap_or(map_instance), worker_id, worker_instance, new_id, live_instance);
         }
         if let (Some(stamp), Some(built)) = (stamp, recorded_built) {
             let created_layer = s.map().layer(new_id).map(|l| (new_id, l.instance_id()));

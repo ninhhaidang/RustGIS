@@ -12,6 +12,14 @@ use crate::theme::{Tokens, regular, semibold};
 pub struct WorkspaceState {
     pub task: String,
     pub task_step: usize,
+    /// Monotonic generation bumped when the Tasks pane switches tasks, edits/reorders steps, or
+    /// starts a new step run, so a late background step completion never updates another task (#4846).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub task_run_gen: u64,
+    /// Whether `ws.message` currently holds the pending "Running…" status for the active background
+    /// task step, so invalidating ownership clears it instead of leaving it stuck (#4846).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub task_run_pending: bool,
     /// The steps recorded so far while Record Task is on.
     pub recording: Option<Vec<rustgis_engine::project::TaskStep>>,
     /// Monotonic generation bumped each time a new recording starts, so background exports from
@@ -143,6 +151,39 @@ fn message(app: &RustGisApp, ui: &mut Ui) {
     }
 }
 
+/// Bumps the Tasks pane's step-run ownership generation so earlier background completions do not
+/// overwrite a newly selected task or step, and clears any pending "Running…" status owned by the
+/// invalidated run (#4846).
+#[cfg(not(target_arch = "wasm32"))]
+fn bump_task_run(ws: &mut WorkspaceState) -> u64 {
+    if ws.task_run_pending {
+        ws.message = None;
+        ws.task_run_pending = false;
+    }
+    ws.task_run_gen = ws.task_run_gen.wrapping_add(1);
+    ws.task_run_gen
+}
+
+/// Updates the Tasks pane after a background single-step `task.run` lands or is cancelled, only
+/// when the initiating task and request generation still own the pane (#4846).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn task_step_ran(app: &mut RustGisApp, task: &str, step: usize, request: u64, landed: crate::Landed) {
+    app.map.invalidate();
+    if app.ws.task != task || app.ws.task_run_gen != request {
+        return;
+    }
+    app.ws.task_run_pending = false;
+    match landed {
+        crate::Landed::Ran(Ok(_)) => {
+            app.ws.task_step = step + 1;
+            app.ws.message = Some((crate::i18n::fmt("Step {n} done", &[("n", &(step + 1).to_string())]), false));
+        }
+        crate::Landed::Ran(Err(e)) | crate::Landed::NotRun(e) => {
+            app.ws.message = Some((e, true));
+        }
+    }
+}
+
 fn run(app: &mut RustGisApp, id: &str, p: Value) -> Option<Value> {
     match app.run(id, p) {
         Ok(v) => {
@@ -175,6 +216,8 @@ pub fn follow_move(app: &mut RustGisApp, from: usize, to: usize) {
         edit.0 = swap(edit.0);
     }
     app.ws.task_step = swap(app.ws.task_step);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = bump_task_run(&mut app.ws);
 }
 
 /// After a step is deleted: an edit open on it closes, one open on a later step (and the current
@@ -195,6 +238,8 @@ pub fn follow_delete(app: &mut RustGisApp, deleted: usize) {
     // Deleting the last step leaves the current one on the step before it.
     let n = app.session.project.tasks.iter().find(|t| t.name == app.ws.task).map_or(0, |t| t.steps.len());
     app.ws.task_step = app.ws.task_step.min(n.saturating_sub(1));
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = bump_task_run(&mut app.ws);
 }
 
 /// Record Task: the button that starts or stops recording, and how far it has got.
@@ -240,6 +285,8 @@ pub fn tasks(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         app.ws.task = tasks.first().map(|t| t.name.clone()).unwrap_or_default();
         app.ws.task_step = 0;
         app.ws.task_edit = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = bump_task_run(&mut app.ws);
     }
     ui.horizontal_wrapped(|ui| {
         egui::ComboBox::from_id_salt("task_pick")
@@ -251,6 +298,8 @@ pub fn tasks(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                         app.ws.task = t.name.clone();
                         app.ws.task_step = 0;
                         app.ws.task_edit = None;
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let _ = bump_task_run(&mut app.ws);
                     }
                 }
             })
@@ -280,6 +329,8 @@ pub fn tasks(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     // Clicking a step's title makes it the current one, to read it.
                     if ui.add(egui::Label::new(title).sense(Sense::click())).clicked() {
                         app.ws.task_step = i;
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let _ = bump_task_run(&mut app.ws);
                     }
                     if app.ws.task_editing {
                         // (`RustGisApp::run` keeps the open edit on its step: `follow_move`, `follow_delete`.)
@@ -290,6 +341,8 @@ pub fn tasks(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                             run(app, "task.moveStep", json!({"task": name, "step": i, "to": i + 1}));
                         }
                         if ui.small_button(tl!("Edit")).on_hover_text(tl!("Edit the title and instructions")).clicked() {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            let _ = bump_task_run(&mut app.ws);
                             app.ws.task_edit = Some((i, st.title.clone(), st.instructions.clone()));
                             app.ws.task_step = i;
                         }
@@ -303,16 +356,42 @@ pub fn tasks(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                             .on_hover_text(tl!("Show where this step's command is, to do it yourself"))
                             .clicked()
                         {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            let _ = bump_task_run(&mut app.ws);
                             app.ws.task_step = i;
                             let said = crate::showme::start(app, st);
                             app.ws.message = Some((said, false));
                         }
-                        if ui.small_button(tl!("Run")).on_hover_text(tl!("Do the step for me")).clicked()
-                            && run(app, "task.run", json!({"task": name, "step": i})).is_some()
-                        {
-                            app.ws.task_step = i + 1;
-                            app.ws.message = Some((crate::i18n::fmt("Step {n} done", &[("n", &(i + 1).to_string())]), false));
-                            app.map.invalidate();
+                        if ui.small_button(tl!("Run")).on_hover_text(tl!("Do the step for me")).clicked() {
+                            let step_params = json!({"task": name, "step": i});
+                            #[cfg(not(target_arch = "wasm32"))]
+                            let background =
+                                app.reads_off_frame && rustgis_engine::cmd::items::task_reads_ahead(&app.session, &step_params);
+                            #[cfg(target_arch = "wasm32")]
+                            let background = false;
+                            if background {
+                                #[cfg(not(target_arch = "wasm32"))]
+                                {
+                                    let request = bump_task_run(&mut app.ws);
+                                    app.ws.message = Some((tl!("Running…").to_string(), false));
+                                    app.ws.task_run_pending = true;
+                                    if let Err(e) = crate::readjob::run_task_step(app, step_params, name.clone(), i, request)
+                                        && app.ws.task == name
+                                        && app.ws.task_run_gen == request
+                                    {
+                                        app.ws.task_run_pending = false;
+                                        app.ws.message = Some((e, true));
+                                    }
+                                }
+                            } else {
+                                #[cfg(not(target_arch = "wasm32"))]
+                                let _ = bump_task_run(&mut app.ws);
+                                if run(app, "task.run", step_params).is_some() {
+                                    app.ws.task_step = i + 1;
+                                    app.ws.message = Some((crate::i18n::fmt("Step {n} done", &[("n", &(i + 1).to_string())]), false));
+                                    app.map.invalidate();
+                                }
+                            }
                         }
                     }
                 });
