@@ -361,6 +361,8 @@ pub struct Live {
     pub pending: bool,
     /// What resolving or placing these tiles left out, reported just as for a full drawing.
     pub error: Option<String>,
+    /// See [`rustgis_tiles::Drawn::elevation`].
+    pub elevation: rustgis_tiles::ElevationGaps,
 }
 
 /// A live raster tile layer's tiles for `view` ([`DrawCmd::LiveTiles`]): over the view, fetching
@@ -398,7 +400,7 @@ fn live_inner(spec: &Spec, opacity: f32, view: &View) -> Option<Live> {
     let origin = [view.camera.center.x, view.camera.center.y];
     let said: Vec<String> = p.error.into_iter().chain(p.absent).collect();
     let error = (!said.is_empty()).then(|| said.join("; "));
-    Some(Live { quads: p.tiles.iter().map(|q| quad(q, origin)).collect(), pending: p.pending, error })
+    Some(Live { quads: p.tiles.iter().map(|q| quad(q, origin)).collect(), pending: p.pending, error, elevation: p.elevation })
 }
 
 /// Draws the map's visible tile layers at `which` (indices, top first), bottom first. With
@@ -1078,6 +1080,19 @@ pub(crate) mod tests {
             };
             if let Some(tx) = WAITING.lock().unwrap().remove(&url) {
                 let _ = tx.send(done);
+                return;
+            }
+            // A raster layer over a raster-dem source, for straight/live placement regressions.
+            if let Some(rest) = url.strip_prefix("https://live-relief-gap.test/") {
+                if rest == "style.json" {
+                    let doc = serde_json::json!({"version": 8,
+                        "sources": {"dem": {"type": "raster-dem", "maxzoom": 0,
+                            "tiles": ["https://live-relief-gap.test/{z}/{x}/{y}.png"]}},
+                        "layers": [{"id": "raster-dem-as-raster", "type": "raster", "source": "dem"}]});
+                    done(Ok(doc.to_string().into_bytes()));
+                } else {
+                    done(Err("http status: 500".into()));
+                }
                 return;
             }
             // Under `relief.test/{case}/`, a hillshade style whose elevation tiles the server has
@@ -1927,6 +1942,37 @@ pub(crate) mod tests {
         }
         assert_eq!(full.tile_errors, [format!("Broken style: {note}")]);
         assert!(!live.quads.is_empty(), "the valid raster layer still draws");
+    }
+
+    /// A live raster layer over a raster-dem source retains its failed elevation tile, without
+    /// turning it into the ordinary error used for raster tile failures.
+    #[test]
+    fn raster_dem_gaps_reach_live_placement() {
+        serve();
+        let half = rustgis_tiles::template::HALF_WORLD;
+        let view = View {
+            width: 512.0,
+            height: 512.0,
+            pixels_per_point: 1.0,
+            camera: Camera { center: Coord::new(0.0, 0.0), res: 2.0 * half / 512.0, bearing: 0.0, pitch: 0.0 },
+            sky: false,
+        };
+        let layer = TileLayer::new("Relief", TileKind::Style, "https://live-relief-gap.test/style.json");
+        let s = super::spec(&layer);
+        let mut live = None;
+        for _ in 0..100 {
+            let next = super::live(&s, 1.0, &view);
+            if next.as_ref().is_some_and(|placed| !placed.pending) {
+                live = next;
+                break;
+            }
+            // test-wait: the mock fetch completes on the tile cache's worker
+            rustgis_tiles::cache::wait(std::time::Duration::from_millis(100));
+        }
+        let live = live.unwrap_or_else(|| panic!("the live elevation request stays pending or declined"));
+        assert_eq!(live.elevation, rustgis_tiles::ElevationGaps { no_data: 0, failed: 1, reason: Some("http status: 500".into()) });
+        assert_eq!(live.error, None, "the failed elevation tile is reported as an elevation gap");
+        assert!(live.quads.is_empty(), "the failed elevation tile has no picture to place");
     }
 
     /// A hillshade's elevation tiles in view that the server has no data for are said softly, as

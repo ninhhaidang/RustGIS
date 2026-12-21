@@ -629,6 +629,7 @@ fn place_as(
             if let Some(none) = list.absent {
                 add_error(&mut out.absent, of_source(&r, src_id, none));
             }
+            out.elevation.add(list.elevation);
             items.insert(src_id, list.items);
         }
         let o = (layer.raster_opacity(zoom) * opacity).clamp(0.0, 1.0);
@@ -2629,6 +2630,64 @@ pub(crate) mod tests {
                     // its copies a world over.
                     assert_eq!(e.no_data, 1, "{case}");
                 }
+            }
+        }
+        cache::clear();
+    }
+
+    /// A raster layer may name a raster-dem source. When its tiles draw straight rather than as
+    /// a prepared picture, placement keeps the source's elevation gaps once, as drawing does.
+    #[test]
+    fn raster_dem_gaps_reach_straight_placement() {
+        let _turn = cache::turn();
+        cache::clear();
+        cache::set_fetcher(|url, done| {
+            let Some(rest) = url.strip_prefix("https://placed-relief-gaps.example/") else {
+                return done(Err("http status: 404".into()));
+            };
+            let (case, _) = rest.split_once('/').unwrap_or((rest, ""));
+            if rest.ends_with("style.json") {
+                let doc = serde_json::json!({"version": 8,
+                "sources": {"dem": {"type": "raster-dem", "maxzoom": 1,
+                    "tiles": [format!("https://placed-relief-gaps.example/{case}/{{z}}/{{x}}/{{y}}.png")]}},
+                "layers": [
+                    {"id": "first", "type": "raster", "source": "dem"},
+                    {"id": "second", "type": "raster", "source": "dem"}
+                ]});
+                return done(Ok(doc.to_string().into_bytes()));
+            }
+            match case {
+                "gone" => done(Err("http status: 404".into())),
+                "broken" => done(Err("http status: 500".into())),
+                _ => done(Err("unexpected test address".into())),
+            }
+        });
+        let half = crate::template::HALF_WORLD;
+        let frame = Frame { left: -half, top: half, m_per_px: 2.0 * half / 512.0, ppp: 1.0 };
+        let view = frame.extent(512, 512);
+        for (case, expected) in [
+            ("gone", ElevationGaps { no_data: 1, failed: 0, reason: None }),
+            ("broken", ElevationGaps { no_data: 0, failed: 1, reason: Some("http status: 500".into()) }),
+        ] {
+            let spec = test_spec(crate::source::Kind::Style, &format!("https://placed-relief-gaps.example/{case}/style.json"));
+            for route in ["place_raster", "place"] {
+                let mut placed = None;
+                for _ in 0..10 {
+                    let next = match route {
+                        "place_raster" => place_raster(&spec, 1.0, &frame, &view, &view, &view),
+                        _ => place(&spec, 1.0, &frame, &view, &view, None, &view),
+                    };
+                    if next.as_ref().is_some_and(|p| !p.pending) {
+                        placed = next;
+                        break;
+                    }
+                    cache::wait(std::time::Duration::from_secs(5)); // test-wait: the mock fetch completes on the tile cache's worker
+                }
+                let p = placed.unwrap_or_else(|| panic!("{case} {route}: still waiting or declined"));
+                assert_eq!(p.elevation, expected, "{case} {route}");
+                assert_eq!(p.error, None, "{case} {route}: elevation gaps are not drawing errors");
+                assert_eq!(p.absent, None, "{case} {route}: elevation gaps are not absent sources");
+                assert!(p.tiles.is_empty(), "{case} {route}: failed elevation tiles cannot be placed");
             }
         }
         cache::clear();
