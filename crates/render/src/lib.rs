@@ -6390,7 +6390,7 @@ fn render_frame_attempt(
     let complete = |t: &tiles::TileOutput| {
         !t.pending
             && t.errors.is_empty()
-            && t.elevation.iter().all(|(_, _, gaps)| gaps.failed == 0)
+            && t.elevation.iter().all(|(_, _, gaps)| gaps.failed() == 0)
             && t.partial.is_empty()
             && t.pending_in_place.is_empty()
             && rustgis_tiles::lacking().is_none()
