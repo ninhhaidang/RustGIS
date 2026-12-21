@@ -192,6 +192,21 @@ pub fn is_raster_name(name: &str) -> bool {
     READ_EXTENSIONS.contains(&ext.as_str()) || ext == "pdf"
 }
 
+/// Raster file types read through GDAL on the desktop. Kept target-independent so both desktop
+/// and browser builds recognize these extensions (for example, refusing GrADS `"ctl"` on `.nc`
+/// or `.hdf` files). (Not `.vrt`, which can point GDAL at any file on the machine, nor `.xyz`,
+/// more often a point cloud than a grid.)
+pub const GDAL_RASTER_EXTENSIONS: &[&str] = &[
+    "jp2", "j2k", "img", "dem", "nc", "nc4", "hdf", "hdf5", "h5", "he5", "bil", "bsq", "bip", "envi", "grd", "rst", "sdat", "kea", "ers",
+    "ntf", "nitf", "ecw", "sid", "gsb", "bt", "rsw",
+];
+
+/// Whether a file name is a raster read through GDAL ([`GDAL_RASTER_EXTENSIONS`]).
+pub fn is_gdal_raster_name(name: &str) -> bool {
+    let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    GDAL_RASTER_EXTENSIONS.contains(&ext.as_str())
+}
+
 /// Why GeoPackage raster tables aren't read in the browser build.
 pub const GPKG_RASTER_DESKTOP_ONLY: &str = "raster tables in a GeoPackage are read on the desktop";
 

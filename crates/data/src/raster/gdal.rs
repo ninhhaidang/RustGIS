@@ -13,21 +13,11 @@ use crate::source::external::{self, TempFile, fnv1a, output_with_budget, stamp, 
 use crate::source::gdal::command;
 use crate::{DataError, Result};
 
-/// Raster file types read through GDAL. (Not `.vrt`, which can point GDAL at any file on the
-/// machine, nor `.xyz`, more often a point cloud than a grid.)
-pub const EXTENSIONS: &[&str] = &[
-    "jp2", "j2k", "img", "dem", "nc", "nc4", "hdf", "hdf5", "h5", "he5", "bil", "bsq", "bip", "envi", "grd", "rst", "sdat", "kea", "ers",
-    "ntf", "nitf", "ecw", "sid", "gsb", "bt", "rsw",
-];
+/// Raster file types read through GDAL ([`super::GDAL_RASTER_EXTENSIONS`]).
+pub use super::{GDAL_RASTER_EXTENSIONS as EXTENSIONS, is_gdal_raster_name};
 
 /// Most subdatasets listed from one file.
 const MAX_SUBDATASETS: usize = 256;
-
-/// Whether a file name is a raster read through GDAL.
-pub fn is_gdal_raster_name(name: &str) -> bool {
-    let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    EXTENSIONS.contains(&ext.as_str())
-}
 
 fn extension(src: &Path) -> String {
     let s = src.to_string_lossy();

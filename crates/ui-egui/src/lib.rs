@@ -868,6 +868,10 @@ fn read_download(
     // A GrADS descriptor's `UNDEF` cells kept as values when `"undef"` is false (#3888).
     let undef = raster::grads_undef(p)?;
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // A GrADS data file with its descriptor given as text (`"ctl"`, #3888).
+        if let Some(read) = raster::read_download_given(name, bytes, p) {
+            return read;
+        }
         if raster::reads_rows(name) {
             return raster::read_download_rows(name, bytes.clone(), p);
         }
@@ -9027,6 +9031,11 @@ impl RustGisApp {
             // "fields" (#3539), checked as the command checks it, so one it would refuse is
             // refused before anything is probed or fetched.
             rustgis_engine::cmd::layer::url_fields_heard(p, url)?;
+            // A GrADS data file with its descriptor given as text (#3888), checked as the command
+            // checks it so invalid or conflicting options are refused before anything is probed or
+            // fetched, and an extensionless address isn't probed as a COG.
+            let given =
+                rustgis_engine::cmd::layer::grads_given(p, url).map_err(|e| rustgis_engine::sources::message_with_address(url, &e))?;
             // A window of a cloud-optimised GeoTIFF is read off the frame (below), with no
             // probe: it is refused unless it is one. In the browser the command refuses it.
             // With a range, the rows of the box of a GRIB record are read off the frame the same
@@ -9058,7 +9067,8 @@ impl RustGisApp {
             // A scan (`"as"`, a plugin's or a script's) keeps only the pixels: downloaded
             // whole.
             let scan = p.get("as").and_then(Value::as_str) == Some("scan");
-            let unnamed = !remote
+            let unnamed = given.is_none()
+                && !remote
                 && !tiff
                 && rustgis_engine::cmd::layer::is_unnamed_url(url)
                 && ["service", "coverage"].iter().all(|k| p.get(*k).and_then(Value::as_bool) != Some(true));
@@ -9132,7 +9142,7 @@ impl RustGisApp {
             // address, such as a plugin's: the dialog gives none of these).
             // "fields": a Parquet table's columns read (#3539); "columns": a GeoParquet's nested
             // columns (#3889); "scaled": a raster's values as stored; "undef": a GrADS grid's UNDEF
-            // cells kept as values (#3888).
+            // cells kept as values, and "ctl": the descriptor a GrADS data file is read with (#3888).
             for k in [
                 "x",
                 "y",
@@ -9148,6 +9158,7 @@ impl RustGisApp {
                 "columns",
                 "scaled",
                 "undef",
+                "ctl",
             ] {
                 if let Some(v) = p.get(k).filter(|v| !v.is_null()) {
                     q[k] = v.clone();
@@ -13237,6 +13248,40 @@ mod record_tests {
         assert_eq!(layer.dataset.features.len(), 1);
         let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
         assert!(said.iter().any(|t| t.contains("1 column asked for isn't in the file: nope")), "{said:?}");
+    }
+
+    /// A GrADS data file by its address with its descriptor given as text (`"ctl"`, #3888): the
+    /// app's download keeps the text, so the file is read with it off the frame and lands as a grid.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_grads_data_files_download_keeps_the_descriptor_given() {
+        let _turn = crate::fetching::turn();
+        let cells: [u16; 12] = [0, 603, 0, 1, 2, 0, 0, 9, 0, 0, 7, 0];
+        let server = crate::fetching::slow_ranges(cells.iter().flat_map(|v| v.to_le_bytes()).collect());
+        let ctl = "DSET ^S1.bin\nOPTIONS yrev\nUNDEF 0\nXDEF 4 LINEAR 278.00 0.5\nYDEF 3 LINEAR -44.95 0.25\n\
+            ZDEF 1 LEVELS 1\nTDEF 1 LINEAR 00Z01JAN2000 1dy\nVARS 1\nrr 0 -1,40,2,1 rain\nENDVARS\n";
+        let mut app = RustGisApp::with_sample();
+        let mark = app.session.notice_mark();
+        app.add_url(&json!({"url": format!("{}/S1.bin", server.origin), "ctl": ctl, "name": "given"}), None, None).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.session.map().layer_by_name("given").is_none() {
+            assert!(std::time::Instant::now() < deadline, "the file wasn't added: {:?}", app.session.notices_since(mark));
+            app.poll_data_downloads();
+            std::thread::sleep(std::time::Duration::from_millis(20)); // test-wait: the download lands and is read off the frame
+        }
+        let grid = app.session.map().layer_by_name("given").and_then(|l| l.raster.as_ref()).and_then(|r| r.data.clone()).unwrap();
+        assert_eq!((grid.width, grid.height, grid.value(0, 1, 0)), (4, 3, Some(603.0)));
+
+        // Direct ui.addUrl enforces the engine's ctl refusal rules before probing or downloading.
+        for bad in [
+            json!({"url": format!("{}/S1.bin", server.origin), "ctl": ctl, "cube": true, "whole": true}),
+            json!({"url": format!("{}/S1.bin", server.origin), "ctl": ctl, "layers": ["a"]}),
+            json!({"url": format!("{}/S1.ctl", server.origin), "ctl": null}),
+        ] {
+            assert!(app.add_url(&bad, None, None).is_err(), "{bad}");
+        }
+        assert!(app.ui.downloads.is_empty());
+        assert!(app.ui.cog_probes.is_empty());
     }
 
     /// An area read asked anonymously in text (`"true"`, as the engine reads it) stays anonymous

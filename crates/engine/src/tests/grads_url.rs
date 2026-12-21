@@ -502,3 +502,149 @@ fn undef_for_another_address_is_said_ignored() {
     assert_eq!(notices.iter().filter(|n| n.text == crate::cmd::raster::GRADS_UNDEF_IGNORED).count(), 1, "{notices:?}");
     assert_eq!(said(&s, mark, "undef"), 1, "{notices:?}");
 }
+
+/// A raster layer's grid, by the layer an add answered.
+fn grid_of(s: &Session, r: &Value) -> std::sync::Arc<rustgis_data::raster::Raster> {
+    s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap()
+}
+
+/// The same grid: its size, place, no-data value and every cell.
+fn same_grid(a: &rustgis_data::raster::Raster, b: &rustgis_data::raster::Raster) {
+    let bits = |r: &rustgis_data::raster::Raster| r.bands[0].data.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert_eq!((a.width, a.height, a.nodata, a.transform), (b.width, b.height, b.nodata, b.transform));
+    assert_eq!(bits(a), bits(b));
+}
+
+/// A data file published without its `.ctl` (INPE's daily `.bin` files), its descriptor given as
+/// text (`"ctl"`): read as its own `.ctl` reads it, its `DSET` template set aside and said, and kept
+/// as a GeoTIFF, which reopens without the server.
+#[test]
+fn a_grads_data_file_by_address_is_read_with_the_descriptor_given_and_reopens() {
+    let (base, asked) =
+        serve_files(vec![("/r/S1.ctl".into(), RAIN.as_bytes().to_vec()), ("/r/S1.bin".into(), cells()), ("/d/S1.bin".into(), cells())]);
+    let mut s = Session::new(Project::default());
+    let own = s.run("layer.addUrl", &json!({"url": format!("{base}/r/S1.ctl")})).unwrap();
+    let ctl = RAIN.replace("DSET ^S1.bin\n", "DSET ^S%y4%m2%d2.bin\nOPTIONS template\n");
+    let mark = s.notice_mark();
+    let given = s.run("layer.addUrl", &json!({"url": format!("{base}/d/S1.bin"), "ctl": ctl, "name": "given", "undef": true})).unwrap();
+    same_grid(&grid_of(&s, &given), &grid_of(&s, &own));
+    assert_eq!(*asked.lock().unwrap(), ["/r/S1.ctl", "/r/S1.bin", "/d/S1.bin"]);
+    let notices = s.notices_since(mark);
+    let aside = "the GrADS descriptor given (\"ctl\") is read with this data file, its DSET ^S%y4%m2%d2.bin and OPTIONS template set aside";
+    assert_eq!(said(&s, mark, aside), 1, "{notices:?}");
+    assert_eq!(said(&s, mark, crate::cmd::raster::GRADS_GIVEN_KEPT), 1, "{notices:?}");
+    assert_eq!(said(&s, mark, "7 of its 12 cells are UNDEF (0), read as no data"), 1, "{notices:?}");
+    assert_eq!(said(&s, mark, "ignore"), 0, "{notices:?}");
+
+    let saved = serde_json::to_string(&s.project).unwrap();
+    let mut t = Session::new(Project::default());
+    t.run("project.openText", &json!({"text": saved})).unwrap();
+    let again = t.map().layer_by_name("given").and_then(|l| l.raster.as_ref()).and_then(|r| r.data.clone()).unwrap();
+    same_grid(&again, &grid_of(&s, &own));
+    assert_eq!(asked.lock().unwrap().len(), 3);
+}
+
+/// The app downloads the data file as any file and reads it with the descriptor given off the frame
+/// (the desktop) or as it is added (the browser).
+#[test]
+fn the_apps_download_of_a_grads_data_file_is_read_with_the_descriptor_given() {
+    let (base, _) = serve_files(vec![("/d/S1.bin".into(), cells())]);
+    let url = format!("{base}/d/S1.bin");
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::cmd::layer::download_data(&url, 1 << 20, Box::new(move |r| drop(tx.send(r))));
+    let bytes = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("the download landed").unwrap();
+    assert_eq!(bytes, cells());
+    let p = json!({"url": url, "ctl": RAIN});
+    let mut s = Session::new(Project::default());
+    let id = s.download_started();
+    assert!(s.download_landed(id, bytes.clone()));
+    let plain = s.run("layer.addDownload", &json!({"id": id, "url": url, "ctl": RAIN})).unwrap();
+    assert_eq!(grid_of(&s, &plain).value(0, 1, 0), Some(603.0));
+    let (name, ..) = crate::cmd::raster::download_page(&url, &p, &bytes).expect("read off the frame");
+    assert_eq!(name, "S1.bin");
+    let page = crate::cmd::raster::read_download_given(&name, &bytes, &p).unwrap().unwrap();
+    assert!(matches!(page, crate::cmd::raster::DownloadRead::Written(..)));
+    let id = s.download_started();
+    assert!(s.download_landed_page(id, bytes.clone(), name, &p, page));
+    let drawn = s.run("layer.addDownload", &json!({"id": id, "url": url, "ctl": RAIN})).unwrap();
+    same_grid(&grid_of(&s, &drawn), &grid_of(&s, &plain));
+    // Without "ctl" the data file is no format RustGIS reads, as before.
+    assert!(crate::cmd::raster::download_page(&url, &json!({}), &bytes).is_none());
+}
+
+/// `"ctl"` other than a descriptor's text, or given where it doesn't apply, is refused before
+/// anything is fetched.
+#[test]
+fn a_bad_ctl_is_refused_before_anything_is_fetched() {
+    let (base, asked) = serve_files(vec![("/d/S1.bin".into(), cells())]);
+    let bin = format!("{base}/d/S1.bin");
+    let reads = "\"ctl\" reads a GrADS data file (.bin, .dat, .grd…) whole with the descriptor given";
+    let long = format!("{RAIN}{}", "*".repeat(1 << 20));
+    let cases = [
+        (json!({"url": bin, "ctl": null}), crate::cmd::raster::GRADS_CTL_TAKES.to_string()),
+        (json!({"url": bin, "ctl": false}), crate::cmd::raster::GRADS_CTL_TAKES.to_string()),
+        (json!({"url": bin, "ctl": 5}), crate::cmd::raster::GRADS_CTL_TAKES.to_string()),
+        (json!({"url": bin, "ctl": ""}), crate::cmd::raster::GRADS_CTL_EMPTY.to_string()),
+        (json!({"url": bin, "ctl": " \n\t "}), crate::cmd::raster::GRADS_CTL_EMPTY.to_string()),
+        (json!({"url": bin, "ctl": long}), "\"ctl\" is more than the 1048576 bytes a GrADS descriptor is read to".to_string()),
+        (
+            json!({"url": format!("{base}/r/S1.ctl"), "ctl": RAIN}),
+            format!("{reads}, and this names a .ctl file, which names its own data file: leave out \"ctl\""),
+        ),
+        (json!({"url": format!("{base}/r/S1.tif"), "ctl": RAIN}), format!("{reads}, and this names a .tif file: leave out \"ctl\"")),
+        (json!({"url": format!("{base}/r/S1.duckdb"), "ctl": RAIN}), format!("{reads}, and this names a .duckdb file: leave out \"ctl\"")),
+        (json!({"url": bin, "ctl": RAIN, "bbox": [0, 0, 1, 1]}), format!("{reads}: leave out \"bbox\"")),
+    ];
+    let mut s = Session::new(Project::default());
+    for (p, want) in cases {
+        // Said with the address, as layer.addUrl says its refusals.
+        let url = p["url"].as_str().unwrap();
+        assert_eq!(s.run("layer.addUrl", &p).unwrap_err().to_string(), format!("{url}: {want}"), "{p}");
+    }
+    assert!(asked.lock().unwrap().is_empty());
+    assert!(s.map().layers.is_empty());
+}
+
+/// `layer.addDownload` with `"ctl"` still validates `"fields"` and `"columns"`, `add_data_ahead`
+/// skips scheduling a read when `"ctl"` fails validation, and an extensionless URL with `"ctl"`
+/// downloads whole instead of probing for a COG.
+#[test]
+fn ctl_validates_columns_skips_bad_read_ahead_and_skips_unnamed_cog_probe() {
+    let (base, asked) = serve_files(vec![("/d/rain_endpoint".into(), cells())]);
+    let url = format!("{base}/d/rain_endpoint");
+    let mut s = Session::new(Project::default());
+    let added = s.run("layer.addUrl", &json!({"url": url, "ctl": RAIN, "name": "unnamed"})).unwrap();
+    assert_eq!(grid_of(&s, &added).value(0, 1, 0), Some(603.0));
+    assert_eq!(*asked.lock().unwrap(), ["/d/rain_endpoint"]);
+
+    // layer.addDownload refuses fields and columns rather than ignoring them in the ctl branch.
+    for extra in [json!({"fields": ["x"]}), json!({"columns": ["a.b"]})] {
+        let id = s.download_started();
+        assert!(s.download_landed(id, cells()));
+        let mut p = json!({"id": id, "url": format!("{base}/d/S1.bin"), "ctl": RAIN});
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        assert!(s.run("layer.addDownload", &p).is_err(), "{p}");
+    }
+
+    // add_data_ahead does not fall through to schedule read_raster when ctl validation fails.
+    assert!(crate::cmd::layer::add_data_ahead(&json!({"path": "grid.asc", "ctl": RAIN}), false).is_none());
+    assert!(crate::cmd::raster::download_page("https://example.org/grid.asc", &json!({"ctl": RAIN}), b"ncols 1\n").is_none());
+
+    // An HTML error page answering a supplied-descriptor download is refused instead of decoded as cells.
+    let html = b"<!DOCTYPE html><html><body>503 Service Unavailable - padding to exceed 24 bytes</body></html>".to_vec();
+    let (html_base, _) = serve_files(vec![("/d/S1.bin".into(), html.clone())]);
+    let html_url = format!("{html_base}/d/S1.bin");
+    let err = s.run("layer.addUrl", &json!({"url": html_url, "ctl": RAIN})).unwrap_err().to_string();
+    assert!(err.contains("a web page answered, not a data file"), "{err}");
+    assert!(crate::cmd::raster::download_page(&html_url, &json!({"ctl": RAIN}), &html).is_none());
+    let Err(prepared_err) = crate::cmd::raster::read_download_given("S1.bin", &html, &json!({"ctl": RAIN})).unwrap() else {
+        panic!("expected HTML refusal");
+    };
+    assert!(prepared_err.contains("a web page answered, not a data file"), "{prepared_err}");
+    let id = s.download_started();
+    assert!(s.download_landed(id, html));
+    let dl_err = s.run("layer.addDownload", &json!({"id": id, "url": html_url, "ctl": RAIN})).unwrap_err().to_string();
+    assert!(dl_err.contains("a web page answered, not a data file"), "{dl_err}");
+}
