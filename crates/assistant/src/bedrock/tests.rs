@@ -664,6 +664,75 @@ fn mantle_stream_keeps_populated_incomplete_calls_and_sparse_valid_calls() {
 }
 
 #[test]
+fn mantle_stream_rejects_tool_call_indices_above_the_slot_cap() {
+    let chunk = |calls: Value| format!("data: {}\n\n", json!({"choices":[{"delta":{"tool_calls":calls}}]}));
+    let end = format!("data: {}\n\ndata: [DONE]\n\n", json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]}));
+    let call =
+        |index: usize, id: &str, arguments: &str| json!({"index":index,"id":id,"function":{"name":"list_layers","arguments":arguments}});
+
+    for calls in [json!([call(256, "c256", "{}")]), json!([call(256, "c256", "{"), call(300, "c300", "}")])] {
+        let body = format!("{}{end}", chunk(calls));
+        let error = parse_reply(crate::Api::Mantle, &response(body.into_bytes())).unwrap_err();
+        assert_eq!(error.detail, "Invalid Bedrock Mantle stream event.");
+    }
+
+    // An index that isn't a JSON integer from 0 up fails too; `null` is no index, as without one.
+    for index in [json!(-1), json!(1.5), json!(1.0), json!("0")] {
+        let body = format!("{}{end}", chunk(json!([{"index":index,"id":"c","function":{"name":"list_layers","arguments":"{}"}}])));
+        let error = parse_reply(crate::Api::Mantle, &response(body.into_bytes())).unwrap_err();
+        assert_eq!(error.detail, "Invalid Bedrock Mantle stream event.");
+    }
+    let no_index = format!("{}{end}", chunk(json!([{"index":null,"id":"c","function":{"name":"list_layers","arguments":"{}"}}])));
+    let reply = parse_reply(crate::Api::Mantle, &response(no_index.into_bytes())).unwrap();
+    assert_eq!(reply.calls.len(), 1);
+    assert_eq!(reply.calls[0].id, "c");
+
+    let valid = format!("{}{end}", chunk(json!([call(255, "c255", "{}")])));
+    let reply = parse_reply(crate::Api::Mantle, &response(valid.into_bytes())).unwrap();
+    assert_eq!(reply.calls.len(), 1);
+    assert_eq!(reply.calls[0].id, "c255");
+    assert_eq!(reply.calls[0].args, json!({}));
+
+    let clamped = format!("{}{}{end}", chunk(json!([call(256, "c256", "{")])), chunk(json!([call(300, "c300", "}")])));
+    let reply = parse_reply(crate::Api::OpenAi, &response(clamped.into_bytes())).unwrap();
+    assert_eq!(reply.calls.len(), 1);
+    assert_eq!(reply.calls[0].id, "c300");
+    assert_eq!(reply.calls[0].args, json!({}));
+
+    let clamped_one = format!("{}{end}", chunk(json!([call(256, "c256", "{}")])));
+    let reply = parse_reply(crate::Api::OpenAi, &response(clamped_one.into_bytes())).unwrap();
+    assert_eq!(reply.calls.len(), 1);
+    assert_eq!(reply.calls[0].id, "c256");
+    assert_eq!(reply.calls[0].args, json!({}));
+}
+
+#[test]
+fn mantle_stream_rejects_non_string_argument_deltas() {
+    let chunk = |arguments: Value| {
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call","function":{"name":"list_layers","arguments":arguments}}]}}]})
+        )
+    };
+    let suffix = format!(
+        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]}}]}),
+        json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})
+    );
+
+    for arguments in [json!(42), Value::Null, json!({"part":"{}"})] {
+        let body = format!("{}{suffix}", chunk(arguments));
+        let error = parse_reply(crate::Api::Mantle, &response(body.clone().into_bytes())).unwrap_err();
+        assert_eq!(error.detail, "Invalid Bedrock Mantle stream event.");
+
+        let reply = parse_reply(crate::Api::OpenAi, &response(body.into_bytes())).unwrap();
+        assert_eq!(reply.calls.len(), 1);
+        assert_eq!(reply.calls[0].id, "call");
+        assert_eq!(reply.calls[0].args, json!({}));
+    }
+}
+
+#[test]
 fn only_transient_exceptions_before_content_can_retry() {
     for (kind, retry) in [("throttlingException", true), ("serviceUnavailableException", true), ("validationException", false)] {
         let error = frame(kind, json!({"message":"test"}));
