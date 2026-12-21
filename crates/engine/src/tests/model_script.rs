@@ -240,6 +240,7 @@ fn each_tool_a_script_names_makes_that_layer_and_the_others_make_none() {
         ("xyTableToPoint", json!({"input": "Cities", "x": "pop_max", "y": "pop_max", "crs": "EPSG:3857"})),
         ("zonalStats", json!({"raster": "Raster", "polygons": "Countries"})),
         ("calculateGeometry", json!({"input": "Countries", "property": "area"})),
+        ("compareRepairs", json!({"input": "Countries"})),
         ("odCostMatrix", json!({"network": "Lines", "origins": "Cities", "destinations": "Cities"})),
         ("pivotTable", json!({"input": "Cities", "pivot": "name", "value": "pop_max"})),
         ("selectByAttributes", json!({"input": "Cities", "where": "pop_max > 1"})),

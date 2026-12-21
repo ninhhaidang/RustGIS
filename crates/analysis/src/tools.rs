@@ -3,6 +3,7 @@
 mod check_dem;
 pub use check_dem::PLAUSIBLE_ELEVATION;
 mod check_geometry;
+mod compare_repairs;
 pub(crate) use check_geometry::details as check_geometry_details;
 mod contour;
 mod dissolve_lines;
@@ -146,6 +147,17 @@ pub static TOOLS: &[ToolSpec] = &[
             P { name: "output", label: "Output Name", kind: K::Text, required: false, default: "", help: "" },
         ],
         run: repair_geometry::run,
+    },
+    ToolSpec {
+        id: "compareRepairs",
+        name: "Compare Repairs",
+        toolbox: "Data Management › Features",
+        summary: "Writes a table of the invalid features, changing nothing, with what Repair Geometry would make of each under its two rules, Shells Minus Holes (smh_) and Even-Odd (eo_): what it would write in repairs, the repaired area on the ground in square metres, parts and holes; the area Even-Odd adds to (eo_added_m2) and takes from (eo_removed_m2) the Shells Minus Holes result; and whether the rules differ. Read it to choose the rule before running Repair Geometry.",
+        params: &[
+            P { name: "input", label: "Input Features", kind: K::VectorLayer, required: true, default: "", help: "" },
+            P { name: "output", label: "Output Name", kind: K::Text, required: false, default: "", help: "" },
+        ],
+        run: compare_repairs::run,
     },
     ToolSpec {
         id: "buffer",
@@ -14565,6 +14577,7 @@ mod tests {
             ("split", "split"),
             ("tabulateIntersection", "classes"),
             ("repairGeometry", ""),
+            ("compareRepairs", ""),
         ] {
             for (a, b) in [(&trap, &around), (&around, &trap)] {
                 let layer_of = |name: &str, g: &Geometry| {

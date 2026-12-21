@@ -181,7 +181,7 @@ model-builder.md, segmentation.md, obia.md_
   and near are built in.
 - [ ] **More built-in vector tools**: attribute join, extract vertices, points along lines,
   fix/check geometry, random extract, buffer options. Partial: Join Field, Merge, Feature
-  Vertices To Points, Points Along Lines, and Check and Repair Geometry are built in.
+  Vertices To Points, Points Along Lines, and Check and Repair Geometry (with Compare Repairs) are built in.
 - [ ] **Routing services**: isochrones, service areas, OD matrix, multi-stop routing,
   turn-by-turn (Valhalla/OSRM). Partial: shortest path over a line layer, and online Directions
   (_Roadmap: analyse_).

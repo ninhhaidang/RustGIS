@@ -935,6 +935,7 @@ pub(crate) const SCRIPT_NAMED: &[&str] = &[
 /// refused when another tool reads them.
 pub(crate) const SCRIPT_NO_LAYER: &[&str] = &[
     "calculateGeometry",
+    "compareRepairs",
     "odCostMatrix",
     "pivotTable",
     "selectByAttributes",

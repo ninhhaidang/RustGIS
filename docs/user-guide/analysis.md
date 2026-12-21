@@ -279,7 +279,7 @@ distances and areas, whatever system their layers are in. Some work in their fir
 coordinate system when it is a projected one, such as a UTM zone or a national grid: Summary
 Statistics, Pivot Table, Join Field, Select Layer By Attribute, Export Features, Merge, Polygon To
 Line, Split Line At Vertices, Feature Envelope To Polygon, Unsplit Line, Feature Vertices To
-Points, Check Geometry and Repair Geometry; the overlays Clip, Erase, Intersect, Identity, Union,
+Points, Check Geometry, Repair Geometry and Compare Repairs; the overlays Clip, Erase, Intersect, Identity, Union,
 Symmetrical Difference, Update, Split and Dissolve; Minimum Bounding Geometry (convex hull),
 Feature To Point and Summarize Within; Select Layer By Location and Spatial Join; Buffer,
 Simplify, Points Along Lines and Near; and IDW Interpolation, Kriging, Kernel Density, Zonal
@@ -531,6 +531,7 @@ Use these ids in `gp.run`'s `tool` parameter (`gp.tools` lists the available too
 | Unsplit Line | `unsplitLine` | Data Management › Features |
 | Check Geometry | `checkGeometry` | Data Management › Features |
 | Repair Geometry | `repairGeometry` | Data Management › Features |
+| Compare Repairs | `compareRepairs` | Data Management › Features |
 | XY Table To Point | `xyTableToPoint` | Data Management › Features |
 | Calculate Geometry Attributes | `calculateGeometry` | Data Management › Features |
 | Simplify | `simplify` | Cartography › Generalization |
@@ -1859,6 +1860,38 @@ its work bounded and its memory asked of the browser first, as in Clip and Disso
 
 ```text
 gp.run={"tool":"repairGeometry","params":{"input":"Parcels"}}
+```
+
+### Comparing the rules
+
+**Compare Repairs** (`compareRepairs`) shows, before anything is repaired, which features the two
+rules of Repair Geometry would repair differently, and by how much. It changes nothing: it writes a
+table, `<input>_repairs_compared` unless you name it, with one row per invalid feature (only the
+selected ones when some are selected) and no geometry. Valid features have no row. Fields starting
+`smh_` are for Shells Minus Holes, those starting `eo_` for Even-Odd:
+
+| Field | What it holds |
+| --- | --- |
+| `feature` | The input feature's id |
+| `smh_repairs`, `eo_repairs` | What Repair Geometry would write in `repairs` under that rule |
+| `smh_area_m2`, `eo_area_m2` | The repaired feature's area on the ground in square metres (0 when it would be written without geometry) |
+| `smh_parts`, `eo_parts` | Its parts |
+| `smh_holes`, `eo_holes` | Its holes |
+| `eo_added_m2` | Area the Even-Odd result covers and the Shells Minus Holes result doesn't |
+| `eo_removed_m2` | Area the Shells Minus Holes result covers and the Even-Odd result doesn't |
+| `differ` | Whether the two results differ |
+
+Areas are measured on the WGS 84 ellipsoid whatever system the layer is held in, and are empty for
+lines and points, which both rules repair the same way. A feature that Repair Geometry would leave
+unchanged under a rule (`too_complex` or `repair_failed`) has that rule's area, parts and holes
+empty, and `differ` empty too; a layer whose places can't be given in longitude/latitude, such as a
+local engineering drawing, has no areas. The messages say how many features are invalid and how
+many the rules would repair differently, and count each kind of empty value. The AI Assistant can
+read the table, suggest a rule for the layer and say what it will change before it runs Repair
+Geometry.
+
+```text
+gp.run={"tool":"compareRepairs","params":{"input":"Parcels"}}
 ```
 
 ## GeoLibre tools

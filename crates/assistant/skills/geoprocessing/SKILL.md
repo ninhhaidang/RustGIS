@@ -20,7 +20,9 @@ Based on the RustGIS user guide, Analysis › Geoprocessing tools
    - generalization: `dissolve`, `simplify`
    - geometry: `convexHull`, `featureToPoint`, `featureVerticesToPoints`, `pointsAlongLines`,
      `xyTableToPoint`, `calculateGeometry`, `polygonToLine`, `splitLineAtVertices`,
-     `featureEnvelopeToPolygon`, `unsplitLine`, `checkGeometry`, `repairGeometry`
+     `featureEnvelopeToPolygon`, `unsplitLine`, `checkGeometry`, `repairGeometry`, `compareRepairs`
+     (a table of how each `rule` of `repairGeometry` would repair each invalid feature: read it to
+     suggest a rule and say what it changes before repairing)
    - selection: `selectByLocation`, `selectByAttributes`
    - statistics: `countPoints` (Summarize Within), `summaryStatistics`, `pivotTable`,
      `tabulateIntersection`

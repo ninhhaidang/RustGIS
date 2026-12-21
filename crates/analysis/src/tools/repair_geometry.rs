@@ -3,7 +3,7 @@
 //! repaired.
 use super::check_geometry::{features, joined, row_bytes};
 use super::*;
-use crate::repair::{self, Gone, Kept, Outcome, Rule};
+use crate::repair::{self, Gone, Kept, Outcome, Repaired, Rule};
 use crate::validity::Code;
 
 const TOOL: &str = "Repair Geometry";
@@ -29,6 +29,32 @@ fn rule_of(p: &Json) -> Result<Rule, String> {
 /// What a feature rebuilt under the Even-Odd rule has in its repairs field, after the codes: data,
 /// never translated.
 const EVEN_ODD: &str = "even_odd";
+
+/// Whether `r` was rebuilt under the Even-Odd rule: it decides only what the overlay rebuilds, so
+/// it is said for those features.
+fn rebuilt_even_odd(r: &Repaired, rule: Rule) -> bool {
+    rule == Rule::EvenOdd && r.moved.is_some()
+}
+
+/// What a repaired feature's repairs field holds, before it is joined with ", ": its codes, then
+/// `no_area` when a hole or part had no area on the overlay's grid, then the rule when it isn't the
+/// default and decided the result.
+fn repaired_names(r: &Repaired, rule: Rule) -> Vec<&'static str> {
+    let narrow = (r.narrow > 0).then_some(Gone::NoArea.as_str());
+    r.codes.iter().map(|c| c.as_str()).chain(narrow).chain(rebuilt_even_odd(r, rule).then_some(EVEN_ODD)).collect()
+}
+
+/// What Repair Geometry writes in a feature's repairs field for `outcome` under `rule`, before it
+/// is joined with ", ": nothing for a valid feature, the reason for one it can't repair.
+pub(super) fn repairs_names(outcome: &Outcome, rule: Rule) -> Vec<&'static str> {
+    match outcome {
+        Outcome::Valid => Vec::new(),
+        Outcome::Repaired(r) => repaired_names(r, rule),
+        Outcome::Gone(why) => vec![why.as_str()],
+        Outcome::GoneAfterDuplicates { .. } => vec![Gone::NoArea.as_str()],
+        Outcome::Kept(why) => vec![why.as_str()],
+    }
+}
 
 /// A feature's geometry in the output.
 enum Written {
@@ -143,16 +169,10 @@ fn run_with_room(
                     tally.overlaid += 1;
                     tally.moved = tally.moved.max(moved);
                 }
-                // The Even-Odd rule decides only what the overlay rebuilds: said for those features.
-                let even_odd = rule == Rule::EvenOdd && r.moved.is_some();
-                tally.even_odd += usize::from(even_odd);
+                tally.even_odd += usize::from(rebuilt_even_odd(&r, rule));
                 tally.duplicates += r.duplicates;
                 tally.duplicate_features += usize::from(r.duplicates > 0);
-                // A hole or part with no area on the overlay's grid is said after the codes, then the
-                // rule when it isn't the default.
-                let narrow = (r.narrow > 0).then_some(Gone::NoArea.as_str());
-                let names: Vec<&str> = r.codes.iter().map(|c| c.as_str()).chain(narrow).chain(even_odd.then_some(EVEN_ODD)).collect();
-                (joined(&names, ", ").map_err(no_memory)?, Written::Repaired(r.geometry))
+                (joined(&repaired_names(&r, rule), ", ").map_err(no_memory)?, Written::Repaired(r.geometry))
             }
             Outcome::Gone(why) => {
                 if let Some(n) = Gone::ALL.iter().position(|g| *g == why).and_then(|k| tally.gone.get_mut(k)) {

@@ -705,6 +705,48 @@ fn by_parity(parts: &[Vec<Vec<Coord>>], crossing: &[(usize, usize)], room: Room)
     Ok(Rebuilt { polys: polygons(&combined, room).map_err(kept_for)?, no_area, narrow, found, duplicates })
 }
 
+/// What of `a` lies outside `b`, both polygon geometries (repaired ones, valid) in stored
+/// coordinates, as rings: none when nothing does. Compare Repairs measures what one rule's result
+/// adds to or takes from the other's with it (#2003). Bounded as a rebuild is: the work charge
+/// ([`OVERLAY_COST`] a vertex against [`validity::MAX_WORK`]), the browser asked by `has_room` for
+/// the overlay's memory first, coordinates the overlay's grid can hold, and natively a panic in the
+/// overlay caught. It is one long step with no Cancel check inside: one overlay of up to
+/// `MAX_WORK / OVERLAY_COST` vertices, which the work charge keeps short; its caller looks at Cancel
+/// between features.
+pub(crate) fn difference(a: &Geometry, b: &Geometry, has_room: &dyn Fn(u64) -> bool) -> Result<Vec<Vec<Vec<Coord>>>, Kept> {
+    let (Geometry::Polygon(a), Geometry::Polygon(b)) = (a, b) else { return Err(Kept::Failed) };
+    let coords = a.iter().chain(b).flatten().map(Vec::len).fold(0usize, usize::saturating_add);
+    let size = u64::try_from(coords).unwrap_or(u64::MAX);
+    if size.saturating_mul(OVERLAY_COST) > validity::MAX_WORK {
+        return Err(Kept::Work);
+    }
+    if !has_room(size.saturating_mul(OVERLAY_BYTES)) {
+        return Err(Kept::Memory);
+    }
+    let allow = |_: usize| true;
+    let room = Room(&allow);
+    let geo_of = |polys: &[Vec<Vec<Coord>>]| -> Result<geo::MultiPolygon<f64>, Kept> {
+        let mut out = room.vec(polys.len()).map_err(kept_for)?;
+        for rings in polys {
+            let mut lines = room.vec(rings.len()).map_err(kept_for)?;
+            for ring in rings {
+                lines
+                    .push(geo::LineString(room.collect(ring.len(), ring.iter().map(|c| geo::Coord { x: c.x, y: c.y })).map_err(kept_for)?));
+            }
+            let mut lines = lines.into_iter();
+            let Some(shell) = lines.next() else { continue };
+            out.push(geo::Polygon::new(shell, lines.collect()));
+        }
+        Ok(geo::MultiPolygon::new(out))
+    };
+    let (a, b) = (geo_of(a)?, geo_of(b)?);
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| combine(&a, &b, OpType::Difference, FillRule::NonZero))) {
+        Ok(Ok(m)) => polygons(&m, room).map_err(kept_for),
+        Ok(Err(kept)) => Err(kept),
+        Err(_) => Err(Kept::Failed),
+    }
+}
+
 /// `op` of `a` and `b`; an error when there is no grid ([`grid_step`]) for their coordinates, since a
 /// panic in the overlay can't be caught in the browser.
 fn combine(a: &impl Overlay, b: &impl Overlay, op: OpType, fill: FillRule) -> Result<geo::MultiPolygon<f64>, Kept> {
