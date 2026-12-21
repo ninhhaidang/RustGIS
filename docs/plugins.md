@@ -289,6 +289,8 @@ cargo build --release --target wasm32-unknown-unknown
   (empty when none is); an optional one stays empty until it's picked (its picker offers `—` to
   leave it out again), or shows the layer its `default` names, which a run without one uses; its
   picker then offers no `—`, which would leave the parameter out and run with that layer too.
+- A tool's layer parameter can take a `crs`: the coordinate system the tool is given its features
+  in, read as `host.features` reads its `crs` (see [Tool inputs in a coordinate system](#tool-inputs-in-a-coordinate-system)).
 - `panel` (optional) gives the plugin a pane of its own, with widgets bound to its commands. See
   [A panel](#a-panel).
 - `i18n` translates the plugin's own text into the interface language, by language code (`de`,
@@ -1079,6 +1081,50 @@ selected features when a layer has a selection), and its `file` parameters' file
 new layers and standalone tables, or a selection, plus messages for the Geoprocessing history.
 RustGIS adds the results as it does for built-in tools, with undo; returning these results
 does not require `edit`. Tools can log, but they make no host requests.
+
+### Tool inputs in a coordinate system
+
+A tool's layer parameter gives its features in longitude/latitude unless its `crs` asks for
+another system. Each layer parameter takes its own:
+
+```json
+{"name": "wells", "label": "Wells", "kind": "pointLayer", "required": true, "crs": "layer"}
+```
+
+- `"layer"`: the layer's own system, as `host.layers` names it (metres for a UTM layer), given
+  as the layer holds them, with no conversion there and back.
+- `"map"`: the map's system (Web Mercator for the globe and Web Mercator; the projection's EPSG
+  system for a chosen one).
+- An EPSG code: `"EPSG:32637"` or `"32637"`.
+
+These are the same rules as `host.features`: WKT and PROJ text are refused, and so is an unknown
+code, a `crs` on a parameter that isn't a tool's layer parameter (a command's dialog field
+included) or one that isn't text, when the plugin is read. No `crs`, an empty one or WGS 84
+(`"EPSG:4326"`) gives the tool exactly what it was given before, with no `crs` member. Any other
+gives each FeatureCollection a GeoJSON `crs` member naming it
+(`{"type": "name", "properties": {"name": "EPSG:32637"}}`), which a tool can hand back in its
+result so RustGIS reads it in that system. Two cases follow from that: a `crs` that resolves to
+WGS 84 (`"map"` on a map in WGS 84, `"layer"` for a layer in longitude/latitude) gives the default
+answer, with no member; and a local engineering drawing given with no `crs` or with WGS 84 comes in
+its own metres with the member `{"type": "name", "properties": {"name": "ENGINEERING"}}`, as it
+always has. A run that can't give the features as asked is refused,
+with an error that names the parameter and starts with `crs:` after it (`wells: crs: ...`): a map
+of another body or in a system with no EPSG code for `"map"`, a geocentric system, features that
+can't be placed in it (outside its area, or beyond Web Mercator's latitude of 85.05°), or a local
+engineering drawing asked for in a georeferenced system. Nothing is dropped or moved silently.
+
+`layers` holds a collection for each name the parameters give, spelt as given: two parameters
+given the same layer in different systems would need two collections for it, so such a run is
+refused with an error naming both parameters, whatever case each spells the name in. Given in the
+same system (`"layer"` and its own EPSG code, say) under the same name, it is sent once; under names
+that differ only in case (`"Wells"` and `"wells"`), it is sent under each, so a tool that goes
+through every entry of `layers` sees its features twice.
+
+The system is part of the tool's schema: the parameter's help, as the Tools pane, the Assistant
+and MCP show it, starts with it (`The tool is given its features in EPSG:32637.`), and a plugin
+whose `crs` changes is a new schema, so a run approved for the old one is refused. RustGIS
+versions before `crs` ignore it and give longitude/latitude, so set `minRustgisVersion` to the
+first version with it.
 
 In the desktop app a plugin tool runs in the background, so the map and the rest of the window
 stay usable: the Tools pane shows the line the tool last logged, or a process plugin's last

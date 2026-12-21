@@ -14791,6 +14791,51 @@ fn plugin_settings_are_erased_by_uninstalling_the_plugin() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A plugin tool's layer parameters are given in the system their `crs` asks for, through the
+/// session's own inputs: the layer's own exactly, the map's after `map.projection`, and the
+/// default without one (#1934).
+#[test]
+fn plugin_tool_layer_inputs_take_a_crs() {
+    use crate::cmd::gp::plugin_start;
+    let mut s = world();
+    let mut m: Value = serde_json::from_str(&rustgis_plugins::testing::manifest("eng-tool-crs", &[])).unwrap();
+    m["tools"][0]["params"][0]["crs"] = json!("layer");
+    m["tools"][0]["params"].as_array_mut().unwrap().extend([
+        json!({"name": "onMap", "label": "On map", "kind": "layer", "crs": "map"}),
+        json!({"name": "plain", "label": "Plain", "kind": "layer"}),
+    ]);
+    let bytes =
+        rustgis_plugins::testing::zip_of(&[("plugin.json", m.to_string().as_bytes()), ("plugin.wasm", &rustgis_plugins::testing::wasm())]);
+    rustgis_plugins::load(rustgis_plugins::Package::from_zip(&bytes).unwrap(), "test").unwrap();
+    let text = r#"{"type":"FeatureCollection","crs":{"type":"name","properties":{"name":"EPSG:32637"}},
+        "features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[500000.0,3320000.0]}}]}"#;
+    let (ds, _) = rustgis_data::io::read_geojson(text, "Mine").unwrap();
+    s.map_mut().add_dataset(ds);
+    let run = plugin_start(&mut s, "plugin:eng-tool-crs/m", &json!({"input": "Mine", "onMap": "Cities", "plain": "Cities"}));
+    // "Cities" asked for in the map's system and in longitude/latitude: refused, naming both.
+    let e = run.err().unwrap();
+    assert!(e.contains("'onMap' and 'plain'"), "{e}");
+    // On the globe, the map's system is Web Mercator.
+    let run = plugin_start(&mut s, "plugin:eng-tool-crs/m", &json!({"input": "Mine", "onMap": "Cities"})).unwrap();
+    let layers = &run.request()["layers"];
+    assert_eq!(layers["Mine"]["crs"]["properties"]["name"], "EPSG:32637");
+    assert_eq!(layers["Mine"]["features"][0]["geometry"]["coordinates"], json!([500000.0, 3320000.0]));
+    assert_eq!(layers["Cities"]["crs"]["properties"]["name"], "EPSG:3857");
+    // Then the map's projection; cities it can't place are refused, never dropped.
+    s.run("map.projection", &json!({"type": "EPSG:32637"})).unwrap();
+    let run = plugin_start(&mut s, "plugin:eng-tool-crs/m", &json!({"input": "Cities", "onMap": "Mine"})).unwrap();
+    assert_eq!(run.request()["layers"]["Mine"]["crs"]["properties"]["name"], "EPSG:32637");
+    s.run("map.projection", &json!({"type": "EPSG:32617"})).unwrap();
+    let e = plugin_start(&mut s, "plugin:eng-tool-crs/m", &json!({"input": "Mine", "onMap": "Cities"})).err().unwrap();
+    assert!(e.contains("onMap: crs:") && e.contains("can't be placed in"), "{e}");
+    // Without a crs: longitude/latitude with no member, as before.
+    let run = plugin_start(&mut s, "plugin:eng-tool-crs/m", &json!({"input": "Cities", "plain": "Mine"})).unwrap();
+    let mine = &run.request()["layers"]["Mine"];
+    assert!(mine.get("crs").is_none(), "{mine}");
+    assert!((mine["features"][0]["geometry"]["coordinates"][0].as_f64().unwrap() - 39.0).abs() < 1e-6, "{mine}");
+    rustgis_plugins::unload("eng-tool-crs");
+}
+
 #[test]
 fn plugin_host_gives_layer_crs_and_features_in_it() {
     let mut s = world();

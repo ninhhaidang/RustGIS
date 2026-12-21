@@ -274,6 +274,22 @@ pub struct ParamDecl {
     /// versions ignore it and show the drop-down.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tabs: bool,
+    /// For a tool's layer parameter: the coordinate system its features are given in, as
+    /// `host.features` reads its `crs` (#1934): `"layer"` (the layer's own), `"map"` (the map's)
+    /// or an EPSG code (`"EPSG:32637"`). Unset, or WGS 84, gives longitude/latitude as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crs: Option<String>,
+}
+
+impl ParamDecl {
+    /// What its `crs` asks for ([`ParamDecl::crs`]); the default when it has none. The manifest
+    /// was checked when it was read, so a `crs` it can't read isn't there.
+    ///
+    /// Returns:
+    ///     What it asks for, or the `crs:` error for text that isn't a system.
+    pub fn asked_crs(&self) -> Result<rustgis_data::asked_crs::Asked, String> {
+        self.crs.as_deref().map_or(Ok(rustgis_data::asked_crs::Asked::Default), rustgis_data::asked_crs::Asked::parse_text)
+    }
 }
 
 /// A ribbon tab of the plugin's own, beside RustGIS's tabs.
@@ -884,6 +900,14 @@ impl Manifest {
             check_text("parameter help", &p.help, false)?;
             if !kinds.contains(&p.kind.as_str()) {
                 return Err(format!("plugin.json: {owner}: unknown parameter kind '{}'", p.kind));
+            }
+            if let Some(crs) = &p.crs {
+                check_text("parameter crs", crs, false)?;
+                // A command reads its layers itself, by name, and `host.features` takes a `crs`.
+                if !is_layer_kind(&p.kind) || kinds != PARAM_KINDS {
+                    return Err(format!("plugin.json: {owner}: '{}' has a crs, which only a tool's layer parameter can have", p.name));
+                }
+                p.asked_crs().map_err(|e| format!("plugin.json: {owner}: '{}': {e}", p.name))?;
             }
             if p.kind == "choice" && (p.choices.is_empty() || p.choices.len() > MAX_CHOICES) {
                 return Err(format!("plugin.json: {owner}: '{}' needs 1 to {MAX_CHOICES} choices", p.name));

@@ -3444,3 +3444,222 @@ fn installing_is_refused_with_the_reason_where_plugins_cant_be_installed() {
     assert_eq!(bytes.as_deref(), Some(crate::NOT_INSTALLED_HERE));
     assert_eq!(path.as_deref(), Some(crate::NOT_INSTALLED_HERE));
 }
+
+/// A tool's manifest with its `input` parameter's `crs` set to `crs` (left out for `None`), and a
+/// second layer parameter `other` with `other_crs`.
+fn crs_manifest(id: &str, crs: Option<Value>, other_crs: Option<Value>) -> Value {
+    let mut m: Value = serde_json::from_str(&testing::manifest(id, &[])).unwrap();
+    if let Some(c) = crs {
+        m["tools"][0]["params"][0]["crs"] = c;
+    }
+    let mut other = json!({"name": "other", "label": "Other", "kind": "vectorLayer"});
+    if let Some(c) = other_crs {
+        other["crs"] = c;
+    }
+    m["tools"][0]["params"].as_array_mut().unwrap().push(other);
+    m
+}
+
+fn load_manifest(m: &Value) -> std::sync::Arc<crate::Plugin> {
+    let bytes = testing::zip_of(&[("plugin.json", m.to_string().as_bytes()), ("plugin.wasm", &testing::wasm())]);
+    crate::load(Package::from_zip(&bytes).unwrap(), "test").unwrap()
+}
+
+/// A layer held in EPSG:32637 by the map, which the run reads as a copy in longitude/latitude.
+struct Utm {
+    lonlat: rustgis_data::Dataset,
+    own: rustgis_data::Dataset,
+    selection: Vec<usize>,
+    map: Option<rustgis_data::raster::Crs>,
+}
+
+impl Utm {
+    fn new() -> Self {
+        use rustgis_data::raster::Crs;
+        let utm = Crs::from_epsg(32637).unwrap();
+        let (mut own, _) =
+            rustgis_data::io::read_geojson(r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"v":1},"geometry":{"type":"Point","coordinates":[39,30]}},{"type":"Feature","properties":{"v":2},"geometry":{"type":"Point","coordinates":[39.5,30.5]}}]}"#, "Wells").unwrap();
+        own.hold_as(utm, Some(utm)).unwrap();
+        let lonlat = own.in_lonlat().unwrap().into_owned();
+        Utm { lonlat, own, selection: vec![], map: None }
+    }
+}
+
+impl rustgis_analysis::Inputs for Utm {
+    fn dataset(&self, l: &str) -> Option<&rustgis_data::Dataset> {
+        l.eq_ignore_ascii_case("Wells").then_some(&self.lonlat)
+    }
+    fn own_dataset(&self, l: &str) -> Option<Result<&rustgis_data::Dataset, String>> {
+        l.eq_ignore_ascii_case("Wells").then_some(Ok(&self.own))
+    }
+    fn selection(&self, _: &str) -> &[usize] {
+        &self.selection
+    }
+    fn map_crs(&self) -> Result<rustgis_data::raster::Crs, String> {
+        self.map.ok_or_else(|| "no map in this test".to_string())
+    }
+}
+
+/// The request a tool is given, as text.
+fn request_text(plugin: &std::sync::Arc<crate::Plugin>, inputs: &dyn rustgis_analysis::Inputs, params: &Value) -> Result<String, String> {
+    crate::tools::prepare_pinned(plugin, "m", inputs, params).map(|j| j.request.to_string())
+}
+
+/// A layer parameter without a `crs`, or with one naming WGS 84, gives the tool what it was given
+/// before (#1934): the same request byte for byte, in longitude/latitude with no `crs` member, and
+/// the same parameter help.
+#[test]
+fn tool_layer_crs_absent_or_wgs84_keeps_the_request_as_it_was() {
+    let inputs = Utm::new();
+    let params = json!({"input": "Wells", "other": "Wells"});
+    let before = load_manifest(&crs_manifest("unit-crs-none", None, None));
+    let want = request_text(&before, &inputs, &params).unwrap();
+    let sent: Value = serde_json::from_str(&want).unwrap();
+    assert!(sent["layers"]["Wells"].get("crs").is_none());
+    let c = &sent["layers"]["Wells"]["features"][0]["geometry"]["coordinates"];
+    assert!((c[0].as_f64().unwrap() - 39.0).abs() < 1e-9 && (c[1].as_f64().unwrap() - 30.0).abs() < 1e-9, "{c}");
+    // A manifest without `crs` is written back without one.
+    assert!(!serde_json::to_string(&before.manifest).unwrap().contains("\"crs\""));
+    crate::tools::register();
+    for (n, crs) in [json!("EPSG:4326"), json!("4326"), json!(" epsg:4326 "), json!(""), Value::Null].into_iter().enumerate() {
+        let id = format!("unit-crs-wgs{n}");
+        let plugin = load_manifest(&crs_manifest(&id, Some(crs.clone()), Some(crs.clone())));
+        assert_eq!(request_text(&plugin, &inputs, &params).unwrap(), want, "{crs}");
+        let spec = rustgis_analysis::tool(&format!("plugin:{id}/m")).unwrap();
+        assert_eq!(spec.params[0].help, "", "{crs}: no system to name");
+        crate::unload(&id);
+    }
+    crate::unload("unit-crs-none");
+}
+
+/// A layer parameter's `crs` gives the tool its features in that system, with the GeoJSON `crs`
+/// member naming it: the layer's own exactly as held, the map's, or an EPSG code; and its
+/// schema's help says so (#1934).
+#[test]
+fn tool_layer_crs_gives_features_in_the_system_asked_for() {
+    crate::tools::register();
+    let mut inputs = Utm::new();
+    let params = json!({"input": "Wells"});
+    let utm = |p: &str| -> Value { serde_json::from_str::<Value>(p).unwrap()["layers"]["Wells"].clone() };
+
+    let layer = load_manifest(&crs_manifest("unit-crs-layer", Some(json!("layer")), None));
+    let got = utm(&request_text(&layer, &inputs, &params).unwrap());
+    assert_eq!(got["crs"], json!({"type": "name", "properties": {"name": "EPSG:32637"}}));
+    // The layer's own coordinates, as held, with no conversion there and back.
+    let own = inputs.own.features.geometry(0).unwrap().clone();
+    let rustgis_data::Geometry::Point(p) = own else { panic!("{own:?}") };
+    assert_eq!(got["features"][0]["geometry"]["coordinates"], json!([p.x, p.y]));
+    assert!((p.x - 500_000.0).abs() < 1e-3, "{p:?}");
+    let spec = rustgis_analysis::tool("plugin:unit-crs-layer/m").unwrap();
+    assert_eq!(spec.params[0].help, "The tool is given its features in the layer's own coordinate system.");
+
+    // A selection gives its rows only.
+    inputs.selection = vec![1];
+    let got = utm(&request_text(&layer, &inputs, &params).unwrap());
+    assert_eq!(got["features"].as_array().unwrap().len(), 1);
+    assert_eq!(got["features"][0]["properties"]["v"], 2);
+    inputs.selection = vec![];
+
+    let mut m = crs_manifest("unit-crs-epsg", Some(json!("EPSG:3857")), None);
+    m["tools"][0]["params"][0]["help"] = json!("Wells to map.");
+    let epsg = load_manifest(&m);
+    let got = utm(&request_text(&epsg, &inputs, &params).unwrap());
+    assert_eq!(got["crs"]["properties"]["name"], "EPSG:3857");
+    let x = got["features"][0]["geometry"]["coordinates"][0].as_f64().unwrap();
+    assert!((x - 39f64.to_radians() * 6_378_137.0).abs() < 1e-3, "{x}");
+    let spec = rustgis_analysis::tool("plugin:unit-crs-epsg/m").unwrap();
+    assert_eq!(spec.params[0].help, "The tool is given its features in EPSG:3857. Wells to map.");
+
+    let map = load_manifest(&crs_manifest("unit-crs-map", Some(json!("map")), None));
+    let e = request_text(&map, &inputs, &params).unwrap_err();
+    assert!(e.starts_with("input: crs: no map in this test"), "{e}");
+    inputs.map = rustgis_data::raster::Crs::from_epsg(32617);
+    let got = utm(&request_text(&map, &inputs, &params).unwrap());
+    assert_eq!(got["crs"]["properties"]["name"], "EPSG:32617");
+    // A map in WGS 84 gives the default answer.
+    inputs.map = Some(rustgis_data::raster::Crs::LonLat);
+    assert!(utm(&request_text(&map, &inputs, &params).unwrap()).get("crs").is_none());
+    for id in ["unit-crs-layer", "unit-crs-epsg", "unit-crs-map"] {
+        crate::unload(id);
+    }
+}
+
+/// Two layer parameters given the same layer in different systems are refused, naming both; in
+/// the same system, the tool gets the layer once (#1934).
+#[test]
+fn tool_layer_crs_refuses_one_layer_asked_for_in_two_systems() {
+    let inputs = Utm::new();
+    let params = json!({"input": "Wells", "other": "Wells"});
+    let two = load_manifest(&crs_manifest("unit-crs-two", Some(json!("layer")), None));
+    let e = request_text(&two, &inputs, &params).unwrap_err();
+    assert!(e.contains("'input' and 'other'") && e.contains("EPSG:32637") && e.contains("longitude/latitude"), "{e}");
+    // Different layers, or one parameter left out, are fine.
+    assert!(request_text(&two, &inputs, &json!({"input": "Wells"})).is_ok());
+    // The same system named two ways is one.
+    let same = load_manifest(&crs_manifest("unit-crs-same", Some(json!("layer")), Some(json!("EPSG:32637"))));
+    let sent: Value = serde_json::from_str(&request_text(&same, &inputs, &params).unwrap()).unwrap();
+    assert_eq!(sent["layers"].as_object().unwrap().len(), 1);
+    assert_eq!(sent["layers"]["Wells"]["crs"]["properties"]["name"], "EPSG:32637");
+    // The same layer spelt in another case is the same layer.
+    let e = request_text(&two, &inputs, &json!({"input": "Wells", "other": "wells"})).unwrap_err();
+    assert!(e.contains("'input' and 'other'"), "{e}");
+    crate::unload("unit-crs-two");
+    crate::unload("unit-crs-same");
+}
+
+/// WGS 84 named for a local engineering drawing gives it as no `crs` does, in its own metres
+/// (#1971), not a refusal; another system is refused with `crs:` (#1934).
+#[test]
+fn tool_layer_crs_wgs84_on_an_engineering_drawing_is_the_default() {
+    struct Drawing(rustgis_data::Dataset);
+    impl rustgis_analysis::Inputs for Drawing {
+        fn dataset(&self, _: &str) -> Option<&rustgis_data::Dataset> {
+            Some(&self.0)
+        }
+        fn selection(&self, _: &str) -> &[usize] {
+            &[]
+        }
+    }
+    let (ds, _) = rustgis_data::io::read_geojson(
+        r#"{"type":"FeatureCollection","crs":{"type":"name","properties":{"name":"ENGINEERING"}},"features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[12,34]}}]}"#,
+        "Plan",
+    )
+    .unwrap();
+    assert_eq!(ds.coord_crs(), rustgis_data::raster::Crs::Engineering);
+    let inputs = Drawing(ds);
+    let params = json!({"input": "Plan", "other": "Plan"});
+    let none = load_manifest(&crs_manifest("unit-crs-eng0", None, None));
+    let want = request_text(&none, &inputs, &params).unwrap();
+    assert!(want.contains("ENGINEERING"), "{want}");
+    let wgs = load_manifest(&crs_manifest("unit-crs-eng1", Some(json!("EPSG:4326")), None));
+    assert_eq!(request_text(&wgs, &inputs, &params).unwrap(), want);
+    let utm = load_manifest(&crs_manifest("unit-crs-eng2", Some(json!("EPSG:32637")), None));
+    assert!(request_text(&utm, &inputs, &params).unwrap_err().starts_with("input: crs:"));
+    for id in ["unit-crs-eng0", "unit-crs-eng1", "unit-crs-eng2"] {
+        crate::unload(id);
+    }
+}
+
+/// A `crs` the manifest can't hold is refused when the plugin is read, never at a run: on a
+/// parameter that isn't a tool's layer, WKT or PROJ text, an unknown code, not text (#1934).
+#[test]
+fn tool_layer_crs_hostile_manifests_are_refused() {
+    let refused = |m: &Value| Manifest::parse(&m.to_string()).unwrap_err();
+    for bad in [json!("+proj=utm +zone=37"), json!("GEOGCS[\"x\"]"), json!("EPSG:999999"), json!("epsg:"), json!("layer2")] {
+        let e = refused(&crs_manifest("unit-crs-bad", Some(bad.clone()), None));
+        assert!(e.starts_with("plugin.json:"), "{bad}: {e}");
+    }
+    assert!(refused(&crs_manifest("unit-crs-bad", Some(json!("x".repeat(3000))), None)).contains("too long"));
+    for bad in [json!(4326), json!(["layer"]), json!({"crs": "layer"}), json!(true)] {
+        refused(&crs_manifest("unit-crs-bad", Some(bad), None));
+    }
+    let mut m = crs_manifest("unit-crs-bad", None, None);
+    m["tools"][0]["params"][1]["crs"] = json!("layer");
+    assert!(refused(&m).contains("only a tool's layer parameter"));
+    let mut m = crs_manifest("unit-crs-bad", None, None);
+    m["commands"][0]["form"] = json!([{"name": "l", "label": "L", "kind": "layer", "crs": "map"}]);
+    assert!(refused(&m).contains("only a tool's layer parameter"));
+    for ok in ["layer", " MAP ", "EPSG:32637", "32637", "engineering"] {
+        Manifest::parse(&crs_manifest("unit-crs-ok", Some(json!(ok)), None).to_string()).unwrap();
+    }
+}

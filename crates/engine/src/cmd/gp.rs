@@ -624,6 +624,10 @@ pub struct PluginRun {
 }
 
 impl PluginRun {
+    /// The request the tool is given: its parameters, and its layers and files.
+    pub fn request(&self) -> &Value {
+        self.job.request()
+    }
     /// Runs the tool, blocking until it ends; `control` stops it and shows its progress.
     pub fn run(&self, control: &rustgis_plugins::tools::Control) -> Result<rustgis_analysis::ToolResult, String> {
         self.continuation.check()?;
@@ -4030,6 +4034,9 @@ impl Inputs for MapInputs<'_> {
     }
     fn project_crs(&self) -> Option<Crs> {
         self.snap.project
+    }
+    fn map_crs(&self) -> Result<Crs, String> {
+        super::plugins::map_crs(&self.snap.map)
     }
     fn table_selection(&self, id: u32) -> &[usize] {
         self.rows

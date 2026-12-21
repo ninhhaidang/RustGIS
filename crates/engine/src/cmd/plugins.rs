@@ -517,7 +517,7 @@ fn crs_name(crs: rustgis_data::raster::Crs) -> String {
 /// pick's map coordinates), or the projection's EPSG system. A projection with no EPSG code is
 /// refused before anything is registered: a plugin can set a `local:lon,lat` view per point, and
 /// each would otherwise add a system to the process-wide table. Not for another body's map.
-fn map_crs(m: &rustgis_map::Map) -> Result<rustgis_data::raster::Crs, String> {
+pub(crate) fn map_crs(m: &rustgis_map::Map) -> Result<rustgis_data::raster::Crs, String> {
     use rustgis_data::raster::Crs;
     if !m.body().is_earth() {
         return Err(format!("the map of {} has no coordinate system a plugin can be given", m.body().name));
@@ -537,45 +537,17 @@ fn map_crs(m: &rustgis_map::Map) -> Result<rustgis_data::raster::Crs, String> {
     }
 }
 
-/// The system `host.features` was asked for with `crs`: `None` for WGS 84 (absent, or named so),
-/// `"layer"` the layer's own, `"map"` the map's, else an EPSG code (`"EPSG:32637"` or `"32637"`).
-/// Never WKT or a PROJ string: reading one registers a system in the process-wide table, which
-/// any plugin (the request needs no permission) could fill, and the answer names an EPSG code
-/// anyway. Every refusal starts with `crs:`.
+/// The system `host.features` was asked for with `crs` ([`rustgis_data::asked_crs`]): `None` for
+/// WGS 84 (absent, or named so), `"layer"` the layer's own, `"map"` the map's, else an EPSG code
+/// (`"EPSG:32637"` or `"32637"`). Every refusal starts with `crs:`.
 fn asked_crs(m: &rustgis_map::Map, l: &rustgis_map::Layer, p: &Value) -> Result<Option<rustgis_data::raster::Crs>, String> {
-    use rustgis_data::raster::Crs;
-    let text = match p.get("crs") {
-        None | Some(Value::Null) => return Ok(None),
-        Some(Value::String(t)) => t.trim(),
-        Some(_) => return Err("crs: must be text: \"layer\", \"map\" or an EPSG code such as \"EPSG:32637\"".into()),
-    };
-    let crs = match text.to_ascii_lowercase().as_str() {
-        "" => return Ok(None),
-        "layer" => layer_crs(l).ok_or_else(|| format!("crs: {}'s coordinate system isn't known yet", l.name))?,
-        "map" => map_crs(m).map_err(|e| format!("crs: {e}"))?,
-        "engineering" => Crs::Engineering,
-        _ => {
-            let digits = text.get(..5).filter(|p| p.eq_ignore_ascii_case("epsg:")).map_or(text, |_| text.get(5..).unwrap_or("").trim());
-            match digits.parse::<u32>() {
-                Ok(code) if digits.chars().all(|c| c.is_ascii_digit()) => {
-                    Crs::from_epsg(code).ok_or_else(|| format!("crs: unknown coordinate system EPSG:{code}"))?
-                }
-                _ => {
-                    let shown: String = text.chars().take(40).collect();
-                    return Err(format!("crs: '{shown}' isn't \"layer\", \"map\" or an EPSG code such as \"EPSG:32637\""));
-                }
-            }
-        }
-    };
-    // A local engineering drawing has no place in another system, nor another layer in its (#1971).
-    if let Some(e) = l.dataset.coord_crs().engineering_mismatch(crs) {
-        return Err(format!("crs: {}: {e}", l.name));
-    }
-    Ok((crs != Crs::LonLat).then_some(crs))
+    rustgis_data::asked_crs::Asked::parse(p.get("crs"))?.resolve(
+        &l.name,
+        l.dataset.coord_crs(),
+        || layer_crs(l).ok_or_else(|| format!("{}'s coordinate system isn't known yet", l.name)),
+        || map_crs(m),
+    )
 }
-
-/// How many features `host.features` reprojects between looks at Cancel.
-const CANCEL_EVERY: usize = 512;
 
 /// Answers a running plugin's requests.
 struct Bridge<'a> {
@@ -627,7 +599,7 @@ impl<'a> Bridge<'a> {
     /// command runs on the window's thread with no progress probe or Cancel, and a host request
     /// already running runs to its end: the plugin's run-time cap does not bound this work.
     /// Large layers can therefore hold the window; there is no feature or vertex size cap.
-    /// The loop checks a run's Cancel ([`rustgis_data::progress`]) every [`CANCEL_EVERY`] features
+    /// The loop checks a run's Cancel ([`rustgis_data::progress`]) every 512 features ([`rustgis_data::asked_crs::features_in`])
     /// only when the caller carries a progress probe; on the window thread that check is a no-op.
     fn features(&mut self, p: &Value) -> CmdResult {
         let id = self.s.layer_id(p)?;
@@ -642,97 +614,7 @@ impl<'a> Bridge<'a> {
         };
         let limit = uint(p, "limit").and_then(|n| usize::try_from(n).ok()).unwrap_or(usize::MAX);
         let rows: Vec<usize> = if b(p, "selected") == Some(true) { l.selection.clone() } else { (0..l.dataset.features.len()).collect() };
-        // In longitude/latitude, which a response holds unless `crs` asks for another system,
-        // whatever system the layer holds its coordinates in; as the layer holds them when `crs`
-        // asks for that one, exactly, with no conversion there and back (#2032 C2e-5).
-        let own = target.is_some_and(|crs| l.dataset.coord_crs().to(crs).is_ok_and(|to| to.is_identity()));
-        let mut features = rustgis_data::Features::default();
-        // Made at the first feature with a geometry, once for the layer.
-        let mut conversion = None;
-        for r in rows.iter().take(limit).filter_map(|&i| l.dataset.features.row(i)) {
-            let n = features.len();
-            features.push_row(r.to_feature());
-            let Some(g) = r.geometry().filter(|_| !own) else { continue };
-            let failed = |e: String| format!("{}: feature {}: {e}", l.name, r.id());
-            let to = match &mut conversion {
-                Some(to) => &*to,
-                slot @ None => slot.insert(l.dataset.lonlat_conversion().map_err(failed)?),
-            };
-            if let std::borrow::Cow::Owned(g) = rustgis_data::Dataset::geometry_to_lonlat_by(to, g).map_err(failed)? {
-                features.set_geometry(n, Some(g));
-            }
-        }
-        // Its geometry is longitude/latitude, or the layer's own (above); `crs` stays the layer's,
-        // as the system it was read in, which `export_error` reads.
-        let mut ds = rustgis_data::Dataset {
-            name: l.name.clone(),
-            geometry_type: l.dataset.geometry_type,
-            fields: l.dataset.fields.clone(),
-            features,
-            source: None,
-            dbf_encoding: None,
-            crs: l.dataset.crs,
-            crs_incomplete: false,
-            zm_dropped: false,
-            windowed: false,
-            held_in: if own { l.dataset.coord_crs() } else { rustgis_data::raster::Crs::LonLat },
-            crs_block: None,
-            shown_in: None,
-        };
-        let mut member = None;
-        if let Some(crs) = target {
-            // Only a system `host.addLayer` can read back is named, so a round trip works.
-            let engineering = crs == rustgis_data::raster::Crs::Engineering;
-            if crs.epsg() == 0 && !engineering {
-                return Err(format!("crs: {} isn't a coordinate system RustGIS can name in GeoJSON; use an EPSG code", crs.label()));
-            }
-            if crs.is_geocentric() {
-                return Err(format!(
-                    "crs: {} is geocentric; a response holds two coordinates per point, so it can't carry this system",
-                    crs.label()
-                ));
-            }
-            if let Some(e) = rustgis_data::export_error(&ds, crs) {
-                return Err(format!("crs: {e}"));
-            }
-            let t = crs.transformer().map_err(|e| format!("crs: {e}"))?;
-            let (mut failed, mut first) = (0usize, None);
-            // Web Mercator clamps a latitude past its limit, which would move the point unsaid.
-            let mercator = crs == rustgis_data::raster::Crs::WebMercator;
-            for n in 0..ds.features.len() {
-                if n % CANCEL_EVERY == 0 {
-                    rustgis_data::progress::check().map_err(|_| "crs: cancelled".to_string())?;
-                }
-                let Some(f) = ds.features.row(n) else { continue };
-                let Some(g) = f.geometry() else { continue };
-                let mut ok = true;
-                // As the layer holds it when that is the system asked for: refused only for a
-                // missing coordinate, as a conversion refuses one.
-                if mercator && !own {
-                    g.for_each_coord(|c| ok &= c.y.abs() <= rustgis_geom::MAX_LAT || !c.y.is_finite());
-                }
-                let projected =
-                    (ok && !own).then(|| g.map_coords(&|c| t.from_lonlat(c).unwrap_or(crate::geom::Coord::new(f64::NAN, f64::NAN))));
-                projected.as_ref().unwrap_or(g).for_each_coord(|c| ok &= c.is_finite());
-                if !ok {
-                    failed += 1;
-                    first.get_or_insert(f.id());
-                }
-                if let Some(g) = projected {
-                    ds.features.set_geometry(n, Some(g));
-                }
-            }
-            if failed > 0 {
-                return Err(format!(
-                    "crs: {failed} feature(s) of {} can't be placed in {} (the first is feature {}); nothing was returned",
-                    l.name,
-                    crs.label(),
-                    first.unwrap_or_default()
-                ));
-            }
-            let name = if engineering { "ENGINEERING".to_string() } else { format!("EPSG:{}", crs.epsg()) };
-            member = Some(json!({"type": "name", "properties": {"name": name}}));
-        }
+        let (ds, member) = rustgis_data::asked_crs::features_in(&l.dataset, rows.get(..limit.min(rows.len())).unwrap_or(&[]), target)?;
         let mut gj = rustgis_data::io::to_geojson(&ds);
         if let (Some(m), Some(o)) = (member, gj.as_object_mut()) {
             o.insert("crs".into(), m);
