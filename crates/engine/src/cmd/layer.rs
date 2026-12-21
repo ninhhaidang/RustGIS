@@ -3734,6 +3734,17 @@ pub(crate) fn add_data_file(s: &mut Session, p: &Value) -> CmdResult {
             let whole = !path.to_ascii_lowercase().ends_with(".zip");
             return add_picked(s, p, &full, reads, whole, Vec::new(), None);
         }
+        // A zip's layers, read from its file as the desktop app reads them ahead, within the size a
+        // zip was read within before (`max_bytes`, [`read_layers_file`]): here for the command line,
+        // Python, MCP and the tests, and on the UI thread for a desktop Add Data not read ahead.
+        #[cfg(not(target_arch = "wasm32"))]
+        if path.to_ascii_lowercase().ends_with(".zip") && zip_member_layer(p, path).is_none() {
+            if let Some(crs) = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()) {
+                super::say_crs_note(s, crs);
+            }
+            let (full, reads) = read_layers_file(p, path)?;
+            return add_picked(s, p, &full, reads, false, Vec::new(), None);
+        }
         let meta = std::fs::metadata(path).map_err(|e| file_io_error(path, e))?;
         // A file the desktop app doesn't read ahead (a KML or KMZ, with its overlays; a LandXML;
         // RSS or Atom) is read here, on the UI thread there: within the size every computer reads,
@@ -3848,8 +3859,23 @@ fn is_city_model_path(path: &str) -> bool {
 /// Reading the compressed file and inflating one ZIP member cannot be interrupted mid-read.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_layers_file(p: &Value, path: &str) -> LayersRead {
-    let (full, bytes) = read_archive(path)?;
     let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty());
+    // A zip past what its record hashes (`provenance::DIGEST_MAX`) is read from its file a member
+    // at a time, never held whole, within the size a zip was read within when it was held
+    // (`max_bytes`, as `read_archive`; the reader refuses past it by the size it starts reading, so
+    // the archive admitted is the one read), and its members within what a zip may expand to
+    // (`rustgis_data::zip::MAX_TOTAL`). Its rows aren't held to the whole-read budget yet (#4678).
+    // A smaller one is read whole below, so its record keeps the digest of the bytes read.
+    let streamed = || std::fs::metadata(path).is_ok_and(|m| m.len() > rustgis_data::provenance::DIGEST_MAX as u64);
+    if path.to_ascii_lowercase().ends_with(".zip") && streamed() {
+        let file = rustgis_data::provenance::open(path).map_err(|e| file_io_error(path, e))?;
+        let full = std::path::absolute(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string());
+        let crs = crs.map(rustgis_data::raster::Crs::parse_coded).transpose()?;
+        let reads = rustgis_data::io::read_zip_layers_file(&full, &file, &zip_options(p, crs)?, dbf_encoding(p)?.as_deref())
+            .map_err(|e| e.to_string())?;
+        return Ok((full, reads));
+    }
+    let (full, bytes) = read_archive(path)?;
     let reads = match crs {
         _ if full.to_ascii_lowercase().ends_with(".zip") => {
             let crs = crs.map(rustgis_data::raster::Crs::parse_coded).transpose()?;

@@ -303,14 +303,18 @@ pub fn buffer(path: &Path, file: &File, bytes: &[u8]) {
     }
 }
 
+/// The largest input read whole whose bytes are hashed into its record; a larger one, or one
+/// streamed, is recorded by its size and time.
+pub const DIGEST_MAX: usize = 8 << 20;
+
 /// Captures metadata without failing a successful read when the filesystem cannot supply it.
 fn observe(path: &Path, metadata: Option<&Metadata>, bytes: Option<&[u8]>) {
     #[cfg(not(target_arch = "wasm32"))]
-    let sha256 = bytes.filter(|b| b.len() <= 8 << 20).map(|b| sha2::Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect());
+    let sha256 = bytes.filter(|b| b.len() <= DIGEST_MAX).map(|b| sha2::Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect());
     #[cfg(target_arch = "wasm32")]
     let sha256: Option<String> = None;
     let hash_unavailable = sha256.is_none().then(|| {
-        if bytes.is_some_and(|b| b.len() > 8 << 20) {
+        if bytes.is_some_and(|b| b.len() > DIGEST_MAX) {
             "buffer larger than 8 MiB; metadata only"
         } else if bytes.is_some() {
             "content hash unavailable on this platform; metadata only"

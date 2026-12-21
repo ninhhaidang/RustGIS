@@ -17,4 +17,5 @@ edits_32_added_mib = 20.00
 save_added_mib = 20.00
 publish_geojson_added_mib = 85.00
 project_open_embedded_added_mib = 20.00
+load_zip_added_mib = 20.00
 edits_growth_mib = 10.00
