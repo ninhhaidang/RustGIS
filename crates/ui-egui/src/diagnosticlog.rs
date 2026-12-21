@@ -73,7 +73,7 @@ pub(crate) enum ExcludeTarget {
 }
 
 impl Excluding {
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn new(layer: u64, target: ExcludeTarget) -> Self {
         Self { layer, target, reason: String::new(), generation: None, exclusions: None, focused: false }
     }
@@ -920,7 +920,7 @@ pub(crate) fn flag_invalid_parcels(app: &mut RustGisApp, n: usize) -> u64 {
 /// Excludes the first `n` features listed in the geometry row of the layer with live identity
 /// `layer`, as its Exclude would, and adds a layer "Surveyed" with an excluded feature and no
 /// check, which shows Not checked. For tests of exclusions in the pane.
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn exclude_some(app: &mut RustGisApp, layer: u64, n: usize) {
     use rustgis_engine::data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
     use rustgis_engine::geom::Coord;
