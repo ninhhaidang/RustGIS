@@ -864,9 +864,10 @@ impl Drop for Reservation {
     }
 }
 
-/// The pixels and embedded files of the rasters in `projects`, and the SVG texts of their north
-/// arrows (one text an arrow and every copy of its project share), each shared allocation once,
-/// leaving out those already in `seen`.
+/// The pixels and embedded files of the rasters in `projects`, the SVG texts of their north arrows
+/// (one text an arrow and every copy of its project share) and their layers' exclusions from Needs
+/// attention (a table every copy shares until an Exclude or Include changes it, which then copies
+/// it), each shared allocation once, leaving out those already in `seen`.
 fn raster_bytes<'a>(projects: impl Iterator<Item = &'a Project>, seen: &mut HashSet<usize>) -> u64 {
     let mut bytes = 0u64;
     let projects: Vec<&Project> = projects.collect();
@@ -879,12 +880,16 @@ fn raster_bytes<'a>(projects: impl Iterator<Item = &'a Project>, seen: &mut Hash
             bytes = bytes.saturating_add(block(text.len()) as u64);
         }
     }
-    let rasters = projects
+    let layers = projects
         .into_iter()
         .flat_map(|project| project.maps.iter().chain(project.offline_areas.iter().map(|area| &area.data)))
-        .flat_map(|map| map.layers.iter())
-        .filter_map(|layer| layer.raster.as_ref());
-    for raster in rasters {
+        .flat_map(|map| map.layers.iter());
+    for layer in layers {
+        let exclusions = &layer.exclusions;
+        if !exclusions.is_empty() && seen.insert(exclusions.allocation()) {
+            bytes = bytes.saturating_add(exclusions.held_bytes() as u64);
+        }
+        let Some(raster) = layer.raster.as_ref() else { continue };
         if let Some(data) = raster.data.as_ref().filter(|data| seen.insert(std::sync::Arc::as_ptr(data) as usize)) {
             let pixels = data.bands.iter().fold(0usize, |n, band| n.saturating_add(band.data.capacity().saturating_mul(size_of::<f32>())));
             bytes = bytes.saturating_add(pixels as u64);
@@ -1475,6 +1480,37 @@ mod tests {
         }
         let total = session.undo_memory.held(&session.project, &session.undo, &session.redo);
         assert!(total.saturating_sub(open) < svg.len() as u64, "the text held once: {open} then {total}");
+    }
+
+    /// Each Exclude makes the layer a new exclusions table, which Undo keeps: each distinct table
+    /// is counted once, and the copies that share one cost nothing more.
+    #[test]
+    fn exclusions_held_by_undo_steps_count_once_a_table() {
+        let mut session = session(1);
+        // Room for every step, so none is dropped.
+        session.undo_memory.limit = 1 << 30;
+        let fingerprints: Vec<String> = (1..=4000u128).map(|n| format!("{n:032x}")).collect();
+        let exclude = |session: &mut Session, from: usize, reason: &str| {
+            let p = json!({"layer": "rows", "kind": "geometry-invalid", "scope": "feature", "fingerprints": fingerprints[from..from + 2000], "reason": reason});
+            session.run("attention.exclude", &p).unwrap();
+        };
+        let open = session.undo_memory.held(&session.project, &[], &[]);
+        exclude(&mut session, 0, "drawn this way on purpose");
+        let one = session.map().layers[0].exclusions.held_bytes() as u64;
+        assert!(one >= 48_000, "{one}");
+        let held = session.undo_memory.held(&session.project, &session.undo, &session.redo);
+        assert!(held - open >= one, "the live table: {open} then {held}");
+        exclude(&mut session, 2000, "checked on site");
+        let two = session.map().layers[0].exclusions.held_bytes() as u64;
+        let held = session.undo_memory.held(&session.project, &session.undo, &session.redo);
+        // The live table and the first one the Undo step keeps; the step before it held none.
+        assert!(held - open >= one + two, "both tables: {open} then {held}");
+        // Steps that leave the table as it was share it: a visibility change adds no copy.
+        for visible in [false, true, false] {
+            session.run("layer.visibility", &json!({"layer": "rows", "visible": visible})).unwrap();
+        }
+        let after = session.undo_memory.held(&session.project, &session.undo, &session.redo);
+        assert!(after.saturating_sub(held) < one, "shared tables counted once: {held} then {after}");
     }
 
     #[test]

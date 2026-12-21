@@ -3990,6 +3990,47 @@ mod tests {
         assert!(h.query_by_label_contains("need attention").is_none());
     }
 
+    /// Exclude asks for the reason inline, then the row leaves Needs attention and the badge;
+    /// Show excluded lists it with Include, which brings it back.
+    #[test]
+    fn exclude_asks_why_inline_and_include_brings_the_row_back() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let mut app = RustGisApp::with_sample();
+        crate::diagnosticlog::flag_invalid_parcels(&mut app, 3);
+        app.ui.open_right(crate::RightPane::DiagnosticLog);
+        app.ui.messages_tab = Some(crate::diagnosticlog::Tab::NeedsAttention);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 1400.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run();
+        h.get_by_label("Exclude…").click();
+        h.run();
+        // Nothing to exclude with until a reason is given.
+        assert!(h.get_by_label("Exclude these 3").accesskit_node().is_disabled());
+        h.get_by_role_and_label(Role::TextInput, "Why do these need no attention? The reason is saved with the project.")
+            .type_text("Checked on site");
+        h.run();
+        h.get_by_label("Exclude these 3").click();
+        h.run();
+        h.run();
+        assert!(h.query_by_label("Invalid geometry in Parcels.").is_none());
+        assert!(h.query_by_label_contains("need attention").is_none(), "excluded rows aren't counted");
+        h.get_by_label("Show excluded (3)").click();
+        h.run();
+        assert!(h.query_by_label("Checked on site").is_some());
+        h.get_by_label("Include").click();
+        h.run();
+        h.run();
+        assert!(h.query_by_label("Invalid geometry in Parcels.").is_some());
+        assert!(h.query_by_label("1 needs attention").is_some());
+    }
+
     /// Command Search runs Export Table through its dialog, once there is a table to export.
     #[test]
     fn command_search_offers_export_table_for_a_standalone_table() {

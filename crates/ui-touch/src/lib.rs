@@ -229,12 +229,13 @@ pub fn chrome(app: &mut RustGisApp, ui: &mut Ui) {
                         0
                     }
                     + usize::from(can_send_field_package(app))
+                    + usize::from(has_exclusions(app))
                     + copies_rows(&ctx)
                     + usize::from(assistant::setup(app) == assistant::Setup::Missing)
             }
             Sheet::Capture => capture_rows(app, &ctx),
             // A few lines and a row of buttons each: up to its share, then the rows scroll.
-            Sheet::Attention => (5 * attention).max(2),
+            Sheet::Attention => (5 * (attention + usize::from(has_exclusions(app)))).max(2),
             // As tall as its height, not its rows: the conversation scrolls.
             Sheet::Assistant | Sheet::None => 0,
         };
@@ -2219,6 +2220,12 @@ fn more(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             set_sheet(ui.ctx(), Sheet::None);
             run(app, "ui.saveItem", json!({"kind": "fieldPackage"}));
         }
+        // When every flagged feature is excluded or the project just reopened with saved
+        // exclusions, the badge stays hidden: More still opens Needs attention so the user can
+        // review exclusions, Include, or run Check again.
+        if has_exclusions(app) && row(ui, t, "message_log", tl!("Needs Attention")) {
+            set_sheet(ui.ctx(), Sheet::Attention);
+        }
         group(ui, t, tl!("Position"));
         // The device's position, where the shell can report one (it asks the user's leave first).
         let ctx = ui.ctx().clone();
@@ -2303,6 +2310,11 @@ fn command_rows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, rows: &[(&str, &s
             run(app, command, Value::Null);
         }
     }
+}
+
+/// Whether any layer in the project has active Needs attention exclusions.
+fn has_exclusions(app: &RustGisApp) -> bool {
+    app.session.project.maps.iter().flat_map(|map| &map.layers).any(|layer| layer.exclusions.sizes() != (0, 0))
 }
 
 /// How many rows Remove Unused Copies takes in the More sheet: none on a computer, two while it
@@ -2445,6 +2457,81 @@ mod tests {
         let badge = held.find("2 need attention").expect("the badge stays while the rows do");
         held.touch(&[badge.center()]);
         assert_eq!(sheet(&held.ctx), Sheet::None);
+    }
+
+    /// Excluding asks for a reason typed in, which the sheet leaves for later: it offers no
+    /// Exclude, but lists what is excluded with Include, which takes it back.
+    #[test]
+    fn the_sheet_lists_exclusions_and_takes_them_back() {
+        let mut held = Held::new();
+        held.screen = Vec2::new(411.0, 1600.0);
+        needing_attention(&mut held.app);
+        let page = held.app.session.run("attention.features", &json!({"layer": "Parcels", "kind": "geometry-invalid"})).unwrap();
+        let fingerprint = page["features"][0]["subject"]["fingerprint"].clone();
+        let p = json!({"layer": "Parcels", "kind": "geometry-invalid", "scope": "feature", "fingerprints": [fingerprint], "reason": "Surveyed"});
+        held.app.session.run("attention.exclude", &p).unwrap();
+        let badge = held.find("2 need attention").expect("the badge: one feature is still flagged");
+        held.touch(&[badge.center()]);
+        let words: Vec<String> = held.frame(Vec::new()).into_iter().map(|(text, _)| text).collect();
+        assert!(!words.iter().any(|w| w == "Exclude…"), "{words:?}");
+        // The check's and the open's toasts lie over the sheet's foot, where this is.
+        held.app.map.toasts.clear();
+        // It is at the sheet's foot: a finger scrolls it up first.
+        let row = held.find("Invalid geometry in Parcels.").expect("the row");
+        held.touch(&[row.center(), row.center() - Vec2::new(0.0, 200.0), row.center() - Vec2::new(0.0, 400.0)]);
+        let header = held.find("Show excluded (1)").expect("what is excluded");
+        held.touch(&[header.center()]);
+        // Scrolled up until Include, at the foot, is in reach.
+        let mut include = None;
+        for _ in 0..8 {
+            include = held.find("Include");
+            if include.is_some() {
+                break;
+            }
+            let at = held.find("Needs attention").expect("the sheet's heading").center() + Vec2::new(0.0, 300.0);
+            held.touch(&[at, at - Vec2::new(0.0, 150.0), at - Vec2::new(0.0, 300.0)]);
+        }
+        let shown: Vec<String> = held.frame(Vec::new()).into_iter().map(|(text, _)| text).collect();
+        let include = include.unwrap_or_else(|| panic!("Include, once shown: {shown:?}"));
+        held.touch(&[include.center()]);
+        assert!(held.app.session.map().layer_by_name("Parcels").unwrap().exclusions.is_empty());
+    }
+
+    /// When all flagged items are excluded (or reopened as Not checked) and the badge count is
+    /// zero, More still opens Needs attention so exclusions remain reachable.
+    #[test]
+    fn exclusions_stay_reachable_from_more_when_badge_is_hidden() {
+        use rustgis_ui_egui::rustgis_engine::data::{Dataset, Field, FieldType, Geometry, Value as V};
+        use rustgis_ui_egui::rustgis_engine::geom::Coord;
+        let mut held = Held::new();
+        held.screen = Vec2::new(411.0, 1600.0);
+        // Only one geometry problem, then exclude it so the badge count drops to zero.
+        let ring = [(0.0, 0.0), (1.0, 1.0), (1.0, 0.0), (0.0, 1.0), (0.0, 0.0)].into_iter().map(|(x, y)| Coord::new(x, y)).collect();
+        let mut ds = Dataset::new("Parcels", GeometryType::Polygon, vec![Field::new("n", FieldType::Integer)]);
+        ds.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![V::Int(1)]);
+        rustgis_ui_egui::rustgis_engine::cmd::layer::add_dataset(&mut held.app.session, ds);
+        held.app.session.run("gp.run", &json!({"tool": "checkGeometry", "params": {"input": "Parcels"}})).unwrap();
+        let page = held.app.session.run("attention.features", &json!({"layer": "Parcels", "kind": "geometry-invalid"})).unwrap();
+        let fp = page["features"][0]["subject"]["fingerprint"].clone();
+        held.app
+            .session
+            .run(
+                "attention.exclude",
+                &json!({"layer": "Parcels", "kind": "geometry-invalid", "scope": "feature", "fingerprints": [fp], "reason": "Surveyed"}),
+            )
+            .unwrap();
+        held.app.map.toasts.clear();
+        assert_eq!(held.app.needs_attention_count(), 0);
+        let more_btn = held.find("More").expect("More tab");
+        held.touch(&[more_btn.center()]);
+        let attention_row = held.find("Needs Attention").expect("Needs Attention row in More");
+        held.touch(&[attention_row.center()]);
+        assert_eq!(sheet(&held.ctx), Sheet::Attention);
+        let header = held.find("Show excluded (1)").expect("Show excluded header");
+        held.touch(&[header.center()]);
+        let include = held.find("Include").expect("Include button");
+        held.touch(&[include.center()]);
+        assert!(held.app.session.map().layer_by_name("Parcels").unwrap().exclusions.is_empty());
     }
 
     /// Draws a frame of the interface for a phone's window with `shown` up.

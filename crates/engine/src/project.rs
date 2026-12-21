@@ -204,6 +204,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layer-shadow",
     "layer-glow",
     "layer-credit",
+    ATTENTION_EXCLUSIONS,
     "unique-keep-order",
     CLASSES_OFF,
     FILL_LEVELS,
@@ -299,6 +300,9 @@ pub(crate) const POLYGONS_INVERTED: &str = "polygons-inverted";
 /// displacement renderer, #882 piece 8c), left out of the layer's groups: an older reader would
 /// group them, and save the project without them.
 pub(crate) const CLASSES_OFF: &str = "classes-switched-off";
+/// A layer keeps exclusions from Needs attention (`layers[].exclusions`): an older reader would
+/// drop them on saving, and the features they covered would need attention again.
+pub(crate) const ATTENTION_EXCLUSIONS: &str = "attention-exclusions";
 /// A polygon layer's fills or outlines kept at levels of their own (`FillLayer::level`,
 /// `Layer::fill_outline_level`, #882 piece 16b): an older reader would save the project without them.
 pub(crate) const FILL_LEVELS: &str = "fill-levels";
@@ -1875,7 +1879,10 @@ impl Project {
             for (code, text) in crate::style_read_notices(layers.clone(), &self.styles) {
                 notices.push(ReadNotice::loss(code, text));
             }
-            if let Some((code, text)) = crate::vertical_unread_notice(layers.map(|l| (l.name.as_str(), &l.dataset))) {
+            if let Some((code, text)) = crate::vertical_unread_notice(layers.clone().map(|l| (l.name.as_str(), &l.dataset))) {
+                notices.push(ReadNotice::loss(code, text));
+            }
+            if let Some((code, text)) = crate::attention::exclusions::read_notices(layers) {
                 notices.push(ReadNotice::loss(code, text));
             }
             // Said once.

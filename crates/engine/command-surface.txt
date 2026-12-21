@@ -13,7 +13,10 @@ arcgis.signIn portal? clientId? port?
 arcgis.signOut portal?
 arcgis.status
 arcgis.token url token
-attention.features layer kind offset? limit?
+attention.exclude layer kind scope fingerprints? reason
+attention.exclusions layer?
+attention.features layer kind offset? limit? excluded?
+attention.include layer kind scope fingerprints? reason?
 attention.select layer kind fingerprint? id? row?
 attention.zoomTo layer kind fingerprint id? row?
 bookmark.add name? description? map?

@@ -461,6 +461,12 @@ loss_codes! {
         "Display filters that could not be read on a layer's reloaded fields were removed.",
         "Add the display filters again (Style › Drawing › Display Filters) once the fields return, or rewrite them for the current fields.",
     ),
+    DroppedExclusion => (
+        "dropped.exclusion",
+        Dropped,
+        "Exclusions from Needs attention that this version can't use (from a newer RustGIS, or damaged) were not applied, so the features they cover can appear in Needs attention again. The entries are kept when the project is saved, unchanged except that a rejected duplicate gains \"ignored\": \"duplicate\", its other fields as they were.",
+        "Open the project in a newer RustGIS to apply exclusions from a newer version, or inspect and re-exclude the features in Needs attention.",
+    ),
     ChangedRepaired => (
         "changed.repaired",
         Changed,

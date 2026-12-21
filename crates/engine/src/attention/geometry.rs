@@ -13,10 +13,12 @@ use crate::{Project, Session};
 use rustgis_analysis::findings::{self, Flagged, GeometryFindings, LayerStamp, PROBLEMS, Scope};
 use rustgis_data::error::ErrorCode;
 use rustgis_data::subject::{Fingerprint, Subject};
+use rustgis_map::exclusions::{Exclusions, Kind as Excludable, TableKey};
 use rustgis_map::graphics::count as thousands;
 use rustgis_map::{Layer, Map};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 /// The most features one request lists (`attention.features`).
 pub const MAX_LISTED: usize = 500;
@@ -50,6 +52,49 @@ struct Held {
     generation: u64,
     /// The project it was made in ([`Session::opened`]).
     opened: u64,
+    /// What [`Held::left`] last worked out, with the exclusions it was for. The status bar counts
+    /// each frame, and a lookup per flagged feature takes a millisecond or more at 20,000.
+    left: Mutex<Option<Left>>,
+}
+
+/// The problem counts of the features an exclusions table leaves, and how many it excludes. It
+/// holds a weak table identity rather than owning a strong clone, so obsolete tables are freed
+/// as soon as the layer and Undo drop them.
+struct Left {
+    exclusions: TableKey,
+    counts: [u32; PROBLEMS.len()],
+    excluded: usize,
+}
+
+impl Held {
+    /// The problem counts of the features `exclusions` leaves of those flagged, and how many it
+    /// excludes: worked out once for each table (a change to the exclusions makes another), as the
+    /// result itself is never changed.
+    fn left(&self, exclusions: &Exclusions, kind: Excludable) -> ([u32; PROBLEMS.len()], usize) {
+        if let Ok(memo) = self.left.lock()
+            && let Some(left) = memo.as_ref()
+            && left.exclusions.matches(exclusions)
+        {
+            return (left.counts, left.excluded);
+        }
+        let mut counts = [0u32; PROBLEMS.len()];
+        let mut excluded = 0;
+        for f in &self.findings.flagged {
+            if exclusions.excludes(kind, f.fingerprint) {
+                excluded += 1;
+                continue;
+            }
+            for i in f.problems.indices() {
+                if let Some(n) = counts.get_mut(i) {
+                    *n = n.saturating_add(1);
+                }
+            }
+        }
+        if let Ok(mut memo) = self.left.lock() {
+            *memo = Some(Left { exclusions: exclusions.table_key(), counts, excluded });
+        }
+        (counts, excluded)
+    }
 }
 
 impl GeometryChecks {
@@ -111,7 +156,10 @@ impl GeometryChecks {
         }
         let fixed = earlier_flagged && covers_earlier && findings.flagged.is_empty();
         self.landed = self.landed.wrapping_add(1);
-        self.by_layer.insert(instance, Held { findings, counts, earlier_flagged, fixed, stale, generation: self.landed, opened });
+        self.by_layer.insert(
+            instance,
+            Held { findings, counts, earlier_flagged, fixed, stale, generation: self.landed, opened, left: Mutex::new(None) },
+        );
         Ok(())
     }
 
@@ -143,6 +191,11 @@ impl GeometryChecks {
         self.of(layer, opened)
             .is_some_and(|held| held.fixed && !held.stale && held.findings.layer.as_ref().is_some_and(|stamp| current(stamp, layer)))
     }
+}
+
+/// Whether the layer has a check result made in the project open now, whatever it found.
+pub(crate) fn was_checked(checks: &GeometryChecks, layer: &Layer, opened: u64) -> bool {
+    checks.of(layer, opened).is_some()
 }
 
 /// Whether two checks of a layer read the same rows: the layer held whole, with the same geometry
@@ -338,7 +391,12 @@ pub struct GeometryAttention<'a> {
     pub map: &'a Map,
     pub layer: &'a Layer,
     findings: &'a GeometryFindings,
-    counts: &'a [u32; PROBLEMS.len()],
+    /// The features with each problem, in [`PROBLEMS`] order, of those not excluded.
+    counts: [u32; PROBLEMS.len()],
+    /// How many of the flagged features the layer's exclusions cover.
+    excluded: usize,
+    /// Why the whole layer is excluded, if it is: every flagged feature is then.
+    layer_reason: Option<&'a str>,
     generation: u64,
     pub status: Status,
     /// An earlier map has the same name, so `map.activate` can't reach this one.
@@ -377,7 +435,7 @@ impl GeometryAction {
 
 const KIND_ID: &str = AttentionKind::GeometryInvalid.spec().id;
 
-impl GeometryAttention<'_> {
+impl<'a> GeometryAttention<'a> {
     pub fn kind(&self) -> AttentionKind {
         AttentionKind::GeometryInvalid
     }
@@ -387,9 +445,76 @@ impl GeometryAttention<'_> {
         self.generation
     }
 
-    /// How many features the check flagged.
+    /// How many features the check flagged that aren't excluded: those needing attention.
     pub fn count(&self) -> usize {
-        self.findings.flagged.len()
+        self.findings.flagged.len().saturating_sub(self.excluded)
+    }
+
+    /// How many of the features the check flagged are excluded (`attention.exclude`).
+    pub fn excluded(&self) -> usize {
+        self.excluded
+    }
+
+    /// Whether the row needs attention: some flagged feature isn't excluded, or the layer changed
+    /// since the check ([`Status::NeedsRechecking`]) and isn't excluded whole: an edit may have
+    /// made a feature invalid that the excluded ones don't cover, which only Check again tells.
+    pub fn needs_attention(&self) -> bool {
+        self.count() > 0 || (self.status == Status::NeedsRechecking && self.layer_reason.is_none())
+    }
+
+    /// Why a flagged feature is excluded, if it is: the whole layer's reason, else its own.
+    pub fn exclusion(&self, flagged: &Flagged) -> Option<&'a str> {
+        self.layer_reason.or_else(|| self.layer.exclusions.reason(Excludable::GeometryInvalid, flagged.fingerprint))
+    }
+
+    /// The fingerprints of the flagged features that aren't excluded, each once: what the row's
+    /// Exclude takes.
+    pub fn open_fingerprints(&self) -> Vec<Fingerprint> {
+        if self.layer_reason.is_some() {
+            return Vec::new();
+        }
+        let exclusions = &self.layer.exclusions;
+        let mut open: Vec<Fingerprint> = self
+            .findings
+            .flagged
+            .iter()
+            .filter(|f| !exclusions.excludes(Excludable::GeometryInvalid, f.fingerprint))
+            .map(|f| f.fingerprint)
+            .collect();
+        open.sort_unstable();
+        open.dedup();
+        open
+    }
+
+    /// How many of the check's flagged features have each of `fingerprints` (sorted, each once):
+    /// those that matched something the check flagged.
+    pub(crate) fn matching(&self, fingerprints: &[Fingerprint]) -> usize {
+        let mut seen = vec![false; fingerprints.len()];
+        for f in &self.findings.flagged {
+            if let Ok(i) = fingerprints.binary_search(&f.fingerprint)
+                && let Some(s) = seen.get_mut(i)
+            {
+                *s = true;
+            }
+        }
+        seen.into_iter().filter(|s| *s).count()
+    }
+
+    /// How many of the flagged features are excluded by themselves for each reason, whether or not
+    /// the whole layer is too: a feature group's count, not the layer's, even with the layer's
+    /// reason.
+    pub(crate) fn excluded_by_feature_reason(&self) -> HashMap<&'a str, usize> {
+        let mut by = HashMap::new();
+        let exclusions = &self.layer.exclusions;
+        if !exclusions.has_features(Excludable::GeometryInvalid) {
+            return by;
+        }
+        for f in &self.findings.flagged {
+            if let Some(reason) = exclusions.reason(Excludable::GeometryInvalid, f.fingerprint) {
+                *by.entry(reason).or_insert(0) += 1;
+            }
+        }
+        by
     }
 
     /// How many features it checked, of how many the layer had, when it checked only some of
@@ -408,12 +533,18 @@ impl GeometryAttention<'_> {
     pub fn problems(&self) -> Vec<(&'static str, &'static str, usize)> {
         let mut problems: Vec<_> = PROBLEMS
             .iter()
-            .zip(self.counts)
+            .zip(&self.counts)
             .filter(|(_, n)| **n > 0)
             .map(|((id, words), n)| (*id, *words, usize::try_from(*n).unwrap_or(usize::MAX)))
             .collect();
         problems.sort_by_key(|a| std::cmp::Reverse(a.2));
         problems
+    }
+
+    /// Whether a command can be bound to its layer: not while its map can't be told from an
+    /// earlier one of the same name.
+    pub fn acts(&self) -> bool {
+        !self.map_name_taken
     }
 
     /// The row's actions: none while its map can't be told from an earlier one of the same name;
@@ -429,7 +560,10 @@ impl GeometryAttention<'_> {
             actions.push(GeometryAction::Select { layer: self.layer.id });
         }
         if named {
-            actions.push(GeometryAction::Repair { name: self.layer.name.clone() });
+            // With every flagged feature excluded, nothing is known to need repair.
+            if self.count() > 0 {
+                actions.push(GeometryAction::Repair { name: self.layer.name.clone() });
+            }
             actions.push(GeometryAction::CheckAgain { name: self.layer.name.clone() });
         }
         actions
@@ -440,6 +574,15 @@ impl GeometryAttention<'_> {
     pub fn cause(&self) -> String {
         let n = self.count();
         let count = thousands(n);
+        if n == 0 {
+            return match self.excluded {
+                1 => "The 1 feature the check flagged is excluded, but the layer changed since. Check again to see whether any feature needs attention.".to_string(),
+                excluded => format!(
+                    "The {} features the check flagged are excluded, but the layer changed since. Check again to see whether any feature needs attention.",
+                    thousands(excluded)
+                ),
+            };
+        }
         let Some((checked, of)) = self.partial() else {
             return if n == 1 { "1 feature has invalid geometry.".to_string() } else { format!("{count} features have invalid geometry.") };
         };
@@ -462,6 +605,7 @@ impl GeometryAttention<'_> {
             "map": self.map.name,
             "subject": Subject::Layer { id: self.layer.id },
             "count": self.count(),
+            "excluded": self.excluded,
             "status": self.status.id(),
             "cause": self.cause(),
             "action": spec.action,
@@ -491,10 +635,12 @@ impl GeometryAttention<'_> {
             .collect()
     }
 
-    /// The flagged features from `offset`, at most `limit` of them (see [`FeaturePage`]).
-    pub fn features(&self, offset: usize, limit: usize) -> FeaturePage {
-        let flagged = &self.findings.flagged;
-        let page = flagged.iter().skip(offset).take(limit.min(MAX_LISTED));
+    /// The flagged features that aren't excluded from `offset`, at most `limit` of them (see
+    /// [`FeaturePage`]); with `excluded`, those that are instead.
+    pub fn features(&self, offset: usize, limit: usize, excluded: bool) -> FeaturePage {
+        let wanted = |f: &&Flagged| (self.excluded > 0 && self.exclusion(f).is_some()) == excluded;
+        let total = if excluded { self.excluded } else { self.count() };
+        let page = self.findings.flagged.iter().filter(wanted).skip(offset).take(limit.min(MAX_LISTED));
         // Describing checks each geometry again: at most [`findings::DESCRIBED_PER_PAGE`] of work
         // (vertices, rings and parts) a request, so a page of 500 costs no more than one of 50
         // large ones.
@@ -513,8 +659,8 @@ impl GeometryAttention<'_> {
                 FeatureRow { flagged: *flagged, row, now, detail }
             })
             .collect();
-        let offset = offset.min(flagged.len());
-        let after = flagged.len().saturating_sub(offset + features.len());
+        let offset = offset.min(total);
+        let after = total.saturating_sub(offset + features.len());
         FeaturePage { offset, features, before: offset, after }
     }
 
@@ -529,17 +675,21 @@ impl GeometryAttention<'_> {
         vec![FeatureAction::ZoomTo { layer, row, id, fingerprint }, FeatureAction::Select { layer, row, id, fingerprint }]
     }
 
-    pub(crate) fn page(&self, offset: usize, limit: usize) -> Value {
-        let page = self.features(offset, limit);
+    pub(crate) fn page(&self, offset: usize, limit: usize, excluded: bool) -> Value {
+        let page = self.features(offset, limit, excluded);
         let features: Vec<Value> = page
             .features
             .iter()
             .map(|feature| {
-                let actions: Vec<_> = self
+                let mut actions: Vec<_> = self
                     .feature_actions(feature)
                     .iter()
                     .map(|action| json!({"cmd": action.command(), "params": action.params()}))
                     .collect();
+                let reason = self.exclusion(&feature.flagged);
+                if reason.is_some() {
+                    actions.extend(self.include_actions(&feature.flagged));
+                }
                 json!({
                     "subject": Subject::Feature { layer: self.layer.id, fingerprint: feature.flagged.fingerprint },
                     "id": feature.flagged.id,
@@ -547,6 +697,7 @@ impl GeometryAttention<'_> {
                     "problem": feature.flagged.problems.words().collect::<Vec<_>>().join("; "),
                     "detail": feature.detail,
                     "now": feature.now.id(),
+                    "reason": reason,
                     "actions": actions,
                 })
             })
@@ -556,11 +707,33 @@ impl GeometryAttention<'_> {
             "map": self.map.name,
             "subject": Subject::Layer { id: self.layer.id },
             "count": self.count(),
+            "excluded": self.excluded,
             "status": self.status.id(),
             "offset": page.offset,
             "features": features,
             "omitted": page.before + page.after,
         })
+    }
+
+    /// The commands that take back a listed feature's exclusions: the whole layer's when the layer
+    /// is excluded, and the feature's own by fingerprint when it also has one (so clearing the
+    /// layer doesn't leave the feature's own exclusion unreachable). None while its map can't be
+    /// told from another.
+    fn include_actions(&self, flagged: &Flagged) -> Vec<Value> {
+        if self.map_name_taken {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if self.layer_reason.is_some() {
+            out.push(json!({"cmd": "attention.include", "params": {"layer": self.layer.id, "kind": KIND_ID, "scope": "layer"}}));
+        }
+        if self.layer.exclusions.reason(Excludable::GeometryInvalid, flagged.fingerprint).is_some() {
+            out.push(json!({
+                "cmd": "attention.include",
+                "params": {"layer": self.layer.id, "kind": KIND_ID, "scope": "feature", "fingerprints": [flagged.fingerprint]}
+            }));
+        }
+        out
     }
 }
 
@@ -630,9 +803,16 @@ impl FeatureAction {
     }
 }
 
-/// The geometry rows of the project: one per layer whose latest check flagged features. Visits
-/// only what the checks kept and each layer's identity: no feature is read.
+/// The geometry rows of the project: one per layer whose latest check flagged features that
+/// aren't all excluded, or that changed since the check unless excluded whole
+/// ([`GeometryAttention::needs_attention`]). Visits only what the checks kept, each layer's identity and its exclusions
+/// (a lookup per flagged feature): no feature is read.
 pub fn rows<'a>(project: &'a Project, checks: &'a GeometryChecks, opened: u64) -> impl Iterator<Item = GeometryAttention<'a>> + 'a {
+    checked(project, checks, opened).filter(GeometryAttention::needs_attention)
+}
+
+/// Every layer whose latest check flagged features, excluded or not.
+pub fn checked<'a>(project: &'a Project, checks: &'a GeometryChecks, opened: u64) -> impl Iterator<Item = GeometryAttention<'a>> + 'a {
     project.maps.iter().enumerate().flat_map(move |(i, map)| {
         map.layers.iter().filter_map(move |layer| {
             let held = checks.of(layer, opened)?;
@@ -642,11 +822,22 @@ pub fn rows<'a>(project: &'a Project, checks: &'a GeometryChecks, opened: u64) -
             }
             let stamp = findings.layer.as_ref()?;
             let status = if !held.stale && current(stamp, layer) { Status::Open } else { Status::NeedsRechecking };
+            let kind = Excludable::GeometryInvalid;
+            let layer_reason = layer.exclusions.layer_reason(kind);
+            let (counts, excluded) = if layer_reason.is_some() {
+                ([0; PROBLEMS.len()], findings.flagged.len())
+            } else if layer.exclusions.has_features(kind) {
+                held.left(&layer.exclusions, kind)
+            } else {
+                (held.counts, 0)
+            };
             Some(GeometryAttention {
                 map,
                 layer,
                 findings,
-                counts: &held.counts,
+                counts,
+                excluded,
+                layer_reason,
                 generation: held.generation,
                 status,
                 map_name_taken: name_taken(project, i, map),
@@ -655,8 +846,87 @@ pub fn rows<'a>(project: &'a Project, checks: &'a GeometryChecks, opened: u64) -
     })
 }
 
-/// The row of the active map's layer `layer` for `kind`, or why there is none.
-fn row_of<'a>(s: &'a Session, p: &Value) -> Result<GeometryAttention<'a>, String> {
+/// A layer with features excluded from invalid geometry and no check of it since the project
+/// opened (check results last for the session; the exclusions are saved): whether those
+/// features are still the ones flagged, and whether others are, isn't known until Check again.
+/// Not counted as needing attention (decision 18). A layer excluded whole has none: its row
+/// would go whatever the check found.
+pub struct Unchecked<'a> {
+    pub map: &'a Map,
+    pub layer: &'a Layer,
+    /// The features its exclusions cover.
+    pub excluded: usize,
+    map_name_taken: bool,
+}
+
+impl Unchecked<'_> {
+    pub fn kind(&self) -> AttentionKind {
+        AttentionKind::GeometryInvalid
+    }
+
+    /// Check again, while no other layer of its map has its name and its map can be told apart.
+    pub fn actions(&self) -> Vec<GeometryAction> {
+        let named = self.map.layers.iter().filter(|other| other.name.eq_ignore_ascii_case(&self.layer.name)).count() == 1;
+        if self.map_name_taken || !named {
+            return Vec::new();
+        }
+        vec![GeometryAction::CheckAgain { name: self.layer.name.clone() }]
+    }
+
+    /// The row's cause, in English. The window says the same, translated.
+    pub fn cause(&self) -> String {
+        let n = self.excluded;
+        if n == 1 {
+            "Not checked since the project opened: 1 feature is excluded. Check again to see whether any feature needs attention."
+                .to_string()
+        } else {
+            format!(
+                "Not checked since the project opened: {} features are excluded. Check again to see whether any feature needs attention.",
+                thousands(n)
+            )
+        }
+    }
+
+    pub(crate) fn row(&self) -> Value {
+        let spec = self.kind().spec();
+        let actions: Vec<_> = self.actions().iter().map(|action| json!({"cmd": action.command(), "params": action.params()})).collect();
+        json!({
+            "kind": spec.id,
+            "map": self.map.name,
+            "subject": Subject::Layer { id: self.layer.id },
+            "count": 0,
+            "excluded": self.excluded,
+            "status": NOT_CHECKED,
+            "cause": self.cause(),
+            "action": spec.action,
+            "guide": self.kind().doc_url(),
+            "details": {"excluded": self.excluded},
+            "actions": actions,
+        })
+    }
+}
+
+/// The status of an [`Unchecked`] row.
+pub const NOT_CHECKED: &str = "not-checked";
+
+/// The layers with features excluded from invalid geometry and no check since the project opened
+/// ([`Unchecked`]). Visits each layer's exclusions only.
+pub fn unchecked<'a>(project: &'a Project, checks: &'a GeometryChecks, opened: u64) -> impl Iterator<Item = Unchecked<'a>> + 'a {
+    let kind = Excludable::GeometryInvalid;
+    project.maps.iter().enumerate().flat_map(move |(i, map)| {
+        map.layers.iter().filter_map(move |layer| {
+            if checks.of(layer, opened).is_some() || layer.exclusions.layer_reason(kind).is_some() {
+                return None;
+            }
+            let excluded = layer.exclusions.feature_count(kind);
+            (excluded > 0).then(|| Unchecked { map, layer, excluded, map_name_taken: name_taken(project, i, map) })
+        })
+    })
+}
+
+/// The row of the active map's layer `layer` for `kind`, or why there is none. With `excluded`,
+/// also a layer whose flagged features are all excluded.
+fn row_of<'a>(s: &'a Session, p: &Value, excluded: bool) -> Result<GeometryAttention<'a>, String> {
     let kind = p.get("kind").and_then(Value::as_str).ok_or("kind is required: the row's kind, \"geometry-invalid\"")?;
     if AttentionKind::from_id(kind) != Some(AttentionKind::GeometryInvalid) {
         return Err(ErrorCode::InvalidParameter
@@ -665,9 +935,18 @@ fn row_of<'a>(s: &'a Session, p: &Value) -> Result<GeometryAttention<'a>, String
     let id = s.layer_id(p)?;
     let layer = s.map().layer(id).ok_or("no such layer")?;
     let instance = layer.instance_id();
-    rows(&s.project, &s.geometry_checks, s.opened).find(|row| row.layer.instance_id() == instance).ok_or_else(|| {
-        format!("nothing needs attention for {}'s geometry: Check Geometry hasn't flagged any of its features this session", layer.name)
-    })
+    checked(&s.project, &s.geometry_checks, s.opened)
+        .find(|row| row.layer.instance_id() == instance && (excluded || row.needs_attention()))
+        .ok_or_else(|| match checked(&s.project, &s.geometry_checks, s.opened).any(|row| row.layer.instance_id() == instance) {
+            true => format!(
+                "nothing needs attention for {}'s geometry: every feature Check Geometry flagged is excluded (\"excluded\": true lists them)",
+                layer.name
+            ),
+            false => format!(
+                "nothing needs attention for {}'s geometry: Check Geometry hasn't flagged any of its features this session",
+                layer.name
+            ),
+        })
 }
 
 /// `attention.features`: a page of a row's flagged features.
@@ -687,7 +966,11 @@ pub(crate) fn listed(s: &mut Session, p: &Value) -> crate::CmdResult {
     if limit == 0 || limit > MAX_LISTED {
         return Err(ErrorCode::InvalidParameter.message(format!("limit must be 1 to {MAX_LISTED}")));
     }
-    Ok(row_of(s, p)?.page(offset, limit))
+    let excluded = match p.get("excluded") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| ErrorCode::InvalidParameter.message("excluded must be true or false"))?,
+    };
+    Ok(row_of(s, p, excluded)?.page(offset, limit, excluded))
 }
 
 /// The rows of the layer that hold the flagged features `p` names: all of them, or those with its
@@ -695,7 +978,9 @@ pub(crate) fn listed(s: &mut Session, p: &Value) -> crate::CmdResult {
 /// rows as checked. Refused for a layer read in place, and after an edit: no row can be taken for a
 /// flagged feature then.
 fn flagged_rows(s: &Session, p: &Value) -> Result<(u32, Vec<usize>, usize), String> {
-    let row = row_of(s, p)?;
+    // One feature named by its fingerprint may be an excluded one, which `attention.features`
+    // offers with `"excluded": true`, even when every flagged feature is excluded.
+    let row = row_of(s, p, p.get("fingerprint").is_some_and(|v| !v.is_null()))?;
     if row.layer.is_streamed() {
         return Err(format!(
             "{} is read in place, so the features Check Geometry flagged can't be found in it again here. Load all its features (Layers › Load All Features, or layer.loadAll) and run Check Geometry again, or use the check's output layer.",
@@ -732,10 +1017,12 @@ fn flagged_rows(s: &Session, p: &Value) -> Result<(u32, Vec<usize>, usize), Stri
     if (id.is_some() || at.is_some()) && fingerprint.is_none() {
         return Err(ErrorCode::InvalidParameter.message("id and row need fingerprint: the feature's, from its subject"));
     }
-    let wanted =
-        row.findings.flagged.iter().filter(|f| {
-            fingerprint.is_none_or(|fp| f.fingerprint == fp) && id.is_none_or(|id| f.id == id) && at.is_none_or(|at| f.row == at)
-        });
+    // All of them leaves out those excluded; one named by its fingerprint is taken either way.
+    let wanted = row.findings.flagged.iter().filter(|f| {
+        fingerprint.map_or(row.excluded == 0 || row.exclusion(f).is_none(), |fp| f.fingerprint == fp)
+            && id.is_none_or(|id| f.id == id)
+            && at.is_none_or(|at| f.row == at)
+    });
     let found = row.locate(wanted);
     if found.is_empty() {
         return Err(format!("Check Geometry flagged no feature of {} with that fingerprint", row.layer.name));

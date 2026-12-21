@@ -24,8 +24,7 @@ impl Fingerprint {
     /// The version of how fingerprints are made ([`crate::wkb::fingerprint`]'s canonical bytes),
     /// for features a project saves by fingerprint, such as exclusions from Needs attention: saved
     /// beside them, it tells a fingerprint made by a later change of the canonical form apart from
-    /// this one, so a saved one of another version is fingerprinted again rather than compared.
-    /// Nothing is saved by fingerprint yet; the exclusions are next.
+    /// this one, so a saved one of another version is kept unchanged rather than matched.
     pub const VERSION: u8 = 1;
 
     /// A geometry's fingerprint ([`crate::wkb::fingerprint`]).

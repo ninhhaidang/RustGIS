@@ -11,7 +11,7 @@ use rustgis_engine::data::cmd_error::{Failed, Outcome};
 use rustgis_engine::data::diagnostics::{Filter, NetworkKind, Record, Severity};
 use rustgis_engine::data::error::ErrorCode;
 use rustgis_engine::data::loss::LossKind;
-use rustgis_engine::data::subject::Subject;
+use rustgis_engine::data::subject::{Fingerprint, Subject};
 use rustgis_engine::map::graphics::count as thousands;
 use rustgis_engine::render::rustgis_tiles::cache::LARGE_FILE_HINT;
 use serde_json::{Value, json};
@@ -43,6 +43,55 @@ pub(crate) struct Resolved {
     /// The page last listed, kept while its row and layer are as they were: listing remakes each
     /// feature's detail by checking its geometry again, too much to do every frame.
     geometry_pages: HashMap<u64, ListedPage>,
+    /// The Exclude asking for its reason, if one is.
+    pub(crate) excluding: Option<Excluding>,
+    /// Show excluded is open.
+    pub(crate) excluded_open: bool,
+}
+
+/// An Exclude asking for its reason inline, under what it excludes: the command never asks.
+pub(crate) struct Excluding {
+    /// The row's layer, by its live identity.
+    pub(crate) layer: u64,
+    pub(crate) target: ExcludeTarget,
+    pub(crate) reason: String,
+    /// The check generation and exclusions table the draft was opened against, so a new check
+    /// or exclusion change invalidates a stale draft instead of applying its reason to new findings.
+    generation: Option<u64>,
+    exclusions: Option<rustgis_engine::map::exclusions::TableKey>,
+    /// The reason's field takes the keyboard when it first shows.
+    focused: bool,
+}
+
+/// What an Exclude takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExcludeTarget {
+    /// The row: its features listed (not excluded), or the whole layer.
+    Row,
+    /// One listed feature, by its fingerprint (and every flagged feature of its shape with it).
+    Feature(Fingerprint),
+}
+
+impl Excluding {
+    #[cfg(test)]
+    pub(crate) fn new(layer: u64, target: ExcludeTarget) -> Self {
+        Self { layer, target, reason: String::new(), generation: None, exclusions: None, focused: false }
+    }
+
+    fn for_row(row: &GeometryAttention, target: ExcludeTarget) -> Self {
+        Self {
+            layer: row.layer.instance_id(),
+            target,
+            reason: String::new(),
+            generation: Some(row.generation()),
+            exclusions: Some(row.layer.exclusions.table_key()),
+            focused: false,
+        }
+    }
+
+    fn matches(&self, row: &GeometryAttention) -> bool {
+        self.generation.is_none_or(|g| g == row.generation()) && self.exclusions.as_ref().is_none_or(|k| k.matches(&row.layer.exclusions))
+    }
 }
 
 /// A page of a geometry row's features, as listed for a check of a layer's geometry.
@@ -53,6 +102,9 @@ struct ListedPage {
     /// The layer's rows as listed: any change to a row, its id or its geometry gives them another
     /// identity (saving to a database gives new features their ids without touching geometry).
     rows: std::sync::Weak<rustgis_engine::data::Table>,
+    /// Non-owning identity of the layer's exclusions as listed, so collapsed pages never retain
+    /// obsolete exclusion tables after Undo evicts them.
+    exclusions: rustgis_engine::map::exclusions::TableKey,
     page: attention::geometry::FeaturePage,
 }
 
@@ -70,6 +122,7 @@ impl Resolved {
             self.geometry_open.clear();
             self.geometry_offset.clear();
             self.geometry_pages.clear();
+            self.excluding = None;
         }
         let mut open = 0;
         for layer in session.project.maps.iter().flat_map(|map| &map.layers) {
@@ -193,9 +246,12 @@ fn needs_attention(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, count: usize, 
     let mut selected = None;
     let mut geometry_clicked = None;
     let mut open_url = None;
+    let unchecked: Vec<_> = attention::geometry::unchecked(project, &app.session.geometry_checks, app.session.opened).collect();
     egui::ScrollArea::vertical().id_salt("attention_rows").auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
-            if count == 0 {
+            // Not with a Not checked row under it: those aren't counted, but aren't known to be
+            // fine either.
+            if count == 0 && unchecked.is_empty() {
                 ui.label(tl!("Nothing needs attention in this project."));
             }
             for row in attention::sources(project) {
@@ -252,6 +308,35 @@ fn needs_attention(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, count: usize, 
                     }
                 });
                 ui.separator();
+            }
+            for row in &unchecked {
+                ui.push_id(("unchecked", row.map.instance_id(), row.layer.instance_id()), |ui| {
+                    if let Some(clicked) = unchecked_row(ui, t, project, row, finger) {
+                        geometry_clicked = Some((row.map.instance_id(), row.map.name.clone(), row.layer.instance_id(), clicked));
+                    }
+                });
+                ui.separator();
+            }
+            // Only how many are found every frame; what the check flagged of each, only while
+            // they are shown.
+            let (features, layers) = project
+                .maps
+                .iter()
+                .flat_map(|map| &map.layers)
+                .map(|layer| layer.exclusions.sizes())
+                .fold((0, 0), |(f, l), (lf, ll)| (f + lf, l + ll));
+            if features + layers > 0 {
+                let label = excluded_label(features, layers);
+                let state = &mut app.ui.resolved_attention;
+                let open = state.excluded_open;
+                let shown = egui::CollapsingHeader::new(label).id_salt("excluded_attention").open(Some(open)).show(ui, |ui| {
+                    if let Some(clicked) = excluded_groups(ui, t, &app.session, finger) {
+                        geometry_clicked = Some(clicked);
+                    }
+                });
+                if shown.header_response.clicked() {
+                    state.excluded_open = !open;
+                }
             }
             let checks = &app.session.geometry_checks;
             let resolved: Vec<_> = project
@@ -325,11 +410,205 @@ fn activate_map(app: &mut RustGisApp, map: u64, name: &str) -> bool {
     app.run("map.activate", json!({"name": name})).is_ok()
 }
 
-/// What was clicked on a geometry row: one of the row's actions or one of a listed feature's.
+/// What was clicked on a geometry row: one of the row's actions or one of a listed feature's, or
+/// an Exclude or Include, as its command's parameters without the layer, which is bound when it
+/// runs ([`run_geometry_action`]).
 #[derive(Clone, Debug, PartialEq)]
 enum GeometryClick {
     Row(GeometryAction),
     Feature(FeatureAction),
+    Exclude(Value),
+    Include(Value),
+}
+
+/// The heading of what is excluded: the features excluded by themselves, the number the rows say
+/// are excluded, and the layers excluded whole, which are counted apart.
+fn excluded_label(features: usize, layers: usize) -> String {
+    use crate::i18n::fmt;
+    let count = thousands(features);
+    match (features, layers) {
+        (_, 0) => fmt("Show excluded ({count})", &[("count", &count)]),
+        (0, 1) => tl!("Show excluded (1 whole layer)").to_string(),
+        (0, _) => fmt("Show excluded ({layers} whole layers)", &[("layers", &thousands(layers))]),
+        (_, 1) => fmt("Show excluded ({count} features, 1 whole layer)", &[("count", &count)]),
+        _ => fmt("Show excluded ({count} features, {layers} whole layers)", &[("count", &count), ("layers", &thousands(layers))]),
+    }
+}
+
+/// A chip beside a row's heading, on one line, in `color`.
+fn chip(ui: &mut Ui, t: &Tokens, heading: String, chip: Option<(&str, egui::Color32)>) {
+    ui.horizontal_top(|ui| {
+        let chip_width = chip.map_or(0.0, |(chip, _)| {
+            let font = egui::TextStyle::Small.resolve(ui.style());
+            ui.painter().layout_no_wrap(chip.to_string(), font, t.text).size().x + 10.0 + ui.spacing().item_spacing.x
+        });
+        let width = (ui.available_width() - chip_width).max(80.0);
+        ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.add(egui::Label::new(RichText::new(heading).strong()).wrap());
+        });
+        if let Some((chip, color)) = chip {
+            egui::Frame::NONE
+                .fill(color.gamma_multiply(0.15))
+                .stroke(egui::Stroke::new(1.0, color))
+                .corner_radius(3.0)
+                .inner_margin(egui::Margin::symmetric(4, 0))
+                .show(ui, |ui| ui.add(egui::Label::new(RichText::new(chip).small().strong()).extend()));
+        }
+    });
+}
+
+/// A layer with excluded features and no check since the project opened: marked Not checked, in
+/// the dim colour where Needs rechecking is amber, as it isn't counted (decision 18).
+fn unchecked_row(
+    ui: &mut Ui,
+    t: &Tokens,
+    project: &rustgis_engine::Project,
+    row: &attention::geometry::Unchecked,
+    finger: Option<f32>,
+) -> Option<GeometryClick> {
+    use crate::i18n::fmt;
+    let name = &row.layer.name;
+    let heading = if project.maps.len() > 1 {
+        fmt("Invalid geometry in {layer} in {map}.", &[("layer", name), ("map", &row.map.name)])
+    } else {
+        fmt("Invalid geometry in {layer}.", &[("layer", name)])
+    };
+    chip(ui, t, heading, Some((tl!("Not checked"), t.text_dim)));
+    // The same words as the engine's cause (`Unchecked::cause`), for scripts.
+    let cause = if row.excluded == 1 {
+        tl!("Not checked since the project opened: 1 feature is excluded. Check again to see whether any feature needs attention.")
+            .to_string()
+    } else {
+        fmt(
+            "Not checked since the project opened: {count} features are excluded. Check again to see whether any feature needs attention.",
+            &[("count", &thousands(row.excluded))],
+        )
+    };
+    ui.add(egui::Label::new(cause).wrap());
+    let mut clicked = None;
+    ui.horizontal_wrapped(|ui| {
+        for action in row.actions() {
+            if ui.add(row_button(tl!("Check again"), false, finger)).clicked() {
+                clicked = Some(GeometryClick::Row(action));
+            }
+        }
+    });
+    clicked
+}
+
+/// The project's exclusions, a group a line: the layer, its reason, how many features and what the
+/// latest check flagged of them, with Include. What was clicked, with its row's map and layer.
+fn excluded_groups(ui: &mut Ui, t: &Tokens, session: &Session, finger: Option<f32>) -> Option<(u64, String, u64, GeometryClick)> {
+    use crate::i18n::fmt;
+    let mut clicked = None;
+    let maps = session.project.maps.len();
+    for (i, group) in attention::exclusions::groups(session).into_iter().enumerate() {
+        ui.push_id(("excluded", i), |ui| {
+            let name = if maps > 1 {
+                fmt("{layer} in {map}", &[("layer", &group.layer.name), ("map", &group.map.name)])
+            } else {
+                crate::i18n::shaped(&group.layer.name)
+            };
+            let what = match (group.scope, group.count) {
+                (rustgis_engine::map::exclusions::Scope::Layer, _) => tl!("The whole layer").to_string(),
+                (_, 1) => tl!("1 feature").to_string(),
+                (_, n) => fmt("{count} features", &[("count", &thousands(n))]),
+            };
+            let flagged = match group.flagged {
+                None => tl!("not checked since the project opened").to_string(),
+                Some(1) => tl!("1 flagged in the latest check").to_string(),
+                Some(n) => fmt("{count} flagged in the latest check", &[("count", &thousands(n))]),
+            };
+            let text = |ui: &mut Ui| {
+                ui.add(egui::Label::new(RichText::new(name.as_str()).strong()).wrap());
+                ui.add(egui::Label::new(crate::i18n::shaped(group.reason)).wrap());
+                ui.add(
+                    egui::Label::new(RichText::new(fmt("{what} · {flagged}", &[("what", &what), ("flagged", &flagged)])).color(t.text_dim))
+                        .wrap(),
+                );
+            };
+            let mut include = |ui: &mut Ui| {
+                if let Some((_, mut params)) = group.include()
+                    && ui.add(row_button(tl!("Include"), true, finger)).on_hover_text(tl!("Show these in Needs attention again")).clicked()
+                {
+                    if let Some(params) = params.as_object_mut() {
+                        params.remove("layer");
+                    }
+                    clicked =
+                        Some((group.map.instance_id(), group.map.name.clone(), group.layer.instance_id(), GeometryClick::Include(params)));
+                }
+            };
+            if finger.is_some() {
+                // A finger's button goes under the text.
+                text(ui);
+                include(ui);
+                return;
+            }
+            ui.horizontal_top(|ui| {
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let button_width = ui.painter().layout_no_wrap(tl!("Include").to_string(), font, t.text).size().x
+                    + 2.0 * ui.spacing().button_padding.x
+                    + ui.spacing().item_spacing.x;
+                let width = (ui.available_width() - button_width - 1.0).max(80.0);
+                ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_min_width(width);
+                    text(ui);
+                });
+                include(ui);
+            });
+        });
+    }
+    clicked
+}
+
+/// The reason field of an Exclude, under what it excludes, with its buttons: `go` labels the
+/// ones that exclude and says what each excludes (the row's features listed, or the layer).
+/// Which was clicked, with the reason given, or none; Cancel closes it.
+fn reason_form(ui: &mut Ui, state: &mut Resolved, go: &[(String, ExcludeScope)]) -> Option<(ExcludeScope, String)> {
+    let excluding = state.excluding.as_mut()?;
+    let mut chosen = None;
+    let mut cancel = false;
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 0, top: 2, bottom: 4 }).show(ui, |ui| {
+        let question = ui.label(tl!("Why do these need no attention? The reason is saved with the project."));
+        let field = ui
+            .add(
+                egui::TextEdit::singleline(&mut excluding.reason)
+                    .hint_text(tl!("Reason, such as: checked on site, drawn this way on purpose"))
+                    .char_limit(rustgis_engine::map::exclusions::MAX_REASON)
+                    .desired_width(ui.available_width() - 4.0),
+            )
+            .labelled_by(question.id);
+        if !excluding.focused {
+            field.request_focus();
+            excluding.focused = true;
+        }
+        let given = !excluding.reason.trim().is_empty();
+        let entered = given && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.horizontal_wrapped(|ui| {
+            for (i, (label, scope)) in go.iter().enumerate() {
+                let button = ui.add_enabled(given, egui::Button::new(label.as_str()).small());
+                if button.clicked() || (entered && i == 0) {
+                    chosen = Some((*scope, excluding.reason.trim().to_string()));
+                }
+            }
+            if ui.add(egui::Button::new(tl!("Cancel")).small()).clicked() {
+                cancel = true;
+            }
+        });
+    });
+    if cancel {
+        state.excluding = None;
+    }
+    chosen
+}
+
+/// What an Exclude's button takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExcludeScope {
+    /// The row's features not excluded yet, or the one feature asked about.
+    Features,
+    /// The whole layer.
+    Layer,
 }
 
 /// A geometry row of Needs attention: the layer, how many of its features Check Geometry
@@ -353,27 +632,18 @@ fn geometry_row(
         fmt("Invalid geometry in {layer}.", &[("layer", name)])
     };
     // The chip keeps to one line beside the heading, which wraps in what is left.
-    let chip = (row.status == Status::NeedsRechecking).then(|| tl!("Needs rechecking"));
-    ui.horizontal_top(|ui| {
-        let chip_width = chip.map_or(0.0, |chip| {
-            let font = egui::TextStyle::Small.resolve(ui.style());
-            ui.painter().layout_no_wrap(chip.to_string(), font, t.text).size().x + 10.0 + ui.spacing().item_spacing.x
-        });
-        let width = (ui.available_width() - chip_width).max(80.0);
-        ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.add(egui::Label::new(RichText::new(heading).strong()).wrap());
-        });
-        if let Some(chip) = chip {
-            egui::Frame::NONE
-                .fill(t.amber.gamma_multiply(0.15))
-                .stroke(egui::Stroke::new(1.0, t.amber))
-                .corner_radius(3.0)
-                .inner_margin(egui::Margin::symmetric(4, 0))
-                .show(ui, |ui| ui.add(egui::Label::new(RichText::new(chip).small().strong()).extend()));
-        }
-    });
+    chip(ui, t, heading, (row.status == Status::NeedsRechecking).then(|| (tl!("Needs rechecking"), t.amber)));
     let count = thousands(row.count());
     let cause = match row.partial() {
+        // Changed since a check whose flagged features are all excluded: the same words as the
+        // engine's cause (`GeometryAttention::cause`).
+        _ if row.count() == 0 && row.excluded() == 1 => {
+            tl!("The 1 feature the check flagged is excluded, but the layer changed since. Check again to see whether any feature needs attention.").to_string()
+        }
+        _ if row.count() == 0 => fmt(
+            "The {count} features the check flagged are excluded, but the layer changed since. Check again to see whether any feature needs attention.",
+            &[("count", &thousands(row.excluded()))],
+        ),
         None if row.count() == 1 => tl!("1 feature has invalid geometry.").to_string(),
         None => fmt("{count} features have invalid geometry.", &[("count", &count)]),
         Some((checked, of)) => {
@@ -414,11 +684,24 @@ fn geometry_row(
         .map(|(_, words, n)| fmt("{problem}: {count}", &[("problem", crate::i18n::t(words)), ("count", &thousands(n))]))
         .collect();
     ui.label(RichText::new(problems.join(" · ")).color(t.text_dim));
+    if row.excluded() > 0 && row.count() > 0 {
+        let excluded = if row.excluded() == 1 {
+            tl!("1 more is excluded: see Show excluded.").to_string()
+        } else {
+            fmt("{count} more are excluded: see Show excluded.", &[("count", &thousands(row.excluded()))])
+        };
+        ui.label(RichText::new(excluded).color(t.text_dim));
+    }
     if row.status == Status::NeedsRechecking {
         ui.label(fmt("{layer} changed after the check. Run Check Geometry again to update this.", &[("layer", name)]));
     }
     let guide = row.kind().doc_url();
     advice(ui, t, row.kind().spec().action, &guide, finger, open_url);
+    let instance = row.layer.instance_id();
+    if state.excluding.as_ref().is_some_and(|e| e.layer == instance && !e.matches(row)) {
+        state.excluding = None;
+    }
+    let asking = state.excluding.as_ref().filter(|e| e.layer == instance).map(|e| e.target);
     ui.horizontal_wrapped(|ui| {
         for action in row.actions() {
             let label = match action {
@@ -435,8 +718,45 @@ fn geometry_row(
         if finger.is_some() && learn_more(ui, &guide, finger) {
             *open_url = Some(guide.clone());
         }
+        // Says these features, or the layer, need no attention, asking why first. Not for a
+        // finger: typing a reason in the phone's sheet is left for later.
+        if finger.is_none()
+            && row.acts()
+            && row.count() > 0
+            && ui
+                .add_enabled(asking != Some(ExcludeTarget::Row), egui::Button::new(tl!("Exclude…")))
+                .on_hover_text(tl!("Say these need no attention, with why"))
+                .clicked()
+        {
+            state.excluding = Some(Excluding::for_row(row, ExcludeTarget::Row));
+        }
     });
-    let instance = row.layer.instance_id();
+    if finger.is_none() && row.count() > 0 && asking == Some(ExcludeTarget::Row) {
+        let limit = attention::exclusions::MAX_FINGERPRINTS;
+        let these = if row.count() == 1 {
+            tl!("Exclude this one").to_string()
+        } else if row.count() > limit {
+            fmt("Exclude up to {limit}", &[("limit", &thousands(limit))])
+        } else {
+            fmt("Exclude these {count}", &[("count", &count)])
+        };
+        let go = [(these, ExcludeScope::Features), (tl!("Exclude the whole layer").to_string(), ExcludeScope::Layer)];
+        if let Some((scope, reason)) = reason_form(ui, state, &go) {
+            let params = match scope {
+                ExcludeScope::Features => {
+                    let mut fingerprints = row.open_fingerprints();
+                    fingerprints.truncate(limit);
+                    json!({"kind": row.kind().spec().id, "scope": "feature", "fingerprints": fingerprints, "reason": reason})
+                }
+                ExcludeScope::Layer => json!({"kind": row.kind().spec().id, "scope": "layer", "reason": reason}),
+            };
+            clicked = Some(GeometryClick::Exclude(params));
+        }
+    }
+    // Nothing listed while every flagged feature is excluded: Show excluded has them.
+    if row.count() == 0 {
+        return clicked;
+    }
     let header = fmt("Show features ({count})", &[("count", &count)]);
     let open = state.geometry_open.contains(&instance);
     let shown = egui::CollapsingHeader::new(header).id_salt("features").open(Some(open)).show(ui, |ui| {
@@ -447,17 +767,20 @@ fn geometry_row(
                 && listed.offset == offset
                 && listed.replacement == replacement
                 && listed.rows.ptr_eq(&rows)
+                && listed.exclusions.matches(&row.layer.exclusions)
         });
         if !fresh {
-            let page = row.features(offset, GEOMETRY_PAGE);
-            state.geometry_pages.insert(instance, ListedPage { generation: row.generation(), offset, replacement, rows, page });
+            let page = row.features(offset, GEOMETRY_PAGE, false);
+            let exclusions = row.layer.exclusions.table_key();
+            state.geometry_pages.insert(instance, ListedPage { generation: row.generation(), offset, replacement, rows, exclusions, page });
         }
-        let Some(listed) = state.geometry_pages.get(&instance) else { return };
+        // Taken out while it is drawn, as its buttons change the state it is kept in.
+        let Some(listed) = state.geometry_pages.remove(&instance) else { return };
         let page = &listed.page;
         // A problem's name is said by its row only when the features have more than one kind.
         let kinds = row.problems().len();
         // The buttons go on the feature's row while they leave its text room for a few words.
-        let buttons_width: f32 = [tl!("Zoom to"), tl!("Select")]
+        let buttons_width: f32 = [tl!("Zoom to"), tl!("Select"), tl!("Exclude…")]
             .iter()
             .map(|label| {
                 let font = egui::TextStyle::Button.resolve(ui.style());
@@ -472,6 +795,8 @@ fn geometry_row(
             // By its place in the list: feature ids needn't be unique.
             ui.push_id(page.offset + i, |ui| {
                 let text = feature_text(ui, t, feature, kinds > 1);
+                let fingerprint = feature.flagged.fingerprint;
+                let target = ExcludeTarget::Feature(fingerprint);
                 let mut buttons = |ui: &mut Ui| {
                     for action in row.feature_actions(feature) {
                         let label = match action {
@@ -482,10 +807,21 @@ fn geometry_row(
                             clicked = Some(GeometryClick::Feature(action));
                         }
                     }
+                    // By its fingerprint, so even a feature not compared since an edit. Only
+                    // while the row's map can be told from the others, as its other actions.
+                    if finger.is_none()
+                        && row.acts()
+                        && ui
+                            .add_enabled(asking != Some(target), egui::Button::new(tl!("Exclude…")).small())
+                            .on_hover_text(tl!("Say this feature needs no attention, with why"))
+                            .clicked()
+                    {
+                        state.excluding = Some(Excluding::for_row(row, target));
+                    }
                 };
                 if narrow {
                     ui.add(egui::Label::new(text).wrap());
-                    ui.horizontal(|ui| buttons(ui));
+                    ui.horizontal_wrapped(|ui| buttons(ui));
                 } else {
                     // One row: the feature and what is wrong on the left, wrapping in the room the
                     // buttons on the right leave it.
@@ -497,6 +833,14 @@ fn geometry_row(
                         });
                         buttons(ui);
                     });
+                }
+                if finger.is_none() && asking == Some(target) {
+                    let go = [(tl!("Exclude").to_string(), ExcludeScope::Features)];
+                    if let Some((_, reason)) = reason_form(ui, state, &go) {
+                        let params =
+                            json!({"kind": row.kind().spec().id, "scope": "feature", "fingerprints": [fingerprint], "reason": reason});
+                        clicked = Some(GeometryClick::Exclude(params));
+                    }
                 }
             });
         }
@@ -513,6 +857,7 @@ fn geometry_row(
                 }
             });
         }
+        state.geometry_pages.insert(instance, listed);
     });
     if shown.header_response.clicked() {
         if open {
@@ -572,6 +917,41 @@ pub(crate) fn flag_invalid_parcels(app: &mut RustGisApp, n: usize) -> u64 {
     app.session.map().layer(id).map_or(0, |layer| layer.instance_id())
 }
 
+/// Excludes the first `n` features listed in the geometry row of the layer with live identity
+/// `layer`, as its Exclude would, and adds a layer "Surveyed" with an excluded feature and no
+/// check, which shows Not checked. For tests of exclusions in the pane.
+#[cfg(test)]
+pub(crate) fn exclude_some(app: &mut RustGisApp, layer: u64, n: usize) {
+    use rustgis_engine::data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
+    use rustgis_engine::geom::Coord;
+    let Some(id) = app.session.map().layers.iter().find(|l| l.instance_id() == layer).map(|l| l.id) else { return };
+    let page = app.run("attention.features", json!({"layer": id, "kind": "geometry-invalid", "limit": n.max(1)}));
+    let fingerprints: Vec<Value> = page
+        .ok()
+        .and_then(|p| p["features"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .map(|f| f["subject"]["fingerprint"].clone())
+        .collect();
+    let _ = app.run(
+        "attention.exclude",
+        json!({"layer": id, "kind": "geometry-invalid", "scope": "feature", "fingerprints": fingerprints, "reason": "Checked on site: drawn this way on purpose"}),
+    );
+    let ring = [(0.0, 0.0), (1.0, 1.0), (1.0, 0.0), (0.0, 1.0), (0.0, 0.0)].into_iter().map(|(x, y)| Coord::new(x, y)).collect();
+    let bowtie = Geometry::Polygon(vec![vec![ring]]);
+    let mut ds = Dataset::new("Surveyed", GeometryType::Polygon, vec![Field::new("n", FieldType::Integer)]);
+    let fingerprint = rustgis_engine::data::subject::Fingerprint::of_geometry(Some(&bowtie));
+    ds.push(Some(bowtie), vec![V::Int(1)]);
+    let surveyed = rustgis_engine::cmd::layer::add_dataset(&mut app.session, ds);
+    if let Some(layer) = app.session.map_mut().layer_mut(surveyed) {
+        let _ = layer.exclusions.exclude_features(
+            rustgis_engine::map::exclusions::Kind::GeometryInvalid,
+            &[fingerprint],
+            "A sketch, kept as drawn",
+        );
+    }
+}
+
 /// Runs what was clicked on a geometry row, while its layer is still the one the row was of, in
 /// the map now in view: a click lands a frame after the row was drawn.
 fn run_geometry_action(app: &mut RustGisApp, ctx: &egui::Context, layer: u64, clicked: GeometryClick) {
@@ -601,6 +981,17 @@ fn run_geometry_action(app: &mut RustGisApp, ctx: &egui::Context, layer: u64, cl
                 crate::panes::reveal_in_filter(app, id);
             }
             let _ = app.run(action.command(), action.params());
+        }
+        GeometryClick::Exclude(mut params) => {
+            params["layer"] = json!(id);
+            // Kept open with its reason when refused, to correct it.
+            if app.run("attention.exclude", params).is_ok() {
+                app.ui.resolved_attention.excluding = None;
+            }
+        }
+        GeometryClick::Include(mut params) => {
+            params["layer"] = json!(id);
+            let _ = app.run("attention.include", params);
         }
     }
     app.map.invalidate();

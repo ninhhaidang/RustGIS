@@ -2,6 +2,7 @@
 //! session's geometry checks, each with something the user can do about it
 //! (`project.needsAttention`, the Needs attention tab).
 
+pub mod exclusions;
 pub mod geometry;
 
 use crate::{Project, Session, notice_text::NoticeText};
@@ -231,16 +232,20 @@ fn name_taken(project: &Project, i: usize, map: &Map) -> bool {
 }
 
 /// How many rows need attention, open and needs-rechecking rows alike: the count the Needs
-/// attention tab shows. Visits only layer metadata and what the checks kept.
+/// attention tab shows. Not-checked rows ([`geometry::Unchecked`]) don't count (decision 18).
+/// Visits only layer metadata, what the checks kept and the layers' exclusions.
 pub fn count(session: &Session) -> usize {
     sources(&session.project).count() + geometry::rows(&session.project, &session.geometry_checks, session.opened).count()
 }
 
-/// `project.needsAttention`'s rows: unreadable sources, then the layers' geometry problems.
+/// `project.needsAttention`'s rows: unreadable sources, then the layers' geometry problems, then
+/// the layers with excluded features not checked since the project opened.
 pub(crate) fn rows(session: &Session) -> Vec<Value> {
-    sources(&session.project)
+    let (project, checks) = (&session.project, &session.geometry_checks);
+    sources(project)
         .map(|source| source.row())
-        .chain(geometry::rows(&session.project, &session.geometry_checks, session.opened).map(|row| row.row()))
+        .chain(geometry::rows(project, checks, session.opened).map(|row| row.row()))
+        .chain(geometry::unchecked(project, checks, session.opened).map(|row| row.row()))
         .collect()
 }
 

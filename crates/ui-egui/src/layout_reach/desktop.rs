@@ -208,6 +208,24 @@ fn surfaces() -> Vec<Surface> {
             app.ui.resolved_attention.geometry_open.insert(layer);
         }),
     );
+    // Excluding: the row's reason field open, some features excluded (Show excluded) and a layer
+    // with exclusions not checked since the project opened.
+    all.push(
+        Surface::new("Messages, Needs attention tab excluding with a reason", vec![("ui.pane.diagnosticLog", Value::Null)], |a, _| {
+            a.ui.right == Some(RightPane::DiagnosticLog)
+                && a.ui.messages_tab == Some(crate::diagnosticlog::Tab::NeedsAttention)
+                && a.ui.resolved_attention.excluding.is_some()
+        })
+        .then(|app, _| {
+            app.ui.messages_tab = Some(crate::diagnosticlog::Tab::NeedsAttention);
+            let layer = crate::diagnosticlog::flag_invalid_parcels(app, 25);
+            crate::diagnosticlog::exclude_some(app, layer, 5);
+            app.ui.resolved_attention.geometry_open.insert(layer);
+            app.ui.resolved_attention.excluded_open = true;
+            app.ui.resolved_attention.excluding =
+                Some(crate::diagnosticlog::Excluding::new(layer, crate::diagnosticlog::ExcludeTarget::Row));
+        }),
+    );
     for tab in ["general", "source", "display", "query", "time"] {
         let topic = crate::layerprops::Topic::parse(tab);
         all.push(Surface::new(

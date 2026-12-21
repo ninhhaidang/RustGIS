@@ -681,6 +681,14 @@ An Arc/Info binary grid's value attribute table (`vat.adf` or a `.vat.dbf` besid
 
 **What to do:** Keep the source files; add a .vat.dbf beside the grid folder as a standalone table to inspect its class attributes, or convert the grid to GeoTIFF.
 
+### `dropped.exclusion` { #dropped.exclusion }
+
+Exclusions from Needs attention that this version can't use (from a newer RustGIS, or damaged) were not applied, so the features they cover can appear in Needs attention again. The entries are kept when the project is saved, unchanged except that a rejected duplicate gains `"ignored": "duplicate"`, its other fields as they were.
+
+**Where you see it:** opening a project, importing a map or adding a layer or group file whose `exclusions` list holds an entry with an unknown kind, scope, key or fingerprint version, or an unreadable or duplicate entry. When Include removes an active exclusion that was shadowing a duplicate entry, that duplicate is marked `"ignored": "duplicate"` while keeping its original fields so reopening does not reactivate it.
+
+**What to do:** Open the project in a newer RustGIS to apply exclusions from a newer version, or inspect and re-exclude the features in Needs attention.
+
 ## Changed
 
 Changed means data is still there but was altered, such as cut short or rounded.

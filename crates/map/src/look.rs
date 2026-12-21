@@ -90,6 +90,7 @@ fn bare(layer: &Layer) -> Layer {
         connection,
         anonymous,
         credit,
+        exclusions: _,
         instance_id,
         replacement_rev,
         // Caches, emptied below.
@@ -186,6 +187,8 @@ fn bare(layer: &Layer) -> Layer {
         connection: connection.clone(),
         anonymous: *anonymous,
         credit: credit.clone(),
+        // Not drawn, so not compared.
+        exclusions: Default::default(),
         instance_id: *instance_id,
         replacement_rev: *replacement_rev,
         projected: projected.clone(),
@@ -302,6 +305,8 @@ impl LayerLook {
             anonymous: _,
             // Shown in the map's credit line, drawn over the layers, not in the layer's picture.
             credit: _,
+            // Which features need attention: not drawn.
+            exclusions: _,
             instance_id,
             replacement_rev,
             // Caches worked out from the rows, which are compared themselves.

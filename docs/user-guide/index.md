@@ -204,6 +204,20 @@ then leaves the row as it was and says so: check the whole layer. Check results 
 session: after the project is opened again, nothing is listed until the check runs again. Scripts
 and agents list the features with `attention.features`.
 
+When a flagged feature is fine as it is (drawn that way on purpose, or checked on site), use
+**Exclude…** on the feature, or on the row for every feature it lists or for the whole layer, and
+say why in the field that appears: the reason is required and saved with the project. Excluded
+features leave the row's count and the badge; the row says how many are excluded, and goes when
+all of them are. **Show excluded**, under the rows, lists each layer's exclusions by reason, with
+how many features the latest check flagged of them and **Include** to bring them back. Undo takes
+back an Exclude or Include. A feature is matched by its shape: once you edit it, the next check
+flags it again. After the project is opened again, a layer with excluded features shows **Not
+checked** until you use **Check again**, which applies the exclusions to what it finds; it isn't
+counted in the badge. A copy of the layer (Duplicate Map, Copy and Paste) keeps its exclusions; an
+export of its features doesn't carry them. A project with exclusions needs this version of RustGIS
+or later to open. Scripts and agents use `attention.exclude`, `attention.include` and
+`attention.exclusions`. On the phone the rows show, without Exclude yet.
+
 #### History
 
 Messages are collected even while the pane is closed. The newest entries appear first, one line
