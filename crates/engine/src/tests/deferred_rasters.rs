@@ -338,18 +338,87 @@ fn the_command_line_still_waits_for_rasters() {
     assert!(failures(&s).is_empty(), "{:?}", failures(&s));
 }
 
-#[test]
-fn rasters_the_project_holds_are_in_as_it_opens() {
+/// Whether `a` and `b` have the same size, bands, place and cell values.
+fn same_pixels(a: &Raster, b: &Raster) -> bool {
+    (a.width, a.height, a.bands.len(), a.transform, &a.crs) == (b.width, b.height, b.bands.len(), b.transform, &b.crs)
+        && (0..a.bands.len()).all(|band| {
+            (0..a.height).all(|row| {
+                (0..a.width).all(|col| {
+                    let (x, y) = (a.value(band, i64::from(col), i64::from(row)), b.value(band, i64::from(col), i64::from(row)));
+                    x == y || x.is_some_and(f32::is_nan) && y.is_some_and(f32::is_nan)
+                })
+            })
+        })
+}
+
+/// A project of one raster layer the project holds (`dem.tif`'s bytes), saved in `dir`.
+fn saved_project_holding(dir: &Dir) -> std::path::PathBuf {
     use base64::Engine;
     let mut held = Session::new(Project::default());
     let data = base64::engine::general_purpose::STANDARD.encode(geotiff::write(&dem(), 0).unwrap());
     held.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": data})).unwrap();
     assert!(raster(&held).embedded.is_some());
-    let text = serde_json::to_string(&held.project).unwrap();
+    let path = dir.0.join("project.rgis");
+    held.run("project.save", &json!({"path": path})).unwrap();
+    path
+}
+
+/// A raster the project holds is decoded after the project shows, off the window, as a file read
+/// whole is (#4383), and lands with the pixels the command line decodes as it opens. Pasted
+/// project text takes the same path.
+#[test]
+fn a_raster_the_project_holds_lands_after_the_project_shows() {
+    let dir = dir("held");
+    let path = saved_project_holding(&dir);
+    let mut cli = Session::new(Project::default());
+    cli.run("project.open", &json!({"path": path})).unwrap();
+    let waited = raster(&cli).data.clone().unwrap();
     let mut s = window();
-    s.run("project.openText", &json!({"text": text})).unwrap();
+    let release = open_held(&mut s, &path);
     let rl = raster(&s);
-    assert!(rl.data.is_some() && !rl.is_reading(), "{:?}", rl.error);
+    assert!(rl.data.is_none() && rl.is_reading() && rl.loading(), "{:?}", rl.error);
+    assert!(rl.overview_progress().is_some(), "the status row offers Cancel");
+    release.send(()).unwrap();
+    frames_until_landed(&mut s);
+    let rl = raster(&s);
+    assert!(rl.error.is_none() && rl.embedded.is_some(), "{:?}", rl.error);
+    assert!(same_pixels(rl.data.as_ref().unwrap(), &waited), "the pixels differ from the command line's");
+    assert_eq!(rl.style, raster(&cli).style, "the style differs from the command line's");
+    assert!(!s.can_undo() && !s.dirty(), "the landing was an edit");
+    assert!(failures(&s).is_empty(), "{:?}", failures(&s));
+    // Pasted project text.
+    let text = serde_json::to_string(&cli.project).unwrap();
+    let mut s = window();
+    let (hold, release) = Hold::new();
+    let installed = rustgis_data::progress::install(Some(hold));
+    s.run("project.openText", &json!({"text": text})).unwrap();
+    drop(installed);
+    assert!(raster(&s).is_reading());
+    release.send(()).unwrap();
+    frames_until_landed(&mut s);
+    assert!(same_pixels(raster(&s).data.as_ref().unwrap(), &waited));
+}
+
+/// A raster the project holds whose decoding is cancelled has no file for Reload Data: it says to
+/// open the project again, and the project saved meanwhile keeps the raster it holds, which the
+/// next open reads (#4383).
+#[test]
+fn a_cancelled_raster_the_project_holds_is_kept_when_saved() {
+    let dir = dir("held-cancel");
+    let path = saved_project_holding(&dir);
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    raster(&s).cancel_overview();
+    release.send(()).unwrap();
+    frames_until_landed(&mut s);
+    let rl = raster(&s);
+    assert!(rl.data.is_none() && rl.embedded.is_some(), "{:?}", rl.error);
+    assert!(rl.error.as_deref().is_some_and(|e| e.contains("cancelled") && e.contains("Open the project again")), "{:?}", rl.error);
+    let again = dir.0.join("again.rgis");
+    s.run("project.save", &json!({"path": again})).unwrap();
+    let mut cli = Session::new(Project::default());
+    cli.run("project.open", &json!({"path": again})).unwrap();
+    assert!(raster(&cli).data.is_some(), "the saved project lost the raster it holds: {:?}", raster(&cli).error);
 }
 
 #[test]
@@ -732,13 +801,72 @@ fn a_terrain_dem_whose_read_fails_as_an_export_waits_for_it_refuses_the_export()
     assert!(error.contains("dem: ") && !out.exists(), "{error}");
 }
 
-/// A large tiled GeoTIFF is read in place as its project opens, waited for, as before #4383: only
-/// a waited read falls back to reading the file whole when its in-place read fails, so the layer
-/// has its pixels rather than an error (CodeRabbit on #4624). The in-place reader is the whole
-/// process's: this test's fails its own file alone, hands any other to the one `Session::new`
-/// installs, and is set again should another test's session have put that one back first.
+/// A large tiled GeoTIFF is read in place after its project shows (#4383): its overview lands as
+/// the window draws, the layer still read in place, as a waited read has it. The in-place reader is
+/// the whole process's: this test's holds its own file's answer until the test lets it go, hands
+/// any other to the one `Session::new` installs, and is set again should another test's session
+/// have put that one back first.
 #[test]
-fn a_tiled_file_whose_in_place_read_fails_is_read_whole_as_its_project_opens() {
+fn a_tiled_file_is_read_in_place_after_its_project_shows() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = dir("tiled");
+    let tif = super::tiled_files::checkerboard(&dir.0);
+    // Admitted by the app's probe: past this thread's limit for a file held whole.
+    let _held = super::tiled_files::HeldWhole::at(1_000_000);
+    let path = dir.0.join("project.rgis");
+    let mut saver = Session::new(Project::default());
+    saver.run("layer.addData", &json!({"path": tif})).unwrap();
+    saver.run("project.save", &json!({"path": path})).unwrap();
+    let mut cli = Session::new(Project::default());
+    cli.run("project.open", &json!({"path": path})).unwrap();
+    assert!(raster(&cli).tiled && raster(&cli).data.is_some(), "{:?}", raster(&cli).error);
+    let own = dir.0.to_string_lossy().into_owned();
+    for _ in 0..100 {
+        let mut s = window();
+        let asked = Arc::new(AtomicBool::new(false));
+        let (release, held) = channel::<()>();
+        let held = Arc::new(Mutex::new(held));
+        let (seen, own) = (asked.clone(), own.clone());
+        rustgis_map::raster::set_in_place_reader(move |address, done| {
+            if !address.contains(&own) {
+                return crate::render::rustgis_tiles::cog::raster::overview(address, done);
+            }
+            seen.store(true, Ordering::Relaxed);
+            let (address, held) = (address.to_string(), held.clone());
+            let answer = move || {
+                // test-wait: the test lets the overview go once it has seen it under way.
+                let _ = held.lock().unwrap().recv_timeout(std::time::Duration::from_secs(30));
+                crate::render::rustgis_tiles::cog::raster::overview(&address, done);
+            };
+            std::thread::Builder::new().spawn(answer).unwrap();
+        });
+        s.run("project.open", &json!({"path": path})).unwrap();
+        if !asked.load(Ordering::Relaxed) {
+            continue;
+        }
+        let rl = raster(&s);
+        assert!(rl.tiled && rl.data.is_none() && rl.is_reading(), "the tiled file was read as its project opened: {:?}", rl.error);
+        release.send(()).unwrap();
+        frames_until_landed(&mut s);
+        let rl = raster(&s);
+        assert!(rl.tiled && rl.reads_in_place(), "no longer read in place");
+        assert!(
+            same_pixels(rl.data.as_ref().unwrap(), raster(&cli).data.as_ref().unwrap()),
+            "its overview differs from the command line's"
+        );
+        assert!(!s.can_undo() && !s.dirty());
+        return;
+    }
+    panic!("the in-place reader was never asked for the tiled file as its project opened");
+}
+
+/// A large tiled GeoTIFF whose in-place read fails after its project shows is read whole off the
+/// window, as a waited read falls back to reading it whole, so the layer has its pixels rather
+/// than an error (#4383). The in-place reader is the whole process's: this test's fails its own
+/// file alone, hands any other to the one `Session::new` installs, and is set again should another
+/// test's session have put that one back first.
+#[test]
+fn a_tiled_file_whose_in_place_read_fails_is_read_whole_after_its_project_shows() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let dir = dir("tiled-fallback");
     let tif = super::tiled_files::checkerboard(&dir.0);
@@ -761,24 +889,77 @@ fn a_tiled_file_whose_in_place_read_fails_is_read_whole_as_its_project_opens() {
                 crate::render::rustgis_tiles::cog::raster::overview(address, done);
             }
         });
-        s.run("project.open", &json!({"path": path})).unwrap();
+        let release = open_held(&mut s, &path);
         if !asked.load(Ordering::Relaxed) {
+            let _ = release.send(());
             continue;
         }
+        assert!(raster(&s).data.is_none() && raster(&s).is_reading(), "the tiled file was read as its project opened");
+        release.send(()).unwrap();
+        frames_until_landed(&mut s);
         let rl = raster(&s);
-        assert!(rl.data.is_some() && !rl.is_reading(), "the tiled file wasn't read whole as its project opened: {:?}", rl.error);
+        assert!(rl.data.is_some() && !rl.tiled, "the tiled file wasn't read whole after its project showed: {:?}", rl.error);
+        let d = rl.data.as_ref().unwrap();
+        assert_eq!((d.width, d.height), (1024, 1024), "not the whole file");
+        assert!(failures(&s).is_empty(), "{:?}", failures(&s));
         return;
     }
     panic!("the in-place reader was never asked for the tiled file as its project opened");
 }
 
-/// A saved terrain block whose DEM no longer covers it is dropped as its project opens, said, as
-/// before #4383: not later as an edit when the DEM lands, which left an Undo step and the project
-/// changed (CodeRabbit on #4624).
+/// A tiled file's read after its project shows that is cancelled stays unread when a later command
+/// repairs the project around what it adds (a layer file): it isn't read again, waited for, past
+/// the user's Cancel (CodeRabbit on #5226). Its in-place read fails here, so the whole read that
+/// follows is the one held and cancelled; the reader is set as in the test above.
 #[test]
-fn a_block_off_its_changed_dem_is_dropped_as_its_project_opens_without_an_edit() {
+fn a_cancelled_tiled_read_is_not_read_again_by_a_layer_file_added_later() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = dir("tiled-cancel-then-add");
+    let tif = super::tiled_files::checkerboard(&dir.0);
+    let _held = super::tiled_files::HeldWhole::at(1_000_000);
+    let path = dir.0.join("project.rgis");
+    let mut saver = Session::new(Project::default());
+    saver.run("layer.addData", &json!({"path": tif})).unwrap();
+    saver.run("project.save", &json!({"path": path})).unwrap();
+    let own = dir.0.to_string_lossy().into_owned();
+    for _ in 0..100 {
+        let mut s = window();
+        let asked = Arc::new(AtomicBool::new(false));
+        let (seen, own) = (asked.clone(), own.clone());
+        rustgis_map::raster::set_in_place_reader(move |address, done| {
+            if address.contains(&own) {
+                seen.store(true, Ordering::Relaxed);
+                done(Err("the in-place reader failed".to_string()));
+            } else {
+                crate::render::rustgis_tiles::cog::raster::overview(address, done);
+            }
+        });
+        let release = open_held(&mut s, &path);
+        if !asked.load(Ordering::Relaxed) {
+            let _ = release.send(());
+            continue;
+        }
+        let id = s.map().layers[0].id;
+        raster(&s).cancel_overview();
+        release.send(()).unwrap();
+        frames_until_landed(&mut s);
+        assert!(raster(&s).tiled && raster(&s).error.is_some(), "{:?}", raster(&s).error);
+        let mut copy = s.map().layers[0].clone();
+        copy.name = "checks copy".into();
+        let file = String::from_utf8(crate::project::layer_file_bytes(&copy).unwrap()).unwrap();
+        s.run("layer.addLayerFile", &json!({"text": file})).unwrap();
+        let rl = s.map().layer(id).and_then(|l| l.raster.as_ref()).unwrap();
+        assert!(rl.data.is_none() && !rl.is_reading(), "the cancelled tiled read was read again by a layer file added later");
+        assert!(rl.error.as_deref().is_some_and(|e| e.contains("cancelled")), "{:?}", rl.error);
+        return;
+    }
+    panic!("the in-place reader was never asked for the tiled file as its project opened");
+}
+
+/// A project whose saved terrain block stands on `terrain.tif`, a DEM written again over Alaska
+/// since it was saved, so the block's box misses it entirely. Gives the project's path.
+fn saved_block_off_its_changed_dem(dir: &Dir) -> std::path::PathBuf {
     use base64::Engine;
-    let dir = dir("block-dem");
     let tif = dir.0.join("terrain.tif");
     std::fs::write(&tif, base64::engine::general_purpose::STANDARD.decode(super::dem_b64()).unwrap()).unwrap();
     let mut saver = Session::new(Project::default());
@@ -789,35 +970,101 @@ fn a_block_off_its_changed_dem_is_dropped_as_its_project_opens_without_an_edit()
     saver.run("map.terrain", &json!({"layer": name, "block": {"extent": inside}})).unwrap();
     let path = dir.0.join("project.rgis");
     saver.run("project.save", &json!({"path": path})).unwrap();
-    // The DEM written again over Alaska since: the block's box misses it entirely.
     std::fs::write(&tif, geotiff::write(&dem(), 0).unwrap()).unwrap();
+    path
+}
+
+/// A saved terrain block's DEM is read after the project shows (#4383). A block that no longer
+/// lies on it is dropped once it lands, said, as the command line's open drops it: with no Undo
+/// step and the project unchanged.
+#[test]
+fn a_block_off_its_changed_dem_is_dropped_as_its_dem_lands_without_an_edit() {
+    let dir = dir("block-dem");
+    let path = saved_block_off_its_changed_dem(&dir);
+    let mut cli = Session::new(Project::default());
+    cli.run("project.open", &json!({"path": path})).unwrap();
+    assert!(cli.map().view.terrain.as_ref().unwrap().block.is_none(), "the command line kept the block");
     let mut s = window();
-    s.run("project.open", &json!({"path": path})).unwrap();
+    let release = open_held(&mut s, &path);
+    assert!(raster(&s).is_reading(), "the DEM was read as the project opened");
+    assert!(s.map().view.terrain.as_ref().unwrap().block.is_some(), "the block was dropped before its DEM was read");
+    release.send(()).unwrap();
     frames_until_landed(&mut s);
-    // The landing check a frame makes once the DEM is in.
-    crate::cmd::terrain_blocks::landed(&mut s);
     let terrain = s.map().view.terrain.as_ref().unwrap();
     assert!(terrain.block.is_none(), "the block off its DEM was kept");
     assert!(s.notices.iter().any(|n| n.text.contains("block")), "the block was dropped without a word");
     assert!(!s.can_undo(), "the block was dropped as an edit to undo");
     assert!(!s.dirty(), "the project shows changes it doesn't have");
+    assert_eq!(s.map().view, cli.map().view, "the map's view differs from the command line's");
+    // Later frames leave it so.
+    s.notice_landed_rasters();
+    assert!(!s.can_undo() && !s.dirty());
 }
 
-/// A raster the project holds is decoded as the project is read, on the thread that reads it (a
-/// window's own open reads it off the window), not left for the window to decode as it lands
-/// (CodeRabbit on #4624).
+/// A command that replaces the project and then fails gives the project back with its DEM still
+/// being read: a block off it is dropped when it lands as the open would have dropped it, with no
+/// Undo step (CodeRabbit on #5226).
 #[test]
-fn a_raster_the_project_holds_is_decoded_as_the_project_is_read() {
+fn a_block_off_its_dem_is_dropped_without_an_edit_after_a_replacement_rolled_back() {
+    let dir = dir("block-dem-rollback");
+    let path = saved_block_off_its_changed_dem(&dir);
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    let failed = s.guarded("replace-and-fail", true, |s| {
+        s.run("project.new", &json!({})).unwrap();
+        Err("a later step failed".to_string())
+    });
+    assert!(failed.is_err());
+    assert!(s.map().view.terrain.as_ref().unwrap().block.is_some(), "the project wasn't given back");
+    release.send(()).unwrap();
+    frames_until_landed(&mut s);
+    assert!(s.map().view.terrain.as_ref().unwrap().block.is_none(), "the block off its DEM was kept");
+    assert!(!s.can_undo(), "the block was dropped as an edit to undo");
+    assert!(!s.dirty(), "the project shows changes it doesn't have");
+}
+
+/// Once something has been done in the project while its DEM was read, a block off it is dropped
+/// as an edit, which Undo takes back, as for any DEM that lands later (#4383).
+#[test]
+fn a_block_off_its_dem_is_dropped_as_an_edit_after_another_edit() {
+    let dir = dir("block-dem-edit");
+    let path = saved_block_off_its_changed_dem(&dir);
+    let mut s = window();
+    let release = open_held(&mut s, &path);
+    s.run("map.basemap", &json!({"name": "blank"})).unwrap();
+    let edits = s.undo_depth();
+    assert!(edits > 0, "nothing was done meanwhile");
+    release.send(()).unwrap();
+    let deadline = web_time::Instant::now() + std::time::Duration::from_secs(30);
+    while s.map().layers.iter().filter_map(|l| l.raster.as_ref()).any(|r| r.is_reading()) {
+        assert!(web_time::Instant::now() < deadline, "the rasters never landed");
+        s.notice_landed_rasters();
+        std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: a frame of the window, 10 ms on
+    }
+    s.notice_landed_rasters();
+    assert!(s.map().view.terrain.as_ref().unwrap().block.is_none(), "the block off its DEM was kept");
+    assert_eq!(s.undo_depth(), edits + 1, "the drop wasn't an edit of its own");
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert!(s.map().view.terrain.as_ref().unwrap().block.is_some());
+}
+
+/// A window's read of a project leaves the raster it holds to be decoded once the project shows
+/// (#4383); the command line's decodes it as it reads.
+#[test]
+fn a_raster_the_project_holds_is_left_by_a_windows_read_of_the_project() {
     use base64::Engine;
     let mut held = Session::new(Project::default());
     let data = base64::engine::general_purpose::STANDARD.encode(geotiff::write(&dem(), 0).unwrap());
     held.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": data})).unwrap();
-    assert!(raster(&held).embedded.is_some());
     let text = serde_json::to_string(&held.project).unwrap();
     let s = window();
-    let (project, _) = Project::from_json_within(&text, s.file_reach(&json!({})), true).unwrap();
-    let rl = project.maps.iter().flat_map(|m| &m.layers).find_map(|l| l.raster.as_ref()).unwrap();
-    assert!(rl.data.is_some(), "the raster the project holds was left to decode later: {:?}", rl.error);
+    let read = |defer| {
+        let (project, _) = Project::from_json_within(&text, s.file_reach(&json!({})), defer).unwrap();
+        project.maps.iter().flat_map(|m| &m.layers).find_map(|l| l.raster.clone()).unwrap()
+    };
+    let left = read(true);
+    assert!(left.data.is_none() && !left.is_reading() && left.error.is_none(), "{:?}", left.error);
+    assert!(read(false).data.is_some());
 }
 
 /// A raster read from its file landing after its project shows is no edit: nothing to undo and

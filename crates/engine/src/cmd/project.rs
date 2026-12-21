@@ -599,9 +599,10 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
             }
         });
     }
-    // Its plain raster files, read whole, start now under its own generation, so the window
-    // shows the project before they are read and they land as it draws, with the status row's
-    // Cancel (#4383). The others were read with the project, as before (`defers_at_open`).
+    // Its rasters start now under its own generation, so the window shows the project before they
+    // are read and they land as it draws, with the status row's Cancel (#4383): files read whole,
+    // rasters the project holds, large tiled GeoTIFFs read in place and terrain blocks' DEMs
+    // (`defers_at_open`). A login-wrapped address was downloaded with the project, as before.
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(still) = deferred_rasters {
         rustgis_data::source::remote::with_captured_still(Some(still), || {
@@ -623,7 +624,8 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
                         }
                     }
                     Err(e) => {
-                        if let Some(path) = &rl.path
+                        // A raster the project holds reads no file: none is marked.
+                        if let Some(path) = rl.path.as_ref().filter(|_| rl.embedded.is_none())
                             && !rustgis_data::login_address::is_wrapper(path)
                             && !rustgis_data::s3_address::is_wrapper(path)
                             && !path.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("s3://"))
@@ -640,6 +642,10 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
             }
         });
     }
+    // A saved block whose DEM is read after the project shows is checked against it when it
+    // lands, as the open checks it against one read with the project: dropped then, if it must
+    // be, as part of the open (`terrain_blocks::landed`).
+    super::terrain_blocks::opened_with_dems_unread(s);
     // What it started reading after it showed lands in its log entry, which its command writes.
     s.note_open_reads();
     #[cfg(not(target_arch = "wasm32"))]

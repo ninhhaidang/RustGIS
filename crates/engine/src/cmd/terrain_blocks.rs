@@ -107,6 +107,25 @@ pub(crate) fn said_removed(session: &mut Session, cut: &str) {
     }
 }
 
+/// Notes the maps of a project just opened whose saved block's DEM is still being read (#4383): a
+/// window reads it after the project shows. Checked when it lands, a block off it is dropped as
+/// the open drops one off a DEM read with the project (`project::drop_invalid_terrain_blocks`):
+/// no Undo step and the project left unchanged ([`landed`]), so long as nothing was done in the
+/// project meanwhile (no Undo or Redo to make), else as an edit, as for any DEM that lands later.
+/// A DEM read in place from a web address lands as before. Replaces what the last open noted.
+pub(crate) fn opened_with_dems_unread(session: &mut Session) {
+    let mut unread = std::collections::HashMap::new();
+    for map in &session.project.maps {
+        let Some(terrain) = &map.view.terrain else { continue };
+        let (TerrainSource::Layer(name), Some(_)) = (&terrain.source, &terrain.block) else { continue };
+        let Some(layer) = map.layer_by_name(name) else { continue };
+        if let Some(raster) = layer.raster.as_ref().filter(|r| r.is_reading() && !r.in_place) {
+            unread.insert(map.instance_id(), (layer.instance_id(), raster.read_generation()));
+        }
+    }
+    session.terrain_blocks_opening = unread;
+}
+
 /// Called after a command commits and when the frame reports newly landed raster pixels.
 /// A Weak retains allocation identity without retaining the DEM's pixel buffers.
 pub(crate) fn landed(session: &mut Session) {
@@ -127,8 +146,13 @@ fn landed_impl(session: &mut Session, restoring: bool) {
         return;
     }
     let mut checked = std::mem::take(&mut session.terrain_blocks_checked);
+    // The DEMs an open left to be read after it showed ([`opened_with_dems_unread`]).
+    let mut opening = std::mem::take(&mut session.terrain_blocks_opening);
+    // Nothing done since the open: a block dropped now is dropped as the open would have.
+    let untouched = !session.can_undo() && !session.can_redo();
     let mut maps = HashSet::new();
     let mut dropped = Vec::new();
+    let mut dropped_with_open = Vec::new();
     let mut restored = Vec::new();
     let mut partial = Vec::new();
     // Blocks cut to polygons (#2318) that can't be read, and those off their DEM: said, and kept,
@@ -150,6 +174,14 @@ fn landed_impl(session: &mut Session, restoring: bool) {
             continue;
         };
         let polygons = matches!(block.shape, rustgis_map::view::BlockShape::Polygon { .. });
+        // Whether these are the pixels of the DEM read its open left: theirs, landed now. A read
+        // under way keeps its note; one ended (landed, failed, read again) lets it go.
+        let with_open = opening.get(&map_id).is_some_and(|(id, generation)| {
+            *id == layer.instance_id() && layer.raster.as_ref().is_some_and(|r| r.read_generation() == *generation)
+        });
+        if !layer.raster.as_ref().is_some_and(|r| r.is_reading()) {
+            opening.remove(&map_id);
+        }
         let Some(raster) = layer.raster.as_ref().and_then(|raster| raster.data.as_ref()) else {
             // A block cut to polygons that can't be read keeps its mark while its pixels are on
             // their way: it was said as the project opened (`told_uncut`).
@@ -179,6 +211,9 @@ fn landed_impl(session: &mut Session, restoring: bool) {
                     off.push(detail);
                 } else if restoring {
                     restored.push(detail);
+                } else if with_open && untouched {
+                    dropped_with_open.push((map_id, detail));
+                    checked.remove(&map_id);
                 } else {
                     dropped.push((map_id, detail));
                     checked.remove(&map_id);
@@ -190,6 +225,8 @@ fn landed_impl(session: &mut Session, restoring: bool) {
     }
     checked.retain(|map, _| maps.contains(map));
     session.terrain_blocks_checked = checked;
+    opening.retain(|map, _| maps.contains(map));
+    session.terrain_blocks_opening = opening;
     let details = |first: Vec<String>, total: usize| {
         let mut text = first.join("; ");
         if total > 3 {
@@ -197,6 +234,32 @@ fn landed_impl(session: &mut Session, restoring: bool) {
         }
         text
     };
+    let said = |session: &mut Session, dropped: &[(u64, String)]| {
+        session.notify_text(
+            NoticeText::format(
+                "Terrain: {count} block diagram(s) dropped after their DEM loaded: {details}; the terrain draws the whole map",
+                [
+                    ("count", dropped.len().to_string().into()),
+                    ("details", details(dropped.iter().take(3).map(|(_, detail)| detail.clone()).collect(), dropped.len()).into()),
+                ],
+            ),
+            false,
+        );
+    };
+    // Dropped as part of the open whose DEM read just landed: as the open drops a block off a DEM
+    // read with the project, with no Undo step, the project unchanged since it was opened.
+    if !dropped_with_open.is_empty() {
+        let ids: HashSet<_> = dropped_with_open.iter().map(|(id, _)| *id).collect();
+        for map in &mut session.project.maps {
+            if ids.contains(&map.instance_id())
+                && let Some(terrain) = &mut map.view.terrain
+            {
+                terrain.block = None;
+            }
+        }
+        session.revision = session.revision.wrapping_add(1);
+        said(session, &dropped_with_open);
+    }
     if !dropped.is_empty() {
         let ids: HashSet<_> = dropped.iter().map(|(id, _)| *id).collect();
         // Pixel loading is not itself an edit transaction. Record its durable view adjustment
@@ -211,19 +274,9 @@ fn landed_impl(session: &mut Session, restoring: bool) {
             }
             Ok(serde_json::Value::Null)
         });
-        if let Err(error) = changed {
-            session.notify(error, true);
-        } else {
-            session.notify_text(
-                NoticeText::format(
-                    "Terrain: {count} block diagram(s) dropped after their DEM loaded: {details}; the terrain draws the whole map",
-                    [
-                        ("count", dropped.len().to_string().into()),
-                        ("details", details(dropped.iter().take(3).map(|(_, detail)| detail.clone()).collect(), dropped.len()).into()),
-                    ],
-                ),
-                false,
-            );
+        match changed {
+            Err(error) => session.notify(error, true),
+            Ok(_) => said(session, &dropped),
         }
     }
     if !uncut.is_empty() {
