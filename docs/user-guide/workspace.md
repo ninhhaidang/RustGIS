@@ -1001,8 +1001,9 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
           step replays on that layer whichever is selected then; where two layers share a name it
           replays on the first, so rename one first (the recording says so). A command holding a password, key or token (a database
           connection, a signed address) isn't recorded, nor is data added from a download, which is
-          kept for the session only, nor are Paste Symbology and Paste Layers, which use what was
-          copied in the session. A plain `key` parameter that doesn't read as an access key (a
+          kept for the session only, nor are Paste Symbology, Paste Layers, and Paste or Paste
+          Special from the menu, which use what was copied in the session (a paste with the
+          keyboard is recorded with the text it pasted). A plain `key` parameter that doesn't read as an access key (a
           field or a lookup key, say) is recorded, and the recording warns that it might be one:
           delete that step before sharing the task if it is.
     - **Edit Steps** gives each step ▲ ▼ to reorder it, **Edit** for its title and instructions, and

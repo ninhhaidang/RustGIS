@@ -6125,16 +6125,8 @@ impl RustGisApp {
         if id.starts_with("ui.")
             || id.starts_with("task.")
             || id.starts_with("project.")
-            || matches!(
-                id,
-                "edit.undo"
-                    | "edit.redo"
-                    | "layer.select"
-                    | "edit.applyShapeConversion"
-                    | "layer.pasteSymbology"
-                    | "layer.paste"
-                    | "layer.addDownload"
-            )
+            || matches!(id, "edit.undo" | "edit.redo" | "layer.select" | "edit.applyShapeConversion" | "layer.addDownload")
+            || rustgis_engine::cmd::clipboard::pastes_session_clipboard(id, params)
         {
             return false;
         }
@@ -6144,7 +6136,7 @@ impl RustGisApp {
         if self.ui.landing_summary && matches!(id, "cube.trend" | "cube.reduce") {
             return false;
         }
-        if matches!(id, "layer.addZarr" | "cube.trend" | "cube.reduce") && params.get("ran").is_some_and(|r| !r.is_null()) {
+        if params.get("ran").is_some_and(|r| !r.is_null()) && !Self::runs_again_without_ran(id) {
             return false;
         }
         let private_filter = id == "layer.addUrl" && params.get("where").is_some_and(rustgis_engine::sources::private_filter);
@@ -6186,6 +6178,13 @@ impl RustGisApp {
         });
         (window_pending || table_pending || queued_pending)
             .then(|| self.session.registry.get("layer.addUrl").map_or(tl_raw!("Add Layer from URL"), |c| c.label))
+    }
+
+    /// Whether `id` runs again from its other parameters when the `ran` the app handed it is
+    /// dropped: a raster command that also runs in the background, and the SQL pane's query. Any
+    /// other `ran` is something this session read or worked out, which a task couldn't find.
+    fn runs_again_without_ran(id: &str) -> bool {
+        rustgis_engine::cmd::workflows::runs_in_background(id).is_some() || id == "layer.addSql"
     }
 
     /// Record Task: adds a command that changed the project or exported a table as a step. Not
@@ -6317,14 +6316,24 @@ impl RustGisApp {
             return;
         }
         // Pasting uses what was copied earlier in this session, which a task doesn't keep: replayed
-        // after a restart it fails, and after another copy it pastes that instead (#4606). Said once.
-        if matches!(id, "layer.pasteSymbology" | "layer.paste") {
-            if !self.ws.recording_paste_said {
-                self.ws.recording_paste_said = true;
-                let text = crate::i18n::fmt(
-                    "{command} isn't recorded: what was copied belongs to this session. Apply a saved style or add the layer again instead.",
-                    &[("command", tl_raw!(spec.label))],
-                );
+        // after a restart it fails, and after another copy it pastes that instead (#4606). The
+        // journal stops at the same commands. Said once.
+        if rustgis_engine::cmd::clipboard::pastes_session_clipboard(id, params) {
+            let layers = id.starts_with("layer.");
+            let said = if layers { &mut self.ws.recording_paste_said } else { &mut self.ws.recording_feature_paste_said };
+            if !*said {
+                *said = true;
+                let text = if layers {
+                    crate::i18n::fmt(
+                        "{command} isn't recorded: what was copied belongs to this session. Apply a saved style or add the layer again instead.",
+                        &[("command", tl_raw!(spec.label))],
+                    )
+                } else {
+                    crate::i18n::fmt(
+                        "{command} isn't recorded: what was copied belongs to this session, so a task couldn't paste it again.",
+                        &[("command", tl_raw!(spec.label))],
+                    )
+                };
                 self.session.notify(text, false);
             }
             return;
@@ -6337,15 +6346,21 @@ impl RustGisApp {
         }
         // Downloaded data is kept for this session only, and adding it uses it up: a task
         // couldn't add it again.
-        // A result handed over by the app (`ran`: a summary worked out on a thread) is used up
-        // the same way.
-        if id == "layer.addDownload"
-            || (matches!(id, "layer.addZarr" | "cube.trend" | "cube.reduce") && params.get("ran").is_some_and(|r| !r.is_null()))
-        {
-            let text = crate::i18n::fmt(
-                "{command} isn't recorded: the downloaded data is kept for this session only, so a task couldn't add it again.",
-                &[("command", tl_raw!(spec.label))],
-            );
+        // A result handed over by the app (`ran`: a summary worked out on a thread, embeddings
+        // read) is used up the same way. The commands that can run again from their other
+        // parameters have dropped it above, so any `ran` left here is one a replay couldn't find.
+        if id == "layer.addDownload" || params.get("ran").is_some_and(|r| !r.is_null()) {
+            let text = if id == "layer.addDownload" {
+                crate::i18n::fmt(
+                    "{command} isn't recorded: the downloaded data is kept for this session only, so a task couldn't add it again.",
+                    &[("command", tl_raw!(spec.label))],
+                )
+            } else {
+                crate::i18n::fmt(
+                    "{command} isn't recorded: what it read or worked out is kept for this session only, so a task couldn't run it again.",
+                    &[("command", tl_raw!(spec.label))],
+                )
+            };
             self.session.notify(text, false);
             return;
         }
@@ -7966,6 +7981,7 @@ impl RustGisApp {
                         self.ws.recording_shared_said.clear();
                         self.ws.recording_key_said = false;
                         self.ws.recording_paste_said = false;
+                        self.ws.recording_feature_paste_said = false;
                         self.ws.record_name.clear();
                         return Ok(json!({"recording": true, "steps": 0}));
                     }
@@ -12172,6 +12188,91 @@ const DEFAULTS_TO_ACTIVE_LAYER: &[&str] = &[
 mod record_tests {
     use super::{DEFAULTS_TO_ACTIVE_LAYER, RustGisApp};
     use serde_json::json;
+
+    /// A step never keeps a handle to what this session read or worked out (`ran`): replayed
+    /// later, the handle finds nothing. Every registered command that takes one either drops it
+    /// (one that runs again from its other parameters) or isn't recorded and says why, and Stop
+    /// Recording's guard agrees (#4567, #5183).
+    #[test]
+    fn no_step_keeps_a_handle_to_this_session() {
+        let ids: Vec<&'static str> = RustGisApp::with_sample()
+            .session
+            .registry
+            .commands
+            .iter()
+            .filter(|c| c.param_keys().is_some_and(|k| k.contains(&"ran")))
+            .map(|c| c.id)
+            .collect();
+        assert!(ids.contains(&"embeddings.add") && ids.contains(&"raster.index"), "{ids:?}");
+        let mut wrong = Vec::new();
+        for id in ids {
+            let mut app = RustGisApp::with_sample();
+            app.ws.recording = Some(Vec::new());
+            let params = json!({"ran": 1});
+            let guarded = app.records_command(id, &params);
+            let said = app.session.notices.len();
+            app.record_step(id, &params, None);
+            let steps = app.ws.recording.clone().unwrap_or_default();
+            let right = match steps.as_slice() {
+                [] => !guarded && app.session.notices.len() == said + 1,
+                [step] => guarded && step.params.get("ran").is_none(),
+                _ => false,
+            };
+            if !right {
+                wrong.push((id, steps.iter().map(|s| s.params.clone()).collect::<Vec<_>>(), guarded));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// A paste of what was copied in this session isn't recorded wherever the journal stops at it
+    /// as clipboard input: Paste and Paste Special from the menu as well as Paste Layers and Paste
+    /// Symbology (#4606, #5183). A paste that carries its text is recorded with it.
+    #[test]
+    fn a_paste_of_this_sessions_clipboard_is_not_recorded() {
+        let ids: Vec<&'static str> = RustGisApp::with_sample()
+            .session
+            .registry
+            .commands
+            .iter()
+            .filter(|c| rustgis_engine::cmd::clipboard::pastes_session_clipboard(c.id, &json!({})))
+            .map(|c| c.id)
+            .collect();
+        assert!(ids.contains(&"edit.paste") && ids.contains(&"edit.pasteSpecial") && ids.contains(&"layer.paste"), "{ids:?}");
+        for id in ids {
+            let mut app = RustGisApp::with_sample();
+            app.ws.recording = Some(Vec::new());
+            assert!(!app.records_command(id, &json!({})), "{id}");
+            let said = app.session.notices.len();
+            app.record_step(id, &json!({}), None);
+            assert!(app.ws.recording.as_deref().is_some_and(<[_]>::is_empty), "{id}");
+            assert_eq!(app.session.notices.len(), said + 1, "{id}");
+            assert!(app.session.notices.last().is_some_and(|n| n.text.contains("what was copied belongs to this session")), "{id}");
+        }
+
+        let text = r#"{"type":"FeatureCollection","features":[]}"#;
+        let mut app = RustGisApp::with_sample();
+        app.ws.recording = Some(Vec::new());
+        assert!(app.records_command("edit.pasteSpecial", &json!({"text": text})));
+        app.record_step("edit.pasteSpecial", &json!({"text": text}), None);
+        let steps = app.ws.recording.clone().unwrap_or_default();
+        assert_eq!(
+            steps.iter().map(|s| (s.command.as_str(), s.params.get("text").cloned())).collect::<Vec<_>>(),
+            [("edit.pasteSpecial", Some(json!(text)))]
+        );
+
+        // Text that is only whitespace pastes the clipboard too; after Paste Layers was said, a menu
+        // Paste is still said, as its notice differs.
+        let mut app = RustGisApp::with_sample();
+        app.ws.recording = Some(Vec::new());
+        assert!(!app.records_command("edit.paste", &json!({"text": "  "})));
+        let said = app.session.notices.len();
+        app.record_step("layer.paste", &json!({}), None);
+        app.record_step("edit.paste", &json!({"text": "  "}), None);
+        app.record_step("edit.pasteSpecial", &json!({}), None);
+        assert!(app.ws.recording.as_deref().is_some_and(<[_]>::is_empty));
+        assert_eq!(app.session.notices.len(), said + 2, "{:?}", app.session.notices);
+    }
 
     /// Terrain run with nothing named (from command search) records the DEM it took, so the
     /// step replays on it; a change of exaggeration on a terrain already on records none.

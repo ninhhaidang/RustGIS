@@ -13,6 +13,17 @@ use crate::{CmdResult, CommandSpec as C, Session};
 /// Largest GeoJSON text accepted by paste (64 MiB).
 const MAX_TEXT: usize = 64 << 20;
 
+/// Whether `id` pastes what was copied earlier in this session: copied layers or a symbology, or
+/// copied features when no `text` comes with it. Neither the crash journal nor a recorded task keeps
+/// that, so a replay would fail or paste whatever was copied since.
+pub fn pastes_session_clipboard(id: &str, p: &Value) -> bool {
+    match id {
+        "layer.paste" | "layer.pasteSymbology" => true,
+        "edit.paste" | "edit.pasteSpecial" => p.get("text").and_then(Value::as_str).is_none_or(|t| t.trim().is_empty()),
+        _ => false,
+    }
+}
+
 /// Features on the clipboard, with the schema of the layer they came from.
 #[derive(Clone, Debug)]
 pub struct Clipboard {

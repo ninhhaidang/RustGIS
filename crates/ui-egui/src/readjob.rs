@@ -1402,7 +1402,17 @@ mod tests {
                 .iter()
                 .filter(|step| matches!(step.command.as_str(), "edit.addPoint" | "edit.paste"))
                 .collect();
-            assert_eq!(recorded.len(), if cancel { 0 } else { 2 }, "only completed surface edits are recorded");
+            // The paste of the session's clipboard isn't recorded, as a task couldn't paste it again;
+            // a replaced map adds a point in its place.
+            let expected = if cancel {
+                0
+            } else if replaced {
+                2
+            } else {
+                1
+            };
+            assert_eq!(recorded.len(), expected, "only completed surface edits are recorded");
+            assert!(recorded.iter().all(|step| step.command == "edit.addPoint"));
             assert!(recorded.iter().all(|step| step.params["layer"] == "Renamed survey"));
             if cancel {
                 assert!(l.dataset.features.is_empty());
