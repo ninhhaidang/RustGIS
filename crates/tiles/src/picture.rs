@@ -233,10 +233,13 @@ pub(crate) fn cover(
     pending: &mut bool,
     error: &mut Option<String>,
     absent: &mut Option<String>,
+    elevation: &mut crate::draw::ElevationGaps,
     outcome: &mut crate::status::FetchOutcome,
 ) -> Option<Vec<Item>> {
     let detail = template::detail(frame.ppp);
-    template::with_optional_detail(Some(detail), || cover_at_detail(r, frame, view, reach, status_view, pending, error, absent, outcome))
+    template::with_optional_detail(Some(detail), || {
+        cover_at_detail(r, frame, view, reach, status_view, pending, error, absent, elevation, outcome)
+    })
 }
 
 #[expect(clippy::too_many_arguments, reason = "viewport diagnostics, status viewport and outcome ride with picture selection")]
@@ -249,6 +252,7 @@ fn cover_at_detail(
     pending: &mut bool,
     error: &mut Option<String>,
     absent: &mut Option<String>,
+    elevation: &mut crate::draw::ElevationGaps,
     outcome: &mut crate::status::FetchOutcome,
 ) -> Option<Vec<Item>> {
     let ppp = frame.ppp;
@@ -293,6 +297,7 @@ fn cover_at_detail(
     if let Some(none) = visible.absent {
         crate::draw::add_error(absent, none);
     }
+    elevation.add(visible.elevation);
     if let Some(reason) = visible.error {
         crate::draw::add_error(error, reason);
     }
@@ -578,7 +583,18 @@ mod tests {
         pending: &mut bool,
         error: &mut Option<String>,
     ) -> Option<Vec<Item>> {
-        super::cover(r, frame, view, reach, None, pending, error, &mut None, &mut crate::status::FetchOutcome::default())
+        super::cover(
+            r,
+            frame,
+            view,
+            reach,
+            None,
+            pending,
+            error,
+            &mut None,
+            &mut Default::default(),
+            &mut crate::status::FetchOutcome::default(),
+        )
     }
 
     /// Pattern failures follow prepared pixels, while absent patterns leave no sprite warning.

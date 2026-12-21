@@ -53,6 +53,39 @@ pub struct Drawn {
     /// That its server has none of its tiles in view ([`none_on_the_server`]): said as an error is,
     /// but drawing again gives no more.
     pub absent: Option<String>,
+    /// Its elevation tiles in view that drew nothing (#3282).
+    pub elevation: ElevationGaps,
+}
+
+/// The elevation tiles in view (of `raster-dem` sources, drawn as hillshade or color relief) that
+/// drew nothing, so their ground is drawn flat: those the server has no data for, routine over the
+/// sea, and those that couldn't be read, a loss (#3282). These are said here rather than in a
+/// drawing's `error`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ElevationGaps {
+    /// Tiles the server answered it hasn't (HTTP 404 or 410).
+    pub no_data: usize,
+    /// Tiles that couldn't be read: a server error, a timeout, a tile that isn't a picture of
+    /// heights. A tile whose address is refused stays the drawing's error, as for any source.
+    pub failed: usize,
+    /// Why the first of those that failed couldn't be read.
+    pub reason: Option<String>,
+}
+
+impl ElevationGaps {
+    /// Adds what another selection of elevation tiles found (`other`).
+    pub fn add(&mut self, other: ElevationGaps) {
+        self.no_data = self.no_data.saturating_add(other.no_data);
+        self.failed = self.failed.saturating_add(other.failed);
+        if self.reason.is_none() {
+            self.reason = other.reason;
+        }
+    }
+
+    /// Whether every elevation tile in view drew.
+    pub fn is_empty(&self) -> bool {
+        self.no_data == 0 && self.failed == 0
+    }
 }
 
 /// Retains each distinct refusal alongside any earlier source or sprite warning.
@@ -110,6 +143,8 @@ pub(crate) struct TileSelection {
     pub(crate) outcome: crate::status::FetchOutcome,
     /// Structured tile read failures recorded alongside the string `error` summary.
     pub(crate) failures: Vec<TileFailure>,
+    /// See [`Drawn::elevation`]: an elevation source's failures are counted here, not in `error`.
+    pub(crate) elevation: ElevationGaps,
 }
 
 /// What of a resolved style was left out, as a drawing's error (the style still draws): what
@@ -220,9 +255,18 @@ fn draw_as(pm: &mut Pixmap, spec: &Spec, opacity: f32, frame: &Frame, labels: bo
     // A style drawing vector shapes draws them from tile pictures drawn once (see `picture`):
     // a map moving across them only puts them in place.
     let mut outcome = crate::status::FetchOutcome::default();
-    if let Some(pictures) =
-        crate::picture::cover(&r, frame, &view, None, status_view, &mut out.pending, &mut out.error, &mut out.absent, &mut outcome)
-    {
+    if let Some(pictures) = crate::picture::cover(
+        &r,
+        frame,
+        &view,
+        None,
+        status_view,
+        &mut out.pending,
+        &mut out.error,
+        &mut out.absent,
+        &mut out.elevation,
+        &mut outcome,
+    ) {
         for it in &pictures {
             // A picture already holds its raster layers as their `raster-resampling` drew them
             // (crisp blocks for `nearest`): placed between its zoom levels it is blended as the
@@ -367,6 +411,7 @@ pub(crate) fn draw_layers_outcome(
             if let Some(none) = selected.absent {
                 add_error(&mut out.absent, of_source(r, src_id, none));
             }
+            out.elevation.add(selected.elevation);
             items.insert(src_id.to_string(), selected.items);
         }
         let Some(list) = items.get(src_id) else { continue };
@@ -454,6 +499,8 @@ pub struct PlacedTiles {
     /// That its server has none of its tiles in view ([`none_on_the_server`]): said as an error is,
     /// but drawing again gives no more.
     pub absent: Option<String>,
+    /// See [`Drawn::elevation`].
+    pub elevation: ElevationGaps,
 }
 
 /// `spec` as placed tiles over `view` (fetching those missing) and out to `reach` (only those
@@ -539,6 +586,7 @@ fn place_as(
                 &mut out.pending,
                 &mut out.error,
                 &mut out.absent,
+                &mut out.elevation,
                 &mut pic_outcome,
             )
         })
@@ -819,8 +867,10 @@ fn tiles_in_with(
     status: Option<(&str, &Extent)>,
     point_edges: bool,
 ) -> TileSelection {
-    // Only a source of pictures says it has no tile in view (see `none_on_the_server`).
+    // Only a source of pictures says it has no tile in view (see `none_on_the_server`); one of
+    // elevations counts its tiles that drew nothing instead ([`ElevationGaps`]).
     let pictures = matches!(src, Source::Raster { .. });
+    let heights = matches!(src, Source::RasterDem { .. });
     let (tiles, from, min_z, max_z, want, z) = match src {
         Source::Raster { tiles, from, tile_size, min_zoom, max_zoom, .. }
         | Source::RasterDem { tiles, from, tile_size, min_zoom, max_zoom, .. } => {
@@ -837,6 +887,7 @@ fn tiles_in_with(
                 absent: None,
                 outcome: crate::status::FetchOutcome::default(),
                 failures: Vec::new(),
+                elevation: ElevationGaps::default(),
             };
         }
     };
@@ -848,6 +899,7 @@ fn tiles_in_with(
             absent: None,
             outcome: crate::status::FetchOutcome::default(),
             failures: Vec::new(),
+            elevation: ElevationGaps::default(),
         };
     }
     // A mosaic over half the world wide (the globe's, a world projection's) takes the zoom whose
@@ -887,6 +939,14 @@ fn tiles_in_with(
     // Tiles in view asked for, and those of them the server hasn't (404, 410).
     let (mut asked, mut not_there, mut first_status) = (0, 0, None);
     let mut outcome = crate::status::FetchOutcome::default();
+    // An elevation source's tiles in view the server hasn't, and those that failed, each once: a
+    // view of the whole world places a tile again a world over.
+    let (mut no_data_ids, mut failed_ids, mut unread) = (Vec::new(), Vec::new(), None);
+    let once = |ids: &mut Vec<TileId>, id: TileId| {
+        if heights && !ids.contains(&id) {
+            ids.push(id);
+        }
+    };
     // A missing tile is stood in for by its nearest ancestor in the cache and, for raster tiles,
     // by its children in the cache, the ancestor only in the quarters they leave: zooming in, the
     // tiles of the zoom being passed through are often missing while those of the zoom it ends
@@ -977,12 +1037,20 @@ fn tiles_in_with(
                 retry |= visible;
                 mesh_gaps |= visible;
                 if !cache::routine_tile_failure(&e) {
-                    omitted += 1;
                     if let Some(src_id) = in_status {
                         outcome.record_tile(src_id, p.id, crate::status::TileState::Failed, Some(&e));
                     }
                     add_failure(&mut failures, TileFailure { count: 1, reason: e.clone() });
-                    first_error.get_or_insert(e);
+                    // An elevation tile that couldn't be read is counted as one ([`ElevationGaps`]);
+                    // a refused address (one a redirect led to, too) stays the drawing's error, as
+                    // for any source.
+                    if heights && !crate::address::is_refusal(&e) {
+                        once(&mut failed_ids, p.id);
+                        unread.get_or_insert(e);
+                    } else {
+                        omitted += 1;
+                        first_error.get_or_insert(e);
+                    }
                 } else if e == cache::DROPPED && visible {
                     if let Some(src_id) = in_status {
                         outcome.record_tile(src_id, p.id, crate::status::TileState::Pending, None);
@@ -990,6 +1058,7 @@ fn tiles_in_with(
                 } else if let Some(status_code) = cache::http_status(&e).filter(|_| visible) {
                     not_there += 1;
                     first_status.get_or_insert(status_code);
+                    once(&mut no_data_ids, p.id);
                     if let Some(src_id) = in_status {
                         outcome.record_tile(src_id, p.id, crate::status::TileState::Absent, None);
                     }
@@ -1009,6 +1078,7 @@ fn tiles_in_with(
     }
     // Stand-ins first, so the real tiles draw over their edges.
     stand_ins.extend(exact);
+    let elevation = ElevationGaps { no_data: no_data_ids.len(), failed: failed_ids.len(), reason: unread };
     if let Some(reason) = first_error {
         add_error(error, format!("{omitted} tiles left out: {reason}"));
     }
@@ -1016,7 +1086,7 @@ fn tiles_in_with(
         add_error(error, format!("{partial} tiles are partial (first: {reason})"));
     }
     let absent = first_status.filter(|_| pictures && not_there == asked).map(none_on_the_server);
-    TileSelection { items: stand_ins, mesh_gaps, retry, absent, outcome, failures }
+    TileSelection { items: stand_ins, mesh_gaps, retry, absent, outcome, failures, elevation }
 }
 
 /// What says that source `id` has no tile in view: named in a style of several, as the others may
@@ -1042,7 +1112,8 @@ fn source_name(id: &str, at: usize) -> String {
 /// source's coverage or its deepest zoom, and each looks like an empty map. Without their count,
 /// which changes with every pan: the map view says each kind of a layer's error once. Vector and
 /// elevation sources aren't said: their servers often answer 404 for every tile with nothing in
-/// it, as over the sea.
+/// it, as over the sea. An elevation source counts those as tiles with no data instead
+/// ([`ElevationGaps`]).
 pub fn none_on_the_server(status: u16) -> String {
     let why = match status {
         404 | 410 => ": the service may have moved or been retired, or have nothing here at this scale",
@@ -2488,6 +2559,79 @@ pub(crate) mod tests {
         let mut pm = Pixmap::new(16, 16).unwrap();
         pm.fill(tiny_skia::Color::from_rgba8(200, 30, 30, 255));
         pm.encode_png().unwrap()
+    }
+
+    /// A hillshade's elevation tiles in view that drew nothing are counted (#3282): those the
+    /// server has no data for (404, 410) as no data, those that failed or aren't pictures as
+    /// failed, with why, and neither in the drawing's error; a source whose tiles all draw has
+    /// none; a refused address stays the drawing's error, as for any source. Both drawn straight
+    /// (the whole world) and from pictures (a part of it).
+    #[test]
+    fn elevation_tiles_that_drew_nothing_are_counted() {
+        let _turn = cache::turn();
+        cache::clear();
+        let png = tiny_png();
+        cache::set_fetcher(move |url, done| {
+            let Some(rest) = url.strip_prefix("https://relief-gaps.example/") else { return done(Err("http status: 404".into())) };
+            let (case, _) = rest.split_once('/').unwrap_or((rest, ""));
+            if rest.ends_with("style.json") {
+                let doc = serde_json::json!({"version": 8,
+                    "sources": {"dem": {"type": "raster-dem", "maxzoom": 1,
+                        "tiles": [format!("https://relief-gaps.example/{case}/{{z}}/{{x}}/{{y}}.png")]}},
+                    "layers": [{"id": "hs", "type": "hillshade", "source": "dem"}]});
+                return done(Ok(doc.to_string().into_bytes()));
+            }
+            match case {
+                "gone" => done(Err("http status: 404".into())),
+                "retired" => done(Err("http status: 410".into())),
+                "broken" => done(Err("http status: 500".into())),
+                "garbled" => done(Ok(b"not a picture".to_vec())),
+                // A redirect to an address that is never fetched, refused by the transport.
+                "redirected" => done(Err("redirected to http://127.0.0.1/: that peer address is never fetched".into())),
+                _ => done(Ok(png.clone())),
+            }
+        });
+        let half = crate::template::HALF_WORLD;
+        let world = (Frame { left: -half, top: half, m_per_px: 2.0 * half / 512.0, ppp: 1.0 }, 512);
+        let nw = TileId { z: 1, x: 0, y: 0 }.extent();
+        let part = (Frame { left: nw.min_x, top: nw.max_y, m_per_px: nw.width() / 256.0, ppp: 1.0 }, 256);
+        for (case, no_data, failed) in [
+            ("gone", true, false),
+            ("retired", true, false),
+            ("broken", false, true),
+            ("garbled", false, true),
+            ("fine", false, false),
+            ("redirected", false, false),
+        ] {
+            for (name, (frame, side)) in [("world", world), ("part", part)] {
+                let spec = test_spec(crate::source::Kind::Style, &format!("https://relief-gaps.example/{case}/style.json"));
+                let mut pm = Pixmap::new(side, side).unwrap();
+                let mut d = draw(&mut pm, &spec, 1.0, &frame, false);
+                for _ in 0..10 {
+                    if !d.pending {
+                        break;
+                    }
+                    cache::wait(std::time::Duration::from_secs(5));
+                    d = draw(&mut pm, &spec, 1.0, &frame, false);
+                }
+                assert!(!d.pending, "{case} {name}: still waiting");
+                let e = &d.elevation;
+                assert_eq!((e.no_data > 0, e.failed > 0), (no_data, failed), "{case} {name}: {e:?}");
+                assert_eq!(e.reason.is_some(), failed, "{case} {name}: {e:?}");
+                if case == "redirected" {
+                    assert!(d.error.as_deref().is_some_and(|e| e.contains("never fetched")), "{case} {name}: {:?}", d.error);
+                    continue;
+                }
+                assert_eq!(d.error, None, "{case} {name}: said as elevation gaps, not an error");
+                assert_eq!(d.absent, None, "{case} {name}: an elevation source doesn't say it has none");
+                if name == "world" && no_data {
+                    // The world's one tile of the zoom drawn, once, though the view's edges reach
+                    // its copies a world over.
+                    assert_eq!(e.no_data, 1, "{case}");
+                }
+            }
+        }
+        cache::clear();
     }
 
     #[test]

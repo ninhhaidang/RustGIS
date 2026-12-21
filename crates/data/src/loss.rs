@@ -443,6 +443,12 @@ loss_codes! {
         "An Arc/Info binary grid's value attribute table (vat.adf or a .vat.dbf beside the folder) was not read, so only the grid's integer cell values were loaded.",
         "Keep the source files; add a .vat.dbf beside the grid folder as a standalone table to inspect its class attributes, or convert the grid to GeoTIFF.",
     ),
+    DroppedReliefTiles => (
+        "dropped.relief-tiles",
+        Dropped,
+        "Elevation tiles of a hillshade or color-relief layer couldn't be read (a server error, a timeout or a tile that isn't heights), so the ground they cover was drawn flat, without shading or color.",
+        "Check the layer's elevation tile address and that its server answers, then draw or export again. A map view says this once a project, with the count of the first view that had failures; an export says it again for its own. A tile that failed is asked for again after the tile cache's retry delay (60 seconds, or the delay the server asked for)."
+    ),
     DroppedElevationTiles => (
         "dropped.elevation-tiles",
         Dropped,

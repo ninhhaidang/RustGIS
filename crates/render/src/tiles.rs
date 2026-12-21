@@ -37,6 +37,10 @@ pub(crate) struct TileOutput {
     pub partial: Vec<(u32, String)>,
     /// Raster layers read in place whose tiles are still on their way, by id.
     pub pending_in_place: Vec<u32>,
+    /// Tile layers whose elevation tiles in view drew nothing (hillshade, color relief), by map
+    /// tile index and name: said as approximations ([`crate::approximations::elevation_gaps`]),
+    /// not errors.
+    pub elevation: Vec<(usize, String, rustgis_tiles::ElevationGaps)>,
 }
 
 impl TileOutput {
@@ -52,6 +56,7 @@ impl TileOutput {
         self.errors.extend(o.errors);
         self.repairs.extend(o.repairs);
         self.absent.extend(o.absent);
+        self.elevation.extend(o.elevation);
     }
 }
 
@@ -444,7 +449,7 @@ pub(crate) fn draw(
                     *g.dirty = true;
                 }
                 let attribution = if t.attribution.trim().is_empty() { Vec::new() } else { vec![t.attribution.clone()] };
-                collect(rustgis_tiles::Drawn { labels: Vec::new(), attribution, pending, error, absent: None }, index, t, &mut out);
+                collect(rustgis_tiles::Drawn { attribution, pending, error, ..Default::default() }, index, t, &mut out);
                 continue;
             }
             // A vector tile style as meshes, made once a tile and level and drawn at any zoom
@@ -473,7 +478,7 @@ pub(crate) fn draw(
                     attribution: v.attribution,
                     pending: v.pending || waiting,
                     error: v.error,
-                    absent: None,
+                    ..Default::default()
                 };
                 collect(d, index, t, &mut out);
                 continue;
@@ -502,6 +507,7 @@ pub(crate) fn draw(
                     pending: p.pending,
                     error: p.error,
                     absent: p.absent,
+                    elevation: p.elevation,
                 };
                 collect(d, index, t, &mut out);
                 continue;
@@ -524,6 +530,7 @@ pub(crate) fn draw(
                         pending: p.pending,
                         error: p.error,
                         absent: p.absent,
+                        elevation: p.elevation,
                     };
                     collect(d, index, t, &mut out);
                     continue;
@@ -563,7 +570,7 @@ pub(crate) fn draw(
             run.clear();
             if let Some((pending, error)) = crate::single_image::draw(pm, &req, t, view, flat) {
                 let attribution = if t.attribution.trim().is_empty() { Vec::new() } else { vec![t.attribution.clone()] };
-                collect(rustgis_tiles::Drawn { labels: Vec::new(), attribution, pending, error, absent: None }, index, t, &mut out);
+                collect(rustgis_tiles::Drawn { attribution, pending, error, ..Default::default() }, index, t, &mut out);
                 continue;
             }
         }
@@ -578,7 +585,7 @@ pub(crate) fn draw(
         run.clear();
         let crate::native_tiles::Found { pending, error, absent } = crate::native_tiles::draw(pm, &n, t, view, flat);
         let attribution = if t.attribution.trim().is_empty() { Vec::new() } else { vec![t.attribution.clone()] };
-        collect(rustgis_tiles::Drawn { labels: Vec::new(), attribution, pending, error, absent }, index, t, &mut out);
+        collect(rustgis_tiles::Drawn { attribution, pending, error, absent, ..Default::default() }, index, t, &mut out);
     }
     mosaic(pm, &run, view, place, &mut out);
     out
@@ -604,6 +611,9 @@ fn collect(d: rustgis_tiles::Drawn, index: usize, t: &TileLayer, out: &mut TileO
     if let Some(e) = d.absent {
         // One for each of a style's sources: a tilted view's bands may agree on some of them.
         out.absent.extend(e.split("; ").map(|e| format!("{name}: {e}")));
+    }
+    if !d.elevation.is_empty() {
+        out.elevation.push((index, name.clone(), d.elevation));
     }
     // The layer's opacity fades its text and icons as it fades the rest of what it draws (#1358).
     let _layer = crate::approximations::NamedLayer::new(name);
@@ -1068,6 +1078,24 @@ pub(crate) mod tests {
             };
             if let Some(tx) = WAITING.lock().unwrap().remove(&url) {
                 let _ = tx.send(done);
+                return;
+            }
+            // Under `relief.test/{case}/`, a hillshade style whose elevation tiles the server has
+            // no data for (`gone`), can't give (`broken`) or has (`fine`) (#3282).
+            if let Some(rest) = url.strip_prefix("https://relief.test/") {
+                let case = rest.split('/').next().unwrap_or_default();
+                if rest.ends_with("/style.json") {
+                    let doc = serde_json::json!({"version": 8,
+                        "sources": {"dem": {"type": "raster-dem", "tiles": [format!("https://relief.test/{case}/{{z}}/{{x}}/{{y}}.png")]}},
+                        "layers": [{"id": "hs", "type": "hillshade", "source": "dem"}]});
+                    done(Ok(doc.to_string().into_bytes()));
+                } else if case == "gone" {
+                    done(Err("http status: 404".into()));
+                } else if case == "broken" {
+                    done(Err("http status: 500".into()));
+                } else {
+                    done(Ok(color(1, 134, 160)));
+                }
                 return;
             }
             // Under `gone/`, a retired service: no tile at all. Under `edge/`, one with the
@@ -1899,6 +1927,43 @@ pub(crate) mod tests {
         }
         assert_eq!(full.tile_errors, [format!("Broken style: {note}")]);
         assert!(!live.quads.is_empty(), "the valid raster layer still draws");
+    }
+
+    /// A hillshade's elevation tiles in view that the server has no data for are said softly, as
+    /// no data and not a loss; ones that fail are a `dropped.relief-tiles` loss; neither is a
+    /// drawing error, and a source whose tiles all draw says nothing (#3282). In the frame the map
+    /// view shows and in an export alike.
+    #[test]
+    fn elevation_tiles_that_drew_nothing_are_said() {
+        use rustgis_data::loss::LossCode;
+        serve();
+        let camera = Camera { center: lonlat_to_merc(Coord::new(11.25, 50.0)), res: 2000.0, bearing: 0.0, pitch: 0.0 };
+        let view = View { width: 200.0, height: 100.0, pixels_per_point: 1.0, camera, sky: false };
+        for (case, said) in [
+            ("gone", Some((None, "elevation tiles in view had no data, often over the sea, and are drawn flat"))),
+            ("broken", Some((Some(LossCode::DroppedReliefTiles), "elevation tiles in view couldn't be read"))),
+            ("fine", None),
+        ] {
+            let mut map = Map::new("Map");
+            map.basemap = rustgis_map::Basemap::Blank;
+            map.tiles.push(TileLayer::new("Relief", TileKind::Style, format!("https://relief.test/{case}/style.json")));
+            let (r, frame) = crate::shadows_said(|| crate::render_complete(&mut map, &view));
+            let r = r.unwrap();
+            assert!(r.tile_errors.is_empty(), "{case}: {:?}", r.tile_errors);
+            let (png, export) = crate::shadows_said(|| crate::render_png(&mut map, &view));
+            assert!(png.is_ok(), "{case}");
+            for (what, notices) in [("frame", &frame.notices), ("export", &export.notices)] {
+                let relief: Vec<_> = notices.iter().filter(|n| n.text.contains("elevation tile")).collect();
+                match said {
+                    Some((code, text)) => {
+                        let [n] = &relief[..] else { panic!("{case} {what}: {notices:?}") };
+                        assert!(n.text.starts_with("Relief: ") && n.text.contains(text), "{case} {what}: {}", n.text);
+                        assert_eq!(n.loss, code, "{case} {what}");
+                    }
+                    None => assert!(notices.is_empty(), "{case} {what}: {notices:?}"),
+                }
+            }
+        }
     }
 
     /// A tile layer whose server has none of the tiles in view (a retired service) says so, in the
