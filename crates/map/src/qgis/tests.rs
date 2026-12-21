@@ -6528,14 +6528,14 @@ fn embedded_crs_prefers_wkt_falls_back_to_proj4_and_reports_errors() {
     assert!(project.crs.as_deref().is_some_and(|c| c.contains("PROJCS[\"Custom GK7\"")), "{:?}", project.crs);
     assert_eq!(project.crs_authid.as_deref(), Some("USER:100001"));
     assert_eq!(project.crs_error, None);
-    assert_eq!(project.crs_note, None);
+    assert!(project.crs_notes.is_empty(), "{:?}", project.crs_notes);
 
     // Blank authid + reordered PROJ4 resolves cleanly.
     let l1 = &project.layers[0];
     assert!(l1.crs.as_deref().is_some_and(|c| c.starts_with("+proj=tmerc")));
     assert_eq!(l1.crs_authid, None);
     assert_eq!(l1.crs_error, None);
-    assert_eq!(l1.crs_note, None);
+    assert!(l1.crs_notes.is_empty(), "{:?}", l1.crs_notes);
 
     // Garbage WKT falls back to valid PROJ4.
     let l2 = &project.layers[1];
@@ -6551,7 +6551,104 @@ fn embedded_crs_prefers_wkt_falls_back_to_proj4_and_reports_errors() {
     // Unshifted non-WGS84 ellipsoid carries LossCode::ApproximatedDatum.
     let l4 = &project.layers[3];
     assert!(l4.crs.is_some());
-    assert_eq!(l4.crs_note.as_ref().and_then(|n| n.loss), Some(LossCode::ApproximatedDatum));
+    assert_eq!(l4.crs_notes.iter().map(|n| n.loss).collect::<Vec<_>>(), vec![Some(LossCode::ApproximatedDatum)]);
+}
+
+/// Issue #4859: an embedded WKT naming a vertical system for heights, a compound system's or one
+/// written after the horizontal system, is read as its horizontal system with a
+/// `dropped.vertical-crs` note beside any other (also on an accepted `<authid>` and on another
+/// body's compound system); a system without one gives no such note.
+#[test]
+fn embedded_crs_says_its_vertical_system_is_dropped() {
+    use rustgis_data::raster::{Crs, wkt::to_wkt};
+    let utm = to_wkt(Crs::Epsg(32631)).unwrap();
+    let vert_cs = r#"VERT_CS["NAVD88 height",VERT_DATUM["North American Vertical Datum 1988",2005],UNIT["metre",1],AXIS["Up",UP]]"#;
+    let unshifted = r#"GEOGCS["g",DATUM["Unheard_Of",SPHEROID["Clarke 1880",6378249.145,293.465]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]"#;
+    let mars = r#"GEOGCS["Mars_2015_Ocentric",DATUM["D_Mars_2015",SPHEROID["Mars_2015",3396190.0,0]],PRIMEM["Reference_Meridian",0.0],UNIT["Degree",0.0174532925199433]]"#;
+    let srs = |authid: &str, wkt: &str| format!("<srs><spatialrefsys><authid>{authid}</authid><wkt>{wkt}</wkt></spatialrefsys></srs>");
+    let layers = [
+        ("USER:100001", format!(r#"COMPD_CS["UTM 31N + NAVD88 height",{utm},{vert_cs}]"#)),
+        ("USER:100001", format!("{utm},{vert_cs}")),
+        ("USER:100001", format!(r#"COMPD_CS["g + NAVD88 height",{unshifted},{vert_cs}]"#)),
+        ("USER:100001", utm.clone()),
+        ("EPSG:32631", format!(r#"COMPD_CS["UTM 31N + NAVD88 height",{utm},{vert_cs}]"#)),
+        ("EPSG:32631", utm.clone()),
+        ("USER:100002", format!(r#"COMPD_CS["Mars + NAVD88 height",{mars},{vert_cs}]"#)),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, (authid, wkt))| {
+        format!(r#"<maplayer type="raster"><id>l{i}</id><layername>L{i}</layername><provider>gdal</provider><datasource>{i}.asc</datasource>{}</maplayer>"#, srs(authid, wkt))
+    })
+    .collect::<String>();
+    let qgs = format!(
+        r#"<qgis><projectCrs><spatialrefsys><authid>USER:100000</authid><wkt>COMPD_CS["c",{utm},{vert_cs}]</wkt></spatialrefsys></projectCrs><projectlayers>{layers}</projectlayers></qgis>"#
+    );
+    let mut report = Report::default();
+    let project = read_project(&qgs, "", &mut report).unwrap();
+    let codes = |notes: &[rustgis_data::loss::Note]| notes.iter().map(|n| n.loss).collect::<Vec<_>>();
+    let vertical = Some(LossCode::DroppedVerticalCrs);
+    assert_eq!(codes(&project.crs_notes), vec![vertical], "{:?}", project.crs_notes);
+    assert!(project.crs_notes.iter().all(|n| n.contains("('NAVD88 height')")), "{:?}", project.crs_notes);
+    let [compound, trailing, custom, clean, authid_compound, authid_clean, planetary] = &project.layers[..] else {
+        panic!("{:?}", project.layers)
+    };
+    // The horizontal system is kept, read as before.
+    for l in [compound, trailing, clean, authid_compound, authid_clean] {
+        assert_eq!(l.crs.as_deref(), Some("EPSG:32631"), "{}", l.name);
+        assert_eq!(l.crs_error, None, "{}", l.name);
+    }
+    assert_eq!(codes(&compound.crs_notes), vec![vertical]);
+    // Written after the horizontal system it was refused before, falling back to nothing.
+    assert_eq!(codes(&trailing.crs_notes), vec![vertical]);
+    // Beside another loss, each keeps its own code.
+    assert_eq!(codes(&custom.crs_notes), vec![Some(LossCode::ApproximatedDatum), vertical]);
+    assert!(clean.crs_notes.is_empty(), "{:?}", clean.crs_notes);
+    // An accepted authid with a compound WKT still notes the dropped vertical system; clean none.
+    assert_eq!(codes(&authid_compound.crs_notes), vec![vertical], "{:?}", authid_compound.crs_notes);
+    assert!(authid_clean.crs_notes.is_empty(), "{:?}", authid_clean.crs_notes);
+    // Another body's compound system keeps its single vertical note without duplicating the body note.
+    assert!(planetary.crs.is_some() && planetary.crs_error.is_none(), "{planetary:?}");
+    assert_eq!(codes(&planetary.crs_notes), vec![vertical], "{:?}", planetary.crs_notes);
+
+    // When `<wkt>` fails to build a transformer (or parse) and `<proj4>` succeeds as fallback,
+    // any vertical system named in `<wkt>` is still reported.
+    let bad_proj = r#"PROJCS["Unsupported",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Not_A_Real_Projection"],UNIT["metre",1]]"#;
+    let fallback_qgs = format!(
+        r#"<qgis><projectlayers><maplayer type="raster"><id>fb</id><layername>Fallback</layername><provider>gdal</provider><datasource>fb.asc</datasource>
+        <srs><spatialrefsys><authid>USER:100003</authid><wkt>COMPD_CS["Bad + NAVD88",{bad_proj},{vert_cs}]</wkt><proj4>+proj=tmerc +lat_0=0 +lon_0=3 +k=0.9996 +x_0=500000 +y_0=0 +datum=WGS84 +units=m +no_defs</proj4></spatialrefsys></srs></maplayer></projectlayers></qgis>"#
+    );
+    let mut fb_report = Report::default();
+    let fb_project = read_project(&fallback_qgs, "", &mut fb_report).unwrap();
+    let fb = &fb_project.layers[0];
+    assert!(fb.crs.as_deref().is_some_and(|c| c.starts_with("+proj=tmerc")), "{fb:?}");
+    assert_eq!(fb.crs_error, None);
+    assert_eq!(codes(&fb.crs_notes), vec![vertical], "{:?}", fb.crs_notes);
+}
+
+#[test]
+fn report_lost_notified_deduplicates_listed_and_overflow_entries() {
+    let mut report = Report::default();
+    report.lost_notified("Grid", NoteKind::Skipped, LossCode::DroppedVerticalCrs, "dropped");
+    assert_eq!(report.notes.len(), 1);
+    assert_eq!(report.notes[0].count, 1);
+    assert_eq!(report.unnotified_count(0), 0);
+
+    // Fill the report to its cap, then add one already-notified overflow loss and one unnotified
+    // overflow loss of the same kind and code: both go into the closing entry, whose text updates,
+    // while `unnotified_count` excludes only the already-notified one.
+    for i in 1..MAX_NOTES {
+        report.approximated("Fill", format!("note {i}"));
+    }
+    report.lost_notified("GridOverflow", NoteKind::Skipped, LossCode::DroppedVerticalCrs, "dropped 1");
+    let closing = report.notes.len() - 1;
+    assert_eq!(report.notes[closing].layer, "");
+    assert_eq!(report.notes[closing].count, 1);
+    assert_eq!(report.unnotified_count(closing), 0);
+
+    report.lost("OtherOverflow", NoteKind::Skipped, LossCode::DroppedVerticalCrs, "dropped 2");
+    assert_eq!(report.notes[closing].count, 2);
+    assert_eq!(report.unnotified_count(closing), 1);
 }
 
 #[test]

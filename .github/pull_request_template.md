@@ -4,7 +4,9 @@
 
 ## Testing
 
-<!-- How did you verify it? e.g. `cargo xtask ci`, new tests, a `ui_shot` screenshot, manual steps. -->
+<!-- How did you verify it? e.g. `cargo xtask ci`, new tests, a `ui_shot` screenshot, manual steps.
+     How was each new or changed test seen failing? For a fix, quote its failure without the fix;
+     for a new check, name a change that breaks what it checks and say the test then fails. -->
 
 ## UI evidence
 
