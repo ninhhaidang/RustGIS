@@ -116,6 +116,10 @@ pub struct Asking {
 struct PendingRead {
     call: ToolCall,
     ahead: Option<rustgis_engine::cmd::reads::ReadAhead>,
+    /// Or the GeoLibre run the call left to the web app's runner (#3890), until the app takes it,
+    /// and its id, which only that run's answer lands for.
+    run: Option<rustgis_engine::cmd::plugins::geolibre_runs::LeftRun>,
+    run_id: Option<u64>,
     completion: tools::CommandCompletion,
     opened: u64,
     map: u64,
@@ -1266,20 +1270,81 @@ impl Agent {
                 let step = child.finish_read(child.generation(), read, s);
                 return a.after_child(step, s);
             }
-            let Some(PendingRead { call, mut completion, .. }) = a.pending_read.take() else {
-                return Step::Done;
-            };
-            completion.resume(s);
-            let answer = read.and_then(|read| rustgis_engine::cmd::reads::read_land(s, read));
-            a.turn_has_late_edit |= answer.as_ref().is_ok_and(|result| tools::pending_call_edit(s, &call, result));
-            let answer = completion.finish_with_budget(s, answer, a.config.tool_output_token_limit);
-            let (content, error) = match answer {
-                Ok(text) => (text, false),
-                Err(text) => (tools::bounded_json(&serde_json::json!({"error": text}), a.config.tool_output_token_limit), true),
-            };
-            a.record(call, content.clone(), content, error, Vec::new());
-            a.drain(s)
+            a.land_pending(s, |s| read.and_then(|read| rustgis_engine::cmd::reads::read_land(s, read)))
         })
+    }
+
+    /// Takes the current call's GeoLibre run once, a delegated child's included, for the app to
+    /// start on the web app's runner (#3890).
+    pub fn take_geolibre_run(&mut self) -> Option<rustgis_engine::cmd::plugins::geolibre_runs::LeftRun> {
+        if let Some(child) = &mut self.child {
+            return child.take_geolibre_run();
+        }
+        self.pending_read.as_mut()?.run.take()
+    }
+
+    /// Whether this run's call (a delegated child's included) waits for GeoLibre run `id`.
+    pub fn waits_for_geolibre_run(&self, id: u64) -> bool {
+        match &self.child {
+            Some(child) => child.waits_for_geolibre_run(id),
+            None => self.pending_read.as_ref().is_some_and(|pending| pending.run_id == Some(id)),
+        }
+    }
+
+    /// Whether this run's call (a delegated child's included) waits for GeoLibre run `id` on
+    /// `s`'s current project and active map.
+    pub fn waits_for_geolibre_run_in(&self, id: u64, s: &Session) -> bool {
+        self.waits_for_geolibre_run(id) && self.read_owner().is_some_and(|(opened, map)| opened == s.opened && map == s.map().instance_id())
+    }
+
+    /// Completes this run's call waiting for GeoLibre run `running` with the runner's answer, or
+    /// with the cancelled error at its Cancel (`None`), then resumes its batch, as
+    /// [`Agent::finish_read`] does. A run nothing waits for any more is dropped, nothing applied.
+    pub fn finish_geolibre_run(
+        &mut self,
+        generation: u64,
+        running: &rustgis_engine::cmd::plugins::geolibre_runs::Running,
+        out: Option<rustgis_engine::cmd::gp::ExternalOutput>,
+        s: &mut Session,
+    ) -> Step {
+        self.guard(|a| {
+            // Another call's run, or one a stopped or cleared conversation left: nothing waits for it.
+            if generation != a.generation || !a.waits_for_geolibre_run(running.id) {
+                s.drop_geolibre_call(running);
+                return Step::Done;
+            }
+            if a.read_owner().is_some_and(|(opened, map)| opened != s.opened || map != s.map().instance_id()) {
+                s.drop_geolibre_call(running);
+                a.interrupt_read_batch();
+                return Step::Done;
+            }
+            if let Some(child) = &mut a.child {
+                let step = child.finish_geolibre_run(child.generation(), running, out, s);
+                return a.after_child(step, s);
+            }
+            a.land_pending(s, |s| match out {
+                Some(out) => s.geolibre_call_landed(running, out),
+                None => Err(s.geolibre_call_cancelled(running)),
+            })
+        })
+    }
+
+    /// Records what `answer` gives as the result of the call waiting off the window, then resumes
+    /// its batch.
+    fn land_pending(&mut self, s: &mut Session, answer: impl FnOnce(&mut Session) -> rustgis_engine::CmdResult) -> Step {
+        let Some(PendingRead { call, mut completion, .. }) = self.pending_read.take() else {
+            return Step::Done;
+        };
+        completion.resume(s);
+        let answer = answer(s);
+        self.turn_has_late_edit |= answer.as_ref().is_ok_and(|result| tools::pending_call_edit(s, &call, result));
+        let answer = completion.finish_with_budget(s, answer, self.config.tool_output_token_limit);
+        let (content, error) = match answer {
+            Ok(text) => (text, false),
+            Err(text) => (tools::bounded_json(&serde_json::json!({"error": text}), self.config.tool_output_token_limit), true),
+        };
+        self.record(call, content.clone(), content, error, Vec::new());
+        self.drain(s)
     }
 
     fn read_owner(&self) -> Option<(u64, u64)> {
@@ -1344,17 +1409,24 @@ impl Agent {
         // An ArcGIS package is unpacked and its datasets listed on a read thread (#4650); other
         // files are listed as the command runs.
         let package_read = command == Some("info.fileLayers") && rustgis_engine::cmd::layer::lists_package_ahead(params);
-        if allow && call.name == "run_command" && (raster_read || background_read || area_read || package_read) {
+        // A GeoLibre tool's `gp.run` in the web app is left to the browser's runner, which answers
+        // on a later turn: the call waits for it as for a read (#3890).
+        let geolibre = command.is_some_and(|c| rustgis_engine::cmd::plugins::geolibre_runs::runs_in_app(s, c, params));
+        if allow && (geolibre || (call.name == "run_command" && (raster_read || background_read || area_read || package_read))) {
             self.turn_touched_files = self.turn_touched_files || tools::may_touch_files(s, &call);
             let mut completion = tools::CommandCompletion::capture(s);
-            let ahead = tools::policy_call(&call)
-                .and_then(|c| c.ok_or_else(|| "missing point read call".to_string()))
-                .and_then(|engine| s.start_scoped_archive_read(self.scope(), &engine, permit));
-            match ahead {
-                Ok(ahead) => {
+            let engine = tools::policy_call(&call).and_then(|c| c.ok_or_else(|| "missing point read call".to_string()));
+            let started = if geolibre {
+                engine.and_then(|engine| s.start_scoped_geolibre_run(self.scope(), &engine, permit)).map(|run| (None, Some(run)))
+            } else {
+                engine.and_then(|engine| s.start_scoped_archive_read(self.scope(), &engine, permit)).map(|ahead| (Some(ahead), None))
+            };
+            match started {
+                Ok((ahead, run)) => {
                     completion.prepared(s);
+                    let run_id = run.as_ref().map(|left| left.run.id);
                     self.pending_read =
-                        Some(PendingRead { call, ahead: Some(ahead), completion, opened: s.opened, map: s.map().instance_id() });
+                        Some(PendingRead { call, ahead, run, run_id, completion, opened: s.opened, map: s.map().instance_id() });
                 }
                 Err(error) => {
                     let error = completion.finish_with_budget(s, Err(error), tokens).unwrap_or_else(|error| error);

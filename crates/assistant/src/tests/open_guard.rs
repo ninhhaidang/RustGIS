@@ -14,9 +14,9 @@ use crate::{mcp, tools};
 /// The PNG a snapshot saves; only its bytes reach the file.
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
-/// Runs test `name` alone in a fresh process, as it sets the process's plugin folder: `true` in
-/// the parent, which then has nothing more to do.
-fn isolated(name: &str) -> bool {
+/// Runs test `name` alone in a fresh process, as it sets process-wide state (the plugin folder,
+/// the GeoLibre tool list): `true` in the parent, which then has nothing more to do.
+pub(super) fn isolated(name: &str) -> bool {
     const CHILD: &str = "RUSTGIS_ASSISTANT_OPEN_GUARD_CHILD";
     if std::env::var(CHILD).as_deref() == Ok(name) {
         return false;

@@ -41,8 +41,9 @@ rustix = { version = "1", features = ["process"] }
 [dev-dependencies]
 # A layer's rows as a slice, for tests written before they became columns (#2431).
 rustgis-data = { workspace = true, features = ["row-slice"] }
-# Exercise the existing real Wasm fixture through Agent and MCP entry points.
-rustgis-engine = { workspace = true, features = ["testing"] }
+# Exercise the existing real Wasm fixture through Agent and MCP entry points, and the web app's
+# GeoLibre runs (#3890).
+rustgis-engine = { workspace = true, features = ["testing", "geolibre"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # ArcGIS packages (7-Zip) for the package listing tests (#4650).

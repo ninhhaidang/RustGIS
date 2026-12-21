@@ -3394,6 +3394,10 @@ pub struct GpForm {
     /// (its answer is then dropped; it holds the runner until it comes).
     pub left_run:
         Option<(rustgis_engine::cmd::plugins::geolibre_runs::Running, crate::Slot<rustgis_engine::cmd::gp::ExternalOutput>, bool)>,
+    /// The same for a run the assistant's call left to the app, with the assistant's generation:
+    /// its call waits for the answer, or is answered with the cancelled error at its Cancel.
+    pub assistant_run:
+        Option<(u64, rustgis_engine::cmd::plugins::geolibre_runs::Running, crate::Slot<rustgis_engine::cmd::gp::ExternalOutput>, bool)>,
     /// A plugin tool running on a thread of its own, so the window stays responsive.
     pub plugin_run: Option<PluginJob>,
     /// A built-in tool running on a thread of its own, likewise (the browser runs them at once).
@@ -3672,18 +3676,50 @@ pub fn poll_geolibre(app: &mut RustGisApp, ctx: &egui::Context) {
             app.map.invalidate();
         }
     }
-    if app.gp.left_run.is_none()
-        && app.gp.web_run.is_none()
-        && app.services.geolibre_run.is_some()
-        && let Some(left) = app.session.next_geolibre_run()
-        && let Some(start) = &app.services.geolibre_run
+    // Retire a queued assistant run whose call stopped waiting or whose project or map changed,
+    // even while another browser run holds the runner, so its staged input files are freed at once.
+    crate::assistant::retire_stale_geolibre_run(app, ctx);
+    // The assistant's run likewise, its call then going on; a cancelled one was answered already.
+    // One its call stopped waiting for (the run ended or the project or map changed) shows as
+    // cancelled and interrupts its waiting call.
+    if let Some((generation, running, _, cancelled)) = &app.gp.assistant_run
+        && !*cancelled
+        && !crate::assistant::waits_for_geolibre_run(app, *generation, running.id)
     {
-        let (run, running) = left.start();
-        let slot = crate::Slot::default();
-        start(run, slot.clone());
-        app.gp.left_run = Some((running, slot, false));
+        let (generation, running) = (*generation, running.clone());
+        if let Some((.., cancelled)) = app.gp.assistant_run.as_mut() {
+            *cancelled = true;
+        }
+        crate::assistant::geolibre_landed(app, generation, &running, None, ctx);
     }
-    if app.gp.web_load.is_some() || app.gp.web_run.is_some() || app.gp.left_run.is_some() {
+    if let Some((generation, running, out, cancelled)) =
+        app.gp.assistant_run.as_ref().and_then(|(g, r, slot, c)| take(slot).map(|o| (*g, r.clone(), o, *c)))
+    {
+        app.gp.assistant_run = None;
+        if !cancelled {
+            crate::assistant::geolibre_landed(app, generation, &running, Some(out), ctx);
+            app.map.invalidate();
+        }
+    }
+    if app.gp.left_run.is_none() && app.gp.assistant_run.is_none() && app.gp.web_run.is_none() && app.services.geolibre_run.is_some() {
+        // The assistant's call waiting goes first: its reply waits for it.
+        if let Some((generation, left)) = crate::assistant::take_geolibre_run(app, ctx)
+            && let Some(start) = &app.services.geolibre_run
+        {
+            let (run, running) = left.start();
+            let slot = crate::Slot::default();
+            start(run, slot.clone());
+            app.gp.assistant_run = Some((generation, running, slot, false));
+        } else if let Some(left) = app.session.next_geolibre_run()
+            && let Some(start) = &app.services.geolibre_run
+        {
+            let (run, running) = left.start();
+            let slot = crate::Slot::default();
+            start(run, slot.clone());
+            app.gp.left_run = Some((running, slot, false));
+        }
+    }
+    if app.gp.web_load.is_some() || app.gp.web_run.is_some() || app.gp.left_run.is_some() || app.gp.assistant_run.is_some() {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
@@ -5137,7 +5173,7 @@ fn geoprocessing(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     ui.add_space(8.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
         // One browser run at a time, and one background run.
-        let idle = app.gp.web_run.is_none() && app.gp.plugin_run.is_none() && app.gp.left_run.is_none();
+        let idle = app.gp.web_run.is_none() && app.gp.plugin_run.is_none() && app.gp.left_run.is_none() && app.gp.assistant_run.is_none();
         #[cfg(not(target_arch = "wasm32"))]
         let idle = idle && app.gp.tool_run.is_none() && app.gp.picking_save != Some(spec.id) && !waits_for_geolibre_install(app, spec);
         if crate::widgets::primary_button(ui, tl!("Run"), idle, vec2(96.0, 30.0)).clicked() {

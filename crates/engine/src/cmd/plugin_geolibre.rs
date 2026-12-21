@@ -19,7 +19,10 @@
 //! Until the user has loaded the GeoLibre tools in the Tools pane no GeoLibre tool is listed, and
 //! the call is refused at once, saying to load them: the call never loads the tool list itself.
 //! Only a plugin's command the app runs ([`Session::run_leaving_downloads`]) in the web app leaves
-//! its run: on the desktop `gp.run` runs the tool while the call waits, as before.
+//! its run: on the desktop `gp.run` runs the tool while the call waits, as before. The assistant's
+//! `gp.run` in the web app is started apart ([`Session::start_scoped_geolibre_run`]): its call
+//! waits for the run as for a read, and answers what applying it answered
+//! ([`Session::geolibre_call_landed`]), or the cancelled error.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -80,6 +83,12 @@ impl LeftRun {
             Running { request: self.request, id: self.run.id, name: self.name, command: self.command, cancelled: self.run.cancel_handle() };
         (self.run, running)
     }
+
+    /// Drops the unstarted run (and its handle to the staged input files), returning its
+    /// [`Running`] record so the session can forget or cancel the call.
+    pub fn discard(self) -> Running {
+        self.start().1
+    }
 }
 
 /// A run from [`LeftRun::start`] under way on the runner: what the app keeps of it, to hand back
@@ -111,11 +120,11 @@ pub(super) fn tool_of(q: &Value) -> Value {
 /// Whether this session leaves the GeoLibre runs of plugin commands to the app: the web app's,
 /// whose runner answers on a later turn (and a test's that says so).
 pub(super) fn leaves_runs(_s: &Session) -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, all(feature = "testing", debug_assertions)))]
     {
         _s.geolibre_runs_left || cfg!(target_arch = "wasm32")
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, all(feature = "testing", debug_assertions))))]
     {
         cfg!(target_arch = "wasm32")
     }
@@ -149,10 +158,41 @@ pub(crate) fn left(s: &mut Session, tool: &str, params: &Value) -> Option<CmdRes
 /// Matches only the `geolibre:` tool id prefix (display names can only be resolved once the tool
 /// list is loaded). Nothing is left to run, and the tools aren't loaded for it.
 pub(crate) fn unloaded(s: &Session, id: &str, p: &Value) -> Option<String> {
+    unloaded_when(leaves(s), id, p)
+}
+
+/// [`unloaded`] for a call reviewed before it runs in the web app (the assistant's, #3890), whose
+/// run would be left to the app too ([`runs_in_app`]).
+pub(crate) fn unloaded_in_app(s: &Session, id: &str, p: &Value) -> Option<String> {
+    unloaded_when(leaves_runs(s), id, p)
+}
+
+fn unloaded_when(leaving: bool, id: &str, p: &Value) -> Option<String> {
     let tool = p.get("tool").and_then(Value::as_str).filter(|_| id == "gp.run")?;
     let geolibre = tool.get(..PREFIX.len()).is_some_and(|start| start.eq_ignore_ascii_case(PREFIX));
-    (leaves(s) && geolibre && geolibre_tools().is_empty())
+    (leaving && geolibre && geolibre_tools().is_empty())
         .then(|| format!("{tool}: load the GeoLibre tools in the Tools pane first (about 25 MB), then run the command again"))
+}
+
+/// Whether the assistant's call of command `id` with `p` is a `gp.run` of a GeoLibre tool whose
+/// run is left to the web app's runner (#3890): the call then waits for it, as for a read
+/// ([`Session::start_scoped_geolibre_run`]), and answers what applying it answered.
+pub fn runs_in_app(s: &Session, id: &str, p: &Value) -> bool {
+    id == "gp.run" && leaves_runs(s) && p.get("tool").and_then(Value::as_str).and_then(geolibre_tool).is_some()
+}
+
+/// Starts admitted `gp.run` `p` for a caller that waits for its run (the assistant's), refused
+/// when [`MAX_ASYNC_RUNS`] runs are waiting already, as a plugin's is. Its request is numbered 0:
+/// no plugin's request waits for it (theirs count from 1).
+pub(crate) fn start_for_call(s: &mut Session, p: &Value) -> Result<LeftRun, String> {
+    let tool = p.get("tool").and_then(Value::as_str).unwrap_or_default();
+    let params = p.get("params").cloned().unwrap_or(json!({}));
+    let name = geolibre_tool(tool).ok_or_else(|| format!("no GeoLibre tool '{tool}'"))?.spec().name.to_string();
+    if started(s) >= MAX_ASYNC_RUNS {
+        return Err(format!("{name}: {MAX_ASYNC_RUNS} GeoLibre runs are waiting already; run the command again once they have finished"));
+    }
+    let run = external_start(s, tool, &params)?;
+    Ok(LeftRun { request: 0, run, name, command: "gp.run".into() })
 }
 
 /// Forgets started run `id`, which no command waits for: it holds its staged input files.
@@ -377,13 +417,34 @@ impl Session {
     /// Cancels `running`: its command runs again with the cancelled error as the answer, and
     /// nothing is applied. A runner that started it still finishes it; its answer is to be dropped.
     pub fn geolibre_run_cancelled(&mut self, running: &Running) {
-        running.cancelled.store(true, Ordering::Relaxed);
-        drop_started(self, running.id);
+        self.drop_geolibre_call(running);
         if self.url_waits.waits_for(running.request) {
             let error = rustgis_data::error::ErrorCode::OperationCancelled.message(format!("{} was cancelled", running.name));
             self.url_waits.land(running.request, Err(error), super::fetch::Added::default());
         } else {
             self.url_waits.refused(running.request);
         }
+    }
+
+    /// The runner's answer to `running`, a run the assistant's call left to the app
+    /// ([`Session::start_scoped_geolibre_run`]): applied as `gp.finish` applies a Tools pane run
+    /// (its layers added, with an undo step and a history entry). What that answered is the call's.
+    pub fn geolibre_call_landed(&mut self, running: &Running, out: ExternalOutput) -> CmdResult {
+        external_complete(self, running.id, out).and_then(|()| self.finish_gp(running.id))
+    }
+
+    /// Cancels `running`, a run the assistant's call left to the app: nothing is applied, and the
+    /// call answers the cancelled error given. A runner that started it still finishes it; its
+    /// answer is to be dropped.
+    pub fn geolibre_call_cancelled(&mut self, running: &Running) -> String {
+        self.drop_geolibre_call(running);
+        rustgis_data::error::ErrorCode::OperationCancelled.message(format!("{} was cancelled", running.name))
+    }
+
+    /// Forgets `running`, which nothing waits for any more (its caller stopped): its staged input
+    /// files go, and a runner that hasn't started it doesn't.
+    pub fn drop_geolibre_call(&mut self, running: &Running) {
+        running.cancelled.store(true, Ordering::Relaxed);
+        drop_started(self, running.id);
     }
 }

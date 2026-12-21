@@ -867,34 +867,42 @@ fn summaries_status(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
 }
 
-/// The GeoLibre run a plugin command left to the app in the web app (#3890), naming its tool and
-/// command, with Cancel: the command runs again once the run has landed, or says it was cancelled.
-/// A cancelled run the page started still holds the runner until it ends, so it stays, its Cancel
-/// off. The runner gives no count, so only the spinner shows it is running.
+/// The GeoLibre run a plugin command or the assistant left to the app in the web app (#3890),
+/// naming its tool and who waits for it, with Cancel: the command runs again once the run has
+/// landed (the assistant's call goes on), or says it was cancelled. A cancelled run the page
+/// started still holds the runner until it ends, so it stays, its Cancel off. The runner gives no
+/// count, so only the spinner shows it is running.
 fn geolibre_run_status(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
-    let Some((running, _, cancelled)) = &app.gp.left_run else { return };
-    let (name, command, cancelled) = (running.name.clone(), running.command.clone(), *cancelled);
+    // The assistant's generation, for its run.
+    let (running, cancelled, assistant) = match (&app.gp.left_run, &app.gp.assistant_run) {
+        (Some((running, _, cancelled)), _) => (running.clone(), *cancelled, None),
+        (None, Some((generation, running, _, cancelled))) => (running.clone(), *cancelled, Some(*generation)),
+        (None, None) => return,
+    };
     let size = StripSize::of(app);
     sep(ui, t);
     ui.spinner();
     let mut cancel = size.cancel_first(ui, !cancelled);
     cancel |= size.cancel_last(ui, !cancelled);
-    let title = crate::pluginstart::title(app, &command);
+    let title = if assistant.is_some() { tl!("AI Assistant").to_string() } else { crate::pluginstart::title(app, &running.command) };
     let text = if cancelled {
-        crate::i18n::fmt("Cancelling {tool}…", &[("tool", &name)])
+        crate::i18n::fmt("Cancelling {tool}…", &[("tool", &running.name)])
     } else {
-        crate::i18n::fmt("Running {tool} for {command}…", &[("tool", &name), ("command", &title)])
+        crate::i18n::fmt("Running {tool} for {command}…", &[("tool", &running.name), ("command", &title)])
     };
     ui.add(egui::Label::new(egui::RichText::new(text).size(size.text).color(t.text_dim)).truncate());
-    let stop = match app.gp.left_run.as_mut() {
-        Some((running, _, cancelled)) if cancel && !*cancelled => {
-            *cancelled = true;
-            Some(running.clone())
+    if cancel && !cancelled {
+        if let Some(generation) = assistant {
+            if let Some((.., cancelled)) = app.gp.assistant_run.as_mut() {
+                *cancelled = true;
+            }
+            crate::assistant::geolibre_landed(app, generation, &running, None, &ui.ctx().clone());
+        } else {
+            if let Some((.., cancelled)) = app.gp.left_run.as_mut() {
+                *cancelled = true;
+            }
+            app.session.geolibre_run_cancelled(&running);
         }
-        _ => None,
-    };
-    if let Some(running) = stop {
-        app.session.geolibre_run_cancelled(&running);
     }
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
 }
@@ -918,7 +926,7 @@ pub(crate) fn background_busy(app: &RustGisApp) -> bool {
     {
         return true;
     }
-    if !app.session.plugin_summaries().is_empty() || app.gp.left_run.is_some() {
+    if !app.session.plugin_summaries().is_empty() || app.gp.left_run.is_some() || app.gp.assistant_run.is_some() {
         return true;
     }
     app.ui.history_jump.is_some() || !app.ui.downloads.is_empty() || reads_under_way(app)

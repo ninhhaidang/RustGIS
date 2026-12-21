@@ -2058,6 +2058,13 @@ Up to 8 runs may wait. A run whose copied inputs would go past 512 MB together w
 waiting runs is refused; a smaller input may fit. When they already hold 512 MB or more, wait for
 them to finish.
 
+In the web app the AI Assistant's `run_tool` (or `run_command` with `gp.run`) of a GeoLibre tool
+runs the same way: its reply waits while the tool runs, the status bar naming the tool with a
+**Cancel**, and the result is added with its own undo step before the Assistant goes on. A
+cancelled run is the call's error. Until you have loaded the tools in the Tools pane, the call is
+refused, saying to load them first. Scripts, and plugin commands the Assistant runs, don't wait for
+a GeoLibre run yet: run those tools from the Tools pane.
+
 ## Analysis workflows
 
 The Analyze tab's Workflows pane holds guided analyses. Where one needs points, it asks you to

@@ -7033,6 +7033,8 @@ fn layer_mentions_bound_the_field_list_for_wide_layers() {
     assert_eq!(layers[0]["more_fields"], "1900 more fields. Use layer.fields to list them.");
 }
 
+#[cfg(all(not(target_arch = "wasm32"), debug_assertions))]
+mod geolibre_web;
 mod open_guard;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod package_listing;

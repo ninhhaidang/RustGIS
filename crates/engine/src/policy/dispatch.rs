@@ -652,7 +652,48 @@ impl Session {
             };
             Ok(Outcome::NeedsApproval(Pending { plan: Arc::new(plan), review: Box::new(review), request: call.request.clone() }))
         })();
-        result.unwrap_or_else(Outcome::Refused)
+        // The assistant's GeoLibre run in the web app before the tools are loaded names no tool:
+        // said so, as a plugin's is (#3890).
+        result.unwrap_or_else(|e| match (&scope.kind, &call.kind, rustgis_data::error::ErrorCode::from_message(&e)) {
+            (Kind::Assistant(_), CallKind::Command { id, params }, Some(rustgis_data::error::ErrorCode::UnknownTool)) => {
+                Outcome::Refused(crate::cmd::plugins::geolibre_runs::unloaded_in_app(self, id, params).unwrap_or(e))
+            }
+            _ => Outcome::Refused(e),
+        })
+    }
+
+    /// Starts the assistant's `gp.run` of a GeoLibre tool in the web app (#3890), whose runner
+    /// answers on a later turn: admitted as the call would run, with its one-use approval, and its
+    /// parameters checked and input files staged as the Tools pane's are
+    /// ([`crate::cmd::gp::external_start`]). The app runs it as it runs a plugin command's, then
+    /// hands back the runner's answer ([`Session::geolibre_call_landed`]) or its Cancel
+    /// ([`Session::geolibre_call_cancelled`]).
+    pub fn start_scoped_geolibre_run(
+        &mut self,
+        scope: Scope,
+        call: &Call,
+        permit: Option<Permit>,
+    ) -> Result<crate::cmd::plugins::geolibre_runs::LeftRun, String> {
+        if self.depth > 0 || !self.policy.nodes.is_empty() || self.policy.cursor.is_some() || !self.policy.scopes.is_empty() {
+            return Err("a GeoLibre run can only start before handler dispatch".into());
+        }
+        let CallKind::Command { id, params } = &call.kind else { return Err("only gp.run can start a GeoLibre run".into()) };
+        if !crate::cmd::plugins::geolibre_runs::runs_in_app(self, id, params) {
+            return Err("only gp.run of a GeoLibre tool in the web app is left to its runner".into());
+        }
+        let start = |s: &mut Session| {
+            let op = s.authorize(id, params)?;
+            s.with_node(op.node, |s| crate::cmd::plugins::geolibre_runs::start_for_call(s, params))
+        };
+        match permit {
+            Some(p) => {
+                if p.request != call.request {
+                    return Err("this approval belongs to another request".into());
+                }
+                self.run_plan_with(scope, p.plan, call, start)
+            }
+            None => self.with_scope(scope, start)?,
+        }
     }
     /// Full access may fall back to stage checks at the byte limit. Project folder needs a complete plan.
     fn plan_assistant_workflow(&self, scope: &Scope, call: &Call, context: &DecisionContext) -> Result<Option<(Plan, Decision)>, String> {
