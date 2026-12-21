@@ -1405,6 +1405,59 @@ fn the_format_pane_dashes_an_outline() {
     assert_eq!(dash(&h), None);
 }
 
+/// The Format pane's Shadow box gives a rectangle the default shadow in one undo step, shows its
+/// options while it is on, and takes it away; a text's box is greyed until it has a background
+/// (#3458).
+#[test]
+fn the_format_pane_gives_a_shadow() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use rustgis_engine::map::layout::Shadow;
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Shadows", "template": "blank"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let add = |app: &mut RustGisApp, kind: &str| {
+        let p = json!({"layout": li, "kind": kind, "x": 20, "y": 20, "w": 60, "h": 40});
+        app.run("layout.addElement", p).unwrap()["element"].as_u64().unwrap() as u32
+    };
+    let rect = add(&mut app, "rectangle");
+    let text = add(&mut app, "text");
+    app.layout.selected = Some(rect);
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(420.0, 1400.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            let layout = app.session.project.layouts[li].clone();
+            egui::ScrollArea::vertical().show(ui, |ui| super::properties(app, ui, &layout, li));
+        },
+        app,
+    );
+    h.run_steps(2);
+    let shadow = |h: &egui_kittest::Harness<'_, RustGisApp>, id: u32| h.state().session.project.layouts[li].element(id).unwrap().shadow;
+    assert!(h.query_all_by_label("Softness").next().is_none(), "no options while it is off");
+    let depth = h.state().session.undo_depth();
+    h.get_by_role_and_label(Role::CheckBox, "Shadow").click();
+    h.run_steps(3);
+    assert_eq!(shadow(&h, rect), Some(Shadow::default()));
+    assert_eq!(h.state().session.undo_depth(), depth + 1, "one undo step");
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Shadow").accesskit_node().toggled(), Some(Toggled::True));
+    for label in ["Offset across", "Offset down", "Softness", "Opacity", "Color"] {
+        assert!(h.query_all_by_label(label).next().is_some(), "{label} shown");
+    }
+    h.get_by_role_and_label(Role::CheckBox, "Shadow").click();
+    h.run_steps(3);
+    assert_eq!(shadow(&h, rect), None);
+    assert_eq!(h.state().session.undo_depth(), depth + 2);
+    // A text without a background can't cast one: its box is greyed.
+    h.state_mut().layout.selected = Some(text);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::CheckBox, "Shadow").accesskit_node().is_disabled());
+    h.state_mut().run("layout.update", json!({"layout": li, "element": text, "background": {}})).unwrap();
+    h.run_steps(3);
+    assert!(!h.get_by_role_and_label(Role::CheckBox, "Shadow").accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::CheckBox, "Shadow").click();
+    h.run_steps(3);
+    assert_eq!(shadow(&h, text), Some(Shadow::default()));
+}
+
 /// The selected element's Bring to Front and Send to Back buttons move it in the drawing
 /// order; a step it can't take is greyed.
 #[test]

@@ -3081,6 +3081,21 @@ fn a_shadow_read_out_of_range_or_on_another_kind_is_repaired_and_counted() {
     assert!(clean.clamp().is_empty());
 }
 
+/// A text casts a shadow only with a background, a map frame and a picture always (#3458): read
+/// from a file, a text's shadow with a background is kept, and goes without one.
+#[test]
+fn a_texts_shadow_is_kept_only_with_a_background() {
+    let page = r#"{"name":"x","width":297,"height":210,"elements":[
+        {"id":1,"name":"boxed","x":0,"y":0,"w":50,"h":10,"kind":{"Text":{"text":"T","size":12,"color":[0,0,0,255]}},"background":{"fill":[255,255,255,255]},"shadow":{}},
+        {"id":2,"name":"bare","x":0,"y":20,"w":50,"h":10,"kind":{"Text":{"text":"T","size":12,"color":[0,0,0,255]}},"shadow":{}},
+        {"id":3,"name":"pic","x":0,"y":40,"w":50,"h":10,"kind":{"Picture":{"image":""}},"shadow":{}}]}"#;
+    let mut l: Layout = serde_json::from_str(page).unwrap();
+    assert_eq!(l.clamp().elements_adjusted, 1, "only the bare text's goes");
+    let shadows: Vec<_> = l.elements.iter().map(|e| e.shadow.is_some()).collect();
+    assert_eq!(shadows, [true, false, true]);
+    assert!(l.elements[0].casts_shadow() && !l.elements[1].casts_shadow() && l.elements[2].casts_shadow());
+}
+
 /// A grid's damaged halo is said once, as a halo, not as an adjusted element too; a file's `grids`
 /// without a `grid` are read as the frame's grids, the first one first (#4019).
 #[test]

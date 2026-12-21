@@ -3,6 +3,7 @@ use super::*;
 mod colorbar_classes;
 mod colorbar_labels;
 mod element_rotation;
+mod element_shadow_kinds;
 mod extent_fill;
 mod frame_shape_layer;
 mod grid_fine_step;
@@ -11698,7 +11699,7 @@ fn a_huge_rectangles_shadow_is_worked_out_round_the_page_only() {
     e.shadow = Some(Shadow { dx: -2.0, dy: -2.0, ..Shadow::default() });
     let k = 300.0 / 25.4;
     let page = tiny_skia::IntRect::from_xywh(0, 0, (100.0 * k) as u32, (50.0 * k) as u32).unwrap();
-    match element_shadow(&l.elements[0], k, (page, k)) {
+    match element_shadow((&l, &[]), &l.elements[0], k, (page, k)) {
         crate::shadow::Cast::Shadow { pixmap, .. } => {
             assert!(pixmap.width() <= page.width() && pixmap.height() <= page.height(), "{} × {}", pixmap.width(), pixmap.height());
         }
@@ -11723,7 +11724,7 @@ fn a_turned_rectangles_mitred_corners_cast_their_shadow() {
     e.shadow = Some(Shadow { dx: 0.0, dy: 0.0, blur: 0.0, color: black, opacity: 1.0 });
     let k = 300.0 / 25.4;
     let page = tiny_skia::IntRect::from_xywh(0, 0, (100.0 * k) as u32, (50.0 * k) as u32).unwrap();
-    let crate::shadow::Cast::Shadow { pixmap, x, y } = element_shadow(&l.elements[0], k, (page, k)) else { panic!("no shadow") };
+    let crate::shadow::Cast::Shadow { pixmap, x, y } = element_shadow((&l, &[]), &l.elements[0], k, (page, k)) else { panic!("no shadow") };
     // The right corner is half the diagonal right of the centre (50, 25) mm; the outline's half
     // width, 20 points, reaches √2 times that past it at the miter's tip. Most of the way out there
     // the outline still covers the axis, and so does its shadow.

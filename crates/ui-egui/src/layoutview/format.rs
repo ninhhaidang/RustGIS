@@ -10,6 +10,7 @@ mod legend_breaks;
 mod north;
 mod picture;
 mod scalebar;
+mod shadow;
 mod shapes;
 mod table;
 mod text;
@@ -34,6 +35,7 @@ use rustgis_engine::map::layout::{
 use rustgis_engine::map::symbology::Dash;
 use scalebar::*;
 use serde_json::{Value, json};
+use shadow::*;
 use shapes::*;
 use std::sync::Arc;
 use table::*;
@@ -504,6 +506,8 @@ pub(super) fn properties(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li:
             );
         });
     }
+    // Its soft shadow (#3458), for every element that casts one.
+    shadow_section(app, ui, li, &e, &update);
     ui.add_space(8.0);
     if let ElementKind::MapFrame { .. } = e.kind {
         ui.toggle_value(&mut app.layout.navigate, tl!("Pan and Zoom Map"))

@@ -3309,7 +3309,7 @@ fn layout_element_shadows_from_commands() {
         (rect, json!({"opacity": 2}), "a shadow's opacity is 0 to 1"),
         (rect, json!({"spread": 1}), "shadow takes dx, dy, blur, color and opacity, not 'spread'"),
         (rect, json!(5), "shadow is an object of dx, dy, blur, color and opacity, or null for none"),
-        (line, json!({}), "only a rectangle or an ellipse casts a shadow so far"),
+        (line, json!({}), "only a rectangle, an ellipse, a map frame, a picture or a text with a background casts a shadow"),
     ] {
         let depth = s.undo_depth();
         let e = s.run("layout.update", &json!({"element": id, "shadow": bad})).unwrap_err();
@@ -3329,8 +3329,6 @@ fn layout_element_shadows_from_commands() {
     s.run("layout.update", &json!({"element": rect, "locked": true})).unwrap();
     assert!(s.run("layout.update", &json!({"element": rect, "shadow": null})).is_err());
     assert_eq!(shadow(&s, rect), kept);
-    // layout.addElement doesn't take one yet, and says so rather than dropping it.
-    assert!(s.run("layout.addElement", &json!({"kind": "rectangle", "shadow": {}})).is_err());
     // Read from a file on a kind that doesn't cast one, it goes, and that is said; a clean file
     // says nothing.
     let mut file = serde_json::to_value(&s.project.layouts[li]).unwrap();
@@ -3342,7 +3340,92 @@ fn layout_element_shadows_from_commands() {
     s.run("layout.import", &json!({"text": file.to_string()})).unwrap();
     let said = s.notices.iter().filter(|n| n.text.contains("a shadow on an element that casts none")).count();
     assert_eq!(said, 1, "{:?}", s.notices);
-    assert!(s.project.layouts.last().unwrap().elements.iter().all(|e| e.kind.casts_shadow() || e.shadow.is_none()));
+    assert!(s.project.layouts.last().unwrap().elements.iter().all(|e| e.casts_shadow() || e.shadow.is_none()));
+}
+
+/// `layout.addElement` gives a new element its soft shadow (#3458): a rectangle, a circle, a
+/// picture, and a text given a background in the same call, in one undo step; a line, a legend
+/// and a text without a background are refused, adding nothing. A map frame takes one with
+/// `layout.update`, and a picture too.
+#[test]
+fn layout_add_element_gives_a_shadow() {
+    use rustgis_map::layout::Shadow;
+    let mut s = world();
+    s.run("layout.new", &json!({"name": "L"})).unwrap();
+    let li = s.active_layout.unwrap();
+    let shadow = |s: &Session, id: u32| s.project.layouts[li].element(id).unwrap().shadow;
+    let count = |s: &Session| s.project.layouts[li].elements.len();
+    let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let given = Shadow { dx: 2.0, opacity: 0.5, ..Shadow::default() };
+    for p in [
+        json!({"kind": "rectangle", "shadow": {"dx": 2, "opacity": 0.5}}),
+        json!({"kind": "circle", "x": 10, "y": 10, "w": 20, "h": 20, "shadow": {"dx": 2, "opacity": 0.5}}),
+        json!({"kind": "picture", "image": pixel, "shadow": {"dx": 2, "opacity": 0.5}}),
+        json!({"kind": "text", "text": "Title", "background": {}, "shadow": {"dx": 2, "opacity": 0.5}}),
+    ] {
+        let depth = s.undo_depth();
+        let id = s.run("layout.addElement", &p).unwrap()["element"].as_u64().unwrap() as u32;
+        assert_eq!(shadow(&s, id), Some(given), "{p}");
+        assert_eq!(s.undo_depth(), depth + 1, "{p}");
+    }
+    for (p, says) in [
+        (json!({"kind": "line", "shadow": {}}), "only a rectangle, an ellipse, a map frame, a picture or a text with a background"),
+        (json!({"kind": "legend", "shadow": {}}), "only a rectangle, an ellipse, a map frame, a picture or a text with a background"),
+        (json!({"kind": "text", "text": "Bare", "shadow": {}}), "a text casts the shadow of its background"),
+        (json!({"kind": "rectangle", "shadow": {"blur": 99}}), "a shadow's blur is 0 to 12 millimetres"),
+    ] {
+        let (n, depth) = (count(&s), s.undo_depth());
+        let e = s.run("layout.addElement", &p).unwrap_err();
+        assert!(e.to_string().contains(says), "{p}: {e}");
+        assert_eq!((count(&s), s.undo_depth()), (n, depth), "{p}");
+    }
+    // `null` gives none.
+    let id = s.run("layout.addElement", &json!({"kind": "rectangle", "shadow": null})).unwrap()["element"].as_u64().unwrap() as u32;
+    assert_eq!(shadow(&s, id), None);
+    // A map frame takes one with layout.update.
+    let frame = s.project.layouts[li].first_frame().unwrap();
+    s.run("layout.update", &json!({"element": frame, "shadow": {}})).unwrap();
+    assert_eq!(shadow(&s, frame), Some(Shadow::default()));
+}
+
+/// A text casts the shadow of its background (#3458): `layout.update` refuses a shadow on a text
+/// without one unless the same call gives it, and taking the background away takes the shadow too
+/// and says so, in one undo step that gives both back; a call that also gives the shadow is refused.
+#[test]
+fn a_texts_shadow_goes_with_its_background() {
+    use rustgis_map::layout::Shadow;
+    let mut s = world();
+    s.run("layout.new", &json!({"name": "L"})).unwrap();
+    let li = s.active_layout.unwrap();
+    let id = s.run("layout.addElement", &json!({"kind": "text", "text": "Title"})).unwrap()["element"].as_u64().unwrap() as u32;
+    let state = |s: &Session| {
+        let e = s.project.layouts[li].element(id).unwrap();
+        (e.background.is_some(), e.shadow)
+    };
+    let depth = s.undo_depth();
+    let e = s.run("layout.update", &json!({"element": id, "shadow": {}})).unwrap_err();
+    assert!(e.to_string().contains("a text casts the shadow of its background"), "{e}");
+    assert_eq!((state(&s), s.undo_depth()), ((false, None), depth));
+    s.run("layout.update", &json!({"element": id, "background": {}, "shadow": {}})).unwrap();
+    assert_eq!(state(&s), (true, Some(Shadow::default())));
+    // Both away with the background, in one call, refused.
+    let e = s.run("layout.update", &json!({"element": id, "background": null, "shadow": {"dx": 1}})).unwrap_err();
+    assert!(e.to_string().contains("a text casts the shadow of its background"), "{e}");
+    assert_eq!(state(&s), (true, Some(Shadow::default())));
+    // Its background taken away takes its shadow, and says so.
+    let (said, depth) = (s.notices.len(), s.undo_depth());
+    s.run("layout.update", &json!({"element": id, "background": null})).unwrap();
+    assert_eq!(state(&s), (false, None));
+    assert_eq!(s.undo_depth(), depth + 1);
+    let told: Vec<_> = s.notices[said..].iter().filter(|n| n.text.contains("its shadow was removed with its background")).collect();
+    assert_eq!(told.len(), 1, "{:?}", s.notices);
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!(state(&s), (true, Some(Shadow::default())));
+    // Another change says nothing of a shadow.
+    let said = s.notices.len();
+    s.run("layout.update", &json!({"element": id, "background": {"fill": "#FFEEDD"}})).unwrap();
+    assert!(s.notices[said..].iter().all(|n| !n.text.contains("shadow")), "{:?}", s.notices);
+    assert_eq!(state(&s), (true, Some(Shadow::default())));
 }
 
 /// An element's background (#2257) from commands: given when added, its keys changed one at a time

@@ -441,6 +441,14 @@ fn surfaces() -> Vec<Surface> {
         })
         .then(select_legend),
     );
+    // A text with a background and a shadow (#3458), so its Background and Shadow rows are checked.
+    let blank = ("layout.new", json!({"page": "a4", "template": "blank"}));
+    all.push(
+        Surface::new("view layout, shadow format", vec![blank, ("ui.pane.format", Value::Null)], |a, _| {
+            a.ui.right == Some(RightPane::Format) && a.layout.selected.is_some()
+        })
+        .then(select_shadowed_text),
+    );
     all.push(Surface::new("view designer", vec![designer.clone()], |a, _| a.mb.shown()));
     all.push(Surface::new("view designer, pane", vec![designer, cities, symbology], move |a, _| a.mb.shown() && with_pane(a)));
     for page in START_PAGES {
@@ -517,6 +525,14 @@ fn select_legend(app: &mut RustGisApp, _: &egui::Context) {
     let legend = json!({"kind": "legend", "fit": "adjustColumnsAndSize", "sizes": "nested",
         "wrapWidth": 22.5, "titleBold": false, "layerNameBold": false, "labelBold": false});
     let added = app.run("layout.addElement", legend).expect("a legend is added");
+    app.layout.selected = added["element"].as_u64().map(|id| id as u32);
+}
+
+/// Adds a text with a background and a shadow and selects it, so its Shadow rows are checked
+/// (#3458).
+fn select_shadowed_text(app: &mut RustGisApp, _: &egui::Context) {
+    let text = json!({"kind": "text", "text": "Title", "background": {}, "shadow": {}});
+    let added = app.run("layout.addElement", text).expect("a text is added");
     app.layout.selected = added["element"].as_u64().map(|id| id as u32);
 }
 

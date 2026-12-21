@@ -556,15 +556,20 @@ it was saved with, which the map no longer shows it at (#3925). Saved commands r
 scale bar's halo, and a saved `layout.update` that gives an anchor does too (`null` doesn't), as it
 does for a background.
 
-Projects with a soft shadow on a layout element (`shadow` on a rectangle or an ellipse) require
-`layout-element-shadow`, so an older reader refuses them instead of drawing the layout without
-the shadow and saving it again without (#3458). So does a saved `layout.update` that gives one
-(`null` doesn't), and a saved `layout.import`, `report.existingTemplate` or script step whose
-layout has one on a rectangle or an ellipse. A shadow on another kind needs nothing, as the read
-drops it. One on an ellipse also requires `layout-ellipse-shadow`, in a project and in such an
-import, since a reader whose rectangles alone cast one would drop it. A saved `layout.update`
-doesn't say which kind it changes, and needs no more: that reader refuses the shadow there, saying
-so.
+Projects with a soft shadow on a layout element (`shadow` on a rectangle, an ellipse, a map frame, a
+picture or a text with a background) require `layout-element-shadow`, so an older reader refuses
+them instead of drawing the layout without the shadow and saving it again without (#3458). So does a
+saved `layout.update` or `layout.addElement` that gives one (`null` doesn't), and a saved
+`layout.import`, `report.existingTemplate` or script step whose layout has one on an element that
+casts it. A shadow on another element needs nothing, as the read drops it. One on an ellipse also
+requires `layout-ellipse-shadow`, in a project and in such an import (and a saved
+`layout.addElement` of an ellipse or a circle), since a reader whose rectangles alone cast one would
+drop it. A saved `layout.update` doesn't say which kind it changes, and needs no more: that reader
+refuses the shadow there, saying so. One on a map frame, a picture or a text with a background
+requires `layout-frame-picture-text-shadow` too, in a project, in such an import and in a saved
+`layout.addElement` of a picture or a text that gives one, since a reader whose rectangles and
+ellipses alone cast one would drop it on load and save the layout without it; a saved
+`layout.update` needs no more, for the same reason.
 
 Projects with an animation keyframe keeping the view's bearing or pitch (`bearing` or `pitch` on
 a keyframe, which `animation.add` always sets) require `keyframe-turn`, so an older reader refuses

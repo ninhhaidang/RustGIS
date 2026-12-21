@@ -208,8 +208,8 @@ pub struct Element {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
     /// The soft shadow it casts on what is under it (#3458); none by default, so a layout saved
-    /// before keeps its look and its bytes. Only a rectangle and an ellipse draw one so far
-    /// ([`ElementKind::casts_shadow`]).
+    /// before keeps its look and its bytes. A rectangle, an ellipse, a map frame, a picture and a
+    /// text with a background draw one ([`Element::casts_shadow`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<Shadow>,
     pub kind: ElementKind,
@@ -434,6 +434,12 @@ impl Element {
     pub fn background_box(&self) -> (f64, f64, f64, f64) {
         let pad = self.background.map_or(0.0, |b| b.padding);
         (self.x - pad, self.y - pad, self.w + 2.0 * pad, self.h + 2.0 * pad)
+    }
+
+    /// Whether it draws the soft shadow it is given (#3458): a kind that casts one of its own shape
+    /// ([`ElementKind::casts_shadow`]), or a text with a background, which casts the background's.
+    pub fn casts_shadow(&self) -> bool {
+        self.kind.casts_shadow() || (matches!(self.kind, ElementKind::Text { .. }) && self.background.is_some())
     }
 
     /// How far it is turned about its centre, in degrees clockwise: a text's `rotation`, 0 for a
@@ -1231,9 +1237,9 @@ impl Layout {
             // A map frame draws its map and its paper itself: a background on one (a hand-edited
             // file) is dropped.
             e.background = e.background.filter(|_| e.kind.takes_background()).map(Background::clamped);
-            // A shadow on a kind that doesn't cast one yet (a hand-edited or imported file) would
-            // draw nothing: it goes. One out of range is brought into it, as it draws. Both counted.
-            e.shadow = e.shadow.filter(|_| e.kind.casts_shadow()).map(|s| s.drawn());
+            // A shadow on an element that casts none (a line, a text without a background; a
+            // hand-edited or imported file) would draw nothing: it goes. One out of range is brought into it, as it draws. Both counted.
+            e.shadow = e.shadow.filter(|_| e.casts_shadow()).map(|s| s.drawn());
             let kind_changed = match (&e.kind, &before.kind) {
                 // Its image isn't copied for this: its file, clip and radius are (#5200).
                 (ElementKind::Picture { source, clip, radius, .. }, ElementKind::Picture { source: was, clip: c, radius: r, .. }) => {

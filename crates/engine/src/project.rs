@@ -249,6 +249,7 @@ pub const CAPABILITIES: &[&str] = &[
     "raster-classify-manual",
     "layout-element-shadow",
     "layout-ellipse-shadow",
+    FRAME_PICTURE_TEXT_SHADOW,
     KEYFRAME_TURN,
     "shaded-relief-z-scaling",
     EMPTY_GROUP_ORDER,
@@ -259,6 +260,10 @@ pub const CAPABILITIES: &[&str] = &[
 /// A standalone table with a definition query (`Table::definition_query`, #4075): an older reader
 /// would open the table without it and save the project again without the query.
 pub(crate) const TABLE_DEFINITION_QUERY: &str = "table-definition-query";
+/// A soft shadow on a layout map frame, picture or text with a background (`Element::shadow`,
+/// #3458): an older reader whose rectangles and ellipses alone cast one would drop it on load and
+/// save the layout without it.
+pub(crate) const FRAME_PICTURE_TEXT_SHADOW: &str = "layout-frame-picture-text-shadow";
 /// An animation keyframe keeping the view's bearing or pitch (`Keyframe::bearing`,
 /// `Keyframe::pitch`, #4497), north-up and untilted too: an older reader would play and export it
 /// at the camera's own bearing and pitch, and save the project without them, so that it would

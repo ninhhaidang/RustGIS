@@ -982,6 +982,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("raster-classify-manual", command_classes_raster_by_hand),
     ("layout-element-shadow", command_shadows_element),
     ("layout-ellipse-shadow", command_shadows_ellipse),
+    (super::FRAME_PICTURE_TEXT_SHADOW, command_shadows_frame_picture_text),
     (super::TABLE_DEFINITION_QUERY, command_sets_table_definition_query),
     ("layout-picture-clip", command_clips_picture),
 ];
@@ -2989,10 +2990,10 @@ fn command_anchors_element(id: &str, params: &Value) -> bool {
 /// Whether a command gives a layout element a soft shadow (#3458): an older reader draws it without.
 fn command_shadows_element(id: &str, params: &Value) -> bool {
     match id {
-        "layout.update" => params.get("shadow").is_some_and(Value::is_object),
-        // Only a kind that casts one keeps it: on another the read drops it (`Layout::clamp`).
+        "layout.update" | "layout.addElement" => params.get("shadow").is_some_and(Value::is_object),
+        // Only an element that casts one keeps it: on another the read drops it (`Layout::clamp`).
         "layout.import" | "report.existingTemplate" => {
-            imported_layout_uses(id, params, &["\"shadow\""], |e| e.shadow.is_some() && e.kind.casts_shadow())
+            imported_layout_uses(id, params, &["\"shadow\""], |e| e.shadow.is_some() && e.casts_shadow())
         }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_shadows_element)),
         _ => false,
@@ -3032,8 +3033,35 @@ fn ellipse_shadow(e: &rustgis_map::layout::Element) -> bool {
 /// it there, saying so, rather than dropping it.
 fn command_shadows_ellipse(id: &str, params: &Value) -> bool {
     match id {
+        "layout.addElement" => {
+            params.get("shadow").is_some_and(Value::is_object)
+                && params.get("kind").and_then(Value::as_str).is_some_and(|k| matches!(k, "ellipse" | "circle"))
+        }
         "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"shadow\""], ellipse_shadow),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_shadows_ellipse)),
+        _ => false,
+    }
+}
+
+/// Whether a layout element is a map frame, a picture or a text with a background, with a soft
+/// shadow (#3458): a reader whose rectangles and ellipses alone cast one would drop it.
+fn frame_picture_text_shadow(e: &rustgis_map::layout::Element) -> bool {
+    e.shadow.is_some()
+        && e.casts_shadow()
+        && !matches!(e.kind, rustgis_map::layout::ElementKind::Rectangle { .. } | rustgis_map::layout::ElementKind::Ellipse { .. })
+}
+
+/// Whether a command gives a shadow to a map frame, a picture or a text with a background (#3458).
+/// A saved `layout.update` can't tell the kind, and needs none: a reader whose rectangles and
+/// ellipses alone cast one refuses it there, saying so, rather than dropping it.
+fn command_shadows_frame_picture_text(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" => {
+            params.get("shadow").is_some_and(Value::is_object)
+                && params.get("kind").and_then(Value::as_str).is_some_and(|k| matches!(k, "picture" | "text" | "dynamicText"))
+        }
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"shadow\""], frame_picture_text_shadow),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_shadows_frame_picture_text)),
         _ => false,
     }
 }
@@ -4414,6 +4442,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(|e| e.anchor.is_some()), "layout-element-anchor"),
         (elements().any(|e| e.shadow.is_some()), "layout-element-shadow"),
         (elements().any(ellipse_shadow), "layout-ellipse-shadow"),
+        (elements().any(frame_picture_text_shadow), super::FRAME_PICTURE_TEXT_SHADOW),
         (elements().any(legends_fitting), "layout-legend-fit"),
         (elements().any(legend_labels_classes), "layout-legend-class-labels"),
         (elements().any(legend_hides_classes), "layout-legend-hidden-classes"),
@@ -6179,6 +6208,16 @@ mod tests {
             (&["layout-element-rotation"], "layout.addElement", json!({"kind": "rectangle", "rotation": 30})),
             (&["layout-element-anchor"], "layout.addElement", json!({"kind": "rectangle", "anchor": {"frame": 1, "lon": 0, "lat": 0}})),
             (&["layout-element-shadow"], "layout.update", json!({"element": 1, "shadow": {}})),
+            (&[], "layout.update", json!({"element": 1, "shadow": null})),
+            (&["layout-element-shadow"], "layout.addElement", json!({"kind": "rectangle", "shadow": {}})),
+            (&["layout-element-shadow", "layout-ellipse-shadow"], "layout.addElement", json!({"kind": "circle", "shadow": {}})),
+            (
+                &["layout-element-background", "layout-element-shadow", "layout-frame-picture-text-shadow"],
+                "layout.addElement",
+                json!({"kind": "text", "background": {}, "shadow": {}}),
+            ),
+            (&["layout-element-shadow", "layout-frame-picture-text-shadow"], "layout.addElement", json!({"kind": "picture", "shadow": {}})),
+            (&[], "layout.addElement", json!({"kind": "rectangle", "shadow": null})),
             (
                 &["layout-element-shadow", "layout-ellipse-shadow"],
                 "layout.import",
@@ -7021,6 +7060,49 @@ mod tests {
         let requires_of = |p: &Project| serde_json::to_value(p).unwrap()["requires"].clone();
         assert_eq!(requires_of(&project), json!(["layout-element-shadow"]));
         assert_eq!(requires_of(&fixture), json!(["layout-element-shadow", "layout-ellipse-shadow"]));
+    }
+
+    /// A saved import of a layout requires the shadows of map frames, pictures and texts where the
+    /// read keeps them: on a text with a background, not on one without; a rectangle's or an
+    /// ellipse's needs no more than before (#3458). Saved in a project, the fixture's frame, picture
+    /// and text require it.
+    #[test]
+    fn an_imported_frame_picture_or_text_shadow_is_required_where_it_is_kept() {
+        let fixture = Project::from_json(include_str!("../../../schema/fixtures/layout_frame_picture_text_shadow.rgis")).unwrap();
+        let layout = serde_json::to_value(&fixture.layouts[0]).unwrap();
+        let only = |element: Value| {
+            let mut l = layout.clone();
+            l["elements"] = json!([element]);
+            assert!(serde_json::from_value::<rustgis_map::layout::Layout>(l.clone()).is_ok(), "a layout that reads: {l}");
+            l
+        };
+        let element = |kind: Value| json!({"id": 1, "name": "E", "x": 10, "y": 10, "w": 40, "h": 10, "kind": kind, "shadow": {}});
+        let text = json!({"Text": {"text": "T", "size": 12, "color": [0, 0, 0, 255]}});
+        let mut boxed = element(text.clone());
+        boxed["background"] = json!({"fill": [255, 255, 255, 255]});
+        let cases = [
+            (layout.clone(), true),
+            (only(boxed), true),
+            (only(element(text)), false),
+            (only(element(json!({"Picture": {"image": ""}}))), true),
+            (only(element(json!({"Rectangle": {"fill": [255, 255, 255, 255], "outline": [0, 0, 0, 255], "width": 0.5}}))), false),
+        ];
+        for (layout, required) in cases {
+            let text = json!({"text": layout.to_string()});
+            let script = json!({"script": format!("layout.import= {text}")});
+            let capability = "layout-frame-picture-text-shadow";
+            assert_eq!(requires(capability, "layout.import", text.clone()), required, "{layout}");
+            assert_eq!(requires(capability, "script.run", script.clone()), required, "{layout}");
+        }
+        let requires_of = |p: &Project| serde_json::to_value(p).unwrap()["requires"].clone();
+        let shadows = json!(["layout-element-background", "layout-element-shadow", "layout-frame-picture-text-shadow"]);
+        assert_eq!(requires_of(&fixture), shadows);
+        // Without them, only the text's background.
+        let mut project = fixture.clone();
+        for e in &mut project.layouts[0].elements {
+            e.shadow = None;
+        }
+        assert_eq!(requires_of(&project), json!(["layout-element-background"]));
     }
 
     /// A layout element's background is required where it is saved, so an older reader refuses

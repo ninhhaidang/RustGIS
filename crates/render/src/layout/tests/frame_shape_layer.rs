@@ -46,7 +46,13 @@ fn page(map: Map, center: Coord, shape: FrameShape, border: (Rgba, f64)) -> Pixm
 }
 
 /// [`page`]'s, with a frame `height` mm high.
-fn page_of(map: Map, center: Coord, shape: FrameShape, (border_color, border_width): (Rgba, f64), height: f64) -> Pixmap {
+fn page_of(map: Map, center: Coord, shape: FrameShape, border: (Rgba, f64), height: f64) -> Pixmap {
+    let l = frame_layout(center, shape, border, height);
+    render(&l, &mut [map], 96.0, &PageInfo::default()).unwrap()
+}
+
+/// [`page_of`]'s layout.
+fn frame_layout(center: Coord, shape: FrameShape, (border_color, border_width): (Rgba, f64), height: f64) -> Layout {
     let mut l = Layout::new("Layout", 100.0, 100.0);
     let paper = ElementKind::Rectangle { fill: RED, outline: Rgba::new(0, 0, 0, 0), width: 0.0, radius: 0.0, dash: None };
     l.add("Paper", (0.0, 0.0, 100.0, 100.0), paper);
@@ -71,7 +77,7 @@ fn page_of(map: Map, center: Coord, shape: FrameShape, (border_color, border_wid
         pitch: 0.0,
     };
     l.add("Massif", (10.0, 10.0, 80.0, height), frame);
-    render(&l, &mut [map], 96.0, &PageInfo::default()).unwrap()
+    l
 }
 
 /// Whether the page is red at `(x, y)` mm: no map there.
@@ -803,4 +809,142 @@ fn a_frame_shape_thinned_from_its_polygons_is_said_when_drawn() {
     let said = thinned(vec![vec![square((0.0, 0.0), 1.0)], vec![square((40.0, 0.0), 1.0)], vec![strip(1.5)]]);
     let lost = "Layout \"Layout\", Massif (2): 1 ring(s) of 'Area' were left out of the map frame: those narrower than 0.05 mm on the page";
     assert!(said.len() == 1 && said[0].starts_with(lost), "{said:?}");
+}
+
+/// [`page`] with the frame casting `shadow`, 3 mm right and down, hard-edged, black at half (#3458).
+fn shadowed(map: Map, shape: FrameShape, border: (Rgba, f64), shadow: bool) -> Pixmap {
+    let mut l = frame_layout(Coord::new(0.0, 0.0), shape, border, 80.0);
+    let black = Rgba::rgb(0, 0, 0);
+    let shadow = shadow.then_some(rustgis_map::layout::Shadow { dx: 3.0, dy: 3.0, blur: 0.0, color: black, opacity: 0.5 });
+    l.elements.iter_mut().filter(|e| matches!(e.kind, ElementKind::MapFrame { .. })).for_each(|e| e.shadow = shadow);
+    render(&l, &mut [map], 96.0, &PageInfo::default()).unwrap()
+}
+
+/// Whether the red page is shaded at `(x, y)` mm: darker than its own red, not the map.
+fn shaded_at(pm: &Pixmap, (x, y): (f64, f64)) -> bool {
+    let (r, g, b) = rgb(pm, (x * PT_PER_MM) as u32, (y * PT_PER_MM) as u32);
+    (90..200).contains(&r) && g < 60 && b < 60
+}
+
+/// A round map frame casts a round shadow (#3458): below and right of the circle, and none in the
+/// corner of its box, which the page shows round the circle.
+#[test]
+fn a_round_frame_casts_a_round_shadow() {
+    let one = || area_map(vec![vec![square((0.0, 0.0), 1.0)]]);
+    let (plain, cast) = (shadowed(one(), FrameShape::Circle, NO_BORDER, false), shadowed(one(), FrameShape::Circle, NO_BORDER, true));
+    // The circle is 80 mm across about (50, 50); its shadow about (53, 53).
+    for at in [(91.5, 53.0), (53.0, 91.5)] {
+        assert!(red_at(&plain, at), "{at:?} on the plain page");
+        assert!(shaded_at(&cast, at), "{at:?}: {:?}", rgb(&cast, (at.0 * PT_PER_MM) as u32, (at.1 * PT_PER_MM) as u32));
+    }
+    // The corner of its box, past the circle and its shadow: the page, as the frame shows it.
+    for at in [(86.0, 86.0), (88.0, 20.0)] {
+        assert!(red_at(&cast, at), "{at:?}");
+    }
+    // Above and left of it, none.
+    assert!(red_at(&cast, (8.5, 50.0)) && red_at(&cast, (50.0, 8.5)));
+}
+
+/// A frame shaped by a layer's polygons casts its shadow along them, with its border (#3457,
+/// #3458): beside the square it is cut to, not across the rest of its box; drawn as its rectangle,
+/// when they can't shape it, it casts as one.
+#[test]
+fn a_frame_shaped_by_a_layer_casts_its_shadow_along_the_polygons() {
+    let one = || area_map(vec![vec![square((0.0, 0.0), 1.0)]]);
+    // The square is some 40 mm across, from 30 to 70 mm; its shadow from 33 to 73 mm.
+    let plain = shadowed(one(), shaped(None), NO_BORDER, false);
+    let cast = shadowed(one(), shaped(None), NO_BORDER, true);
+    for at in [(71.5, 50.0), (50.0, 71.5)] {
+        assert!(red_at(&plain, at), "{at:?} on the plain page");
+        assert!(shaded_at(&cast, at), "{at:?}");
+    }
+    for at in [(76.0, 50.0), (50.0, 76.0), (85.0, 85.0), (28.0, 50.0)] {
+        assert!(red_at(&cast, at), "{at:?}: none past the square's shadow");
+    }
+    // Its border casts too: 4 mm wide (some 15 points), it reaches 2 mm past the square.
+    let bordered = shadowed(one(), shaped(None), (Rgba::rgb(0, 0, 0), 15.1), true);
+    assert!(shaded_at(&bordered, (74.0, 50.0)), "the border's shadow");
+    assert!(red_at(&cast, (74.0, 50.0)));
+    // Polygons that can't shape it (a filter that picks none): its rectangle, and its rectangle's
+    // shadow.
+    crate::approximations::take();
+    let unshaped = shadowed(one(), shaped(Some("n = 99")), NO_BORDER, true);
+    crate::approximations::take();
+    assert!(shaded_at(&unshaped, (91.5, 50.0)) && shaded_at(&unshaped, (50.0, 91.5)));
+}
+
+/// In an SVG, a round frame's shadow is one more picture, in the frame's group (#3458).
+#[test]
+fn a_frames_shadow_is_a_picture_in_its_svg_group() {
+    let svg = |shadow: bool| {
+        let mut l = frame_layout(Coord::new(0.0, 0.0), FrameShape::Circle, NO_BORDER, 80.0);
+        let frame = l.first_frame().unwrap();
+        l.element_mut(frame).unwrap().shadow = shadow.then(rustgis_map::layout::Shadow::default);
+        let map = area_map(vec![vec![square((0.0, 0.0), 1.0)]]);
+        let s = crate::svg::layout_svg(&l, &mut [map], 96.0, &PageInfo::default()).unwrap().0;
+        s[s.find(&format!("id=\"element-{frame}\"")).unwrap()..].to_string()
+    };
+    let (plain, cast) = (svg(false), svg(true));
+    assert_eq!(cast.matches("<image").count(), plain.matches("<image").count() + 1);
+}
+
+/// A polygon frame's thick border casts its shadow out to the tip of a sharp corner's miter, which
+/// reaches past where a square corner's would (#3458).
+#[test]
+fn a_polygon_frames_sharp_border_corner_casts_its_shadow() {
+    let mut l = frame_layout(Coord::new(0.0, 0.0), FrameShape::Polygon(vec![(0.5, 0.0), (0.77, 1.0), (0.23, 1.0)]), NO_BORDER, 80.0);
+    let frame = l.first_frame().unwrap();
+    let e = l.element_mut(frame).unwrap();
+    e.y = 30.0;
+    if let ElementKind::MapFrame { border_color, border_width, .. } = &mut e.kind {
+        (*border_color, *border_width) = (Rgba::rgb(0, 0, 0), 20.0);
+    }
+    e.shadow = Some(rustgis_map::layout::Shadow { dx: 0.0, dy: 0.0, blur: 0.0, color: Rgba::rgb(0, 0, 0), opacity: 1.0 });
+    let maps = [area_map(vec![vec![square((0.0, 0.0), 1.0)]])];
+    let k = 96.0 / 25.4;
+    let page = tiny_skia::IntRect::from_xywh(0, 0, (100.0 * k) as u32, (130.0 * k) as u32).unwrap();
+    let crate::shadow::Cast::Shadow { pixmap, x, y } = element_shadow((&l, &maps), l.element(frame).unwrap(), k, (page, k)) else {
+        panic!("no shadow")
+    };
+    // The top corner is at (50, 30) mm; its miter, half the 20-point width over the sine of half its
+    // 30° angle, about 38 points (10 mm), reaches up to about 20 mm. At 23 mm the border still covers
+    // the middle, past the 3.7 mm a square corner's miter reaches.
+    let (cx, cy) = ((50.0 * k).round() as i32 - x, (23.0 * k).round() as i32 - y);
+    let alpha = u32::try_from(cx)
+        .ok()
+        .zip(u32::try_from(cy).ok())
+        .filter(|(c, r)| *c < pixmap.width() && *r < pixmap.height())
+        .and_then(|(c, r)| pixmap.pixel(c, r))
+        .map_or(0, |p| p.alpha());
+    assert!(alpha > 200, "the shadow at {cx}, {cy} of a {} × {} picture: {alpha}", pixmap.width(), pixmap.height());
+}
+
+/// Above 300 dpi (recorded output, where `sk < k`), a map frame's shadow rounds its origin on the
+/// page's `k` pixel grid before scaling to `sk`, matching `draw_page`: two frames whose `x` both
+/// round to the same 600-dpi page pixel cast identical zero-offset shadows (#3458).
+#[test]
+fn a_frames_shadow_origin_rounds_on_the_page_grid_above_300_dpi() {
+    let k = 600.0 / 25.4;
+    let sk = SHADOW_RECORDED_K;
+    let page = tiny_skia::IntRect::from_xywh(0, 0, (100.0 * k) as u32, (100.0 * k) as u32).unwrap();
+    let maps = [area_map(vec![vec![square((0.0, 0.0), 1.0)]])];
+    let cast_at = |x_px: f64| {
+        let mut l = frame_layout(Coord::new(0.0, 0.0), FrameShape::Rectangle, NO_BORDER, 40.0);
+        let frame = l.first_frame().unwrap();
+        let e = l.element_mut(frame).unwrap();
+        e.x = x_px / k;
+        e.y = 100.0 / k;
+        e.w = 40.0;
+        e.shadow = Some(rustgis_map::layout::Shadow { dx: 0.0, dy: 0.0, blur: 0.0, color: Rgba::rgb(0, 0, 0), opacity: 1.0 });
+        let crate::shadow::Cast::Shadow { pixmap, x, y } = element_shadow((&l, &maps), l.element(frame).unwrap(), sk, (page, k)) else {
+            panic!("no shadow")
+        };
+        (x, y, pixmap)
+    };
+    // Both 100.8 and 101.2 round to page pixel 101 at 600 dpi (50.5 at 300 dpi). Rounding on `sk`
+    // would send 50.4 to 50 and 50.6 to 51, two page pixels apart.
+    let (x1, y1, p1) = cast_at(100.8);
+    let (x2, y2, p2) = cast_at(101.2);
+    assert_eq!((x1, y1), (x2, y2));
+    assert_eq!(p1.data(), p2.data());
 }

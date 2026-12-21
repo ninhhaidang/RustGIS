@@ -808,14 +808,20 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             BackgroundParam::Absent => None,
         }
     };
-    // Its soft shadow (#3458): the keys given over those it has, or none with null.
-    let new_shadow = {
+    // Its soft shadow (#3458): the keys given over those it has, or none with null. A text casts
+    // one only with a background, the one it has or the one the same call gives it; a text whose
+    // background is taken away loses its shadow with it, and is told.
+    let (new_shadow, shadow_taken) = {
         let e = s.project.layouts.get(li).and_then(|l| l.element(id)).ok_or_else(|| format!("no element {id}"))?;
+        // Whether it casts one after this call (not cloned: a picture's image may be large).
+        let background = new_background.unwrap_or(e.background);
+        let casts = e.kind.casts_shadow() || (matches!(e.kind, ElementKind::Text { .. }) && background.is_some());
         match element_shadow(p, e.shadow)? {
-            ShadowParam::Set(_) if !e.kind.casts_shadow() => return Err(NO_SHADOW.into()),
-            ShadowParam::Set(sh) => Some(Some(sh)),
-            ShadowParam::Remove => Some(None),
-            ShadowParam::Absent => None,
+            ShadowParam::Set(_) if !casts => return Err(no_shadow(&e.kind).into()),
+            ShadowParam::Set(sh) => (Some(Some(sh)), false),
+            ShadowParam::Remove => (Some(None), false),
+            ShadowParam::Absent if e.shadow.is_some() && e.casts_shadow() && !casts => (Some(None), true),
+            ShadowParam::Absent => (None, false),
         }
     };
     // Where it follows its frame's map (#3925): the keys given over those it has, or none with null.
@@ -1360,6 +1366,9 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         {
             s.warn(said);
         }
+    }
+    if shadow_taken {
+        s.notify(SHADOW_TAKEN_WITH_BACKGROUND, false);
     }
     if unremembered {
         s.notify(picture_unremembered(), false);
