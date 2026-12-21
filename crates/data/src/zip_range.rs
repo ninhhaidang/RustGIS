@@ -311,6 +311,124 @@ impl Directory {
             })
             .collect()
     }
+
+    /// Where the GeoTIFF `want` (Add Data's `"layer"`) lies in the archive, for a window of it read
+    /// by range (#5084): one member named so, stored as it is (not compressed, not encrypted),
+    /// with no world file, `.aux.xml`, overviews or mask beside it, which its whole read would take
+    /// and a window doesn't. Otherwise why a window of it can't be read so.
+    pub fn stored_geotiff(&self, want: &str) -> Result<Stored, String> {
+        let want = want.trim();
+        let leaf = |n: &str| n.rsplit('/').next().unwrap_or(n).to_ascii_lowercase();
+        let named = leaf(want);
+        let chosen = choose(self.entries.iter().map(|e| e.name.as_str()), want)
+            .ok_or_else(|| format!("the archive holds no GeoTIFF named {want}"))?;
+        let (tiffs, beside): (Vec<usize>, Vec<usize>) =
+            chosen.into_iter().partition(|&i| self.entries.get(i).is_some_and(|e| leaf(&e.name) == named));
+        let [entry] = tiffs[..] else {
+            return Err(format!("{} members are named {want}: give \"layer\" with the folder of the one to read", tiffs.len()));
+        };
+        let e = self.entries.get(entry).ok_or_else(|| "a damaged directory".to_string())?;
+        // What its whole read takes beside it, in its own folder: a world file (from
+        // `raster::world::names`), a PAM sidecar (from `raster::pam::sidecar_paths`), or `.aux`,
+        // overviews or a mask. Other files named after it change nothing a window reads.
+        let folder = |n: &str| n.rsplit_once('/').map(|(f, _)| f.to_ascii_lowercase());
+        let leaf_of = leaf(&e.name);
+        let leaf_path = std::path::Path::new(&leaf_of);
+        let mut taken: Vec<String> = crate::raster::world::names(leaf_path)
+            .into_iter()
+            .chain(crate::raster::pam::sidecar_paths(leaf_path))
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()))
+            .collect();
+        let (stem, _) = leaf_of.rsplit_once('.').unwrap_or((leaf_of.as_str(), ""));
+        for kept in ["aux", "ovr", "msk"] {
+            taken.extend([format!("{leaf_of}.{kept}"), format!("{stem}.{kept}")]);
+        }
+        let beside: Vec<usize> = beside
+            .into_iter()
+            .filter(|&i| self.entries.get(i).is_some_and(|b| folder(&b.name) == folder(&e.name) && taken.contains(&leaf(&b.name))))
+            .collect();
+        if !beside.is_empty() {
+            let names: Vec<&str> = beside.iter().filter_map(|&i| self.entries.get(i).map(|b| b.name.as_str())).collect();
+            return Err(format!(
+                "{}: a window reads the GeoTIFF alone, and the archive holds {} beside it: leave out \"bbox\" to read the whole member with them",
+                e.name,
+                names.join(", ")
+            ));
+        }
+        let record = self.bytes.get(e.record.clone()).ok_or_else(|| "a damaged directory".to_string())?;
+        let (flags, method) = (u16_at(record, 8).unwrap_or(u16::MAX), u16_at(record, 10).unwrap_or(u16::MAX));
+        if flags & 1 != 0 {
+            return Err(format!("{} is encrypted in the archive: a window of it can't be read", e.name));
+        }
+        if method != 0 {
+            let how = if method == 8 { "deflated" } else { "compressed" };
+            return Err(format!(
+                "{} is {how} in the archive, so a window of it can't be read by range: leave out \"bbox\" to read the whole member, or give a zip that stores it uncompressed",
+                e.name
+            ));
+        }
+        let name_len = u16_at(record, 28).map(usize::from).ok_or_else(|| "a damaged directory".to_string())?;
+        let raw_name = record.get(46..46 + name_len).ok_or_else(|| "a damaged directory".to_string())?.to_vec();
+        let fits = e
+            .local
+            .checked_add(Stored::HEADER)
+            .and_then(|v| v.checked_add(raw_name.len() as u64))
+            .and_then(|v| v.checked_add(e.expanded))
+            .is_some_and(|end| end <= self.at);
+        if e.compressed != e.expanded || !fits {
+            return Err("a damaged directory".into());
+        }
+        Ok(Stored { name: e.name.clone(), local: e.local, size: e.expanded, directory: self.at, raw_name })
+    }
+}
+
+/// A GeoTIFF member stored as it is ([`Directory::stored_geotiff`]): its octets are a run of the
+/// archive's, which a window reads by range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stored {
+    /// Its name in the archive.
+    pub name: String,
+    /// Where its local header starts.
+    pub local: u64,
+    /// How many octets it is.
+    pub size: u64,
+    /// Where the directory starts, which its octets end before.
+    directory: u64,
+    /// The member's raw name bytes from the central directory, verified against the local header.
+    raw_name: Vec<u8>,
+}
+
+impl Stored {
+    /// The fixed octets of a local header before its name.
+    pub const HEADER: u64 = 30;
+
+    /// The inclusive byte range `first..=last` of its local header, including its name, to fetch
+    /// and pass to [`Stored::data_start`].
+    pub fn header_range(&self) -> Option<(u64, u64)> {
+        let len = Self::HEADER.checked_add(self.raw_name.len() as u64)?;
+        let end = self.local.checked_add(len)?;
+        (end <= self.directory).then_some((self.local, end - 1))
+    }
+
+    /// Where its octets start in the archive, from its local header's first
+    /// `HEADER + name_len` octets ([`Stored::header_range`]): after the header's name and extra
+    /// field. A header that isn't this stored member's, or octets that would run into the
+    /// directory, are a damaged archive.
+    pub fn data_start(&self, header: &[u8]) -> Result<u64, &'static str> {
+        let damaged = "a damaged local header";
+        let field = |at: usize| u16_at(header, at).map(u64::from).ok_or(damaged);
+        if u32_at(header, 0) != Some(LOCAL) || field(6)? & 1 != 0 || field(8)? != 0 {
+            return Err(damaged);
+        }
+        let name_len = field(26)?;
+        let name_end = (Self::HEADER as usize).checked_add(self.raw_name.len()).ok_or(damaged)?;
+        if name_len != self.raw_name.len() as u64 || header.get(Self::HEADER as usize..name_end) != Some(self.raw_name.as_slice()) {
+            return Err(damaged);
+        }
+        let start = self.local.checked_add(Self::HEADER + name_len + field(28)?).ok_or(damaged)?;
+        start.checked_add(self.size).filter(|&end| end <= self.directory).ok_or(damaged)?;
+        Ok(start)
+    }
 }
 
 /// The members a zip's `names` hold that `want` (Add Data's `"layer"`) needs, by their place, or
@@ -906,5 +1024,66 @@ mod tests {
         huge[block + 12..block + 20].copy_from_slice(&u64::MAX.to_le_bytes());
         let directory = directory_of(&huge);
         assert_eq!(directory.pick("a"), None);
+    }
+
+    /// A GeoTIFF stored alone is placed by its local header, past its name and extra field, with a
+    /// data descriptor or ZIP64 fields too (#5084); one beside its sidecars, named in two folders,
+    /// pointing at a local header with a different name, or with an overflowing ZIP64 offset isn't,
+    /// and says why.
+    #[test]
+    fn a_stored_geotiff_is_placed_where_its_octets_start() {
+        let tiff = vec![9u8; 5_000];
+        let described = Member { descriptor: true, local_extra: 12, ..member("d/scene.tif", tiff.clone()) };
+        for m in [member("d/scene.tif", tiff.clone()), described, wide("d/scene.tif", tiff.clone())] {
+            let archive = build(&[filler(), m]);
+            let stored = directory_of(&archive).stored_geotiff("d/scene.tif").unwrap();
+            let (first, last) = stored.header_range().unwrap();
+            let header = &archive[first as usize..=last as usize];
+            let at = usize::try_from(stored.data_start(header).unwrap()).unwrap();
+            assert_eq!(&archive[at..at + tiff.len()], &tiff[..]);
+            assert_eq!(stored.data_start(&header[..20]), Err("a damaged local header"));
+            // Header without its name bytes, or with a mismatched local name, is refused.
+            assert_eq!(stored.data_start(&header[..Stored::HEADER as usize]), Err("a damaged local header"));
+            let mut wrong_name = header.to_vec();
+            wrong_name[Stored::HEADER as usize] = b'x';
+            assert_eq!(stored.data_start(&wrong_name), Err("a damaged local header"));
+            let mut wrong_len = header.to_vec();
+            wrong_len[26..28].copy_from_slice(&3u16.to_le_bytes());
+            assert_eq!(stored.data_start(&wrong_len), Err("a damaged local header"));
+        }
+        // A hostile ZIP64 local-header offset near u64::MAX is refused without overflowing.
+        let mut overflow = build(&[filler(), wide("d/scene.tif", tiff.clone())]);
+        let record = overflow.len() - 22 - 20 - 56;
+        let central = u64_at(&overflow, record + 48).unwrap() as usize;
+        let second = central + 46 + "filler.bin".len();
+        assert_eq!(u32_at(&overflow, second), Some(CENTRAL));
+        let block = second + 46 + "d/scene.tif".len();
+        // ZIP64 extra field: header (4 bytes), expanded (8 bytes), compressed (8 bytes), local (8 bytes).
+        overflow[block + 20..block + 28].copy_from_slice(&(u64::MAX - 5).to_le_bytes());
+        assert_eq!(directory_of(&overflow).stored_geotiff("d/scene.tif").unwrap_err(), "a damaged directory");
+        for taken in
+            ["d/scene.tfw", "d/SCENE.TIFW", "d/scene.wld", "d/scene.tif.aux.xml", "d/scene.aux", "d/scene.tif.ovr", "d/scene.tif.msk"]
+        {
+            let beside = build(&[filler(), member("d/scene.tif", tiff.clone()), member(taken, b"1".to_vec())]);
+            assert_eq!(
+                directory_of(&beside).stored_geotiff("d/scene.tif").unwrap_err(),
+                format!(
+                    "d/scene.tif: a window reads the GeoTIFF alone, and the archive holds {taken} beside it: leave out \"bbox\" to read the whole member with them"
+                )
+            );
+        }
+        // Files named after it that its whole read doesn't take, or in another folder, don't count.
+        let others = ["scene.txt", "scene.png", "scene.tif.md5", "other/scene.tfw"].map(|n| member(n, b"1".to_vec()));
+        let [a, b, c, d] = others;
+        let beside = build(&[filler(), member("scene.tif", tiff.clone()), a, b, c, d]);
+        assert_eq!(directory_of(&beside).stored_geotiff("scene.tif").map(|s| s.name), Ok("scene.tif".to_string()));
+        let twice = build(&[filler(), member("a/scene.tif", tiff.clone()), member("b/scene.tif", tiff)]);
+        let directory = directory_of(&twice);
+        assert_eq!(
+            directory.stored_geotiff("scene.tif").unwrap_err(),
+            "2 members are named scene.tif: give \"layer\" with the folder of the one to read"
+        );
+        assert_eq!(directory.stored_geotiff("b/scene.tif").map(|s| s.name), Ok("b/scene.tif".to_string()));
+        assert_eq!(directory.stored_geotiff("other.tif").unwrap_err(), "the archive holds no GeoTIFF named other.tif");
     }
 }

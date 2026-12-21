@@ -1656,7 +1656,8 @@ fn signed_out_since(asked_at: u64) -> bool {
 }
 
 /// The resource a cache key reads: its address without a download budget, a byte range or a
-/// tail, and for a tile of a PMTiles, COG or MBTiles archive, the archive's address.
+/// tail, and for a tile of a PMTiles, COG or MBTiles archive (or a GeoTIFF member of a zip),
+/// the archive's address.
 fn resource_of(key: &str) -> &str {
     let key = split_download_limit(key).0;
     let key = split_tail(key).0;
@@ -1665,10 +1666,12 @@ fn resource_of(key: &str) -> &str {
     if crate::mbtiles::is_tile(key) || key.starts_with(crate::pmtiles::SCHEME) {
         return key.split_once('@').map_or(key, |(_, archive)| archive);
     }
-    if key.starts_with(crate::cog::SCHEME) {
-        return key.split_once('@').map_or(key, |(_, archive)| crate::cog::split(archive).0);
-    }
-    key
+    let key = if key.starts_with(crate::cog::SCHEME) {
+        key.split_once('@').map_or(key, |(_, archive)| crate::cog::split(archive).0)
+    } else {
+        key
+    };
+    key.split_once(crate::cog::MEMBER).map_or(key, |(archive, _)| archive)
 }
 
 /// Forgets what was read of one address (and of the archive or file it names), so it is read
