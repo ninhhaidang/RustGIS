@@ -36,6 +36,9 @@ mod add_sql_ahead;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/ascii_grid_urls.rs"]
 mod ascii_grid_urls;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/deferred_own_passwords.rs"]
+mod deferred_own_passwords;
 #[cfg(all(feature = "geolibre", not(target_arch = "wasm32")))]
 #[path = "tests/geolibre_left.rs"]
 mod geolibre_left;

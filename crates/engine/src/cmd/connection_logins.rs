@@ -131,31 +131,39 @@ impl OpeningDatabase {
 
 /// Opens the project's saved database layers off the frame, each database's together
 /// ([`rustgis_map::source::open_databases`]), under the authority of the command that opened it.
+///
+/// One refusal answers for every layer opened together, so a layer whose own address holds a
+/// password gets its own group and login check rather than joining the group of its database key
+/// (and never claims a saved connection's pending login): a refusal of its own password affects
+/// only that layer, while other layers of the same database still try theirs.
 #[cfg(not(target_arch = "wasm32"))]
 fn open_deferred(s: &mut Session, still: rustgis_data::source::remote::Still) {
     type Group = (Vec<u64>, Vec<rustgis_map::source::LocalOpen>);
-    let mut groups = std::collections::BTreeMap::<(&'static str, String), Group>::new();
+    let mut groups = std::collections::BTreeMap::<((&'static str, String), Option<u64>), Group>::new();
     rustgis_data::source::remote::with_captured_still(Some(still), || {
         for l in s.project.maps.iter_mut().flat_map(|map| map.layers.iter_mut()) {
             if !crate::cmd::project::database_needs_open(l) {
                 continue;
             }
             let Some(src) = l.source.as_mut() else { continue };
-            let Some(key) = layer_database(src).and_then(|(_, db)| database_key(&crate::sources::redact(db))) else { continue };
+            let Some((_, db)) = layer_database(src) else { continue };
+            let Some(key) = database_key(&crate::sources::redact(db)) else { continue };
+            let own_password = rustgis_data::source::duckdb::Database::parse_secret(db).1.is_some();
             if let Some(open) = src.defer_database_open()
                 && let Some(id) = src.deferred_open()
             {
-                let group = groups.entry(key).or_default();
+                let group = groups.entry((key, own_password.then_some(id))).or_default();
                 group.0.push(id);
                 group.1.push(open);
             }
         }
     });
     let mut started = Vec::new();
-    for (key, (mut opens, database)) in groups {
+    for ((key, own), (mut opens, database)) in groups {
         started.push(database);
         opens.sort_unstable();
-        match s.opening_databases.iter_mut().find(|o| o.key == key && o.opens.is_empty()) {
+        let existing = if own.is_none() { s.opening_databases.iter_mut().find(|o| o.key == key && o.opens.is_empty()) } else { None };
+        match existing {
             Some(o) => o.opens = opens,
             None => {
                 let activation = s.database_logins.activation(&key.1);
