@@ -761,7 +761,7 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
     super::connections::resolve_project(s);
     crate::s3_connections::resolve_project_s3(s);
     s.wait_in_place_reads()?;
-    super::project::say_conversion_fallbacks(s);
+    super::project::settle_saved_conversions(s);
     // What the imported maps' block diagrams can't draw their walls, top band or water bed
     // from, as when a project opens.
     super::project::say_block_layers(s, first_map..s.project.maps.len());

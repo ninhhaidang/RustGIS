@@ -1970,8 +1970,8 @@ impl Project {
     /// with their affected part, each saying `when` it was made. Table ids absent from older
     /// formats are filled in for compatibility. The saved point clouds and database layers it is
     /// told to defer are left for a window to open off the frame, and with the point clouds, the
-    /// rasters read from their files (or from the project) and the DuckDB tables whose conversion
-    /// is gone.
+    /// rasters read from their files (or from the project) and the GDAL layers and DuckDB tables
+    /// whose conversion is gone or not kept.
     fn repair(
         &mut self,
         opened: bool,
@@ -2294,7 +2294,7 @@ impl Project {
                         && !src.path.as_deref().is_some_and(crate::s3_connections::is_s3_backed)
                         // A window opens these off the frame once the project is in
                         // (`connection_logins::resolve_project` for database layers), and makes
-                        // a DuckDB table's missing conversion again there (#4605).
+                        // a GDAL layer's or DuckDB table's conversion again there (#4605, #5113).
                         && !(defer_point_clouds && (src.reopens_assigned_point_cloud() || src.reconverts_at_open())
                             || defer_databases && crate::connections::defers_database(src))
                     {
@@ -2304,8 +2304,12 @@ impl Project {
                             Err(e) => {
                                 log::warn!("{}: {e}", l.name);
                                 // The session already reports errors that name a local file.
-                                if l.source.as_ref().is_some_and(|src| src.linked_file().is_none()) {
+                                if let Some(src) = l.source.as_mut().filter(|src| src.linked_file().is_none()) {
                                     unread_vectors.add(1, &l.name);
+                                    // Said with the open: the session's pass has nothing more to say of it.
+                                    if src.converted_from_address() {
+                                        let _ = src.error_unsaid();
+                                    }
                                 }
                             }
                         }

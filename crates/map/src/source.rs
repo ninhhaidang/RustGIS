@@ -203,7 +203,8 @@ pub struct SourceLayer {
     #[serde(skip)]
     conversion_notes_unsaid: rustgis_data::loss::Notes,
     /// For notes a conversion made again off the frame gave ([`SourceLayer::reconvert_off_frame`]),
-    /// the mark every copy of the layer it landed on shares: set by the first to say them.
+    /// or the saved conversion's note when it failed, the mark every copy of the layer it landed
+    /// on shares: set by the first to say them.
     #[serde(skip)]
     conversion_notes_said: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Values in date fields a view read found weren't dates ([`Batch::unread_dates`]), until
@@ -1768,6 +1769,15 @@ impl SourceLayer {
         p.filter(|p| crate::paths::is_local(p))
     }
 
+    /// Whether this layer shows a conversion of an original that is not a local file
+    /// ([`SourceLayer::linked_file`]): a GDAL dataset or a DuckDB file's table at an address.
+    pub fn converted_from_address(&self) -> bool {
+        self.embedded.is_none()
+            && !self.is_database()
+            && self.linked_file().is_none()
+            && (self.gdal.is_some() || self.duckdb.as_ref().is_some_and(|d| d.sql.is_none() && d.table.is_some()))
+    }
+
     /// A read failure with the linked file and the repair action, when it has a local source.
     /// The caller supplies the layer's current name, which can differ from the file's name.
     pub fn read_error(&self) -> Option<String> {
@@ -2318,47 +2328,93 @@ impl SourceLayer {
         d.database.as_deref().filter(|database| matches!(Database::parse(database), Database::File(_)))
     }
 
-    /// Whether opening this saved layer makes its DuckDB table's conversion again, its converted
-    /// file being gone: a window does that off the frame ([`SourceLayer::reconvert_off_frame`]).
-    /// A conversion that is there but not kept for good is made again in place, as before.
+    /// The file this layer shows converted, which its conversion is made from: GDAL's original,
+    /// or a DuckDB file whose table it shows.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn converted_from(&self) -> Option<&str> {
+        match &self.gdal {
+            Some(g) => Some(&g.path),
+            None => self.duckdb_file_table(),
+        }
+    }
+
+    /// [`SourceLayer::converted_from`] when opening this layer makes its conversion again: its
+    /// converted file is gone, or is there but not kept for good (outside its program's cache, or
+    /// in a reload's workspace).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn reconverted_from(&self) -> Option<&str> {
+        let path = std::path::Path::new(self.path.as_deref()?);
+        let cache = if self.gdal.is_some() { rustgis_data::source::gdal::cache_dir() } else { rustgis_data::source::duckdb::cache_dir() };
+        self.converted_from().filter(|_| !path.exists() || !persistent_conversion(path, cache))
+    }
+
+    /// The note this layer shows its saved conversion with when making it again failed with
+    /// `error`: only when that conversion is still there and not in a reload's workspace.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn saved_conversion_note(&self, original: &str, error: &str) -> Option<String> {
+        let path = std::path::Path::new(self.path.as_deref()?);
+        let temporary = if self.gdal.is_some() {
+            rustgis_data::source::gdal::ReloadWorkspace::contains_file(path)
+        } else {
+            rustgis_data::source::duckdb::ReloadWorkspace::contains_file(path)
+        };
+        (path.exists() && !temporary).then(|| format!("re-reading {original} failed ({error}); showing the saved conversion"))
+    }
+
+    /// Whether opening this saved layer makes its conversion again ([`SourceLayer::reconverted_from`]):
+    /// a GDAL layer's, or a DuckDB file's table's. A window does that off the frame
+    /// ([`SourceLayer::reconvert_off_frame`]); the command line, scripts and steps in place.
     pub fn reconverts_at_open(&self) -> bool {
         #[cfg(target_arch = "wasm32")]
-        let table_of_a_file = false;
+        let reconverted = || false;
         #[cfg(not(target_arch = "wasm32"))]
-        let table_of_a_file = self.duckdb_file_table().is_some();
-        table_of_a_file
-            && self.gdal.is_none()
-            && self.embedded.is_none()
+        let reconverted = || self.reconverted_from().is_some();
+        self.embedded.is_none()
             && !self.is_database()
             && !self.reconnect_required
             && !self.is_open()
             && !self.is_pending()
             && self.error.is_none()
-            && self.path.as_deref().is_some_and(|p| !rustgis_data::source::is_remote_name(p) && !std::path::Path::new(p).exists())
+            && self.path.as_deref().is_some_and(|p| !rustgis_data::source::is_remote_name(p))
+            && reconverted()
     }
 
-    /// Makes this saved DuckDB layer's conversion again off the frame, its converted file being
-    /// gone ([`SourceLayer::reconverts_at_open`]), where [`SourceLayer::open_saved`] makes it in
-    /// place. It lands as the window draws, with the status row's progress and Cancel, giving the
-    /// layer the path, reader and notes ([`SourceLayer::take_conversion_notes`]) one made in place
-    /// gives it, or its failure. Running the DuckDB program is one step: Cancel stops what follows.
+    /// Whether this layer's conversion is being made again off the frame
+    /// ([`SourceLayer::reconvert_off_frame`]), not yet taken.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn reconverting(&self) -> bool {
+        self.opening.as_ref().is_some_and(|slot| slot.reconverted.is_some())
+    }
+
+    /// Makes this saved layer's conversion again off the frame ([`SourceLayer::reconverts_at_open`]),
+    /// where [`SourceLayer::open_saved`] makes it in place. It lands as the window draws, with the
+    /// status row's progress and Cancel, giving the layer the path, reader and notes
+    /// ([`SourceLayer::take_conversion_notes`]) one made in place gives it, or its failure (or the
+    /// saved conversion with its note, as in place). Running the GDAL or DuckDB program is one
+    /// step: Cancel stops what follows.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn reconvert_off_frame(&mut self) -> Result<(), String> {
-        let Some(database) = self.duckdb_file_table().filter(|_| self.reconverts_at_open()).map(String::from) else {
+        if !self.reconverts_at_open() {
+            return Ok(());
+        }
+        let Some(original) = self.reconverted_from().map(String::from) else {
             return Ok(());
         };
         rustgis_data::source::remote::check_still(&rustgis_data::source::remote::current_still())?;
-        // The database (and its write-ahead log) is an input of what opens the layer, as when it
-        // is converted in place: recorded here, where that command's capture is (the thread that
-        // converts has none). Its metadata only, not a hash.
-        let full = std::path::absolute(&database).unwrap_or_else(|_| std::path::PathBuf::from(&database));
-        if full.is_file() {
+        // The original (a database with its write-ahead log) is an input of what opens the layer,
+        // as when it is converted in place: recorded here, where that command's capture is (the
+        // thread that converts has none). Its metadata only, not a hash.
+        let full = std::path::absolute(&original).unwrap_or_else(|_| std::path::PathBuf::from(&original));
+        if self.gdal.is_some() {
+            rustgis_data::provenance::path(&full);
+        } else if full.is_file() {
             rustgis_data::provenance::duckdb(&full);
         }
         self.conversion_fallback = None;
         self.conversion_notes_unsaid.clear();
         // What making the conversion again reads of the layer ([`SourceLayer::relinked`]).
         let settings = SourceLayer {
+            gdal: self.gdal.clone(),
             duckdb: self.duckdb.clone(),
             shapefile_crs: self.shapefile_crs,
             lidar_crs: self.lidar_crs,
@@ -2371,7 +2427,7 @@ impl SourceLayer {
         let reconverted = Reconverted::default();
         let landing = reconverted.clone();
         let work: SharedWork = Box::new(move || {
-            let made = settings.relinked(&database, None);
+            let made = settings.relinked(&original, None);
             let opened = match &made {
                 Ok(new) => new.handle.clone().ok_or_else(|| rustgis_data::DataError::Format("the converted layer didn't open".into())),
                 Err(e) => Err(rustgis_data::DataError::Format(e.clone())),
@@ -2387,10 +2443,15 @@ impl SourceLayer {
 
     /// Whether a conversion made again off the frame ([`SourceLayer::reconvert_off_frame`]) has
     /// landed for this layer, or was cancelled, and waits to be taken by its next open
-    /// ([`SourceLayer::open_saved`]): a layer not drawn takes it so too.
+    /// ([`SourceLayer::open_saved`]): a layer not drawn takes it so too. So does the saved
+    /// conversion such a conversion failing falls back to, opened off the frame (a date scan).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn reconversion_landed(&self) -> bool {
-        let Some(slot) = self.opening.as_ref().filter(|slot| slot.reconverted.is_some() && self.handle.is_none()) else {
+        let Some(slot) = self
+            .opening
+            .as_ref()
+            .filter(|slot| (slot.reconverted.is_some() || self.conversion_fallback.is_some()) && self.handle.is_none())
+        else {
             return false;
         };
         let cancelled = slot.progress.as_ref().is_some_and(|p| p.cancelled.load(Ordering::Relaxed));
@@ -2420,44 +2481,58 @@ impl SourceLayer {
             return Err(RECONNECT_REQUIRED.into());
         }
         #[cfg(not(target_arch = "wasm32"))]
+        let mut saved_conversion_note = None;
+        // The mark a conversion made again off the frame that failed lands its saved conversion's
+        // note with, said once by every copy of the layer as its notes are.
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut landed_said = None;
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(slot) = self.opening.clone().filter(|slot| slot.progress.is_some()) {
             let cancelled = slot.progress.as_ref().is_some_and(|p| rustgis_data::progress::Probe::cancelled(p.as_ref()));
             let done =
                 if cancelled { Some(Err("opening the layer was cancelled".into())) } else { slot.lock().ok().and_then(|r| r.clone()) };
-            return match done {
-                Some(result) => {
-                    self.opening = None;
-                    // A conversion made again lands as one made in place: its path and notes too.
-                    // Cloned, not taken: every copy of the layer waiting for it takes it, its notes
-                    // with the mark that they are said once by them all. Cancelled, it is the
-                    // cancel that lands, whatever the conversion had come to.
-                    let reconverted = slot
-                        .reconverted
-                        .as_ref()
-                        .filter(|_| !cancelled)
-                        .and_then(|r| r.lock().ok().and_then(|r| Some((r.made.clone()?, r.said.clone()))));
-                    let r = match (result, reconverted) {
-                        (Ok(_), Some((Ok(new), said))) => {
-                            let r = self.restored_conversion(Ok(new));
-                            self.conversion_notes_said = Some(said);
-                            r
-                        }
-                        (Err(_), Some((Err(e), _))) => self.restored_conversion(Err(e)),
-                        (result, _) => self.opened(result.map_err(|e| e.message())),
-                    };
-                    self.login = r.is_err() && slot.login.load(Ordering::Relaxed);
-                    r
-                }
-                None => Ok(()),
+            let Some(result) = done else { return Ok(()) };
+            self.opening = None;
+            // A conversion made again lands as one made in place: its path and notes too.
+            // Cloned, not taken: every copy of the layer waiting for it takes it, its notes
+            // with the mark that they are said once by them all. Cancelled, it is the
+            // cancel that lands, whatever the conversion had come to.
+            let reconverted = slot
+                .reconverted
+                .as_ref()
+                .filter(|_| !cancelled)
+                .and_then(|r| r.lock().ok().and_then(|r| Some((r.made.clone()?, r.said.clone()))));
+            // Failed with the saved conversion still there: that one opens below, with its note.
+            let fallback = match &reconverted {
+                Some((Err(e), said)) => self.converted_from().and_then(|original| self.saved_conversion_note(original, e)).zip(Some(said)),
+                _ => None,
             };
+            if let Some((note, said)) = fallback {
+                saved_conversion_note = Some(note);
+                landed_said = Some(said.clone());
+            } else {
+                let r = match (result, reconverted) {
+                    (Ok(_), Some((Ok(new), said))) => {
+                        let r = self.restored_conversion(Ok(new));
+                        self.conversion_notes_said = Some(said);
+                        r
+                    }
+                    (Err(_), Some((Err(e), _))) => self.restored_conversion(Err(e)),
+                    (result, _) => self.opened(result.map_err(|e| e.message())),
+                };
+                self.login = r.is_err() && slot.login.load(Ordering::Relaxed);
+                return r;
+            }
         }
         self.conversion_fallback = None;
         self.conversion_notes_unsaid.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.conversion_notes_said = landed_said;
+        }
         if let Some(url) = self.path.clone().filter(|p| rustgis_data::source::is_remote_name(p)) {
             return self.open_remote(&url);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        let mut saved_conversion_note = None;
         #[cfg(not(target_arch = "wasm32"))]
         let reopen_point_cloud = restoring && self.reopens_assigned_point_cloud();
         let src = if let Some(pg) = &self.postgis {
@@ -2487,27 +2562,14 @@ impl SourceLayer {
                     let (path, crs) = (std::path::PathBuf::from(p), self.lidar_crs);
                     return self.open_local(move || rustgis_data::source::open_path_with_lidar_crs(&path, None, &[], crs));
                 }
-                let path = std::path::Path::new(p);
-                if let Some(g) = &self.gdal
-                    && (!path.exists() || !persistent_conversion(path, rustgis_data::source::gdal::cache_dir()))
+                // Made again in place (a window does it off the frame, landing above).
+                if saved_conversion_note.is_none()
+                    && let Some(original) = self.reconverted_from().map(String::from)
                 {
-                    let candidate = self.relinked(&g.path, None);
-                    if candidate.is_ok() || !path.exists() || rustgis_data::source::gdal::ReloadWorkspace::contains_file(path) {
-                        return self.restored_conversion(candidate);
-                    }
-                    if let Err(error) = candidate {
-                        saved_conversion_note = Some(format!("re-reading {} failed ({error}); showing the saved conversion", g.path));
-                    }
-                }
-                if let Some(database) = self.duckdb_file_table()
-                    && (!path.exists() || !persistent_conversion(path, rustgis_data::source::duckdb::cache_dir()))
-                {
-                    let candidate = self.relinked(database, None);
-                    if candidate.is_ok() || !path.exists() || rustgis_data::source::duckdb::ReloadWorkspace::contains_file(path) {
-                        return self.restored_conversion(candidate);
-                    }
-                    if let Err(error) = candidate {
-                        saved_conversion_note = Some(format!("re-reading {database} failed ({error}); showing the saved conversion"));
+                    let candidate = self.relinked(&original, None);
+                    match candidate.as_ref().err().and_then(|error| self.saved_conversion_note(&original, error)) {
+                        Some(note) => saved_conversion_note = Some(note),
+                        None => return self.restored_conversion(candidate),
                     }
                 }
             }
@@ -2873,6 +2935,9 @@ impl SourceLayer {
                 Ok(())
             }
             Err(e) => {
+                // A saved conversion that failed to open (or was cancelled) isn't shown: its note
+                // goes with it.
+                self.conversion_fallback = None;
                 self.error = Some(e.clone());
                 Err(e)
             }
@@ -2992,17 +3057,33 @@ impl SourceLayer {
         self.conversion_info.as_ref().or_else(|| self.handle.as_deref().map(|h| h.info()))
     }
 
-    /// Takes the original-read failure once, only when a saved conversion opened instead.
+    /// Whether the saved conversion this layer falls back to still opens off the frame, its note
+    /// kept until it has ([`SourceLayer::take_conversion_fallback`]).
+    pub fn saved_conversion_opening(&self) -> bool {
+        self.conversion_fallback.is_some() && self.opening.is_some()
+    }
+
+    /// Takes the original-read failure once, only when a saved conversion opened instead: kept
+    /// while that conversion still opens off the frame.
     pub fn take_conversion_fallback(&mut self) -> Option<String> {
-        self.conversion_fallback.take()
+        if self.opening.is_some() {
+            return None;
+        }
+        let note = self.conversion_fallback.take()?;
+        // A conversion made again off the frame: said by the first copy of the layer only.
+        let said = self.conversion_notes_said.take();
+        (!said.is_some_and(|said| said.swap(true, Ordering::Relaxed))).then_some(note)
     }
 
     /// Takes diagnostics only from a fresh conversion performed by [`Self::open`].
     pub fn take_conversion_notes(&mut self) -> rustgis_data::loss::Notes {
         let notes = std::mem::take(&mut self.conversion_notes_unsaid);
+        if notes.is_empty() {
+            return notes;
+        }
         // A conversion made again off the frame: said by the first copy of the layer only.
         let said = self.conversion_notes_said.take();
-        if notes.is_empty() || said.is_some_and(|said| said.swap(true, Ordering::Relaxed)) {
+        if said.is_some_and(|said| said.swap(true, Ordering::Relaxed)) {
             return Default::default();
         }
         notes
@@ -4864,6 +4945,116 @@ mod tests {
             assert_eq!(source.open().unwrap_err(), expected);
             assert_eq!(source.error.as_deref(), Some(expected));
         }
+    }
+
+    /// A conversion made again off the frame that failed while the saved one is still there shows
+    /// that one with its note, as one made in place does. The note is said by the first copy of the
+    /// layer to say it only, and a copy let go unsaid (a layout page's) leaves it to the layer (#5113).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_failed_reconversion_shows_the_saved_conversion_and_says_so_once() {
+        let mut ds = rustgis_data::Dataset::new("survey", rustgis_data::GeometryType::Point, Vec::new());
+        ds.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(8.0, 48.0))), Vec::new());
+        let dir = Dir::new("5113-saved-conversion");
+        let saved = dir.0.join("survey.fgb");
+        rustgis_data::io::write_path(&ds, &saved).unwrap();
+        let (mut live, open, note) = failed_reconversion_over(&saved);
+        let (mut page, mut later) = (live.clone(), live.clone());
+        open.run();
+        page.wait_open(std::time::Duration::from_secs(60)).unwrap();
+        drop(page);
+        for (source, said) in [(&mut live, Some(note.as_str())), (&mut later, None)] {
+            source.wait_open(std::time::Duration::from_secs(60)).unwrap();
+            assert!(source.is_open() && source.error.is_none(), "{:?}", source.error);
+            assert_eq!(source.path.as_deref(), saved.to_str());
+            assert_eq!(source.take_conversion_fallback().as_deref(), said);
+        }
+    }
+
+    /// A GDAL layer showing `saved` waiting for its conversion made again off the frame, which
+    /// fails as its original is gone; the open that makes it; and the note the layer shows `saved`
+    /// with ([`super::SourceLayer::reconvert_off_frame`], without GDAL).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn failed_reconversion_over(saved: &std::path::Path) -> (super::SourceLayer, super::LocalOpen, String) {
+        let original = saved.with_file_name("removed.gpkg").display().to_string();
+        let failure = format!("{original}: no such file");
+        let reconverted = super::Reconverted::default();
+        let landing = reconverted.clone();
+        let mut live = super::SourceLayer {
+            path: Some(saved.display().to_string()),
+            gdal: Some(super::GdalOrigin { path: original.clone(), layer: "survey".into(), family: None, crs: None }),
+            ..Default::default()
+        };
+        let failed = failure.clone();
+        let open = live.begin_local_with(
+            Box::new(move || {
+                landing.lock().unwrap().made = Some(Err(failed.clone()));
+                Err(rustgis_data::DataError::Format(failed))
+            }),
+            Some(reconverted),
+        );
+        (live, open, format!("re-reading {original} failed ({failure}); showing the saved conversion"))
+    }
+
+    /// The saved conversion a failed conversion made again falls back to is said only once it
+    /// has opened: not while its date scan runs, and not at all when that scan is cancelled or
+    /// the saved file can't be read (#5113).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_saved_conversion_is_said_only_once_it_has_opened() {
+        use rustgis_data::{Dataset, Field, FieldType, GeometryType, Value};
+        let dir = Dir::new("5113-saved-not-opened");
+        // A date field: the saved FlatGeobuf opens with a scan off the frame.
+        let mut ds = Dataset::new("survey", GeometryType::Point, vec![Field::new("issued", FieldType::Date)]);
+        ds.push(
+            Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(8.0, 48.0))),
+            vec![Value::parse("2026-03-05", FieldType::Date)],
+        );
+        let dated = dir.0.join("dated.fgb");
+        std::fs::write(&dated, rustgis_data::source::fgb::write(&ds).unwrap()).unwrap();
+        let broken = dir.0.join("broken.fgb");
+        std::fs::write(&broken, b"not a FlatGeobuf").unwrap();
+        for (saved, cancel, opens) in [(&dated, true, false), (&broken, false, false), (&dated, false, true)] {
+            let (mut live, open, note) = failed_reconversion_over(saved);
+            open.run();
+            let _ = live.open();
+            if saved == &dated {
+                assert!(live.is_pending());
+                assert_eq!(live.take_conversion_fallback(), None, "said before the saved conversion opened");
+            }
+            if cancel {
+                live.cancel_opening();
+            }
+            let opened = live.wait_open(std::time::Duration::from_secs(60));
+            assert_eq!(opened.is_ok(), opens, "{opened:?}");
+            assert_eq!(live.take_conversion_fallback(), opens.then_some(note));
+            assert_eq!(live.take_conversion_fallback(), None);
+        }
+    }
+
+    /// A GDAL layer whose conversion is there but not kept (outside GDAL's cache) is made again
+    /// off the frame by a window, from its original, recorded as an input where it is scheduled (#5113).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_gdal_conversion_not_kept_is_made_again_off_the_frame() {
+        let dir = Dir::new("5113-gdal-not-kept");
+        let saved = dir.0.join("survey.fgb");
+        std::fs::write(&saved, b"not read here").unwrap();
+        let original = dir.0.join("survey.gpkg");
+        std::fs::write(&original, b"only its metadata is read here").unwrap();
+        let mut source = super::SourceLayer {
+            path: Some(saved.display().to_string()),
+            gdal: Some(super::GdalOrigin { path: original.display().to_string(), layer: "survey".into(), family: None, crs: None }),
+            ..Default::default()
+        };
+        assert!(source.reconverts_at_open());
+        let capture = rustgis_data::provenance::Capture::start();
+        source.reconvert_off_frame().unwrap();
+        let inputs: Vec<String> = capture.inputs().into_iter().map(|input| input.path).collect();
+        drop(capture);
+        assert!(source.is_pending() && source.reconverting());
+        source.cancel_opening();
+        assert!(inputs.iter().any(|path| path.ends_with("survey.gpkg")), "{inputs:?}");
     }
 
     /// Making a DuckDB table's conversion again off the frame records its database and write-ahead

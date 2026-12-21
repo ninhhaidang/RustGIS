@@ -245,6 +245,26 @@ impl ConversionLoss {
     }
 }
 
+/// Waits for the saved conversions still opening off the frame (a date scan), where the session
+/// waits in place ([`Session::in_place_wait`]), all of them sharing one deadline, then says what
+/// they and the others opened lost ([`say_conversion_fallbacks`]): each one's note once it has
+/// opened (#5113). One that failed is said with the other sources' failures as the command ends
+/// (`Session::notice_landed_pixels`). For what opens a project's or a layer file's layers; the
+/// pass after every command waits for nothing.
+pub(crate) fn settle_saved_conversions(s: &mut Session) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.in_place_wait {
+        let deadline = web_time::Instant::now() + rustgis_data::raster::IN_PLACE_WAIT;
+        for l in s.project.maps.iter_mut().flat_map(|m| &mut m.layers) {
+            if let Some(source) = l.source.as_mut().filter(|source| source.saved_conversion_opening()) {
+                // The source keeps its failure.
+                let _ = source.wait_open_in_place(deadline.saturating_duration_since(web_time::Instant::now()));
+            }
+        }
+    }
+    say_conversion_fallbacks(s);
+}
+
 /// Says fresh opening losses once per kind, adding up their counts only when all are known, and
 /// saved-conversion fallbacks once with the layer count and first failure. Notes are grouped by
 /// what they count ([`rustgis_data::loss::Tally`]) and their code, never by their words; notes
@@ -482,8 +502,9 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
                         unread.add(1, &layer.name);
                     }
                 }
-                // Its DuckDB tables whose conversion is gone are converted in place too, as
-                // before #4605; a failure stays with the layer, which the session says.
+                // Its GDAL layers and DuckDB tables whose conversion is gone or not kept are
+                // converted in place too, as before #4605; a failure stays with the layer, which
+                // the session says.
                 if reconversion_needs_open(layer) {
                     converted = true;
                     // Inside the read's password scope, as when `repair` converted it: the
@@ -582,9 +603,10 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
             }
         });
     }
-    // Its DuckDB tables whose conversion is gone are converted again off the frame, landing as
-    // the window draws with the status row's Cancel; their failures and notes are said then
-    // (`Session::notice_landed_rasters`), as for a layer converted in place (#4605).
+    // Its GDAL layers and DuckDB tables whose conversion is gone or not kept are converted again
+    // off the frame, landing as the window draws with the status row's Cancel; their failures
+    // and notes are said then (`Session::notice_landed_rasters`), as for a layer converted in
+    // place (#4605, #5113).
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(still) = deferred_reconversions {
         rustgis_data::source::remote::with_captured_still(Some(still), || {
@@ -712,7 +734,7 @@ fn say_opened_raster_losses(s: &mut Session) {
 }
 
 fn repair_and_report_opened_views(s: &mut Session, report_views: bool) {
-    say_conversion_fallbacks(s);
+    settle_saved_conversions(s);
     clamp_opened_terrain_exaggeration(s, 0..s.project.maps.len());
     drop_invalid_terrain_blocks(s);
     if report_views {
@@ -1062,7 +1084,8 @@ fn point_cloud_needs_open(layer: &rustgis_map::Layer) -> bool {
     })
 }
 
-/// A saved DuckDB table whose conversion is gone, which a window converts again off the frame
+/// A saved GDAL layer or DuckDB table whose conversion is gone or not kept, which a window
+/// converts again off the frame
 /// ([`rustgis_map::source::SourceLayer::reconvert_off_frame`]).
 #[cfg(not(target_arch = "wasm32"))]
 fn reconversion_needs_open(layer: &rustgis_map::Layer) -> bool {

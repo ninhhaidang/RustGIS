@@ -8254,7 +8254,7 @@ pub(crate) fn settle_added(s: &mut Session, ids: &[u32]) -> Result<(), String> {
         );
         s.zoom_to_layers(ids, rustgis_map::ExtentOf::All);
     }
-    super::project::say_conversion_fallbacks(s);
+    super::project::settle_saved_conversions(s);
     let active = s.project.active_map;
     super::raster::say_relief_out_of_range(s, active..active + 1, |l| ids.contains(&l.id));
     // Only the databases the added layers read can change here.
