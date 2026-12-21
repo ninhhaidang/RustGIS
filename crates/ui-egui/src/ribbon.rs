@@ -826,7 +826,14 @@ fn opaque_picker(ui: &mut Ui, app: &mut RustGisApp, current: rustgis_engine::map
 /// [`opaque_picker`] keeping the colour's transparency: a translucent colour stays so, its red,
 /// green and blue kept at no opacity, and only an edit gives a colour, as
 /// [`crate::widgets::rgba_button`] picks one.
-fn alpha_picker(ui: &mut Ui, app: &mut RustGisApp, current: rustgis_engine::map::Rgba) -> Option<rustgis_engine::map::Rgba> {
+///
+/// The response is the picker's, a `Group` a caller can name with `labelled_by`: a plain scope's
+/// node is one screen readers never see.
+fn alpha_picker(
+    ui: &mut Ui,
+    app: &mut RustGisApp,
+    current: rustgis_engine::map::Rgba,
+) -> (egui::Response, Option<rustgis_engine::map::Rgba>) {
     // The picker's own state while it shows this colour: the hue stays where it was on black or grey.
     let id = ui.next_auto_id().with("alpha_picker");
     let kept = ui.data(|d| d.get_temp::<([u8; 4], egui::ecolor::Hsva)>(id)).filter(|(c, _)| *c == current.0);
@@ -840,7 +847,9 @@ fn alpha_picker(ui: &mut Ui, app: &mut RustGisApp, current: rustgis_engine::map:
         |(_, hsva)| hsva,
     );
     let before = hsva;
-    let changed = ui.scope(|ui| egui::color_picker::color_picker_hsva_2d(ui, &mut hsva, egui::color_picker::Alpha::OnlyBlend));
+    let changed = ui.scope_builder(egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::Group), |ui| {
+        egui::color_picker::color_picker_hsva_2d(ui, &mut hsva, egui::color_picker::Alpha::OnlyBlend)
+    });
     let shown = crate::widgets::picked_colour(hsva, before, current);
     // egui's round trip through its own colour model can report a change that isn't one.
     let picked = (changed.inner && shown != current).then_some(shown);
@@ -848,7 +857,7 @@ fn alpha_picker(ui: &mut Ui, app: &mut RustGisApp, current: rustgis_engine::map:
     if picked.is_some() {
         crate::widgets::one_step_per_press(app, &changed.response);
     }
-    picked
+    (changed.response, picked)
 }
 
 pub(crate) fn basemap_gallery(ui: &mut Ui, app: &mut RustGisApp) {
@@ -2235,28 +2244,31 @@ fn graticule_menu(ui: &mut Ui, app: &mut RustGisApp) {
     }
     let set = app.session.map().graticule_color.is_some();
     let current = app.session.map().graticule_rgba();
-    ui.horizontal(|ui| {
-        let name = ui.label(tl!("Grid color"));
-        // Named by its label, for a screen reader. The saved color's RGB is kept at no opacity
-        // (`rgba_button`), so raising only the opacity keeps the color.
-        let (resp, picked) = crate::widgets::rgba_button(ui, current);
-        let resp = resp.on_hover_text(tl!("The grid's color and opacity")).labelled_by(name.id);
-        if let Some(picked) = picked {
-            crate::widgets::one_step_per_press(app, &resp);
-            if let Err(e) = app.run("map.graticule", json!({"color": picked.hex8()})) {
+    let name = ui
+        .horizontal(|ui| {
+            let name = ui.label(tl!("Grid color"));
+            if ui
+                .add_enabled(set, egui::Button::new(tl!("Default")))
+                .on_hover_text(tl!("The basemap's grid color"))
+                .on_disabled_hover_text(tl!("The grid already has the basemap's color"))
+                .clicked()
+                && let Err(e) = app.run("map.graticule", json!({"color": null}))
+            {
                 app.session.notify(e, true);
             }
-        }
-        if ui
-            .add_enabled(set, egui::Button::new(tl!("Default")))
-            .on_hover_text(tl!("The basemap's grid color"))
-            .on_disabled_hover_text(tl!("The grid already has the basemap's color"))
-            .clicked()
-            && let Err(e) = app.run("map.graticule", json!({"color": null}))
-        {
-            app.session.notify(e, true);
-        }
-    });
+            name
+        })
+        .inner;
+    // Drawn in the menu: a colour button's picker is a popup of its own, and opening it closed the
+    // menu (#4529). Named by its label, for a screen reader. The saved color's RGB is kept at no
+    // opacity, so raising only the opacity keeps the color.
+    let (resp, picked) = alpha_picker(ui, app, current);
+    resp.on_hover_text(tl!("The grid's color and opacity")).labelled_by(name.id);
+    if let Some(picked) = picked
+        && let Err(e) = app.run("map.graticule", json!({"color": picked.hex8()}))
+    {
+        app.session.notify(e, true);
+    }
     ui.separator();
     let name = ui.label(tl!("Measured grid's coordinate system"));
     ui.vertical(|ui| {
@@ -5008,15 +5020,36 @@ pub(crate) fn raster_mask_form(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgi
     ui.label(egui::RichText::new(tl!("Where a raster's values are in a range:")).small().weak());
     egui::Grid::new(("raster_mask_grid", layer.id)).num_columns(2).show(ui, |ui| {
         let label = ui.label(tl!("Raster"));
-        egui::ComboBox::from_id_salt(("raster_mask_raster", layer.id))
-            .selected_text(crate::i18n::shaped(&f.raster))
-            .show_ui(ui, |ui| {
+        if egui::containers::menu::is_in_menu(ui) {
+            // In a menu the rasters are rows in it: a dropdown's list is a popup of its own, and
+            // opening it closed the menu (#4529). A RadioGroup, not a plain vertical, whose node
+            // screen readers never see, so the label names it.
+            let column = egui::UiBuilder::new()
+                .layout(egui::Layout::top_down(egui::Align::Min))
+                .accessibility_role(egui::accesskit::Role::RadioGroup);
+            ui.scope_builder(column, |ui| {
+                // A mask raster no longer in the map keeps its name in the draft: shown, not offered.
+                if !rasters.contains(&f.raster) {
+                    let gone = crate::i18n::fmt("{name} (not in the map)", &[("name", &crate::i18n::shaped(&f.raster))]);
+                    ui.add_enabled(false, egui::RadioButton::new(true, gone));
+                }
                 for r in &rasters {
-                    ui.selectable_value(&mut f.raster, r.clone(), crate::i18n::shaped(r));
+                    ui.radio_value(&mut f.raster, r.clone(), crate::i18n::shaped(r));
                 }
             })
             .response
             .labelled_by(label.id);
+        } else {
+            egui::ComboBox::from_id_salt(("raster_mask_raster", layer.id))
+                .selected_text(crate::i18n::shaped(&f.raster))
+                .show_ui(ui, |ui| {
+                    for r in &rasters {
+                        ui.selectable_value(&mut f.raster, r.clone(), crate::i18n::shaped(r));
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+        }
         ui.end_row();
         for (name, text, hint) in [("Min", &mut f.min, "open"), ("Max", &mut f.max, "open"), ("Feather", &mut f.feather, "0")] {
             let label = ui.label(tl!(name));
@@ -5368,15 +5401,18 @@ fn heat_map_controls(app: &mut RustGisApp, ui: &mut Ui, id: u32, heat: &rustgis_
         Some(name) if !name.contains('"') || name.contains("\"\"") => name.replace("\"\"", "\""),
         _ => w.to_string(),
     });
-    egui::ComboBox::from_label(tl!("Weight")).selected_text(shown.unwrap_or_else(|| none.clone())).show_ui(ui, |ui| {
-        if ui.selectable_label(heat.weight.is_none(), &none).clicked() {
+    // A submenu, not a dropdown: a dropdown's list is a popup of its own, and opening it closed
+    // this menu (#4529). A pick leaves the menu and the list open, as the radios above do.
+    let label = crate::i18n::fmt("Weight: {field}", &[("field", &shown.unwrap_or_else(|| none.clone()))]);
+    crate::widgets::long_submenu(ui, &label, |ui| {
+        if ui.radio(heat.weight.is_none(), &none).clicked() {
             set(app, json!({"weight": null}));
         }
         for f in fields {
             // Quoted, so a name with a space or a sign in it ("Pop total") reads as the field.
             let quoted = format!("\"{}\"", f.replace('"', "\"\""));
             let chosen = heat.weight.as_deref().is_some_and(|w| w == f || w == quoted);
-            if ui.selectable_label(chosen, f).clicked() {
+            if ui.radio(chosen, f).clicked() {
                 set(app, json!({"weight": quoted}));
             }
         }
@@ -5421,10 +5457,10 @@ fn heat_map_controls(app: &mut RustGisApp, ui: &mut Ui, id: u32, heat: &rustgis_
     } else {
         tl!(heat.ramp.label()).to_string()
     };
-    egui::ComboBox::from_label(tl!("Colours")).selected_text(current).show_ui(ui, |ui| {
+    crate::widgets::long_submenu(ui, &crate::i18n::fmt("Colours: {ramp}", &[("ramp", &current)]), |ui| {
         for r in rustgis_engine::map::Ramp::ALL.into_iter().chain(custom) {
             let label = if matches!(r, rustgis_engine::map::Ramp::Custom(_)) { r.label().to_string() } else { tl!(r.label()).to_string() };
-            if ui.selectable_label(r == heat.ramp, label).clicked() {
+            if ui.radio(r == heat.ramp, label).clicked() {
                 set(app, json!({"ramp": r.name()}));
             }
         }
@@ -5582,7 +5618,7 @@ fn displacement_controls(app: &mut RustGisApp, ui: &mut Ui, id: u32, d: &rustgis
         if shown.len() == 1 {
             ui.label(tl!(shown[0].0));
         }
-        if let Some(c) = alpha_picker(ui, app, *colour) {
+        if let Some(c) = alpha_picker(ui, app, *colour).1 {
             set(app, json!({*key: c.hex()}));
         }
     }
@@ -7353,8 +7389,8 @@ mod tests {
         h.get_by_label("Graticule options").click();
         h.run();
         assert!(h.get_by_label("Default").accesskit_node().is_disabled(), "no color set yet");
-        // The color button, named by its label.
-        h.get_by_role_and_label(egui::accesskit::Role::ColorWell, "Grid color");
+        // The color picker drawn in the menu, named by its label.
+        h.get_by_role_and_label(egui::accesskit::Role::Group, "Grid color");
         h.get_by_label("Draw on top of layers").click();
         h.run();
         assert!(h.state().session.map().graticule_on_top);
@@ -7370,38 +7406,47 @@ mod tests {
         assert_eq!(h.state().session.map().graticule_color, None);
     }
 
+    /// The graticule menu's color picker takes a green typed at no opacity: `#33669900` with G set
+    /// to 255 saves `#33FF9900`, the opacity still 0 (the picker's numbers are bytes, and egui edits
+    /// them unmultiplied).
+    #[test]
+    fn the_graticule_color_takes_a_green_typed_at_no_opacity() {
+        let mut app = RustGisApp::with_sample();
+        app.session.run("map.graticule", &json!({"color": "#33669900"})).unwrap();
+        let mut h = tab_harness(app, view_tab);
+        let before = h.query_all_by_role(egui::accesskit::Role::SpinButton).count();
+        h.get_by_label("Graticule options").click();
+        h.run();
+        // The picker's numbers are R, G, B, A: the menu's 2nd.
+        h.query_all_by_role(egui::accesskit::Role::SpinButton).nth(before + 1).unwrap().focus();
+        h.run();
+        h.event(egui::Event::Text("255".into()));
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().session.map().graticule_rgba().hex8(), "#33FF9900");
+    }
+
     /// The graticule menu's color picker keeps a saved color's RGB at no opacity: raising only the
-    /// opacity of `#33669900` saves `#33669980`, not black at that opacity. Drives the same
-    /// `rgba_button` the menu calls, fed the color the menu feeds it (`graticule_rgba`), typing the
-    /// opacity into the picker's A number, then saves what it picked through `map.graticule` as the
-    /// menu does. (The picker is driven on its own: kittest closes the menu on the click that opens
-    /// the picker's popup.)
+    /// opacity of `#33669900` saves `#33669980`, not black at that opacity. Types the opacity (a
+    /// byte) into the picker's A number, in the menu.
     #[test]
     fn the_graticule_color_keeps_its_rgb_when_only_the_opacity_is_raised() {
         let mut app = RustGisApp::with_sample();
         app.session.run("map.graticule", &json!({"color": "#33669900"})).unwrap();
-        let current = app.session.map().graticule_rgba();
-        assert_eq!(current.hex8(), "#33669900");
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(600.0, 400.0)).build_ui_state(
-            |ui, picked: &mut Option<rustgis_engine::map::Rgba>| {
-                if let (_, Some(c)) = crate::widgets::rgba_button(ui, current) {
-                    *picked = Some(c);
-                }
-            },
-            None,
-        );
-        h.get_by_role(egui::accesskit::Role::ColorWell).click();
+        assert_eq!(app.session.map().graticule_rgba().hex8(), "#33669900");
+        let mut h = tab_harness(app, view_tab);
+        let before = h.query_all_by_role(egui::accesskit::Role::SpinButton).count();
+        h.get_by_label("Graticule options").click();
         h.run();
-        // A transparent picker edits linear values; the picker's numbers are R, G, B, A.
-        h.query_all_by_role(egui::accesskit::Role::SpinButton).nth(3).unwrap().focus();
+        // The picker's numbers are R, G, B, A: the menu's 4th.
+        h.query_all_by_role(egui::accesskit::Role::SpinButton).nth(before + 3).unwrap().focus();
         h.run();
-        h.event(egui::Event::Text("0.5".into()));
+        h.event(egui::Event::Text("128".into()));
         h.run();
         h.key_press(egui::Key::Enter);
         h.run();
-        let picked = h.state().expect("the picker gave a color");
-        app.session.run("map.graticule", &json!({"color": picked.hex8()})).unwrap();
-        assert_eq!(app.session.map().graticule_rgba().hex8(), "#33669980");
+        assert_eq!(h.state().session.map().graticule_rgba().hex8(), "#33669980");
     }
 
     /// The language list names every language in English while the interface is English, with the
@@ -8630,5 +8675,263 @@ mod tests {
     fn saved_hidden_tabs_never_hide_the_fixed_tabs() {
         let saved = ["Settings", "Help", "Edit", "Share", "Edit"].iter().map(|t| t.to_string()).collect();
         assert_eq!(current_hidden_tabs(saved), vec!["Edit".to_string(), "Publish".to_string()]);
+    }
+
+    /// A press and release at `at`, as a mouse does in separate frames (`held`), or in one frame
+    /// (a quick tap). `finger`: no hover before the press and `PointerGone` after the release, as a
+    /// finger tap in a browser gives.
+    fn tap_at(h: &mut egui_kittest::Harness<'_, RustGisApp>, at: egui::Pos2, held: bool, finger: bool) {
+        let button =
+            |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        if !finger {
+            h.event(egui::Event::PointerMoved(at));
+            h.step();
+        }
+        if held {
+            h.event(button(true));
+            h.step();
+            h.step();
+            h.event(button(false));
+        } else {
+            h.input_mut().events.extend([button(true), button(false)]);
+        }
+        if finger {
+            h.step();
+            h.event(egui::Event::PointerGone);
+        }
+        h.run();
+    }
+
+    fn cities_heat(h: &egui_kittest::Harness<'_, RustGisApp>) -> rustgis_engine::map::effects::HeatMap {
+        h.state().session.map().layer_by_name("Cities").unwrap().aggregation.as_ref().unwrap().heat.clone().unwrap()
+    }
+
+    /// Heat Map's Weight and Colours open inside the menu and take a pick, by mouse, by a quick tap
+    /// and by a finger tap, and the menu stays until a click outside it (#4529): a dropdown's list is
+    /// a popup of its own, and egui keeps one popup open, so it closed the menu instead.
+    #[test]
+    fn a_heat_map_menu_choice_opens_and_takes_a_pick() {
+        for (held, finger) in [(true, false), (false, false), (false, true)] {
+            let mut app = cities();
+            app.run("layer.aggregation", json!({"layer": "Cities", "shape": "heatmap"})).unwrap();
+            let mut h = tab_harness(app, feature_style_groups);
+            h.get_by_label("Heat Map").click();
+            h.run();
+            assert!(h.query_by_label("Radius").is_some(), "the menu opens");
+            let at = h.query_all_by_label_contains("Weight").next().unwrap().rect().center();
+            tap_at(&mut h, at, held, finger);
+            assert!(h.query_by_label("Radius").is_some(), "the menu is still shown (held: {held}, finger: {finger})");
+            assert!(h.query_by_label("pop_max").is_some(), "the Weight list is shown (held: {held}, finger: {finger})");
+            let at = h.get_by_label("pop_max").rect().center();
+            tap_at(&mut h, at, held, finger);
+            assert_eq!(cities_heat(&h).weight.as_deref(), Some("\"pop_max\""), "held: {held}, finger: {finger}");
+            assert!(h.query_by_label("Radius").is_some(), "the menu stays (held: {held}, finger: {finger})");
+            assert!(h.query_by_label("pop_max").is_some(), "the Weight list stays (held: {held}, finger: {finger})");
+            let at = h.query_all_by_label_contains("Colours").next().unwrap().rect().center();
+            tap_at(&mut h, at, held, finger);
+            assert!(h.query_by_label("Lagoon").is_some(), "the Colours list is shown (held: {held}, finger: {finger})");
+            let at = h.get_by_label("Lagoon").rect().center();
+            tap_at(&mut h, at, held, finger);
+            assert_eq!(cities_heat(&h).ramp, rustgis_engine::map::Ramp::Lagoon, "held: {held}, finger: {finger}");
+            assert!(h.query_by_label("Radius").is_some(), "the menu stays (held: {held}, finger: {finger})");
+            // A click on an empty point well below the menu still closes it.
+            tap_at(&mut h, egui::pos2(1200.0, 850.0), held, finger);
+            assert!(h.query_by_label("Radius").is_none(), "a click outside closes the menu (held: {held}, finger: {finger})");
+        }
+    }
+
+    /// The issue's keyboard path: Space or Enter on the focused Weight row opens its list in the
+    /// menu. (Tab alone doesn't reach the row: with nothing focused it leaves an open menu.)
+    #[test]
+    fn a_heat_map_choice_opens_from_the_keyboard() {
+        // A fresh app and harness for each: after Space, focus is on the list's first row, where
+        // Enter would pick it.
+        for key in [egui::Key::Space, egui::Key::Enter] {
+            let mut app = cities();
+            app.run("layer.aggregation", json!({"layer": "Cities", "shape": "heatmap"})).unwrap();
+            let mut h = tab_harness(app, feature_style_groups);
+            h.get_by_label("Heat Map").click();
+            h.run();
+            h.query_all_by_label_contains("Weight").next().unwrap().focus();
+            h.run();
+            h.key_press(key);
+            h.run();
+            assert!(h.query_by_label("pop_max").is_some(), "{key:?} opens the list");
+            assert!(h.query_by_label("Radius").is_some(), "{key:?} keeps the menu");
+        }
+    }
+
+    /// Cities, its heat map on, with 60 more numeric fields `n00`..`n59`: a Weight list taller
+    /// than the window.
+    fn cities_sixty_fields() -> RustGisApp {
+        let mut app = cities();
+        for i in 0..60 {
+            app.run("edit.addField", json!({"layer": "Cities", "name": format!("n{i:02}"), "type": "double"})).unwrap();
+        }
+        app.run("layer.aggregation", json!({"layer": "Cities", "shape": "heatmap"})).unwrap();
+        app
+    }
+
+    /// A Weight list longer than the window scrolls, so its last row can be reached and picked by
+    /// the pointer, the keyboard, the wheel and a finger, and its rows never wrap.
+    #[test]
+    fn a_long_submenu_keeps_its_last_row_in_reach() {
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(2400.0, 900.0));
+        let mut h = tab_harness(cities_sixty_fields(), feature_style_groups);
+        h.get_by_label("Heat Map").click();
+        h.run();
+        h.query_all_by_label_contains("Weight").next().unwrap().click();
+        h.run();
+        let opener = h.query_all_by_label_contains("Weight: ").next().unwrap().rect().height();
+        let rows = std::iter::once("None (1 each)".to_string())
+            .chain(["pop_max", "worldcity", "megacity"].map(String::from))
+            .chain((0..60).map(|i| format!("n{i:02}")));
+        for row in rows {
+            let height = h.get_by_label(&row).rect().height();
+            assert!((height - opener).abs() < 0.5, "{row} is as tall as the menu's rows ({opener}), unwrapped: {height}");
+        }
+        h.get_by_label("n59").scroll_to_me();
+        h.run();
+        let r = h.get_by_label("n59").rect();
+        assert!(window.contains_rect(r), "the last row is in the window: {r:?}");
+        h.get_by_label("n59").click();
+        h.run();
+        assert_eq!(cities_heat(&h).weight.as_deref(), Some("\"n59\""));
+
+        // The keyboard, on a fresh app and harness (the list above is scrolled to its end).
+        let mut h = tab_harness(cities_sixty_fields(), feature_style_groups);
+        h.get_by_label("Heat Map").click();
+        h.run();
+        h.query_all_by_label_contains("Weight").next().unwrap().focus();
+        h.run();
+        h.key_press(egui::Key::Space);
+        h.run();
+        let r = h.get_by_label("n59").rect();
+        assert!(!window.contains_rect(r), "the last row starts out of the window: {r:?}");
+        // Up from the first row wraps to the last.
+        h.key_press(egui::Key::ArrowUp);
+        h.run();
+        let r = h.get_by_label("n59").rect();
+        assert!(h.get_by_label("n59").is_focused(), "the last row has focus");
+        assert!(window.contains_rect(r), "the focused last row is in the window: {r:?}");
+        // The wheel still scrolls the list afterwards.
+        h.event(egui::Event::PointerMoved(r.center()));
+        h.run();
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, 2000.0),
+            modifiers: Default::default(),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        // The scroll animates over a few frames, past `run`'s 4; a focus step that pulled the list
+        // back every frame would leave n00 out of the window.
+        h.run_steps(10);
+        let top = h.get_by_label("n00").rect();
+        assert!(window.contains_rect(top), "the wheel scrolled back up to n00: {top:?}");
+
+        // A finger drag, on a fresh app and harness: scrolls and picks nothing. egui drag-scrolls
+        // on touch only, so the touch events go with the pointer's, as a browser sends them.
+        let mut h = tab_harness(cities_sixty_fields(), feature_style_groups);
+        h.get_by_label("Heat Map").click();
+        h.run();
+        h.query_all_by_label_contains("Weight").next().unwrap().click();
+        h.run();
+        let before = h.get_by_label("n00").rect();
+        let mut at = h.get_by_label("pop_max").rect().center();
+        let touch = |phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos, force: None };
+        let button =
+            |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        h.event(touch(egui::TouchPhase::Start, at));
+        h.event(button(at, true));
+        h.step();
+        for _ in 0..10 {
+            at.y -= 20.0;
+            h.event(touch(egui::TouchPhase::Move, at));
+            h.event(egui::Event::PointerMoved(at));
+            h.step();
+        }
+        h.event(touch(egui::TouchPhase::End, at));
+        h.event(button(at, false));
+        h.step();
+        h.event(egui::Event::PointerGone);
+        h.run();
+        let after = h.get_by_label("n00").rect();
+        assert!(after.min.y < before.min.y - 100.0, "the drag scrolled the list: {before:?} -> {after:?}");
+        assert!(h.query_by_label("Radius").is_some(), "the menu stays after a drag");
+        assert_eq!(cities_heat(&h).weight, None, "a drag picks nothing");
+    }
+
+    /// Two rasters, "DEM A" then "DEM B" (each added on top, so "DEM B" is listed first).
+    fn add_two_rasters(app: &mut RustGisApp) {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
+        for name in ["DEM A", "DEM B"] {
+            let r = Raster::new(name, 2, 2, vec![vec![0.0; 4]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+            app.session.map_mut().add_raster(name, rustgis_engine::map::RasterLayer::from_path(r, "x.tif"));
+        }
+    }
+
+    /// Masking's raster is a radio row in the menu, a pick keeps the menu open, and "Mask by
+    /// Values" masks by it (#4529); a mask raster no longer in the map still shows.
+    #[test]
+    fn the_masking_menus_raster_choice_takes_a_pick() {
+        for held in [true, false] {
+            let mut app = cities();
+            add_two_rasters(&mut app);
+            let mut h = tab_harness(app, feature_style_groups);
+            h.get_by_label("Masking").click();
+            h.run();
+            h.get_by_role_and_label(egui::accesskit::Role::RadioGroup, "Raster");
+            let at = h.get_by_label("DEM A").rect().center();
+            tap_at(&mut h, at, held, false);
+            assert!(h.query_by_label("Mask by Values").is_some(), "the menu is still shown (held: {held})");
+            h.get_by_label("Mask by Values").click();
+            h.run();
+            let mask = h.state().session.map().layer_by_name("Cities").unwrap().raster_mask.clone();
+            assert_eq!(mask.map(|m| m.raster), Some("DEM A".to_string()), "held: {held}");
+        }
+        let mut app = cities();
+        add_two_rasters(&mut app);
+        app.run("layer.mask", json!({"layer": "Cities", "mask": {"raster": "DEM A"}})).unwrap();
+        let a = app.session.map().layer_by_name("DEM A").unwrap().id;
+        app.run("layer.remove", json!({"layer": a})).unwrap();
+        assert!(app.session.map().layer_by_name("Cities").unwrap().raster_mask.is_some(), "the mask outlives its raster");
+        app.run("layer.select", json!({"layer": "Cities"})).unwrap();
+        let mut h = tab_harness(app, feature_style_groups);
+        h.get_by_label("Masking").click();
+        h.run();
+        assert!(h.query_by_label("DEM A (not in the map)").is_some(), "the mask's raster still shows");
+    }
+
+    /// Graticule options draws Grid color's picker in the menu: a press in it sets the grid's
+    /// colour and the menu stays (#4529); the picker is a Group named by its label.
+    #[test]
+    fn the_graticule_menu_picks_its_grid_color_in_place() {
+        for held in [true, false] {
+            let mut h = tab_harness(RustGisApp::with_sample(), view_tab);
+            h.get_by_label("Graticule options").click();
+            h.run();
+            let before = h.state().session.map().graticule_rgba();
+            // Down the picker's column, from under the row of "Grid color" and its "Default"
+            // button. (The label isn't found by label once it names the picker, and the picker's
+            // node has no rect.)
+            let default = h.get_by_label("Default").rect();
+            let left = h.get_by_label("Draw on top of layers").rect().min.x;
+            let mut picked = false;
+            for dy in (4..300).step_by(8) {
+                let at = egui::pos2(left + 40.0, default.max.y + dy as f32);
+                h.hover_at(at);
+                h.run();
+                tap_at(&mut h, at, held, false);
+                if h.state().session.map().graticule_rgba() != before {
+                    picked = true;
+                    break;
+                }
+            }
+            assert!(picked, "a press in the picker sets the grid's colour (held: {held})");
+            assert!(h.query_by_label("Draw on top of layers").is_some(), "the menu stays open (held: {held})");
+            h.get_by_role_and_label(egui::accesskit::Role::Group, "Grid color");
+        }
     }
 }

@@ -943,6 +943,41 @@ pub fn submenu(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) -> Response 
     .response
 }
 
+/// The most a [`long_submenu`]'s rows take before they scroll: about 12 rows.
+pub const LONG_SUBMENU_MAX_H: f32 = 300.0;
+
+/// [`submenu`] for a list that can be long (a layer's fields, colour ramps): past
+/// [`LONG_SUBMENU_MAX_H`], or the window's height, its rows scroll with the bar beside them, and a
+/// row given keyboard focus is scrolled into view. For a settings menu (`CloseOnClickOutside`)
+/// only: in a menu that closes on any click, a click on the bar would close the menu, as
+/// [`show_menu`]'s handling of a press on its own bar isn't here.
+pub fn long_submenu(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) -> Response {
+    ui.menu_button(label, |ui| {
+        ui.set_min_width(SUBMENU_MIN_W);
+        // Beside the rows, as `show_menu`'s bar is (#3636), not over them.
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        // A row never wraps: the list widens to its longest row, as a plain submenu does.
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        // 24: the gap from the window's edge `show_menu` keeps.
+        let h = LONG_SUBMENU_MAX_H.min(ui.ctx().content_rect().height() - 2.0 * 24.0).max(0.0);
+        egui::ScrollArea::vertical().max_height(h).show(ui, |ui| {
+            add(ui);
+            // egui doesn't scroll to a row given focus (the arrow keys, Tab): a row of this list
+            // is scrolled into view on the frame focus arrives only, so the wheel and the bar
+            // still scroll afterwards.
+            if let Some(focused) = ui.ctx().memory(|m| m.focused())
+                && let Some(r) = ui.ctx().read_response(focused)
+                && r.gained_focus()
+                && ui.min_rect().contains_rect(r.rect)
+                && !ui.clip_rect().contains_rect(r.rect)
+            {
+                ui.scroll_to_rect(r.rect, None);
+            }
+        });
+    })
+    .response
+}
+
 /// A menu row's label: with an icon, it starts after it, so the icon is drawn inside the row (and the menu).
 fn menu_text(ui: &Ui, icon: &str, label: &str) -> egui::WidgetText {
     if icon.is_empty() {

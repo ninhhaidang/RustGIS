@@ -357,17 +357,16 @@ fn layers_menu(app: &mut RustGisApp, ui: &mut Ui) {
                     let _ = if on { app.run("time.bind", json!({"layer": id})) } else { app.run("time.unbind", json!({"layer": id})) };
                 }
                 let current = bound.clone().or_else(|| fields.first().map(|f| f.0.clone())).unwrap_or_default();
-                egui::ComboBox::from_id_salt(("time_field", *id))
-                    .selected_text(current.as_str())
-                    .show_ui(ui, |ui| {
-                        for (f, share) in fields {
-                            if ui.selectable_label(*f == current, field_share(f, *share)).clicked() {
-                                let _ = app.run("time.bind", json!({"layer": id, "field": f}));
-                            }
+                // A submenu, not a dropdown: a dropdown's list is a popup of its own, and opening
+                // it closed this menu (#4529). A pick leaves the menu open. It scrolls: whole
+                // numbers 1000–9999 read as years, so a table of counts can list many fields.
+                crate::widgets::long_submenu(ui, &crate::i18n::fmt("Field: {field}", &[("field", &current)]), |ui| {
+                    for (f, share) in fields {
+                        if ui.radio(*f == current, field_share(f, *share)).clicked() {
+                            let _ = app.run("time.bind", json!({"layer": id, "field": f}));
                         }
-                    })
-                    .response
-                    .on_hover_text(tl!("Field"));
+                    }
+                });
             });
         }
         if !dated_tiles.is_empty() {
