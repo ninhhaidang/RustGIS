@@ -14,6 +14,7 @@ This guide walks through RustGIS by task. Each page covers one part of the app:
 | [Analysis](analysis.md) | Selection and SQL queries, geoprocessing, the GeoLibre tools, guided workflows, imagery, data cubes and time series |
 | [Expressions](expressions.md) | The expression language of queries, filters and Calculate Field: grammar, operators, functions |
 | [Data Loss Codes](loss-codes.md) | What each data loss code means, where it is said and what to do about it |
+| [Known Limitations](known-limitations.md) | The size, sampling, web app and datum grid limits in one place, with links to the full rules |
 | [Layouts and Reports](layouts.md) | Page layouts, map series, reports, presentations and notebooks |
 | [Sharing](sharing.md) | Exports, packages and open-format web maps, layers, styles and scenes |
 | [Workspace](workspace.md) | Linked views, the Browser view, animation, profiles, offline areas, customizing the ribbon |

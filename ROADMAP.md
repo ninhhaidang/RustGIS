@@ -87,8 +87,6 @@ A result is right, or RustGIS says what it lost or assumed
 - Data without a coordinate system: one written rule per format (assumed with a notice, or
   refused), tested. Custom coordinate systems saved by name
   ([#1702](https://github.com/opengeos/RustGIS/issues/1702)).
-- A Known Limitations page that collects every limit in one place: memory budget, feature
-  counts, sampled drawing, what the browser refuses, missing datum grids _(open)_.
 
 ### Projects, saved files and the data model
 Projects that open whatever their size, saved work that keeps working from release to release

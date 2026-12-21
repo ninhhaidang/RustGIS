@@ -43,6 +43,7 @@ pub const PAGES: &[Page] = pages![
     "user-guide/analysis.md",
     "user-guide/expressions.md",
     "user-guide/loss-codes.md",
+    "user-guide/known-limitations.md",
     "user-guide/error-codes.md",
     "user-guide/layouts.md",
     "user-guide/sharing.md",
