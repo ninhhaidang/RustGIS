@@ -704,3 +704,239 @@ fn ctl_validates_columns_skips_bad_read_ahead_and_skips_unnamed_cog_probe() {
     let dl_err = s.run("layer.addDownload", &json!({"id": id, "url": html_url, "ctl": RAIN})).unwrap_err().to_string();
     assert!(dl_err.contains("a web page answered, not a data file"), "{dl_err}");
 }
+
+/// A 6 × 5 grid of 4-byte floats over 10…16°E, 20…25°N at two times, its rows stored south first
+/// (north first with `yrev`): each cell holds its stored row × 10 + its column.
+pub(super) fn boxed(yrev: bool) -> (Vec<u8>, Vec<u8>) {
+    let options = if yrev { "OPTIONS yrev\n" } else { "" };
+    let ctl = format!(
+        "DSET ^G.bin\n{options}UNDEF -9\nXDEF 6 LINEAR 10.5 1\nYDEF 5 LINEAR 20.5 1\nZDEF 1 LEVELS 1\n\
+         TDEF 2 LINEAR 00Z01Jan2026 1dy\nVARS 1\nv 0 99 cells\nENDVARS\n"
+    );
+    let data = (0..60).map(|i| ((i % 30) / 6 * 10 + i % 6) as f32).flat_map(f32::to_le_bytes).collect();
+    (ctl.into_bytes(), data)
+}
+
+/// A box's cells, row by row from the north, and its extent.
+fn box_cells(s: &Session, r: &Value) -> (Vec<f32>, [f64; 4]) {
+    let g = grid_of(s, r);
+    let (w, h) = (i64::from(g.width), i64::from(g.height));
+    let cells = (0..h).flat_map(|row| (0..w).map(move |col| (col, row))).filter_map(|(c, r)| g.value(0, c, r)).collect();
+    let e = g.extent();
+    (cells, [e.min_x, e.min_y, e.max_x, e.max_y])
+}
+
+/// A box of a GrADS grid by its `.ctl` address fetches the descriptor, then only the data file's
+/// rows that hold the box, by range (whichever way its rows are stored), cut to the box's columns;
+/// the box's cells are kept in the project and reopen without the server (#3888).
+#[test]
+fn a_box_of_a_grads_address_fetches_only_its_rows() {
+    for (yrev, range, cells) in [(false, "24-71", [22.0, 23.0, 12.0, 13.0]), (true, "48-95", [22.0, 23.0, 32.0, 33.0])] {
+        let (ctl, data) = boxed(yrev);
+        let (base, asked) = serve_ranged_files(vec![("/b/G.ctl".into(), ctl), ("/b/G.bin".into(), data)]);
+        let mut s = Session::new(Project::default());
+        let mark = s.notice_mark();
+        let r = s.run("layer.addUrl", &json!({"url": format!("{base}/b/G.ctl"), "bbox": [12.2, 21.5, 14.0, 23.0]})).unwrap();
+        assert_eq!(box_cells(&s, &r), (cells.to_vec(), [12.0, 21.0, 14.0, 23.0]), "yrev {yrev}");
+        let want = [("/b/G.ctl".to_string(), String::new()), ("/b/G.bin".to_string(), range.to_string())];
+        assert_eq!(*asked.lock().unwrap(), want);
+        let notices = s.notices_since(mark);
+        let fetched = "G: 2 of the grid's 5 rows were fetched by range (48 bytes of its data file) and cut to the box";
+        assert_eq!(notices.iter().filter(|n| n.text == fetched).count(), 1, "{notices:?}");
+        assert_eq!(said(&s, mark, "only v's first level at the first time is read: its descriptor gives 2 times"), 1, "{notices:?}");
+        assert_eq!(said(&s, mark, "so its grid is read as WGS 84 longitude/latitude"), 1, "{notices:?}");
+        assert_eq!(said(&s, mark, "reaches past"), 0, "{notices:?}");
+
+        let saved = serde_json::to_string(&s.project).unwrap();
+        let mut t = Session::new(Project::default());
+        t.run("project.openText", &json!({"text": saved})).unwrap();
+        let again = t.map().layer_by_name("G").and_then(|l| l.raster.as_ref()).and_then(|r| r.data.as_ref()).unwrap();
+        assert_eq!((again.width, again.height, again.value(0, 1, 1)), (2, 2, Some(cells[3])));
+        assert_eq!(asked.lock().unwrap().len(), 2);
+    }
+}
+
+/// A box partly past the grid is cut to it and said; one wholly outside is refused before the data
+/// file is asked for.
+#[test]
+fn a_box_past_a_grads_grid_is_cut_or_refused() {
+    let (ctl, data) = boxed(false);
+    let (base, asked) = serve_ranged_files(vec![("/b/G.ctl".into(), ctl), ("/b/G.bin".into(), data)]);
+    let url = format!("{base}/b/G.ctl");
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    let r = s.run("layer.addUrl", &json!({"url": url, "bbox": [14.5, 23.5, 18, 27]})).unwrap();
+    assert_eq!(box_cells(&s, &r), (vec![44.0, 45.0, 34.0, 35.0], [14.0, 23.0, 16.0, 25.0]));
+    assert_eq!(asked.lock().unwrap()[1], ("/b/G.bin".to_string(), "72-119".to_string()));
+    let notices = s.notices_since(mark);
+    let cut = "G: the box reaches past the grid's east, north edge(s): it is cut to the grid";
+    assert_eq!(notices.iter().filter(|n| n.text == cut).count(), 1, "{notices:?}");
+
+    asked.lock().unwrap().clear();
+    let e = s.run("layer.addUrl", &json!({"url": url, "bbox": [30, 21, 40, 23]})).unwrap_err().to_string();
+    assert_eq!(e, format!("{url}: GrADS descriptor: the box is outside its grid (west 10°, south 20°, east 16°, north 25°)"));
+    assert_eq!(*asked.lock().unwrap(), [("/b/G.ctl".to_string(), String::new())]);
+}
+
+/// A server that doesn't answer ranges has the data file downloaded whole and cut to the same box,
+/// said once.
+#[test]
+fn a_box_of_a_grads_address_without_ranges_downloads_its_data_file_whole() {
+    let (ctl, data) = boxed(false);
+    let (base, asked) = serve_files(vec![("/b/G.ctl".into(), ctl), ("/b/G.bin".into(), data)]);
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    let r = s.run("layer.addUrl", &json!({"url": format!("{base}/b/G.ctl"), "bbox": [12.2, 21.5, 14.0, 23.0]})).unwrap();
+    assert_eq!(box_cells(&s, &r), (vec![22.0, 23.0, 12.0, 13.0], [12.0, 21.0, 14.0, 23.0]));
+    assert_eq!(*asked.lock().unwrap(), ["/b/G.ctl", "/b/G.bin", "/b/G.bin"]);
+    let notices = s.notices_since(mark);
+    let whole =
+        "G: the server doesn't answer byte-range requests, so its data file G.bin was downloaded whole (240 bytes) and cut to the box";
+    assert_eq!(notices.iter().filter(|n| n.text == whole).count(), 1, "{notices:?}");
+    assert_eq!(said(&s, mark, "fetched by range"), 0, "{notices:?}");
+}
+
+/// A box of a grid whose longitudes run past 360° (350.5° to 370.5°, read as −11.5° to 12.5°)
+/// is placed where it was asked, not refused for where the file counts its columns from.
+#[test]
+fn a_box_of_a_grads_grid_past_360_degrees_is_placed_where_asked() {
+    let ctl = "DSET ^W.bin\nUNDEF -9\nXDEF 6 LINEAR 350.5 4\nYDEF 1 LINEAR 0.5 1\nZDEF 1 LEVELS 1\n\
+        TDEF 1 LINEAR 00Z01Jan2026 1dy\nVARS 1\nv 0 99 cells\nENDVARS\n";
+    let data = (0..6).map(|i| i as f32).flat_map(f32::to_le_bytes).collect();
+    let (base, _) = serve_ranged_files(vec![("/w/W.ctl".into(), ctl.as_bytes().to_vec()), ("/w/W.bin".into(), data)]);
+    let mut s = Session::new(Project::default());
+    let r = s.run("layer.addUrl", &json!({"url": format!("{base}/w/W.ctl"), "bbox": [5, 0, 10, 1]})).unwrap();
+    assert_eq!(box_cells(&s, &r), (vec![4.0, 5.0], [4.5, 0.0, 12.5, 1.0]));
+}
+
+/// [`boxed`]'s grid as a sequential file of one time: its record between two markers, the leading
+/// one giving `marker` bytes.
+fn boxed_sequential(marker: u32) -> (Vec<u8>, Vec<u8>) {
+    let (ctl, data) = boxed(false);
+    let ctl = String::from_utf8(ctl).unwrap().replace("UNDEF", "OPTIONS sequential\nUNDEF").replace("TDEF 2", "TDEF 1");
+    let record = data[..120].iter().copied();
+    (ctl.into_bytes(), marker.to_le_bytes().into_iter().chain(record).chain(120u32.to_le_bytes()).collect())
+}
+
+/// A box of a sequential file's grid checks its record's leading marker, by its own range or in the
+/// file downloaded whole, before the rows are read as the grid's (#3888).
+#[test]
+fn a_box_of_a_sequential_grads_address_checks_its_marker() {
+    for ranges in [true, false] {
+        for marker in [120, 116] {
+            let (ctl, data) = boxed_sequential(marker);
+            let files = vec![("/b/G.ctl".into(), ctl), ("/b/G.bin".into(), data)];
+            let (base, asked) = if ranges {
+                serve_ranged_files(files)
+            } else {
+                let (base, _) = serve_files(files);
+                (base, Default::default())
+            };
+            let mut s = Session::new(Project::default());
+            let r = s.run("layer.addUrl", &json!({"url": format!("{base}/b/G.ctl"), "bbox": [12.2, 21.5, 14.0, 23.0]}));
+            let mut want = vec![("/b/G.ctl".to_string(), String::new()), ("/b/G.bin".to_string(), "0-3".to_string())];
+            if marker == 120 {
+                assert_eq!(box_cells(&s, &r.unwrap()), (vec![22.0, 23.0, 12.0, 13.0], [12.0, 21.0, 14.0, 23.0]));
+                want.push(("/b/G.bin".to_string(), "28-75".to_string()));
+            } else {
+                let e = r.unwrap_err();
+                assert!(e.contains("marker gives 116 bytes, not the grid's 120"), "{e}");
+                assert!(s.map().layers.is_empty());
+            }
+            if ranges {
+                assert_eq!(*asked.lock().unwrap(), want);
+            }
+        }
+    }
+}
+
+/// A box of a GrADS grid refuses the keys of other kinds of file, a GRIB byte range too, before
+/// anything is fetched, however it is asked for.
+#[test]
+fn a_box_of_a_grads_address_refuses_what_it_does_not_read() {
+    let (ctl, data) = boxed(false);
+    let (base, asked) = serve_ranged_files(vec![("/b/G.ctl".into(), ctl), ("/b/G.bin".into(), data)]);
+    let mut s = Session::new(Project::default());
+    let values = [
+        ("bytes", json!([0, 99])),
+        ("format", json!("image/tiff")),
+        ("pdfLayers", json!(["a"])),
+        ("fields", json!(["a"])),
+        ("columns", json!(["a"])),
+        ("coverageCrs", json!("EPSG:4326")),
+    ];
+    for (key, value) in values {
+        let mut p = json!({"url": format!("{base}/b/G.ctl"), "bbox": [12.2, 21.5, 14.0, 23.0]});
+        p[key] = value;
+        let refused = format!("a GrADS grid (\"bbox\" with a .ctl address) don't read {key}: leave it out");
+        let e = s.run("layer.addUrl", &p).unwrap_err();
+        // A Parquet file's keys are refused for any other address by the command itself.
+        let parquet = ["fields", "columns"].contains(&key) && e.contains(&format!("\"{key}\"")) && e.contains("Parquet");
+        assert!(parquet || e.contains(&refused), "{key}: {e}");
+        let e = crate::cmd::layer::window_asked(&s, &p).err().unwrap();
+        assert!(e.contains(&refused), "{key}: {e}");
+    }
+    assert!(asked.lock().unwrap().is_empty());
+}
+
+/// Read with callbacks, as in the browser, a box is the same grid with the same notes as read by
+/// waiting, by range and from the whole file; the grid is made on a later turn of the page, and a
+/// Cancel before that turn stops it.
+#[test]
+fn a_box_of_a_grads_address_is_read_with_callbacks() {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    };
+    let turns: Arc<Mutex<std::collections::VecDeque<crate::cooperative::Resume>>> = Arc::default();
+    let put = turns.clone();
+    let _scheduler = crate::cooperative::scoped(move |resume| put.lock().unwrap().push_back(resume));
+    let read = |url: &str, cancel: bool| {
+        let s = Session::new(Project::default());
+        let w = crate::cmd::layer::window_asked(&s, &json!({"url": url, "bbox": [12.2, 21.5, 14.0, 23.0]})).unwrap();
+        let ceiling = crate::render::rustgis_tiles::cog::window_ceiling(w.address());
+        let (stop, (tx, rx)) = (Arc::new(AtomicBool::new(false)), std::sync::mpsc::channel());
+        crate::cmd::layer::read_cog_window_async(w, ceiling, stop.clone(), Box::new(move |r| tx.send(r).unwrap_or_default()));
+        let mut ran = 0;
+        for _ in 0..6000 {
+            if let Ok(r) = rx.try_recv() {
+                return (r, ran);
+            }
+            let next = turns.lock().unwrap().pop_front();
+            if let Some(turn) = next {
+                stop.store(cancel, Relaxed);
+                ran += 1;
+                turn(Ok(()));
+            } else if let Ok(r) = rx.recv_timeout(std::time::Duration::from_millis(5)) {
+                // test-wait: the test server answers on its own thread; its answer schedules a turn
+                return (r, ran);
+            }
+        }
+        panic!("the box never came");
+    };
+    let texts_since = |s: &Session, mark: u64| s.notices_since(mark).iter().map(|n| n.text.clone()).collect::<Vec<_>>();
+    let waited = |url: &str| {
+        let mut s = Session::new(Project::default());
+        let mark = s.notice_mark();
+        let r = s.run("layer.addUrl", &json!({"url": url, "bbox": [12.2, 21.5, 14.0, 23.0]})).unwrap();
+        (box_cells(&s, &r), texts_since(&s, mark))
+    };
+    for (ranges, sequential) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (ctl, data) = if sequential { boxed_sequential(120) } else { boxed(false) };
+        let files = vec![("/b/G.ctl".into(), ctl), ("/b/G.bin".into(), data)];
+        let base = if ranges { serve_ranged_files(files).0 } else { serve_files(files).0 };
+        let url = format!("{base}/b/G.ctl");
+        let (window, ran) = read(&url, false);
+        assert_eq!(ran, 1);
+        let mut s = Session::new(Project::default());
+        let mark = s.notice_mark();
+        let r = crate::cmd::layer::add_window(&mut s, &json!({}), window.unwrap()).unwrap();
+        assert_eq!((box_cells(&s, &r), texts_since(&s, mark)), waited(&url));
+        let stopped = read(&url, true).0.err().unwrap();
+        assert!(stopped.contains(crate::render::rustgis_tiles::cog::STOPPED), "{stopped}");
+    }
+    let (ctl, data) = boxed_sequential(116);
+    let (base, _) = serve_ranged_files(vec![("/b/G.ctl".into(), ctl), ("/b/G.bin".into(), data)]);
+    let e = read(&format!("{base}/b/G.ctl"), false).0.err().unwrap();
+    assert!(e.contains("marker gives 116 bytes, not the grid's 120"), "{e}");
+}

@@ -9849,10 +9849,10 @@ impl RustGisApp {
         #[cfg(not(target_arch = "wasm32"))]
         let progress = {
             let leaving = left.clone();
-            // A GRIB record's rows (#3055) are whole requests on this thread: counted, as a download
-            // is, and stopped at their next bytes once cancelled or no longer wanted by their claim
-            // (a window's tiles look at `left` themselves).
-            let rows = rustgis_engine::cmd::layer::asks_rows(p);
+            // A GRIB record's rows (#3055), and a GrADS grid's (#3888), are whole requests on this
+            // thread: counted, as a download is, and stopped at their next bytes once cancelled or no
+            // longer wanted by their claim (a window's tiles look at `left` themselves).
+            let rows = rustgis_engine::cmd::layer::asks_rows(p) || rustgis_engine::cmd::layer::asks_grads_box(p);
             let progress = rows.then(std::sync::Arc::<rustgis_engine::render::rustgis_tiles::cache::Progress>::default);
             let counted = progress.clone();
             let claimed = claim.and_then(|id| self.session.download_still(id)).filter(|_| rows);

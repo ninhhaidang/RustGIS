@@ -374,12 +374,41 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     // A vector area read by address (`layer.addUrl` with a box) grows with the features in the
     // box. It is no read-ahead: the desktop reads it as a download, whose Cancel stops it, and
     // the command line waits for it here under the caller's progress. Network-bound, so it keeps
-    // first-check coverage only.
+    // first-check coverage only. A box of a GrADS grid by its `.ctl` address (#3888), which reads
+    // by a route of its own, is small enough for every check.
     if !boundaries && shard == 0 {
         use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
         let mut rows = Dataset::new("points", GeometryType::Point, Vec::new());
         rows.push(Some(Geometry::Point(Coord::new(1.0, 1.0))), Vec::new());
         let (base, _) = serve_ranges(rustgis_data::source::fgb::write(&rows).unwrap());
+        let (ctl, data) = super::grads_url::boxed(false);
+        let (grads, _) = super::serve_ranged_files(vec![("/G.ctl".into(), ctl), ("/G.bin".into(), data)]);
+        // Cancelled at each of its looks in turn, the last one after the box's GeoTIFF is written.
+        let grads = format!("{grads}/G.ctl");
+        let mut looks = 0;
+        loop {
+            let mut area = Session::new(Project::default());
+            let before = contents(&area.project);
+            let control = Control::cancelled_at_look(looks + 1);
+            let result = {
+                let _progress = rustgis_data::progress::install(Some(control.clone()));
+                area.run("layer.addUrl", &json!({"url": grads, "bbox": [12, 21, 14, 23], "name": "Area"}))
+            };
+            if control.looked() <= looks {
+                result.unwrap();
+                break;
+            }
+            looks += 1;
+            assert!(looks < 256, "a GrADS box looks at Cancel 256 times or more");
+            assert!(
+                result.as_ref().is_err_and(|e| e.contains("cancelled")),
+                "a GrADS box ran on after a Cancel at look {looks}: {result:?}"
+            );
+            assert!(contents(&area.project) == before, "a GrADS box cancelled at look {looks} changed the project");
+        }
+        // Its looks, each one pinned: the rows read and then, before and after the GeoTIFF is written,
+        // its own and the command's. One taken away (the last, say) leaves 5.
+        assert_eq!(looks, 6, "a GrADS box looks at Cancel {looks} times");
         let mut area = Session::new(Project::default());
         let before = contents(&area.project);
         let control = Control::cancelled_at_look(1);
