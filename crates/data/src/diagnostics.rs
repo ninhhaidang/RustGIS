@@ -128,6 +128,9 @@ pub struct Run {
     /// What the run worked on, as its parameters name it (a layer, a table, an input or a map;
     /// never a file path), redacted as a message is.
     pub target: Option<String>,
+    /// The tool it ran, by its English name, when the command runs one (`gp.run`) or lands one
+    /// run on another thread (`gp.finish`): the pane heads the run with it.
+    pub tool: Option<String>,
 }
 
 #[derive(Default)]
@@ -532,7 +535,7 @@ fn store(state: &mut State, mut record: Record) -> u64 {
 /// An address (without its query) with the value of each `name=value` in its path that names a
 /// secret replaced (`/files;token=abc/x.png`, `/token=abc/x.png`): the path is kept, as context,
 /// so a credential carried in it must not be.
-fn path_secrets_redacted(address: &str) -> String {
+pub(crate) fn path_secrets_redacted(address: &str) -> String {
     let mut out = String::with_capacity(address.len());
     for (s, segment) in address.split('/').enumerate() {
         if s > 0 {
@@ -697,7 +700,7 @@ fn base64_shaped(word: &str) -> bool {
 /// A slash (or a backslash, which URL parsers read as one) before `@` can disguise userinfo as
 /// an authority and path; a `?` or `#` before an `@` in the authority disguises it as a query
 /// or fragment. Takes the whole address, query included.
-fn ambiguous_userinfo(address: &str) -> bool {
+pub(crate) fn ambiguous_userinfo(address: &str) -> bool {
     let Some((_, rest)) = address.split_once("://") else { return false };
     // `u:123?w@host`: the password ends at the `@`, not at the `?` a parser stops at.
     let raw_authority = rest.split(['/', '\\']).next().unwrap_or("");

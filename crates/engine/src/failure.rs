@@ -22,6 +22,8 @@ pub(crate) struct Attempt {
     pub(crate) disturbed: bool,
     /// The one layer it was run on.
     pub(crate) layer: Option<LayerKey>,
+    /// The tool it ran, by name: `gp.run`'s, or the one whose run `gp.finish` lands.
+    pub(crate) tool: Option<String>,
 }
 
 /// What a command that left the project alone leaves as it was: compared, since some work around a
@@ -164,7 +166,12 @@ impl Session {
             CmdError::new(message, layer.map(|id| Subject::Layer { id }), outcome)
         });
         if let Err(error) = &result {
-            self.keep_failed(mark, error);
+            let file = params.get("path").and_then(Value::as_str).and_then(Failed::file_of).map(|name| Self::redacted(&name).into_string());
+            let tool = attempt.tool.or_else(|| {
+                let name = (id == "gp.run").then(|| params.get("tool").and_then(Value::as_str)).flatten()?;
+                crate::cmd::gp::resolve_tool(name).map(|spec| spec.name.to_string())
+            });
+            self.keep_failed(mark, error, tool, file);
         }
         result
     }
@@ -226,6 +233,8 @@ impl Session {
             subject: on.layer.map(|key| Subject::Layer { id: key.id }),
             map: Some(on.map),
             layer_instance: on.layer.map(|key| key.instance),
+            tool: None,
+            file: None,
         };
         self.attach_failed(mark, &text, failed, Some(command));
     }
@@ -240,7 +249,7 @@ impl Session {
 
     /// Keeps what is known of `error` with the notice its run said it in, since `mark`, and with
     /// that notice's history entry, so the front ends can say what it left and offer what fixes it.
-    fn keep_failed(&mut self, mark: u64, error: &CmdError) {
+    fn keep_failed(&mut self, mark: u64, error: &CmdError, tool: Option<String>, file: Option<String>) {
         let text = Self::redacted(error.message());
         let subject = error.subject().cloned();
         let map = self.map().instance_id();
@@ -248,7 +257,7 @@ impl Session {
             Some(Subject::Layer { id } | Subject::Feature { layer: id, .. }) => self.map().layer(*id).map(|layer| layer.instance_id()),
             None => None,
         };
-        let failed = Failed { outcome: error.outcome(), subject, map: Some(map), layer_instance };
+        let failed = Failed { outcome: error.outcome(), subject, map: Some(map), layer_instance, tool, file };
         self.attach_failed(mark, &text, failed, None);
     }
 
@@ -339,6 +348,88 @@ mod tests {
         assert_eq!(failed.subject(), None, "{failed}");
         let failed = s.run_detailed("gp.run", &json!({"tool": "buffer", "params": {"input": "Cities", "distance": "x"}})).unwrap_err();
         assert_eq!(failed.subject().cloned(), cities(&s), "{failed}");
+    }
+
+    /// A tool's run names its tool beside the failure, and a command given a file names the file,
+    /// for the front ends' headings; the error a program reads (message, code, subject, outcome) is
+    /// as `Session::run` says it, with neither added.
+    #[test]
+    fn a_failure_keeps_the_tool_and_file_beside_the_error() {
+        let mut s = Session::new(sample::world_project());
+        let params = json!({"tool": "buffer", "params": {"input": "Cities", "distance": "x"}});
+        let failed = s.run_detailed("gp.run", &params).unwrap_err();
+        let kept = s.notices.last().and_then(|n| n.failed()).cloned().unwrap();
+        assert_eq!((kept.tool.as_deref(), kept.file), (Some("Buffer"), None));
+        assert_eq!(
+            failed.to_json().as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()),
+            Some(vec!["code".into(), "message".into(), "outcome".into(), "subject".into()])
+        );
+        assert_eq!(failed.message(), s.run("gp.run", &params).unwrap_err());
+        // A script's step is not what the script is named by.
+        let script = "gp.run {\"tool\":\"buffer\",\"params\":{\"input\":\"Cities\",\"distance\":\"x\"}}";
+        s.run_detailed("script.run", &json!({"script": script})).unwrap_err();
+        assert_eq!(s.notices.iter().rev().find_map(|n| n.failed()).map(|f| f.tool.clone()), Some(None));
+        s.run_detailed("layer.addData", &json!({"path": "/no/such/parcels.geojson"})).unwrap_err();
+        let kept = s.notices.last().and_then(|n| n.failed()).cloned().unwrap();
+        assert_eq!((kept.tool, kept.file.as_deref()), (None, Some("parcels.geojson")));
+        // An address with a login and no path names no file, and a secret-shaped file name is redacted.
+        s.run_detailed("layer.addData", &json!({"path": "https://user:secret@example.invalid"})).unwrap_err();
+        let kept = s.notices.last().and_then(|n| n.failed()).cloned().unwrap();
+        assert_eq!(kept.file, None);
+        s.run_detailed("layer.addData", &json!({"path": "/no/such/token=secret"})).unwrap_err();
+        let kept = s.notices.last().and_then(|n| n.failed()).cloned().unwrap();
+        assert_eq!(kept.file.as_deref(), Some("[REDACTED]"));
+        // A gp.run refusal before execution (missing required parameter) still names its tool.
+        s.run_detailed("gp.run", &json!({"tool": "buffer", "params": {"distance": 10}})).unwrap_err();
+        let kept = s.notices.last().and_then(|n| n.failed()).cloned().unwrap();
+        assert_eq!(kept.tool.as_deref(), Some("Buffer"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_refused_gp_finish_from_another_caller_leaks_no_layer_or_tool() {
+        let mut s = Session::new(sample::world_project());
+        let run = crate::cmd::gp::tool_start(&mut s, "buffer", &json!({"input": "Cities", "distance": 10})).unwrap();
+        let id = run.id;
+        let control = rustgis_analysis::control::Control::stoppable();
+        control.cancel();
+        let done = run.run(&control);
+        crate::cmd::gp::tool_complete(&mut s, id, done).unwrap();
+        let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = observed.clone();
+        s.on_run = Some(Box::new(move |run| {
+            if let Some(run) = run {
+                sink.lock().unwrap().push((run.tool.clone(), run.target.clone()));
+            }
+        }));
+        let failed = s.run_scoped(agent(), &Call::command("gp.finish", json!({"id": id}))).unwrap_err();
+        assert!(failed.message().contains("belongs to another caller"), "{failed}");
+        assert_eq!(failed.subject(), None, "{failed}");
+        let kept = s.notices.last().and_then(|n| n.failed()).cloned().unwrap();
+        assert_eq!(kept.tool, None);
+        assert_eq!(observed.lock().unwrap().as_slice(), &[(None, None)]);
+    }
+
+    #[test]
+    fn a_tool_run_target_drops_file_paths_and_keeps_project_names() {
+        let mut s = Session::new(sample::world_project());
+        s.run_detailed("gp.run", &json!({"tool": "buffer", "params": {"input": "Cities", "distance": "x"}})).unwrap_err();
+        let record = s.diagnostics.records().into_iter().last().unwrap();
+        assert_eq!(record.run.as_ref().and_then(|r| r.target.as_deref()), Some("Cities"));
+        s.run_detailed("gp.run", &json!({"tool": "buffer", "params": {"input": "/tmp/secret/roads.geojson", "distance": "x"}}))
+            .unwrap_err();
+        let record = s.diagnostics.records().into_iter().last().unwrap();
+        assert_eq!(record.run.as_ref().and_then(|r| r.target.as_deref()), None);
+        s.run_detailed(
+            "gp.run",
+            &json!({"tool": "buffer", "params": {"input": "https://user:pw@example.invalid/a.geojson", "distance": "x"}}),
+        )
+        .unwrap_err();
+        let record = s.diagnostics.records().into_iter().last().unwrap();
+        assert_eq!(record.run.as_ref().and_then(|r| r.target.as_deref()), None);
+        s.run_detailed("gp.run", &json!({"tool": "buffer", "params": {"input": "parcels.geojson", "distance": "x"}})).unwrap_err();
+        let record = s.diagnostics.records().into_iter().last().unwrap();
+        assert_eq!(record.run.as_ref().and_then(|r| r.target.as_deref()), None);
     }
 
     #[test]

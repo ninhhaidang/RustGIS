@@ -1427,6 +1427,7 @@ mod tests {
             before: 0,
             after: None,
             target: Some("Parcels\tcounty".into()),
+            tool: None,
         };
         first.note(Some(&run), 1_700_000_000);
         // It ends without closing, in the middle of the command.

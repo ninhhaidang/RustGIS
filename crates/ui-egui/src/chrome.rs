@@ -2711,9 +2711,8 @@ fn notice_brief(app: &RustGisApp, notice: &rustgis_engine::Notice) -> Option<(Op
     if !notice.error {
         return crate::diagnosticlog::plain_cause(&notice.text).map(|cause| (None, cause));
     }
-    let title = notice
-        .command()
-        .map(|id| app.session.registry.get(id).map_or_else(|| id.to_string(), |spec| crate::i18n::t_raw(spec.label).to_string()));
+    // A tool's run is named by its tool, not the command that ran it.
+    let title = notice.command().map(|id| crate::diagnosticlog::failed_name(&app.session, id, notice.failed()).to_string());
     match crate::diagnosticlog::plain_cause(&notice.text) {
         Some(cause) => Some((title, cause)),
         None => title.map(|title| (Some(title), notice_logical(notice))),
@@ -2744,7 +2743,7 @@ fn toast_new_notices(app: &mut RustGisApp, now: f64) {
             let brief = notice_brief(app, n);
             let code = brief.as_ref().and_then(|_| rustgis_engine::data::error::ErrorCode::from_message(&n.text));
             // A command's own failure says what failed, by command and layer, over its cause.
-            let failed = n.failed().filter(|_| !phone).cloned();
+            let failed = n.failed().cloned();
             let heading = failed
                 .as_ref()
                 .zip(n.command())
@@ -2756,7 +2755,7 @@ fn toast_new_notices(app: &mut RustGisApp, now: f64) {
                     crate::i18n::display(&cause),
                     Some(if code.is_some() { n.text.clone() } else { notice_logical(n) }),
                 ),
-                _ => (None, notice_text(n), None),
+                _ => (heading, notice_text(n), None),
             };
             Toast { text, title, code, details, details_open: false, record: n.record(), failed, error: n.error, at: now, id: 0 }
         })
@@ -2843,7 +2842,7 @@ fn toast_brief(ui: &mut Ui, toast: &Toast, fix: Option<&crate::diagnosticlog::Fi
                 // Each kept whole: one that doesn't fit beside the one before moves to the next line,
                 // rather than breaking in two or widening the toast over the pane beside the map.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                let fix = fix.is_some_and(|fix| crate::diagnosticlog::fix_button(ui, fix));
+                let fix = fix.is_some_and(|fix| crate::diagnosticlog::fix_button(ui, fix, None));
                 let show = show_in_messages(ui, toast);
                 // History keeps the start of a message this long; the toast still has all of it.
                 if details.len() > rustgis_engine::data::diagnostics::MAX_MESSAGE_BYTES
@@ -2876,9 +2875,10 @@ fn toast_mark(ui: &mut Ui, toast: &Toast, t: &Tokens) {
     ui.painter().circle_filled(r.center(), 6.0, if toast.error { t.red } else { t.green });
 }
 
-/// The phone's toast, which has no Messages pane to lead to: the cause, with the original under
-/// **Technical details**. Returns whether those are open.
-fn toast_with_details(ui: &mut Ui, toast: &Toast, t: &Tokens) -> bool {
+/// The phone's toast, which has no Messages pane to lead to: what failed, the cause, what a failed
+/// command left and its fix (as tall as a finger), with the original under **Technical details**.
+/// Returns whether those are open, and whether the fix was clicked.
+fn toast_with_details(ui: &mut Ui, toast: &Toast, fix: Option<&crate::diagnosticlog::Fix>, t: &Tokens) -> (bool, bool) {
     if let Some(code) = toast.code {
         let (kind, color) = if toast.error { (tl!("Error"), t.red) } else { (tl!("Warning"), t.amber) };
         ui.horizontal_wrapped(|ui| {
@@ -2888,25 +2888,37 @@ fn toast_with_details(ui: &mut Ui, toast: &Toast, t: &Tokens) -> bool {
     }
     ui.horizontal(|ui| {
         toast_mark(ui, toast, t);
-        toast_label(ui, "toast_text", &toast.text, egui::FontId::proportional(12.0), |ui, fitted| {
-            ui.add(egui::Label::new(egui::RichText::new(fitted).size(12.0)).wrap().selectable(true))
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            if let Some(title) = &toast.title {
+                toast_two_row_label(ui, "toast_title", title, 12.5, t.text);
+            }
+            toast_label(ui, "toast_text", &toast.text, egui::FontId::proportional(12.0), |ui, fitted| {
+                ui.add(egui::Label::new(egui::RichText::new(fitted).size(12.0)).wrap().selectable(true))
+            });
+            if let Some(outcome) = toast.failed.as_ref().and_then(|failed| crate::diagnosticlog::outcome_line(failed.outcome)) {
+                ui.label(egui::RichText::new(outcome).size(11.5).color(t.text_dim));
+            }
         });
     });
-    let Some(details) = &toast.details else { return false };
-    ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = 48.0;
-        let shown = egui::CollapsingHeader::new(tl!("Technical details")).show(ui, |ui| {
-            if ui.button(tl!("Copy diagnostics")).clicked() {
-                ui.ctx().copy_text(details.clone());
-            }
-            let small = egui::TextStyle::Small.resolve(ui.style());
-            crate::i18n::paragraph(ui, "Only the three newest expanded messages stay available.", small, t.text_dim);
-            let body = egui::TextStyle::Body.resolve(ui.style());
-            toast_label(ui, "toast_details", details, body, |ui, fitted| ui.add(egui::Label::new(fitted).wrap().selectable(true)));
-        });
-        shown.body_returned.is_some()
-    })
-    .inner
+    let fixed = fix.is_some_and(|fix| crate::diagnosticlog::fix_button(ui, fix, Some(48.0)));
+    let Some(details) = &toast.details else { return (false, fixed) };
+    let open = ui
+        .scope(|ui| {
+            ui.spacing_mut().interact_size.y = 48.0;
+            let shown = egui::CollapsingHeader::new(tl!("Technical details")).show(ui, |ui| {
+                if ui.button(tl!("Copy diagnostics")).clicked() {
+                    ui.ctx().copy_text(details.clone());
+                }
+                let small = egui::TextStyle::Small.resolve(ui.style());
+                crate::i18n::paragraph(ui, "Only the three newest expanded messages stay available.", small, t.text_dim);
+                let body = egui::TextStyle::Body.resolve(ui.style());
+                toast_label(ui, "toast_details", details, body, |ui, fitted| ui.add(egui::Label::new(fitted).wrap().selectable(true)));
+            });
+            shown.body_returned.is_some()
+        })
+        .inner;
+    (open, fixed)
 }
 
 /// Toasts for recent notices (errors stay longer, and any stays while the pointer is on it, so
@@ -2979,7 +2991,13 @@ pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
                                         fixed = fix.clone().map(|fix| (toast.id, fix));
                                     }
                                 } else {
-                                    details_open = toast_with_details(ui, toast, &t);
+                                    // The phone has no attribute table pane for Open Attribute Table to open.
+                                    let fix = fix.as_ref().filter(|fix| fix.command != "table.open");
+                                    let (open, clicked) = toast_with_details(ui, toast, fix, &t);
+                                    details_open = open;
+                                    if clicked {
+                                        fixed = fix.cloned().map(|fix| (toast.id, fix));
+                                    }
                                 }
                             });
                     });
@@ -3315,6 +3333,68 @@ mod tests {
         assert_eq!(crate::diagnosticlog::fix(&app.session, uncoded.code, failed), None);
     }
 
+    /// A tool's failure is named by its tool, in the toast's heading and in the status bar's line;
+    /// a few common commands say a verb of their own, and Add Data names the file it was given.
+    #[test]
+    fn a_failure_heading_names_the_tool_or_says_its_own_verb() {
+        let mut app = RustGisApp::with_sample();
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("parcels.geojson");
+        app.run("gp.run", json!({"tool": "buffer", "params": {"input": "Cities", "distance": "x"}})).unwrap_err();
+        app.run("layer.addData", json!({"path": missing})).unwrap_err();
+        app.run("project.open", json!({"path": dir.path().join("site.rgis")})).unwrap_err();
+        toast_new_notices(&mut app, 0.0);
+        let titles: Vec<_> = app.map.toasts.iter().filter(|toast| toast.error).map(|toast| toast.title.as_deref()).collect();
+        assert_eq!(
+            titles,
+            [Some("Couldn't run Buffer on Cities."), Some("Couldn't add parcels.geojson."), Some("Couldn't open site.rgis.")]
+        );
+        let tool = app.session.notices.iter().find(|notice| notice.command() == Some("gp.run")).unwrap();
+        assert_eq!(notice_brief(&app, tool).and_then(|(title, _)| title).as_deref(), Some("Buffer"));
+    }
+
+    /// A tool run on its thread that fails as it lands says its tool and the layer it was run on,
+    /// not "Finish Tool Run", and that nothing was changed.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_background_tool_failure_names_its_tool() {
+        use rustgis_engine::data::cmd_error::Outcome;
+        let mut app = RustGisApp::with_sample();
+        let run = rustgis_engine::cmd::gp::tool_start(&mut app.session, "buffer", &json!({"input": "Cities", "distance": 10})).unwrap();
+        let id = run.id;
+        // Stopped on its thread, so its result is an error that lands as gp.finish.
+        let control = rustgis_engine::analysis::control::Control::stoppable();
+        control.cancel();
+        let done = run.run(&control);
+        rustgis_engine::cmd::gp::tool_complete(&mut app.session, id, done).unwrap();
+        app.finish_gp(id).unwrap_err();
+        toast_new_notices(&mut app, 0.0);
+        let toast = app.map.toasts.iter().find(|toast| toast.error).unwrap();
+        assert_eq!(toast.title.as_deref(), Some("Couldn't run Buffer on Cities."));
+        assert_eq!(toast.failed.as_ref().map(|failed| failed.outcome), Some(Outcome::Unchanged));
+        // Messages › History heads its run with the tool and its input too, not "Finish Tool Run".
+        let record = app.session.diagnostics.records().into_iter().find(|record| Some(record.id) == toast.record).unwrap();
+        let run = record.run.unwrap();
+        assert_eq!((run.command.as_str(), run.tool.as_deref(), run.target.as_deref()), ("gp.finish", Some("Buffer"), Some("Cities")));
+    }
+
+    /// The phone's toast says what failed, what it left and its fix, as the desktop's does.
+    #[test]
+    fn the_phones_failure_toast_says_what_failed_and_offers_its_fix() {
+        fn noop(_: &mut RustGisApp, _: &mut egui::Ui) {}
+        let mut app = RustGisApp::with_sample();
+        app.chrome = Some(noop);
+        app.run("edit.enable", json!({"on": false})).unwrap();
+        app.run("edit.addPoint", json!({"layer": "Cities", "x": 0, "y": 0})).unwrap_err();
+        toast_new_notices(&mut app, 0.0);
+        let toast = app.map.toasts.iter().find(|toast| toast.error).unwrap();
+        assert_eq!(toast.title.as_deref(), Some("Couldn't run Create Point by Coordinates on Cities."));
+        let failed = toast.failed.as_ref().unwrap();
+        assert_eq!(crate::diagnosticlog::outcome_line(failed.outcome), Some("Nothing was changed."));
+        let fix = crate::diagnosticlog::fix(&app.session, toast.code, failed);
+        assert_eq!(fix.map(|fix| fix.command), Some("edit.enable"));
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn background_failure(
         app: RustGisApp,
@@ -3363,7 +3443,7 @@ mod tests {
         app.reads_off_frame = true;
         let mark = app.session.notice_mark();
         app.run("project.save", json!({})).unwrap_err();
-        background_failure(app, mark, "project.save", "Couldn't run Save Project.", Outcome::Unchanged, Some(("ui.saveAs", Value::Null)));
+        background_failure(app, mark, "project.save", "Couldn't save the project.", Outcome::Unchanged, Some(("ui.saveAs", Value::Null)));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -3373,7 +3453,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("no-folder").join("out.geojson");
         let standing = |app: &RustGisApp| (app.session.revision, app.session.undo_depth(), app.session.map().instance_id());
-        for (remove, title) in [(false, "Couldn't run Export Features on Cities."), (true, "Couldn't run Export Features.")] {
+        for (remove, title) in [(false, "Couldn't export Cities."), (true, "Couldn't run Export Features.")] {
             let mut app = RustGisApp::with_sample();
             app.reads_off_frame = true;
             let mark = app.session.notice_mark();

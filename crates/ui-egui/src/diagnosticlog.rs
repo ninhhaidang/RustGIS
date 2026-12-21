@@ -1077,19 +1077,44 @@ pub(crate) fn outcome_line(outcome: Outcome) -> Option<&'static str> {
     }
 }
 
-/// The first line of a failed command's message, in logical order: "Couldn't run {command} on
-/// {layer}." with the layer it was run on while that is in the map in view, else without it.
+/// What failed, by name, in logical order: the tool a run ran ("Buffer", not "Run Tool"), else
+/// the command.
+pub(crate) fn failed_name<'a>(session: &'a Session, command: &'a str, failed: Option<&'a Failed>) -> &'a str {
+    match failed.and_then(|failed| failed.tool.as_deref()) {
+        Some(tool) => crate::i18n::t_raw(tool),
+        None => session.registry.get(command).map_or(command, |spec| crate::i18n::t_raw(spec.label)),
+    }
+}
+
+/// The first line of a failed command's message, in logical order (decision 29: "Couldn't
+/// {operation} {object}."). A few common commands have a verb of their own where "run" reads
+/// badly: "Couldn't open {file}.", "Couldn't save the project.", "Couldn't export {layer}.",
+/// "Couldn't add {file}."; the rest say "Couldn't run {command} on {layer}.", with a tool's name
+/// for the command, and the layer only while it is in the map in view.
 pub(crate) fn failure_heading(session: &Session, command: &str, failed: &Failed) -> String {
-    let name = session.registry.get(command).map_or(command, |spec| crate::i18n::t_raw(spec.label));
-    match failed_layer(session.map(), failed) {
-        Some(layer) => crate::i18n::fmt_raw("Couldn't run {command} on {layer}.", &[("command", name), ("layer", &layer.name)]),
+    let layer = failed_layer(session.map(), failed).map(|layer| layer.name.as_str());
+    let file = failed.file.as_deref();
+    match (command, layer, file) {
+        ("project.open", _, Some(file)) => return crate::i18n::fmt_raw("Couldn't open {file}.", &[("file", file)]),
+        ("project.save" | "project.saveAs", ..) => return tl_raw!("Couldn't save the project.").to_string(),
+        ("share.exportLayer" | "share.exportRaster", Some(layer), _) => {
+            return crate::i18n::fmt_raw("Couldn't export {layer}.", &[("layer", layer)]);
+        }
+        // Add Data has no layer until it succeeds: the file it was given is what failed.
+        ("layer.addData", None, Some(file)) => return crate::i18n::fmt_raw("Couldn't add {file}.", &[("file", file)]),
+        _ => {}
+    }
+    let name = failed_name(session, command, Some(failed));
+    match layer {
+        Some(layer) => crate::i18n::fmt_raw("Couldn't run {command} on {layer}.", &[("command", name), ("layer", layer)]),
         None => crate::i18n::fmt_raw("Couldn't run {command}.", &[("command", name)]),
     }
 }
 
-/// The fix's button, small as the pane's other buttons are. True when it was clicked.
-pub(crate) fn fix_button(ui: &mut Ui, fix: &Fix) -> bool {
-    let button = ui.add_enabled(fix.unavailable.is_none(), egui::Button::new(fix.label).small());
+/// The fix's button, small as the pane's other buttons are, or at least `finger` points on a side
+/// in a shell for fingers (the phone's toast). True when it was clicked.
+pub(crate) fn fix_button(ui: &mut Ui, fix: &Fix, finger: Option<f32>) -> bool {
+    let button = ui.add_enabled(fix.unavailable.is_none(), row_button(fix.label, true, finger));
     match fix.unavailable {
         Some(why) => button.on_disabled_hover_text(why).clicked(),
         None => button.clicked(),
@@ -1243,8 +1268,12 @@ fn history(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
 /// what it worked on, with Undo to before it while the history still reaches that state.
 fn run_heading(ui: &mut Ui, app: &mut RustGisApp, record: &Record, t: &Tokens) {
     let Some(run) = &record.run else { return };
-    // The command that started the run, whichever step said the message.
-    let name = app.session.registry.get(run.command.as_str()).map_or(run.command.as_str(), |spec| crate::i18n::t(spec.label));
+    // The command that started the run, whichever step said the message; a tool's run by its tool,
+    // as its toast says it.
+    let name = match &run.tool {
+        Some(tool) => crate::i18n::t(tool),
+        None => app.session.registry.get(run.command.as_str()).map_or(run.command.as_str(), |spec| crate::i18n::t(spec.label)),
+    };
     // Only a run that changed the project, whose change is still a step of its own in the history.
     let steps = run.after.filter(|after| *after != run.before).and_then(|after| app.session.undo_steps_back_past(run.before, after));
     ui.horizontal_wrapped(|ui| {
@@ -1375,7 +1404,7 @@ fn entry(
             ui.add_space(4.0);
         }
         if let Some(fix) = fix {
-            ran = fix_button(ui, fix);
+            ran = fix_button(ui, fix, None);
             ui.add_space(4.0);
         }
         // A loss code and what it did to the data, and where the message came from. The codes are

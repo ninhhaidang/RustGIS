@@ -1041,6 +1041,9 @@ impl Session {
             };
         if names {
             self.attempt.layer = node.only_layer();
+            if let Op::Tool(pin) = &node.op {
+                self.attempt.tool = Some(pin.spec().name.into());
+            }
         }
         self.attempt.began = true;
         self.attempt.reach = self.attempt.reach.union(node.effects);
@@ -1549,9 +1552,22 @@ impl Session {
         self.check_gp_delivery(&c)?;
         if c.native_tool_owner() && self.policy.scopes.is_empty() {
             // Root is already the same native User, including for failure-only delivery.
-            return self.resume_gp(&c, landing, |s| s.run("gp.finish", &json!({"id":id})))?;
+            return self.resume_gp(&c, landing, |s| s.run_detailed("gp.finish", &json!({"id":id})).map_err(String::from))?;
         }
-        self.resume(&c, |s| s.run("gp.finish", &json!({"id":id})))?
+        self.resume(&c, |s| s.run_detailed("gp.finish", &json!({"id":id})).map_err(String::from))?
+    }
+    /// Names the tool whose run `gp.finish` lands, and the layer that run was started on, for its
+    /// failure, as [`Self::with_node`] names `gp.run`'s; it reaches what the tool declared. Only
+    /// when `gp.finish` is the command run, not a step of a script.
+    pub(crate) fn name_landing(&mut self, c: &Continuation, tool: &str) {
+        if self.depth > 1 {
+            return;
+        }
+        self.attempt.tool = Some(tool.into());
+        if matches!(c.node.op, Op::Tool(_)) {
+            self.attempt.layer = c.node.only_layer();
+            self.attempt.reach = self.attempt.reach.union(c.node.effects);
+        }
     }
     /// Applies delivery status under the stored owner, after a live/generation check.
     pub fn acknowledge_gp_file(&mut self, id: u64, error: Option<&str>) -> CmdResult {
