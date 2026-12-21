@@ -736,6 +736,14 @@ pub fn styled_extent(text: &str, px: f32, face: Face, spacing: f32) -> (f32, f32
     styled_bounds(text, px, face, spacing).map_or((0.0, 0.0), |r| (r.left(), r.right()))
 }
 
+/// How far the pen moves drawing `text` at `px` in `face` with `spacing` pixels between letters,
+/// as [`styled_at`] places its glyphs: where a glyph after them would start. 0 without a font.
+pub(crate) fn styled_advance(text: &str, px: f32, face: Face, spacing: f32) -> f32 {
+    let Some((f, _)) = face_font(face) else { return 0.0 };
+    let (glyphs, x, _) = shape(text, px, f, sans_beside(f, face));
+    x + spacing * glyphs.len() as f32
+}
+
 /// Ink bounds relative to the pen's start and the line's centre, measured as [`styled_at`]
 /// draws it. Whitespace has no bounds; fallback glyphs, spacing and synthetic italics count.
 pub(crate) fn styled_bounds(text: &str, px: f32, face: Face, spacing: f32) -> Option<Rect> {

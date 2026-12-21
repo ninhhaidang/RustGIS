@@ -257,6 +257,7 @@ pub(super) fn colorbar_title_style() -> TextStyle {
         spacing: 0.0,
         valign: TextVAlign::Top,
         line_spacing: USUAL_LINE_SPACING,
+        justify: false,
     }
 }
 

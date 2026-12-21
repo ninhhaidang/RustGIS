@@ -200,6 +200,19 @@ pub(in crate::cmd::layout) fn say_text_fit(s: &mut Session, li: usize, id: u32, 
     say_text_fits(s, li, &[id], lines);
 }
 
+/// Says that the text `id` of the layout `li` is justified but doesn't wrap, so no line of it is
+/// spread ([`JUSTIFY_UNWRAPPED`], #5198), when `p` gives its alignment or its wrap.
+pub(in crate::cmd::layout) fn say_justify_unwrapped(s: &mut Session, li: usize, id: u32, p: &Value) {
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    let unwrapped = matches!(
+        s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind),
+        Some(ElementKind::Text { justify: true, wrap: false, .. })
+    );
+    if unwrapped && (given("align") || given("wrap")) {
+        s.notify(JUSTIFY_UNWRAPPED, false);
+    }
+}
+
 /// [`say_text_fit`] for each of the elements `ids`, measured from one placement of the layout
 /// (#3925): the elements that follow a frame, when it changes.
 pub(in crate::cmd::layout) fn say_text_fits(s: &mut Session, li: usize, ids: &[u32], lines: bool) {
@@ -397,10 +410,32 @@ pub(in crate::cmd::layout) fn text_size_param(p: &Value, key: &str, default: f64
     }
 }
 
-/// A text element's italic, alignment and letter spacing (points) from `italic`, `align` and
-/// `letterSpacing` in `p`, each keeping the current one when not given; one given but not of its
-/// kind is an error.
-pub(crate) fn text_style(p: &Value, italic: bool, align: TextAlign, spacing: f64) -> Result<(bool, TextAlign, f64), String> {
+/// What a `"align": "justify"` given to a text that can't be justified is told (#5198).
+pub(crate) const NO_JUSTIFY: &str = "align 'justify' is only for a layout text; a text graphic is left, center or right";
+
+/// What a `"align": "justify"` given to a layout element that isn't a text is told (#5198).
+pub(in crate::cmd::layout) const ONLY_TEXT_JUSTIFY: &str = "only text elements are justified (\"align\": \"justify\")";
+
+/// Whether `p` gives `"align": "justify"`, in any case.
+pub(in crate::cmd::layout) fn gives_justify(p: &Value) -> bool {
+    ps(p, "align").is_some_and(|a| a.trim().eq_ignore_ascii_case("justify"))
+}
+
+/// What a layout text justified but not wrapped is told (#5198): no line of it is spread.
+pub(in crate::cmd::layout) const JUSTIFY_UNWRAPPED: &str = "justify spreads only the lines a text's wrap breaks, and this text doesn't wrap, so its lines stay at the left; turn on wrap (\"wrap\": true) to spread them";
+
+/// A text element's italic, alignment, justification and letter spacing (points) from `italic`,
+/// `align` and `letterSpacing` in `p`, each keeping the current one when not given; one given but
+/// not of its kind is an error. `justify` is the current justification of a layout text, `None`
+/// for a text that can't be justified (a text graphic), which refuses `"align": "justify"`
+/// ([`NO_JUSTIFY`]). A layout text justified (#5198) is aligned left, so its lines that aren't
+/// spread sit there; given another alignment, it is no longer justified.
+pub(crate) fn text_style(
+    p: &Value,
+    italic: bool,
+    (align, justify): (TextAlign, Option<bool>),
+    spacing: f64,
+) -> Result<(bool, (TextAlign, bool), f64), String> {
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
     let italic = match p.get("italic") {
         None | Some(Value::Null) => italic,
@@ -409,17 +444,22 @@ pub(crate) fn text_style(p: &Value, italic: bool, align: TextAlign, spacing: f64
         Some(Value::String(t)) if ["false", "no", "0", "off"].contains(&t.trim()) => false,
         Some(_) => return Err("italic must be true or false".into()),
     };
-    let align = match ps(p, "align") {
-        Some(a) => TextAlign::from_name(a).ok_or_else(|| format!("unknown alignment '{a}' (left, center or right)"))?,
-        None if given("align") => return Err("align must be left, center or right".into()),
-        None => align,
+    let names = if justify.is_some() { "left, center, right or justify" } else { "left, center or right" };
+    let (align, justify) = match ps(p, "align") {
+        Some(_) if gives_justify(p) => match justify {
+            Some(_) => (TextAlign::Left, true),
+            None => return Err(NO_JUSTIFY.into()),
+        },
+        Some(a) => (TextAlign::from_name(a).ok_or_else(|| format!("unknown alignment '{a}' ({names})"))?, false),
+        None if given("align") => return Err(format!("align must be {names}")),
+        None => (align, justify.unwrap_or(false)),
     };
     let spacing = match (given("letterSpacing"), f(p, "letterSpacing")) {
         (_, Some(v)) => v.clamp(rustgis_map::layout::MIN_LETTER_SPACING, rustgis_map::layout::MAX_LETTER_SPACING),
         (true, None) => return Err("letterSpacing must be a number of points".into()),
         (false, None) => spacing,
     };
-    Ok((italic, align, spacing))
+    Ok((italic, (align, justify), spacing))
 }
 
 /// What a `rotation` given for an element that doesn't turn is told.

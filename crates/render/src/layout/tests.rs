@@ -26,6 +26,7 @@ mod scale_bar_labels;
 mod statistic_passes;
 mod text_halo;
 mod text_hatch;
+mod text_justify;
 mod text_outline;
 
 thread_local! {
@@ -4274,7 +4275,9 @@ fn styled_line(style: TextStyle) -> Pixmap {
     let mut pm = Pixmap::new(400, 60).unwrap();
     pm.fill(tiny_skia::Color::WHITE);
     let r = Rect::from_xywh(0.0, 0.0, 400.0, 60.0).unwrap();
-    crate::canvas::with_canvas(&mut pm, |c| text_block(c, r, "Oceano Atlântico", 20.0, Rgba::rgb(0, 0, 0), Default::default(), style, 1.0));
+    crate::canvas::with_canvas(&mut pm, |c| {
+        text_block(c, r, "Oceano Atlântico", &[], 20.0, Rgba::rgb(0, 0, 0), Default::default(), style, 1.0)
+    });
     pm
 }
 
@@ -4829,7 +4832,14 @@ fn the_cut_off_notice_suggests_wrapping_a_text_not_wrapped() {
 /// an image export and a print break a text alike.
 #[test]
 fn a_wrapped_text_breaks_alike_at_every_resolution() {
-    let style = TextStyle { face: text::Face::default(), align: TextAlign::Left, spacing: 0.0, valign: TextVAlign::Top, line_spacing: 1.0 };
+    let style = TextStyle {
+        face: text::Face::default(),
+        align: TextAlign::Left,
+        spacing: 0.0,
+        valign: TextVAlign::Top,
+        line_spacing: 1.0,
+        justify: false,
+    };
     let lines = wrapped(NOTE, 40.0, 12.0, style);
     assert!(lines.lines().count() > 3, "{lines}");
     assert!(lines.lines().all(|l| !l.starts_with(' ') && !l.ends_with(' ')), "{lines:?}");
@@ -4889,9 +4899,16 @@ fn a_quarter_turned_text_is_as_sharp_as_upright() {
 #[test]
 fn a_turned_texts_picture_covers_its_lines() {
     let r = Rect::from_xywh(0.0, 0.0, 2000.0, 1000.0).unwrap();
-    let plain = TextStyle { face: text::Face::default(), align: TextAlign::Left, spacing: 0.0, valign: TextVAlign::Top, line_spacing: 1.0 };
+    let plain = TextStyle {
+        face: text::Face::default(),
+        align: TextAlign::Left,
+        spacing: 0.0,
+        valign: TextVAlign::Top,
+        line_spacing: 1.0,
+        justify: false,
+    };
     let px = 14.0 * 1.33;
-    let area = |align| text_area(r, "Fonte: IBGE", 14.0, TextStyle { align, ..plain }, 1.0).unwrap();
+    let area = |align| text_area(r, "Fonte: IBGE", &[], 14.0, TextStyle { align, ..plain }, 1.0).unwrap();
     let left = area(TextAlign::Left);
     assert!(left.width() < 200.0 && left.height() < 4.0 * px, "{left:?}");
     assert!(left.left() < 0.0 && left.top() < 0.0, "a line's height of room: {left:?}");
@@ -4904,13 +4921,14 @@ fn a_turned_texts_picture_covers_its_lines() {
         r,
         "Fonte: IBGE
 Elaboração: RustGIS",
+        &[],
         14.0,
         plain,
         1.0,
     )
     .unwrap();
     assert!((two.height() - left.height() - px * 1.25).abs() < 0.01);
-    assert!(text_area(r, "", 14.0, plain, 1.0).is_none());
+    assert!(text_area(r, "", &[], 14.0, plain, 1.0).is_none());
 }
 
 /// A turned box past the page's budget is still drawn turned, at a lower resolution, not
@@ -4964,7 +4982,14 @@ fn a_turned_text_is_kept_turned_as_vectors() {
 /// as before.
 #[test]
 fn text_takes_italic_alignment_and_letter_spacing() {
-    let plain = TextStyle { face: text::Face::default(), align: TextAlign::Left, spacing: 0.0, valign: TextVAlign::Top, line_spacing: 1.0 };
+    let plain = TextStyle {
+        face: text::Face::default(),
+        align: TextAlign::Left,
+        spacing: 0.0,
+        valign: TextVAlign::Top,
+        line_spacing: 1.0,
+        justify: false,
+    };
     let base = styled_line(plain);
     let (l, r, ..) = text_ink(&base);
     assert!(l < 4, "left-aligned starts at the left: {l}");
@@ -4997,6 +5022,7 @@ fn text_takes_italic_alignment_and_letter_spacing() {
                 c,
                 r,
                 "l",
+                &[],
                 60.0,
                 Rgba::rgb(0, 0, 0),
                 Default::default(),
@@ -5019,7 +5045,7 @@ fn text_takes_italic_alignment_and_letter_spacing() {
         pm.fill(tiny_skia::Color::WHITE);
         let r = Rect::from_xywh(0.0, 0.0, 300.0, 60.0).unwrap();
         crate::canvas::with_canvas(&mut pm, |c| {
-            text_block(c, r, "Oceano Atlântico", 20.0, Rgba::rgb(0, 0, 0), Default::default(), style, 1.0)
+            text_block(c, r, "Oceano Atlântico", &[], 20.0, Rgba::rgb(0, 0, 0), Default::default(), style, 1.0)
         });
         let (l, r, ..) = text_ink(&pm);
         assert!((296..=300).contains(&r) && l < r, "inked {l}..{r} in a 300 px box");
@@ -5033,6 +5059,7 @@ fn text_takes_italic_alignment_and_letter_spacing() {
             c,
             r,
             "MMMM",
+            &[],
             2.0,
             Rgba::rgb(0, 0, 0),
             Default::default(),
@@ -5193,9 +5220,9 @@ fn case_applies_after_the_tokens_and_before_the_wrap() {
     assert_eq!(draw("PAGE {page} OF {pages}", TextCase::Lower).data(), draw("page 2 of 3", TextCase::None).data());
     let style = text_style(false, false, rustgis_map::layout::FontFamily::Sans, None, TextAlign::Left, 0.0);
     let s = "boundaries simplified for print from the census".to_string();
-    let lines = |c| drawn_text(s.clone(), c, true, 40.0, 12.0, style).lines().count();
+    let lines = |c| drawn_lines(s.clone(), c, true, 40.0, 12.0, style).0.lines().count();
     assert!(lines(TextCase::Upper) > lines(TextCase::Lower), "{} {}", lines(TextCase::Upper), lines(TextCase::Lower));
-    assert_eq!(drawn_text(s.clone(), TextCase::None, false, 40.0, 12.0, style), s, "unwrapped and as typed: unchanged");
+    assert_eq!(drawn_lines(s.clone(), TextCase::None, false, 40.0, 12.0, style).0, s, "unwrapped and as typed: unchanged");
 }
 
 /// A turned text's picture covers its lines where its block alignment and spacing put them.

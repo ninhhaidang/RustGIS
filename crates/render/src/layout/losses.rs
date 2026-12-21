@@ -111,7 +111,7 @@ pub(super) fn bar_labels_cut(
 }
 
 /// The texts cut off, of the whole page or of the element `only`. A text's lines are the ones the
-/// page draws ([`drawn_text`]), placed as [`text_block`] places them: its block shifted down its
+/// page draws ([`drawn_lines`]), placed as [`text_block`] places them: its block shifted down its
 /// box by its alignment and stepped by its spaced pitch. A block taller than its box starts at its
 /// top whatever its alignment, so the same trailing lines are left out and counted as for a text
 /// at the top.
@@ -170,6 +170,8 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
             let mut labels_cut = false;
             // How tall a legend's first title row is, in pixels.
             let mut title_row = 0.0;
+            // The lines a justified text spreads to its box's right edge (#5198), by index.
+            let mut spread = Vec::new();
             // `fits`: how many of its lines the element draws, when it decides that itself.
             let (s, size, face, align, spacing, title, broken, fits, block) = match &e.kind {
                 ElementKind::Text {
@@ -179,6 +181,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                     bold,
                     italic,
                     align,
+                    justify,
                     letter_spacing,
                     font,
                     font_name,
@@ -190,11 +193,23 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                     fill,
                     ..
                 } if rustgis_map::layout::text_shows(*color, *fill, *outline) => {
-                    let style =
-                        text_style(*bold, *italic, *font, font_name.as_deref(), *align, *letter_spacing).with_block(*valign, *line_spacing);
+                    let style = text_style(*bold, *italic, *font, font_name.as_deref(), *align, *letter_spacing)
+                        .with_block(*valign, *line_spacing)
+                        .justified(*justify);
                     // Its lines as they are drawn: in its case, a wrapped text's broken to its box.
-                    let s = drawn_text(expand(t, layout, info, first), *case, *wrap, e.w, *size, style);
-                    (s, *size as f32, style.face, *align, *letter_spacing as f32, false, *wrap, None, (style.valign, style.line_spacing))
+                    let s;
+                    (s, spread) = drawn_lines(expand(t, layout, info, first), *case, *wrap, e.w, *size, style);
+                    (
+                        s,
+                        *size as f32,
+                        style.face,
+                        style.align,
+                        *letter_spacing as f32,
+                        false,
+                        *wrap,
+                        None,
+                        (style.valign, style.line_spacing),
+                    )
                 }
                 // Its title at the size it is drawn at, its legend's text size (#2581), in the
                 // lines it is wrapped to and draws in its box's height (#3129).
@@ -299,13 +314,16 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                     continue;
                 }
                 let ink = text::styled_bounds(line, px, face, spacing * 1.33 * ppp);
+                // A spread line's ink ends on its box's right edge.
+                let spreads = spread.get(i) == Some(&true) && spread_pieces(line, r.width(), px, face, spacing * 1.33 * ppp).is_some();
                 off_page |= ink.is_some_and(|ink| {
                     let left = match align {
                         TextAlign::Left => r.x(),
                         TextAlign::Center => r.x() + (r.width() - ink.width()) / 2.0 - ink.left(),
                         TextAlign::Right => r.right() - ink.width() - ink.left(),
                     };
-                    let (l, rt, t, b) = (ink.left() - stroke, ink.right() + stroke, ink.top() - stroke, ink.bottom() + stroke);
+                    let right = if spreads { r.width() } else { ink.right() };
+                    let (l, rt, t, b) = (ink.left() - stroke, right + stroke, ink.top() - stroke, ink.bottom() + stroke);
                     let mut corners = [
                         tiny_skia::Point::from_xy(left + l, cy + t),
                         tiny_skia::Point::from_xy(left + rt, cy + t),

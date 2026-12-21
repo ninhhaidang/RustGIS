@@ -92,10 +92,16 @@ pub fn wrap_with(s: &str, w: f64, width: impl Fn(&str) -> f64) -> Vec<String> {
 /// has ink. Its measures are bounded by the lines it returns (past `max`, the blank start of a
 /// word is skipped unmeasured), and every word in them is broken to the width.
 pub fn wrap_lines(s: &str, w: f64, width: impl Fn(&str) -> f64, max: usize) -> Vec<String> {
-    let past = |out: &[String]| out.len() > max;
-    let keep = |out: &mut Vec<String>, line: String| {
+    wrap_lines_marked(s, w, width, max).into_iter().map(|(line, _)| line).collect()
+}
+
+/// [`wrap_lines`], each line with whether the wrap broke it off its paragraph (#5198): true when
+/// more of the same line of `s` follows it, false for a paragraph's last line.
+pub fn wrap_lines_marked(s: &str, w: f64, width: impl Fn(&str) -> f64, max: usize) -> Vec<(String, bool)> {
+    let past = |out: &[(String, bool)]| out.len() > max;
+    let keep = |out: &mut Vec<(String, bool)>, line: String, broken: bool| {
         if out.len() < max || line.chars().any(|c| !c.is_whitespace()) {
-            out.push(line);
+            out.push((line, broken));
         }
     };
     let mut out = Vec::new();
@@ -139,10 +145,10 @@ pub fn wrap_lines(s: &str, w: f64, width: impl Fn(&str) -> f64, max: usize) -> V
                     }
                 }
                 if !line.is_empty() {
-                    keep(&mut out, std::mem::take(&mut line));
+                    keep(&mut out, std::mem::take(&mut line), true);
                 }
                 let piece = prefix(fits);
-                keep(&mut out, piece.to_string());
+                keep(&mut out, piece.to_string(), true);
                 word = &word[piece.len()..];
                 if out.len() >= max {
                     word = word.trim_start();
@@ -153,13 +159,13 @@ pub fn wrap_lines(s: &str, w: f64, width: impl Fn(&str) -> f64, max: usize) -> V
             }
             let next = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
             if !line.is_empty() && width(&next) > w {
-                keep(&mut out, std::mem::take(&mut line));
+                keep(&mut out, std::mem::take(&mut line), true);
                 line = word.to_string();
             } else {
                 line = next;
             }
         }
-        keep(&mut out, line);
+        keep(&mut out, line, false);
         if past(&out) {
             break;
         }

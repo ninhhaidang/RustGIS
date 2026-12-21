@@ -155,6 +155,7 @@ pub(super) fn text_section(
         bold,
         italic,
         align,
+        justify,
         letter_spacing,
         font,
         font_name,
@@ -170,6 +171,7 @@ pub(super) fn text_section(
         let (mut sz, mut c, mut bb) = (*size, crate::theme::c32(*color), *bold);
         let (mut it, mut al, mut ls, mut fam, mut named) = (*italic, *align, *letter_spacing, *font, font_name.clone());
         let (mut wr, mut va, mut line_sp, mut cs) = (*wrap, valign.kept(), *line_spacing, case.kept());
+        let mut just = *justify;
         let tokens = [rustgis_engine::map::graphics::TOKENS, rustgis_engine::map::layout::PAGE_TOKENS];
         let layers = || crate::textform::StatLayer::of(layout, &app.session.project.maps);
         let warning = app
@@ -186,6 +188,7 @@ pub(super) fn text_section(
             bold: Some(&mut bb),
             italic: Some(&mut it),
             align: Some(&mut al),
+            justify: Some(&mut just),
             wrap: Some(&mut wr),
             warning,
             valign: Some(&mut va),
@@ -221,7 +224,7 @@ pub(super) fn text_section(
             update(app, json!({"italic": it}));
         }
         if settled.align {
-            update(app, json!({"align": al.code()}));
+            update(app, json!({"align": if just { "justify" } else { al.code() }}));
         }
         if settled.wrap {
             update(app, json!({"wrap": wr}));

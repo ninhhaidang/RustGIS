@@ -212,6 +212,7 @@ pub(in crate::cmd::layout) fn pub_text_in(
         bold,
         italic: false,
         align,
+        justify: false,
         letter_spacing: 0.0,
         font,
         font_name: None,

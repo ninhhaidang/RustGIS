@@ -824,7 +824,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                 crate::cmd::within("text", "a text element's text", ps(p, "text").unwrap_or(default), rustgis_map::layout::MAX_TEXT_CHARS)?;
             let fonts = rustgis_map::graphics::FONT_SIZE;
             let size = f(p, "size").unwrap_or(12.0).clamp(*fonts.start(), *fonts.end());
-            let (italic, align, letter_spacing) = text_style(p, false, TextAlign::Left, 0.0)?;
+            let (italic, (align, justify), letter_spacing) = text_style(p, false, (TextAlign::Left, Some(false)), 0.0)?;
             let (font, font_name) = text_font(p, (FontFamily::Sans, None))?;
             let rotation = turn.unwrap_or(0.0);
             let wrap = text_wrap(p)?.unwrap_or(false);
@@ -838,6 +838,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                 bold: b(p, "bold").unwrap_or(false),
                 italic,
                 align,
+                justify,
                 letter_spacing,
                 font,
                 font_name,
@@ -1147,6 +1148,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     {
         say_text_fit(s, i, id, true);
     }
+    super::text::say_justify_unwrapped(s, i, id, p);
     say_fit_unread(s, i, id, p);
     // An element placed past the page's edge, which an export cuts (#3389).
     say_off_page(s, i, id);

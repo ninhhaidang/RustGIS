@@ -398,7 +398,7 @@ impl TextStyle {
     /// From `italic`, `align` and `letterSpacing`, read and checked as `layout.update` reads a
     /// layout text's, so the same text takes the same values on the map and on the page.
     fn of(p: &Value) -> Result<Self, String> {
-        let (italic, align, spacing) = super::layout::text_style(p, false, TextAlign::Left, 0.0)?;
+        let (italic, (align, _), spacing) = super::layout::text_style(p, false, (TextAlign::Left, None), 0.0)?;
         let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
         Ok(TextStyle {
             italic: given("italic").then_some(italic),

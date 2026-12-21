@@ -1096,11 +1096,11 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   title is checked against the page's map when the page is added with it, when it is changed or
   when the presentation is imported. The text, its size (2 to 400 points, as text graphics on the
   map), colour, bold, **Italic** (slanted, as water and ocean names are; the built-in fonts have
-  no italic face, so the letters are slanted 12°), **Alignment** (left, center or right within the
-  element) and **Letter spacing** in points (spaced-out names such as O C E A N O, or a negative
-  value to tighten) are the same form a text on the map has in the pane; Enter ends the text and
-  Shift+Enter starts a new line. Scripts set them with `italic`, `align` and `letterSpacing` on
-  `layout.addElement` and `layout.update`.
+  no italic face, so the letters are slanted 12°), **Alignment** (left, center, right or justify
+  within the element) and **Letter spacing** in points (spaced-out names such as O C E A N O, or
+  a negative value to tighten) are the same form a text on the map has in the pane, which offers
+  every alignment but justify; Enter ends the text and Shift+Enter starts a new line. Scripts set them with `italic`, `align` and
+  `letterSpacing` on `layout.addElement` and `layout.update`.
   A layout's text also takes a **Font**:
   Sans-serif (the default) or Serif, for a title or a classic atlas look. The serif is one installed
   on the computer (Georgia or Times New Roman on Windows and macOS, Noto, DejaVu or Liberation Serif
@@ -1134,6 +1134,14 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   commands, the Format pane and the export notice above say so. Scripts set `"wrap": true` on
   `layout.addElement` and `layout.update`. A project with a wrapped text needs this release or a
   later one to open.
+
+  - **Justify** (#5198), as a layout text's **Alignment**: with **Wrap to the box** on, each
+    line the wrap breaks off a paragraph is spread to the box's width by widening its spaces,
+    while a paragraph's last line, and a line without a space, stay at the left, as does a line
+    that a negative **Letter spacing** would push past the box once spread. Without the wrap no
+    line is spread, and `layout.addElement` and `layout.update` say so. Scripts set
+    `"align": "justify"`.
+
   Scripts give the family's name: `"font": "Garamond"`, with `"fallback": "serif"` if wanted;
   `labels.fonts` lists the installed families. The project keeps the name, never a file. A PDF
   sets its text in the letters' own outlines, so it shows the family wherever it is opened, and

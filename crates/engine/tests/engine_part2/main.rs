@@ -5743,7 +5743,7 @@ fn text_elements_take_italic_alignment_and_spacing() {
     ));
     // A bad value names itself and changes nothing.
     for (bad, field) in [
-        (json!({"align": "justify"}), "unknown alignment"),
+        (json!({"align": "middle"}), "unknown alignment"),
         (json!({"align": 3}), "align"),
         (json!({"italic": "very"}), "italic"),
         (json!({"letterSpacing": "wide"}), "letterSpacing"),

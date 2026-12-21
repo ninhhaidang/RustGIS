@@ -647,10 +647,14 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         Some(ElementKind::Legend { font, font_name, .. }) if gives_font(p) => Some(text_font(p, (*font, font_name.clone()))?),
         _ => None,
     };
+    // Only a text is justified (#5198); another kind's alignment is read nowhere.
+    if gives_justify(p) && !matches!(kind_now, Some(ElementKind::Text { .. })) {
+        return Err(ONLY_TEXT_JUSTIFY.into());
+    }
     // A text element's italic, alignment and spacing, checked before anything changes.
     let new_text_style = match s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind) {
-        Some(ElementKind::Text { italic, align, letter_spacing, font, font_name, .. }) => {
-            Some((text_style(p, *italic, *align, *letter_spacing)?, text_font(p, (*font, font_name.clone()))?))
+        Some(ElementKind::Text { italic, align, justify, letter_spacing, font, font_name, .. }) => {
+            Some((text_style(p, *italic, (*align, Some(*justify)), *letter_spacing)?, text_font(p, (*font, font_name.clone()))?))
         }
         // A north arrow's and a scale bar's are read with their look, by `restyle`, a legend's below.
         Some(ElementKind::NorthArrow { .. } | ElementKind::ScaleBar { .. } | ElementKind::Legend { .. }) => None,
@@ -1050,6 +1054,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             bold,
             italic,
             align,
+            justify,
             letter_spacing,
             font,
             font_name,
@@ -1068,8 +1073,8 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             if let Some((o, f)) = new_outline_fill {
                 (*outline, *fill) = (o, f);
             }
-            if let Some(((i, a, l), (f, n))) = new_text_style {
-                (*italic, *align, *letter_spacing, *font, *font_name) = (i, a, l, f, n);
+            if let Some(((i, (a, j), l), (f, n))) = new_text_style {
+                (*italic, *align, *justify, *letter_spacing, *font, *font_name) = (i, a, j, l, f, n);
             }
             if let Some(w) = new_wrap {
                 *wrap = w;
@@ -1451,6 +1456,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         // outline reaches further past its letters (#3459).
         say_text_fit(s, li, id, false);
     }
+    super::text::say_justify_unwrapped(s, li, id, p);
     say_fit_unread(s, li, id, p);
     if p.get("text").is_some_and(Value::is_string) {
         say_text_statistics(s, li, id);

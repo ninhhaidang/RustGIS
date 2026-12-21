@@ -360,6 +360,13 @@ reader ignores the keys; giving the defaults (`"top"`, `1`, `"none"`, as the com
 `"1"` too) or `null` needs nothing. A saved `layout.import` whose `text` has such a text once read
 into range requires it as well, and a layout file (`.rgislayout`) with one lists it in its header.
 
+Projects with a justified layout text (`justify` on a text element, #5198) require
+`layout-text-justify`, so an older reader refuses them instead of drawing its lines at the left and
+saving it again without it. Saved `layout.addElement` and `layout.update` commands with
+`"align": "justify"` require it too, since an older reader refuses the alignment; any other
+alignment needs nothing. A saved `layout.import` whose `text` has a justified text requires it as
+well, and a layout file (`.rgislayout`) with one lists it in its header.
+
 Projects with a layout chart grouped by a field, or with a statistic, an order or a number of bars
 other than the defaults, or with an Other bar (`group`, `statistic`, `order`, `bars`, `other` on a
 chart element) require `layout-chart-data`, so an older reader refuses them instead of drawing a

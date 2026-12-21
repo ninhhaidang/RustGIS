@@ -121,6 +121,9 @@ pub struct Fields<'a> {
     pub italic: Option<&'a mut bool>,
     /// How the lines line up: within a layout text's box, or in a text graphic's block.
     pub align: Option<&'a mut TextAlign>,
+    /// Justified (#5198), a layout text's: offered as a fourth alignment, picked it sets this and
+    /// the alignment to left, and another alignment clears it.
+    pub justify: Option<&'a mut bool>,
     /// Broken into lines to fit its box's width (#2346): a layout text's.
     pub wrap: Option<&'a mut bool>,
     /// What is lost of a layout text, said under its wrap row in the warning colour: its lines
@@ -276,15 +279,28 @@ pub fn show(
         }
         if let Some(a) = f.align {
             let input_label = ui.label(tl!("Alignment"));
-            let shown = tl!(a.label());
+            let mut justify = f.justify;
+            let justified = justify.as_deref().is_some_and(|j| *j);
+            let shown = if justified { tl!("Justify") } else { tl!(a.label()) };
             egui::ComboBox::from_id_salt(id.with("align"))
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
                     for v in TextAlign::ALL {
-                        if ui.selectable_label(*a == v, tl!(v.label())).clicked() && *a != v {
+                        let on = *a == v && !justified;
+                        if ui.selectable_label(on, tl!(v.label())).clicked() && !on {
                             *a = v;
+                            if let Some(j) = justify.as_deref_mut() {
+                                *j = false;
+                            }
                             out.align = true;
                         }
+                    }
+                    if let Some(j) = justify
+                        && ui.selectable_label(justified, tl!("Justify")).clicked()
+                        && !justified
+                    {
+                        (*a, *j) = (TextAlign::Left, true);
+                        out.align = true;
                     }
                 })
                 .response
@@ -562,6 +578,7 @@ mod tests {
         bold: bool,
         italic: bool,
         align: TextAlign,
+        justify: bool,
         letter_spacing: f64,
         /// Whether the style (colour, boldness, italic, alignment, letter spacing) is offered.
         styled: bool,
@@ -596,6 +613,7 @@ mod tests {
                         bold: f.styled.then_some(&mut f.bold),
                         italic: f.styled.then_some(&mut f.italic),
                         align: f.styled.then_some(&mut f.align),
+                        justify: f.wraps.then_some(&mut f.justify),
                         wrap: f.wraps.then_some(&mut f.wrap),
                         warning: None,
                         valign: f.blocks.then_some(&mut f.valign),
@@ -815,6 +833,40 @@ mod tests {
         assert_eq!((h.state().valign, h.state().case), (TextVAlign::Bottom, TextCase::Upper));
         assert_eq!(h.state().settled, ["valign", "case"]);
         assert!(h.query_by_role_and_label(Role::SpinButton, "Line spacing").is_some());
+    }
+
+    /// A layout text's Alignment offers Justify (#5198), which a text graphic's doesn't: picked, it
+    /// sets the text justified and aligned left and settles the alignment; another alignment
+    /// picked then clears it.
+    #[test]
+    fn justify_is_offered_where_lent_and_cleared_by_another_alignment() {
+        let mut h = harness(Form { text: "T".into(), size: 12.0, styled: true, line_spacing: 1.0, ..Form::default() });
+        h.run();
+        h.get_by_role_and_label(Role::ComboBox, "Alignment").click();
+        h.run();
+        assert!(h.query_by_label("Justify").is_none(), "a text graphic isn't justified");
+        let mut h = harness(Form {
+            text: "T".into(),
+            size: 12.0,
+            styled: true,
+            wraps: true,
+            align: TextAlign::Center,
+            line_spacing: 1.0,
+            ..Form::default()
+        });
+        h.run();
+        h.get_by_role_and_label(Role::ComboBox, "Alignment").click();
+        h.run();
+        h.get_by_label("Justify").click();
+        h.run();
+        assert_eq!((h.state().align, h.state().justify), (TextAlign::Left, true));
+        assert_eq!(h.state().settled, ["align"]);
+        h.get_by_role_and_label(Role::ComboBox, "Alignment").click();
+        h.run();
+        h.get_by_label("Left").click();
+        h.run();
+        assert_eq!((h.state().align, h.state().justify), (TextAlign::Left, false));
+        assert_eq!(h.state().settled, ["align", "align"]);
     }
 
     /// A number dragged and let go keeps the dragged value, though the caller lends the saved one

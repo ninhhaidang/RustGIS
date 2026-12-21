@@ -325,6 +325,13 @@ pub enum ElementKind {
         /// Where each line sits across the element.
         #[serde(default, skip_serializing_if = "is_left")]
         align: TextAlign,
+        /// Justified (#5198): each line its wrap breaks off a paragraph spread to the box's width
+        /// by widening its spaces only; a paragraph's last line, and a line without a space, sit
+        /// at the left whatever `align` says, so a text that doesn't wrap draws at the left. The
+        /// commands set `align` to left with it. Left out when off, so layouts saved before keep
+        /// their bytes.
+        #[serde(default, skip_serializing_if = "is_false")]
+        justify: bool,
         /// Space added between letters, in points (spaced-out ocean names); negative tightens.
         #[serde(default, skip_serializing_if = "is_zero")]
         letter_spacing: f64,
@@ -778,6 +785,7 @@ impl ElementKind {
             bold,
             italic: false,
             align: TextAlign::Left,
+            justify: false,
             letter_spacing: 0.0,
             font: FontFamily::Sans,
             font_name: None,
@@ -837,6 +845,11 @@ impl ElementKind {
             return false;
         };
         valign.kept() != TextVAlign::Top || case.kept() != TextCase::None || line_spacing_in_range(*line_spacing) != LINE_SPACING
+    }
+
+    /// Whether this is a justified text (#5198): what a layout file needs a newer reader for.
+    pub fn text_justifies(&self) -> bool {
+        matches!(self, ElementKind::Text { justify: true, .. })
     }
 
     /// Whether this is a legend whose fit is not manual, whose layer names are left off, or whose
