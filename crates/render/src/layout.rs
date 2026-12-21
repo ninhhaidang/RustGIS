@@ -1665,11 +1665,17 @@ pub(crate) fn element_shadow(
     let Some((caster, (ax, ay, aw, ah), outline_reach, degrees)) = caster(page, e, sk) else { return Cast::Nothing };
     // The box it is drawn in and the page's part, in `sk` pixels from the page's corner. A map
     // frame's origin is rounded on the page's pixel grid (`k`), as `draw_page` places it, before
-    // converting to `sk`, so recorded output above 300 dpi stays aligned with the frame.
+    // converting to `sk`, so recorded output above 300 dpi stays aligned with the frame. Every
+    // caster but a picture clamps its size to a whole page pixel (`k`) before converting to `sk`,
+    // as `draw_page` does; a picture keeps its unclamped box, as `draw_picture` draws it.
     let to_sk = sk / k;
-    let (ex, ey, ew, eh) = match &caster {
-        Caster::Frame { .. } => ((ax * k).round() * to_sk, (ay * k).round() * to_sk, (aw * sk).max(1.0), (ah * sk).max(1.0)),
-        _ => (ax * sk, ay * sk, (aw * sk).max(1.0), (ah * sk).max(1.0)),
+    let (ex, ey) = match &caster {
+        Caster::Frame { .. } => ((ax * k).round() * to_sk, (ay * k).round() * to_sk),
+        _ => (ax * sk, ay * sk),
+    };
+    let (ew, eh) = match &caster {
+        Caster::Picture { .. } => (aw * sk, ah * sk),
+        _ => ((aw * k).max(1.0) * to_sk, (ah * k).max(1.0) * to_sk),
     };
     let (px0, py0) = ((f64::from(bounds.x()) * to_sk).round(), (f64::from(bounds.y()) * to_sk).round());
     let (px1, py1) = (px0 + (f64::from(bounds.width()) * to_sk).round(), py0 + (f64::from(bounds.height()) * to_sk).round());

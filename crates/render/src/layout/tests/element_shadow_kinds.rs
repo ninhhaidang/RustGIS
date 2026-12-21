@@ -130,3 +130,67 @@ fn a_cut_picture_casts_its_shadow_along_its_shape() {
     }
     assert_eq!(grey(&turned, (51.5, 51.5)), 255);
 }
+
+/// A hard shadow at no offset or blur, opaque black.
+const HARD: Shadow = Shadow { dx: 0.0, dy: 0.0, blur: 0.0, color: Rgba::rgb(0, 0, 0), opacity: 1.0 };
+
+/// A `w` × `h` opaque black picture as base64 PNG.
+fn solid_png(w: u32, h: u32) -> String {
+    let mut pm = Pixmap::new(w, h).unwrap();
+    pm.fill(tiny_skia::Color::BLACK);
+    base64::engine::general_purpose::STANDARD.encode(pm.encode_png().unwrap())
+}
+
+/// A sub-pixel picture casts the shadow of its drawn, unclamped box: 0.1 mm wide at 96 dpi is
+/// 0.378 px, not the 1 px wide box a clamped shadow casts (#5277).
+#[test]
+fn a_subpixel_picture_casts_its_drawn_width() {
+    let k = 96.0 / 25.4;
+    let page = tiny_skia::IntRect::from_xywh(0, 0, (40.0 * k) as u32, (40.0 * k) as u32).unwrap();
+    let cast_at = |clip| {
+        let mut l = Layout::new("L", 40.0, 40.0);
+        let id = l.add(
+            "Thin",
+            (10.0 / k, 10.0 / k, 0.1, 10.0),
+            ElementKind::Picture { image: solid_png(1, 10), source: None, clip, radius: 0.0 },
+        );
+        l.element_mut(id).unwrap().shadow = Some(HARD);
+        element_shadow((&l, &[]), l.element(id).unwrap(), k, (page, k))
+    };
+    // Cut to an ellipse, the 0.378 px wide shape antialiases to partial coverage.
+    let cut = shadow_alpha(&cast_at(PictureClip::Ellipse), (10, 28));
+    assert!((40..=100).contains(&cut), "sub-pixel cut picture shadow alpha: {cut}");
+    // Uncut, the scaled image starts at page pixel 10 and is 0.378 px wide: it paints no pixel
+    // centre there, so its shadow casts none, where a 1 px box casts an opaque pixel.
+    let uncut = shadow_alpha(&cast_at(PictureClip::Rectangle), (10, 28));
+    assert_eq!(uncut, 0, "sub-pixel uncut picture shadow alpha");
+}
+
+/// Above 300 dpi (`sk < k`), a sub-pixel shape or text background clamps its shadow's size to a
+/// whole page pixel (`k`), not a whole shadow pixel (`sk`), as `draw_page` draws it (#5277).
+#[test]
+fn a_subpixel_shape_and_background_cast_a_page_pixel_above_300_dpi() {
+    let k = 600.0 / 25.4;
+    let sk = SHADOW_RECORDED_K;
+    let page = tiny_skia::IntRect::from_xywh(0, 0, (40.0 * k) as u32, (30.0 * k) as u32).unwrap();
+    let at_pixel = |kind: ElementKind, background: bool| {
+        let mut l = Layout::new("L", 40.0, 30.0);
+        let id = l.add("Thin", (10.0 / k, 10.0 / k, 0.02, 10.0), kind);
+        let e = l.element_mut(id).unwrap();
+        if background {
+            e.background = Some(Background::filled(Rgba::rgb(0, 0, 0)));
+        }
+        e.shadow = Some(HARD);
+        let cast = element_shadow((&l, &[]), l.element(id).unwrap(), sk, (page, k));
+        // At 600 dpi the box starts at page pixel 10 and spans one page pixel, 0.5 sk pixels from
+        // sk pixel 5: half coverage, where a whole sk pixel would be opaque.
+        shadow_alpha(&cast, (5, 10))
+    };
+    let rectangle =
+        ElementKind::Rectangle { fill: Rgba::rgb(0, 0, 0), outline: Rgba::new(0, 0, 0, 0), width: 0.0, radius: 0.0, dash: None };
+    let shape = at_pixel(rectangle, false);
+    let background = at_pixel(ElementKind::text("Thin", 12.0, Rgba::rgb(0, 0, 0), false), true);
+    for (what, alpha) in [("rectangle", shape), ("text background", background)] {
+        assert!((80..=180).contains(&alpha), "{what} shadow alpha: {alpha}");
+    }
+}

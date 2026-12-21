@@ -6005,6 +6005,18 @@ fn rgb(pm: &Pixmap, x: u32, y: u32) -> (u8, u8, u8) {
     pm.pixel(x, y).map(|p| (p.red(), p.green(), p.blue())).unwrap_or((255, 255, 255))
 }
 
+/// The alpha of a cast shadow at `(x, y)` in its grid's pixels, 0 where none or off the picture.
+fn shadow_alpha(cast: &crate::shadow::Cast, (x, y): (i32, i32)) -> u8 {
+    let crate::shadow::Cast::Shadow { pixmap, x: ox, y: oy } = cast else { return 0 };
+    let (cx, cy) = (x - ox, y - oy);
+    u32::try_from(cx)
+        .ok()
+        .zip(u32::try_from(cy).ok())
+        .filter(|(c, r)| *c < pixmap.width() && *r < pixmap.height())
+        .and_then(|(c, r)| pixmap.pixel(c, r))
+        .map_or(0, |p| p.alpha())
+}
+
 /// The long title of the legend in #3129.
 const LONG_LEGEND_TITLE: &str = "A very long legend title that is much wider than the legend itself";
 

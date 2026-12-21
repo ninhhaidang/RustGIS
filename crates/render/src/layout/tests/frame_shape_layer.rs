@@ -948,3 +948,25 @@ fn a_frames_shadow_origin_rounds_on_the_page_grid_above_300_dpi() {
     assert_eq!((x1, y1), (x2, y2));
     assert_eq!(p1.data(), p2.data());
 }
+
+/// Above 300 dpi (`sk < k`), a sub-pixel frame's shadow clamps its size to a whole page pixel (`k`),
+/// not a whole shadow pixel (`sk`), as `draw_page` draws it (#5277).
+#[test]
+fn a_subpixel_frames_shadow_size_clamps_to_a_page_pixel_above_300_dpi() {
+    let k = 600.0 / 25.4;
+    let sk = SHADOW_RECORDED_K;
+    let page = tiny_skia::IntRect::from_xywh(0, 0, (40.0 * k) as u32, (30.0 * k) as u32).unwrap();
+    let maps = [area_map(vec![vec![square((0.0, 0.0), 1.0)]])];
+    let mut l = frame_layout(Coord::new(0.0, 0.0), FrameShape::Rectangle, NO_BORDER, 10.0);
+    let frame = l.first_frame().unwrap();
+    let e = l.element_mut(frame).unwrap();
+    e.x = 10.0 / k;
+    e.y = 10.0 / k;
+    e.w = 0.02;
+    e.shadow = Some(rustgis_map::layout::Shadow { dx: 0.0, dy: 0.0, blur: 0.0, color: Rgba::rgb(0, 0, 0), opacity: 1.0 });
+    let cast = element_shadow((&l, &maps), l.element(frame).unwrap(), sk, (page, k));
+    // At 600 dpi the frame starts at page pixel 10 and spans one page pixel, 0.5 sk pixels from
+    // sk pixel 5: half coverage, where a whole sk pixel would be opaque.
+    let alpha = super::shadow_alpha(&cast, (5, 10));
+    assert!((80..=180).contains(&alpha), "sub-pixel frame shadow alpha: {alpha}");
+}
