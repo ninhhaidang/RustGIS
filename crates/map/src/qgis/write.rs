@@ -1,6 +1,7 @@
 //! A feature layer's look written as a QGIS layer style (`.qml`), as the importer reads one back
 //! (#882 piece 14a): its renderer (Single Symbol, Unique Values, Graduated Colors), its symbols'
-//! markers, strokes and fills with their symbol levels, its opacity, blending, visibility range
+//! markers, strokes (with markers, hash marks and arrows along them) and fills (patterns,
+//! gradients and shapebursts too) with their symbol levels, its opacity, blending, visibility range
 //! and reference scale, and what wraps the renderer or takes its place ([`outer`]: shadows and
 //! glows, heat maps, clusters, displacement, extrusion, merged and inverted polygons), and its
 //! labels ([`labels`]). What a style can't hold yet is said with a loss code, never left out
@@ -16,8 +17,11 @@ use rustgis_data::loss::{LossCode, Note, Notes};
 
 use super::QGIS_SCALE;
 use crate::effects::Blend;
-use crate::fills::{FillLayer, FillPattern};
-use crate::symbology::{LineCap, LineJoin, LineMark, LineStroke, MIN_MARKER_SIZE, Marker, OTHER_VALUES, range_label};
+use crate::fills::{FillLayer, FillPattern, GradientPoint, GradientShape, Spread, Stops};
+use crate::symbology::{
+    ArrowHalf, ArrowHeads, LineArrow, LineCap, LineJoin, LineMark, LineMarkers, LineStroke, MIN_MARKER_SIZE, Marker, OTHER_VALUES,
+    Placements, range_label,
+};
 use crate::{Layer, Renderer, Rgba, Symbol};
 
 mod labels;
@@ -570,16 +574,150 @@ fn line_layers(levels: bool, s: &Symbol, strokes: &[LineStroke], said: &mut Said
     let strokes = if strokes.is_empty() { &own[..] } else { strokes };
     let mut out = Vec::new();
     for (i, st) in strokes.iter().enumerate() {
-        if st.markers.is_some() || st.arrow.is_some() {
-            said.dropped(
-                "its lines of markers and arrow lines, which a QGIS style written by RustGIS doesn't hold yet (left out of the line)",
-            );
+        let pass = if levels { st.level.unwrap_or_else(|| u8::try_from(i).unwrap_or(u8::MAX)) } else { 0 };
+        if st.markers.is_none() && st.arrow.is_none() {
+            out.push(SymbolLayer { class: "SimpleLine", pass, props: simple_line(st, s), inner: None });
             continue;
         }
-        let pass = if levels { st.level.unwrap_or_else(|| u8::try_from(i).unwrap_or(u8::MAX)) } else { 0 };
-        out.push(SymbolLayer { class: "SimpleLine", pass, props: simple_line(st, s), inner: None });
+        // A stroke of an arrow and markers draws both, the arrow under them: two layers at its
+        // level, read back as two strokes.
+        if let Some(a) = st.arrow {
+            out.push(arrow_line(st, a, s, pass));
+        }
+        if let Some(m) = st.markers {
+            out.push(marks_along(st, m, s, pass, said));
+        }
     }
     out
+}
+
+/// QGIS's names for where marks go along a line, as Import QGIS Style reads them.
+fn placements(at: Placements) -> String {
+    let names = [
+        (Placements::INTERVAL, "Interval"),
+        (Placements::VERTICES, "Vertex"),
+        (Placements::INNER_VERTICES, "InnerVertices"),
+        (Placements::FIRST, "FirstVertex"),
+        (Placements::LAST, "LastVertex"),
+        (Placements::MIDDLE, "CentralPoint"),
+        (Placements::SEGMENT_MIDDLES, "SegmentCenter"),
+    ];
+    names.iter().filter(|(p, _)| at.has(*p)).map(|(_, n)| *n).collect::<Vec<_>>().join("|")
+}
+
+/// A stroke's markers or hash marks along the line (`m`), in its colour and width (else the
+/// symbol `s`'s line's): a marker line, or a hashed line, with one layer of the mark inside it.
+fn marks_along(st: &LineStroke, m: LineMarkers, s: &Symbol, pass: u8, said: &mut Said) -> SymbolLayer {
+    let (c, w) = st.resolve(s);
+    let w = if w.is_finite() { w.max(0.0) } else { 0.0 };
+    let mut props = vec![
+        ("placements", placements(m.at)),
+        ("interval", mm(m.interval)),
+        ("interval_unit", "MM".into()),
+        ("offset_along_line", mm(m.offset_along)),
+        ("offset_along_line_unit", "MM".into()),
+        ("offset", mm(st.offset)),
+        ("offset_unit", "MM".into()),
+        ("rotate", if m.rotate { "1" } else { "0" }.into()),
+        ("average_angle_length", mm(m.average_angle)),
+        ("average_angle_unit", "MM".into()),
+        ("place_on_every_part", "true".into()),
+    ];
+    match m.mark {
+        LineMark::Hash => {
+            props.push(("hash_length", mm(m.size)));
+            props.push(("hash_length_unit", "MM".into()));
+            props.push(("hash_angle", num(f64::from(m.angle))));
+            // (A hash mark is drawn with square-cut ends.)
+            let line = LineStroke { color: Some(c), width: Some(w), cap: LineCap::Butt, ..LineStroke::default() };
+            let mut line = simple_line(&line, s);
+            // RustGIS draws no hash mark of no width (QGIS would draw a hairline).
+            if w <= 0.0 {
+                for (name, value) in &mut line {
+                    if *name == "line_style" {
+                        *value = "no".into();
+                    }
+                }
+            }
+            let inner = SymbolLayer { class: "SimpleLine", pass: 0, props: line, inner: None };
+            SymbolLayer { class: "HashLine", pass, props, inner: Some(symbol_xml("line", &[inner], 8)) }
+        }
+        LineMark::Marker(shape) => {
+            let outline = m.outline.filter(|o| o.a() > 0 && w > 0.0);
+            // RustGIS draws a marker along a line no smaller than a point (one of no size too).
+            let size = if m.size.is_finite() { m.size.max(0.0) } else { 0.0 };
+            if size < MIN_MARKER_SIZE && (c.a() > 0 || outline.is_some()) {
+                said.approximated(SMALLEST);
+            }
+            let mark = Symbol {
+                fill: c,
+                stroke: outline.unwrap_or(Rgba::TRANSPARENT),
+                stroke_width: if outline.is_some() { w } else { 0.0 },
+                size: size.max(MIN_MARKER_SIZE),
+                marker: shape,
+            };
+            let mut inner = marker_layer(&mark, said);
+            for (name, value) in &mut inner.props {
+                if *name == "angle" {
+                    *value = num(f64::from(m.angle));
+                }
+            }
+            SymbolLayer { class: "MarkerLine", pass, props, inner: Some(symbol_xml("marker", &[inner], 8)) }
+        }
+    }
+}
+
+/// A stroke's arrow (`a`), filled in the stroke's colour (else the symbol `s`'s line's) and
+/// outlined as wide as the stroke: an arrow line with its fill symbol inside it.
+fn arrow_line(st: &LineStroke, a: LineArrow, s: &Symbol, pass: u8) -> SymbolLayer {
+    let (c, w) = st.resolve(s);
+    let w = if w.is_finite() { w.max(0.0) } else { 0.0 };
+    let length = |v: f32| mm(v.max(0.0));
+    let props = vec![
+        ("arrow_start_width", length(a.start_width)),
+        ("arrow_start_width_unit", "MM".into()),
+        ("arrow_width", length(a.end_width)),
+        ("arrow_width_unit", "MM".into()),
+        ("head_length", length(a.head_length)),
+        ("head_length_unit", "MM".into()),
+        ("head_thickness", length(a.head_thickness)),
+        ("head_thickness_unit", "MM".into()),
+        (
+            "head_type",
+            match a.heads {
+                ArrowHeads::End => "0",
+                ArrowHeads::Start => "1",
+                ArrowHeads::Both => "2",
+            }
+            .into(),
+        ),
+        (
+            "arrow_type",
+            match a.half {
+                ArrowHalf::Whole => "0",
+                ArrowHalf::Left => "1",
+                ArrowHalf::Right => "2",
+            }
+            .into(),
+        ),
+        ("is_curved", if a.curved { "1" } else { "0" }.into()),
+        ("is_repeated", if a.per_segment { "1" } else { "0" }.into()),
+        ("offset", mm(st.offset)),
+        ("offset_unit", "MM".into()),
+    ];
+    // RustGIS draws no outline of no width (QGIS would draw a hairline).
+    let outline = a.outline.filter(|o| o.a() > 0 && w > 0.0);
+    let fill = vec![
+        ("color", color(c)),
+        ("style", if c.a() == 0 { "no" } else { "solid" }.into()),
+        ("outline_color", color(outline.unwrap_or(Rgba::TRANSPARENT))),
+        ("outline_style", if outline.is_some() { "solid" } else { "no" }.into()),
+        ("outline_width", mm(if outline.is_some() { w } else { 0.0 })),
+        ("outline_width_unit", "MM".into()),
+        ("joinstyle", "miter".into()),
+    ];
+    let inner = SymbolLayer { class: "SimpleFill", pass: 0, props: fill, inner: None };
+    SymbolLayer { class: "ArrowLine", pass, props, inner: Some(symbol_xml("fill", &[inner], 8)) }
 }
 
 /// A simple line's settings for the stroke `st` of a symbol `s` (whose colour and width it takes
@@ -691,9 +829,53 @@ fn fill_layers(layer: &Layer, s: &Symbol, fills: &[FillLayer], said: &mut Said) 
                 ];
                 ("PointPatternFill", props, Some(symbol_xml("marker", &[marker_layer(&dot, said)], 8)))
             }
-            FillPattern::Gradient { .. } | FillPattern::Shapeburst { .. } => {
-                said.approximated("its gradient and shapeburst fills, written as their first colour (a QGIS style written by RustGIS doesn't hold them yet)");
-                ("SimpleFill", plain(c), None)
+            FillPattern::Gradient { shape, color2, stops, discrete, from, to, spread, angle, in_view } => {
+                let mut props = ramp(c, color2, &stops, discrete);
+                let point = |props: &mut Vec<(&'static str, String)>, k: &'static str, centroid: &'static str, p: GradientPoint| match p {
+                    GradientPoint::At([x, y]) => {
+                        props.push((k, format!("{},{}", num(f64::from(x)), num(f64::from(y)))));
+                        props.push((centroid, "0".into()));
+                    }
+                    GradientPoint::Centroid(_) => {
+                        props.push((k, "0.5,0.5".into()));
+                        props.push((centroid, "1".into()));
+                    }
+                };
+                props.push((
+                    "type",
+                    match shape {
+                        GradientShape::Linear => "0",
+                        GradientShape::Radial => "1",
+                        GradientShape::Conical => "2",
+                    }
+                    .into(),
+                ));
+                props.push((
+                    "spread",
+                    match spread {
+                        Spread::Pad => "0",
+                        Spread::Reflect => "1",
+                        Spread::Repeat => "2",
+                    }
+                    .into(),
+                ));
+                point(&mut props, "reference_point1", "reference_point1_iscentroid", from);
+                point(&mut props, "reference_point2", "reference_point2_iscentroid", to);
+                props.push(("angle", num(f64::from(angle))));
+                props.push(("coordinate_mode", if in_view { "1" } else { "0" }.into()));
+                props.push(("offset", "0,0".into()));
+                ("GradientFill", props, None)
+            }
+            FillPattern::Shapeburst { color2, stops, discrete, distance, blur, ignore_rings } => {
+                let mut props = ramp(c, color2, &stops, discrete);
+                props.push(("use_whole_shape", if distance.is_none() { "1" } else { "0" }.into()));
+                // (Over the whole shape, QGIS's default depth: 5 mm.)
+                props.push(("max_distance", distance.map_or_else(|| "5".into(), mm)));
+                props.push(("distance_unit", "MM".into()));
+                props.push(("blur_radius", blur.to_string()));
+                props.push(("ignore_rings", if ignore_rings { "1" } else { "0" }.into()));
+                props.push(("offset", "0,0".into()));
+                ("ShapeburstFill", props, None)
             }
         };
         out.push(SymbolLayer { class, pass, props, inner });
@@ -704,6 +886,27 @@ fn fill_layers(layer: &Layer, s: &Symbol, fills: &[FillLayer], said: &mut Said) 
     let pass = if levels { layer.fill_outline_level.unwrap_or(top) } else { 0 };
     out.push(SymbolLayer { class: "SimpleFill", pass, props, inner: None });
     out
+}
+
+/// A gradient's or shapeburst's colours, `first` to `last`: two colours, or (with stops between, or
+/// each colour held to the next) a gradient colour ramp, whose settings QGIS keeps among the fill's.
+fn ramp(first: Rgba, last: Rgba, stops: &Stops, discrete: bool) -> Vec<(&'static str, String)> {
+    let mut props = vec![("color", color(first)), ("gradient_color2", color(last))];
+    if stops.is_empty() && !discrete {
+        props.push(("color_type", "0".into()));
+        return props;
+    }
+    let stops = stops.as_slice().iter().map(|st| format!("{};{}", num(f64::from(st.at)), color(st.color))).collect::<Vec<_>>().join(":");
+    props.extend([
+        ("color_type", "1".to_string()),
+        ("rampType", "gradient".to_string()),
+        ("color1", color(first)),
+        ("color2", color(last)),
+        ("discrete", if discrete { "1" } else { "0" }.to_string()),
+        ("spec", "rgb".to_string()),
+        ("stops", stops),
+    ]);
+    props
 }
 
 /// QGIS's number for a blending mode, as its style files hold it (and Import QGIS Style reads it).

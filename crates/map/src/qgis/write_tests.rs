@@ -872,7 +872,7 @@ fn corpus_styles_write_back_the_same() {
         assert_eq!(once.text, twice.text, "{name}");
         checked += 1;
     }
-    assert!(checked >= 120, "{checked} corpus styles checked, {} said something left out: {skipped:?}", skipped.len());
+    assert!(checked >= 127, "{checked} corpus styles checked, {} said something left out: {skipped:?}", skipped.len());
 }
 
 fn near(a: f64, b: f64) -> bool {
@@ -1664,4 +1664,160 @@ fn label_settings_left_out_are_said() {
         "{:?}",
         codes(&poly_written)
     );
+}
+
+/// Markers and hash marks along a line, and arrows, read back as written: their places, interval,
+/// offsets, turning, marks and colours.
+#[test]
+fn marker_hash_and_arrow_lines_read_back_as_written() {
+    use crate::symbology::{ArrowHalf, ArrowHeads, LineArrow, LineMark, LineMarkers, Placements};
+    let mut l = layer(GeometryType::Polyline);
+    l.stroke_levels = true;
+    let base = Symbol { stroke: Rgba::rgb(10, 20, 30), stroke_width: 1.5, ..Symbol::default_for(GeometryType::Polyline, 0) };
+    l.renderer = Renderer::Single(base);
+    let markers = LineMarkers {
+        mark: LineMark::Marker(Marker::Triangle),
+        size: 6.0,
+        at: Placements::FIRST.with(Placements::LAST).with(Placements::MIDDLE),
+        interval: 20.0,
+        offset_along: 3.0,
+        rotate: false,
+        average_angle: 8.0,
+        angle: 30.0,
+        outline: Some(Rgba::rgb(0, 0, 0)),
+    };
+    let hash = LineMarkers { mark: LineMark::Hash, size: 9.0, angle: 45.0, outline: None, at: Placements::INTERVAL, ..markers };
+    let arrow = LineArrow {
+        start_width: 2.0,
+        end_width: 4.0,
+        head_length: 7.0,
+        head_thickness: 5.0,
+        heads: ArrowHeads::Both,
+        half: ArrowHalf::Left,
+        curved: false,
+        per_segment: false,
+        outline: Some(Rgba::rgb(200, 0, 0)),
+    };
+    l.line_strokes = vec![
+        LineStroke { color: Some(Rgba::rgb(0, 120, 0)), width: Some(1.0), level: Some(0), arrow: Some(arrow), ..LineStroke::default() },
+        LineStroke { width: Some(2.0), offset: -4.0, level: Some(1), markers: Some(hash), ..LineStroke::default() },
+        LineStroke {
+            color: Some(Rgba::rgb(0, 0, 200)),
+            width: Some(0.5),
+            offset: 2.0,
+            level: Some(2),
+            markers: Some(markers),
+            ..LineStroke::default()
+        },
+    ];
+    let written = write_style(&l).unwrap();
+    assert!(written.notes.is_empty(), "{:?}", codes(&written));
+    let (back, report) = round_trip(&l);
+    assert!(report.notes.is_empty(), "{:?}\n{}", report.notes, written.text);
+    assert_eq!(back.line_strokes.len(), 3, "{:?}", back.line_strokes);
+    let [a, h, m] = &back.line_strokes[..] else { panic!("{:?}", back.line_strokes) };
+    // The arrow: filled in its stroke's colour, outlined as wide as the stroke.
+    let got = a.arrow.unwrap();
+    assert_eq!((got.heads, got.half, got.curved, got.per_segment, got.outline), (arrow.heads, arrow.half, false, false, arrow.outline));
+    for (x, y) in [(got.start_width, 2.0), (got.end_width, 4.0), (got.head_length, 7.0), (got.head_thickness, 5.0)] {
+        assert!(close(x, y), "{got:?}");
+    }
+    assert_eq!(a.color, Some(Rgba::rgb(0, 120, 0)));
+    assert!(close(a.width.unwrap(), 1.0) && a.level == Some(0));
+    // The hash marks: in the symbol's line colour, which the stroke has none of its own of.
+    let got = h.markers.unwrap();
+    assert_eq!((got.mark, got.at, got.rotate), (LineMark::Hash, Placements::INTERVAL, false));
+    assert!(close(got.size, 9.0) && close(got.angle, 45.0) && close(got.interval, 20.0) && close(got.offset_along, 3.0), "{got:?}");
+    assert_eq!(h.color, Some(base.stroke));
+    assert!(close(h.offset, -4.0) && close(h.width.unwrap(), 2.0) && h.level == Some(1), "{h:?}");
+    // The markers.
+    let got = m.markers.unwrap();
+    assert_eq!((got.mark, got.at, got.outline, got.rotate), (markers.mark, markers.at, markers.outline, false));
+    for (x, y) in [(got.size, 6.0), (got.angle, 30.0), (got.interval, 20.0), (got.offset_along, 3.0), (got.average_angle, 8.0)] {
+        assert!(close(x, y), "{got:?}");
+    }
+    assert_eq!(m.color, Some(Rgba::rgb(0, 0, 200)));
+    assert!(close(m.offset, 2.0) && close(m.width.unwrap(), 0.5) && m.level == Some(2), "{m:?}");
+    // Written again, the same.
+    assert_eq!(write_style(&back).unwrap().text, written.text);
+    // A marker smaller than a point is written at a point, as RustGIS draws it, and said.
+    l.line_strokes = vec![LineStroke { markers: Some(LineMarkers { size: 0.25, ..markers }), ..LineStroke::default() }];
+    let written = write_style(&l).unwrap();
+    assert!(
+        codes(&written).iter().any(|(c, t)| *c == Some(LossCode::ApproximatedQgisExport) && t.starts_with("markers smaller than a point"))
+    );
+    let (back, _) = round_trip(&l);
+    assert!(close(back.line_strokes[0].markers.unwrap().size, MIN_MARKER_SIZE));
+    // An image along a line is written as a circle, said.
+    l.line_strokes = vec![LineStroke {
+        markers: Some(LineMarkers { mark: LineMark::Marker(Marker::Picture(Default::default())), ..markers }),
+        ..LineStroke::default()
+    }];
+    let written = write_style(&l).unwrap();
+    assert!(codes(&written).iter().any(|(c, t)| *c == Some(LossCode::ApproximatedQgisExport) && t.starts_with("its image markers")));
+    // Hash marks of no width draw nothing, in QGIS too.
+    l.line_strokes = vec![LineStroke { width: Some(0.0), markers: Some(hash), ..LineStroke::default() }];
+    let written = write_style(&l).unwrap();
+    assert!(written.text.contains("<Option name=\"line_style\" type=\"QString\" value=\"no\"/>"), "{}", written.text);
+    let (back, _) = round_trip(&l);
+    assert!(back.line_strokes.iter().all(|st| st.markers.is_none()), "{:?}", back.line_strokes);
+    // An arrow and markers on one stroke: both, the arrow under the markers, at the stroke's level.
+    l.line_strokes = vec![LineStroke { level: Some(3), arrow: Some(arrow), markers: Some(markers), ..LineStroke::default() }];
+    let (back, _) = round_trip(&l);
+    let [a, m] = &back.line_strokes[..] else { panic!("{:?}", back.line_strokes) };
+    assert!(a.arrow.is_some() && a.markers.is_none() && m.markers.is_some() && m.arrow.is_none());
+    assert_eq!((a.level, m.level), (Some(3), Some(3)));
+}
+
+/// Gradient and shapeburst fills read back as written: their colours and stops, how they run,
+/// their points (the centroid too) and spread; a shapeburst's depth, blur and holes.
+#[test]
+fn gradient_and_shapeburst_fills_read_back_as_written() {
+    use crate::fills::{GradientPoint, GradientShape, Spread, Stop, Stops};
+    let mut l = layer(GeometryType::Polygon);
+    let stops = Stops::new([Stop { at: 0.25, color: Rgba::rgb(255, 0, 0) }, Stop { at: 0.6, color: Rgba::new(0, 255, 0, 128) }]);
+    let gradients = [
+        FillPattern::Gradient {
+            shape: GradientShape::Radial,
+            color2: Rgba::rgb(0, 0, 90),
+            stops,
+            discrete: true,
+            from: GradientPoint::CENTROID,
+            to: GradientPoint::At([0.9, 0.2]),
+            spread: Spread::Reflect,
+            angle: 30.0,
+            in_view: true,
+        },
+        FillPattern::Gradient {
+            shape: GradientShape::Conical,
+            color2: Rgba::rgb(9, 9, 9),
+            stops: Stops::default(),
+            discrete: false,
+            from: GradientPoint::At([0.1, 0.3]),
+            to: GradientPoint::CENTROID,
+            spread: Spread::Repeat,
+            angle: 0.0,
+            in_view: false,
+        },
+        FillPattern::Shapeburst { color2: Rgba::rgb(1, 2, 3), stops, discrete: false, distance: Some(12.0), blur: 4, ignore_rings: true },
+        FillPattern::Shapeburst {
+            color2: Rgba::rgb(4, 5, 6),
+            stops: Stops::default(),
+            discrete: false,
+            distance: None,
+            blur: 0,
+            ignore_rings: false,
+        },
+    ];
+    l.fill_layers = gradients.iter().map(|&pattern| FillLayer { level: None, color: Some(Rgba::rgb(250, 240, 0)), pattern }).collect();
+    let written = write_style(&l).unwrap();
+    assert!(written.notes.is_empty(), "{:?}", codes(&written));
+    let (back, report) = round_trip(&l);
+    assert!(report.notes.is_empty(), "{:?}\n{}", report.notes, written.text);
+    assert_eq!(back.fill_layers.len(), gradients.len());
+    for (b, want) in back.fill_layers.iter().zip(&gradients) {
+        assert_eq!(b.color, Some(Rgba::rgb(250, 240, 0)));
+        assert_eq!(&b.pattern, want, "{}", written.text);
+    }
+    assert_eq!(write_style(&back).unwrap().text, written.text);
 }
