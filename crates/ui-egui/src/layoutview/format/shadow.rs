@@ -63,13 +63,15 @@ pub(super) fn shadow_section(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &E
                     }
                     ui.end_row();
                 }
-                // Its colour; how strong it shows is its opacity, above.
+                // Its colour, independent of its opacity, above: the opaque picker edits the raw RGB
+                // so a colour at alpha 0 keeps its hue, and a pick keeps the shadow's stored alpha.
                 let input_label = ui.label(tl!("Color"));
-                let mut c = crate::theme::c32(s.color);
+                let mut c = egui::Color32::from_rgb(s.color.r(), s.color.g(), s.color.b());
                 let resp = crate::widgets::opaque_color_button(ui, &mut c).labelled_by(input_label.id);
                 if resp.changed() {
                     crate::widgets::one_step_per_press(app, &resp);
-                    update(app, json!({"shadow": {"color": crate::theme::rgba(c).hex()}}));
+                    let color = rustgis_engine::map::Rgba::new(c.r(), c.g(), c.b(), s.color.a());
+                    update(app, json!({"shadow": {"color": color.hex()}}));
                 }
                 ui.end_row();
             },

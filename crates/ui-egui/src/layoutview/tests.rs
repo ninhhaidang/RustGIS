@@ -1458,6 +1458,70 @@ fn the_format_pane_gives_a_shadow() {
     assert_eq!(shadow(&h, text), Some(Shadow::default()));
 }
 
+/// The Format pane's Shadow colour button starts from the raw RGB even when the colour is fully
+/// transparent, and a picked RGB keeps the alpha the shadow already had, beside its separate
+/// Opacity field (#5276).
+#[test]
+fn a_shadow_colour_pick_keeps_its_alpha_and_starts_from_its_raw_rgb() {
+    use egui::accesskit::{Action, ActionData, ActionRequest, Role};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use rustgis_engine::map::Rgba;
+    for alpha in [0u8, 0x80] {
+        let mut app = RustGisApp::with_sample();
+        app.run("layout.new", json!({"name": "Shadow colour", "template": "blank"})).unwrap();
+        let li = app.session.active_layout.unwrap();
+        let before = Rgba::new(0x33, 0x66, 0x99, alpha);
+        let rect = app
+            .run(
+                "layout.addElement",
+                json!({"layout": li, "kind": "rectangle", "x": 20, "y": 20, "w": 60, "h": 40, "shadow": {"color": before.hex()}}),
+            )
+            .unwrap()["element"]
+            .as_u64()
+            .unwrap() as u32;
+        app.run("ui.pane.format", json!({})).unwrap();
+        app.layout.selected = Some(rect);
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                with_format(app, ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        let shadow_color =
+            |h: &egui_kittest::Harness<'_, RustGisApp>| h.state().session.project.layouts[li].element(rect).unwrap().shadow.unwrap().color;
+        assert_eq!(shadow_color(&h), before, "showing the control keeps the colour");
+        let undo = h.state().session.undo_depth();
+        let pane_numbers = h.query_all_by_role(Role::SpinButton).count();
+        let wells: Vec<_> = h.query_all_by_role(Role::ColorWell).collect();
+        assert_eq!(wells.len(), 3, "fill, outline and shadow");
+        assert_eq!(wells[2].value().as_deref(), Some("#336699ff"), "the shadow's swatch starts from its raw RGB");
+        wells[2].click();
+        h.run_steps(3);
+        assert_eq!(shadow_color(&h), before, "opening the picker picks nothing");
+        assert_eq!(h.state().session.undo_depth(), undo);
+        assert_eq!(h.query_all_by_role(Role::SpinButton).count(), pane_numbers + 3, "RGB, with no opacity field");
+        let (node, tree) = h.query_all_by_role(Role::SpinButton).nth(pane_numbers).unwrap().accesskit_node().locate();
+        h.event(egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::SetValue,
+            target_tree: tree,
+            target_node: node,
+            data: Some(ActionData::NumericValue(210.0)),
+        }));
+        h.run_steps(3);
+        assert_eq!(shadow_color(&h), Rgba::new(210, 0x66, 0x99, alpha), "the picked RGB, the other channels and alpha {alpha} kept");
+        assert_eq!(h.state().session.undo_depth(), undo + 1, "one undo step");
+        h.state_mut().run("edit.undo", json!(null)).unwrap();
+        assert_eq!(shadow_color(&h), before);
+    }
+}
+
 /// The selected element's Bring to Front and Send to Back buttons move it in the drawing
 /// order; a step it can't take is greyed.
 #[test]
