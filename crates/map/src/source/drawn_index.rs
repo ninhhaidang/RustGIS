@@ -26,6 +26,19 @@ pub struct DrawnBoxes {
     nodes: Vec<Vec<[f32; 4]>>,
 }
 
+/// `e` rounded outward to f32, as an index of boxes keeps them: a box around `e`.
+pub fn f32_box(e: &rustgis_geom::Extent) -> [f32; 4] {
+    let down = |v: f64| {
+        let f = v as f32;
+        if f64::from(f) > v { f.next_down() } else { f }
+    };
+    let up = |v: f64| {
+        let f = v as f32;
+        if f64::from(f) < v { f.next_up() } else { f }
+    };
+    [down(e.min_x), down(e.min_y), up(e.max_x), up(e.max_y)]
+}
+
 /// `b` met by `q`, both boxes as `[min x, min y, max x, max y]`.
 fn meets(b: &[f32; 4], q: &[f32; 4]) -> bool {
     b[0] <= q[2] && b[2] >= q[0] && b[1] <= q[3] && b[3] >= q[1]
@@ -41,9 +54,9 @@ fn around<'a>(boxes: impl Iterator<Item = &'a [f32; 4]>) -> [f32; 4] {
 impl DrawnBoxes {
     /// The index of these features' drawn boxes (feature id, box), sorted where they lie: the
     /// only memory it adds is the nodes above them. `None` when those can't be held, or `stop`
-    /// says to give up (it is asked between the steps). Each of its two sorts is one step that
-    /// doesn't look at `stop`: about a second for millions of features, on the worker that packs
-    /// it, never the frame.
+    /// says to give up (it is asked after the sort by x and before each slice's sort by y). The
+    /// sort by x is one step that doesn't look at `stop`: about half a second for millions of
+    /// features, on the worker that packs it, never the frame.
     pub fn new(mut boxes: Vec<(u32, [f32; 4])>, stop: impl Fn() -> bool) -> Option<DrawnBoxes> {
         let centre = |b: &[f32; 4], axis: usize| f64::from(b[axis]) + f64::from(b[axis + 2]);
         // Sort-Tile-Recursive: in vertical slices of whole leaves by x, each slice by y.
@@ -54,10 +67,10 @@ impl DrawnBoxes {
         let leaves = boxes.len().div_ceil(NODE);
         let slice = (leaves as f64).sqrt().ceil().max(1.0) as usize * NODE;
         for s in boxes.chunks_mut(slice) {
+            if stop() {
+                return None;
+            }
             s.sort_unstable_by(|a, b| centre(&a.1, 1).total_cmp(&centre(&b.1, 1)));
-        }
-        if stop() {
-            return None;
         }
         boxes.shrink_to_fit();
         let mut nodes: Vec<Vec<[f32; 4]>> = Vec::new();
@@ -94,10 +107,14 @@ impl DrawnBoxes {
     /// or `stop` says to give up (it is asked as the search goes).
     pub fn query(&self, q: [f32; 4], most: usize, stop: impl Fn() -> bool) -> Option<Vec<u64>> {
         let mut out = Vec::new();
-        self.walk(q, &stop, |id| {
-            out.push(u64::from(id));
-            out.len() <= most
-        })
+        self.walk(
+            |b| meets(b, &q),
+            &stop,
+            |id| {
+                out.push(u64::from(id));
+                out.len() <= most
+            },
+        )
         .then(|| {
             out.sort_unstable();
             out
@@ -111,10 +128,14 @@ impl DrawnBoxes {
         let mut matched = 0usize;
         if self.len() <= most
             || most == 0
-            || !self.walk(q, &stop, |_| {
-                matched += 1;
-                true
-            })
+            || !self.walk(
+                |b| meets(b, &q),
+                &stop,
+                |_| {
+                    matched += 1;
+                    true
+                },
+            )
             || matched <= most
         {
             return None;
@@ -123,20 +144,34 @@ impl DrawnBoxes {
         let mut ids = Vec::new();
         ids.try_reserve_exact(matched.div_ceil(stride)).ok()?;
         let mut seen = 0usize;
-        self.walk(q, &stop, |id| {
-            if seen.is_multiple_of(stride) {
-                ids.push(u64::from(id));
-            }
-            seen += 1;
-            true
-        })
+        self.walk(
+            |b| meets(b, &q),
+            &stop,
+            |id| {
+                if seen.is_multiple_of(stride) {
+                    ids.push(u64::from(id));
+                }
+                seen += 1;
+                true
+            },
+        )
         .then(|| {
             ids.sort_unstable();
             (ids, matched)
         })
     }
 
-    fn walk(&self, q: [f32; 4], stop: &impl Fn() -> bool, mut hit: impl FnMut(u32) -> bool) -> bool {
+    /// The ids of the features whose boxes `wanted` accepts, in the index's order (not sorted).
+    /// `wanted` is asked of the boxes of the nodes too, each around the boxes below it, so it must
+    /// accept every box around one it accepts (a box met, or a place within a distance of it).
+    pub fn visit(&self, wanted: impl Fn(&[f32; 4]) -> bool, mut hit: impl FnMut(u32)) {
+        self.walk(wanted, &|| false, |id| {
+            hit(id);
+            true
+        });
+    }
+
+    fn walk(&self, wanted: impl Fn(&[f32; 4]) -> bool, stop: &impl Fn() -> bool, mut hit: impl FnMut(u32) -> bool) -> bool {
         if stop() {
             return false;
         }
@@ -151,7 +186,7 @@ impl DrawnBoxes {
             }
             if level == 0 {
                 if let Some((id, b)) = self.leaves.get(i)
-                    && meets(b, &q)
+                    && wanted(b)
                     && !hit(*id)
                 {
                     return false;
@@ -159,7 +194,7 @@ impl DrawnBoxes {
                 continue;
             }
             let Some(b) = self.nodes.get(level - 1).and_then(|l| l.get(i)) else { continue };
-            if !meets(b, &q) {
+            if !wanted(b) {
                 continue;
             }
             let below = if level == 1 { self.leaves.len() } else { self.nodes.get(level - 2).map_or(0, Vec::len) };

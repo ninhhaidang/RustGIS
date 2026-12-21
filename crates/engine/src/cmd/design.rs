@@ -5,7 +5,8 @@
 use rustgis_data::value::PastClasses;
 use rustgis_data::{Feature, FieldType, Geometry, GeometryType, RowRef, Value, ValueRef};
 use rustgis_geom::{
-    Aeqd, Coord, MAX_LAT, POLE_TOLERANCE, SphericalMean, haversine_m, lonlat_to_merc, lonlat_to_plane, merc_to_lonlat, plane_to_lonlat,
+    Aeqd, Coord, Extent, MAX_LAT, POLE_TOLERANCE, SphericalMean, haversine_m, lonlat_to_merc, lonlat_to_plane, merc_to_lonlat,
+    plane_to_lonlat,
 };
 use rustgis_map::design::{
     AttributeRule, ContingentSet, Domain, DomainKind, Elevation, FeatureTemplate, Relationship, RuleKind, Subtype, Subtypes, TopologyRule,
@@ -3113,9 +3114,14 @@ fn snap_excluding(
         }
         let id = l.id;
         l.projected_in(&flat, &key);
-        let boxes = l.projected_extents();
-        for (row, g) in l.projected_cache().iter().enumerate() {
-            let Some(g) = g.as_ref().filter(|_| skip != Some((id, row))) else { continue };
+        let (boxes, shapes) = (l.projected_extents(), l.projected_cache());
+        // The rows whose kept box may be within reach, through the layer's index, ascending.
+        let near = |e: &Extent| {
+            let quadrant = if sn.quadrant { snap_derived::quadrant_reach_bound(e.width(), e.height()) } else { 0.0 };
+            e.padded(0.0, tol + quadrant).contains(m)
+        };
+        for row in l.projected_rows_where(near) {
+            let Some(g) = shapes.get(row).filter(|_| skip != Some((id, row))) else { continue };
             // Its box as kept with the projected shape: a snap asks on every pointer move.
             // A circle's quadrant points can lie slightly outside its vertices' box.
             let box_ = boxes.get(row).copied().unwrap_or_else(|| g.extent());

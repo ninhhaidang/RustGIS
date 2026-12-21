@@ -181,3 +181,104 @@ fn snapping_finds_what_a_search_of_every_shape_finds() {
         panic!("PROPERTY_SEED={seed}: {e}");
     }
 }
+
+/// Snapping on a layer large enough to be searched through its index of boxes (#2330) finds what
+/// it finds on the same shapes split into layers small enough to be searched row by row, in the
+/// same order: every kind of snap on, derived places and crossings too, with a feature left out
+/// and after an edit.
+#[test]
+fn snapping_through_the_index_finds_what_a_search_of_every_row_finds() {
+    let n = 3 * rustgis_engine::map::hit_index::MIN_ROWS;
+    let mut seed = 0x2330u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    // Points, lines and polygons, some circles (for centres and quadrants), over 2 km square.
+    let shapes: Vec<Option<Geometry>> = (0..n)
+        .map(|i| {
+            let at = (next() * 2000.0, next() * 2000.0);
+            let mut near = |k: usize| (0..k).map(|_| c((at.0 + next() * 40.0, at.1 + next() * 40.0))).collect::<Vec<_>>();
+            match i % 5 {
+                0 => Some(Geometry::Point(c(at))),
+                1 => Some(Geometry::Line(vec![near(4)])),
+                2 => {
+                    let r = 5.0 + next() * 30.0;
+                    let ring: Vec<Coord> = (0..=16)
+                        .map(|k| {
+                            let a = k as f64 * std::f64::consts::TAU / 16.0;
+                            c((at.0 + r * a.cos(), at.1 + r * a.sin()))
+                        })
+                        .collect();
+                    Some(Geometry::Polygon(vec![vec![ring]]))
+                }
+                3 => {
+                    let mut ring = near(5);
+                    ring.push(ring[0]);
+                    Some(Geometry::Polygon(vec![vec![ring]]))
+                }
+                _ => Some(Geometry::MultiPoint(near(3))),
+            }
+        })
+        .collect();
+    let small = 1000;
+    assert!(small < rustgis_engine::map::hit_index::MIN_ROWS);
+    let session = |parts: Vec<Vec<Option<Geometry>>>| {
+        let mut s = Session::new(Project::new("Snap index"));
+        s.map_mut().layers.clear();
+        let ids: Vec<u32> = parts.into_iter().enumerate().map(|(i, p)| s.map_mut().add_dataset(dataset(&format!("L{i}"), p))).collect();
+        // The layers in the order of their rows, as the large one holds them.
+        s.map_mut().layers.sort_by_key(|l| ids.iter().position(|id| *id == l.id));
+        s.map_mut().camera.res = 1.0;
+        s.map_mut().editing.snapping = Snapping {
+            enabled: true,
+            tolerance_px: TOLERANCE,
+            vertex: true,
+            edge: true,
+            end: true,
+            midpoint: true,
+            intersection: true,
+            center: true,
+            quadrant: true,
+            geometric_center: true,
+        };
+        (s, ids)
+    };
+    let (mut large, one) = session(vec![shapes.clone()]);
+    let (mut split, ids) = session(shapes.chunks(small).map(<[_]>::to_vec).collect());
+    let places: Vec<Coord> = (0..600)
+        .map(|i| {
+            if i % 3 == 0 {
+                shapes[(next() * n as f64) as usize].as_ref().map_or(c((0.0, 0.0)), |g| g.extent().center())
+            } else {
+                c((next() * 2000.0, next() * 2000.0))
+            }
+        })
+        .collect();
+    let compare = |large: &mut Session, split: &mut Session, skip: Option<usize>| {
+        let mut snapped = 0;
+        for at in &places {
+            let got = snap_except(large, *at, skip.map(|r| (one[0], r)));
+            let expected = snap_except(split, *at, skip.map(|r| (ids[r / small], r % small)));
+            assert_eq!(got, expected, "at {at:?}, leaving out {skip:?}");
+            snapped += usize::from(got.is_some());
+        }
+        assert!(snapped > 100, "the fixture snaps too little: {snapped}");
+    };
+    compare(&mut large, &mut split, None);
+    let used = large.map().layers.first().map_or(0, |l| l.hit_index_bytes());
+    assert!(used > 0, "no index was made");
+    compare(&mut large, &mut split, Some(7));
+    // An edit: the boxes and the index are made anew.
+    let moved = Some(Geometry::Point(c((1000.0, 1000.0))));
+    let row = 2 * small + 3;
+    for (s, (id, r)) in [(&mut large, (one[0], row)), (&mut split, (ids[row / small], row % small))] {
+        let l = s.map_mut().layer_mut(id).unwrap();
+        l.dataset.features.set_geometry(r, moved.clone());
+        l.touch_geometry();
+    }
+    assert_eq!(snap_except(&mut large, c((1003.0, 1000.0)), None), Some((c((1000.0, 1000.0)), "vertex")));
+    compare(&mut large, &mut split, None);
+}

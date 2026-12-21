@@ -27,7 +27,7 @@ mod render_lod;
 mod render_projection;
 pub use render_projection::{ProjectionFrame, ProjectionPause};
 mod render_view;
-pub use drawn_index::{DrawnBoxes, PACKING_BYTES};
+pub use drawn_index::{DrawnBoxes, PACKING_BYTES, f32_box};
 pub use render_view::KEPT_VIEW_BYTES;
 mod window;
 pub(crate) use window::Query;

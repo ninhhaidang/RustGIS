@@ -134,6 +134,15 @@ fn scenarios(dir: &Path) -> Vec<Scenario> {
             ],
             save: false,
         },
+        Scenario {
+            name: "select",
+            what: "a click and a rectangle select, through the index of the points' boxes (#2330)",
+            cmds: vec![
+                r#"select.atPoint={"lon":-93.3,"lat":45.0,"tolerancePx":50}"#.into(),
+                r#"select.byRect={"minLon":-93.35,"minLat":44.95,"maxLon":-93.25,"maxLat":45.05}"#.into(),
+            ],
+            save: false,
+        },
         Scenario { name: "edits_2", what: "2 one-cell edits", cmds: edits(2), save: false },
         Scenario { name: "edits_24", what: "24 one-cell edits: Undo holds as much as its budget", cmds: edits(24), save: false },
         Scenario { name: "edits_32", what: "32 one-cell edits", cmds: edits(32), save: false },

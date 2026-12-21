@@ -39,6 +39,10 @@ impl Projection {
     fn install(&self, layer: &mut Layer, key: &str) {
         let crs = layer.dataset.coord_crs();
         layer.projected = Arc::clone(&self.shapes);
+        if !Arc::ptr_eq(&layer.projected_extents, &self.extents) {
+            // An index of other boxes goes with them.
+            layer.hit_index = Default::default();
+        }
         layer.projected_extents = Arc::clone(&self.extents);
         layer.projected_vertices = self.vertices;
         layer.projected_own = false;

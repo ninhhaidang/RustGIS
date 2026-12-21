@@ -20,6 +20,7 @@ pub mod globe;
 pub mod graphics;
 pub mod graticule;
 pub mod ground;
+pub mod hit_index;
 pub mod label_by;
 pub mod layout;
 mod legend_classes;
@@ -466,6 +467,10 @@ pub struct Layer {
     /// A grid of its rows' boxes in its own coordinates, as last made ([`Layer::rows_touching`]).
     #[serde(skip)]
     row_boxes: row_boxes::Cache,
+    /// An index of its kept projected boxes, for clicks, box selection and snapping
+    /// ([`Layer::projected_rows_where`]).
+    #[serde(skip)]
+    hit_index: hit_index::Cache,
     /// Whether its projected or longitude/latitude copy was used since the map was detached for a
     /// drawing ([`Map::detach_reads`]): what an export drew, and so can say of itself.
     /// Hit-testing and snapping use them too, but on the live map, which no export reads this
@@ -655,6 +660,7 @@ impl Layer {
             extent_cache: _,
             areas_cache: _,
             row_boxes: _,
+            hit_index: _,
             drawn: _,
             view_memory: _,
             geometry_kinds: _,
@@ -966,6 +972,7 @@ impl Layer {
             extent_cache: ExtentCache::default(),
             areas_cache: AreasCache::default(),
             row_boxes: Default::default(),
+            hit_index: Default::default(),
             drawn: DrawnBy::default(),
             geometry_rev: 0,
             cache_gen: 0,
@@ -2485,6 +2492,28 @@ impl Layer {
         &self.projected_extents
     }
 
+    /// The rows of [`Layer::projected_cache`] whose kept box ([`Layer::projected_extents`])
+    /// `wanted` may accept, ascending, for a search that tests each row's box first (#2330): a
+    /// superset of those it accepts, rows without a kept box included. Found through an index of
+    /// the boxes ([`hit_index`]) made the second time it is asked for after they are made, and kept
+    /// until they are made again; every row on a layer of fewer than [`hit_index::MIN_ROWS`] or
+    /// while the index is packed on a worker. `wanted` must accept every box around a box it
+    /// accepts (a box met, a place within a distance of it), as it is asked of boxes rounded
+    /// outward and of boxes around several. Call [`Layer::projected_in`] first.
+    pub fn projected_rows_where(&self, wanted: impl Fn(&Extent) -> bool) -> hit_index::Rows {
+        self.hit_index.rows(&self.projected_extents, self.projected_cache().len(), wanted)
+    }
+
+    /// Whether the index of [`Layer::projected_rows_where`] is being packed on a worker.
+    pub fn hit_index_building(&self) -> bool {
+        self.hit_index.building()
+    }
+
+    /// The memory the index of [`Layer::projected_rows_where`] holds.
+    pub fn hit_index_bytes(&self) -> usize {
+        self.hit_index.bytes()
+    }
+
     /// The geometry as the last [`Layer::projected_in`] call drew it, without refreshing it: call
     /// that first (it needs `&mut self`) whenever the geometry or the map may have changed. On a
     /// map in the layer's own system it is the layer's rows, read in place, row for row with
@@ -2507,6 +2536,8 @@ impl Layer {
         self.projected = Default::default();
         self.projected_own = false;
         self.projected_extents = Default::default();
+        // Its index goes with the boxes, and a packing under way keeps nothing.
+        self.hit_index = Default::default();
         self.projected_vertices = 0;
         self.thinned = Default::default();
         self.projected_rev = u64::MAX;
@@ -2575,6 +2606,10 @@ impl Layer {
             if other.is_cached(&other.projected_for) {
                 self.projected = other.projected.clone();
                 self.projected_own = other.projected_own;
+                if !std::sync::Arc::ptr_eq(&self.projected_extents, &other.projected_extents) {
+                    // An index of other boxes goes with them.
+                    self.hit_index = Default::default();
+                }
                 self.projected_extents = other.projected_extents.clone();
                 self.projected_vertices = other.projected_vertices;
                 self.thinned = other.thinned.clone();
@@ -2600,6 +2635,8 @@ impl Layer {
             self.projected = Default::default();
             self.projected_own = false;
             self.projected_extents = Default::default();
+            // Its index goes with the boxes, and a packing under way keeps nothing.
+            self.hit_index = Default::default();
             self.projected_vertices = 0;
             self.thinned = Default::default();
             self.projected_rev = u64::MAX;
@@ -2729,6 +2766,7 @@ impl Layer {
         std::mem::swap(&mut self.extent_cache, &mut live.extent_cache);
         std::mem::swap(&mut self.areas_cache, &mut live.areas_cache);
         std::mem::swap(&mut self.row_boxes, &mut live.row_boxes);
+        std::mem::swap(&mut self.hit_index, &mut live.hit_index);
         std::mem::swap(&mut self.drawn, &mut live.drawn);
         std::mem::swap(&mut self.view_memory, &mut live.view_memory);
         std::mem::swap(&mut self.geometry_kinds, &mut live.geometry_kinds);
@@ -5816,10 +5854,10 @@ impl Map {
             return None;
         }
         l.projected_in(&flat, &key);
-        let boxes = l.projected_extents();
+        let (boxes, shapes) = (l.projected_extents(), l.projected_cache());
         let mut inside = false;
-        for (row, g) in l.projected_cache().iter().enumerate() {
-            if let Some(Geometry::Polygon(polys)) = g
+        for row in l.projected_rows_where(|e| e.contains(p)) {
+            if let Some(Geometry::Polygon(polys)) = shapes.get(row)
                 && boxes.get(row).is_none_or(|e| e.contains(p))
             {
                 for ring in polys.iter().flatten() {
@@ -5922,20 +5960,20 @@ impl Map {
                     out.extend(members.iter().map(|&row| (id, row)).take(limit - out.len()));
                 }
             }
-            let boxes = l.projected_extents();
+            let (boxes, shapes) = (l.projected_extents(), l.projected_cache());
+            // The rows whose kept box may be hit, through the layer's index: a point's box is
+            // within the tolerance whenever the point is, so none hit is left out.
             let hits = l
-                .projected_cache()
-                .iter()
-                .enumerate()
+                .projected_rows_where(|e| box_may_hit(e, p, tol))
                 .rev()
-                .filter(|(row, g)| {
+                .filter(|row| {
                     // A point is measured sooner than its box.
                     let near = |g: &Geometry| matches!(g, Geometry::Point(_)) || boxes.get(*row).is_none_or(|e| box_may_hit(e, p, tol));
                     rows.get(*row) == Some(&true)
                         && groups.moved.binary_search(row).is_err()
-                        && g.as_ref().is_some_and(|g| near(g) && g.hit(p, tol))
+                        && shapes.get(*row).is_some_and(|g| near(g) && g.hit(p, tol))
                 })
-                .map(|(row, _)| (id, row));
+                .map(|row| (id, row));
             out.extend(hits.take(limit.saturating_sub(out.len())));
         }
         out
@@ -5992,18 +6030,12 @@ impl Map {
             let middle = (e.min_x + e.max_x) / 2.0;
             let near = |x: f64| middle + seam_dx(x - middle, on_globe);
             hits.extend(groups.displaced.iter().filter(|(_, at, r)| reaches((near(at.x), at.y), *r)).map(|(row, ..)| *row));
-            let boxes = l.projected_extents();
-            hits.extend(
-                l.projected_cache()
-                    .iter()
-                    .enumerate()
-                    .filter(|(r, g)| {
-                        rows.get(*r) == Some(&true)
-                            && groups.moved.binary_search(r).is_err()
-                            && g.as_ref().is_some_and(|g| boxes.get(*r).is_none_or(|b| b.intersects(e)) && g.intersects_extent(e))
-                    })
-                    .map(|(r, _)| r),
-            );
+            let (boxes, shapes) = (l.projected_extents(), l.projected_cache());
+            hits.extend(l.projected_rows_where(|b| b.intersects(e)).filter(|r| {
+                rows.get(*r) == Some(&true)
+                    && groups.moved.binary_search(r).is_err()
+                    && shapes.get(*r).is_some_and(|g| boxes.get(*r).is_none_or(|b| b.intersects(e)) && g.intersects_extent(e))
+            }));
             hits.sort_unstable();
             if !hits.is_empty() {
                 out.push((id, hits));
@@ -6484,6 +6516,7 @@ impl Layer {
             extent_cache: _,
             areas_cache: _,
             row_boxes: _,
+            hit_index: _,
             drawn: _,
             view_memory: _,
             geometry_kinds: _,
@@ -9097,6 +9130,11 @@ mod tests {
     /// What a click and a box find is what a search of every drawn shape finds, whatever the
     /// kind, at the very limit of the tolerance and beside it too.
     fn assert_finds_what_every_shape_gives(m: &mut Map, next: &mut impl FnMut() -> f64) {
+        assert_finds_what_every_shape_gives_at(m, next, 1);
+    }
+
+    /// [`assert_finds_what_every_shape_gives`] at every `nth` place of the shapes, for a large layer.
+    fn assert_finds_what_every_shape_gives_at(m: &mut Map, next: &mut impl FnMut() -> f64, nth: usize) {
         let scale = 1e6;
         let id = m.layers[0].id;
         let (flat, key) = (m.flat(), m.projection.code());
@@ -9118,7 +9156,7 @@ mod tests {
             assert_eq!(m.hits_at(p, tol, scale, |_| true, false, usize::MAX), every, "{p:?} within {tol}");
         };
         for tol in [0.0, 1e-9, 0.1, 777.7, 20_000.0] {
-            for c in places.iter().copied().filter(|c| c.is_finite()) {
+            for c in places.iter().copied().step_by(nth).filter(|c| c.is_finite()) {
                 check(c, tol);
                 // The limit on each side, and the numbers next to it.
                 for x in [c.x + tol, c.x - tol] {
@@ -9173,6 +9211,225 @@ mod tests {
             assert_eq!(m.hits_at(at, 1.0, 1e6, |_| true, false, 10), vec![(id, 8), (id, 0)], "{code}");
             assert_finds_what_every_shape_gives(&mut m, &mut next);
         }
+    }
+
+    /// Through the index of a large layer's boxes (#2330), a click and a box find what a search of
+    /// every drawn shape finds, in three projections, and on Mercator with a definition query and
+    /// after an edit makes the boxes anew.
+    #[test]
+    fn clicks_and_boxes_through_the_index_find_what_a_search_of_every_shape_finds() {
+        let mut next = sequence(0x2330_2330_2330_2330);
+        for code in ["mercator", "EPSG:31983", "mollweide +lon_0=-90"] {
+            let mut m = Map::new("Map");
+            let id = m.add_dataset(shapes_of_every_kind(&mut next, 2 * hit_index::MIN_ROWS + 7));
+            m.projection = Projection::from_code(code).unwrap();
+            assert_finds_what_every_shape_gives_at(&mut m, &mut next, 397);
+            let built = m.layers[0].hit_index_bytes();
+            assert!(built > 0, "{code}: no index was made");
+            if code != "mercator" {
+                continue;
+            }
+            m.layers[0].definition_query = Some("n > 20".into());
+            assert_finds_what_every_shape_gives_at(&mut m, &mut next, 397);
+            m.layers[0].definition_query = None;
+            // An edit makes the boxes anew, and the index with them.
+            let l = m.layer_mut(id).unwrap();
+            let far = Coord::new(-40.0, -10.0);
+            l.dataset.features.set_geometry(0, Some(Geometry::Point(far)));
+            l.dataset.features.set_geometry(4, None);
+            l.dataset.features.set_geometry(8, Some(Geometry::Line(vec![vec![far, Coord::new(-39.0, -10.0)]])));
+            l.touch_geometry();
+            let at = m.flat().forward(far).unwrap();
+            assert_eq!(m.hits_at(at, 1.0, 1e6, |_| true, false, 10), vec![(id, 8), (id, 0)], "{code}");
+            assert_finds_what_every_shape_gives_at(&mut m, &mut next, 397);
+        }
+    }
+
+    /// An index packed on a worker: until it is ready every row is looked at, after that the
+    /// index; one packed for boxes made again since is not kept.
+    #[test]
+    fn an_index_packed_on_a_worker_finds_the_same_and_is_dropped_when_stale() {
+        hit_index::INLINE_FOR_TESTS.with(|n| n.set(hit_index::MIN_ROWS));
+        let mut next = sequence(0x5EED);
+        let mut m = Map::new("Map");
+        let id = m.add_dataset(shapes_of_every_kind(&mut next, 3 * hit_index::MIN_ROWS));
+        let (flat, key) = (m.flat(), m.projection.code());
+        let near = |p: Coord| move |e: &Extent| box_may_hit(e, p, 1000.0);
+        let p = lonlat_to_merc(Coord::new(-50.0, -20.0));
+        m.layers[0].projected_in(&flat, &key);
+        let rows = m.layers[0].projected_cache().len();
+        // The first look at new boxes looks at every row; the second starts the packing, and
+        // looks at every row too.
+        assert_eq!(m.layers[0].projected_rows_where(near(p)).len(), rows);
+        assert_eq!(m.layers[0].projected_rows_where(near(p)).len(), rows);
+        let wait = std::time::Instant::now();
+        while m.layers[0].hit_index_building() {
+            std::thread::sleep(std::time::Duration::from_millis(1)); // test-wait: the worker's end is the signal; it has none to block on
+            assert!(wait.elapsed().as_secs() < 60, "the worker never finished");
+        }
+        assert!(m.layers[0].hit_index_bytes() > 0);
+        assert!(m.layers[0].projected_rows_where(near(p)).len() < rows);
+        assert_finds_what_every_shape_gives_at(&mut m, &mut next, 397);
+        // Drawn again from the same shapes, the boxes are those kept for them, and so is the index.
+        m.layer_mut(id).unwrap().touch_geometry();
+        m.layers[0].projected_in(&flat, &key);
+        assert!(m.layers[0].projected_rows_where(near(p)).len() < rows);
+        // Boxes made again while one is packed: that one goes, and one is packed for the new ones.
+        let edit = |m: &mut Map, k: f64| {
+            let l = m.layer_mut(id).unwrap();
+            l.dataset.features.set_geometry(0, Some(Geometry::Point(Coord::new(-50.0 + k, -20.0))));
+            l.touch_geometry();
+            l.projected_in(&flat, &key);
+        };
+        edit(&mut m, 0.1);
+        assert_eq!(m.layers[0].projected_rows_where(near(p)).len(), rows);
+        assert_eq!(m.layers[0].projected_rows_where(near(p)).len(), rows);
+        edit(&mut m, 0.2);
+        // Whether or not that packing ended meanwhile, its index isn't used for the new boxes.
+        assert_eq!(m.layers[0].projected_rows_where(near(p)).len(), rows, "an index of the old boxes was used");
+        // A layer's index let go while it is packed stops that packing.
+        edit(&mut m, 0.25);
+        let _ = m.layers[0].projected_rows_where(near(p));
+        let _ = m.layers[0].projected_rows_where(near(p));
+        let slot = std::sync::Arc::clone(&m.layers[0].hit_index.0);
+        m.layers[0].clear_cache();
+        assert!(slot.lock().unwrap().building.is_none());
+        m.layers[0].projected_in(&flat, &key);
+        // Boxes made anew on each change, asked for once each (a drag), are never packed.
+        edit(&mut m, 0.3);
+        assert_eq!(m.layers[0].projected_rows_where(near(p)).len(), rows);
+        assert!(!m.layers[0].hit_index_building() && m.layers[0].hit_index_bytes() == 0);
+        hit_index::INLINE_FOR_TESTS.with(|n| n.set(hit_index::INLINE_ROWS));
+    }
+
+    /// Times a click, Identify and box selection on a large layer with and without the index, and
+    /// the index's packing and size (#2330):
+    /// `cargo test --release -p rustgis-map -- --ignored --nocapture hit_index_timings`.
+    #[test]
+    #[ignore = "a timing, not a check: run by hand in a release build"]
+    fn hit_index_timings() {
+        let time = |f: &mut dyn FnMut()| {
+            let mut runs: Vec<f64> = (0..61)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    f();
+                    t.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            runs.sort_by(f64::total_cmp);
+            runs[30]
+        };
+        for (n, vertices) in [(50_000usize, 20usize), (500_000, 20), (5_500, 2_000), (500_000, 1)] {
+            let mut next = sequence(n as u64);
+            let mut d = Dataset::new("big", GeometryType::Polygon, vec![]);
+            for _ in 0..n {
+                let at = Coord::new(next() * 40.0 - 20.0, next() * 40.0 - 20.0);
+                let g = if vertices == 1 {
+                    Geometry::Point(at)
+                } else {
+                    let r = 0.01 + next() * 0.05;
+                    let mut ring: Vec<Coord> = (0..vertices)
+                        .map(|k| {
+                            let a = k as f64 * std::f64::consts::TAU / vertices as f64;
+                            Coord::new(at.x + r * a.cos(), at.y + r * a.sin())
+                        })
+                        .collect();
+                    ring.push(ring[0]);
+                    Geometry::Polygon(vec![vec![ring]])
+                };
+                d.push(Some(g), vec![]);
+            }
+            let mut m = Map::new("Map");
+            m.add_dataset(d);
+            let (flat, key) = (m.flat(), m.projection.code());
+            m.layers[0].projected_in(&flat, &key);
+            let places: Vec<Coord> = (0..61).map(|_| lonlat_to_merc(Coord::new(next() * 40.0 - 20.0, next() * 40.0 - 20.0))).collect();
+            let tol = 2000.0;
+            let side = lonlat_to_merc(Coord::new(20.0, 20.0)).x * 2.0;
+            let mut report = Vec::new();
+            // Packed where asked for, to time it.
+            hit_index::INLINE_FOR_TESTS.with(|i| i.set(usize::MAX));
+            for off in [true, false] {
+                hit_index::OFF_FOR_TESTS.with(|o| o.set(off));
+                let packed = time(&mut || {
+                    if !off {
+                        m.layers[0].hit_index = Default::default();
+                        let _ = m.layers[0].projected_rows_where(|_| false);
+                        let _ = m.layers[0].projected_rows_where(|_| false);
+                    }
+                });
+                let mut k = 0;
+                let mut at = || {
+                    k += 1;
+                    places[k % places.len()]
+                };
+                let hit = time(&mut || {
+                    std::hint::black_box(m.hit(at(), tol, 1e6, |_| true));
+                });
+                let identify = time(&mut || {
+                    std::hint::black_box(m.hits_at(at(), tol, 1e6, |_| true, false, 100));
+                });
+                let small = time(&mut || {
+                    let p = at();
+                    std::hint::black_box(m.hits_in(&Extent::from_points(p, Coord::new(p.x + side * 0.02, p.y + side * 0.02)), 1e6));
+                });
+                let half = time(&mut || {
+                    let p = at();
+                    std::hint::black_box(m.hits_in(&Extent::from_points(p, Coord::new(p.x + side * 0.5, p.y + side * 0.5)), 1e6));
+                });
+                report.push((off, packed, hit, identify, small, half));
+            }
+            let l = &m.layers[0];
+            eprintln!(
+                "{n} x {vertices}: index {} bytes ({:.1} a row), {:.3} of the layer's view memory ({} bytes)",
+                l.hit_index_bytes(),
+                l.hit_index_bytes() as f64 / n as f64,
+                l.hit_index_bytes() as f64 / l.view_cache_bytes() as f64,
+                l.view_cache_bytes()
+            );
+            for (off, packed, hit, identify, small, half) in report {
+                eprintln!(
+                    "  {}: pack {packed:.3} ms, hit {hit:.3}, identify {identify:.3}, box 2% {small:.3}, box half {half:.3}",
+                    if off { "every row" } else { "index" }
+                );
+            }
+        }
+        hit_index::OFF_FOR_TESTS.with(|o| o.set(false));
+        hit_index::INLINE_FOR_TESTS.with(|i| i.set(hit_index::INLINE_ROWS));
+    }
+
+    /// A mask looked for through the index finds what it finds row by row.
+    #[test]
+    fn a_mask_through_the_index_leaves_out_what_every_shape_does() {
+        let mut next = sequence(0xA5A5);
+        let mut m = Map::new("Map");
+        m.add_dataset(shapes_of_every_kind(&mut next, 2 * hit_index::MIN_ROWS));
+        let (flat, key) = (m.flat(), m.projection.code());
+        let shapes = m.layers[0].projected_in(&flat, &key).to_vec();
+        for _ in 0..300 {
+            let p = lonlat_to_merc(Coord::new(next() * 5.0 - 52.5, next() * 5.0 - 22.5));
+            let mut inside = false;
+            for g in shapes.iter().flatten() {
+                if let Geometry::Polygon(polys) = g {
+                    for ring in polys.iter().flatten() {
+                        for run in ring.split(|c| !c.is_finite()) {
+                            inside ^= rustgis_data::geometry::ring_contains(run, p);
+                        }
+                    }
+                }
+            }
+            assert_eq!(m.mask_leaves_out("shapes", p), Some(!inside), "{p:?}");
+        }
+        assert!(m.layers[0].hit_index_bytes() > 0);
+        // Its index goes with the projected copy, whichever way that is let go.
+        m.layers[0].clear_cache();
+        assert_eq!(m.layers[0].hit_index_bytes(), 0);
+        m.layers[0].projected_in(&flat, &key);
+        let _ = m.layers[0].projected_rows_where(|_| true);
+        let _ = m.layers[0].projected_rows_where(|_| true);
+        assert!(m.layers[0].hit_index_bytes() > 0);
+        m.layers[0].release_projected_other_than("another map");
+        assert_eq!(m.layers[0].hit_index_bytes(), 0);
     }
 
     #[test]

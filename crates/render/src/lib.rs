@@ -432,6 +432,7 @@ use rustgis_geom::{Coord, Extent, extent_to_merc, lonlat_to_merc};
 use rustgis_map::globe::{V3, densify};
 use rustgis_map::label_by::{LabelRank, Rank};
 use rustgis_map::layout::TextAlign;
+use rustgis_map::source::f32_box;
 use rustgis_map::{Camera, Globe, LabelPlacement, LineMark, LineStroke, Map, Marker, Rgba, Symbol};
 pub use text::{covers_quietly, halo_reach};
 /// The image type pages and maps are drawn into.
@@ -3093,19 +3094,6 @@ fn visit_draw(
     };
     let result = source.visit_draw_chunks(rows, fields, COMPLETE_CHUNK_BYTES, visit)?;
     if matches!(read, Some(ViewRead::Sample(_))) { Ok(result) } else { complete_batch(result) }
-}
-
-/// `e` rounded outward to f32, as an index of boxes keeps them.
-fn f32_box(e: &Extent) -> [f32; 4] {
-    let down = |v: f64| {
-        let f = v as f32;
-        if f64::from(f) > v { f.next_down() } else { f }
-    };
-    let up = |v: f64| {
-        let f = v as f32;
-        if f64::from(f) < v { f.next_up() } else { f }
-    };
-    [down(e.min_x), down(e.min_y), up(e.max_x), up(e.max_y)]
 }
 
 fn complete_batch(result: rustgis_data::source::Batch) -> rustgis_data::Result<rustgis_data::source::Batch> {

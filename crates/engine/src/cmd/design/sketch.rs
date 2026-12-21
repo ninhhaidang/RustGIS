@@ -3,7 +3,7 @@
 
 use rustgis_analysis::sketch_edit;
 use rustgis_data::Geometry;
-use rustgis_geom::Coord;
+use rustgis_geom::{Coord, Extent};
 use serde_json::{Value, json};
 
 use super::{Change, apply, apply_with, selection_layer};
@@ -302,9 +302,14 @@ fn nearest_edge(s: &mut Session, from: Coord, to: Coord, px: f64, only: Option<u
         l.projected_in(&flat, &key);
         // The boxes `projected_in` keeps, row for row: no walk over every shape's vertices on
         // each pointer move.
-        let boxes = l.projected_extents();
-        for (row, g) in l.projected_cache().iter().enumerate() {
-            let Some(g) = g.as_ref().filter(|_| drawn.get(row) == Some(&true)) else { continue };
+        let (boxes, shapes) = (l.projected_extents(), l.projected_cache());
+        // The rows whose kept box may reach both points, through the layer's index, ascending.
+        let reaches = |e: &Extent| {
+            let e = e.padded(0.0, tol);
+            e.contains(a) && e.contains(b)
+        };
+        for row in l.projected_rows_where(reaches) {
+            let Some(g) = shapes.get(row).filter(|_| drawn.get(row) == Some(&true)) else { continue };
             let e = boxes.get(row).copied().unwrap_or_else(|| g.extent()).padded(0.0, tol);
             if !e.contains(a) || !e.contains(b) {
                 continue;
