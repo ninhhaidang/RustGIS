@@ -6921,22 +6921,20 @@ fn worldview_menu(app: &mut RustGisApp, ui: &mut Ui) {
         }
         ui.separator();
         let detail = Detail::from_code(&app.ui.worldview_detail).unwrap_or_default();
-        egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.6).show(ui, |ui| {
-            for w in Worldview::all() {
-                let text = if sample::text(View::new(w, detail)).is_some() {
-                    name(w).to_string()
-                } else {
-                    crate::i18n::fmt("{name} (download)", &[("name", name(w))])
-                };
-                if ui.selectable_label(w == wanted.worldview, text).clicked() {
-                    let _ = app.run("ui.worldview", json!({"worldview": w.code()}));
-                    ui.close();
-                }
-                if w.built_in() {
-                    ui.separator();
-                }
+        for w in Worldview::all() {
+            let text = if sample::text(View::new(w, detail)).is_some() {
+                name(w).to_string()
+            } else {
+                crate::i18n::fmt("{name} (download)", &[("name", name(w))])
+            };
+            if ui.selectable_label(w == wanted.worldview, text).clicked() {
+                let _ = app.run("ui.worldview", json!({"worldview": w.code()}));
+                ui.close();
             }
-        });
+            if w.built_in() {
+                ui.separator();
+            }
+        }
     });
 }
 
@@ -7026,6 +7024,61 @@ mod tests {
         );
         h.run();
         h
+    }
+
+    /// Settings' long Worldview menu uses the ribbon menu's solid scroll bar, and a press on that
+    /// bar scrolls without closing the menu (#5274).
+    #[test]
+    fn the_worldview_menu_stays_open_on_its_scroll_bar() {
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1024.0, 768.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                ui.horizontal(|ui| settings_tab(app, ui));
+            },
+            RustGisApp::with_sample(),
+        );
+        h.run_steps(2);
+        let opener = h.get_by_label_contains("Worldview").rect();
+        h.get_by_label_contains("Worldview").click();
+        // Laid out once to measure the complete menu, then scrolled by `show_menu`.
+        h.run_steps(4);
+        // A kept or process-installed view drops "(download)". These exact matches cannot find
+        // the opener, whose full label also includes "Worldview" above the worldview name.
+        let vietnam =
+            h.query_by_label("Vietnam").or_else(|| h.query_by_label("Vietnam (download)")).expect("the complete Worldview menu is open");
+        let china =
+            h.query_by_label("China").or_else(|| h.query_by_label("China (download)")).expect("China is a row in the open Worldview menu");
+
+        let room = (h.ctx.content_rect().bottom() - opener.bottom() - 24.0).max(120.0);
+        let body_height = vietnam.rect().bottom() - h.get_by_label("Detail").rect().top();
+        assert!(body_height > room, "the Worldview menu needs its scroll bar: {body_height} > {room}");
+
+        // `show_menu` uses egui's solid scroll style, whose bar is in its own gutter beside the
+        // rows. Seven points right of a full-width row is in that gutter, not on the row.
+        let row = china.rect();
+        let bar = pos2(row.max.x + 7.0, row.center().y);
+        assert!(bar.x > row.right() && h.ctx.content_rect().contains(bar), "the press is beside the row and inside the window: {bar:?}");
+        h.event(egui::Event::PointerMoved(bar));
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: bar,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run();
+        }
+        h.run_steps(2);
+        assert!(
+            h.query_by_label("Vietnam").is_some() || h.query_by_label("Vietnam (download)").is_some(),
+            "a press on the Worldview menu's scroll bar keeps it open"
+        );
     }
 
     /// The Style tab's marker Size box takes the 1 to 80 points `layer.marker` takes. Stopping at
