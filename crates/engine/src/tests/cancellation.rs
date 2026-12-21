@@ -886,7 +886,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ),
         (
             "ee.add",
-            "its read ahead makes up to four sequential HTTP requests (token renewal, map POST, and one 401 retry) with Cancel checks (rustgis_data::progress::check) between them, while each blocking request itself has no check inside it and is bounded by the 30 s request timeout; the sweep's cases would each need a signed-in session and a mock Earth Engine, which its shared fixtures don't hold (cmd::ee and ee_maps tests cover it, including Cancel between requests)",
+            "its read ahead makes up to four sequential HTTP requests (token renewal, map POST, and one 401 retry), or with bbox one getPixels request per part of the box, with Cancel checks (rustgis_data::progress::check) between them, while each blocking request itself has no check inside it and is bounded by its timeout (30 s for a map, 2 minutes for a part of a box); the sweep's cases would each need a signed-in session and a mock Earth Engine, which its shared fixtures don't hold (cmd::ee, ee_maps and ee_pixels tests cover it, including Cancel between requests)",
         ),
     ];
     let covered = covered.into_inner();

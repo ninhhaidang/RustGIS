@@ -36,7 +36,7 @@ pub fn commands() -> Vec<C> {
             .effects(Effects::NONE.with(Effect::Network))
             .read_ahead("Add Earth Engine Layer", true, prepare_add)
             .params(
-            r##"{"asset": "an Earth Engine image's asset ID, such as USGS/SRTMGL1_003 or projects/…/assets/…", "bands"?: [band] | [red, green, blue] (band names; absent: as Earth Engine draws the image), "min"?: number, "max"?: number (the values drawn from the palette's first colour, or black, to its last, or full colour: both or neither), "palette"?: [colour] (hex colours such as "0000ff" or "#0000ff", for one band), "name"?: text (the asset ID's last part)} → a tile layer of the asset drawn by Earth Engine for the project signed in with ee.signIn; every tile is a request to Earth Engine, counted against that project's quota. The project saves the layer's address, never the sign-in; Earth Engine keeps the map for a limited time: after that, its tiles say the map has expired, and the asset is added again (without a sign-in for its project, they say they are refused). Reading a box of the asset as a raster (bbox, cellSize) isn't supported yet. Desktop and command line only"##,
+            r##"{"asset": "an Earth Engine image's asset ID, such as USGS/SRTMGL1_003 or projects/…/assets/…", "bands"?: [band] | [red, green, blue] (band names; absent: as Earth Engine draws the image; with bbox, required: the bands read, one or more), "min"?: number, "max"?: number (the values drawn from the palette's first colour, or black, to its last, or full colour: both or neither; with bbox, the raster's stretch), "palette"?: [colour] (hex colours such as "0000ff" or "#0000ff", for one band; not with bbox), "bbox"?: [west, south, east, north] in degrees | "view" (a box of the asset read as a raster layer instead, with Earth Engine's getPixels, on a longitude/latitude grid of whole cells from the box's west and north edges; a box past one request's 32,768 cells a side or 48 MiB, counted at 8 bytes a value, is read in several requests, one after another, and put together; at most 64 million values, all bands together; when Earth Engine's answer gives no no-data value, cells it masks may come as 0, as the notice says), "cellSize"?: number (with bbox, required: the cells' size in degrees, such as 0.00025, about 28 m), "name"?: text (the asset ID's last part)} → a tile layer of the asset drawn by Earth Engine for the project signed in with ee.signIn; every tile is a request to Earth Engine, counted against that project's quota. The project saves the layer's address, never the sign-in; Earth Engine keeps the map for a limited time: after that, its tiles say the map has expired, and the asset is added again (without a sign-in for its project, they say they are refused). With bbox, a raster layer whose cells the project keeps (never the sign-in), each request counted against the project's quota. Desktop and command line only"##,
         ),
     ]
 }
@@ -47,9 +47,10 @@ const ASSET: &str = "asset is an Earth Engine image's asset ID (text, such as US
 const BANDS: &str = "bands is one band name, or three for red, green and blue (a list of text without spaces or commas, such as [\"B4\", \"B3\", \"B2\"], or one text with commas, \"B4,B3,B2\")";
 /// What `ee.add` says of its palette parameter.
 const PALETTE: &str = "palette is a list of hex colours, such as [\"0000ff\", \"#ff0000\"], for one band";
-/// What `ee.add` says of a box to read.
-const NO_BOX: &str =
-    "bbox and cellSize (reading a box of the asset as a raster) aren't supported yet: ee.add shows the asset as tiles; leave them out";
+/// What `ee.add` says of the cell size of a box to read.
+const CELL: &str = "with bbox, cellSize is the size of the raster's cells in degrees, above 0 (such as 0.00025, about 28 m)";
+/// What `ee.add` says of the bands of a box to read.
+const BOX_BANDS: &str = "with bbox, bands names the bands to read, one or more (a list of text without spaces or commas, such as [\"elevation\"], or one text with commas, \"B4,B3,B2\"): each request's size is worked out from them";
 
 /// An `ee.add` request: the asset, how it is drawn and the layer's name.
 #[derive(Clone, Debug)]
@@ -58,6 +59,8 @@ struct Request {
     look: ee_maps::Look,
     name: String,
     name_cut: bool,
+    /// With `"bbox"`: the cell size of the raster read.
+    cell: Option<f64>,
 }
 
 /// A tile layer's name takes at most 120 characters (see `TileLayer::sanitize` and `map.setTiles`).
@@ -66,9 +69,6 @@ const MAX_TILE_NAME: usize = 120;
 /// Reads `ee.add`'s parameters, for the command and for the request made before it.
 fn request(p: &Value) -> Result<Request, String> {
     let invalid = |m: &str| ErrorCode::InvalidParameter.message(m);
-    if ["bbox", "cellSize"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
-        return Err(invalid(NO_BOX));
-    }
     let asset = ps(p, "asset").map(str::trim).filter(|v| !v.is_empty()).ok_or_else(|| required_parameter(p, "asset", ASSET))?;
     if !ee_maps::valid_asset(asset) {
         return Err(invalid(&format!(
@@ -89,10 +89,22 @@ fn request(p: &Value) -> Result<Request, String> {
             Some(_) => Err(invalid(what)),
         }
     };
-    let bands = texts("bands", BANDS)?.unwrap_or_default();
-    if p.get("bands").is_some_and(|b| !b.is_null())
-        && (!matches!(bands.len(), 1 | 3) || bands.iter().any(|b| b.is_empty() || b.contains(',') || b.chars().any(char::is_whitespace)))
-    {
+    let boxed = p.get("bbox").is_some_and(|v| !v.is_null());
+    let cell = match p.get("cellSize") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_f64().filter(|c| c.is_finite() && *c > 0.0).ok_or_else(|| invalid(CELL))?),
+    };
+    match (boxed, cell) {
+        (true, None) => return Err(invalid(CELL)),
+        (false, Some(_)) => return Err(invalid("cellSize goes with bbox, the box read as a raster: give bbox too, or leave cellSize out")),
+        _ => {}
+    }
+    let bad = |b: &String| b.is_empty() || b.contains(',') || b.chars().any(char::is_whitespace);
+    let bands = texts("bands", if boxed { BOX_BANDS } else { BANDS })?.unwrap_or_default();
+    if boxed && (bands.is_empty() || bands.iter().any(bad)) {
+        return Err(invalid(BOX_BANDS));
+    }
+    if !boxed && p.get("bands").is_some_and(|b| !b.is_null()) && (!matches!(bands.len(), 1 | 3) || bands.iter().any(bad)) {
         return Err(invalid(BANDS));
     }
     let number = |key: &str, what: &str| match p.get(key) {
@@ -123,6 +135,11 @@ fn request(p: &Value) -> Result<Request, String> {
                 .collect::<Result<Vec<_>, _>>()?
         }
     };
+    if boxed && !palette.is_empty() {
+        return Err(invalid(
+            "palette doesn't go with bbox: the raster is drawn with the app's own colour ramps (raster.symbology); leave palette out",
+        ));
+    }
     if bands.len() == 3 && !palette.is_empty() {
         return Err(invalid("a palette colours one band: give one band in bands, or no palette"));
     }
@@ -142,20 +159,65 @@ fn request(p: &Value) -> Result<Request, String> {
             }
         }
     };
-    Ok(Request { asset: asset.to_string(), look: ee_maps::Look { bands, range, palette }, name, name_cut })
+    Ok(Request { asset: asset.to_string(), look: ee_maps::Look { bands, range, palette }, name, name_cut, cell })
 }
 
-/// Makes the asset's map off the window's thread when the parameters are good (otherwise the
-/// command says what is wrong). The read-ahead always runs even with no session yet, and `add`
-/// takes whatever result the worker produced (including a missing-session error), so the window's
-/// thread never calls Earth Engine even if a sign-in finishes after the worker ran.
-/// `ee_maps::create_map` checks Cancel (`rustgis_data::progress::check`) between its up to four
-/// sequential HTTP requests (token renewal, map POST, and one 401 retry), while each blocking
-/// request itself has no Cancel check inside it and is bounded by `arcgis_auth`'s 30 s timeout.
+/// Makes the asset's map, or reads its box, off the window's thread when the parameters are good
+/// (otherwise the command says what is wrong). The read-ahead always runs even with no session
+/// yet, and `add` takes whatever result the worker produced (including a missing-session error),
+/// so the window's thread never calls Earth Engine even if a sign-in finishes after the worker
+/// ran. `ee_maps::create_map` checks Cancel (`rustgis_data::progress::check`) between its up to
+/// four sequential HTTP requests (token renewal, map POST, and one 401 retry), and
+/// `ee_pixels::read_box` before each of its requests and after each answer is placed, counting
+/// them as progress; each blocking request itself has no Cancel check inside it and is bounded by
+/// a timeout (30 s for a map, 2 minutes for a box's request).
 #[cfg(not(target_arch = "wasm32"))]
-fn prepare_add(_s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
-    let Ok(r) = request(p) else { return Ok(None.into()) };
-    Ok(Some(super::reads::ahead("Add Earth Engine Layer", "ee.add".into(), move || ee_maps::create_map(&r.asset, &r.look))).into())
+fn prepare_add(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
+    let Ok(work) = request(p).and_then(|r| work(s, p, &r)) else { return Ok(None.into()) };
+    Ok(Some(super::reads::ahead("Add Earth Engine Layer", "ee.add".into(), work)).into())
+}
+
+/// What Earth Engine made for `ee.add`: the asset's map, or its box read as a raster. (The
+/// browser makes neither.)
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+enum Made {
+    Map(String),
+    Raster(Box<BoxRead>),
+}
+
+/// A box read as a raster layer (its GeoTIFF written for the project), its size and requests.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+struct BoxRead {
+    layer: rustgis_map::RasterLayer,
+    columns: u32,
+    rows: u32,
+    cell: f64,
+    requests: usize,
+    /// Whether Earth Engine's answer gave no no-data value.
+    unmarked: bool,
+}
+
+/// The work of `ee.add` for `r`, planned here (the box, which may be the view, and its requests)
+/// and run off the window's thread.
+#[cfg(not(target_arch = "wasm32"))]
+fn work(s: &Session, p: &Value, r: &Request) -> Result<Box<dyn FnOnce() -> Result<Made, String> + Send>, String> {
+    use crate::render::rustgis_tiles::ee_pixels;
+    let (asset, look) = (r.asset.clone(), r.look.clone());
+    let Some(cell) = r.cell else {
+        return Ok(Box::new(move || ee_maps::create_map(&asset, &look).map(Made::Map)));
+    };
+    let invalid = |e: String| ErrorCode::InvalidParameter.message(&e);
+    let bbox = super::layer::window_box_of(s, p).map_err(invalid)?;
+    let grid = ee_pixels::plan(bbox, cell, look.bands).map_err(invalid)?;
+    let name = r.name.clone();
+    Ok(Box::new(move || {
+        let (raster, requests) = ee_pixels::read_box(&asset, &grid)?;
+        let unmarked = raster.nodata.is_none();
+        let tif = rustgis_data::raster::geotiff::write_all(&raster).map_err(|e| e.to_string())?;
+        let layer = rustgis_map::RasterLayer::from_written(raster, format!("{name}.tif"), tif);
+        let (columns, rows, cell) = (grid.columns, grid.rows, grid.cell);
+        Ok(Made::Raster(Box::new(BoxRead { layer, columns, rows, cell, requests, unmarked })))
+    }))
 }
 
 /// What a saved project keeps of an Earth Engine layer, and what to do when it is reopened.
@@ -167,10 +229,21 @@ fn kept_note(name: &str) -> String {
 
 fn add(s: &mut Session, p: &Value) -> CmdResult {
     let r = request(p)?;
-    let map = made(s, &r)?;
+    let map = match made(s, p, &r)? {
+        Made::Map(map) => map,
+        Made::Raster(read) => return add_box(s, &r, *read),
+    };
     let tiles =
         json!({"url": ee_maps::tiles_url(&map), "kind": "raster", "name": r.name, "overlay": true, "attribution": "Google Earth Engine"});
     let mut added = s.run_part("map.addTiles", &tiles)?;
+    name_cut(s, &r);
+    s.notify(kept_note(&r.name), false);
+    added["map"] = json!(map);
+    Ok(added)
+}
+
+/// Says a layer name derived from the asset ID was cut.
+fn name_cut(s: &mut Session, r: &Request) {
     if r.name_cut {
         s.notify_loss(
             rustgis_data::loss::LossCode::ChangedCut,
@@ -180,21 +253,48 @@ fn add(s: &mut Session, p: &Value) -> CmdResult {
             ),
         );
     }
-    s.notify(kept_note(&r.name), false);
-    added["map"] = json!(map);
+}
+
+/// Adds a box read as a raster layer, with `min` and `max` as its stretch, and says what was read.
+fn add_box(s: &mut Session, r: &Request, read: BoxRead) -> CmdResult {
+    let BoxRead { layer, columns, rows, cell, requests, unmarked } = read;
+    let mut added = super::raster::add_file_raster(s, &r.name, layer, None, None)?;
+    if let Some((min, max)) = r.look.range {
+        s.run_part("raster.stretch", &json!({"type": "custom", "min": min, "max": max}))?;
+    }
+    name_cut(s, r);
+    s.notify(box_note(&r.name, (columns, rows, cell), requests, unmarked), false);
+    added["read"] = json!({"columns": columns, "rows": rows, "cellSize": cell, "requests": requests});
     Ok(added)
 }
 
-/// The map made before the command ran ([`prepare_add`]), or made here (the command line waits).
-#[cfg(not(target_arch = "wasm32"))]
-fn made(s: &mut Session, r: &Request) -> Result<String, String> {
-    super::reads::take::<Result<String, String>>(s, "ee.add").unwrap_or_else(|| ee_maps::create_map(&r.asset, &r.look))
+/// What `ee.add` says of a box it read: `columns` × `rows` cells of `cell` degrees, in `requests`
+/// requests, and when the answer gave no no-data value (`unmarked`), how masked cells may come.
+fn box_note(name: &str, (columns, rows, cell): (u32, u32, f64), requests: usize, unmarked: bool) -> String {
+    let sent = if requests == 1 { "1 request".to_string() } else { format!("{requests} requests") };
+    let mut note = format!(
+        "{name}: {columns} × {rows} cells of {cell}° read from Earth Engine in {sent}, counted against the project's quota. The project keeps these cells, never the sign-in: reopened, it doesn't ask Earth Engine again."
+    );
+    if unmarked {
+        note.push_str(" Earth Engine's answer gives no no-data value, so cells it masks may come as 0: unmask the asset to another value in Earth Engine to tell them apart.");
+    }
+    note
 }
 
-/// The browser doesn't sign in to Earth Engine (`ee.signIn`), so it can't make a map.
+/// What Earth Engine made before the command ran ([`prepare_add`]), or made here (the command
+/// line waits).
+#[cfg(not(target_arch = "wasm32"))]
+fn made(s: &mut Session, p: &Value, r: &Request) -> Result<Made, String> {
+    match super::reads::take::<Result<Made, String>>(s, "ee.add") {
+        Some(made) => made,
+        None => work(s, p, r)?(),
+    }
+}
+
+/// The browser doesn't sign in to Earth Engine (`ee.signIn`), so it can't make a map or read a box.
 #[cfg(target_arch = "wasm32")]
-fn made(s: &mut Session, r: &Request) -> Result<String, String> {
-    let _ = (s, &r.asset, &r.look);
+fn made(s: &mut Session, p: &Value, r: &Request) -> Result<Made, String> {
+    let _ = (s, p, &r.asset, &r.look, r.cell);
     Err("adding an Earth Engine asset needs the desktop app or the command line, where ee.signIn signs in".into())
 }
 
@@ -345,6 +445,9 @@ fn sign_out(_s: &mut Session, _p: &Value) -> CmdResult {
 mod tests {
     use super::*;
 
+    #[cfg(not(target_arch = "wasm32"))]
+    mod boxes;
+
     fn refusal(p: Value) -> String {
         Session::new(crate::Project::default()).run("ee.signIn", &p).unwrap_err()
     }
@@ -421,9 +524,6 @@ mod tests {
                 MAX_TILE_NAME + 1
             )
         );
-        let no_box = "[error.invalid-parameter] bbox and cellSize (reading a box of the asset as a raster) aren't supported yet: ee.add shows the asset as tiles; leave them out";
-        assert_eq!(with("bbox", json!([0, 0, 1, 1])), no_box);
-        assert_eq!(with("cellSize", json!(30)), no_box);
         // Good parameters, null ones taken as absent: the sign-in is what's missing.
         let good = json!({"asset": " USGS/SRTMGL1_003 ", "bands": "elevation", "min": -10, "max": 1e20, "palette": "#00f, ff0000",
             "name": null, "bbox": null});

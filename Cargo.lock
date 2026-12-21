@@ -5630,6 +5630,7 @@ dependencies = [
  "ruzstd",
  "serde_json",
  "sha2 0.11.3",
+ "tiff",
  "tiny-skia 0.12.0",
  "ureq",
  "web-time",

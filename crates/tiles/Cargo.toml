@@ -48,5 +48,7 @@ testing = []
 rusqlite = { workspace = true }
 # A layer's rows as a slice, for tests written before they became columns (#2431).
 rustgis-data = { workspace = true, features = ["row-slice"] }
+# Tests write GeoTIFFs of 64-bit values, as Earth Engine answers with.
+tiff = { workspace = true }
 # Tests write Brotli-compressed PMTiles archives.
 brotli = { version = "~9.0.0", default-features = false, features = ["std"] }
