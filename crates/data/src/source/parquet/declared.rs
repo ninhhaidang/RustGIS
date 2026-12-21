@@ -26,6 +26,23 @@ const USUAL_NAMES: [&str; 5] = ["geometry", "geom", "wkb_geometry", "the_geom", 
 /// The metadata's major versions read: before 1.0, 1.x and 2.x.
 const MAJOR_VERSIONS: std::ops::RangeInclusive<u32> = 0..=2;
 
+/// The GeoArrow encodings of GeoParquet 1.1, which store coordinates in structs and lists.
+const GEOARROW: [&str; 6] = ["point", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon"];
+
+/// Refuses a geometry column whose `geo` metadata entry `meta` gives an encoding other than WKB,
+/// naming it and the way out.
+fn check_encoding(meta: Option<&Value>) -> Result<()> {
+    let encoding = meta.and_then(|c| c.get("encoding")).and_then(Value::as_str).unwrap_or("WKB");
+    if encoding.eq_ignore_ascii_case("wkb") {
+        return Ok(());
+    }
+    let kind = if GEOARROW.iter().any(|g| g.eq_ignore_ascii_case(encoding)) { "the GeoArrow encoding" } else { "the encoding" };
+    Err(DataError::Unsupported(format!(
+        "GeoParquet geometry stored in {kind} '{}'; RustGIS reads WKB-encoded geometry: open a WKB-encoded copy of the file",
+        clip(encoding)
+    )))
+}
+
 /// The longest authority, or code, of a native type's `authority:code`.
 const MAX_NAME: usize = 64;
 
@@ -81,6 +98,10 @@ impl Column {
         let binary = |i: usize| schema.column(i).physical_type() == Physical::BYTE_ARRAY;
         let (leaf, name, plain_bbox) = match geo.as_ref().and_then(|g| g.get("primary_column")).and_then(Value::as_str) {
             Some(primary) => {
+                // A GeoArrow encoding is a struct or list, not one top-level column: say what it is
+                // rather than that there's no such column.
+                let meta = geo.as_ref().and_then(|g| g.get("columns")).and_then(|c| c.get(primary));
+                check_encoding(meta)?;
                 let (leaf, name) = columns
                     .iter()
                     .copied()
@@ -111,10 +132,7 @@ impl Column {
         let name = name.to_string();
         let mut column =
             Column { name, leaf, geo, native, reproject: Reproject { crs: Crs::LonLat, t: None }, notes, plain_bbox, unknown_crs: false };
-        let encoding = column.meta().and_then(|c| c.get("encoding")).and_then(Value::as_str).unwrap_or("WKB");
-        if !encoding.eq_ignore_ascii_case("wkb") {
-            return Err(DataError::Unsupported(format!("GeoParquet geometry encoding '{}' (only WKB is read)", clip(encoding))));
-        }
+        check_encoding(column.meta())?;
         if !binary(leaf) {
             return Err(DataError::Format(format!("geometry column '{}' is not binary", column.name)));
         }
@@ -907,6 +925,33 @@ mod tests {
         for version in ["3.0.0", "10.0.0", "", "two", "-1.0"] {
             let e = ParquetSource::open_bytes(file(&[("geometry", geometry(None))], DEGREES, &[geo(version, json!({}))]), "t").err();
             assert!(e.is_some_and(|e| e.to_string().contains("GeoParquet version")), "{version}");
+        }
+    }
+
+    /// A GeoParquet 1.1 file whose geometry uses a GeoArrow encoding (a struct of coordinates, or
+    /// lists of them) is refused by its encoding, with the way out, not as a missing column.
+    #[test]
+    fn a_geoarrow_encoding_is_refused_by_name() {
+        for (encoding, column) in [
+            ("point", "REQUIRED GROUP geometry { REQUIRED DOUBLE x; REQUIRED DOUBLE y; }"),
+            (
+                "linestring",
+                "REQUIRED GROUP geometry (LIST) { REPEATED GROUP list { REQUIRED GROUP element { REQUIRED DOUBLE x; REQUIRED DOUBLE y; } } }",
+            ),
+            ("WKT", "REQUIRED BINARY geometry (STRING);"),
+        ] {
+            let schema = parquet::schema::parser::parse_message_type(&format!("message m {{ {column} }}")).unwrap();
+            let (key, value) = geo("1.1.0", json!({"encoding": encoding}));
+            let props = WriterProperties::builder().set_key_value_metadata(Some(vec![KeyValue::new(key.into(), value)])).build();
+            let writer = SerializedFileWriter::new(Vec::new(), Arc::new(schema), Arc::new(props)).unwrap();
+            let e = ParquetSource::open_bytes(writer.into_inner().unwrap(), "t").err().unwrap().to_string();
+            let geoarrow = if encoding == "WKT" { "" } else { "GeoArrow " };
+            assert_eq!(
+                e,
+                format!(
+                    "unsupported file type: GeoParquet geometry stored in the {geoarrow}encoding '{encoding}'; RustGIS reads WKB-encoded geometry: open a WKB-encoded copy of the file"
+                )
+            );
         }
     }
 
