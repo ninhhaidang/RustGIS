@@ -1169,6 +1169,116 @@ fn u32_tiff(px: [u32; 4], nodata: Option<&str>, rotated: bool) -> Vec<u8> {
     out.into_inner()
 }
 
+/// PCA and Inverse PCA write numbered rasters beside the output path they are given. Every one
+/// comes back as a distinctly named layer, in numeric rather than directory order (#5339).
+#[test]
+fn pca_numbered_rasters_all_come_back_in_numeric_order() {
+    let run = |tool: &str, kind: &str, returned: &[(u32, u32)]| {
+        let job = Job {
+            tool: tool.into(),
+            name: "PCA".into(),
+            files: Vec::new(),
+            args: Vec::new(),
+            outputs: vec![("output.tif".into(), "Reduced".into())],
+            crs: Crs::from_epsg(32723).unwrap(),
+            own: None,
+            first: None,
+            notes: Vec::new(),
+            staging: None,
+        };
+        let mut files = returned
+            .iter()
+            .map(|(number, value)| (format!("output_{kind}{number}.tif"), u32_tiff([*value; 4], None, false)))
+            .collect::<Vec<_>>();
+        let result = finish(&job, &mut files, &[], None);
+        let Output::Layers(layers) = result.output else { panic!("layers") };
+        let values = layers
+            .iter()
+            .map(|layer| {
+                let OutputLayer::Raster { name, file_name, bytes } = layer else { panic!("a raster: {layer:?}") };
+                let raster = rustgis_data::raster::read_bytes(file_name, bytes).unwrap();
+                (name.clone(), raster.bands[0].data[0])
+            })
+            .collect::<Vec<_>>();
+        assert!(result.messages.is_empty() && result.losses.is_empty(), "{:?} {:?}", result.messages, result.losses);
+        values
+    };
+
+    assert_eq!(
+        run("principal_component_analysis", "comp", &[(10, 110), (2, 102), (1, 101)]),
+        [("Reduced comp1".into(), 101.0), ("Reduced comp2".into(), 102.0), ("Reduced comp10".into(), 110.0)]
+    );
+    assert_eq!(run("inverse_pca", "img", &[(2, 202), (1, 201)]), [("Reduced img1".into(), 201.0), ("Reduced img2".into(), 202.0)]);
+
+    let long_base = "x".repeat(MAX_OUTPUT_NAME);
+    let mut files = vec![("output_comp10.tif".into(), u32_tiff([110; 4], None, false))];
+    let job = Job {
+        tool: "principal_component_analysis".into(),
+        name: "PCA".into(),
+        files: Vec::new(),
+        args: Vec::new(),
+        outputs: vec![("output.tif".into(), long_base)],
+        crs: Crs::from_epsg(32723).unwrap(),
+        own: None,
+        first: None,
+        notes: Vec::new(),
+        staging: None,
+    };
+    let result = finish(&job, &mut files, &[], None);
+    let Output::Layers(layers) = result.output else { panic!("layers") };
+    let OutputLayer::Raster { name, .. } = &layers[0] else { panic!("a raster") };
+    assert_eq!(name.chars().count(), MAX_OUTPUT_NAME);
+    assert!(name.ends_with(" comp10"));
+    assert!(result.losses.is_empty(), "{:?}", result.losses);
+    assert!(
+        result.messages.iter().any(|m| m.contains("1 numbered output name was cut to fit within 200 characters")),
+        "{:?}",
+        result.messages
+    );
+
+    let huge_digits_1 = format!("{}1", "9".repeat(MAX_OUTPUT_NAME));
+    let huge_digits_2 = format!("{}2", "9".repeat(MAX_OUTPUT_NAME));
+    let mut files = vec![
+        (format!("output_comp{huge_digits_1}.tif"), u32_tiff([110; 4], None, false)),
+        (format!("output_comp{huge_digits_2}.tif"), u32_tiff([111; 4], None, false)),
+    ];
+    let result = finish(&job, &mut files, &[], None);
+    let Output::Layers(layers) = result.output else { panic!("layers") };
+    assert_eq!(layers.len(), 2);
+    let OutputLayer::Raster { name: name1, .. } = &layers[0] else { panic!("a raster") };
+    let OutputLayer::Raster { name: name2, .. } = &layers[1] else { panic!("a raster") };
+    assert_eq!(name1.chars().count(), MAX_OUTPUT_NAME);
+    assert_eq!(name2.chars().count(), MAX_OUTPUT_NAME);
+    assert_ne!(name1, name2);
+    assert!(
+        result.messages.iter().any(|m| m.contains("2 numbered output names were cut to fit within 200 characters")),
+        "{:?}",
+        result.messages
+    );
+
+    // Oversized numbers that differ only in their discarded leading digit still get distinct names.
+    let shared_tail_1 = format!("1{}", "0".repeat(MAX_OUTPUT_NAME));
+    let shared_tail_2 = format!("2{}", "0".repeat(MAX_OUTPUT_NAME));
+    let mut files = vec![
+        (format!("output_comp{shared_tail_1}.tif"), u32_tiff([112; 4], None, false)),
+        (format!("output_comp{shared_tail_2}.tif"), u32_tiff([113; 4], None, false)),
+    ];
+    let result = finish(&job, &mut files, &[], None);
+    let Output::Layers(layers) = result.output else { panic!("layers") };
+    assert_eq!(layers.len(), 2);
+    let OutputLayer::Raster { name: name1, .. } = &layers[0] else { panic!("a raster") };
+    let OutputLayer::Raster { name: name2, .. } = &layers[1] else { panic!("a raster") };
+    assert_eq!(name1.chars().count(), MAX_OUTPUT_NAME);
+    assert_eq!(name2.chars().count(), MAX_OUTPUT_NAME);
+    assert_ne!(name1, name2);
+    assert!(name2.ends_with(" 2"), "{name2}");
+    assert!(
+        result.messages.iter().any(|m| m.contains("2 numbered output names were cut to fit within 200 characters")),
+        "{:?}",
+        result.messages
+    );
+}
+
 /// Panchromatic Sharpening's default output, one `UInt32` band of packed colour `0xAABBGGRR`,
 /// comes back as red, green, blue and alpha byte bands, exact: held as one band of 32-bit floats,
 /// its red byte was lost and it drew grey (#2594). A band of IDs or counts stays as written.
