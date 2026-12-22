@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// Five lines at 12 pt in a box 40 mm wide.
+/// Wraps over several lines at 12 pt in a box 40 mm wide.
 const PARAGRAPH: &str = "Rivers carry water from the hills to the sea, and towns grew up along their banks.";
 
 /// The dots per inch the pages are drawn at: 0.1 mm is more than two pixels.
@@ -27,13 +27,29 @@ fn page(text: &str, justify: bool, f: impl FnOnce(&mut ElementKind)) -> Layout {
 /// page's left, in the band a line of a 12 pt text at the top of a box 10 mm down the page is
 /// drawn in (its centre 0.6 of the size below the box's top, 1.25 of it apart), while one has ink.
 fn lines(pm: &Pixmap) -> Vec<(f64, f64)> {
-    let mm = |x: u32| f64::from(x) * 25.4 / DPI;
     let px = 12.0 * 1.33 * DPI / 96.0;
     let first = 10.0 / 25.4 * DPI + 0.6 * px;
+    ink_bands(pm, first, 1.25 * px, 0.6 * px)
+}
+
+/// Centre the bands on the actual font's ink. On Windows a descender can cross the nominal
+/// line band, where counting it in the next band looks like an extra rendered line.
+fn paragraph_ink(pm: &Pixmap) -> Vec<(f64, f64)> {
+    let px = (12.0 * 1.33 * DPI / 96.0) as f32;
+    let style = text_style(false, false, Default::default(), None, TextAlign::Left, 0.0);
+    let bounds = text::styled_bounds(PARAGRAPH, px, style.face, 0.0).unwrap();
+    let pitch = f64::from(1.25 * px);
+    assert!(f64::from(bounds.height()) < pitch, "paragraph ink fits in one line band: {bounds:?}");
+    let first = 10.0 / 25.4 * DPI + f64::from(0.6 * px + (bounds.top() + bounds.bottom()) / 2.0);
+    ink_bands(pm, first, pitch, pitch / 2.0)
+}
+
+fn ink_bands(pm: &Pixmap, first: f64, pitch: f64, half_height: f64) -> Vec<(f64, f64)> {
+    let mm = |x: u32| f64::from(x) * 25.4 / DPI;
     let mut out = Vec::new();
     for i in 0.. {
-        let centre = first + 1.25 * px * f64::from(i);
-        let rows = (centre - 0.6 * px).max(0.0) as u32..((centre + 0.6 * px) as u32).min(pm.height());
+        let centre = first + pitch * f64::from(i);
+        let rows = (centre - half_height).max(0.0) as u32..((centre + half_height) as u32).min(pm.height());
         let dark: Vec<u32> = rows.flat_map(|y| (0..pm.width()).filter(move |&x| rgb(pm, x, y).0 < 128)).collect();
         match (dark.iter().min(), dark.iter().max()) {
             (Some(&l), Some(&r)) => out.push((mm(l), mm(r + 1))),
@@ -52,11 +68,13 @@ const RIGHT: f64 = 50.0;
 
 #[test]
 fn a_justified_paragraph_ends_its_wrapped_lines_on_the_right_edge() {
-    let ink = lines(&drawn(&page(PARAGRAPH, true, |_| {})));
-    assert_eq!(ink.len(), 5, "{ink:?}");
+    let wrapped = paragraph_lines();
+    assert!(wrapped.len() >= 3, "the paragraph wraps to at least three lines: {wrapped:?}");
+    let ink = paragraph_ink(&drawn(&page(PARAGRAPH, true, |_| {})));
+    assert_eq!(ink.len(), wrapped.len(), "{ink:?}");
     for (i, (left, right)) in ink.iter().enumerate() {
         assert!((left - 10.0).abs() < 0.5, "line {} starts at the left: {left} mm", i + 1);
-        if i < 4 {
+        if i + 1 < ink.len() {
             assert!((right - RIGHT).abs() <= 0.1, "line {} ends on the edge: {right} mm", i + 1);
         } else {
             assert!(*right < RIGHT - 1.0, "the last line stays at the left: {right} mm");
@@ -69,17 +87,22 @@ fn a_justified_paragraph_ends_its_wrapped_lines_on_the_right_edge() {
 #[test]
 fn a_text_without_justify_draws_as_before() {
     let plain = drawn(&page(PARAGRAPH, false, |_| {}));
-    let ink = lines(&plain);
-    assert_eq!(ink.len(), 5);
-    assert!(ink.iter().take(4).any(|(_, right)| *right < RIGHT - 0.5), "ragged: {ink:?}");
+    let ink = paragraph_ink(&plain);
     let style = text_style(false, false, Default::default(), None, TextAlign::Left, 0.0).justified(true);
     let (broken, spread) = drawn_lines(PARAGRAPH.into(), TextCase::None, true, 40.0, 12.0, style);
-    assert_eq!(spread, [true, true, true, true, false]);
+    let n = spread.len();
+    assert!(n >= 3, "the paragraph wraps to at least three lines: {broken:?}");
+    assert_eq!(ink.len(), n, "{ink:?}");
+    assert!(ink.iter().take(n - 1).any(|(_, right)| *right < RIGHT - 0.5), "ragged: {ink:?}");
+    assert!(spread[..n - 1].iter().all(|&on| on), "every continuation line is spread: {spread:?}");
+    assert!(!spread[n - 1], "the last line is not spread: {spread:?}");
     let hard = drawn(&page(&broken, true, |_| {}));
     assert!(plain.data() == hard.data(), "lines that end in a line break stay at the left");
     // A paragraph each: the line before a break isn't spread, the wrapped one before it is.
     let (_, spread) = drawn_lines(format!("{PARAGRAPH}\nEnd."), TextCase::None, true, 40.0, 12.0, style);
-    assert_eq!(spread, [true, true, true, true, false, false]);
+    assert_eq!(spread.len(), n + 1, "{spread:?}");
+    assert!(spread[..n - 1].iter().all(|&on| on), "every continuation line is spread: {spread:?}");
+    assert!(spread[n - 1..].iter().all(|&on| !on), "the paragraph ends stay at the left: {spread:?}");
     // Not wrapped or not justified, nothing is spread.
     assert!(drawn_lines(PARAGRAPH.into(), TextCase::None, false, 40.0, 12.0, style).1.is_empty());
     assert!(drawn_lines(PARAGRAPH.into(), TextCase::None, true, 40.0, 12.0, style.justified(false)).1.is_empty());
@@ -142,7 +165,8 @@ fn a_spaced_upper_case_text_justifies_alike() {
             (*letter_spacing, *case) = (2.0, TextCase::Upper);
         }
     })));
-    assert!(ink.len() > 5, "{ink:?}");
+    let unspaced_lines = paragraph_lines().len();
+    assert!(ink.len() > unspaced_lines, "uppercase text with added spacing wraps more than {unspaced_lines} lines: {ink:?}");
     let (last, spread) = ink.split_last().unwrap();
     for (i, (_, right)) in spread.iter().enumerate() {
         assert!((right - RIGHT).abs() <= 0.1, "line {} ends on the edge: {right} mm", i + 1);
@@ -193,19 +217,23 @@ fn a_recorded_justified_text_keeps_its_words_as_text() {
 /// the lines whole from the left.
 #[test]
 fn an_svg_justified_line_places_each_word() {
+    let wrapped = paragraph_lines();
+    let n = wrapped.len();
+    assert!(n >= 3, "the paragraph wraps to at least three lines: {wrapped:?}");
     let svg = |justify| crate::svg::layout_svg(&page(PARAGRAPH, justify, |_| {}), &mut [], 72.0, &PageInfo::default()).unwrap().0;
     let (plain, justified) = (svg(false), svg(true));
-    assert_eq!(plain.matches("<tspan").count(), 5, "{plain}");
+    assert_eq!(plain.matches("<tspan").count(), n, "{plain}");
     assert!(justified.contains(r#"<tspan x="10" y="#) && justified.contains(">Rivers </tspan>"), "{justified}");
-    // Each word of the four spread lines its own tspan, the last line one.
-    let lines = paragraph_lines();
-    let last = lines.last().unwrap();
-    let words = PARAGRAPH.split(' ').count();
-    assert_eq!(justified.matches("<tspan").count(), words - last.split(' ').count() + 1, "{justified}");
+    // Each word of the spread lines its own tspan, the last line one.
+    let last = wrapped.last().unwrap();
+    let spread_words: usize = wrapped[..n - 1].iter().map(|line| line.split(' ').count()).sum();
+    assert_eq!(justified.matches("<tspan").count(), spread_words + 1, "{justified}");
     assert!(justified.contains(&format!(">{last}</tspan>")), "{justified}");
-    // Read out of it, the lines' text, spaces kept; a spread line's last word at its far right.
-    let read: String = justified.split("<tspan").skip(1).filter_map(|t| t.split('>').nth(1)?.split('<').next()).collect();
-    assert_eq!(read, lines.concat());
+    let spans: Vec<_> = justified.split("<tspan").skip(1).filter_map(|t| t.split('>').nth(1)?.split('<').next()).collect();
+    assert_eq!(spans.concat(), wrapped.concat());
+    // Compare the emitted words with the source, independently of how the font wraps them.
+    let words: Vec<_> = spans.iter().flat_map(|span| span.split_whitespace()).collect();
+    assert_eq!(words, PARAGRAPH.split_whitespace().collect::<Vec<_>>());
     let xs: Vec<f64> = justified.split("<tspan x=\"").skip(1).filter_map(|t| t.split('"').next()?.parse().ok()).collect();
     assert!(xs.iter().all(|x| (10.0..RIGHT).contains(x)) && xs.iter().any(|x| *x > 40.0), "{xs:?}");
 }

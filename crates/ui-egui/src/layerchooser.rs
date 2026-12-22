@@ -43,7 +43,7 @@ impl Chooser {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 impl Chooser {
     /// A chooser whose listing (`listing`) has landed, for the project `opened`, as the layout
     /// test shows it.

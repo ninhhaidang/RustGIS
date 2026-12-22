@@ -43,7 +43,7 @@ type PickedOn = (u64, Option<u64>, Option<Grid>);
 type PickedPixels = std::sync::Weak<rustgis_engine::data::raster::Raster>;
 
 mod georefpoints;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) use georefpoints::ask_about as ask_about_points_file;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use georefpoints::cancelled as georef_points_cancelled;
