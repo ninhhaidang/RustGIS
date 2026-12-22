@@ -112,8 +112,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
     let Some(l) = app.session.map().layer(layer) else { return };
     let ds = &l.dataset;
     let current = graphics::label(ds, row).unwrap_or_default().to_string();
-    let (mut size, mut color, mut bold) =
-        (f64::from(graphics::font_size(ds, row)), crate::theme::c32(graphics::text_color(ds, row)), graphics::bold(ds, row));
+    let (mut size, mut color, mut bold) = (f64::from(graphics::font_size(ds, row)), graphics::text_color(ds, row), graphics::bold(ds, row));
     let (mut italic, mut align, mut spacing) =
         (graphics::italic(ds, row), graphics::align(ds, row), f64::from(graphics::letter_spacing(ds, row)));
     let k = key(app, (layer, row));
@@ -213,7 +212,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
     }
     if let Some(resp) = &settled.color {
         crate::widgets::one_step_per_press(app, resp);
-        save(app, json!({"fill": crate::theme::rgba(color).hex8()}));
+        save(app, json!({"fill": color.hex8()}));
     }
     if settled.bold {
         save(app, json!({"bold": bold}));

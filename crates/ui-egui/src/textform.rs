@@ -6,7 +6,8 @@
 //! settled; each caller runs its own command.
 
 use crate::points::Unit;
-use egui::{Color32, Ui, vec2};
+use egui::{Ui, vec2};
+use rustgis_engine::map::Rgba;
 use rustgis_engine::map::layout::{
     FontFamily, MAX_LETTER_SPACING, MAX_LINE_SPACING, MIN_LETTER_SPACING, MIN_LINE_SPACING, TextAlign, TextCase, TextHalo, TextVAlign,
 };
@@ -116,7 +117,8 @@ pub fn stat_layers(ui: &mut Ui, layers: &[StatLayer], pick: &mut impl FnMut(Stri
 pub struct Fields<'a> {
     pub text: &'a mut String,
     pub size: &'a mut f64,
-    pub color: Option<&'a mut Color32>,
+    /// The un-premultiplied colour, so its RGB survives while its alpha is zero.
+    pub color: Option<&'a mut Rgba>,
     pub bold: Option<&'a mut bool>,
     pub italic: Option<&'a mut bool>,
     /// How the lines line up: within a layout text's box, or in a text graphic's block.
@@ -257,7 +259,11 @@ pub fn show(
         ui.end_row();
         if let Some(c) = f.color {
             ui.label(tl!("Color"));
-            out.color = Some(crate::widgets::color_button(ui, c)).filter(egui::Response::changed);
+            let (response, picked) = crate::widgets::rgba_button(ui, *c);
+            if let Some(picked) = picked {
+                *c = picked;
+                out.color = Some(response);
+            }
             ui.end_row();
         }
         if let Some(b) = f.bold {
@@ -436,11 +442,10 @@ pub(crate) fn halo_rows(
             update(app, json!({"haloColor": if auto { String::new() } else { shown.hex() }}));
         }
         if !auto {
-            let mut c = crate::theme::c32(shown);
-            let r = crate::widgets::color_button(ui, &mut c);
-            if r.changed() {
+            let (r, picked) = crate::widgets::rgba_button(ui, shown);
+            if let Some(picked) = picked {
                 crate::widgets::one_step_per_press(app, &r);
-                update(app, json!({"haloColor": crate::theme::rgba(c).hex()}));
+                update(app, json!({"haloColor": picked.hex()}));
             }
         }
     });
@@ -574,7 +579,7 @@ mod tests {
     struct Form {
         text: String,
         size: f64,
-        color: Color32,
+        color: [u8; 4],
         bold: bool,
         italic: bool,
         align: TextAlign,
@@ -601,6 +606,7 @@ mod tests {
             |ui, f: &mut Form| {
                 // The numbers are lent saved and kept only once settled, as the pane's callers do.
                 let (mut size, mut spacing, mut lines) = (f.size, f.letter_spacing, f.line_spacing);
+                let mut color = Rgba(f.color);
                 let s = show(
                     ui,
                     "form",
@@ -609,7 +615,7 @@ mod tests {
                     Fields {
                         text: &mut f.text,
                         size: &mut size,
-                        color: f.styled.then_some(&mut f.color),
+                        color: f.styled.then_some(&mut color),
                         bold: f.styled.then_some(&mut f.bold),
                         italic: f.styled.then_some(&mut f.italic),
                         align: f.styled.then_some(&mut f.align),
@@ -652,6 +658,7 @@ mod tests {
                 if s.line_spacing {
                     f.line_spacing = lines;
                 }
+                f.color = color.0;
             },
             form,
         )
