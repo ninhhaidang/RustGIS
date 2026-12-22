@@ -1101,7 +1101,7 @@ it geocodes, and plugins need the network permission.
 ## Read an area from a web file
 
 In **Home › Add › Add Data › From URL…**, enter the address of an indexed FlatGeobuf or a
-GeoParquet with a bbox covering. To load an ordinary vector layer for analysis or editing,
+GeoParquet with a bbox covering or row-group statistics that give each group's box (GeoParquet 2.0). To load an ordinary vector layer for analysis or editing,
 fill in **Area** with four comma-separated coordinates in the file's coordinate system.
 RustGIS fetches byte ranges from the server and keeps whole features whose bounds touch the box.
 Use a smaller box if the read exceeds its feature or memory limit. If the server cannot serve

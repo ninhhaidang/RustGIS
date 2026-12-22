@@ -2834,6 +2834,46 @@ fn vector_area_query_counts_only_matching_rows() {
     }
 }
 
+/// A GeoParquet whose row groups' own statistics bound them, with no covering, is read by range:
+/// only the row groups a view meets are fetched, with the features the file on disk gives and
+/// nothing said. One whose statistics leave a group unbounded is downloaded whole instead.
+#[test]
+fn geoparquet_by_address_by_its_statistics() {
+    // 20 strips of 2 000 points, one a row group.
+    let mut groups = Vec::new();
+    let mut boxes = Vec::new();
+    for s in 0..20 {
+        let x = f64::from(s) * 5.0;
+        groups.push((0..2000).map(|i| Some(Geometry::Point(Coord::new(x + f64::from(i % 50) * 0.1, f64::from(i / 50) * 0.1)))).collect());
+        boxes.push(Some([x, x + 4.9, 0.0, 3.9]));
+    }
+    let bytes = parquet::native_test_file(&groups, false, &boxes);
+    let url = "https://test.example/native-stats.parquet";
+    let sent = remote::testing::serve(url, bytes.clone());
+    let src = open_driven(url);
+    assert!(src.info().notes.is_empty(), "{:?}", src.info().notes);
+    assert_eq!(src.info().extent, Extent::new(0.0, 0.0, 95.0 + 4.9, 3.9));
+    let opened = sent.load(std::sync::atomic::Ordering::Relaxed);
+    let req = Request { extent: Some(Extent::new(50.0, 0.0, 51.0, 1.0)), limit: 10_000, own: None };
+    let got = src.read(&req).unwrap();
+    let local = open_bytes("native-stats.parquet", bytes.clone(), None).unwrap().read(&req).unwrap();
+    let ids = |b: &Batch| b.features.iter().map(|f| f.id).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(got.features.len(), 121);
+    assert_eq!(ids(&got), ids(&local));
+    // The footer, then one row group's geometry.
+    let fetched = sent.load(std::sync::atomic::Ordering::Relaxed) - opened;
+    assert!(fetched < bytes.len() / 8, "fetched {fetched} of {} bytes", bytes.len());
+    // Opening and reading together, footer included, take well under the whole file.
+    let total = sent.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(total < bytes.len() / 2, "sent {total} of {} bytes", bytes.len());
+
+    boxes[7] = None;
+    let url = "https://test.example/native-stats-unbounded.parquet";
+    remote::testing::serve(url, parquet::native_test_file(&groups, false, &boxes));
+    let e = open_url_blocking(url).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(e.contains(remote::READ_WHOLE), "{e}");
+}
+
 #[test]
 fn flatgeobuf_and_geoparquet_by_address() {
     let d = dir();

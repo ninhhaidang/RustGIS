@@ -1,15 +1,17 @@
 //! GeoParquet: columnar files with WKB geometry, read with the pure-Rust `parquet` crate's column
 //! readers (no Arrow, which would make the browser build far larger).
 //!
-//! Extent queries prune whole row groups by the bounding-box statistics of the bbox covering
-//! column (GeoParquet 1.1, `covering.bbox`), then filter rows by those bounding boxes before any
-//! geometry is decoded. Only the columns needed are read. Files without a covering still work: their
-//! geometry is decoded and tested row by row.
+//! Extent queries prune whole row groups by the geometry column's own bounding-box statistics
+//! (Parquet's GEOMETRY and GEOGRAPHY types, which GeoParquet 2.0 writes in place of a covering), else
+//! by those of the bbox covering column (GeoParquet 1.1, `covering.bbox`). A covering also filters
+//! rows by their bounding boxes before any geometry is decoded. Only the columns needed are read.
+//! Files with neither still work: their geometry is decoded and tested row by row, as is every row
+//! group that its own statistics keep.
 //!
 //! A file by its web address is read by range: its footer (from the end), then for a read the
 //! covering's column chunks of the row groups that meet the extent, then the geometry and field
-//! chunks of the rows the read takes, each set fetched in one round. Files without a covering are
-//! downloaded whole instead.
+//! chunks of the rows the read takes, each set fetched in one round. Files with neither a covering
+//! nor a box in every row group's statistics are downloaded whole instead.
 
 mod declared;
 mod nested;
@@ -169,6 +171,10 @@ pub struct ParquetSource {
     /// The metadata declares the covering, whose null boxes then mean no geometry or an empty
     /// one, neither of which meets an extent.
     declared_covering: bool,
+    /// The geometry column is a GEOGRAPHY, whose statistics' box may cross the antimeridian.
+    geography: bool,
+    /// The geometry column's own statistics bound every row group ([`native_extent`]): an index.
+    native_index: bool,
     reproject: Reproject,
     /// The file, when it is read by its web address.
     remote: Option<Arc<Remote>>,
@@ -256,8 +262,8 @@ impl ParquetSource {
     }
 
     /// A file by its web address, read by range. Fails with [`remote::NEED`] until its footer is
-    /// fetched (run it with [`remote::drive`]); a file without a bbox covering can't be read in
-    /// place ([`remote::READ_WHOLE`]).
+    /// fetched (run it with [`remote::drive`]); a file with neither a bbox covering nor a box in
+    /// each row group's statistics can't be read in place ([`remote::READ_WHOLE`]).
     pub fn open_remote(file: Arc<Remote>, name: &str) -> Result<Self> {
         Self::open_remote_in(file, name, None)
     }
@@ -271,8 +277,11 @@ impl ParquetSource {
             true => DataError::Unsupported(format!("{TABLE_BY_ADDRESS} {}", remote::READ_WHOLE)),
             false => e,
         })?;
-        if src.covering.is_none() {
-            return Err(DataError::Unsupported(format!("a GeoParquet without a bbox covering {}", remote::READ_WHOLE)));
+        if src.covering.is_none() && !src.native_index {
+            return Err(DataError::Unsupported(format!(
+                "a GeoParquet without a bbox covering or bounding-box statistics {}",
+                remote::READ_WHOLE
+            )));
         }
         Ok(src)
     }
@@ -595,6 +604,8 @@ impl ParquetSource {
         let col_meta = column.meta();
         let covering = find_covering(md, col_meta, &primary, column.plain_bbox);
         let declared_covering = col_meta.and_then(|c| c.get("covering")).and_then(|c| c.get("bbox")).is_some();
+        let geography = matches!(schema.column(geom_col).logical_type_ref(), Some(LogicalType::Geography { .. }));
+        let native_extent = native_extent(md, geom_col, geography);
 
         let mut fields = Vec::new();
         let mut field_cols = Vec::new();
@@ -646,7 +657,11 @@ impl ParquetSource {
         });
         let extent = match bbox {
             Some(e) => reproject.extent_to_lonlat(&e),
-            None => covering.map(|c| reproject.extent_to_lonlat(&groups_extent(md, c))).unwrap_or(Extent::EMPTY),
+            // The statistics' boxes are exact; a covering's are the rows' own boxes.
+            None => native_extent
+                .or_else(|| covering.map(|c| groups_extent(md, c)))
+                .map(|e| reproject.extent_to_lonlat(&e))
+                .unwrap_or(Extent::EMPTY),
         };
         // Types such as "Point Z" (every geometry has Z or M values when every type does), or a bbox
         // with Z bounds. Without types (any geometry), the first rows are looked at below.
@@ -671,7 +686,7 @@ impl ParquetSource {
             extent,
             count,
             crs: declared::named(reproject.crs()),
-            indexed: covering.is_some(),
+            indexed: covering.is_some() || native_extent.is_some(),
             notes: column.notes.clone(),
             zm_dropped: false,
         };
@@ -685,7 +700,11 @@ impl ParquetSource {
         }
         // Types without Z are looked at too, as some writers give them for rows that have it: but not
         // of a file read by its address, of which nothing is fetched for it.
-        let (untyped, look) = (types.is_empty(), !zm && (types.is_empty() || remote.is_none()));
+        // `untyped`: neither the `geo` metadata nor every row group's statistics give the geometry types.
+        // Statistics' types are trusted for Z and M, as a conformant writer lists a Z type (1001
+        // for a point with Z) when its rows have Z.
+        let untyped = types.is_empty() && !column.native_typed(md);
+        let look = !zm && (untyped || remote.is_none());
         let mut src = ParquetSource {
             path: None,
             info,
@@ -700,6 +719,8 @@ impl ParquetSource {
             left_out,
             covering,
             declared_covering,
+            geography,
+            native_index: native_extent.is_some(),
             reproject,
             remote,
             declared_notes: column.notes.iter().count(),
@@ -880,6 +901,25 @@ impl ParquetSource {
     fn needs_geometry_filter(&self, md: &ParquetMetaData, g: usize) -> bool {
         let Some(c) = self.covering else { return true };
         !self.declared_covering && c.into_iter().chain([self.geom_col]).any(|i| column_nulls(md, g, i) != Some(0))
+    }
+
+    /// Row group `g`'s box by its geometry column's own statistics ([`native_box`]).
+    fn native_box(&self, md: &ParquetMetaData, g: usize) -> Option<GroupBox> {
+        native_box(md, g, self.geom_col, self.geography)
+    }
+
+    /// Whether row group `g` may hold rows whose geometry meets the native extent `e`: its
+    /// geometry column's own box meets it, or without one its covering's box does, or the covering
+    /// may leave out rows it holds ([`ParquetSource::needs_geometry_filter`]). A group neither
+    /// bounds is read. Rows with no geometry, or an empty one, meet no extent.
+    fn group_meets(&self, md: &ParquetMetaData, g: usize, e: &Extent) -> bool {
+        if let Some(b) = self.native_box(md, g) {
+            return b.meets(e);
+        }
+        match self.covering {
+            Some(c) => self.needs_geometry_filter(md, g) || group_extent(md, g, c).is_none_or(|ge| ge.intersects(e)),
+            None => true,
+        }
     }
 
     /// Which rows of row group `g` have a bounding box meeting the native extent `e`, read from
@@ -1163,15 +1203,24 @@ impl ParquetSource {
         let rows_in = |g: usize| self.rows_in(md, g);
         let all_boxes = |g, cols: [usize; 4]| cols.iter().all(|&i| column_nulls(md, g, i) == Some(0));
         // A complete read also checks groups that may hold rows without a box. Even a group
-        // entirely outside the extent can contain a geometry-less row the tool must count.
+        // entirely outside the extent can contain a geometry-less row the tool must count, which
+        // a declared covering's null boxes alone tell (the statistics' box leaves out empty
+        // geometries without saying whether there are any). Without a covering, a read that keeps
+        // those rows (Clip) reads every group; one that leaves them out passes over a group whose
+        // statistics' box misses the extent, counting its null geometries from its null count, and
+        // says that empty ones there go uncounted. With a covering, a complete read goes by the
+        // covering alone: its null boxes say which groups hold rows without a location, which the
+        // statistics' box can't.
+        let passes_over =
+            |g: usize, e: &Extent| self.native_box(md, g).is_some_and(|b| !b.meets(e)) && column_nulls(md, g, self.geom_col).is_some();
         let mut groups: Vec<usize> = (0..md.num_row_groups())
             .filter(|&g| match (native, self.covering) {
-                (Some(e), Some(c)) => {
-                    self.needs_geometry_filter(md, g)
-                        || complete_extent && !all_boxes(g, c)
-                        || group_extent(md, g, c).is_none_or(|ge| ge.intersects(&e))
+                (Some(e), Some(c)) if complete_extent => {
+                    self.needs_geometry_filter(md, g) || !all_boxes(g, c) || group_extent(md, g, c).is_none_or(|ge| ge.intersects(&e))
                 }
-                _ => true,
+                (Some(e), None) if complete_extent => keep_unlocated || !passes_over(g, &e),
+                (Some(e), _) => self.group_meets(md, g, &e),
+                (None, _) => true,
             })
             .collect();
         // A catalog's reader takes the rows for all of them, so a group is read whole or refused.
@@ -1186,9 +1235,16 @@ impl ParquetSource {
         // Read by address: no more row groups than a read may fetch (an evenly spread part of them,
         // a sample), and the covering's chunks of those asked for together.
         // A row group wholly inside the extent with no null boxes: every row matches,
-        // its covering unread. Unknown null counts must be checked in the covering.
+        // its covering unread. Unknown null counts must be checked in the covering. By the
+        // statistics' box, only with no null geometry either.
         let inside = |g: usize| match (native, self.covering) {
-            (Some(e), Some(c)) => all_boxes(g, c) && group_extent(md, g, c).is_some_and(|ge| contains(&e, &ge)),
+            (Some(e), Some(c)) => {
+                all_boxes(g, c)
+                    && match self.native_box(md, g) {
+                        Some(b) => column_nulls(md, g, self.geom_col) == Some(0) && b.within(&e),
+                        None => group_extent(md, g, c).is_some_and(|ge| contains(&e, &ge)),
+                    }
+            }
             _ => true,
         };
         let mut thinned = 1usize;
@@ -1330,7 +1386,20 @@ impl ParquetSource {
         }
         let (mut unread_dates, mut rounded_dates) = (Vec::new(), Vec::new());
         let mut skipped = 0;
-        let mut unlocated = 0usize;
+        // The null geometries of the groups a complete read passed over by their statistics.
+        let passed_over: Vec<usize> = match native {
+            Some(e) if complete_extent && self.covering.is_none() && !keep_unlocated => {
+                (0..md.num_row_groups()).filter(|&g| passes_over(g, &e)).collect()
+            }
+            _ => Vec::new(),
+        };
+        // A footer's null count is taken at most as the group's rows, which it can't exceed.
+        let mut unlocated: usize = passed_over
+            .iter()
+            .filter_map(|&g| column_nulls(md, g, self.geom_col).map(|n| n.min(u64::try_from(md.row_group(g).num_rows()).unwrap_or(0))))
+            .fold(0u64, u64::saturating_add)
+            .try_into()
+            .unwrap_or(usize::MAX);
         // Features that kept only some of their parts: counted in a complete read, which keeps every
         // one, and by id for a sample, which may leave some out again.
         let mut part_kept = 0usize;
@@ -1485,7 +1554,7 @@ impl ParquetSource {
                         None => None,
                     };
                     if area && geometry.as_ref().is_none_or(|g| g.geometry.coord_count() == 0) {
-                        unlocated += 1;
+                        unlocated = unlocated.saturating_add(1);
                         continue;
                     }
                     let matches = geometry
@@ -1626,6 +1695,15 @@ impl ParquetSource {
         let matched = (if late { sample.seen() } else { matched }).saturating_mul(thinned as u64);
         let mut notes = crate::loss::Notes::default();
         notes.extend(super::unlocated_area_note(unlocated));
+        if !passed_over.is_empty() {
+            let groups = match passed_over.len() {
+                1 => "1 row group outside the area was".to_string(),
+                n => format!("{n} row groups outside the area were"),
+            };
+            notes.push(crate::loss::Note::plain(format!(
+                "{groups} passed over by their statistics, which don't say whether they hold empty geometries: any there aren't counted among the features left out"
+            )));
+        }
         part_kept += sample.items.iter().filter(|f| in_part.contains(&f.id)).count();
         notes.extend(super::part_kept_note(part_kept));
         let complete = sample.complete() && thinned == 1;
@@ -1695,16 +1773,15 @@ impl ParquetSource {
             let start = base;
             let declared = u64::try_from(md.row_group(g).num_rows()).unwrap_or(0);
             base = base.saturating_add(declared);
+            if let Some(e) = native
+                && !self.group_meets(md, g, &e)
+            {
+                continue;
+            }
             let area = match (native, self.covering) {
                 (Some(e), Some(c)) => Some((e, c, group_extent(md, g, c))),
                 _ => None,
             };
-            if let Some((e, _, Some(ge))) = area
-                && !self.needs_geometry_filter(md, g)
-                && !ge.intersects(&e)
-            {
-                continue;
-            }
             // A read takes at most `MAX_GROUP_ROWS` of a row group, and no more than its geometry
             // column holds. A traversal promises every row, so a group it can't read whole is an
             // error, not a quietly shorter export; it is refused before this group is read.
@@ -2838,6 +2915,67 @@ fn group_extent(md: &ParquetMetaData, g: usize, c: [usize; 4]) -> Option<Extent>
     (!e.is_empty()).then_some(e)
 }
 
+/// A row group's box by its geometry column's own statistics: one range, or for a geography whose
+/// box crosses the antimeridian the two either side of it (the second empty otherwise).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GroupBox([Extent; 2]);
+
+impl GroupBox {
+    fn meets(&self, e: &Extent) -> bool {
+        self.0.iter().any(|b| b.intersects(e))
+    }
+
+    fn within(&self, e: &Extent) -> bool {
+        self.0.iter().filter(|b| !b.is_empty()).all(|b| contains(e, b))
+    }
+
+    fn extent(&self) -> Extent {
+        self.0[0].union(&self.0[1])
+    }
+}
+
+/// Row group `g`'s box by the statistics of its geometry column `col` (Parquet's GEOMETRY and
+/// GEOGRAPHY types), which bounds every geometry in it that isn't null or empty. `None` when they
+/// give no box, or one with a NaN or infinite bound or a minimum past its maximum: the group is
+/// then read. A geography's `xmin` past its `xmax` crosses the antimeridian: a group of points
+/// alone is bounded on either side of it, but a line or polygon across it is tested by its box in
+/// plane, which spans every longitude, so a group that may hold one takes the whole width.
+fn native_box(md: &ParquetMetaData, g: usize, col: usize, geography: bool) -> Option<GroupBox> {
+    let stats = md.row_groups().get(g)?.columns().get(col)?.geo_statistics()?;
+    let b = stats.bounding_box()?;
+    let (x0, x1, y0, y1) = (b.get_xmin(), b.get_xmax(), b.get_ymin(), b.get_ymax());
+    if [x0, x1, y0, y1].iter().any(|v| !v.is_finite()) || y0 > y1 {
+        return None;
+    }
+    let ranges = match x0 <= x1 {
+        true => [Extent::new(x0, y0, x1, y1), Extent::EMPTY],
+        false if geography && points_alone(stats) => [Extent::new(x0, y0, 180.0, y1), Extent::new(-180.0, y0, x1, y1)],
+        false if geography => [Extent::new(-180.0, y0, 180.0, y1), Extent::EMPTY],
+        false => return None,
+    };
+    ranges.iter().any(|r| !r.is_empty()).then_some(GroupBox(ranges))
+}
+
+/// Whether statistics say their column holds points alone (ISO WKB type 1, with or without Z or M).
+fn points_alone(stats: &parquet::geospatial::statistics::GeospatialStatistics) -> bool {
+    stats.geospatial_types().is_some_and(|t| !t.is_empty() && t.iter().all(|&c| c % 1000 == 1))
+}
+
+/// The union of every row group's box by the geometry column's own statistics ([`native_box`]),
+/// when each has one or holds only null geometries; `None` otherwise, or without row groups.
+fn native_extent(md: &ParquetMetaData, col: usize, geography: bool) -> Option<Extent> {
+    if md.num_row_groups() == 0 {
+        return None;
+    }
+    (0..md.num_row_groups()).try_fold(Extent::EMPTY, |e, g| match native_box(md, g, col, geography) {
+        Some(b) => Some(e.union(&b.extent())),
+        None => {
+            let rows = u64::try_from(md.row_group(g).num_rows()).ok()?;
+            (column_nulls(md, g, col) == Some(rows)).then_some(e)
+        }
+    })
+}
+
 /// Whether `outer` holds all of `inner`.
 fn contains(outer: &Extent, inner: &Extent) -> bool {
     outer.min_x <= inner.min_x && outer.min_y <= inner.min_y && outer.max_x >= inner.max_x && outer.max_y >= inner.max_y
@@ -3224,6 +3362,79 @@ fn field_type(c: &ColumnDescPtr) -> Option<FieldType> {
 /// group doesn't hold all of it.
 fn read_column<T: PqType>(r: &mut ColumnReaderImpl<T>, take: &[bool], max_def: i16) -> Result<Vec<Option<T::T>>> {
     read_column_with(r, take, max_def, &Pace { watch: None }, None, &mut |_| Ok(()))
+}
+
+/// A GeoParquet of one GEOMETRY (or GEOGRAPHY) column with no `geo` metadata, a row group a list of
+/// geometries (`None` for a null), each group's statistics giving its own box (xmin, xmax, ymin,
+/// ymax) from `boxes` (none for `None`) and the types of its geometries, for tests.
+#[cfg(test)]
+pub(crate) fn native_test_file(groups: &[Vec<Option<crate::Geometry>>], geography: bool, boxes: &[Option<[f64; 4]>]) -> Vec<u8> {
+    use parquet::basic::Repetition;
+    use parquet::data_type::ByteArrayType;
+    use parquet::file::writer::SerializedFileWriter;
+    let ty = if geography { LogicalType::geography(None, None) } else { LogicalType::geometry(None) };
+    let column = parquet::schema::types::Type::primitive_type_builder("geometry", Physical::BYTE_ARRAY)
+        .with_repetition(Repetition::OPTIONAL)
+        .with_logical_type(Some(ty))
+        .build()
+        .unwrap();
+    let schema = Arc::new(parquet::schema::types::Type::group_type_builder("schema").with_fields(vec![Arc::new(column)]).build().unwrap());
+    let props = Arc::new(parquet::file::properties::WriterProperties::builder().build());
+    let mut writer = SerializedFileWriter::new(Vec::new(), schema, props).unwrap();
+    for rows in groups {
+        let mut group = writer.next_row_group().unwrap();
+        let mut column = group.next_column().unwrap().unwrap();
+        let values: Vec<ByteArray> = rows.iter().flatten().map(|g| wkb::encode(g).into()).collect();
+        let levels: Vec<i16> = rows.iter().map(|g| i16::from(g.is_some())).collect();
+        column.typed::<ByteArrayType>().write_batch(&values, Some(&levels), None).unwrap();
+        column.close().unwrap();
+        group.close().unwrap();
+    }
+    let bytes = writer.into_inner().unwrap();
+    let code = |g: &crate::Geometry| match g {
+        crate::Geometry::Point(_) => 1,
+        crate::Geometry::MultiPoint(_) => 4,
+        crate::Geometry::Line(_) => 5,
+        crate::Geometry::Polygon(_) => 6,
+    };
+    let types: Vec<Vec<i32>> = groups.iter().map(|rows| rows.iter().flatten().map(code).collect()).collect();
+    with_native_stats(&bytes, 0, boxes, &types)
+}
+
+/// `bytes`, a Parquet file, with the statistics of its column `col` in row group `g` giving the box
+/// `boxes[g]` (xmin, xmax, ymin, ymax; none for `None`) and the types of points, for tests: its
+/// footer written again, its data as it was.
+#[cfg(test)]
+pub(crate) fn with_native_boxes(bytes: &[u8], col: usize, boxes: &[Option<[f64; 4]>]) -> Vec<u8> {
+    with_native_stats(bytes, col, boxes, &vec![vec![1]; boxes.len()])
+}
+
+/// As [`with_native_boxes`], with the types `types[g]` (ISO WKB codes) for row group `g`.
+#[cfg(test)]
+fn with_native_stats(bytes: &[u8], col: usize, boxes: &[Option<[f64; 4]>], types: &[Vec<i32>]) -> Vec<u8> {
+    use parquet::geospatial::{bounding_box::BoundingBox, statistics::GeospatialStatistics};
+    let md = SerializedFileReader::new(Bytes::from(bytes.to_vec())).unwrap().metadata().clone();
+    let groups = md
+        .row_groups()
+        .iter()
+        .zip(boxes)
+        .zip(types)
+        .map(|((group, b), t)| {
+            let mut columns = group.columns().to_vec();
+            let bbox = b.map(|[x0, x1, y0, y1]| BoundingBox::new(x0, x1, y0, y1));
+            let mut t = t.clone();
+            t.sort_unstable();
+            t.dedup();
+            let stats = GeospatialStatistics::new(bbox, (!t.is_empty()).then_some(t));
+            columns[col] = columns[col].clone().into_builder().set_geo_statistics(Box::new(stats)).build().unwrap();
+            group.clone().into_builder().set_column_metadata(columns).build().unwrap()
+        })
+        .collect();
+    let md = ParquetMetaData::new(md.file_metadata().clone(), groups);
+    let footer = footer_length(&bytes[bytes.len() - 12..]).unwrap() as usize + 8;
+    let mut out = bytes[..bytes.len() - footer].to_vec();
+    parquet::file::metadata::ParquetMetaDataWriter::new(&mut out, &md).finish().unwrap();
+    out
 }
 
 /// Forgets the longest skip this thread has made, for tests.
@@ -3731,7 +3942,9 @@ fn whole_group(g: usize, rows: i64, cap: usize) -> Result<usize> {
 /// A file whose geometry column's declaration gives a notice is refused, and so is one with Z or M
 /// values, with points that have no place in longitude/latitude or with other geometries, which
 /// would be lost without a word. The geometry of every
-/// row group is read (it has no bbox covering), then the vectors of those holding points in the
+/// row group is read (it has no bbox covering) but of those whose geometry column's statistics
+/// give a box that misses the extent and say it holds points alone, without Z or M (those are
+/// checked by their statistics, not their rows), then the vectors of those holding points in the
 /// extent: at most `max_groups` of them and `max_points` points, or an error saying how many the
 /// extent needs. Fails with [`remote::NEED`] until the bytes it needs are fetched (run it with
 /// [`remote::drive`]).
@@ -3758,12 +3971,33 @@ fn read_vectors_with(file: &Arc<Remote>, extent: &Extent, column: &str, limits: 
         return Err(DataError::Format("GeoParquet: the file says its coordinate system is unknown".into()));
     }
     let (geom, to_lonlat) = (geometry.leaf, geometry.reproject.t.as_ref());
+    let geography = matches!(schema.column(geom).logical_type_ref(), Some(LogicalType::Geography { .. }));
     let prefix = format!("{column}.");
     let vec_col = leaf(&|c| {
         c.path().string().starts_with(&prefix) && c.max_rep_level() == 1 && matches!(c.physical_type(), Physical::FLOAT | Physical::DOUBLE)
     })
     .ok_or_else(|| DataError::Format(format!("GeoParquet: no list column '{column}' of numbers")))?;
-    let groups: Vec<usize> = (0..md.num_row_groups()).collect();
+    // Each row group's geometry types by its statistics, where they give them: points alone, without
+    // Z or M (ISO WKB type 1), or the file is refused, as a read of its rows would be.
+    let types = |g: usize| md.row_group(g).columns().get(geom).and_then(|c| c.geo_statistics()).and_then(|s| s.geospatial_types());
+    if let Some(t) = (0..md.num_row_groups()).filter_map(types).flatten().find(|&&t| t != 1) {
+        let what = if t % 1000 == 1 {
+            "points with Z or M values, which RustGIS doesn't keep"
+        } else {
+            "geometries that aren't single points, which aren't read here"
+        };
+        return Err(DataError::Format(format!("GeoParquet: its statistics say it holds {what}")));
+    }
+    // The row groups whose own statistics' box meets the extent, or that have none or don't say
+    // they hold points alone.
+    let within = geometry.reproject.extent_from_lonlat(extent);
+    // A group's points are checked for a place in longitude/latitude as they're read, so only a
+    // file in longitude/latitude whose group box is within it passes a group over.
+    let points = |g: usize| types(g).is_some_and(|t| !t.is_empty());
+    let passes_over = |g: usize, e: &Extent| {
+        points(g) && to_lonlat.is_none() && native_box(md, g, geom, geography).is_some_and(|b| !b.meets(e) && !b.extent().beyond_lonlat())
+    };
+    let groups: Vec<usize> = (0..md.num_row_groups()).filter(|&g| within.is_none_or(|e| !passes_over(g, &e))).collect();
     if groups.iter().map(|&g| chunks_size(md, g, &[geom])).sum::<u64>() > remote::READ_BUDGET {
         return Err(DataError::Format("GeoParquet: its geometry is too large to read in place".into()));
     }
@@ -5685,6 +5919,63 @@ mod tests {
         assert_eq!((v.dims, v.values.len()), (2, 6));
     }
 
+    /// A vector read passes over a row group outside the extent only when its statistics say it
+    /// holds points alone, and refuses a file whose statistics say it holds anything else, as a
+    /// read of its rows would.
+    #[test]
+    fn read_vectors_checks_the_groups_it_passes_over_by_their_types() {
+        use arrow_array::types::Float32Type;
+        use arrow_array::{ArrayRef, BinaryArray, ListArray, RecordBatch};
+        use arrow_schema::{DataType, Field as AField, Schema};
+        use rustgis_geom::Coord;
+        // Two points near the origin, then `far` in a row group of its own.
+        let file = |far: crate::Geometry| {
+            let rows = [crate::Geometry::Point(Coord::new(1.0, 1.0)), crate::Geometry::Point(Coord::new(2.0, 2.0)), far];
+            let geometry: ArrayRef = Arc::new(BinaryArray::from_iter_values(rows.iter().map(crate::wkb::encode)));
+            let embedding: ArrayRef =
+                Arc::new(ListArray::from_iter_primitive::<Float32Type, _, _>((0..3).map(|i| Some(vec![Some(i as f32), Some(1.0)]))));
+            let item = Arc::new(AField::new("item", DataType::Float32, true));
+            let schema = Arc::new(Schema::new(vec![
+                AField::new("geometry", DataType::Binary, false),
+                AField::new("embedding", DataType::List(item), true),
+            ]));
+            let batch = RecordBatch::try_new(schema.clone(), vec![geometry, embedding]).unwrap();
+            let props = parquet::file::properties::WriterProperties::builder().set_max_row_group_row_count(Some(2)).build();
+            let mut bytes = Vec::new();
+            let mut writer = ::parquet::arrow::ArrowWriter::try_new(&mut bytes, schema, Some(props)).unwrap();
+            writer.write(&batch).unwrap();
+            writer.close().unwrap();
+            bytes
+        };
+        let near = Extent::new(0.0, 0.0, 3.0, 3.0);
+        let read = |url: &'static str, bytes: Vec<u8>, far: [f64; 4], types: &[Vec<i32>]| {
+            remote::testing::serve(url, with_native_stats(&bytes, 0, &[Some([1.0, 2.0, 1.0, 2.0]), Some(far)], types));
+            remote::drive_blocking(remote::file(url), Arc::new(move || read_vectors(&remote::file(url), &near, "embedding", 10, 10)))
+        };
+        let line = || file(crate::Geometry::Line(vec![vec![Coord::new(20.0, 20.0), Coord::new(21.0, 21.0)]]));
+        let error = read("https://test.example/vectors-line-typed.parquet", line(), [20.0, 21.0, 20.0, 21.0], &[vec![1], vec![5]]);
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("its statistics say it holds geometries that aren't single points"), "{error}");
+        // Without types the far group is read, and its line refuses the file.
+        let error = read("https://test.example/vectors-untyped.parquet", line(), [20.0, 21.0, 20.0, 21.0], &[vec![1], vec![]]);
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("1 of its geometries aren't single points"), "{error}");
+        // A point beyond longitude/latitude is read, and refuses the file, though its box misses.
+        let beyond = file(crate::Geometry::Point(Coord::new(200.0, 0.0)));
+        let error = read("https://test.example/vectors-beyond.parquet", beyond, [200.0, 200.0, 0.0, 0.0], &[vec![1], vec![1]]);
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("have no place in longitude/latitude"), "{error}");
+        // Points within it, whose box misses, are passed over: the group's point lies in the extent,
+        // so only its box keeps it out of what is read.
+        let far = file(crate::Geometry::Point(Coord::new(2.5, 2.5)));
+        let v = read("https://test.example/vectors-far.parquet", far, [20.0, 20.0, 20.0, 20.0], &[vec![1], vec![1]]).unwrap();
+        assert_eq!(v.points, [(1.0, 1.0), (2.0, 2.0)]);
+        // The same file with a box that meets the extent reads that point.
+        let near_box = file(crate::Geometry::Point(Coord::new(2.5, 2.5)));
+        let v = read("https://test.example/vectors-near.parquet", near_box, [2.5, 2.5, 2.5, 2.5], &[vec![1], vec![1]]).unwrap();
+        assert_eq!(v.points, [(1.0, 1.0), (2.0, 2.0), (2.5, 2.5)]);
+    }
+
     /// The layout `delta_stream` reads agrees with a real writer's: the count and the end of the
     /// stream (the page holds nothing else) for many shapes of values, in pages of one stream.
     #[test]
@@ -5888,6 +6179,171 @@ mod tests {
         note.in_page.store(0, Ordering::Relaxed);
         assert_eq!(pace.skip(1 << 20), 1 << 20, "a delta column's skip starts a page with its whole run");
         assert_eq!(note.skip_left.load(Ordering::Relaxed), 1 << 20, "so the pages it covers pass undecoded");
+    }
+
+    fn point(x: f64, y: f64) -> Option<crate::Geometry> {
+        Some(crate::Geometry::Point(crate::Coord::new(x, y)))
+    }
+
+    /// The ids a read of `e` gives.
+    fn ids_in(s: &ParquetSource, e: Extent) -> Vec<u64> {
+        let batch = s.read(&Request { extent: Some(e), limit: 1000, own: None }).unwrap();
+        let mut ids: Vec<u64> = batch.features.iter().map(|f| f.id).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Row groups are kept or passed over by the geometry column's own statistics, without a
+    /// covering; their rows are still tested by geometry, and the statistics give the extent at
+    /// open, with nothing said of a clean file. The third group's box leaves out its row at (11,
+    /// 11), so that row is read only when the box is unknown: no box, a NaN or infinite bound, one in the wrong
+    /// order, or when a group of the second row group's null geometries leaves the extent unknown.
+    #[test]
+    fn native_statistics_pass_over_row_groups() {
+        let groups = vec![
+            vec![point(0.0, 0.0), point(1.0, 1.0)],
+            vec![point(10.0, 10.0), None, point(12.0, 12.0)],
+            vec![point(20.0, 20.0), point(11.0, 11.0)],
+        ];
+        let around = Extent::new(10.5, 10.5, 11.5, 11.5);
+        let lied = Some([20.0, 21.0, 20.0, 21.0]);
+        let s = ParquetSource::open_bytes(
+            native_test_file(&groups, false, &[Some([0.0, 1.0, 0.0, 1.0]), Some([10.0, 12.0, 10.0, 12.0]), lied]),
+            "t",
+        )
+        .unwrap();
+        assert!(s.info().notes.is_empty(), "{:?}", s.info().notes);
+        assert!(s.info().indexed);
+        assert_eq!(s.info().extent, Extent::new(0.0, 0.0, 21.0, 21.0));
+        assert_eq!(ids_in(&s, Extent::new(9.0, 9.0, 13.0, 13.0)), [3, 5]);
+        assert_eq!(ids_in(&s, around), Vec::<u64>::new());
+        assert_eq!(ids_in(&s, Extent::new(-1.0, -1.0, 30.0, 30.0)), [1, 2, 3, 5, 6, 7]);
+        for unknown in [
+            None,
+            Some([f64::NAN, 21.0, 20.0, 21.0]),
+            Some([f64::INFINITY; 4]),
+            Some([21.0, 20.0, 20.0, 21.0]),
+            Some([20.0, 21.0, 21.0, 20.0]),
+        ] {
+            let boxes = [Some([0.0, 1.0, 0.0, 1.0]), Some([10.0, 12.0, 10.0, 12.0]), unknown];
+            let s = ParquetSource::open_bytes(native_test_file(&groups, false, &boxes), "t").unwrap();
+            assert_eq!(ids_in(&s, around), [7], "{unknown:?}");
+            assert!(!s.info().indexed, "{unknown:?}");
+            assert!(s.info().notes.is_empty(), "{:?}", s.info().notes);
+        }
+        // A group of null geometries alone has no box, and no row to read.
+        let nulls = vec![vec![point(0.0, 0.0)], vec![None, None]];
+        let s = ParquetSource::open_bytes(native_test_file(&nulls, false, &[Some([0.0, 0.0, 0.0, 0.0]), None]), "t").unwrap();
+        assert!(s.info().indexed);
+        assert_eq!(s.info().extent, Extent::new(0.0, 0.0, 0.0, 0.0));
+    }
+
+    /// An area read (a box of a file by its address) passes over a row group whose statistics' box
+    /// misses the area, counting its null geometries from its null count and saying that empty
+    /// ones there go uncounted; Clip's read, which keeps rows without a location, reads them all.
+    #[test]
+    fn an_area_read_passes_over_row_groups_by_their_statistics() {
+        use crate::loss::LossCode;
+        let groups = vec![vec![point(0.0, 0.0), point(1.0, 1.0)], vec![point(10.0, 10.0), None], vec![point(20.0, 20.0)]];
+        let boxes = [Some([0.0, 1.0, 0.0, 1.0]), Some([10.0, 10.0, 10.0, 10.0]), Some([20.0, 20.0, 20.0, 20.0])];
+        let s = ParquetSource::open_bytes(native_test_file(&groups, false, &boxes), "t").unwrap();
+        let area = Extent::new(-0.5, -0.5, 1.5, 1.5);
+        let (ds, report) = super::super::read_area(&s, area, None, false).unwrap();
+        assert_eq!(ds.features.len(), 2);
+        let said = |loss: Option<LossCode>, text: &str| report.messages.iter().any(|n| n.loss == loss && n.as_str().contains(text));
+        assert!(said(Some(LossCode::DroppedFeature), "1 feature without a location"), "{:?}", report.messages);
+        assert!(said(None, "2 row groups outside the area were passed over by their statistics"), "{:?}", report.messages);
+        let batch = s.read_complete_extent(&Request { extent: Some(area), ..Request::all() }).unwrap();
+        assert_eq!(batch.features.iter().map(|f| f.id).collect::<Vec<_>>(), [1, 2, 4]);
+    }
+
+    /// A footer claiming more null geometries in the groups passed over than they have rows is
+    /// counted at their rows, and the count goes on without overflowing.
+    #[test]
+    fn an_area_read_counts_a_footers_null_counts_within_its_rows() {
+        let groups = vec![vec![point(10.0, 10.0)], vec![point(20.0, 20.0)], vec![point(30.0, 30.0)], vec![point(0.0, 0.0), None]];
+        let boxes = [Some([10.0, 10.0, 10.0, 10.0]), Some([20.0, 20.0, 20.0, 20.0]), Some([30.0, 30.0, 30.0, 30.0]), Some([0.0; 4])];
+        let bytes = native_test_file(&groups, false, &boxes);
+        let md = SerializedFileReader::new(Bytes::from(bytes.clone())).unwrap().metadata().clone();
+        let nulls = |g: usize| if g < 3 { i64::MAX as u64 } else { 1 };
+        let row_groups = md
+            .row_groups()
+            .iter()
+            .enumerate()
+            .map(|(g, group)| {
+                let mut columns = group.columns().to_vec();
+                let stats = parquet::file::statistics::Statistics::new::<ByteArray>(None, None, None, Some(nulls(g)), false);
+                columns[0] = columns[0].clone().into_builder().set_statistics(stats).build().unwrap();
+                group.clone().into_builder().set_column_metadata(columns).build().unwrap()
+            })
+            .collect();
+        let md = ParquetMetaData::new(md.file_metadata().clone(), row_groups);
+        let footer = footer_length(&bytes[bytes.len() - 12..]).unwrap() as usize + 8;
+        let mut out = bytes[..bytes.len() - footer].to_vec();
+        parquet::file::metadata::ParquetMetaDataWriter::new(&mut out, &md).finish().unwrap();
+        let s = ParquetSource::open_bytes(out, "t").unwrap();
+        let (ds, report) = super::super::read_area(&s, Extent::new(-1.0, -1.0, 1.0, 1.0), None, false).unwrap();
+        assert_eq!(ds.features.len(), 1);
+        assert!(report.messages.iter().any(|n| n.as_str().contains("4 features without a location")), "{:?}", report.messages);
+    }
+
+    /// A group without a box counts as all null only by a null count equal to a valid row count:
+    /// a footer giving neither leaves the file without an extent from statistics.
+    #[test]
+    fn a_group_without_a_box_or_counts_gives_no_native_extent() {
+        let groups = vec![vec![point(1.0, 1.0)], vec![point(2.0, 2.0)]];
+        let bytes = native_test_file(&groups, false, &[Some([1.0; 4]), None]);
+        let md = SerializedFileReader::new(Bytes::from(bytes)).unwrap().metadata().clone();
+        assert_eq!(native_extent(&md, 0, false), None);
+        let mut row_groups = md.row_groups().to_vec();
+        let mut columns = row_groups[1].columns().to_vec();
+        columns[0] = columns[0].clone().into_builder().clear_statistics().build().unwrap();
+        row_groups[1] = row_groups[1].clone().into_builder().set_column_metadata(columns).set_num_rows(-1).build().unwrap();
+        let md = ParquetMetaData::new(md.file_metadata().clone(), row_groups);
+        assert_eq!(native_extent(&md, 0, false), None);
+    }
+
+    /// The statistics' box is preferred to a covering's, being the geometries' own; the covering
+    /// still filters the rows of the groups read.
+    #[test]
+    fn native_statistics_are_preferred_to_a_covering() {
+        let feature = |id, x| Feature::new(id, point(x, x), Vec::new());
+        let (bytes, _, _) = write_features(GeometryType::Point, &[], Crs::LonLat, Vec::new(), &mut |add| {
+            add(&[feature(1, 1.0)])?;
+            add(&[feature(2, 20.0), feature(3, 2.0)])
+        })
+        .unwrap();
+        let s = ParquetSource::open_bytes(bytes.clone(), "t").unwrap();
+        let geometry = s.geom_col;
+        assert_eq!(ids_in(&s, Extent::new(1.5, 1.5, 2.5, 2.5)), [3]);
+        let bytes = with_native_boxes(&bytes, geometry, &[Some([1.0, 1.0, 1.0, 1.0]), Some([20.0, 20.0, 20.0, 20.0])]);
+        let s = ParquetSource::open_bytes(bytes, "t").unwrap();
+        assert!(s.covering.is_some() && s.info().notes.is_empty(), "{:?}", s.info().notes);
+        assert_eq!(ids_in(&s, Extent::new(1.5, 1.5, 2.5, 2.5)), Vec::<u64>::new());
+        assert_eq!(ids_in(&s, Extent::new(0.0, 0.0, 30.0, 30.0)), [1, 2, 3]);
+        assert_eq!(ids_in(&s, Extent::new(19.0, 19.0, 21.0, 21.0)), [2]);
+    }
+
+    /// A geography's box from 170° to -170° crosses the antimeridian: it meets either side of it,
+    /// not the longitudes between, for a group of points; one that may hold a line takes every
+    /// longitude. A geometry's box in that order is unknown, and its group read.
+    #[test]
+    fn a_geographys_box_may_cross_the_antimeridian() {
+        let groups = vec![vec![point(175.0, 0.0), point(-175.0, 0.0), point(0.0, 0.0)]];
+        let wrapped = [Some([170.0, -170.0, -1.0, 1.0])];
+        let s = ParquetSource::open_bytes(native_test_file(&groups, true, &wrapped), "t").unwrap();
+        assert!(s.info().notes.is_empty(), "{:?}", s.info().notes);
+        assert_eq!(s.info().extent, Extent::new(-180.0, -1.0, 180.0, 1.0));
+        assert_eq!(ids_in(&s, Extent::new(174.0, -1.0, 176.0, 1.0)), [1]);
+        assert_eq!(ids_in(&s, Extent::new(-176.0, -1.0, -174.0, 1.0)), [2]);
+        assert_eq!(ids_in(&s, Extent::new(-1.0, -1.0, 1.0, 1.0)), Vec::<u64>::new());
+        let s = ParquetSource::open_bytes(native_test_file(&groups, false, &wrapped), "t").unwrap();
+        assert_eq!(ids_in(&s, Extent::new(-1.0, -1.0, 1.0, 1.0)), [3]);
+        assert!(!s.info().indexed);
+        // A line across it is tested by its box in plane, from -175° to 175°, as without statistics.
+        let line = Some(crate::Geometry::Line(vec![vec![crate::Coord::new(175.0, 0.0), crate::Coord::new(-175.0, 0.0)]]));
+        let s = ParquetSource::open_bytes(native_test_file(&[vec![line]], true, &[Some([175.0, -175.0, 0.0, 0.0])]), "t").unwrap();
+        assert_eq!(ids_in(&s, Extent::new(-1.0, -1.0, 1.0, 1.0)), [1]);
     }
 
     /// GeoParquet 2.0 takes Parquet's GEOMETRY type, its system inline as PROJJSON (none for
