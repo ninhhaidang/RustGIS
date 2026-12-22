@@ -41,8 +41,20 @@ struct Standing {
     selections: Option<u64>,
 }
 
+/// The name of the file a command's `params` give it: its `path`'s, or the `fileName` of data given
+/// as bytes or text, read as its importer reads it.
+pub fn given_file(params: &Value) -> Option<String> {
+    let text = |key: &str| params.get(key).and_then(Value::as_str);
+    let named = || {
+        text("fileName")
+            .filter(|raw| rustgis_data::diagnostics::redact_parameter(raw) == *raw)
+            .and_then(crate::cmd::raster::bytes_file_name)
+            .map(str::to_string)
+    };
+    text("path").and_then(Failed::file_of).or_else(named)
+}
+
 /// The initiating map and layer of a background operation.
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 pub struct StartedOn {
     opened: u64,
@@ -50,7 +62,6 @@ pub struct StartedOn {
     layer: Option<LayerKey>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl StartedOn {
     pub(crate) fn new(opened: u64, map: u64, layer: Option<LayerKey>) -> Self {
         Self { opened, map: layer.map_or(map, |key| key.map), layer }
@@ -126,21 +137,56 @@ impl Session {
         self.run_attempt(id, params, |s| s.run(id, params))
     }
 
+    /// Lands, with `f`, work the window started in the background for `asked`, the command its
+    /// user asked for: a read, a download or an in-place open whose last step `id` runs now
+    /// ([`Session::run_detailed`]'s account of what a failure left). Its error notice says
+    /// `asked`, not that step, and keeps `file`, the file it was to add, for a heading while
+    /// there is no layer to name, and `layer`, the layer (its live identity) it was asked for,
+    /// while that is still in the map in view and the step names none of its own.
+    pub fn land_detailed(
+        &mut self,
+        id: &str,
+        params: &Value,
+        asked: &'static str,
+        file: Option<String>,
+        layer: Option<u64>,
+        f: impl FnOnce(&mut Self) -> CmdResult,
+    ) -> RunResult {
+        self.run_attempt_as(id, params, Some((asked, file, layer)), f)
+    }
+
     /// Runs `f`, a command or script with `params`, and adds to its error what is known of it. A
     /// step of another command keeps its text only: what it left is the outer command's to say.
     pub(crate) fn run_attempt(&mut self, id: &str, params: &Value, f: impl FnOnce(&mut Self) -> CmdResult) -> RunResult {
+        self.run_attempt_as(id, params, None, f)
+    }
+
+    /// [`Session::run_attempt`], its failure said as `asked` (the command, what it was to add and
+    /// the layer it was asked for) when given.
+    fn run_attempt_as(
+        &mut self,
+        id: &str,
+        params: &Value,
+        asked: Option<(&'static str, Option<String>, Option<u64>)>,
+        f: impl FnOnce(&mut Self) -> CmdResult,
+    ) -> RunResult {
         if self.depth > 0 {
             return f(self).map_err(Into::into);
         }
         // Only hash selections for view commands whose declared effects qualify for the
         // `only_reads_and_writes_out` path, keeping mutating and in-project calls O(1) in selection size.
-        let track_selections = self.registry.get(id).is_some_and(|spec| only_reads_and_writes_out(spec, spec.effects));
+        // Work landing (`asked`) doesn't either, so landing costs the same whatever is selected.
+        let track_selections = asked.is_none() && self.registry.get(id).is_some_and(|spec| only_reads_and_writes_out(spec, spec.effects));
         let before = self.standing(track_selections);
         // A style still loading is followed before the command, outside it: it may fetch.
         self.attempt = Attempt { disturbed: self.style_view.is_some(), ..Attempt::default() };
         let mark = self.notice_mark();
         let result = f(self);
         let attempt = std::mem::take(&mut self.attempt);
+        let (command, given, landing_layer) = match asked {
+            Some((command, file, layer)) => (Some(command), file, layer),
+            None => (None, None, None),
+        };
         let result = result.map_err(|message| {
             let spec = self.registry.get(id).copied();
             let reach = attempt.reach.union(spec.map_or(Effects::NONE, |spec| spec.effects));
@@ -155,6 +201,10 @@ impl Session {
             let layer = match attempt.layer {
                 // Layer ids are a map's own, so one of another map can't be named by its id.
                 Some(key) => (key.map == self.map().instance_id() && key.get(self).is_some()).then_some(key.id),
+                // Work landing on the layer it was asked for, while that is in the map in view.
+                None if landing_layer.is_some() => {
+                    self.map().layers.iter().find(|layer| Some(layer.instance_id()) == landing_layer).map(|layer| layer.id)
+                }
                 // Refused before it ran: the layer it names, only for the native user scope so
                 // policy refusals do not reveal whether a named layer exists.
                 None => spec
@@ -166,22 +216,30 @@ impl Session {
             CmdError::new(message, layer.map(|id| Subject::Layer { id }), outcome)
         });
         if let Err(error) = &result {
-            // Add Data from bytes or text is given the file's name, read as its importer reads it.
-            let file = params
-                .get("path")
-                .and_then(Value::as_str)
-                .and_then(Failed::file_of)
+            // Work landing names what it was to add.
+            let file = given.or_else(|| given_file(params));
+            let tool = attempt
+                .tool
                 .or_else(|| {
-                    params.get("fileName").and_then(Value::as_str).and_then(crate::cmd::raster::bytes_file_name).map(str::to_string)
+                    let name = (id == "gp.run").then(|| params.get("tool").and_then(Value::as_str)).flatten()?;
+                    crate::cmd::gp::resolve_tool(name).map(|spec| spec.name.to_string())
                 })
-                .map(|name| Self::redacted(&name).into_string());
-            let tool = attempt.tool.or_else(|| {
-                let name = (id == "gp.run").then(|| params.get("tool").and_then(Value::as_str)).flatten()?;
-                crate::cmd::gp::resolve_tool(name).map(|spec| spec.name.to_string())
-            });
-            self.keep_failed(mark, error, tool, file);
+                // A plugin's command, whose notices name only "Plugin", by its own label.
+                .or_else(|| rustgis_plugins::command(id).map(|command| command.decl.label));
+            self.keep_failed(mark, error, tool, file, command);
         }
         result
+    }
+
+    /// Where background work for the project opened as `opened` was asked: the map (its identity)
+    /// then in view and the layer (its incarnation) it was asked on, for
+    /// [`Session::keep_failure_as`]. A layer no longer in that map is left out.
+    pub fn started_on(&self, opened: u64, map: u64, layer_instance: Option<u64>) -> StartedOn {
+        let layer = layer_instance.and_then(|instance| {
+            let in_map = self.project.maps.iter().find(|m| m.instance_id() == map)?;
+            in_map.layers.iter().find(|l| l.instance_id() == instance).map(|l| LayerKey::of(in_map, l))
+        });
+        StartedOn::new(opened, map, layer)
     }
 
     /// Begins a dispatch that only admits or prepares background work. This costs the same
@@ -231,6 +289,22 @@ impl Session {
     /// dispatch hasn't already reported it. A result from a closed project keeps its old notice.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn keep_background_failure(&mut self, mark: u64, command: &'static str, error: &str, on: StartedOn, outcome: Outcome) {
+        self.keep_failure_as(mark, command, error, on, None, outcome);
+    }
+
+    /// Keeps what is known of a failure the window says as `command` with the notice since
+    /// `mark` that says `error`, made if none does yet: work that failed before it could land (a
+    /// read on its thread, a download), or a window command. `file` is the file `command` was asked
+    /// to add, while no layer names it.
+    pub fn keep_failure_as(
+        &mut self,
+        mark: u64,
+        command: &'static str,
+        error: &str,
+        on: StartedOn,
+        file: Option<String>,
+        outcome: Outcome,
+    ) {
         if self.opened != on.opened {
             return;
         }
@@ -242,12 +316,12 @@ impl Session {
             map: Some(on.map),
             layer_instance: on.layer.map(|key| key.instance),
             tool: None,
-            file: None,
+            file: file.map(|file| Self::redacted(&file).into_string()),
+            asked: Some(command),
         };
         self.attach_failed(mark, &text, failed, Some(command));
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn ensure_background_error_notice(&mut self, mark: u64, command: &'static str, text: &rustgis_data::diagnostics::Redacted) {
         if !self.notices_since(mark).iter().any(|notice| notice.error && notice.text == text.as_str()) {
             use rustgis_data::diagnostics::Severity;
@@ -257,7 +331,7 @@ impl Session {
 
     /// Keeps what is known of `error` with the notice its run said it in, since `mark`, and with
     /// that notice's history entry, so the front ends can say what it left and offer what fixes it.
-    fn keep_failed(&mut self, mark: u64, error: &CmdError, tool: Option<String>, file: Option<String>) {
+    fn keep_failed(&mut self, mark: u64, error: &CmdError, tool: Option<String>, file: Option<String>, command: Option<&'static str>) {
         let text = Self::redacted(error.message());
         let subject = error.subject().cloned();
         let map = self.map().instance_id();
@@ -265,8 +339,13 @@ impl Session {
             Some(Subject::Layer { id } | Subject::Feature { layer: id, .. }) => self.map().layer(*id).map(|layer| layer.instance_id()),
             None => None,
         };
-        let failed = Failed { outcome: error.outcome(), subject, map: Some(map), layer_instance, tool, file };
-        self.attach_failed(mark, &text, failed, None);
+        // Work landing may fail in its own checks, before any command said it.
+        if let Some(command) = command {
+            self.ensure_background_error_notice(mark, command, &text);
+        }
+        let file = file.map(|file| Self::redacted(&file).into_string());
+        let failed = Failed { outcome: error.outcome(), subject, map: Some(map), layer_instance, tool, file, asked: command };
+        self.attach_failed(mark, &text, failed, command);
     }
 
     fn attach_failed(&mut self, mark: u64, text: &rustgis_data::diagnostics::Redacted, failed: Failed, command: Option<&'static str>) {
@@ -343,6 +422,51 @@ mod tests {
         // `Session::run` says the same error with nothing known beside it.
         s.run("layer.rename", &json!({"layer": "Cities", "name": ""})).unwrap_err();
         assert_eq!(s.notices.last().map(|n| (n.error, n.failed().is_none())), Some((true, true)));
+    }
+
+    #[test]
+    fn given_file_rejects_credential_paths_and_keeps_filename_fallback() {
+        assert_eq!(super::given_file(&json!({"path": "host=db user=u password=pa/ss"})), None);
+        assert_eq!(
+            super::given_file(&json!({"path": "host=db user=u password=pa/ss", "fileName": "roads.geojson"})).as_deref(),
+            Some("roads.geojson")
+        );
+        assert_eq!(super::given_file(&json!({"fileName": "host=db user=u password=pa/ss"})), None);
+        assert_eq!(super::given_file(&json!({"path": "postgresql://user:pw@db.invalid/gis"})).as_deref(), Some("gis"));
+    }
+
+    #[test]
+    fn work_landing_is_said_as_the_command_asked_for() {
+        let mut s = Session::new(sample::world_project());
+        // A landing step's own check fails before any command runs: the notice is made, as the
+        // command asked for, with what it was to add.
+        let error = s
+            .land_detailed("layer.addDownload", &json!({}), "layer.addUrl", Some("roads.geojson".into()), None, |_| {
+                Err("no such download".into())
+            })
+            .unwrap_err();
+        // The step reaches the network, so only the project is said to be as it was.
+        assert_eq!(error.outcome(), Outcome::ProjectUnchanged);
+        let notice = s.notices.last().cloned().unwrap();
+        assert_eq!((notice.error, notice.command()), (true, Some("layer.addUrl")));
+        assert_eq!(notice.failed().map(|f| (f.file.as_deref(), f.asked)), Some((Some("roads.geojson"), Some("layer.addUrl"))));
+        // A command that ran and failed keeps its own account, said as the command asked for.
+        let mark = s.notice_mark();
+        s.land_detailed("layer.rename", &json!({"layer": "Cities", "name": ""}), "layer.addData", None, None, |s| {
+            s.run("layer.rename", &json!({"layer": "Cities", "name": ""}))
+        })
+        .unwrap_err();
+        let errors: Vec<_> = s.notices_since(mark).iter().filter(|n| n.error).cloned().collect();
+        assert_eq!(errors.len(), 1, "said once");
+        let kept = errors[0].failed().cloned().unwrap();
+        // The history entry keeps the step's run and the command asked for.
+        let record = s.diagnostics.records().into_iter().find(|record| Some(record.id) == errors[0].record()).unwrap();
+        assert_eq!(record.run.map(|run| run.command).as_deref(), Some("layer.rename"));
+        assert_eq!(record.failed.and_then(|failed| failed.asked), Some("layer.addData"));
+        assert_eq!(
+            (errors[0].command(), kept.outcome, kept.subject, kept.file),
+            (Some("layer.addData"), Outcome::Unchanged, cities(&s), None)
+        );
     }
 
     #[test]

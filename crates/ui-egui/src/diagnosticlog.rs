@@ -1374,17 +1374,22 @@ pub(crate) fn outcome_line(outcome: Outcome) -> Option<&'static str> {
     match outcome {
         Outcome::Unchanged => Some(tl!("Nothing was changed.")),
         Outcome::ProjectUnchanged => Some(tl!("The project wasn't changed.")),
+        Outcome::NotAdded => Some(tl!("Nothing was added.")),
         _ => None,
     }
 }
 
 /// What failed, by name, in logical order: the tool a run ran ("Buffer", not "Run Tool"), else
-/// the command.
+/// the command by its label (a window command's without the ellipsis that says it opens
+/// something). A plugin's command is named as a tool is, by the label its plugin gives it.
 pub(crate) fn failed_name<'a>(session: &'a Session, command: &'a str, failed: Option<&'a Failed>) -> &'a str {
-    match failed.and_then(|failed| failed.tool.as_deref()) {
-        Some(tool) => crate::i18n::t_raw(tool),
-        None => session.registry.get(command).map_or(command, |spec| crate::i18n::t_raw(spec.label)),
+    if let Some(tool) = failed.and_then(|failed| failed.tool.as_deref()) {
+        return crate::i18n::t_raw(tool);
     }
+    if let Some(spec) = session.registry.get(command) {
+        return crate::i18n::t_raw(spec.label);
+    }
+    crate::keymap::ui_label(command).map_or(command, |label| crate::i18n::t_raw(label).trim_end_matches('…'))
 }
 
 /// Whether `cause` names `file` as a whole name, not as part of a longer one (`a.csv` is not named
@@ -1417,13 +1422,9 @@ pub(crate) fn failure_heading(session: &Session, command: &str, failed: &Failed,
         ("share.exportLayer" | "share.exportRaster", Some(layer), _) => {
             return crate::i18n::fmt_raw("Couldn't export {layer}.", &[("layer", layer)]);
         }
-        // Add Data has no layer until it succeeds: the file it was given is what failed.
-        ("layer.addData" | "layer.addDataBytes" | "layer.addDataText" | "layer.addLayerFile", None, Some(file)) => {
-            return crate::i18n::fmt_raw("Couldn't add {file}.", &[("file", file)]);
-        }
-        ("layer.addData" | "layer.addDataBytes" | "layer.addDataText" | "layer.addLayerFile", None, None) if given.is_some() => {
-            return tl_raw!("Couldn't add data.").to_string();
-        }
+        // Data being added has no layer until it succeeds: the file it was given is what failed.
+        (command, None, Some(file)) if ADDS.contains(&command) => return crate::i18n::fmt_raw("Couldn't add {file}.", &[("file", file)]),
+        (command, None, None) if ADDS.contains(&command) && given.is_some() => return tl_raw!("Couldn't add data.").to_string(),
         _ => {}
     }
     let name = failed_name(session, command, Some(failed));
@@ -1431,6 +1432,37 @@ pub(crate) fn failure_heading(session: &Session, command: &str, failed: &Failed,
         Some(layer) => crate::i18n::fmt_raw("Couldn't run {command} on {layer}.", &[("command", name), ("layer", layer)]),
         None => crate::i18n::fmt_raw("Couldn't run {command}.", &[("command", name)]),
     }
+}
+
+/// The commands that add a file to the map, whose failure names that file while no layer does.
+const ADDS: [&str; 8] = [
+    "layer.addData",
+    "layer.addDataBytes",
+    "layer.addDataText",
+    "layer.addDatabase",
+    "layer.addDownload",
+    "layer.addLayerFile",
+    "layer.addPhotos",
+    "layer.addUrl",
+];
+
+/// The file `command` was asked to add ([`Failed::file_of`]), for work the window lands later: a
+/// read on its thread, a download. None for a command that adds none, or parameters that name none,
+/// such as a connection to a database server.
+pub(crate) fn added_file(command: &str, params: &Value) -> Option<String> {
+    if !ADDS.contains(&command) {
+        return None;
+    }
+    let text = |key: &str| params.get(key).and_then(Value::as_str).filter(|text| !text.trim().is_empty());
+    // The browser opens no database.
+    #[cfg(target_arch = "wasm32")]
+    let database = || None;
+    #[cfg(not(target_arch = "wasm32"))]
+    let database = || {
+        use rustgis_engine::data::source::duckdb::Database;
+        text("database").filter(|given| matches!(Database::parse_secret(given).0, Database::File(_)))
+    };
+    rustgis_engine::given_file(params).or_else(|| database().or_else(|| text("folder")).or_else(|| text("url")).and_then(Failed::file_of))
 }
 
 /// The fix's button, small as the pane's other buttons are, or at least `finger` points on a side
@@ -1558,7 +1590,8 @@ fn history(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 let Some(first) = group.first() else { continue };
                 ui.push_id(first.id, |ui| {
                     if first.run.is_some() {
-                        run_heading(ui, app, first, t);
+                        let asked = group.iter().find_map(|record| record.failed.as_ref().and_then(|failed| failed.asked));
+                        run_heading(ui, app, first, asked, t);
                     }
                     for record in group {
                         let fix =
@@ -1588,14 +1621,9 @@ fn history(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
 
 /// A command run's heading over the messages it said, on one line: when, the command by name and
 /// what it worked on, with Undo to before it while the history still reaches that state.
-fn run_heading(ui: &mut Ui, app: &mut RustGisApp, record: &Record, t: &Tokens) {
+fn run_heading(ui: &mut Ui, app: &mut RustGisApp, record: &Record, asked: Option<&'static str>, t: &Tokens) {
     let Some(run) = &record.run else { return };
-    // The command that started the run, whichever step said the message; a tool's run by its tool,
-    // as its toast says it.
-    let name = match &run.tool {
-        Some(tool) => crate::i18n::t(tool),
-        None => app.session.registry.get(run.command.as_str()).map_or(run.command.as_str(), |spec| crate::i18n::t(spec.label)),
-    };
+    let name = run_name(&app.session, run, asked);
     // Only a run that changed the project, whose change is still a step of its own in the history.
     let steps = run.after.filter(|after| *after != run.before).and_then(|after| app.session.undo_steps_back_past(run.before, after));
     ui.horizontal_wrapped(|ui| {
@@ -1621,6 +1649,17 @@ fn run_heading(ui: &mut Ui, app: &mut RustGisApp, record: &Record, t: &Tokens) {
             }
         }
     });
+}
+
+/// A run by name: the command that started it, whichever step said the message; a tool's run by
+/// its tool, as its toast says it; and one that landed work started in the background by the
+/// command `asked` for ([`Failed::asked`]), as the toast of its failure does.
+pub(crate) fn run_name<'a>(session: &'a Session, run: &'a rustgis_engine::data::diagnostics::Run, asked: Option<&'static str>) -> &'a str {
+    if let Some(tool) = &run.tool {
+        return crate::i18n::t(tool);
+    }
+    let command = asked.unwrap_or(run.command.as_str());
+    session.registry.get(command).map_or(command, |spec| crate::i18n::t(spec.label))
 }
 
 /// The time of day in the entry's line, with its UTC date and time on hover.
@@ -2014,6 +2053,22 @@ fn clock(timestamp_ms: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn data_to_add_is_named_by_its_file_never_by_a_connection() {
+        use serde_json::json;
+        for (command, params, name) in [
+            ("layer.addData", json!({"path": "/data/roads.geojson"}), Some("roads.geojson")),
+            ("layer.addDataText", json!({"fileName": "C:\\maps\\roads.geojson"}), Some("roads.geojson")),
+            ("layer.addDownload", json!({"url": "https://example.invalid/a/roads.geojson?token=RGSYNTH_key"}), Some("roads.geojson")),
+            ("layer.addDatabase", json!({"database": "/data/city.duckdb"}), Some("city.duckdb")),
+            ("layer.addDatabase", json!({"database": "postgres:host=db.invalid dbname=gis password=RGSYNTH_pw"}), None),
+            ("layer.addDatabase", json!({"database": "mysql://me:RGSYNTH_pw@db.invalid/gis"}), None),
+            ("layer.rename", json!({"path": "/data/roads.geojson"}), None),
+        ] {
+            assert_eq!(super::added_file(command, &params).as_deref(), name, "{command} {params}");
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn scripted_state_failures_show_plain_primary_and_keep_original_details() {

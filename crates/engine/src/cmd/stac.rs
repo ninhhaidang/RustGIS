@@ -3351,6 +3351,8 @@ mod deferred_asset_tests {
         let mut params = request.params().clone();
         assert_eq!(params["fromDocument"], true);
         let download = s.download_started_for(&request).unwrap();
+        // Should it fail as it lands, it is said as the command that asked for it.
+        assert_eq!(s.download_asked(download).and_then(|(command, _)| command), Some("stac.addAsset"));
         assert!(
             s.download_landed(
                 download,

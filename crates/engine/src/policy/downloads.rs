@@ -490,6 +490,23 @@ impl Session {
         // that the command's own context did, for a request that may not use connections.
         Some(if unsigned { rustgis_data::source::remote::unsigned_still(still) } else { still })
     }
+
+    /// Where download `id` was asked, and the command that asked for it when its claim names a
+    /// registered command, for its failure as it lands (the window says it as that command, not
+    /// the step that adds what was downloaded). A download the window's own Add Data From URL
+    /// started holds no claim: it is that command's, in the project open now, on no layer. None
+    /// for one of a project replaced since.
+    pub fn download_asked(&self, id: u64) -> Option<(Option<&'static str>, crate::StartedOn)> {
+        let Some(claim) = self.policy.work.claims.get(&id) else {
+            let command = crate::cmd::spec("layer.addUrl").map(|spec| spec.id);
+            return self.downloading.contains(&id).then(|| (command, crate::StartedOn::new(self.opened, self.map().instance_id(), None)));
+        };
+        let command = match &claim.c.node.op {
+            super::plan::Op::Command(spec) => Some(spec.id),
+            _ => None,
+        };
+        Some((command, claim.c.started_on()))
+    }
     /// Completes a read-in-place probe under its engine-held owner and exact original address.
     pub fn add_in_place_for(&mut self, id: u64, p: &Value) -> CmdResult {
         let c = self.policy.work.claims.get(&id).ok_or("no claimed URL request with that id")?.c.clone();

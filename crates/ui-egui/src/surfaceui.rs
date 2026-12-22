@@ -14,6 +14,8 @@ struct Pending {
     params: Value,
     opened: u64,
     map: u64,
+    /// The layer (its live identity) its parameters name, for its failure.
+    layer: Option<u64>,
     ahead: Option<reads::ReadAhead>,
     slot: crate::Slot<Result<reads::Read, String>>,
     control: Arc<Control>,
@@ -62,9 +64,16 @@ fn start_inner(
         }
         let ahead = reads::read_ahead(&mut app.session, command, &params)?;
         let params = ahead.command().map(|(_, p)| p.clone()).unwrap_or(params);
+        let layer = params
+            .get("layer")
+            .filter(|layer| !layer.is_null())
+            .and_then(|_| app.session.layer_id(&params).ok())
+            .and_then(|id| app.session.map().layer(id))
+            .map(|layer| layer.instance_id());
         app.surface_reads.pending.push_back(Pending {
             command,
             params,
+            layer,
             opened: app.session.opened,
             map: app.session.map().instance_id(),
             ahead: Some(ahead),
@@ -120,7 +129,7 @@ pub(crate) fn follow(app: &mut RustGisApp) -> bool {
     let mark = app.session.notice_mark();
     let result = match answer {
         Ok(read) => {
-            let result = app.run_read(pending.command, pending.params.clone(), read, None);
+            let result = app.run_read(pending.command, pending.params.clone(), read, None, None, pending.layer);
             if result.is_ok() {
                 app.map.invalidate();
             }
@@ -128,6 +137,9 @@ pub(crate) fn follow(app: &mut RustGisApp) -> bool {
         }
         Err(error) => {
             app.command_failed(pending.command, &error, mark);
+            let on = app.session.started_on(pending.opened, pending.map, pending.layer);
+            let outcome = rustgis_engine::data::cmd_error::Outcome::NotStated;
+            app.session.keep_failure_as(mark, pending.command, &error, on, None, outcome);
             crate::Landed::NotRun(error)
         }
     };
@@ -198,5 +210,16 @@ mod tests {
         assert!(app.session.notices.iter().any(|n| n.text == "1 surface edit cancelled."));
         app.session.run("edit.undo", &json!({})).unwrap();
         assert!(app.session.map().layer(target).unwrap().dataset.features.is_empty());
+
+        // A read that fails before it lands says the edit asked for, and its layer.
+        start(&mut app, "edit.addPoint", json!({"layer":"Survey","x":10.005,"y":45.995})).unwrap();
+        *app.surface_reads.pending.front().unwrap().slot.lock().unwrap() = Some(Err("the surface couldn't be read".into()));
+        let mark = app.session.notice_mark();
+        assert!(!follow(&mut app));
+        let errors: Vec<_> = app.session.notices_since(mark).iter().filter(|n| n.error).collect();
+        assert_eq!(errors.len(), 1, "said once: {errors:?}");
+        assert_eq!(errors[0].command(), Some("edit.addPoint"));
+        let subject = errors[0].failed().and_then(|failed| failed.subject.clone());
+        assert_eq!(subject, Some(rustgis_engine::data::subject::Subject::Layer { id: target }));
     }
 }

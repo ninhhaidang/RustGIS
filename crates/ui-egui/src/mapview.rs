@@ -3524,6 +3524,7 @@ fn selection_mode(ui: &Ui) -> &'static str {
 
 fn finish_area_selection(app: &mut RustGisApp, ui: &Ui, rect: Rect) {
     let mut points = std::mem::take(&mut app.map.sketch);
+    let mark = app.session.notice_mark();
     let result = (|| {
         if let Some(first) = points.first().and_then(|c| lonlat_to_screen(app, rect, *c)) {
             append_selection_point(app, rect, &mut points, first)?;
@@ -3533,8 +3534,9 @@ fn finish_area_selection(app: &mut RustGisApp, ui: &Ui, rect: Rect) {
         app.run("select.byPolygon", json!({"points": coords, "mode": selection_mode(ui)})).map(|_| ())
     })();
     app.map.cancel_sketch();
+    // A failure the command said is kept with what it left; the shape's own check is said here.
     if let Err(error) = result {
-        app.session.notify(error, true);
+        app.command_failed("select.byPolygon", &error, mark);
     }
 }
 
@@ -4198,10 +4200,8 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
             if moved.is_some() && to.is_none() {
                 app.session.notify(tl!("No place there to move the label to; it stays where it was."), true);
             }
-            if let (Some(c), Some(m)) = (to, app.map.moving_label.take())
-                && let Err(e) = app.run("labels.move", json!({"layer": m.layer, "class": m.class, "feature": m.feature, "to": [c.x, c.y]}))
-            {
-                app.session.notify(e, true);
+            if let (Some(c), Some(m)) = (to, app.map.moving_label.take()) {
+                let _ = app.run_said("labels.move", json!({"layer": m.layer, "class": m.class, "feature": m.feature, "to": [c.x, c.y]}));
             }
             app.map.moving_label = None;
             return;
@@ -4558,9 +4558,8 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
                 if shift
                     && let Some((layer, feature, class)) = pinned_label_at(app, rect, p).and_then(|l| l.collide.source)
                     && let Some(name) = label_class_name(app, layer, class)
-                    && let Err(error) = app.run("labels.move", json!({"layer": layer, "class": name, "feature": feature, "to": null}))
                 {
-                    app.session.notify(error, true);
+                    let _ = app.run_said("labels.move", json!({"layer": layer, "class": name, "feature": feature, "to": null}));
                 }
             }
             Tool::Explore => {
@@ -4628,8 +4627,9 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
             // Placed, selected and open in the Format pane, as a layout's text (#516).
             Tool::Graphic("text") => {
                 let text = app.ui.dynamic_text;
+                let mark = app.session.notice_mark();
                 if let Err(e) = crate::graphicformat::place(app, c.x, c.y, text) {
-                    app.session.notify(e, true);
+                    app.command_failed("graphics.add", &e, mark);
                 }
             }
             // Dragged shapes ignore plain clicks.

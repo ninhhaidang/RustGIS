@@ -13,6 +13,7 @@ use std::sync::Arc;
 use egui::Ui;
 use rustgis_engine::analysis::control::Control;
 use rustgis_engine::cmd::reads;
+use rustgis_engine::data::cmd_error::Outcome;
 use serde_json::{Value, json};
 
 use crate::RustGisApp;
@@ -635,6 +636,11 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
     }
 }
 
+/// The file `asked` was to add, when it adds one ([`crate::diagnosticlog::added_file`]).
+fn added(asked: &Asked) -> Option<String> {
+    crate::diagnosticlog::added_file(asked.command, &asked.params)
+}
+
 /// A path's last part, as a notice names the file.
 fn file_name(path: &str) -> &str {
     std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path)
@@ -897,6 +903,12 @@ fn complete_here(app: &mut RustGisApp, asked: Asked, p: Value, done: Result<read
         Err(error) => {
             let notice_mark = app.session.notice_mark();
             app.command_failed(asked.command, &error, notice_mark);
+            // It never landed: what it was to add wasn't added. Anything else may have changed
+            // meanwhile, so nothing more is said.
+            let file = added(&asked);
+            let outcome = if file.is_some() { Outcome::NotAdded } else { Outcome::NotStated };
+            let on = app.session.started_on(asked.opened, asked.map, asked.layer);
+            app.session.keep_failure_as(notice_mark, asked.command, &error, on, file, outcome);
             not_run_asked(app, &asked, error.clone());
             return Err(error);
         }
@@ -920,7 +932,8 @@ fn complete_here(app: &mut RustGisApp, asked: Asked, p: Value, done: Result<read
     }
     let before = app.session.sources.changes();
     let was = app.session.opened;
-    let r = app.run_read(asked.command, p, read, asked.frame_map);
+    let file = added(&asked);
+    let r = app.run_read(asked.command, p, read, asked.frame_map, file, asked.layer);
     // What was asked for after the open (data dropped with it, data named after it on the command
     // line, a file chosen from meanwhile) goes into the project it opened.
     if asked.command == "project.open" && r.is_ok() {
@@ -1435,7 +1448,7 @@ mod tests {
                     .run(&rustgis_engine::analysis::control::Control::new())
                     .unwrap();
                 app.session.active_layer = Some(target);
-                app.run_read("edit.addPoint", params, read, None).unwrap();
+                app.run_read("edit.addPoint", params, read, None, None, None).unwrap();
                 let step = app.ws.recording.as_ref().unwrap().last().unwrap();
                 assert_eq!(step.params["newLayer"], true);
                 assert!(step.params.get("layer").is_none());
@@ -1446,7 +1459,7 @@ mod tests {
                     .unwrap()
                     .run(&rustgis_engine::analysis::control::Control::new())
                     .unwrap();
-                app.run_read("edit.addPoint", params, read, None).unwrap();
+                app.run_read("edit.addPoint", params, read, None, None, None).unwrap();
                 assert_ne!(app.session.active_layer, old);
                 assert_eq!(app.session.map().layer(target).unwrap().dataset.features.len(), 2);
             }
@@ -2270,6 +2283,68 @@ mod tests {
         landed(&mut app, 60);
         assert_eq!(app.session.topology_errors.len(), 1);
         assert!(app.session.notices_since(mark).iter().all(|n| !n.error), "it landed without an error");
+    }
+
+    /// A file read on a thread that can't be added says what it was to add; a layer's read that
+    /// fails on its thread names the layer, and its fix, only while that layer is there.
+    #[test]
+    fn a_read_failing_on_its_thread_says_what_failed() {
+        use rustgis_engine::data::cmd_error::Outcome;
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.reads_off_frame = true;
+        let dir = tempfile::tempdir().unwrap();
+        let failed_since = |app: &RustGisApp, mark| {
+            let notice = app.session.notices_since(mark).iter().rev().find(|n| n.error).cloned().unwrap();
+            (notice.command().map(str::to_string), notice.failed().cloned().unwrap())
+        };
+        let bad = dir.path().join("broken.geojson");
+        std::fs::write(&bad, "{ not json").unwrap();
+        let mark = app.session.notice_mark();
+        assert_eq!(run(&mut app, "layer.addData", json!({"path": bad.display().to_string()})).unwrap()["started"], "Add Data");
+        landed(&mut app, 60);
+        assert!(app.session.map().layers.is_empty());
+        let (command, failed) = failed_since(&app, mark);
+        assert_eq!(command.as_deref(), Some("layer.addData"));
+        // It failed as it landed: what it left is worked out, as for a command run in the window.
+        assert_eq!((failed.outcome, failed.subject.clone()), (Outcome::ProjectUnchanged, None));
+        let heading = crate::diagnosticlog::failure_heading(&app.session, "layer.addData", &failed, "");
+        assert_eq!(heading, "Couldn't add broken.geojson.");
+
+        // Load All of a layer whose file went: the layer, and Repair Data Source for it.
+        let path = dir.path().join("streamed.geojson");
+        std::fs::write(&path, r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[8,47]}}]}"#)
+            .unwrap();
+        let id = app.run("layer.addData", json!({"path": path.display().to_string(), "stream": true})).unwrap()["layer"].as_u64().unwrap()
+            as u32;
+        std::fs::remove_file(&path).unwrap();
+        let mark = app.session.notice_mark();
+        run(&mut app, "layer.loadAll", json!({"layer": id})).unwrap();
+        landed(&mut app, 60);
+        let (command, failed) = failed_since(&app, mark);
+        assert_eq!(command.as_deref(), Some("layer.loadAll"));
+        assert_eq!(failed.subject, Some(rustgis_engine::data::subject::Subject::Layer { id }));
+        // It failed as it landed: what it left is worked out, as for a command run in the window.
+        assert_eq!(failed.outcome, Outcome::ProjectUnchanged);
+        let heading = crate::diagnosticlog::failure_heading(&app.session, "layer.loadAll", &failed, "");
+        assert_eq!(heading, "Couldn't run Load All Features on streamed.");
+        let code = rustgis_engine::data::error::ErrorCode::from_message(&app.session.notices.iter().rev().find(|n| n.error).unwrap().text);
+        // Repair Data Source is offered once the layer shows its file is gone, as drawing it does.
+        let shows = |app: &mut RustGisApp| {
+            if let Some(source) = app.session.map_mut().layer_mut(id).and_then(|layer| layer.source.as_mut()) {
+                source.error = Some("No such file or directory".into());
+            }
+        };
+        shows(&mut app);
+        let fix = crate::diagnosticlog::fix(&app.session, code, &failed).map(|fix| (fix.command, fix.params["name"].clone()));
+        assert_eq!(fix, Some(("ui.dialog", json!("repairSource"))));
+        // Removed, and another layer given its id: neither the heading nor the fix is bound to it.
+        app.run("layer.remove", json!({"layer": id})).unwrap();
+        let other = dir.path().join("other.geojson");
+        std::fs::write(&other, r#"{"type":"FeatureCollection","features":[]}"#).unwrap();
+        app.run("layer.addData", json!({"path": other.display().to_string(), "stream": true})).unwrap();
+        shows(&mut app);
+        assert_eq!(crate::diagnosticlog::failure_heading(&app.session, "layer.loadAll", &failed, ""), "Couldn't run Load All Features.");
+        assert_eq!(crate::diagnosticlog::fix(&app.session, code, &failed), None);
     }
 
     #[test]

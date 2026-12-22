@@ -17,7 +17,8 @@ pub mod durable;
 pub mod extensions;
 mod failure;
 #[cfg(not(target_arch = "wasm32"))]
-pub use failure::{BackgroundStart, StartedOn};
+pub use failure::BackgroundStart;
+pub use failure::{StartedOn, given_file};
 pub mod geometry_calc;
 pub mod grids;
 pub mod image_grid;
@@ -2485,6 +2486,12 @@ impl Session {
     /// defers vector area reads made directly on its session, including by the assistant.
     pub fn run_leaving_downloads(&mut self, id: &str, params: &serde_json::Value) -> CmdResult {
         self.with_deferred_downloads(|s| s.run(id, params))
+    }
+
+    /// [`Session::run_leaving_downloads`], its error kept with what is known of it as
+    /// [`Session::run_detailed`] keeps it: for a plugin's command the window runs.
+    pub fn run_detailed_leaving_downloads(&mut self, id: &str, params: &serde_json::Value) -> RunResult {
+        self.with_deferred_downloads(|s| s.run_detailed(id, params))
     }
 
     /// Restores the caller's download mode after a UI plugin invocation, including a failed one.

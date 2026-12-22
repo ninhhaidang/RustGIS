@@ -120,6 +120,15 @@ impl Session {
             })
         })
     }
+    /// [`Session::run_prepared`], its error kept with what is known of it as
+    /// [`Session::run_detailed`] keeps it: for a plugin's command queued by the window.
+    pub fn run_prepared_detailed(&mut self, prepared: PreparedCommand) -> RunResult {
+        let (id, params) = match prepared.op.op() {
+            CommandOp::Plugin { cmd, params, .. } => (cmd.id.clone(), params.clone()),
+            _ => return Err("not a prepared plugin command".into()),
+        };
+        self.run_attempt(&id, &params, |s| s.run_prepared(prepared))
+    }
     /// Admits a file read before its picker, freezes a layer selector, and seals its owner.
     pub(crate) fn start_read(&mut self, command: &str, params: &Value) -> Result<crate::cmd::reads::ReadAhead, String> {
         if self.depth > 0 || !self.policy.nodes.is_empty() || self.policy.cursor.is_some() {
