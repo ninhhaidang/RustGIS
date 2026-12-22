@@ -27,14 +27,15 @@ export says so.
 
 Every export (a PNG, a GeoTIFF, a map PDF or a layout) warns about a layer it couldn't draw in full,
 such as a raster tile layer whose server has none of the tiles in view. Vector tiles don't say yet
-that their server has none. A hillshade or color-relief layer says how many of its elevation tiles
-in view had no data, often over the sea, and are drawn flat (a server's "not found" is no data, not
-a loss), and how many couldn't be read
-([`dropped.relief-tiles`](loss-codes.md#dropped.relief-tiles)); 3D terrain says how many
-elevation tiles it couldn't read and had no coarser tile for (ground with no known height is drawn at 0 m; a lake
-with a level keeps it). A PNG, a
-GeoTIFF, and a map PDF too large to be kept as vectors aren't written at all with a raster read in
-place that couldn't be drawn in full.
+that their server has none. A plain raster layer backed by a `raster-dem` source says how many of
+its tiles had no data (a server's "not found" is no data, not a loss) and how many couldn't be read
+([`dropped.raster-tiles`](loss-codes.md#dropped.raster-tiles)). A hillshade or color-relief layer
+says how many of its elevation tiles in view had no data, often over the sea, and are drawn flat (a
+server's "not found" is no data, not a loss), and how many couldn't be read
+([`dropped.relief-tiles`](loss-codes.md#dropped.relief-tiles)); 3D terrain says how many elevation
+tiles it couldn't read and had no coarser tile for (ground with no known height is drawn at 0 m; a
+lake with a level keeps it). A PNG, a GeoTIFF, and a map PDF too large to be kept as vectors aren't
+written at all with a raster read in place that couldn't be drawn in full.
 
 In a GeoTIFF, tiles still on their way when the export stops waiting and streamed layers still
 reading the view leave gaps that would pass for data too, so its export warns about them. The web
