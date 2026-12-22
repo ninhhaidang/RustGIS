@@ -1208,7 +1208,7 @@ impl FeatureSource for GpkgSource {
         parts: &mut dyn FnMut(crate::columns::BuiltRows, usize) -> Result<()>,
     ) -> Option<Result<Batch>> {
         let split = parallel::Split::auto(self.info.count);
-        Some(self.visit_whole_in_parts(check_workspace, workspace_left, visit, parts, split))
+        Some(self.visit_whole_in_parts(check_workspace, workspace_left, visit, parts, None, split))
     }
 
     /// Only where the read names its order ([`GpkgSource::order_by`]): without an ORDER BY, SQLite
@@ -1238,6 +1238,23 @@ impl FeatureSource for GpkgSource {
             Some(workspace_left),
             Some(&fields),
         ))
+    }
+
+    /// On several threads where it can, as a whole read is ([`GpkgSource::visit_whole_in_parts`]).
+    fn visit_whole_fields_in_parts(
+        &self,
+        keep: &[usize],
+        check_workspace: &dyn Fn(usize) -> Result<()>,
+        workspace_left: &dyn Fn() -> usize,
+        visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
+        parts: &mut dyn FnMut(crate::columns::BuiltRows, usize) -> Result<()>,
+    ) -> Option<Result<Batch>> {
+        if !self.reads_fields_alone() {
+            return None;
+        }
+        let fields: Vec<Field> = keep.iter().filter_map(|&k| self.info.fields.get(k).cloned()).collect();
+        let split = parallel::Split::auto(self.info.count);
+        Some(self.visit_whole_in_parts(check_workspace, workspace_left, visit, parts, Some(&fields), split))
     }
 }
 

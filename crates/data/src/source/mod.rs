@@ -832,6 +832,19 @@ pub trait FeatureSource: Send + Sync {
     ) -> Option<Result<Batch>> {
         None
     }
+    /// Like `visit_whole_fields_with_workspace`, for a source that may also build rows into
+    /// columns on threads of its own, as [`FeatureSource::visit_whole_rows_in_parts`] does.
+    #[doc(hidden)]
+    fn visit_whole_fields_in_parts(
+        &self,
+        keep: &[usize],
+        check_workspace: &dyn Fn(usize) -> Result<()>,
+        workspace_left: &dyn Fn() -> usize,
+        visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
+        _parts: &mut dyn FnMut(crate::columns::BuiltRows, usize) -> Result<()>,
+    ) -> Option<Result<Batch>> {
+        self.visit_whole_fields_with_workspace(keep, check_workspace, workspace_left, visit)
+    }
     /// Whether [`FeatureSource::visit_ids_chunks`] is available.
     fn visits_ids(&self) -> bool {
         false
@@ -1586,6 +1599,16 @@ impl FeatureSource for FieldsOnly<'_> {
         visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
     ) -> Option<Result<Batch>> {
         self.source.visit_whole_fields_with_workspace(self.keep, check_workspace, workspace_left, visit)
+    }
+
+    fn visit_whole_rows_in_parts(
+        &self,
+        check_workspace: &dyn Fn(usize) -> Result<()>,
+        workspace_left: &dyn Fn() -> usize,
+        visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
+        parts: &mut dyn FnMut(crate::columns::BuiltRows, usize) -> Result<()>,
+    ) -> Option<Result<Batch>> {
+        self.source.visit_whole_fields_in_parts(self.keep, check_workspace, workspace_left, visit, parts)
     }
 
     fn read(&self, _req: &Request) -> Result<Batch> {
