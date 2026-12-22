@@ -211,6 +211,31 @@ class SubmitFlowTest(unittest.TestCase):
         self.assertEqual(result["locales"], ["en-US", "fr-FR"])
         self.assertEqual(result["submission_id"], "SUB1")
 
+        # The version is read before any build is polled, and writes wait until the build is valid
+        # so a failed build cannot leave a stray draft in App Store Connect.
+        version_lookup = next(
+            (
+                i
+                for i, call in enumerate(calls)
+                if call[0] == "GET" and "/appStoreVersions?" in call[1]
+            ),
+            None,
+        )
+        build_lookup = next((i for i, call in enumerate(calls) if "/builds?" in call[1]), None)
+        create_index = next(
+            (
+                i
+                for i, call in enumerate(calls)
+                if call[0] == "POST" and call[1] == "/appStoreVersions"
+            ),
+            None,
+        )
+        self.assertIsNotNone(version_lookup)
+        self.assertIsNotNone(build_lookup)
+        self.assertIsNotNone(create_index)
+        self.assertLess(version_lookup, build_lookup)
+        self.assertLess(build_lookup, create_index)
+
         # Verify version creation requests AFTER_APPROVAL.
         create_call = next(c for c in calls if c[0] == "POST" and c[1] == "/appStoreVersions")
         self.assertEqual(create_call[2]["data"]["attributes"]["releaseType"], "AFTER_APPROVAL")
@@ -354,7 +379,7 @@ class SubmitFlowTest(unittest.TestCase):
     def test_processing_for_distribution_is_treated_as_already_submitted(self):
         def request(method, url, headers, body):
             if "/builds?" in url:
-                return {"data": [{"id": "B1", "attributes": {"processingState": "VALID"}}]}
+                raise AssertionError("already-submitted versions must not poll for a build")
             if "/appStoreVersions?" in url:
                 return {
                     "data": [
@@ -382,7 +407,87 @@ class SubmitFlowTest(unittest.TestCase):
                 request=request,
             )
         self.assertEqual(result["action"], "already_submitted")
+        self.assertIsNone(result["build_id"])
         self.assertIsNone(result["submission_id"])
+
+    def test_already_submitted_version_does_not_wait_for_build(self):
+        def request(method, url, headers, body):
+            if "/appStoreVersions?" in url:
+                return {
+                    "data": [
+                        {
+                            "id": "V_LIVE",
+                            "attributes": {
+                                "versionString": "3.13.0",
+                                "appVersionState": "READY_FOR_SALE",
+                            },
+                        }
+                    ]
+                }
+            raise AssertionError(f"unexpected call: {method} {url}")
+
+        with mock.patch.object(
+            appstore_submit,
+            "wait_for_build",
+            side_effect=AssertionError("wait_for_build must not run"),
+        ) as wait_for_build, contextlib.redirect_stderr(io.StringIO()) as err:
+            result = appstore_submit.release_to_app_store(
+                app_id="6796039674",
+                platform="IOS",
+                version="3.13.0",
+                build_number="71",
+                release_type="AFTER_APPROVAL",
+                whats_new="",
+                submit=True,
+                token_provider=lambda: "JWT",
+                request=request,
+            )
+
+        self.assertEqual(result["action"], "already_submitted")
+        self.assertIsNone(result["build_id"])
+        wait_for_build.assert_not_called()
+        self.assertIn("already in state READY_FOR_SALE", err.getvalue())
+
+    def test_failed_build_does_not_create_or_patch_version(self):
+        for existing_versions in (
+            [],
+            [
+                {
+                    "id": "V_DRAFT",
+                    "attributes": {
+                        "versionString": "3.13.0",
+                        "appVersionState": "PREPARE_FOR_SUBMISSION",
+                    },
+                }
+            ],
+        ):
+            with self.subTest(has_draft=bool(existing_versions)):
+                calls = []
+
+                def request(method, url, headers, body, versions=existing_versions):
+                    calls.append((method, url.replace(appstore_submit.API, "")))
+                    if "/appStoreVersions?" in url:
+                        return {"data": versions}
+                    if "/builds?" in url:
+                        return {
+                            "data": [{"id": "B_BAD", "attributes": {"processingState": "INVALID"}}]
+                        }
+                    raise AssertionError(f"unexpected call: {method} {url}")
+
+                with self.assertRaisesRegex(RuntimeError, "processingState=INVALID"):
+                    appstore_submit.release_to_app_store(
+                        app_id="6796039674",
+                        platform="IOS",
+                        version="3.13.0",
+                        build_number="71",
+                        release_type="AFTER_APPROVAL",
+                        whats_new="",
+                        submit=True,
+                        token_provider=lambda: "JWT",
+                        request=request,
+                    )
+                self.assertTrue(any("/builds?" in url for _, url in calls))
+                self.assertFalse(any(method in ("POST", "PATCH") for method, _ in calls))
 
     def test_unexpected_existing_version_state_raises_instead_of_recreating(self):
         def request(method, url, headers, body):
@@ -473,7 +578,7 @@ class SubmitFlowTest(unittest.TestCase):
         def request(method, url, headers, body):
             calls.append((method, url))
             if "/builds?" in url:
-                return {"data": [{"id": "B1", "attributes": {"processingState": "VALID"}}]}
+                raise AssertionError("already-submitted versions must not poll for a build")
             if "/appStoreVersions?" in url:
                 return {
                     "data": [
@@ -501,8 +606,9 @@ class SubmitFlowTest(unittest.TestCase):
                 request=request,
             )
         self.assertEqual(result["action"], "already_submitted")
+        self.assertIsNone(result["build_id"])
         self.assertIsNone(result["submission_id"])
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 1)
         self.assertIn(state, err.getvalue())
 
     def test_failed_build_aborts_immediately(self):

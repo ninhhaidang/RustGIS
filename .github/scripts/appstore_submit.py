@@ -25,12 +25,14 @@ script of the same name (MIT). It talks to the
 App Store Connect REST API v1 directly using only the Python standard library and the
 `openssl` binary (for ES256 JWT signing), so no third-party code handles the API key:
 
-1. polls App Store Connect until the uploaded build's `processingState` is `VALID`;
-2. finds an editable App Store version for the platform (`IOS` or `MAC_OS`), or creates one
-   with `releaseType` set to `AFTER_APPROVAL` (automatic release once App Review passes);
-3. attaches the processed build to that version;
-4. updates "What's New" text on the version's localization(s);
-5. when `--submit` is passed, creates (or reuses) a `reviewSubmissions` record, adds the
+1. checks whether the App Store version for the platform (`IOS` or `MAC_OS`) is already submitted
+   or live, exiting early if so;
+2. polls App Store Connect until the uploaded build's `processingState` is `VALID`;
+3. finds an editable App Store version for the platform, or creates one with `releaseType` set
+   to `AFTER_APPROVAL` (automatic release once App Review passes);
+4. attaches the processed build to that version;
+5. updates "What's New" text on the version's localization(s);
+6. when `--submit` is passed, creates (or reuses) a `reviewSubmissions` record, adds the
    version as a `reviewSubmissionItems` entry, and marks it `submitted: true`.
 """
 
@@ -411,6 +413,39 @@ def _version_state(version_obj: dict) -> str:
     return str(attrs.get("appVersionState") or attrs.get("appStoreState") or "")
 
 
+def _list_app_store_versions(
+    app_id: str,
+    platform: str,
+    token_provider: Callable[[], str],
+    request: Request,
+) -> list:
+    query = urllib.parse.urlencode({"filter[platform]": platform, "limit": "200"})
+    return _api_list(
+        f"/apps/{urllib.parse.quote(app_id)}/appStoreVersions?{query}",
+        token_provider,
+        request,
+    )
+
+
+def find_submitted_version_state(
+    app_id: str,
+    platform: str,
+    version: str,
+    token_provider: Callable[[], str],
+    request: Request,
+) -> str | None:
+    """Returns the version state if `version` is already submitted or live, else None."""
+    versions = _list_app_store_versions(app_id, platform, token_provider, request)
+    matching = next(
+        (item for item in versions if item.get("attributes", {}).get("versionString") == version),
+        None,
+    )
+    if matching is None:
+        return None
+    state = _version_state(matching)
+    return state if state in ALREADY_SUBMITTED_STATES else None
+
+
 def ensure_app_store_version(
     app_id: str,
     platform: str,
@@ -425,12 +460,7 @@ def ensure_app_store_version(
     `"ready_for_review"` (already staged in a review submission; resume submission), or
     `"already_submitted"` (in which case `version_id` is None and submission is skipped).
     """
-    query = urllib.parse.urlencode({"filter[platform]": platform, "limit": "200"})
-    versions = _api_list(
-        f"/apps/{urllib.parse.quote(app_id)}/appStoreVersions?{query}",
-        token_provider,
-        request,
-    )
+    versions = _list_app_store_versions(app_id, platform, token_provider, request)
 
     # Inspect an existing record for the requested marketing version first so retries
     # never try to POST a duplicate version (or overwrite an unrelated draft).
@@ -717,7 +747,23 @@ def release_to_app_store(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict:
-    """Runs the full post-upload flow: wait for build, configure version, attach, and submit."""
+    """Runs the full post-upload flow: check version, wait for build, configure, attach, submit."""
+    submitted_state = find_submitted_version_state(
+        app_id, platform, version, token_provider, request
+    )
+    if submitted_state is not None:
+        print(
+            f"appstore_submit: {platform} version {version} is already in state "
+            f"{submitted_state}; nothing to submit",
+            file=sys.stderr,
+        )
+        return {
+            "build_id": None,
+            "version_id": None,
+            "action": "already_submitted",
+            "submission_id": None,
+        }
+
     build_id = wait_for_build(
         app_id,
         platform,
