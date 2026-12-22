@@ -178,6 +178,8 @@ fn parsed_query(source: &dyn FeatureSource, query: &Query) -> Option<(Dataset, E
     let mut scratch = Dataset::new(info.name.clone(), info.geometry_type, query.fields.clone());
     // Its chunks come in the source's own system, which `$area` and `$length` measure from.
     scratch.held_in = source.coord_crs();
+    // `$area` reads a loop around a pole by the side its source says is inside (#1354).
+    scratch.polygon_on_left = source.polygon_on_left();
     let expr = rustgis_data::query::parse(&query.text, &scratch).ok()?;
     Some((scratch, expr))
 }
@@ -1328,5 +1330,51 @@ mod tests {
         let result = read(&source, &Request::all(), budget, &projection, cache.mean_bytes);
         assert!(matches!(result, Err(DataError::Format(s)) if s.contains("one feature exceeds")));
         assert_eq!(source.limits.lock().unwrap().len(), 1);
+    }
+
+    /// A source that says, or doesn't, that its polygons lie on the left of their rings (#1354).
+    struct Sided(Box<dyn FeatureSource>, bool);
+    impl FeatureSource for Sided {
+        fn info(&self) -> &rustgis_data::source::SourceInfo {
+            self.0.info()
+        }
+        fn read(&self, req: &Request) -> Result<Batch> {
+            self.0.read(req)
+        }
+        fn visits_chunks(&self) -> bool {
+            self.0.visits_chunks()
+        }
+        fn visit_chunks(
+            &self,
+            extent: Option<Extent>,
+            bytes: usize,
+            visit: &mut dyn FnMut(Vec<rustgis_data::Feature>) -> Result<()>,
+        ) -> Result<Batch> {
+            self.0.visit_chunks(extent, bytes, visit)
+        }
+        fn polygon_on_left(&self) -> bool {
+            self.1
+        }
+    }
+
+    /// A sampled view's definition query walks the source with a dataset of its own, which reads a
+    /// loop around a pole by the side the source says is inside: a westward loop along 80° N is
+    /// everything south of it where the source says its polygons lie on the left of their rings,
+    /// and the Arctic cap otherwise (#1354).
+    #[test]
+    fn a_walked_area_query_reads_a_loop_by_the_side_its_source_says() {
+        let mut ds = Dataset::new("Caps", GeometryType::Polygon, vec![]);
+        let ring: Vec<Coord> = (0..12).map(|i| Coord::new(-30.0 * f64::from(i), 80.0)).chain([Coord::new(0.0, 80.0)]).collect();
+        ds.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+        let (bytes, _) = rustgis_data::io::write_bytes(&ds, "fgb").unwrap();
+        let query = Query { text: "$area > 1e14".into(), fields: vec![], env: Default::default() };
+        for (left, kept) in [(true, 1), (false, 0)] {
+            let source = Sided(rustgis_data::source::open_bytes("caps.fgb", bytes.clone(), None).unwrap(), left);
+            assert!(source.walks_views());
+            let (scratch, expr) = parsed_query(&source, &query).unwrap();
+            let (batch, areas) = read_filtered(&source, &Request::all(), usize::MAX, scratch, &expr, false, &query.env).unwrap();
+            assert_eq!(batch.features.len(), kept, "polygon_on_left: {left}");
+            assert_eq!(areas, super::super::AmbiguousAreas::default());
+        }
     }
 }

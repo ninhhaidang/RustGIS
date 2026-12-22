@@ -226,8 +226,10 @@ pub(crate) fn display_area_messages<'a>(layers: impl Iterator<Item = &'a rustgis
     let (mut rings, mut features, mut names, mut windowed) = (0usize, 0usize, Vec::new(), false);
     for layer in layers.filter(|layer| has_area_display(layer)) {
         let before = features;
-        // Kept with the layer, and found without reading its rings when it doesn't reach both
-        // poles (#4381): applying or pasting a symbology doesn't read every feature again.
+        // Kept with the layer, and found without reading its rings when it neither reaches both
+        // poles nor spans more than 180° of longitude (#4381, #5280); a layer only that wide counts
+        // none here until the background check has counted it. Applying or pasting a symbology
+        // doesn't read every feature again.
         let counts = layer
             .source
             .as_ref()
@@ -3904,6 +3906,36 @@ pub(super) fn include_new_feature_surface(input: &super::InputContext<'_>, input
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1354, #5280: a loop around a pole with no side to read (a ring along 0.3° N all the way
+    /// round) has no `$area`, and applying a style labeling by it says why, though its box
+    /// reaches neither pole: the layer, wider than 180° of longitude, is counted off the window
+    /// thread. A loop with a side to read says nothing.
+    #[test]
+    fn a_refused_loop_under_an_area_label_is_said() {
+        let said = |lat: f64| {
+            let ring: Vec<rustgis_geom::Coord> =
+                (0..12).map(|i| rustgis_geom::Coord::new(-30.0 * f64::from(i), lat)).chain([rustgis_geom::Coord::new(0.0, lat)]).collect();
+            let mut ds = rustgis_data::Dataset::new("Band", rustgis_data::GeometryType::Polygon, vec![]);
+            ds.push(Some(rustgis_data::Geometry::Polygon(vec![vec![ring]])), vec![]);
+            let mut s = crate::Session::new(crate::Project::default());
+            let id = s.map_mut().add_dataset(ds);
+            s.run("style.new", &serde_json::json!({"layer": id, "name": "by area"})).unwrap();
+            s.project.styles[0].labels.default.by.text = Some("$area".into());
+            // Its box known, as once drawn: it reaches neither pole.
+            let _ = s.map().layer(id).map(rustgis_map::Layer::extent);
+            let params = serde_json::json!({"layer": id, "name": "by area"});
+            assert!(measures_ambiguous_areas(&s, "style.apply", &params));
+            let mark = s.notice_mark();
+            let ahead = crate::cmd::reads::read_ahead(&mut s, "style.apply", &params).unwrap();
+            let done = ahead.run(&rustgis_analysis::control::Control::stoppable()).unwrap();
+            crate::cmd::reads::read_land(&mut s, done).unwrap();
+            s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains("area is ambiguous")).collect::<Vec<_>>()
+        };
+        let refused = said(0.3);
+        assert!(refused.len() == 1 && refused[0].contains("Band") && refused[0].contains("1 ring(s) in 1 feature(s)"), "{refused:?}");
+        assert_eq!(said(80.0), Vec::<String>::new());
+    }
 
     /// #4701: a gaps rule stopped by its layer's split limit says which limit it met, that no gaps
     /// listed doesn't mean the layer has none, and how to get a complete check.

@@ -7983,3 +7983,35 @@ fn an_area_read_in_pieces_emits_fieldless_points_and_holds_progress_through_last
         assert!(seen_during_visit.last().is_some_and(|&(d, t)| d < t), "{name}: {seen_during_visit:?}");
     }
 }
+
+/// A source that says, or doesn't, that its polygons lie on the left of their rings (#1354).
+struct Sided(Box<dyn FeatureSource>, bool);
+impl FeatureSource for Sided {
+    fn info(&self) -> &SourceInfo {
+        self.0.info()
+    }
+    fn read(&self, req: &Request) -> Result<Batch> {
+        self.0.read(req)
+    }
+    fn polygon_on_left(&self) -> bool {
+        self.1
+    }
+}
+
+/// An area filter measures a loop around a pole by the side its source says is inside: a westward
+/// loop along 80° N is everything south of it where the source says its polygons lie on the left
+/// of their rings, and the Arctic cap otherwise (#1354).
+#[test]
+fn an_area_filter_reads_a_loop_by_the_side_its_source_says() {
+    let mut ds = Dataset::new("caps", GeometryType::Polygon, vec![]);
+    let ring: Vec<Coord> = (0..12).map(|i| Coord::new(-30.0 * f64::from(i), 80.0)).chain([Coord::new(0.0, 80.0)]).collect();
+    ds.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+    let bytes = fgb::write(&ds).unwrap();
+    for (left, kept) in [(true, true), (false, false)] {
+        let src = Sided(open_bytes("caps.fgb", bytes.clone(), None).unwrap(), left);
+        let feature = src.read(&Request::all()).unwrap().features.remove(0);
+        let filter = AreaQuery::compile(&src, "$area > 1e14").unwrap();
+        assert_eq!(filter.matches(&feature), kept, "polygon_on_left: {left}");
+        assert_eq!(filter.refusal(), None);
+    }
+}

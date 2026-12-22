@@ -1238,6 +1238,8 @@ impl AreaQuery {
         let mut schema = Dataset::new(info.name.clone(), info.geometry_type, info.fields.clone());
         schema.crs = info.coordinate_system();
         schema.held_in = src.coord_crs();
+        // `$area` reads a loop around a pole by the side its source says is inside (#1354).
+        schema.polygon_on_left = src.polygon_on_left();
         let expression = crate::query::parse(text, &schema).map_err(DataError::Format)?;
         let ambiguous = crate::query::uses_area(&expression).then(|| std::sync::Mutex::new(crate::AreaAmbiguity::for_dataset(&schema)));
         Ok(Self { schema, expression, ambiguous })

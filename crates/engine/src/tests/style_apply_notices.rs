@@ -116,10 +116,11 @@ fn a_style_reading_area_says_ambiguous_areas_from_the_kept_counts() {
     }
 }
 
-/// On a layer whose ambiguous-area cache is cold (and not already ruled out by a cached non-polar
-/// extent), `style.apply` and `layer.pasteSymbology` prepare a background read-ahead with progress
-/// and Cancel, warm the cache on landing, and skip background work once cached or when a cached
-/// non-polar extent already rules out polar rings (#4381).
+/// On a layer whose ambiguous-area cache is cold (and not already ruled out by a cached extent that
+/// neither reaches both poles nor spans more than 180° of longitude), `style.apply` and
+/// `layer.pasteSymbology` prepare a background read-ahead with progress and Cancel, warm the cache
+/// on landing, and skip background work once cached or when such an extent rules it out (#4381,
+/// #5280).
 #[test]
 fn polar_area_symbology_measures_off_window_thread_and_respects_cancel() {
     let mut s = super::world();
@@ -132,10 +133,12 @@ fn polar_area_symbology_measures_off_window_thread_and_respects_cancel() {
     s.run("style.new", &json!({"layer": cold_id, "name": "by area"})).unwrap();
     s.project.styles[0].labels.default.by.text = Some("$area".into());
 
-    // A non-polar layer with a warm extent cache needs no background scan; one with a cold extent
-    // cache does not walk its rows on the UI thread and schedules the scan in the background.
+    // A layer spanning more than 180° of longitude may hold a loop around a pole with no side to
+    // read (#5280), so even with a warm extent cache it is scanned, in the background. A layer
+    // with a cold extent cache does not walk its rows on the UI thread and schedules the scan in
+    // the background; once its extent is warm and rules both out, it needs none.
     let _ = s.map().layer_by_name("Countries").unwrap().extent();
-    assert!(!crate::cmd::design::measures_ambiguous_areas(&s, "style.apply", &json!({"layer": "Countries", "name": "by area"})));
+    assert!(crate::cmd::design::measures_ambiguous_areas(&s, "style.apply", &json!({"layer": "Countries", "name": "by area"})));
 
     assert!(
         crate::cmd::design::measures_ambiguous_areas(&s, "style.apply", &json!({"layer": cold_id, "name": "by area"})),
@@ -144,7 +147,7 @@ fn polar_area_symbology_measures_off_window_thread_and_respects_cancel() {
     let _ = s.map().layer(cold_id).unwrap().extent();
     assert!(
         !crate::cmd::design::measures_ambiguous_areas(&s, "style.apply", &json!({"layer": cold_id, "name": "by area"})),
-        "warm non-polar extent cache skips background scan"
+        "a warm extent that rules out an ambiguous ring skips background scan"
     );
 
     let polar_id = s.map_mut().add_dataset(polar());
