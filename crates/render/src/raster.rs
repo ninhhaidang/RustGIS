@@ -2359,7 +2359,7 @@ const MAX_DRAW_THREADS: usize = 8;
 
 /// How many threads to draw `pixels` with: one for a small image, and always one in the browser;
 /// the shared count ([`rustgis_data::threads::max`]) up to [`MAX_DRAW_THREADS`] for a large one.
-fn threads_for(pixels: usize) -> usize {
+pub(crate) fn threads_for(pixels: usize) -> usize {
     if cfg!(target_arch = "wasm32") || pixels < 64 * 1024 {
         return 1;
     }
@@ -2368,7 +2368,7 @@ fn threads_for(pixels: usize) -> usize {
 
 /// Runs `f` on each item, spread over `threads` threads (in turn on this one when it is one). An
 /// item whose thread the system refuses is run on this one: it costs speed, not the drawing.
-fn each_chunk<T: Send>(threads: usize, items: impl Iterator<Item = T>, f: impl Fn(T) + Sync) {
+pub(crate) fn each_chunk<T: Send>(threads: usize, items: impl Iterator<Item = T>, f: impl Fn(T) + Sync) {
     if threads <= 1 {
         items.for_each(f);
         return;

@@ -153,6 +153,9 @@ pub struct TileLayer {
     /// or raster layer's `mask` hides it; no polygon layer of that name, and it draws whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask: Option<String>,
+    /// Its colours greyed, lightened or changed in contrast (#5200).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<crate::effects::Tone>,
     /// The catalog entry it came from (`osm`, `esri-imagery`), when it came from one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
@@ -457,6 +460,7 @@ impl TileLayer {
             blend: crate::effects::Blend::Normal,
             resampling: smooth(),
             mask: None,
+            tone: None,
             id: String::new(),
             layers: Vec::new(),
             style_layers: String::new(),
@@ -644,6 +648,9 @@ impl TileLayer {
         // Bounds from a project must describe a finite geographic rectangle. Invalid metadata
         // doesn't make the tiles unreadable; it only leaves their coverage unknown.
         let settings = (self.bounds, self.min_zoom, self.max_zoom, self.tile_size, self.opacity);
+        let tone = self.tone;
+        // Held to its range; one that changes nothing isn't kept.
+        self.tone = tone.map(|t| t.drawn()).filter(|t| t.shows());
         self.bounds = self.bounds.filter(valid_bounds);
         self.max_zoom = self.max_zoom.min(MAX_ZOOM);
         self.min_zoom = self.min_zoom.min(self.max_zoom);
@@ -664,7 +671,8 @@ impl TileLayer {
             + usize::from(settings.1 != self.min_zoom)
             + usize::from(settings.2 != self.max_zoom)
             + usize::from(settings.3 != self.tile_size)
-            + usize::from(settings.4 != self.opacity);
+            + usize::from(settings.4 != self.opacity)
+            + usize::from(tone.is_some_and(|t| t.check().is_err()));
         repairs.text += usize::from(self.attribution.chars().nth(500).is_some());
         repairs.text += usize::from(
             self.id.chars().any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))) || self.id.chars().nth(80).is_some(),
@@ -801,6 +809,7 @@ impl TileLayer {
             blend: _,
             resampling: _,
             mask: _,
+            tone: _,
             id: _,
             layers: _,
             style_layers: _,

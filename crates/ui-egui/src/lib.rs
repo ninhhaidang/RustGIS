@@ -6136,6 +6136,20 @@ impl RustGisApp {
         {
             return None;
         }
+        // A tone (#5200) given a tile layer's `index` is that layer's, and with no layer active one
+        // given neither is the tile layer's picked in the Layers pane.
+        if id == "layer.tone" && params.get("layer").is_none_or(Value::is_null) {
+            if params.get("index").is_some_and(|i| !i.is_null()) {
+                return None;
+            }
+            let map = self.session.map();
+            if self.session.active_layer.is_none() {
+                let name = map.tiles.iter().find(|t| t.selected).map(|t| t.name.clone())?;
+                let rasters = map.layers.iter().filter(|l| l.is_raster()).map(|l| &l.name);
+                let shared = map.tiles.iter().map(|t| &t.name).chain(rasters).filter(|n| n.eq_ignore_ascii_case(&name)).count() > 1;
+                return Some((name, shared));
+            }
+        }
         let spec = self.session.registry.get(id).filter(|c| c.mutates && params.get("layer").is_none_or(Value::is_null)).copied()?;
         if !spec.param_keys().is_some_and(|k| k.contains(&"layer")) {
             return None;
@@ -12429,6 +12443,8 @@ const DEFAULTS_TO_ACTIVE_LAYER: &[&str] = &[
     // Enabled only while No Fill is on, which the sample has on no layer.
     "layer.restoreFill",
     "layer.reloadData",
+    // Enabled with a tile layer on the map and no layer active.
+    "layer.tone",
     "report.new",
     "report.open",
     "share.webLayer",
@@ -12590,6 +12606,30 @@ mod record_tests {
         ] {
             assert_eq!(app.layer_acted_on("stac.search", &params).is_some(), names, "{params}");
         }
+    }
+
+    /// A tone's step (#5200) names the layer it changed: the active raster, the tile layer picked
+    /// in the Layers pane when none is active, and nothing beside an `index`, which it would be
+    /// refused with.
+    #[test]
+    fn a_tones_step_names_the_layer_it_changed() {
+        let mut app = RustGisApp::with_sample();
+        for name in ["Streets", "Imagery"] {
+            app.run(
+                "map.addTiles",
+                json!({"url": format!("https://example.org/{name}/{{z}}/{{x}}/{{y}}.png"), "name": name, "overlay": true}),
+            )
+            .unwrap();
+        }
+        let name = |app: &mut RustGisApp, params: serde_json::Value| app.layer_acted_on("layer.tone", &params).map(|(name, _)| name);
+        app.session.active_layer = None;
+        app.session.map_mut().tiles.iter_mut().for_each(|t| t.selected = t.name == "Streets");
+        assert_eq!(name(&mut app, json!({"brightness": 25})).as_deref(), Some("Streets"));
+        assert_eq!(name(&mut app, json!({"index": 0, "brightness": 25})), None);
+        let layer = app.session.map().layers.first().map(|l| (l.id, l.name.clone())).unwrap();
+        app.session.active_layer = Some(layer.0);
+        assert_eq!(name(&mut app, json!({"brightness": 25})), Some(layer.1));
+        assert_eq!(name(&mut app, json!({"index": 0, "brightness": 25})), None);
     }
 
     /// Every command with an optional `layer` either needs an active layer to be enabled, defaults

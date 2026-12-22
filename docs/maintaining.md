@@ -127,6 +127,8 @@ diagram cut to a circle or to polygons), `terrain-block-polygon` (one cut to pol
 `layer.mask` step whose `"mask"` is an object),
 `layer-shadow` (a vector layer's drop shadow, stored as `shadow` or set by a saved `layer.shadow` step),
 `layer-glow` (a vector layer's outer glow, stored as `glow` or set by a saved `layer.glow` step),
+`layer-tone` (a raster or tile layer's own saturation, brightness and contrast, stored as `tone` or
+set by a saved `layer.tone` step),
 `layer-credit` (a layer's own credit, stored as `credit` or set by a saved `layer.credit` step),
 `unique-keep-order` (Unique Values classes kept in the order they are listed in, stored as
 `keep_order` on a layer or in a saved style, or brought by a saved `style.add`, `style.import`,

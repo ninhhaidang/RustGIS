@@ -211,6 +211,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layer-raster-mask",
     "layer-shadow",
     "layer-glow",
+    "layer-tone",
     "layer-credit",
     ATTENTION_EXCLUSIONS,
     "unique-keep-order",
@@ -4191,7 +4192,6 @@ impl Repaired {
             (&self.tile_entries, "{n} invalid or excess tile layer-name or subdomain entry(ies) removed {when} ({places})"),
             (&self.tile_styles, "{n} unreadable tile style definition(s) removed {when}; the tiles keep their colours ({places})"),
             (&self.tile_text, "{n} tile address, name, attribution or identifier field(s) shortened or replaced {when} ({places})"),
-            (&self.tile_settings, "{n} tile coverage or numeric setting(s) removed or brought into range {when} ({places})"),
         ] {
             say(ReadPart::Maps, t, message(key, t, vec![]));
         }
@@ -4226,6 +4226,12 @@ impl Repaired {
             );
             let full = NoticeText::format("{name}: {message}", [("name", name.clone().into()), ("message", text)]);
             notices.push((ReadPart::Maps, ReadNotice::loss(LossCode::DroppedReference, full)));
+        }
+        let t = &self.tile_settings;
+        if t.count > 0 {
+            let text = message("{n} tile coverage or numeric setting(s) removed or brought into range {when} ({places})", t, vec![]);
+            let full = NoticeText::format("{name}: {message}", [("name", name.into()), ("message", text)]);
+            notices.push((ReadPart::Maps, ReadNotice::loss(LossCode::ChangedRepaired, full)));
         }
         notices
     }

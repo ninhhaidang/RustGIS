@@ -247,6 +247,51 @@ impl OuterGlow {
     }
 }
 
+/// How far each of a [`Tone`]'s settings goes, either way.
+pub const TONE_RANGE: f64 = 100.0;
+
+/// A raster or tile layer's colours adjusted (#5200): greyed, lightened or darkened, its contrast
+/// changed. Each is -100 to 100, 0 as the layer is, and means what it does in
+/// [`crate::view::ViewEffects`], which adjusts the whole view. Transparency isn't touched. A key
+/// left out of a saved one is 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tone {
+    /// -100: greys; 100: twice as vivid.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub saturation: f64,
+    /// -100: black; 100: white.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub brightness: f64,
+    /// -100: one flat grey; 100: twice the contrast.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub contrast: f64,
+}
+
+impl Tone {
+    /// Why the settings can't be drawn as they are: one outside its range, or not a number.
+    pub fn check(&self) -> Result<(), String> {
+        for (name, v) in [("saturation", self.saturation), ("brightness", self.brightness), ("contrast", self.contrast)] {
+            if !(v.is_finite() && (-TONE_RANGE..=TONE_RANGE).contains(&v)) {
+                return Err(format!("{name} is -{TONE_RANGE} to {TONE_RANGE}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The tone drawn: each setting held to its range (one that isn't a number is 0), as
+    /// [`Tone::check`] would have it.
+    pub fn drawn(&self) -> Tone {
+        let held = |v: f64| if v.is_finite() { v.clamp(-TONE_RANGE, TONE_RANGE) } else { 0.0 };
+        Tone { saturation: held(self.saturation), brightness: held(self.brightness), contrast: held(self.contrast) }
+    }
+
+    /// Whether it changes a colour: a setting that isn't 0.
+    pub fn shows(&self) -> bool {
+        self.drawn() != Tone::default()
+    }
+}
+
 /// Points drawn as bins coloured by how many fall in each, or as a heat map.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Aggregation {

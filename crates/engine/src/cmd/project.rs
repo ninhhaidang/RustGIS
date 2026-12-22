@@ -2050,6 +2050,9 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
                 o.extend(extra);
                 o.insert("group".into(), json!(m.group_of(l.id).map(|g| g.name.as_str())));
                 o.insert("transparency".into(), json!(percent(l.transparency)));
+                if let Some(tone) = l.tone {
+                    o.insert("tone".into(), super::effects::tone_json(tone));
+                }
                 o.insert("source".into(), json!(source(l)));
                 // A definition query: what the map draws, beside the table's own `features` and `extent`.
                 if l.raster.is_none() && l.definition_query.as_deref().is_some_and(|q| !q.trim().is_empty()) {

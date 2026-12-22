@@ -269,6 +269,9 @@ pub struct Layer {
     /// A soft glow drawn round the layer (#3734); vector layers only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glow: Option<effects::OuterGlow>,
+    /// Its colours greyed, lightened or changed in contrast (#5200); raster layers only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<effects::Tone>,
     /// Scale-dependent feature filters.
     #[serde(default)]
     pub display_filters: Vec<effects::DisplayFilter>,
@@ -611,6 +614,7 @@ impl Layer {
             raster_mask: _,
             shadow: _,
             glow: _,
+            tone: _,
             display_filters: _,
             aggregation: _,
             extrusion: _,
@@ -924,6 +928,7 @@ impl Layer {
             raster_mask: None,
             shadow: None,
             glow: None,
+            tone: None,
             display_filters: Vec::new(),
             aggregation: None,
             extrusion: None,
@@ -6495,6 +6500,7 @@ impl Layer {
             raster_mask: _,
             shadow: _,
             glow: _,
+            tone: _,
             display_filters: _,
             aggregation: _,
             extrusion: _,

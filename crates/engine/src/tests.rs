@@ -66,6 +66,8 @@ mod zip_member_range;
 mod graphics_frames;
 #[path = "tests/graphics_move.rs"]
 mod graphics_move;
+#[path = "tests/layer_tone.rs"]
+mod layer_tone;
 #[path = "tests/plugin_fetch_post.rs"]
 mod plugin_fetch_post;
 #[path = "tests/plugin_fetch_ranges.rs"]

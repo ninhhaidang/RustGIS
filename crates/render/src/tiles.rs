@@ -5,6 +5,8 @@
 //! on the globe, they draw into a Web Mercator mosaic of the area in view, which is then warped
 //! into place pixel by pixel.
 
+use std::sync::Arc;
+
 use rustgis_geom::{Coord, Extent, MAX_LAT, lonlat_to_merc};
 use rustgis_map::effects::Blend;
 use rustgis_map::layout::TextAlign;
@@ -44,6 +46,24 @@ pub(crate) struct TileOutput {
 }
 
 impl TileOutput {
+    /// Its labels and their icons in a layer's tone (#5200), as the pixels beneath them are.
+    pub fn tone(&mut self, tone: crate::post::Adjust) {
+        // Labels share their icons: each picture is toned once.
+        let mut icons: std::collections::HashMap<*const tiny_skia::Pixmap, Arc<tiny_skia::Pixmap>> = std::collections::HashMap::new();
+        for (l, _) in &mut self.labels {
+            l.color = tone.color(l.color);
+            l.halo = l.halo.map(|h| tone.color(h));
+            if let Some(icon) = &mut l.icon {
+                let toned = icons.entry(Arc::as_ptr(&icon.image)).or_insert_with(|| {
+                    let mut own = tiny_skia::Pixmap::clone(&icon.image);
+                    tone.pixels(&mut own);
+                    Arc::new(own)
+                });
+                icon.image = Arc::clone(toned);
+            }
+        }
+    }
+
     /// Adds what another draw of tile layers gave (those at another place in the drawing order).
     pub fn add(&mut self, o: TileOutput) {
         self.labels.extend(o.labels);
@@ -1153,6 +1173,8 @@ pub(crate) mod tests {
                 || deep.is_some()
             {
                 done(Ok(color(220, 20, 20)));
+            } else if url.starts_with("https://tiles.test/green/") {
+                done(Ok(color(20, 200, 20)));
             } else if url.starts_with("https://tiles.test/split/13/") {
                 done(Ok(color(20, 20, 220)));
             } else if url.starts_with("https://tiles.test/split/12/") {
@@ -1881,6 +1903,141 @@ pub(crate) mod tests {
         m.layer_mut(area).unwrap().visible = false;
         m.tiles[0].mask = Some("Nowhere".into());
         assert_eq!(at(&mut m), ([220, 20, 20, 255], [220, 20, 20, 255]), "no such polygon layer: whole");
+    }
+
+    /// A tile layer in a tone of its own (#5200) is grey, over another left as it was: on pixels,
+    /// on the globe, and in the window's scene, where it is a picture over the other's live tiles.
+    #[test]
+    fn a_greyed_tile_layer_leaves_the_others_alone() {
+        use crate::gpu_scene::DrawCmd;
+        serve();
+        let mut m = Map::new("Map");
+        m.graticule = false;
+        m.tiles.push(TileLayer::new("Red", TileKind::Raster, "https://tiles.test/red/{z}/{x}/{y}.png"));
+        m.tiles.push(TileLayer::new("Green", TileKind::Raster, "https://tiles.test/green/{z}/{x}/{y}.png"));
+        let grey = rustgis_map::effects::Tone { saturation: -100.0, ..Default::default() };
+        m.tiles[1].tone = Some(grey);
+        assert_eq!(pixel(&mut m), [220, 20, 20, 255], "the layer beneath is toned, not this one");
+        m.tiles[1].tone = None;
+        m.tiles[0].tone = Some(grey);
+        let l = (0.2126f32 * 220.0 + 0.7874 * 20.0).round() as u8;
+        assert_eq!(pixel(&mut m), [l, l, l, 255]);
+        m.tiles[0].opacity = 0.5;
+        let p = pixel(&mut m);
+        assert!(p[1] > p[0] + 20, "the green shows through as it was: {p:?}");
+        m.tiles[0].opacity = 1.0;
+        m.projection = Projection::Globe;
+        let p = pixel(&mut m);
+        assert!(p[0] == p[1] && p[1] == p[2] && p[3] == 255, "{p:?}");
+        m.projection = Projection::WebMercator;
+        let camera = Camera { center: lonlat_to_merc(Coord::new(10.0, 50.0)), res: 2000.0, bearing: 0.0, pitch: 0.0 };
+        let view = View { width: 200.0, height: 100.0, pixels_per_point: 1.0, camera, sky: false };
+        let Some(crate::RenderOutput::Gpu(scene)) = crate::render_backend(&mut m, &view, crate::Backend::GpuLive) else {
+            panic!("gpu scene")
+        };
+        let live = |c: &&DrawCmd| matches!(c, DrawCmd::LiveTiles { .. });
+        assert_eq!(scene.cmds.iter().filter(live).count(), 1, "the green one");
+        let Some(DrawCmd::Image { pixmap, .. }) = scene.cmds.last() else { panic!("the toned one is a picture, on top") };
+        assert_eq!(pixmap.pixel(100, 50).map(|p| [p.red(), p.green(), p.blue(), p.alpha()]), Some([l, l, l, 255]));
+    }
+
+    /// A tile layer that multiplies what is beneath it multiplies a toned one (#5200) on Web
+    /// Mercator, on the globe and in another system, where tile layers drawn together blend in one
+    /// mosaic: under a tone too slight to see, the picture is the one without it.
+    #[test]
+    fn a_blended_tile_layer_over_a_toned_one_keeps_its_blend() {
+        serve();
+        let mut m = Map::new("Map");
+        m.graticule = false;
+        let mut green = TileLayer::new("Green", TileKind::Raster, "https://tiles.test/green/{z}/{x}/{y}.png");
+        green.blend = rustgis_map::effects::Blend::Multiply;
+        m.tiles.push(green);
+        m.tiles.push(TileLayer::new("Red", TileKind::Raster, "https://tiles.test/red/{z}/{x}/{y}.png"));
+        let slight = rustgis_map::effects::Tone { saturation: -1.0, ..Default::default() };
+        for projection in [Projection::WebMercator, Projection::Globe, Projection::Custom("EPSG:3035".into())] {
+            m.set_projection(projection.clone());
+            let near = |m: &mut Map, what: &str| {
+                let last = m.tiles.len() - 1;
+                m.tiles[last].tone = None;
+                let plain = pixel(m);
+                assert!(plain[0] < 60 && plain[1] < 60, "{what}, {projection:?}: green multiplied with red: {plain:?}");
+                m.tiles[last].tone = Some(slight);
+                let p = pixel(m);
+                assert!((0..3).all(|c| p[c].abs_diff(plain[c]) <= 3), "{what}, {projection:?}: {p:?}, not {plain:?}");
+            };
+            near(&mut m, "right over it");
+            m.tiles.insert(1, TileLayer::new("Between", TileKind::Raster, "https://tiles.test/red/{z}/{x}/{y}.png"));
+            near(&mut m, "over one between them");
+            m.tiles.remove(1);
+        }
+    }
+
+    /// So does one over a masked tile layer (#2530), which is drawn alone too.
+    #[test]
+    fn a_blended_tile_layer_over_a_masked_one_keeps_its_blend_on_the_globe() {
+        use rustgis_data::{Dataset, Geometry, GeometryType};
+        serve();
+        let mut m = Map::new("Map");
+        m.graticule = false;
+        m.projection = Projection::Globe;
+        // A mask over the whole view.
+        let mut d = Dataset::new("Wide", GeometryType::Polygon, vec![]);
+        let ring = [(-30.0, 20.0), (50.0, 20.0), (50.0, 75.0), (-30.0, 75.0), (-30.0, 20.0)].map(|(x, y)| Coord::new(x, y)).to_vec();
+        d.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+        let wide = m.add_dataset(d);
+        m.layer_mut(wide).unwrap().visible = false;
+        let mut green = TileLayer::new("Green", TileKind::Raster, "https://tiles.test/green/{z}/{x}/{y}.png");
+        green.blend = rustgis_map::effects::Blend::Multiply;
+        m.tiles.push(green);
+        m.tiles.push(TileLayer::new("Red", TileKind::Raster, "https://tiles.test/red/{z}/{x}/{y}.png"));
+        let plain = pixel(&mut m);
+        assert!(plain[0] < 60 && plain[1] < 60, "green multiplied with red: {plain:?}");
+        m.tiles[1].mask = Some("Wide".into());
+        let p = pixel(&mut m);
+        assert!((0..3).all(|c| p[c].abs_diff(plain[c]) <= 3), "{p:?}, not {plain:?}");
+    }
+
+    /// A toned tile layer that is see-through altogether makes no picture for the window (#5200).
+    #[test]
+    fn a_toned_tile_layer_of_no_opacity_makes_no_picture() {
+        serve();
+        let mut m = Map::new("Map");
+        m.graticule = false;
+        m.basemap = rustgis_map::Basemap::Blank;
+        let mut red = TileLayer::new("Red", TileKind::Raster, "https://tiles.test/red/{z}/{x}/{y}.png");
+        red.opacity = 0.0;
+        red.tone = Some(rustgis_map::effects::Tone { saturation: -100.0, ..Default::default() });
+        m.tiles.push(red);
+        let camera = Camera { center: lonlat_to_merc(Coord::new(10.0, 50.0)), res: 2000.0, bearing: 0.0, pitch: 0.0 };
+        let view = View { width: 200.0, height: 100.0, pixels_per_point: 1.0, camera, sky: false };
+        let Some(crate::RenderOutput::Gpu(scene)) = crate::render_backend(&mut m, &view, crate::Backend::GpuLive) else {
+            panic!("gpu scene")
+        };
+        assert!(!scene.cmds.iter().any(|c| matches!(c, crate::gpu_scene::DrawCmd::Image { .. })));
+    }
+
+    /// A toned layer's labels, their halos and their icons take its tone, each icon's picture once.
+    #[test]
+    fn a_toned_layers_labels_take_the_tone() {
+        use super::{Arc, PlacedIcon, PlacedLabel, Rgba, TileOutput};
+        let mut picture = tiny_skia::Pixmap::new(2, 2).unwrap();
+        picture.fill(tiny_skia::Color::from_rgba8(220, 20, 20, 255));
+        let image = Arc::new(picture);
+        let icon = PlacedIcon { image: Arc::clone(&image), x: 0.0, y: 0.0, w: 2.0, h: 2.0, angle: None, alpha: 1.0 };
+        let label = PlacedLabel {
+            color: Rgba([220, 20, 20, 128]),
+            halo: Some(Rgba([220, 20, 20, 200])),
+            icon: Some(icon),
+            ..crate::tests::label("Hoek", 5.0, None, 0.0)
+        };
+        let mut out = TileOutput { labels: vec![(label.clone(), 0.0), (label, 1.0)], ..Default::default() };
+        let grey = rustgis_map::effects::Tone { saturation: -100.0, ..Default::default() };
+        out.tone(crate::post::Adjust::of(Some(grey)).unwrap());
+        let icons: Vec<_> = out.labels.iter().filter_map(|(l, _)| l.icon.as_ref()).map(|i| Arc::clone(&i.image)).collect();
+        assert!(Arc::ptr_eq(&icons[0], &icons[1]));
+        assert_eq!(icons[0].pixel(1, 1).map(|p| (p.red(), p.green(), p.blue(), p.alpha())), Some((63, 63, 63, 255)));
+        assert_eq!((out.labels[0].0.color, out.labels[0].0.halo), (Rgba([63, 63, 63, 128]), Some(Rgba([63, 63, 63, 200]))));
+        assert_eq!(image.pixel(0, 0).map(|p| p.red()), Some(220), "the kept icon is as it was");
     }
 
     /// A masked tile layer (#2530) leaves the other tile layers drawn together as without it: on

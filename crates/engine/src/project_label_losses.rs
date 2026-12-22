@@ -990,12 +990,14 @@ pub(crate) fn hidden<'a>(layers: impl Iterator<Item = &'a rustgis_map::Layer>) -
 /// One notice a kind, each a `changed.repaired` loss, for the drawing effects of `layers` not
 /// drawn as saved: a drop shadow or outer glow (#3734), point clusters or displaced points (#882
 /// piece 8c) edited by hand out of range, drawn held to it and kept as saved until next changed,
-/// and a drop shadow or outer glow saved with a raster layer, which casts none.
+/// a drop shadow or outer glow saved with a raster layer, which casts none, and a tone (#5200) out
+/// of range or saved with a feature layer.
 pub(crate) fn effect_notices<'a>(
     layers: impl Iterator<Item = &'a rustgis_map::Layer>,
 ) -> Vec<(rustgis_data::loss::LossCode, crate::notice_text::NoticeText)> {
     let (mut held, mut raster, mut clusters, mut displaced) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut glow_held, mut glow_raster) = (Vec::new(), Vec::new());
+    let (mut tone_held, mut tone_features) = (Vec::new(), Vec::new());
     let (mut unread_lines, mut unread_priorities) = (Vec::new(), Vec::new());
     for l in layers {
         match l.shadow {
@@ -1006,6 +1008,11 @@ pub(crate) fn effect_notices<'a>(
         match l.glow {
             Some(_) if l.is_raster() => glow_raster.push(&l.name),
             Some(g) if g.check().is_err() => glow_held.push(&l.name),
+            _ => {}
+        }
+        match l.tone {
+            Some(_) if !l.is_raster() => tone_features.push(&l.name),
+            Some(t) if t.check().is_err() => tone_held.push(&l.name),
             _ => {}
         }
         // Only what is drawn: not under a heat map, nor a displacement under clusters.
@@ -1056,6 +1063,18 @@ pub(crate) fn effect_notices<'a>(
         notices.push(say(
             "{n} layer(s) ({names}): a raster layer casts no outer glow, so the one saved with it isn't drawn (layer.glow with \"off\": true clears it)",
             &glow_raster,
+        ));
+    }
+    if !tone_held.is_empty() {
+        notices.push(say(
+            "{n} layer(s) ({names}): the tone's saturation, brightness or contrast is out of range, so it is drawn held to its range (the next change to the tone keeps that)",
+            &tone_held,
+        ));
+    }
+    if !tone_features.is_empty() {
+        notices.push(say(
+            "{n} layer(s) ({names}): a feature layer takes no tone, so the one saved with it isn't drawn (layer.tone with \"reset\": true clears it)",
+            &tone_features,
         ));
     }
     if !clusters.is_empty() {

@@ -6606,16 +6606,25 @@ fn render_frame_attempt(
                 let live = backend == Backend::GpuLive && matches!(labels_to, Labels::Own);
                 let blended = |i: &usize| map.tiles.get(*i).is_some_and(|t| t.blend != rustgis_map::effects::Blend::Normal);
                 let mask_of = |i: &usize| tile_masks.iter().find(|(t, _)| t == i).map(|(_, m)| m);
+                // A layer's own tone (#5200), for one that shows.
+                let tone_of =
+                    |i: &usize| map.tiles.get(*i).filter(drawn).filter(|t| t.opacity > 0.0).and_then(|t| post::Adjust::of(t.tone));
                 let recording = pm.is_recording();
-                if which.iter().any(|i| mask_of(i).is_some()) || (recording && which.iter().any(blended)) {
+                // The lowest of them masked or toned.
+                let lowest = which.iter().rev().find(|i| mask_of(i).is_some() || tone_of(i).is_some());
+                if lowest.is_some() || (recording && which.iter().any(blended)) {
                     // A recording's pixels hold nothing of the vectors under them, so a blended
                     // tile layer is drawn alone (over nothing its blend leaves it as it is) and
                     // placed with its blend; the others go on the pixels in their turn. A masked
                     // one (#2530) is drawn alone too, on the CPU, cut by its mask, as a masked
-                    // layer is.
+                    // layer is, and so is one with a tone (#5200), which changes its pixels only.
                     // Bottom first: the layers between them drawn together, as without them, so they
-                    // blend with each other as they did (on the globe, in one mosaic).
-                    let alone = |i: &usize| mask_of(i).is_some() || (recording && blended(i));
+                    // blend with each other as they did (on the globe, in one mosaic). A blended one
+                    // over any drawn alone is too: in a mosaic without that one it would blend with
+                    // nothing and cover it.
+                    let alone = |i: &usize| {
+                        mask_of(i).is_some() || tone_of(i).is_some() || (blended(i) && (recording || lowest.is_some_and(|l| i < l)))
+                    };
                     let mut run: Vec<usize> = Vec::new();
                     for next in which.iter().rev().map(Some).chain([None]) {
                         if next.is_none_or(&alone) && !run.is_empty() {
@@ -6638,14 +6647,17 @@ fn render_frame_attempt(
                         }
                         let one = std::slice::from_ref(i);
                         let mask = mask_of(i);
+                        let tone = tone_of(i);
                         let Some(mut own) = Pixmap::new(w, h) else {
-                            // Drawn uncut, a masked layer would show outside its mask.
-                            if mask.is_some() {
-                                return None;
-                            }
-                            continue;
+                            // Drawn uncut, a masked layer would show outside its mask; any other
+                            // would be left out.
+                            return None;
                         };
                         let mut drawn = tiles::draw(&mut own, map, one, view, tile_place, tile_labels, None);
+                        if let Some(t) = tone {
+                            t.pixels(&mut own);
+                            drawn.tone(t);
+                        }
                         if let Some(m) = mask {
                             own.apply_mask(m);
                             // And its labels whose anchor the mask hides.
@@ -7034,10 +7046,15 @@ fn render_frame_attempt(
         // one that shows nothing (no opacity, or a colour with no alpha), nor under a layer that
         // shows nothing, so neither is drawn on a canvas of its own for it.
         let mut drop_shadow = if layer.raster.is_none() && opacity > 0.0 { shadow::Beneath::of(layer.shadow, layer.glow) } else { None };
-        // Drawn on its own and composited when it is see-through, masked, blended or casts a
-        // shadow.
-        let mut offscreen =
-            opacity < 0.999 || mask.is_some() || layer.blend != rustgis_map::effects::Blend::Normal || drop_shadow.is_some();
+        // A raster's own tone (#5200), given to its pixels before they are composited.
+        let tone = if layer.raster.is_some() { post::Adjust::of(layer.tone) } else { None };
+        // Drawn on its own and composited when it is see-through, masked, blended, toned or casts
+        // a shadow.
+        let mut offscreen = opacity < 0.999
+            || mask.is_some()
+            || layer.blend != rustgis_map::effects::Blend::Normal
+            || drop_shadow.is_some()
+            || tone.is_some();
         // On the GPU, a picture of its own placed at its opacity (see `GPU_ALONE`).
         let mut gpu_own = gpu && offscreen && mask.is_none() && layer.blend == rustgis_map::effects::Blend::Normal && gpu_alone < GPU_ALONE;
         let composite = |pm: &mut Canvas, target: &Pixmap| {
@@ -7216,6 +7233,9 @@ fn render_frame_attempt(
                 if offscreen {
                     let mut target = Pixmap::new(w, h)?;
                     draw_it(&mut target, 1.0);
+                    if let Some(t) = tone {
+                        t.pixels(&mut target);
+                    }
                     let target = std::sync::Arc::new(target);
                     if gpu_own {
                         place_alone(pm.pixels(), &mut cmds, &mut cpu_dirty, &mut runs, std::sync::Arc::clone(&target), opacity)?;
@@ -25461,6 +25481,9 @@ mod stream_tests;
 
 #[cfg(test)]
 mod heat_tests;
+
+#[cfg(test)]
+mod layer_tone_tests;
 
 #[cfg(test)]
 mod cluster_tests;

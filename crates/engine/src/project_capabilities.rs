@@ -962,6 +962,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     (super::FILL_LEVELS, command_sets_fill_levels),
     (super::LINE_ARROWS, command_draws_arrows),
     ("layer-glow", command_casts_glow),
+    ("layer-tone", command_sets_tone),
     ("tile-resampling", command_resamples_tiles),
     ("tile-mask", command_masks_tiles),
     ("raster-scaled", command_scales_tiles),
@@ -1407,6 +1408,16 @@ fn command_casts_glow(id: &str, params: &Value) -> bool {
     match id {
         "layer.glow" => true,
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_casts_glow)),
+        _ => false,
+    }
+}
+
+/// A saved `layer.tone` step, whatever it sets (a tone or none): an older reader has no such
+/// command, so the step would fail where it runs (#5200).
+fn command_sets_tone(id: &str, params: &Value) -> bool {
+    match id {
+        "layer.tone" => true,
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_tone)),
         _ => false,
     }
 }
@@ -4034,6 +4045,8 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (layer.shadow.is_some(), "layer-shadow"),
         // An outer glow (#3734): an older reader would draw the layer without it and save it so.
         (layer.glow.is_some(), "layer-glow"),
+        // Its own tone (#5200): an older reader would draw it in its own colours and save it so.
+        (layer.tone.is_some(), "layer-tone"),
         // A credit of its own: an older reader would show the file's, or none, and save it so.
         (layer.credit.is_some(), "layer-credit"),
         // Exclusions from Needs attention: an older reader would drop them on saving.
@@ -4103,7 +4116,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut fill_levels = false;
     let mut arrows = false;
     let mut centre_outline = false;
-    let (mut shadow, mut glow) = (false, false);
+    let (mut shadow, mut glow, mut tone) = (false, false, false);
     let (mut offline_area_id, mut paper, mut native, mut guided, mut weighed, mut cleared, mut deduped, mut stacked) =
         (false, false, false, false, false, false, false, false);
     let mut obstructing = false;
@@ -4235,6 +4248,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         raster_mask |= map.layers.iter().any(|layer| layer.raster_mask.is_some());
         shadow |= map.layers.iter().any(|layer| layer.shadow.is_some());
         glow |= map.layers.iter().any(|layer| layer.glow.is_some());
+        tone |= map.layers.iter().any(|layer| layer.tone.is_some()) || map.tiles.iter().any(|t| t.tone.is_some());
         credit |= map.layers.iter().any(|layer| layer.credit.is_some());
         exclusions |= map.layers.iter().any(|layer| !layer.exclusions.is_empty());
         scaled |= map.layers.iter().any(raster_scaled) || map.tiles.iter().any(tile_scaled);
@@ -4288,6 +4302,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (raster_mask, "layer-raster-mask"),
         (shadow, "layer-shadow"),
         (glow, "layer-glow"),
+        (tone, "layer-tone"),
         (credit, "layer-credit"),
         (exclusions, super::ATTENTION_EXCLUSIONS),
         (scaled, "raster-scaled"),
@@ -6356,6 +6371,8 @@ mod tests {
             (&["layer-shadow"], "layer.shadow", json!({"off": true})),
             (&["layer-glow"], "layer.glow", json!({"spread": 2})),
             (&["layer-glow"], "layer.glow", json!({"off": true})),
+            (&["layer-tone"], "layer.tone", json!({"saturation": -100})),
+            (&["layer-tone"], "layer.tone", json!({"reset": true})),
             (&["layer-credit"], "layer.credit", json!({"credit": "Example Agency"})),
             (&["layer-credit"], "layer.credit", json!({"credit": ""})),
             (&["layer-credit"], "layer.credit", json!({"credit": null})),

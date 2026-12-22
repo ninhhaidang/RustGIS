@@ -3987,9 +3987,9 @@ impl Inputs for MapInputs<'_> {
         let opacity = map.layer_opacity(layer);
         // Drawn from its file as the map draws it, under the open guard the layer kept (#4005).
         self.file_within(file_name, |limit| {
-            raster
-                .open_guard
-                .with(|| crate::render::raster_export::export_within(raster, layer.anonymous, min_zoom, max_zoom, opacity, limit))
+            raster.open_guard.with(|| {
+                crate::render::raster_export::export_within(raster, layer.anonymous, layer.tone, min_zoom, max_zoom, opacity, limit)
+            })
         })
     }
     fn dataset(&self, layer: &str) -> Option<&Dataset> {
