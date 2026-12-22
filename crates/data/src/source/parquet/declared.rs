@@ -76,6 +76,50 @@ pub(super) struct Column {
     pub unknown_crs: bool,
     /// Whether this column was chosen by name and differs from the file's main geometry column.
     pub is_secondary: bool,
+    /// Its coordinates are read in a system given when it was opened, not the one it declares.
+    given: bool,
+}
+
+/// A declared system by its `authority:code`, else its name, as a notice names one RustGIS refuses.
+fn said_name(v: &Value) -> String {
+    let id = v.get("id");
+    let part = |k: &str| id.and_then(|i| i.get(k)).map(|p| p.as_str().map_or_else(|| p.to_string(), str::to_string));
+    match (part("authority"), part("code")) {
+        (Some(authority), Some(code)) => format!("{}:{}", clip(&authority), clip(&code)),
+        _ => v.get("name").and_then(Value::as_str).map_or_else(|| "its coordinate system".to_string(), clip),
+    }
+}
+
+/// A usable system a file declares, as [`Column::declared`] names it to be set aside.
+enum DeclaredSystem {
+    System(Crs),
+    /// An ESRI code, compared with the system given by name.
+    Esri(u32),
+}
+
+impl DeclaredSystem {
+    /// Whether it is `given`.
+    fn is(&self, given: Crs) -> bool {
+        match self {
+            DeclaredSystem::System(crs) => *crs == given,
+            DeclaredSystem::Esri(code) => given.label() == format!("ESRI:{code}"),
+        }
+    }
+
+    fn name(&self) -> String {
+        match self {
+            DeclaredSystem::System(crs) => named(*crs),
+            DeclaredSystem::Esri(code) => format!("ESRI:{code}"),
+        }
+    }
+}
+
+/// A system as a notice or a source's info names it: by its label where that reads back as the
+/// system (an EPSG or ESRI code), else by its definition, as a custom PROJ or PROJJSON system's label
+/// ("Custom PROJ") names none.
+pub(super) fn named(crs: Crs) -> String {
+    let label = crs.label();
+    if Crs::parse(&label).ok() == Some(crs) { label } else { crs.definition_text() }
 }
 
 impl Column {
@@ -83,13 +127,16 @@ impl Column {
     /// primary one, else one with a native type (one of the usual names first, else the first in
     /// the file, saying which when there are several), else a binary one with a usual name.
     pub(super) fn find(md: &ParquetMetaData) -> Result<Column> {
-        Self::find_chosen(md, None)
+        Self::find_chosen(md, None, None)
     }
 
     /// [`Column::find`], or the geometry column `chosen` names (one of [`geometry_columns`], as
     /// `"layer"` picks one): its own coordinate system, types and covering are read, and the file's
-    /// other geometry columns are left out as they are for the main one.
-    pub(super) fn find_chosen(md: &ParquetMetaData, chosen: Option<&str>) -> Result<Column> {
+    /// other geometry columns are left out as they are for the main one. Its coordinates are read in
+    /// `given` when there is one (`crs` of Add Data), whatever the file declares: a usable system it
+    /// declares that differs is said set aside, in a plain notice (an override asked for loses
+    /// nothing), and one it declares unknown or that can't be read isn't said at all.
+    pub(super) fn find_chosen(md: &ParquetMetaData, chosen: Option<&str>, given: Option<Crs>) -> Result<Column> {
         let schema = md.file_metadata().schema_descr();
         let geo_text = key(md, "geo");
         let geo = geo_text.and_then(|v| serde_json::from_str::<Value>(v).ok()).filter(Value::is_object);
@@ -147,30 +194,61 @@ impl Column {
             plain_bbox,
             unknown_crs: false,
             is_secondary,
+            given: given.is_some(),
         };
         check_encoding(column.meta())?;
         if !binary(leaf) {
             return Err(DataError::Format(format!("geometry column '{}' is not binary", column.name)));
         }
         let unread_geo = geo_text.is_some() && column.geo.is_none();
+        let before = column.notes.len();
         let crs = column.crs(md);
-        column.reproject = match crs {
+        // Whether the epoch the file gives belongs to the system read: not when a system given sets
+        // aside the one declared (said), or one declared unknown or unreadable (meaningless).
+        let mut epoch_read = true;
+        column.reproject = match (crs, given) {
+            (crs, Some(given)) => {
+                // Which of the file's declarations would be read is beside the point.
+                column.notes.truncate(before);
+                let declared = match column.declared(crs) {
+                    Ok(declared) => declared,
+                    // One RustGIS refuses is set aside as plainly: the file opens in the one given.
+                    Err(refused) => {
+                        column.notes.push(format!(
+                            "the file declares {refused}, which can't be used; {} given when it was added is used instead",
+                            named(given)
+                        ));
+                        None
+                    }
+                };
+                epoch_read = declared.as_ref().is_some_and(|d| d.is(given));
+                if let Some(declared) = declared.filter(|d| !d.is(given)) {
+                    column.notes.push(format!(
+                        "the file declares the coordinate system {}; {}, given when it was added, is used instead",
+                        declared.name(),
+                        named(given)
+                    ));
+                }
+                Reproject::from_crs(given, &mut column.notes)
+            }
             // Without the type, the system is only in the metadata that can't be read.
-            Said::Default if unread_geo && column.native.is_none() => {
+            (Said::Default, None) if unread_geo && column.native.is_none() => {
                 column.notes.push(Note::loss(
                     LossCode::AssumedCrs,
                     "its 'geo' metadata can't be read, so its coordinate system isn't known; read as longitude/latitude",
                 ));
                 Reproject::from_crs(Crs::LonLat, &mut column.notes)
             }
-            crs => column.resolve(crs)?,
+            (crs, None) => column.resolve(crs)?,
         };
-        if unread_geo && column.native.is_some() {
+        if unread_geo && column.native.is_some() && given.is_none() {
             column.notes.push("its 'geo' metadata can't be read, so only its geometry column's own type is used");
         }
         // An empty file loses nothing.
         if md.file_metadata().num_rows() != 0 {
-            column.note_epoch();
+            if epoch_read {
+                column.note_epoch();
+            }
             column.note_edges(md);
         }
         Ok(column)
@@ -197,10 +275,45 @@ impl Column {
     }
 
     /// The notice for coordinates read as longitude/latitude that aren't, as a Shapefile's: the
-    /// file says they are, or it says nothing (no native type and no `geo` metadata).
+    /// file says they are, or it says nothing (no native type and no `geo` metadata). Plain when
+    /// they are read so because longitude/latitude was given.
     pub(super) fn beyond_note(&self) -> Note {
         let text = "coordinates are not longitude/latitude; RustGIS reads them as WGS 84 and they may draw out of place: load the layer and give its system with Define Projection";
-        if self.native.is_some() || self.meta().is_some() { Note::plain(text) } else { Note::loss(LossCode::AssumedCrs, text) }
+        if self.given || self.native.is_some() || self.meta().is_some() {
+            Note::plain(text)
+        } else {
+            Note::loss(LossCode::AssumedCrs, text)
+        }
+    }
+
+    /// The usable system the file declares, `said` as [`Column::crs`] gives it, for saying that a
+    /// given one sets it aside: `None` when it declares none (no native type and no `geo` metadata
+    /// that can be read), declares it unknown, or declares one RustGIS can't read or place; the
+    /// name of one RustGIS refuses as the error.
+    fn declared(&mut self, said: Said) -> std::result::Result<Option<DeclaredSystem>, String> {
+        match said {
+            Said::Default if self.native.is_none() && self.meta().is_none() => return Ok(None),
+            Said::Unknown | Said::Unresolved(_) => return Ok(None),
+            _ => {}
+        }
+        // An ESRI code RustGIS knows, by its code: its system isn't built (or kept) to be set aside.
+        if let Said::System(v) = &said
+            && let Some(code) = esri_code(v)
+        {
+            return Ok(Some(DeclaredSystem::Esri(code)));
+        }
+        let name = match &said {
+            Said::System(v) => said_name(v),
+            _ => "its coordinate system".to_string(),
+        };
+        // Named apart, without what converts from it (a grid it would wait for, say): what naming it
+        // would say is set aside with it.
+        let notes = std::mem::take(&mut self.notes);
+        let named = self.system(said);
+        let assumed = self.notes.iter().any(|n| n.loss == Some(LossCode::AssumedCrs));
+        self.notes = notes;
+        // One RustGIS refuses (another body's projected system, say), by its name.
+        named.map(|crs| (!assumed).then_some(DeclaredSystem::System(crs))).map_err(|_| name)
     }
 
     /// The `geo` metadata's entry for this column.
@@ -259,20 +372,27 @@ impl Column {
     /// How coordinates in the declared system are placed. Another body's system is said, or
     /// refused when its coordinates aren't longitude/latitude.
     fn resolve(&mut self, said: Said) -> Result<Reproject> {
+        let crs = self.system(said)?;
+        Ok(Reproject::from_crs(crs, &mut self.notes))
+    }
+
+    /// The declared system [`Column::resolve`] places coordinates from, without what converts from
+    /// it: longitude/latitude, with a note, for one RustGIS can't use.
+    fn system(&mut self, said: Said) -> Result<Crs> {
         let notes = &mut self.notes;
         let crs = match said {
-            Said::Default => return Ok(Reproject::from_crs(Crs::LonLat, notes)),
+            Said::Default => return Ok(Crs::LonLat),
             Said::Unknown => {
                 // Said once its coordinates can be looked at ([`unknown_note`]).
                 self.unknown_crs = true;
-                return Ok(Reproject::from_crs(Crs::LonLat, notes));
+                return Ok(Crs::LonLat);
             }
             Said::Unresolved(text) => {
                 notes.push(Note::loss(
                     LossCode::AssumedCrs,
                     format!("its geometry column's coordinate system '{text}' isn't one RustGIS can read; read as longitude/latitude"),
                 ));
-                return Ok(Reproject::from_crs(Crs::LonLat, notes));
+                return Ok(Crs::LonLat);
             }
             Said::System(v) => v,
         };
@@ -282,7 +402,7 @@ impl Column {
                 Some(Declared::Refused(e)) => return Err(DataError::Format(format!("its coordinate system: {e}"))),
                 Some(Declared::LonLat { note, .. }) => {
                     notes.push(note.prefixed("its coordinate system"));
-                    return Ok(Reproject::from_crs(Crs::LonLat, notes));
+                    return Ok(Crs::LonLat);
                 }
                 None => {}
             }
@@ -295,14 +415,14 @@ impl Column {
                     }
                     notes.push(format!("its coordinate system: {}", planetary::read_note(&system)));
                 }
-                return Ok(Reproject::from_crs(esri, notes));
+                return Ok(esri);
             }
             if !is_crs84(&crs) {
                 // A coordinate system given without an EPSG code (and not OGC:CRS84) can't be converted.
                 notes.push(Note::loss(LossCode::AssumedCrs, "its coordinate system has no EPSG code; read as longitude/latitude"));
             }
         }
-        Ok(Reproject::from_epsg(code, notes))
+        Ok(Reproject::epsg_system(code, notes))
     }
 
     /// Says that the coordinates' epoch isn't kept.
@@ -629,6 +749,13 @@ fn id(crs: &Value) -> Option<(&str, String)> {
 }
 
 /// The system of an `ESRI` code.
+/// The ESRI code `crs` names, when it is one RustGIS knows, without building its system.
+fn esri_code(crs: &Value) -> Option<u32> {
+    let (authority, code) = id(crs)?;
+    let code = code.trim().parse().ok().filter(|_| authority.eq_ignore_ascii_case("ESRI"))?;
+    crate::raster::crs::esri_proj4(code).map(|_| code)
+}
+
 fn esri(crs: &Value) -> Option<Crs> {
     let (authority, code) = id(crs)?;
     if !authority.eq_ignore_ascii_case("ESRI") {
@@ -719,7 +846,7 @@ mod tests {
         let bytes = file(&columns, DEGREES, &[]);
         let reader = parquet::file::reader::SerializedFileReader::new(bytes::Bytes::from(bytes.clone())).unwrap();
         assert_eq!(geometry_columns(parquet::file::reader::FileReader::metadata(&reader)), ["geometry", "centroid"]);
-        let open = |layer: Option<&str>| super::super::open_any_shared(crate::source::Shared(Arc::new(bytes.clone())), "t", layer);
+        let open = |layer: Option<&str>| super::super::open_any_shared(crate::source::Shared(Arc::new(bytes.clone())), "t", layer, None);
         let said = |s: &dyn FeatureSource| s.info().notes.iter().map(|n| n.text.clone()).collect::<Vec<_>>();
         let s = open(None).unwrap();
         assert_eq!((s.info().name.as_str(), s.coord_crs(), s.geometry_column()), ("t", Crs::from_epsg(26916).unwrap(), None));
@@ -738,6 +865,19 @@ mod tests {
         assert_eq!(batch.features[0].geometry, Some(Geometry::Point(DEGREES)));
         assert!(!said(s.as_ref()).iter().any(|t| t.contains("geometry columns")), "{:?}", said(s.as_ref()));
         assert!(said(s.as_ref()).iter().any(|t| t.contains("geometry (geometry)")), "{:?}", said(s.as_ref()));
+        // Given a system, when it is opened or after, it is read in it at the same column.
+        let web = Crs::from_epsg(3857).unwrap();
+        let mut late = open(Some("centroid")).unwrap();
+        assert!(late.assign_crs(web).unwrap());
+        let given = super::super::open_any_shared(crate::source::Shared(Arc::new(bytes.clone())), "t", Some("centroid"), Some(web));
+        for s in [late, given.unwrap()] {
+            assert_eq!((s.info().name.as_str(), s.coord_crs(), s.geometry_column()), ("t (centroid)", web, Some("centroid")));
+        }
+        // The main column picked by name stays picked: nothing is said of which column is read.
+        let mut late = open(Some("geometry")).unwrap();
+        assert!(late.assign_crs(web).unwrap());
+        assert_eq!((late.info().name.as_str(), late.geometry_column()), ("t (geometry)", None));
+        assert!(!said(late.as_ref()).iter().any(|t| t.contains("geometry columns")), "{:?}", said(late.as_ref()));
         let s = open(Some("geometry")).unwrap();
         assert_eq!((s.info().name.as_str(), s.geometry_column()), ("t (geometry)", None));
         let e = open(Some("nope")).err().unwrap().to_string();
@@ -748,18 +888,18 @@ mod tests {
         let reader = parquet::file::reader::SerializedFileReader::new(bytes::Bytes::from(one.clone())).unwrap();
         assert_eq!(geometry_columns(parquet::file::reader::FileReader::metadata(&reader)), ["geometry"]);
         for (stem, picked) in [("t", Some("t")), ("t", Some("geometry")), ("geometry", Some("geometry"))] {
-            let s = super::super::open_any_shared(crate::source::Shared(Arc::new(one.clone())), stem, picked).unwrap();
+            let s = super::super::open_any_shared(crate::source::Shared(Arc::new(one.clone())), stem, picked, None).unwrap();
             assert_eq!((s.info().name.as_str(), s.geometry_column()), (stem, None));
             assert_eq!(said(s.as_ref()), Vec::<String>::new());
         }
-        let e = super::super::open_any_shared(crate::source::Shared(Arc::new(one)), "t", Some("nope")).err().unwrap().to_string();
+        let e = super::super::open_any_shared(crate::source::Shared(Arc::new(one)), "t", Some("nope"), None).err().unwrap().to_string();
         assert!(e.contains("no geometry column 'nope': its geometry columns are 'geometry'"), "{e}");
         // A refused primary column CRS does not hide a readable secondary column.
         let mars_primary = [("geometry", geometry(Some("IAU_2015:49910"))), ("centroid", geometry(None))];
         let mars_bytes = file(&mars_primary, DEGREES, &[]);
         let reader = parquet::file::reader::SerializedFileReader::new(bytes::Bytes::from(mars_bytes.clone())).unwrap();
         assert_eq!(geometry_columns(parquet::file::reader::FileReader::metadata(&reader)), ["geometry", "centroid"]);
-        let s = super::super::open_any_shared(crate::source::Shared(Arc::new(mars_bytes)), "t", Some("centroid")).unwrap();
+        let s = super::super::open_any_shared(crate::source::Shared(Arc::new(mars_bytes)), "t", Some("centroid"), None).unwrap();
         assert_eq!((s.info().name.as_str(), s.coord_crs(), s.geometry_column()), ("t (centroid)", Crs::LonLat, Some("centroid")));
     }
 
@@ -1109,6 +1249,84 @@ mod tests {
                 )
             );
         }
+    }
+
+    /// A system given when the file is opened (`crs` of Add Data) is used whatever the file
+    /// declares: one it declares that differs is said set aside, plainly, with its epoch; one it
+    /// declares unknown, can't read, or doesn't declare at all says nothing, nor does which of two
+    /// declarations would be read. The epoch of a declared system that is the one given is said.
+    #[test]
+    fn a_given_system_is_used_and_a_different_declared_one_said() {
+        let given = |columns: &[(&str, Option<LogicalType>)], at: Coord, metadata: &[(&str, String)], crs: Crs| {
+            let bytes = file(columns, at, metadata);
+            let s = ParquetSource::open_shared_in(crate::source::Shared(Arc::new(bytes.clone())), "t", Some(crs)).unwrap();
+            // Opened first in what it declares, then given the system: the same.
+            let mut late = ParquetSource::open_bytes(bytes, "t").unwrap();
+            assert!(late.assign_crs(crs).unwrap());
+            assert_eq!(notes(&late), notes(&s));
+            assert!(!late.assign_crs(crs).unwrap(), "given the system it reads in, it is as it was");
+            assert_eq!(s.coord_crs(), crs);
+            assert_eq!(s.info().coordinate_system().unwrap_or(Crs::LonLat), crs, "as the layer keeps it");
+            let batch = s.read(&Request { extent: None, limit: 10, own: None }).unwrap();
+            assert_eq!(batch.features[0].geometry, Some(Geometry::Point(at)));
+            notes(&s)
+        };
+        let (zone16, zone17) = (Crs::from_epsg(26916).unwrap(), Crs::from_epsg(26917).unwrap());
+        assert_eq!(given(&[("geometry", geometry(Some("EPSG:26916")))], UTM, &[], zone16), []);
+        let set_aside = "the file declares the coordinate system EPSG:26916; EPSG:26917, given when it was added, is used instead";
+        assert_eq!(given(&[("geometry", geometry(Some("EPSG:26916")))], UTM, &[], zone17), [(None, set_aside.to_string())]);
+        let metadata = [geo("1.1.0", json!({"crs": utm16()}))];
+        assert_eq!(given(&[("geometry", None)], UTM, &metadata, zone17), [(None, set_aside.to_string())]);
+        // Declared longitude/latitude (no `crs` in the metadata), set aside for a projected system.
+        let said = given(&[("geometry", None)], UTM, &[geo("1.1.0", json!({}))], zone16);
+        assert_eq!(
+            said,
+            [(None, "the file declares the coordinate system EPSG:4326; EPSG:26916, given when it was added, is used instead".into())]
+        );
+        for (columns, metadata) in [
+            (vec![("geometry", geometry(Some("srid:0")))], vec![]),
+            (vec![("geometry", None)], vec![geo("2.0.0", json!({"crs": null}))]),
+            // An epoch of a system declared unknown means nothing once one is given.
+            (vec![("geometry", None)], vec![geo("2.0.0", json!({"crs": null, "epoch": 2021.5}))]),
+            (vec![("geometry", geometry(Some("nonsense")))], vec![]),
+            (vec![("geometry", None)], vec![]),
+            (vec![("geometry", None)], vec![("geo", "{".to_string())]),
+            // Which of two declarations would be read isn't said: the given system is read.
+            (vec![("geometry", geometry(Some("nonsense")))], vec![geo("2.0.0", json!({"crs": null}))]),
+            (vec![("geometry", geometry(Some("EPSG:26916")))], vec![geo("2.0.0", json!({"crs": null}))]),
+            (vec![("geometry", geometry(Some("EPSG:26916")))], vec![("geo", "{".to_string())]),
+        ] {
+            assert_eq!(given(&columns, UTM, &metadata, zone16), [], "{metadata:?}");
+        }
+        // The epoch of the system declared, which is the one given, isn't kept: said.
+        let dated = [geo("2.0.0", json!({"crs": utm16(), "epoch": 2021.5}))];
+        let said = given(&[("geometry", None)], UTM, &dated, zone16);
+        assert!(said.len() == 1 && said[0].0 == Some(LossCode::DroppedEpoch), "{said:?}");
+        // Set aside for another, the system goes with its epoch: only that is said.
+        assert_eq!(given(&[("geometry", None)], UTM, &dated, zone17), [(None, set_aside.to_string())]);
+        // A system RustGIS refuses to read doesn't stop the file opening in one given.
+        // An ESRI code is named by it, and the same one given is no other.
+        let esri = [("geometry", geometry(Some("ESRI:102033")))];
+        let origin = Coord::new(0.0, 0.0);
+        let said = given(&esri, origin, &[], zone16);
+        let aside = "the file declares the coordinate system ESRI:102033; EPSG:26916, given when it was added, is used instead";
+        assert_eq!(said, [(None, aside.to_string())]);
+        assert_eq!(given(&esri, origin, &[], crate::raster::crs::esri_crs(102033).unwrap()), []);
+        // (Opened first in what it declares, it is refused: no later system to compare.)
+        let refused = file(&[("geometry", geometry(Some("IAU_2015:49910")))], UTM, &[]);
+        assert!(ParquetSource::open_bytes(refused.clone(), "t").is_err());
+        let s = ParquetSource::open_shared_in(crate::source::Shared(Arc::new(refused)), "t", Some(zone16)).unwrap();
+        let said = "the file declares IAU_2015:49910, which can't be used; EPSG:26916 given when it was added is used instead";
+        assert_eq!((s.coord_crs(), notes(&s)), (zone16, vec![(None, said.to_string())]));
+        // Declared unknown, given longitude/latitude: as asked for, nothing is assumed.
+        assert_eq!(given(&[("geometry", None)], DEGREES, &[geo("2.0.0", json!({"crs": null}))], Crs::LonLat), []);
+        // Longitude/latitude given for coordinates that can't be: said plainly, as asked for.
+        let said = given(&[("geometry", None)], UTM, &[], Crs::LonLat);
+        assert!(said.len() == 1 && said[0].0.is_none() && said[0].1.contains("are not longitude/latitude"), "{said:?}");
+        // A system is named by its code, or by its definition when it has none to read back.
+        assert_eq!(named(zone16), "EPSG:26916");
+        let custom = Crs::parse("+proj=tmerc +lat_0=0 +lon_0=-84 +k=0.9996 +x_0=500001 +y_0=0 +ellps=GRS80 +units=m").unwrap();
+        assert!(named(custom).starts_with("+proj=tmerc +lat_0=0 +lon_0=-84"), "{}", named(custom));
     }
 
     #[test]

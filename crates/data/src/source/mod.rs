@@ -1022,6 +1022,13 @@ pub trait FeatureSource: Send + Sync {
     fn geometry_column(&self) -> Option<&str> {
         None
     }
+
+    /// Reads the source's coordinates in `crs`, whatever its file declares (`crs` of Add Data).
+    /// Only a GeoParquet can; its notes then name a usable system the file declared that `crs` sets
+    /// aside. Whether the source changed: `false` when it can't take a system or reads in `crs` already.
+    fn assign_crs(&mut self, _crs: crate::raster::Crs) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 /// Opens a file through its provider. `layer` names a table in a GeoPackage (default: the first).
@@ -1032,22 +1039,23 @@ pub fn open_path(path: &Path, layer: Option<&str>) -> Result<Box<dyn FeatureSour
 /// Opens a linked file. GeoJSON reads properties by name and presents the saved names first.
 /// Formats with a declared column order retain that order.
 pub fn open_path_for_fields(path: &Path, layer: Option<&str>, saved: &[crate::Field]) -> Result<Box<dyn FeatureSource>> {
-    open_path_with_lidar_crs(path, layer, saved, None)
+    open_path_with_crs(path, layer, saved, None)
 }
 
-/// Opens a linked file, interpreting LAS/LAZ coordinates in the supplied CRS when given.
-pub fn open_path_with_lidar_crs(
+/// Opens a linked file, its LAS/LAZ or GeoParquet coordinates read in `crs` when given, whatever
+/// the file declares (other files take no system here).
+pub fn open_path_with_crs(
     path: &Path,
     layer: Option<&str>,
     saved: &[crate::Field],
-    lidar_crs: Option<crate::raster::Crs>,
+    crs: Option<crate::raster::Crs>,
 ) -> Result<Box<dyn FeatureSource>> {
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("layer").to_string();
     match ext(path).as_str() {
-        "parquet" | "geoparquet" => parquet::open_any_path(path, &name, layer),
+        "parquet" | "geoparquet" => parquet::open_any_path(path, &name, layer, crs),
         "fgb" => Ok(Box::new(fgb::FgbSource::open_path(path, &name)?)),
-        "las" | "laz" => Ok(Box::new(lidar::LidarSource::open_path_with_crs(path, &name, lidar_crs)?)),
-        "vpc" => Ok(Box::new(lidar::LidarSource::open_vpc(path, &name, lidar_crs)?)),
+        "las" | "laz" => Ok(Box::new(lidar::LidarSource::open_path_with_crs(path, &name, crs)?)),
+        "vpc" => Ok(Box::new(lidar::LidarSource::open_vpc(path, &name, crs)?)),
         #[cfg(not(target_arch = "wasm32"))]
         "gpkg" => Ok(Box::new(gpkg::GpkgSource::open(path, layer)?)),
         // Only large GeoJSON files are read in place (see `geojson`); `is_source_name` leaves
@@ -1081,23 +1089,24 @@ impl AsRef<[u8]> for Shared {
 
 /// Opens a file held in memory, sharing its bytes rather than copying them.
 pub fn open_shared(file_name: &str, bytes: std::sync::Arc<Vec<u8>>, layer: Option<&str>) -> Result<Box<dyn FeatureSource>> {
-    open_shared_with_lidar_crs(file_name, bytes, layer, None)
+    open_shared_with_crs(file_name, bytes, layer, None)
 }
 
-/// Opens a shared upload, interpreting LAS/LAZ coordinates in the supplied CRS when given.
-pub fn open_shared_with_lidar_crs(
+/// Opens a shared upload, its LAS/LAZ or GeoParquet coordinates read in `crs` when given
+/// ([`open_path_with_crs`]).
+pub fn open_shared_with_crs(
     file_name: &str,
     bytes: std::sync::Arc<Vec<u8>>,
     layer: Option<&str>,
-    lidar_crs: Option<crate::raster::Crs>,
+    crs: Option<crate::raster::Crs>,
 ) -> Result<Box<dyn FeatureSource>> {
     let path = Path::new(file_name);
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("layer").to_string();
     let bytes = Shared(bytes);
     match ext(path).as_str() {
-        "parquet" | "geoparquet" => parquet::open_any_shared(bytes, &name, layer),
+        "parquet" | "geoparquet" => parquet::open_any_shared(bytes, &name, layer, crs),
         "fgb" => Ok(Box::new(fgb::FgbSource::open_shared(bytes, &name)?)),
-        "las" | "laz" => Ok(Box::new(lidar::LidarSource::open_bytes_with_crs(bytes.as_ref(), &name, lidar_crs)?)),
+        "las" | "laz" => Ok(Box::new(lidar::LidarSource::open_bytes_with_crs(bytes.as_ref(), &name, crs)?)),
         "vpc" => Err(DataError::Format(crate::vpc::NEEDS_ITS_TILES.into())),
         // The desktop reads GeoPackages with SQLite (and its R-tree); the browser, which has no
         // SQLite, with the pure-Rust reader.
@@ -1136,16 +1145,21 @@ fn url_name(url: &str) -> String {
 /// One attempt at opening a file by its web address from what is fetched of it so far: fails
 /// with [`remote::NEED`] until its header (or footer) is in. See [`open_url`].
 pub fn open_url_now(url: &str) -> Result<Box<dyn FeatureSource>> {
-    open_file_now(remote::file(url))
+    open_url_now_in(url, None)
 }
 
-/// [`open_url_now`] from `file`: a drive's reads note what they miss on the file it fetches for,
+/// [`open_url_now`], a GeoParquet's coordinates read in `crs` when given, whatever it declares.
+pub fn open_url_now_in(url: &str, crs: Option<crate::raster::Crs>) -> Result<Box<dyn FeatureSource>> {
+    open_file_now(remote::file(url), crs)
+}
+
+/// [`open_url_now_in`] from `file`: a drive's reads note what they miss on the file it fetches for,
 /// even after other files pushed it out of those kept.
-fn open_file_now(file: std::sync::Arc<remote::Remote>) -> Result<Box<dyn FeatureSource>> {
-    open_file_for(file, false)
+fn open_file_now(file: std::sync::Arc<remote::Remote>, crs: Option<crate::raster::Crs>) -> Result<Box<dyn FeatureSource>> {
+    open_file_for(file, false, crs)
 }
 
-fn open_file_for(file: std::sync::Arc<remote::Remote>, area: bool) -> Result<Box<dyn FeatureSource>> {
+fn open_file_for(file: std::sync::Arc<remote::Remote>, area: bool, crs: Option<crate::raster::Crs>) -> Result<Box<dyn FeatureSource>> {
     let url = crate::login_address::inner(crate::s3_address::inner(file.url()));
     let name = url_name(url);
     let lower = url.to_ascii_lowercase();
@@ -1153,7 +1167,7 @@ fn open_file_for(file: std::sync::Arc<remote::Remote>, area: bool) -> Result<Box
     if path.ends_with(".fgb") {
         Ok(Box::new(fgb::FgbSource::open_remote_for(file, &name, area)?))
     } else if path.ends_with(".parquet") || path.ends_with(".geoparquet") {
-        Ok(Box::new(parquet::ParquetSource::open_remote(file, &name)?))
+        Ok(Box::new(parquet::ParquetSource::open_remote_in(file, &name, crs)?))
     } else {
         Err(DataError::Unsupported(crate::diagnostics::message_with_address(
             url,
@@ -1164,17 +1178,28 @@ fn open_file_for(file: std::sync::Arc<remote::Remote>, area: bool) -> Result<Box
 
 /// Opens a file by its web address, fetching what it needs (off the caller's thread).
 pub fn open_url(url: &str, done: Box<dyn FnOnce(Result<Box<dyn FeatureSource>>) + Send>) {
+    open_url_in(url, None, done);
+}
+
+/// [`open_url`], a GeoParquet's coordinates read in `crs` when given ([`open_url_now_in`]).
+pub fn open_url_in(url: &str, crs: Option<crate::raster::Crs>, done: Box<dyn FnOnce(Result<Box<dyn FeatureSource>>) + Send>) {
     let file = remote::file(url);
     let f = file.clone();
-    remote::drive(file, std::sync::Arc::new(move || open_file_now(f.clone())), done);
+    remote::drive(file, std::sync::Arc::new(move || open_file_now(f.clone(), crs)), done);
 }
 
 /// [`open_url`], waiting for it (the command line and tools).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_url_blocking(url: &str) -> Result<Box<dyn FeatureSource>> {
+    open_url_blocking_in(url, None)
+}
+
+/// [`open_url_blocking`], a GeoParquet's coordinates read in `crs` when given ([`open_url_now_in`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_url_blocking_in(url: &str, crs: Option<crate::raster::Crs>) -> Result<Box<dyn FeatureSource>> {
     let file = remote::file(url);
     let f = file.clone();
-    remote::drive_blocking(file, std::sync::Arc::new(move || open_file_now(f.clone())))
+    remote::drive_blocking(file, std::sync::Arc::new(move || open_file_now(f.clone(), crs)))
 }
 
 /// A definition-query expression evaluated against decoded rows in file order.
@@ -1223,12 +1248,14 @@ impl AreaQuery {
 
 /// Reads an ordinary vector dataset within a box in the file's coordinates. The range driver
 /// retries the reader as bytes land, on the fetcher's callback thread or the browser event loop.
-/// `columns` are a GeoParquet's nested columns read as fields too ([`FeatureSource::read_columns`]).
+/// `columns` are a GeoParquet's nested columns read as fields too ([`FeatureSource::read_columns`]),
+/// and `crs` the system a GeoParquet's coordinates are read in whatever it declares.
 pub fn read_url_extent(
     url: &str,
     extent: Extent,
     filter: Option<String>,
     columns: Vec<String>,
+    crs: Option<crate::raster::Crs>,
     done: Box<dyn FnOnce(Result<(Dataset, ReadReport)>) + Send>,
 ) {
     let file = remote::file(url);
@@ -1238,7 +1265,7 @@ pub fn read_url_extent(
         file,
         std::sync::Arc::new(move || {
             read_area_with_progress(progress.clone(), || {
-                let mut src = open_file_for(input.clone(), true)?;
+                let mut src = open_file_for(input.clone(), true, crs)?;
                 read_columns_of(src.as_mut(), &columns)?;
                 read_area(src.as_ref(), extent, filter.as_deref(), true)
             })
@@ -1259,13 +1286,14 @@ fn read_columns_of(src: &mut dyn FeatureSource, columns: &[String]) -> Result<()
 }
 
 /// Reads the same area after a server or file that cannot be read by range was downloaded, with
-/// the nested `columns` of a GeoParquet.
+/// the nested `columns` of a GeoParquet, in the system `crs` gives it.
 pub fn read_downloaded_extent(
     url: &str,
     bytes: Vec<u8>,
     extent: Extent,
     filter: Option<&str>,
     columns: &[String],
+    crs: Option<crate::raster::Crs>,
 ) -> Result<(Dataset, ReadReport)> {
     read_area_with_progress(crate::progress::current(), || {
         let name = url_name(url);
@@ -1276,7 +1304,7 @@ pub fn read_downloaded_extent(
             read_columns_of(&mut src, columns)?;
             read_area(&src, extent, filter, false)
         } else if lower.ends_with(".parquet") || lower.ends_with(".geoparquet") {
-            let mut src = parquet::ParquetSource::open_bytes(bytes, &name)?;
+            let mut src = parquet::ParquetSource::open_shared_in(Shared(std::sync::Arc::new(bytes)), &name, crs)?;
             read_columns_of(&mut src, columns)?;
             read_area(&src, extent, filter, false)
         } else {
@@ -1498,6 +1526,15 @@ impl FeatureSource for Fetching {
     fn read(&self, req: &Request) -> Result<Batch> {
         read_blocking(&self.0, req)
     }
+
+    /// The source's own, when this holds it alone; a source shared with another holder can't be
+    /// changed under it, and says so.
+    fn assign_crs(&mut self, crs: crate::raster::Crs) -> Result<bool> {
+        match std::sync::Arc::get_mut(&mut self.0) {
+            Some(source) => source.assign_crs(crs),
+            None => Err(DataError::Format(format!("{}: a shared source can't be given a coordinate system", self.0.info().name))),
+        }
+    }
 }
 
 /// A source read for only some of its fields and no geometry ([`materialize_fields`]).
@@ -1553,6 +1590,12 @@ impl FeatureSource for FieldsOnly<'_> {
 
     fn read(&self, _req: &Request) -> Result<Batch> {
         Err(DataError::Format(format!("{}: a read of some fields is read whole", self.info.name)))
+    }
+
+    /// Refused rather than left as it is: it reads its source through a shared reference, which a
+    /// system can't be given through.
+    fn assign_crs(&mut self, _crs: crate::raster::Crs) -> Result<bool> {
+        Err(DataError::Format(format!("{}: a read of some fields can't be given a coordinate system", self.info.name)))
     }
 }
 
@@ -2138,7 +2181,14 @@ impl Reproject {
 
     /// From an EPSG code; an unknown or missing code is taken as longitude/latitude, with a note.
     pub(crate) fn from_epsg(code: Option<u32>, notes: &mut crate::loss::Notes) -> Reproject {
-        let crs = match code {
+        let crs = Self::epsg_system(code, notes);
+        Reproject::from_crs(crs, notes)
+    }
+
+    /// The system of an EPSG code, as [`Reproject::from_epsg`] reads it, without what converts from
+    /// it: longitude/latitude for an unknown or missing code, with a note.
+    pub(crate) fn epsg_system(code: Option<u32>, notes: &mut crate::loss::Notes) -> Crs {
+        match code {
             None | Some(0) => Crs::LonLat,
             Some(c) => match Crs::from_epsg(c) {
                 Some(crs) => crs,
@@ -2152,8 +2202,7 @@ impl Reproject {
                     Crs::LonLat
                 }
             },
-        };
-        Reproject::from_crs(crs, notes)
+        }
     }
 
     /// From a coordinate system; one that can't be converted is taken as longitude/latitude, with

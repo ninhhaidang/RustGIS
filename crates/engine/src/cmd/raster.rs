@@ -2317,9 +2317,10 @@ fn bytes_key(name: &str, p: &Value) -> String {
     if rustgis_data::lidar::is_lidar_name(name) {
         return format!("bytes:{}", json!([name, super::layer::lidar_crs_text(p)]));
     }
-    // A GeoParquet's geometry column "layer" names.
-    if let Some(layer) = super::layer::parquet_layer(p, name) {
-        return format!("bytes:{}", json!([name, layer]));
+    // A GeoParquet's system `"crs"` gives and the geometry column `"layer"` names are both part of
+    // its read.
+    if super::layer::is_parquet_name(name) {
+        return format!("bytes:{}", json!([name, super::layer::lidar_crs_text(p), super::layer::parquet_layer(p, name)]));
     }
     format!("bytes:{name}")
 }
@@ -2384,7 +2385,7 @@ fn open_cloud(
     stream: Option<bool>,
 ) -> rustgis_data::Result<super::layer::OpenedRead> {
     use rustgis_data::source;
-    let src = source::open_shared_with_lidar_crs(name, bytes, None, crs)?;
+    let src = source::open_shared_with_crs(name, bytes, None, crs)?;
     let whole = (stream == Some(false)).then(|| source::materialize(src.as_ref()));
     Ok((src, whole))
 }
@@ -5106,6 +5107,19 @@ pub(crate) fn say_scaled(s: &mut Session, what: &str, counts: raster::ScaleCount
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A GeoParquet's bytes read ahead for one geometry column (`"layer"`) or system (`"crs"`) are
+    /// never taken for another: the key holds both.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_geoparquet_bytes_read_ahead_is_kept_apart_by_layer_and_crs() {
+        let key = |p: Value| bytes_key("b.parquet", &p);
+        let main = key(json!({"crs": "EPSG:3857"}));
+        assert_ne!(main, key(json!({"crs": "EPSG:3857", "layer": "centroid"})));
+        assert_ne!(key(json!({"layer": "geometry"})), key(json!({"layer": "centroid"})));
+        assert_ne!(main, key(json!({"crs": "EPSG:4326"})));
+        assert_eq!(key(json!({"crs": "EPSG:3857", "layer": " "})), main);
+    }
 
     /// #4229: `raster.info`'s file format comes from the address's path alone, so a signed web
     /// address's token never reaches its output; a local file keeps its extension.

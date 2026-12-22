@@ -933,6 +933,16 @@ mod tests {
             notes.iter().any(|n| n.starts_with("64 columns asked for aren't in the file: c0, c1,") && n.ends_with(" and 52 more")),
             "{notes:?}"
         );
+        // Opened again in a system given it, each request is made again as it was: the first 64
+        // apply to each alone, so a path the second took is kept.
+        let mut second: Vec<String> = (0..63).map(|i| format!("c{i}")).collect();
+        second.push("names.primary".into());
+        let second: Vec<&str> = second.iter().map(String::as_str).collect();
+        let mut src = ParquetSource::open_bytes(file(0, "en"), "t").unwrap().with_columns(&["levels"]).with_columns(&second);
+        let read = |s: &ParquetSource| ["levels", "names.primary"].map(|f| s.info().fields.iter().any(|x| x.name == f));
+        assert_eq!(read(&src), [true, true]);
+        assert!(src.assign_crs(crate::raster::Crs::LonLat).unwrap());
+        assert_eq!(read(&src), [true, true]);
     }
 
     #[test]

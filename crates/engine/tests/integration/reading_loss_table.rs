@@ -155,7 +155,7 @@ const SOURCES: &[(&str, (&str, &str), &[&str])] = &[
     ("FileGDB", data_src!("raster/wkt.rs"), &["vertical_note"]),
     ("GeoParquet", data_src!("source/parquet/declared.rs"), &[]),
     ("GeoParquet", data_src!("source/parquet.rs"), &["new_chosen", "rounded_decimals_note"]),
-    ("GeoParquet", data_src!("source/mod.rs"), &["drop_zm", "columns_note", "part_kept_note", "unlocated_area_note", "from_epsg", "from_crs", "unread_dates_note", "rounded_note"]),
+    ("GeoParquet", data_src!("source/mod.rs"), &["drop_zm", "columns_note", "part_kept_note", "unlocated_area_note", "epsg_system", "from_crs", "unread_dates_note", "rounded_note"]),
     ("GeoParquet", data_src!("source/split.rs"), &["lost_note"]),
     ("GeoPackage", data_src!("source/gpkg_mem.rs"), &[]),
     ("GeoPackage", data_src!("source/mod.rs"), &["drop_zm", "gpkg_reproject", "part_kept_note", "columns_note", "unread_dates_note", "rounded_note", "not_utf8_note"]),

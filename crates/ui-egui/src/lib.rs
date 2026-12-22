@@ -9171,8 +9171,12 @@ impl RustGisApp {
                     // A Parquet table: read by range once the probe lands, with only the columns
                     // asked for (#3539).
                     let (table, tables) = (std::sync::Arc::downgrade(&slot), self.ui.probed_tables.clone());
-                    rustgis_engine::data::source::open_url(
+                    // A GeoParquet in the system given it, so one it declares that RustGIS refuses
+                    // doesn't stop it; a system that can't be read is left to the command to refuse.
+                    let crs = rustgis_engine::cmd::layer::given_parquet_crs(p, url).ok().flatten();
+                    rustgis_engine::data::source::open_url_in(
                         &address,
+                        crs,
                         Box::new(move |r| match r {
                             Ok(_) => tell(Ok(true)),
                             Err(e) if own_words(&e.to_string()).contains(parquet::TABLE_BY_ADDRESS) => {
@@ -9700,9 +9704,27 @@ impl RustGisApp {
         area: Option<rustgis_engine::geom::Extent>,
     ) -> Result<Value, String> {
         use rustgis_engine::data::source::remote;
-        let fields = rustgis_engine::cmd::layer::chosen_fields(&params)?;
-        // A GeoParquet's nested columns, read as fields of the features in a box.
-        let columns = rustgis_engine::cmd::layer::chosen_columns(&params)?.unwrap_or_default();
+        let session = &mut self.session;
+        let parsed = (|| {
+            let fields = rustgis_engine::cmd::layer::chosen_fields(&params)?;
+            // A GeoParquet's nested columns, read as fields of the features in a box.
+            let columns = rustgis_engine::cmd::layer::chosen_columns(&params)?.unwrap_or_default();
+            // A GeoParquet's coordinates read in the system given, whatever the file declares; a
+            // Parquet table has none, and ignores it (said when it lands).
+            let crs = match area {
+                Some(_) => rustgis_engine::cmd::layer::said_parquet_crs(session, &params, &url)?,
+                None => None,
+            };
+            Ok::<_, String>((fields, columns, crs))
+        })();
+        // Refused before it starts, the download claimed for it is ended, not left pending.
+        let (fields, columns, crs) = match parsed {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                self.session.download_failed(id);
+                return Err(e);
+            }
+        };
         // No "Reading" notice here: its probe gave one already.
         let slot: Slot<TableReadResult> = Slot::default();
         let land = slot.clone();
@@ -9732,6 +9754,7 @@ impl RustGisApp {
                         extent,
                         filter,
                         columns,
+                        crs,
                         Box::new(move |r| {
                             if anonymous {
                                 remote::forget_file(&fetched);
@@ -9813,6 +9836,9 @@ impl RustGisApp {
                     continue;
                 }
                 Ok(Some((dataset, report))) => {
+                    if !area {
+                        rustgis_engine::cmd::layer::parquet_table_crs_ignored(&mut self.session, &params, &url);
+                    }
                     let prev = self.ui.landing_download_recording.replace(owner);
                     self.add_landed_read(serviceui::Landed { id, url, params, origin }, dataset, report);
                     self.ui.landing_download_recording = prev;

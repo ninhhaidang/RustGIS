@@ -188,6 +188,10 @@ pub struct SourceLayer {
     /// when it is reopened.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub columns: Vec<String>,
+    /// The coordinate system a GeoParquet's coordinates are read in (`crs` of Add Data), whatever
+    /// the file declares, reapplied when it is reopened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parquet_crs: Option<rustgis_data::raster::Crs>,
     /// The original file, kept in the project when there is no path (a browser upload).
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::raster::b64")]
     pub embedded: Option<Arc<Vec<u8>>>,
@@ -1433,6 +1437,20 @@ fn with_columns(mut src: Box<dyn FeatureSource>, columns: &[String]) -> Box<dyn 
     src
 }
 
+/// `src` read as the layer keeps it: in its given coordinate system ([`SourceLayer::parquet_crs`]),
+/// which a source opened with it (as [`SourceLayer::given_crs`] gives it) has already, and with its
+/// nested `columns`. A source that can't take a given system (another kind of file) is as it was.
+fn as_kept(
+    mut src: Box<dyn FeatureSource>,
+    crs: Option<rustgis_data::raster::Crs>,
+    columns: &[String],
+) -> rustgis_data::Result<Box<dyn FeatureSource>> {
+    if let Some(crs) = crs {
+        src.assign_crs(crs)?;
+    }
+    Ok(with_columns(src, columns))
+}
+
 /// Why a layer's file can't be reopened: a Parquet file that lost its geometry column since the
 /// layer was saved opens as a standalone table, whose rows have no place on the map (#3539); a
 /// file now read as a local engineering drawing (a GeoPackage table in the undefined Cartesian
@@ -1462,6 +1480,7 @@ pub struct ReadIdentity {
     lidar_crs: Option<rustgis_data::raster::Crs>,
     dbf_encoding: Option<String>,
     columns: Vec<String>,
+    parquet_crs: Option<rustgis_data::raster::Crs>,
     embedded: Option<Arc<Vec<u8>>>,
 }
 
@@ -1481,6 +1500,7 @@ impl PartialEq for ReadIdentity {
             && self.lidar_crs == other.lidar_crs
             && self.dbf_encoding == other.dbf_encoding
             && self.columns == other.columns
+            && self.parquet_crs == other.parquet_crs
             && match (&self.embedded, &other.embedded) {
                 (None, None) => true,
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -1490,6 +1510,12 @@ impl PartialEq for ReadIdentity {
 }
 
 impl SourceLayer {
+    /// The system a point cloud's or a GeoParquet's coordinates are read in whatever the file
+    /// declares, which opening the file takes: one of them is ever kept, for its kind of file.
+    fn given_crs(&self) -> Option<rustgis_data::raster::Crs> {
+        self.lidar_crs.or(self.parquet_crs)
+    }
+
     /// What decides what a whole read of it gives, beside what its file holds now: compared
     /// to tell whether a read kept from earlier is still a read of the same data.
     pub fn read_identity(&self) -> ReadIdentity {
@@ -1501,6 +1527,7 @@ impl SourceLayer {
             lidar_crs: self.lidar_crs,
             dbf_encoding: self.dbf_encoding.clone(),
             columns: self.columns.clone(),
+            parquet_crs: self.parquet_crs,
             embedded: self.embedded.clone(),
         }
     }
@@ -1517,6 +1544,7 @@ impl SourceLayer {
             lidar_crs,
             dbf_encoding: _,
             columns: _,
+            parquet_crs,
             embedded: _,
             handle: _,
             conversion_info: _,
@@ -1575,7 +1603,7 @@ impl SourceLayer {
             mysql: _,
             sqlserver: _,
         } = self;
-        shapefile_crs.is_some_and(pred) || lidar_crs.is_some_and(pred)
+        shapefile_crs.is_some_and(pred) || lidar_crs.is_some_and(pred) || parquet_crs.is_some_and(pred)
     }
 
     /// Counts for the installed read, or `None` if its features have since been changed.
@@ -1849,6 +1877,8 @@ impl SourceLayer {
                 .into_iter()
                 .filter(|_| [".parquet", ".geoparquet"].iter().any(|e| path.to_ascii_lowercase().ends_with(e)))
                 .collect(),
+            // A GeoParquet's given system, for a GeoParquet only.
+            parquet_crs: self.parquet_crs.filter(|_| [".parquet", ".geoparquet"].iter().any(|e| path.to_ascii_lowercase().ends_with(e))),
             limit: self.limit,
             byte_budget: self.byte_budget,
             ..Default::default()
@@ -1967,10 +1997,11 @@ impl SourceLayer {
             if path.to_ascii_lowercase().ends_with(".fgb") {
                 // Repair/reload prepare and probe a complete candidate on the caller's worker.
                 // A project-restored source instead uses open()'s asynchronous classification.
-                new.handle = Some(Arc::from(with_columns(
-                    rustgis_data::source::open_path(std::path::Path::new(path), new.table.as_deref()).map_err(|e| named(&e.to_string()))?,
-                    &new.columns,
-                )));
+                new.handle = Some(Arc::from(
+                    rustgis_data::source::open_path(std::path::Path::new(path), new.table.as_deref())
+                        .and_then(|s| as_kept(s, new.parquet_crs, &new.columns))
+                        .map_err(|e| named(&e.to_string()))?,
+                ));
             } else {
                 new.open_for_fields(fields).map_err(|e| named(&e))?;
             }
@@ -2438,6 +2469,7 @@ impl SourceLayer {
             lidar_crs: self.lidar_crs,
             dbf_encoding: self.dbf_encoding.clone(),
             columns: self.columns.clone(),
+            parquet_crs: self.parquet_crs,
             limit: self.limit,
             byte_budget: self.byte_budget,
             ..Default::default()
@@ -2570,15 +2602,15 @@ impl SourceLayer {
             #[cfg(not(target_arch = "wasm32"))]
             if reopen_point_cloud {
                 let (name, bytes, crs) = (name.to_owned(), bytes.clone(), self.lidar_crs);
-                return self.open_local(move || rustgis_data::source::open_shared_with_lidar_crs(&name, bytes, None, crs));
+                return self.open_local(move || rustgis_data::source::open_shared_with_crs(&name, bytes, None, crs));
             }
-            rustgis_data::source::open_shared_with_lidar_crs(name, bytes.clone(), self.table.as_deref(), self.lidar_crs)
+            rustgis_data::source::open_shared_with_crs(name, bytes.clone(), self.table.as_deref(), self.given_crs())
         } else if let Some(p) = &self.path {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 if reopen_point_cloud {
                     let (path, crs) = (std::path::PathBuf::from(p), self.lidar_crs);
-                    return self.open_local(move || rustgis_data::source::open_path_with_lidar_crs(&path, None, &[], crs));
+                    return self.open_local(move || rustgis_data::source::open_path_with_crs(&path, None, &[], crs));
                 }
                 // Made again in place (a window does it off the frame, landing above).
                 if saved_conversion_note.is_none()
@@ -2626,10 +2658,10 @@ impl SourceLayer {
                     )
                     .map(|src| Box::new(src) as Box<dyn FeatureSource>)
                 } else {
-                    rustgis_data::source::open_path_with_lidar_crs(std::path::Path::new(p), self.table.as_deref(), fields, self.lidar_crs)
+                    rustgis_data::source::open_path_with_crs(std::path::Path::new(p), self.table.as_deref(), fields, self.given_crs())
                 }
                 #[cfg(target_arch = "wasm32")]
-                rustgis_data::source::open_path_with_lidar_crs(std::path::Path::new(p), self.table.as_deref(), fields, self.lidar_crs)
+                rustgis_data::source::open_path_with_crs(std::path::Path::new(p), self.table.as_deref(), fields, self.given_crs())
             };
             match (opened, &self.duckdb) {
                 // Queries and server origins retain their existing restoration restrictions.
@@ -2657,7 +2689,7 @@ impl SourceLayer {
         } else {
             return Err("the layer has no source".into());
         };
-        let src = src.map(|s| with_columns(s, &self.columns)).and_then(|s| match unservable(s.as_ref()) {
+        let src = src.and_then(|s| as_kept(s, self.parquet_crs, &self.columns)).and_then(|s| match unservable(s.as_ref()) {
             Some(e) => Err(rustgis_data::DataError::Format(e.into())),
             None => Ok(s),
         });
@@ -2871,19 +2903,20 @@ impl SourceLayer {
                 }
             };
         }
-        let columns = self.columns.clone();
-        match rustgis_data::source::open_url_now(url) {
-            Ok(s) => self.opened(Ok(Arc::from(with_columns(s, &columns)))),
+        let (crs, columns) = (self.parquet_crs, self.columns.clone());
+        match rustgis_data::source::open_url_now_in(url, crs).and_then(|s| as_kept(s, crs, &columns)) {
+            Ok(s) => self.opened(Ok(Arc::from(s))),
             Err(e) if rustgis_data::source::remote::reads_whole(&e.to_string()) => self.open_whole(url, OpeningState::new()),
             Err(e) if rustgis_data::source::remote::own_words(&e.to_string()).contains(rustgis_data::source::remote::NEED) => {
                 let slot = OpeningState::new();
                 let land = slot.clone();
                 self.opening = Some(slot);
-                rustgis_data::source::open_url(
+                rustgis_data::source::open_url_in(
                     url,
+                    crs,
                     Box::new(move |r| {
                         if let Ok(mut s) = land.lock() {
-                            *s = Some(r.map(|s| Arc::from(with_columns(s, &columns))).map_err(OpenFailure::typed));
+                            *s = Some(r.and_then(|s| as_kept(s, crs, &columns)).map(Arc::from).map_err(OpenFailure::typed));
                         }
                         wake();
                     }),
@@ -2904,7 +2937,7 @@ impl SourceLayer {
         self.opening = Some(slot);
         let name = url.split(['?', '#']).next().unwrap_or(url).rsplit('/').next().unwrap_or("layer").to_string();
         let table = self.table.clone();
-        let columns = self.columns.clone();
+        let (crs, columns) = (self.parquet_crs, self.columns.clone());
         let url = url.to_string();
         let still = land.still.clone();
         rustgis_data::source::remote::with_optional_still(still, || {
@@ -2912,8 +2945,9 @@ impl SourceLayer {
                 &url.clone(),
                 Box::new(move |r| {
                     let r = match r {
-                        Ok(bytes) => rustgis_data::source::open_shared(&name, Arc::new(bytes), table.as_deref())
-                            .map(|s| Arc::from(with_columns(s, &columns)))
+                        Ok(bytes) => rustgis_data::source::open_shared_with_crs(&name, Arc::new(bytes), table.as_deref(), crs)
+                            .and_then(|s| as_kept(s, crs, &columns))
+                            .map(Arc::from)
                             .map_err(|e| {
                                 let code = e.code();
                                 let detail = rustgis_data::diagnostics::message_with_address(&url, &e.to_string());
@@ -3245,6 +3279,7 @@ impl SourceLayer {
             lidar_crs,
             dbf_encoding,
             columns,
+            parquet_crs,
             embedded,
             handle: _,
             conversion_info: _,
@@ -3316,6 +3351,7 @@ impl SourceLayer {
             && *lidar_crs == other.lidar_crs
             && *dbf_encoding == other.dbf_encoding
             && *columns == other.columns
+            && *parquet_crs == other.parquet_crs
             && *reconnect_required == other.reconnect_required
             && *limit == other.limit
             && *gdal == other.gdal
@@ -3894,6 +3930,7 @@ impl SourceLayer {
             lidar_crs: _,
             dbf_encoding: _,
             columns: _,
+            parquet_crs: _,
             embedded,
             handle: _,
             window: _,

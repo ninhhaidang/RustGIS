@@ -934,6 +934,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     (super::DBF_ENCODING, command_uses_dbf_encoding),
     (super::LIDAR_CRS_OVERRIDE, command_uses_lidar_crs_override),
     (super::PARQUET_COLUMNS, command_uses_parquet_columns),
+    (super::PARQUET_CRS_OVERRIDE, command_uses_parquet_crs_override),
     (super::PARQUET_GEOMETRY_COLUMN, command_uses_parquet_geometry_column),
     ("layout-scale-bar-details", command_uses_scale_bar_details),
     ("dggs-system", command_uses_dggs_system),
@@ -3976,6 +3977,10 @@ fn has_parquet_columns(layer: &Layer) -> bool {
     layer.source.as_ref().is_some_and(|source| !source.columns.is_empty())
 }
 
+fn has_parquet_crs_override(layer: &Layer) -> bool {
+    layer.source.as_ref().is_some_and(|source| source.parquet_crs.is_some())
+}
+
 /// A GeoParquet read in place at a geometry column it names, by its path or its uploaded file.
 fn has_parquet_geometry_column(layer: &Layer) -> bool {
     layer.source.as_ref().is_some_and(|source| {
@@ -4048,6 +4053,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (has_dbf_encoding(layer), super::DBF_ENCODING),
         (has_lidar_crs_override(layer), super::LIDAR_CRS_OVERRIDE),
         (has_parquet_columns(layer), super::PARQUET_COLUMNS),
+        (has_parquet_crs_override(layer), super::PARQUET_CRS_OVERRIDE),
         (has_parquet_geometry_column(layer), super::PARQUET_GEOMETRY_COLUMN),
         (ascii_grid_crs(layer), "ascii-grid-crs"),
         (geotiff_crs(layer), "geotiff-crs"),
@@ -4101,6 +4107,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut polygon_on_left = false;
     let mut lidar_crs = false;
     let mut parquet_columns = false;
+    let mut parquet_crs = false;
     let mut parquet_geometry = false;
     let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type, mut flats, mut generalize) =
         (false, false, false, false, false, false, false, false);
@@ -4150,6 +4157,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         dbf_encoding |= map.layers.iter().any(has_dbf_encoding);
         lidar_crs |= map.layers.iter().any(has_lidar_crs_override);
         parquet_columns |= map.layers.iter().any(has_parquet_columns);
+        parquet_crs |= map.layers.iter().any(has_parquet_crs_override);
         parquet_geometry |= map.layers.iter().any(has_parquet_geometry_column);
         // A tile layer drawn nearest (#2804), which an older reader would draw and save blended.
         crisp |= map.tiles.iter().any(|t| t.resampling != rustgis_map::raster::Resampling::Bilinear);
@@ -4301,6 +4309,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (dbf_encoding, super::DBF_ENCODING),
         (lidar_crs, super::LIDAR_CRS_OVERRIDE),
         (parquet_columns, super::PARQUET_COLUMNS),
+        (parquet_crs, super::PARQUET_CRS_OVERRIDE),
         (parquet_geometry, super::PARQUET_GEOMETRY_COLUMN),
         (mgrs, "graticule-mgrs"),
         (on_top, "graticule-on-top"),
@@ -4708,6 +4717,25 @@ fn command_uses_parquet_columns(id: &str, params: &Value) -> bool {
         }
         _ => false,
     }
+}
+
+/// A command adding a GeoParquet layer read in a coordinate system it was given (`crs`).
+fn command_uses_parquet_crs_override(id: &str, params: &Value) -> bool {
+    let text = |key| params.get(key).and_then(Value::as_str);
+    let parquet = match id {
+        "script.run" => return text("script").is_some_and(|s| script_uses(s, command_uses_parquet_crs_override)),
+        "layer.addData" => text("path").is_some_and(crate::cmd::layer::is_parquet_name),
+        // Uploaded names are trimmed to their leaf by the importer; replay must use the same name.
+        "layer.addDataBytes" => {
+            text("fileName").and_then(crate::cmd::raster::bytes_file_name).is_some_and(crate::cmd::layer::is_parquet_name)
+        }
+        // An address that names no format may serve a GeoParquet, named by its contents; a plain
+        // download without an address is named "data", whose contents are sniffed.
+        "layer.addUrl" => text("url").map(str::trim).is_some_and(crate::cmd::layer::url_may_be_parquet),
+        "layer.addDownload" => crate::cmd::layer::url_may_be_parquet(text("url").unwrap_or("data")),
+        _ => false,
+    };
+    parquet && text("crs").is_some_and(|crs| !crs.trim().is_empty())
 }
 
 /// `layer.addData` or `layer.addDataBytes` naming a GeoParquet's geometry column (`"layer"`).
@@ -6002,6 +6030,17 @@ mod tests {
         }
     }
 
+    /// An address that names no format may serve a GeoParquet (named by its contents), so a `crs`
+    /// given it is kept as one; one naming another format isn't.
+    #[test]
+    fn a_crs_for_an_address_naming_no_format_is_kept() {
+        let uses = |id, params| command_uses_parquet_crs_override(id, &params);
+        assert!(uses("layer.addUrl", json!({"url": "https://x.org/export", "crs": "EPSG:3857"})));
+        assert!(uses("layer.addDownload", json!({"crs": "EPSG:3857"})));
+        assert!(!uses("layer.addUrl", json!({"url": "https://x.org/a.geojson", "crs": "EPSG:3857"})));
+        assert!(!uses("layer.addUrl", json!({"url": "https://x.org/export"})));
+    }
+
     /// A node of an inline graph is checked as a step of a saved model is, by every capability: one
     /// sample for each entry of `COMMAND_CAPABILITIES`, each requiring exactly its own name, so an
     /// entry added later without a sample fails here. The walk takes a node's id and parameters as
@@ -6124,6 +6163,14 @@ mod tests {
             (&[crate::project::LIDAR_CRS_OVERRIDE], "layer.addData", json!({"path": "survey.las", "crs": "EPSG:31980"})),
             (&[crate::project::DBF_ENCODING], "layer.addData", json!({"path": "places.shp", "encoding": 932})),
             (&[crate::project::PARQUET_COLUMNS], "layer.addUrl", json!({"url": "https://x.org/a.parquet", "columns": ["names.primary"]})),
+            (&[crate::project::PARQUET_CRS_OVERRIDE], "layer.addData", json!({"path": "a.parquet", "crs": "EPSG:3857"})),
+            (&[], "layer.addData", json!({"path": "a.parquet", "crs": ""})),
+            (
+                &[crate::project::PARQUET_CRS_OVERRIDE],
+                "layer.addDataBytes",
+                json!({"fileName": " a.parquet ", "data": "", "crs": "EPSG:3857"}),
+            ),
+            (&[crate::project::PARQUET_CRS_OVERRIDE], "layer.addUrl", json!({"url": "https://x.org/a.parquet?sig=1", "crs": "EPSG:3857"})),
             (&[crate::project::PARQUET_COLUMNS], "overture.add", json!({"theme": "addresses"})),
             (&[crate::project::PARQUET_GEOMETRY_COLUMN], "layer.addData", json!({"path": "a.parquet", "layer": "centroid"})),
             (

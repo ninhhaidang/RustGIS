@@ -7,7 +7,7 @@ use crate::{Project, Session};
 
 /// Two points with a bbox covering, a struct `names` and a list of structs `address_levels`, as
 /// Overture's files hold them. The second row's `names` is null and its list empty.
-fn nested_geoparquet() -> Vec<u8> {
+pub(super) fn nested_geoparquet() -> Vec<u8> {
     use parquet::data_type::{ByteArray, ByteArrayType, DoubleType, Int32Type};
     let message = "message schema { required binary geometry; optional int32 n; \
         required group bbox { required double xmin; required double ymin; required double xmax; required double ymax; } \

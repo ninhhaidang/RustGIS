@@ -148,11 +148,20 @@ pub struct ParquetSource {
     geom_col: usize,
     /// The non-main geometry column chosen by name, kept so saved projects reopen at it.
     chosen_column: Option<String>,
+    /// The geometry column chosen by name, the main one too, read again at it when the source is
+    /// given a system ([`FeatureSource::assign_crs`]).
+    picked: Option<String>,
     /// Leaf column index of each field, in `info.fields` order: for a field read as JSON text
     /// ([`nested`]), its first leaf column.
     field_cols: Vec<usize>,
     /// The fields read as JSON text, by their index in `info.fields`, with what reads them.
     nested: Vec<(usize, nested::Nested)>,
+    /// The nested columns asked for ([`ParquetSource::add_columns`]), read again when it is opened
+    /// again in another system ([`FeatureSource::assign_crs`]), each request as it was made, so the
+    /// most taken from one ([`MAX_COLUMNS`]) applies to it alone, as it did.
+    asked: Vec<Vec<String>>,
+    /// The system its coordinates are read in whatever the file declares (`crs` of Add Data).
+    given: Option<Crs>,
     /// The top-level columns the left-out notice names, with their kind.
     left_out: Vec<(String, String)>,
     /// Leaf column indices of the bbox covering's xmin, ymin, xmax, ymax.
@@ -187,14 +196,20 @@ pub struct ParquetSource {
 
 impl ParquetSource {
     pub fn open_path(path: &Path, name: &str) -> Result<Self> {
-        Self::open_path_chosen(path, name, None)
+        Self::open_path_in(path, name, None)
     }
 
-    /// [`ParquetSource::open_path`], reading the geometry column `chosen` names
+    /// [`ParquetSource::open_path`], its coordinates read in `given` when there is one, whatever the
+    /// file declares: a system it declares that RustGIS refuses doesn't stop it opening.
+    pub fn open_path_in(path: &Path, name: &str, given: Option<Crs>) -> Result<Self> {
+        Self::open_path_chosen(path, name, None, given)
+    }
+
+    /// [`ParquetSource::open_path_in`], reading the geometry column `chosen` names
     /// ([`geometry_columns`]).
-    fn open_path_chosen(path: &Path, name: &str, chosen: Option<&str>) -> Result<Self> {
+    fn open_path_chosen(path: &Path, name: &str, chosen: Option<&str>, given: Option<Crs>) -> Result<Self> {
         let file = crate::provenance::open(path)?;
-        let mut source = Self::new_chosen(Arc::new(SerializedFileReader::new(file).map_err(err)?), name, None, chosen)?;
+        let mut source = Self::new_chosen(Arc::new(SerializedFileReader::new(file).map_err(err)?), name, None, chosen, given)?;
         source.path = Some(Attributed::File(path.to_path_buf()));
         Ok(source)
     }
@@ -232,17 +247,27 @@ impl ParquetSource {
 
     /// From bytes shared with the caller, without a copy.
     pub fn open_shared(bytes: super::Shared, name: &str) -> Result<Self> {
-        Self::new(Arc::new(SerializedFileReader::new(Bytes::from_owner(bytes)).map_err(err)?), name, None)
+        Self::open_shared_in(bytes, name, None)
+    }
+
+    /// [`ParquetSource::open_shared`], its coordinates read in `given` ([`ParquetSource::open_path_in`]).
+    pub fn open_shared_in(bytes: super::Shared, name: &str, given: Option<Crs>) -> Result<Self> {
+        Self::new_in(Arc::new(SerializedFileReader::new(Bytes::from_owner(bytes)).map_err(err)?), name, None, given)
     }
 
     /// A file by its web address, read by range. Fails with [`remote::NEED`] until its footer is
     /// fetched (run it with [`remote::drive`]); a file without a bbox covering can't be read in
     /// place ([`remote::READ_WHOLE`]).
     pub fn open_remote(file: Arc<Remote>, name: &str) -> Result<Self> {
+        Self::open_remote_in(file, name, None)
+    }
+
+    /// [`ParquetSource::open_remote`], its coordinates read in `given` ([`ParquetSource::open_path_in`]).
+    pub fn open_remote_in(file: Arc<Remote>, name: &str, given: Option<Crs>) -> Result<Self> {
         let reader = remote_reader(&file)?;
         // A table (no geometry column) is read whole: by range only its columns, through
         // [`read_table_now`] (#3539), or downloaded.
-        let src = Self::new(reader, name, Some(file)).map_err(|e| match declared::no_geometry(&e) {
+        let src = Self::new_in(reader, name, Some(file), given).map_err(|e| match declared::no_geometry(&e) {
             true => DataError::Unsupported(format!("{TABLE_BY_ADDRESS} {}", remote::READ_WHOLE)),
             false => e,
         })?;
@@ -264,6 +289,7 @@ impl ParquetSource {
 
     /// [`ParquetSource::with_columns`], on the source as it is.
     pub fn add_columns(&mut self, paths: &[&str]) {
+        self.asked.push(paths.iter().map(|p| p.to_string()).collect());
         let reader = self.reader.clone();
         let md = reader.metadata();
         let schema = md.file_metadata().schema_descr();
@@ -447,9 +473,11 @@ impl ParquetSource {
 
 /// Opens a Parquet file: a GeoParquet as a layer's source, and one with no geometry column at all
 /// as a standalone table's ([`ParquetTable`], #3539).
-/// `layer` names a geometry column to read ([`geometry_columns`]); left out, the main one.
-pub fn open_any_path(path: &Path, name: &str, layer: Option<&str>) -> Result<Box<dyn FeatureSource>> {
-    match ParquetSource::open_path_chosen(path, name, layer) {
+/// `layer` names a geometry column to read ([`geometry_columns`]); left out, the main one. A
+/// GeoParquet's coordinates are read in `given` when there is one ([`ParquetSource::open_path_in`]);
+/// a table has none.
+pub fn open_any_path(path: &Path, name: &str, layer: Option<&str>, given: Option<Crs>) -> Result<Box<dyn FeatureSource>> {
+    match ParquetSource::open_path_chosen(path, name, layer, given) {
         Err(e) if declared::no_geometry(&e) => {
             let reader = SerializedFileReader::new(crate::provenance::open(path)?).map_err(err)?;
             Ok(Box::new(ParquetTable::new(Arc::new(reader), name, Some(path))))
@@ -459,9 +487,9 @@ pub fn open_any_path(path: &Path, name: &str, layer: Option<&str>) -> Result<Box
 }
 
 /// [`open_any_path`], for a file held in memory.
-pub fn open_any_shared(bytes: super::Shared, name: &str, layer: Option<&str>) -> Result<Box<dyn FeatureSource>> {
+pub fn open_any_shared(bytes: super::Shared, name: &str, layer: Option<&str>, given: Option<Crs>) -> Result<Box<dyn FeatureSource>> {
     let reader = SerializedFileReader::new(Bytes::from_owner(bytes.clone())).map_err(err);
-    match reader.and_then(|reader| ParquetSource::new_chosen(Arc::new(reader), name, None, layer)) {
+    match reader.and_then(|reader| ParquetSource::new_chosen(Arc::new(reader), name, None, layer, given)) {
         Err(e) if declared::no_geometry(&e) => {
             let reader = SerializedFileReader::new(Bytes::from_owner(bytes)).map_err(err)?;
             Ok(Box::new(ParquetTable::new(Arc::new(reader), name, None)))
@@ -521,16 +549,24 @@ fn remote_reader(file: &Arc<Remote>) -> Result<Arc<RemoteFile>> {
 
 impl ParquetSource {
     /// Opens a GeoParquet from its geometry column's native type and its `geo` metadata (column,
-    /// types, bbox and coordinate system), noting Z or M values (which reading drops).
-    fn new(reader: Arc<dyn FileReader>, name: &str, remote: Option<Arc<Remote>>) -> Result<Self> {
-        Self::new_chosen(reader, name, remote, None)
+    /// types, bbox and coordinate system), noting Z or M values (which reading drops). Its
+    /// coordinates are read in `given` when there is one, whatever the file declares
+    /// ([`declared::Column::find_chosen`]).
+    fn new_in(reader: Arc<dyn FileReader>, name: &str, remote: Option<Arc<Remote>>, given: Option<Crs>) -> Result<Self> {
+        Self::new_chosen(reader, name, remote, None, given)
     }
 
-    /// [`ParquetSource::new`], reading the geometry column `chosen` names ([`geometry_columns`]),
+    /// [`ParquetSource::new_in`], reading the geometry column `chosen` names ([`geometry_columns`]),
     /// as a layer named after the file and the column. For a file of one geometry column, its file
     /// name (what `info.fileLayers` lists) or that sole column's name both open it under the file's
     /// own name.
-    fn new_chosen(reader: Arc<dyn FileReader>, name: &str, remote: Option<Arc<Remote>>, chosen: Option<&str>) -> Result<Self> {
+    fn new_chosen(
+        reader: Arc<dyn FileReader>,
+        name: &str,
+        remote: Option<Arc<Remote>>,
+        chosen: Option<&str>,
+        given: Option<Crs>,
+    ) -> Result<Self> {
         let md = reader.metadata();
         validate_chunks(md)?;
         let schema = md.file_metadata().schema_descr();
@@ -541,8 +577,9 @@ impl ParquetSource {
             }
             None => None,
         };
-        let column = declared::Column::find_chosen(md, chosen)?;
+        let column = declared::Column::find_chosen(md, chosen, given)?;
         let chosen_column = column.is_secondary.then(|| column.name.clone());
+        let picked = chosen.map(|_| column.name.clone());
         let name = match chosen {
             Some(_) => format!("{name} ({})", column.name),
             None => name.to_string(),
@@ -633,7 +670,7 @@ impl ParquetSource {
             fields,
             extent,
             count,
-            crs: reproject.label(),
+            crs: declared::named(reproject.crs()),
             indexed: covering.is_some(),
             notes: column.notes.clone(),
             zm_dropped: false,
@@ -655,8 +692,11 @@ impl ParquetSource {
             reader,
             geom_col,
             chosen_column,
+            picked,
             field_cols,
             nested: Vec::new(),
+            asked: Vec::new(),
+            given,
             left_out,
             covering,
             declared_covering,
@@ -896,6 +936,34 @@ impl FeatureSource for ParquetSource {
 
     fn nested_columns(&self) -> Vec<(String, String)> {
         ParquetSource::nested_columns(self)
+    }
+
+    /// Opened again from its footer in `crs`, at the geometry column it read and with the nested
+    /// columns it read; as it is when it was opened in `crs` already.
+    fn assign_crs(&mut self, crs: Crs) -> Result<bool> {
+        if self.given == Some(crs) {
+            return Ok(false);
+        }
+        // The file's own name: a chosen column's layer is named after it and the column.
+        let chosen = self.picked.clone();
+        let suffix = chosen.as_ref().map(|c| format!(" ({c})"));
+        let name = suffix.as_deref().and_then(|x| self.info.name.strip_suffix(x)).unwrap_or(&self.info.name).to_string();
+        let mut fresh = ParquetSource::new_chosen(self.reader.clone(), &name, self.remote.clone(), chosen.as_deref(), Some(crs))?;
+        fresh.path = self.path.take();
+        fresh.converted = self.converted;
+        fresh.exact = self.exact;
+        fresh.group_rows = self.group_rows;
+        fresh.scan_bytes = self.scan_bytes;
+        fresh.decoded_bytes = self.decoded_bytes;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            fresh._workspace = self._workspace.take();
+        }
+        for paths in std::mem::take(&mut self.asked) {
+            fresh.add_columns(&paths.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+        *self = fresh;
+        Ok(true)
     }
 
     /// From every row group's statistics of the field's column, which the footer holds: no byte of

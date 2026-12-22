@@ -190,6 +190,7 @@ pub const CAPABILITIES: &[&str] = &[
     DBF_ENCODING,
     LIDAR_CRS_OVERRIDE,
     PARQUET_COLUMNS,
+    PARQUET_CRS_OVERRIDE,
     PARQUET_GEOMETRY_COLUMN,
     "layout-scale-bar-details",
     "label-guide",
@@ -342,6 +343,9 @@ pub(crate) const LIDAR_CRS_OVERRIDE: &str = "lidar-crs-override";
 /// A GeoParquet layer reading nested columns as fields (`SourceLayer::columns`, #3889): an older
 /// reader would open it without them and save it so.
 pub(crate) const PARQUET_COLUMNS: &str = "parquet-columns";
+/// A GeoParquet layer read in a coordinate system it was given (`SourceLayer::parquet_crs`): an
+/// older reader would open it in the one its file declares and save it so.
+pub(crate) const PARQUET_CRS_OVERRIDE: &str = "parquet-crs-override";
 /// A GeoParquet layer reading a geometry column it names (`SourceLayer::table`, `"layer"`): an
 /// older reader would open the file's main geometry column instead and save it so.
 pub(crate) const PARQUET_GEOMETRY_COLUMN: &str = "parquet-geometry-column";
