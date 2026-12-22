@@ -18,7 +18,10 @@
 //! well under its limit is reported, so the limit can come down with the fix that lowered it
 //! (`--update` writes the measured values plus their headroom). The limits only ever move down.
 //!
-//! Without `--cli`, it builds the release `rustgis-cli` first.
+//! Without `--cli`, it builds the dev `rustgis-cli` first, the build CI measures. A release build
+//! adds within 1.5 MiB of it in each scenario, but its load peaks 36 MiB lower, so a local run
+//! would pass a `load_mib` CI fails, and `--update` would write a load limit CI can't meet. A
+//! `--cli` given by hand with `--update` should be a dev build for the same reason.
 //!
 //! `cargo xtask memory --formats` only reports (#4648): what each file format takes once read, as
 //! a multiple of its size on disk, for the sizing of an ArcGIS package's datasets
@@ -46,10 +49,9 @@ const MEMORY: u64 = 8 << 30;
 const THREADS: &str = "4";
 /// Headroom over what a scenario adds, in MiB: 15 plus 5% of it, about what the earlier limits on
 /// ratios allowed (0.10 plus 5% of a ratio, at a load peak of 106 MiB). Over 40 runs on GitHub
-/// runners what a scenario adds moved by up to 14 MiB between runs, and the release build this
-/// check makes without `--cli` adds within 1.5 MiB of the dev build CI runs, though its peaks are
-/// 36 MiB lower. A copy of half the table (the export scenario) adds about 26 MiB, past every
-/// limit's headroom.
+/// runners what a scenario adds moved by up to 14 MiB between runs, and a release build adds within
+/// 1.5 MiB of the dev build this check and CI run, though its peaks are 36 MiB lower. A copy of
+/// half the table (the export scenario) adds about 26 MiB, past every limit's headroom.
 fn margin(added: f64) -> f64 {
     15.0 + added * 0.05
 }
@@ -370,18 +372,18 @@ fn updated(text: &str, measured: &[(String, f64)], limits: &[(String, f64)]) -> 
     out
 }
 
-/// Builds the release `rustgis-cli` when no `--cli` is given, and returns the executable Cargo
-/// reports for it, wherever the target directory is configured.
+/// Builds the dev `rustgis-cli`, the one CI measures, when no `--cli` is given, and returns the
+/// executable Cargo reports for it, wherever the target directory is configured.
 fn build_cli(root: &Path) -> Result<PathBuf, String> {
-    println!("$ cargo build --release --locked -p rustgis-cli");
+    println!("$ cargo build --locked -p rustgis-cli");
     let out = Command::new(env!("CARGO"))
-        .args(["build", "--release", "--locked", "-p", "rustgis-cli", "--message-format=json-render-diagnostics"])
+        .args(["build", "--locked", "-p", "rustgis-cli", "--message-format=json-render-diagnostics"])
         .current_dir(root)
         .stderr(Stdio::inherit())
         .output()
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
-        return Err("cargo build --release -p rustgis-cli failed".into());
+        return Err("cargo build -p rustgis-cli failed".into());
     }
     String::from_utf8_lossy(&out.stdout)
         .lines()
