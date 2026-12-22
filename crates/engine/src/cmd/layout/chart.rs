@@ -759,12 +759,14 @@ pub(in crate::cmd::layout) fn chart_losses(
     field: &str,
 ) -> Vec<ChartNote> {
     use rustgis_data::loss::LossCode;
-    // A range's losses (#5314) carry their code, so `--strict`, Python and MCP see them; the bars'
-    // older ones are still plain warnings.
+    // Losses carry their code, so `--strict`, Python and MCP see them.
     let mut said = Vec::new();
     // No bars were read: nothing else of the chart is true to say.
     if data.too_many_values {
-        return vec![(format!("the chart is not drawn: its group or stack field {}", rustgis_map::layout::TOO_MANY_VALUES), None)];
+        return vec![(
+            format!("the chart is not drawn: its group or stack field {}", rustgis_map::layout::TOO_MANY_VALUES),
+            Some(LossCode::DroppedFeature),
+        )];
     }
     // Drawn as a range (#5314), its rows and their second field; one whose second field is gone
     // from its layer is drawn as bars, and said.
@@ -792,7 +794,7 @@ pub(in crate::cmd::layout) fn chart_losses(
                 if range { "row" } else { "bar" },
                 data.left_out
             ),
-            range.then_some(LossCode::DroppedFeature),
+            Some(LossCode::DroppedFeature),
         ));
     }
     if data.one_end > 0 {
@@ -812,7 +814,7 @@ pub(in crate::cmd::layout) fn chart_losses(
                 if n == 1 { "" } else { "s" },
                 if n == 1 { "its" } else { "their" }
             ),
-            range.then_some(LossCode::DroppedFeature),
+            Some(LossCode::DroppedFeature),
         ));
     }
     // Not grouped, a range's feature with a number in neither field is left out of the chart
@@ -833,7 +835,7 @@ pub(in crate::cmd::layout) fn chart_losses(
                     }
                     None => format!("{n} feature{plural} of {layer} with no number in {field} left out of the chart"),
                 },
-                range.then_some(LossCode::DroppedFeature),
+                Some(LossCode::DroppedFeature),
             ));
         }
     }
@@ -872,7 +874,7 @@ pub(in crate::cmd::layout) fn chart_losses(
     if let ElementKind::Chart { form: stored, group, statistic, field2, .. } = kind
         && let Some(why) = rustgis_map::layout::chart_form_refusal(*stored, group.as_deref(), *statistic, field2.as_deref())
     {
-        said.push((format!("the chart is drawn as bars, not as a {}: {why}", stored.code()), None));
+        said.push((format!("the chart is drawn as bars, not as a {}: {why}", stored.code()), Some(LossCode::DroppedChartShape)));
     }
     // A range's maximum (#5314) ends its scale only above the start, its smallest value rounded down.
     let max = kind.chart_look().and_then(|l| l.max);
@@ -901,19 +903,25 @@ pub(in crate::cmd::layout) fn chart_losses(
         if n > 0 {
             let (plural, run) = if n == 1 { ("", "runs") } else { ("s", "run") };
             let max = rustgis_map::layout::chart_value_text(max, None);
-            said.push((format!("{n} bar{plural} of the chart {run} past its maximum of {max}: drawn to the end of its bars' room"), None));
+            said.push((
+                format!("{n} bar{plural} of the chart {run} past its maximum of {max}: drawn to the end of its bars' room"),
+                Some(LossCode::DroppedChartShape),
+            ));
         }
     }
     if data.stack_gone {
         let stack = drawn.and_then(|f| kind.chart_stack_in(f)).unwrap_or_default();
-        said.push((format!("the chart draws its bars whole: {layer} has no field '{stack}' to stack them by"), None));
+        said.push((
+            format!("the chart draws its bars whole: {layer} has no field '{stack}' to stack them by"),
+            Some(LossCode::DroppedChartShape),
+        ));
     }
     if data.whole > 0 {
         let n = data.whole;
         let (plural, is, its) = if n == 1 { ("", "is", "its") } else { ("s", "are", "their") };
         said.push((
             format!("{n} bar{plural} of the chart {is} drawn whole, not stacked: {its} stretches add up past the largest number"),
-            None,
+            Some(LossCode::DroppedChartShape),
         ));
     }
     said

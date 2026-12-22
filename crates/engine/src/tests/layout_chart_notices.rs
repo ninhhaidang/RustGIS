@@ -86,6 +86,30 @@ fn an_export_reads_the_layer_as_it_is_now() {
     assert_eq!(exported(&mut s, "png"), [want]);
 }
 
+/// Bars left out past the chart's limit are dropped features, so strict callers see the loss.
+#[test]
+fn bars_left_out_carry_their_loss_code() {
+    use rustgis_data::loss::LossCode;
+    let mut s = shops();
+    let mark = s.notice_mark();
+    chart(&mut s, json!({"bars": 2}));
+    let losses: Vec<_> = s.notices_since(mark).iter().filter(|n| n.loss().is_some()).map(|n| (n.text.clone(), n.loss())).collect();
+    assert_eq!(losses.len(), 1, "{losses:?}");
+    assert!(losses[0].0.contains("1 left out") && losses[0].1 == Some(LossCode::DroppedFeature), "{losses:?}");
+}
+
+/// Bars clipped at a fixed maximum lose chart shape, so strict callers see the loss.
+#[test]
+fn bars_drawn_short_carry_their_loss_code() {
+    use rustgis_data::loss::LossCode;
+    let mut s = shops();
+    let mark = s.notice_mark();
+    chart(&mut s, json!({"max": 0.5}));
+    let losses: Vec<_> = s.notices_since(mark).iter().filter(|n| n.loss().is_some()).map(|n| (n.text.clone(), n.loss())).collect();
+    assert_eq!(losses.len(), 1, "{losses:?}");
+    assert!(losses[0].0.contains("drawn to the end of its bars' room") && losses[0].1 == Some(LossCode::DroppedChartShape), "{losses:?}");
+}
+
 #[test]
 fn a_map_series_export_says_a_pages_losses_once() {
     let mut s = shops();
@@ -110,12 +134,12 @@ fn an_export_names_charts_with_the_same_notice_in_one() {
     let ids: Vec<_> = (0..12).map(|_| chart(&mut s, json!({"bars": 2}))).collect();
     let other = chart(&mut s, json!({"bars": 1}));
     let said = exported(&mut s, "png");
-    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said.len(), 1, "{said:?}");
     let named = |id: u64| format!("\"{}\" ({id})", s.project.layouts[0].element(id as u32).unwrap().name);
     let listed: Vec<_> = ids[..10].iter().map(|id| named(*id)).collect();
     let want = format!("12 charts ({} and 2 more): the chart draws 2 of 3 bars", listed.join(", "));
     assert!(said[0].starts_with(&want), "{said:?}");
-    assert!(said[1].starts_with(&format!("Chart {}: the chart draws 1 of 3 bars", named(other))), "{said:?}");
+    assert!(said[0].contains(&format!("Chart {}: the chart draws 1 of 3 bars", named(other))), "{said:?}");
 }
 
 #[test]
