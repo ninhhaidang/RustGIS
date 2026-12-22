@@ -47,7 +47,7 @@ pub fn given_file(params: &Value) -> Option<String> {
     let text = |key: &str| params.get(key).and_then(Value::as_str);
     let named = || {
         text("fileName")
-            .filter(|raw| rustgis_data::diagnostics::redact_parameter(raw) == *raw)
+            .filter(|raw| !rustgis_data::diagnostics::path_holds_secret(raw))
             .and_then(crate::cmd::raster::bytes_file_name)
             .map(str::to_string)
     };
@@ -432,6 +432,9 @@ mod tests {
             Some("roads.geojson")
         );
         assert_eq!(super::given_file(&json!({"fileName": "host=db user=u password=pa/ss"})), None);
+        assert_eq!(super::given_file(&json!({"fileName": r"C:\data\password=secret@host\roads.geojson"})), None);
+        assert_eq!(super::given_file(&json!({"fileName": r"C:\data\roads@2x.geojson"})).as_deref(), Some("roads@2x.geojson"));
+        assert_eq!(super::given_file(&json!({"fileName": r"C:\Users\me@example.com\roads.geojson"})).as_deref(), Some("roads.geojson"));
         assert_eq!(super::given_file(&json!({"path": "postgresql://user:pw@db.invalid/gis"})).as_deref(), Some("gis"));
     }
 

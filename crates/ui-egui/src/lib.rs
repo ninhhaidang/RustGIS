@@ -9574,6 +9574,15 @@ impl RustGisApp {
                     }
                 }
                 Err(e) => {
+                    // Asked before the claim is given up below; an unclaimed probe is the window's
+                    // own Add Data From URL.
+                    let asked = match claim {
+                        Some(id) => self.session.download_asked(id),
+                        None => Some((
+                            rustgis_engine::cmd::spec("layer.addUrl").map(|spec| spec.id),
+                            self.session.started_on(self.session.opened, self.session.map().instance_id(), None),
+                        )),
+                    };
                     // A waiting command's error names the address, as the notice does: sanitized
                     // on its own first, so a key in its query doesn't take the reason with it.
                     let e = rustgis_engine::sources::message_with_address(&url, &e);
@@ -9582,7 +9591,9 @@ impl RustGisApp {
                         self.session.download_failed(id);
                     }
                     self.landed_in_dialog(&p, Err(&e));
-                    self.session.notify(e, true);
+                    let mark = self.session.notice_mark();
+                    self.session.notify(e.clone(), true);
+                    self.keep_download_failure(mark, asked, &url, &e);
                 }
             }
         }
@@ -9988,7 +9999,7 @@ impl RustGisApp {
 
     /// Says why a download or a window's read failed, and answers the command waiting for it.
     /// Its toast says it as the command that asked for the download: what it was to add, and that
-    /// nothing was added.
+    /// nothing was added when that is all the command does.
     fn landed_failed(&mut self, id: u64, url: &str, p: &Value, e: String) {
         // Asked before the claim is given up below.
         let asked = self.session.download_asked(id);
@@ -10000,9 +10011,14 @@ impl RustGisApp {
         self.landed_in_dialog(p, Err(&why));
         let mark = self.session.notice_mark();
         self.session.notify(why.clone(), true);
+        self.keep_download_failure(mark, asked, url, &why);
+    }
+
+    fn keep_download_failure(&mut self, mark: u64, asked: Option<(Option<&'static str>, rustgis_engine::StartedOn)>, url: &str, why: &str) {
         if let Some((Some(command), on)) = asked {
             let file = diagnosticlog::added_file("layer.addDownload", &json!({ "url": url }));
-            self.session.keep_failure_as(mark, command, &why, on, file, rustgis_engine::data::cmd_error::Outcome::NotAdded);
+            let outcome = diagnosticlog::pre_land_outcome(command);
+            self.session.keep_failure_as(mark, command, why, on, file, outcome);
         }
     }
 
@@ -14309,6 +14325,23 @@ mod record_tests {
         assert_eq!((command.as_deref(), heading.as_str()), (Some("layer.addUrl"), "Couldn't add roads.geojson."), "{text}");
         let asked = rustgis_engine::cmd::spec("layer.addUrl").map(|spec| spec.label.to_string());
         assert_eq!(run, asked, "History names the command asked for, not the step that lands it");
+
+        // A remote header probe (such as a `.tif` returning 404) also attributes its failure to
+        // `layer.addUrl` in History with `Outcome::NotAdded`.
+        let mut app = RustGisApp::with_sample();
+        let mark = app.session.notice_mark();
+        let probe: crate::Slot<Result<bool, String>> = std::sync::Arc::new(std::sync::Mutex::new(Some(Err("HTTP 404 Not Found".into()))));
+        app.ui.cog_probes.push((json!({"url": "https://example.invalid/elevation.tif?token=hidden-757"}), None, probe));
+        app.poll_data_downloads();
+        let notice = app.session.notices_since(mark).iter().find(|n| n.failed().is_some()).cloned().expect("probe failure notice");
+        let failed = notice.failed().cloned().unwrap();
+        assert_eq!(notice.command(), Some("layer.addUrl"));
+        assert_eq!(failed.asked, Some("layer.addUrl"));
+        assert_eq!(failed.file.as_deref(), Some("elevation.tif"));
+        assert_eq!(failed.outcome, Outcome::NotAdded);
+        assert!(notice.text.contains("404") && !notice.text.contains("hidden-757"), "{}", notice.text);
+        let record = app.session.diagnostics.records().into_iter().find(|r| Some(r.id) == notice.record()).unwrap();
+        assert_eq!(record.failed.as_ref().and_then(|f| f.asked), Some("layer.addUrl"));
     }
 
     /// A window command failing on its own is said once, named by its label; a plugin's command

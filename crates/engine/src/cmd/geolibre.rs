@@ -668,6 +668,32 @@ mod admission_tests {
         assert!(ensure_download_capacity(&s, &layers, false).is_ok(), "a dropped opaque handle must release its slot");
     }
 
+    /// One layer of an import failing to download isn't said as the whole import failing: the
+    /// import already created its map and may have added other layers.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_imported_layers_download_names_no_command_for_its_failure() {
+        let mut s = Session::new(crate::project::Project::default());
+        let layer = |id: &str| json!({"id":id,"name":id,"type":"geojson","source":{"url":format!("https://import.invalid/{id}.geojson")}});
+        let text = json!({"version":"0.2.0","name":"Two","mapView":{},"basemapStyleUrl":"","layers":[layer("a"), layer("b")]}).to_string();
+        s.run_leaving_downloads("project.importGeolibre", &json!({"text":text})).unwrap();
+        let requests = s.take_url_requests();
+        assert_eq!(requests.len(), 2);
+        let claim = s.download_started_for(&requests[0]).unwrap();
+        assert_eq!(s.download_asked(claim).map(|(command, _)| command), Some(None));
+    }
+
+    /// Fetching a GeoLibre project JSON by URL (`geolibreProject`, as in the browser) has not
+    /// mutated the project yet, so its download failure keeps `project.importGeolibre`.
+    #[test]
+    fn a_geolibre_project_url_download_keeps_its_command_for_failure() {
+        let mut s = Session::new(crate::project::Project::default());
+        s.request_import_url(&json!({"url":"https://import.invalid/project.geolibre.json","geolibreProject":true})).unwrap();
+        let request = s.take_url_requests().pop().unwrap();
+        let claim = s.download_started_for(&request).unwrap();
+        assert_eq!(s.download_asked(claim).map(|(command, _)| command), Some(Some("project.importGeolibre")));
+    }
+
     /// A generic raster TIFF deferred by the native loader keeps its import reservation and style.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

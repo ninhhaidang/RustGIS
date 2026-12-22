@@ -85,9 +85,7 @@ impl Failed {
             // A schemeless value holding a credential (such as a libpq connection string whose
             // password contains `/`) isn't a local file path: reject it before taking its basename,
             // which would strip the key and defeat later redaction.
-            if crate::diagnostics::redact_parameter(path) != path
-                || path.rsplit_once('/').is_some_and(|(parent, _)| crate::diagnostics::path_secrets_redacted(parent) != parent)
-            {
+            if crate::diagnostics::path_holds_secret(path) {
                 return None;
             }
             std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str)?.trim().to_string()
@@ -196,6 +194,7 @@ mod tests {
         {
             assert_eq!(Failed::file_of(r"C:\data\roads#2.gpkg").as_deref(), Some("roads#2.gpkg"));
             assert_eq!(Failed::file_of(r"C:\data\"), None);
+            assert_eq!(Failed::file_of(r"C:\data\roads@2x.geojson").as_deref(), Some("roads@2x.geojson"));
         }
         #[cfg(not(windows))]
         {
@@ -215,6 +214,10 @@ mod tests {
         assert_eq!(Failed::file_of("postgres:host=db.invalid dbname=gis password=pa/ss"), None);
         assert_eq!(Failed::file_of("user:pa/ss@db.invalid/gis"), None);
         assert_eq!(Failed::file_of("/data/password=pa/ss"), None);
+        assert_eq!(Failed::file_of(r"C:\data\password=secret@host\roads.geojson"), None);
+        assert_eq!(Failed::file_of(r"C:\Users\token=abc\roads.geojson"), None);
+        assert_eq!(Failed::file_of(r"C:\data\password=pa\ss"), None);
+        assert_eq!(Failed::file_of("C:/me@example.com/roads.geojson").as_deref(), Some("roads.geojson"));
         assert_eq!(Failed::file_of("/data/"), None);
     }
 }

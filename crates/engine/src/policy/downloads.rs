@@ -494,15 +494,17 @@ impl Session {
     /// Where download `id` was asked, and the command that asked for it when its claim names a
     /// registered command, for its failure as it lands (the window says it as that command, not
     /// the step that adds what was downloaded). A download the window's own Add Data From URL
-    /// started holds no claim: it is that command's, in the project open now, on no layer. None
-    /// for one of a project replaced since.
+    /// started holds no claim: it is that command's, in the project open now, on no layer. A
+    /// per-layer import download (`geolibreLayer`) names no command: the import already created its
+    /// map and may have added other layers. Fetching the project itself (`geolibreProject`) keeps
+    /// its command. None for one of a project replaced since.
     pub fn download_asked(&self, id: u64) -> Option<(Option<&'static str>, crate::StartedOn)> {
         let Some(claim) = self.policy.work.claims.get(&id) else {
             let command = crate::cmd::spec("layer.addUrl").map(|spec| spec.id);
             return self.downloading.contains(&id).then(|| (command, crate::StartedOn::new(self.opened, self.map().instance_id(), None)));
         };
         let command = match &claim.c.node.op {
-            super::plan::Op::Command(spec) => Some(spec.id),
+            super::plan::Op::Command(spec) if !(claim.import && claim.params.get("geolibreLayer").is_some()) => Some(spec.id),
             _ => None,
         };
         Some((command, claim.c.started_on()))

@@ -13,7 +13,6 @@ use std::sync::Arc;
 use egui::Ui;
 use rustgis_engine::analysis::control::Control;
 use rustgis_engine::cmd::reads;
-use rustgis_engine::data::cmd_error::Outcome;
 use serde_json::{Value, json};
 
 use crate::RustGisApp;
@@ -906,7 +905,7 @@ fn complete_here(app: &mut RustGisApp, asked: Asked, p: Value, done: Result<read
             // It never landed: what it was to add wasn't added. Anything else may have changed
             // meanwhile, so nothing more is said.
             let file = added(&asked);
-            let outcome = if file.is_some() { Outcome::NotAdded } else { Outcome::NotStated };
+            let outcome = crate::diagnosticlog::pre_land_outcome(asked.command);
             let on = app.session.started_on(asked.opened, asked.map, asked.layer);
             app.session.keep_failure_as(notice_mark, asked.command, &error, on, file, outcome);
             not_run_asked(app, &asked, error.clone());
