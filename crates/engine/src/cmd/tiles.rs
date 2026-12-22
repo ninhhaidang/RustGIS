@@ -114,6 +114,19 @@ fn body(s: &mut Session, p: &Value) -> CmdResult {
 /// The map's tile layers (index 0 on top), as `map.tiles` and `info.project` list them; `redact`
 /// drops the credentials from their addresses.
 pub(crate) fn list(s: &Session, redact: bool) -> Value {
+    list_inner(s, redact, true)
+}
+
+/// The tile-layer inventory already held by the project, without opening an archive to discover
+/// its internal source-layer names, together with how many archive layers were listed without
+/// reading their metadata. Standalone agents use this when a listing would otherwise need
+/// interactive approval that their transport cannot ask for.
+pub(crate) fn list_without_archive_metadata(s: &Session, redact: bool) -> (Value, usize) {
+    let skipped = listing_indices(s.map()).count();
+    (list_inner(s, redact, false), skipped)
+}
+
+fn list_inner(s: &Session, redact: bool, archive_metadata: bool) -> Value {
     let picked = s.selected_tile();
     let shown = |address: &str| {
         if redact { crate::sources::redact_output(address) } else { crate::sources::strip_capabilities(address) }
@@ -161,7 +174,9 @@ pub(crate) fn list(s: &Session, redact: bool) -> Value {
                     o["expanded"] = json!(t.expanded);
                 }
                 // A vector archive's source layers (once its header is in), and those switched off.
-                if let Some(names) = rustgis_render::tile_source_layers(t) {
+                if archive_metadata
+                    && let Some(names) = rustgis_render::tile_source_layers(t)
+                {
                     o["sourceLayers"] = json!(names);
                     o["expanded"] = json!(t.expanded);
                 }

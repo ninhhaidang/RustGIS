@@ -227,9 +227,17 @@ pub(crate) fn selects_layer(name: &str, args: &Value) -> bool {
     }
 }
 
+fn list_layers_params(args: &Value) -> Value {
+    json!({
+        "nameFilter": str_arg(args, "name_filter"),
+        "includeFields": args.get("include_fields").and_then(Value::as_bool).unwrap_or(true),
+    })
+}
+
 /// The executor's strict envelope is the only input to engine planning.
 pub fn policy_call(call: &ToolCall) -> Result<Option<Call>, String> {
     let c = match call.name.as_str() {
+        "list_layers" => Some(Call::command("info.project", list_layers_params(&call.args))),
         "run_command" => Some(Call::command(&str_arg(&call.args, "command").ok_or("command is required")?, params_arg(&call.args)?)),
         "run_tool" => Some(Call::tool(&str_arg(&call.args, "tool").ok_or("tool is required")?, params_arg(&call.args)?)),
         "run" => Some(Call::script(call.args.get("script").and_then(Value::as_str).ok_or("script is required")?)),
@@ -597,6 +605,34 @@ fn run_with_budget_inner(
     scope: Scope,
     permit: Option<Permit>,
 ) -> Result<(String, bool), Failure> {
+    if call.name == "list_layers" {
+        let engine = policy_call(call)?.ok_or("missing list adapter")?;
+        let params = list_layers_params(&call.args);
+        let said = Said::now(s);
+        let standalone_mcp = matches!(scope.principal(), rustgis_engine::policy::Principal::Agent { users_project: false, .. });
+        let in_memory_fallback = |s: &mut Session, scope: Scope| -> Result<Value, CmdError> {
+            s.with_scope(scope, |s| rustgis_engine::cmd::project::info_without_archive_metadata(s, &params))
+                .map_err(CmdError::from)
+                .and_then(|r| r.map_err(CmdError::from))
+        };
+        let result = match permit {
+            Some(p) => s.run_permitted(scope, p, &engine),
+            None if standalone_mcp => match s.review(&scope, &engine) {
+                Outcome::Allowed => s.run_scoped(scope, &engine),
+                // A standalone MCP server cannot display an approval card. Fall back to in-memory
+                // project state inside the caller's scope, emitting a notice for any archive whose
+                // source-layer names were not read.
+                Outcome::NeedsApproval(_) => in_memory_fallback(s, scope),
+                Outcome::Refused(error) => return Err(error.into()),
+            },
+            None => s.run_scoped(scope, &engine),
+        }
+        .map_err(|e| Failure::Clean(e.map_message(|e| public_error(&e))))?;
+        let mut withheld = Withheld::default();
+        let value = public_metadata(result, 0, &mut withheld);
+        let value = with_notice_text(value, said.notices(s).into_iter().map(public_text).collect());
+        return Ok((finish_result(s, value, tokens, withheld), false));
+    }
     if matches!(call.name.as_str(), "run_command" | "run_tool") {
         if call.name == "run_command" && str_arg(&call.args, "command").is_some_and(|id| id.starts_with("ui.")) {
             return Err("ui.* commands only open panes and dialogs; the assistant can't use them".into());
@@ -640,10 +676,6 @@ fn pending_edit(s: &Session, id: &str, result: &Value) -> bool {
 fn run_read(s: &mut Session, call: &ToolCall, tokens: usize) -> Result<String, String> {
     let a = &call.args;
     let v = match call.name.as_str() {
-        "list_layers" => s.run(
-            "info.project",
-            &json!({"nameFilter": str_arg(a, "name_filter"), "includeFields": a.get("include_fields").and_then(Value::as_bool).unwrap_or(true)}),
-        )?,
         "search_commands" => search_commands(s, a)?,
         "search_tools" => search_tools(a)?,
         "describe_tool" => describe_tool(a)?,

@@ -1853,6 +1853,105 @@ fn mcp_list_layers_filters_by_name_and_drops_fields() {
     assert!(layers[0].get("fields").is_none(), "{text}");
 }
 
+/// A standalone MCP server cannot put up an approval card. It still lists local tile archives
+/// from project state at every access mode without reading their internal names, reports the
+/// omission in `notices`, and emits no notice when no archives are present.
+#[test]
+fn mcp_list_layers_with_local_archives_at_each_access_level() {
+    use rustgis_engine::{
+        map::{TileKind, TileLayer},
+        render::rustgis_tiles::{mvt, pmtiles},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let pm = dir.path().join("local.pmtiles");
+    let metadata = pmtiles::NewArchive {
+        tile_type: pmtiles::TileType::Mvt,
+        gzipped_tiles: false,
+        bounds: [-180.0, -85.0, 180.0, 85.0],
+        metadata: json!({"vector_layers": [{"id": "roads"}]}),
+    };
+    std::fs::write(&pm, pmtiles::write(vec![(0, 0, 0, mvt::encode(&mvt::Tile { layers: Vec::new() }))], &metadata).unwrap()).unwrap();
+    let pm_url = pm.to_string_lossy().to_string();
+    let mb = dir.path().join("local.mbtiles");
+    std::fs::write(&mb, b"not opened by the fallback").unwrap();
+
+    let servers = [
+        ("ask", mcp::Server { access_level: Some(crate::AssistantAccess::Ask), ..mcp::Server::default() }),
+        ("project", mcp::Server { access_level: Some(crate::AssistantAccess::ProjectFolder), ..mcp::Server::default() }),
+        ("full", mcp::Server { access_level: Some(crate::AssistantAccess::Full), ..mcp::Server::default() }),
+        ("yes", mcp::Server::new(true)),
+    ];
+    for (label, server) in servers {
+        let mut s = Session::new(Project::default());
+        let (clean_err, clean_text) = call_tool(&server, &mut s, "list_layers", json!({}));
+        assert!(!clean_err, "{label}: {clean_text}");
+        let clean: Value = serde_json::from_str(&clean_text).unwrap();
+        assert!(clean.get("notices").is_none(), "{label}: unexpected notice on clean project: {clean_text}");
+
+        let mut pm_tile = TileLayer::new("Local PMTiles", TileKind::PmTiles, pm_url.clone());
+        pm_tile.overlay = true;
+        s.map_mut().tiles.push(pm_tile);
+        s.map_mut().tiles.push(TileLayer::new("Local MBTiles", TileKind::MbTiles, mb.to_string_lossy()));
+        let (error, text) = call_tool(&server, &mut s, "list_layers", json!({}));
+        assert!(!error, "{label}: {text}");
+        let listed: Value = serde_json::from_str(&text).unwrap();
+        let tiles = listed["tileLayers"].as_array().unwrap();
+        assert_eq!(tiles.iter().map(|tile| tile["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Local PMTiles", "Local MBTiles"]);
+        assert!(tiles.iter().all(|tile| tile.get("sourceLayers").is_none()), "{label}: {text}");
+        let notices = listed["notices"].as_array().unwrap_or_else(|| panic!("{label}: expected omission notice: {text}"));
+        assert!(
+            notices.iter().any(|n| n.as_str().is_some_and(|t| t.contains("2 tile archives") && t.contains("Source-layer names"))),
+            "{label}: {text}"
+        );
+    }
+}
+
+/// The desktop Assistant/connected-agent path reviews `list_layers` as `info.project`, then the
+/// permit from the displayed approval card runs the archive metadata read without an omission
+/// notice, while a revoked scope is still refused.
+#[test]
+fn list_layers_with_a_local_archive_uses_the_approval_flow() {
+    use rustgis_engine::{
+        map::{TileKind, TileLayer},
+        policy::{Outcome, Scope},
+        render::rustgis_tiles::{mvt, pmtiles},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let pm = dir.path().join("approved.pmtiles");
+    let metadata = pmtiles::NewArchive {
+        tile_type: pmtiles::TileType::Mvt,
+        gzipped_tiles: false,
+        bounds: [-180.0, -85.0, 180.0, 85.0],
+        metadata: json!({"vector_layers": [{"id": "roads"}]}),
+    };
+    std::fs::write(&pm, pmtiles::write(vec![(0, 0, 0, mvt::encode(&mvt::Tile { layers: Vec::new() }))], &metadata).unwrap()).unwrap();
+    let pm_url = pm.to_string_lossy().to_string();
+    pmtiles::info_blocking(&pm_url, std::time::Duration::from_secs(5)).unwrap();
+
+    let mut s = Session::new(Project::default());
+    s.map_mut().tiles.push(TileLayer::new("Local PMTiles", TileKind::PmTiles, pm_url));
+    let call = ToolCall { id: "list-local-tiles".into(), name: "list_layers".into(), args: json!({}) };
+    let engine = tools::policy_call(&call).unwrap().unwrap();
+    let live = std::sync::Arc::new(tools::Live::default());
+    let scope = Scope::assistant(42, live.clone());
+    let Outcome::NeedsApproval(pending) = s.review(&scope, &engine) else { panic!("a local archive listing asks for approval") };
+    assert!(pending.review().why.contains("files"), "{}", pending.review().why);
+    // Desktop callers with no permit keep requiring approval instead of taking the standalone fallback.
+    let unapproved = tools::run(&mut s, &call, scope.clone(), None).unwrap_err();
+    assert!(unapproved.message().contains("approval"), "{unapproved}");
+    let text = tools::run(&mut s, &call, scope.clone(), Some(pending.allow())).unwrap();
+    let listed: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(listed["tileLayers"][0]["name"], "Local PMTiles");
+    assert_eq!(listed["tileLayers"][0]["sourceLayers"], json!(["roads"]), "{text}");
+    assert!(listed.get("notices").is_none(), "{text}");
+
+    live.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    let err = tools::run(&mut s, &call, scope, None).unwrap_err();
+    assert!(err.message().contains("revoked"), "{err}");
+}
+
 /// `snapshot` outside the desktop relay draws the map offscreen at the view's shape and says
 /// what it shows; saving it needs file access, and asks for approval.
 #[test]

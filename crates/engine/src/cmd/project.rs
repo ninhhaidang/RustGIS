@@ -1981,6 +1981,16 @@ pub fn layer_description_with_fields(layer: &rustgis_map::Layer, fields: Option<
 /// `localExtent` is its box in its own metres; so are the map's `center` and `extent` on its map.
 /// Project inventory; additive element addresses leave existing map-frame summaries intact.
 fn info(s: &mut Session, p: &Value) -> CmdResult {
+    info_with_archive_metadata(s, p, true)
+}
+
+/// Project metadata that is entirely in memory. Archive-internal source-layer names are omitted,
+/// so this cannot start an MBTiles or PMTiles metadata read.
+pub fn info_without_archive_metadata(s: &mut Session, p: &Value) -> CmdResult {
+    info_with_archive_metadata(s, p, false)
+}
+
+fn info_with_archive_metadata(s: &mut Session, p: &Value, archive_metadata: bool) -> CmdResult {
     let filter = ps(p, "nameFilter").map(|f| f.trim().to_lowercase()).filter(|f| !f.is_empty());
     let named = |name: &str| filter.as_deref().is_none_or(|f| name.to_lowercase().contains(f));
     let fields = super::b(p, "includeFields").unwrap_or(true);
@@ -2066,7 +2076,9 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
             json!({"name": lo.name, "width": lo.width, "height": lo.height, "mapFrames": frames, "elements": super::layout::element_list(lo)})
         })
         .collect();
-    Ok(json!({
+    let (tile_layers, skipped_archives) =
+        if archive_metadata { (super::tiles::list(s, true), 0) } else { super::tiles::list_without_archive_metadata(s, true) };
+    let out = json!({
         "name": s.project.name,
         "path": s.path.as_ref().map(|p| p.display().to_string()),
         "coordinateSystem": project_crs_json(&s.project),
@@ -2093,7 +2105,7 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
         // Web tile layers (XYZ, WMS, vector tiles, styles, archives), each drawn over the map layer
         // its `over` names, or under them all.
         // Their addresses lose keys and tokens: the AI Assistant sends this to its provider.
-        "tileLayers": super::tiles::list(s, true),
+        "tileLayers": tile_layers,
         "tables": s.project.tables.iter().filter(|t| named(&t.name)).map(|t| {
             let mut v = json!({"id": t.id, "name": t.name, "rows": t.features.len(), "fields": field_list(&t.fields)});
             if let Some(o) = v.as_object_mut() {
@@ -2107,7 +2119,15 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
             v
         }).collect::<Vec<_>>(),
         "layouts": layouts,
-    }))
+    });
+    if !archive_metadata && skipped_archives > 0 {
+        let noun = if skipped_archives == 1 { "tile archive" } else { "tile archives" };
+        s.notify(
+            format!("Source-layer names were not read for {skipped_archives} {noun}: archive metadata needs approval or access here."),
+            false,
+        );
+    }
+    Ok(out)
 }
 
 fn list(s: &mut Session, _: &Value) -> CmdResult {
