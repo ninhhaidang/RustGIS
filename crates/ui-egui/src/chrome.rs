@@ -4208,6 +4208,13 @@ mod tests {
         h.run();
         assert!(h.query_by_label("Invalid geometry in Parcels.").is_some());
         assert!(h.query_by_label("1 needs attention").is_some());
+        // A layer holding only an entry this version can't use has nothing to list, so no heading.
+        let newer = json!([{"kind": "geometry-invalid", "scope": "region", "reason": "fine"}]);
+        let layer = h.state_mut().session.map_mut().layers.iter_mut().find(|layer| layer.name == "Parcels").unwrap();
+        layer.exclusions = serde_json::from_value(newer).unwrap();
+        assert_eq!(layer.exclusions.unused().len(), 1);
+        h.run();
+        assert!(h.query_by_label("Show excluded").is_none());
     }
 
     /// Command Search runs Export Table through its dialog, once there is a table to export.

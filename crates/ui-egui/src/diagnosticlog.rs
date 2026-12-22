@@ -379,16 +379,20 @@ fn needs_attention(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, count: usize, 
                 });
                 ui.separator();
             }
-            // Only how many are found every frame; what the check flagged of each, only while
-            // they are shown.
-            let (features, layers) = project
-                .maps
-                .iter()
-                .flat_map(|map| &map.layers)
-                .map(|layer| layer.exclusions.sizes())
-                .fold((0, 0), |(f, l), (lf, ll)| (f + lf, l + ll));
-            if features + layers > 0 {
-                let label = excluded_label(features, layers);
+            // Only how many every frame (kept per check result and exclusions table); the groups,
+            // only while they are shown.
+            let (mut excluded, mut any) = (ExcludedCounts::default(), false);
+            // Not a layer holding only entries this version can't use: there is no group to show.
+            for layer in project.maps.iter().flat_map(|map| &map.layers).filter(|layer| layer.exclusions.sizes() != (0, 0)) {
+                any = true;
+                match attention::geometry::excluded_features(&app.session.geometry_checks, layer, app.session.opened) {
+                    attention::geometry::ExcludedFeatures::Features(n) => excluded.features += n,
+                    attention::geometry::ExcludedFeatures::Shapes(n) => excluded.shapes += n,
+                }
+                excluded.layers += layer.exclusions.sizes().1;
+            }
+            if any {
+                let label = excluded_label(excluded);
                 let state = &mut app.ui.resolved_attention;
                 let open = state.excluded_open;
                 let shown = egui::CollapsingHeader::new(label).id_salt("excluded_attention").open(Some(open)).show(ui, |ui| {
@@ -621,18 +625,45 @@ fn close_form(state: &mut Resolved, saved: Option<String>) {
     }
 }
 
-/// The heading of what is excluded: the features excluded by themselves, the number the rows say
-/// are excluded, and the layers excluded whole, which are counted apart.
-fn excluded_label(features: usize, layers: usize) -> String {
-    use crate::i18n::fmt;
-    let count = thousands(features);
-    match (features, layers) {
-        (_, 0) => fmt("Show excluded ({count})", &[("count", &count)]),
-        (0, 1) => tl!("Show excluded (1 whole layer)").to_string(),
-        (0, _) => fmt("Show excluded ({layers} whole layers)", &[("layers", &thousands(layers))]),
-        (_, 1) => fmt("Show excluded ({count} features, 1 whole layer)", &[("count", &count)]),
-        _ => fmt("Show excluded ({count} features, {layers} whole layers)", &[("count", &count), ("layers", &thousands(layers))]),
+/// What Show excluded's heading counts: the features excluded by themselves that the latest check
+/// flagged, the shapes excluded in layers not checked whole since the project opened (which features
+/// have them isn't known), and the layers excluded whole.
+#[derive(Clone, Copy, Debug, Default)]
+struct ExcludedCounts {
+    features: usize,
+    shapes: usize,
+    layers: usize,
+}
+
+/// The heading of what is excluded: the features the rows say are excluded, as a plain number
+/// when that is all; shapes and whole layers named apart.
+fn excluded_label(n: ExcludedCounts) -> String {
+    use crate::i18n::{fmt, fmt_raw};
+    if n.shapes == 0 && n.layers == 0 {
+        return if n.features == 0 {
+            // Every exclusion is of shapes the latest check didn't flag.
+            tl!("Show excluded").to_string()
+        } else {
+            fmt("Show excluded ({count})", &[("count", &thousands(n.features))])
+        };
     }
+    let mut parts = Vec::new();
+    match n.features {
+        0 => {}
+        1 => parts.push(tl_raw!("1 feature").to_string()),
+        count => parts.push(fmt_raw("{count} features", &[("count", &thousands(count))])),
+    }
+    match n.shapes {
+        0 => {}
+        1 => parts.push(tl_raw!("1 shape").to_string()),
+        count => parts.push(fmt_raw("{count} shapes", &[("count", &thousands(count))])),
+    }
+    match n.layers {
+        0 => {}
+        1 => parts.push(tl_raw!("1 whole layer").to_string()),
+        count => parts.push(fmt_raw("{count} whole layers", &[("count", &thousands(count))])),
+    }
+    fmt("Show excluded ({counts})", &[("counts", &parts.join(", "))])
 }
 
 /// A chip beside a row's heading, on one line, in `color`.
@@ -676,11 +707,11 @@ fn unchecked_row(
     chip(ui, t, heading, Some((tl!("Not checked"), t.text_dim)));
     // The same words as the engine's cause (`Unchecked::cause`), for scripts.
     let cause = if row.excluded == 1 {
-        tl!("Not checked since the project opened: 1 feature is excluded. Check again to see whether any feature needs attention.")
+        tl!("Not checked since the project opened: 1 shape is excluded. Check again to see whether any feature needs attention.")
             .to_string()
     } else {
         fmt(
-            "Not checked since the project opened: {count} features are excluded. Check again to see whether any feature needs attention.",
+            "Not checked since the project opened: {count} shapes are excluded. Check again to see whether any feature needs attention.",
             &[("count", &thousands(row.excluded))],
         )
     };
@@ -709,23 +740,37 @@ fn excluded_groups(ui: &mut Ui, t: &Tokens, session: &Session, finger: Option<f3
             } else {
                 crate::i18n::shaped(&group.layer.name)
             };
-            let what = match (group.scope, group.count) {
-                (rustgis_engine::map::exclusions::Scope::Layer, _) => tl!("The whole layer").to_string(),
-                (_, 1) => tl!("1 feature").to_string(),
-                (_, n) => fmt("{count} features", &[("count", &thousands(n))]),
-            };
-            let flagged = match group.flagged {
-                None => tl!("not checked since the project opened").to_string(),
-                Some(1) => tl!("1 flagged in the latest check").to_string(),
-                Some(n) => fmt("{count} flagged in the latest check", &[("count", &thousands(n))]),
+            // Features where the latest check says which; shapes until the whole layer is checked
+            // since the project opened, as features with the same shape share one exclusion.
+            let line = match (group.scope, group.flagged) {
+                (rustgis_engine::map::exclusions::Scope::Layer, flagged) => {
+                    let flagged = match flagged {
+                        None => tl_raw!("not checked since the project opened").to_string(),
+                        Some(1) => tl_raw!("1 flagged in the latest check").to_string(),
+                        Some(n) => crate::i18n::fmt_raw("{count} flagged in the latest check", &[("count", &thousands(n))]),
+                    };
+                    fmt("{what} · {flagged}", &[("what", tl_raw!("The whole layer")), ("flagged", &flagged)])
+                }
+                (_, Some(0)) => tl!("No feature flagged in the latest check").to_string(),
+                (_, Some(1)) => tl!("1 feature flagged in the latest check").to_string(),
+                (_, Some(n)) => fmt("{count} features flagged in the latest check", &[("count", &thousands(n))]),
+                (_, None) => {
+                    let shapes = match group.count {
+                        1 => tl_raw!("1 shape").to_string(),
+                        n => crate::i18n::fmt_raw("{count} shapes", &[("count", &thousands(n))]),
+                    };
+                    let checked = if group.partly_checked {
+                        tl_raw!("only some features checked since the project opened")
+                    } else {
+                        tl_raw!("not checked since the project opened")
+                    };
+                    fmt("{what} · {flagged}", &[("what", &shapes), ("flagged", checked)])
+                }
             };
             let text = |ui: &mut Ui| {
                 ui.add(egui::Label::new(RichText::new(name.as_str()).strong()).wrap());
                 ui.add(egui::Label::new(crate::i18n::shaped(group.reason)).wrap());
-                ui.add(
-                    egui::Label::new(RichText::new(fmt("{what} · {flagged}", &[("what", &what), ("flagged", &flagged)])).color(t.text_dim))
-                        .wrap(),
-                );
+                ui.add(egui::Label::new(RichText::new(line.as_str()).color(t.text_dim)).wrap());
             };
             let mut include = |ui: &mut Ui| {
                 if let Some((_, mut params)) = group.include()
@@ -2146,5 +2191,18 @@ edit.addPoint {"x":7.44,"y":46.95}"#,
             h.step();
             h.output().platform_output.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(s) if s == &original))
         }));
+    }
+
+    /// Show excluded counts features where a check says which, as the rows do, and names shapes
+    /// (layers not checked since opening) and whole layers apart.
+    #[test]
+    fn show_excluded_counts_features_and_names_shapes_apart() {
+        use super::{ExcludedCounts, excluded_label};
+        let label = |features, shapes, layers| excluded_label(ExcludedCounts { features, shapes, layers });
+        assert_eq!(label(22_444, 0, 0), "Show excluded (22,444)");
+        assert_eq!(label(0, 0, 0), "Show excluded");
+        assert_eq!(label(2, 1, 0), "Show excluded (2 features, 1 shape)");
+        assert_eq!(label(0, 3, 2), "Show excluded (3 shapes, 2 whole layers)");
+        assert_eq!(label(1, 0, 1), "Show excluded (1 feature, 1 whole layer)");
     }
 }

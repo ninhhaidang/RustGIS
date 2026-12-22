@@ -198,6 +198,35 @@ pub(crate) fn was_checked(checks: &GeometryChecks, layer: &Layer, opened: u64) -
     checks.of(layer, opened).is_some()
 }
 
+/// Whether the checks since the project opened read every feature of the layer, not only some (a
+/// selection, or a definition query's).
+pub(crate) fn whole_checked(checks: &GeometryChecks, layer: &Layer, opened: u64) -> bool {
+    checks.of(layer, opened).is_some_and(|held| held.findings.covered.is_none())
+}
+
+/// How many of a layer's features its feature exclusions cover, as Show excluded's heading counts
+/// them: those its latest check flagged, or, until the whole layer is checked since the project
+/// opened, the shapes excluded (features with the same shape share one, and which features have
+/// them isn't known until a check reads them all). Worked out once per check result and exclusions table, for what is drawn every
+/// frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExcludedFeatures {
+    Features(usize),
+    Shapes(usize),
+}
+
+/// What a layer's feature exclusions cover ([`ExcludedFeatures`]).
+pub fn excluded_features(checks: &GeometryChecks, layer: &Layer, opened: u64) -> ExcludedFeatures {
+    let kind = Excludable::GeometryInvalid;
+    if !layer.exclusions.has_features(kind) {
+        return ExcludedFeatures::Features(0);
+    }
+    match checks.of(layer, opened) {
+        Some(held) if held.findings.covered.is_none() => ExcludedFeatures::Features(held.left(&layer.exclusions, kind).1),
+        _ => ExcludedFeatures::Shapes(layer.exclusions.feature_count(kind)),
+    }
+}
+
 /// Whether two checks of a layer read the same rows: the layer held whole, with the same geometry
 /// (any edit to a geometry or to which rows there are gives it another identity). A layer read in
 /// place holds the rows in view, which follow the view, so its rows never count as the same.
@@ -854,7 +883,8 @@ pub fn checked<'a>(project: &'a Project, checks: &'a GeometryChecks, opened: u64
 pub struct Unchecked<'a> {
     pub map: &'a Map,
     pub layer: &'a Layer,
-    /// The features its exclusions cover.
+    /// The shapes its exclusions cover: features with the same shape share one, and which
+    /// features have them isn't known until a check.
     pub excluded: usize,
     map_name_taken: bool,
 }
@@ -877,11 +907,10 @@ impl Unchecked<'_> {
     pub fn cause(&self) -> String {
         let n = self.excluded;
         if n == 1 {
-            "Not checked since the project opened: 1 feature is excluded. Check again to see whether any feature needs attention."
-                .to_string()
+            "Not checked since the project opened: 1 shape is excluded. Check again to see whether any feature needs attention.".to_string()
         } else {
             format!(
-                "Not checked since the project opened: {} features are excluded. Check again to see whether any feature needs attention.",
+                "Not checked since the project opened: {} shapes are excluded. Check again to see whether any feature needs attention.",
                 thousands(n)
             )
         }

@@ -198,9 +198,11 @@ impl Exclusions {
         (self.table.features.len(), self.table.layer.len())
     }
 
-    /// How many features are excluded from `kind` by itself.
+    /// How many fingerprints are excluded from `kind` by themselves: shapes, as features with the
+    /// same shape share one. Without looking at each, for what is drawn every frame.
     pub fn feature_count(&self, kind: Kind) -> usize {
-        self.features_of(kind).count()
+        let t = &*self.table;
+        t.features.partition_point(|e| e.kind <= kind).saturating_sub(t.features.partition_point(|e| e.kind < kind))
     }
 
     fn features_of(&self, kind: Kind) -> impl Iterator<Item = &Excluded> {
