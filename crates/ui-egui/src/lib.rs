@@ -11103,6 +11103,9 @@ impl RustGisApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         dialogs::follow_point(self);
+        // Whatever is shown (the File menu's backstage too): once the card has run out of memory,
+        // the map's GPU resources go now, not when the map is next shown (which checks again).
+        mapview::leave_gpu_if_out_of_memory(self);
         if self.ui.backstage {
             holdwatch::step(self, || tl_raw!("File menu"), |app| backstage::show(app, ui));
         } else if let Some(chrome) = self.chrome {
