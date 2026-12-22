@@ -452,6 +452,11 @@ fn surfaces() -> Vec<Surface> {
     all.push(Surface::new("left catalog", vec![("ui.pane.catalog", Value::Null)], |a, _| a.ui.left == Some(LeftPane::Catalog)));
     all.push(Surface::new("left sources", vec![("ui.pane.sources", Value::Null)], |a, _| a.ui.left == Some(LeftPane::Sources)));
     all.push(Surface::new("view table", vec![table.clone()], |a, _| a.session.table_layer.is_some()));
+    // Filtered to nothing: the count after the box, and the line under the column names (#5414).
+    all.push(
+        Surface::new("view table, filtered", vec![table.clone()], |a, _| a.session.table_layer.is_some())
+            .then(|app, _| app.table.seed_filter_for_tests("zzz")),
+    );
     all.push(Surface::new("view table, pane", vec![table, cities.clone(), symbology.clone()], move |a, _| {
         a.session.table_layer.is_some() && with_pane(a)
     }));
