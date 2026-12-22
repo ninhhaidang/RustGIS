@@ -2854,6 +2854,7 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
     // Hand-set class labels and colours dropped as the classes, the ramp or the renderer change.
     let mut dropped = 0usize;
     let mut ramp_replaced = false;
+    let mut light_replaced = false;
     let mut tones_removed = false;
     with(s, p, |rl, r| {
         let cur_band = rl.style.renderer.bands().first().copied().unwrap_or(0);
@@ -3033,6 +3034,13 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
                 {
                     ramp_replaced = true;
                 }
+                // Tones given with cleared light colors take the layer's colored light: said.
+                if tones.is_some()
+                    && cur_tones.is_none()
+                    && ((cur_sun.is_some() && sun.is_none()) || (cur_shade.is_some() && shade.is_none()))
+                {
+                    light_replaced = true;
+                }
                 // A ramp or a light color given with `"tones": null` takes the layer's tones: said.
                 // (`"grey": true` discards a ramp given beside it, so it takes nothing.)
                 let ramp_applies = ramp.is_some() && !b(p, "grey").unwrap_or(false);
@@ -3128,11 +3136,20 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
     })?;
     let layer = s.map().layer(id).map(|l| l.name.clone()).unwrap_or_default();
     say_dropped_class_style(s, &layer, dropped);
-    if ramp_replaced {
-        s.notify_loss(
+    match (ramp_replaced, light_replaced) {
+        (true, true) => s.notify_loss(
+            rustgis_data::loss::LossCode::DroppedReliefColor,
+            format!("{layer}: its Shaded Relief's color ramp and colored light were replaced by tones").into(),
+        ),
+        (true, false) => s.notify_loss(
             rustgis_data::loss::LossCode::DroppedReliefColor,
             format!("{layer}: its Shaded Relief's color ramp was replaced by tones").into(),
-        );
+        ),
+        (false, true) => s.notify_loss(
+            rustgis_data::loss::LossCode::DroppedReliefColor,
+            format!("{layer}: its Shaded Relief's colored light was replaced by tones").into(),
+        ),
+        (false, false) => {}
     }
     if tones_removed {
         s.notify_loss(
