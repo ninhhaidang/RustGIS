@@ -51065,6 +51065,28 @@ fn database_login_codes_reach_postgis_commands() {
     assert!(codes.iter().all(|(_, code)| *code == Some(ErrorCode::SourceAccessDenied)), "{codes:?}");
 }
 
+/// A refused login is reported even when another address of the host cannot be reached, in
+/// either order: libpq stops trying a host's addresses once one reaches authentication (#5371).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn database_login_answer_survives_an_unreachable_address() {
+    let server = HeldPostgres::start(0);
+    for hosts in ["127.0.0.1,::1", "::1,127.0.0.1"] {
+        let address = format!("postgres:host={hosts} port={} dbname=held user=me sslmode=disable", server.port);
+        let mut s = world();
+        let mut params = serde_json::Map::new();
+        params.insert("connection".into(), serde_json::Value::String(address));
+        params.insert("password".into(), serde_json::Value::String("fixture-wrong".into()));
+        let error = s.run("pg.connect", &serde_json::Value::Object(params)).unwrap_err();
+        assert_eq!(
+            rustgis_data::error::ErrorCode::from_message(&error),
+            Some(rustgis_data::error::ErrorCode::SourceAccessDenied),
+            "{hosts}: {error}"
+        );
+        assert!(error.contains("password authentication failed"), "{hosts}: {error}");
+    }
+}
+
 /// A typed cache failure survives the SQL adapters; ordinary validation and Cancel stay plain.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 #[test]

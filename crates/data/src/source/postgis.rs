@@ -620,40 +620,176 @@ fn redacted(config: &postgres::Config, error: DataError) -> DataError {
     }
 }
 
+/// Every address the configured hosts name, one connection setting each: libpq stops trying a
+/// host's addresses once one gives an answer, so a refused login is not hidden by a later
+/// address that refuses the connection (#5371).
+fn connect_candidates(config: &postgres::Config) -> Vec<postgres::Config> {
+    use std::net::ToSocketAddrs;
+    let ports = config.get_ports();
+    let port_for = |i: usize| ports.get(i).or_else(|| ports.first()).copied().unwrap_or(5432);
+    if !config.get_hostaddrs().is_empty() {
+        if (!config.get_hosts().is_empty() && config.get_hosts().len() != config.get_hostaddrs().len())
+            || (ports.len() > 1 && ports.len() != config.get_hostaddrs().len())
+        {
+            return vec![config.clone()];
+        }
+        return config
+            .get_hostaddrs()
+            .iter()
+            .enumerate()
+            .map(|(i, addr)| {
+                let host = config.get_hosts().get(i).and_then(|host| match host {
+                    postgres::config::Host::Tcp(name) => Some(name.as_str()),
+                    #[cfg(unix)]
+                    postgres::config::Host::Unix(_) => None,
+                });
+                connect_config_at(config, host, Some(*addr), None, port_for(i))
+            })
+            .collect();
+    }
+    // No host is the default local socket.
+    if config.get_hosts().is_empty() {
+        return vec![config.clone()];
+    }
+    // A mismatched port list is the driver's error to report, not ours to pick a port for.
+    if ports.len() > 1 && ports.len() != config.get_hosts().len() {
+        return vec![config.clone()];
+    }
+    let mut candidates = Vec::new();
+    for (i, host) in config.get_hosts().iter().enumerate() {
+        let port = port_for(i);
+        match host {
+            postgres::config::Host::Tcp(name) => match (name.as_str(), port).to_socket_addrs() {
+                Ok(addrs) => {
+                    for addr in addrs {
+                        candidates.push(connect_config_at(config, Some(name), Some(addr.ip()), None, port));
+                    }
+                }
+                Err(_) => candidates.push(connect_config_at(config, Some(name), None, None, port)),
+            },
+            #[cfg(unix)]
+            postgres::config::Host::Unix(path) => {
+                candidates.push(connect_config_at(config, None, None, Some(path), port));
+            }
+        }
+    }
+    if candidates.is_empty() { vec![config.clone()] } else { candidates }
+}
+
+/// [`connect_candidates`]'s copy of the connection settings for one host address.
+fn connect_config_at(
+    config: &postgres::Config,
+    host: Option<&str>,
+    hostaddr: Option<std::net::IpAddr>,
+    path: Option<&std::path::Path>,
+    port: u16,
+) -> postgres::Config {
+    let mut one = postgres::Config::new();
+    if let Some(v) = config.get_user() {
+        one.user(v);
+    }
+    if let Some(v) = config.get_password() {
+        one.password(v);
+    }
+    if let Some(v) = config.get_dbname() {
+        one.dbname(v);
+    }
+    if let Some(v) = config.get_options() {
+        one.options(v);
+    }
+    if let Some(v) = config.get_application_name() {
+        one.application_name(v);
+    }
+    one.ssl_mode(config.get_ssl_mode());
+    one.ssl_negotiation(config.get_ssl_negotiation());
+    if let Some(v) = config.get_connect_timeout() {
+        one.connect_timeout(*v);
+    }
+    if let Some(v) = config.get_tcp_user_timeout() {
+        one.tcp_user_timeout(*v);
+    }
+    one.keepalives(config.get_keepalives());
+    one.keepalives_idle(config.get_keepalives_idle());
+    if let Some(v) = config.get_keepalives_interval() {
+        one.keepalives_interval(v);
+    }
+    if let Some(v) = config.get_keepalives_retries() {
+        one.keepalives_retries(v);
+    }
+    one.target_session_attrs(config.get_target_session_attrs());
+    one.channel_binding(config.get_channel_binding());
+    one.load_balance_hosts(config.get_load_balance_hosts());
+    if let Some(host) = host {
+        one.host(host);
+    }
+    if let Some(addr) = hostaddr {
+        one.hostaddr(addr);
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    #[cfg(unix)]
+    if let Some(path) = path {
+        one.host_path(path);
+    }
+    one.port(port);
+    one
+}
+
+/// The error a connection attempt was given, with the server's own message or the transport
+/// cause.
+fn connect_error(e: postgres::Error) -> DataError {
+    let message = match e.as_db_error() {
+        Some(db) => db.message().to_string(),
+        // The cause ("password authentication failed", "connection refused"), not just
+        // "error connecting to server".
+        None => std::error::Error::source(&e).map(|s| format!("{e}: {s}")).unwrap_or_else(|| e.to_string()),
+    };
+    if refused_login(&e) { DataError::Login(message) } else { DataError::Format(message) }
+}
+
 /// Connects with `config` over `tls`, setting up the session: read only unless `writable`, the
 /// statement timeout, full float precision, and dates as ISO text in UTC. The second value says
 /// whether the connection is unencrypted (`sslmode=disable`, or `prefer` when the server offered
 /// no TLS).
 fn connect_client(config: &postgres::Config, tls: &Tls, writable: bool) -> Result<(postgres::Client, bool)> {
-    let handshake = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut client = match tls {
-        Tls::Disable => config.connect(postgres::NoTls),
-        Tls::Unverified | Tls::Verified(_) => config
-            .connect(TrackTls { inner: tokio_postgres_rustls::MakeRustlsConnect::new(rustls_config(tls)?), handshake: handshake.clone() }),
-    }
-    .map_err(|e| {
-        let message = match e.as_db_error() {
-            Some(db) => db.message().to_string(),
-            // The cause ("password authentication failed", "connection refused"), not just
-            // "error connecting to server".
-            None => std::error::Error::source(&e).map(|s| format!("{e}: {s}")).unwrap_or_else(|| e.to_string()),
-        };
-        if refused_login(&e) { DataError::Login(message) } else { DataError::Format(message) }
-    })?;
-    let plain = match tls {
-        Tls::Disable => true,
-        Tls::Unverified => !handshake.load(std::sync::atomic::Ordering::Relaxed),
-        Tls::Verified(_) => false,
+    let tls_config = match tls {
+        Tls::Disable => None,
+        Tls::Unverified | Tls::Verified(_) => Some(rustls_config(tls)?),
     };
-    let read_only = if writable { "" } else { "SET default_transaction_read_only = on; " };
-    // Dates as text in ISO 8601 whatever the server's own settings, and `timestamptz` in UTC
-    // (`+00`), so a date-time with a zone reads as that instant.
-    client
-        .batch_execute(&format!(
-            "{read_only}SET statement_timeout = '{STATEMENT_TIMEOUT}'; SET extra_float_digits = 3; SET DateStyle = 'ISO, YMD'; SET TimeZone = 'UTC';"
-        ))
-        .map_err(err)?;
-    Ok((client, plain))
+    let mut last_error = None;
+    for candidate in connect_candidates(config) {
+        let handshake = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let attempt = match &tls_config {
+            None => candidate.connect(postgres::NoTls),
+            Some(config) => candidate
+                .connect(TrackTls { inner: tokio_postgres_rustls::MakeRustlsConnect::new(config.clone()), handshake: handshake.clone() }),
+        };
+        let mut client = match attempt {
+            Ok(client) => client,
+            Err(e) => {
+                if refused_login(&e) || e.as_db_error().is_some() {
+                    return Err(connect_error(e));
+                }
+                last_error = Some(e);
+                continue;
+            }
+        };
+        let plain = match tls {
+            Tls::Disable => true,
+            Tls::Unverified => !handshake.load(std::sync::atomic::Ordering::Relaxed),
+            Tls::Verified(_) => false,
+        };
+        let read_only = if writable { "" } else { "SET default_transaction_read_only = on; " };
+        // Dates as text in ISO 8601 whatever the server's own settings, and `timestamptz` in UTC
+        // (`+00`), so a date-time with a zone reads as that instant.
+        client
+            .batch_execute(&format!(
+                "{read_only}SET statement_timeout = '{STATEMENT_TIMEOUT}'; SET extra_float_digits = 3; SET DateStyle = 'ISO, YMD'; SET TimeZone = 'UTC';"
+            ))
+            .map_err(err)?;
+        return Ok((client, plain));
+    }
+    Err(last_error.map(connect_error).unwrap_or_else(|| DataError::Format("no host to connect to".into())))
 }
 
 /// Tracks whether the final socket connected by `tokio-postgres` completed a TLS handshake,
@@ -3901,5 +4037,20 @@ mod tests {
         let two = skipped_editable_note(out.skipped).unwrap();
         assert_eq!(two.loss, Some(crate::loss::LossCode::DroppedFeature));
         assert!(two.text.contains("2 rows") && two.text.contains("weren't loaded"), "{}", two.text);
+    }
+
+    #[test]
+    fn connect_candidates_give_each_address_of_a_host_one_attempt() {
+        use std::net::ToSocketAddrs;
+        let (config, _) = config("host=localhost port=5432 user=me sslmode=verify-full").unwrap();
+        let addresses: Vec<_> = ("localhost", 5432).to_socket_addrs().unwrap().map(|addr| addr.ip()).collect();
+        let candidates = connect_candidates(&config);
+        assert_eq!(candidates.len(), addresses.len().max(1));
+        for (candidate, addr) in candidates.iter().zip(&addresses) {
+            assert_eq!(candidate.get_ssl_mode(), postgres::config::SslMode::Require);
+            assert_eq!(candidate.get_ports().first(), Some(&5432));
+            assert_eq!(candidate.get_hosts().len(), 1);
+            assert_eq!(candidate.get_hostaddrs(), std::slice::from_ref(addr));
+        }
     }
 }
