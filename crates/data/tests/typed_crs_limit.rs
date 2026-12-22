@@ -18,10 +18,21 @@ fn custom_wkt(i: usize) -> String {
     )
 }
 
+/// Without its datum: read only once rewritten onto WGS 84, and kept in that form.
+fn no_datum_wkt(i: usize) -> String {
+    custom_wkt(i).replace(r#"DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],"#, "")
+}
+
+/// `wkt` with a `PROJ4` extension of another projection, which is read in its place.
+fn with_extension(wkt: &str) -> String {
+    let def = "+proj=tmerc +lat_0=0 +lon_0=33 +k=1 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs";
+    format!(r#"{},EXTENSION["PROJ4","{def}"]]"#, wkt.strip_suffix(']').unwrap())
+}
+
 #[test]
 fn typed_wkt_has_its_own_limit_and_files_do_not_count() {
     let mut typed = Vec::new();
-    for i in 0..256 {
+    for i in 0..255 {
         let text = custom_wkt(i);
         let crs = if i % 2 == 0 {
             Crs::parse_coded(&text).unwrap_or_else(|e| panic!("typed WKT {i}: {e}"))
@@ -33,6 +44,9 @@ fn typed_wkt_has_its_own_limit_and_files_do_not_count() {
             typed.push((text, crs));
         }
     }
+    let rewritten = Crs::parse_typed(&no_datum_wkt(1000)).unwrap_or_else(|e| panic!("WKT without a datum: {e}"));
+    assert!(matches!(rewritten, Crs::Custom(_)), "{rewritten:?}");
+    typed.push((no_datum_wkt(1000), rewritten));
     for parse in [Crs::parse_coded, Crs::parse_typed] {
         let e = parse(&custom_wkt(256)).unwrap_err();
         assert!(e.starts_with("too many") && e.contains("WKT"), "{e}");
@@ -41,6 +55,10 @@ fn typed_wkt_has_its_own_limit_and_files_do_not_count() {
         assert_eq!(Crs::parse_typed(text), Ok(*crs));
         assert_eq!(Crs::parse_coded(text), Ok(*crs));
     }
+
+    // A system whose rewritten form is stored, but which its extension makes another, is refused.
+    let e = Crs::parse_typed(&with_extension(&custom_wkt(0))).unwrap_err();
+    assert!(e.starts_with("too many"), "{e}");
 
     // WKT with an EPSG code and its own shift past the limit: the limit error, not the code's system.
     let shifted = r#"GEOGCS["ED50",DATUM["European_Datum_1950",SPHEROID["International 1924",6378388,297],TOWGS84[-80,-90,-110,0,0,0,0]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433],AUTHORITY["EPSG","4230"]]"#;

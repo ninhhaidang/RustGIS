@@ -2,6 +2,8 @@
 //! the custom-system table is global to the process.
 
 use base64::Engine;
+use rustgis_data::raster::Crs;
+use rustgis_data::raster::crs::CustomCrs;
 use rustgis_engine::cmd::reads::read_ahead;
 use rustgis_engine::{Project, Session};
 use serde_json::{Value, json};
@@ -12,6 +14,11 @@ fn custom_wkt(i: usize) -> String {
     format!(
         r#"PROJCS["Custom {i}",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",{lon}],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",{fe}],PARAMETER["false_northing",0],UNIT["metre",1]]"#
     )
+}
+
+fn custom_proj(i: usize) -> String {
+    let lon = 10.0 + i as f64 * 0.01;
+    format!("+proj=tmerc +lat_0=0 +lon_0={lon} +k=0.9996 +x_0=500000 +y_0=0 +datum=WGS84 +units=m +no_defs")
 }
 
 fn gcp_text(wkt: &str) -> String {
@@ -83,5 +90,29 @@ fn command_wkt_is_refused_past_the_typed_limit() {
     drop(read_ahead(&mut s, "layer.addData", &params));
     refused(&mut s, "layer.addData", params);
     refused(&mut s, "layer.addDataBytes", json!({"fileName": "scene.jp2", "data": grid, "crs": custom_wkt(312)}));
+
+    // A PROJ string given for a raster GDAL converts is counted against the PROJ strings'.
+    for i in 0..256 {
+        Crs::parse_typed(&custom_proj(i)).unwrap_or_else(|e| panic!("typed PROJ string {i}: {e}"));
+    }
+    let refused_proj = |s: &mut Session, command: &str, params: Value| {
+        let e = s.run(command, &params).expect_err(command);
+        assert!(e.contains("too many") && e.contains("PROJ"), "{command}: {e}");
+    };
+    refused_proj(&mut s, "layer.addData", json!({"path": image, "crs": custom_proj(300)}));
+    refused_proj(&mut s, "layer.addDataBytes", json!({"fileName": "scene.jp2", "data": grid, "crs": custom_proj(301)}));
+    // An overlong PROJ string is refused before GDAL can take it uncounted.
+    let long_proj = format!("{}{}", custom_proj(304), " +no_defs".repeat(120));
+    let e = s.run("layer.addData", &json!({"path": image, "crs": long_proj})).unwrap_err();
+    assert!(e.contains("too long"), "{e}");
+    // DuckDB converts a file's tables itself: a system given for one takes no place, and isn't refused for want of it.
+    let duckdb = dir.join("none.duckdb").display().to_string();
+    let e = s.run("layer.addDatabase", &json!({"database": duckdb, "crs": custom_proj(303)}));
+    assert!(e.as_ref().is_err_and(|e| !e.contains("too many")), "{e:?}");
+    // So is the projection a GeoTIFF of the map registers; a file's system still is.
+    s.run("map.projection", &json!({"type": "local:10,20"})).unwrap();
+    let out = dir.join("map.tif").display().to_string();
+    refused_proj(&mut s, "share.exportMap", json!({"path": out, "width": 64, "height": 64}));
+    Crs::custom(CustomCrs { proj4: custom_proj(302), label: "file".into(), ..CustomCrs::default() }).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }

@@ -854,7 +854,7 @@ fn map_crs(m: &rustgis_map::Map) -> Result<Crs, String> {
                 ascii: String::new(),
                 wkt: None,
             };
-            let crs = Crs::custom(def)?;
+            let crs = Crs::custom_typed(def)?;
             if !rustgis_data::raster::geotiff::describes(crs) {
                 return Err(format!(
                     "the map's projection, {shown}, can't be described in a GeoTIFF: switch the map to an EPSG projection, or export a PNG"

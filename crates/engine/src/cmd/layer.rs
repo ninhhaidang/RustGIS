@@ -6855,8 +6855,11 @@ fn add_database(s: &mut Session, p: &Value) -> CmdResult {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        ps(p, "crs").map(super::count_typed_wkt).transpose()?;
         let db = database_param(p).ok_or("database is required")?;
+        // DuckDB itself converts a file's tables, so a system given for one takes no place.
+        if !matches!(db, rustgis_data::source::duckdb::Database::File(_)) {
+            ps(p, "crs").map(super::count_typed_crs).transpose()?;
+        }
         // Probed on a thread of its own by the desktop app ([`add_database_ahead`]).
         // A read placed for this add is a PostGIS probe or a DuckDB file's conversion, by its kind.
         if matches!(db, rustgis_data::source::duckdb::Database::File(_)) {
@@ -6947,7 +6950,6 @@ pub fn reads_database_ahead(p: &Value) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn add_database_ahead(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
     use rustgis_data::source::duckdb::Database;
-    ps(p, "crs").map(super::count_typed_wkt).transpose()?;
     // A DuckDB file: its tables listed and each converted on the read thread, Cancel looked at
     // between tables (#4605); the layers are added where the command runs.
     // Only the address is read: a password is remembered when the command runs, not here.
@@ -6960,6 +6962,7 @@ fn add_database_ahead(s: &mut Session, p: &Value, _: super::reads::ReadContext) 
         });
         return Ok(Some(work).into());
     }
+    ps(p, "crs").map(super::count_typed_crs).transpose()?;
     let Some((db @ Database::Postgres(_), inline)) = ps(p, "database").map(str::trim).filter(|d| !d.is_empty()).map(Database::parse_secret)
     else {
         return Ok(super::reads::Preparation::default());

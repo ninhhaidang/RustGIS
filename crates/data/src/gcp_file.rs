@@ -123,7 +123,7 @@ pub fn read(text: &str, format: Option<Format>) -> Result<Loaded, String> {
     read_as(text, format, false)
 }
 
-/// [`read`] for text a command was given: its WKT counts against the systems typed in commands ([`Crs::parse_typed`]).
+/// [`read`] for text a command was given: its system counts against those typed in commands ([`Crs::parse_typed`]).
 pub fn read_typed(text: &str, format: Option<Format>) -> Result<Loaded, String> {
     read_as(text, format, true)
 }
@@ -174,7 +174,7 @@ fn flag(cell: &str) -> Option<bool> {
 }
 
 /// The system a `#CRS:` line or a CSV comment gives: an EPSG code, `EPSG:n`, or WKT.
-/// `typed` is text a command was given, whose WKT is limited ([`read_typed`]).
+/// `typed` is text a command was given, whose systems are limited ([`read_typed`]).
 /// With the note a definition given as text keeps (a shift it can't apply, a datum with no conversion).
 fn crs_of(text: &str, typed: bool) -> Result<(Crs, Option<Note>), String> {
     let t = text.trim();

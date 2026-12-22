@@ -488,6 +488,18 @@ impl Crs {
         Crs::register(def, false)
     }
 
+    /// [`Crs::custom`] for a system a command makes, which counts against `MAX_TYPED`.
+    pub fn custom_typed(def: CustomCrs) -> Result<Crs, String> {
+        Crs::register(def, true)
+    }
+
+    /// The system the run's table already holds under `def`'s definition.
+    pub(super) fn registered(def: &CustomCrs) -> Option<Crs> {
+        let t = custom_table().lock().unwrap_or_else(|e| e.into_inner());
+        let i = t.entries.iter().position(|d| d.proj4 == def.proj4 && d.wkt == def.wkt)?;
+        u32::try_from(i).ok().map(Crs::Custom)
+    }
+
     /// Adds a system to the run's table; one `typed` as WKT counts against the WKT allowance and
     /// one as a PROJ string against the PROJ strings' (`MAX_TYPED` each), checked under the same
     /// lock as the insertion. A definition already in the table is returned as it is, without
@@ -1092,7 +1104,7 @@ impl CustomCrs {
     }
 
     /// Its transformer: by its WKT when it has one, else by its PROJ definition.
-    fn transformer(&self) -> Result<Transformer, String> {
+    pub(super) fn transformer(&self) -> Result<Transformer, String> {
         match &self.wkt {
             Some(wkt) => transformer_of_wkt(wkt),
             None => transformer_of(&self.proj4),
