@@ -1078,7 +1078,7 @@ A QGIS style read by Import QGIS Style (or with a QGIS project) draws part of a 
 
 **Where you see it:** importing a QGIS style (**Import QGIS Style…** in the Symbology pane, `style.importQgis`) or opening a QGIS project (`project.importQgis`) whose layers have a heat map, point clusters or displacement, or a 2.5D renderer.
 
-**What to do:** Check the layer against QGIS, and set the part the notice names by hand in the Symbology pane where it has the setting (RustGIS picks a heat map's render quality itself and shows its legend as the layer's point symbol, which can't be set).
+**What to do:** Check the layer against QGIS, and set the part the notice names by hand in the Symbology pane where it has the setting (RustGIS picks a heat map's render quality itself and draws its own colour bar in legends, which takes no QGIS legend settings).
 
 ### `approximated.service-style` { #approximated.service-style }
 

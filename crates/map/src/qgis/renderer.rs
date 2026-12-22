@@ -491,7 +491,8 @@ fn heatmap(r: Node, layer: &str, style: &mut Style, report: &mut Report) {
     if r.attribute("quality").is_some_and(|q| q.trim() != "3") {
         note(NoteKind::Approximated, "its heat map render quality, which RustGIS picks for itself".into());
     }
-    note(NoteKind::Approximated, "its heat map legend's colour bar, shown as the layer's point symbol".into());
+    let legend = "its heat map legend's colour bar settings and labels, left out: RustGIS draws its own colour bar";
+    note(NoteKind::Approximated, legend.into());
     // How it is drawn otherwise than in QGIS: a loss of its look, of its code's kind (a part
     // left out of the heat map is drawn otherwise all the same).
     for (_, text) in &notes {

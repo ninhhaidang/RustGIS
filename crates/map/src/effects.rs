@@ -830,6 +830,19 @@ impl HeatMap {
         self.max.filter(|m| m.is_finite() && *m > 0.0)
     }
 
+    /// The label a legend's colour bar has at its high end for the fixed maximum it is drawn
+    /// with ([`HeatMap::drawn_max`]); none for the densest place. From 1 up it has a class bound's
+    /// form; below 1 it is written in full, and one too small or too large with an exponent.
+    pub fn max_label(&self) -> Option<String> {
+        let label = |m: f64| match m {
+            // Below 1, two places would round it: 0.014 as "0.01".
+            m if (1e-6..1.0).contains(&m) => format!("{m}"),
+            m if (1.0..1e15).contains(&m) => crate::symbology::fmt_num(m),
+            m => format!("{m:e}"),
+        };
+        self.drawn_max().map(label)
+    }
+
     /// The kernel's value at `d2`, the squared distance over the squared radius: 1 at the
     /// centre, 0 from the radius on.
     pub fn kernel(d2: f32) -> f32 {
@@ -1071,5 +1084,32 @@ mod displaced_layout_tests {
         // Its lines join neighbours across and down, as QGIS draws them.
         let l = displaced_layout(7, 4.0 * MM, 2.0 * MM, 0.0, Placement::Grid);
         assert_eq!(l.lines, vec![(0, 1), (0, 3), (1, 2), (1, 4), (2, 5), (3, 4), (3, 6), (4, 5)]);
+    }
+}
+
+#[cfg(test)]
+mod heat_label_tests {
+    use super::HeatMap;
+
+    #[test]
+    fn a_fixed_maximum_is_labelled_as_it_is_drawn() {
+        let label = |max: f64| HeatMap { max: Some(max), ..HeatMap::default() }.max_label();
+        for (max, said) in [
+            (10.0, "10"),
+            (10.5, "10.50"),
+            (0.01, "0.01"),
+            (0.014, "0.014"),
+            (12345.0, "12K"),
+            (0.001, "0.001"),
+            (1e-9, "1e-9"),
+            (1e30, "1e30"),
+        ] {
+            assert_eq!(label(max).as_deref(), Some(said), "{max}");
+        }
+        // Not drawn with: the densest place is.
+        for max in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(label(max), None, "{max}");
+        }
+        assert_eq!(HeatMap::default().max_label(), None);
     }
 }

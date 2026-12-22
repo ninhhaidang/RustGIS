@@ -2012,6 +2012,12 @@ impl Layer {
         self.aggregation.as_ref().is_some_and(effects::Aggregation::hides_points) && self.geometry_type() == GeometryType::Point
     }
 
+    /// The layer's heat map, if its points are drawn as one: only a point layer's.
+    pub fn heat_map(&self) -> Option<&effects::HeatMap> {
+        let heat = self.aggregation.as_ref().and_then(|a| a.heat.as_ref());
+        heat.filter(|_| self.geometry_type() == GeometryType::Point)
+    }
+
     /// The layer's clusters, if its points are drawn as clusters (#882 piece 8c): only a point
     /// layer's, and not under a heat map.
     pub fn clusters(&self) -> Option<&effects::Cluster> {

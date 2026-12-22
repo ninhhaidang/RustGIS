@@ -289,6 +289,8 @@ mod layout_legend_frame;
 
 #[path = "tests/layout_legend_headings.rs"]
 mod layout_legend_headings;
+#[path = "tests/layout_legend_heat.rs"]
+mod layout_legend_heat;
 #[path = "tests/layout_legend_hidden_classes.rs"]
 mod layout_legend_hidden_classes;
 

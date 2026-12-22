@@ -575,15 +575,16 @@ pub(super) fn legend_layers(
                     ElementKind::Legend { hidden_classes, .. } => hidden_classes.of(n).into_iter().flatten().collect(),
                     _ => Vec::new(),
                 };
-                // Its own patches (#3735), and the first map layer of this name, whose symbols they
-                // stand in for.
+                // Its own patches (#3735), and the first map layer of this name not drawn as a heat
+                // map, whose symbols they stand in for.
                 let patches = match &e.kind {
                     ElementKind::Legend { patches, .. } => patches.of(n),
                     _ => None,
                 };
                 let symbols = frame_map
                     .and_then(|name| app.session.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(name)))
-                    .and_then(|m| m.layers.iter().find(|l| l.name.eq_ignore_ascii_case(n)))
+                    // A heat map's colour bar takes no patch.
+                    .and_then(|m| m.layers.iter().find(|l| l.name.eq_ignore_ascii_case(n) && l.heat_map().is_none()))
                     .map(PatchSymbols::of);
                 let mut entry = |ui: &mut Ui, class: Option<&str>, hint: &str, name: String| {
                     let field = Field::Label { layer: layer.clone(), class: class.map(Arc::from) };

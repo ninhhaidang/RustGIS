@@ -9,6 +9,7 @@ use rustgis_engine::Session;
 use rustgis_engine::analysis::{ParamKind, tools};
 use rustgis_engine::cmd::layer::hidden_fill_opacity;
 use rustgis_engine::data::GeometryType;
+use rustgis_engine::map::effects::{HeatMap, heat_colour};
 use rustgis_engine::map::fills::FillLayer;
 use rustgis_engine::map::raster::{Flats, GENERALIZE_MAX, Normalizer, RasterLegend, RasterStyle, ReliefTones, Rock, relief_ambient};
 use rustgis_engine::map::symbology::{
@@ -2385,8 +2386,11 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
     let raster_legend = l.raster.as_ref().map(|r| r.legend());
     // What the layer draws at this scale, as the layout legend lists it (#207); out of its scale
     // range, what its definition query keeps, so the pane still shows its symbology.
+    // A heat map is listed by its ramp's colour bar, not the symbol and classes it doesn't draw.
+    let heat = l.heat_map();
     let vector_legend = match &raster_legend {
         Some(_) => Vec::new(),
+        None if heat.is_some() => Vec::new(),
         None => interface_legend(
             &l.renderer,
             l.shown_legend(scale).or_else(|| (!l.in_scale_range(scale)).then(|| l.query_legend())).unwrap_or_default(),
@@ -2394,7 +2398,7 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
     };
     let has_legend = match &raster_legend {
         Some(rl) => !rl.is_empty(),
-        None => !vector_legend.is_empty(),
+        None => heat.is_some() || !vector_legend.is_empty(),
     };
     let ar = Rect::from_center_size(pos2(x + 6.0, cy), vec2(14.0, 14.0));
     if has_legend {
@@ -2548,6 +2552,10 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
         && let Some(entries) = &raster_legend
     {
         raster_legend_rows(ui, entries, 74.0, t);
+    } else if l.expanded
+        && let Some(heat) = heat
+    {
+        heat_legend(ui, heat, t);
     } else if l.expanded && has_legend {
         // (By expression: the expression, cut short.)
         let field = match l.renderer.expression() {
@@ -2577,6 +2585,39 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
         }
     }
     Rect::from_min_max(r.min, pos2(r.max.x, ui.min_rect().max.y.max(r.max.y)))
+}
+
+/// A heat map's colour bar under its layer (#5082), the high end at the top, as a layout's legend
+/// draws it: High and Low, or its fixed maximum and 0.
+fn heat_legend(ui: &mut Ui, heat: &HeatMap, t: &Tokens) {
+    let ends = match heat.max_label() {
+        Some(max) => [max, "0".to_string()],
+        None => [tl!("High").to_string(), tl!("Low").to_string()],
+    };
+    let [high, low] = ends.map(|label| {
+        let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+        ui.painter().text(pos2(r.min.x + 100.0, r.center().y), Align2::LEFT_CENTER, &label, regular(11.5), t.text);
+        r
+    });
+    // Across both rows, where the class swatches are. A mesh, so the colours that fade to clear
+    // are blended once.
+    let bar = Rect::from_min_max(pos2(high.min.x + 75.0, high.min.y + 3.0), pos2(high.min.x + 93.0, low.max.y - 3.0));
+    const STEPS: u32 = 64;
+    let mut mesh = egui::Mesh::default();
+    for i in 0..=STEPS {
+        let down = i as f32 / STEPS as f32;
+        let y = bar.min.y + bar.height() * down;
+        let colour = c32(heat_colour(&heat.ramp, 1.0 - f64::from(down)));
+        mesh.colored_vertex(pos2(bar.min.x, y), colour);
+        mesh.colored_vertex(pos2(bar.max.x, y), colour);
+    }
+    for k in (0..STEPS).map(|i| 2 * i) {
+        mesh.add_triangle(k, k + 1, k + 2);
+        mesh.add_triangle(k + 1, k + 3, k + 2);
+    }
+    ui.painter().add(mesh);
+    ui.painter().rect_stroke(bar, CornerRadius::ZERO, Stroke::new(1.0, t.border_strong), egui::StrokeKind::Outside);
 }
 
 /// Makes a group of layers from a menu, then asks for its name, as the default one says nothing.
@@ -12575,6 +12616,38 @@ pub(crate) mod tests {
         let refs: Vec<&ClassRef> = listed.iter().map(|(c, ..)| c).collect();
         assert_eq!(refs, [&ClassRef::Value("road".into()), &ClassRef::Value("rail".into()), &ClassRef::Other]);
         assert_eq!(listed.first().map(|(.., s)| s.stroke_width), Some(1.0));
+    }
+
+    /// A heat-mapped layer's row lists its ramp's colour bar, not its symbol (#5082): High and Low,
+    /// or the fixed maximum and 0.
+    #[test]
+    fn a_heat_mapped_layers_row_shows_its_colour_bar() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.run("layer.aggregation", json!({"layer": "Cities", "shape": "heatmap"})).unwrap();
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(300.0, 700.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                contents(app, ui, &Tokens::light());
+            },
+            app,
+        );
+        h.run_steps(3);
+        assert!(h.query_by_label("High").is_some() && h.query_by_label("Low").is_some(), "the bar's ends");
+        let high = h.get_by_label("High").rect().center().y;
+        assert!(high < h.get_by_label("Low").rect().center().y, "high at the top");
+        h.state_mut().run("layer.aggregation", json!({"layer": "Cities", "shape": "heatmap", "max": 10})).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label("10").is_some() && h.query_by_label("0").is_some(), "the maximum and 0");
+        assert!(h.query_by_label("High").is_none() && h.query_by_label("Low").is_none());
+        h.state_mut().run("layer.aggregation", json!({"layer": "Cities", "shape": "none"})).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label("10").is_none(), "the symbol again");
     }
 
     fn layer(app: &RustGisApp, name: &str) -> u32 {

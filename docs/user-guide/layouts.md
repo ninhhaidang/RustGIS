@@ -697,6 +697,13 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     symbol as the map. It follows the frame's definition query and display filters; with
     **All classes**, it lists the symbol even when unused. It is off by default, including in
     older saved layouts. It changes only the legend; other renderer kinds keep their entries.
+  - **Heat maps**: a point layer drawn as a [heat map](cartography.md#layer-effects) is listed
+    under its name with a colour bar of its ramp, the high end at the top, in place of its symbol,
+    classes, sizes and diagram categories, which the map doesn't draw. The bar is labelled High and
+    Low, or with the fixed maximum and 0. The name stays with **Layer names** off. `labels` renames
+    the layer and `exclude` leaves it out; it has no classes for `classLabels` or `hiddenClasses`,
+    and takes no patch (`null` or `{}` still takes away one kept from before). `patchWidth` sizes the
+    bar's width; `patchHeight` doesn't change it.
   - **Rasters drawn by classes** (Colormap, Unique Values, Classify) are listed under their name
     with the rows the Layers pane shows for them: a swatch of each class's colour and its label,
     the class name in the file when it has one, else the value or the range. The legend lists the
@@ -824,7 +831,8 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     **Fit** don't change. Turned off, the colour and width are kept. PDF and SVG keep it as vector.
   - **Layer names** (`"showLayerNames"`, on by default): off, the name over each layer's classes,
     and over a web layer's legend picture, is left off. A layer drawn in one symbol keeps its name
-    beside its swatch, since that is what labels it; classes that carry no label of their own
+    beside its swatch, since that is what labels it, and a heat map keeps its name over its colour
+    bar; classes that carry no label of their own
     (some raster classes) are then drawn as bare swatches.
     With the names off, a layer's classes start at their column's left edge, in line with those
     layers: each class row takes one indent (about 1.6 mm at the default text size) less room across, so

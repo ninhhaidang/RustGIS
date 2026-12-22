@@ -1475,6 +1475,10 @@ follows the zoom, in the window, exports and layouts alike. The **Heat Map** men
   set does, so maps of several places compare. A lone point of weight 1 gives 1 at its centre;
 - **Colours**, any colour ramp, the project's own among them (Inferno by default).
 
+The Layers pane and layout legends show a heat-mapped layer as a colour bar of its ramp in place of
+its symbol, the high end at the top, labelled **High** and **Low**, or with the fixed maximum and 0
+when one is set. Its low end fades to clear, as on the map.
+
 A QGIS layer drawn with QGIS's heat map renderer comes in as a heat map
 ([QGIS projects and styles](workspace.md#qgis-projects-and-styles)).
 

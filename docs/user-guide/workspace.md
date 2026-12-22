@@ -475,7 +475,8 @@ Each layer keeps its look:
   first colour over the whole view, RustGIS still fades it. RustGIS
   picks its own render quality (noted where QGIS's isn't its default), draws no diagram over a
   heat map and
-  shows the layer's point symbol in the legend, not a colour bar: each noted. A negative weight
+  draws its own colour bar in the legend, without QGIS's legend settings and labels: each noted. A
+  negative weight
   adds nothing in RustGIS, where QGIS takes it off (noted for a heat map with a weight). A layer
   that isn't of points, or a raster, takes no heat map, noted, and a style with another renderer
   takes a heat map's place, noted, as does a heat map style replacing a layer's own heat map
