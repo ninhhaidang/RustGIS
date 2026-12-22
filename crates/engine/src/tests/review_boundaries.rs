@@ -68,6 +68,57 @@ fn permission_review_authentication_changes_are_reserved() {
     }
 }
 
+/// A card never shows an exclusion the command would refuse, or one whose reason or layer it
+/// couldn't show: the Assistant's, and a connected agent's in a script it asks about for its files
+/// (an agent's exclusion alone runs unasked, as its client approved it).
+#[test]
+fn permission_review_exclusions_are_whole_on_the_card() {
+    use crate::policy::AssistantAccess;
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+    let mut s = world();
+    let gt = GeoTransform { origin_x: 10.0, origin_y: 42.0, pixel_width: 1.0, pixel_height: -1.0 };
+    let grid = Raster::new("Grid", 2, 2, vec![vec![1.0; 4]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    s.map_mut().add_raster("Grid", rustgis_map::RasterLayer::from_path(grid, "grid.tif"));
+    let connected = || agent(AgentAccess::Level(AssistantAccess::Ask));
+    let alone = |s: &Session, params: &Value| {
+        s.review(&Scope::assistant(5245, Arc::new(Live)), &Call::command("attention.exclude", params.clone()))
+    };
+    let scripted = |s: &Session, params: &Value| {
+        s.review(&connected(), &Call::script(&format!("attention.exclude {params}\nproject.connections {{}}")))
+    };
+    let shape = "00000000000000000000000000000001";
+    let good = json!({"layer":"Cities","kind":"geometry-invalid","scope":"feature","fingerprints":[shape],"reason":" surveyed "});
+    for outcome in [alone(&s, &good), scripted(&s, &good)] {
+        let Outcome::NeedsApproval(pending) = outcome else { panic!("needs approval") };
+        let why = &pending.review().why;
+        assert!(why.ends_with("the features with 1 shape out of Needs attention and saves this as your reason: surveyed"), "{why}");
+    }
+    assert!(matches!(s.review(&connected(), &Call::command("attention.exclude", good.clone())), Outcome::Allowed));
+    let with = |key: &str, value: Value| {
+        let mut params = good.clone();
+        params[key] = value;
+        params
+    };
+    for (key, value, said) in [
+        ("fingerprints", Value::Null, "fingerprints is required"),
+        ("fingerprints", json!(["zz"]), "32 hexadecimal digits"),
+        ("reason", json!(" "), "reason is required"),
+        ("reason", json!("see https://example.invalid/a?token=RGSYNTH_reason"), "give the reason without it"),
+        ("layer", Value::Null, "layer is required"),
+        // The command would read these as the active layer.
+        ("layer", json!(["Countries"]), "layer is required"),
+        ("layer", json!(true), "layer is required"),
+    ] {
+        let params = with(key, value);
+        for outcome in [alone(&s, &params), scripted(&s, &params)] {
+            let Outcome::Refused(e) = outcome else { panic!("{said}: not refused") };
+            assert!(e.contains(said), "{said}: {e}");
+        }
+    }
+    let Outcome::Refused(e) = alone(&s, &with("layer", json!("Grid"))) else { panic!("a raster layer has no features to exclude") };
+    assert!(e.contains("Grid is a raster layer"), "{e}");
+}
+
 #[test]
 fn permission_review_connected_folder_availability_requires_files() {
     let mut s = world();

@@ -74,13 +74,40 @@ fn fingerprints(p: &Value) -> Result<Option<Vec<Fingerprint>>, String> {
 }
 
 /// The active map's layer `p` names, which must hold features.
-fn vector_layer(s: &Session, p: &Value) -> Result<u32, String> {
+pub(crate) fn vector_layer(s: &Session, p: &Value) -> Result<u32, String> {
     let id = s.layer_id(p)?;
     let layer = s.map().layer(id).ok_or("no such layer")?;
     if layer.raster.is_some() {
         return Err(ErrorCode::InvalidParameter.message(format!("{} is a raster layer: only features can be excluded", layer.name)));
     }
     Ok(id)
+}
+
+/// What an `attention.exclude` asks for: its kind, scope, reason and the shapes it names, each once.
+/// The Assistant's approval card reads them here too, so it never asks about one the command
+/// refuses.
+pub(crate) fn asked(p: &Value) -> Result<(Kind, Scope, String, Option<Vec<Fingerprint>>), String> {
+    let kind = kind(p)?;
+    let scope = scope(p)?;
+    let reason = match p.get("reason") {
+        Some(Value::String(r)) => {
+            rustgis_map::exclusions::checked_reason(r).map_err(|e| ErrorCode::InvalidParameter.message(e))?.to_string()
+        }
+        None | Some(Value::Null) => {
+            return Err(ErrorCode::MissingParameter.message("reason is required: say why these are fine, in a few words"));
+        }
+        Some(_) => return Err(ErrorCode::InvalidParameter.message("reason must be text")),
+    };
+    let fingerprints = fingerprints(p)?;
+    match (scope, &fingerprints) {
+        (Scope::Feature, None) => {
+            Err(ErrorCode::MissingParameter.message("fingerprints is required for scope \"feature\": the features' fingerprints"))
+        }
+        (Scope::Layer, Some(_)) => {
+            Err(ErrorCode::InvalidParameter.message("fingerprints is for scope \"feature\": scope \"layer\" excludes every feature"))
+        }
+        _ => Ok((kind, scope, reason, fingerprints)),
+    }
 }
 
 /// `attention.exclude`: excludes features of a layer by their fingerprints, or the whole layer,
@@ -91,16 +118,7 @@ fn vector_layer(s: &Session, p: &Value) -> Result<u32, String> {
 /// geometries, attributes, or files. Its work is bounded by [`MAX_FINGERPRINTS`] (parsing, sorting,
 /// and merging the fingerprints given, plus a lookup per flagged feature).
 pub(crate) fn exclude(s: &mut Session, p: &Value) -> CmdResult {
-    let kind = kind(p)?;
-    let scope = scope(p)?;
-    let reason = match p.get("reason") {
-        Some(Value::String(r)) => r.clone(),
-        None | Some(Value::Null) => {
-            return Err(ErrorCode::MissingParameter.message("reason is required: say why these are fine, in a few words"));
-        }
-        Some(_) => return Err(ErrorCode::InvalidParameter.message("reason must be text")),
-    };
-    let fingerprints = fingerprints(p)?;
+    let (kind, scope, reason, fingerprints) = asked(p)?;
     let id = vector_layer(s, p)?;
     let (matched, checked) = {
         let layer = s.map().layer(id).ok_or("no such layer")?;
@@ -114,14 +132,10 @@ pub(crate) fn exclude(s: &mut Session, p: &Value) -> CmdResult {
     let layer = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     let changed = match (scope, &fingerprints) {
         (Scope::Feature, Some(f)) => layer.exclusions.exclude_features(kind, f, &reason),
-        (Scope::Feature, None) => {
-            return Err(ErrorCode::MissingParameter.message("fingerprints is required for scope \"feature\": the features' fingerprints"));
-        }
         (Scope::Layer, None) => layer.exclusions.exclude_layer(kind, &reason),
-        (Scope::Layer, Some(_)) => {
-            return Err(
-                ErrorCode::InvalidParameter.message("fingerprints is for scope \"feature\": scope \"layer\" excludes every feature")
-            );
+        // [`asked`] refuses these; never a whole layer for want of fingerprints.
+        (Scope::Feature, None) | (Scope::Layer, Some(_)) => {
+            return Err(ErrorCode::InvalidParameter.message("scope \"feature\" takes fingerprints, and scope \"layer\" none"));
         }
     }
     .map_err(|e| ErrorCode::InvalidParameter.message(e))?;

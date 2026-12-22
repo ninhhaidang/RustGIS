@@ -456,7 +456,9 @@ fn disarm_unshadowed_duplicates(t: &mut Table) {
     }
 }
 
-fn checked_reason(reason: &str) -> Result<&str, String> {
+/// `reason` trimmed, or why it can't be saved: it is given, at most [`MAX_REASON`] characters, and
+/// one line.
+pub fn checked_reason(reason: &str) -> Result<&str, String> {
     let reason = reason.trim();
     if reason.is_empty() {
         return Err("reason is required: say why these are fine, in a few words".into());

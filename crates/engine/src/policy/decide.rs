@@ -130,6 +130,8 @@ pub(super) enum Why<'n> {
     Connection,
     /// It writes the command log or saved sources, or runs SQL.
     LogOrSql,
+    /// It saves words as the user's own ([`users_word`]).
+    UsersWord,
     /// Its files ([`Held`]).
     Files(Held<'n>),
     /// The caller may not run it at all ([`refusal`]).
@@ -171,7 +173,10 @@ fn kind<'n>(s: &Session, k: &Kind, node: &'n Node, context: &DecisionContext) ->
                 denied
             }
         }
-        Kind::Assistant(access) => at_level(s, *access, node, context, false),
+        Kind::Assistant(access) => {
+            let level = at_level(s, *access, node, context, false);
+            if users_word(node.id()) { strictest([level, (Ask, Why::UsersWord)].into_iter()) } else { level }
+        }
         Kind::Agent { access: AgentAccess::Level(access), users_project, actor } => {
             if node.effects.contains(History) && !owns_history(s, node, *users_project, actor.as_deref()) {
                 denied
@@ -239,6 +244,8 @@ fn kind<'n>(s: &Session, k: &Kind, node: &'n Node, context: &DecisionContext) ->
                 match k {
                     Kind::Item { .. } => kind(s, k, n, context),
                     Kind::Plugin { within, .. } => item(s, within, n, context),
+                    // Not in the plan the user approved, so no card showed the words it saves.
+                    Kind::Assistant(_) if users_word(n.id()) => (Decision::Ask, Why::UsersWord),
                     _ => (Decision::Allow, Why::Runs),
                 }
             }
@@ -402,6 +409,7 @@ fn why_text(why: Why<'_>, (yourself, full_level): (&str, &str)) -> String {
         Why::LogOrSql => {
             format!("it writes the command log or saved sources, or runs SQL whose files can't be listed before it runs; {yourself}")
         }
+        Why::UsersWord => format!("it saves a reason as yours, which only you can give; {yourself}"),
         Why::Files(Held::Unlisted(Unlisted::Replaces(path))) => {
             format!("{} already exists and isn't the open project's file; save to a new file, or {yourself}", path.display())
         }
@@ -485,6 +493,17 @@ fn full_access_asks(id: &str, private: bool) -> bool {
         id,
         "project.log" | "project.exportLog" | "sources.save" | "sources.favourite" | "sources.remove" | "sql.query" | "layer.addSql"
     ) || (id == "project.sessionScript" && !private)
+}
+
+/// Project edits that save words as the user's own: the reason features need no attention
+/// (`attention.exclude`, #5245). The assistant asks before each at every access level, with the
+/// words on the card, so a reason it wrote isn't saved as the user's unseen. Taking one back
+/// (`attention.include`) brings the features back to Needs attention and runs as other edits do.
+/// A plugin the assistant runs may not save them: what it asks for isn't known when its run is
+/// approved. Connected agents and MCP clients aren't asked here: their own clients approve each tool call,
+/// with its parameters.
+pub(super) fn users_word(id: &str) -> bool {
+    id == "attention.exclude"
 }
 
 /// The `Reserved` commands the assistant's Full access runs without asking: they work with data,

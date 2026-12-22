@@ -61,6 +61,9 @@ pub(crate) fn show(ui: &mut Ui, registry: &Registry, review: &Review) {
             );
         }
         ui.add(egui::Label::new(RichText::new(reason(review)).small()).wrap());
+        for word in &review.words {
+            ui.add(egui::Label::new(RichText::new(explained(word)).small()).wrap());
+        }
         for detail in &review.details {
             let name = operation(registry, &detail.operation);
             if !detail.targets.is_empty() {
@@ -97,10 +100,15 @@ pub(crate) fn show(ui: &mut Ui, registry: &Registry, review: &Review) {
     });
 }
 
+/// One of the engine's explanations, translated.
+fn explained((template, fields): &rustgis_engine::policy::Explanation) -> String {
+    let fields = fields.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>();
+    crate::i18n::fmt(template, &fields)
+}
+
 /// Translates the engine's reason and script locations without parsing the displayed vehicle.
 fn reason(review: &Review) -> String {
-    let fields = review.explanation.1.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>();
-    let reason = crate::i18n::fmt(review.explanation.0, &fields);
+    let reason = explained(&review.explanation);
     if review.lines.is_empty() {
         return reason;
     }

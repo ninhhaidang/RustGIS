@@ -101,8 +101,10 @@ assistant's next action on. On a phone, a warning and **Back to Ask** also appea
 when the assistant is idle and its sheet is closed. Subagents work at the same level.
 
 All levels ask before changing the default raster style (`raster.setDefaultStyle`), which is an
-app setting. When an operation still asks at Full access, it needs fresh approval even if you
-previously approved it in Ask. Import QGIS and GeoLibre projects yourself because the files and
+app setting, and before excluding features from Needs attention (`attention.exclude`), as the reason
+is saved with the project as yours: the card shows it with the layer and how many shapes. When an
+operation still asks at Full access, it needs fresh approval even if you previously approved it in
+Ask. Import QGIS and GeoLibre projects yourself because the files and
 web addresses they name cannot be reviewed before opening them. If you approve an Assistant's
 QGIS style import, only the marker pictures embedded in the style are read, not those it names by
 file; a marker this leaves without its picture is reported as `dropped.style-picture`. A connected
