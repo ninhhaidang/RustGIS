@@ -6624,7 +6624,7 @@ type StreamWait = (u64, (i64, i64, i64, i64, i64), [usize; 2]);
 
 /// Whether a layer drawn from the rows read for the view still has a read on its way. One drawn
 /// from its whole file doesn't wait for its own ([`shown_layers`]).
-fn awaits_rows(map: &rustgis_engine::map::Map) -> bool {
+pub(crate) fn awaits_rows(map: &rustgis_engine::map::Map) -> bool {
     let scale = map.ground_res_at(&map.camera) / rustgis_engine::geom::PIXEL_M;
     map.layers
         .iter()
@@ -11364,8 +11364,9 @@ mod tests {
         held: std::sync::Mutex<bool>,
         freed: std::sync::Condvar,
         fails: std::sync::atomic::AtomicBool,
-        /// The reads of a view started, and the times the whole file was drawn.
+        /// The reads of a view started, finished, and the times the whole file was drawn.
         reads: std::sync::atomic::AtomicUsize,
+        finished: std::sync::atomic::AtomicUsize,
         drawn: std::sync::atomic::AtomicUsize,
     }
 
@@ -11376,6 +11377,9 @@ mod tests {
         }
         fn reads(&self) -> usize {
             self.reads.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn finished(&self) -> usize {
+            self.finished.load(std::sync::atomic::Ordering::SeqCst)
         }
         fn drawn(&self) -> usize {
             self.drawn.load(std::sync::atomic::Ordering::SeqCst)
@@ -11410,9 +11414,12 @@ mod tests {
             let held = self.state.held.lock().unwrap();
             drop(self.state.freed.wait_while(held, |held| *held).unwrap());
             if self.state.fails.load(std::sync::atomic::Ordering::SeqCst) {
+                self.state.finished.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 return Err(rustgis_engine::data::DataError::Format("the server went away".into()));
             }
-            Ok(self.batch(self.rows.clone()))
+            let batch = self.batch(self.rows.clone());
+            self.state.finished.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(batch)
         }
         fn streams_chunks(&self) -> bool {
             self.whole
@@ -11675,6 +11682,105 @@ mod tests {
         stepper.settled(&mut app);
         assert_eq!(state.drawn() - drawn, 2, "once for the query, once for the failure");
         assert_eq!(app.session.map().layers[0].source.as_ref().unwrap().error, None);
+    }
+
+    /// A streamed GeoParquet on a globe view settles, loads its features, and draws them: the
+    /// globe drape must not switch the live map's projection and reset its streamed window (#4370).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn globe_streamed_geoparquet_settles_and_draws_points() {
+        use rustgis_engine::data::{Dataset, Field, FieldType, Geometry, GeometryType, Value};
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _turn = crate::fetching::turn();
+        let dir = TempDir(std::env::temp_dir().join(format!("rustgis-globe-parquet-{}", std::process::id())));
+        std::fs::create_dir_all(&dir.0).expect("temp dir");
+        let path = dir.0.join("points_200.parquet");
+        let mut ds = Dataset::new("Sites", GeometryType::Point, vec![Field::new("id", FieldType::Integer)]);
+        for i in 0..200 {
+            let lon = -10.0 + (i % 20) as f64;
+            let lat = 35.0 + (i / 20) as f64 * 2.0;
+            ds.push(Some(Geometry::Point(Coord::new(lon, lat))), vec![Value::Int(i)]);
+        }
+        let bytes = rustgis_engine::data::source::parquet::write(&ds).expect("write geoparquet 1.1");
+        std::fs::write(&path, bytes).expect("save geoparquet");
+
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.map.hide_overlays = true;
+        app.map.gpu_enabled = false;
+        app.session.map_mut().basemap = rustgis_engine::map::Basemap::Blank;
+        app.session.view_size = (300.0, 200.0);
+        assert!(app.session.zoom_to(&Extent::new(-15.0, 30.0, 15.0, 60.0)));
+
+        let mut stepper = Stepper::new();
+        app.run("map.projection", json!({"projection": "globe"})).expect("globe");
+        let blank_globe = stepper.settled(&mut app).expect("blank globe frame");
+
+        app.run("map.projection", json!({"projection": "web_mercator"})).expect("mercator");
+        stepper.settled(&mut app);
+        app.session
+            .run("layer.addData", &json!({"path": path.display().to_string(), "stream": true, "name": "Points200", "zoom": false}))
+            .expect("addData");
+        stepper.settled(&mut app);
+
+        app.run("map.projection", json!({"projection": "globe"})).expect("globe again");
+        let with_points = stepper.settled(&mut app).expect("globe frame with points");
+        let loaded = app.session.map().layer_by_name("Points200").expect("layer").dataset.features.len();
+        assert!(loaded > 0, "streamed GeoParquet must load rows on globe (loaded={loaded})");
+        assert!(with_points != blank_globe, "globe must draw the streamed GeoParquet points");
+    }
+
+    /// A screen snapshot is not settled while a streamed layer's view rows are still being read or
+    /// have landed and have not yet been drawn (#4370).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn relayshot_settled_waits_for_pending_streamed_reads() {
+        let _turn = crate::fetching::turn();
+        // (a) Streamed layer added before the first frame (`has_frame = false`): the inline first
+        // frame starts the read without setting `stream_waiting`, so `settled` must still be false.
+        let (mut app, state) = held_map(false);
+        state.hold(true);
+        let mut stepper = Stepper::new();
+        let _ = stepper.step(&mut app, 0.05);
+        assert!(reading(&app), "initial read should be in flight");
+        assert!(!crate::relayshot::map_drawn(&app), "not settled while initial streamed read is pending");
+        state.hold(false);
+        stepper.settled(&mut app);
+        assert!(crate::relayshot::map_drawn(&app), "settled once initial read landed and drew");
+        assert_eq!(app.session.map().layer_by_name("Sites").expect("Sites").dataset.features.len(), 2);
+
+        // (b) Streamed read held past `STREAM_WAIT_S`: once the worker draws the stale frame,
+        // `drawing()` is false, yet `settled` must remain false while the read is pending and until
+        // the landed rows are drawn.
+        state.hold(true);
+        only(&mut app, "k = 1");
+        assert_eq!(stepper.step(&mut app, 0.05), None);
+        assert!(!crate::relayshot::map_drawn(&app), "not settled during stream wait");
+        stepper.step(&mut app, STREAM_WAIT_S + 0.1);
+        stepper.worker_frame(&mut app);
+        stepper.step(&mut app, 0.01);
+        assert!(reading(&app) && !app.map.drawing(), "drawn stale frame while read still pending");
+        assert!(!crate::relayshot::map_drawn(&app), "not settled after STREAM_WAIT_S while read is pending");
+
+        // Once this read finishes on its background thread (`state.finished()` and `generation()`
+        // both advance), `settled` stays false until the UI installs and draws the rows.
+        let finished_before = state.finished();
+        let shown_sources = app.map.key.expect("frame key").sources;
+        state.hold(false);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while state.finished() == finished_before || rustgis_engine::map::source::generation() == shown_sources {
+            assert!(std::time::Instant::now() < end, "background read never finished");
+            std::thread::yield_now();
+        }
+        assert!(!crate::relayshot::map_drawn(&app), "not settled while landed rows are not yet drawn");
+
+        stepper.settled(&mut app);
+        assert!(crate::relayshot::map_drawn(&app), "settled after landed rows are drawn");
+        assert_eq!(app.session.map().layer_by_name("Sites").expect("Sites").dataset.features.len(), 2);
     }
 
     /// A tilted view the GPU declines (over the device's limits) is tried off the UI thread, its

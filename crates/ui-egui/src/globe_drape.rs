@@ -123,7 +123,18 @@ impl GlobeDrape {
             let boxes = g.drape_extents(w, h, margin);
             let max_side = ctx.input(|i| i.max_texture_side).clamp(256, 4096) as u32;
             let view = drape_view(map, w, h, drape_ppp, detail, &boxes);
-            let pictures = render::render_globe_drape(map, &view, &boxes, max_side);
+            // Sync streamed sources for the globe on the live map first (while moving, `paint_map`
+            // calls `prepare` before `settling` runs `sync_view`; the return value isn't needed
+            // here because any read still on its way bumps `DrapeKey.sources` when it lands and
+            // triggers a rebuild), then draw the flat Web Mercator drape from a clone that leaves
+            // reads alone so switching its projection doesn't reset the live map's streamed
+            // windows (#4370). Adopt the clone's caches back onto `map` (as `tilt_drape` does) so
+            // resident layers keep the projection caches built for the drape across rebuilds.
+            let _ = render::sync_view(map, &view);
+            let mut copy = map.clone();
+            copy.leave_reads();
+            let pictures = render::render_globe_drape(&mut copy, &view, &boxes, max_side);
+            map.adopt_caches(&copy);
             if pictures.is_empty() {
                 self.drape = None;
                 return false;
@@ -361,5 +372,20 @@ mod tests {
             }
             assert!(rebuilt <= 2, "a small pan/zoom rebuilt the drape {rebuilt} times at {lat}°");
         }
+    }
+
+    #[test]
+    fn prepare_retains_projected_caches_on_the_live_map() {
+        use rustgis_engine::data::{Dataset, Geometry, GeometryType};
+        let ctx = egui::Context::default();
+        let mut m = globe(10.0, 20_000.0);
+        let mut ds = Dataset::new("Sites", GeometryType::Point, Vec::new());
+        ds.push(Some(Geometry::Point(Coord::new(10.0, 0.0))), Vec::new());
+        m.add_layer(rustgis_engine::map::Layer::new(0, ds));
+        let key = Projection::WebMercator.code();
+        assert!(!m.layers[0].is_cached(&key), "not projected before the first drape");
+        let mut d = GlobeDrape::default();
+        assert!(d.prepare(&ctx, &mut m, DrapeKey::new(0, 0), 0, 400.0, 300.0, 1.0, 0.0));
+        assert!(m.layers[0].is_cached(&key), "globe drape must adopt projection caches built on its clone");
     }
 }
