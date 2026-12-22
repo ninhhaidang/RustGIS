@@ -10,6 +10,7 @@ use crate::io::{CsvWriter, GeoJsonWriter, GpkgTable, GpkgWritten, check_projecte
 use crate::raster::Crs;
 use crate::rows::Query;
 use crate::source::FeatureSource;
+use crate::source::parquet::ParquetLayout;
 use crate::{DataError, Dataset, Feature, Field, GeometryType, Result, Value};
 
 /// The feature storage one chunk of an export holds.
@@ -93,6 +94,9 @@ pub struct Exported {
     pub format_notes: crate::loss::Notes,
     /// Geographic extent of rows kept by the query, where the writer counts it.
     pub lonlat_extent: Option<rustgis_geom::Extent>,
+    /// The geometry type the file was written with: the layer's, or for one that declares none,
+    /// its first geometry's ([`GeometryType::None`] for a table). `None` before a write.
+    pub written_geometry: Option<GeometryType>,
     /// dBase column declaration changes when replacing a Shapefile.
     pub declaration_changes: crate::io::DeclarationChanges,
     /// What reading the source lost or assumed besides the counts above
@@ -126,18 +130,20 @@ pub fn write_source_in(src: &dyn FeatureSource, layer: &Dataset, path: &Path, cr
 }
 
 /// As [`write_source_in`], a GeoPackage's table placed as `gpkg` says (see
-/// [`crate::io::write_path_to`]), applying the layer's query before projecting or serializing each
-/// chunk: also returns the table written.
+/// [`crate::io::write_path_to`]) and a GeoParquet laid out as `layout` says, applying the layer's
+/// query before projecting or serializing each chunk: also returns the table written.
 pub fn write_source_filtered(
     src: &dyn FeatureSource,
     layer: &Dataset,
     path: &Path,
     crs: Crs,
     gpkg: &GpkgTable,
+    layout: ParquetLayout,
     definition_query: Option<&str>,
 ) -> Result<(Exported, Option<GpkgWritten>)> {
     let (query, report) = export_query(definition_query, layer);
-    let (mut exported, table) = write_chunks_to(src, layer, path, crs, gpkg, CHUNK_BYTES, query.as_ref())?;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let (mut exported, table) = write_chunks_as(src, layer, path, crs, (gpkg, layout), &ext, (CHUNK_BYTES, query.as_ref()))?;
     exported.query.parse_error = report.parse_error;
     Ok((exported, table))
 }
@@ -149,10 +155,11 @@ pub fn write_dataset_filtered(
     path: &Path,
     crs: Crs,
     gpkg: &GpkgTable,
+    layout: ParquetLayout,
     definition_query: Option<&str>,
 ) -> Result<(Exported, Option<GpkgWritten>)> {
     let src = DatasetChunkSource::new(ds);
-    write_source_filtered(&src, ds, path, crs, gpkg, definition_query)
+    write_source_filtered(&src, ds, path, crs, gpkg, layout, definition_query)
 }
 
 /// Chunked [`FeatureSource`] adapter over a borrowed in-memory [`Dataset`]: materializes at most
@@ -246,7 +253,7 @@ fn write_chunks_to(
     query: Option<&Query>,
 ) -> Result<(Exported, Option<GpkgWritten>)> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    write_chunks_as(src, layer, path, crs, gpkg, &ext, (bytes, query))
+    write_chunks_as(src, layer, path, crs, (gpkg, ParquetLayout::default()), &ext, (bytes, query))
 }
 
 /// Writes a source in the explicitly chosen format (ignoring case), regardless of the destination's
@@ -266,7 +273,8 @@ pub fn write_source_as_filtered(
 ) -> Result<Exported> {
     let format = format.to_ascii_lowercase();
     let (query, report) = export_query(definition_query, layer);
-    let (mut exported, _) = write_chunks_as(src, layer, path, crs, &GpkgTable::default(), &format, (CHUNK_BYTES, query.as_ref()))?;
+    let target = (&GpkgTable::default(), ParquetLayout::default());
+    let (mut exported, _) = write_chunks_as(src, layer, path, crs, target, &format, (CHUNK_BYTES, query.as_ref()))?;
     exported.query.parse_error = report.parse_error;
     Ok(exported)
 }
@@ -329,7 +337,7 @@ fn write_chunks_as(
     layer: &Dataset,
     path: &Path,
     crs: Crs,
-    gpkg: &GpkgTable,
+    (gpkg, layout): (&GpkgTable, ParquetLayout),
     ext: &str,
     (bytes, query): (usize, Option<&Query>),
 ) -> Result<(Exported, Option<GpkgWritten>)> {
@@ -596,7 +604,8 @@ fn write_chunks_as(
             crate::source::fgb::write_features(&layer.name, geometry_type, &layer.fields, crs, out, &mut feed)
         })?,
         _ => write_atomic_with(path, |out| {
-            let (_, counts, messages) = crate::source::parquet::write_features(geometry_type, &layer.fields, crs, out, &mut feed)?;
+            let (_, counts, messages) =
+                crate::source::parquet::write_features_laid(layout, geometry_type, &layer.fields, crs, out, &mut feed)?;
             unfit = counts;
             date_messages = messages;
             Ok::<_, DataError>(0)
@@ -633,6 +642,7 @@ fn write_chunks_as(
             date_messages,
             format_notes,
             lonlat_extent: track_extent.then_some(lonlat_extent),
+            written_geometry: Some(geometry_type),
             declaration_changes,
             read_notes,
         },

@@ -11,6 +11,7 @@ use rustgis_data::capped::Limit;
 use rustgis_data::io::{DeclarationChanges, GpkgMode, GpkgTable, GpkgWritten, PathWritten};
 use rustgis_data::loss::Note;
 use rustgis_data::raster::Crs;
+use rustgis_data::source::parquet::ParquetLayout;
 use rustgis_render::View;
 use serde_json::{Value, json};
 
@@ -68,7 +69,7 @@ pub fn commands() -> Vec<C> {
             .export("Export Features", layer_work)
             .view()
             .when(need_layer)
-            .params(r#"{"layer"?, "path": "*.geojson|*.csv|*.fgb|*.gpkg|*.parquet|*.shp|*.zip|*.kml|*.kmz|*.gpx", "crs"?: "EPSG:… (or WKT) for a GeoPackage, Shapefile or FlatGeobuf, EPSG:… for a GeoParquet (default: the system the layer was read in, else EPSG:4326), or for a CSV's coordinate columns, x and y in a projected one (default: EPSG:4326)", "mode"?: "newFile (default: refuses an existing file) | addTable | replaceTable, for a GeoPackage", "tableName"?: "the GeoPackage table (default: the layer's name)"} Applies the layer's definition query and reports how many features it leaves out."#),
+            .params(r#"{"layer"?, "path": "*.geojson|*.csv|*.fgb|*.gpkg|*.parquet|*.shp|*.zip|*.kml|*.kmz|*.gpx", "crs"?: "EPSG:… (or WKT) for a GeoPackage, Shapefile or FlatGeobuf, EPSG:… for a GeoParquet (default: the system the layer was read in, else EPSG:4326), or for a CSV's coordinate columns, x and y in a projected one (default: EPSG:4326)", "mode"?: "newFile (default: refuses an existing file) | addTable | replaceTable, for a GeoPackage", "tableName"?: "the GeoPackage table (default: the layer's name)", "geoparquet"?: "1.1 (default, read by more programs) | 2.0 (Parquet's own geometry type, whose row-group statistics let readers skip the parts of the file outside an area), for a GeoParquet", "covering"?: "true to keep the bbox column with each row's box, false to leave it out, for a GeoParquet (default: kept in 1.1, left out in 2.0)"} Applies the layer's definition query and reports how many features it leaves out."#),
         C::new("share.exportTable", "Export Table", "Publish › Output", |s, p| super::exports::write_here(s, p, "share.exportTable")).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .export("Export Table", table_work)
         .params(
@@ -76,6 +77,45 @@ pub fn commands() -> Vec<C> {
         )
         .view(),
     ]
+}
+
+/// How a GeoParquet export is laid out, from `geoparquet` (its version, "1.1" or "2.0") and
+/// `covering` (whether it keeps the bbox column), which only a GeoParquet (extension `ext`) takes;
+/// the front end checks a request with them before asking for a file.
+pub fn parquet_layout(p: &Value, ext: &str) -> Result<ParquetLayout, String> {
+    use rustgis_data::source::parquet::GeoParquetVersion;
+    let given = |key: &str| p.get(key).filter(|v| !v.is_null());
+    let version = match given("geoparquet") {
+        None => GeoParquetVersion::default(),
+        Some(v) => match v.as_str().map(str::trim) {
+            Some("1.1" | "1.1.0") => GeoParquetVersion::V1_1,
+            Some("2.0" | "2.0.0") => GeoParquetVersion::V2_0,
+            Some(other) => return Err(format!("unknown geoparquet '{other}' (1.1 or 2.0)")),
+            None => return Err("geoparquet must be a string, 1.1 or 2.0".into()),
+        },
+    };
+    let covering = given("covering").map(|v| v.as_bool().ok_or("covering must be true or false")).transpose()?;
+    if !matches!(ext, "parquet" | "geoparquet") && (given("geoparquet").is_some() || covering.is_some()) {
+        return Err("geoparquet and covering are for a GeoParquet (.parquet) export".into());
+    }
+    Ok(ParquetLayout { version, covering })
+}
+
+/// The GeoParquet options of a layer's export (`share.exportLayer`).
+pub const PARQUET_KEYS: [&str; 2] = ["geoparquet", "covering"];
+
+/// Whether `p` gives any of the GeoParquet options.
+pub fn parquet_keys_given(p: &Value) -> bool {
+    PARQUET_KEYS.iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()))
+}
+
+/// Refuses the GeoParquet options for a table's export, which writes plain Parquet, rather than
+/// dropping them without a word.
+pub fn refuse_parquet_keys_for_table(p: &Value) -> Result<(), String> {
+    if parquet_keys_given(p) {
+        return Err("geoparquet and covering are for a layer's GeoParquet export: a table is written as plain Parquet".into());
+    }
+    Ok(())
 }
 
 /// A GeoPackage export's table, from `mode` and `tableName`, which only a GeoPackage (extension
@@ -872,6 +912,8 @@ pub(crate) fn layer_work(s: &Session, p: &Value) -> Result<Work, String> {
     // Checked now, so a bad table option is refused before the export starts.
     let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let gpkg = gpkg_table(p, &ext)?;
+    let layout = parquet_layout(p, &ext)?;
+    let parquet_given = parquet_keys_given(p);
     let compatibility = ps(p, "crs").and_then(|text| asked.and_then(|crs| rustgis_data::raster::wkt::typed_crs_note(text, crs)));
     let (boxes, map) = (s.constructions.clone(), s.map().instance_id());
     let project = s.project.coordinate_system;
@@ -889,7 +931,7 @@ pub(crate) fn layer_work(s: &Session, p: &Value) -> Result<Work, String> {
     }
     Ok(Box::new(move || {
         let note = boxes.export_notes(map, &l)?;
-        let mut wrote = write_layer(&l, &path, &path, asked, project, gpkg, download)?;
+        let mut wrote = write_layer(&l, &path, &path, asked, project, (gpkg, layout, parquet_given), download)?;
         wrote.notes.extend(note);
         if let Some(note) = compatibility {
             wrote.notes.insert(0, note.prefixed("crs"));
@@ -963,7 +1005,7 @@ pub(crate) fn write_layer(
     shown: &str,
     asked: Option<Crs>,
     project: Option<Crs>,
-    gpkg: GpkgTable,
+    (gpkg, layout, parquet_given): (GpkgTable, ParquetLayout, bool),
     download: Option<Room>,
 ) -> Result<Wrote, String> {
     let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -1025,20 +1067,24 @@ pub(crate) fn write_layer(
     let declaration_changes;
     let mut stream_zm_noted = false;
     let streamed_export = chunks.is_some() || stream_in_memory;
+    // The type the file was written with: a streamed layer that declares none takes its first
+    // geometry's.
+    let mut written_geometry = ds.geometry_type;
     let (written, left_out, skipped, table, unfit, null_numbers, moved, format_notes, dates) = if streamed_export {
         let ((e, table), layer) = match &chunks {
             Some((src, layer)) => (
-                rustgis_data::export::write_source_filtered(src.as_ref(), layer, Path::new(&path), crs, &gpkg, query)
+                rustgis_data::export::write_source_filtered(src.as_ref(), layer, Path::new(&path), crs, &gpkg, layout, query)
                     .map_err(|e| super::exports::data_error(&e, path))?,
                 layer,
             ),
             None => (
-                rustgis_data::export::write_dataset_filtered(&l.dataset, Path::new(&path), crs, &gpkg, query)
+                rustgis_data::export::write_dataset_filtered(&l.dataset, Path::new(&path), crs, &gpkg, layout, query)
                     .map_err(|e| super::exports::data_error(&e, path))?,
                 &l.dataset,
             ),
         };
         query_report = e.query;
+        written_geometry = e.written_geometry.unwrap_or(written_geometry);
         declaration_changes = e.declaration_changes;
         let shape_or_xml = matches!(ext.as_str(), "shp" | "kml" | "kmz" | "gpx");
         lonlat_extent = e.lonlat_extent;
@@ -1092,11 +1138,12 @@ pub(crate) fn write_layer(
         // converted for the file when it is written there, so each is converted once.
         let (written, lonlat) = if let Some(room) = download {
             let (bytes, left_out, notes, lonlat) =
-                room.encode(path, |limit| rustgis_data::io::write_bytes_noted_within(ds, &ext, crs, path, limit))?;
+                room.encode(path, |limit| rustgis_data::io::write_bytes_noted_within(ds, &ext, crs, path, layout, limit))?;
             held = Some(std::sync::Arc::new(bytes));
             (PathWritten { left_out, table: None, notes, declaration_changes: DeclarationChanges::Unchanged }, lonlat)
         } else {
-            rustgis_data::io::write_path_placed(ds, Path::new(&path), crs, &gpkg).map_err(|e| super::exports::data_error(&e, path))?
+            rustgis_data::io::write_path_placed(ds, Path::new(&path), crs, &gpkg, layout)
+                .map_err(|e| super::exports::data_error(&e, path))?
         };
         lonlat_extent = Some(lonlat);
         let PathWritten { left_out, table, notes, declaration_changes: changes } = written;
@@ -1148,6 +1195,12 @@ pub(crate) fn write_layer(
     let mut said = rustgis_data::loss::Notes::new();
     said.extend(rustgis_data::io::left_out_note(path, &ext, left_out));
     said.extend(format_notes);
+    // A table without geometry is written as plain Parquet, which has no GeoParquet version.
+    if parquet && written_geometry == rustgis_data::GeometryType::None && parquet_given {
+        said.push(Note::plain(format!(
+            "{path}: the layer has no geometry, so it was written as plain Parquet: geoparquet and covering don't apply"
+        )));
+    }
     if skipped > 0 {
         said.push(super::whole::unread_note(path, skipped));
     }

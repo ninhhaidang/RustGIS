@@ -13,6 +13,7 @@ use crate::columns::{CellBytes, ReadBuilder};
 use crate::formats::{CrsSupport, by_extension};
 use crate::memory::allocation_block;
 use crate::raster::{Crs, planetary};
+use crate::source::parquet::ParquetLayout;
 use crate::{Coord, DataError, Dataset, Field, FieldType, Geometry, GeometryType, ReadReport, Result, Value, ValueRef};
 
 pub use crate::dbf::{CPG_SPELLINGS, DBF_SPELLINGS};
@@ -1020,10 +1021,10 @@ pub fn write_bytes_noted(
     crs: Crs,
     name: &str,
 ) -> Result<(Vec<u8>, usize, Vec<crate::loss::Note>, rustgis_geom::Extent)> {
-    write_bytes_noted_within(ds, ext, crs, name, &Limit::none())
+    write_bytes_noted_within(ds, ext, crs, name, ParquetLayout::default(), &Limit::none())
 }
 
-/// [`write_bytes_noted`] within `limit`: the file, and a zipped format's files before they are
+/// [`write_bytes_noted`] within `limit`, a GeoParquet laid out as `layout` says: the file, and a zipped format's files before they are
 /// zipped, are refused as soon as they would pass it. Written in another system under a limit, a
 /// format that goes a feature at a time converts each as it is written; one that needs the layer
 /// whole (a Shapefile, GeoParquet, FlatGeobuf) is refused before its converted copy is made when
@@ -1033,6 +1034,7 @@ pub fn write_bytes_noted_within(
     ext: &str,
     crs: Crs,
     name: &str,
+    layout: ParquetLayout,
     limit: &Limit,
 ) -> Result<(Vec<u8>, usize, Vec<crate::loss::Note>, rustgis_geom::Extent)> {
     let ext = ext.to_ascii_lowercase();
@@ -1043,7 +1045,7 @@ pub fn write_bytes_noted_within(
         check_projected(&ext, crs)?;
     }
     if crs == ds.coord_crs() {
-        let (bytes, left_out, notes) = projected_bytes_within(ds, &ext, crs, limit, Some(name))?;
+        let (bytes, left_out, notes) = projected_bytes_within(ds, &ext, (crs, layout), limit, Some(name))?;
         return Ok((bytes, left_out, notes, ds.lonlat_extent_checked()?));
     }
     // A local engineering drawing is written only in its own metres (#1971).
@@ -1062,7 +1064,7 @@ pub fn write_bytes_noted_within(
         copy_fits(ds, crs, limit)?;
     }
     let (projected, unplaced, placed) = project_leaving_out_placed(ds, crs)?;
-    let (bytes, left_out, dbf_notes) = projected_bytes_within(&projected, &ext, crs, limit, Some(name))?;
+    let (bytes, left_out, dbf_notes) = projected_bytes_within(&projected, &ext, (crs, layout), limit, Some(name))?;
     let notes = unplaced_export_note(name, &ds.name, unplaced, crs).into_iter().chain(dbf_notes).collect();
     Ok((bytes, left_out, notes, lonlat_extent_placed(ds, crs, placed)?))
 }
@@ -1079,7 +1081,7 @@ fn lonlat_extent_placed(ds: &Dataset, crs: Crs, placed: Option<rustgis_geom::Ext
 
 /// [`write_bytes_in`] for a dataset already in `crs`'s coordinates.
 fn projected_bytes(ds: &Dataset, ext: &str, crs: Crs) -> Result<(Vec<u8>, usize)> {
-    projected_bytes_within(ds, ext, crs, &Limit::none(), None).map(|(bytes, left_out, _)| (bytes, left_out))
+    projected_bytes_within(ds, ext, (crs, ParquetLayout::default()), &Limit::none(), None).map(|(bytes, left_out, _)| (bytes, left_out))
 }
 
 /// [`projected_bytes`] within `limit` ([`write_bytes_noted_within`]); when `loss_target` is
@@ -1088,7 +1090,7 @@ fn projected_bytes(ds: &Dataset, ext: &str, crs: Crs) -> Result<(Vec<u8>, usize)
 fn projected_bytes_within(
     ds: &Dataset,
     ext: &str,
-    crs: Crs,
+    (crs, layout): (Crs, ParquetLayout),
     limit: &Limit,
     loss_target: Option<&str>,
 ) -> Result<(Vec<u8>, usize, Vec<crate::loss::Note>)> {
@@ -1109,7 +1111,7 @@ fn projected_bytes_within(
                 Some(ByteWriter::Binary(write)) => write(ds, crs, limit),
                 Some(ByteWriter::Fed(write)) => {
                     let mut out = limit.buffer();
-                    write(ds, crs, &mut Placing::held(), &mut out).map(|left_out| (out.into_inner(), left_out))
+                    write(ds, crs, layout, &mut Placing::held(), &mut out).map(|left_out| (out.into_inner(), left_out))
                 }
                 _ => Err(DataError::Unsupported(ext.to_string())),
             };
@@ -1435,7 +1437,8 @@ impl ShapefileSaved {
 /// For the same reason a Shapefile saved over one with a `.prj` in a system that has no `.prj`
 /// form is refused rather than its `.prj` removed unsaid ([`write_path_to`] removes it and says so).
 pub fn write_path_in(ds: &Dataset, path: &Path, crs: Crs) -> Result<usize> {
-    write_path_as(ds, path, crs, &GpkgTable::default(), false, false, false).map(|(written, _)| written.left_out)
+    write_path_as(ds, path, crs, (&GpkgTable::default(), ParquetLayout::default()), false, false, false)
+        .map(|(written, _)| written.left_out)
 }
 
 /// As [`write_path_in`], a GeoPackage's table placed as `gpkg` says (other formats ignore it):
@@ -1449,20 +1452,27 @@ pub fn write_path_to(
     crs: Crs,
     gpkg: &GpkgTable,
 ) -> Result<(usize, Option<GpkgWritten>, Vec<crate::loss::Note>)> {
-    write_path_as(ds, path, crs, gpkg, true, false, false).map(|(written, _)| (written.left_out, written.table, written.notes))
+    write_path_as(ds, path, crs, (gpkg, ParquetLayout::default()), true, false, false)
+        .map(|(written, _)| (written.left_out, written.table, written.notes))
 }
 
 /// As [`write_path_to`], also reporting declaration changes when a Shapefile is overwritten.
 pub fn write_path_compared(ds: &Dataset, path: &Path, crs: Crs, gpkg: &GpkgTable) -> Result<PathWritten> {
-    write_path_as(ds, path, crs, gpkg, true, true, false).map(|(written, _)| written)
+    write_path_as(ds, path, crs, (gpkg, ParquetLayout::default()), true, true, false).map(|(written, _)| written)
 }
 
 /// [`write_path_compared`], also giving the dataset's [`Dataset::lonlat_extent`]: taken from the
 /// places converted for the file when it is written in longitude/latitude from another system,
 /// so each is converted once, and otherwise from the dataset before the write, so cancelling the
 /// extent pass never leaves a committed destination behind.
-pub fn write_path_placed(ds: &Dataset, path: &Path, crs: Crs, gpkg: &GpkgTable) -> Result<(PathWritten, rustgis_geom::Extent)> {
-    write_path_as(ds, path, crs, gpkg, true, true, true)
+pub fn write_path_placed(
+    ds: &Dataset,
+    path: &Path,
+    crs: Crs,
+    gpkg: &GpkgTable,
+    layout: ParquetLayout,
+) -> Result<(PathWritten, rustgis_geom::Extent)> {
+    write_path_as(ds, path, crs, (gpkg, layout), true, true, true)
 }
 
 /// [`write_path_to`], leaving out a geometry `crs` can't hold (`leaving_out`, said in the notes)
@@ -1472,7 +1482,7 @@ fn write_path_as(
     ds: &Dataset,
     path: &Path,
     crs: Crs,
-    gpkg: &GpkgTable,
+    (gpkg, layout): (&GpkgTable, ParquetLayout),
     leaving_out: bool,
     compare: bool,
     want_lonlat: bool,
@@ -1541,7 +1551,7 @@ fn write_path_as(
         (_, _, Some(write)) => {
             crate::progress::begin(ds.features.len());
             let mut placing = placing.unwrap_or_else(Placing::held);
-            let left_out = write_atomic_with(path, |file| write(ds, crs, &mut placing, file))?;
+            let left_out = write_atomic_with(path, |file| write(ds, crs, layout, &mut placing, file))?;
             (unplaced, placed) = (placing.unplaced, placing.placed());
             PathWritten { left_out, table: None, notes: Vec::new(), declaration_changes: DeclarationChanges::Unchanged }
         }
@@ -1562,7 +1572,7 @@ fn write_path_as(
         }
         _ => {
             let loss_target = leaving_out.then_some(target.as_ref());
-            let (bytes, left_out, value_notes) = projected_bytes_within(ds, &ext, crs, &Limit::none(), loss_target)?;
+            let (bytes, left_out, value_notes) = projected_bytes_within(ds, &ext, (crs, layout), &Limit::none(), loss_target)?;
             let declaration_changes = if compare && matches!(writer, PathWriter::Archive) && path.try_exists().unwrap_or(true) {
                 DeclarationChanges::Unavailable
             } else {
@@ -18163,7 +18173,7 @@ mod tests {
             let probe = std::sync::Arc::new(crate::progress::tests::Counted { after_checks: Some(after), ..Default::default() });
             let result = {
                 let _probe = crate::progress::install(Some(probe));
-                write_path_placed(&ds, &existing, utm, &GpkgTable::default())
+                write_path_placed(&ds, &existing, utm, &GpkgTable::default(), ParquetLayout::default())
             };
             match result {
                 Err(DataError::Cancelled) => {
@@ -18194,7 +18204,7 @@ mod tests {
             let probe = std::sync::Arc::new(crate::progress::tests::Counted { after_checks: Some(after), ..Default::default() });
             let result = {
                 let _probe = crate::progress::install(Some(probe));
-                write_path_placed(&ds, &gpkg_path, utm, &replace)
+                write_path_placed(&ds, &gpkg_path, utm, &replace, ParquetLayout::default())
             };
             match result {
                 Err(DataError::Cancelled) => {
@@ -18283,7 +18293,7 @@ mod tests {
                 _ => vector_write::zipped_shapefile(&whole, crs, &Limit::none()).unwrap().0,
             };
             let path = dir.path().join(format!("out.{ext}"));
-            let (written, extent) = write_path_placed(&ds, &path, crs, &GpkgTable::default()).unwrap();
+            let (written, extent) = write_path_placed(&ds, &path, crs, &GpkgTable::default(), ParquetLayout::default()).unwrap();
             assert!(std::fs::read(&path).unwrap() == made, "{ext} in {}: the file differs", crs.label());
             assert_eq!(written.left_out, left_out, "{ext}");
             let said: Vec<_> = unplaced_export_note(&path.to_string_lossy(), "points", lost, crs).into_iter().collect();

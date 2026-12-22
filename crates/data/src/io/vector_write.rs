@@ -1,6 +1,7 @@
 //! Adapters for the vector format table.
 
 use super::*;
+use crate::source::parquet::ParquetLayout;
 
 #[derive(Clone, Copy)]
 pub(crate) enum ByteWriter {
@@ -9,7 +10,8 @@ pub(crate) enum ByteWriter {
     /// Writes the layer's rows to the file as they are fed, a run at a time, each run put in the
     /// file's system as it is reached ([`Placing`]): neither the file nor a converted copy of the
     /// layer is held whole. Gives how many features the file couldn't hold.
-    Fed(fn(&Dataset, Crs, &mut Placing<'_>, &mut (dyn std::io::Write + Send)) -> Result<usize>),
+    /// A GeoParquet takes the layout it is written in ([`ParquetLayout`]); others pass it over.
+    Fed(fn(&Dataset, Crs, ParquetLayout, &mut Placing<'_>, &mut (dyn std::io::Write + Send)) -> Result<usize>),
     PathOnly,
 }
 
@@ -93,12 +95,24 @@ fn wkt(input: TextInput<'_>, mut out: &mut dyn std::io::Write) -> Result<usize> 
     Ok(0)
 }
 
-pub(crate) fn flatgeobuf(ds: &Dataset, crs: Crs, placing: &mut Placing<'_>, out: &mut (dyn std::io::Write + Send)) -> Result<usize> {
+pub(crate) fn flatgeobuf(
+    ds: &Dataset,
+    crs: Crs,
+    _: ParquetLayout,
+    placing: &mut Placing<'_>,
+    out: &mut (dyn std::io::Write + Send),
+) -> Result<usize> {
     crate::source::fgb::write_features(&ds.name, ds.geometry_type, &ds.fields, crs, out, &mut |add| placing.visit(ds, add))
 }
 
-pub(crate) fn parquet(ds: &Dataset, crs: Crs, placing: &mut Placing<'_>, out: &mut (dyn std::io::Write + Send)) -> Result<usize> {
-    crate::source::parquet::write_layer(ds, crs, placing, out)?;
+pub(crate) fn parquet(
+    ds: &Dataset,
+    crs: Crs,
+    layout: ParquetLayout,
+    placing: &mut Placing<'_>,
+    out: &mut (dyn std::io::Write + Send),
+) -> Result<usize> {
+    crate::source::parquet::write_layer(ds, crs, layout, placing, out)?;
     Ok(0)
 }
 

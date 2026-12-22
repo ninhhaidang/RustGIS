@@ -153,6 +153,7 @@ pub(in crate::cmd) fn table_work(s: &Session, p: &Value) -> Result<Work, String>
     let path = ps(p, "path").ok_or("path is required")?.to_string();
     let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let gpkg = super::gpkg_table(p, &ext)?;
+    super::refuse_parquet_keys_for_table(p)?;
     let table = s.project.tables.get(s.table_index(p)?).ok_or("no such table")?;
     let ds = table.dataset.clone();
     let query = table.definition_query.clone();
@@ -191,7 +192,7 @@ pub(in crate::cmd) fn table_work(s: &Session, p: &Value) -> Result<Work, String>
         let mut held = None;
         let written = if let Some(room) = download {
             let (bytes, left_out, notes, _) =
-                room.encode(&path, |limit| rustgis_data::io::write_bytes_noted_within(&ds, &ext, crs, &path, limit))?;
+                room.encode(&path, |limit| rustgis_data::io::write_bytes_noted_within(&ds, &ext, crs, &path, Default::default(), limit))?;
             held = Some(std::sync::Arc::new(bytes));
             super::PathWritten { left_out, table: None, notes, declaration_changes: super::DeclarationChanges::Unchanged }
         } else {

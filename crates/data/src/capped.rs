@@ -365,7 +365,9 @@ mod tests {
             ds.push(Some(Geometry::Point(at)), vec![Value::Text(format!("place {i}"))]);
         }
         let formats = ["geojson", "csv", "kml", "kmz", "gpx", "shp", "parquet"];
-        let whole = |ext: &str, limit: &Limit| crate::io::write_bytes_noted_within(&ds, ext, Crs::LonLat, "out", limit).map(|w| w.0);
+        let whole = |ext: &str, limit: &Limit| {
+            crate::io::write_bytes_noted_within(&ds, ext, Crs::LonLat, "out", Default::default(), limit).map(|w| w.0)
+        };
         let text = |format: &str, limit: &Limit| crate::io::text_bytes_within(&ds, format, Some(0), limit);
         let check = |name: &str, early: bool, make: &dyn Fn(&Limit) -> Result<Vec<u8>>| {
             let unlimited = make(&Limit::none()).unwrap();
@@ -575,8 +577,8 @@ mod tests {
             .into_iter()
             .chain([("csv", Crs::from_epsg(32632).unwrap())])
         {
-            let copied = crate::io::write_bytes_noted_within(&ds, ext, crs, "out", &Limit::none()).unwrap();
-            let walked = crate::io::write_bytes_noted_within(&ds, ext, crs, "out", &roomy).unwrap();
+            let copied = crate::io::write_bytes_noted_within(&ds, ext, crs, "out", Default::default(), &Limit::none()).unwrap();
+            let walked = crate::io::write_bytes_noted_within(&ds, ext, crs, "out", Default::default(), &roomy).unwrap();
             assert_eq!(walked.0, copied.0, "{ext}");
             assert_eq!((walked.1, walked.2, walked.3), (copied.1, copied.2, copied.3), "{ext}");
         }

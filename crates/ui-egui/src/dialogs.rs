@@ -107,6 +107,8 @@ pub struct Dialogs {
     pub mode: &'static str,
     /// Export Features' GeoPackage destination: one of [`GPKG_MODES`]' codes (empty: a new file).
     pub gpkg_mode: &'static str,
+    /// Export Features' GeoParquet version: one of [`GEOPARQUET_VERSIONS`]' codes (empty: 1.1).
+    pub geoparquet: &'static str,
     /// Export Orbit's file picker is open: the button stays disabled until it answers.
     pub orbit_picking: bool,
     /// The request id owning `orbit_picking`, so a stale answer cannot clear a newer picker.
@@ -409,6 +411,7 @@ impl Dialogs {
             "exportLayer" => {
                 self.mode = "geojson";
                 self.gpkg_mode = "newFile";
+                self.geoparquet = "1.1";
                 self.export_layer = active.map(|l| (l.id, l.instance_id()));
                 // The GeoPackage table's name.
                 self.text = active.map(|l| l.name.clone()).unwrap_or_default();
@@ -1224,6 +1227,10 @@ fn save_project(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
 pub const GPKG_MODES: &[(&str, &str)] =
     &[("newFile", "A new GeoPackage"), ("addTable", "A new table in a GeoPackage"), ("replaceTable", "A table replaced in a GeoPackage")];
 
+/// The GeoParquet versions Export Features writes: (`share.exportLayer` `geoparquet`, label shown).
+pub const GEOPARQUET_VERSIONS: &[(&str, &str)] =
+    &[("1.1", "GeoParquet 1.1, read by more programs"), ("2.0", "GeoParquet 2.0, faster to read by area")];
+
 /// The formats Export Features offers, in dialog order. Format names are not translated.
 pub(crate) fn export_formats(web: bool) -> impl Iterator<Item = (&'static str, &'static str)> {
     use std::sync::LazyLock;
@@ -1347,6 +1354,22 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
                 ui.end_row();
             }
         }
+        if app.dialogs.mode == "parquet" && !table {
+            let version_label = ui.label(tl!("Version"));
+            let shown =
+                GEOPARQUET_VERSIONS.iter().find(|(v, _)| *v == app.dialogs.geoparquet).map_or(GEOPARQUET_VERSIONS[0].1, |(_, l)| *l);
+            egui::ComboBox::from_id_salt("export_geoparquet")
+                .selected_text(tl!(shown))
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    for (version, label) in GEOPARQUET_VERSIONS {
+                        ui.selectable_value(&mut app.dialogs.geoparquet, *version, tl!(*label));
+                    }
+                })
+                .response
+                .labelled_by(version_label.id);
+            ui.end_row();
+        }
     });
     if app.dialogs.mode == "shp" && web {
         ui.label(egui::RichText::new(tl!("The Shapefile's files download as one zip.")).small().weak());
@@ -1373,6 +1396,9 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
         if into_existing {
             p["mode"] = json!(app.dialogs.gpkg_mode);
             p["tableName"] = json!(app.dialogs.text);
+        }
+        if app.dialogs.mode == "parquet" && !table && !app.dialogs.geoparquet.is_empty() {
+            p["geoparquet"] = json!(app.dialogs.geoparquet);
         }
         let result = app.run(command, p)?;
         started = web || !result.is_null();

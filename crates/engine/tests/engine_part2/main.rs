@@ -204,6 +204,70 @@ fn exporting_features_refuses_to_replace_an_existing_geopackage() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// `geoparquet` writes GeoParquet 2.0, which reads back as the layer, without the bbox column
+/// unless `covering` keeps it; a layer without geometry says they don't apply; both are refused
+/// for another format, and a version not written.
+#[test]
+fn a_layer_exports_as_geoparquet_2() {
+    let dir = std::env::temp_dir().join(format!("rustgis-engine-geoparquet2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    /// Removes the folder, however the test ends.
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let mut s = world();
+    let count = s.map().layers.iter().find(|l| l.name == "Cities").unwrap().dataset.features.len();
+    for (name, covering) in [("plain.parquet", None), ("covered.parquet", Some(true))] {
+        let path = dir.join(name);
+        let mut p = json!({"layer": "Cities", "path": path, "geoparquet": "2.0"});
+        if let Some(c) = covering {
+            p["covering"] = json!(c);
+        }
+        s.run("share.exportLayer", &p).unwrap();
+        let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+        assert!(text.contains(r#""version":"2.0.0""#), "{name}");
+        assert_eq!(text.contains(r#""covering""#), covering == Some(true), "{name}");
+        use rustgis_engine::data::source::FeatureSource;
+        let back = rustgis_engine::data::source::parquet::ParquetSource::open_path(&path, name).unwrap();
+        assert_eq!(back.info().count, Some(count as u64), "{name}");
+        assert!(back.info().notes.is_empty(), "{name}: {:?}", back.info().notes);
+    }
+    // A layer without geometry is written as plain Parquet, which says the options don't apply.
+    use rustgis_data::{Dataset, Field, FieldType, GeometryType};
+    let mut table = Dataset::new("no places", GeometryType::None, vec![Field::new("n", FieldType::Integer)]);
+    table.push(None, vec![rustgis_data::Value::Int(1)]);
+    rustgis_engine::cmd::layer::add_dataset(&mut s, table);
+    for (name, version, expected) in [("table2.parquet", Some("2.0"), 1), ("table11.parquet", Some("1.1"), 1), ("table.parquet", None, 0)] {
+        let mut p = json!({"layer": "no places", "path": dir.join(name)});
+        if let Some(v) = version {
+            p["geoparquet"] = json!(v);
+        }
+        let mark = s.notice_mark();
+        s.run("share.exportLayer", &p).unwrap();
+        let said = s.notices_since(mark).iter().filter(|n| n.text.contains("written as plain Parquet")).count();
+        assert_eq!(said, expected, "{name}: {:?}", s.notices_since(mark));
+    }
+    // A standalone table is written as plain Parquet, so its export refuses the options.
+    let mut totals = Dataset::new("totals", GeometryType::None, vec![Field::new("n", FieldType::Integer)]);
+    totals.push(None, vec![rustgis_data::Value::Int(1)]);
+    s.project.add_table(totals);
+    let e = s.run("share.exportTable", &json!({"table": "totals", "path": dir.join("totals.parquet"), "geoparquet": "2.0"})).unwrap_err();
+    assert!(e.to_string().contains("a table is written as plain Parquet"), "{e}");
+    let mut refused = |p: Value| s.run("share.exportLayer", &p).unwrap_err().to_string();
+    let geojson = dir.join("cities.geojson");
+    assert!(refused(json!({"layer": "Cities", "path": geojson, "geoparquet": "2.0"})).contains("for a GeoParquet"));
+    assert!(refused(json!({"layer": "Cities", "path": geojson, "covering": false})).contains("for a GeoParquet"));
+    let parquet = dir.join("cities.parquet");
+    assert!(refused(json!({"layer": "Cities", "path": parquet, "geoparquet": "3.0"})).contains("unknown geoparquet '3.0'"));
+    assert!(refused(json!({"layer": "Cities", "path": parquet, "covering": "yes"})).contains("covering must be true or false"));
+    assert!(!parquet.exists());
+}
+
 /// A new GeoPackage whose asked-for table name is reserved says what the table is called
 /// instead; one written under the name asked for says nothing of it.
 #[test]

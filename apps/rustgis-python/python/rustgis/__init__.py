@@ -438,6 +438,8 @@ class Layer:
         *,
         mode: Optional[str] = None,
         table_name: Optional[str] = None,
+        geoparquet: Optional[str] = None,
+        covering: Optional[bool] = None,
     ) -> Any:
         """Writes the layer's features to a file (``share.exportLayer``).
 
@@ -454,6 +456,11 @@ class Layer:
                 there is none) or ``"replaceTable"`` (replacing its table of that name, which
                 must be there).
             table_name: The GeoPackage table (the layer's name when left out).
+            geoparquet: For a GeoParquet: ``"1.1"`` (the default, read by more programs) or
+                ``"2.0"`` (Parquet's own geometry type, whose row-group statistics let readers
+                skip the parts of the file outside an area).
+            covering: For a GeoParquet: whether to keep the ``bbox`` column with each row's
+                box (kept in 1.1 and left out in 2.0 when left out).
         """
         params: Dict[str, Any] = {"layer": self.id, "path": os.fspath(path)}
         if crs is not None:
@@ -462,6 +469,10 @@ class Layer:
             params["mode"] = mode
         if table_name is not None:
             params["tableName"] = table_name
+        if geoparquet is not None:
+            params["geoparquet"] = geoparquet
+        if covering is not None:
+            params["covering"] = covering
         return self.session.run("share.exportLayer", params)
 
     def __eq__(self, other: object) -> bool:
