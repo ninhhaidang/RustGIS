@@ -1214,7 +1214,9 @@ pub fn paint(painter: &Painter, r: Rect, name: &str, ink: Color32, accent: Color
                     (12.0 + 9.5 * t.cos(), 12.0 + 6.0 * t.sin())
                 })
                 .collect();
-            p.polygon_shape(&pts, 70);
+            // One convex fill: the soft edges of a fan of 46 thin triangles show as spikes.
+            p.fill(&pts, p.tint(70));
+            p.closed(&pts, 1.4, ink);
         }
         "g_text" => {
             p.text(12.0, 12.5, "A", 17.0, ink);
@@ -1584,3 +1586,22 @@ pub const ALL: &[&str] = &[
     "contrast",
     "gamma",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The ellipse is filled as one shape: filled as a fan of thin triangles, each one's soft edge
+    /// showed as a spike (#5308).
+    #[test]
+    fn the_ellipse_is_filled_as_one_shape() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let r = Rect::from_min_size(pos2(10.0, 10.0), egui::vec2(18.0, 18.0));
+            paint(ui.painter(), r, "g_ellipse", Color32::BLACK, Color32::BLUE);
+        });
+        out.textures_delta.clear();
+        let fills = out.shapes.iter().filter(|s| matches!(&s.shape, Shape::Path(p) if p.fill != Color32::TRANSPARENT)).count();
+        assert_eq!(fills, 1);
+    }
+}
