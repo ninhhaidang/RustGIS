@@ -2880,12 +2880,13 @@ fn layer_menu(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, reorder: bool) {
         ui.close();
     }
     ui.separator();
-    // Not while the list is filtered: the layer would move among hidden ones.
-    if ui.add_enabled(reorder, egui::Button::new(tl!("Move Up"))).clicked() {
+    // Not while the list is filtered: the layer would move among hidden ones. Nor past an end.
+    let [up, down] = app.session.map().layer_moves(l.id);
+    if ui.add_enabled(reorder && up, egui::Button::new(tl!("Move Up"))).clicked() {
         let _ = app.run("layer.moveUp", json!({"layer": l.id}));
         ui.close();
     }
-    if ui.add_enabled(reorder, egui::Button::new(tl!("Move Down"))).clicked() {
+    if ui.add_enabled(reorder && down, egui::Button::new(tl!("Move Down"))).clicked() {
         let _ = app.run("layer.moveDown", json!({"layer": l.id}));
         ui.close();
     }
@@ -14622,6 +14623,39 @@ pub(crate) mod tests {
             h.step();
         }
         assert_eq!(h.state().session.revision, rev, "the menu ran a command on every frame");
+    }
+
+    /// The layer menu offers Move Up and Move Down only where `layer.moveUp` and `layer.moveDown`
+    /// would move the layer: not past an end of the list, nor out of its group (#5309).
+    #[test]
+    fn the_layer_menu_offers_only_moves_that_work() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        // Whether each move is offered, checked against running it on a copy of the app.
+        fn offered(app: impl Fn() -> RustGisApp, name: &str) -> [bool; 2] {
+            let layer = app().session.map().layer_by_name(name).cloned().unwrap();
+            let id = layer.id;
+            let mut h =
+                egui_kittest::Harness::builder().build_ui_state(move |ui, app: &mut RustGisApp| layer_menu(app, ui, &layer, true), app());
+            h.step();
+            [("Move Up", "layer.moveUp"), ("Move Down", "layer.moveDown")].map(|(label, command)| {
+                let on = !h.get_by_label(label).accesskit_node().is_disabled();
+                assert_eq!(on, app().session.run(command, &json!({"layer": id})).is_ok(), "{label} on {name}");
+                on
+            })
+        }
+        assert_eq!(offered(RustGisApp::with_sample, "Cities"), [false, true]);
+        assert_eq!(offered(RustGisApp::with_sample, "Rivers"), [true, true]);
+        assert_eq!(offered(RustGisApp::with_sample, "Countries"), [true, false]);
+        // Rivers and Lakes in a group: each has the other to pass, and nothing else.
+        let grouped = || {
+            let mut app = RustGisApp::with_sample();
+            app.run("group.add", json!({"name": "Water", "layers": ["Rivers", "Lakes"]})).unwrap();
+            app
+        };
+        assert_eq!(offered(grouped, "Rivers"), [false, true]);
+        assert_eq!(offered(grouped, "Lakes"), [true, false]);
+        assert_eq!(offered(grouped, "Cities"), [false, true]);
+        assert_eq!(offered(grouped, "Countries"), [true, false]);
     }
 
     /// A feature layer's menu converts its labels into an annotation layer (#858), as View ›

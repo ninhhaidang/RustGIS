@@ -5328,6 +5328,24 @@ impl Map {
         self.groups_of(above).iter().any(|g| !inside.contains(&g.id) && below.iter().any(|b| b.id == g.id))
     }
 
+    /// The first and last index the layer at `at` can move to: its innermost group's run, or the
+    /// whole list outside a group.
+    fn layer_run(&self, at: usize) -> (usize, usize) {
+        let all = (0, self.layers.len().saturating_sub(1));
+        let Some(group) = self.layers.get(at).and_then(|l| self.group_of(l.id)) else { return all };
+        let members = self.group_layers(group.id);
+        let lo = self.layers.iter().position(|l| members.contains(&l.id)).unwrap_or(at);
+        let hi = self.layers.iter().rposition(|l| members.contains(&l.id)).unwrap_or(at);
+        (lo, hi)
+    }
+
+    /// Whether [`Map::move_layer`] can move a layer one place up, and one place down.
+    pub fn layer_moves(&self, id: u32) -> [bool; 2] {
+        let Some(at) = self.layer_index(id) else { return [false; 2] };
+        let (lo, hi) = self.layer_run(at);
+        [at > lo, at < hi]
+    }
+
     /// Moves the layer at index `from` to index `to` in the drawing order, keeping groups
     /// together: a group's layer moves only among its group's (its subgroups' included), and a
     /// layer moving into the run of a group it isn't in goes past it (above moving up, below
@@ -5336,13 +5354,9 @@ impl Map {
         let id = self.layers.get(from).map(|l| l.id).ok_or("no such layer")?;
         let to = to.min(self.layers.len().saturating_sub(1));
         let inside: Vec<u32> = self.groups_of(id).iter().map(|g| g.id).collect();
-        if let Some(g) = inside.first() {
-            let members = self.group_layers(*g);
-            let lo = self.layers.iter().position(|l| members.contains(&l.id)).unwrap_or(from);
-            let hi = self.layers.iter().rposition(|l| members.contains(&l.id)).unwrap_or(from);
-            if to < lo || to > hi {
-                return Err("the layer can't move out of its group (take it out of the group first)".into());
-            }
+        let (lo, hi) = self.layer_run(from);
+        if to < lo || to > hi {
+            return Err("the layer can't move out of its group (take it out of the group first)".into());
         }
         if to == from {
             return Err("the layer can't move further".into());
