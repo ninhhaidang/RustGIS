@@ -779,13 +779,18 @@ fn small_menu_with(
 }
 
 /// Shows the menu `opener` opens, closed as `close` says. Where the menu was taller than the
-/// window has room for under `opener`, its body scrolls, with a scroll bar beside its rows, so it
-/// opens there with its last rows in reach in a short window or a long language; a menu that fits
-/// is laid out as it always was.
+/// window has room for on the roomier side of `opener`, its body scrolls, with a scroll bar beside
+/// its rows, so it opens there with its last rows in reach in a short window or a long language; a
+/// menu that fits is laid out as it always was.
 pub(crate) fn show_menu<R>(opener: &Response, close: egui::PopupCloseBehavior, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
     let ctx = opener.ctx.clone();
-    // Less the menu's frame, above and below, and a gap from the window's edge.
-    let room = (ctx.content_rect().bottom() - opener.rect.bottom() - 24.0).max(120.0);
+    // Less the menu's frame and a gap from the window's edge. egui opens the popup on whichever
+    // side fits, so a button in a bottom bar must lend it the room above rather than the sliver
+    // below the button.
+    let window = ctx.content_rect();
+    let above = opener.rect.top() - window.top();
+    let below = window.bottom() - opener.rect.bottom();
+    let room = (above.max(below) - 24.0).max(120.0);
     // The menu's height last frame.
     let tall = opener.id.with("menu_body_height");
     // Whether the press under way began on the scroll bar: egui forgets where a press was by the

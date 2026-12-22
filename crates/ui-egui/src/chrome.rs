@@ -619,21 +619,18 @@ fn readouts(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let presets = ui
         .add(egui::Button::new("▾").small().frame(false))
         .on_hover_text(tl!("Scale list (set the scales in Settings › Zoom › Scale List)"));
-    egui::Popup::menu(&presets).show(|ui| {
+    crate::widgets::show_menu(&presets, egui::PopupCloseBehavior::CloseOnClick, |ui| {
         // The list set in Settings, or the default; the one closest to the map's scale, when it
         // is that scale but for rounding, is marked.
         let scales = crate::scalelistui::scales(app).to_vec();
         let off = |s: f64| (scale / s - 1.0).abs();
         let current = scales.iter().copied().filter(|s| off(*s) < 1e-6).min_by(|a, b| off(*a).total_cmp(&off(*b)));
-        // A list of up to 40 scales is taller than a short window: it scrolls.
-        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-            for s in scales {
-                if crate::widgets::choice_row(ui, current == Some(s), format!("1:{}", crate::ribbon::fmt_thousands(s))).clicked() {
-                    let _ = app.run("map.setScale", json!({"scale": s}));
-                    ui.close();
-                }
+        for s in scales {
+            if crate::widgets::choice_row(ui, current == Some(s), format!("1:{}", crate::ribbon::fmt_thousands(s))).clicked() {
+                let _ = app.run("map.setScale", json!({"scale": s}));
+                ui.close();
             }
-        });
+        }
     });
     // The map's zoom level, bearing and pitch; clicking them on a turned or tilted map
     // faces north and looks straight down again.
@@ -4263,6 +4260,70 @@ mod tests {
         ] {
             assert_eq!(parse_scale(text), None, "{text}");
         }
+    }
+
+    /// From the bottom status bar, the long scale list opens upward into the available window
+    /// height, keeps its solid scroll bar beside the labels, and a click below the handle scrolls
+    /// the list without closing it (#5353, #5357).
+    #[test]
+    fn the_status_scale_list_scroll_bar_scrolls_and_keeps_open() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.ui.scale_list = Some((1..=40).map(|n| f64::from(n * 1_000)).collect());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(700.0, 400.0))
+            .with_context_setup(|ctx| crate::theme::install_fonts(ctx, &[], None))
+            .build_ui_state(
+                |ui, app: &mut RustGisApp| {
+                    egui::Panel::bottom("test_status").exact_size(26.0).show(ui, |ui| {
+                        let tokens = Tokens::get(ui.ctx());
+                        ui.horizontal(|ui| readouts(app, ui, &tokens));
+                    });
+                },
+                app,
+            );
+        h.run_steps(2);
+        let opener = h.get_by_role_and_label(egui::accesskit::Role::Button, "▾").rect();
+        h.event(egui::Event::PointerMoved(opener.center()));
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: opener.center(),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run();
+        }
+        // Laid out once to measure the complete menu, then scrolled by `show_menu`.
+        h.run_steps(4);
+
+        let first = h.get_by_label("1:1,000").rect();
+        let last = h.get_by_label("1:40,000").rect();
+        assert!(last.bottom() > h.ctx.content_rect().bottom(), "the long scale list needs its scroll bar");
+        let visible_height = opener.top() - first.top();
+        assert!(visible_height > 250.0, "the upward-opening menu uses the room above the bottom status bar: {visible_height}");
+
+        // The solid bar has its own gutter: this point is beside the label row, inside the popup,
+        // and low enough to be below the handle while the list is at the top.
+        let bar = pos2(first.right() + 7.0, opener.top() - 12.0);
+        assert!(bar.x > first.right() && h.ctx.content_rect().contains(bar), "the scroll bar is beside the scale label: {bar:?}");
+        h.event(egui::Event::PointerMoved(bar));
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: bar,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run();
+        }
+        h.run_steps(2);
+        let moved = h.get_by_label("1:1,000").rect();
+        assert!(moved.top() < first.top(), "clicking below the scroll handle scrolls the scale list: {first:?} -> {moved:?}");
+        assert!(h.query_by_label("1:40,000").is_some(), "clicking the scroll bar keeps the scale list open");
     }
 
     #[test]
