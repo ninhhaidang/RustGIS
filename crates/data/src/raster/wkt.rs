@@ -685,7 +685,12 @@ fn compatibility_and_dropped(text: &str, crs: Crs, whose: &str) -> Option<Note> 
 /// code's system `crs` without that shift: the code has none, or the text can't be read by itself
 /// (an unsupported projection, or a full table).
 fn set_aside_by_code(root: &Node, text: &str, crs: Crs) -> Option<Note> {
-    let (code, _) = earth_code(root, None).filter(|(_, by_code)| *by_code == crs)?;
+    let Some((code, by_code)) = earth_code(root, None) else {
+        return if crs == Crs::WebMercator { web_mercator_shift_note(root) } else { None };
+    };
+    if by_code != crs {
+        return None;
+    }
     let shift = towgs84(geogcs(root).and_then(|g| g.child("DATUM")));
     if shift.is_none() && crs != Crs::WebMercator {
         return None;
@@ -883,10 +888,7 @@ fn read_system(root: &Node, text: &str, typed: bool) -> Result<(Crs, Option<Note
             let crs = projected(root, text, typed)?;
             let note = match crs {
                 Crs::Custom(_) => note(crs, root.child("GEOGCS")),
-                // Web Mercator is on WGS 84, so a shift the file gives its datum isn't applied.
-                Crs::WebMercator if towgs84(geogcs(root).and_then(|g| g.child("DATUM"))).is_some_and(|s| s.iter().any(|v| *v != 0.0)) => {
-                    Some(transformation("the file's own shift to WGS 84 is set aside, as Web Mercator is on WGS 84".into()))
-                }
+                Crs::WebMercator => web_mercator_shift_note(root),
                 _ => None,
             };
             let note = with_projection_note(note, root, crs);
@@ -894,6 +896,14 @@ fn read_system(root: &Node, text: &str, typed: bool) -> Result<(Crs, Option<Note
         }
         other => Err(format!("{} coordinate systems aren't supported", clip(other))),
     }
+}
+
+/// What is said of a shift a system read as Web Mercator gives: Web Mercator is on WGS 84, so it
+/// isn't applied.
+fn web_mercator_shift_note(root: &Node) -> Option<Note> {
+    towgs84(geogcs(root).and_then(|g| g.child("DATUM")))
+        .is_some_and(|s| s.iter().any(|v| *v != 0.0))
+        .then(|| transformation("the file's own shift to WGS 84 is set aside, as Web Mercator is on WGS 84".into()))
 }
 
 /// A WKT1 system's geographic system: the system itself when it is one, else its `GEOGCS`.
@@ -5800,6 +5810,9 @@ pub(crate) mod tests {
         let (crs, note) = read_wkt(&esri).unwrap();
         assert_eq!(crs, Crs::WebMercator);
         assert_eq!(note.as_ref().map(Note::as_str), Some("the file's own shift to WGS 84 is set aside, as Web Mercator is on WGS 84"));
+        let said = "the definition's own shift to WGS 84 is set aside, as Web Mercator is on WGS 84";
+        assert_eq!(typed_crs_note(&esri, crs).as_ref().map(Note::as_str), Some(said));
+        assert_eq!(typed_crs_note(ESRI_3857, crs), None);
         assert_eq!(read_wkt(ESRI_3857), Ok((Crs::WebMercator, None)));
         let zero = ESRI_3857.replace("6378137.0,298.257223563]]", "6378137.0,298.257223563],TOWGS84[0,0,0]]");
         assert_eq!(read_wkt(&zero), Ok((Crs::WebMercator, None)));

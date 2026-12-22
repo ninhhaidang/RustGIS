@@ -2162,7 +2162,7 @@ fn ext(path: &Path) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn given_epsg(given: &str) -> Result<(u16, Option<crate::loss::Note>)> {
     match Crs::parse(given) {
-        Ok(c) if c.epsg() > 0 => Ok((c.epsg(), crate::raster::wkt::unapplied_note(given, c).map(|note| note.prefixed("crs")))),
+        Ok(c) if c.epsg() > 0 => Ok((c.epsg(), crate::raster::wkt::typed_crs_note(given, c).map(|note| note.prefixed("crs")))),
         _ => Err(DataError::Format(format!("'{given}': give the coordinate system as an EPSG code (EPSG:4326)"))),
     }
 }

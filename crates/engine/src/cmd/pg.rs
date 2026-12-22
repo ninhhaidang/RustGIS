@@ -358,6 +358,7 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
         // Read again as the table holds it now, which a layer a project saved before RustGIS
         // kept a table's own coordinates takes too.
         l.dataset.held_in = src.coord_crs();
+        l.dataset.zm_dropped = editable.zm_dropped > 0;
         l.selection.clear();
         l.touch_geometry();
         let baseline = rustgis_map::source::versions_of(l.dataset.features.rows(), &Default::default(), &read);
@@ -368,6 +369,7 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
         l.postgis_server_id = postgis::server_identity(&conn);
         let schema_notes = schema_change_notes(l, &old_fields, partial);
         s.notify(format!("{name}: edits discarded; {n} rows loaded again from {}", edit.origin.table), false);
+        emit_source_notes(s, &name, &src, editable.zm_dropped, editable.other_srid);
         emit_load_limit_notice(s, &name, n as u64, editable.matched, limit);
         emit_editable_read_notes(s, &name, editable.skipped, unread, parts);
         for note in schema_notes {
@@ -580,11 +582,16 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
             ds.crs = u32::try_from(src.srid()).ok().filter(|&c| c != 0 && c != 4326).and_then(rustgis_data::raster::Crs::from_epsg);
             // Held as the table holds it, when RustGIS converts its system itself.
             ds.held_in = src.coord_crs();
+            ds.zm_dropped = editable.zm_dropped > 0;
             let n = editable.features.len() as u64;
             let read: std::collections::HashMap<u64, i64> = editable.versions.iter().copied().collect();
             let versions =
                 rustgis_map::source::versions_of(editable.features.iter().map(rustgis_data::Feature::as_row), &Default::default(), &read);
             ds.features = editable.features.into();
+            let id = super::layer::add_dataset(s, ds);
+            // The name it has on the map, which numbers one already taken.
+            let layer_name = s.map().layer(id).map_or(layer_name, |l| l.name.clone());
+            emit_source_notes(s, &layer_name, &src, editable.zm_dropped, editable.other_srid);
             emit_load_limit_notice(s, &layer_name, n, editable.matched, limit);
             let unread = rustgis_data::source::unread_dates_note(&info.fields, &editable.unread_dates);
             let parts = rustgis_data::source::part_kept_note(editable.part_kept);
@@ -592,7 +599,6 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
             if !editable.writable {
                 s.notify(format!("{layer_name}: this user can't insert, update or delete its rows, so edits can't be saved to it"), false);
             }
-            let id = super::layer::add_dataset(s, ds);
             if let Some(l) = s.map_mut().layer_mut(id) {
                 l.postgis = Some(PostgisEdit {
                     origin: PostgisOrigin {
@@ -638,6 +644,28 @@ fn emit_load_limit_notice(s: &mut Session, layer_name: &str, loaded: u64, matche
             rustgis_data::loss::LossCode::DroppedOverLimit,
             format!("{layer_name}: loaded {loaded} of {matched} rows; narrow them with a condition (where) to edit the others"),
         ));
+    }
+}
+
+/// Emits what opening the table noted, such as a coordinate system assumed, the rows left out for
+/// being in another one, and the Z and M values the rows read lost.
+#[cfg(not(target_arch = "wasm32"))]
+fn emit_source_notes(
+    s: &mut Session,
+    name: &str,
+    src: &rustgis_data::source::postgis::PostgisSource,
+    zm_dropped: u64,
+    other_srid: Option<u64>,
+) {
+    use rustgis_data::loss::{LossCode, Note};
+    for note in src.notes_beside_rows() {
+        s.say(note.clone().prefixed(name));
+    }
+    if let Some(note) = src.other_srid_note(other_srid) {
+        s.say(note.prefixed(name));
+    }
+    if zm_dropped > 0 {
+        s.say(Note::loss(LossCode::DroppedZm, rustgis_data::zm_note(Some(zm_dropped))).prefixed(name));
     }
 }
 

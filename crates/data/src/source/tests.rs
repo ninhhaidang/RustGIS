@@ -367,6 +367,14 @@ fn a_database_crs_read_by_its_code_says_its_definitions_grid() {
     );
     assert_eq!(given_epsg(ED50_UTM31).unwrap(), (23031, None));
     assert_eq!(given_epsg("EPSG:23031").unwrap(), (23031, None));
+    // So does one whose own shift is set aside, as the code has none (#5426).
+    let shifted = r#"GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563],TOWGS84[1,2,3,0,0,0,0]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433],AUTHORITY["EPSG","4326"]]"#;
+    let said = "crs: the definition's own shift to WGS 84 is set aside, as EPSG:4326 has none, as in PROJ";
+    assert_eq!(
+        given_epsg(shifted).unwrap(),
+        (4326, Some(crate::loss::Note::loss(crate::loss::LossCode::ApproximatedTransformation, said)))
+    );
+    assert_eq!(given_epsg(&shifted.replace("1,2,3", "0,0,0")).unwrap(), (4326, None));
     for refused in [crate::raster::wkt::tests::BOUND_BY_A_GRID, "Mercator"] {
         let said = format!("'{refused}': give the coordinate system as an EPSG code (EPSG:4326)");
         assert_eq!(given_epsg(refused).unwrap_err().to_string(), said);
