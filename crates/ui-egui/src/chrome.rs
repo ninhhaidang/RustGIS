@@ -2757,10 +2757,14 @@ fn toast_new_notices(app: &mut RustGisApp, now: f64) {
             let code = brief.as_ref().and_then(|_| rustgis_engine::data::error::ErrorCode::from_message(&n.text));
             // A command's own failure says what failed, by command and layer, over its cause.
             let failed = n.failed().cloned();
-            let heading = failed
-                .as_ref()
-                .zip(n.command())
-                .map(|(failed, command)| crate::i18n::display(&crate::diagnosticlog::failure_heading(&app.session, command, failed)));
+            // The heading leaves the file to the line under it only when that line, as shown, names it.
+            let shown = match &brief {
+                Some((_, cause)) if !phone || code.is_some() => cause.clone(),
+                _ => notice_logical(n),
+            };
+            let heading = failed.as_ref().zip(n.command()).map(|(failed, command)| {
+                crate::i18n::display(&crate::diagnosticlog::failure_heading(&app.session, command, failed, &shown))
+            });
             let (title, text, details) = match brief {
                 // The phone has no Messages pane to lead to: its toast keeps the original itself.
                 Some((title, cause)) if !phone || code.is_some() => (
@@ -3347,21 +3351,42 @@ mod tests {
     }
 
     /// A tool's failure is named by its tool, in the toast's heading and in the status bar's line;
-    /// a few common commands say a verb of their own, and Add Data names the file it was given.
+    /// a few common commands say a verb of their own, and Add Data names the file it was given,
+    /// unless the cause under the heading already does.
     #[test]
     fn a_failure_heading_names_the_tool_or_says_its_own_verb() {
         let mut app = RustGisApp::with_sample();
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("parcels.geojson");
+        let unreadable = dir.path().join("roads.geojson");
+        std::fs::write(&unreadable, "not geojson").unwrap();
         app.run("gp.run", json!({"tool": "buffer", "params": {"input": "Cities", "distance": "x"}})).unwrap_err();
         app.run("layer.addData", json!({"path": missing})).unwrap_err();
+        app.run("layer.addData", json!({"path": unreadable})).unwrap_err();
         app.run("project.open", json!({"path": dir.path().join("site.rgis")})).unwrap_err();
         toast_new_notices(&mut app, 0.0);
-        let titles: Vec<_> = app.map.toasts.iter().filter(|toast| toast.error).map(|toast| toast.title.as_deref()).collect();
+        let errors: Vec<_> = app.map.toasts.iter().filter(|toast| toast.error).collect();
+        let titles: Vec<_> = errors.iter().map(|toast| toast.title.as_deref()).collect();
+        // Each cause here names its file ("Couldn't find parcels.geojson."), so the heading doesn't.
         assert_eq!(
             titles,
-            [Some("Couldn't run Buffer on Cities."), Some("Couldn't add parcels.geojson."), Some("Couldn't open site.rgis.")]
+            [
+                Some("Couldn't run Buffer on Cities."),
+                Some("Couldn't add data."),
+                Some("Couldn't add data."),
+                Some("Couldn't open the project.")
+            ]
         );
+        // A cause that doesn't name the file leaves it to the heading.
+        let roads = errors.get(2).and_then(|toast| toast.failed.as_ref()).unwrap();
+        assert_eq!(roads.file.as_deref(), Some("roads.geojson"));
+        let heading = crate::diagnosticlog::failure_heading(&app.session, "layer.addData", roads, "expected ident at line 1");
+        assert_eq!(heading, "Couldn't add roads.geojson.");
+        // Another file whose name holds this one's doesn't name it.
+        let heading = crate::diagnosticlog::failure_heading(&app.session, "layer.addData", roads, "Couldn't find old_roads.geojson.");
+        assert_eq!(heading, "Couldn't add roads.geojson.");
+        let heading = crate::diagnosticlog::failure_heading(&app.session, "layer.addData", roads, "Couldn't find roads.geojson.bak");
+        assert_eq!(heading, "Couldn't add roads.geojson.");
         let tool = app.session.notices.iter().find(|notice| notice.command() == Some("gp.run")).unwrap();
         assert_eq!(notice_brief(&app, tool).and_then(|(title, _)| title).as_deref(), Some("Buffer"));
     }

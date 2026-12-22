@@ -1387,22 +1387,43 @@ pub(crate) fn failed_name<'a>(session: &'a Session, command: &'a str, failed: Op
     }
 }
 
+/// Whether `cause` names `file` as a whole name, not as part of a longer one (`a.csv` is not named
+/// by "Couldn't find data_a.csv.").
+fn names_file(cause: &str, file: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '-');
+    cause.match_indices(file).any(|(at, _)| {
+        let before = cause.get(..at).and_then(|text| text.chars().next_back());
+        let rest = cause.get(at + file.len()..).unwrap_or_default();
+        // A full stop that ends the sentence ("Couldn't find parcels.geojson.") ends the name too.
+        let ends_sentence = rest.strip_prefix('.').is_some_and(|after| after.is_empty() || after.starts_with(char::is_whitespace));
+        !before.is_some_and(part) && (ends_sentence || !rest.chars().next().is_some_and(part))
+    })
+}
+
 /// The first line of a failed command's message, in logical order (decision 29: "Couldn't
 /// {operation} {object}."). A few common commands have a verb of their own where "run" reads
 /// badly: "Couldn't open {file}.", "Couldn't save the project.", "Couldn't export {layer}.",
 /// "Couldn't add {file}."; the rest say "Couldn't run {command} on {layer}.", with a tool's name
-/// for the command, and the layer only while it is in the map in view.
-pub(crate) fn failure_heading(session: &Session, command: &str, failed: &Failed) -> String {
+/// for the command, and the layer only while it is in the map in view. The file is left to the
+/// `cause` when that already names it ("Couldn't add data." over "Couldn't find parcels.geojson.").
+pub(crate) fn failure_heading(session: &Session, command: &str, failed: &Failed, cause: &str) -> String {
     let layer = failed_layer(session.map(), failed).map(|layer| layer.name.as_str());
-    let file = failed.file.as_deref();
+    let given = failed.file.as_deref();
+    let file = given.filter(|file| !names_file(cause, file));
     match (command, layer, file) {
-        ("project.open", _, Some(file)) => return crate::i18n::fmt_raw("Couldn't open {file}.", &[("file", file)]),
+        ("project.open" | "project.openText", _, Some(file)) => return crate::i18n::fmt_raw("Couldn't open {file}.", &[("file", file)]),
+        ("project.open" | "project.openText", _, None) if given.is_some() => return tl_raw!("Couldn't open the project.").to_string(),
         ("project.save" | "project.saveAs", ..) => return tl_raw!("Couldn't save the project.").to_string(),
         ("share.exportLayer" | "share.exportRaster", Some(layer), _) => {
             return crate::i18n::fmt_raw("Couldn't export {layer}.", &[("layer", layer)]);
         }
         // Add Data has no layer until it succeeds: the file it was given is what failed.
-        ("layer.addData", None, Some(file)) => return crate::i18n::fmt_raw("Couldn't add {file}.", &[("file", file)]),
+        ("layer.addData" | "layer.addDataBytes" | "layer.addDataText" | "layer.addLayerFile", None, Some(file)) => {
+            return crate::i18n::fmt_raw("Couldn't add {file}.", &[("file", file)]);
+        }
+        ("layer.addData" | "layer.addDataBytes" | "layer.addDataText" | "layer.addLayerFile", None, None) if given.is_some() => {
+            return tl_raw!("Couldn't add data.").to_string();
+        }
         _ => {}
     }
     let name = failed_name(session, command, Some(failed));

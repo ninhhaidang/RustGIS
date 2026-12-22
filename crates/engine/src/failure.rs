@@ -166,7 +166,15 @@ impl Session {
             CmdError::new(message, layer.map(|id| Subject::Layer { id }), outcome)
         });
         if let Err(error) = &result {
-            let file = params.get("path").and_then(Value::as_str).and_then(Failed::file_of).map(|name| Self::redacted(&name).into_string());
+            // Add Data from bytes or text is given the file's name, read as its importer reads it.
+            let file = params
+                .get("path")
+                .and_then(Value::as_str)
+                .and_then(Failed::file_of)
+                .or_else(|| {
+                    params.get("fileName").and_then(Value::as_str).and_then(crate::cmd::raster::bytes_file_name).map(str::to_string)
+                })
+                .map(|name| Self::redacted(&name).into_string());
             let tool = attempt.tool.or_else(|| {
                 let name = (id == "gp.run").then(|| params.get("tool").and_then(Value::as_str)).flatten()?;
                 crate::cmd::gp::resolve_tool(name).map(|spec| spec.name.to_string())
@@ -379,6 +387,19 @@ mod tests {
         s.run_detailed("layer.addData", &json!({"path": "/no/such/token=secret"})).unwrap_err();
         let kept = s.notices.last().and_then(|n| n.failed()).cloned().unwrap();
         assert_eq!(kept.file.as_deref(), Some("[REDACTED]"));
+        // Add Data from text is given its file's name, not a path.
+        s.run_detailed("layer.addDataText", &json!({"fileName": "sites.geojson", "text": "not geojson"})).unwrap_err();
+        let kept = s.notices.last().and_then(|n| n.failed()).cloned().unwrap();
+        assert_eq!(kept.file.as_deref(), Some("sites.geojson"));
+        // A name given with a Windows folder is read as the importer reads it, on any system.
+        s.run_detailed("layer.addDataText", &json!({"fileName": r"C:\uploads\roads.geojson", "text": "not geojson"})).unwrap_err();
+        let kept = s.notices.last().and_then(|n| n.failed()).cloned().unwrap();
+        assert_eq!(kept.file.as_deref(), Some("roads.geojson"));
+        // Given both, the path is the file.
+        s.run_detailed("layer.addDataText", &json!({"path": "/no/such/roads.geojson", "fileName": "sites.geojson", "text": "x"}))
+            .unwrap_err();
+        let kept = s.notices.last().and_then(|n| n.failed()).cloned().unwrap();
+        assert_eq!(kept.file.as_deref(), Some("roads.geojson"));
         // A gp.run refusal before execution (missing required parameter) still names its tool.
         s.run_detailed("gp.run", &json!({"tool": "buffer", "params": {"distance": 10}})).unwrap_err();
         let kept = s.notices.last().and_then(|n| n.failed()).cloned().unwrap();
@@ -413,6 +434,16 @@ mod tests {
     #[test]
     fn a_tool_run_target_drops_file_paths_and_keeps_project_names() {
         let mut s = Session::new(sample::world_project());
+        // A table in the project heads the run as a layer in the map in view does; a layer of
+        // another map doesn't, as the tool would read that name as a file.
+        s.project
+            .tables
+            .push(crate::project::Table::new(9001, rustgis_data::Dataset::new("records", rustgis_data::GeometryType::None, vec![])));
+        assert_eq!(s.tool_run_target(&json!({"input": "records"})).as_deref(), Some("records"));
+        assert_eq!(s.tool_run_target(&json!({"input": "Cities"})).as_deref(), Some("Cities"));
+        s.run("map.new", &json!({"name": "Other"})).unwrap();
+        assert_eq!(s.tool_run_target(&json!({"input": "Cities"})), None);
+        s.run("map.activate", &json!({"name": "World"})).unwrap();
         s.run_detailed("gp.run", &json!({"tool": "buffer", "params": {"input": "Cities", "distance": "x"}})).unwrap_err();
         let record = s.diagnostics.records().into_iter().last().unwrap();
         assert_eq!(record.run.as_ref().and_then(|r| r.target.as_deref()), Some("Cities"));
