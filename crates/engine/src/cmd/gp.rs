@@ -3024,7 +3024,10 @@ fn streamed_inputs_with(
             let narrowed = match narrowed {
                 Some(read) => Some(read),
                 None => fields_alone(l, spec, params, has_environment_extent)
-                    .map(|keep| l.load_fields_counted(&keep))
+                    .map(|fields| match fields {
+                        rustgis_analysis::FieldsRead::Selected(keep) => l.load_fields_counted(&keep),
+                        rustgis_analysis::FieldsRead::All => l.load_all_fields_counted(),
+                    })
                     .transpose()
                     .map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, &l.name))?
                     .flatten(),
@@ -3187,7 +3190,7 @@ fn fields_alone(
     spec: Option<&rustgis_analysis::ToolSpec>,
     params: &Value,
     has_environment_extent: bool,
-) -> Option<Vec<usize>> {
+) -> Option<rustgis_analysis::FieldsRead> {
     if has_environment_extent || l.definition_query.is_some() {
         return None;
     }
@@ -11352,11 +11355,23 @@ mod fields_alone_tests {
                 s.map_mut().layer_mut(id).unwrap().selection.clear();
             }
 
-            // Join Field without Transfer Fields transfers every field: read whole, which is no slower.
+            // Join Field without Transfer Fields transfers every field: all of them are read, and
+            // no geometry, with the same table and notices as on the layer read whole.
             let spec = rustgis_analysis::TOOLS.iter().find(|t| t.id == "joinField");
-            let params = json!({"target": "keys", "targetField": "note", "joinTable": "pts"});
+            let params = json!({"target": "keys", "targetField": "note", "joinTable": "pts", "output": "joinedAll"});
             let (data, _) = streamed_inputs(streamed.map(), spec, &params, false, None).unwrap();
             assert_eq!(data["pts"].fields.len(), 4);
+            assert_eq!(data["pts"].features.len(), 300, "{}", path.display());
+            assert!((0..300).all(|r| data["pts"].features.geometry(r).is_none()), "{}", path.display());
+            let cmd = json!({"tool": "joinField", "params": params});
+            let marks = (streamed.notice_mark(), whole.notice_mark());
+            streamed.run("gp.run", &cmd).unwrap();
+            whole.run("gp.run", &cmd).unwrap();
+            let said = |s: &Session, mark| s.notices_since(mark).iter().map(|n| n.text.clone()).collect::<Vec<_>>();
+            assert_eq!(said(&streamed, marks.0), said(&whole, marks.1), "{}", path.display());
+            let (a, b) = (&streamed.project.tables.last().unwrap().dataset, &whole.project.tables.last().unwrap().dataset);
+            assert_eq!((&a.name, &a.fields), (&b.name, &b.fields), "{}", path.display());
+            assert_eq!(a.features, b.features, "{}", path.display());
 
             // A definition query tests its own fields: the layer is read whole.
             let id = streamed.map().layer_by_name("pts").unwrap().id;
@@ -11373,6 +11388,91 @@ mod fields_alone_tests {
         };
         for file in ["pts.gpkg", "pts.parquet"] {
             check(&dir.join(file));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Join Field without Transfer Fields on a saved layer whose source gained a column reads all
+    /// source fields without geometry, keeping the appended column and matching a whole read.
+    #[test]
+    fn join_field_without_transfer_fields_reads_appended_source_columns() {
+        let dir = std::env::temp_dir().join(format!("rustgis-fields-appended-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let check = |name: &str| {
+            let path = dir.join(name);
+            let project = dir.join(format!("{name}.rgis"));
+            let mut s = Session::new(crate::Project::default());
+            s.map_mut().add_dataset(points());
+            s.run("share.exportLayer", &json!({"layer": "pts", "path": path})).unwrap();
+
+            // Save a project referencing the 4-field streamed layer and the target keys table.
+            let mut saved = Session::new(crate::Project::default());
+            saved.run("layer.addData", &json!({"path": path, "name": "pts", "stream": true})).unwrap();
+            saved.map_mut().add_dataset(keys());
+            saved.run("project.saveAs", &json!({"path": project})).unwrap();
+            drop(saved);
+
+            // Replace the source on disk with a 5-field version (appended trailing column).
+            let mut fields = points().fields;
+            fields.push(Field::new("extra", FieldType::Text));
+            let mut full_ds = Dataset::new("pts", GeometryType::Point, fields);
+            for i in 0..300u32 {
+                let attrs = vec![
+                    Value::Text(format!("z{}", i % 7)),
+                    Value::Text(format!("n{i}")),
+                    Value::Float(f64::from(i) * 1.5),
+                    Value::Text(format!("t{}", i % 3)),
+                    Value::Text(format!("e{i}")),
+                ];
+                full_ds.push_next(Some(Geometry::Point(Coord::new(f64::from(i % 20), f64::from(i / 20)))), attrs);
+            }
+            std::fs::remove_file(&path).unwrap();
+            let mut export = Session::new(crate::Project::default());
+            export.map_mut().add_dataset(full_ds);
+            export.run("share.exportLayer", &json!({"layer": "pts", "path": path})).unwrap();
+            drop(export);
+
+            // Reopen the saved project: its saved schema still lists only 4 fields.
+            let mut streamed = Session::new(crate::Project::default());
+            streamed.run("project.open", &json!({"path": project})).unwrap();
+            let layer = streamed.map().layer_by_name("pts").unwrap();
+            assert!(layer.is_streamed());
+            assert_eq!(layer.dataset.fields.len(), 4, "{}", path.display());
+
+            // Compare fields-alone input read against a whole read on the same reopened layer.
+            let spec = rustgis_analysis::TOOLS.iter().find(|t| t.id == "joinField");
+            let params = json!({"target": "keys", "targetField": "note", "joinTable": "pts", "output": "joinedAll"});
+            let (data, read_notices) = streamed_inputs(streamed.map(), spec, &params, false, None).unwrap();
+            let names: Vec<&str> = data["pts"].fields.iter().map(|f| f.name.as_str()).collect();
+            assert_eq!(names, vec!["zone", "note", "value", "tag", "extra"], "{}", path.display());
+            assert_eq!(data["pts"].features.len(), 300, "{}", path.display());
+            assert!((0..300).all(|r| data["pts"].features.geometry(r).is_none()), "{}", path.display());
+
+            let (whole_ds, whole_unread) = layer.load_all_counted().unwrap();
+            let whole_notices = crate::cmd::whole::Unread::of(layer.name.clone(), whole_unread).lines();
+            assert_eq!(read_notices, whole_notices, "{}", path.display());
+            assert_eq!(data["pts"].fields, whole_ds.fields, "{}", path.display());
+
+            // Run Join Field on both the reopened streamed project and a whole-loaded session.
+            let mut whole = Session::new(crate::Project::default());
+            whole.run("layer.addData", &json!({"path": path, "name": "pts", "stream": false})).unwrap();
+            whole.map_mut().add_dataset(keys());
+            let cmd = json!({"tool": "joinField", "params": params});
+            let mark = streamed.notice_mark();
+            streamed.run("gp.run", &cmd).unwrap();
+            whole.run("gp.run", &cmd).unwrap();
+            assert!(
+                streamed.notices_since(mark).iter().any(|n| n.text.contains("not listed in the saved layer") && n.text.contains("'extra'")),
+                "{}",
+                path.display()
+            );
+            let (a, b) = (&streamed.project.tables.last().unwrap().dataset, &whole.project.tables.last().unwrap().dataset);
+            assert_eq!((&a.name, &a.fields), (&b.name, &b.fields), "{}", path.display());
+            assert_eq!(a.features, b.features, "{}", path.display());
+            assert!(a.fields.iter().any(|f| f.name == "extra"), "{}", path.display());
+        };
+        for file in ["pts.gpkg", "pts.parquet"] {
+            check(file);
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -1468,6 +1468,23 @@ impl Layer {
         self.read_source_kept(&copy, Some(keep), read).map(|r| Some(Self::counted_report(r)))
     }
 
+    /// [`Layer::load_fields_counted`] of every field the source currently has, and no geometry.
+    /// Sized from the source header rather than the saved layer so columns appended since the
+    /// layer was saved are read along with the rest.
+    pub fn load_all_fields_counted(&self) -> Result<Option<(Dataset, Unreadable)>, String> {
+        if self.source.as_ref().is_none_or(|s| s.is_open() && !s.reads_fields(&[])) {
+            return Ok(None);
+        }
+        let Some(copy) = self.open_source()?.filter(|copy| copy.reads_fields(&[])) else { return Ok(None) };
+        let Some(count) = copy.info().map(|info| info.fields.len()) else { return Ok(None) };
+        let keep: Vec<usize> = (0..count).collect();
+        if !copy.reads_fields(&keep) {
+            return Ok(None);
+        }
+        let read = || copy.read_fields(&keep).unwrap_or_else(|| Err("the layer's source can't read some fields alone".into()));
+        self.read_source_kept(&copy, None, read).map(|r| Some(Self::counted_report(r)))
+    }
+
     /// Reads a complete subset when the source can provide it and the caller can bound the
     /// request in the source's coordinates. Returns `None` when a whole read is needed.
     pub fn load_extent_counted(

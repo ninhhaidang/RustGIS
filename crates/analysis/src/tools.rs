@@ -10699,12 +10699,21 @@ const MAX_PIVOT_CELLS: usize = 10_000_000;
 /// field's name and any suffix that tells two names apart.
 const MAX_PIVOT_NAME: usize = 64;
 
-/// The fields of its layer parameter `param` that a run of `tool` with `params` reads, by their
-/// places in `schema` (that layer's fields, no rows needed), in ascending order, when it reads
-/// nothing else of that layer: no geometry and no other field. A layer read in place is then read
-/// for those fields alone. `None` for a tool that reads more, or parameters it would refuse, which
-/// the whole read then reports as before. The fields are found as the tool finds them.
-pub fn fields_read(tool: &str, param: &str, schema: &Dataset, params: &Json) -> Option<Vec<usize>> {
+/// Which fields of a layer a tool reads when it needs none of its geometry ([`fields_read`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FieldsRead {
+    /// Only the fields at these places in the layer's schema, in ascending order.
+    Selected(Vec<usize>),
+    /// Every field the layer's source currently has (sized from the source header, not only the
+    /// layer's saved fields).
+    All,
+}
+
+/// The fields of its layer parameter `param` that a run of `tool` with `params` reads, when it
+/// reads nothing else of that layer: no geometry and no other field. A layer read in place is then
+/// read for those fields alone. `None` for a tool that reads more, or parameters it would refuse,
+/// which the whole read then reports as before. The fields are found as the tool finds them.
+pub fn fields_read(tool: &str, param: &str, schema: &Dataset, params: &Json) -> Option<FieldsRead> {
     let mut keep = match (tool, param) {
         ("summaryStatistics", "input") => {
             let mut keep: Vec<usize> =
@@ -10724,16 +10733,21 @@ pub fn fields_read(tool: &str, param: &str, schema: &Dataset, params: &Json) -> 
             keep
         }
         // Join Field reads the key and the fields it transfers of its source, and nothing of its
-        // geometry. Without Transfer Fields it transfers them all, and a read of every field
-        // without geometry measured no faster than a whole read (slower in a GeoPackage, whose
-        // whole read runs on several threads): read whole then.
+        // geometry. Without Transfer Fields it transfers them all: every field the source has,
+        // still without the geometry, which a GeoPackage reads on several threads as its whole
+        // read is.
         ("joinField", "joinTable") => {
             let mut p = params.as_object()?.clone();
             normalize_join_field_params(&mut p);
             let p = Json::Object(p);
             let mut keep = vec![find_field_case_insensitive(schema, s(&p, "joinField")).ok()?];
-            for name in transfer_fields(&p).ok()?? {
-                keep.push(find_field_case_insensitive(schema, &name).ok()?);
+            match transfer_fields(&p).ok()? {
+                Some(names) => {
+                    for name in names {
+                        keep.push(find_field_case_insensitive(schema, &name).ok()?);
+                    }
+                }
+                None => return Some(FieldsRead::All),
             }
             keep
         }
@@ -10751,7 +10765,7 @@ pub fn fields_read(tool: &str, param: &str, schema: &Dataset, params: &Json) -> 
     };
     keep.sort_unstable();
     keep.dedup();
-    (!keep.is_empty()).then_some(keep)
+    (!keep.is_empty()).then_some(FieldsRead::Selected(keep))
 }
 
 /// Pivot Table: a row for each combination of the row fields' values (one row without them), then
