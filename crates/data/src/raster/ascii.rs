@@ -30,6 +30,34 @@ pub(crate) fn looks_like(text: &str) -> bool {
     false
 }
 
+/// Uncompressed pixel bytes of an ASCII grid (`ncols × nrows × 4`, since RustGIS holds each cell
+/// as `f32`), read from the header alone without decoding pixels; `None` when the header can't be
+/// read or doesn't name valid positive dimensions. Reads at most 4 KiB.
+pub fn decoded_bytes<R: std::io::Read>(input: R) -> Option<u64> {
+    use std::io::Read as _;
+    let mut prefix = Vec::new();
+    input.take(4096).read_to_end(&mut prefix).ok()?;
+    let text = String::from_utf8_lossy(&prefix);
+    let mut tokens = text.trim_start_matches(['\u{feff}', ' ', '\t', '\r', '\n']).split_ascii_whitespace().peekable();
+    let (mut ncols, mut nrows) = (None, None);
+    for _ in 0..16 {
+        let Some(key) = tokens.peek().map(|k| k.to_ascii_lowercase()) else { break };
+        if key.parse::<f64>().is_ok() {
+            break;
+        }
+        tokens.next();
+        let value: f64 = tokens.next()?.parse().ok()?;
+        let dim = (value >= 1.0 && value <= u32::MAX as f64 && value.fract() == 0.0).then_some(value as u32);
+        match key.as_str() {
+            "ncols" => ncols = dim,
+            "nrows" => nrows = dim,
+            _ => {}
+        }
+    }
+    let (w, h) = (ncols?, nrows?);
+    Some(u64::from(w).saturating_mul(u64::from(h)).saturating_mul(std::mem::size_of::<f32>() as u64))
+}
+
 /// Reads an ASCII grid. Without a known coordinate system, coordinates that fit in degrees are
 /// taken as WGS 84 longitude/latitude, and the raster says so (`Raster::lost`).
 pub fn read(text: &str, name: &str, crs: Option<Crs>) -> Result<Raster> {
@@ -381,5 +409,15 @@ mod tests {
         let max =
             read("ncols 1\nnrows 1\nxllcorner 10\nyllcorner 40\ncellsize 1\n170141183460469231731687303715884105727", "c", None).unwrap();
         assert_eq!(max.rounded, vec![1]);
+    }
+
+    #[test]
+    fn decoded_bytes_reads_header_without_decoding() {
+        let grid = b"\xef\xbb\xbfxllcorner 0\nyllcorner 0\ncellsize 1\nNCOLS 64\nNROWS 32\n0 1 2 3\n";
+        assert_eq!(decoded_bytes(&grid[..]), Some(64 * 32 * 4));
+        assert_eq!(decoded_bytes(&b"ncols 0\nnrows 10\n"[..]), None);
+        assert_eq!(decoded_bytes(&b"ncols 1.5\nnrows 10\n"[..]), None);
+        assert_eq!(decoded_bytes(&b"ncols 10\n"[..]), None);
+        assert_eq!(decoded_bytes(&b"1 2 3 4\n"[..]), None);
     }
 }

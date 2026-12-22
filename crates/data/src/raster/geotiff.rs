@@ -2089,8 +2089,27 @@ pub fn unpack_rgba(grey: &Raster, bytes: &[u8]) -> Result<Option<Raster>> {
     unpack_rgba_within(grey, bytes, max_samples())
 }
 
+/// [`unpack_rgba`], additionally keeping extra transient memory during the check and split within
+/// `extra_bytes` (beyond `grey` and `bytes`, which are already held): checking decodes one packed
+/// `u32` band (4 bytes/pixel), and splitting allocates at most `split_bytes_per_pixel` extra bytes
+/// per pixel (at least 20 for unpacking `packed` + four `f32` bands, or higher when the caller
+/// also re-encodes the split raster).
+pub fn unpack_rgba_budgeted(grey: &Raster, bytes: &[u8], extra_bytes: u64, split_bytes_per_pixel: u64) -> Result<Option<Raster>> {
+    let sample_limit = max_samples();
+    let per_pixel = split_bytes_per_pixel.max(20);
+    let check_limit = sample_limit.min(usize::try_from(extra_bytes / 4).unwrap_or(usize::MAX));
+    let split_limit = sample_limit.min(usize::try_from((extra_bytes / per_pixel).saturating_mul(4)).unwrap_or(usize::MAX));
+    unpack_rgba_limits(grey, bytes, check_limit, split_limit)
+}
+
 /// [`unpack_rgba`] holding at most `limit` samples.
 fn unpack_rgba_within(grey: &Raster, bytes: &[u8], limit: usize) -> Result<Option<Raster>> {
+    unpack_rgba_limits(grey, bytes, limit, limit)
+}
+
+/// [`unpack_rgba`] checking at most `check_limit` pixels and splitting at most `split_limit`
+/// output samples (four per pixel).
+fn unpack_rgba_limits(grey: &Raster, bytes: &[u8], check_limit: usize, split_limit: usize) -> Result<Option<Raster>> {
     let [band] = &grey.bands[..] else { return Ok(None) };
     if grey.data_type != "UInt32" {
         return Ok(None);
@@ -2113,7 +2132,7 @@ fn unpack_rgba_within(grey: &Raster, bytes: &[u8], limit: usize) -> Result<Optio
     // isn't (IDs whose no-data value reads past every colour) is never refused as one. An image
     // too large to decode at all can't be told apart.
     // Said as unchecked, not as a loss: the band may not be colour at all.
-    if n > limit {
+    if n > check_limit {
         return Err(DataError::Unsupported(format!(
             "its {w} × {h} pixels are too many to check for packed colours: clip the tool's inputs to a smaller area first"
         )));
@@ -2135,7 +2154,7 @@ fn unpack_rgba_within(grey: &Raster, bytes: &[u8], limit: usize) -> Result<Optio
         return Err(err("it is rotated or skewed, which packed colours aren't split for"));
     }
     // An overview's pixels aren't the image's: its colours come from the whole image, as four bands.
-    if !same_grid || n.saturating_mul(4) > limit {
+    if !same_grid || n.saturating_mul(4) > split_limit {
         return Err(too_many());
     }
     // A file with no GeoTIFF tags has only a stand-in place, which the rebuilt raster would
@@ -2277,6 +2296,30 @@ pub fn stored_as<R: Read + Seek>(input: R) -> Option<Stored> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn stored_at(path: &std::path::Path) -> Option<Stored> {
     stored_as(std::io::BufReader::new(crate::provenance::open(path).ok()?))
+}
+
+/// Uncompressed pixel bytes of the TIFF's first image (`width × height × bands × sample_bytes`,
+/// at least 4 bytes per sample because RustGIS holds each decoded band as `f32`), or the
+/// resampled north-up `f32` grid size when the TIFF carries a rotated/skewed affine transform
+/// (whichever is larger), read from the header alone without decoding pixels; `None` when the
+/// header can't be read.
+pub fn decoded_bytes<R: Read + Seek>(input: R) -> Option<u64> {
+    let mut l = Limits::default();
+    l.ifd_value_size = 1 << 20;
+    let mut dec = Decoder::new(reader(input).ok()?).ok()?.with_limits(l);
+    let (w, h) = dec.dimensions().ok()?;
+    let bands = samples(&mut dec);
+    let per_sample = sample_bytes(&mut dec).max(std::mem::size_of::<f32>()) as u64;
+    let stored = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(bands as u64).saturating_mul(per_sample);
+    let turned = geo_tags(&mut dec, None)
+        .ok()
+        .and_then(|g| g.affine)
+        .and_then(|affine| super::north_up_size(w, h, bands, affine, max_samples()).ok())
+        .map(|(ow, oh, ..)| {
+            u64::from(ow).saturating_mul(u64::from(oh)).saturating_mul(bands as u64).saturating_mul(std::mem::size_of::<f32>() as u64)
+        })
+        .unwrap_or(0);
+    Some(stored.max(turned))
 }
 
 /// [`read`] from a file, decoding its strips or tiles on several threads.
@@ -4673,6 +4716,53 @@ mod tests {
         let bytes = out.into_inner();
         let grey = read(std::io::Cursor::new(bytes.clone()), "ids").unwrap();
         assert!(matches!(unpack_rgba_within(&grey, &bytes, 1), Err(DataError::Unsupported(_))));
+    }
+
+    /// `unpack_rgba_budgeted` bounds both the raw check decode (4 bytes/pixel) and the split peak
+    /// (20 extra bytes/pixel) without falsely refusing non-packed `UInt32` bands when the check fits.
+    #[test]
+    fn unpack_rgba_budgeted_bounds_check_and_split_peak() {
+        use tiff::encoder::{TiffEncoder, colortype};
+        // 2x2 = 4 pixels: check needs 16 extra bytes, split peak needs 80 extra bytes.
+        let mut packed_out = std::io::Cursor::new(Vec::new());
+        TiffEncoder::new(&mut packed_out)
+            .unwrap()
+            .write_image::<colortype::Gray32>(2, 2, &[0xFF0A_141E, 0xFF00_0001, 0, 0xFFFF_FFFF])
+            .unwrap();
+        let packed_bytes = packed_out.into_inner();
+        let mut packed_grey = read(std::io::Cursor::new(packed_bytes.clone()), "packed").unwrap();
+        packed_grey.georeferenced = true;
+
+        assert!(matches!(unpack_rgba_budgeted(&packed_grey, &packed_bytes, 15, 20), Err(DataError::Unsupported(_))));
+        let err = unpack_rgba_budgeted(&packed_grey, &packed_bytes, 79, 20).unwrap_err();
+        assert!(err.to_string().contains("too many to hold as four bands"), "{err}");
+        let split = unpack_rgba_budgeted(&packed_grey, &packed_bytes, 80, 20).unwrap().expect("splits at exact budget");
+        assert_eq!(split.band_count(), 4);
+
+        // Non-packed UInt32 that rounds to 0xFF00_0000 in f32 (so it passes the f32 pre-check and
+        // decodes raw u32s): returns Ok(None) when the 16-byte check fits, even below the 80-byte split peak.
+        let mut raw_out = std::io::Cursor::new(Vec::new());
+        TiffEncoder::new(&mut raw_out).unwrap().write_image::<colortype::Gray32>(2, 2, &[0xFEFF_FF80, 0, 0, 0]).unwrap();
+        let raw_bytes = raw_out.into_inner();
+        let raw_grey = read(std::io::Cursor::new(raw_bytes.clone()), "ids").unwrap();
+        assert!(unpack_rgba_budgeted(&raw_grey, &raw_bytes, 16, 20).unwrap().is_none());
+    }
+
+    /// `decoded_bytes` accounts for the resampled north-up grid when a GeoTIFF is rotated.
+    #[test]
+    fn decoded_bytes_counts_rotated_north_up_grid() {
+        use tiff::encoder::{TiffEncoder, colortype};
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut enc = TiffEncoder::new(&mut out).unwrap();
+        let mut img = enc.new_image::<colortype::Gray32Float>(2, 2).unwrap();
+        // ModelTransformationTag: affine (x0=10, xc=2, xr=0.5, y0=20, yc=0.5, yr=-2) -> 3x3 north-up grid.
+        let matrix = [2.0, 0.5, 0.0, 10.0, 0.5, -2.0, 0.0, 20.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        img.encoder().write_tag(Tag::ModelTransformationTag, &matrix[..]).unwrap();
+        img.write_data(&[1.0f32, 2.0, 3.0, 4.0]).unwrap();
+        let bytes = out.into_inner();
+        let loaded = read(std::io::Cursor::new(&bytes), "rot").unwrap();
+        assert_eq!((loaded.width, loaded.height), (3, 3));
+        assert_eq!(decoded_bytes(std::io::Cursor::new(&bytes)), Some(3 * 3 * 4));
     }
 
     /// An RGBA raster written as floats keeps how see-through each pixel is: its alpha is on the

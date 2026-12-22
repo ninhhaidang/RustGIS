@@ -2105,6 +2105,7 @@ fn unshifted_note(ds: &Dataset, layer_name: &str, job: &Job) -> Option<LossMessa
 /// Reads one output file back as a layer, table or message. `dir` is the native working folder,
 /// for formats read with their sidecar files (shapefiles). GeoJSON with values JSON can't hold is
 /// rewritten in place ([`non_finite_as_null`]).
+#[expect(clippy::too_many_arguments, reason = "output loading carries job, folder, notices and remaining split budget")]
 fn load(
     file_name: &str,
     file: &mut Vec<u8>,
@@ -2113,6 +2114,7 @@ fn load(
     dir: Option<&Path>,
     messages: &mut Vec<String>,
     losses: &mut Vec<LossMessage>,
+    budget_remaining: Option<&mut u64>,
 ) -> Option<OutputLayer> {
     let mut ext = Path::new(file_name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let bytes: &[u8] = file;
@@ -2150,7 +2152,10 @@ fn load(
     match ext.as_str() {
         "tif" | "tiff" | "asc" => match rustgis_data::raster::read_bytes(file_name, bytes) {
             Ok(grey) => {
-                let bytes = if ext == "asc" { bytes.to_vec() } else { colours_split(&grey, bytes, layer_name, messages, losses) };
+                // `bytes` always covers the whole `file` for raster extensions (never BOM-stripped),
+                // so moving `file` avoids duplicating unchanged encoded buffers.
+                let raw = std::mem::take(file);
+                let bytes = if ext == "asc" { raw } else { colours_split(&grey, raw, layer_name, messages, losses, budget_remaining) };
                 Some(OutputLayer::Raster { name: layer_name.to_string(), file_name: file_name.to_string(), bytes })
             }
             Err(e) => {
@@ -2394,17 +2399,43 @@ fn hold_in_lonlat_in_place(ds: &mut Dataset) -> rustgis_data::Result<()> {
 /// A GeoTIFF output's bytes for its layer: one of packed colour (a single `UInt32` band of
 /// `0xAABBGGRR`, as Panchromatic Sharpening writes by default) rewritten as red, green, blue and
 /// alpha byte bands before anything holds it as `f32`, which drops the red byte (#2594), and said;
-/// any other as the tool wrote it. `grey` is the file as read.
+/// any other as the tool wrote it. `grey` is the file as read. When `budget_remaining` is given,
+/// the split's extra transient peak must fit within it and the net retained increase is deducted.
 fn colours_split(
     grey: &rustgis_data::raster::Raster,
-    bytes: &[u8],
+    bytes: Vec<u8>,
     layer_name: &str,
     messages: &mut Vec<String>,
     losses: &mut Vec<LossMessage>,
+    budget_remaining: Option<&mut u64>,
 ) -> Vec<u8> {
+    use rustgis_data::capped::Limit;
     use rustgis_data::raster::geotiff;
-    match geotiff::unpack_rgba(grey, bytes).and_then(|r| r.map(|r| geotiff::write_all(&r)).transpose()) {
+    // Extra peak during `write_all_within` beyond `grey` and `bytes`: four f32 bands (16), four
+    // byte channels (4), interleaved RGBA buffer (4), plus strip compression scratch (4) = 28
+    // bytes/pixel, plus the encoded TIFF capped by `Limit`.
+    const REWRITE_SCRATCH_PER_PIXEL: u64 = 28;
+    let old_len = bytes.len() as u64;
+    let pixels = u64::from(grey.width).saturating_mul(u64::from(grey.height));
+    let rewrite = match budget_remaining.as_deref() {
+        Some(&remaining) => geotiff::unpack_rgba_budgeted(grey, &bytes, remaining, REWRITE_SCRATCH_PER_PIXEL).and_then(|r| {
+            r.map(|r| {
+                let scratch = pixels.saturating_mul(REWRITE_SCRATCH_PER_PIXEL);
+                let out_cap = usize::try_from(remaining.saturating_sub(scratch)).unwrap_or(usize::MAX);
+                geotiff::write_all_within(&r, &Limit::new(out_cap))
+            })
+            .transpose()
+        }),
+        None => geotiff::unpack_rgba(grey, &bytes).and_then(|r| r.map(|r| geotiff::write_all(&r)).transpose()),
+    };
+    match rewrite {
         Ok(Some(rgba)) => {
+            if let Some(remaining) = budget_remaining {
+                // One decoded f32 band and the original encoded bytes were already counted;
+                // splitting replaces them with four decoded f32 bands and the new encoded TIFF.
+                let retained_extra = (rgba.len() as u64).saturating_add(pixels.saturating_mul(12)).saturating_sub(old_len);
+                *remaining = remaining.saturating_sub(retained_extra);
+            }
             messages.push(format!(
                 "{layer_name}: its one band of packed colours (alpha, blue, green and red bytes) was split into red, green and blue bands, see-through where alpha is 0 or the pixel is no-data"
             ));
@@ -2418,19 +2449,19 @@ fn colours_split(
             }
             rgba
         }
-        Ok(None) => bytes.to_vec(),
+        Ok(None) => bytes,
         // Undecided: the band may not be colour at all, so no loss is claimed.
         Err(rustgis_data::DataError::Unsupported(why)) => {
             messages.push(format!(
                 "{layer_name}: its one band couldn't be checked for packed colours ({why}): it is kept as written; if it holds packed colours, their red byte is lost"
             ));
-            bytes.to_vec()
+            bytes
         }
         Err(e) => {
             messages.push(format!(
                 "{layer_name}: its one band of packed colours couldn't be split into red, green and blue bands ({e}): it is kept as one band of 32-bit floats, which lose the red byte"
             ));
-            bytes.to_vec()
+            bytes
         }
     }
 }
@@ -2759,6 +2790,7 @@ fn load_csv_part(
     messages: &mut Vec<String>,
     losses: &mut Vec<LossMessage>,
     emptied: &mut usize,
+    budget_remaining: Option<&mut u64>,
 ) -> Option<OutputLayer> {
     let csv = Path::new(file_name).extension().is_some_and(|e| e.eq_ignore_ascii_case("csv"));
     let part_emptied = if csv {
@@ -2772,7 +2804,7 @@ fn load_csv_part(
     } else {
         0
     };
-    let layer = load(file_name, bytes, layer_name, job, dir, messages, losses)?;
+    let layer = load(file_name, bytes, layer_name, job, dir, messages, losses, budget_remaining)?;
     *emptied += part_emptied;
     Some(layer)
 }
@@ -2819,8 +2851,20 @@ fn numeric_text_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 /// Turns a finished run into layers and messages. `files` are the new files in the working
 /// folder (by file name), `lines` what the runner printed (its last line, if JSON, holds the
 /// tool's structured results), `dir` the native working folder if there is one. A file's bytes
-/// may be rewritten in their buffer as they are read ([`load`]).
+/// may be rewritten or moved out of their buffer as they are read ([`load`]).
 pub fn finish(job: &Job, files: &mut [(String, Vec<u8>)], lines: &[String], dir: Option<&Path>) -> ToolResult {
+    finish_within(job, files, lines, dir, None)
+}
+
+/// [`finish`], additionally bounding packed-colour raster splits against `budget_remaining` when
+/// supplied by the native output collector.
+pub(crate) fn finish_within(
+    job: &Job,
+    files: &mut [(String, Vec<u8>)],
+    lines: &[String],
+    dir: Option<&Path>,
+    mut budget_remaining: Option<u64>,
+) -> ToolResult {
     let mut lines: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
     let outputs = match lines.last().map(|l| serde_json::from_str::<Value>(l)) {
         Some(Ok(Value::Object(m))) => {
@@ -2841,26 +2885,36 @@ pub fn finish(job: &Job, files: &mut [(String, Vec<u8>)], lines: &[String], dir:
 
     let mut layers = Vec::new();
     let mut used_names: Vec<String> = Vec::new();
+    let mut used_slots = vec![false; files.len()];
     let mut shortened_names = 0usize;
     for (file, name) in &job.outputs {
-        // A tool may pick its own extension (a shapefile for a vector output).
+        // A tool may pick its own extension (a shapefile for a vector output). Each slot in
+        // `files` is matched at most once so moving its buffer out in `load` never leaves a later
+        // output reading an emptied slot.
         let stem = Path::new(file).file_stem();
-        let found = files.iter().position(|(f, _)| f == file).or_else(|| {
-            files.iter().position(|(f, _)| {
+        let unused = |i: usize| !used_slots.get(i).copied().unwrap_or(false);
+        let found = files.iter().enumerate().position(|(i, (f, _))| unused(i) && f == file).or_else(|| {
+            files.iter().enumerate().position(|(i, (f, _))| {
                 let p = Path::new(f);
-                p.file_stem() == stem && p.extension().is_some_and(|e| e != "dbf" && e != "shx" && e != "prj")
+                unused(i) && p.file_stem() == stem && p.extension().is_some_and(|e| e != "dbf" && e != "shx" && e != "prj")
             })
         });
         let mut found: Vec<(usize, Option<String>)> = found.into_iter().map(|i| (i, None)).collect();
         let mut numbered_files: Vec<(usize, &str, String)> = files
             .iter()
             .enumerate()
-            .filter(|(_, (f, _))| Path::new(f).extension().is_some_and(|e| e != "dbf" && e != "shx" && e != "prj"))
+            .filter(|(i, (f, _))| unused(*i) && Path::new(f).extension().is_some_and(|e| e != "dbf" && e != "shx" && e != "prj"))
             .filter_map(|(i, (f, _))| numbered_output(&job.tool, file, f).map(|(kind, number)| (i, kind, number.to_string())))
             .collect();
         numbered_files.sort_by(|(_, _, a), (_, _, b)| numeric_text_cmp(a, b));
         found.extend(numbered_files.into_iter().map(|(i, kind, number)| (i, Some(format!("{kind}{number}")))));
         for (i, suffix) in found {
+            if let Some(slot) = used_slots.get_mut(i) {
+                if *slot {
+                    continue;
+                }
+                *slot = true;
+            }
             let Some((f, bytes)) = files.get_mut(i) else { continue };
             let (layer_name, was_shortened) = match suffix.as_deref() {
                 None => (name.clone(), false),
@@ -2884,7 +2938,9 @@ pub fn finish(job: &Job, files: &mut [(String, Vec<u8>)], lines: &[String], dir:
             };
             let mut emptied = 0;
             if blocks.len() < 2 {
-                if let Some(l) = load_csv_part(f, bytes, &layer_name, job, dir, &mut messages, &mut losses, &mut emptied) {
+                if let Some(l) =
+                    load_csv_part(f, bytes, &layer_name, job, dir, &mut messages, &mut losses, &mut emptied, budget_remaining.as_mut())
+                {
                     layers.push(l);
                     used_names.push(layer_name.clone());
                     if was_shortened {
@@ -2904,7 +2960,9 @@ pub fn finish(job: &Job, files: &mut [(String, Vec<u8>)], lines: &[String], dir:
             for (i, block) in blocks.iter().enumerate() {
                 let block_name = if i == 0 { layer_name.clone() } else { block_name(&layer_name, bytes, block, &given) };
                 let mut part = bytes.get(block.clone()).unwrap_or_default().to_vec();
-                if let Some(l) = load_csv_part(f, &mut part, &block_name, job, dir, &mut messages, &mut losses, &mut emptied) {
+                if let Some(l) =
+                    load_csv_part(f, &mut part, &block_name, job, dir, &mut messages, &mut losses, &mut emptied, budget_remaining.as_mut())
+                {
                     layers.push(l);
                     read.push(block_name.clone());
                 }
@@ -2952,7 +3010,7 @@ fn run(spec: &ToolSpec, inputs: &dyn Inputs, params: &Value) -> Result<ToolResul
     let job = prepare(spec, inputs, params)?;
     #[cfg(not(target_arch = "wasm32"))]
     {
-        native::run(&job).map_err(|e| format!("{}: {e}", spec.name))
+        native::run(&job).map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, spec.name))
     }
     #[cfg(target_arch = "wasm32")]
     {

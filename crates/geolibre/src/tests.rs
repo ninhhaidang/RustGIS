@@ -2016,10 +2016,141 @@ fn what_reading_a_split_colour_output_left_out_keeps_its_code() {
     grey.lost.push(Note::loss(LossCode::ChangedRounded, "values were rounded"));
     grey.lost.push(Note::plain("a table was left out"));
     let (mut messages, mut losses) = (Vec::new(), Vec::new());
-    colours_split(&grey, &tiff, "Sharpened", &mut messages, &mut losses);
+    colours_split(&grey, tiff, "Sharpened", &mut messages, &mut losses, None);
     assert_eq!(losses, [LossMessage { code: LossCode::ChangedRounded, text: "Sharpened: values were rounded".into() }]);
     assert!(messages.iter().any(|m| m == "Sharpened: a table was left out"), "{messages:?}");
     assert!(!messages.iter().any(|m| m.contains("rounded")), "{messages:?}");
+}
+
+/// Unchanged GeoTIFF and ASCII grid outputs move their encoded buffers out of `files` into
+/// `OutputLayer::Raster` without copying, while packed-colour GeoTIFFs still split with the
+/// same outputs and notices (#5393).
+#[test]
+fn unchanged_raster_outputs_move_without_copying() {
+    let job = Job {
+        tool: "slope".into(),
+        name: "Slope".into(),
+        files: Vec::new(),
+        args: Vec::new(),
+        outputs: vec![("output.tif".into(), "Slope".into())],
+        crs: Crs::from_epsg(32723).unwrap(),
+        own: None,
+        first: None,
+        notes: Vec::new(),
+        staging: None,
+    };
+    // Unchanged GeoTIFF: reuses the exact same heap allocation and empties the source slot.
+    let tiff = u32_tiff([1, 2, 3, 4], None, false);
+    let expected = tiff.clone();
+    let ptr = tiff.as_ptr();
+    let mut files = vec![("output.tif".into(), tiff)];
+    let result = finish(&job, &mut files, &[], None);
+    let Output::Layers(layers) = result.output else { panic!("layers") };
+    let [OutputLayer::Raster { bytes, .. }] = layers.as_slice() else { panic!("one raster: {layers:?}") };
+    assert_eq!(bytes, &expected);
+    assert_eq!(bytes.as_ptr(), ptr, "unchanged GeoTIFF buffer should be moved, not copied");
+    assert!(files[0].1.is_empty(), "source GeoTIFF buffer should be moved out of files");
+    assert!(result.messages.is_empty() && result.losses.is_empty(), "{:?} {:?}", result.messages, result.losses);
+
+    // Rotated packed-colour GeoTIFF (kept as written after split error): also reuses allocation.
+    let turned = u32_tiff([0xFF0A_141E; 4], None, true);
+    let turned_expected = turned.clone();
+    let turned_ptr = turned.as_ptr();
+    let mut turned_files = vec![("output.tif".into(), turned)];
+    let turned_result = finish(&job, &mut turned_files, &[], None);
+    let Output::Layers(turned_layers) = turned_result.output else { panic!("layers") };
+    let [OutputLayer::Raster { bytes: turned_bytes, .. }] = turned_layers.as_slice() else { panic!("one raster: {turned_layers:?}") };
+    assert_eq!(turned_bytes, &turned_expected);
+    assert_eq!(turned_bytes.as_ptr(), turned_ptr, "fallback GeoTIFF buffer should be moved, not copied");
+    assert!(turned_files[0].1.is_empty(), "source fallback GeoTIFF buffer should be moved out of files");
+    assert!(
+        turned_result.messages.iter().any(|m| m.contains("couldn't be split") && m.contains("rotated or skewed")),
+        "{:?}",
+        turned_result.messages
+    );
+
+    // ASCII grid output: also moves its encoded buffer without copying.
+    let asc_job = Job {
+        tool: "slope".into(),
+        name: "Slope".into(),
+        files: Vec::new(),
+        args: Vec::new(),
+        outputs: vec![("output.asc".into(), "Slope".into())],
+        crs: Crs::LonLat,
+        own: None,
+        first: None,
+        notes: Vec::new(),
+        staging: None,
+    };
+    let asc = b"ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\n1 2\n3 4\n".to_vec();
+    let asc_expected = asc.clone();
+    let asc_ptr = asc.as_ptr();
+    let mut asc_files = vec![("output.asc".into(), asc)];
+    let asc_result = finish(&asc_job, &mut asc_files, &[], None);
+    let Output::Layers(asc_layers) = asc_result.output else { panic!("layers") };
+    let [OutputLayer::Raster { bytes: asc_bytes, .. }] = asc_layers.as_slice() else { panic!("one raster: {asc_layers:?}") };
+    assert_eq!(asc_bytes, &asc_expected);
+    assert_eq!(asc_bytes.as_ptr(), asc_ptr, "ASCII grid buffer should be moved, not copied");
+    assert!(asc_files[0].1.is_empty(), "source ASCII buffer should be moved out of files");
+
+    // Packed-colour GeoTIFF: still splits into 4 UInt8 bands with the same notice and empties the
+    // source slot so the original encoded buffer is not retained in `files`.
+    let packed = u32_tiff([0xFF0A_141E, 0xFF00_0001, 0, 0xFFFF_FFFF], None, false);
+    let mut packed_files = vec![("output.tif".into(), packed)];
+    let packed_result = finish(&job, &mut packed_files, &[], None);
+    let Output::Layers(packed_layers) = packed_result.output else { panic!("layers") };
+    let [OutputLayer::Raster { file_name, bytes: rgba_bytes, .. }] = packed_layers.as_slice() else {
+        panic!("one raster: {packed_layers:?}")
+    };
+    let rgba = rustgis_data::raster::read_bytes(file_name, rgba_bytes).unwrap();
+    assert_eq!((rgba.band_count(), rgba.data_type.as_str(), &rgba.color), (4, "UInt8", &ColorHint::Rgb { alpha: true }));
+    assert!(packed_files[0].1.is_empty(), "source packed-colour buffer should be moved out of files");
+    assert!(
+        packed_result.messages.iter().any(|m| m.starts_with("Slope: its one band of packed colours") && m.contains("split")),
+        "{:?}",
+        packed_result.messages
+    );
+
+    // Budgeted split: when remaining budget is below the 28-byte/pixel rewrite scratch (112 bytes
+    // for 2x2) or cannot fit the encoded RGBA TIFF, splitting is skipped and the original buffer
+    // is moved with a notice.
+    let tight = u32_tiff([0xFF0A_141E, 0xFF00_0001, 0, 0xFFFF_FFFF], None, false);
+    let tight_expected = tight.clone();
+    let tight_ptr = tight.as_ptr();
+    let mut tight_files = vec![("output.tif".into(), tight)];
+    let tight_result = finish_within(&job, &mut tight_files, &[], None, Some(111));
+    let Output::Layers(tight_layers) = tight_result.output else { panic!("layers") };
+    let [OutputLayer::Raster { bytes: tight_bytes, .. }] = tight_layers.as_slice() else { panic!("one raster: {tight_layers:?}") };
+    assert_eq!(tight_bytes, &tight_expected);
+    assert_eq!(tight_bytes.as_ptr(), tight_ptr, "budget-capped fallback should still move without copying");
+    assert!(
+        tight_result.messages.iter().any(|m| m.contains("couldn't be split") && m.contains("too many to hold as four bands")),
+        "{:?}",
+        tight_result.messages
+    );
+
+    // Budget fits unpack + rewrite scratch (112 bytes) but not the encoded RGBA TIFF output:
+    // `write_all_within` refuses and falls back to moving the original buffer.
+    let tight_enc = u32_tiff([0xFF0A_141E, 0xFF00_0001, 0, 0xFFFF_FFFF], None, false);
+    let tight_enc_expected = tight_enc.clone();
+    let tight_enc_ptr = tight_enc.as_ptr();
+    let mut tight_enc_files = vec![("output.tif".into(), tight_enc)];
+    let tight_enc_result = finish_within(&job, &mut tight_enc_files, &[], None, Some(128));
+    let Output::Layers(tight_enc_layers) = tight_enc_result.output else { panic!("layers") };
+    let [OutputLayer::Raster { bytes: tight_enc_bytes, .. }] = tight_enc_layers.as_slice() else {
+        panic!("one raster: {tight_enc_layers:?}")
+    };
+    assert_eq!(tight_enc_bytes, &tight_enc_expected);
+    assert_eq!(tight_enc_bytes.as_ptr(), tight_enc_ptr, "encode-capped fallback should still move without copying");
+    assert!(tight_enc_result.messages.iter().any(|m| m.contains("couldn't be split")), "{:?}", tight_enc_result.messages);
+
+    // Two declared outputs sharing a stem do not revisit an already-moved file slot.
+    let shared_stem_job = Job { outputs: vec![("output.tif".into(), "First".into()), ("output.tiff".into(), "Second".into())], ..job };
+    let mut shared_files = vec![("output.tif".into(), u32_tiff([1, 2, 3, 4], None, false))];
+    let shared_result = finish(&shared_stem_job, &mut shared_files, &[], None);
+    let Output::Layers(shared_layers) = shared_result.output else { panic!("layers") };
+    assert_eq!(shared_layers.len(), 1);
+    assert!(shared_result.messages.is_empty(), "should not emit a decode error from reusing an emptied slot: {:?}", shared_result.messages);
 }
 
 /// A Raster To Vector Polygons run, with its output read back in longitude/latitude.

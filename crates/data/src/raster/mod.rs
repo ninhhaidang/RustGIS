@@ -3387,15 +3387,9 @@ fn north_up<B: AsRef<[f32]>>(bands: &[B], w: u32, h: u32, affine: [f64; 6], max:
     north_up_from(bands, SampleGrid { width: w, height: h, orientation: Orientation::NoTransforms }, affine, max)
 }
 
-/// A rotated world file already resamples its input. Look up each stored pixel
-/// in the oriented bands so failure still hands back the original scan.
-fn north_up_from<B: AsRef<[f32]>>(
-    bands: &[B],
-    grid: SampleGrid,
-    affine: [f64; 6],
-    max: usize,
-) -> Result<(Vec<Vec<f32>>, u32, u32, GeoTransform)> {
-    let (w, h) = grid.size();
+/// Dimensions and grid origin for resampling a `w × h` raster with `nbands` bands and an affine
+/// transform into a north-up grid within `max` samples: returns `(ow, oh, cell, min_x, max_y)`.
+pub(crate) fn north_up_size(w: u32, h: u32, nbands: usize, affine: [f64; 6], max: usize) -> Result<(u32, u32, f64, f64, f64)> {
     let [x0, xc, xr, y0, yc, yr] = affine;
     let det = xc * yr - xr * yc;
     if !affine.iter().all(|v| v.is_finite()) || !det.is_normal() {
@@ -3405,7 +3399,7 @@ fn north_up_from<B: AsRef<[f32]>>(
     let corners = [(0.0, 0.0), (fw, 0.0), (0.0, fh), (fw, fh)].map(|(c, r)| (x0 + c * xc + r * xr, y0 + c * yc + r * yr));
     let (min_x, max_x) = corners.iter().fold((f64::MAX, f64::MIN), |(a, b), (x, _)| (a.min(*x), b.max(*x)));
     let (min_y, max_y) = corners.iter().fold((f64::MAX, f64::MIN), |(a, b), (_, y)| (a.min(*y), b.max(*y)));
-    let nbands = bands.len().max(1);
+    let nbands = nbands.max(1);
     let mut cell = det.abs().sqrt();
     let size = |cell: f64| (((max_x - min_x) / cell).ceil().max(1.0), ((max_y - min_y) / cell).ceil().max(1.0));
     let (mut ow, mut oh) = size(cell);
@@ -3422,7 +3416,22 @@ fn north_up_from<B: AsRef<[f32]>>(
     if ow * oh * nbands as f64 > max as f64 {
         return Err(DataError::Format(format!("{w} × {h} pixels turned is too large to open")));
     }
-    let (ow, oh) = (ow as u32, oh as u32);
+    Ok((ow as u32, oh as u32, cell, min_x, max_y))
+}
+
+/// A rotated world file already resamples its input. Look up each stored pixel
+/// in the oriented bands so failure still hands back the original scan.
+fn north_up_from<B: AsRef<[f32]>>(
+    bands: &[B],
+    grid: SampleGrid,
+    affine: [f64; 6],
+    max: usize,
+) -> Result<(Vec<Vec<f32>>, u32, u32, GeoTransform)> {
+    let (w, h) = grid.size();
+    let [x0, xc, xr, y0, yc, yr] = affine;
+    let det = xc * yr - xr * yc;
+    let (fw, fh) = (f64::from(w), f64::from(h));
+    let (ow, oh, cell, min_x, max_y) = north_up_size(w, h, bands.len(), affine, max)?;
     let mut out = (0..bands.len()).map(|_| filled(ow as usize, oh as usize, f32::NAN)).collect::<Result<Vec<_>>>()?;
     for row in 0..oh {
         let y = max_y - (f64::from(row) + 0.5) * cell - y0;
