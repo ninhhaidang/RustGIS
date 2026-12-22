@@ -1,0 +1,88 @@
+name: App Store submit
+
+# Submits an iOS build already uploaded to App Store Connect for App Review, released on the App
+# Store as soon as Apple approves it (no TestFlight step to promote it by hand). The Mobile release
+# workflow (mobile.yml) calls it after its upload for each release that isn't a pre-release; a
+# manual run submits a build uploaded before, without building or uploading again: give the
+# version and the build number App Store Connect shows for it.
+#
+# .github/scripts/appstore_submit.py waits for the build to finish processing, finds the editable
+# App Store version or creates it, attaches the build, sets What's New and submits. A version
+# already submitted or on sale is said and left as it is: a new build needs a new version.
+#
+# It runs on Ubuntu with the standard library and openssl, so waiting for Apple holds no macOS
+# runner, and in the `mobile-release` environment, whose App Store Connect key (App Manager) only
+# main and v* tags may use.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Version (CFBundleShortVersionString)"
+        type: string
+        required: true
+      build:
+        description: "Build number (CFBundleVersion)"
+        type: string
+        required: true
+      tag:
+        description: "The release's tag, for the What's New link"
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version (CFBundleShortVersionString), such as 0.12.0"
+        type: string
+        required: true
+      build:
+        description: "Build number (CFBundleVersion) already uploaded, such as 3517"
+        type: string
+        required: true
+      tag:
+        description: "The release's tag, for the What's New link (default: v<version>)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  submit:
+    name: Submit the iOS app for App Store review
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: mobile-release
+    # One submission at a time: App Store Connect has one editable version per platform.
+    concurrency:
+      group: app-store-ios-submit
+      cancel-in-progress: false
+      # Keep every waiting submission (a release's would otherwise be replaced by a later run).
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Submit (released once approved)
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          VERSION: ${{ inputs.version }}
+          BUILD: ${{ inputs.build }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Version '$VERSION' isn't X.Y.Z."; exit 1; }
+          [[ "$BUILD" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo "::error::Build '$BUILD' isn't a build number (such as 3517 or 3517.1)."; exit 1; }
+          tag="${TAG:-v$VERSION}"
+          [ "${tag#v}" = "$VERSION" ] || { echo "::error::Tag $tag doesn't match version $VERSION."; exit 1; }
+          python3 .github/scripts/appstore_submit.py \
+            --app-id 6834987896 \
+            --platform IOS \
+            --version "$VERSION" \
+            --build-number "$BUILD" \
+            --release-type AFTER_APPROVAL \
+            --whats-new "RustGIS $VERSION. What's new: https://github.com/opengeos/RustGIS/releases/tag/$tag" \
+            --submit

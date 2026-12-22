@@ -4,7 +4,8 @@ name: Mobile release
 # arm64, one for x86_64), the Android App Bundle for Google Play signed with the same key (see the
 # README for its role in Play App Signing) and the signed iOS app (an IPA for the App Store), each
 # attached to the release with its .sha256; the App Bundle released on Google Play's production
-# track, and the iOS build uploaded to TestFlight. A manual run (from
+# track, and the iOS build uploaded to App Store Connect and submitted for App Review (ios-submit.yml),
+# released once approved; a pre-release's stops at TestFlight. A manual run (from
 # main) builds and signs them all and keeps them as workflow artifacts; it uploads to Play and
 # TestFlight only when asked. A pull request that changes apps/rustgis-mobile or this workflow
 # builds both with no secrets: the Android APK signed with a throwaway debug key, the iOS app
@@ -356,6 +357,7 @@ jobs:
     timeout-minutes: 90
     outputs:
       version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.build.outputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -399,6 +401,15 @@ jobs:
         env:
           IOS_BUILD: ${{ inputs.ios_build }}
         run: IOS_UNSIGNED=1 apps/rustgis-mobile/build-ios.sh device
+
+      # The build number build-ios.sh gave the app, which App Store Connect knows the upload by.
+      - name: Build number
+        id: build
+        run: |
+          set -euo pipefail
+          build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' target/ios/RustGIS.app/Info.plist)"
+          [[ "$build" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo "::error::The app's build number '$build' isn't a build number (such as 3517 or 3517.1)."; exit 1; }
+          echo "build=$build" >> "$GITHUB_OUTPUT"
 
       # As a tar, which keeps the executable's mode (an artifact's zip doesn't).
       - name: Pack the unsigned app
@@ -575,3 +586,17 @@ jobs:
       - name: Remove the key
         if: always()
         run: rm -rf "$HOME/.appstoreconnect/private_keys"
+
+  # A release's upload goes straight to App Review, released once Apple approves it, as GeoLibre's
+  # does: no TestFlight step to promote it by hand. Not for a pre-release, nor a manual run (run
+  # App Store submit, ios-submit.yml, for a build uploaded before).
+  ios-submit:
+    name: Submit the iOS app for App Store review
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    needs: [ios-build, ios-testflight]
+    uses: ./.github/workflows/ios-submit.yml
+    with:
+      version: ${{ needs.ios-build.outputs.version }}
+      build: ${{ needs.ios-build.outputs.build }}
+      tag: ${{ github.event.release.tag_name }}
+    secrets: inherit
