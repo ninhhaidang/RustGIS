@@ -1212,6 +1212,21 @@ impl Part {
         }
     }
 
+    /// [`Part::encode_cols`] for a reader that counted `held` bytes with the columns as values: what
+    /// it holds after, the columns counted at what they keep. A column's values are freed as it is
+    /// encoded, before the next is, so the part never holds more than its values did and the scratch
+    /// of one column.
+    fn encode_cols_counted(&mut self, budget: Option<usize>, held: usize) -> usize {
+        let values = self.cols_measured();
+        self.encode_cols(budget);
+        held.saturating_sub(values).saturating_add(self.cols_measured())
+    }
+
+    /// What the columns hold, each allocation counted as the reader counts it.
+    fn cols_measured(&self) -> usize {
+        self.cols.iter().fold(0usize, |n, c| n.saturating_add(c.measured(&allocation_block)))
+    }
+
     fn is_owned(&self) -> bool {
         Arc::strong_count(&self.ids) == 1 && Arc::strong_count(&self.geoms) == 1 && self.cols.iter().all(|c| Arc::strong_count(c) == 1)
     }
@@ -1354,6 +1369,14 @@ pub(crate) fn values_bytes(values: &Vec<Value>) -> usize {
             _ => 0,
         })
     })
+}
+
+/// The full parts of a table [`Table::bytes_counted`] has measured, and what they hold.
+#[derive(Default)]
+pub(crate) struct Counted {
+    parts: usize,
+    bytes: usize,
+    ncols: usize,
 }
 
 /// A layer's rows in parts. Cache keys use this type through `crate::Features::allocation_key`.
@@ -1650,7 +1673,7 @@ impl ReadBuilder {
         let growth = self.growth();
         let (needed, payload) = self.needed(&growth, &geometry, &attrs);
         let Growth { rows, old_rows, new_part, added, .. } = growth;
-        let held = self.held.saturating_add(added).saturating_add(payload);
+        let mut held = self.held.saturating_add(added).saturating_add(payload);
         if needed > left {
             return Err(too_large());
         }
@@ -1684,9 +1707,9 @@ impl ReadBuilder {
             let headroom = left.saturating_sub(held);
             self.last_headroom = headroom;
             if part.len() == PART {
-                // Encoded within the bytes left. `held` stays at the dense size: a caller sizes
-                // what it shares from it, and the read needed that much before encoding.
-                part.encode_cols(Some(headroom));
+                // Encoded within the bytes left, then counted at what it keeps (packed, typed or a
+                // dictionary), not as values: the memory its values held is the next part's to use.
+                held = part.encode_cols_counted(Some(headroom), held);
             }
         }
         if let Some(end) = table.starts.last_mut() {
@@ -1730,7 +1753,7 @@ impl ReadBuilder {
         let old_parts_cap = table.parts.capacity();
         let old_starts_cap = table.starts.capacity();
         let grown = index(parts, starts).saturating_sub(index(old_parts_cap, old_starts_cap));
-        let held = self.held.saturating_add(rows).saturating_add(grown);
+        let mut held = self.held.saturating_add(rows).saturating_add(grown);
         let resizing = allocation_block(resizing.saturating_mul(size_of::<Part>().max(size_of::<usize>())));
         if held.saturating_add(resizing) > left {
             return Err(too_large());
@@ -1745,7 +1768,7 @@ impl ReadBuilder {
         // A last part left short (rows the source couldn't read) is finished as a full one is,
         // within what remains beside the incoming parts and grown index already live.
         if let Some(tail) = table.parts.last_mut().filter(|p| p.len() < PART) {
-            tail.encode_cols(Some(left.saturating_sub(held)));
+            held = tail.encode_cols_counted(Some(left.saturating_sub(held)), held);
         }
         for part in from.parts {
             table.start_part(part);
@@ -1860,13 +1883,14 @@ impl Table {
         self.uniform
     }
 
-    /// What the encoded (typed or packed) columns of an unfinished last part hold: a read that
-    /// appends to that part decodes them while they are still held ([`Table::try_extend_read`]).
-    pub(crate) fn encoded_tail_bytes(&self) -> usize {
+    /// What decoding the encoded (typed or packed) columns of an unfinished last part allocates
+    /// ([`Col::decoded_bytes`]): a read that appends to that part decodes them while they are
+    /// still held ([`Table::try_extend_read`]).
+    pub(crate) fn decoded_tail_bytes(&self) -> usize {
         self.parts
             .last()
             .filter(|p| p.len() < PART)
-            .map_or(0, |p| p.cols.iter().filter(|c| c.is_encoded()).fold(0usize, |n, c| n.saturating_add(c.bytes())))
+            .map_or(0, |p| p.cols.iter().filter(|c| c.is_encoded()).fold(0usize, |n, c| n.saturating_add(c.decoded_bytes())))
     }
 
     /// The part row `row` is in and where in it, if there is a row `row`.
@@ -1907,6 +1931,22 @@ impl Table {
             n.saturating_add(f.geometry.as_ref().map_or(0, crate::source::chunk_memory::geometry_bytes))
                 .saturating_add(f.attrs.iter().fold(0usize, |v, cell| v.saturating_add(cell.heap_bytes(&|bytes| bytes))))
         })
+    }
+
+    /// [`Table::bytes`] for a table a reader grows at its end, measuring each full part once in
+    /// `counted`: rows added after a full part don't change it, though widening the table does.
+    pub(crate) fn bytes_counted(&self, counted: &mut Counted) -> usize {
+        let full = self.parts.iter().take_while(|p| p.len() == PART).count();
+        if counted.ncols != self.ncols || counted.parts > full {
+            *counted = Counted { ncols: self.ncols, ..Counted::default() };
+        }
+        let part = |n: usize, p: &Part| n.saturating_add(p.bytes()).saturating_add(vec_bytes(&p.cols));
+        counted.bytes = self.parts.get(counted.parts..full).unwrap_or_default().iter().fold(counted.bytes, part);
+        counted.parts = full;
+        let index = vec_bytes(&self.starts)
+            .saturating_add(vec_bytes(&self.parts))
+            .saturating_add(self.spare.capacity().saturating_mul(size_of::<Part>()));
+        self.parts.get(full..).unwrap_or_default().iter().chain(&self.spare).fold(counted.bytes.saturating_add(index), part)
     }
 
     /// The memory every part holds, each counted once.
@@ -3005,6 +3045,23 @@ mod tests {
         assert_eq!(t.parts()[0].cols[2].cloned(0), Some(Value::Null));
         assert_eq!(t.parts()[0].cols[2].cloned(PART - 1), Some(Value::Int(3)));
         assert_eq!(t.parts()[1].cols[2].to_vec(), vec![Value::Null]);
+    }
+
+    /// A table a reader grows a chunk at a time measures as it does whole, each full part
+    /// measured once, and again from the start when a chunk widens it.
+    #[test]
+    fn a_table_grown_at_its_end_is_measured_as_a_whole() {
+        let row = |i: usize, width: usize| {
+            let attrs = (0..width).map(|k| if k == 0 { Value::Int(i as i64) } else { Value::Text(format!("t{}", i % 3)) });
+            Feature::new(i as u64 + 1, Some(Geometry::Point(crate::Coord::new(i as f64, 0.0))), attrs.collect())
+        };
+        let (mut t, mut counted, mut next) = (Table::default(), Counted::default(), 0);
+        for (n, width) in [(PART / 2, 2), (PART, 2), (PART + 7, 3), (3, 3)] {
+            t.try_extend_read((next..next + n).map(|i| row(i, width)).collect(), width, None).unwrap();
+            next += n;
+            assert_eq!(t.bytes_counted(&mut counted), t.bytes());
+        }
+        assert_eq!(t.parts().iter().map(Part::len).collect::<Vec<_>>(), [PART, PART, PART / 2 + 10]);
     }
 
     #[test]

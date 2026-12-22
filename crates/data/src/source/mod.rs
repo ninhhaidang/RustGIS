@@ -1600,7 +1600,9 @@ pub fn materialize(src: &dyn FeatureSource) -> Result<(Dataset, ReadReport)> {
 
 /// [`materialize`] for a caller that can hold only `budget` bytes of features: a larger source is
 /// refused with the error `refusal`. It is refused before it is read when the count it gives says
-/// its rows and their values alone are larger. A source that can be walked whole a chunk at a time
+/// its rows alone are larger, or with their values for a source read at once, which holds them as
+/// values: one read a part at a time keeps them packed, typed or in a dictionary, a byte a value
+/// or less, so only what it reads counts them. A source that can be walked whole a chunk at a time
 /// ([`FeatureSource::visits_extent_chunks`], a GeoJSON read in place too) is refused as soon as
 /// what is read passes the budget, having held no more than a chunk, or one larger feature, past
 /// it. A file by its web address that can't be walked is refused before it is read, as neither its
@@ -1608,7 +1610,9 @@ pub fn materialize(src: &dyn FeatureSource) -> Result<(Dataset, ReadReport)> {
 /// can't be stopped partway: it is measured once read.
 pub fn materialize_up_to(src: &dyn FeatureSource, budget: u64, refusal: &str) -> Result<(Dataset, ReadReport)> {
     let info = src.info();
-    let row = std::mem::size_of::<Feature>().saturating_add(info.fields.len().saturating_mul(std::mem::size_of::<crate::Value>()));
+    let in_parts = src.visits_chunks() || src.visits_extent_chunks();
+    let values = if in_parts { 0 } else { info.fields.len().saturating_mul(std::mem::size_of::<crate::Value>()) };
+    let row = std::mem::size_of::<Feature>().saturating_add(values);
     if info.count.is_some_and(|n| n.saturating_mul(row as u64) > budget) {
         return Err(DataError::Format(refusal.to_string()));
     }
@@ -1949,25 +1953,30 @@ fn read_chunks(src: &dyn FeatureSource, budget: u64, refusal: Option<&str>) -> R
     // Each chunk is kept as columns as it comes (#2431), so the rows a chunk was read as are freed
     // before the next is read, and the layer is never held as rows and columns at once.
     let mut features = crate::Features::default();
-    let mut held = 0u64;
+    let mut counted = crate::columns::Counted::default();
     let chunk_bytes = READ_CHUNK_BYTES.min(usize::try_from(budget).unwrap_or(usize::MAX)).max(1);
     let batch = src.visit_chunks(None, chunk_bytes, &mut |chunk| {
         let old_width = features.width();
         let width = chunk.iter().map(|f| f.attrs.len()).fold(old_width, usize::max);
         let cell_bytes = size_of::<crate::Value>() as u64;
-        // Existing rows gain padding when a later batch widens the table. New rows may
-        // need padding even when the width stays the same.
-        let widened = (features.len() as u64).saturating_mul((width - old_width) as u64);
-        held = chunk.iter().fold(held.saturating_add(widened.saturating_mul(cell_bytes)), |n, f| {
-            let pad = ((width - f.attrs.len()) as u64).saturating_mul(cell_bytes);
-            n.saturating_add(chunk_memory::feature_bytes(f) as u64).saturating_add(pad)
+        // What the rows already read keep: a full part typed or packed, not as values.
+        let kept = features.held_bytes_counted(&mut counted) as u64;
+        // Existing rows gain padding when a later batch widens the table.
+        let widened = (features.len() as u64).saturating_mul((width - old_width) as u64).saturating_mul(cell_bytes);
+        // The chunk as rows, and beside them the columns its values move into: an id, a geometry
+        // slot and a value for each field, a row, for every row of the chunk. A full part is typed
+        // then, but a column it can't type (all null, as padding a ragged row) stays as values.
+        let part = size_of::<u64>()
+            .saturating_add(size_of::<Option<crate::Geometry>>())
+            .saturating_add(width.saturating_mul(size_of::<crate::Value>()));
+        let part = (chunk.len() as u64).saturating_mul(part as u64);
+        let rows = chunk.iter().fold((chunk.len() as u64).saturating_mul(row_bytes).saturating_add(part), |n, f| {
+            n.saturating_add(chunk_memory::feature_bytes(f) as u64)
         });
-        let needed = features.len().saturating_add(chunk.len());
         // An unfinished last part's typed columns stay held while it is decoded to take the
-        // chunk's first rows. `held` already counts that part's rows as values, so they count
-        // twice: on the safe side, as is the tail the decode briefly holds both ways.
-        let tail = features.encoded_tail_bytes() as u64;
-        let estimate = held.saturating_add((needed as u64).saturating_mul(row_bytes)).saturating_add(tail);
+        // chunk's first rows: `kept` counts them typed, and this as values beside them.
+        let decoded = features.decoded_tail_bytes() as u64;
+        let estimate = kept.saturating_add(widened).saturating_add(rows).saturating_add(decoded);
         if estimate > budget {
             return Err(too_large());
         }
@@ -1999,6 +2008,11 @@ pub fn budget_setting() -> &'static str {
 /// What refusing a whole read past `budget` says: where the cap is changed, and, when the cap set
 /// as the read started (`cap`) was more, that the budget is less.
 fn whole_read_refusal(info: &SourceInfo, budget: u64, cap: Option<u64>) -> String {
+    whole_read_refusal_of(&info.name, budget, cap)
+}
+
+/// [`whole_read_refusal`] of the layer `name`.
+pub(crate) fn whole_read_refusal_of(name: &str, budget: u64, cap: Option<u64>) -> String {
     let change = budget_setting();
     let mib = 1 << 20;
     let limit = if budget.is_multiple_of(mib) { format!("{} MiB", budget / mib) } else { format!("{budget} bytes") };
@@ -2006,7 +2020,7 @@ fn whole_read_refusal(info: &SourceInfo, budget: u64, cap: Option<u64>) -> Strin
     let lowered = cap
         .filter(|&cap| budget < cap)
         .map_or_else(String::new, |cap| format!(", less than the {} MiB cap: the most the memory allowed", cap >> 20));
-    format!("{}: the whole-read budget is {limit}{lowered}. {WHOLE_READ_ADVICE}, or change the cap in {change}.", info.name)
+    format!("{name}: the whole-read budget is {limit}{lowered}. {WHOLE_READ_ADVICE}, or change the cap in {change}.")
 }
 
 /// Reads the rows a source gives one at a time; with `split`, as [`FeatureSource::visit_every_kind`]

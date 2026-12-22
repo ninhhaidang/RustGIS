@@ -752,6 +752,10 @@ fn check_expands(entry: &Entry, size: usize, budget: usize) -> Result<(), String
 /// The most a [`Member`] keeps inflated at once, and takes from the archive at a time.
 const WINDOW: usize = 64 << 10;
 
+/// The most a [`Member`] read in order holds: its window, the compressed bytes it took and the
+/// next ones while they replace them, and the inflater's state, less than another window.
+pub(crate) const STREAM_BYTES: usize = 4 * WINDOW;
+
 /// The most `entry`'s compressed bytes could expand to: deflate's best is about 1032:1 (a window
 /// to spare); a stored member is its bytes (`Member::new` refuses one whose sizes differ).
 fn could_expand_to(entry: &Entry) -> u64 {
@@ -790,6 +794,8 @@ pub(crate) struct Member<R> {
     ended: bool,
     /// It is read out of order, so held whole once inflated again.
     whole: bool,
+    /// The largest it may be to be held whole ([`Member::held_whole_up_to`]).
+    may_hold: u64,
     /// What is wrong with the member, once found.
     fault: Option<String>,
 }
@@ -815,8 +821,16 @@ impl<R: std::io::Read + Seek> Member<R> {
             crc: u32::MAX,
             ended: false,
             whole: false,
+            may_hold: u64::MAX,
             fault: None,
         })
+    }
+
+    /// Holds it whole to read it out of order only when it inflates to `most` bytes or fewer: a
+    /// read that counted that much for it, or none. Past that, reading it out of order fails.
+    pub(crate) fn held_whole_up_to(mut self, most: u64) -> Self {
+        self.may_hold = most;
+        self
     }
 
     /// What it inflates to, as the archive's directory says.
@@ -973,6 +987,9 @@ impl<R: std::io::Read + Seek> std::io::Read for Member<R> {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, fault.clone()));
         }
         if self.want < self.win_at {
+            if self.entry.size > self.may_hold {
+                return Err(self.failed("is read out of order, which holds it whole, past what the read counted for it"));
+            }
             self.restart();
             self.whole = true;
         }

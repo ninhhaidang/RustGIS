@@ -3124,6 +3124,35 @@ mod tests {
         assert_eq!(small.map_err(|e| e.to_string()), Ok(1), "a small value refused where the large one was: {refused:?}");
     }
 
+    /// A wide table whose values pack small is read whole within a budget its values alone would
+    /// pass: a full part counts what it keeps, not each value at its size as a value. A budget
+    /// below what it keeps still refuses it.
+    #[test]
+    fn a_wide_packed_table_is_read_within_what_it_keeps() {
+        use crate::{Field, FieldType, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.gpkg");
+        let (width, rows) = (24, 12 * crate::columns::PART);
+        let fields = (0..width).map(|i| Field::new(format!("f{i}"), if i % 2 == 0 { FieldType::Integer } else { FieldType::Text }));
+        let mut wide = crate::Dataset::new("wide", crate::GeometryType::Point, fields.collect());
+        for r in 0..rows {
+            let attrs = (0..width).map(|i| if i % 2 == 0 { Value::Int((r % 7) as i64) } else { Value::Text(format!("kind {}", r % 5)) });
+            wide.push_next(Some(crate::Geometry::Point(rustgis_geom::Coord::new(r as f64, 0.0))), attrs.collect());
+        }
+        super::write(&wide, &path).unwrap();
+        drop(wide);
+
+        let source = super::GpkgSource::open(&path, Some("wide")).unwrap();
+        // Half of what the values take as values, before their text.
+        let budget = (rows * width * size_of::<Value>() / 2) as u64;
+        let (loaded, _) = super::super::materialize_up_to(&source, budget, "wide budget").unwrap();
+        assert_eq!(loaded.features.len(), rows);
+        let kept = loaded.features.held_bytes() as u64;
+        assert!(kept < budget / 2, "the layer keeps {kept} bytes");
+        let refused = super::super::materialize_up_to(&source, kept - 1, "wide budget").map(|_| ()).map_err(|e| e.to_string());
+        assert_eq!(refused, Err(crate::DataError::Format("wide budget".into()).to_string()));
+    }
+
     /// Inspection, opening and later traversal all retain the one uploaded database.
     #[test]
     fn upload_reuses_one_copy_and_removes_it_on_drop() {

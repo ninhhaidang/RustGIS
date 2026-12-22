@@ -265,6 +265,12 @@ impl Features {
         self.table.bytes()
     }
 
+    /// [`Features::held_bytes`] for rows a reader adds at the end, measuring each full part of
+    /// them once in `counted` rather than every part each time.
+    pub(crate) fn held_bytes_counted(&self, counted: &mut crate::columns::Counted) -> usize {
+        self.table.bytes_counted(counted)
+    }
+
     /// Heap storage these rows will hold after conversion to columns.
     pub fn held_bytes_for_rows(rows: &[Feature]) -> usize {
         crate::Table::held_bytes_for_rows(rows)
@@ -626,10 +632,10 @@ impl Features {
         t.extend(rows, &mut copy);
     }
 
-    /// What appending a read batch decodes while it is still held: the encoded columns of an
-    /// unfinished last part.
-    pub(crate) fn encoded_tail_bytes(&self) -> usize {
-        self.table.encoded_tail_bytes()
+    /// What appending a read batch allocates decoding the encoded columns of an unfinished last
+    /// part, while they are still held.
+    pub(crate) fn decoded_tail_bytes(&self) -> usize {
+        self.table.decoded_tail_bytes()
     }
 
     /// Appends rows to a fresh reader-owned table, propagating allocation failures, typing numbers

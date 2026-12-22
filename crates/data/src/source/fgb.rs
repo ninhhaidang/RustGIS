@@ -1937,6 +1937,31 @@ mod write_tests {
         assert!(!header(32611));
     }
 
+    /// A wide layer whose values pack small is read whole a chunk at a time within a budget its
+    /// values alone fill: the parts read count what they keep, typed, not each value as a value.
+    /// A budget below what it keeps still refuses it.
+    #[test]
+    fn a_wide_packed_layer_is_read_within_what_it_keeps() {
+        use crate::{Coord, Dataset, Geometry};
+        let (width, rows) = (24, 24 * crate::columns::PART);
+        let fields = (0..width).map(|i| Field::new(format!("f{i}"), if i % 2 == 0 { FieldType::Integer } else { FieldType::Text }));
+        let mut wide = Dataset::new("wide", GeometryType::Point, fields.collect());
+        for r in 0..rows {
+            let attrs = (0..width).map(|i| if i % 2 == 0 { Value::Int((r % 7) as i64) } else { Value::Text(format!("kind {}", r % 5)) });
+            wide.push_next(Some(Geometry::Point(Coord::new(r as f64, 0.0))), attrs.collect());
+        }
+        let source = super::super::open_bytes("wide.fgb", write_in(&wide, Crs::LonLat).unwrap(), None).unwrap();
+        drop(wide);
+        // What the values take as values, before their text and the rows they come in.
+        let budget = (rows * width * size_of::<Value>()) as u64;
+        let (loaded, _) = super::super::materialize_up_to(source.as_ref(), budget, "wide budget").unwrap();
+        assert_eq!(loaded.features.len(), rows);
+        let kept = loaded.features.held_bytes() as u64;
+        assert!(kept < budget / 2, "the layer keeps {kept} bytes");
+        let refused = super::super::materialize_up_to(source.as_ref(), kept - 1, "wide budget").map(|_| ()).map_err(|e| e.to_string());
+        assert_eq!(refused, Err(crate::DataError::Format("wide budget".into()).to_string()));
+    }
+
     /// A point layer with points and multipoints (as a GeoJSON file gives) is written whole,
     /// each feature its own kind; a layer of points alone keeps its one geometry type.
     #[test]

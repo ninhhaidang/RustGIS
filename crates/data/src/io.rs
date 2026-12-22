@@ -7846,7 +7846,7 @@ fn read_zip_layers_budget(
     if bytes.len() as u64 > max {
         return Err(DataError::Format(file_size_error(file_name, max)));
     }
-    read_zip_source(file_name, bytes, opts, budget, encoding)
+    read_zip_source(file_name, bytes, opts, budget, encoding, &mut ZipRows::reserve())
 }
 
 /// [`read_zip_layers_with_encoding`] of the zip `file` on this computer, read from the file a member
@@ -7865,7 +7865,7 @@ pub fn read_zip_layers_file(file_name: &str, file: &std::fs::File, opts: &CsvOpt
     if start.len() > max {
         return Err(DataError::Format(file_size_error(file_name, max)));
     }
-    let reads = read_zip_source(file_name, file, opts, &mut csv_memory_budget(), encoding)?;
+    let reads = read_zip_source(file_name, file, opts, &mut csv_memory_budget(), encoding, &mut ZipRows::reserve())?;
     if stamp() != before {
         return Err(DataError::Format(format!(
             "{file_name}: the archive changed while it was read; add it again once nothing is writing to it"
@@ -7874,18 +7874,47 @@ pub fn read_zip_layers_file(file_name: &str, file: &std::fs::File, opts: &CsvOpt
     Ok(reads)
 }
 
+/// What the rows of a zip's Shapefiles may hold, all its layers together: the whole-read budget
+/// ([`crate::source::read_budget`]), as a GeoPackage or GeoJSON read whole is held to it.
+struct ZipRows {
+    left: usize,
+    budget: u64,
+    cap: Option<u64>,
+    _reserved: Option<crate::source::read_budget::Reserved>,
+}
+
+impl ZipRows {
+    /// The whole-read budget, reserved until the archive is read.
+    fn reserve() -> ZipRows {
+        let reserved = crate::source::read_budget::reserve();
+        let (budget, cap) = (reserved.bytes(), reserved.cap());
+        ZipRows { left: usize::try_from(budget).unwrap_or(usize::MAX), budget, cap, _reserved: Some(reserved) }
+    }
+
+    /// `budget` bytes, as if reserved.
+    #[cfg(test)]
+    fn within(budget: u64) -> ZipRows {
+        ZipRows { left: usize::try_from(budget).unwrap_or(usize::MAX), budget, cap: None, _reserved: None }
+    }
+
+    /// What is said of the layer `name` refused past it.
+    fn refusal(&self, name: &str) -> DataError {
+        DataError::Format(crate::source::whole_read_refusal_of(name, self.budget, self.cap))
+    }
+}
+
 /// The layers of the zip `archive` ([`read_zip_layers_budget`]). A Shapefile's `.shp` and `.dbf`
-/// are read as they inflate ([`read_zip_shapefile`]), never whole; the other members are inflated
-/// whole. What every member expands to stays within [`crate::zip::MAX_TOTAL`] together, as when they
-/// were all inflated whole. The rows aren't held to the whole-read budget: a reader's builder counts
-/// a part at its unpacked size, about five times what a wide table keeps, so it would refuse a read
-/// that now holds little more than the layer.
+/// are read as they inflate ([`read_zip_shapefile`]), never whole, and its rows are held to
+/// `rows`, with what it holds to read them. The other members are inflated whole. What every
+/// member expands to stays within [`crate::zip::MAX_TOTAL`] together, as when they were all
+/// inflated whole, which bounds how much the read inflates.
 fn read_zip_source<S: crate::zip::Source + ?Sized>(
     file_name: &str,
     archive: &S,
     opts: &CsvOptions,
     budget: &mut usize,
     encoding: Option<&str>,
+    rows: &mut ZipRows,
 ) -> Result<Vec<LayerRead>> {
     let crs = opts.crs;
     // The tables' options: not every member holds the columns given.
@@ -8057,26 +8086,49 @@ fn read_zip_source<S: crate::zip::Source + ?Sized>(
             skipped.push(format!("{n} (no .shp beside it)"));
             continue;
         };
-        let shx = take_whole(&mut entries, &base, "shx")?;
+        let shx = take(&mut entries, &base, "shx");
         let prj = take_whole(&mut entries, &base, "prj")?.map(|b| String::from_utf8_lossy(&b).into_owned());
         let cpg = take_whole(&mut entries, &base, "cpg")?;
+        // What the read holds besides its rows, refused for the budget before it is inflated: the
+        // `.shx`, and the two members' windows. A read refused for the budget leaves its members
+        // unchecked, as [`read_zip_shapefile`] does.
+        let fixed = shx.as_ref().map_or(0, |e| e.size).saturating_add(2 * crate::zip::STREAM_BYTES as u64);
+        if fixed > rows.left as u64 {
+            skipped.push(format!("{n} ({})", rows.refusal(&name)));
+            continue;
+        }
+        let shx = shx.map(|e| inflate(&e)).transpose()?;
         let mut advisory = crate::loss::Notes::new();
         let advise = |ldid| {
             if encoding.is_none() {
                 crate::dbf::unused_cst(cpg.as_deref(), ldid, || cst_names.contains(&format!("{base}.cst")), &mut advisory);
             }
         };
-        // Streamed, but within what the archive may expand to, as when its members were inflated whole.
-        let member = |entry: crate::zip::Entry| {
-            let mut left = inflated.get();
-            crate::zip::expands_within(&entry, &mut left).map_err(archive_error)?;
-            inflated.set(left);
-            crate::zip::Member::new(archive.reader(), entry).map_err(archive_error)
+        // Streamed: what they hold is counted with the rows. The `.dbf` is read in order. The `.shp`
+        // is held whole when its `.shx` has the shapes out of file order, as a loose one is, and
+        // that is counted; it is never held whole otherwise.
+        let out_of_order = shx.as_deref().is_some_and(|shx| !shx_in_file_order(shx));
+        let held = if out_of_order { shp.size } else { 0 };
+        let Some(left) = (rows.left as u64).checked_sub(fixed.saturating_add(held)) else {
+            skipped.push(format!("{n} ({})", rows.refusal(&name)));
+            continue;
         };
-        let parts = ZipShapefile { shp: member(shp)?, shx, dbf: member(dbf)?, prj, cpg: cpg.clone() };
-        let read = read_zip_shapefile(parts, &name, crs, encoding, advise).map_err(archive_error)?;
+        let left = usize::try_from(left).unwrap_or(usize::MAX);
+        // Within what the archive may expand to, as when its members were inflated whole: the
+        // budget bounds what the read holds, this how much it inflates.
+        let member = |entry: crate::zip::Entry, most: u64| {
+            let mut room = inflated.get();
+            crate::zip::expands_within(&entry, &mut room).map_err(archive_error)?;
+            inflated.set(room);
+            crate::zip::Member::new(archive.reader(), entry).map(|m| m.held_whole_up_to(most)).map_err(archive_error)
+        };
+        let parts = ZipShapefile { shp: member(shp, held)?, shx, dbf: member(dbf, 0)?, prj, cpg: cpg.clone() };
+        let too_large = || rows.refusal(&name);
+        let read = read_zip_shapefile(parts, &name, crs, encoding, advise, left, &too_large).map_err(archive_error)?;
         match read {
             Ok((mut dataset, mut report)) => {
+                // Held while the archive's other layers are read.
+                rows.left = rows.left.saturating_sub(dataset.features.held_bytes());
                 report.messages.extend(advisory.prefixed(&name));
                 dataset.source = Some(format!("{file_name}/{n}"));
                 out.push(LayerRead { dataset, report, styles: Vec::new(), group: None });
@@ -8520,6 +8572,22 @@ fn read_upto(r: &mut impl std::io::Read, n: usize) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Whether the `.shx` `shx` gives the shapes in file order, each at or after the end of the one
+/// before: read in its order, the `.shp` is read front to back.
+fn shx_in_file_order(shx: &[u8]) -> bool {
+    let mut end = 0u64;
+    for record in shx.get(100..).unwrap_or_default().as_chunks::<8>().0 {
+        let word = |at: usize| u64::from(record.get(at..at + 4).and_then(|w| w.try_into().ok()).map_or(0, u32::from_be_bytes));
+        // In 16-bit words: where the record starts, and its content after its 8-byte header.
+        let (at, content) = (word(0) * 2, word(4) * 2);
+        if at < end {
+            return false;
+        }
+        end = at + 8 + content;
+    }
+    true
+}
+
 /// The members of a zipped Shapefile, its `.shp` and `.dbf` read as they inflate.
 struct ZipShapefile<R> {
     shp: crate::zip::Member<R>,
@@ -8533,8 +8601,8 @@ struct ZipShapefile<R> {
 /// and `.dbf` are never held whole, only its `.shx` (8 bytes a shape), `.prj` and `.cpg`. The
 /// `.dbf` is inflated twice: a first pass counts what [`dbf_reader`] finds in a whole file (its text
 /// that isn't valid in its encoding, its records marked deleted) and checks it is whole, then it is
-/// read. Unless the read is cancelled, both are checked whole once it ends, whether it gave a
-/// layer or not: the `.shp`, and the `.dbf` as the second pass read it, so both passes read the
+/// read. Unless the read is cancelled or refused for the budget, both are checked whole once it
+/// ends, whether it gave a layer or not: the `.shp`, and the `.dbf` as the second pass read it, so both passes read the
 /// bytes its directory's checksum names. `advise` is given the `.dbf`'s language driver for its
 /// advisory notes. A damaged member is the archive's error (the outer `Err`, said as a zip's member
 /// is); anything else is the layer's (the inner one).
@@ -8544,10 +8612,18 @@ fn read_zip_shapefile<R: std::io::Read + std::io::Seek>(
     crs: Option<Crs>,
     override_name: Option<&str>,
     advise: impl FnOnce(u8),
+    left: usize,
+    too_large: &dyn Fn() -> DataError,
 ) -> std::result::Result<Result<(Dataset, ReadReport)>, String> {
     let ZipShapefile { mut shp, shx, mut dbf, prj, cpg } = parts;
-    let read = zip_shapefile_passes(&mut shp, shx, &mut dbf, prj, cpg, name, crs, override_name, advise)?;
-    if !matches!(read, Err(DataError::Cancelled)) {
+    // A read refused for the budget is answered: checking the rest would inflate it all for nothing.
+    let refused = std::cell::Cell::new(false);
+    let refuse = || {
+        refused.set(true);
+        too_large()
+    };
+    let read = zip_shapefile_passes(&mut shp, shx, &mut dbf, prj, cpg, name, crs, override_name, advise, left, &refuse)?;
+    if !matches!(read, Err(DataError::Cancelled)) && !refused.get() {
         dbf.finish()?;
         shp.finish()?;
     }
@@ -8566,6 +8642,8 @@ fn zip_shapefile_passes<R: std::io::Read + std::io::Seek>(
     crs: Option<Crs>,
     override_name: Option<&str>,
     advise: impl FnOnce(u8),
+    left: usize,
+    too_large: &dyn Fn() -> DataError,
 ) -> std::result::Result<Result<(Dataset, ReadReport)>, String> {
     // A read error of a damaged member is the archive's.
     let fault = |m: &crate::zip::Member<R>| m.fault().map(str::to_string);
@@ -8593,6 +8671,12 @@ fn zip_shapefile_passes<R: std::io::Read + std::io::Seek>(
         if wide { u32::from_le_bytes([b(0), b(1), b(2), b(3)]) as u64 } else { u64::from(u16::from_le_bytes([b(0), b(1)])) }
     };
     let (record_len, records) = (le(10, false), le(4, true));
+    // Rows that alone, an id and a place for a shape each, are more than `left` are refused before
+    // the `.dbf` is read; their values are counted as they are kept.
+    let slot = (size_of::<u64>() + size_of::<Option<Geometry>>()) as u64;
+    if records.saturating_mul(slot) > left as u64 {
+        return Ok(Err(too_large()));
+    }
     let mut rows = Records::new(count.row_len, count.rows);
     let mut marks = Records::new(usize::try_from(record_len).unwrap_or(0), usize::try_from(records).unwrap_or(usize::MAX));
     // The positions of the records marked deleted, held within what a file read whole may take, as
@@ -8643,6 +8727,8 @@ fn zip_shapefile_passes<R: std::io::Read + std::io::Seek>(
         // Only whole records, as `take_deleted` looks at them.
         let whole = dbf.size().saturating_sub(header_len as u64).checked_div(record_len).unwrap_or(0);
         let records = Some((header_len as u64, record_len, records.min(whole)));
+        // The positions of the records marked deleted are held while the rows are read.
+        let left = left.saturating_sub(deleted.capacity().saturating_mul(size_of::<usize>()));
         let source = Patched { inner: &mut *dbf, head, records, at: 0 };
         let dbf_read = dbf_open(source, encoding, notes, not_utf8, deleted, &date_columns, decimals, name)?;
         let fmt = |e: shapefile::Error| DataError::Format(format!("Shapefile: {e}"));
@@ -8666,6 +8752,8 @@ fn zip_shapefile_passes<R: std::io::Read + std::io::Seek>(
             name,
             crs,
             override_name,
+            left,
+            too_large,
         )
     })();
     if let Some(fault) = fault(dbf).or_else(|| fault(shp)) {
@@ -9113,7 +9201,20 @@ pub(crate) fn read_shapefile_slices_with_encoding(
         None => shapefile::ShapeReader::new(shp_reader),
     }
     .map_err(fmt)?;
-    read_shapefile_readers_with_encoding(dbf_read, shapes, stale_header, orig_header, actual_shp_len, prj, name, crs, override_name)
+    let too_large = || DataError::Format(format!("{name}: the Shapefile's rows are too large"));
+    read_shapefile_readers_with_encoding(
+        dbf_read,
+        shapes,
+        stale_header,
+        orig_header,
+        actual_shp_len,
+        prj,
+        name,
+        crs,
+        override_name,
+        usize::MAX,
+        &too_large,
+    )
 }
 
 /// Decodes attributes and shapes together, tracking geometry lost during CRS conversion so
@@ -9148,6 +9249,8 @@ pub(crate) fn read_shapefile_parts_with_encoding(
         name,
         crs,
         override_name,
+        usize::MAX,
+        &|| DataError::Format(format!("{name}: the Shapefile's rows are too large")),
     )
 }
 
@@ -9162,6 +9265,8 @@ fn read_shapefile_readers_with_encoding<RS, RD>(
     name: &str,
     crs: Option<Crs>,
     override_name: Option<&str>,
+    left: usize,
+    too_large: &dyn Fn() -> DataError,
 ) -> Result<(Dataset, ReadReport)>
 where
     RS: std::io::Read + std::io::Seek,
@@ -9342,7 +9447,7 @@ where
         }
         let attrs = dbf_attrs(&mut record, &ds.fields, &mut counts, &take_text)?;
         drop(record);
-        builder.push_next(geom, attrs, usize::MAX, || DataError::Format(format!("{name}: the Shapefile's rows are too large")))?;
+        builder.push_next(geom, attrs, left, too_large)?;
     }
     drop(shapes);
     drop(dbf);
@@ -15920,16 +16025,20 @@ mod tests {
     fn zip_delimited_members_share_retained_budget() {
         let text = format!("id,n\n{}", "A,1\n".repeat(4096));
         let gzip = gzip_csv(text.as_bytes());
-        let mut left = 1 << 20;
-        read_delimited_bytes_budget("a.csv.gz", &gzip, &CsvOptions::default(), &mut left).unwrap();
-        let cost = (1 << 20) - left;
         for second in ["b.csv.gz", "b.csv"] {
             let bytes = if second.ends_with(".gz") { gzip.clone() } else { text.as_bytes().to_vec() };
             let zip = crate::zip::write(&[("a.csv.gz".into(), gzip.clone()), (second.into(), bytes)]).unwrap();
-            let limited = read_zip_budget("tables.zip", &zip, None, &mut (cost * 7 / 4)).unwrap();
+            let read = |budget: usize| read_zip_budget("tables.zip", &zip, None, &mut { budget });
+            // The least budget that reads a table: its values while they are read, then what it keeps.
+            let (mut lo, mut hi) = (0usize, 1usize << 20);
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if read(mid).is_ok() { hi = mid } else { lo = mid }
+            }
+            let limited = read(hi).unwrap();
             assert_eq!(limited.len(), 1);
             assert!(limited[0].1.messages.iter().any(|m| m.contains(second) && m.contains("memory budget")));
-            let clean = read_zip_budget("tables.zip", &zip, None, &mut (cost * 3)).unwrap();
+            let clean = read(1 << 20).unwrap();
             assert_eq!(clean.len(), 2);
             assert!(clean.iter().all(|(_, report)| report.messages.is_empty()));
         }
@@ -16898,6 +17007,70 @@ mod tests {
         assert!(e.contains("p.dbf is too large: it expands to") && e.contains("left to expand from this archive"), "{e}");
     }
 
+    /// A zipped Shapefile's rows are held to the whole-read budget at what its layer keeps: a wide
+    /// table that the count of 24 bytes a cell refused is read, and one past the budget is refused as
+    /// a whole read is. The sizes the central directory claims aren't trusted: a `.shp` that inflates
+    /// to another size is refused, and one read out of order is counted at the size it claims.
+    #[test]
+    fn a_zipped_shapefile_is_held_to_the_whole_read_budget() {
+        let width = 24;
+        let fields =
+            (0..width).map(|c| Field::new(format!("f{c}"), if c % 2 == 0 { FieldType::Integer } else { FieldType::Text })).collect();
+        let mut ds = Dataset::new("p", GeometryType::Point, fields);
+        let rows = 6 * crate::columns::PART;
+        for r in 0..rows {
+            let values = (0..width).map(|c| if c % 2 == 0 { Value::Int((r % 7) as i64) } else { Value::Text(format!("kind {}", r % 5)) });
+            ds.push(Some(Geometry::Point(Coord::new(r as f64, 1.0))), values.collect());
+        }
+        let (zip, _) = write_bytes(&ds, "zip").unwrap();
+        let read = |zip: &[u8], budget: u64| {
+            read_zip_source("p.zip", zip, &CsvOptions::default(), &mut csv_memory_budget(), None, &mut ZipRows::within(budget))
+                .map(|layers| layers.into_iter().map(|l| l.dataset).collect::<Vec<_>>())
+                .map_err(|e| e.to_string())
+        };
+        let old_count = (rows * width * size_of::<Value>()) as u64;
+        let layers = read(&zip, old_count / 2).unwrap();
+        let kept = layers[0].features.held_bytes() as u64;
+        assert!(kept < old_count / 4, "the layer keeps {kept} bytes");
+        assert_eq!(layers[0].features.len(), rows);
+        assert_eq!(layers[0].features.value(rows - 1, 1).to_value(), Value::Text(format!("kind {}", (rows - 1) % 5)));
+        let e = read(&zip, kept - 1).unwrap_err();
+        assert!(e.contains("p: the whole-read budget is"), "{e}");
+        // The zip with the `.shx` giving the shapes backwards, and the central directory saying
+        // `member` expands to `size`.
+        let edited = |backwards: bool, sizes: &[(&str, u32)]| {
+            let mut members = crate::zip::read(&zip).unwrap();
+            if backwards {
+                let shx = &mut members.iter_mut().find(|(n, _)| n.ends_with(".shx")).unwrap().1;
+                let reversed: Vec<u8> = shx[100..].as_chunks::<8>().0.iter().rev().flatten().copied().collect();
+                shx.truncate(100);
+                shx.extend(reversed);
+            }
+            let mut zip = crate::zip::write(&members).unwrap();
+            let mut at = 0;
+            while let Some(i) = zip.get(at..).and_then(|z| z.windows(4).position(|w| w == b"PK\x01\x02")).map(|i| at + i) {
+                let len = usize::from(u16::from_le_bytes([zip[i + 28], zip[i + 29]]));
+                let name = String::from_utf8_lossy(&zip[i + 46..i + 46 + len]).into_owned();
+                if let Some((_, size)) = sizes.iter().find(|(n, _)| *n == name) {
+                    zip[i + 24..i + 28].copy_from_slice(&size.to_le_bytes());
+                }
+                at = i + 46;
+            }
+            zip
+        };
+        // Read out of order, the `.shp` is held whole, and counted.
+        let shp_size = crate::zip::entries(&mut std::io::Cursor::new(&zip), |n| n == "p.shp").unwrap()[0].size;
+        let backwards = read(&edited(true, &[]), old_count / 2).unwrap();
+        assert_eq!(backwards[0].features.geometry(0), Some(&Geometry::Point(Coord::new((rows - 1) as f64, 1.0))));
+        assert!(read(&edited(true, &[]), kept + shp_size).is_err());
+        // A `.shp` claiming 768 MiB, within what the archive may expand to: refused for the budget
+        // when it would be held whole, and as damaged when read in order.
+        let e = read(&edited(true, &[("p.shp", 0x3000_0000)]), old_count / 2).unwrap_err();
+        assert!(e.contains("p: the whole-read budget is"), "{e}");
+        let e = read(&edited(false, &[("p.shp", 0x3000_0000)]), old_count / 2).unwrap_err();
+        assert!(e.contains("p.shp is damaged"), "{e}");
+    }
+
     /// A zipped Shapefile read as its members inflate is checked and bounded as when they were held
     /// whole: a `.shx` whose offsets run backwards reads as its files do (the `.shp` held whole once,
     /// not inflated again for each shape), the records marked deleted are held within what a file
@@ -16954,7 +17127,7 @@ mod tests {
         }
         let zip = crate::zip::write(&members(&[("p.dbf", dbf.clone())])).unwrap();
         // (Read past the archive's own admission, which a 4 KiB limit would refuse first.)
-        let read = || read_zip_source("p.zip", &zip[..], &CsvOptions::default(), &mut csv_memory_budget(), None);
+        let read = || read_zip_source("p.zip", &zip[..], &CsvOptions::default(), &mut csv_memory_budget(), None, &mut ZipRows::reserve());
         let e = with_max_bytes(4096, read).err().unwrap().to_string();
         assert!(e.contains("p: the Shapefile's deleted records are too large"), "{e}");
         // The archive is admitted by the size it has when its reading starts.
