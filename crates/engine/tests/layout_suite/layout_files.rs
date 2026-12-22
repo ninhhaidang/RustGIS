@@ -133,6 +133,7 @@ fn a_saved_layout_file_requires_what_its_elements_use_and_reads_back_the_same() 
         ("treemap", include_str!("../../../../schema/fixtures/layout_chart_treemap.rgis")),
         ("percent", include_str!("../../../../schema/fixtures/layout_chart_percent.rgis")),
         ("range", include_str!("../../../../schema/fixtures/layout_chart_range.rgis")),
+        ("range-groups", include_str!("../../../../schema/fixtures/layout_chart_range_groups.rgis")),
         ("border", include_str!("../../../../schema/fixtures/layout_frame_border.rgis")),
         ("frame-picture-text-shadow", include_str!("../../../../schema/fixtures/layout_frame_picture_text_shadow.rgis")),
         ("layer-shape", include_str!("../../../../schema/fixtures/layout_frame_layer_shape.rgis")),

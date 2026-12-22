@@ -441,14 +441,14 @@ require it too (only a chart takes the key); `false` and `null` need nothing. A 
 `layout.import` whose `text` has such a chart requires it as well.
 
 Projects with a layout chart drawn as a range (`"form": "range"` on a chart element), or with a
-range's second field, end colours, end names or minimum (`field2`, `end_colors`, `end_names`,
-`min`), require `layout-chart-range`, so an
+range's second field, end colours, end names, minimum or order by difference (`field2`,
+`end_colors`, `end_names`, `min`, `"order": "difference"`), require `layout-chart-range`, so an
 older reader refuses them instead of drawing its bars and saving the chart again without them
 (#5314). It is required whenever they are stored, even where the chart draws bars. Saved
 `layout.addElement` commands for a chart and `layout.update` commands that set `"form": "range"`, a
-`field2` other than `""`, or `endColors` or `endNames` other than `null` require it too, as does a
-`min` in a chart's `layout.addElement` (in a `layout.update` it may be a profile's); a saved
-`layout.import` whose `text` has such a chart requires it as well.
+`field2` other than `""`, `"order": "difference"`, or `endColors` or `endNames` other than `null`
+require it too, as does a `min` in a chart's `layout.addElement` (in a `layout.update` it may be a
+profile's); a saved `layout.import` whose `text` has such a chart requires it as well.
 
 Projects saved with a layout open (`open_layout`) require `project-open-layout`, so an older
 reader refuses them instead of saving them again without it (#3446). A project saved on the map

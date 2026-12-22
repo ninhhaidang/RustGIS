@@ -218,7 +218,7 @@ pub(in crate::cmd::layout) fn chart_options(p: &Value, base: ChartOptions, ds: &
     };
     let order = match p.get("order").filter(|v| !v.is_null()) {
         None => base.order,
-        Some(v) => v.as_str().and_then(ChartOrder::from_code).ok_or("order is descending, ascending, category or layer")?,
+        Some(v) => v.as_str().and_then(ChartOrder::from_code).ok_or("order is descending, ascending, category, layer or difference")?,
     };
     let bars = match p.get("bars").filter(|v| !v.is_null()) {
         None => base.bars,
@@ -385,10 +385,10 @@ pub(in crate::cmd::layout) fn chart_look_options(p: &Value, base: ChartOptions) 
     })
 }
 
-/// Lets go of a maximum not above 0 that only a range draws to, when its second field is taken
-/// away (#5314): bars have no room that ends there, and a file read again wouldn't keep it. Said.
+/// Lets go of a maximum not above 0 that only a range draws to, when the chart is no longer one and
+/// its second field is taken away (#5314): bars have no room that ends there, and a file read again wouldn't keep it. Said.
 fn max_or_let_go(o: &mut ChartOptions) -> Option<String> {
-    let max = o.max.filter(|m| o.field2.is_none() && *m <= 0.0)?;
+    let max = o.max.filter(|m| o.form != ChartForm::Range && o.field2.is_none() && *m <= 0.0)?;
     o.max = None;
     Some(format!("the chart no longer ends at its maximum of {max}: only a range's scale ends at one not above 0"))
 }
@@ -420,13 +420,22 @@ pub(in crate::cmd::layout) fn form_or_refuse(p: &Value, o: &mut ChartOptions, dr
     }
     if gives(p, "form") {
         let takes = match o.form {
-            ChartForm::Range => "it takes a field2 to draw each row to, and grouped, a sum, mean, least or greatest",
+            ChartForm::Range => {
+                "it takes a field2 to draw each row to, and grouped, a sum, mean, least or greatest of both; or a group alone, \
+                 drawing its least and greatest value"
+            }
             _ => "it takes a bar per feature, or grouped bars summing or counting",
         };
         return Err(format!("the chart can't be drawn as a {form}: {why} ({takes})"));
     }
     o.form = ChartForm::Bars;
     Ok(Some(format!("the chart is drawn as bars again, no longer as a {form}: {why}")))
+}
+
+/// Whether a chart of `o` draws each group's least and greatest value
+/// ([`rustgis_map::layout::chart_spans_groups`], #5314).
+fn spans_groups(o: &ChartOptions) -> bool {
+    rustgis_map::layout::chart_spans_groups(o.form, o.group.as_deref(), o.field2.as_deref())
 }
 
 /// What [`rustgis_map::layout::chart_form_refusal`] says of a chart of `o`.
@@ -436,9 +445,10 @@ fn refusal(o: &ChartOptions) -> Option<&'static str> {
 
 /// What a chart of `o` says of the keys `p` gives that its form doesn't read: a treemap has no
 /// order but the largest first, no orientation, mirror, maximum or stack, and its names are in its
-/// boxes (#2860); a range has no Other row, mirror, stack, colours by classes or outline (#5314). They are kept, for its bars; a range's own keys are kept for a range. None for
-/// bars given none of those, nor for a stored form it can't take or a range whose field2 is gone,
-/// which are drawn as bars and read them.
+/// boxes (#2860); a range has no Other row, mirror, stack, colours by classes or outline (#5314).
+/// They are kept, for its bars; a range's own keys are kept for a range. None for bars given none of
+/// those, nor for a stored form it can't take or a range whose field2 is gone, which are drawn as
+/// bars and read them.
 pub(in crate::cmd::layout) fn unread_by_form(p: &Value, o: &ChartOptions) -> Option<String> {
     let drawn = if refusal(o).is_some() || o.field2_gone { ChartForm::Bars } else { o.form };
     // Shares of the whole are written only on parts of a whole, and only with values on (#2860 part 2).
@@ -458,6 +468,14 @@ pub(in crate::cmd::layout) fn unread_by_form(p: &Value, o: &ChartOptions) -> Opt
     let own: Vec<&str> = kept.iter().filter(|(k, set)| *set && drawn != ChartForm::Range && gives(p, k)).map(|(k, _)| *k).collect();
     if !own.is_empty() {
         said.push(format!("only a range reads {}: kept for when the chart is drawn as one", own.join(", ")));
+    }
+    if o.order == ChartOrder::Difference && drawn == ChartForm::Bars && gives(p, "order") {
+        said.push(
+            "only a range orders by difference: bars go largest first, and the order is kept for when the chart is drawn as one".into(),
+        );
+    }
+    if spans_groups(o) && gives(p, "statistic") {
+        said.push("a range with no field2 draws each group's least and greatest value: its statistic is kept for when it has one".into());
     }
     if percent && !drawn.is_whole() {
         said.push(format!(
@@ -480,9 +498,10 @@ fn form_shape(form: ChartForm) -> &'static str {
 }
 
 /// Whether a chart of these options charts `field`: a number, or any field when it groups and
-/// counts, which reads none (ungrouped, its statistic isn't read).
+/// counts, which reads none (ungrouped, its statistic isn't read, nor by a range of each group's
+/// least and greatest value).
 pub(in crate::cmd::layout) fn chart_takes(field: &rustgis_data::Field, o: &ChartOptions) -> bool {
-    field.ty.is_numeric() || o.group.is_some() && o.statistic == StatKind::Count
+    field.ty.is_numeric() || o.group.is_some() && o.statistic == StatKind::Count && !spans_groups(o)
 }
 
 /// Refuses a chart field that [`chart_takes`] doesn't.
@@ -508,8 +527,8 @@ pub(in crate::cmd::layout) fn is_chart(s: &Session, li: usize, id: u32) -> bool 
     matches!(s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind), Some(ElementKind::Chart { .. }))
 }
 
-/// Whether `p` gives a range (#5314) a `null` for an end of its scale: the other one, alone now, may
-/// be past its values.
+/// Whether `p` gives a range (#5314) an end of its scale, a number or `null` (which [`gives`] leaves
+/// out): with `null` the other one, alone now, may be past its values.
 pub(in crate::cmd::layout) fn range_limit_let_go(s: &Session, li: usize, id: u32, p: &Value) -> bool {
     let form = s.project.layouts.get(li).and_then(|l| l.element(id)).and_then(|e| e.kind.chart_form());
     form == Some(ChartForm::Range) && ["min", "max"].iter().any(|k| p.get(*k).is_some())
@@ -606,8 +625,17 @@ pub(in crate::cmd::layout) fn chart_update(
         let mut o = chart_look_options(p, look)?;
         // What it doesn't read is said for the form it is drawn in: bars, its field2 gone (#5314).
         let ds = frame_dataset(s, l, *frame, layer);
-        o.field2_gone = o.form == ChartForm::Range && o.field2.as_deref().is_some_and(|f| ds.is_some_and(|ds| ds.field_index(f).is_none()));
-        let said = form_or_refuse(p, &mut o, drawn)?.into_iter().collect();
+        // A blank one (from a hand-edited file) is as none.
+        let second = o.field2.as_deref().filter(|f| !f.trim().is_empty());
+        o.field2_gone = o.form == ChartForm::Range && second.is_some_and(|f| ds.is_some_and(|ds| ds.field_index(f).is_none()));
+        let mut said: Vec<String> = form_or_refuse(p, &mut o, drawn)?.into_iter().collect();
+        said.extend(max_or_let_go(&mut o));
+        // A chart counting a field of texts made a range of its least and greatest (#5314) needs numbers.
+        if gives(p, "form")
+            && let Some(f) = ds.and_then(|ds| ds.fields.get(ds.field_index(field)?))
+        {
+            chart_measures(f, &o)?;
+        }
         return Ok(Some((o, None, said)));
     }
     let stored = field.as_str();
@@ -938,6 +966,7 @@ pub(in crate::cmd::layout) fn chart_losses(
     // (#5314); grouped, a feature with no number in one field is left out of that field's
     // statistic alone, the other field's still reading it.
     let grouped_by = match kind {
+        ElementKind::Chart { group: Some(_), .. } if range && field2.trim().is_empty() => Some("minimum and maximum".to_string()),
         ElementKind::Chart { group: Some(_), statistic, .. } if range => Some(statistic.label().to_lowercase()),
         _ => None,
     };

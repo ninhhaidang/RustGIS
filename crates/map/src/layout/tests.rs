@@ -2844,6 +2844,39 @@ fn a_range_pairs_two_fields_and_counts_rows_with_one_of_them() {
     assert!(!chart(serde_json::json!({"field": "mar", "field2": "sep", "form": "range"})).chart_data(&ds).unwrap().field2_gone);
 }
 
+/// Grouped without a second field, a range (#5314) draws each group's least and greatest value,
+/// whatever its statistic, naming its ends so; a group with no number has no row. Ordered by
+/// difference, the row with the largest gap between its two values comes first, either way round,
+/// before its limit cuts the rows; bars kept in that order go largest first.
+#[test]
+fn a_range_spans_its_groups_and_orders_by_difference() {
+    let ds = seasons();
+    for (field2, statistic) in [(None, "sum"), (None, "count"), (Some(" "), "mean")] {
+        let c = chart(serde_json::json!({"field": "mar", "group": "region", "statistic": statistic, "field2": field2, "form": "range"}));
+        let d = c.chart_data(&ds).unwrap();
+        assert_eq!((bars(&d), d.ends.as_slice()), (vec![(6.0, "N"), (3.0, "S")], [8.0, 5.0].as_slice()), "{field2:?} {statistic}");
+        assert_eq!((d.no_number, d.one_end, d.no_number2, d.field2_gone), (2, 0, 0, false));
+        assert_eq!((d.title.as_str(), d.end_names), ("Minimum and maximum of mar by region", ["Minimum", "Maximum"].map(String::from)));
+    }
+    let by_difference = |more: serde_json::Value| {
+        let mut c = serde_json::json!({"field": "mar", "field2": "sep", "label": "name", "form": "range", "order": "difference"});
+        c.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let c = chart(c);
+        assert!(c.chart_uses_range(), "an older reader knows no such order");
+        c.chart_data(&ds).unwrap()
+    };
+    let d = by_difference(serde_json::json!({}));
+    assert_eq!((bars(&d), d.ends.as_slice()), (vec![(8.0, "a"), (5.0, "d"), (6.0, "b")], [4.0, 7.0, 5.0].as_slice()));
+    let d = by_difference(serde_json::json!({"bars": 2}));
+    assert_eq!((bars(&d), d.left_out), (vec![(8.0, "a"), (5.0, "d")], 1));
+    // Grouped by the mean: N from 7 to 4.5, S from 4 to 7.
+    let d = by_difference(serde_json::json!({"group": "region", "statistic": "mean"}));
+    assert_eq!(bars(&d), [(4.0, "S"), (7.0, "N")]);
+    let d = by_difference(serde_json::json!({"form": "bars"}));
+    assert_eq!(bars(&d), [(8.0, "a"), (6.0, "b"), (5.0, "d"), (3.0, "c")]);
+    assert_eq!(ChartOrder::from_code("Difference"), Some(ChartOrder::Difference));
+}
+
 /// A range (#5314) is its own capability, with its second field and end colours, kept on a chart
 /// drawn as bars; left out when none, and read back as written. Its line is light grey and its
 /// ends green and orange unless given others, which aren't look options of bars.
@@ -2983,12 +3016,17 @@ fn a_ranges_names_and_limits_are_its_own() {
     let long = "é".repeat(MAX_END_NAME_CHARS + 1);
     let a = l.add("a", (0.0, 0.0, 50.0, 50.0), with(serde_json::json!({"max": -1.0, "end_names": [long, "b"]})));
     let b = l.add("b", (0.0, 0.0, 50.0, 50.0), chart(serde_json::json!({"field": "mar", "max": -1.0})));
+    // Grouped, a range needs no second field; with neither (a hand-edited file) it draws bars.
+    let grouped =
+        l.add("c", (0.0, 0.0, 50.0, 50.0), chart(serde_json::json!({"field": "mar", "group": "region", "form": "range", "max": -1.0})));
+    let neither = l.add("d", (0.0, 0.0, 50.0, 50.0), chart(serde_json::json!({"field": "mar", "form": "range", "max": -1.0})));
     l.clamp();
     let kept = |id: u32| match &l.element(id).unwrap().kind {
         ElementKind::Chart { max, end_names, .. } => (*max, end_names.as_ref().map(|n| n[0].chars().count())),
         k => panic!("{k:?}"),
     };
     assert_eq!((kept(a), kept(b)), ((Some(-1.0), Some(MAX_END_NAME_CHARS)), (None, None)));
+    assert_eq!((kept(grouped), kept(neither)), ((Some(-1.0), None), (None, None)));
 }
 
 /// A treemap always takes its largest values first, so its limit keeps the largest whatever its

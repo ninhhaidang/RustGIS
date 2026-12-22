@@ -671,7 +671,8 @@ fn a_range_draws_two_fields_and_says_what_it_leaves_out() {
     let t = said(&mut s, "layout.update", json!({"element": id, "other": true, "mirror": true}));
     assert!(t.iter().any(|t| t == "a range doesn't read other, mirror: kept for when the chart is drawn as bars"), "{t:?}");
     let t = said(&mut s, "layout.update", json!({"element": id, "field2": ""}));
-    let again = "the chart is drawn as bars again, no longer as a range: it has no second field (field2) to draw each row to";
+    let again = "the chart is drawn as bars again, no longer as a range: it has no second field (field2) to draw each row to, \
+                 nor a group whose least and greatest values to draw";
     let as_bars = [
         again,
         "1 feature of Biomes with no number in mar left out of the chart",
@@ -759,6 +760,57 @@ fn a_range_takes_a_minimum_a_maximum_and_names_for_its_ends() {
     // Only charts take the names; a profile keeps a `min` of its own.
     let rect = s.run("layout.addElement", &json!({"kind": "rectangle"})).unwrap()["element"].as_u64().unwrap();
     assert!(s.run("layout.update", &json!({"element": rect, "endNames": ["a", "b"]})).unwrap_err().contains("only charts"));
+}
+
+/// Grouped without a second field, a range (#5314) draws each group's least and greatest value: it
+/// says what they leave out and that it reads no statistic, takes a maximum below 0, and is refused
+/// for a field that isn't a number, which a count charts. Only a range orders by difference.
+#[test]
+fn a_range_of_one_grouped_field_says_what_it_reads() {
+    use rustgis_map::layout::{ChartForm, ChartOrder, ElementKind};
+    let mut s = biomes();
+    let p = json!({"kind": "chart", "layer": "Biomes", "field": "mar", "group": "name", "form": "range", "order": "difference"});
+    let t = said(&mut s, "layout.addElement", p);
+    assert_eq!(t, ["1 feature of Biomes with no number in mar left out of the minimum and maximum of mar"]);
+    let id = u64::from(s.project.layouts[0].elements.last().unwrap().id);
+    let kind = |s: &Session| s.project.layouts[0].element(id as u32).unwrap().kind.clone();
+    assert_eq!(kind(&s).chart_form(), Some(ChartForm::Range));
+    let t = said(&mut s, "layout.update", json!({"element": id, "statistic": "count"}));
+    let unread = "a range with no field2 draws each group's least and greatest value: its statistic is kept for when it has one";
+    assert!(t.iter().any(|t| t == unread), "{t:?}");
+    // A blank field2, from a hand-edited file, is as none.
+    let set = |s: &mut Session, to: Option<&str>| {
+        if let ElementKind::Chart { field2, .. } = &mut s.project.layouts[0].elements.last_mut().unwrap().kind {
+            *field2 = to.map(String::from);
+        }
+    };
+    set(&mut s, Some(" "));
+    let t = said(&mut s, "layout.update", json!({"element": id, "endNames": ["Least", ""], "max": 5}));
+    assert_eq!(t, ["1 feature of Biomes with no number in mar left out of the minimum and maximum of mar"]);
+    set(&mut s, None);
+    // A field2 can't come while it counts; with a mean it draws the means of both, and without it
+    // again the groups' own least and greatest values.
+    let counting = s.run("layout.update", &json!({"element": id, "field2": "sep", "form": "range"})).unwrap_err();
+    assert!(counting.contains("a count of each group's features is the same for both its fields"), "{counting}");
+    s.run("layout.update", &json!({"element": id, "field2": "sep", "statistic": "mean"})).unwrap();
+    assert_eq!(kind(&s).chart_title().as_deref(), Some("Mean of mar and sep by name"));
+    s.run("layout.update", &json!({"element": id, "field2": "", "max": -1})).unwrap();
+    assert_eq!(kind(&s).chart_title().as_deref(), Some("Minimum and maximum of mar by name"));
+    assert!(matches!(kind(&s), ElementKind::Chart { max: Some(-1.0), form: ChartForm::Range, .. }));
+    // As bars its maximum below 0 is let go, and said; the order is kept, and said.
+    let t = said(&mut s, "layout.update", json!({"element": id, "form": "bars"}));
+    assert!(t.iter().any(|t| t.starts_with("the chart no longer ends at its maximum of -1")), "{t:?}");
+    assert!(matches!(kind(&s), ElementKind::Chart { max: None, form: ChartForm::Bars, .. }));
+    let t = said(&mut s, "layout.update", json!({"element": id, "order": "difference"}));
+    let kept = "only a range orders by difference: bars go largest first, and the order is kept for when the chart is drawn as one";
+    assert!(t.iter().any(|t| t == kept), "{t:?}");
+    assert!(matches!(kind(&s), ElementKind::Chart { order: ChartOrder::Difference, .. }));
+    assert!(s.run("layout.update", &json!({"element": id, "order": "gap"})).unwrap_err().contains("category, layer or difference"));
+    // A count charts names; their least and greatest have no number.
+    s.run("layout.update", &json!({"element": id, "statistic": "count", "field": "name"})).unwrap();
+    let texts = s.run("layout.update", &json!({"element": id, "form": "range"})).unwrap_err();
+    assert!(texts.contains("'name' isn't a numeric field"), "{texts}");
+    assert_eq!(kind(&s).chart_form(), Some(ChartForm::Bars), "left as it was");
 }
 
 /// Grouped, a range (#5314) says the features each field's statistic leaves out, not the chart,

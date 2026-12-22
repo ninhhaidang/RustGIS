@@ -4818,6 +4818,84 @@ fn color_by_class_colours_a_charts_bars() {
     }
 }
 
+/// A chart is made a range in the Format pane (#5314): grouped, of its groups' least and greatest
+/// value, with no statistic to pick; its second field, order by difference, ends' names and scale
+/// each have a row, which bars don't show.
+#[test]
+fn a_range_is_set_in_the_format_pane() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::layout::{ChartForm, ChartOrder, ElementKind};
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Charts"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let p = json!({"layout": li, "kind": "chart", "layer": "Countries", "field": "pop_est", "group": "continent"});
+    let id = app.run("layout.addElement", p).unwrap()["element"].as_u64().unwrap() as u32;
+    app.layout.selected = Some(id);
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(420.0, 1600.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            let layout = app.session.project.layouts[li].clone();
+            egui::ScrollArea::vertical().show(ui, |ui| super::properties(app, ui, &layout, li));
+        },
+        app,
+    );
+    let kind = |h: &egui_kittest::Harness<RustGisApp>| h.state().session.project.layouts[li].element(id).unwrap().kind.clone();
+    let pick = |h: &mut egui_kittest::Harness<RustGisApp>, row: &str, item: &str| {
+        h.get_by_role_and_label(Role::ComboBox, row).click();
+        h.run_steps(2);
+        // The open list's, under its row: a later row may show the same text.
+        h.get_all_by_role_and_label(Role::Button, item).next().unwrap().click();
+        h.run_steps(3);
+    };
+    h.run_steps(2);
+    for row in ["Second field", "First end", "Minimum", "Line color"] {
+        assert!(h.query_by_label(row).is_none(), "{row} on bars");
+    }
+    pick(&mut h, "Form", "Range");
+    assert_eq!(kind(&h).chart_form(), Some(ChartForm::Range));
+    assert!(kind(&h).chart_title().unwrap().starts_with("Minimum and maximum of pop_est"));
+    assert!(h.query_by_label("Statistic").is_none() && h.query_by_label("Line color").is_some());
+    pick(&mut h, "Order", "Largest difference first");
+    assert!(matches!(kind(&h), ElementKind::Chart { order: ChartOrder::Difference, .. }));
+    // Its scale's start is fixed where it is now, below every value.
+    let check = |h: &mut egui_kittest::Harness<RustGisApp>, row: &str| {
+        h.get_all_by_role_and_label(Role::CheckBox, row).next().unwrap().click();
+        h.run_steps(3);
+    };
+    check(&mut h, "Minimum");
+    let look = kind(&h).chart_look().unwrap();
+    assert!(look.min.is_some() && look.max.is_none(), "{look:?}");
+    // A second field from its list, and grouped, none again.
+    let other = kind_field(&h.state().session, "Countries", "pop_est");
+    h.state_mut().run("layout.update", json!({"layout": li, "element": id, "field2": other})).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label("Statistic").is_some());
+    pick(&mut h, "Second field", "None");
+    assert!(matches!(kind(&h), ElementKind::Chart { field2: None, form: ChartForm::Range, .. }));
+    // Counting, its bars chart a text; its least and greatest value are of numbers alone.
+    for (form, offered) in [("range", false), ("bars", true)] {
+        h.state_mut().run("layout.update", json!({"layout": li, "element": id, "statistic": "count", "form": form})).unwrap();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::ComboBox, "Field").click();
+        h.run_steps(2);
+        assert_eq!(h.query_all_by_role_and_label(Role::Button, "region_un").next().is_some(), offered, "{form}");
+        h.get_all_by_role_and_label(Role::Button, "pop_est").next().unwrap().click();
+        h.run_steps(3);
+    }
+    // A minimum kept from the range, past the maximum given to its bars since, doesn't refuse it.
+    h.state_mut().run("layout.update", json!({"layout": li, "element": id, "min": 10, "max": 5})).unwrap();
+    h.run_steps(2);
+    pick(&mut h, "Form", "Range");
+    let look = kind(&h).chart_look().unwrap();
+    assert_eq!((look.form, look.min, look.max), (ChartForm::Range, None, Some(5.0)));
+}
+
+/// The first number of `layer` but `field`.
+fn kind_field(s: &rustgis_engine::Session, layer: &str, field: &str) -> String {
+    let ds = &s.map().layer_by_name(layer).unwrap().dataset;
+    ds.fields.iter().find(|f| f.ty.is_numeric() && f.name != field).unwrap().name.clone()
+}
+
 /// The Stack by list stacks a grouped chart's bars by another field, and is shown only while
 /// the chart groups and sums or counts (#2487 part 3b).
 #[test]

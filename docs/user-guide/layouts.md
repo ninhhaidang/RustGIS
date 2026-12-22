@@ -1585,9 +1585,14 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   with their stack, a title naming its one field, the bars' colour unless one is given, and the
   Format pane's rows for bars.
   **Format** shows a range only the rows it reads. A range has no Other row and doesn't read `other`, `mirror`,
-  `stack`, `classes` or `barOutline`, kept for its bars, which a notice names; taking its `field2`
-  away draws it as bars again, saying so. **Form** offers Range only on a chart with a second
-  field, which only commands give for now:
+  `stack`, `classes` or `barOutline`, kept for its bars, which a notice names; taking the `field2`
+  of one that isn't grouped away draws it as bars again, saying so. Grouped without a second field,
+  a range draws each group's least and greatest value of its field, its ends named Minimum and
+  Maximum, whatever its statistic. `"order": "difference"` puts the row with the largest
+  difference between its two values first; bars kept in it go largest first. In **Format**, picking
+  Range in **Form** gives a chart that isn't grouped its layer's first other number as its **Second
+  field**, and rows set that field, the line's colour, each end's colour and name, and the
+  **Minimum** and **Maximum**. From a command:
   `layout.addElement={"kind":"chart","layer":"biomas","field":"ndvi_mar","field2":"ndvi_set","label":"nome","form":"range","values":true}`.
 - **Pages still loading**: the Layout view does not wait for web tiles or cast shadows. It draws
   the page with what has arrived, with a busy mark in the view's corner while something is still

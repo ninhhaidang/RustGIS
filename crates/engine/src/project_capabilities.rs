@@ -2677,15 +2677,17 @@ fn charts_range(e: &rustgis_map::layout::Element) -> bool {
 }
 
 /// A layout command that draws a chart as a range, or gives a chart a range's second field, end
-/// colours or names, or minimum (#5314): an older reader ignores the keys, draws its bars and saves it again without
+/// colours or names, minimum or order by difference (#5314): an older reader ignores the keys, draws its bars and saves it again without
 /// them. `"bars"`, `""`, `"auto"` and null keep a chart as an older reader draws it; only a chart
 /// takes the keys, so a `layout.update` is read by them alone, but for `min`, which a profile takes
 /// too: there it is a range's only beside one of the others, or on a chart its project already
 /// requires it for.
 fn command_uses_chart_range(id: &str, params: &Value) -> bool {
+    use rustgis_map::layout::ChartOrder;
     let given = || {
         command_uses_chart_form(rustgis_map::layout::ChartForm::Range, charts_range, command_uses_chart_range, id, params)
             || params.get("field2").and_then(Value::as_str).is_some_and(|f| !f.trim().is_empty())
+            || params.get("order").and_then(Value::as_str).and_then(ChartOrder::from_code) == Some(ChartOrder::Difference)
             || ["endColors", "endNames"].iter().any(|k| params.get(*k).is_some_and(|c| !c.is_null()))
     };
     match id {
@@ -2694,9 +2696,12 @@ fn command_uses_chart_range(id: &str, params: &Value) -> bool {
                 && (given() || params.get("min").is_some_and(Value::is_number))
         }
         "layout.update" => given(),
-        "layout.import" | "report.existingTemplate" => {
-            imported_layout_uses(id, params, &["\"form\"", "\"field2\"", "\"end_colors\"", "\"end_names\"", "\"min\""], charts_range)
-        }
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(
+            id,
+            params,
+            &["\"form\"", "\"field2\"", "\"end_colors\"", "\"end_names\"", "\"min\"", "\"order\""],
+            charts_range,
+        ),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_chart_range)),
         _ => false,
     }
@@ -8256,7 +8261,7 @@ mod tests {
     /// need nothing.
     #[test]
     fn chart_range_capability_follows_saved_layouts_and_commands() {
-        use rustgis_map::layout::{ChartForm, ElementKind};
+        use rustgis_map::layout::{ChartForm, ChartOrder, ElementKind};
         let fixture = Project::from_json(include_str!("../../../schema/fixtures/layout_chart_range.rgis")).unwrap();
         let saved = serde_json::to_value(&fixture).unwrap();
         assert_eq!(saved["requires"], json!(["layout-chart-range"]));
@@ -8264,6 +8269,15 @@ mod tests {
         assert_eq!((look.form, look.min), (ChartForm::Range, Some(-10.0)));
         let names = fixture.layouts[0].elements[1].kind.chart_end_names();
         assert_eq!(names, Some(["Residents", "visitors"].map(String::from)), "a blank name is its field's");
+        // Grouped, a range is one without a second field too, and orders by difference.
+        let groups = Project::from_json(include_str!("../../../schema/fixtures/layout_chart_range_groups.rgis")).unwrap();
+        assert_eq!(serde_json::to_value(&groups).unwrap()["requires"], json!(["layout-chart-data", "layout-chart-range"]));
+        let kind = &groups.layouts[0].elements[1].kind;
+        assert_eq!(
+            (kind.chart_form(), kind.chart_title().as_deref()),
+            (Some(ChartForm::Range), Some("Minimum and maximum of people by region"))
+        );
+        assert!(matches!(kind, ElementKind::Chart { order: ChartOrder::Difference, field2: None, .. }));
         // Drawn as bars, its second field kept still requires it; without its own keys, nothing.
         let mut kept = fixture;
         if let ElementKind::Chart { form, end_colors, end_names, min, .. } = &mut kept.layouts[0].elements[1].kind {
@@ -8295,6 +8309,16 @@ mod tests {
         }
         // A profile takes a minimum too, so one alone is read as a profile's, not a range's.
         assert!(!command_uses_chart_range("layout.update", &json!({"element": 2, "min": -1})));
+        // An order by difference is a range's; the others are any chart's.
+        assert!(command_uses_chart_range("layout.update", &json!({"element": 2, "order": "difference"})));
+        assert!(!command_uses_chart_range("layout.update", &json!({"element": 2, "order": "layer"})));
+        for (order, required) in [("difference", true), ("layer", false)] {
+            let mut layout = base["layouts"][0].clone();
+            layout["elements"][1]["kind"]["Chart"]["order"] = json!(order);
+            for id in ["layout.import", "report.existingTemplate"] {
+                assert_eq!(command_uses_chart_range(id, &json!({"text": layout.to_string()})), required, "{id} {order}");
+            }
+        }
     }
 
     /// A chart writing its values as shares (#2860 part 2) requires `layout-chart-percent`, in a

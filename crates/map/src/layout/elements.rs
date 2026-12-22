@@ -535,7 +535,8 @@ pub enum ElementKind {
         #[serde(default, skip_serializing_if = "is_false")]
         percent: bool,
         /// Drawn as a range (#5314), the field of each row's second value, at its diamond end: per
-        /// feature, or grouped its `statistic` over the group's features, as `field`'s. Read only by
+        /// feature, or grouped its `statistic` over the group's features, as `field`'s. Grouped without
+        /// one, a range draws each group's least and greatest value of `field`. Read only by
         /// a range; left out when none, so layouts saved before keep their bytes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         field2: Option<String>,
@@ -1403,7 +1404,8 @@ impl ElementKind {
     /// ungrouped), whatever the order.
     ///
     /// Drawn as a range (#5314), a bar is a row with two values, its field's and its `field2`'s
-    /// ([`ChartData::ends`]), and a row with only one of them is left out and counted.
+    /// ([`ChartData::ends`]), and a row with only one of them is left out and counted; grouped with
+    /// no second field, its group's least and greatest value ([`chart_spans_groups`]).
     ///
     /// It holds a value and an index per feature with a number (16 bytes) ungrouped. Grouped, it
     /// holds a 48-byte tally (two as a range) and an index per value, with the value's name once: at most the
@@ -1494,9 +1496,13 @@ impl ElementKind {
         // `field2_gone` says: its stack, title and look are then a bar chart's.
         let form = self.chart_form_over(ds)?;
         let field2_gone = self.chart_form() == Some(ChartForm::Range) && form == ChartForm::Bars;
-        let f2 = field2.as_deref().filter(|_| form == ChartForm::Range).and_then(|f| ds.field_index(f));
-        let other = &(*other && f2.is_none());
-        let colour = colour.filter(|_| f2.is_none());
+        let range = form == ChartForm::Range;
+        let f2 = field2.as_deref().filter(|_| range).and_then(|f| ds.field_index(f));
+        // Each group's least value, its greatest at the row's second end, whatever the statistic.
+        let spans = chart_spans_groups(form, group.as_deref(), field2.as_deref());
+        let statistic = if spans { &StatKind::Min } else { statistic };
+        let other = &(*other && !range);
+        let colour = colour.filter(|_| !range);
         let second = |row: usize| f2.and_then(|f| ds.value(row, f).as_f64().filter(|v| v.is_finite()));
         let (mut no_number2, mut one_end) = (0, 0);
         // Grouped as a range, the tally of each group value's second field, in step with `groups`.
@@ -1632,11 +1638,25 @@ impl ElementKind {
             Some(_) => names.get(i).and_then(|n| n.as_deref()).unwrap_or(CHART_BLANK).to_string(),
             None => li.map(|l| ds.value(i, l).to_string()).unwrap_or_default(),
         };
+        // A range's second value of the row of the group, or ungrouped of the feature, `i`.
+        let end = |i: usize| match gi {
+            Some(_) if spans => groups.get(i).and_then(|t| t.value(StatKind::Max)),
+            Some(_) => seconds.get(i).and_then(|t| t.value(stat)),
+            None => second(i),
+        };
         // Stable sorts: equal values keep the layer's order. A form drawing parts of a whole always
         // takes the largest first (#2860), so its limit keeps the largest.
         let largest_first = form.is_whole();
         match if largest_first { &ChartOrder::Descending } else { order } {
-            ChartOrder::Descending => drawn.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal)),
+            // By halves, so a difference past a number's range is measured too; not below zero, it
+            // orders as its bits do.
+            ChartOrder::Difference if range => drawn.sort_by_cached_key(|(v, i)| {
+                let half = end(*i).map_or(0.0, |e| (e / 2.0 - v / 2.0).abs());
+                std::cmp::Reverse(half.to_bits())
+            }),
+            ChartOrder::Descending | ChartOrder::Difference => {
+                drawn.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
+            }
             ChartOrder::Ascending => drawn.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)),
             ChartOrder::Category => drawn.sort_by_cached_key(|(_, i)| name(*i).to_lowercase()),
             ChartOrder::Layer => {}
@@ -1744,17 +1764,7 @@ impl ElementKind {
                 .collect(),
         };
         // A range's second values, read as its rows were kept: each one has both.
-        let ends: Vec<f64> = match f2 {
-            None => Vec::new(),
-            Some(_) => drawn
-                .iter()
-                .map(|(_, i)| match gi {
-                    Some(_) => seconds.get(*i).and_then(|t| t.value(stat)),
-                    None => second(*i),
-                })
-                .map(|v| v.unwrap_or(f64::NAN))
-                .collect(),
-        };
+        let ends: Vec<f64> = if range { drawn.iter().map(|(_, i)| end(*i).unwrap_or(f64::NAN)).collect() } else { Vec::new() };
         let mut out: Vec<(f64, String)> = drawn.into_iter().map(|(v, i)| (v, name(i))).collect();
         out.extend(gathered.map(|v| (v, CHART_OTHER.to_string())));
         let title = match self {
@@ -1786,7 +1796,7 @@ impl ElementKind {
             gathered_below_zero,
             gathered_negative,
             ends,
-            end_names: if f2.is_some() { self.chart_end_names().unwrap_or_default() } else { Default::default() },
+            end_names: if range { self.chart_end_names().unwrap_or_default() } else { Default::default() },
             no_number2,
             one_end,
             field2_gone,
@@ -1812,6 +1822,9 @@ impl ElementKind {
     /// names both its fields; drawn as bars, with its second field gone, only its first.
     pub fn chart_given_title_in(&self, form: ChartForm) -> Option<String> {
         let ElementKind::Chart { field, field2, group, statistic, .. } = self else { return None };
+        if let Some(g) = group.as_deref().filter(|g| chart_spans_groups(form, Some(g), field2.as_deref())) {
+            return Some(format!("Minimum and maximum of {field} by {g}"));
+        }
         let both;
         let field = match field2.as_deref().filter(|_| form == ChartForm::Range) {
             Some(f2) => {
@@ -1828,15 +1841,25 @@ impl ElementKind {
     }
 
     /// The names a range's key (#5314) gives its first and second ends: each one given, or its
-    /// field's where it is blank or none is; `None` for a chart without a second field, or
-    /// another kind.
+    /// own ([`Self::chart_given_end_names`]) where it is blank or none is; `None` for a chart with
+    /// none, or another kind.
     pub fn chart_end_names(&self) -> Option<[String; 2]> {
-        let ElementKind::Chart { field, field2: Some(field2), end_names, .. } = self else { return None };
-        let own = [field.clone(), field2.clone()];
+        let ElementKind::Chart { end_names, .. } = self else { return None };
+        let own = self.chart_given_end_names()?;
         let Some([first, second]) = end_names else { return Some(own) };
         let [a, b] = own;
         let named = |given: &String, own: String| if given.trim().is_empty() { own } else { given.clone() };
         Some([named(first, a), named(second, b)])
+    }
+
+    /// The names a range's ends have when given none: its two fields, or grouped without a second one,
+    /// [`CHART_SPAN_ENDS`]; `None` for a chart with neither, or another kind.
+    pub fn chart_given_end_names(&self) -> Option<[String; 2]> {
+        let ElementKind::Chart { field, field2, group, .. } = self else { return None };
+        match field2.as_deref().filter(|f| !f.trim().is_empty()) {
+            Some(f2) => Some([field.clone(), f2.to_string()]),
+            None => group.as_ref().map(|_| CHART_SPAN_ENDS.map(String::from)),
+        }
     }
 
     /// Whether a chart uses what a chart had none of before #2487's look options (columns,
@@ -1905,7 +1928,8 @@ impl ElementKind {
     /// ([`ChartData::field2_gone`]); `None` for another kind.
     pub fn chart_form_over(&self, ds: &rustgis_data::Dataset) -> Option<ChartForm> {
         let form = self.chart_form()?;
-        let gone = matches!(self, ElementKind::Chart { field2: Some(f), .. } if form == ChartForm::Range && ds.field_index(f).is_none());
+        let gone = matches!(self, ElementKind::Chart { field2: Some(f), .. }
+            if form == ChartForm::Range && !f.trim().is_empty() && ds.field_index(f).is_none());
         Some(if gone { ChartForm::Bars } else { form })
     }
 
@@ -1927,13 +1951,14 @@ impl ElementKind {
         Some(if chart_form_refusal(*form, group.as_deref(), *statistic, field2.as_deref()).is_none() { *form } else { ChartForm::Bars })
     }
 
-    /// Whether a chart is stored as a range or with a range's second field, end colours or names, or
-    /// minimum (#5314), which a chart had no way to before: an older reader would draw its bars, and save it again
-    /// without them. Kept on a chart drawn in another form, so it still requires it.
+    /// Whether a chart is stored as a range or with a range's second field, end colours or names,
+    /// minimum or order by difference (#5314), which a chart had no way to before: an older reader
+    /// would draw its bars, and save it again without them. Kept on a chart drawn in another form, so
+    /// it still requires it.
     pub fn chart_uses_range(&self) -> bool {
         self.chart_uses_form(ChartForm::Range)
-            || matches!(self, ElementKind::Chart { field2, end_colors, end_names, min, .. }
-                if field2.is_some() || end_colors.is_some() || end_names.is_some() || min.is_some())
+            || matches!(self, ElementKind::Chart { field2, end_colors, end_names, min, order, .. }
+                if field2.is_some() || end_colors.is_some() || end_names.is_some() || min.is_some() || *order == ChartOrder::Difference)
     }
 
     /// Whether a chart is stored in `form`, which a chart had no way to be drawn in before #2860:

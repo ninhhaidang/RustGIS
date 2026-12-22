@@ -134,16 +134,21 @@ pub enum ChartOrder {
     Category,
     /// As the features come in the layer (grouped, as each value first comes).
     Layer,
+    /// Drawn as a range (#5314), the largest difference between a row's two values first; another
+    /// form takes the largest value first.
+    Difference,
 }
 
 impl ChartOrder {
-    pub const ALL: [ChartOrder; 4] = [ChartOrder::Descending, ChartOrder::Ascending, ChartOrder::Category, ChartOrder::Layer];
+    pub const ALL: [ChartOrder; 5] =
+        [ChartOrder::Descending, ChartOrder::Ascending, ChartOrder::Category, ChartOrder::Layer, ChartOrder::Difference];
     pub fn code(self) -> &'static str {
         match self {
             ChartOrder::Descending => "descending",
             ChartOrder::Ascending => "ascending",
             ChartOrder::Category => "category",
             ChartOrder::Layer => "layer",
+            ChartOrder::Difference => "difference",
         }
     }
     pub fn from_code(s: &str) -> Option<ChartOrder> {
@@ -155,6 +160,7 @@ impl ChartOrder {
             ChartOrder::Ascending => "Smallest first",
             ChartOrder::Category => "By label",
             ChartOrder::Layer => "Layer order",
+            ChartOrder::Difference => "Largest difference first",
         }
     }
 }
@@ -175,7 +181,8 @@ pub enum ChartForm {
     Bars,
     /// A box per bar, its area in proportion to its value, laid out squarified ([`treemap`]).
     Treemap,
-    /// A row per bar (#5314), or a column: a line from its value to its second one, its `field2`'s
+    /// A row per bar (#5314), or a column: a line from its value to its second one, its `field2`'s, or
+    /// grouped without one ([`chart_spans_groups`]) from its group's least value to its greatest
     /// ([`ChartData::ends`]), a circle at the first end and a diamond at the second, which a key
     /// over the rows names, on a scale from the smallest value rounded down ([`range_axis`]).
     Range,
@@ -233,24 +240,35 @@ impl ChartForm {
 /// Why a chart grouped by `group`, taking `statistic` and with the second field `field2`, can't be
 /// drawn in `form`; none when it can (#2860). A form whose shapes are parts of a whole
 /// ([`ChartForm::is_whole`]) needs its values to add up to one: a bar per feature does, and a
-/// grouped chart summing or counting. A range (#5314) needs a second field to draw each row to, and
-/// grouped, a statistic that reads numbers: a count is the same for both fields. Commands refuse a
+/// grouped chart summing or counting. A range (#5314) needs a second field to draw each row to, or a
+/// group, whose least and greatest values it draws ([`chart_spans_groups`]); grouped with a second
+/// field, a statistic that reads numbers: a count is the same for both fields. Commands refuse a
 /// form given otherwise and draw a chart a change leaves unable to take it as bars again, with this
 /// reason; a stored one that can't is drawn as bars ([`ElementKind::chart_form`]).
 pub fn chart_form_refusal(form: ChartForm, group: Option<&str>, statistic: StatKind, field2: Option<&str>) -> Option<&'static str> {
+    let second = field2.is_some_and(|f| !f.trim().is_empty());
     match group {
         Some(_) if form.is_whole() && !matches!(statistic, StatKind::Sum | StatKind::Count) => {
             Some("its shapes add up to the whole, which a mean, least or greatest of each group's features doesn't")
         }
-        _ if form == ChartForm::Range && field2.is_none_or(|f| f.trim().is_empty()) => {
-            Some("it has no second field (field2) to draw each row to")
+        None if form == ChartForm::Range && !second => {
+            Some("it has no second field (field2) to draw each row to, nor a group whose least and greatest values to draw")
         }
-        Some(_) if form == ChartForm::Range && statistic == StatKind::Count => {
+        Some(_) if form == ChartForm::Range && second && statistic == StatKind::Count => {
             Some("a count of each group's features is the same for both its fields")
         }
         _ => None,
     }
 }
+
+/// Whether a chart drawn in `form` draws each group's least and greatest value (#5314): a range
+/// grouped by `group`, with no second field `field2`, which reads no statistic.
+pub fn chart_spans_groups(form: ChartForm, group: Option<&str>, field2: Option<&str>) -> bool {
+    form == ChartForm::Range && group.is_some() && field2.is_none_or(|f| f.trim().is_empty())
+}
+
+/// The names a range drawing each group's least and greatest value gives its ends (#5314).
+pub const CHART_SPAN_ENDS: [&str; 2] = ["Minimum", "Maximum"];
 
 /// The colours of a range's two ends (#5314) unless given others: a green circle at its first
 /// value and an orange diamond at its second.
@@ -544,8 +562,8 @@ pub struct ChartData {
     /// Features with no number in its field (not a number, or not finite), left out; a count
     /// counts them. Drawn as a range and not grouped, those with a number in neither field.
     pub no_number: usize,
-    /// Drawn as a range (#5314), each bar's second value, its `field2`'s, in the order of `bars`;
-    /// empty for another form.
+    /// Drawn as a range (#5314), each bar's second value, its `field2`'s or its group's greatest, in
+    /// the order of `bars`; empty for another form.
     pub ends: Vec<f64>,
     /// Drawn as a range, the names its key gives its first and second ends; empty for another form.
     pub end_names: [String; 2],
