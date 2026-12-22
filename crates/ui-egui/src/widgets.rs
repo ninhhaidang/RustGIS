@@ -733,6 +733,27 @@ pub fn big_form_menu(ui: &mut Ui, app: &mut RustGisApp, icon: &str, label: &str,
     show_menu(&resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| menu(ui, app));
 }
 
+/// The `UiStack` tag of a menu that holds several settings.
+const HOLDS_SETTINGS: &str = "rustgis_menu_holds_settings";
+
+/// `menu`, marked as holding several settings, so that [`picked`] leaves it open. For a menu
+/// that clicks inside keep open ([`big_form_menu`], [`big_split_form_menu`]). The mark doesn't
+/// reach a submenu, which starts a `UiStack` of its own, so [`picked`] in one still closes.
+pub(crate) fn holds_settings(menu: impl FnOnce(&mut Ui, &mut RustGisApp)) -> impl FnOnce(&mut Ui, &mut RustGisApp) {
+    move |ui: &mut Ui, app: &mut RustGisApp| {
+        let info = egui::UiStackInfo::default().with_tag(HOLDS_SETTINGS);
+        ui.scope_builder(egui::UiBuilder::new().ui_stack_info(info), |ui| menu(ui, app));
+    }
+}
+
+/// Closes the menu around `ui` once `response`, a choice in it, is clicked: a pick closes a menu
+/// that sets one thing, and leaves one that [`holds_settings`] open.
+pub(crate) fn picked(ui: &Ui, response: &Response) {
+    if response.clicked() && !ui.stack().iter().any(|s| s.info.tags.contains(HOLDS_SETTINGS)) {
+        ui.close();
+    }
+}
+
 /// A small button that opens a menu.
 pub fn small_menu(ui: &mut Ui, app: &mut RustGisApp, icon: &str, label: &str, desc: &str, menu: impl FnOnce(&mut Ui, &mut RustGisApp)) {
     small_menu_with(ui, app, icon, label, desc, egui::PopupCloseBehavior::CloseOnClick, menu);
@@ -1542,6 +1563,38 @@ mod tests {
         }
         h.run_steps(2);
         assert!(h.query_by_label("Row 1").is_none(), "a click outside closes it");
+    }
+
+    /// [`super::picked`] closes a menu that sets one thing, and leaves one that
+    /// [`super::holds_settings`] open (#5298).
+    #[test]
+    fn picked_closes_only_a_menu_that_sets_one_thing() {
+        fn rows(ui: &mut egui::Ui, _: &mut crate::RustGisApp) {
+            let row = ui.button("Row");
+            super::picked(ui, &row);
+        }
+        for several in [false, true] {
+            let mut fonts = false;
+            let mut h = egui_kittest::Harness::builder().build_ui_state(
+                move |ui, app: &mut crate::RustGisApp| {
+                    if !fonts {
+                        crate::theme::install_fonts(ui.ctx(), &[], None);
+                        fonts = true;
+                    } else if several {
+                        super::big_form_menu(ui, app, "settings", "Open", "", super::holds_settings(rows));
+                    } else {
+                        super::big_form_menu(ui, app, "settings", "Open", "", rows);
+                    }
+                },
+                crate::RustGisApp::with_sample(),
+            );
+            h.run();
+            h.get_by_label("Open").click();
+            h.run();
+            h.get_by_label("Row").click();
+            h.run();
+            assert_eq!(h.query_by_label("Row").is_some(), several, "still open, holding several settings: {several}");
+        }
     }
 
     /// The long top-level menus named in #5349 share the same bounded list and retain the close

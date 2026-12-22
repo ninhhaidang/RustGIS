@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::theme::{Tokens, regular, semibold};
 use crate::widgets::{
     CONTENT_H, Dragged, LABEL_H, big, big_form_menu, big_menu, big_split_form_menu, big_split_menu, choice_button, choice_row, col, group,
-    menu_item, small, small_form_menu, small_menu, submenu, submenu_row, text_w,
+    holds_settings, menu_item, picked, small, small_form_menu, small_menu, submenu, submenu_row, text_w,
 };
 use crate::{RightPane, RustGisApp, icons};
 
@@ -2224,12 +2224,13 @@ fn graticule_menu(ui: &mut Ui, app: &mut RustGisApp) {
     use rustgis_engine::map::graticule::GraticuleType;
     let (on, kind) = (app.session.map().graticule, app.session.map().graticule_type);
     for t in GraticuleType::ALL {
-        if ui.add(egui::Button::selectable(on && kind == t, tl!(t.label()))).clicked() {
-            if let Err(e) = app.run("map.graticule", json!({"type": t.code()})) {
-                app.session.notify(e, true);
-            }
-            ui.close();
+        let row = ui.radio(on && kind == t, tl!(t.label()));
+        if row.clicked()
+            && let Err(e) = app.run("map.graticule", json!({"type": t.code()}))
+        {
+            app.session.notify(e, true);
         }
+        picked(ui, &row);
     }
     ui.separator();
     // Under the layers, filled ones hide the lines; over them, the lines show on every layer.
@@ -2262,10 +2263,10 @@ fn graticule_menu(ui: &mut Ui, app: &mut RustGisApp) {
     // Drawn in the menu: a colour button's picker is a popup of its own, and opening it closed the
     // menu (#4529). Named by its label, for a screen reader. The saved color's RGB is kept at no
     // opacity, so raising only the opacity keeps the color.
-    let (resp, picked) = alpha_picker(ui, app, current);
+    let (resp, chosen) = alpha_picker(ui, app, current);
     resp.on_hover_text(tl!("The grid's color and opacity")).labelled_by(name.id);
-    if let Some(picked) = picked
-        && let Err(e) = app.run("map.graticule", json!({"color": picked.hex8()}))
+    if let Some(chosen) = chosen
+        && let Err(e) = app.run("map.graticule", json!({"color": chosen.hex8()}))
     {
         app.session.notify(e, true);
     }
@@ -2350,7 +2351,7 @@ fn view_tab(app: &mut RustGisApp, ui: &mut Ui) {
             "Graticule options",
             "What the graticule draws: latitudes and longitudes, a measured grid, the UTM zones or the MGRS grid.",
             true,
-            graticule_menu,
+            holds_settings(graticule_menu),
         );
         let gpu = app.map.gpu_enabled;
         big(
@@ -3685,28 +3686,37 @@ fn layout_groups(app: &mut RustGisApp, ui: &mut Ui) {
         }
     };
     group(ui, "Page", |ui| {
-        big_form_menu(ui, app, "new_layout", "Page\nSize", "Change the page size and orientation.", |ui, app| {
-            for (id, label, w, h) in rustgis_engine::map::layout::PAGES {
-                let landscape = layout.width > layout.height || rustgis_engine::map::layout::is_slide_page(id);
-                let (pw, ph) = if landscape { (h.max(*w), h.min(*w)) } else { (*w, *h) };
-                let on = (layout.width - pw).abs() < 0.5 && (layout.height - ph).abs() < 0.5;
-                if ui.radio(on, page_label(label, *w, *h)).clicked() {
-                    let _ = app.run(
-                        "layout.page",
-                        json!({"layout": li, "page": id, "orientation": if landscape { "landscape" } else { "portrait" }}),
-                    );
-                    ui.close();
+        big_form_menu(
+            ui,
+            app,
+            "new_layout",
+            "Page\nSize",
+            "Change the page size and orientation.",
+            holds_settings(|ui, app| {
+                for (id, label, w, h) in rustgis_engine::map::layout::PAGES {
+                    let landscape = layout.width > layout.height || rustgis_engine::map::layout::is_slide_page(id);
+                    let (pw, ph) = if landscape { (h.max(*w), h.min(*w)) } else { (*w, *h) };
+                    let on = (layout.width - pw).abs() < 0.5 && (layout.height - ph).abs() < 0.5;
+                    let row = ui.radio(on, page_label(label, *w, *h));
+                    if row.clicked() {
+                        let _ = app.run(
+                            "layout.page",
+                            json!({"layout": li, "page": id, "orientation": if landscape { "landscape" } else { "portrait" }}),
+                        );
+                    }
+                    picked(ui, &row);
                 }
-            }
-            ui.separator();
-            for o in ["Portrait", "Landscape"] {
-                if ui.button(tl!(o)).clicked() {
-                    let _ = app.run("layout.page", json!({"layout": li, "orientation": o.to_lowercase()}));
-                    ui.close();
+                ui.separator();
+                for o in ["Portrait", "Landscape"] {
+                    let row = ui.button(tl!(o));
+                    if row.clicked() {
+                        let _ = app.run("layout.page", json!({"layout": li, "orientation": o.to_lowercase()}));
+                    }
+                    picked(ui, &row);
                 }
-            }
-            page_color(ui, app, li, &layout);
-        });
+                page_color(ui, app, li, &layout);
+            }),
+        );
         col(ui, |ui| {
             let snap = !app.layout.no_snap;
             let desc = "Snap elements to guides, the page and each other as you move or resize them. Hold Alt to place one freely.";
@@ -6966,39 +6976,48 @@ fn worldview_menu(app: &mut RustGisApp, ui: &mut Ui) {
         None => name(sample::worldview()).to_string(),
     };
     let label = format!("{}\n{label}", tl!("Worldview"));
-    big_menu(ui, app, "globe_view", &label, "Whose borders the sample countries and the basemap outline show.", move |ui, app| {
-        // Looked up only while the menu is open: `auto` reads the system's time zone and locale.
-        let wanted = crate::worldviewui::wanted(app);
-        ui.label(egui::RichText::new(tl!("Detail")).small().weak());
-        for (d, text, tip) in [
-            (Detail::Simplified, tl!("Simplified"), tl!("Borders at 1:110m, a small download (about 250 KB)")),
-            (
-                Detail::Original,
-                tl!("Original"),
-                tl!("Natural Earth's 1:10m borders with every island, a larger download (about 3 MB, 10 MB unpacked)"),
-            ),
-        ] {
-            if ui.selectable_label(wanted.detail == d, text).on_hover_text(tip).clicked() {
-                let _ = app.run("ui.worldview", json!({"detail": d.code()}));
+    let desc = "Whose borders the sample countries and the basemap outline show.";
+    big_form_menu(
+        ui,
+        app,
+        "globe_view",
+        &label,
+        desc,
+        holds_settings(move |ui, app| {
+            // Looked up only while the menu is open: `auto` reads the system's time zone and locale.
+            let wanted = crate::worldviewui::wanted(app);
+            ui.label(egui::RichText::new(tl!("Detail")).small().weak());
+            for (d, text, tip) in [
+                (Detail::Simplified, tl!("Simplified"), tl!("Borders at 1:110m, a small download (about 250 KB)")),
+                (
+                    Detail::Original,
+                    tl!("Original"),
+                    tl!("Natural Earth's 1:10m borders with every island, a larger download (about 3 MB, 10 MB unpacked)"),
+                ),
+            ] {
+                if ui.radio(wanted.detail == d, text).on_hover_text(tip).clicked() {
+                    let _ = app.run("ui.worldview", json!({"detail": d.code()}));
+                }
             }
-        }
-        ui.separator();
-        let detail = Detail::from_code(&app.ui.worldview_detail).unwrap_or_default();
-        for w in Worldview::all() {
-            let text = if sample::text(View::new(w, detail)).is_some() {
-                name(w).to_string()
-            } else {
-                crate::i18n::fmt("{name} (download)", &[("name", name(w))])
-            };
-            if ui.selectable_label(w == wanted.worldview, text).clicked() {
-                let _ = app.run("ui.worldview", json!({"worldview": w.code()}));
-                ui.close();
+            ui.separator();
+            let detail = Detail::from_code(&app.ui.worldview_detail).unwrap_or_default();
+            for w in Worldview::all() {
+                let text = if sample::text(View::new(w, detail)).is_some() {
+                    name(w).to_string()
+                } else {
+                    crate::i18n::fmt("{name} (download)", &[("name", name(w))])
+                };
+                let row = ui.radio(w == wanted.worldview, text);
+                if row.clicked() {
+                    let _ = app.run("ui.worldview", json!({"worldview": w.code()}));
+                }
+                picked(ui, &row);
+                if w.built_in() {
+                    ui.separator();
+                }
             }
-            if w.built_in() {
-                ui.separator();
-            }
-        }
-    });
+        }),
+    );
 }
 
 /// The interface language picker (Settings › Language).
@@ -7715,6 +7734,76 @@ mod tests {
         assert_eq!(enabled, [true, false]);
     }
 
+    /// A pick leaves a menu that holds several settings open: Graticule's, Page Size's and
+    /// Worldview's (#5298). A click outside still closes it.
+    #[test]
+    fn menus_that_hold_several_settings_stay_open_on_a_pick() {
+        use egui::accesskit::{Role, Toggled};
+        use egui_kittest::kittest::NodeT;
+        use rustgis_engine::map::graticule::GraticuleType;
+        let &(_, name, w, height) = rustgis_engine::map::layout::PAGES.iter().find(|p| p.0 == "a3").unwrap();
+        let a3 = page_label(name, w, height);
+        let paged = || {
+            let mut app = RustGisApp::with_sample();
+            app.run("layout.new", json!({"name": "Figures"})).unwrap();
+            app
+        };
+        let detailed = || {
+            let mut app = RustGisApp::with_sample();
+            // Not the default, so that picking Simplified changes it.
+            app.ui.worldview_detail = "original".into();
+            app
+        };
+        type Case<'a> = (fn(&mut RustGisApp, &mut Ui), fn() -> RustGisApp, &'a str, Vec<&'a str>);
+        let cases: [Case; 3] = [
+            (view_tab, RustGisApp::with_sample, "Graticule options", vec!["Measured Grid", "UTM Zones"]),
+            (layout_groups, paged, "Page Size", vec![&a3, "Portrait", "Landscape"]),
+            // Built-in choices only: any other worldview starts a download.
+            (settings_tab, detailed, "Worldview", vec!["Simplified", "Default"]),
+        ];
+        let mut wrong = Vec::new();
+        for (tab, app, menu, picks) in cases {
+            let mut h = tab_harness(app(), tab);
+            h.get_by_label_contains(menu).click();
+            h.run();
+            for pick in picks {
+                h.get_by_label(pick).click();
+                h.run();
+                let Some(row) = h.query_by_label(pick) else {
+                    wrong.push(format!("{menu}: picking \"{pick}\" closed it"));
+                    break;
+                };
+                // A menu that stays open marks its current choice with a radio button.
+                let node = row.accesskit_node();
+                let said = (node.role(), node.toggled());
+                if !["Portrait", "Landscape"].contains(&pick) && said != (Role::RadioButton, Some(Toggled::True)) {
+                    wrong.push(format!("{menu}: \"{pick}\" is said as {said:?}"));
+                }
+                let (session, ui) = (&h.state().session, &h.state().ui);
+                let page = session.active_layout.map(|i| (session.project.layouts[i].width, session.project.layouts[i].height));
+                let applied = match pick {
+                    "Measured Grid" => session.map().graticule_type == GraticuleType::Measured,
+                    "UTM Zones" => session.map().graticule_type == GraticuleType::Utm,
+                    "Portrait" => page.is_some_and(|(w, h)| h > w),
+                    "Landscape" => page.is_some_and(|(w, h)| w > h),
+                    "Simplified" => ui.worldview_detail == "simplified",
+                    "Default" => ui.worldview == rustgis_engine::sample::Worldview::default().code(),
+                    _ if pick == a3 => page.is_some_and(|(w, h)| (w.min(h) - 297.0).abs() < 0.5 && (w.max(h) - 420.0).abs() < 0.5),
+                    _ => false,
+                };
+                if !applied {
+                    wrong.push(format!("{menu}: \"{pick}\" wasn't applied"));
+                }
+            }
+            let outside = h.ctx.content_rect().max - vec2(2.0, 2.0);
+            tap_at(&mut h, outside, true, false);
+            if egui::Popup::is_any_open(&h.ctx) {
+                wrong.push(format!("{menu}: a click outside leaves it open"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// View › Display › Graticule: the button shows or hides it, its menu picks the type (and shows
     /// it), and the measured grid's coordinate system typed there is used, or refused with a
     /// notice and nothing changed.
@@ -7731,14 +7820,10 @@ mod tests {
         h.get_by_label("UTM Zones").click();
         h.run();
         assert!(h.state().session.map().graticule && h.state().session.map().graticule_type == GraticuleType::Utm);
-        h.get_by_label("Graticule options").click();
-        h.run();
         h.get_by_label("MGRS").click();
         h.run();
         assert!(h.state().session.map().graticule && h.state().session.map().graticule_type == GraticuleType::Mgrs);
         // A system typed as an EPSG code: clicking into the field keeps the menu open.
-        h.get_by_label("Graticule options").click();
-        h.run();
         h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Measured grid's coordinate system").click();
         h.run();
         h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Measured grid's coordinate system").type_text("2056");
