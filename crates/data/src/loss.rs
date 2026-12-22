@@ -333,7 +333,7 @@ loss_codes! {
         "dropped.reference",
         Dropped,
         "Something that refers to an item that isn't there, such as a layout element or map series tied to a map frame its layout lacks, was left out.",
-        "Correct the file so it holds the item referred to, or add what was left out again.",
+        "Correct the file so it holds the item referred to, or add what was left out again. After deleting a relationship's key field, Undo brings the relationship back; otherwise define it again.",
     ),
     DroppedSymbolLayers => (
         "dropped.symbol-layers",

@@ -1861,9 +1861,9 @@ fn field_alias(s: &mut Session, p: &Json) -> CmdResult {
 }
 
 /// `edit.deleteField`: removes a field and the references to it (symbology and its expressions
-/// by feature, labels and their expressions by feature, the data design, diagrams, the
-/// extrusion's height and base, the marker rotation, a heat map's weight), or refuses while the
-/// definition query, a display filter or the time slider reads it.
+/// by feature, labels and their expressions by feature, the data design, relationships, diagrams,
+/// the extrusion's height and base, the marker rotation, a heat map's weight), or refuses while
+/// the definition query, a display filter or the time slider reads it.
 /// A standalone table's field is removed unless the table's definition query reads it. Its rows
 /// are changed on the desktop worker ([`table_ahead`]), with progress and Cancel.
 fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
@@ -1885,7 +1885,8 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
         }
         return Ok(json!({"rulesRemoved": 0}));
     };
-    let l = s.map_mut().layer_mut(id).ok_or("no layer")?;
+    let map = s.map();
+    let l = map.layer(id).ok_or("no layer")?;
     // A definition query or display filter that reads the field would stop reading without it,
     // and the layer would then draw and export the rows it leaves out: refused, naming it. What a
     // filter reads is the field its parse resolves to, so a name matching another but for case,
@@ -1941,6 +1942,17 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
     let read = l.dataset.reads_field(fi, &name);
     // Whether a field named the same but for case is left: what named the deleted one would read it.
     let twin_left = read && l.dataset.has_case_twin(&name);
+    // Relationships that read the deleted field at either end, judged while the field is still
+    // there by the same layer and field resolution `data.related` uses (#5413).
+    let end_reads =
+        |layer: &str, key: &str| map.layer_by_name(layer).is_some_and(|target| target.id == id) && l.dataset.field_index(key) == Some(fi);
+    let relationships_read: Vec<bool> = map
+        .editing
+        .relationships
+        .iter()
+        .map(|r| end_reads(&r.origin, &r.origin_key) || end_reads(&r.destination, &r.destination_key))
+        .collect();
+    let l = s.map_mut().layer_mut(id).ok_or("no layer")?;
     let names_removed = |f: &str| read && f.eq_ignore_ascii_case(&name);
     let removed = l.dataset.fields.remove(fi).name;
     l.dataset.features.remove_column(fi);
@@ -2269,6 +2281,37 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
     }
     if let Some(note) = lines_note {
         s.notify_loss(rustgis_data::loss::LossCode::DroppedCalloutLine, note);
+    }
+    // Nor the map's relationships that read the field as a key at either end (#5413): removed,
+    // with one coded loss notice naming them, the layers they linked, and the field.
+    if relationships_read.iter().any(|&used| used) {
+        let rels = &mut s.map_mut().editing.relationships;
+        let mut kept = Vec::with_capacity(rels.len());
+        let mut rels_gone = Vec::new();
+        for (rel, used) in std::mem::take(rels).into_iter().zip(relationships_read) {
+            if used {
+                rels_gone.push(NoticeText::format(
+                    "{name} ({origin} – {destination})",
+                    [("name", rel.name.into()), ("origin", rel.origin.into()), ("destination", rel.destination.into())],
+                ));
+            } else {
+                kept.push(rel);
+            }
+        }
+        *rels = kept;
+        if !rels_gone.is_empty() {
+            let key = if rels_gone.len() == 1 {
+                "{relationships}: it used the deleted field {field} as a key, so it is removed"
+            } else {
+                "{relationships}: they used the deleted field {field} as a key, so they are removed"
+            };
+            let list =
+                if rels_gone.len() <= crate::notice_text::LIST_NAMED { and_text(rels_gone) } else { NoticeText::list_capped(rels_gone) };
+            s.notify_loss(
+                LossCode::DroppedReference,
+                NoticeText::format(key, [("relationships", list), ("field", removed.clone().into())]),
+            );
+        }
     }
     if let Some(note) = diagram_note {
         s.notify(note, false);
@@ -5387,5 +5430,217 @@ mod point_tests {
         assert_eq!(features.value(5, 2).to_value(), Value::Float(2.5));
         let read = rustgis_data::Features::from(features.to_rows());
         assert!(features.held_bytes() <= read.held_bytes(), "{} > {}", features.held_bytes(), read.held_bytes());
+    }
+
+    #[test]
+    fn delete_field_removes_relationships_using_it_and_notifies_with_loss_code() {
+        let mut s = Session::new(crate::Project::default());
+        let countries_csv = "lon,lat,name,region\n-47.9,-15.8,Brazil,South America\n-58.4,-34.6,Argentina,South America\n";
+        let cities_csv = "\
+lon,lat,city,adm0name,region,spare
+-46.6,-23.5,Sao Paulo,Brazil,South America,a
+-43.2,-22.9,Rio de Janeiro,Brazil,South America,b
+-47.9,-15.8,Brasilia,Brazil,South America,c
+-58.4,-34.6,Buenos Aires,Argentina,South America,d
+";
+        s.run("layer.addDataText", &json!({"fileName": "Countries.csv", "text": countries_csv, "name": "Countries"})).unwrap();
+        s.run("layer.addDataText", &json!({"fileName": "Cities.csv", "text": cities_csv, "name": "Cities"})).unwrap();
+
+        // The issue's script: relate Countries -> Cities, select Brazil, verify related finds 3 cities.
+        s.run(
+            "data.relate",
+            &json!({"name": "Country of city", "origin": "Countries", "originKey": "name", "destination": "Cities", "destinationKey": "adm0name"}),
+        )
+        .unwrap();
+        s.run("select.byAttributes", &json!({"layer": "Countries", "where": "name = 'Brazil'"})).unwrap();
+        let before = s.run("data.related", &json!({"select": false})).unwrap();
+        assert_eq!(before["related"], 3);
+
+        // No relationship used `spare`: deleting it emits no DroppedReference notice and keeps the relationship.
+        let mark = s.notice_mark();
+        s.run("edit.deleteField", &json!({"layer": "Cities", "field": "spare"})).unwrap();
+        let ref_notices: Vec<_> = s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedReference)).collect();
+        assert!(ref_notices.is_empty(), "unrelated field should not emit DroppedReference: {ref_notices:?}");
+        assert_eq!(s.map().editing.relationships.len(), 1);
+
+        // A refused deletion (definition query reads the key) keeps the relationship and emits no notice.
+        s.run("layer.definitionQuery", &json!({"layer": "Cities", "where": "adm0name = 'Brazil'"})).unwrap();
+        let mark = s.notice_mark();
+        assert!(s.run("edit.deleteField", &json!({"layer": "Cities", "field": "adm0name"})).is_err());
+        assert_eq!(s.map().editing.relationships.len(), 1);
+        assert!(s.notices_since(mark).iter().all(|n| n.loss() != Some(LossCode::DroppedReference)));
+        s.run("layer.definitionQuery", &json!({"layer": "Cities", "where": ""})).unwrap();
+
+        // Deleting the destination key field removes the relationship and emits one DroppedReference notice.
+        let mark = s.notice_mark();
+        s.run("edit.deleteField", &json!({"layer": "Cities", "field": "adm0name"})).unwrap();
+        assert!(s.map().editing.relationships.is_empty());
+        let err = s.run("data.related", &json!({"select": false})).unwrap_err();
+        assert_eq!(err, "the map has no relationships");
+        let ref_notices: Vec<_> = s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedReference)).collect();
+        assert_eq!(ref_notices.len(), 1, "{:?}", s.notices_since(mark));
+        assert_eq!(
+            ref_notices[0].text,
+            "Country of city (Countries – Cities): it used the deleted field adm0name as a key, so it is removed"
+        );
+        let tr = |key: &str, args: &[(&str, &str)]| {
+            let mut out = key.replace("as a key", "ALS SCHLUESSEL");
+            for (k, v) in args {
+                out = out.replace(&format!("{{{k}}}"), v);
+            }
+            out
+        };
+        assert!(
+            ref_notices[0]
+                .translated(tr)
+                .is_some_and(|t| t.contains("Country of city (Countries – Cities)") && t.contains("ALS SCHLUESSEL")),
+            "notice should be translatable"
+        );
+
+        // One Undo restores both the field and the relationship.
+        s.run("edit.undo", &json!({})).unwrap();
+        assert!(s.map().layer_by_name("Cities").unwrap().dataset.field_index("adm0name").is_some());
+        assert_eq!(s.map().editing.relationships.len(), 1);
+        let after_undo = s.run("data.related", &json!({"select": false})).unwrap();
+        assert_eq!(after_undo["related"], 3);
+
+        // Key at the origin end is removed the same way, and one Undo restores it too.
+        let mark = s.notice_mark();
+        s.run("edit.deleteField", &json!({"layer": "Countries", "field": "name"})).unwrap();
+        assert!(s.map().editing.relationships.is_empty());
+        assert_eq!(s.run("data.related", &json!({"select": false})).unwrap_err(), "the map has no relationships");
+        let ref_notices: Vec<_> = s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedReference)).collect();
+        assert_eq!(ref_notices.len(), 1, "{:?}", s.notices_since(mark));
+        assert_eq!(ref_notices[0].text, "Country of city (Countries – Cities): it used the deleted field name as a key, so it is removed");
+        s.run("edit.undo", &json!({})).unwrap();
+        assert!(s.map().layer_by_name("Countries").unwrap().dataset.field_index("name").is_some());
+        assert_eq!(s.run("data.related", &json!({"select": false})).unwrap()["related"], 3);
+    }
+
+    #[test]
+    fn delete_field_keeps_unrelated_and_same_named_layer_relationships_and_handles_case_twins() {
+        let mut s = Session::new(crate::Project::default());
+        let countries_csv = "lon,lat,name,region\n-47.9,-15.8,Brazil,South America\n";
+        let cities_csv = "lon,lat,city,adm0name,region\n-46.6,-23.5,Sao Paulo,Brazil,South America\n";
+        s.run("layer.addDataText", &json!({"fileName": "Countries.csv", "text": countries_csv, "name": "Countries"})).unwrap();
+        s.run("layer.addDataText", &json!({"fileName": "Cities1.csv", "text": cities_csv, "name": "Cities"})).unwrap();
+        s.run("layer.addDataText", &json!({"fileName": "Cities2.csv", "text": cities_csv, "name": "CitiesOther"})).unwrap();
+        s.run("layer.rename", &json!({"layer": "CitiesOther", "name": "Cities"})).unwrap();
+
+        let city_ids: Vec<u32> = s.map().layers.iter().filter(|l| l.name == "Cities").map(|l| l.id).collect();
+        assert_eq!(city_ids.len(), 2);
+        let (first_cities, second_cities) = (city_ids[0], city_ids[1]);
+        assert_eq!(s.map().layer_by_name("Cities").unwrap().id, first_cities);
+
+        s.run(
+            "data.relate",
+            &json!({"name": "Country of city", "origin": "Countries", "originKey": "name", "destination": "Cities", "destinationKey": "adm0name"}),
+        )
+        .unwrap();
+        s.run(
+            "data.relate",
+            &json!({"name": "Region of city", "origin": "Countries", "originKey": "region", "destination": "Cities", "destinationKey": "region"}),
+        )
+        .unwrap();
+
+        // Deleting `adm0name` from the second "Cities" layer (which the relationship does not resolve to)
+        // leaves both relationships intact and emits no DroppedReference notice.
+        let mark = s.notice_mark();
+        s.run("edit.deleteField", &json!({"layer": second_cities, "field": "adm0name"})).unwrap();
+        assert_eq!(s.map().editing.relationships.len(), 2);
+        assert!(s.notices_since(mark).iter().all(|n| n.loss() != Some(LossCode::DroppedReference)));
+
+        // Deleting `adm0name` from the first "Cities" layer removes only "Country of city";
+        // "Region of city" (on another field of the same layer) stays.
+        let mark = s.notice_mark();
+        s.run("edit.deleteField", &json!({"layer": first_cities, "field": "adm0name"})).unwrap();
+        let remaining: Vec<&str> = s.map().editing.relationships.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(remaining, ["Region of city"]);
+        let ref_notices: Vec<_> = s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedReference)).collect();
+        assert_eq!(ref_notices.len(), 1);
+        assert_eq!(
+            ref_notices[0].text,
+            "Country of city (Countries – Cities): it used the deleted field adm0name as a key, so it is removed"
+        );
+        s.run("select.byAttributes", &json!({"layer": "Countries", "where": "name = 'Brazil'"})).unwrap();
+        assert_eq!(s.run("data.related", &json!({"select": false})).unwrap()["related"], 1);
+
+        // Case twins: key written as "ADM0NAME" resolves to `adm0name` (first field) while `Adm0Name` also exists.
+        let twins_csv = "lon,lat,adm0name,Adm0Name\n-46.6,-23.5,Brazil,Argentina\n";
+        s.run("layer.addDataText", &json!({"fileName": "Twins.csv", "text": twins_csv, "name": "Twins"})).unwrap();
+        s.map_mut().editing.relationships.clear();
+        s.map_mut().editing.relationships.push(rustgis_map::design::Relationship {
+            name: "Twin link".into(),
+            origin: "Countries".into(),
+            origin_key: "name".into(),
+            destination: "Twins".into(),
+            destination_key: "ADM0NAME".into(),
+        });
+        assert_eq!(s.run("data.related", &json!({"select": false})).unwrap()["related"], 1);
+
+        // Deleting the second twin (`Adm0Name`, not the one `ADM0NAME` resolves to) keeps the relationship.
+        let mark = s.notice_mark();
+        s.run("edit.deleteField", &json!({"layer": "Twins", "field": "Adm0Name"})).unwrap();
+        assert_eq!(s.map().editing.relationships.len(), 1);
+        assert!(s.notices_since(mark).iter().all(|n| n.loss() != Some(LossCode::DroppedReference)));
+        s.run("edit.undo", &json!({})).unwrap();
+
+        // Deleting the resolved field (`adm0name`) removes the relationship; it does NOT switch to `Adm0Name`.
+        let mark = s.notice_mark();
+        s.run("edit.deleteField", &json!({"layer": "Twins", "field": "adm0name"})).unwrap();
+        assert!(s.map().editing.relationships.is_empty());
+        assert_eq!(s.run("data.related", &json!({"select": false})).unwrap_err(), "the map has no relationships");
+        let ref_notices: Vec<_> = s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedReference)).collect();
+        assert_eq!(ref_notices.len(), 1);
+        assert_eq!(ref_notices[0].text, "Twin link (Countries – Twins): it used the deleted field adm0name as a key, so it is removed");
+    }
+
+    #[test]
+    fn delete_field_combines_multiple_removed_relationships_into_one_notice() {
+        let mut s = Session::new(crate::Project::default());
+        let countries_csv = "lon,lat,name\n-47.9,-15.8,Brazil\n";
+        let cities_csv = "lon,lat,adm0name\n-46.6,-23.5,Brazil\n";
+        let capitals_csv = "lon,lat,country\n-47.9,-15.8,Brazil\n";
+        s.run("layer.addDataText", &json!({"fileName": "Countries.csv", "text": countries_csv, "name": "Countries"})).unwrap();
+        s.run("layer.addDataText", &json!({"fileName": "Cities.csv", "text": cities_csv, "name": "Cities"})).unwrap();
+        s.run("layer.addDataText", &json!({"fileName": "Capitals.csv", "text": capitals_csv, "name": "Capitals"})).unwrap();
+
+        s.run(
+            "data.relate",
+            &json!({"name": "Country of city", "origin": "Countries", "originKey": "name", "destination": "Cities", "destinationKey": "adm0name"}),
+        )
+        .unwrap();
+        s.run(
+            "data.relate",
+            &json!({"name": "Capital of country", "origin": "Countries", "originKey": "name", "destination": "Capitals", "destinationKey": "country"}),
+        )
+        .unwrap();
+
+        let mark = s.notice_mark();
+        s.run("edit.deleteField", &json!({"layer": "Countries", "field": "name"})).unwrap();
+        assert!(s.map().editing.relationships.is_empty());
+        let ref_notices: Vec<_> = s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedReference)).collect();
+        assert_eq!(ref_notices.len(), 1);
+        assert_eq!(
+            ref_notices[0].text,
+            "Country of city (Countries – Cities) and Capital of country (Countries – Capitals): they used the deleted field name as a key, so they are removed"
+        );
+
+        // Undo and test >5 relationships to ensure the list stays capped for bounded recursion.
+        s.run("edit.undo", &json!({})).unwrap();
+        for i in 0..5 {
+            s.run(
+                "data.relate",
+                &json!({"name": format!("Link {i}"), "origin": "Countries", "originKey": "name", "destination": "Cities", "destinationKey": "adm0name"}),
+            )
+            .unwrap();
+        }
+        assert_eq!(s.map().editing.relationships.len(), 7);
+        let mark = s.notice_mark();
+        s.run("edit.deleteField", &json!({"layer": "Countries", "field": "name"})).unwrap();
+        assert!(s.map().editing.relationships.is_empty());
+        let ref_notices: Vec<_> = s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedReference)).collect();
+        assert_eq!(ref_notices.len(), 1);
+        assert!(ref_notices[0].text.contains("; 2 more"), "expected capped list: {}", ref_notices[0].text);
     }
 }

@@ -655,7 +655,7 @@ attribute edits, Calculate Field):
 - **Contingent values**: the combinations of values allowed across fields.
 - **Archiving**: keeps every edit with its time; restore the layer as it was minutes ago.
 - **Relationships**: link two layers by key fields; **Related Data** selects the rows related to
-  the selection.
+  the selection. Deleting a key field removes the relationships that used it, with a notice.
 
 ## Clipboard and pop-ups
 
