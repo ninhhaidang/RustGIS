@@ -156,10 +156,16 @@ pub(super) fn show(app: &mut RustGisApp, ctx: &egui::Context) {
         }
     }
     let (mut open, mut convert, mut restart, mut cancel) = (true, false, false, false);
-    egui::Window::new(tl!("Convert Field to Dates")).id(egui::Id::unique("convert_dates"))
-        .open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+    egui::Window::new(tl!("Convert Field to Dates"))
+        .id(egui::Id::unique("convert_dates"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
             ui.set_max_width(540.0);
-            if let Some(field) = dialog.dataset.fields.get(dialog.field) { ui.strong(&field.name); }
+            if let Some(field) = dialog.dataset.fields.get(dialog.field) {
+                ui.strong(&field.name);
+            }
             ui.label(tl!("Choose what the text means. Dates are never guessed."));
             let mut two_digit = dialog.pivot.is_some();
             if ui.checkbox(&mut two_digit, tl!("Include two-digit years")).changed() {
@@ -172,18 +178,37 @@ pub(super) fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                     restart |= ui.add(egui::DragValue::new(pivot).range(1..=9900)).changed();
                 });
             }
-            if restart { dialog.start(); }
+            if restart {
+                dialog.start();
+            }
             match &dialog.choices {
                 None => {
                     ui.spinner();
-                    ui.label(crate::i18n::fmt("Checking rows: {done} of {total}", &[
-                        ("done", &dialog.done.load(Ordering::Relaxed).to_string()),
-                        ("total", &dialog.dataset.features.len().to_string()),
-                    ]));
+                    ui.label(crate::i18n::fmt(
+                        "Checking rows: {done} of {total}",
+                        &[
+                            ("done", &dialog.done.load(Ordering::Relaxed).to_string()),
+                            ("total", &dialog.dataset.features.len().to_string()),
+                        ],
+                    ));
                 }
-                Some(Err(e)) => { ui.label(e); }
+                Some(Err(e)) => {
+                    ui.label(e);
+                }
                 Some(Ok(choices)) => {
-                    if choices.is_empty() { ui.label(tl!("No preset reads every non-empty value. Use an explicit format with edit.convertField, or correct the text first.")); }
+                    if choices.is_empty() {
+                        ui.label(tl!("No preset reads every non-empty value."));
+                        if dialog.pivot.is_none() {
+                            ui.label(tl!("Tick Include two-digit years if the values use two-digit years."));
+                        }
+                        if dialog.ty == FieldType::Date {
+                            ui.label(tl!("Values that include a time need Convert to Date and Time."));
+                        }
+                        ui.label(tl!("Look for values that aren't dates or are written differently from the rest."));
+                        ui.label(tl!(
+                            "For any other numeric format, see The attribute table in the user guide and use a script in Analyze › Script."
+                        ));
+                    }
                     egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
                         for choice in choices {
                             if let Some((label, _)) = PRESETS.get(choice.index) {
@@ -198,7 +223,9 @@ pub(super) fn show(app: &mut RustGisApp, ctx: &egui::Context) {
             }
             ui.horizontal(|ui| {
                 convert = ui.add_enabled(dialog.selected.is_some(), egui::Button::new(tl!("Convert"))).clicked();
-                if ui.button(tl!("Cancel")).clicked() { cancel = true; }
+                if ui.button(tl!("Cancel")).clicked() {
+                    cancel = true;
+                }
             });
         });
     // Window::open handles its close button; Cancel uses the explicit flag below too.
@@ -320,6 +347,59 @@ mod tests {
         assert_eq!(h.state().session.undo_depth(), depth + 1);
         h.state_mut().run("edit.undo", json!({})).unwrap();
         assert_eq!(h.state().session.project.tables[0].dataset.value(0, 0).to_string(), "03/05/2026");
+    }
+
+    /// #5436: an empty preset list offers only on-screen choices and the documented Script path,
+    /// with the two hints that depend on the dialog's current choices shown only when applicable.
+    #[test]
+    fn no_date_format_hints_follow_the_target_and_two_digit_year_choice() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let added = app.run("layer.addDataText", json!({"fileName":"dates.csv", "text":"opened\nnot a date\n"})).unwrap();
+        app.session.table_standalone = added["id"].as_u64().map(|n| n as u32);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h.get_by_label("opened").click_secondary();
+        h.run_steps(2);
+        h.get_by_label("Convert to Date").click();
+        h.run_steps(2);
+        let d = h.state_mut().table.dates.as_mut().unwrap();
+        d.choices = Some(Ok(Vec::new()));
+        h.run_steps(2);
+        assert!(h.query_by_label("Tick Include two-digit years if the values use two-digit years.").is_some());
+        assert!(h.query_by_label("Values that include a time need Convert to Date and Time.").is_some());
+        assert!(h.query_by_label("Look for values that aren't dates or are written differently from the rest.").is_some());
+        assert!(
+            h.query_by_label(
+                "For any other numeric format, see The attribute table in the user guide and use a script in Analyze › Script."
+            )
+            .is_some()
+        );
+        assert!(h.query_by_label_contains("edit.convertField").is_none());
+
+        h.get_by_label("Include two-digit years").click();
+        h.run_steps(2);
+        let d = h.state_mut().table.dates.as_mut().unwrap();
+        d.choices = Some(Ok(Vec::new()));
+        h.run_steps(2);
+        assert!(h.query_by_label("Tick Include two-digit years if the values use two-digit years.").is_none());
+
+        h.get_by_label("Cancel").click();
+        h.run_steps(2);
+        h.get_by_label("opened").click_secondary();
+        h.run_steps(2);
+        h.get_by_label("Convert to Date and Time").click();
+        h.run_steps(2);
+        let d = h.state_mut().table.dates.as_mut().unwrap();
+        d.choices = Some(Ok(Vec::new()));
+        h.run_steps(2);
+        assert!(h.query_by_label("Values that include a time need Convert to Date and Time.").is_none());
     }
 
     #[test]
