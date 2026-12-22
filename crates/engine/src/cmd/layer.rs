@@ -4012,8 +4012,10 @@ fn read_whole(p: &Value, path: &str) -> WholeRead {
         rustgis_data::io::read_import(input).map_err(|e| whole_read_error(path, e))
     };
     // A file its edits can be written back to: the files as read, to compare with before then.
+    // A Parquet file's record is made where its format is known ([`materialize_copy`]): one read
+    // here may be a table, which has no GeoParquet to publish to.
     #[cfg(not(target_arch = "wasm32"))]
-    if rustgis_data::sync::is_syncable(path) {
+    if rustgis_data::sync::is_syncable(path) && !is_parquet_name(path) {
         return read_synced(path, read);
     }
     read()
@@ -4130,7 +4132,7 @@ pub(crate) fn open_read(
     // A system the command would refuse is left to it.
     let crs = given_parquet_crs(p, name).ok().flatten();
     let mut src = rustgis_data::source::open_shared_with_crs(name, bytes, parquet_layer(p, name), crs)?;
-    let whole = copied_read(src.as_mut(), fields, p);
+    let whole = copied_read(src.as_mut(), fields, p, None);
     Ok((src, whole))
 }
 
@@ -4167,6 +4169,7 @@ fn copied_read(
     src: &mut dyn rustgis_data::source::FeatureSource,
     fields: Option<&[String]>,
     p: &Value,
+    path: Option<&str>,
 ) -> Option<rustgis_data::Result<(rustgis_data::Dataset, rustgis_data::ReadReport)>> {
     use rustgis_data::source;
     let table = src.info().format == source::parquet::TABLE_FORMAT;
@@ -4181,10 +4184,98 @@ fn copied_read(
     } else if table {
         Some(keep_chosen(src, fields).and_then(|()| source::materialize(src)))
     } else if copy {
-        Some(source::split::materialize(src))
+        Some(materialize_copy(src, p, path))
     } else {
         None
     }
+}
+
+/// A source copied into the project, read whole ([`rustgis_data::source::split::materialize`]):
+/// a GeoParquet on this computer (`path`) with the record of its file as read, as
+/// [`read_synced`] makes one, so its edits can be published back to it (`source.publish`). A read
+/// that splits it by geometry type has none, as each layer holds only part of the file.
+/// `path` is the file `src` was opened from, `None` for one opened from bytes (an upload): a
+/// `"path"` among the parameters of an upload names no file of its. A record is kept only when it
+/// is the `"path"` the command was given, not a file made from it (a DuckDB result's cache, a
+/// member taken out of a zip).
+fn materialize_copy(
+    src: &dyn rustgis_data::source::FeatureSource,
+    p: &Value,
+    path: Option<&str>,
+) -> rustgis_data::Result<(rustgis_data::Dataset, rustgis_data::ReadReport)> {
+    use rustgis_data::source::split::materialize;
+    // Only a file on this computer: a web address is copied with no record to publish to. Nor is
+    // one read otherwise than as the file is (its main geometry column, in the system it declares,
+    // with no `columns`), which publish couldn't write back as it was: that is said.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) =
+        path.filter(|path| ps(p, "path") == Some(*path) && super::publish::local_file(path) && src.info().format == "GeoParquet")
+    {
+        let read_otherwise = if columns_asked(p) {
+            Some("copied with chosen columns".to_string())
+        } else if parquet_crs_text(p, path).is_some() {
+            Some("read in the coordinate system given".to_string())
+        } else {
+            src.geometry_column().map(|column| format!("copied from its geometry column '{column}', not its main one"))
+        };
+        if let Some(why) = read_otherwise {
+            let (ds, mut report) = materialize(src)?;
+            report.messages.push(format!("{path}: {why}, so RustGIS keeps no record to publish edits back to it"));
+            return Ok((ds, report));
+        }
+        // The record must be older than the rows it describes, and `src` reads through the handle
+        // it opened before the file was hashed: the rows are read through the file opened again
+        // after (only its footer is read to open it). One that opens otherwise than `src` did was
+        // replaced meanwhile, and one that fails to open or read is copied as before; each is
+        // copied through `src`, with no record.
+        let (read, files) = rustgis_data::sync::FileSync::around(Path::new(path), || {
+            let Ok(again) = rustgis_data::source::open_path(Path::new(path), parquet_layer(p, path)) else {
+                return (materialize(src), Unrecorded::Unread);
+            };
+            // The layer's name may be its own, not the file's.
+            let mut info = again.info().clone();
+            info.name.clone_from(&src.info().name);
+            if info != *src.info() || again.coord_crs() != src.coord_crs() {
+                return (materialize(src), Unrecorded::Changed);
+            }
+            match materialize(again.as_ref()) {
+                Err(e) if !matches!(e, rustgis_data::DataError::Cancelled) => (materialize(src), Unrecorded::Unread),
+                read => (read, Unrecorded::No),
+            }
+        })?;
+        let (read, unrecorded) = read;
+        let (ds, mut report) = read?;
+        let unread = format!(
+            "{path}: it couldn't be read to record it, so RustGIS can't tell later whether the file changed since; add it again to compare it"
+        );
+        if !report.split.is_empty() {
+            // As `read_synced` says of a file it splits.
+            report.messages.push(format!("{path}: layers split by geometry type cannot publish edits back to the source file"));
+        } else {
+            match (files, unrecorded) {
+                (Some(files), Unrecorded::No) => report.synced = Some(rustgis_data::sync::Synced::record(files, &ds)?),
+                (Some(_), Unrecorded::Changed) => report.messages.push(format!(
+                    "{path}: it changed while it was read, so RustGIS can't tell later whether the file changed since; add it again to compare it"
+                )),
+                _ => report.messages.push(unread),
+            }
+        }
+        return Ok((ds, report));
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (p, path);
+    materialize(src)
+}
+
+/// Why [`materialize_copy`] kept no record of a file it copied, read through the file opened again.
+#[cfg(not(target_arch = "wasm32"))]
+enum Unrecorded {
+    /// It has one.
+    No,
+    /// The file opened again isn't the one first opened.
+    Changed,
+    /// The file opened again failed to open or read.
+    Unread,
 }
 
 /// Whether Add Data asks whether to copy the file at `path` into the project or link to it
@@ -4508,7 +4599,7 @@ fn in_place_ahead(p: &Value, path: &str) -> Option<super::reads::ReadWork> {
         return Some(super::reads::ahead(NAME, in_place_key(&opened_name(p, &path), parquet_crs_text(p, &path), None), move || {
             let stamp = file_stamp(&path);
             let mut source = rustgis_data::source::open_path_with_crs(Path::new(&path), layer.as_deref(), &[], crs);
-            let whole = source.as_mut().ok().and_then(|src| copied_read(src.as_mut(), fields.as_deref(), &q));
+            let whole = source.as_mut().ok().and_then(|src| copied_read(src.as_mut(), fields.as_deref(), &q, Some(&path)));
             Opened { stamp, source, whole }
         }));
     }
@@ -5750,7 +5841,7 @@ fn gpkg_tables_ahead(p: &Value, path: &str) -> Option<super::reads::ReadWork> {
                 break;
             }
             let Ok(mut src) = rustgis_data::source::open_path(Path::new(&path), Some(&table)) else { continue };
-            let whole = copied_read(src.as_mut(), None, &q);
+            let whole = copied_read(src.as_mut(), None, &q, Some(&path));
             let cancelled = matches!(whole, Some(Err(rustgis_data::DataError::Cancelled)));
             features.push((table, (src, whole)));
             if cancelled {
@@ -5817,7 +5908,7 @@ pub(super) fn read_gpkg_bytes(label: &str, bytes: &[u8], p: &Value, ahead: bool)
             Some(note) => format!("{}; {note}", err(e)),
             None => err(e),
         })?;
-        let whole = if ahead { copied_read(&mut src, None, p) } else { None };
+        let whole = if ahead { copied_read(&mut src, None, p, None) } else { None };
         read.feature = Some((Box::new(src), whole));
     }
     Ok(read)
@@ -6245,7 +6336,25 @@ fn add_source_prepared(
                 false,
             );
         } else {
-            let (ds, mut report) = table_whole.take().unwrap_or_else(|| source::split::materialize(src.as_ref())).map_err(err)?;
+            let (ds, mut report) = table_whole
+                .take()
+                .unwrap_or_else(|| {
+                    let path = match &origin {
+                        Origin::Path(path) => Some(*path),
+                        _ => None,
+                    };
+                    materialize_copy(src.as_ref(), p, path)
+                })
+                .map_err(err)?;
+            // The record of the file read, kept with the layer: by its whole path, as a relative one
+            // would be taken from wherever RustGIS runs later.
+            let synced = report.synced.take();
+            let synced_source = synced.as_ref().and(match &origin {
+                #[cfg(not(target_arch = "wasm32"))]
+                Origin::Path(path) => std::path::absolute(path).ok().map(|a| a.display().to_string()),
+                _ => None,
+            });
+            let mut synced = synced.filter(|_| synced_source.is_some());
             // A layer for each geometry type when a feature mixes them (#4837), the bottom one first.
             let mut layers = std::mem::take(&mut report.split);
             let split = !layers.is_empty();
@@ -6256,14 +6365,19 @@ fn add_source_prepared(
             for mut ds in layers {
                 let read_as = ds.name.clone();
                 ds.name = if split { source::split::layer_name(&name, ds.geometry_type) } else { name.clone() };
-                ds.source = Some(label.clone());
+                ds.source = Some(synced_source.clone().filter(|_| !split).unwrap_or_else(|| label.clone()));
                 if info.format == "Shapefile" {
                     ds.dbf_encoding = dbf_encoding(p)?.map(std::borrow::Cow::into_owned);
                 }
                 features = features.saturating_add(ds.features.len() as u64);
                 let id = add_dataset(s, ds);
-                if let (Some(r), Some(l)) = (style.clone(), s.map_mut().layer_mut(id)) {
-                    l.renderer = r;
+                if let Some(l) = s.map_mut().layer_mut(id) {
+                    if let Some(r) = style.clone() {
+                        l.renderer = r;
+                    }
+                    if !split {
+                        l.synced = synced.take();
+                    }
                 }
                 named.push((format!("{read_as}: "), s.map().layer(id).map_or(read_as, |l| l.name.clone())));
                 ids.push(id);

@@ -257,3 +257,47 @@ fn downloaded_geoparquet_ignores_layer_and_reads_main_column() {
     let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
     assert!(said.iter().any(|t| t.contains("\"layer\"") && t.contains("main geometry column")), "{said:?}");
 }
+
+/// A GeoParquet copied from a geometry column other than its main one, or read in a coordinate
+/// system given to it, keeps no record to publish with, and says why; one copied from its main
+/// column, named or not, keeps one.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_geoparquet_read_otherwise_than_it_is_keeps_no_record() {
+    let dir = std::env::temp_dir().join(format!("rustgis-read-otherwise-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("buildings.parquet");
+    std::fs::write(&path, buildings(false)).unwrap();
+    let cases = [
+        (json!({"path": path, "layer": "centroid", "stream": false}), Some("copied from its geometry column 'centroid', not its main one")),
+        (json!({"path": path, "crs": "EPSG:3857", "stream": false}), Some("read in the coordinate system given")),
+        (json!({"path": path, "layer": "geometry", "stream": false}), None),
+        (json!({"path": path, "stream": false}), None),
+    ];
+    for (q, why) in cases {
+        let mut s = Session::new(Project::default());
+        let mark = s.notice_mark();
+        let id = s.run("layer.addData", &q).unwrap()["layer"].as_u64().unwrap() as u32;
+        let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        let synced = s.map().layer(id).unwrap().synced.is_some();
+        match why {
+            Some(why) => {
+                assert!(!synced, "{q}");
+                let note = format!("{why}, so RustGIS keeps no record to publish edits back to it");
+                assert!(said.iter().any(|t| t.contains(&note)), "{q}: {said:?}");
+                // Later, the state points to Export Features, not to adding it again the same way.
+                let e = s.run("source.syncState", &json!({"layer": id})).unwrap_err();
+                assert!(
+                    e.contains("keeps no record of the file it was read from") && e.contains("Export Features writes it to a file"),
+                    "{e}"
+                );
+            }
+            None => {
+                assert!(synced, "{q}: {said:?}");
+                assert!(!said.iter().any(|t| t.contains("keeps no record")), "{q}: {said:?}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -90,6 +90,10 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     s.run("share.exportLayer", &json!({"layer": "Cities", "path": out("towns.shp")})).unwrap();
     s.run("layer.addData", &json!({"path": out("towns.shp"), "name": "towns"})).unwrap();
     s.run("edit.setValue", &json!({"layer": "towns", "row": 0, "field": "name", "value": "Renamed"})).unwrap();
+    // And one copied from a GeoParquet.
+    s.run("share.exportLayer", &json!({"layer": "Cities", "path": out("towns.parquet")})).unwrap();
+    s.run("layer.addData", &json!({"path": out("towns.parquet"), "name": "parquet towns", "stream": false})).unwrap();
+    s.run("edit.setValue", &json!({"layer": "parquet towns", "row": 0, "field": "name", "value": "Renamed"})).unwrap();
 
     let rasters = [
         ("analysis.viewshed", json!({"layer": dem, "lon": 10.0055, "lat": 45.0395, "height": 2})),
@@ -195,6 +199,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("layout.export", json!({"path": out("layout.pdf"), "dpi": 36})),
         ("report.export", json!({"path": out("report.pdf"), "dpi": 36})),
         ("source.publish", json!({"layer": "towns"})),
+        ("source.publish", json!({"layer": "parquet towns"})),
         ("offline.package", json!({"path": out("crew.rgisfield")})),
         ("stac.download", json!({"items": [{"url": format!("{stac}/a.json")}, {"url": format!("{stac}/b.json")}], "folder": out("stac")})),
         ("project.save", json!({"path": out("saved.rgis")})),
@@ -1208,12 +1213,14 @@ fn exercise(fixture: &Session, command: &str, p: &Value, kind: Kind, dir: &std::
             let stages = files(root).into_iter().filter(|(path, _)| path.to_string_lossy().contains(".unpacking-"));
             found.extend(stages.map(|(path, bytes)| (std::path::Path::new("packages").join(path), bytes)));
         }
-        if command == "source.publish"
-            && let Some(lock) = found.remove(std::path::Path::new(".towns.shp.rustgis-lock"))
-        {
-            // publish::source_lock deliberately keeps its empty sidecar: unlinking a lock
-            // could let concurrent publishers lock different inodes. It contains no data.
-            assert_eq!(lock, Some(Vec::new()), "the persistent publisher lock must be empty");
+        for name in [".towns.shp.rustgis-lock", ".towns.parquet.rustgis-lock"] {
+            if command == "source.publish"
+                && let Some(lock) = found.remove(std::path::Path::new(name))
+            {
+                // publish::source_lock deliberately keeps its empty sidecar: unlinking a lock
+                // could let concurrent publishers lock different inodes. It contains no data.
+                assert_eq!(lock, Some(Vec::new()), "the persistent publisher lock must be empty");
+            }
         }
         found
     };

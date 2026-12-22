@@ -2260,7 +2260,7 @@ fn disk_note(app: &RustGisApp, layer: Option<&Layer>, tile: Option<usize>) -> Op
 }
 
 /// The note after a layer's name, its details and tint, as [`disk_note`] gives them. A layer read
-/// whole from a Shapefile or GeoJSON file it publishes to (`source.publish`) also says whether it
+/// whole from a Shapefile, GeoJSON file or GeoParquet it publishes to (`source.publish`) also says whether it
 /// holds edits the file lacks (`syncmark`). A change on disk with no edits points to adding the
 /// file again (and Source File State), not Reload Data, which can't read it again; with edits,
 /// Publish to Source refuses to overwrite the change and Export Features keeps them.

@@ -366,7 +366,7 @@ pub struct Layer {
     /// The GeoPackage table this layer's edits save to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpkg: Option<source::GpkgEdit>,
-    /// Set for a layer read whole from a Shapefile or GeoJSON file (its `dataset.source`): the
+    /// Set for a layer read whole from a Shapefile, GeoJSON file or GeoParquet (its `dataset.source`): the
     /// file and the layer as they were when last in step, to tell edits the file lacks and
     /// changes made to the file since.
     #[serde(default, skip_serializing_if = "Option::is_none")]

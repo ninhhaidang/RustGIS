@@ -61,7 +61,7 @@ pub struct FileStamp {
 }
 
 /// A layer kept in the project that was read whole from a file it can be written back to (a
-/// Shapefile or GeoJSON file), as it and the file were at their last sync, when it was read: so
+/// Shapefile, GeoJSON file or GeoParquet), as it and the file were at their last sync, when it was read: so
 /// it can tell whether it has edits the file lacks and whether the file changed since.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Synced {
@@ -237,12 +237,12 @@ fn hashes(ds: &crate::Dataset, lonlat: bool, native: bool, order: Option<&[usize
     Ok((lonlat.then_some(a.0), native.then_some(b.0)))
 }
 
-/// Whether `path` names a source whose files a [`FileSync`] records: a Shapefile or a
-/// `.geojson` file. A `.json` file isn't one yet: it may hold a city model or a topology, which
-/// can't be written back as they were read.
+/// Whether `path` names a source whose files a [`FileSync`] records: a Shapefile, a `.geojson`
+/// file or a GeoParquet. A `.json` file isn't one yet: it may hold a city model or a topology,
+/// which can't be written back as they were read.
 pub fn is_syncable(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
-    [".shp", ".geojson"].iter().any(|e| lower.ends_with(e))
+    [".shp", ".geojson", ".parquet", ".geoparquet"].iter().any(|e| lower.ends_with(e))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

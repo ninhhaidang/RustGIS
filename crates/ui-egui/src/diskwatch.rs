@@ -368,13 +368,13 @@ struct Found {
     /// Read in place: a RustGIS write into its GeoPackage table reads it again
     /// (`gpkg::reset_sources`), so that write leaves nothing stale on it.
     streamed: bool,
-    /// For a layer read whole from a Shapefile or GeoJSON file it can publish to: the record of
+    /// For a layer read whole from a Shapefile, GeoJSON file or GeoParquet it can publish to: the record of
     /// its files at the last sync. Reload Data can't read such a layer again, so it's marked in
     /// the Layers pane and not offered in the notification.
     record: Option<FileSync>,
 }
 
-/// The file a layer read whole from a local Shapefile or GeoJSON publishes to, and its record
+/// The file a layer read whole from a local Shapefile, GeoJSON file or GeoParquet publishes to, and its record
 /// (`source.publish`): held in memory, not read in place.
 fn published_file(l: &rustgis_engine::map::Layer) -> Option<(&str, &rustgis_engine::data::sync::Synced)> {
     let synced = l.synced.as_ref()?;

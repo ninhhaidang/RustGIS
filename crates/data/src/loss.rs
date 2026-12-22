@@ -155,6 +155,12 @@ loss_codes! {
         "Unsupported details of a saved data source were left out when this session replaced its configuration.",
         "Review the saved data source and re-enter its details in a version of RustGIS that supports them.",
     ),
+    DroppedSortOrder => (
+        "dropped.sort-order",
+        Dropped,
+        "A file written again no longer says its rows are sorted: they are written in the layer's order, which edits may have changed.",
+        "If a program relies on the file's sort order, sort the file again with that program after publishing.",
+    ),
     DroppedCells => (
         "dropped.cells",
         Dropped,

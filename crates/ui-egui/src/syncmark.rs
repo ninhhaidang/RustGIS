@@ -1,4 +1,4 @@
-//! Edits not yet published (#1385): whether a layer read whole from a Shapefile or GeoJSON file
+//! Edits not yet published (#1385): whether a layer read whole from a Shapefile, GeoJSON file or GeoParquet
 //! holds rows its file lacks, for the Layers pane. The layer's rows are hashed
 //! (`rustgis_data::sync::Synced::digest_of`) on a thread of their own and compared with the record of
 //! the last sync; the answer is kept until the rows, fields, coordinate system or record change.

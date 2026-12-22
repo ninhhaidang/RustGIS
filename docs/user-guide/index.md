@@ -558,8 +558,8 @@ tooltip says what to do; no notification offers Reload Data, which can't read su
 
 ### Publish to source
 
-`source.publish` writes a layer's edits back over the Shapefile or `.geojson` file it was read
-from, so the file that other people and programs read holds them. Use **Source File State** in
+`source.publish` writes a layer's edits back over the Shapefile, `.geojson` file or GeoParquet it
+was read from, so the file that other people and programs read holds them. Use **Source File State** in
 Command Search (`source.syncState`) to compare the layer and its file before publishing.
 
 #### Shapefile
@@ -668,6 +668,45 @@ overwritten by the publish. Stop other writers before publishing. A field remove
 the layer produces a notice naming the properties left out. Afterward the
 layer takes the file's read-back values and its new sync point, without changing the project
 format. Undo changes the layer, and shows it as edited; it does not undo a write to the file.
+
+#### GeoParquet
+
+A layer copied into the project from a GeoParquet on this computer (not one read in place) can be
+published to it. One copied with chosen columns, from a geometry column other than the main one,
+or in a coordinate system given to Add Data can't, as the file couldn't be written back as it
+was: Add Data says so. The whole file is written again in the form it had: the same columns in the same
+order with the same types, each column's compression (at its default level, which a file doesn't
+record), row groups of its largest group's size, its Parquet version and its metadata, with the
+`geo` metadata's `bbox` and geometry types set for the rows written. It refuses, with nothing
+written, when:
+
+- the file changed since the layer was read, or reads otherwise now;
+- it has columns RustGIS doesn't read (lists, maps, structs, binary columns, another geometry
+  column), or nested columns read as JSON text: the message names them, as writing it again
+  would lose them;
+- a column has a type RustGIS doesn't write back as it was (decimals, unsigned integers, INT96
+  and time-of-day values), or the file is GeoParquet 2.0 (Parquet's own `GEOMETRY` type);
+- reading it says anything (a value rounded, Z values dropped), or it splits into layers of
+  several geometry types;
+- the layer's fields aren't the file's (one added, removed, renamed or of another type), or its
+  coordinate system was changed since it was read;
+- a column is compressed differently in different row groups;
+- a value doesn't fit its column (a whole number past a 32-bit column, a number a single-precision
+  column rounds, no value in a column that takes none): the message names each column and how
+  many values;
+- its `geo` metadata says polygon rings wind counterclockwise and any of the layer's rings winds
+  the other way, even one the file already held (the file then contradicts its own metadata):
+  the message says how many;
+- its largest row group, read twice at once (the file, and the file written), is more than the
+  memory RustGIS can take for it now. A file written as one large group can need about four
+  times the layer's memory; write it again in smaller row groups to publish to it. The edited
+  layer then no longer matches its file: keep the edits first (Export Features, for example),
+  add the rewritten file, and make the edits again in that layer.
+
+A refused publish writes nothing; use Export Features to keep the edits in a new file. A publish
+that goes ahead writes the file beside the old one, checks it, and renames it over the old one
+under the same lock as for a Shapefile; cancellation or failure before then leaves the file
+unchanged.
 
 #### Running a publish
 

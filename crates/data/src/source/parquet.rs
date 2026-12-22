@@ -15,6 +15,9 @@
 
 mod declared;
 mod nested;
+// Only Publish to Source writes a file again, and the browser can't publish.
+#[cfg(not(target_arch = "wasm32"))]
+mod rewrite;
 mod table;
 
 pub use table::{OVER_BUDGET, ParquetTable, TABLE_FORMAT};

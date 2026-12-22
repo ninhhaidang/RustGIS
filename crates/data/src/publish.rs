@@ -33,7 +33,9 @@ use crate::sync::{FileSync, Synced};
 use crate::{DataError, Dataset, FieldType, Geometry, Result, Value, ValueRef};
 use std::path::{Path, PathBuf};
 
+mod geoparquet;
 mod json;
+pub use geoparquet::geoparquet;
 pub use json::geojson;
 
 /// How far an edited shape may read back from where the layer has it, relative to the size of its
