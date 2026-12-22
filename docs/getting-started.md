@@ -44,6 +44,29 @@ sample again. **Settings › Start-up › Start With** chooses what opens next t
     Press ++ctrl+k++ to find any command or geoprocessing tool by name.
     On macOS, use ++cmd++ in place of ++ctrl++ for shortcuts.
 
+## Select and export a list
+
+A second walk-through with the World Atlas: list the cities that lie in Asia and save the list
+as a spreadsheet. Press ++ctrl+k++ to find a command or tool by name wherever a step doesn't
+say where it is.
+
+1. **Select the countries.** With *Countries* in the Layers pane, open **Home › Select By
+   Attributes**, enter `continent = 'Asia'` under *Where* and press *Apply*, as in step 3 above.
+2. **Select the cities in them.** Open the tool **Select Layer By Location**. Set *Input
+   Features* to *Cities* and *Selecting Features* to *Countries*, leave *Relationship* at
+   *Intersects* and *Selection Type* at *new*, then press *Run*. The tool uses only the selected
+   countries, so the cities that lie in Asia are selected and draw in cyan. A notice says how many.
+3. **Check the list.** Click *Cities* in the Layers pane and press ++ctrl+t++ to open its
+   attribute table. The selected rows are highlighted and stay in sync with the map.
+4. **Make a layer of them.** Choose **Data › Selection › Make Layer From Selected Features**.
+   It adds a new layer made from the selected cities.
+5. **Export it.** Click the new layer in the Layers pane, choose **Data › Export › Export
+   Features…**, pick CSV as the format and press **Export…** (**Download** in the web app). The
+   desktop then asks where to save the file. Open the file in a spreadsheet to see the cities as rows.
+
+For other formats, the same dialog writes GeoJSON, GeoParquet, Shapefile, FlatGeobuf, KML and GPX,
+and on the desktop GeoPackage too; see [Supported Data Formats](user-guide/data-formats.md#writing).
+
 ## Your own data
 
 **Home › Add › Add Data** opens data files directly; its arrow offers other ways to add data,
