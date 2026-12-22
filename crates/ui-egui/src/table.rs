@@ -651,7 +651,14 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
         .default_size(250.0)
         .size_range(120.0..=600.0)
         .frame(egui::Frame::NONE.fill(t.pane))
-        .show(ui, |ui| contents(app, ui, keys, layer_id, &t, pass, false));
+        .show(ui, |ui| {
+            // The pane is as tall as the user made it. egui would keep the panel's edge where the
+            // content ends, so a table of few rows would shrink it, and it would stay small (#5408).
+            let rect = ui.available_rect_before_wrap();
+            let mut body = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(*ui.layout()));
+            contents(app, &mut body, keys, layer_id, &t, pass, false);
+            ui.advance_cursor_after_rect(rect);
+        });
     app.ui.in_use.drawn(crate::inuse::Pane::Table, layer, panel.response.rect);
     statistics_window(app, ui.ctx());
 }
@@ -2515,6 +2522,101 @@ mod tests {
         app.session.table_layer = Some(id);
         app.run("edit.enable", json!({"on": true})).unwrap();
         (app, id)
+    }
+
+    /// The docked table's top edge: where the view above it ends.
+    fn table_top(h: &Window) -> f32 {
+        h.state().ui.in_use.view().expect("the view was drawn").bottom()
+    }
+
+    /// Adds a layer of 40 rows, more than the docked table has room for, and shows its table.
+    fn show_many(app: &mut RustGisApp) -> u32 {
+        let mut ds = Dataset::new("Many", rustgis_engine::data::GeometryType::Point, fields(&["Name"]));
+        for i in 0..40 {
+            ds.push(None, vec![V::Text(format!("row {i}"))]);
+        }
+        let id = app.session.map_mut().add_dataset(ds);
+        app.session.table_layer = Some(id);
+        id
+    }
+
+    /// Drags the docked table's top edge to `to`, grabbed just inside the pane, as the map's own
+    /// drag sense is on top at the boundary.
+    fn drag_table_edge(h: &mut Window, to: f32) {
+        let view = h.state().ui.in_use.view().expect("the view was drawn");
+        let from = egui::pos2(view.center().x, view.bottom() + 2.0);
+        h.hover_at(from);
+        h.step();
+        h.drag_at(from);
+        h.step();
+        for part in [0.3, 0.6, 1.0] {
+            h.hover_at(egui::pos2(from.x, from.y + (to - from.y) * part));
+            h.step();
+        }
+        h.event(egui::Event::PointerButton {
+            pos: egui::pos2(from.x, to),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(4);
+    }
+
+    /// #5408: egui keeps a panel's edge where its content ends, so a table of few rows shrank its
+    /// pane, and it stayed small once the rows were back.
+    #[test]
+    fn the_docked_table_keeps_its_height_however_few_rows_it_shows() {
+        let (mut app, few) = places();
+        let many = show_many(&mut app);
+        let mut h = window(app);
+        let top = table_top(&h);
+        let same = |h: &Window, when: &str| {
+            let now = table_top(h);
+            assert!((now - top).abs() <= 1.0, "{when}: the table's top edge went from {top} to {now}");
+        };
+
+        h.state_mut().table.filter = "zzz".into();
+        h.run_steps(4);
+        same(&h, "no rows");
+        h.state_mut().table.filter.clear();
+        h.run_steps(4);
+        same(&h, "the filter cleared");
+
+        h.state_mut().session.run("select.rows", &json!({"layer": many, "rows": [0], "mode": "new"})).unwrap();
+        h.state_mut().table.selected_only = true;
+        h.run_steps(4);
+        same(&h, "one selected row");
+        h.state_mut().table.selected_only = false;
+        h.run_steps(4);
+        same(&h, "every row again");
+
+        h.state_mut().session.table_layer = Some(few);
+        h.run_steps(4);
+        same(&h, "a layer of four rows");
+    }
+
+    /// #5408: a layer of few rows opens at the pane's default height, not at its rows'.
+    #[test]
+    fn a_table_of_few_rows_opens_as_tall_as_one_of_many() {
+        let (app, _) = places();
+        let few = table_top(&window(app));
+        let (mut app, _) = places();
+        show_many(&mut app);
+        let many = table_top(&window(app));
+        assert!((few - many).abs() <= 1.0, "the table's top edge is at {few} with four rows, {many} with 40");
+    }
+
+    /// #5408: with no rows, the pane sprang back when its edge was let go.
+    #[test]
+    fn a_table_with_no_rows_keeps_the_height_it_is_dragged_to() {
+        let (app, _) = places();
+        let mut h = window(app);
+        h.state_mut().table.filter = "zzz".into();
+        h.run_steps(4);
+        let to = table_top(&h) + 2.0 - 150.0;
+        drag_table_edge(&mut h, to);
+        let top = table_top(&h);
+        assert!((top - to).abs() < 3.0, "let go at {to}, the table's top edge is at {top}");
     }
 
     /// An arrow held in a table that closes acts no more, in it or in the next table shown, until
