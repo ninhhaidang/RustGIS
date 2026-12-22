@@ -26,6 +26,9 @@ fn copy_of(s: &Session) -> impl FnOnce() -> (ReadRows, Session) + Send + 'static
     let mut project = s.project.clone();
     for m in &mut project.maps {
         m.detach_reads();
+        for source in m.layers.iter_mut().filter_map(|l| l.source.as_mut()) {
+            source.leave_unsaid();
+        }
     }
     let (extensions, connections, web_logins) = (s.extensions().clone(), s.connections.clone(), s.web_logins.borrowing_open());
     let selections: Vec<(String, String)> =

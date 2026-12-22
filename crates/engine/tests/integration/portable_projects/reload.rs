@@ -1566,7 +1566,7 @@ fn layer_files_and_imported_maps_say_when_a_saved_conversion_stands_in() {
 }
 
 #[test]
-fn project_open_does_not_repeat_ordinary_source_conversion_notes() {
+fn project_open_says_saved_source_opening_notes_and_clean_sources_say_nothing() {
     use rustgis_engine::map::source::SourceLayer;
 
     let f = Fixture::new("restore-source-notes");
@@ -1582,10 +1582,26 @@ fn project_open_does_not_repeat_ordinary_source_conversion_notes() {
     let handle = rustgis_engine::data::source::open_path(&path, None).unwrap();
     let source = SourceLayer::from_path(path.to_str().unwrap(), None, handle);
     assert!(source.info().unwrap().notes.iter().any(|note| note.contains("1 features had unreadable geometry")));
+    let clean_path = f.file("clean.geojson");
+    std::fs::write(
+        &clean_path,
+        r#"{"type":"FeatureCollection","features":[
+            {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[9,49]}}
+        ]}"#,
+    )
+    .unwrap();
+    let clean_handle = rustgis_engine::data::source::open_path(&clean_path, None).unwrap();
+    let clean_source = SourceLayer::from_path(clean_path.to_str().unwrap(), None, clean_handle);
+    assert!(clean_source.info().unwrap().notes.is_empty());
     let mut s = session();
     let id = s.map_mut().add_streamed("Survey", source);
+    let clean_id = s.map_mut().add_streamed("Clean", clean_source);
     let project = f.file("survey.rgis");
     s.run("project.saveAs", &json!({"path": project})).unwrap();
+    let map_file = f.file("survey.rgismap");
+    s.run("map.save", &json!({"path": map_file})).unwrap();
+    let layer_file = f.file("survey.rgislyr");
+    s.run("layer.save", &json!({"layer": id, "path": layer_file})).unwrap();
     drop(s);
 
     let mut reopened = session();
@@ -1594,9 +1610,105 @@ fn project_open_does_not_repeat_ordinary_source_conversion_notes() {
     let notes = &reopened.map().layer(id).unwrap().source.as_ref().unwrap().info().unwrap().notes;
     assert!(notes.iter().any(|note| note.contains("1 features had unreadable geometry")));
     let notices = reopened.notices_since(mark);
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].text.starts_with("Opened "), "{notices:?}");
+    assert_eq!(
+        notices.iter().filter(|notice| notice.text.contains("Survey: 1 features had unreadable geometry")).count(),
+        1,
+        "{notices:?}"
+    );
+    assert!(!notices.iter().any(|notice| notice.text.contains("Clean:")), "{notices:?}");
     assert_eq!(first_point(&loaded(&reopened, id)), Coord::new(8.0, 48.0));
+    assert_eq!(first_point(&loaded(&reopened, clean_id)), Coord::new(9.0, 49.0));
+
+    // Reloading the linked source still reports its opening note once, not on both channels.
+    let reload_mark = reopened.notice_mark();
+    reopened.run("layer.reloadData", &json!({"layer": id})).unwrap();
+    let reload_notices = reopened.notices_since(reload_mark);
+    assert_eq!(
+        reload_notices.iter().filter(|notice| notice.text.contains("Survey: 1 features had unreadable geometry")).count(),
+        1,
+        "reload: {reload_notices:?}"
+    );
+
+    for (cmd, file) in [("layer.addLayerFile", &layer_file), ("map.import", &map_file)] {
+        let mut imported = session();
+        let mark = imported.notice_mark();
+        imported.run(cmd, &json!({"path": file})).unwrap();
+        let notices = imported.notices_since(mark);
+        assert_eq!(
+            notices.iter().filter(|notice| notice.text.contains("Survey: 1 features had unreadable geometry")).count(),
+            1,
+            "{cmd}: {notices:?}"
+        );
+        assert!(!notices.iter().any(|notice| notice.text.contains("Clean:")), "{cmd}: {notices:?}");
+    }
+}
+
+/// A headless session waits for a local FlatGeobuf date scan during `project.open` so its opening
+/// notes land with the command instead of being lost if no later command runs.
+#[test]
+fn project_open_waits_for_date_scanning_fgb_and_says_its_opening_note_in_place() {
+    use rustgis_engine::{data::source::FeatureSource, map::source::SourceLayer};
+
+    let f = Fixture::new("restore-dated-fgb-notes");
+    let path = f.file("dated.fgb");
+    let mut ds = Dataset::new("Dated", GeometryType::Point, vec![Field::new("issued", FieldType::Date)]);
+    ds.push(Some(Geometry::Point(Coord::new(8.0, 48.0))), vec![Value::parse("2026-03-05", FieldType::Date)]);
+    let mut bytes = rustgis_engine::data::source::fgb::write(&ds).unwrap();
+    // Replace EPSG and GEOGCS in place (same byte lengths) so header_reproject emits AssumedCrs
+    // while the DateTime column still requires a background date scan on native opens.
+    for (from, to) in [(&b"EPSG"[..], &b"XXXX"[..]), (&b"GEOGCS"[..], &b"XXXXXX"[..])] {
+        let mut i = 0;
+        while i + from.len() <= bytes.len() {
+            if &bytes[i..i + from.len()] == from {
+                bytes[i..i + from.len()].copy_from_slice(to);
+                i += from.len();
+            } else {
+                i += 1;
+            }
+        }
+    }
+    std::fs::write(&path, &bytes).unwrap();
+    let prepared = rustgis_engine::data::source::fgb::FgbSource::prepare_path(&path, "dated").unwrap();
+    assert!(prepared.needs_scan(), "fixture must exercise the off-frame FlatGeobuf date scan");
+    let handle = Box::new(prepared.finish().unwrap());
+    assert!(
+        handle.info().notes.iter().any(|note| note.loss == Some(rustgis_engine::data::loss::LossCode::AssumedCrs)),
+        "{:?}",
+        handle.info().notes
+    );
+
+    let mut s = session();
+    let id = s.map_mut().add_streamed("Dated", SourceLayer::from_path(path.to_str().unwrap(), None, handle));
+    let project = f.file("dated.rgis");
+    s.run("project.saveAs", &json!({"path": project})).unwrap();
+    drop(s);
+
+    let mut reopened = session();
+    let mark = reopened.notice_mark();
+    reopened.run("project.open", &json!({"path": project})).unwrap();
+    let source = reopened.map().layer(id).unwrap().source.as_ref().unwrap();
+    assert!(source.is_open() && !source.is_pending());
+    let notices = reopened.notices_since(mark);
+    assert_eq!(
+        notices.iter().filter(|notice| notice.loss() == Some(rustgis_engine::data::loss::LossCode::AssumedCrs)).count(),
+        1,
+        "{notices:?}"
+    );
+
+    // Revoking authority during the in-place FlatGeobuf wait fails `project.open` instead of
+    // silently leaving the source pending without its opening notes.
+    let mut revoked = session();
+    let before = revoked.project.name.clone();
+    let checks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let still = {
+        let checks = checks.clone();
+        std::sync::Arc::new(move || checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0)
+            as rustgis_engine::data::source::remote::Still
+    };
+    let err =
+        rustgis_engine::data::source::remote::with_still(still, || revoked.run("project.open", &json!({"path": project}))).unwrap_err();
+    assert!(!err.is_empty());
+    assert_eq!(revoked.project.name, before);
 }
 
 #[test]

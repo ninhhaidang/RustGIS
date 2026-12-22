@@ -4459,9 +4459,10 @@ impl Session {
         }
     }
 
-    /// Installs point clouds whose assigned CRS requires an asynchronous reopen. Headless
-    /// sessions need their extents and counts immediately. Window sessions take the opens as
-    /// they draw. All pending point clouds share one deadline.
+    /// Installs point clouds and other pending local vector opens (such as FlatGeobuf date scans)
+    /// whose opening runs off the frame. Headless sessions need their extents, counts and opening
+    /// notes immediately; window sessions take the opens as they draw. All pending sources share
+    /// one deadline, reusing `rustgis_data::raster::IN_PLACE_WAIT` on purpose.
     fn wait_in_place_point_clouds(project: &mut Project, in_place_wait: bool) -> Result<Vec<String>, String> {
         #[cfg(not(target_arch = "wasm32"))]
         if in_place_wait {
@@ -4471,12 +4472,15 @@ impl Session {
             let mut warnings = Vec::new();
             let still = current_still();
             for l in project.maps.iter_mut().flat_map(|m| &mut m.layers) {
-                if let Some(src) = l.source.as_mut().filter(|src| src.reopens_assigned_point_cloud() && !src.is_open() && src.is_pending())
-                {
+                if let Some(src) = l.source.as_mut().filter(|src| {
+                    (src.reopens_assigned_point_cloud() && !src.is_open() && src.is_pending())
+                        || (src.local_opening() && !src.saved_conversion_opening())
+                }) {
+                    let point_cloud = src.reopens_assigned_point_cloud();
                     let result = src.wait_open_in_place(deadline.saturating_duration_since(web_time::Instant::now()));
                     // Revocation fails the command. An unreadable or timed-out layer is reported.
                     check_still(&still)?;
-                    if let Err(error) = result {
+                    if point_cloud && let Err(error) = result {
                         warnings.push(format!("{}: {error}", l.name));
                     }
                 }

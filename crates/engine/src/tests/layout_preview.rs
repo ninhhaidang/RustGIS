@@ -164,3 +164,41 @@ fn a_preview_warns_of_what_create_says_as_notices() {
         assert!(warned.contains(&n.text), "{}: {warned:?}", n.text);
     }
 }
+
+/// A rejected preview copy must not consume a live layer's pending shared opening notes.
+#[test]
+fn a_rejected_preview_leaves_live_opening_notes_for_the_session() {
+    use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value};
+    use rustgis_geom::Coord;
+    use rustgis_map::source::SourceLayer;
+
+    let mut ds = Dataset::new("Dated", GeometryType::Point, vec![Field::new("issued", FieldType::Date)]);
+    ds.push(Some(Geometry::Point(Coord::new(8.0, 48.0))), vec![Value::parse("2026-03-05", FieldType::Date)]);
+    let mut bytes = rustgis_data::source::fgb::write(&ds).unwrap();
+    for (from, to) in [(&b"EPSG"[..], &b"XXXX"[..]), (&b"GEOGCS"[..], &b"XXXXXX"[..])] {
+        let mut i = 0;
+        while i + from.len() <= bytes.len() {
+            if &bytes[i..i + from.len()] == from {
+                bytes[i..i + from.len()].copy_from_slice(to);
+                i += from.len();
+            } else {
+                i += 1;
+            }
+        }
+    }
+    let mut source = SourceLayer::default();
+    source.file_name = Some("dated.fgb".into());
+    source.embedded = Some(std::sync::Arc::new(bytes));
+    source.open().unwrap();
+    source.wait_open(std::time::Duration::from_secs(30)).unwrap();
+    assert!(source.is_open());
+
+    let mut s = world();
+    s.map_mut().add_streamed("Dated", source);
+    let mark = s.notice_mark();
+    assert!(publication_preview(&s, &json!({"profile": "no-such-profile"})).is_err());
+
+    s.notice_landed_rasters();
+    let notices = s.notices_since(mark);
+    assert_eq!(notices.iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::AssumedCrs)).count(), 1, "{notices:?}");
+}
