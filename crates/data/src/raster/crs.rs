@@ -237,7 +237,8 @@ pub fn esri_wkt(code: u32) -> Option<&'static str> {
 /// One of Esri's projected coordinate systems by its code (`ESRI:102033`): transformed by the WKT
 /// terrio-crs's catalog gives it, with the datum transformation PROJ 9.9.0 picks, where the
 /// catalog has it; else (or where its WKT can't be transformed) by its PROJ definition. `None`
-/// for a code [`esri_proj4`] lacks.
+/// for a code [`esri_proj4`] lacks. It takes none of the room files' own systems have
+/// ([`MAX_CUSTOM`]).
 pub fn esri_crs(code: u32) -> Option<Crs> {
     let proj4 = esri_proj4(code)?;
     let custom = |wkt: Option<&str>| {
@@ -366,7 +367,8 @@ pub struct CustomCrs {
     pub wkt: Option<String>,
 }
 
-/// The most custom systems one run keeps.
+/// The most custom systems one run keeps, besides ESRI codes' own ([`CustomCrs::is_esri`]): there are
+/// only so many of those, so they need no limit.
 const MAX_CUSTOM: usize = 1024;
 /// The most of them typed in a command, as WKT and as PROJ strings each: text from commands can't
 /// take the room files' own systems need.
@@ -374,18 +376,21 @@ const MAX_TYPED: usize = 256;
 /// The name a system typed as a PROJ string gets.
 const TYPED_LABEL: &str = "Custom PROJ";
 
-/// The custom systems kept for the run, and how many of them were typed as WKT and as PROJ strings.
+/// The custom systems kept for the run, and how many of them were typed as WKT and as PROJ strings,
+/// and are ESRI codes' own.
 #[derive(Default)]
 struct CustomTable {
     entries: Vec<std::sync::Arc<CustomCrs>>,
     typed_wkt: usize,
     typed_proj: usize,
+    esri: usize,
 }
 
 impl CustomTable {
     /// Refuses one more system, `typed` in a command as WKT (`wkt`) or a PROJ string, when there is no room for it.
+    /// An ESRI code's own system needs none.
     fn room(&self, typed: bool, wkt: bool) -> Result<(), String> {
-        if self.entries.len() >= MAX_CUSTOM {
+        if self.entries.len().saturating_sub(self.esri) >= MAX_CUSTOM {
             return Err("too many coordinate systems defined by files".into());
         }
         if typed && wkt && self.typed_wkt >= MAX_TYPED {
@@ -483,7 +488,8 @@ pub(crate) fn proj_key_refused(key: &str, val: &str) -> bool {
 
 impl Crs {
     /// A file's own coordinate system: checked (terrio-crs must compute its PROJ definition) and
-    /// added to the run's table, once per definition.
+    /// added to the run's table, once per definition. An ESRI code's own takes none of the room
+    /// files' systems have.
     pub fn custom(def: CustomCrs) -> Result<Crs, String> {
         Crs::register(def, false)
     }
@@ -505,11 +511,11 @@ impl Crs {
     /// lock as the insertion. A definition already in the table is returned as it is, without
     /// counting again.
     pub(super) fn register(def: CustomCrs, typed: bool) -> Result<Crs, String> {
-        let wkt = def.wkt.is_some();
+        let (wkt, esri) = (def.wkt.is_some(), def.is_esri());
         // Room in the table first, so a definition refused for want of it isn't built (and kept).
         {
             let t = custom_table().lock().unwrap_or_else(|e| e.into_inner());
-            if !t.entries.iter().any(|d| d.proj4 == def.proj4 && d.wkt == def.wkt) {
+            if !esri && !t.entries.iter().any(|d| d.proj4 == def.proj4 && d.wkt == def.wkt) {
                 t.room(typed, wkt)?;
             }
         }
@@ -526,9 +532,13 @@ impl Crs {
             }
             return index(i);
         }
-        t.room(typed, wkt)?;
-        t.typed_wkt += usize::from(typed && wkt);
-        t.typed_proj += usize::from(typed && !wkt);
+        if esri {
+            t.esri += 1;
+        } else {
+            t.room(typed, wkt)?;
+            t.typed_wkt += usize::from(typed && wkt);
+            t.typed_proj += usize::from(typed && !wkt);
+        }
         t.entries.push(std::sync::Arc::new(def));
         index(t.entries.len() - 1)
     }
@@ -971,7 +981,7 @@ impl Crs {
         // places stands in for it.
         if let Some(wkt) = def.wkt.as_deref() {
             // Sampled once a run per WKT (thousands of places for a geographic system): reading
-            // and every export ask. Bounded as the custom table is.
+            // and every export ask. Bounded as the transformers kept are.
             static SAID: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> = std::sync::OnceLock::new();
             let said = SAID.get_or_init(Default::default);
             if let Some(unshifted) = said.lock().unwrap_or_else(|e| e.into_inner()).get(wkt) {
@@ -979,7 +989,7 @@ impl Crs {
             }
             let unshifted = self.sampled_unshifted(wkt);
             let mut said = said.lock().unwrap_or_else(|e| e.into_inner());
-            if said.len() < MAX_CUSTOM {
+            if said.len() < MAX_BUILT {
                 said.insert(wkt.to_string(), unshifted);
             }
             return unshifted;
@@ -1081,6 +1091,13 @@ impl CustomCrs {
         }
     }
 
+    /// Whether it is the system of the ESRI code its label names, unchanged: as [`esri_crs`] gives
+    /// it, or by its PROJ definition alone.
+    fn is_esri(&self) -> bool {
+        let code = self.label.strip_prefix("ESRI:").and_then(|n| n.parse::<u32>().ok());
+        code.is_some_and(|c| esri_proj4(c) == Some(self.proj4.as_str()) && (self.wkt.is_none() || self.wkt.as_deref() == esri_wkt(c)))
+    }
+
     /// Whether its PROJ definition, which older releases read, doesn't place points as its WKT
     /// does, within a centimetre on the ground, at the centre of its geographic system's area of use
     /// (else its own centre) and a few degrees around it: angles in grads, axes or a datum
@@ -1097,7 +1114,7 @@ impl CustomCrs {
         }
         let n = !places_as_wkt(&self.proj4, wkt);
         let mut needed = needed.lock().unwrap_or_else(|e| e.into_inner());
-        if needed.len() < MAX_CUSTOM {
+        if needed.len() < MAX_BUILT {
             needed.insert(key, n);
         }
         n
@@ -1258,8 +1275,8 @@ fn built() -> &'static std::sync::Mutex<Built> {
     BUILT.get_or_init(Default::default)
 }
 
-/// The most definitions [`built`] keeps: they come from files and commands, so bounded as the
-/// custom table is. One past it is built each time it is asked for.
+/// The most definitions [`built`] keeps: they come from files and commands, so bounded. One past it
+/// is built each time it is asked for.
 const MAX_BUILT: usize = 4 * MAX_CUSTOM;
 
 /// The direct operation between two systems terrio-crs computes (`cs2cs A B`, but never a
@@ -4069,6 +4086,65 @@ mod tests {
         // don't exist.
         for code in [103877, 54044, 0, 4326, u32::MAX] {
             assert_eq!(esri_proj4(code), None, "ESRI:{code}");
+        }
+    }
+
+    /// Every ESRI code can be used in one run, and a file's own system is still read after them.
+    #[test]
+    fn esri_systems_take_no_room_from_files() {
+        assert!(esri_codes().count() > MAX_CUSTOM);
+        let refused: Vec<u32> = esri_codes().filter(|&c| esri_crs(c).is_none()).collect();
+        assert!(refused.is_empty(), "{} refused, from ESRI:{:?}", refused.len(), refused.first());
+        let own = "+proj=tmerc +lat_0=0 +lon_0=13.4567 +k=0.9996 +x_0=500000 +y_0=0 +ellps=clrk80 +units=m +no_defs";
+        let own = Crs::custom(CustomCrs { proj4: own.into(), label: "Mine".into(), ..CustomCrs::default() });
+        assert!(own.is_ok(), "{own:?}");
+    }
+
+    /// Nor does an ESRI system given by its definition: with its WKT, as a project saves it, or
+    /// without, as a map's projection is saved in a GeoTIFF.
+    #[test]
+    fn esri_definitions_take_no_room_from_files() {
+        let own = |proj4: &str, label: &str, wkt: Option<&str>| {
+            CustomCrs { proj4: proj4.into(), label: label.into(), wkt: wkt.map(str::to_string), ..CustomCrs::default() }.is_esri()
+        };
+        for code in esri_codes() {
+            let (proj4, label) = (esri_proj4(code).unwrap(), format!("ESRI:{code}"));
+            let saved = serde_json::json!({"Proj": {"proj4": proj4, "label": label, "wkt": esri_wkt(code)}});
+            let read = serde_json::from_value::<Crs>(saved);
+            assert!(read.is_ok(), "{label}: {read:?}");
+            // Not registered: with their transformers too, a run would keep more than `MAX_BUILT`,
+            // and other tests need theirs kept.
+            assert!(own(proj4, &label, None), "{label}");
+        }
+        // One that differs from the code's own is a file's.
+        let (proj4, wkt) = (esri_proj4(102033).unwrap(), esri_wkt(102033));
+        assert!(!own(proj4, "ESRI:102033", esri_wkt(102001)));
+        assert!(!own("+proj=robin +datum=WGS84", "ESRI:102033", None));
+        assert!(!own(proj4, "ESRI:102001", None) && !own(proj4, "Mine", wkt));
+    }
+
+    /// Files' own systems and typed ones still have their limits, whatever ESRI codes were used.
+    #[test]
+    fn files_and_typed_systems_keep_their_limits() {
+        for esri in [0, 2 * MAX_CUSTOM] {
+            let table = |n: usize, typed_wkt: usize, typed_proj: usize| CustomTable {
+                entries: vec![Default::default(); esri + n],
+                typed_wkt,
+                typed_proj,
+                esri,
+            };
+            let kinds = [(false, false), (false, true), (true, false), (true, true)];
+            let files = Err("too many coordinate systems defined by files".to_string());
+            for (typed, wkt) in kinds {
+                assert_eq!(table(MAX_CUSTOM - 1, 0, 0).room(typed, wkt), Ok(()), "{esri} {typed} {wkt}");
+                assert_eq!(table(MAX_CUSTOM, 0, 0).room(typed, wkt), files, "{esri} {typed} {wkt}");
+            }
+            let full = |what: &str| Err(format!("too many coordinate systems typed as {what}"));
+            let last = table(2 * MAX_TYPED, MAX_TYPED - 1, MAX_TYPED - 1);
+            assert_eq!((last.room(true, true), last.room(true, false)), (Ok(()), Ok(())), "{esri}");
+            let typed = table(2 * MAX_TYPED, MAX_TYPED, MAX_TYPED);
+            assert_eq!((typed.room(true, true), typed.room(true, false)), (full("WKT"), full("PROJ strings")), "{esri}");
+            assert_eq!((typed.room(false, true), typed.room(false, false)), (Ok(()), Ok(())), "{esri}");
         }
     }
 

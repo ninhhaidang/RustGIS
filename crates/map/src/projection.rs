@@ -603,8 +603,8 @@ impl Projector {
             .and_then(|n| n.parse::<u16>().ok())
             .filter(|c| rustgis_data::raster::crs::epsg_proj4(*c) == Some(def.as_str()));
         // An ESRI code likewise, by the WKT terrio-crs's catalog gives it, as a layer in it is
-        // (`esri_crs`). Built from the WKT directly, so a map takes no place in the table of
-        // file-defined systems; a WKT that can't be built is refused, not drawn by the PROJ text.
+        // (`esri_crs`, which takes no room from files' own systems). Built from the WKT directly: one
+        // that can't be built is refused, not drawn by the PROJ text.
         let esri = esri_wkt_of(&def, &label);
         // Noted as used, so a background export of a map drawn in it says its missing grid: under
         // the key its transformer is kept by ([`transformer_key`]).
@@ -1368,6 +1368,10 @@ mod tests {
             let p = Projector::new(&code);
             assert!(p.is_ok(), "{code}: {:?}", p.err());
         }
+        // And leaves the room files' own systems need.
+        let own = "+proj=tmerc +lat_0=0 +lon_0=13.4568 +k=0.9996 +x_0=500000 +y_0=0 +ellps=clrk80 +units=m +no_defs";
+        let own = Crs::custom(rustgis_data::raster::crs::CustomCrs { proj4: own.into(), label: "Mine".into(), ..Default::default() });
+        assert!(own.is_ok(), "{own:?}");
     }
 
     /// How closely a projection brings a place back, in degrees: Robinson's inverse settles
