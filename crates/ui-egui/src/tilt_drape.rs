@@ -222,6 +222,55 @@ struct Drawn {
     extruded: Option<(Rect, rustgis_engine::map::Rgba, Placeable)>,
 }
 
+/// What the last moving tilted frame that left something out left out, as more than egui's
+/// buffers take: the 3D layers painted by egui (not placed on the GPU), and point markers past the
+/// first that fit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LeftOut {
+    /// The 3D shapes left out, all of that frame's.
+    pub shapes: usize,
+    /// The point markers in view left out, and how many were in view.
+    pub markers: (usize, usize),
+}
+
+/// What the tilted map's shapes may still hand egui in a frame. egui puts the vertices of every
+/// mesh in a frame in one buffer and their indices in another, grown when too small to twice
+/// their size, or what the frame needs if more (egui-wgpu's `Renderer::update_buffers`). One
+/// past the device's `max_buffer_size` is refused, and egui panics. A frame needing at most half
+/// of it never grows one past it, so the tilted map takes up to half of each, less a sixteenth
+/// kept for the rest of the window: its text, panes and the map's overlays come to a few
+/// megabytes (the vertex handles, the largest, stop at 4,000), and a sixteenth of the stock
+/// 256 MiB (also WebGL2's) is 16 MiB, about 800,000 vertices. The drape's bands are counted
+/// against it but always drawn: a terrain band is 1,681 vertices, about 33 KB.
+struct Room {
+    vertex_bytes: u64,
+    index_bytes: u64,
+}
+
+impl Room {
+    fn of(limit: Option<u64>) -> Room {
+        let room = limit.map_or(u64::MAX, |l| l / 2 - l / 16);
+        Room { vertex_bytes: room, index_bytes: room }
+    }
+
+    /// `mesh`'s bytes in egui's vertex and index buffers.
+    fn bytes(mesh: &Mesh) -> (u64, u64) {
+        let count = |n: usize, each: usize| u64::try_from(n).unwrap_or(u64::MAX).saturating_mul(each as u64);
+        (count(mesh.vertices.len(), std::mem::size_of::<Vertex>()), count(mesh.indices.len(), 4))
+    }
+
+    fn fits(&self, mesh: &Mesh) -> bool {
+        let (v, i) = Room::bytes(mesh);
+        v <= self.vertex_bytes && i <= self.index_bytes
+    }
+
+    fn spend(&mut self, mesh: &Mesh) {
+        let (v, i) = Room::bytes(mesh);
+        self.vertex_bytes = self.vertex_bytes.saturating_sub(v);
+        self.index_bytes = self.index_bytes.saturating_sub(i);
+    }
+}
+
 /// The drape of the moving tilted map, kept between frames while the map doesn't change.
 #[derive(Default)]
 pub(crate) struct TiltDrape {
@@ -274,6 +323,11 @@ pub(crate) struct TiltDrape {
     /// The drape whose mesh went past its planned limit: built in each frame, as before, and not
     /// kept.
     too_big: Option<u64>,
+    /// The size of one buffer on egui's graphics device (its `max_buffer_size`), which bounds what
+    /// a frame may hand egui (see [`Room`]); `None` for no bound (no wgpu renderer, as in tests).
+    egui_limit: Option<u64>,
+    /// What the last frames left out to stay within `egui_limit`, for the map view to say.
+    left_out: LeftOut,
     /// Tests: the planned limit in place of the memory's.
     #[cfg(test)]
     mesh_limit: Option<usize>,
@@ -767,30 +821,70 @@ impl TiltDrape {
             m.add_triangle(0, 2, 3);
             painter.add(Shape::mesh(m));
         }
+        // (The sky's four vertices aren't counted.)
+        let mut room = Room::of(self.egui_limit);
         for mesh in self.meshes(rect, &cam, w, h) {
+            room.spend(&mesh);
             painter.add(Shape::mesh(mesh));
         }
         if let Some(shape) = self.extrusion_shape(ctx, rect, &cam, fog) {
-            painter.add(shape);
+            // Placed on the GPU, a paint callback takes none of egui's buffers. Painted by egui
+            // past what its buffers take, it is left out of the moving frame; the settled frame,
+            // a picture, has it.
+            match &shape {
+                Shape::Mesh(mesh) if !room.fits(mesh) => {
+                    self.left_out.shapes = self.drape.as_ref().map_or(0, |d| d.shapes.len());
+                }
+                _ => {
+                    if let Shape::Mesh(mesh) = &shape {
+                        room.spend(mesh);
+                    }
+                    painter.add(shape);
+                }
+            }
         }
-        if let Some(mesh) = self.markers(rect, &cam, fog) {
+        let (markers, left, of) = self.markers(rect, &cam, fog, &room);
+        if left > 0 {
+            self.left_out.markers = (left, of);
+        }
+        if let Some(mesh) = markers {
             painter.add(Shape::mesh(mesh));
         }
     }
 
+    /// egui's graphics device's `max_buffer_size`, which bounds what each frame hands egui
+    /// ([`Room`]); `None` for no bound.
+    pub(crate) fn set_egui_limit(&mut self, limit: Option<u64>) {
+        self.egui_limit = limit;
+    }
+
+    /// What frames left out since this was last asked, to stay within what egui's buffers take.
+    pub(crate) fn take_left_out(&mut self) -> LeftOut {
+        std::mem::take(&mut self.left_out)
+    }
+
     /// The point markers standing upright on the drape, as one mesh in their order: each one's
     /// selection halo, fill and outline, sized and fogged by its distance as in the settled frame.
-    fn markers(&self, rect: Rect, cam: &Camera, fog: rustgis_engine::map::Rgba) -> Option<Mesh> {
-        let d = self.drape.as_ref()?;
+    /// Those past what `room` takes are left out, the first in their order kept: with the mesh,
+    /// how many in view were left out, of how many.
+    fn markers(&self, rect: Rect, cam: &Camera, fog: rustgis_engine::map::Rgba, room: &Room) -> (Option<Mesh>, usize, usize) {
+        let Some(d) = self.drape.as_ref() else { return (None, 0, 0) };
         let (w, h) = (rect.width() as f64, rect.height() as f64);
         let mut mesh = Mesh::default();
+        let (mut left, mut of) = (0, 0);
         for m in &d.markers {
+            let (vertices, indices) = (mesh.vertices.len(), mesh.indices.len());
             let Some((x, y, k, t)) = m.place(cam, w, h) else { continue };
             let s = m.look(k, fog, t);
             let (x, y) = (rect.min.x + x as f32, rect.min.y + y as f32);
             let r = s.size.max(1.0) / 2.0;
             let reach = r * 1.2 + s.stroke_width.max(0.0) + 4.0;
             if x < rect.min.x - reach || y < rect.min.y - reach || x > rect.max.x + reach || y > rect.max.y + reach {
+                continue;
+            }
+            of += 1;
+            if left > 0 {
+                left += 1;
                 continue;
             }
             let outline = render::marker_outline(s.marker, x, y, r);
@@ -808,8 +902,13 @@ impl TiltDrape {
             if s.stroke_width > 0.0 && s.stroke.a() > 0 {
                 ring(&mut mesh, (x, y), &outline, s.stroke_width / 2.0, c32(s.stroke));
             }
+            if !room.fits(&mesh) {
+                mesh.vertices.truncate(vertices);
+                mesh.indices.truncate(indices);
+                left = 1;
+            }
         }
-        (!mesh.indices.is_empty()).then_some(mesh)
+        ((!mesh.indices.is_empty()).then_some(mesh), left, of)
     }
 
     /// [`TiltDrape::extrusion_shape`] as a mesh: placed on the CPU, with no GPU to place it.
@@ -1651,7 +1750,7 @@ mod tests {
         let mut d = TiltDrape::default();
         assert!(d.prepare(&ctx, &mut m, DrapeKey::new(0, 0), 0, 800.0, 600.0, 1.0, 0.0));
         let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
-        let mesh = d.markers(rect, &m.camera, fog()).expect("the marker stands up");
+        let mesh = d.markers(rect, &m.camera, fog(), &Room::of(None)).0.expect("the marker stands up");
         assert!(mesh.is_valid());
         // At the centre, as tall as it is wide: facing the viewer, not lying on the ground.
         let (mut lo, mut hi) = (pos2(f32::MAX, f32::MAX), pos2(f32::MIN, f32::MIN));
@@ -1663,7 +1762,7 @@ mod tests {
         assert!(((lo.x + hi.x) / 2.0 - 400.0).abs() < 1.0 && ((lo.y + hi.y) / 2.0 - 300.0).abs() < 1.0);
         // Behind the camera, it isn't drawn.
         m.camera.center = rustgis_engine::geom::lonlat_to_merc(Coord::new(10.0, 70.0));
-        assert!(d.markers(rect, &m.camera, fog()).is_none());
+        assert!(d.markers(rect, &m.camera, fog(), &Room::of(None)).0.is_none());
     }
 
     #[test]
@@ -1802,7 +1901,7 @@ mod tests {
         m.camera.bearing = 90.0;
         assert!(d.prepare(&ctx, &mut m, key, 0, w, h, 1.0, 0.1));
         assert_eq!(d.drape.as_ref().map(|d| d.built), built, "turned on the same drape");
-        let mesh = d.markers(rect, &m.camera, fog()).expect("the marker turned into the view stands on it");
+        let mesh = d.markers(rect, &m.camera, fog(), &Room::of(None)).0.expect("the marker turned into the view stands on it");
         assert!(mesh.is_valid() && !mesh.indices.is_empty());
     }
 
@@ -2028,6 +2127,133 @@ mod tests {
     /// A tilted map of a few raised blocks casting shadows, and its drape.
     fn blocks(ctx: &egui::Context) -> (Map, TiltDrape) {
         blocks_in(ctx, TiltDrape::default())
+    }
+
+    /// A device whose buffers take 256 KiB, far less than egui needs for the extruded grid or
+    /// the markers below, as a phone's or a large city's frame can need more than the card's.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn small_render_state() -> Option<egui_wgpu::RenderState> {
+        let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+        let defaults = Arc::clone(&setup.device_descriptor);
+        setup.device_descriptor = Arc::new(move |adapter| {
+            let mut d = defaults(adapter);
+            d.required_limits.max_buffer_size = 1 << 18;
+            d.required_limits.max_storage_buffer_binding_size = d.required_limits.max_storage_buffer_binding_size.min(1 << 18);
+            d
+        });
+        let setup = egui_wgpu::WgpuSetup::CreateNew(setup);
+        let instance = pollster::block_on(setup.new_instance());
+        pollster::block_on(egui_wgpu::RenderState::create(
+            &egui_wgpu::WgpuConfiguration { wgpu_setup: setup, ..Default::default() },
+            &instance,
+            None,
+            egui_wgpu::RendererOptions::PREDICTABLE,
+        ))
+        .inspect_err(|e| eprintln!("skipped: no GPU adapter ({e:?})"))
+        .ok()
+    }
+
+    /// A 40 × 40 grid of extruded blocks, or points, around the centre of [`tilted`]'s view.
+    fn grid(ctx: &egui::Context, d: &mut TiltDrape, points: bool) -> Map {
+        use rustgis_engine::data::{Dataset, Geometry, GeometryType};
+        let mut m = tilted(55.0);
+        let mut ds = Dataset::new("grid", if points { GeometryType::Point } else { GeometryType::Polygon }, vec![]);
+        for i in 0..40 {
+            for j in 0..40 {
+                let (x, y) = (9.0 + f64::from(i) * 0.05, 47.5 + f64::from(j) * 0.025);
+                let g = if points {
+                    Geometry::Point(Coord::new(x, y))
+                } else {
+                    let (a, b) = (x + 0.02, y + 0.01);
+                    let ring = vec![Coord::new(x, y), Coord::new(a, y), Coord::new(a, b), Coord::new(x, b), Coord::new(x, y)];
+                    Geometry::Polygon(vec![vec![ring]])
+                };
+                ds.push(Some(g), vec![]);
+            }
+        }
+        let id = m.add_dataset(ds);
+        if let Some(l) = m.layer_mut(id)
+            && !points
+        {
+            l.extrusion = Some(rustgis_engine::map::effects::Extrusion { height: 20_000.0, ..Default::default() });
+        }
+        assert!(d.prepare(ctx, &mut m, DrapeKey::new(0, 0), 0, 800.0, 600.0, 1.0, 0.0));
+        m
+    }
+
+    /// One frame of the moving tilted map, painted and handed to egui's renderer on `rs`'s device
+    /// as the app hands it: the bytes of vertices and indices egui puts in its buffers.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn handed_to_egui(rs: &egui_wgpu::RenderState, ctx: &egui::Context, d: &mut TiltDrape, m: &Map) -> (u64, u64) {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        d.set_egui_limit(Some(rs.device.limits().max_buffer_size));
+        let input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| d.paint(ui.ctx(), ui.painter(), rect, m));
+        out.textures_delta.clear(); // only the buffers are looked at
+        let jobs = ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+        let (mut vertices, mut indices) = (0, 0);
+        for job in &jobs {
+            if let egui::epaint::Primitive::Mesh(mesh) = &job.primitive {
+                let (v, i) = Room::bytes(mesh);
+                (vertices, indices) = (vertices + v, indices + i);
+            }
+        }
+        let mut encoder = rs.device.create_command_encoder(&Default::default());
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [800, 600], pixels_per_point: 1.0 };
+        rs.renderer.write().update_buffers(&rs.device, &rs.queue, &mut encoder, &jobs, &screen);
+        (vertices, indices)
+    }
+
+    /// The moving tilted map hands egui no more than its buffers on the graphics card take, on
+    /// each path where egui paints the 3D layers' mesh: no placer (the GPU turned off, or out of
+    /// memory, which lets the placer go), a placer that declines the mesh (past its device's
+    /// buffers), and while the first upload is on its way. What is left out is said, and the
+    /// frame still draws (egui panicked here before).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_moving_tilted_frame_hands_egui_no_more_than_its_buffers_take() {
+        let Some(small) = small_render_state() else { return };
+        let Some(big) = headless_render_state() else { return };
+        let half = small.device.limits().max_buffer_size / 2;
+        let ran_out = Arc::default();
+        for path in ["no placer", "declined", "upload pending"] {
+            let ctx = egui::Context::default();
+            let mut d = TiltDrape::default();
+            let m = grid(&ctx, &mut d, false);
+            match path {
+                "no placer" => d.set_gpu(None),
+                "declined" => d.set_gpu(Some((&small, &ran_out))),
+                _ => {
+                    d.set_gpu(Some((&big, &ran_out)));
+                    d.placer.as_ref().expect("made").hold_uploads(true);
+                }
+            }
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+            let mesh = d.extrusions(&ctx, rect, &m.camera, render::tilt_sky(&m).1).expect("the blocks stand up");
+            assert!(Room::bytes(&mesh).0 > 2 * half, "{path}: more than the device's buffers take");
+            drop(mesh);
+            // Twice: the first frame builds the mesh, the next paints it kept (and on its way).
+            for _ in 0..2 {
+                let (vertices, indices) = handed_to_egui(&small, &ctx, &mut d, &m);
+                assert!(vertices <= half && indices <= half, "{path}: {vertices} and {indices} bytes past {half}");
+            }
+            let left = d.take_left_out();
+            assert!(left.shapes > 0 && left.shapes <= 1600 && left.markers == (0, 0), "{path}: said {left:?}");
+            if let Some(p) = &d.placer {
+                p.hold_uploads(false);
+            }
+        }
+        // Point markers past what fits: the first ones drawn, the rest said.
+        let ctx = egui::Context::default();
+        let mut d = TiltDrape::default();
+        let m = grid(&ctx, &mut d, true);
+        let (vertices, indices) = handed_to_egui(&small, &ctx, &mut d, &m);
+        assert!(vertices > 0 && vertices <= half && indices <= half, "markers: {vertices} and {indices} bytes past {half}");
+        let LeftOut { shapes, markers: (left, of) } = d.take_left_out();
+        assert!(shapes == 0 && 0 < left && left < of && of <= 1600, "markers: {left} of {of} left out");
+        // A device with room for all of it: nothing left out.
+        handed_to_egui(&big, &ctx, &mut d, &m);
+        assert_eq!(d.take_left_out(), LeftOut::default());
     }
 
     /// [`blocks`], draped by `d`.
