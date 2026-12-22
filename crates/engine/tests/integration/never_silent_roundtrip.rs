@@ -523,10 +523,9 @@ fn prose(notice: &str) -> String {
 }
 
 /// Whether `change`, in `field` if any, is said by a notice of its kind, the export's or the
-/// reading's (#2639): a rename by a notice of that rename (`'a' → 'a_1'`, or `renamed`, the names
-/// a format's own rules give, such as KML's `name`); a change in a field's type or values by a
-/// notice naming the field for something other than its rename; a change in no field by a notice
-/// with its words ([`NO_FIELD_WORDS`]).
+/// reading's (#2639): a rename by a notice of that rename (`'a' → 'a_1'`); a change in a field's
+/// type or values by a notice naming the field for something other than its rename; a change in
+/// no field by a notice with its words ([`NO_FIELD_WORDS`]).
 fn is_said(change: &str, field: Option<&str>, said: &Said, renamed: &[(String, String)]) -> bool {
     let mut notices = said.export.iter().chain(&said.read);
     let Some(f) = field else {
@@ -677,16 +676,18 @@ fn an_export_that_changes_a_layer_says_so() {
                 explained.extend(finite);
             }
             let notices: Vec<String> = said.export.iter().chain(&said.read).cloned().collect();
-            let mut renamed = renames(&notices);
+            let renamed = renames(&notices);
+            let mut column_map = renamed.clone();
             // KML and GPX write the first field named like `name` as each feature's name, which
-            // reads back as `name`.
+            // reads back as `name`. Keep this inferred pairing for column matching only so
+            // `is_said` still requires a notice for any case change (`NAME` → `name`).
             if matches!(kind(ext), "kml" | "gpx")
                 && let Some(f) = held.fields.iter().find(|f| f.name.eq_ignore_ascii_case("name"))
             {
-                renamed.insert(0, (f.name.clone(), "name".to_string()));
+                column_map.insert(0, (f.name.clone(), "name".to_string()));
             }
             let found = match back {
-                Ok(back) => changes(&held, &back, &renamed),
+                Ok(back) => changes(&held, &back, &column_map),
                 // Every feature left out, as said above: a file with nothing to read, which its
                 // reading says, and nothing to compare (nor a clean trip to check).
                 Err(_) if held.features.is_empty() && !explained.is_empty() => continue,

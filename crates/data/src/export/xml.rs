@@ -68,7 +68,7 @@ pub(super) fn write(ds: &Dataset, path: &Path, ext: &str, feed: &mut Feed<'_>) -
     }
     let target = path.to_string_lossy();
     let mut notes: crate::loss::Notes =
-        if ext == "gpx" { xml.gpx_notes(&ds.fields, name, &target) } else { xml.kml_notes(&ds.fields, &target) }.into();
+        if ext == "gpx" { xml.gpx_notes(&ds.fields, name, &target) } else { xml.kml_notes(&ds.fields, name, &target) }.into();
     notes.extend(text.notes(&ds.fields, &target));
     Ok((left_out, notes))
 }

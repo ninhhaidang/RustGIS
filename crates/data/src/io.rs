@@ -10857,7 +10857,7 @@ pub fn export_losses_notes_in(ds: &Dataset, ext: &str, name_field: Option<usize>
             let placed = written_with_geometry(ds)?;
             let mut losses = XmlLosses::new(&ds.fields);
             losses.count(ds.features.rows().zip(placed).filter_map(|(row, placed)| placed.then_some(row)))?;
-            losses.kml_notes(&ds.fields, target)
+            losses.kml_notes(&ds.fields, name_field, target)
         }
         Losses::Gpx => gpx_notes(ds, name_field, target)?,
         _ => Vec::new(),
@@ -10973,8 +10973,12 @@ impl XmlLosses {
         Ok(())
     }
 
-    pub(crate) fn kml_notes(&self, fields: &[Field], target: &str) -> Vec<crate::loss::Note> {
-        self.kml_empty_fields_note(fields, target).into_iter().chain(self.kml_blank_names_note(fields, target)).collect()
+    pub(crate) fn kml_notes(&self, fields: &[Field], name_field: Option<usize>, target: &str) -> Vec<crate::loss::Note> {
+        xml_name_field_note(fields, name_field, target, true)
+            .into_iter()
+            .chain(self.kml_empty_fields_note(fields, target))
+            .chain(self.kml_blank_names_note(fields, target))
+            .collect()
     }
 
     /// A populated column with a blank name is written, but the KML reader drops it.
@@ -11021,6 +11025,7 @@ impl XmlLosses {
     }
 
     pub(crate) fn gpx_notes(&self, fields: &[Field], name_field: Option<usize>, target: &str) -> Vec<crate::loss::Note> {
+        let mut notes: Vec<crate::loss::Note> = xml_name_field_note(fields, name_field, target, false).into_iter().collect();
         // List populated fields first so the names shown before "and N more" lost data.
         let mut fields: Vec<_> = fields
             .iter()
@@ -11033,7 +11038,6 @@ impl XmlLosses {
         let lost_values = fields.iter().any(|(empty, _)| !empty);
         let fields: Vec<_> = fields.into_iter().map(|(_, name)| name).collect();
         let Self { polygons, holes, multipoints, .. } = *self;
-        let mut notes = Vec::new();
         if !fields.is_empty() {
             let names: Vec<_> = fields.iter().take(5).map(|s| format!("'{}'", dbf_notice_name(s))).collect();
             let more = if fields.len() > 5 { format!(" and {} more", fields.len() - 5) } else { String::new() };
@@ -11066,6 +11070,20 @@ impl XmlLosses {
         }
         notes
     }
+}
+
+/// Notice when a KML, KMZ or GPX export writes `name_field` as each feature's `<name>`, so it
+/// reads back as `name` instead of its original field name.
+fn xml_name_field_note(fields: &[Field], name_field: Option<usize>, target: &str, kml: bool) -> Option<crate::loss::Note> {
+    let field = fields.get(name_field?)?;
+    // KML only coalesces a name field into the fixed `name` column when its name matches `name`
+    // ignoring case (other fields kept as `<name>` still keep their own ExtendedData column);
+    // GPX holds only `<name>`, so any name field not already called `name` reads back as `name`.
+    if field.name == "name" || (kml && !field.name.eq_ignore_ascii_case("name")) {
+        return None;
+    }
+    let what = if kml { "KML (feature name)" } else { "GPX (feature name)" };
+    names_note(std::slice::from_ref(field), vec!["name"], target, what)
 }
 
 /// Per feature of `ds`, whether a KML or GPX file of it writes the feature with its geometry: it has one, with a
@@ -14756,6 +14774,86 @@ mod tests {
         assert!(text_notes(&clean, "gpx").is_empty());
         assert!(gpx_notes(&clean, name_field(&clean), "t").unwrap().is_empty());
         assert!(text_notes(&ds, "geojson").is_empty());
+    }
+
+    /// KML, KMZ and GPX write the first field matching `name` ignoring case as each feature's
+    /// `<name>`, which reads back as `name`: a mixed-case field (`NAME`) reports that rename,
+    /// an exact `name` stays quiet, and when both exist the notice matches which one became
+    /// `<name>`.
+    #[test]
+    fn kml_kmz_and_gpx_say_mixed_case_name_field_is_renamed() {
+        let layer = |names: &[&str], values: &[&str]| {
+            let fields = names.iter().map(|n| Field::new(*n, FieldType::Text)).collect();
+            let mut ds = Dataset::new("places", GeometryType::Point, fields);
+            let attrs = values.iter().map(|v| Value::Text((*v).to_string())).collect();
+            ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), attrs);
+            ds
+        };
+        let what = |ext: &str| if ext == "gpx" { "GPX (feature name)" } else { "KML (feature name)" };
+
+        // Mixed-case `NAME`: exactly one rename notice `'NAME' → 'name'`.
+        let upper = layer(&["NAME"], &["Port"]);
+        for ext in ["kml", "kmz", "gpx"] {
+            let target = format!("places.{ext}");
+            let notes = export_losses_notes(&upper, ext, name_field(&upper), &target).unwrap();
+            assert_eq!(notes.len(), 1, "{ext}: {notes:?}");
+            assert_eq!(notes[0].loss, Some(crate::loss::LossCode::ChangedFieldName), "{ext}: {notes:?}");
+            assert_eq!(notes[0].as_str(), format!("{target}: 1 field name was changed to fit {}: 'NAME' → 'name'", what(ext)), "{ext}");
+        }
+
+        // Exact lowercase `name`: no notice.
+        let lower = layer(&["name"], &["Port"]);
+        for ext in ["kml", "kmz", "gpx"] {
+            let target = format!("places.{ext}");
+            let notes = export_losses_notes(&lower, ext, name_field(&lower), &target).unwrap();
+            assert!(notes.is_empty(), "{ext}: {notes:?}");
+        }
+
+        // Both `NAME` and `name`, with `NAME` first: `NAME` becomes `<name>` (renamed to `name`),
+        // while `name` stays in KML ExtendedData (renamed to `name_1` on read) or is dropped by GPX.
+        let upper_first = layer(&["NAME", "name"], &["Upper", "Lower"]);
+        for ext in ["kml", "kmz", "gpx"] {
+            let target = format!("places.{ext}");
+            let notes = export_losses_notes(&upper_first, ext, name_field(&upper_first), &target).unwrap();
+            let renames: Vec<_> = notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::ChangedFieldName)).collect();
+            assert_eq!(renames.len(), 1, "{ext}: {notes:?}");
+            assert_eq!(renames[0].as_str(), format!("{target}: 1 field name was changed to fit {}: 'NAME' → 'name'", what(ext)), "{ext}");
+            let (bytes, _) = write_bytes(&upper_first, ext).unwrap();
+            if ext == "gpx" {
+                assert_eq!(notes.len(), 2, "{ext}: {notes:?}");
+                assert!(notes.iter().any(|n| n.contains("1 field wasn't written: 'name'")), "{notes:?}");
+                let back = &crate::gpx::read(&target, &bytes).unwrap()[0].0;
+                assert_eq!(back.value(0, back.field_index("name").unwrap()), &Value::Text("Upper".into()));
+            } else {
+                assert_eq!(notes.len(), 1, "{ext}: {notes:?}");
+                let read = &crate::kml::read(&target, &bytes).unwrap()[0];
+                assert_eq!(read.dataset.value(0, read.dataset.field_index("name").unwrap()), &Value::Text("Upper".into()));
+                assert_eq!(read.dataset.value(0, read.dataset.field_index("name_1").unwrap()), &Value::Text("Lower".into()));
+                assert!(read.report.messages.iter().any(|m| m.contains("'name' → 'name_1'")), "{:?}", read.report.messages);
+            }
+        }
+
+        // Both `name` and `NAME`, with `name` first: `name` stays `name` (no export rename notice),
+        // while `NAME` is renamed to `NAME_1` on KML read or dropped by GPX.
+        let lower_first = layer(&["name", "NAME"], &["Lower", "Upper"]);
+        for ext in ["kml", "kmz", "gpx"] {
+            let target = format!("places.{ext}");
+            let notes = export_losses_notes(&lower_first, ext, name_field(&lower_first), &target).unwrap();
+            assert!(notes.iter().all(|n| n.loss != Some(crate::loss::LossCode::ChangedFieldName)), "{ext}: {notes:?}");
+            let (bytes, _) = write_bytes(&lower_first, ext).unwrap();
+            if ext == "gpx" {
+                assert_eq!(notes.len(), 1, "{ext}: {notes:?}");
+                assert!(notes[0].contains("1 field wasn't written: 'NAME'"), "{notes:?}");
+                let back = &crate::gpx::read(&target, &bytes).unwrap()[0].0;
+                assert_eq!(back.value(0, back.field_index("name").unwrap()), &Value::Text("Lower".into()));
+            } else {
+                assert!(notes.is_empty(), "{ext}: {notes:?}");
+                let read = &crate::kml::read(&target, &bytes).unwrap()[0];
+                assert_eq!(read.dataset.value(0, read.dataset.field_index("name").unwrap()), &Value::Text("Lower".into()));
+                assert_eq!(read.dataset.value(0, read.dataset.field_index("NAME_1").unwrap()), &Value::Text("Upper".into()));
+                assert!(read.report.messages.iter().any(|m| m.contains("'NAME' → 'NAME_1'")), "{:?}", read.report.messages);
+            }
+        }
     }
 
     /// A placemark or waypoint reading skips (no coordinate in range, or a line of one point)
