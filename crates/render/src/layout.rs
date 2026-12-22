@@ -116,10 +116,7 @@ pub(crate) const MAX_PIXELS: f64 = if cfg!(target_arch = "wasm32") { 25_000_000.
 
 /// Whether skipping a failed frame would omit required complete-source content.
 pub(crate) fn frame_requires_complete(map: &Map, view: &View) -> bool {
-    let mut scales = vec![map.ground_res_at(&view.camera) / rustgis_geom::PIXEL_M];
-    if view.camera.pitch != 0.0 && !map.projection.is_globe() {
-        scales.extend(view.camera.tilt_bands(view.width, view.height).iter().map(|b| map.ground_res_at(&b.camera) / rustgis_geom::PIXEL_M));
-    }
+    let scales = crate::drawn_scales(map, view);
     let complete = |source: &rustgis_map::source::SourceLayer| {
         source.chunk_source().is_some() || (!source.is_open() && crate::is_local_shapefile(source))
     };

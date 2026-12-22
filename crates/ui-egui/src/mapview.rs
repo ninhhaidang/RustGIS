@@ -1733,7 +1733,7 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
     // one still being drawn is stopped, so the worker is free once the map rests again.
     if !settling {
         // A change whose frame is shown, its reads still on their way, has had its wait.
-        if app.map.stream_wait.is_some() && !awaits_rows(app.session.map()) {
+        if app.map.stream_wait.is_some() && !awaits_rows(app.session.map(), &turned_view) {
             app.map.stream_wait = None;
         }
         app.map.stream_waiting = false;
@@ -1829,11 +1829,10 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
                 }
             }
         }
-        let view = View { width: w, height: h, pixels_per_point: ppp as f64, camera: cam, sky: true };
         if app.map.key != Some(key) {
             // Takes in the reads that landed and starts those the view lacks; the key then says
             // what the map holds now, which is what the worker draws.
-            rustgis_engine::render::sync_view(app.session.map_mut(), &view);
+            rustgis_engine::render::sync_view(app.session.map_mut(), &turned_view);
             key.shown = shown_layers(&app.session);
             // A read that changed nothing drawn needs no frame: a layer drawn from its whole file
             // (`SourceLayer::chunk_source`) reads the view's rows only to select and identify. One
@@ -1845,7 +1844,7 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
                 k.sources = key.sources;
             }
         }
-        let awaiting = awaits_rows(app.session.map());
+        let awaiting = awaits_rows(app.session.map(), &turned_view);
         let reading = app.map.key != Some(key) && awaiting;
         // A frame still being drawn of what the map showed before another change to it (a
         // selection switched while the last one draws, the last read landing) is stopped: it hands
@@ -1873,7 +1872,7 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
         if app.map.key != Some(key) && !app.map.tilt_settle.busy() && !app.map.stream_waiting {
             let backend = if gpu_ok { rustgis_engine::render::Backend::GpuLive } else { rustgis_engine::render::Backend::Cpu };
             let upload = gpu_upload(app, gpu_ok);
-            app.map.tilt_settle.start_prepared(ui.ctx(), key, app.session.map().clone(), view, backend, upload);
+            app.map.tilt_settle.start_prepared(ui.ctx(), key, app.session.map().clone(), turned_view, backend, upload);
             // A worker the system refused wakes no frame: the next draws it here.
             if (flat_settle || turned_off || gpu_trying) && app.map.tilt_settle.failed(key) {
                 ui.ctx().request_repaint();
@@ -6624,11 +6623,11 @@ type StreamWait = (u64, (i64, i64, i64, i64, i64), [usize; 2]);
 
 /// Whether a layer drawn from the rows read for the view still has a read on its way. One drawn
 /// from its whole file doesn't wait for its own ([`shown_layers`]).
-pub(crate) fn awaits_rows(map: &rustgis_engine::map::Map) -> bool {
-    let scale = map.ground_res_at(&map.camera) / rustgis_engine::geom::PIXEL_M;
+pub(crate) fn awaits_rows(map: &rustgis_engine::map::Map, view: &View) -> bool {
+    let scales = rustgis_engine::render::drawn_scales(map, view);
     map.layers
         .iter()
-        .filter(|l| map.draws_at(l, scale))
+        .filter(|l| scales.iter().any(|scale| map.draws_at(l, *scale)))
         .any(|l| l.source.as_ref().is_some_and(|s| s.is_pending() && s.chunk_source().is_none()))
 }
 
@@ -11472,6 +11471,69 @@ mod tests {
         app.session.view_size = (300.0, 200.0);
         assert!(app.session.zoom_to(&Extent::new(-35.0, -15.0, 35.0, 15.0)));
         (app, state)
+    }
+
+    /// Tilts a held map and limits its layer to a far band's scale, outside the camera centre's.
+    fn tilt_band_only_view(app: &mut RustGisApp) -> View {
+        app.session.map_mut().camera.pitch = 60.0;
+        let view = View {
+            width: app.session.view_size.0,
+            height: app.session.view_size.1,
+            pixels_per_point: 1.0,
+            camera: app.session.map().camera,
+            sky: true,
+        };
+        let scales = rustgis_engine::render::drawn_scales(app.session.map(), &view);
+        let centre = scales[0];
+        let farthest = scales.iter().copied().fold(centre, f64::max);
+        assert!(farthest > centre * 1.01, "a far band has another scale: {scales:?}");
+        app.session.map_mut().layers[0].max_scale = Some((centre + farthest) / 2.0);
+        assert!(!app.session.map().draws_at(&app.session.map().layers[0], centre));
+        assert!(scales.iter().any(|scale| app.session.map().draws_at(&app.session.map().layers[0], *scale)));
+        view
+    }
+
+    /// Waits until a held view read lands and is installed on its map.
+    fn finish_held_read(app: &mut RustGisApp, state: &HeldState, view: &View) {
+        state.hold(false);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30); // test-wait: a bound on the read's completion, not a timer
+        while rustgis_engine::render::sync_view(app.session.map_mut(), view) {
+            assert!(std::time::Instant::now() < end, "the tilt-band read never landed");
+            std::thread::yield_now();
+        }
+    }
+
+    /// A streamed layer drawn only in a tilted view's far band is awaited at that band's scale.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn awaits_rows_checks_tilt_band_scales() {
+        let _turn = crate::fetching::turn();
+        let (mut app, state) = held_map(false);
+        let view = tilt_band_only_view(&mut app);
+        state.hold(true);
+        assert!(rustgis_engine::render::sync_view(app.session.map_mut(), &view));
+        assert!(app.session.map().layers[0].source.as_ref().is_some_and(|source| source.is_pending()));
+        assert!(awaits_rows(app.session.map(), &view));
+
+        finish_held_read(&mut app, &state, &view);
+        assert!(!awaits_rows(app.session.map(), &view));
+        assert_eq!(app.session.map().layers[0].dataset.features.len(), 2);
+    }
+
+    /// A relay screenshot stays unsettled for the same tilt-band-only streamed read.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn relayshot_settled_waits_for_a_tilt_band_scale_read() {
+        let _turn = crate::fetching::turn();
+        let (mut app, state) = held_map(false);
+        let view = tilt_band_only_view(&mut app);
+        state.hold(true);
+        assert!(rustgis_engine::render::sync_view(app.session.map_mut(), &view));
+        assert!(!app.map.drawing(), "the pending source itself is what holds the relay");
+        assert!(!crate::relayshot::settled(&app));
+
+        finish_held_read(&mut app, &state, &view);
+        assert!(crate::relayshot::map_drawn(&app));
     }
 
     /// What the map of a [`Held`] layer shows after `change`, drawn on the UI thread.

@@ -2727,10 +2727,13 @@ fn render_any(
     revisions.current([&*map]).then_some(output).flatten()
 }
 
-/// The scales a frame of `view` from `camera` (normalised) draws layers at: its centre's, and each
-/// tilt band's when it is tilted (not on a globe). A layer drawn at any of them is drawn.
-fn drawn_scales(map: &Map, camera: &Camera, view: &View) -> Vec<f64> {
-    let mut scales = vec![map.ground_res_at(camera) / rustgis_geom::PIXEL_M];
+/// The scales a frame of `view` draws layers at: its centre's, and each tilt band's when it is
+/// tilted (not on a globe). A layer drawn at any of them is drawn.
+pub fn drawn_scales(map: &Map, view: &View) -> Vec<f64> {
+    let mut camera = view.camera;
+    camera.bearing = rustgis_map::camera::normalize_bearing(camera.bearing);
+    camera.pitch = rustgis_map::camera::normalize_pitch(camera.pitch);
+    let mut scales = vec![map.ground_res_at(&camera) / rustgis_geom::PIXEL_M];
     if camera.pitch != 0.0 && !map.projection.is_globe() {
         scales.extend(camera.tilt_bands(view.width, view.height).iter().map(|b| map.ground_res_at(&b.camera) / rustgis_geom::PIXEL_M));
     }
@@ -2756,7 +2759,7 @@ fn render_pass(
     // A persisted Shapefile has no chunk handle until it opens. Preflight required local
     // sources in every view so an open failure cannot become a successful incomplete export.
     let complete_layers: std::collections::HashSet<u32> = {
-        let scales = drawn_scales(map, &camera, view);
+        let scales = drawn_scales(map, view);
         map.layers
             .iter()
             .filter(|l| scales.iter().any(|scale| map.draws_at(l, *scale)))
@@ -14289,10 +14292,7 @@ pub(crate) fn frame_with_shadows_to_come<T>(f: impl FnOnce() -> T) -> (T, bool) 
 /// `render_pass` draws them), as an export does (it runs off the interface's thread); the wait
 /// gives up when the run is cancelled.
 fn wait_for_cast_shadows(map: &Map, view: &View) {
-    let mut camera = view.camera;
-    camera.bearing = rustgis_map::camera::normalize_bearing(camera.bearing);
-    camera.pitch = rustgis_map::camera::normalize_pitch(camera.pitch);
-    let scales = drawn_scales(map, &camera, view);
+    let scales = drawn_scales(map, view);
     for layer in map.layers.iter().filter(|l| scales.iter().any(|s| map.draws_at(l, *s))) {
         if let Some(rl) = &layer.raster {
             let owner = (map.instance_id(), layer.instance_id());
@@ -14321,7 +14321,7 @@ fn export_overviews(map: &mut Map, view: &View, wait: bool) -> Vec<(u32, String)
     let mut camera = view.camera;
     camera.bearing = rustgis_map::camera::normalize_bearing(camera.bearing);
     camera.pitch = rustgis_map::camera::normalize_pitch(camera.pitch);
-    let scales = drawn_scales(map, &camera, view);
+    let scales = drawn_scales(map, view);
     let drawn = map.layers.iter().filter(|l| scales.iter().any(|scale| map.draws_at(l, *scale)));
     let mut dependencies: std::collections::HashSet<_> =
         drawn.clone().filter_map(|l| value_mask_layer(map, l.id, &l.raster_mask.as_ref()?.raster).map(|mask| mask.id)).collect();
@@ -19609,7 +19609,7 @@ mod tests {
         let id = m.layers.iter().find(|l| l.raster.is_some()).map(|l| l.id).unwrap();
         let camera = Camera { center: lonlat_to_merc(Coord::new(0.0, 0.0)), res: 1200.0, bearing: 0.0, pitch: 60.0 };
         let view = View { width: 200.0, height: 200.0, pixels_per_point: 1.0, camera, sky: false };
-        let scales = drawn_scales(&m, &camera, &view);
+        let scales = drawn_scales(&m, &view);
         let (centre, farthest) = (scales[0], scales.iter().copied().fold(0.0, f64::max));
         assert!(farthest > centre * 1.01, "a far band is drawn at a smaller scale: {scales:?}");
         let l = m.layer_mut(id).unwrap();
