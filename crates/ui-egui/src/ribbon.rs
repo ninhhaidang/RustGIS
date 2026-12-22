@@ -3319,14 +3319,19 @@ fn edit_tab(app: &mut RustGisApp, ui: &mut Ui) {
             rustgis_engine::map::design::Elevation::Surface(_) => "Surface",
         };
         small_menu(ui, app, "relief", mode, "Where new features get their elevation (the z field).", |ui, app| {
-            if ui.button(tl!("None")).clicked() {
+            let elevation = app.session.map().editing.settings.elevation.clone();
+            if choice_row(ui, matches!(elevation, rustgis_engine::map::design::Elevation::None), tl!("None")).clicked() {
                 let _ = app.run("edit.elevation", json!({"mode": "none"}));
                 ui.close();
             }
-            menu_item(ui, app, "relief", "Constant…", "ui.pane.editing", Value::Null);
+            if choice_row(ui, matches!(elevation, rustgis_engine::map::design::Elevation::Constant(_)), tl!("Constant…")).clicked() {
+                let _ = app.run_by_user("ui.pane.editing", Value::Null);
+                ui.close();
+            }
             let rasters: Vec<String> = app.session.map().layers.iter().filter(|l| l.is_raster()).map(|l| l.name.clone()).collect();
             for r in rasters {
-                if ui.button(crate::i18n::fmt("Surface: {layer}", &[("layer", &r)])).clicked() {
+                let selected = matches!(&elevation, rustgis_engine::map::design::Elevation::Surface(surface) if surface == &r);
+                if choice_row(ui, selected, crate::i18n::fmt("Surface: {layer}", &[("layer", &r)])).clicked() {
                     let _ = app.run("edit.elevation", json!({"mode": "surface", "surface": r}));
                     ui.close();
                 }
@@ -9140,6 +9145,38 @@ mod tests {
         for name in ["DEM A", "DEM B"] {
             let r = Raster::new(name, 2, 2, vec![vec![0.0; 4]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
             app.session.map_mut().add_raster(name, rustgis_engine::map::RasterLayer::from_path(r, "x.tif"));
+        }
+    }
+
+    /// Edit's Elevation menu marks None, Constant, or the particular raster surface currently in
+    /// use, leaving the other raster unmarked (#5346).
+    #[test]
+    fn the_elevation_menu_marks_where_new_features_get_their_heights() {
+        use egui::accesskit::{Role, Toggled};
+        use egui_kittest::kittest::NodeT;
+
+        let rows = ["None", "Constant…", "Surface: DEM B", "Surface: DEM A"];
+        for (mode, opener, current) in
+            [("none", "None", "None"), ("constant", "Constant", "Constant…"), ("surface", "Surface", "Surface: DEM A")]
+        {
+            let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+            add_two_rasters(&mut app);
+            match mode {
+                "constant" => app.run("edit.elevation", json!({"mode": "constant", "z": 12.0})).unwrap(),
+                "surface" => app.run("edit.elevation", json!({"mode": "surface", "surface": "DEM A"})).unwrap(),
+                _ => Value::Null,
+            };
+            let mut h = tab_harness(app, edit_tab);
+            h.get_by_label(opener).click();
+            h.run_steps(3);
+
+            for label in rows {
+                let row = h.get_by_role_and_label(Role::RadioButton, label);
+                let selected = label == current;
+                assert_eq!(row.accesskit_node().toggled(), Some(if selected { Toggled::True } else { Toggled::False }), "{mode}: {label}");
+                let shapes = crate::widgets::menu_shapes(h.output(), row.rect());
+                assert_eq!(crate::widgets::dots_in(&shapes, row.rect()).len(), usize::from(selected), "{mode}: {label}");
+            }
         }
     }
 
