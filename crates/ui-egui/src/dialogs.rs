@@ -841,7 +841,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                     Some((text, said)) if text == typed => said,
                     _ if !committed => None,
                     _ => {
-                        let said = match (!typed.is_empty()).then(|| rustgis_engine::data::raster::Crs::parse(&typed)) {
+                        let said = match (!typed.is_empty()).then(|| rustgis_engine::data::raster::Crs::parse_typed(&typed)) {
                             Some(Ok(crs)) => rustgis_engine::cmd::navigate::map_projection_for(crs)
                                 .err()
                                 .map(|why| (i18n::fmt("New maps stay in Web Mercator: {why}", &[("why", &why)]), false)),

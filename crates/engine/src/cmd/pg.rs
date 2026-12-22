@@ -545,6 +545,7 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
         let label = db.short();
         let err = |e: rustgis_data::DataError| e.with_context(&label);
         let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty());
+        crs.map(super::count_typed_wkt).transpose()?;
         let condition = ps(p, "where");
         let limit = f(p, "limit").map_or(postgis::MAX_EDITABLE, |n| n.clamp(1.0, postgis::MAX_EDITABLE as f64) as usize);
         let conn = postgis::connect(&dsn, true).map_err(err)?;

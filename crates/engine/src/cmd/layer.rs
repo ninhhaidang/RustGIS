@@ -4551,7 +4551,7 @@ fn in_place_ahead(p: &Value, path: &str) -> Option<super::reads::ReadWork> {
     }
     let text = ps(&q, "crs").map(str::trim).filter(|c| !c.is_empty());
     // One add_data can't parse it refuses as it runs.
-    let crs = text.map(rustgis_data::raster::Crs::parse).transpose().ok()?;
+    let crs = text.map(rustgis_data::raster::Crs::parse_typed).transpose().ok()?;
     let encoding = dbf_encoding(&q).ok()?.map(std::borrow::Cow::into_owned);
     let (key, path, may_load) = (in_place_key(path, text, encoding.as_deref()), path.to_string(), b(&q, "stream").is_none());
     Some(super::reads::ahead(NAME, key, move || {
@@ -4730,7 +4730,7 @@ pub(crate) fn add_data_ahead(p: &Value, preview: bool) -> Option<super::reads::R
             return None;
         }
         let key = whole_key(&path);
-        let crs = ps(&q, "crs").map(str::trim).filter(|c| !c.is_empty()).map(rustgis_data::raster::Crs::parse).transpose().ok()?;
+        let crs = ps(&q, "crs").map(str::trim).filter(|c| !c.is_empty()).map(rustgis_data::raster::Crs::parse_typed).transpose().ok()?;
         let name = Path::new(&path).file_stem().and_then(|n| n.to_str()).unwrap_or("layer").to_string();
         let encoding = encoding.map(std::borrow::Cow::into_owned);
         return Some(ahead(NAME, key, move || read_shapefile_with(&path, &name, crs, encoding.as_deref())));
@@ -6741,6 +6741,7 @@ fn add_database(s: &mut Session, p: &Value) -> CmdResult {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        ps(p, "crs").map(super::count_typed_wkt).transpose()?;
         let db = database_param(p).ok_or("database is required")?;
         // Probed on a thread of its own by the desktop app ([`add_database_ahead`]).
         // A read placed for this add is a PostGIS probe or a DuckDB file's conversion, by its kind.
@@ -6832,6 +6833,7 @@ pub fn reads_database_ahead(p: &Value) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn add_database_ahead(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
     use rustgis_data::source::duckdb::Database;
+    ps(p, "crs").map(super::count_typed_wkt).transpose()?;
     // A DuckDB file: its tables listed and each converted on the read thread, Cancel looked at
     // between tables (#4605); the layers are added where the command runs.
     // Only the address is read: a password is remembered when the command runs, not here.

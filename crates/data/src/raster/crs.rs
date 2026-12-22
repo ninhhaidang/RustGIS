@@ -322,7 +322,7 @@ thread_local! {
 /// system); kept as a serialization oracle for tests alongside the direct [`Crs::needs_wkt`]
 /// field walks.
 pub fn saves_wkt(value: &impl Serialize) -> bool {
-    let table: Vec<std::sync::Arc<CustomCrs>> = custom_table().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let table: Vec<std::sync::Arc<CustomCrs>> = custom_table().lock().unwrap_or_else(|e| e.into_inner()).entries.clone();
     if !table.iter().any(|d| d.wkt_needed()) {
         return false;
     }
@@ -368,14 +368,38 @@ pub struct CustomCrs {
 
 /// The most custom systems one run keeps.
 const MAX_CUSTOM: usize = 1024;
-/// The most of them typed as PROJ strings (`Crs::parse`): text from commands can't take the room
-/// files' own systems need.
+/// The most of them typed in a command, as WKT and as PROJ strings each: text from commands can't
+/// take the room files' own systems need.
 const MAX_TYPED: usize = 256;
 /// The name a system typed as a PROJ string gets.
 const TYPED_LABEL: &str = "Custom PROJ";
 
-fn custom_table() -> &'static std::sync::Mutex<Vec<std::sync::Arc<CustomCrs>>> {
-    static T: std::sync::OnceLock<std::sync::Mutex<Vec<std::sync::Arc<CustomCrs>>>> = std::sync::OnceLock::new();
+/// The custom systems kept for the run, and how many of them were typed as WKT and as PROJ strings.
+#[derive(Default)]
+struct CustomTable {
+    entries: Vec<std::sync::Arc<CustomCrs>>,
+    typed_wkt: usize,
+    typed_proj: usize,
+}
+
+impl CustomTable {
+    /// Refuses one more system, `typed` in a command as WKT (`wkt`) or a PROJ string, when there is no room for it.
+    fn room(&self, typed: bool, wkt: bool) -> Result<(), String> {
+        if self.entries.len() >= MAX_CUSTOM {
+            return Err("too many coordinate systems defined by files".into());
+        }
+        if typed && wkt && self.typed_wkt >= MAX_TYPED {
+            return Err("too many coordinate systems typed as WKT".into());
+        }
+        if typed && !wkt && self.typed_proj >= MAX_TYPED {
+            return Err("too many coordinate systems typed as PROJ strings".into());
+        }
+        Ok(())
+    }
+}
+
+fn custom_table() -> &'static std::sync::Mutex<CustomTable> {
+    static T: std::sync::OnceLock<std::sync::Mutex<CustomTable>> = std::sync::OnceLock::new();
     T.get_or_init(Default::default)
 }
 
@@ -464,27 +488,25 @@ impl Crs {
         Crs::register(def, false)
     }
 
-    /// Adds a system to the run's table; one `typed` as a PROJ string counts against
-    /// `MAX_TYPED` too, checked under the same lock as the insertion.
-    fn register(def: CustomCrs, typed: bool) -> Result<Crs, String> {
+    /// Adds a system to the run's table; one `typed` as WKT counts against the WKT allowance and
+    /// one as a PROJ string against the PROJ strings' (`MAX_TYPED` each), checked under the same
+    /// lock as the insertion. A definition already in the table is returned as it is, without
+    /// counting again.
+    pub(super) fn register(def: CustomCrs, typed: bool) -> Result<Crs, String> {
+        let wkt = def.wkt.is_some();
         // Room in the table first, so a definition refused for want of it isn't built (and kept).
         {
             let t = custom_table().lock().unwrap_or_else(|e| e.into_inner());
-            if !t.iter().any(|d| d.proj4 == def.proj4 && d.wkt == def.wkt) {
-                if t.len() >= MAX_CUSTOM {
-                    return Err("too many coordinate systems defined by files".into());
-                }
-                if typed && t.iter().filter(|d| d.label == TYPED_LABEL).count() >= MAX_TYPED {
-                    return Err("too many coordinate systems typed as PROJ strings".into());
-                }
+            if !t.entries.iter().any(|d| d.proj4 == def.proj4 && d.wkt == def.wkt) {
+                t.room(typed, wkt)?;
             }
         }
         def.transformer().map(|_| ()).map_err(|e| format!("{}: {e}", def.proj4))?;
         let mut t = custom_table().lock().unwrap_or_else(|e| e.into_inner());
         let index = |i: usize| u32::try_from(i).map(Crs::Custom).map_err(|_| "too many coordinate systems defined by files".to_string());
-        if let Some(i) = t.iter().position(|d| d.proj4 == def.proj4 && d.wkt == def.wkt) {
+        if let Some(i) = t.entries.iter().position(|d| d.proj4 == def.proj4 && d.wkt == def.wkt) {
             // Keys a file brings fill in a system first known without them (from a saved project).
-            if let Some(slot) = t.get_mut(i)
+            if let Some(slot) = t.entries.get_mut(i)
                 && slot.geokeys.is_empty()
                 && !def.geokeys.is_empty()
             {
@@ -492,20 +514,17 @@ impl Crs {
             }
             return index(i);
         }
-        if t.len() >= MAX_CUSTOM {
-            return Err("too many coordinate systems defined by files".into());
-        }
-        if typed && t.iter().filter(|d| d.label == TYPED_LABEL).count() >= MAX_TYPED {
-            return Err("too many coordinate systems typed as PROJ strings".into());
-        }
-        t.push(std::sync::Arc::new(def));
-        index(t.len() - 1)
+        t.room(typed, wkt)?;
+        t.typed_wkt += usize::from(typed && wkt);
+        t.typed_proj += usize::from(typed && !wkt);
+        t.entries.push(std::sync::Arc::new(def));
+        index(t.entries.len() - 1)
     }
 
     /// The definition of a [`Crs::Custom`].
     pub fn custom_def(self) -> Option<std::sync::Arc<CustomCrs>> {
         match self {
-            Crs::Custom(i) => custom_table().lock().unwrap_or_else(|e| e.into_inner()).get(i as usize).cloned(),
+            Crs::Custom(i) => custom_table().lock().unwrap_or_else(|e| e.into_inner()).entries.get(i as usize).cloned(),
             _ => None,
         }
     }
@@ -535,19 +554,24 @@ impl Crs {
     /// `VN-2000 / TM-3` (EPSG:5897, central meridian 105°), or `ENGINEERING` (any case) for a
     /// local engineering system in metres ([`Crs::Engineering`]). A bare `VN-2000` is ambiguous.
     pub fn parse(text: &str) -> Result<Crs, String> {
-        Self::parse_impl(text, std::convert::identity)
+        Self::parse_impl(text, std::convert::identity, false)
+    }
+
+    /// Like [`Crs::parse`], for text a command is given: WKT counts against `MAX_TYPED`.
+    pub fn parse_typed(text: &str) -> Result<Crs, String> {
+        Self::parse_impl(text, std::convert::identity, true)
     }
 
     /// Like [`Crs::parse`], with stable codes for malformed or ambiguous identifiers.
     /// Unknown catalog entries, WKT/PROJ failures and registration limits remain unclassified.
     pub fn parse_coded(text: &str) -> Result<Crs, String> {
-        Self::parse_impl(text, |detail| crate::error::ErrorCode::InvalidCrs.message(detail))
+        Self::parse_impl(text, |detail| crate::error::ErrorCode::InvalidCrs.message(detail), true)
     }
 
-    fn parse_impl(text: &str, invalid: impl Fn(String) -> String) -> Result<Crs, String> {
+    fn parse_impl(text: &str, invalid: impl Fn(String) -> String, typed_wkt: bool) -> Result<Crs, String> {
         let t = text.trim();
         if t.contains('[') {
-            return super::wkt::crs_from_wkt(t);
+            return super::wkt::crs_from_wkt_as(t, typed_wkt);
         }
         if t.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("+proj=")) {
             if t.len() > 1024 {
@@ -3056,7 +3080,7 @@ mod tests {
     /// is seen before the system is read (#4785).
     #[test]
     fn a_refused_vertical_system_keeps_no_custom_system() {
-        let kept = || custom_table().lock().unwrap().iter().filter(|d| d.proj4.contains("123457")).count();
+        let kept = || custom_table().lock().unwrap().entries.iter().filter(|d| d.proj4.contains("123457")).count();
         let grid = r#"PROJCS["Refused",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",123457.0],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",3.5],PARAMETER["Scale_Factor",1.0],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]]"#;
         let heights = format!(r#"{grid},VERTCS["h",VDATUM["d"],UNIT["Meter",1.0]]"#);
         assert!(super::super::wkt::read_wkt(&heights).is_err());
@@ -3962,7 +3986,7 @@ mod tests {
         }
         // None of them was registered (an exact check: other tests add to the table meanwhile).
         let table = custom_table().lock().unwrap_or_else(|e| e.into_inner());
-        assert!(!table.iter().any(|d| rejected.iter().any(|r| d.proj4.eq_ignore_ascii_case(r.trim()))));
+        assert!(!table.entries.iter().any(|d| rejected.iter().any(|r| d.proj4.eq_ignore_ascii_case(r.trim()))));
         drop(table);
         // VN-2000 / TM-3 103-00: its datum shift (+towgs84) is applied.
         check(9205, (103.065, 21.855), (506_521.959, 2_417_609.479), 1.0);

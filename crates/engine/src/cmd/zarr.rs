@@ -1560,6 +1560,7 @@ fn series_source(s: &Session, p: &Value) -> Result<SeriesSource, String> {
         Source::Dir(d) | Source::Url(d) => d,
     };
     let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
+    crs.as_deref().map(super::count_typed_wkt).transpose()?;
     Ok(SeriesSource {
         root,
         sel: selection(p),

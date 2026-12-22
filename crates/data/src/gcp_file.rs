@@ -120,6 +120,15 @@ pub fn detect(text: &str) -> Format {
 /// Reads `text` as `format`, or as what it looks like. Refuses what is empty, too large, over the 1000 points a fit
 /// takes, or holds no point; says what it skipped.
 pub fn read(text: &str, format: Option<Format>) -> Result<Loaded, String> {
+    read_as(text, format, false)
+}
+
+/// [`read`] for text a command was given: its WKT counts against the systems typed in commands ([`Crs::parse_typed`]).
+pub fn read_typed(text: &str, format: Option<Format>) -> Result<Loaded, String> {
+    read_as(text, format, true)
+}
+
+fn read_as(text: &str, format: Option<Format>, typed: bool) -> Result<Loaded, String> {
     if text.len() > MAX_BYTES {
         return Err(format!("the file is larger than {} MB", MAX_BYTES >> 20));
     }
@@ -132,7 +141,7 @@ pub fn read(text: &str, format: Option<Format>) -> Result<Loaded, String> {
     let format = format.unwrap_or_else(|| detect(text));
     let loaded = match format {
         Format::Iiif => read_iiif(text)?,
-        Format::Points | Format::Csv => read_table(text, format)?,
+        Format::Points | Format::Csv => read_table(text, format, typed)?,
     };
     if loaded.points.is_empty() {
         return Err("the file holds no control point".into());
@@ -165,13 +174,14 @@ fn flag(cell: &str) -> Option<bool> {
 }
 
 /// The system a `#CRS:` line or a CSV comment gives: an EPSG code, `EPSG:n`, or WKT.
+/// `typed` is text a command was given, whose WKT is limited ([`read_typed`]).
 /// With the note a definition given as text keeps (a shift it can't apply, a datum with no conversion).
-fn crs_of(text: &str) -> Result<(Crs, Option<Note>), String> {
+fn crs_of(text: &str, typed: bool) -> Result<(Crs, Option<Note>), String> {
     let t = text.trim();
     if t.is_empty() {
         return Err("the system is empty".into());
     }
-    let crs = Crs::parse(t)?;
+    let crs = if typed { Crs::parse_typed(t) } else { Crs::parse(t) }?;
     Ok((crs, crate::raster::wkt::typed_crs_note(t, crs).map(|note| note.prefixed("#CRS"))))
 }
 
@@ -267,7 +277,7 @@ fn separator_of(line: &str) -> Option<char> {
     CANDIDATES.into_iter().zip(seen).find(|(_, s)| *s).map(|(c, _)| c)
 }
 
-fn read_table(text: &str, format: Format) -> Result<Loaded, String> {
+fn read_table(text: &str, format: Format, typed: bool) -> Result<Loaded, String> {
     let mut notes = Vec::new();
     // Only the first few skipped rows are kept to be named: a file of nothing but bad rows costs a count, not a list.
     let (mut skipped, mut first): (usize, Vec<(usize, String)>) = (0, Vec::new());
@@ -406,7 +416,7 @@ fn read_table(text: &str, format: Format) -> Result<Loaded, String> {
     }
     let crs = match crs_line {
         Some((n, rest)) if !points.is_empty() => {
-            let (system, note) = crs_of(rest).map_err(|e| format!("line {n}: the system of the file can't be read: {e}"))?;
+            let (system, note) = crs_of(rest, typed).map_err(|e| format!("line {n}: the system of the file can't be read: {e}"))?;
             notes.extend(note);
             Some(system)
         }

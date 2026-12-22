@@ -214,6 +214,19 @@ pub(crate) fn parse_crs(s: &mut Session, text: &str) -> Result<rustgis_data::ras
     Ok(crs)
 }
 
+/// Counts WKT a command is given against the systems typed in commands, before a reader that takes
+/// it as a file's: only the limit error is returned, and any other is left to the reader to report.
+pub(crate) fn count_typed_wkt(text: &str) -> Result<(), String> {
+    let text = text.trim();
+    if text.contains('[')
+        && let Err(e) = rustgis_data::raster::wkt::read_wkt_noted_as(text, true)
+        && e.starts_with("too many")
+    {
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// `text`, given as a command's `key`, when it has at most `limit` characters; else an error
 /// saying how long it is and what `of` takes. A name or a text a command is given is refused rather
 /// than cut without a word (#1888), as `layer.rename` refuses a long name (#1817). Characters are
@@ -243,7 +256,7 @@ pub(crate) fn at_most<T>(key: &str, of: &str, items: &[T], limit: usize) -> Resu
 
 /// Report a CRS already validated by a pure options parser, after its options were applied.
 pub(crate) fn say_crs_note(s: &mut Session, text: &str) {
-    if let Ok(crs) = rustgis_data::raster::Crs::parse(text)
+    if let Ok(crs) = rustgis_data::raster::Crs::parse_typed(text)
         && let Some(note) = rustgis_data::raster::wkt::typed_crs_note(text, crs)
     {
         s.say_warning(note.prefixed("crs"));

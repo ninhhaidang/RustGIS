@@ -1681,7 +1681,7 @@ fn gcp_read(s: &mut Session, p: &Value) -> CmdResult {
     } else {
         None
     };
-    let loaded = gcp_file::read(text, format)?;
+    let loaded = if s.picked_file_text { gcp_file::read(text, format) } else { gcp_file::read_typed(text, format) }?;
     for note in loaded.notes {
         s.say(note);
     }
@@ -4240,12 +4240,12 @@ fn set_grid(p: &Value, w: &mut Workspace) -> Result<Option<rustgis_data::loss::N
                 },
                 _ => v.as_str().unwrap_or_default().trim().to_string(),
             };
-            if Crs::parse(&text).is_ok_and(|c| c == Crs::LonLat) {
+            if Crs::parse_typed(&text).is_ok_and(|c| c == Crs::LonLat) {
                 // With what its definition says (a grid it names that isn't applied).
                 note = rustgis_data::raster::wkt::typed_crs_note(&text, Crs::LonLat);
                 Some(Crs::LonLat)
             } else {
-                let (crs, compatibility) = rustgis_analysis::projected_crs(&text).map_err(|e| match Crs::parse(&text) {
+                let (crs, compatibility) = rustgis_analysis::projected_crs(&text).map_err(|e| match Crs::parse_typed(&text) {
                     // Degrees are asked for with EPSG:4326; that can't help any other refusal.
                     Ok(c) if c.is_geographic() => format!("{e}; EPSG:4326 makes it in degrees"),
                     _ => e,

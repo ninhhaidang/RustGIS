@@ -741,9 +741,14 @@ fn lonlat_box(geometry: &Geometry, crs: Crs) -> Option<Extent> {
 
 /// The system tool `id` is told its output's coordinates are in, by its `epsg`: the one it gives the
 /// points of a table or a grid of a box, or, for Assign Projection Vector, in place of the input's.
-fn told_crs(id: &str, epsg: Option<&Value>) -> Option<Option<Crs>> {
+/// Text that can't be read is a system not known, for the runner to refuse; past the limit of typed
+/// systems it is an error.
+fn told_crs(id: &str, epsg: Option<&Value>) -> Result<Option<Option<Crs>>, String> {
     let takes = matches!(id, "assign_projection_vector" | "csv_points_to_vector" | "grid_index_features");
-    epsg.filter(|_| takes).map(|v| Crs::parse(arg_text(v).trim()).ok())
+    match epsg.filter(|_| takes).map(|v| Crs::parse_typed(arg_text(v).trim())) {
+        Some(Err(e)) if e.starts_with("too many") => Err(e),
+        told => Ok(told.map(Result::ok)),
+    }
 }
 
 /// What a run says of the system the map's vector layers were staged in by [`working_crs`] with no
@@ -1487,7 +1492,7 @@ fn prepare_with(spec: &ToolSpec, meta: &Meta, inputs: &dyn Inputs, params: &Valu
         let paths = if on_disk(given) { vec![given.as_str()] } else { given.split([';', ',']).map(str::trim).collect() };
         systems.extend(paths.into_iter().filter(|n| holds_places(n) && on_disk(n)).map(path_crs));
     }
-    if let Some(told) = told_crs(id, value_of("epsg")) {
+    if let Some(told) = told_crs(id, value_of("epsg")).map_err(|e| format!("{}: {e}", spec.name))? {
         if id == "assign_projection_vector" {
             systems.clear();
         }

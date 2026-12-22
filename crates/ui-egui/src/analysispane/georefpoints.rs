@@ -169,7 +169,10 @@ fn read_file(app: &mut RustGisApp, name: &str, text: &str) -> Result<Loaded, Str
     if name.to_ascii_lowercase().ends_with(".points") {
         request["format"] = json!("points");
     }
-    let answer = app.session.run("raster.gcpRead", &request)?;
+    app.session.picked_file_text = true;
+    let answer = app.session.run("raster.gcpRead", &request);
+    app.session.picked_file_text = false;
+    let answer = answer?;
     let points = answer["points"].as_array().ok_or("the file gave no points")?;
     let rows = points
         .iter()

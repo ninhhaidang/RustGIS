@@ -7510,7 +7510,7 @@ impl RustGisApp {
             }
             "ui.importShapefile" => {
                 let text = p.get("crs").and_then(Value::as_str).ok_or(tl!("Source coordinate system is required"))?;
-                rustgis_engine::data::raster::Crs::parse(text)?;
+                rustgis_engine::data::raster::Crs::parse_typed(text)?;
                 if let Some(open) = &self.services.open_async {
                     self.ui.pending_layout_picture = false;
                     self.ui.pending_picture = None;

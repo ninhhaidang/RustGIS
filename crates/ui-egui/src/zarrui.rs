@@ -166,7 +166,7 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
             let typed = st.crs.trim().to_string();
             let crs = match typed.as_str() {
                 "" => Ok(None),
-                c => Crs::parse(c).map(Some),
+                c => Crs::parse_typed(c).map(Some),
             };
             let raster = crs.map_err(|e| e.to_string()).and_then(|crs| {
                 let store = st.store.as_ref().ok_or("the store is gone")?;

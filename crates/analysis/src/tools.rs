@@ -8254,13 +8254,13 @@ fn raster_crs_of(layer_crs: Option<Crs>, how: &str, name: &str, p: &Json, tool: 
             None => (Crs::LonLat, None),
         }),
         // Asked for: degrees, with what its definition says (a grid it names that isn't applied).
-        text if Crs::parse(text).is_ok_and(|c| c == Crs::LonLat) => Ok((
+        text if Crs::parse_typed(text).is_ok_and(|c| c == Crs::LonLat) => Ok((
             Crs::LonLat,
             rustgis_data::raster::wkt::typed_crs_note(text, Crs::LonLat)
                 .map(|note| note.prefixed(&format!("{tool}: its coordinate system"))),
         )),
         text => {
-            let (crs, note) = projected_crs(text).map_err(|e| match Crs::parse(text) {
+            let (crs, note) = projected_crs(text).map_err(|e| match Crs::parse_typed(text) {
                 Ok(c) if c.is_geographic() => format!("{e}; EPSG:4326 makes it in degrees"),
                 _ => e,
             })?;

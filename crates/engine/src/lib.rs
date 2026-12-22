@@ -1278,6 +1278,9 @@ pub struct Session {
     /// Desktop and browser sessions take the results as the map draws. Failed raster reads
     /// can retry through [`Session::read_in_place_again`].
     pub in_place_wait: bool,
+    /// Set by the app around the `raster.gcpRead` of a file the user picked: a system its text defines is that file's
+    /// and isn't counted as typed in a command. Not a parameter, which any caller could give.
+    pub picked_file_text: bool,
     /// [`Session::read_in_place_again`] has started a read since this was last cleared, from a
     /// command or a frame: a copy of the maps made before doesn't have it.
     pub in_place_retried: bool,
@@ -2097,6 +2100,7 @@ impl Session {
             view_size: (1200.0, 720.0),
             style_view: None,
             in_place_wait: true,
+            picked_file_text: false,
             in_place_retried: false,
             on_window_thread: false,
             notices: Vec::new(),

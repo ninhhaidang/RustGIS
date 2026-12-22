@@ -323,6 +323,11 @@ pub fn crs_from_wkt(text: &str) -> Result<Crs, String> {
     read_wkt(text).map(|(crs, _)| crs)
 }
 
+/// [`crs_from_wkt`] for WKT typed in a command (`typed`) or read from a file.
+pub(crate) fn crs_from_wkt_as(text: &str, typed: bool) -> Result<Crs, String> {
+    read_wkt_as(text, typed).map(|(crs, _)| crs)
+}
+
 /// The coordinate system a WKT text describes, with a note when:
 /// - its datum has no conversion to WGS 84 available (for example, NAD 27), so positions may be off
 ///   by up to a few hundred metres;
@@ -338,6 +343,11 @@ pub fn crs_from_wkt(text: &str) -> Result<Crs, String> {
 /// whichever way the system is read: by its code, by a UTM name or from its parameters. So is a
 /// bound system without a transformation, read as its source ([`untransformed`]).
 pub fn read_wkt(text: &str) -> Result<(Crs, Option<Note>), String> {
+    read_wkt_as(text, false)
+}
+
+/// [`read_wkt`], for WKT typed in a command (`typed`) or read from a file.
+pub(crate) fn read_wkt_as(text: &str, typed: bool) -> Result<(Crs, Option<Note>), String> {
     // A vertical system after the text's own is refused here, as any text after it: only a
     // reader that says it, with its own loss code, takes it ([`read_wkt_noted`]).
     // Before the system is read, which keeps a custom one for the rest of the run.
@@ -350,7 +360,7 @@ pub fn read_wkt(text: &str) -> Result<(Crs, Option<Note>), String> {
     if engineering_root(text) {
         return engineering(&parse(text)?);
     }
-    read_tree(&tree(text)?, None, text)
+    read_tree(&tree(text)?, None, text, typed)
 }
 
 /// [`read_wkt`] for a reader that passes its notes on, which also takes a vertical system after the
@@ -358,10 +368,15 @@ pub fn read_wkt(text: &str) -> Result<(Crs, Option<Note>), String> {
 /// is said in a note of its own ([`vertical_note`]) so it keeps its loss code beside another.
 /// A vertical system after another body's system is refused.
 pub fn read_wkt_noted(text: &str) -> Result<(Crs, Vec<Note>), String> {
+    read_wkt_noted_as(text, false)
+}
+
+/// [`read_wkt_noted`] for WKT typed in a command (`typed`) or read from a file.
+pub fn read_wkt_noted_as(text: &str, typed: bool) -> Result<(Crs, Vec<Note>), String> {
     if trailing_vertical(text).is_some() && planetary_datum(text).is_some() {
         return Err(TEXT_FOLLOWS.into());
     }
-    let (crs, note) = read_wkt(horizontal_text(text))?;
+    let (crs, note) = read_wkt_as(horizontal_text(text), typed)?;
     Ok((crs, note.into_iter().chain(vertical_note(text)).collect()))
 }
 
@@ -467,7 +482,7 @@ pub fn read_wkt_over_code(text: &str, code: u32) -> Option<Result<(Crs, Option<N
     if !unusable_towgs84(&root) && (files_shift.is_none() || Crs::from_epsg(code).is_some_and(|by_code| places_as(text, by_code))) {
         return None;
     }
-    Some(read_tree(&root, Some(code), text))
+    Some(read_tree(&root, Some(code), text, false))
 }
 
 /// What is said when WKT `text` gives a shift to WGS 84 other than PROJ definition `def`'s, and
@@ -511,8 +526,8 @@ fn has_bound_transformation(n: &Node, depth: usize) -> bool {
 
 /// [`read_wkt`] of a WKT1 tree. `code`, an EPSG code that comes with the text, replaces the tree's
 /// own `AUTHORITY` ([`read_root`]).
-fn read_tree(root: &Node, code: Option<u32>, text: &str) -> Result<(Crs, Option<Note>), String> {
-    let (crs, note) = read_root(root, code, text)?;
+fn read_tree(root: &Node, code: Option<u32>, text: &str, typed: bool) -> Result<(Crs, Option<Note>), String> {
+    let (crs, note) = read_root(root, code, text, typed)?;
     // A system without a datum, read on WGS 84 as before ([`with_wgs84_datum`]; a geographic one
     // on Greenwich as WGS 84 longitude/latitude), which PROJ 9.8.1 refuses.
     // Not one read by its EPSG code (`AUTHORITY["EPSG","4326"]`), which is that code exactly.
@@ -682,9 +697,9 @@ fn transformation(text: String) -> Note {
 
 /// [`read_wkt`] of a system in WKT1 form, without what it says of a shift it can't apply. `code`
 /// is an EPSG code that comes with the text, used in place of its own `AUTHORITY`.
-fn read_root(root: &Node, code: Option<u32>, text: &str) -> Result<(Crs, Option<Note>), String> {
+fn read_root(root: &Node, code: Option<u32>, text: &str, typed: bool) -> Result<(Crs, Option<Note>), String> {
     let Some((code, by_code)) = earth_code(root, code) else {
-        return read_system(root, text);
+        return read_system(root, text, typed);
     };
     // A shift the file gives (a `TOWGS84`, or a `BOUNDCRS`'s transformation) wins over the
     // transformation of its EPSG code, as in PROJ and GDAL. The code is used only when the two
@@ -705,8 +720,10 @@ fn read_root(root: &Node, code: Option<u32>, text: &str) -> Result<(Crs, Option<
         return Ok((by_code, note));
     }
     // A system that can't be read from its parameters is still read by its EPSG code, with the
-    // code's shift in place of the file's, which is said.
-    match read_system(root, text) {
+    // code's shift in place of the file's, which is said. For typed text the note is dropped by
+    // `Crs::parse_typed`, so the limit has to be an error.
+    match read_system(root, text, typed) {
+        Err(e) if typed && e.starts_with("too many") => Err(e),
         Err(e) => Ok((by_code, with_projection_note(Some(set_aside_note(code, by_code, &e)), root, by_code))),
         // A shift of zero, where the code has one, may be a writer's placeholder: said, as the
         // positions then differ from the code's by that shift.
@@ -814,20 +831,20 @@ pub fn esri_code(text: &str) -> Option<u32> {
 }
 
 /// A WKT1 system read from its parameters, with its note ([`read_wkt`]).
-fn read_system(root: &Node, text: &str) -> Result<(Crs, Option<Note>), String> {
+fn read_system(root: &Node, text: &str, typed: bool) -> Result<(Crs, Option<Note>), String> {
     match root.name.to_ascii_uppercase().as_str() {
         "GEOGCS" => {
             if on_another_body(Some(root)) && planetographic(root) && !counts_east(root) {
                 return Err(planetary::OGRAPHIC.into());
             }
-            let crs = geographic(root, text)?;
+            let crs = geographic(root, text, typed)?;
             Ok((crs, note(crs, Some(root))))
         }
         "PROJCS" => {
             if on_another_body(root.child("GEOGCS")) {
                 mirrored_projection(root)?;
             }
-            let crs = projected(root, text)?;
+            let crs = projected(root, text, typed)?;
             let note = match crs {
                 Crs::Custom(_) => note(crs, root.child("GEOGCS")),
                 // Web Mercator is on WGS 84, so a shift the file gives its datum isn't applied.
@@ -1535,7 +1552,7 @@ fn authority_code(a: &Node) -> Option<u32> {
 /// Longitude/latitude in degrees: WGS 84 itself for WGS 84, NAD 83, ETRS 89 and SIRGAS 2000
 /// (which differ by a metre or so) from Greenwich, otherwise on the file's own datum and prime
 /// meridian.
-fn geographic(g: &Node, text: &str) -> Result<Crs, String> {
+fn geographic(g: &Node, text: &str, typed: bool) -> Result<Crs, String> {
     // A WKT1 system's own axes, when it gives them: longitudes counted west would be mirrored.
     if reversed_axes(g) {
         return Err(REVERSED_AXES.into());
@@ -1543,19 +1560,19 @@ fn geographic(g: &Node, text: &str) -> Result<Crs, String> {
     // Angles in another unit than degrees (grads, as PROJ and GDAL write EPSG:4807) are terrio-crs's
     // to read: coordinates are in that unit, as PROJ 9.8.1 reads them.
     if g.child("UNIT").and_then(|u| u.num(0)).is_some_and(|f| (f - 1f64.to_radians()).abs() > 1e-9) {
-        return terrio_custom(g, text);
+        return terrio_custom(g, text, typed);
     }
     let datum = g.child("DATUM");
     let greenwich = g.child("PRIMEM").and_then(|m| m.num(0)).is_none_or(|pm| pm == 0.0);
     if greenwich && (datum.is_none() || (wgs84_like(datum).is_some() && !shifted(datum))) {
         return Ok(Crs::LonLat);
     }
-    terrio_custom(g, text)
+    terrio_custom(g, text, typed)
 }
 
 /// A projected system: by EPSG code for the common names, else from its WKT `text` through
 /// terrio-crs ([`terrio_custom`]).
-fn projected(p: &Node, text: &str) -> Result<Crs, String> {
+fn projected(p: &Node, text: &str, typed: bool) -> Result<Crs, String> {
     let invalid_unit = p.child("UNIT").is_some_and(|unit| unit.num(0).is_none());
     let invalid_axis = p
         .child("GEOGCS")
@@ -1578,7 +1595,7 @@ fn projected(p: &Node, text: &str) -> Result<Crs, String> {
         if is_web_mercator(p, &method) {
             // With axes pointing west or south it is another system, read as PROJ 9.8.1 reads it.
             if axis_flip(p)?.is_some() {
-                return terrio_custom(p, text);
+                return terrio_custom(p, text, typed);
             }
             return Ok(Crs::WebMercator);
         }
@@ -1602,12 +1619,12 @@ fn projected(p: &Node, text: &str) -> Result<Crs, String> {
     if let Some(why) = refusal(p, &method) {
         return Err(why);
     }
-    terrio_custom(p, text)
+    terrio_custom(p, text, typed)
 }
 
 /// A system terrio-crs reads from the file's WKT `text` (`SpatialRef::from_wkt`), as PROJ 9.8.1
 /// does: its axes, angle unit and datum transformation included. `n` is its WKT1 tree, for its name.
-fn terrio_custom(n: &Node, text: &str) -> Result<Crs, String> {
+fn terrio_custom(n: &Node, text: &str, typed: bool) -> Result<Crs, String> {
     let promoted = promote_epsg_id_suffixes(text);
     let text = promoted.as_deref().unwrap_or(text);
     let sr = spatial_ref_of_wkt(text);
@@ -1663,7 +1680,7 @@ fn terrio_custom(n: &Node, text: &str) -> Result<Crs, String> {
         t => t.to_string(),
     };
     // A table full of files' systems says so; a system terrio-crs can't transform is unread.
-    match Crs::custom(CustomCrs { proj4: proj4.clone(), label: label.clone(), wkt: Some(compact(text)), ..CustomCrs::default() }) {
+    match Crs::register(CustomCrs { proj4: proj4.clone(), label: label.clone(), wkt: Some(compact(text)), ..CustomCrs::default() }, typed) {
         Err(e) if e.starts_with("too many") => Err(e),
         Ok(crs) => Ok(crs),
         // GDAL's `PROJ4` extension, which PROJ reads in place of the WKT, can name a grid that
@@ -1690,7 +1707,7 @@ fn terrio_custom(n: &Node, text: &str) -> Result<Crs, String> {
                         .map(|d| d.replace(" +type=crs", ""))
                         .or_else(|| legacy_proj4(&bare))
                         .unwrap_or_default();
-                    Crs::custom(CustomCrs { proj4, label, wkt: Some(compact(&bare)), ..CustomCrs::default() })
+                    Crs::register(CustomCrs { proj4, label, wkt: Some(compact(&bare)), ..CustomCrs::default() }, typed)
                         .map_err(|e| if e.starts_with("too many") { e } else { unread() })
                 }
                 None => Err(refused(&e).unwrap_or_else(unread)),
@@ -5646,7 +5663,7 @@ pub(crate) mod tests {
                     }
                 }
             }
-            let e = projected(&projected2(&malformed).unwrap(), "").unwrap_err();
+            let e = projected(&projected2(&malformed).unwrap(), "", false).unwrap_err();
             assert!(e.contains("unit or datum radius that isn't a finite number"), "{e}");
         }
     }

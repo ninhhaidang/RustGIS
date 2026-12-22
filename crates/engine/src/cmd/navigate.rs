@@ -658,7 +658,10 @@ fn named_system(name: &str) -> Option<Result<(System, Option<f64>), String>> {
     }
     // A code a map projection takes is read as the map draws it, but counted as data names it:
     // its axes and its body are the system's.
-    let crs = rustgis_data::raster::Crs::parse(name).ok();
+    let crs = match rustgis_data::raster::Crs::parse_typed(name) {
+        Err(e) if e.starts_with("too many") => return Some(Err(e)),
+        crs => crs.ok(),
+    };
     match Projection::from_code(name) {
         Ok(Projection::Globe) => None,
         Ok(Projection::Engineering) => Some(Err("ENGINEERING is a local engineering drawing's system, with no place on the globe".into())),

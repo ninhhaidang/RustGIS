@@ -1265,11 +1265,17 @@ pub(crate) fn scan_ignores_crs(p: &Value, name: &str, scan: bool) -> Option<Stri
     }
 }
 
-/// The `"crs"` parameter's text, trimmed; `None` when absent, null or blank.
+/// The `"crs"` parameter's text, trimmed; `None` when absent, null or blank. WKT counts against the
+/// systems typed in commands ([`super::count_typed_wkt`]).
 fn crs_text(p: &Value) -> Result<Option<&str>, String> {
     match p.get("crs") {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => Ok(Some(text.trim()).filter(|c| !c.is_empty())),
+        Some(Value::String(text)) => {
+            let text = text.trim();
+            let text = (!text.is_empty()).then_some(text);
+            text.map(super::count_typed_wkt).transpose()?;
+            Ok(text)
+        }
         Some(_) => Err("crs must be coordinate-system text (such as EPSG:32630) or null".into()),
     }
 }
@@ -2147,10 +2153,12 @@ pub(crate) fn read_key(path: &str, page: Option<&str>, scan: bool, scaled: bool,
 pub(crate) type GdalRead = Result<(rustgis_data::raster::gdal::Converted, Raster), String>;
 
 /// The raster GDAL converts from `path` (`layer` its subdataset, `crs` a coordinate system the
-/// file doesn't say), with the conversion.
+/// file doesn't say), with the conversion. WKT given is counted here: read back from the converted
+/// file, it is that file's.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read_gdal(path: &str, layer: Option<&str>, crs: Option<&str>, scaled: bool) -> GdalRead {
     use rustgis_data::raster::gdal;
+    crs.map(super::count_typed_wkt).transpose()?;
     let c = gdal::convert(Path::new(path), layer, crs).map_err(|e| e.with_context(path))?;
     let mut r = raster::read_converted(Path::new(path), &c).map_err(|e| e.with_context(path))?;
     rustgis_map::raster::physical_units(&mut r, scaled);
@@ -2204,6 +2212,7 @@ pub(crate) fn add_gdal_path(s: &mut Session, p: &Value, path: &str) -> CmdResult
 #[cfg(not(target_arch = "wasm32"))]
 fn add_jpeg2000_bytes(s: &mut Session, p: &Value, name: &str, bytes: Vec<u8>, zoom: Option<bool>) -> CmdResult {
     let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty());
+    crs.map(super::count_typed_wkt).transpose()?;
     let c = raster::gdal::convert_jpeg2000(bytes, crs, MAX_UPLOAD_BYTES as u64).map_err(|e| format!("{name}: {e}"))?;
     let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or("raster");
     let file_name = format!("{stem}.tif");

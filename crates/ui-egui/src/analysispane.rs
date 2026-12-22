@@ -2982,12 +2982,14 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 .on_hover_text(tl!("A projected system such as EPSG:32616, or EPSG:4326 for degrees"));
             // A cell size typed for another system isn't sent in this one's units: it is cleared
             // once the text reads as another system, and kept while it reads as none yet.
-            if system.changed() {
-                let typed = app.workflow.workspace_crs.trim();
+            // A code is read as it's typed; a definition once the box is left, as each one read takes
+            // a place in the run's table of typed systems for good.
+            let typed = app.workflow.workspace_crs.trim();
+            if system.lost_focus() || (system.changed() && !typed.contains(['[', '+'])) {
                 let now = if typed.is_empty() {
                     Some(None)
                 } else {
-                    rustgis_engine::data::raster::Crs::parse(typed)
+                    rustgis_engine::data::raster::Crs::parse_typed(typed)
                         .ok()
                         .map(|c| Some(c).filter(|c| *c != rustgis_engine::data::raster::Crs::LonLat))
                 };
@@ -4679,6 +4681,46 @@ mod tests {
             },
             app,
         )
+    }
+
+    /// #5301: the workspace's system: a code is read as it's typed, WKT once the box is left, as each one read takes a place in
+    /// the run's table of typed systems.
+    #[test]
+    fn a_workspaces_wkt_is_read_when_its_box_is_left() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable as _;
+        use rustgis_engine::data::raster::Crs;
+        let mut app = RustGisApp::with_sample();
+        app.workflow.section = "ortho";
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(900.0, 800.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                workflows(app, ui, &Tokens::light());
+            },
+            app,
+        );
+        h.run();
+        let wkt = r#"PROJCS["Workspace",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",11.53],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",530153],PARAMETER["false_northing",0],UNIT["metre",1]]"#;
+        let system = |h: &egui_kittest::Harness<'_, RustGisApp>| h.state().workflow.workspace_system;
+        h.get_by_role_and_label(Role::TextInput, "Coordinate system").focus();
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, "Coordinate system").type_text(wkt);
+        h.run();
+        assert_eq!((h.state().workflow.workspace_crs.as_str(), system(&h)), (wkt, None), "not read while the box has the focus");
+        h.get_by_role_and_label(Role::TextInput, "Cell size").focus();
+        h.run();
+        assert!(matches!(system(&h), Some(Crs::Custom(_))), "{:?}", system(&h));
+        h.state_mut().workflow.workspace_crs.clear();
+        h.get_by_role_and_label(Role::TextInput, "Coordinate system").focus();
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, "Coordinate system").type_text("EPSG:32616");
+        h.run();
+        assert_eq!(system(&h), Some(Crs::Epsg(32616)), "a code as it's typed");
     }
 
     /// #5147: Georeference… on a raster opens the section on it; a feature layer, an unknown or a missing one is refused
