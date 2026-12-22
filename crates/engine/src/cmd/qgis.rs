@@ -2393,6 +2393,24 @@ fn check_fields(
     if let Some(f) = field.filter(|f| l.dataset.field_index(f).is_none()) {
         report.approximated(name, format!("classes by the field {f}, which the layer hasn't: every feature draws as the rest"));
     }
+    // Its sizes (or a line's widths) by a field's range of values.
+    let sized = match &l.renderer {
+        rustgis_map::Renderer::Proportional { field, .. } => Some(field.clone()),
+        _ => l.size_by.as_ref().map(|by| by.field.clone()),
+    };
+    if let Some(f) = sized.filter(|f| l.dataset.field_index(f).is_none()) {
+        let what = if rustgis_map::symbol_by::SizeBy::sets_widths(l) { "widths" } else { "sizes" };
+        report.lost(
+            name,
+            NoteKind::Approximated,
+            LossCode::ApproximatedQgisImport,
+            format!("its {what} by the values of the field {f}, which the layer hasn't: drawn at its symbols' own"),
+        );
+        l.size_by = None;
+        if let rustgis_map::Renderer::Proportional { base, .. } = &l.renderer {
+            l.renderer = rustgis_map::Renderer::Single(*base);
+        }
+    }
     // The symbol's data-defined settings: an expression that doesn't read here (a QGIS function
     // or variable RustGIS lacks, a field the layer hasn't) is left out.
     let by = &mut l.symbol_by;

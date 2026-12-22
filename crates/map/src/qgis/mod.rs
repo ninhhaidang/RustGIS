@@ -458,6 +458,8 @@ pub struct Style {
     /// Its data-defined size, colours, outline width and angle, as expressions (`Some` of an
     /// empty one: none).
     pub symbol_by: Option<crate::symbol_by::SymbolBy>,
+    /// Its sizes, or a line's widths, by a field's range of values (`Some(None)`: none).
+    pub size_by: Option<Option<crate::symbol_by::SizeBy>>,
     pub reference_scale: Option<f64>,
     pub labels: Option<Labeling>,
     /// Its polygons raised (QGIS's 2.5D renderer), the height in the layer's units until
@@ -835,6 +837,9 @@ impl Style {
             if layer.geometry_type() != rustgis_data::GeometryType::Point {
                 layer.symbol_by.angle = None;
             }
+        }
+        if let Some(by) = &self.size_by {
+            layer.size_by.clone_from(by);
         }
         if let Some(r) = self.reference_scale {
             layer.reference_scale = Some(r);

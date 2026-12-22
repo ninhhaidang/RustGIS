@@ -8,7 +8,7 @@ use roxmltree::Node;
 use super::{NoteKind, ReadImage, Report, SvgColours, color, data_defined_on, has_effect, points, prop, props, signed_points};
 use crate::Rgba;
 use crate::fills::{FillLayer, FillPattern, GradientPoint, GradientShape, Spread, Stop, Stops};
-use crate::symbol_by::SymbolBy;
+use crate::symbol_by::{MAX_SIZE, SizeBy, SizeScaling, SymbolBy};
 use crate::symbology::{
     ArrowHalf, ArrowHeads, Dash, Glyph, LineArrow, LineCap, LineJoin, LineMark, LineMarkers, LineStroke, MAX_ARROW_SIZE, MAX_DASH_STEPS,
     MAX_MARKER_INTERVAL, MAX_PICTURES, MAX_PICTURES_BYTES, MAX_STROKE_OFFSET, MAX_STROKE_WIDTH, MAX_STROKES, Marker, MarkerRotation,
@@ -33,6 +33,9 @@ pub(super) struct Converted {
     pub rotation: Option<MarkerRotation>,
     /// Its data-defined size, colours, outline width and angle, as expressions.
     pub by: SymbolBy,
+    /// Its size (a line's width) in `by` as the range of a field's values it stands for, where
+    /// RustGIS sizes by one alike ([`size_range`]): the renderer takes it in the expression's place.
+    pub sized: Option<SizeBy>,
     /// A fill symbol's stacked fills, bottom first: empty when its one fill is a colour (the
     /// symbol's own), as before patterns were read.
     pub fills: Vec<FillLayer>,
@@ -166,6 +169,7 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
             strokes: Vec::new(),
             rotation: None,
             by: SymbolBy::default(),
+            sized: None,
             fills: Vec::new(),
             outline_level: None,
             effects: Vec::new(),
@@ -207,6 +211,8 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
     let layers: Vec<(Node, Props)> = enabled().take(keep).map(|l| (l, settings(l, unit))).collect();
     let mut rotation = None;
     let mut by = SymbolBy::default();
+    // Its size or width by a field's range of values, and the size of a feature of no value.
+    let mut sized: Option<(SizeBy, f64)> = None;
     // The size (in points) of the layer whose size expression was taken.
     let mut sized_layer: Option<f32> = None;
     // How many of its layers are sized by expression.
@@ -230,7 +236,7 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
                 Some(_) => report.approximated(layer, "marker layers turned by different fields, all turned by the first"),
                 // A lower layer's size: the marks scale with the top one's.
                 None if marks && name == "size" && by.size.is_some() => sized_layers += usize::from(p.is_some()),
-                None if by_expression(sym.attribute("type"), name, property, p, reference, &mut by, layer, report) => {
+                None if by_expression(sym.attribute("type"), name, property, p, reference, &mut by, &mut sized, layer, report) => {
                     // (A size on the symbol itself scales the whole symbol: nothing to turn.)
                     if name == "size" && p.is_some() {
                         sized_layers += 1;
@@ -360,6 +366,12 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
     } else if now == seen && faded {
         report.approximated(layer, SEE_THROUGH_IMAGES);
     }
+    // Sized by a field's range as RustGIS sizes: a plain marker or line, whose features of no value
+    // keep its own size.
+    let own = if is_marker { out.symbol.size } else { out.symbol.stroke_width };
+    out.sized = sized
+        .filter(|(_, none)| layers.len() == 1 && !drawn_as_marks && !out.stacked() && (none - f64::from(own)).abs() < 1e-3)
+        .map(|(by, _)| by);
     out.by = by;
     out.symbol.fill = fade(out.symbol.fill);
     out.symbol.stroke = fade(out.symbol.stroke);
@@ -724,7 +736,16 @@ fn fill(layers: &[(Node, Props)], reference: Option<f64>, levels: bool, layer: &
     let top = stack.iter().enumerate().map(|(i, f)| f.level_at(i)).max().unwrap_or(0);
     // (Whether it shows, an expression's colour or width included, `read` decides.)
     let outline_level = levels.then(|| Outline { pass: outline_pass.unwrap_or(top), top });
-    Converted { symbol, strokes: Vec::new(), rotation: None, by: SymbolBy::default(), fills: stack, outline_level, effects: Vec::new() }
+    Converted {
+        symbol,
+        strokes: Vec::new(),
+        rotation: None,
+        by: SymbolBy::default(),
+        sized: None,
+        fills: stack,
+        outline_level,
+        effects: Vec::new(),
+    }
 }
 
 /// A shown polygon outline (at `pass` in levels, its colour and width `now`) over one shown
@@ -984,7 +1005,16 @@ fn line(layers: &[(Node, Props)], reference: Option<f64>, levels: bool, layer: &
         }
         None => hidden(),
     };
-    Converted { symbol, strokes, rotation: None, by: SymbolBy::default(), fills: Vec::new(), outline_level: None, effects: Vec::new() }
+    Converted {
+        symbol,
+        strokes,
+        rotation: None,
+        by: SymbolBy::default(),
+        sized: None,
+        fills: Vec::new(),
+        outline_level: None,
+        effects: Vec::new(),
+    }
 }
 
 /// An arrow line (its settings `p`) as a stroke drawing an arrow: filled in its fill symbol's
@@ -1494,7 +1524,16 @@ fn marker(layers: &[(Node, Props)], reference: Option<f64>, still: bool, levels:
             .iter()
             .all(|m| m.offset == 0.0 && m.level.unwrap_or(0) == 0 && m.markers.is_some_and(|k| k.offset_along == 0.0 && k.angle == 0.0));
     let strokes = if alone { Vec::new() } else { marks.into_iter().map(LineStroke::clamped).collect() };
-    Converted { symbol, strokes, rotation: None, by: SymbolBy::default(), fills: Vec::new(), outline_level: None, effects: Vec::new() }
+    Converted {
+        symbol,
+        strokes,
+        rotation: None,
+        by: SymbolBy::default(),
+        sized: None,
+        fills: Vec::new(),
+        outline_level: None,
+        effects: Vec::new(),
+    }
 }
 
 /// Whether `path` starts from a root (`/…`, `\\…`) or names a drive (`C:\…`, or `C:x`, as `is_relative` counts
@@ -1866,8 +1905,9 @@ pub(super) fn active_properties_in<'a, 'i>(node: Node<'a, 'i>, tag: &str) -> Vec
     out
 }
 
-/// A data-defined property's expression: a field's (`type` 2) quoted, or the expression's own
-/// (`type` 3); `None` for a fixed value or text too long to read.
+/// A data-defined property's expression: a field's (`type` 2) quoted, its name as written, or the
+/// expression's own (`type` 3), through its assistant ([`assisted`]); `None` for a fixed value, an
+/// assistant that isn't read (a colour ramp's) or text too long to read.
 pub(super) fn property_text(property: Node) -> Option<String> {
     property_text_within(property, rustgis_data::query::MAX_LEN - 32)
 }
@@ -1877,17 +1917,132 @@ fn property_text_within(property: Node, max: usize) -> Option<String> {
         property.children().find(|c| c.has_tag_name("Option") && c.attribute("name") == Some(name)).and_then(|o| o.attribute("value"))
     };
     let text = match named("type").map(str::trim) {
-        Some("2") => format!("\"{}\"", named("field")?.trim().replace('"', "\"\"")),
+        Some("2") => format!("\"{}\"", named("field")?.replace('"', "\"\"")),
         Some("3") => super::expr::rustgis_scales(named("expression")?.trim()),
         _ => return None,
     };
-    Some(text).filter(|t| !t.is_empty() && t != "\"\"" && t.chars().count() <= max)
+    let text = Some(text).filter(|t| !t.is_empty() && t != "\"\"")?;
+    let text = if transformer(property).is_some() { assisted(&text, &Assistant::of(property)?) } else { text };
+    Some(text).filter(|t| t.chars().count() <= max)
+}
+
+/// A data-defined property's assistant (QGIS's `transformer`), where it has one.
+fn transformer<'a, 'i>(property: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    property.children().find(|c| c.has_tag_name("Option") && c.attribute("name") == Some("transformer"))
+}
+
+/// Said of a setting whose assistant bends its values by a curve drawn by hand.
+pub(super) const CURVED: &str = "assistants' curves drawn by hand, whose values are read without the curve";
+
+/// Whether `property`'s assistant is read but for a curve drawn by hand ([`CURVED`]).
+pub(super) fn curved(property: Node) -> bool {
+    Assistant::of(property).is_some_and(|a| a.curved)
+}
+
+/// QGIS's size or number assistant: values from `min` to `max` as `from` to `to`, along a power
+/// curve, and `null` for a feature of no value, in the setting's unit.
+struct Assistant {
+    min: f64,
+    max: f64,
+    from: f64,
+    to: f64,
+    null: f64,
+    exponent: f64,
+    /// A curve drawn by hand bends the values too.
+    curved: bool,
+}
+
+/// The widest range of values QGIS takes for none, giving every value the first size.
+pub(super) const NO_RANGE: f64 = 4.0 * f64::EPSILON;
+
+impl Assistant {
+    /// Whether `max` is above `min` by more than QGIS takes for none.
+    fn ranges(&self) -> bool {
+        self.max - self.min > NO_RANGE
+    }
+
+    /// `property`'s assistant: `None` where it has none, a colour ramp's, or one whose numbers
+    /// don't read.
+    fn of(property: Node) -> Option<Assistant> {
+        let t = transformer(property)?;
+        let option = |n: Node<'_, '_>, name: &str| -> Option<String> {
+            n.children().find(|c| c.has_tag_name("Option") && c.attribute("name") == Some(name))?.attribute("value").map(str::to_string)
+        };
+        let d = t.children().find(|c| c.has_tag_name("Option") && c.attribute("name") == Some("d"))?;
+        let number = |name: &str| option(d, name)?.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+        // (One not written is 1, as QGIS reads it.)
+        let exponent = || if option(d, "exponent").is_some() { number("exponent") } else { Some(1.0) };
+        // (0 a number's, 1 a size's, 2 a colour ramp's.)
+        let (from, to, null, exponent) = match option(t, "t")?.trim() {
+            "0" => ("minOutput", "maxOutput", "nullOutput", exponent()?),
+            "1" => {
+                // Only a linear one leaves its exponent alone: QGIS scales by area or Flannery's with
+                // the exponent written, whatever the kind's own.
+                let exponent = if option(d, "scaleType")?.trim() == "0" { 1.0 } else { exponent()? };
+                ("minSize", "maxSize", "nullSize", exponent)
+            }
+            _ => return None,
+        };
+        let curve = d.children().find(|c| c.has_tag_name("Option") && c.attribute("name") == Some("curve"));
+        // Straight: each point on the diagonal, and its ends at 0 and 1, past which QGIS holds the
+        // end points' values; or fewer than two values on an axis, which QGIS doesn't bend by.
+        let straight = |c: Node<'_, '_>| {
+            let axis = |name: &str| -> Option<Vec<f64>> {
+                option(c, name)?.split(',').filter(|v| !v.trim().is_empty()).map(|v| v.trim().parse().ok()).collect()
+            };
+            let (Some(x), Some(y)) = (axis("x"), axis("y")) else { return false };
+            let whole = || x.iter().any(|v| *v <= 0.0) && x.iter().any(|v| *v >= 1.0);
+            x.len().min(y.len()) < 2 || (x == y && whole())
+        };
+        Some(Assistant {
+            min: number("minValue")?,
+            max: number("maxValue")?,
+            from: number(from)?,
+            to: number(to)?,
+            null: number(null)?,
+            exponent,
+            curved: curve.is_some_and(|c| !straight(c)),
+        })
+    }
+}
+
+/// The expression `text` through the assistant `a`, as RustGIS's scale functions give it. With no
+/// range (`max` not above `min`), QGIS gives every value the first size, whatever the exponent.
+/// Only a null takes the assistant's size for none: a value that isn't a number gives null, which
+/// leaves the symbol's own setting, as in QGIS.
+fn assisted(text: &str, a: &Assistant) -> String {
+    let (max, to, exponent) = if a.ranges() { (a.max, a.to, a.exponent) } else { (a.min, a.from, 1.0) };
+    let ends = format!("{}, {max}, {}, {to}", a.min, a.from);
+    let scaled = if exponent == 1.0 { format!("scale_linear({text}, {ends})") } else { format!("scale_exp({text}, {ends}, {exponent})") };
+    format!("CASE WHEN ({text}) IS NULL THEN {} ELSE {scaled} END", a.null)
+}
+
+/// A data-defined size (or a line's width) by a field's range of values as RustGIS sizes by one
+/// (its sizes turned into points by `k`), and the size of a feature of no value: `None` for any
+/// expression, scaling or size RustGIS's doesn't take.
+fn size_range(property: Node, k: f64) -> Option<(SizeBy, f64)> {
+    let named = |name: &str| {
+        property.children().find(|c| c.has_tag_name("Option") && c.attribute("name") == Some(name)).and_then(|o| o.attribute("value"))
+    };
+    // (As long as a name may be: a longer one stays the expression, held to its length.)
+    let field = Some(named("field")?).filter(|f| named("type").map(str::trim) == Some("2") && !f.is_empty() && f.len() <= 256)?;
+    let a = Assistant::of(property).filter(|a| !a.curved && a.ranges() && (a.max - a.min).is_finite())?;
+    let scaling = match a.exponent {
+        0.5 => SizeScaling::Area,
+        1.0 => SizeScaling::Radius,
+        _ => return None,
+    };
+    let size = |v: f64| Some((v * k) as f32).filter(|v| (0.0..=MAX_SIZE).contains(v));
+    let by = SizeBy { field: field.to_string(), min: a.min, max: a.max, min_size: size(a.from)?, max_size: size(a.to)?, scaling };
+    Some((by, a.null * k))
 }
 
 /// Takes the data-defined property `name` of a symbol layer (its settings `p`) of a `kind`
 /// symbol into `by` when RustGIS draws it by expression: a marker's size and angle, the fill and
 /// outline colours and the outline's (a line's) width, sizes turned from the layer's unit into
 /// points. False for one it doesn't. A second symbol layer's for the same keeps the first's (noted).
+/// A size or a line's width by a field's range of values goes to `ranged` too ([`size_range`]).
+#[expect(clippy::too_many_arguments, reason = "one property, the symbol layer it is on, and the two places it goes")]
 fn by_expression(
     kind: Option<&str>,
     name: &str,
@@ -1895,13 +2050,16 @@ fn by_expression(
     p: Option<&[(String, String)]>,
     reference: Option<f64>,
     by: &mut SymbolBy,
+    ranged: &mut Option<(SizeBy, f64)>,
     layer: &str,
     report: &mut Report,
 ) -> bool {
     let (marker, fill, line) = (!matches!(kind, Some("fill" | "line")), kind == Some("fill"), kind == Some("line"));
-    let sized = |key: &str, text: String, report: &mut Report| {
+    let mut range = None;
+    let mut sized = |key: &str, text: String, report: &mut Report| {
         let unit = p.and_then(|p| prop(p, &format!("{key}_unit")).or(prop(p, SYMBOL_UNIT)));
         let k = super::in_points(1.0, unit, reference, layer, report);
+        range = size_range(property, k).filter(|_| key != "outline_width");
         if (k - 1.0).abs() < 1e-9 || !k.is_finite() {
             text
         } else {
@@ -1928,7 +2086,15 @@ fn by_expression(
             report.approximated(layer, "symbol layers with different data-defined settings, drawn with the first's")
         }
         Some(_) => {}
-        None => *slot = Some(text),
+        None => {
+            *slot = Some(text);
+            if range.is_some() {
+                *ranged = range;
+            }
+            if curved(property) {
+                report.lost(layer, NoteKind::Approximated, LossCode::ApproximatedQgisImport, CURVED);
+            }
+        }
     }
     true
 }
@@ -1961,12 +2127,16 @@ fn unscaled(text: &str, k: f64) -> Option<String> {
 /// A data-defined angle that is a field's value (a field property, or the expression `"field"`,
 /// `- "field"`): the rotation it gives. `None` for any other expression.
 fn field_angle(property: Node) -> Option<MarkerRotation> {
+    // (Through an assistant it isn't the field's own.)
+    if transformer(property).is_some() {
+        return None;
+    }
     let named = |name: &str| {
         property.children().find(|c| c.has_tag_name("Option") && c.attribute("name") == Some(name)).and_then(|o| o.attribute("value"))
     };
     let field = |f: &str| Some(f.to_string()).filter(|f| !f.is_empty() && f.len() <= 256);
     match named("type").map(str::trim) {
-        Some("2") => Some(MarkerRotation { field: field(named("field")?.trim())?, counterclockwise: false }),
+        Some("2") => Some(MarkerRotation { field: field(named("field")?)?, counterclockwise: false }),
         Some("3") => {
             let e = named("expression")?.trim();
             let (minus, e) = match e.strip_prefix('-') {

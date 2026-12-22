@@ -387,6 +387,14 @@ fn data_defined(settings: Node, size_unit: &str, by: &mut LabelBy, layer: &str, 
         };
         if slot.is_none() {
             *slot = Some(text);
+            if super::symbol::curved(property) {
+                report.lost(
+                    layer,
+                    super::NoteKind::Approximated,
+                    rustgis_data::loss::LossCode::ApproximatedQgisImport,
+                    super::symbol::CURVED,
+                );
+            }
         } else {
             // Both rotations set: the first is kept, the other noted.
             left.push(name);

@@ -8,8 +8,9 @@ use std::fmt::Write as _;
 
 use rustgis_data::GeometryType;
 
-use super::{MM_PER_POINT, Said, color, esc, num, renderer, renderer_open, symbol};
+use super::{MM_PER_POINT, Said, Setting, color, esc, num, renderer, renderer_open, symbol};
 use crate::effects::{Cluster, Displacement, DropShadow, Extrusion, HeatMap, OuterGlow, Placement};
+use crate::symbol_by::{SizeBy, SizeScaling};
 use crate::{Layer, Renderer, Rgba};
 
 /// A length in RustGIS points as millimetres.
@@ -209,21 +210,63 @@ fn data_defined(out: &mut String, pad: &str, by: &[(&str, &str)]) {
 /// Settings set by expressions (`by`: each setting's name and expression) in QGIS's `tag`, as
 /// QGIS writes them, each line after `pad`.
 pub(super) fn properties(out: &mut String, pad: &str, tag: &str, by: &[(&str, &str)]) {
+    let by: Vec<_> = by.iter().map(|(name, e)| (*name, Setting::Expression((*e).to_string()))).collect();
+    settings(out, pad, tag, &by);
+}
+
+/// [`properties`] set by expressions or by fields' ranges of values.
+pub(super) fn settings(out: &mut String, pad: &str, tag: &str, by: &[(&str, Setting)]) {
     let _ = writeln!(out, "{pad}<{tag}>");
     let _ = writeln!(out, "{pad}  <Option type=\"Map\">");
     let _ = writeln!(out, "{pad}    <Option name=\"name\" type=\"QString\" value=\"\"/>");
     let _ = writeln!(out, "{pad}    <Option name=\"properties\" type=\"Map\">");
-    for (name, expression) in by {
+    for (name, setting) in by {
         let _ = writeln!(out, "{pad}      <Option name=\"{name}\" type=\"Map\">");
         let _ = writeln!(out, "{pad}        <Option name=\"active\" type=\"bool\" value=\"true\"/>");
-        let _ = writeln!(out, "{pad}        <Option name=\"expression\" type=\"QString\" value=\"{}\"/>", esc(expression));
-        let _ = writeln!(out, "{pad}        <Option name=\"type\" type=\"int\" value=\"3\"/>");
+        match setting {
+            Setting::Expression(expression) => {
+                let _ = writeln!(out, "{pad}        <Option name=\"expression\" type=\"QString\" value=\"{}\"/>", esc(expression));
+                let _ = writeln!(out, "{pad}        <Option name=\"type\" type=\"int\" value=\"3\"/>");
+            }
+            Setting::Range(by, none) => size_assistant(out, &format!("{pad}        "), by, *none),
+        }
         let _ = writeln!(out, "{pad}      </Option>");
     }
     let _ = writeln!(out, "{pad}    </Option>");
     let _ = writeln!(out, "{pad}    <Option name=\"type\" type=\"QString\" value=\"collection\"/>");
     let _ = writeln!(out, "{pad}  </Option>");
     let _ = writeln!(out, "{pad}</{tag}>");
+}
+
+/// A setting by a field's range of values: the field through QGIS's size assistant, its sizes in
+/// millimetres, `none` (points) that of a feature of no value.
+fn size_assistant(out: &mut String, pad: &str, by: &SizeBy, none: f32) {
+    // With no range RustGIS draws every value at one size, as QGIS does between two alike.
+    let (least, most) = if by.max > by.min { (by.min_size, by.max_size) } else { (by.size(by.min), by.size(by.min)) };
+    // (QGIS's Area scaling is of exponent 0.5: the size with the value's square root.)
+    let (kind, exponent) = match by.scaling {
+        SizeScaling::Radius => (0, 1.0),
+        SizeScaling::Area => (1, 0.5),
+    };
+    let size = |points: f32| num(f64::from(points) * MM_PER_POINT);
+    let _ = writeln!(out, "{pad}<Option name=\"field\" type=\"QString\" value=\"{}\"/>", esc(&by.field));
+    let _ = writeln!(out, "{pad}<Option name=\"transformer\" type=\"Map\">");
+    let _ = writeln!(out, "{pad}  <Option name=\"d\" type=\"Map\">");
+    for (name, value) in [
+        ("exponent", num(exponent)),
+        ("maxSize", size(most)),
+        ("maxValue", num(by.max)),
+        ("minSize", size(least)),
+        ("minValue", num(by.min)),
+        ("nullSize", size(none)),
+    ] {
+        let _ = writeln!(out, "{pad}    <Option name=\"{name}\" type=\"double\" value=\"{value}\"/>");
+    }
+    let _ = writeln!(out, "{pad}    <Option name=\"scaleType\" type=\"int\" value=\"{kind}\"/>");
+    let _ = writeln!(out, "{pad}  </Option>");
+    let _ = writeln!(out, "{pad}  <Option name=\"t\" type=\"int\" value=\"1\"/>");
+    let _ = writeln!(out, "{pad}</Option>");
+    let _ = writeln!(out, "{pad}<Option name=\"type\" type=\"int\" value=\"2\"/>");
 }
 
 /// A circle of `size` points filled `fill`, outlined half a point wide in `outline` (none: no

@@ -18,6 +18,7 @@ use rustgis_data::loss::{LossCode, Note, Notes};
 use super::QGIS_SCALE;
 use crate::effects::Blend;
 use crate::fills::{FillLayer, FillPattern, GradientPoint, GradientShape, Spread, Stops};
+use crate::symbol_by::{SizeBy, SizeScaling};
 use crate::symbology::{
     ArrowHalf, ArrowHeads, LineArrow, LineCap, LineJoin, LineMark, LineMarkers, LineStroke, MIN_MARKER_SIZE, Marker, OTHER_VALUES,
     Placements, range_label,
@@ -137,10 +138,6 @@ fn left_out(layer: &Layer, said: &mut Said) {
     if layer.diagram.is_some() {
         said.dropped("its diagrams, which a QGIS style written by RustGIS doesn't hold yet");
     }
-    // (A size by field is kept, unused, where it doesn't apply.)
-    if layer.size_by.is_some() && crate::symbol_by::SizeBy::applies_to(layer) {
-        said.dropped("its sizes and widths by a field's range of values, which a QGIS style written by RustGIS doesn't hold yet");
-    }
     if !layer.display_filters.is_empty() {
         said.dropped("its display filters, which QGIS has no setting for");
     }
@@ -206,7 +203,10 @@ fn renderer(out: &mut String, layer: &Layer, g: GeometryType, said: &mut Said, m
             symbols.push(symbol(layer, g, s, &layer.line_strokes, &layer.fill_layers, said, depth));
         }
         Renderer::Proportional { base, .. } => {
-            said.approximated("its proportional symbols, written as one symbol of their base size");
+            // (A point's marker takes its sizes, `data_defined`; RustGIS sizes nothing else by them.)
+            if g != GeometryType::Point {
+                said.approximated("its proportional symbols, written as one symbol of their base size");
+            }
             open(out, "singleSymbol", None);
             symbols.push(symbol(layer, g, base, &layer.line_strokes, &layer.fill_layers, said, depth));
         }
@@ -429,10 +429,24 @@ fn mark_draws(s: &Symbol, st: &LineStroke) -> bool {
 /// A field named in a renderer's `attr`: quoted, as QGIS reads a name with spaces, a double
 /// quote in it doubled (as QGIS 4.4.0 reads `"a""b"` as the field `a"b`).
 fn quoted_field(field: &str, said: &mut Said) -> String {
-    if field.chars().any(|c| !xml_char(c)) {
-        said.approximated("its classes by a field whose name holds characters XML can't hold, written without them");
-    }
+    say_field(field, said);
     format!("\"{}\"", field.replace('"', "\"\""))
+}
+
+/// Says a field's name loses the characters XML can't hold.
+fn say_field(field: &str, said: &mut Said) {
+    if field.chars().any(|c| !xml_char(c)) {
+        said.approximated("a field whose name holds characters XML can't hold, written without them");
+    }
+}
+
+/// What sets a data-defined setting.
+#[derive(Clone)]
+enum Setting {
+    Expression(String),
+    /// A field's range of values, as QGIS's size assistant, and the size (points) of a feature of
+    /// no value.
+    Range(SizeBy, f32),
 }
 
 /// One symbol layer: its QGIS class, its pass (symbol level) and settings, and a symbol inside it.
@@ -441,8 +455,8 @@ struct SymbolLayer {
     pass: u8,
     props: Vec<(&'static str, String)>,
     inner: Option<String>,
-    /// Its settings by expression: QGIS's name for each and the expression.
-    by: Vec<(&'static str, String)>,
+    /// Its settings by field or expression: QGIS's name for each and what sets it.
+    by: Vec<(&'static str, Setting)>,
     /// Whether a point's mark turns with the layer's [`Layer::marker_rotation`].
     turns: bool,
 }
@@ -519,7 +533,16 @@ fn data_defined(layer: &Layer, g: GeometryType, s: &Symbol, plain: bool, layers:
         let field = quoted_field(&r.field, said);
         if r.counterclockwise { format!("-{field}") } else { field }
     });
+    let mut range = ranged(layer, g);
     if plain {
+        let sized = if points { "size" } else { "outlineWidth" };
+        // RustGIS sizes by the expression, by the range where it gives no finite number.
+        if range.is_some() && set.iter().any(|(name, ..)| *name == sized) {
+            said.approximated(
+                "its sizes or widths by a field's range of values under an expression's, left out: a feature the expression gives no number is drawn at its symbol's own size",
+            );
+            range = None;
+        }
         for (_, e, _) in &set {
             say_expression(e, said);
         }
@@ -547,8 +570,23 @@ fn data_defined(layer: &Layer, g: GeometryType, s: &Symbol, plain: bool, layers:
                 "outlines of no width of their own whose width an expression sets, drawn by QGIS as hairlines where it gives none",
             );
         }
+        let range = range.map(|by| {
+            // A class of no size hides its features of no value; one under a point is drawn at one.
+            // (A line class of no width draws them as hairlines, as QGIS does.)
+            let own = if !points {
+                s.stroke_width.max(0.0)
+            } else if s.size == 0.0 {
+                0.0
+            } else {
+                s.size.max(MIN_MARKER_SIZE)
+            };
+            say_field(&by.field, said);
+            say_range(&by, points, said);
+            (sized, Setting::Range(by, own))
+        });
         for l in layers.iter_mut() {
-            l.by.extend(set.iter().cloned());
+            l.by.extend(set.iter().map(|(name, e)| (*name, Setting::Expression(e.clone()))));
+            l.by.extend(range.clone());
             if outlined || filled {
                 for (k, v) in &mut l.props {
                     if (outlined && *k == "outline_style") || (filled && *k == "style") {
@@ -568,25 +606,71 @@ fn data_defined(layer: &Layer, g: GeometryType, s: &Symbol, plain: bool, layers:
                     "turned marks of an angle of their own, where QGIS turns by the field alone rather than adding the mark's own angle",
                 );
             }
-            l.by.push(("angle", t.clone()));
+            l.by.push(("angle", Setting::Expression(t.clone())));
         }
     }
     if !set.is_empty() {
         dropped_stacked(layer, g, said);
     }
+    if range.is_some() {
+        said.dropped(format!(
+            "its {} by a field's range of values on {}, which a QGIS style written by RustGIS doesn't hold yet",
+            if points { "sizes" } else { "widths" },
+            stacked(g)
+        ));
+    }
+}
+
+/// The layer's marker sizes (a line layer's widths) by a field's range of values, where RustGIS
+/// draws them: its size mapping, or Proportional Symbols.
+fn ranged(layer: &Layer, g: GeometryType) -> Option<SizeBy> {
+    match &layer.renderer {
+        Renderer::Proportional { field, min_size, max_size, min, max, .. } => (g == GeometryType::Point).then(|| SizeBy {
+            field: field.clone(),
+            min: *min,
+            max: *max,
+            min_size: *min_size,
+            max_size: *max_size,
+            scaling: SizeScaling::Area,
+        }),
+        _ => layer.size_by.clone().filter(|_| SizeBy::applies_to(layer)),
+    }
+}
+
+/// Says what QGIS draws otherwise of the smallest sizes (or widths) `by` gives, and of a range it
+/// takes for none.
+fn say_range(by: &SizeBy, points: bool, said: &mut Said) {
+    let least = by.min_size.min(by.max_size);
+    if points && least < MIN_MARKER_SIZE && by.min_size.max(by.max_size) > 0.0 {
+        said.approximated("markers smaller than a point by a field's range of values, which RustGIS draws at a point and QGIS smaller");
+    }
+    if !points && least <= 0.0 {
+        said.approximated("lines of no width by a field's range of values, which RustGIS doesn't draw and QGIS draws as hairlines");
+    }
+    if by.max > by.min && by.max - by.min <= super::symbol::NO_RANGE && by.min_size != by.max_size {
+        said.approximated(format!(
+            "{} by a field's range of values too narrow for QGIS, which draws every value at the first",
+            if points { "sizes" } else { "widths" }
+        ));
+    }
 }
 
 /// Says that data-defined settings on a stacked symbol aren't held yet.
 fn dropped_stacked(layer: &Layer, g: GeometryType, said: &mut Said) {
-    let of = match g {
-        GeometryType::Point => "a marker of several marks",
-        GeometryType::Polyline => "a line of several strokes",
-        _ => "a polygon of several fills",
-    };
+    let of = stacked(g);
     let turned = if layer.marker_rotation.is_some() && g == GeometryType::Point { " (and its angles from a field)" } else { "" };
     said.dropped(format!(
         "its sizes, colours and angles from fields or expressions on {of}{turned}, which a QGIS style written by RustGIS doesn't hold yet"
     ));
+}
+
+/// A stacked symbol of `g`'s kind, as notes name it.
+fn stacked(g: GeometryType) -> &'static str {
+    match g {
+        GeometryType::Point => "a marker of several marks",
+        GeometryType::Polyline => "a line of several strokes",
+        _ => "a polygon of several fills",
+    }
 }
 
 /// `items` as a list in a sentence: "a", "a and b", "a, b and c".
@@ -621,8 +705,7 @@ fn symbol_xml(kind: &str, layers: &[SymbolLayer], indent: usize) -> String {
         }
         let _ = writeln!(out, "{pad}    </Option>");
         if !l.by.is_empty() {
-            let by: Vec<(&str, &str)> = l.by.iter().map(|(k, e)| (*k, e.as_str())).collect();
-            outer::properties(&mut out, &format!("{pad}    "), "data_defined_properties", &by);
+            outer::settings(&mut out, &format!("{pad}    "), "data_defined_properties", &l.by);
         }
         if let Some(inner) = &l.inner {
             out.push_str(&inner.replacen("name=\"\"", "name=\"@0@0\"", 1));

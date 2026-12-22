@@ -2306,7 +2306,6 @@ fn a_style_exported_as_qgis_reads_back() {
     let mut s = world();
     let id = s.map().layer_by_name("Cities").unwrap().id;
     let symbol = |s: &Session| s.map().layer(id).unwrap().symbol(0);
-    // (The sample's cities are sized by population, which the style writes as one size, and says.)
     let one = rustgis_map::Symbol { size: 9.5, ..rustgis_map::Symbol::default_for(rustgis_data::GeometryType::Point, 3) };
     let l = s.map_mut().layer_mut(id).unwrap();
     l.renderer = rustgis_map::Renderer::Single(one);
@@ -2334,6 +2333,32 @@ fn a_style_exported_as_qgis_reads_back() {
     let after = symbol(&s);
     assert_eq!((after.fill, after.stroke, after.marker), (before.fill, before.stroke, before.marker));
     assert!((after.size - before.size).abs() < 1e-4 && (after.stroke_width - before.stroke_width).abs() < 1e-4, "{after:?} {before:?}");
+    // Sized by a field's values, on a layer that has the field and on one that hasn't: said there.
+    s.run("layer.symbology", &json!({"layer": "Cities", "type": "proportional", "field": "pop_max"})).unwrap();
+    let sized = s.map().layer(id).unwrap().renderer.clone();
+    s.run("style.exportQgis", &json!({"layer": "Cities", "path": path})).unwrap();
+    s.run("layer.symbology", &json!({"layer": "Cities", "type": "single"})).unwrap();
+    s.run("style.importQgis", &json!({"layer": "Cities", "path": path})).unwrap();
+    assert_eq!(s.map().layer(id).unwrap().renderer, sized);
+    let written = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, written.replace("value=\"pop_max\"", "value=\"gone\"")).unwrap();
+    let r = s.run("style.importQgis", &json!({"layer": "Cities", "path": path})).unwrap();
+    let said = |r: &serde_json::Value| {
+        r["notes"].as_array().unwrap().iter().any(|n| {
+            n["loss"] == "approximated.qgis-import" && n["text"].as_str().unwrap().starts_with("its sizes by the values of the field gone")
+        })
+    };
+    assert!(said(&r), "{r}");
+    assert!(matches!(s.map().layer(id).unwrap().renderer, rustgis_map::Renderer::Single(_)));
+    // Beside classes too.
+    s.run("layer.symbology", &json!({"layer": "Cities", "type": "unique", "field": "name"})).unwrap();
+    s.run("layer.sizeBy", &json!({"layer": "Cities", "field": "pop_max"})).unwrap();
+    s.run("style.exportQgis", &json!({"layer": "Cities", "path": path})).unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, written.replace("value=\"pop_max\"", "value=\"gone\"")).unwrap();
+    let r = s.run("style.importQgis", &json!({"layer": "Cities", "path": path})).unwrap();
+    assert!(said(&r), "{r}");
+    assert!(s.map().layer(id).unwrap().size_by.is_none());
 }
 
 /// A QGIS style's raster image markers draw their PNG or JPEG file, read from the style's folder;

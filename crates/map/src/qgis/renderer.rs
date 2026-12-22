@@ -12,7 +12,7 @@ use rustgis_data::loss::LossCode;
 use super::symbol::{self, Converted};
 use super::{NoteKind, QGIS_SCALE, Report, Style, child, expr, two_places};
 use crate::color::Ramp;
-use crate::symbol_by::SymbolBy;
+use crate::symbol_by::{SizeBy, SizeScaling, SymbolBy};
 use crate::symbology::{ClassMethod, LineStroke, Renderer, Symbol};
 
 /// The expression a cluster's circle is filled by from its points' colour (QGIS's own colour
@@ -97,7 +97,7 @@ fn read_depth(r: Node, layer: &str, style: &mut Style, report: &mut Report, dept
     let rotation = std::cell::RefCell::new(None);
     let turned = symbols.values().any(|n| symbol::turns_by_field(*n));
     // Every symbol's data-defined expressions: the first that has any are the layer's.
-    let by: std::cell::RefCell<Vec<SymbolBy>> = std::cell::RefCell::new(Vec::new());
+    let by: std::cell::RefCell<Vec<(SymbolBy, Option<SizeBy>)>> = std::cell::RefCell::new(Vec::new());
     // Every symbol layer's shadows and glows.
     let effects: std::cell::RefCell<Vec<super::effects::Effects>> = std::cell::RefCell::new(Vec::new());
     let read = |n: Node, report: &mut Report| {
@@ -111,9 +111,9 @@ fn read_depth(r: Node, layer: &str, style: &mut Style, report: &mut Report, dept
             report.approximated(layer, "marker layers turned by different fields, all turned by the first");
         }
         if let Ok(mut all) = by.try_borrow_mut()
-            && !all.contains(&c.by)
+            && !all.iter().any(|(by, sized)| *by == c.by && *sized == c.sized)
         {
-            all.push(c.by.clone());
+            all.push((c.by.clone(), c.sized.clone()));
         }
         c
     };
@@ -205,7 +205,9 @@ fn read_depth(r: Node, layer: &str, style: &mut Style, report: &mut Report, dept
     let wrapper = matches!(kind, "pointCluster" | "pointDisplacement" | "invertedPolygonRenderer" | "mergedFeatureRenderer");
     if style.renderer.is_some() && !wrapper {
         style.marker_rotation = Some(rotation.try_borrow().ok().and_then(|r| r.clone()));
-        let mut all = by.try_borrow().map(|b| b.clone()).unwrap_or_default();
+        let read = by.try_borrow().map(|b| b.clone()).unwrap_or_default();
+        let lines = symbols.values().any(|n| n.attribute("type") == Some("line"));
+        let mut all = sized_by_range(read, lines, style);
         // A switched-off class draws nothing: expressions applied to every feature would paint it.
         let off =
             r.descendants().any(|n| (n.has_tag_name("category") || n.has_tag_name("range")) && n.attribute("render") == Some("false"));
@@ -1222,6 +1224,7 @@ fn switched_off() -> Converted {
         symbol: symbol::hidden(),
         strokes: Vec::new(),
         rotation: None,
+        sized: None,
         by: Default::default(),
         fills: Vec::new(),
         outline_level: None,
@@ -1579,6 +1582,43 @@ fn rules(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym: &Sym
     }
 }
 
+/// The symbols' expressions (`read`, with the field's range each one's size stands for), and
+/// `style`'s size by a field's range of values where every symbol has the same: the layer's own
+/// ([`SizeBy`]), or Proportional Symbols for points of one symbol sized by area. The expressions
+/// keep the size otherwise.
+fn sized_by_range(read: Vec<(SymbolBy, Option<SizeBy>)>, lines: bool, style: &mut Style) -> Vec<SymbolBy> {
+    style.size_by = Some(None);
+    let one = match read.as_slice() {
+        [(_, Some(one)), rest @ ..] if rest.iter().all(|(_, s)| s.as_ref() == Some(one)) => Some(one.clone()),
+        _ => None,
+    };
+    let taken = match (one, &style.renderer) {
+        (Some(one), Some(Renderer::Unique { .. } | Renderer::Graduated { .. })) => {
+            style.size_by = Some(Some(one));
+            true
+        }
+        (Some(one), Some(Renderer::Single(_))) if lines => {
+            style.size_by = Some(Some(one));
+            true
+        }
+        (Some(SizeBy { field, min, max, min_size, max_size, scaling: SizeScaling::Area }), Some(Renderer::Single(base))) => {
+            style.renderer = Some(Renderer::Proportional { field, base: *base, min_size, max_size, min, max });
+            true
+        }
+        _ => false,
+    };
+    let mut all: Vec<SymbolBy> = Vec::new();
+    for (mut by, _) in read {
+        if taken {
+            *(if lines { &mut by.stroke_width } else { &mut by.size }) = None;
+        }
+        if !all.contains(&by) {
+            all.push(by);
+        }
+    }
+    all
+}
+
 /// No feature drawn: QGIS's null renderer, a rule-based one with no rule that draws, and
 /// categories by an expression that doesn't read with none switched on. An extrusion the layer
 /// had is taken off: its roofs and walls would still be drawn, and so are the layer's own symbol
@@ -1589,6 +1629,7 @@ fn nothing_drawn(style: &mut Style) {
     style.fill_layers = Some(Vec::new());
     style.extrusion = Some(None);
     style.symbol_by = Some(Default::default());
+    style.size_by = Some(None);
     style.draws_nothing = true;
 }
 
