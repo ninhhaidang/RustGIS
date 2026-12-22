@@ -3073,9 +3073,11 @@ impl RustGisApp {
                 }
             }
         }
-        // The GPU map backend: RUSTGIS_GPU forces it on, else the saved preference.
-        self.map.gpu_enabled = std::env::var_os("RUSTGIS_GPU").is_some()
-            || self.services.load_pref.as_ref().and_then(|load| load("ui.map.gpu")).as_deref() == Some("1");
+        // The GPU map backend: RUSTGIS_GPU forces it on, else the saved preference. Saved off, the
+        // user turned the GPU off; never saved, the map is on the CPU but the GPU isn't turned off.
+        let gpu = self.services.load_pref.as_ref().and_then(|load| load("ui.map.gpu"));
+        self.map.gpu_enabled = std::env::var_os("RUSTGIS_GPU").is_some() || gpu.as_deref() == Some("1");
+        self.map.gpu_turned_off = !self.map.gpu_enabled && gpu.as_deref() == Some("0");
         if let Some(m) = self.services.load_pref.as_ref().and_then(|load| load("ribbon_minimized")) {
             self.ui.ribbon_minimized = m == "true";
         }
@@ -7111,6 +7113,7 @@ impl RustGisApp {
             }
             "ui.map.gpu" => {
                 self.map.gpu_enabled = p.get("on").and_then(Value::as_bool).unwrap_or(!self.map.gpu_enabled);
+                self.map.gpu_turned_off = !self.map.gpu_enabled;
                 // `"remember": false` turns it on or off for this visit only (a `?gpu` link).
                 if p.get("remember").and_then(Value::as_bool) != Some(false) {
                     self.save_pref("ui.map.gpu", if self.map.gpu_enabled { "1" } else { "0" });
@@ -11130,9 +11133,14 @@ impl RustGisApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         dialogs::follow_point(self);
-        // Whatever is shown (the File menu's backstage too): once the card has run out of memory,
-        // the map's GPU resources go now, not when the map is next shown (which checks again).
-        mapview::leave_gpu_if_out_of_memory(self);
+        // With the File menu's backstage open no view is drawn: once the card has run out of
+        // memory, the map's GPU resources go now, not when the map is next shown. Every view
+        // looks itself (`mapview::show`, after the status bar): looked at here first, a click on
+        // the status bar's GPU switch in that frame would undo the switch to the CPU. The phone,
+        // which has no such switch, looks here too.
+        if self.ui.backstage || self.chrome.is_some() {
+            mapview::leave_gpu_if_out_of_memory(self);
+        }
         if self.ui.backstage {
             holdwatch::step(self, || tl_raw!("File menu"), |app| backstage::show(app, ui));
         } else if let Some(chrome) = self.chrome {

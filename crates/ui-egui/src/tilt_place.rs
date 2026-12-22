@@ -426,6 +426,7 @@ impl Placer {
         self.test.started.fetch_add(1, Ordering::Relaxed);
         let spawned = std::thread::Builder::new().name("rustgis-tilt-upload".into()).spawn(move || {
             let ended = ended;
+            let job = job;
             #[cfg(test)]
             while hold.load(Ordering::Relaxed) && !flag.load(Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(1)); // test-wait: a test holds the upload until it has kept a newer mesh.
@@ -444,6 +445,9 @@ impl Placer {
                 let ran_out = ran_out || run_out.load(Ordering::Relaxed);
                 made.filter(|_| !ran_out)
             }));
+            // Let go of the kept mesh before answering or letting `ended` ask for the next frame,
+            // so a woken frame that falls back to the CPU can move a pending screen shift in place.
+            drop(job);
             // Superseded (or the placer let go): what it made goes with it, nobody waits for it.
             if flag.load(Ordering::Relaxed) {
                 #[cfg(test)]
@@ -647,6 +651,17 @@ impl Placer {
 
     pub(crate) fn on_gpu(&self) -> Option<u64> {
         lock(&self.sent).as_ref().map(|s| s.id)
+    }
+
+    /// Holds the uploads started from now on before they write (`true`), until let go (`false`).
+    pub(crate) fn hold_uploads(&self, on: bool) {
+        self.test.hold.store(on, Ordering::Relaxed);
+    }
+
+    /// Tells the upload worker to treat the card as out of memory (`true`), leaving the mesh to
+    /// the CPU.
+    pub(crate) fn fail_uploads(&self, on: bool) {
+        self.test.run_out.store(on, Ordering::Relaxed);
     }
 }
 
