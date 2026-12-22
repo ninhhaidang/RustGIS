@@ -73,6 +73,39 @@ const QUIET: &[(&str, &str, &str)] = &[
         "lack a usable longitude/latitude position; adding the file back may read columns",
         "a warning about which columns to pick, not a loss",
     ),
+    // The same fields beside the exported coordinate pair: the reader says which pair it took.
+    // A layer has at most four fields, so at most two besides x/y can collide with longitude/lon
+    // or latitude/lat; CSV export picks one of these six pairs.
+    (
+        "csv",
+        "used 'longitude' and 'latitude' for point coordinates (the file also has",
+        "says which columns the points came from: the exported ones, so nothing is lost",
+    ),
+    (
+        "csv",
+        "used 'lon' and 'latitude' for point coordinates (the file also has",
+        "says which columns the points came from: the exported ones, so nothing is lost",
+    ),
+    (
+        "csv",
+        "used 'lng' and 'latitude' for point coordinates (the file also has",
+        "says which columns the points came from: the exported ones, so nothing is lost",
+    ),
+    (
+        "csv",
+        "used 'longitude' and 'lat' for point coordinates (the file also has",
+        "says which columns the points came from: the exported ones, so nothing is lost",
+    ),
+    (
+        "csv",
+        "used 'longitude' and 'lat_dd' for point coordinates (the file also has",
+        "says which columns the points came from: the exported ones, so nothing is lost",
+    ),
+    (
+        "csv",
+        "used 'lon' and 'lat' for point coordinates (the file also has",
+        "says which columns the points came from: the exported ones, so nothing is lost",
+    ),
     ("csv", "with an apostrophe for spreadsheet protection", "what the file holds for a spreadsheet; the reader takes the apostrophe off"),
 ];
 
