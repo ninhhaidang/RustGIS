@@ -214,11 +214,10 @@ fn grid_fields(app: &mut RustGisApp, ui: &mut Ui, g: &Grid, (li, id, layout_id):
             .labelled_by(input_label.id);
         ui.end_row();
         ui.label(tl!("Color"));
-        let mut c = crate::theme::c32(g.color);
-        let resp = crate::widgets::color_button(ui, &mut c);
-        if resp.changed() {
+        let (resp, picked) = crate::widgets::rgba_button(ui, g.color);
+        if let Some(c) = picked {
             crate::widgets::one_step_per_press(app, &resp);
-            set(app, json!({"color": crate::theme::rgba(c).hex()}));
+            set(app, json!({"color": c.hex()}));
         }
         ui.end_row();
         let input_label = ui.label(tl!("Line width"));

@@ -270,11 +270,10 @@ pub(super) fn scale_bar_rows(
     let shown = if *style == ScaleBarStyle::Alternating { 2 } else { 1 };
     for (label, key, current) in colors.into_iter().take(shown) {
         ui.label(tl!(label));
-        let mut c = crate::theme::c32(current);
-        let resp = crate::widgets::color_button(ui, &mut c);
-        if resp.changed() {
+        let (resp, picked) = crate::widgets::rgba_button(ui, current);
+        if let Some(c) = picked {
             crate::widgets::one_step_per_press(app, &resp);
-            update(app, json!({key: crate::theme::rgba(c).hex()}));
+            update(app, json!({key: c.hex()}));
         }
         ui.end_row();
     }

@@ -18,11 +18,10 @@ pub(super) fn shape_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Eleme
     // A fill with no opacity leaves only the outline; an outline 0 wide, only the fill.
     for (label, key, current) in [("Fill", "fill", *fill), ("Outline", "outline", *outline)] {
         ui.label(tl!(label));
-        let mut c = crate::theme::c32(current);
-        let resp = crate::widgets::color_button(ui, &mut c);
-        if resp.changed() {
+        let (resp, picked) = crate::widgets::rgba_button(ui, current);
+        if let Some(c) = picked {
             crate::widgets::one_step_per_press(app, &resp);
-            update(app, json!({key: crate::theme::rgba(c).hex()}));
+            update(app, json!({key: c.hex()}));
         }
         ui.end_row();
     }
@@ -57,11 +56,10 @@ pub(super) fn line_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Elemen
     let id = e.id;
     let drag_key = |field: &str| number_key(li, id, field);
     ui.label(tl!("Color"));
-    let mut c = crate::theme::c32(*color);
-    let resp = crate::widgets::color_button(ui, &mut c);
-    if resp.changed() {
+    let (resp, picked) = crate::widgets::rgba_button(ui, *color);
+    if let Some(c) = picked {
         crate::widgets::one_step_per_press(app, &resp);
-        update(app, json!({"color": crate::theme::rgba(c).hex()}));
+        update(app, json!({"color": c.hex()}));
     }
     ui.end_row();
     let input_label = ui.label(tl!("Width"));

@@ -4506,6 +4506,69 @@ fn a_measured_grid_is_set_in_the_format_pane() {
     assert!(h.query_by_label("Short labels").is_none());
 }
 
+/// The Format pane's grid colour button starts from the stored RGB even when the colour is fully
+/// transparent, and raising its opacity keeps that RGB in one undo step (#5297).
+#[test]
+fn a_transparent_grid_colour_keeps_its_rgb_when_its_alpha_is_raised() {
+    use egui::accesskit::{Action, ActionData, ActionRequest, Role};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use rustgis_engine::map::Rgba;
+    use rustgis_engine::map::layout::ElementKind;
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Grid colour", "template": "blank"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let frame = app.run("layout.addFrame", json!({"layout": li, "x": 10, "y": 10, "w": 180, "h": 120})).unwrap()["element"]
+        .as_u64()
+        .unwrap() as u32;
+    app.run("layout.addElement", json!({"layout": li, "kind": "grid", "color": "#33669900"})).unwrap();
+    app.run("ui.pane.format", json!({})).unwrap();
+    app.layout.selected = Some(frame);
+    let before = Rgba::new(0x33, 0x66, 0x99, 0);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 1400.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    let grid_color = |h: &egui_kittest::Harness<'_, RustGisApp>| match &h.state().session.project.layouts[li].element(frame).unwrap().kind {
+        ElementKind::MapFrame { grid: Some(g), .. } => g.color,
+        kind => panic!("{kind:?}"),
+    };
+    assert_eq!(grid_color(&h), before, "showing the control keeps the colour");
+    let undo = h.state().session.undo_depth();
+    let pane_numbers = h.query_all_by_role(Role::SpinButton).count();
+    let wells: Vec<_> = h.query_all_by_role(Role::ColorWell).collect();
+    assert_eq!(wells.len(), 1, "the grid's colour");
+    assert_eq!(wells[0].value().as_deref(), Some("#33669900"), "the swatch starts from the stored blue");
+    wells[0].click();
+    h.run_steps(3);
+    assert_eq!(grid_color(&h), before, "opening the picker picks nothing");
+    assert_eq!(h.state().session.undo_depth(), undo);
+    let spins: Vec<_> = h.query_all_by_role(Role::SpinButton).collect();
+    assert_eq!(spins.len(), pane_numbers + 4, "RGBA fields");
+    let alpha = spins.iter().find(|s| s.value().is_some_and(|v| v.starts_with("A "))).unwrap();
+    assert_eq!(alpha.value().as_deref(), Some("A 0.000"), "the stored opacity");
+    let (node, tree) = alpha.accesskit_node().locate();
+    h.event(egui::Event::AccessKitActionRequest(ActionRequest {
+        action: Action::SetValue,
+        target_tree: tree,
+        target_node: node,
+        data: Some(ActionData::NumericValue(1.0)),
+    }));
+    h.run_steps(3);
+    assert_eq!(grid_color(&h), before.with_alpha(255), "raising opacity reveals the stored blue");
+    assert_eq!(h.state().session.undo_depth(), undo + 1, "one undo step");
+    h.state_mut().run("edit.undo", json!(null)).unwrap();
+    assert_eq!(grid_color(&h), before);
+}
+
 /// Selecting an element opens the Format pane, a tab like the others (#516). Closing it keeps
 /// the selection, and selecting another element brings it back.
 #[test]

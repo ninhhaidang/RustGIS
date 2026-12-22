@@ -392,12 +392,11 @@ fn level_row(
             }
         });
         if let Some(color) = level.color {
-            let mut c = crate::theme::c32(color);
-            let r = crate::widgets::color_button(ui, &mut c);
+            let (r, picked) = crate::widgets::rgba_button(ui, color);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), color_name));
-            if r.changed() {
+            if let Some(c) = picked {
                 crate::widgets::one_step_per_press(app, &r);
-                update(app, json!({color_key: crate::theme::rgba(c).hex()}));
+                update(app, json!({color_key: c.hex()}));
             }
         }
     });

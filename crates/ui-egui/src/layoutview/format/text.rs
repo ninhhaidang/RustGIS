@@ -38,11 +38,10 @@ fn outline_rows(
     ui.end_row();
     let Some(o) = outline else { return };
     ui.label(tl!("Outline color"));
-    let mut c = crate::theme::c32(o.color);
-    let r = crate::widgets::color_button(ui, &mut c);
-    if r.changed() {
+    let (r, picked) = crate::widgets::rgba_button(ui, o.color);
+    if let Some(c) = picked {
         crate::widgets::one_step_per_press(app, &r);
-        update(app, json!({"outline": {"color": crate::theme::rgba(c).hex()}}));
+        update(app, json!({"outline": {"color": c.hex()}}));
     }
     ui.end_row();
     let input_label = ui.label(tl!("Outline width"));

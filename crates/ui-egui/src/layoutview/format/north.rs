@@ -29,11 +29,10 @@ pub(super) fn north_arrow_rows(app: &mut RustGisApp, ui: &mut Ui, e: &Element, u
     ui.end_row();
     for (label, key, current) in [("Fill", "fill", *fill), ("Outline", "outline", *outline)] {
         ui.label(tl!(label));
-        let mut c = crate::theme::c32(current);
-        let resp = crate::widgets::color_button(ui, &mut c);
-        if resp.changed() {
+        let (resp, picked) = crate::widgets::rgba_button(ui, current);
+        if let Some(c) = picked {
             crate::widgets::one_step_per_press(app, &resp);
-            update(app, json!({key: crate::theme::rgba(c).hex()}));
+            update(app, json!({key: c.hex()}));
         }
         ui.end_row();
     }

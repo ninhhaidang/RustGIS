@@ -240,11 +240,10 @@ pub(super) fn outline_rows(
 ) {
     egui::Grid::new(grid).num_columns(2).show(ui, |ui| {
         ui.label(tl!("Color"));
-        let mut c = crate::theme::c32(line.color);
-        let resp = crate::widgets::color_button(ui, &mut c);
-        if resp.changed() {
+        let (resp, picked) = crate::widgets::rgba_button(ui, line.color);
+        if let Some(c) = picked {
             crate::widgets::one_step_per_press(app, &resp);
-            update(app, json!({line.key: {"color": crate::theme::rgba(c).hex()}}));
+            update(app, json!({line.key: {"color": c.hex()}}));
         }
         ui.end_row();
         let input_label = ui.label(tl!("Line width"));
@@ -439,11 +438,10 @@ pub(super) fn properties(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li:
                             update(app, json!({"color": ink}));
                         }
                         let Some(current) = ink else { return };
-                        let mut c = crate::theme::c32(current);
-                        let resp = crate::widgets::color_button(ui, &mut c);
-                        if resp.changed() {
+                        let (resp, picked) = crate::widgets::rgba_button(ui, current);
+                        if let Some(c) = picked {
                             crate::widgets::one_step_per_press(app, &resp);
-                            update(app, json!({"color": crate::theme::rgba(c).hex()}));
+                            update(app, json!({"color": c.hex()}));
                         }
                     });
                     ui.end_row();
@@ -470,11 +468,10 @@ pub(super) fn properties(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li:
                 |ui| {
                     for (label, key, current) in [("Fill", "fill", b.fill), ("Outline", "outline", b.outline)] {
                         ui.label(tl!(label));
-                        let mut c = crate::theme::c32(current);
-                        let resp = crate::widgets::color_button(ui, &mut c);
-                        if resp.changed() {
+                        let (resp, picked) = crate::widgets::rgba_button(ui, current);
+                        if let Some(c) = picked {
                             crate::widgets::one_step_per_press(app, &resp);
-                            update(app, json!({"background": {key: crate::theme::rgba(c).hex()}}));
+                            update(app, json!({"background": {key: c.hex()}}));
                         }
                         ui.end_row();
                     }
