@@ -79,7 +79,7 @@ fn written(crs: Crs, v: f64) -> String {
     if is_degrees(crs) { format!("{v:.7}") } else { format!("{v:.3}") }
 }
 
-fn number(cell: &str) -> Option<f64> {
+pub(crate) fn number(cell: &str) -> Option<f64> {
     cell.trim().parse::<f64>().ok().filter(|v| v.is_finite())
 }
 

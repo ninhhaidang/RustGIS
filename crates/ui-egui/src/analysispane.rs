@@ -557,6 +557,35 @@ fn georef_points(rows: &[(bool, [String; 4])]) -> Result<Vec<Value>, (usize, usi
         .collect()
 }
 
+/// Whether the latest fit was asked of this layer, transformation and table, so its residuals still belong to it.
+fn georef_fitted(app: &RustGisApp) -> bool {
+    app.workflow.georef_fit.as_ref().is_some_and(|(layer, transform, rows)| {
+        *layer == app.workflow.layer && *transform == app.workflow.transform && *rows == app.workflow.georef
+    })
+}
+
+/// The table's rows as marks on the map while the Georeference section shows (#5324).
+pub(crate) fn georef_marks(app: &RustGisApp) -> Vec<crate::georefmarks::Mark> {
+    // Not while Pick and Apply refuse the table's system for this map: its places would land where no point is.
+    if app.ui.right != Some(crate::RightPane::Workflows) || app.workflow.section != "georeference" || georef_entry_error(app).is_some() {
+        return Vec::new();
+    }
+    // Without the scan's pixels only the image points are left out: the map points and residual lines still show.
+    let raster = georef_active_raster(app).and_then(|l| l.raster.as_ref()?.data.as_ref());
+    let image_at = |col: f64, row: f64| {
+        let r = raster?;
+        let (c, rw) = r.display_position(col, row);
+        // Not noted: drawing places no data.
+        let at = r.transformer().to_lonlat_unnoted(r.transform.to_world(c, rw))?;
+        // `pixel_position` wraps a click on another copy of the world onto the scan; a grid that is a whole turn is drawn
+        // on every copy, so its point goes back onto the map. A partial one is drawn only where it lies.
+        let whole_turn = r.turn_cols().is_some_and(|turn| f64::from(r.width) >= turn - 0.5);
+        Some(if whole_turn { rustgis_engine::geom::Coord::new(crate::mapmenu::wrap_lon(at.x), at.y) } else { at })
+    };
+    let residuals = app.workflow.result.as_ref().filter(|_| georef_fitted(app)).and_then(|r| r["residuals"].as_array());
+    crate::georefmarks::marks(&app.workflow.georef, georef_entry_crs(app), image_at, residuals.map(Vec::as_slice))
+}
+
 /// The column and row of a place clicked on a layer's image, in its file's pixels as
 /// `raster.georeference` takes them, or why there is none.
 fn image_position(app: &RustGisApp, c: rustgis_engine::geom::Coord) -> Result<(f64, f64), String> {
@@ -2565,9 +2594,7 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     Err(e) => show(app, Err(e)),
                 }
             }
-            let fitted = app.workflow.georef_fit.as_ref().is_some_and(|(layer, transform, rows)| {
-                *layer == app.workflow.layer && *transform == app.workflow.transform && *rows == app.workflow.georef
-            });
+            let fitted = georef_fitted(app);
             let compared = app
                 .workflow
                 .georef_fit
@@ -4739,6 +4766,94 @@ mod tests {
         app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
         assert_eq!((app.workflow.section, app.workflow.layer.as_str()), ("georeference", "scan A"));
         assert!(app.workflow.georef_replace.is_none());
+    }
+
+    /// #5324: the table's rows are marks on the map while the Georeference section shows, and nowhere else.
+    #[test]
+    fn the_rows_are_marked_on_the_map_only_while_the_georeference_section_shows() {
+        let mut app = RustGisApp::with_sample();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        type_points(&mut app);
+        app.workflow.georef.push((true, ["0.5", "0.5", "5", "6"].map(String::from)));
+        assert_eq!(georef_marks(&app).iter().map(|m| m.number).collect::<Vec<_>>(), [1, 2]);
+        app.workflow.section = "similar";
+        assert!(georef_marks(&app).is_empty());
+    }
+
+    /// #5324: a grid stored from 0 to 360° is drawn west of Greenwich past 180°, so an image point clicked there is
+    /// marked where it was clicked, not a turn away.
+    #[test]
+    fn an_image_point_on_a_grid_past_180_degrees_is_marked_where_it_was_clicked() {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let mut app = RustGisApp::with_sample();
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 90.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("globe", 360, 180, vec![vec![0.0; 360 * 180]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let id = app.session.map_mut().add_raster("globe", rustgis_engine::map::RasterLayer::from_path(r, "x.tif"));
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        // Column 300 is 300° east, which is 60° west.
+        app.workflow.georef.push((true, ["300.5", "90.5", "1", "2"].map(String::from)));
+        let at = georef_marks(&app)[0].image.expect("the point is on the image");
+        assert!((at.x + 59.5).abs() < 1e-9, "{at:?}");
+    }
+
+    /// #5324: the map points need no scan, so they stay when the layer is gone and only the image points are left out.
+    #[test]
+    fn the_map_points_stay_when_the_scan_is_gone() {
+        let mut app = RustGisApp::with_sample();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        type_points(&mut app);
+        assert_eq!(georef_marks(&app).iter().filter(|m| m.image.is_some()).count(), 1);
+        app.session.map_mut().remove_layers(&[a]);
+        let marks = georef_marks(&app);
+        assert_eq!((marks.len(), marks[0].image, marks[0].map.is_some()), (1, None, true));
+    }
+
+    /// #5324: a table in an Earth system on a map of another body is refused by Pick and Apply, and not drawn either.
+    #[test]
+    fn no_marks_are_drawn_while_the_tables_system_is_of_another_body() {
+        let mut app = RustGisApp::with_sample();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        app.workflow.transform = "Affine".into();
+        request_points_crs(&mut app, Crs::Epsg(32613));
+        app.workflow.georef.push(typed_madrid());
+        georef_crs_settle(&mut app);
+        assert!(!georef_marks(&app).is_empty());
+        app.session.map_mut().body = "mars".into();
+        assert!(georef_entry_error(&app).is_some());
+        assert!(georef_marks(&app).is_empty());
+    }
+
+    /// #5324: a geographic raster that is not a whole turn is drawn only where it lies, so its points are marked there.
+    #[test]
+    fn an_image_point_on_a_partial_grid_past_180_degrees_stays_on_its_scan() {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let mut app = RustGisApp::with_sample();
+        let gt = GeoTransform { origin_x: 170.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("strip", 20, 20, vec![vec![0.0; 400]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let id = app.session.map_mut().add_raster("strip", rustgis_engine::map::RasterLayer::from_path(r, "x.tif"));
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        // Column 15.5 is 185.5° east: where the scan is drawn.
+        app.workflow.georef.push((true, ["15.5", "5.5", "1", "2"].map(String::from)));
+        let at = georef_marks(&app)[0].image.expect("the point is on the image");
+        assert!((at.x - 185.5).abs() < 1e-9, "{at:?}");
+    }
+
+    /// #5324: residuals of another table, or of another transformation, draw no line.
+    #[test]
+    fn residuals_of_a_fit_the_table_no_longer_holds_draw_no_line() {
+        let mut app = RustGisApp::with_sample();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        type_points(&mut app);
+        app.workflow.result = Some(json!({"residuals": [{"pixels": [0.5, 0.5], "map": [0.25, 0.25]}]}));
+        app.workflow.georef_fit = Some((app.workflow.layer.clone(), app.workflow.transform.clone(), app.workflow.georef.clone()));
+        assert!(georef_marks(&app)[0].fitted.is_some());
+        // A point typed since: the fit was of other rows.
+        app.workflow.georef.push((true, ["0.5", "0.5", "5", "6"].map(String::from)));
+        assert!(georef_marks(&app).iter().all(|m| m.fitted.is_none()));
     }
 
     /// #5147: `workflow.layer` is every section's (another section's combo, or the frame that picks the first layer

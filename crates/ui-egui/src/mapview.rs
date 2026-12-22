@@ -4970,14 +4970,25 @@ fn overlays(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, t:
     crate::spectralui::paint(app, p, t, |c| lonlat_to_screen(app, rect, c));
     // The place of the profile sample the pointer is over on the Profile pane's chart.
     crate::workspacepanes::paint_cursor(app, p, t, |c| lonlat_to_screen(app, rect, c));
+    // The Georeference table's rows, each under its own number.
+    crate::georefmarks::paint(app, p, |c| lonlat_to_screen(app, rect, c));
     // Points picked for a workflow.
     if let Some(pick) = &app.workflow.pick {
         let pts = pick.points.clone();
+        // A Georeference pick's two clicks make the table's next row.
+        let georef = pick.purpose == crate::analysispane::GCP_PURPOSE;
         for (i, c) in pts.iter().enumerate() {
             if let Some(sp) = lonlat_to_screen(app, rect, *c) {
-                p.circle_filled(sp, 6.0, Color32::from_rgb(0xE5, 0x6A, 0x1A));
-                p.circle_stroke(sp, 6.0, Stroke::new(1.5, Color32::WHITE));
-                p.text(sp + vec2(9.0, -9.0), Align2::LEFT_BOTTOM, (i + 1).to_string(), semibold(11.0), Color32::from_rgb(0xE5, 0x6A, 0x1A));
+                let n = if georef { app.workflow.georef.len() + 1 } else { i + 1 };
+                // The second click of a Georeference pick is the map point: a square, as the table's rows draw it.
+                let color = if georef && i == 1 { crate::georefmarks::MAP } else { crate::georefmarks::IMAGE };
+                if georef && i == 1 {
+                    crate::georefmarks::square(p, sp, color, Color32::WHITE);
+                } else {
+                    p.circle_filled(sp, 6.0, color);
+                    p.circle_stroke(sp, 6.0, Stroke::new(1.5, Color32::WHITE));
+                }
+                p.text(sp + vec2(9.0, -9.0), Align2::LEFT_BOTTOM, n.to_string(), semibold(11.0), color);
             }
         }
     }

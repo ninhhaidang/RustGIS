@@ -158,18 +158,39 @@ fn system_name(p: &rustgis_engine::map::Projection) -> String {
     }
 }
 
-/// The conversion of a layer's system, kept from the last frame that asked for the same system:
-/// a system read from a file without a code (WKT) is otherwise built again each frame.
-fn layer_conversion(crs: rustgis_engine::data::raster::Crs) -> Option<rustgis_engine::data::raster::Transformer> {
-    static LAST: std::sync::Mutex<Option<(rustgis_engine::data::raster::Crs, rustgis_engine::data::raster::Transformer)>> =
-        std::sync::Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(t) = last.as_ref().filter(|(kept, _)| *kept == crs).map(|(_, t)| t.clone()) {
-        return Some(t);
+/// The systems asked for lately and what became of each: its conversion, or `None` for one that can't be built, so
+/// that one is tried once and not in every frame.
+#[derive(Default)]
+struct Kept(Vec<(rustgis_engine::data::raster::Crs, Option<rustgis_engine::data::raster::Transformer>)>);
+
+impl Kept {
+    fn get(
+        &mut self,
+        crs: rustgis_engine::data::raster::Crs,
+        build: impl FnOnce() -> Option<rustgis_engine::data::raster::Transformer>,
+    ) -> Option<rustgis_engine::data::raster::Transformer> {
+        if let Some(i) = self.0.iter().position(|(kept, _)| *kept == crs) {
+            let entry = self.0.remove(i);
+            let t = entry.1.clone();
+            self.0.push(entry);
+            return t;
+        }
+        let t = build();
+        if self.0.len() == 4 {
+            self.0.remove(0);
+        }
+        self.0.push((crs, t.clone()));
+        t
     }
-    let t = crs.transformer().ok()?;
-    *last = Some((crs, t.clone()));
-    Some(t)
+}
+
+/// The conversion of a system the map asks for each frame (a layer's, the Georeference table's), kept from the last
+/// frames that asked for the same system: a system read from a file without a code (WKT) is otherwise built again each
+/// frame. A few are kept, as two systems are asked in every frame.
+pub(crate) fn layer_conversion(crs: rustgis_engine::data::raster::Crs) -> Option<rustgis_engine::data::raster::Transformer> {
+    static LAST: std::sync::Mutex<Kept> = std::sync::Mutex::new(Kept(Vec::new()));
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    last.get(crs, || crs.transformer().ok())
 }
 
 /// The name of a projected system's unit by the metres in it: `m`, `ft` (international feet),
@@ -302,6 +323,33 @@ impl MapSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #5324: a system that can't be built is tried once, not in every frame, and the others stay kept.
+    #[test]
+    fn a_system_that_cant_be_built_is_tried_once() {
+        use rustgis_engine::data::raster::Crs;
+        let mut kept = Kept::default();
+        let mut tried = 0;
+        for _ in 0..3 {
+            assert!(
+                kept.get(Crs::Epsg(1), || {
+                    tried += 1;
+                    None
+                })
+                .is_none()
+            );
+        }
+        assert_eq!(tried, 1);
+        assert!(kept.get(Crs::WebMercator, || Crs::WebMercator.transformer().ok()).is_some());
+        assert!(kept.get(Crs::WebMercator, || None).is_some(), "a built one is kept");
+        // Refreshing an entry on a hit keeps it ahead of older idle entries when capacity is exceeded.
+        for code in [2, 3, 4] {
+            let _ = kept.get(Crs::Epsg(code), || None);
+        }
+        assert!(kept.get(Crs::WebMercator, || None).is_some(), "hitting an entry refreshes it");
+        let _ = kept.get(Crs::Epsg(5), || None);
+        assert!(kept.get(Crs::WebMercator, || None).is_some(), "refreshed entry survives eviction of an older idle one");
+    }
 
     /// On a local engineering drawing's map (#1971) the pointer reads in the drawing's metres,
     /// whatever format is chosen, named so it can be given back to `map.projection`, and without

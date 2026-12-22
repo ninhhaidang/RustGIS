@@ -64,6 +64,7 @@ mod geocodeui;
 mod geolibreui;
 mod geometrycalc;
 mod georefcrs;
+mod georefmarks;
 mod globe_drape;
 mod graphicformat;
 mod holdwatch;
