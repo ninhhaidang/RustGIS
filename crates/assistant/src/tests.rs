@@ -3603,6 +3603,45 @@ fn tool_output_truncation_is_valid_json() {
     }
 }
 
+/// #5323: GCP commands can opt into pages that remain structured MCP results instead of the generic 40 KB preview.
+#[test]
+fn large_gcp_command_pages_fit_the_mcp_result_budget() {
+    let mut s = sample();
+    let points: Vec<Value> = (0..rustgis_engine::data::gcp_file::MAX_POINTS)
+        .map(|i| {
+            let n = i as f64;
+            json!([n + 0.123_456_789, n + 0.987_654_321, -123.456_789_012_345 + n / 10_000.0, 45.678_901_234_567 + n / 10_000.0])
+        })
+        .collect();
+    let command =
+        |id: &str, params: Value| ToolCall { id: "gcp".into(), name: "run_command".into(), args: json!({"command": id, "params": params}) };
+
+    let write = command("raster.gcpWrite", json!({"points": &points, "crs": "EPSG:4326", "format": "csv"}));
+    let preview: Value = serde_json::from_str(&run_tool_call(&mut s, &write).unwrap()).unwrap();
+    assert_eq!(preview["truncated"], true, "the unchanged full answer still follows the shared MCP budget");
+
+    let page = command("raster.gcpWrite", json!({"points": &points, "crs": "EPSG:4326", "format": "csv", "offset": 0, "limit": 6000}));
+    let page_text = run_tool_call(&mut s, &page).unwrap();
+    assert!(page_text.len() <= tools::MAX_RESULT);
+    let page: Value = serde_json::from_str(&page_text).unwrap();
+    assert_eq!((page["offset"].as_u64(), page["next_offset"].as_u64()), (Some(0), Some(6000)));
+    assert!(page["total_bytes"].as_u64().is_some_and(|bytes| bytes > tools::MAX_RESULT as u64));
+
+    let full = s.run("raster.gcpWrite", &json!({"points": &points, "crs": "EPSG:4326", "format": "csv"})).unwrap();
+    let text = full["text"].as_str().unwrap();
+    let read = command("raster.gcpRead", json!({"text": text, "format": "csv"}));
+    let preview: Value = serde_json::from_str(&run_tool_call(&mut s, &read).unwrap()).unwrap();
+    assert_eq!(preview["truncated"], true);
+
+    let read_page = command("raster.gcpRead", json!({"text": text, "format": "csv", "offset": 900, "limit": 100}));
+    let page_text = run_tool_call(&mut s, &read_page).unwrap();
+    assert!(page_text.len() <= tools::MAX_RESULT);
+    let page: Value = serde_json::from_str(&page_text).unwrap();
+    assert_eq!((page["offset"].as_u64(), page["total_points"].as_u64()), (Some(900), Some(1000)));
+    assert_eq!(page["points"].as_array().map(Vec::len), Some(100));
+    assert!(page.get("next_offset").is_none());
+}
+
 /// A client with a small output budget can recover an entire document through complete-line continuation.
 #[test]
 fn documentation_reads_resume_without_gaps() {

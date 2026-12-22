@@ -13596,6 +13596,94 @@ fn control_point_files_round_trip_and_say_what_they_lose() {
     }
 }
 
+/// #5323: the full control-point answers stay unchanged for every existing caller, while an MCP client can page
+/// either the points read or the text written without its 40,000-byte result preview replacing the structured answer.
+#[test]
+fn large_control_point_files_can_be_paged_without_changing_full_answers() {
+    const MCP_RESULT_BYTES: usize = 40_000;
+    let mut s = world();
+    let points: Vec<Value> = (0..rustgis_data::gcp_file::MAX_POINTS)
+        .map(|i| {
+            let n = i as f64;
+            json!([n + 0.123_456_789, n + 0.987_654_321, -123.456_789_012_345 + n / 10_000.0, 45.678_901_234_567 + n / 10_000.0])
+        })
+        .collect();
+
+    let write_params = json!({"points": &points, "crs": "EPSG:4326", "format": "csv"});
+    let full_write = s.run("raster.gcpWrite", &write_params).unwrap();
+    let full_text = full_write["text"].as_str().unwrap();
+    assert!(full_write.get("offset").is_none() && full_write.get("total_bytes").is_none(), "the default answer has its original shape");
+    assert!(full_write.to_string().len() > MCP_RESULT_BYTES, "the fixture must cross MCP's default result budget");
+
+    let mut rebuilt = String::new();
+    let mut offset = 0_u64;
+    loop {
+        let page = s
+            .run("raster.gcpWrite", &json!({"points": &points, "crs": "EPSG:4326", "format": "csv", "offset": offset, "limit": 6000}))
+            .unwrap();
+        assert!(page.to_string().len() < MCP_RESULT_BYTES, "{offset}: {} bytes", page.to_string().len());
+        assert_eq!(page["offset"], offset);
+        assert_eq!(page["total_bytes"], full_text.len());
+        rebuilt.push_str(page["text"].as_str().unwrap());
+        let Some(next) = page.get("next_offset").and_then(Value::as_u64) else {
+            assert_eq!(page["truncated"], true, "the final non-first page is still a slice of the whole file");
+            break;
+        };
+        assert!(next > offset, "every page makes progress");
+        offset = next;
+    }
+    assert_eq!(rebuilt, full_text);
+
+    let full_read = s.run("raster.gcpRead", &json!({"text": full_text, "format": "csv"})).unwrap();
+    assert_eq!(full_read["points"].as_array().map(Vec::len), Some(points.len()));
+    assert!(full_read.get("offset").is_none() && full_read.get("total_points").is_none(), "the default answer has its original shape");
+    assert!(full_read.to_string().len() > MCP_RESULT_BYTES, "the fixture must cross MCP's default result budget");
+
+    let mut rebuilt_points = Vec::new();
+    let mut offset = 0_u64;
+    loop {
+        let page = s.run("raster.gcpRead", &json!({"text": full_text, "format": "csv", "offset": offset, "limit": 73})).unwrap();
+        assert!(page.to_string().len() < MCP_RESULT_BYTES, "{offset}: {} bytes", page.to_string().len());
+        assert_eq!(page["offset"], offset);
+        assert_eq!(page["total_points"], points.len());
+        rebuilt_points.extend(page["points"].as_array().into_iter().flatten().cloned());
+        let Some(next) = page.get("next_offset").and_then(Value::as_u64) else {
+            break;
+        };
+        assert!(next > offset, "every page makes progress");
+        offset = next;
+    }
+    assert_eq!(rebuilt_points, *full_read["points"].as_array().unwrap());
+
+    // Multi-byte UTF-8 boundary handling and invalid paging bounds.
+    let utf8_id = "https://example.org/café/canvas";
+    let iiif_full = s
+        .run(
+            "raster.gcpWrite",
+            &json!({"points": &points[..2], "crs": "EPSG:4326", "format": "iiif", "target": {"id": utf8_id, "width": 100, "height": 100}}),
+        )
+        .unwrap();
+    let iiif_text = iiif_full["text"].as_str().unwrap();
+    let accent = iiif_text.find('é').unwrap();
+    let err = s
+        .run(
+            "raster.gcpWrite",
+            &json!({"points": &points[..2], "crs": "EPSG:4326", "format": "iiif", "target": {"id": utf8_id, "width": 100, "height": 100}, "offset": accent + 1, "limit": 10}),
+        )
+        .unwrap_err();
+    assert!(err.contains("UTF-8 character boundary"), "{err}");
+    let single = s
+        .run(
+            "raster.gcpWrite",
+            &json!({"points": &points[..2], "crs": "EPSG:4326", "format": "iiif", "target": {"id": utf8_id, "width": 100, "height": 100}, "offset": accent, "limit": 1}),
+        )
+        .unwrap();
+    assert_eq!(single["text"], "é");
+    assert_eq!(single["next_offset"], accent + 'é'.len_utf8());
+    assert!(s.run("raster.gcpRead", &json!({"text": full_text, "format": "csv", "limit": 0})).is_err());
+    assert!(s.run("raster.gcpWrite", &json!({"points": &points[..2], "crs": "EPSG:4326", "format": "csv", "limit": 6001})).is_err());
+}
+
 /// #5207: the residuals of a `.points` file come from a fit made here, on the window's thread: a spline over what its
 /// leave-one-out takes isn't fitted, its file says 0, and a notice says so; a smaller one writes them.
 #[test]

@@ -67,10 +67,10 @@ pub fn commands() -> Vec<C> {
         ),
         // Reading and writing a control point file is text in, text out: the program picks the file.
         C::new("raster.gcpRead", "Read Control Points", "Imagery › Alignment", gcp_read).roles(&[]).effects(crate::policy::Effects::NONE).view().params(
-            r#"{"text": the file's text (QGIS .points, an IIIF Georeference Annotation, or CSV/TXT; up to 8 MB and 1000 points), "format"?: "points"|"iiif"|"csv" (default: what the text looks like)}. Answers the file's format, count, target (the width and height in pixels of the image an IIIF annotation was made for, or null), points ([[column, row, x, y, on], …], as raster.gcpFit takes them), crs (the system of x and y when the file gives one; an IIIF annotation: EPSG:4326) and transformation (the transform the file names, as raster.gcpFit calls it, or null); rows it can't read are said, with their lines"#,
+            r#"{"text": the file's text (QGIS .points, an IIIF Georeference Annotation, or CSV/TXT; up to 8 MB and 1000 points), "format"?: "points"|"iiif"|"csv" (default: what the text looks like), "offset"?: zero-based first point, "limit"?: 1..100 points}. Answers the file's format, count, target (the width and height in pixels of the image an IIIF annotation was made for, or null), points ([[column, row, x, y, on], …], as raster.gcpFit takes them), crs (the system of x and y when the file gives one; an IIIF annotation: EPSG:4326) and transformation (the transform the file names, as raster.gcpFit calls it, or null); rows it can't read are said, with their lines. With neither offset nor limit the full, backwards-compatible answer is returned. MCP's default result budget is 40,000 bytes: give either paging parameter for at most 100 points and total_points, offset, truncated and next_offset continuation metadata"#,
         ),
         C::new("raster.gcpWrite", "Write Control Points", "Imagery › Alignment", gcp_write).roles(&[]).effects(crate::policy::Effects::NONE).view().params(
-            r#"{"points": [[column, row, x, y, on?], …] (as raster.gcpFit), "crs": the system of x and y (EPSG code, "EPSG:n" or WKT), "format": "points"|"iiif"|"csv", "transform"?: as raster.gcpFit, or "shift" (Shift and scale only, which makes no fit: a .points file then has 0 for its residuals, and says so); named in an IIIF annotation; a .points file gets the pixel residuals of its fit when it can be made, those of raster.gcpFit's default fit (similarity under 3 points switched on, else affine) when none is given, "target"?: {"id": the image's address, "width", "height"} (required for iiif: an annotation names the image it georeferences)}. Answers text (the file's text), format and count; what the format can't hold is said"#,
+            r#"{"points": [[column, row, x, y, on?], …] (as raster.gcpFit), "crs": the system of x and y (EPSG code, "EPSG:n" or WKT), "format": "points"|"iiif"|"csv", "transform"?: as raster.gcpFit, or "shift" (Shift and scale only, which makes no fit: a .points file then has 0 for its residuals, and says so); named in an IIIF annotation; a .points file gets the pixel residuals of its fit when it can be made, those of raster.gcpFit's default fit (similarity under 3 points switched on, else affine) when none is given, "target"?: {"id": the image's address, "width", "height"} (required for iiif: an annotation names the image it georeferences), "offset"?: zero-based UTF-8 byte offset, "limit"?: 1..6000 bytes}. Answers text (the file's text), format and count; what the format can't hold is said. With neither offset nor limit the full, backwards-compatible answer is returned. MCP's default result budget is 40,000 bytes: give either slicing parameter for a bounded text slice and total_bytes, offset, truncated and next_offset continuation metadata; continue at next_offset, which is always a UTF-8 character boundary"#,
         ),
         C::new("raster.change", "Change Detection", "Imagery › Image Analysis", change).inputs(change_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .raster("Change Detection", change_work)
@@ -1670,6 +1670,17 @@ fn gcp_read(s: &mut Session, p: &Value) -> CmdResult {
         Some(f) => Some(gcp_file::Format::parse(f).ok_or_else(|| format!("unknown format '{f}': give points, iiif or csv"))?),
         None => None,
     };
+    const MAX_PAGE_POINTS: usize = 100;
+    let page = if paging_requested(p) {
+        let offset = page_number(p, "offset", 0, usize::MAX, "a whole number (zero-based point offset)")?;
+        let limit = page_number(p, "limit", MAX_PAGE_POINTS, MAX_PAGE_POINTS, "a whole number from 1 to 100")?;
+        if limit == 0 {
+            return Err("limit must be a whole number from 1 to 100".into());
+        }
+        Some((offset, limit))
+    } else {
+        None
+    };
     let loaded = gcp_file::read(text, format)?;
     for note in loaded.notes {
         s.say(note);
@@ -1681,18 +1692,50 @@ fn gcp_read(s: &mut Session, p: &Value) -> CmdResult {
             "the file gives no coordinate system: its numbers are read in the system the points are given in",
         ));
     }
-    let points: Vec<Value> = loaded.points.iter().map(|g| json!([g.col, g.row, g.x, g.y, g.on])).collect();
+    let total_points = loaded.points.len();
     let target = loaded.target_size.map(|(width, height)| json!({"width": width, "height": height}));
-    Ok(json!({
+    let (slice, page_bounds) = match page {
+        None => (&loaded.points[..], None),
+        Some((offset, limit)) => {
+            let offset = offset.min(total_points);
+            let end = offset.saturating_add(limit).min(total_points);
+            (&loaded.points[offset..end], Some((offset, end)))
+        }
+    };
+    let points: Vec<Value> = slice.iter().map(|g| json!([g.col, g.row, g.x, g.y, g.on])).collect();
+    let mut out = json!({
         "format": loaded.format.id(),
-        "count": points.len(),
+        "count": total_points,
         "points": points,
         // A system built from a definition is answered as the definition it was read from, which `Crs::parse` reads back as
         // that system: its PROJ string has lost the units and axes, and `Crs::parse` refuses one that names a grid.
         "crs": loaded.crs.map(Crs::definition_or_code),
         "transformation": loaded.transformation,
         "target": target,
-    }))
+    });
+    if let Some((offset, end)) = page_bounds {
+        out["offset"] = json!(offset);
+        out["total_points"] = json!(total_points);
+        out["truncated"] = json!(offset > 0 || end < total_points);
+        if end < total_points {
+            out["next_offset"] = json!(end);
+        }
+    }
+    Ok(out)
+}
+
+fn paging_requested(p: &Value) -> bool {
+    ["offset", "limit"].iter().any(|key| p.get(key).is_some_and(|value| !value.is_null()))
+}
+
+fn page_number(p: &Value, key: &str, default: usize, max: usize, range: &str) -> Result<usize, String> {
+    let Some(value) = p.get(key).filter(|value| !value.is_null()) else {
+        return Ok(default);
+    };
+    let Some(number) = uint(p, key).and_then(|number| usize::try_from(number).ok()).filter(|number| *number <= max) else {
+        return Err(format!("{key} {value}: {range}"));
+    };
+    Ok(number)
 }
 
 /// `raster.gcpWrite`: the text of a control point file (see [`rustgis_data::gcp_file`]). A fit for the residuals of a
@@ -1704,6 +1747,19 @@ fn gcp_write(s: &mut Session, p: &Value) -> CmdResult {
     let format = ps(p, "format").ok_or("format is required: points, iiif or csv")?;
     let format = gcp_file::Format::parse(format).ok_or_else(|| format!("unknown format '{format}': give points, iiif or csv"))?;
     // The system as a typed definition is read with the note it keeps (a shift it can't apply, a datum with no conversion).
+    // JSON can escape one input byte as six output bytes. Keeping a page at 6,000 bytes leaves room for the
+    // result envelope under MCP's 40,000-byte default even for text made entirely of escaped control characters.
+    const MAX_PAGE_BYTES: usize = 6_000;
+    let page = if paging_requested(p) {
+        let offset = page_number(p, "offset", 0, usize::MAX, "a whole number (zero-based UTF-8 byte offset)")?;
+        let limit = page_number(p, "limit", MAX_PAGE_BYTES, MAX_PAGE_BYTES, "a whole number from 1 to 6000")?;
+        if limit == 0 {
+            return Err("limit must be a whole number from 1 to 6000".into());
+        }
+        Some((offset, limit))
+    } else {
+        None
+    };
     let (crs, crs_note) = crs_param_read(p, "crs")?;
     let crs = crs.ok_or("crs is required: the system of x and y")?;
     if let Some(note) = crs_note {
@@ -1790,7 +1846,37 @@ fn gcp_write(s: &mut Session, p: &Value) -> CmdResult {
     }
     // The points the file holds: IIIF leaves out those switched off.
     let written = if format == gcp_file::Format::Iiif { points.iter().filter(|g| g.on).count() } else { points.len() };
-    Ok(json!({"text": text, "format": format.id(), "count": written}))
+    let Some((offset, limit)) = page else {
+        return Ok(json!({"text": text, "format": format.id(), "count": written}));
+    };
+    let offset = offset.min(text.len());
+    if !text.is_char_boundary(offset) {
+        return Err(format!("offset {offset}: must be a UTF-8 character boundary (continue at next_offset)"));
+    }
+    let wanted_end = offset.saturating_add(limit).min(text.len());
+    let mut end = wanted_end;
+    while end > offset && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    // A positive limit always makes progress, including when it lands inside the first multi-byte character.
+    if end == offset && end < text.len() {
+        end += 1;
+        while end < text.len() && !text.is_char_boundary(end) {
+            end += 1;
+        }
+    }
+    let mut out = json!({
+        "text": &text[offset..end],
+        "format": format.id(),
+        "count": written,
+        "offset": offset,
+        "total_bytes": text.len(),
+        "truncated": offset > 0 || end < text.len(),
+    });
+    if end < text.len() {
+        out["next_offset"] = json!(end);
+    }
+    Ok(out)
 }
 
 fn compare_answer(pts: &[Gcp]) -> CmdResult {
