@@ -2910,10 +2910,10 @@ fn each_chart_form_names_the_keys_it_doesnt_read() {
     use crate::layout::ChartForm;
     assert!(ChartForm::Bars.unread_keys().is_empty());
     let range = ChartForm::Range.unread_keys();
-    for read in ["order", "hideLabels", "max", "labelAlign"] {
+    for read in ["order", "hideLabels", "max", "labelAlign", "orientation"] {
         assert!(!range.contains(&read), "{read}");
     }
-    assert_eq!(range, ["other", "orientation", "mirror", "stack", "classes", "barOutline"]);
+    assert_eq!(range, ["other", "mirror", "stack", "classes", "barOutline"]);
     assert!(ChartForm::Treemap.unread_keys().contains(&"max"));
 }
 
@@ -2921,18 +2921,74 @@ fn each_chart_form_names_the_keys_it_doesnt_read() {
 /// largest, or at a maximum above that start; a span of nothing still has a length.
 #[test]
 fn a_ranges_axis_starts_at_its_smallest_value_rounded_down() {
-    let (lo, hi) = range_axis(0.31, 0.82, None).unwrap();
+    let (lo, hi) = range_axis(0.31, 0.82, None, None).unwrap();
     assert!((lo - 0.3).abs() < 1e-12 && hi == 0.82, "{lo} {hi}");
-    assert_eq!(range_axis(12.0, 20.0, None), Some((12.0, 20.0)));
-    assert_eq!(range_axis(-3.5, 2.0, None), Some((-4.0, 2.0)));
-    assert_eq!(range_axis(5.0, 5.0, None), Some((5.0, 6.0)));
-    assert_eq!(range_axis(0.0, 0.0, None), Some((0.0, 1.0)));
-    assert_eq!(range_axis(12.0, 20.0, Some(50.0)), Some((10.0, 50.0)));
-    assert_eq!(range_axis(12.0, 20.0, Some(10.0)), Some((12.0, 20.0)));
-    assert_eq!(range_axis(f64::NAN, 1.0, None), None);
-    assert_eq!(range_axis(2.0, 1.0, None), None);
-    let (lo, hi) = range_axis(-f64::MAX, f64::MAX, None).unwrap();
+    assert_eq!(range_axis(12.0, 20.0, None, None), Some((12.0, 20.0)));
+    assert_eq!(range_axis(-3.5, 2.0, None, None), Some((-4.0, 2.0)));
+    assert_eq!(range_axis(5.0, 5.0, None, None), Some((5.0, 6.0)));
+    assert_eq!(range_axis(0.0, 0.0, None, None), Some((0.0, 1.0)));
+    assert_eq!(range_axis(12.0, 20.0, None, Some(50.0)), Some((10.0, 50.0)));
+    assert_eq!(range_axis(12.0, 20.0, None, Some(10.0)), Some((12.0, 20.0)));
+    assert_eq!(range_axis(f64::NAN, 1.0, None, None), None);
+    assert_eq!(range_axis(2.0, 1.0, None, None), None);
+    let (lo, hi) = range_axis(-f64::MAX, f64::MAX, None, None).unwrap();
     assert!(lo.is_finite() && lo <= -f64::MAX && hi == f64::MAX, "{lo} {hi}");
+}
+
+/// A range's scale (#5314) runs between a minimum and maximum given, any two numbers, wherever its
+/// values are, so two charts share one; one alone is taken only on its side of the values, and two
+/// the wrong way round not at all.
+#[test]
+fn a_ranges_axis_runs_between_the_limits_it_takes() {
+    let (a, b) = (Some(0.0), Some(1.0));
+    assert_eq!(range_axis(0.31, 0.82, a, b), Some((0.0, 1.0)));
+    assert_eq!(range_axis(5.0, 9.0, a, b), Some((0.0, 1.0)), "shared, its values past it");
+    assert_eq!(range_axis(5.0, 9.0, b, a), range_axis(5.0, 9.0, None, None), "the wrong way round");
+    assert_eq!(range_axis(-20.0, -5.0, Some(-30.0), Some(-1.0)), Some((-30.0, -1.0)));
+    assert_eq!(range_axis(-20.0, -5.0, None, Some(0.0)), Some((-20.0, 0.0)));
+    assert_eq!(range_limits(5.0, 9.0, Some(6.0), None), (Some(6.0), None), "inside its values");
+    assert_eq!(range_limits(5.0, 9.0, Some(9.0), None), (None, None));
+    assert_eq!(range_limits(5.0, 9.0, None, Some(5.0)), (None, None));
+    assert_eq!(range_limits(5.0, 9.0, Some(f64::NAN), Some(7.0)), (None, Some(7.0)));
+}
+
+/// A range's key (#5314) names its ends by their fields, or by the names given, a blank one its
+/// field's; its own maximum may be any number, bars' only above 0. The names and minimum are kept
+/// on bars, need the range's capability and are left out when none; a name past the most characters
+/// is cut when a layout is read, where a maximum bars can't draw to is let go without a second field.
+#[test]
+fn a_ranges_names_and_limits_are_its_own() {
+    let ds = seasons();
+    let base = serde_json::json!({"field": "mar", "field2": "sep", "form": "range"});
+    let with = |more: serde_json::Value| {
+        let mut c = base.clone();
+        c.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        chart(c)
+    };
+    let names = |c: &ElementKind| c.chart_data(&ds).unwrap().end_names;
+    assert_eq!(names(&with(serde_json::json!({}))), ["mar", "sep"]);
+    assert_eq!(names(&with(serde_json::json!({"end_names": ["March", " "]}))), ["March", "sep"]);
+    assert_eq!(names(&with(serde_json::json!({"form": "bars", "end_names": ["March", "x"]}))), ["", ""]);
+    let limits = |c: &ElementKind| c.chart_look().map(|l| (l.min, l.max)).unwrap();
+    assert_eq!(limits(&with(serde_json::json!({"min": -9.0, "max": -1.0}))), (Some(-9.0), Some(-1.0)));
+    assert_eq!(limits(&with(serde_json::json!({"min": -9.0, "max": -1.0, "form": "bars"}))), (None, None));
+    for own in [serde_json::json!({"field": "mar", "min": 1.0}), serde_json::json!({"field": "mar", "end_names": ["a", "b"]})] {
+        assert!(chart(own).chart_uses_range());
+    }
+    let text = serde_json::to_string(&chart(serde_json::json!({"field": "mar"}))).unwrap();
+    assert!(!text.contains("end_names") && !text.contains("\"min\""), "{text}");
+    let mut l = Layout::new("Page", 120.0, 90.0);
+    let frame = serde_json::json!({"MapFrame": {"map": "m", "center": {"x": 0, "y": 0}, "scale": 1000000}});
+    l.add("Frame", (0.0, 0.0, 50.0, 50.0), serde_json::from_value(frame).unwrap());
+    let long = "é".repeat(MAX_END_NAME_CHARS + 1);
+    let a = l.add("a", (0.0, 0.0, 50.0, 50.0), with(serde_json::json!({"max": -1.0, "end_names": [long, "b"]})));
+    let b = l.add("b", (0.0, 0.0, 50.0, 50.0), chart(serde_json::json!({"field": "mar", "max": -1.0})));
+    l.clamp();
+    let kept = |id: u32| match &l.element(id).unwrap().kind {
+        ElementKind::Chart { max, end_names, .. } => (*max, end_names.as_ref().map(|n| n[0].chars().count())),
+        k => panic!("{k:?}"),
+    };
+    assert_eq!((kept(a), kept(b)), ((Some(-1.0), Some(MAX_END_NAME_CHARS)), (None, None)));
 }
 
 /// A treemap always takes its largest values first, so its limit keeps the largest whatever its

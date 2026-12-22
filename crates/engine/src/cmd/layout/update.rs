@@ -404,8 +404,8 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     // "dash": null makes a line solid, "background": null takes the background away, and
     // "border": null gives a map frame its default border,
     // "color": null gives a legend, colorbar, table or chart its default ink, "title",
-    // "barColor", "endColors", "max" or "barOutline": null a chart its given title, default bars,
-    // a range's own ends, its bars' own scale or no outline, and "unitLabel": null a scale bar its
+    // "barColor", "endColors", "endNames", "min", "max" or "barOutline": null a chart its given
+    // title, default bars, a range's own ends, its bars' own scale or no outline, and "unitLabel": null a scale bar its
     // unit's abbreviation
     // ([`ElementKind::null_resets`]), so they are changes too.
     let current = s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind);
@@ -1360,6 +1360,8 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             percent,
             field2,
             end_colors,
+            end_names,
+            min,
             ..
         } => {
             if let Some((l, f)) = &checked {
@@ -1375,7 +1377,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
                 (*classes, *stack) = (o.classes, o.stack);
                 (*mirror, *max, *hide_labels, *bar_outline, *form, *percent) =
                     (o.mirror, o.max, o.hide_labels, o.bar_outline, o.form, o.percent);
-                (*field2, *end_colors) = (o.field2, o.end_colors);
+                (*field2, *end_colors, *end_names, *min) = (o.field2, o.end_colors, o.end_names, o.min);
             }
             if let Some(f) = chart_field {
                 *field = f;
@@ -1439,13 +1441,17 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         say_table_cut(s, li, id);
     }
     // A chart told what to draw, or coloured by classes, says what it leaves out of it.
-    // Given a maximum, it says the bars past it.
+    // Given a maximum or a minimum, it says the bars past it.
     if let Some(said) = chart_unread {
         s.notify(said, false);
     }
     // Drawn in another form, it says what that form leaves out (#2860).
     if !chart_said.is_empty()
-        || ((checked.is_some() || gives_chart_data(p) || b(p, "classes") == Some(true) || gives(p, "max") || gives(p, "form"))
+        || ((checked.is_some()
+            || gives_chart_data(p)
+            || b(p, "classes") == Some(true)
+            || ["max", "min", "form"].iter().any(|k| gives(p, k))
+            || range_limit_let_go(s, li, id, p))
             && is_chart(s, li, id))
     {
         for said in chart_said {

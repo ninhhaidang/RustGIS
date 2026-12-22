@@ -1555,20 +1555,28 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   **Stack by** are hidden while it is one, and kept for its bars. From a command:
   `layout.addElement={"kind":"chart","layer":"solos","field":"km2","group":"grupo","form":"treemap","classes":true,"values":true,"percent":true}`,
   and `layout.update={"element":6,"form":"bars"}` for bars again.
-- **Range**: a chart drawn with `"form": "range"` (#5314) draws a row per bar, running across: a
+- **Range**: a chart drawn with `"form": "range"` (#5314) draws a row per bar, running across, or
+  with **Orientation** vertical a column per bar, standing up: a
   line from its value to a second one, its `field2`'s, with a circle at the first end and a
   diamond at the second, so the ends can be told apart without their colours (`endColors`, green
-  and orange by default; the line takes `barColor`, light grey by default). Grouped, each field
+  and orange by default; the line takes `barColor`, light grey by default). A key under the title
+  gives each end's mark and its field's name, or the names in `endNames` (`["March", "September"]`;
+  `""` keeps a field's name), one too wide for the chart cut short with "…", which a warning says.
+  Grouped, each field
   takes the same statistic (a sum, mean, minimum or maximum; counting is refused, as it is the same
   for both). The scale starts at the smallest value rounded down, not at zero, as a row's position
-  carries its value, and ends at the largest, or at `max` when that is above the smallest. With
-  **Values**, each row's smaller value is written left of its end and its larger right of its end.
+  carries its value, and ends at the largest. `min` and `max`, any two numbers, set its ends by
+  hand, so two ranges given the same two share a scale; a row past either is drawn to that end,
+  which a warning counts. One given alone is used only where it leaves values on the scale (a
+  minimum below the largest, a maximum above the smallest), and a warning says when it isn't. With
+  **Values**, each row's smaller value is written left of its end and its larger right of its end
+  (in a column, under and over).
   A row with only one of its two values is left out, and a warning counts it, as it counts features
   with no number; grouped, a feature with no number in one field is left out of that field's
   statistic only, and said so. A `field2` the layer no longer has draws it as bars, saying so:
   with their stack, a title naming its one field, the bars' colour unless one is given, and the
   Format pane's rows for bars.
-  **Format** shows a range only the rows it reads. A range has no Other row and doesn't read `other`, `orientation`, `mirror`,
+  **Format** shows a range only the rows it reads. A range has no Other row and doesn't read `other`, `mirror`,
   `stack`, `classes` or `barOutline`, kept for its bars, which a notice names; taking its `field2`
   away draws it as bars again, saying so. **Form** offers Range only on a chart with a second
   field, which only commands give for now:

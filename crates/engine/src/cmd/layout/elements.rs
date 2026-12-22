@@ -981,6 +981,8 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                 percent: o.percent,
                 field2: o.field2,
                 end_colors: o.end_colors,
+                end_names: o.end_names,
+                min: o.min,
             };
             ("Chart Frame", place(p, l, (pw * 0.55, ph * 0.6, pw * 0.4, ph * 0.35))?, k)
         }
@@ -1801,6 +1803,8 @@ const ADD_CHART_KEYS: &[&str] = &[
     "percent",
     "field2",
     "endColors",
+    "endNames",
+    "min",
 ];
 
 /// Keys read by `layout.addElement` for a rectangle (#3074).

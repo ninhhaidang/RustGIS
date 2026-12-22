@@ -11343,8 +11343,79 @@ fn a_range_draws_a_line_between_its_two_ends_per_row() {
     // Ends a span of the smallest numbers apart are placed at the scale's ends, not at no place.
     let tiny = rustgis_map::layout::ChartData { bars: vec![(0.0, "a".into())], ends: vec![f64::from_bits(1)], ..Default::default() };
     let rows = RangeRows::new(Rect::from_xywh(0.0, 0.0, 200.0, 100.0).unwrap(), 0.0, &tiny, &look, (10.0, 1.0), false).unwrap();
-    let (a, b) = (rows.x(0.0), rows.x(f64::from_bits(1)));
+    let (a, b) = (rows.at(0.0), rows.at(f64::from_bits(1)));
     assert!(a.is_finite() && (b - a - rows.plot_w).abs() < 1e-3, "{a} {b}");
+}
+
+/// Standing up, a range (#5314) draws a column per bar, its larger value above its smaller, each
+/// value written past its end and its label under it; a minimum and maximum set its scale's ends,
+/// where a value past them stops.
+#[test]
+fn a_range_as_columns_stands_on_its_scale() {
+    let data = rustgis_map::layout::ChartData {
+        bars: vec![(8.0, "a".into()), (5.0, "b".into())],
+        ends: vec![4.0, 7.0],
+        labelled: true,
+        ..Default::default()
+    };
+    let look = ChartLook { form: ChartForm::Range, orientation: Orientation::Vertical, values: true, ..ChartLook::default() };
+    let r = Rect::from_xywh(0.0, 0.0, 200.0, 100.0).unwrap();
+    let rows = RangeRows::new(r, 0.0, &data, &look, (10.0, 1.0), false).unwrap();
+    let mut c = Canvas::new(200, 100).unwrap();
+    chart(&mut c, r, &data, &look, INK, 1.0, false);
+    let px = |x: f32, y: f32| c.pixmap().pixel(x as u32, y as u32).map(|p| (p.red(), p.green(), p.blue(), p.alpha())).unwrap();
+    let green = |x, y| matches!(px(x, y), (r, g, b, 255) if r < 0x60 && g > 0x70 && b < 0x70);
+    let orange = |x, y| matches!(px(x, y), (r, g, b, 255) if r > 0xC0 && (0x60..0xA0).contains(&g) && b < 0x50);
+    // The first column's circle, its 8, over its diamond; the second's diamond, its 7, over its circle.
+    assert!(rows.at(8.0) < rows.at(4.0), "up the page");
+    assert!(green(50.0, rows.at(8.0)) && orange(50.0, rows.at(4.0)), "{:?} {:?}", px(50.0, rows.at(8.0)), px(50.0, rows.at(4.0)));
+    assert!(orange(150.0, rows.at(7.0)) && green(150.0, rows.at(5.0)));
+    // Its values past its ends and its label under them, in their own room.
+    let written =
+        |ys: std::ops::Range<u32>| ys.into_iter().any(|y| (40..60).any(|x| c.pixmap().pixel(x, y).is_some_and(|p| p.alpha() > 0)));
+    let (top, bottom) = ((rows.at(8.0) - 6.0) as u32, (rows.at(4.0) + 6.0) as u32);
+    assert!(written(0..top) && written(bottom..86) && written(86..100), "{top} {bottom}");
+    // Between a minimum and maximum of its own, a value past either stops at that end.
+    let held = ChartLook { min: Some(5.0), max: Some(7.0), ..look };
+    let rows = RangeRows::new(r, 0.0, &data, &held, (10.0, 1.0), false).unwrap();
+    assert_eq!((rows.at(4.0), rows.at(8.0)), (rows.at(5.0), rows.at(7.0)));
+    assert!((rows.at(5.0) - rows.at(7.0) - rows.plot_w).abs() < 1e-3);
+    // Too low for its values and marks it draws its placeholder.
+    assert_eq!(chart_crowded(&data, &look, 50.0, 8.0), Some(Crowded::RangeRoom));
+}
+
+/// A range's key (#5314) names its two ends under its title, each by its mark in its colour, the
+/// second under the first where they don't fit side by side; its rows start below it. A name wider
+/// than the chart is cut and counted.
+#[test]
+fn a_ranges_key_names_its_two_ends() {
+    let named = |a: &str, b: &str| rustgis_map::layout::ChartData {
+        bars: vec![(8.0, "a".into())],
+        ends: vec![4.0],
+        end_names: [a.into(), b.into()],
+        ..Default::default()
+    };
+    let look = ChartLook { form: ChartForm::Range, ..ChartLook::default() };
+    let r = Rect::from_xywh(0.0, 0.0, 200.0, 100.0).unwrap();
+    let data = named("March", "September");
+    let key = |data: &rustgis_map::layout::ChartData, r: Rect| range_key(None, r, 0.0, &data.end_names, &look.end_colors, (10.0, 1.0), INK);
+    assert_eq!(key(&data, r), (14.0, 0));
+    assert_eq!(key(&named("", ""), r), (0.0, 0));
+    assert_eq!(key(&data, Rect::from_xywh(0.0, 0.0, 70.0, 100.0).unwrap()), (28.0, 0), "one under the other");
+    assert_eq!(key(&named(&"m".repeat(100), "s"), r), (28.0, 1));
+    assert!(key(&data, Rect::from_xywh(0.0, 0.0, 4.0, 100.0).unwrap()).0.is_infinite());
+    let mut c = Canvas::new(200, 100).unwrap();
+    chart(&mut c, r, &data, &look, INK, 1.0, false);
+    let green = |ys: std::ops::Range<u32>, xs: std::ops::Range<u32>| {
+        ys.flat_map(|y| xs.clone().map(move |x| (x, y)))
+            .any(|(x, y)| c.pixmap().pixel(x, y).is_some_and(|p| p.red() < 0x60 && p.green() > 0x70 && p.blue() < 0x70 && p.alpha() == 255))
+    };
+    assert!(green(0..14, 0..10), "the first end's mark in the key");
+    assert!(green(14..32, 180..200) && !green(0..14, 180..200), "the row under it");
+    // A name cut in its key is said, with the rows under a point if they are too.
+    let long = named(&"m".repeat(100), "s");
+    assert_eq!(chart_crowded(&long, &look, 50.0, 30.0), Some(Crowded::RangeKey { cut: 1, thin: false }));
+    assert_eq!(chart_crowded(&data, &look, 50.0, 3.0), Some(Crowded::RangeRoom));
 }
 
 /// A treemap (#2860) draws a box per bar, its area in proportion to its value, with a gap between

@@ -72,11 +72,13 @@ pub(super) fn chart(pm: &mut Canvas, r: Rect, data: &rustgis_map::layout::ChartD
     if look.form == ChartForm::Range {
         let px = 7.5 * 1.33 * ppp;
         let title_h = if data.title.is_empty() { 0.0 } else { px * 1.6 };
-        match RangeRows::new(r, title_h, data, look, (px, ppp), comma) {
+        let (key_h, _) = range_key(None, r, 0.0, &data.end_names, &look.end_colors, (px, ppp), dark);
+        match RangeRows::new(r, title_h + key_h, data, look, (px, ppp), comma) {
             Some(rows) if rows.has_room() => {
                 if !data.title.is_empty() {
                     text::text_at(pm, &data.title, r.x(), r.y() + title_h / 2.0, px * 1.15, dark, true, text::Align::Left, false);
                 }
+                range_key(Some(pm), r, r.y() + title_h, &data.end_names, &look.end_colors, (px, ppp), dark);
                 rows.draw(pm, data, look, dark);
             }
             _ => placeholder(pm, r, "Chart", ppp as f64),
@@ -574,9 +576,12 @@ pub enum Crowded {
     Columns,
     /// Its bars, or the room they run in, come under a point.
     Thin,
-    /// A range (#5314) whose labels, values and marks leave its rows no room: it draws its
-    /// placeholder.
+    /// A range (#5314) whose title, key, labels, values and marks leave its rows no room: it draws
+    /// its placeholder.
     RangeRoom,
+    /// A range with names of its key cut short to its width, and `thin`, its rows or the room they
+    /// run in under a point.
+    RangeKey { cut: usize, thin: bool },
 }
 
 /// Why a chart with bars to draw, `w` × `h` mm in its look, can't be read in that box, if it
@@ -588,11 +593,13 @@ pub fn chart_crowded(data: &rustgis_map::layout::ChartData, look: &ChartLook, w:
     let look = &drawn_look(data, look);
     if look.form == ChartForm::Range {
         let title_h = if data.title.is_empty() { 0.0 } else { px * 1.6 };
-        let rows = RangeRows::new(r, title_h, data, look, (px, 1.0), false)?;
+        let (key_h, cut) = range_key(None, r, 0.0, &data.end_names, &look.end_colors, (px, 1.0), INK);
+        let rows = RangeRows::new(r, title_h + key_h, data, look, (px, 1.0), false)?;
         if !rows.has_room() {
             return Some(Crowded::RangeRoom);
         }
-        return (rows.row_h * BAR_SHARE < POINT || rows.plot_w < POINT).then_some(Crowded::Thin);
+        let thin = rows.row_h * BAR_SHARE < POINT || rows.plot_w < POINT;
+        return if cut > 0 { Some(Crowded::RangeKey { cut, thin }) } else { thin.then_some(Crowded::Thin) };
     }
     if look.form == ChartForm::Treemap {
         return match treemap(None, r, data, look, (px, 1.0), false, INK) {
@@ -930,20 +937,86 @@ impl<'a> ChartBars<'a> {
     }
 }
 
-/// How a range (#5314) lays out its rows: a row per bar running across under its title, its label
-/// in a column at its left as bars have theirs, a line from its value to its second one
-/// ([`rustgis_map::layout::ChartData::ends`]) on the scale [`rustgis_map::layout::range_axis`]
-/// gives, a circle at the first end and a diamond at the second. With values, each row's smaller
-/// value is written left of its end and its larger right of its end, with room kept at either side
-/// for the widest, written smaller when they take over half the width beside the labels.
+/// The mark at a range's end (#5314) centred on `(x, y)`: a circle at its first, a diamond reaching
+/// `reach` each way at its second (`end` 0 or 1), so the ends are told apart without their colours.
+fn end_mark(pm: &mut Canvas, end: usize, (x, y): (f32, f32), reach: f32, colour: Rgba) {
+    let path = if end == 0 {
+        PathBuilder::from_circle(x, y, reach / MARK_REACH)
+    } else {
+        let mut diamond = PathBuilder::new();
+        diamond.move_to(x, y - reach);
+        diamond.line_to(x + reach, y);
+        diamond.line_to(x, y + reach);
+        diamond.line_to(x - reach, y);
+        diamond.close();
+        diamond.finish()
+    };
+    if let Some(path) = path {
+        pm.fill_path(&path, &paint(colour, 1.0), FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+/// How far a range's diamond reaches for a circle's radius of 1, so the two look the same size.
+const MARK_REACH: f32 = 1.25;
+
+/// A range's key from `top` (#5314): each end's mark in its colour and its name, the second on a line
+/// of its own where the two don't fit side by side, a name wider than the chart cut to it with "…".
+/// Returns the height it takes (0 without names, infinite in a chart narrower than a mark) and how
+/// many names it cuts. Without a canvas it only measures.
+pub(super) fn range_key(
+    mut pm: Option<&mut Canvas>,
+    r: Rect,
+    top: f32,
+    names: &[String; 2],
+    colours: &[Rgba; 2],
+    (px, ppp): (f32, f32),
+    dark: Rgba,
+) -> (f32, usize) {
+    if names.iter().all(String::is_empty) {
+        return (0.0, 0);
+    }
+    let (size, line_h) = (px * 0.9, px * 1.4);
+    let (mark, gap) = (size * 0.8, 2.0 * ppp);
+    let room = r.width() - mark - gap;
+    if room <= 0.0 {
+        return (f32::INFINITY, 0);
+    }
+    let (mut x, mut y, mut cut) = (r.x(), top, 0);
+    for (end, (name, colour)) in names.iter().zip(colours).enumerate() {
+        let fitted = super::picture::fitted_name(name, room, size / 1.33);
+        cut += usize::from(fitted != *name);
+        let w = mark + gap + text::measure(&fitted, size / 1.33, false);
+        if x > r.x() && x + w > r.right() {
+            (x, y) = (r.x(), y + line_h);
+        }
+        if let Some(pm) = pm.as_deref_mut() {
+            end_mark(pm, end, (x + mark / 2.0, y + line_h / 2.0), mark / 2.0, *colour);
+            text::text_at(pm, &fitted, x + mark + gap, y + line_h / 2.0, size, dark, false, text::Align::Left, false);
+        }
+        x += w + 3.0 * gap;
+    }
+    (y + line_h - top, cut)
+}
+
+/// How a range (#5314) lays out its rows under its title and key: a row per bar running across, its
+/// label in a column at its left as bars have theirs, or a column per bar standing up, its label
+/// under it; a line from its value to its second one ([`rustgis_map::layout::ChartData::ends`]) on
+/// the scale [`rustgis_map::layout::range_axis`] gives, a circle at the first end and a diamond at
+/// the second. With values, each row's smaller value is written before its end (left of it, or
+/// under it in a column) and its larger past its end, with room kept at either side for the widest,
+/// written smaller when a row's take over half the width beside the labels, or a column's its width.
 pub(super) struct RangeRows {
-    label_w: f32,
+    columns: bool,
+    /// The labels' column at the left of rows, or their line under columns; 0 without labels.
+    label_room: f32,
+    /// The room each row or column takes beside the next.
     row_h: f32,
     size: f32,
     value_size: f32,
-    /// The scale's start and end along the page, and how far a mark reaches either side of its value.
+    /// Where the scale starts along the page and how far it runs: right in rows, up in columns.
     plot_x: f32,
     pub(super) plot_w: f32,
+    /// How far a mark reaches either side of its value.
     reach: f32,
     axis: (f64, f64),
     top: f32,
@@ -954,12 +1027,12 @@ pub(super) struct RangeRows {
 }
 
 impl RangeRows {
-    /// The rows of `data` in `r` under a title `title_h` high, text `px` high at `ppp` pixels per
-    /// point, values with a decimal comma when `comma`. None without a row with both its values,
+    /// The rows of `data` in `r` under a title and key `head` high, text `px` high at `ppp` pixels
+    /// per point, values with a decimal comma when `comma`. None without a row with both its values,
     /// whose placeholder it draws.
     pub(super) fn new(
         r: Rect,
-        title_h: f32,
+        head: f32,
         data: &rustgis_map::layout::ChartData,
         look: &ChartLook,
         (px, ppp): (f32, f32),
@@ -969,12 +1042,7 @@ impl RangeRows {
             return None;
         }
         let (lo, hi) = data.range_span();
-        let axis = rustgis_map::layout::range_axis(lo, hi, look.max)?;
-        let label_w = if data.labelled && !look.hide_labels { r.width() * 0.32 } else { 0.0 };
-        let row_h = ((r.height() - title_h) / data.bars.len() as f32).min(18.0 * ppp);
-        let size = px.min(row_h * 0.9);
-        let reach = (row_h * 0.3).min(px * 0.4) * 1.25;
-        let gap = 2.0 * ppp;
+        let axis = rustgis_map::layout::range_axis(lo, hi, look.min, look.max)?;
         let text = |v: f64| decimal(rustgis_map::layout::chart_value_text(v, look.decimals), comma);
         let written: Vec<(String, String)> = if look.values {
             data.bars.iter().zip(&data.ends).map(|((a, _), b)| (text(a.min(*b)), text(a.max(*b)))).collect()
@@ -982,20 +1050,41 @@ impl RangeRows {
             Vec::new()
         };
         let widest = |size: f32, high: bool| {
-            let w = written.iter().map(|(l, h)| text::measure(if high { h } else { l }, size / 1.33, false)).fold(0.0, f32::max);
-            if w > 0.0 { w + gap } else { 0.0 }
+            written.iter().map(|(l, h)| text::measure(if high { h } else { l }, size / 1.33, false)).fold(0.0, f32::max)
+        };
+        let labelled = data.labelled && !look.hide_labels;
+        let (gap, count, top) = (2.0 * ppp, data.bars.len() as f32, r.y() + head);
+        let columns = look.orientation == Orientation::Vertical;
+        if columns {
+            let row_h = r.width() / count;
+            let reach = (row_h * 0.3).min(px * 0.4) * MARK_REACH;
+            let wide = widest(px, false).max(widest(px, true));
+            let value_size = if wide > row_h * 0.95 { px * row_h * 0.95 / wide } else { px };
+            let value_h = if look.values { value_size * 1.4 } else { 0.0 };
+            let label_room = if labelled { px * 1.4 } else { 0.0 };
+            let plot_x = r.bottom() - label_room - value_h - reach;
+            let plot_w = plot_x - reach - value_h - top;
+            return Some(RangeRows { columns, label_room, row_h, size: px, value_size, plot_x, plot_w, reach, axis, top, r, ppp, written });
+        }
+        let label_room = if labelled { r.width() * 0.32 } else { 0.0 };
+        let row_h = ((r.height() - head) / count).min(18.0 * ppp);
+        let size = px.min(row_h * 0.9);
+        let reach = (row_h * 0.3).min(px * 0.4) * MARK_REACH;
+        let room = |size: f32, high: bool| match widest(size, high) {
+            w if w > 0.0 => w + gap,
+            _ => 0.0,
         };
         // Values take at most half the width beside the labels, written smaller past that.
-        let beside = r.width() - label_w - 4.0 * ppp;
-        let (mut room_lo, mut room_hi) = (widest(size, false), widest(size, true));
+        let beside = r.width() - label_room - 4.0 * ppp;
+        let (mut room_lo, mut room_hi) = (room(size, false), room(size, true));
         let mut value_size = size;
         if room_lo + room_hi > beside * 0.5 {
             value_size = (size * (beside * 0.5 - 2.0 * gap) / (room_lo + room_hi - 2.0 * gap)).max(0.0);
-            (room_lo, room_hi) = (widest(value_size, false), widest(value_size, true));
+            (room_lo, room_hi) = (room(value_size, false), room(value_size, true));
         }
-        let plot_x = r.x() + label_w + room_lo + reach;
+        let plot_x = r.x() + label_room + room_lo + reach;
         let plot_w = beside - room_lo - room_hi - 2.0 * reach;
-        Some(RangeRows { label_w, row_h, size, value_size, plot_x, plot_w, reach, axis, top: r.y() + title_h, r, ppp, written })
+        Some(RangeRows { columns, label_room, row_h, size, value_size, plot_x, plot_w, reach, axis, top, r, ppp, written })
     }
 
     /// Whether its rows have room to be drawn: else it draws its placeholder.
@@ -1003,61 +1092,69 @@ impl RangeRows {
         self.plot_w > 0.0 && self.row_h > 0.0
     }
 
-    /// Where `v` is along the page: a value past the scale's end at its end.
-    pub(super) fn x(&self, v: f64) -> f32 {
+    /// Where `v` is along the page, across it in rows and up it in columns: a value past an end of
+    /// the scale at that end.
+    pub(super) fn at(&self, v: f64) -> f32 {
         let (lo, hi) = self.axis;
+        let v = v.clamp(lo, hi.max(lo));
         // Taken whole, so a span of the smallest numbers isn't halved to nothing; by halves only
         // when it is past a number's range, so it is measured all the same.
         let span = hi - lo;
         let share = if hi > lo && span.is_finite() {
-            (v.min(hi) - lo) / span
+            (v - lo) / span
         } else if hi > lo {
-            (v.min(hi) / 2.0 - lo / 2.0) / (hi / 2.0 - lo / 2.0)
+            (v / 2.0 - lo / 2.0) / (hi / 2.0 - lo / 2.0)
         } else {
             0.5
         };
         let share = if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.5 };
-        self.plot_x + self.plot_w * share as f32
+        self.plot_x + self.plot_w * share as f32 * if self.columns { -1.0 } else { 1.0 }
     }
 
     /// Draws each row: its line, its ends, its label and with values its values.
     fn draw(&self, pm: &mut Canvas, data: &rustgis_map::layout::ChartData, look: &ChartLook, dark: Rgba) {
-        let (ppp, gap) = (self.ppp, 2.0 * self.ppp);
-        let radius = self.reach / 1.25;
-        let shape = |pm: &mut Canvas, path: Option<tiny_skia::Path>, colour: Rgba| {
-            if let Some(path) = path {
-                pm.fill_path(&path, &paint(colour, 1.0), FillRule::Winding, Transform::identity(), None);
-            }
-        };
+        let (ppp, r) = (self.ppp, self.r);
+        let out = self.reach + 2.0 * ppp;
+        let thick = (self.row_h.min(18.0 * ppp) * 0.12).max(0.5 * ppp).min(self.reach / MARK_REACH);
         for (i, ((a, name), b)) in data.bars.iter().zip(&data.ends).enumerate() {
-            let y = self.top + self.row_h * (i as f32 + 0.5);
-            let (xa, xb) = (self.x(*a), self.x(*b));
-            let thick = (self.row_h * 0.12).max(0.5 * ppp).min(radius);
-            fill(pm, look.bar_color, xa.min(xb), y - thick / 2.0, (xa - xb).abs(), thick);
-            shape(pm, PathBuilder::from_circle(xa, y, radius), look.end_colors[0]);
-            let mut diamond = PathBuilder::new();
-            diamond.move_to(xb, y - self.reach);
-            diamond.line_to(xb + self.reach, y);
-            diamond.line_to(xb, y + self.reach);
-            diamond.line_to(xb - self.reach, y);
-            diamond.close();
-            shape(pm, diamond.finish(), look.end_colors[1]);
-            if self.label_w > 0.0 {
-                let t = fit_label(name, |t| text::measure(t, 7.5, false) * ppp > self.label_w - 4.0 * ppp);
-                let (lx, align) = if look.label_align == TextAlign::Right {
-                    (self.r.x() + self.label_w - 2.0 * ppp, text::Align::Right)
-                } else {
-                    (self.r.x(), text::Align::Left)
-                };
-                text::text_at(pm, &t, lx, y, self.size, dark, false, align, false);
+            let along = [self.at(*a), self.at(*b)];
+            let (from, to) = (along[0].min(along[1]), along[0].max(along[1]));
+            // Its middle across the run: down the page in rows, along it in columns.
+            let mid = if self.columns { r.x() } else { self.top } + self.row_h * (i as f32 + 0.5);
+            if self.columns {
+                fill(pm, look.bar_color, mid - thick / 2.0, from, thick, to - from);
+            } else {
+                fill(pm, look.bar_color, from, mid - thick / 2.0, to - from, thick);
             }
-            if let Some((low, high)) = self.written.get(i) {
-                let (left, right) = (xa.min(xb) - self.reach - gap, xa.max(xb) + self.reach + gap);
-                // Equal values are written once, at the right.
-                if a != b {
-                    text::text_at(pm, low, left, y, self.value_size, dark, false, text::Align::Right, false);
+            for (end, (at, colour)) in along.into_iter().zip(look.end_colors).enumerate() {
+                end_mark(pm, end, if self.columns { (mid, at) } else { (at, mid) }, self.reach, colour);
+            }
+            if self.label_room > 0.0 && self.columns {
+                let t = fit_label(name, |t| text::measure(t, self.size / 1.33, false) > self.row_h - 2.0 * ppp);
+                text::text_at(pm, &t, mid, r.bottom() - self.label_room / 2.0, self.size, dark, false, text::Align::Center, false);
+            } else if self.label_room > 0.0 {
+                let t = fit_label(name, |t| text::measure(t, 7.5, false) * ppp > self.label_room - 4.0 * ppp);
+                let (lx, align) = if look.label_align == TextAlign::Right {
+                    (r.x() + self.label_room - 2.0 * ppp, text::Align::Right)
+                } else {
+                    (r.x(), text::Align::Left)
+                };
+                text::text_at(pm, &t, lx, mid, self.size, dark, false, align, false);
+            }
+            let Some((low, high)) = self.written.get(i) else { continue };
+            // Equal values are written once, past their mark.
+            let low = (a != b).then_some(low);
+            if self.columns {
+                let half = self.reach + self.value_size * 0.7;
+                text::text_at(pm, high, mid, from - half, self.value_size, dark, false, text::Align::Center, false);
+                if let Some(low) = low {
+                    text::text_at(pm, low, mid, to + half, self.value_size, dark, false, text::Align::Center, false);
                 }
-                text::text_at(pm, high, right, y, self.value_size, dark, false, text::Align::Left, false);
+            } else {
+                text::text_at(pm, high, to + out, mid, self.value_size, dark, false, text::Align::Left, false);
+                if let Some(low) = low {
+                    text::text_at(pm, low, from - out, mid, self.value_size, dark, false, text::Align::Right, false);
+                }
             }
         }
     }

@@ -515,7 +515,7 @@ pub enum ElementKind {
         mirror: bool,
         /// The value at the far end of its bars' room, so that charts given the same one share a
         /// scale; a bar past it runs to that end. None, or one not above 0 (not read), its bars'
-        /// own.
+        /// own. Drawn as a range (#5314), any number, the end of its scale ([`range_limits`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max: Option<f64>,
         /// Its labels left out, their room given to the bars.
@@ -543,6 +543,14 @@ pub enum ElementKind {
         /// Its line between them takes `bar_color`, [`CHART_RANGE_LINE`] without one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         end_colors: Option<[Rgba; 2]>,
+        /// Drawn as a range, the names its key gives its first and second ends; none, or a blank
+        /// one, its field's ([`ElementKind::chart_end_names`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end_names: Option<[String; 2]>,
+        /// Drawn as a range, the start of its scale, any number ([`range_limits`]); none, its
+        /// smallest value rounded down.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<f64>,
     },
     /// A rectangle drawn on the page (a neatline or a backdrop). `width` is the outline's, in
     /// points (0: none).
@@ -1059,7 +1067,7 @@ impl ElementKind {
     }
 
     /// Whether `key` given as null changes an element of this kind, giving it back its default:
-    /// an ink's `color`, a chart's `title` (the title it is given), `barColor`, `endColors`, `max` (its bars'
+    /// an ink's `color`, a chart's `title` (the title it is given), `barColor`, `endColors`, `endNames`, `min`, `max` (its bars'
     /// own scale) and `barOutline` (none), a legend's, scale bar's or table's `textSize` (#2581), a
     /// scale bar's `unitLabel` (its unit's abbreviation) and `divisionValue` (the fit, #3741), a
     /// text's, north arrow's, scale bar's or legend's `haloColor` (automatic) and `haloWidth`, a
@@ -1069,7 +1077,8 @@ impl ElementKind {
     /// a legend's levels (#3676).
     pub fn null_resets(&self, key: &str) -> bool {
         (self.takes_ink() && key == "color")
-            || (matches!(self, ElementKind::Chart { .. }) && matches!(key, "title" | "barColor" | "endColors" | "max" | "barOutline"))
+            || (matches!(self, ElementKind::Chart { .. })
+                && matches!(key, "title" | "barColor" | "endColors" | "endNames" | "min" | "max" | "barOutline"))
             || (matches!(
                 self,
                 ElementKind::Legend { .. } | ElementKind::ScaleBar { .. } | ElementKind::Table { .. } | ElementKind::Colorbar { .. }
@@ -1777,6 +1786,7 @@ impl ElementKind {
             gathered_below_zero,
             gathered_negative,
             ends,
+            end_names: if f2.is_some() { self.chart_end_names().unwrap_or_default() } else { Default::default() },
             no_number2,
             one_end,
             field2_gone,
@@ -1817,6 +1827,18 @@ impl ElementKind {
         })
     }
 
+    /// The names a range's key (#5314) gives its first and second ends: each one given, or its
+    /// field's where it is blank or none is; `None` for a chart without a second field, or
+    /// another kind.
+    pub fn chart_end_names(&self) -> Option<[String; 2]> {
+        let ElementKind::Chart { field, field2: Some(field2), end_names, .. } = self else { return None };
+        let own = [field.clone(), field2.clone()];
+        let Some([first, second]) = end_names else { return Some(own) };
+        let [a, b] = own;
+        let named = |given: &String, own: String| if given.trim().is_empty() { own } else { given.clone() };
+        Some([named(first, a), named(second, b)])
+    }
+
     /// Whether a chart uses what a chart had none of before #2487's look options (columns,
     /// values, their decimals, its own title or none, a bar colour, labels against the bars): an
     /// older reader would draw it as bars running across in the default blue, with the title it
@@ -1832,6 +1854,7 @@ impl ElementKind {
         let part_two = |l: ChartLook| ChartLook {
             mirror: false,
             max: None,
+            min: None,
             hide_labels: false,
             bar_outline: None,
             form: ChartForm::Bars,
@@ -1904,12 +1927,13 @@ impl ElementKind {
         Some(if chart_form_refusal(*form, group.as_deref(), *statistic, field2.as_deref()).is_none() { *form } else { ChartForm::Bars })
     }
 
-    /// Whether a chart is stored as a range or with a range's second field or end colours (#5314),
-    /// which a chart had no way to before: an older reader would draw its bars, and save it again
+    /// Whether a chart is stored as a range or with a range's second field, end colours or names, or
+    /// minimum (#5314), which a chart had no way to before: an older reader would draw its bars, and save it again
     /// without them. Kept on a chart drawn in another form, so it still requires it.
     pub fn chart_uses_range(&self) -> bool {
         self.chart_uses_form(ChartForm::Range)
-            || matches!(self, ElementKind::Chart { field2, end_colors, .. } if field2.is_some() || end_colors.is_some())
+            || matches!(self, ElementKind::Chart { field2, end_colors, end_names, min, .. }
+                if field2.is_some() || end_colors.is_some() || end_names.is_some() || min.is_some())
     }
 
     /// Whether a chart is stored in `form`, which a chart had no way to be drawn in before #2860:
@@ -1938,13 +1962,16 @@ impl ElementKind {
             bar_outline,
             percent,
             end_colors,
+            min,
             ..
         } = self
         else {
             return None;
         };
-        // A range's line is light grey unless given a colour (#5314).
-        let line = if form == ChartForm::Range { CHART_RANGE_LINE } else { CHART_BAR };
+        // A range's line is light grey unless given a colour (#5314), and its scale runs between any
+        // two numbers, not from zero.
+        let range = form == ChartForm::Range;
+        let line = if range { CHART_RANGE_LINE } else { CHART_BAR };
         Some(ChartLook {
             orientation: *orientation,
             values: *values,
@@ -1952,7 +1979,8 @@ impl ElementKind {
             bar_color: bar_color.unwrap_or(line),
             label_align: *label_align,
             mirror: *mirror,
-            max: chart_max(*max),
+            max: if range { max.filter(|m| m.is_finite()) } else { chart_max(*max) },
+            min: min.filter(|m| range && m.is_finite()),
             hide_labels: *hide_labels,
             bar_outline: chart_outline(*bar_outline),
             form,
@@ -1966,7 +1994,8 @@ impl ElementKind {
     /// Whether a chart faces another: mirrored, given a maximum or with its labels hidden, which a
     /// chart had no way to before #2487 part 4: an older reader would draw it the usual way round,
     /// on its bars' own scale, labelled, and save it again without. A maximum not above 0 is let go
-    /// when the layout is read ([`Layout::clamp`]), so a stored one is always drawn to.
+    /// when the layout is read ([`Layout::clamp`]), so a stored one is always drawn to; but for one
+    /// of a chart with a second field, which its range draws to (#5314).
     pub fn chart_uses_facing(&self) -> bool {
         matches!(self, ElementKind::Chart { mirror, max, hide_labels, .. } if *mirror || *hide_labels || max.is_some())
     }

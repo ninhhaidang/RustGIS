@@ -7,7 +7,7 @@ use crate::widgets::Dragged;
 use egui::Ui;
 use rustgis_engine::map::layout::{
     ChartForm, ChartOrder, Element, ElementKind, Layout, MAX_CHART_BARS, MAX_CHART_DECIMALS, Orientation, TextAlign, chart_form_refusal,
-    chart_stack_refusal,
+    chart_stack_refusal, range_axis,
 };
 use rustgis_engine::map::report::StatKind;
 use serde_json::{Value, json};
@@ -238,7 +238,7 @@ pub(super) fn chart_rows(
         update(app, json!({"barColor": c.hex()}));
     }
     ui.end_row();
-    facing_rows(app, ui, layout, li, e, update, &reads);
+    facing_rows(app, ui, layout, li, e, update, drawn);
     // A line round each bar (#2487 part 4b): its colour and width once drawn.
     if !reads("barOutline") {
         return label_rows(app, ui, e, update, &reads, vertical);
@@ -309,7 +309,7 @@ fn label_rows(
     }
 }
 
-/// A chart's rows for facing another (#2487 part 4), each shown when its form `reads` it.
+/// A chart's rows for facing another (#2487 part 4), each shown when the form it is `drawn` in reads it.
 fn facing_rows(
     app: &mut RustGisApp,
     ui: &mut Ui,
@@ -317,9 +317,10 @@ fn facing_rows(
     li: usize,
     e: &Element,
     update: &dyn Fn(&mut RustGisApp, Value),
-    reads: &dyn Fn(&str) -> bool,
+    drawn: ChartForm,
 ) {
-    let ElementKind::Chart { frame, layer, mirror, max, hide_labels, .. } = &e.kind else { return };
+    let ElementKind::Chart { frame, layer, mirror, hide_labels, .. } = &e.kind else { return };
+    let reads = |key: &str| !drawn.unread_keys().contains(&key);
     let drag_key = |field: &str| number_key(li, e.id, field);
     // Facing another chart (#2487 part 4): its labels left out, its bars the other
     // way round, on a scale it shares.
@@ -344,8 +345,9 @@ fn facing_rows(
     }
     let input_label = ui.label(tl!("Maximum"));
     ui.horizontal(|ui| {
-        // As the chart reads it: a maximum not above 0, from a file, isn't used.
-        let fixed = rustgis_engine::map::layout::chart_max(*max);
+        // As the chart reads it: a maximum not above 0 isn't used but by a range (#5314).
+        let look = e.kind.chart_look_in(drawn).unwrap_or_default();
+        let fixed = look.max;
         let mut auto = fixed.is_none();
         if ui.checkbox(&mut auto, tl!("Automatic")).labelled_by(input_label.id).changed() {
             // Fixed, it starts from where its bars reach, so none runs past it yet.
@@ -354,8 +356,11 @@ fn facing_rows(
                     return Ok(None);
                 };
                 let data = m.layer_by_name(layer).and_then(|layer| e.kind.chart_data_of(layer, &env));
-                // A range reaches its second values too (#5314).
-                Ok(data.map(|data| rustgis_engine::render::layout::chart_span(&data).1.max(data.range_span().1)).filter(|v| *v > 0.0))
+                // A range reaches its second values too, and may end at or below 0 (#5314).
+                Ok(data.and_then(|data| match drawn {
+                    ChartForm::Range => range_limit(data.range_span(), look.min, look.max, false),
+                    _ => Some(rustgis_engine::render::layout::chart_span(&data).1).filter(|v| *v > 0.0),
+                }))
             };
             let to = if auto { Ok(json!("auto")) } else { reach().map(|reach| json!(reach.unwrap_or(100.0))) };
             match to {
@@ -364,10 +369,13 @@ fn facing_rows(
             }
         }
         if let Some(m) = fixed {
+            let least = if drawn == ChartForm::Range { -1e15 } else { 1e-6 };
             let mut v = m;
+            // By its own size, so it is shown, and kept, in full; from 0, by hundredths.
+            let speed = if m == 0.0 { 0.01 } else { (m * 0.01).abs() };
             let drag = Dragged::lend(ui, drag_key("chart_max"), &mut v);
             let r = ui
-                .add(egui::DragValue::new(&mut v).update_while_editing(false).range(1e-6..=1e15).speed(m * 0.01))
+                .add(egui::DragValue::new(&mut v).update_while_editing(false).range(least..=1e15).speed(speed))
                 .labelled_by(input_label.id);
             if drag.settled(ui, &r, &mut v) && v != m {
                 update(app, json!({"max": v}));
@@ -375,4 +383,33 @@ fn facing_rows(
         }
     });
     ui.end_row();
+}
+
+/// Where a range (#5314) of values from `lo` to `hi` starts (`minimum`) or ends its scale now, to fix
+/// it there: clear of the other end where that one is fixed past it. None without values.
+fn range_limit((lo, hi): (f64, f64), min: Option<f64>, max: Option<f64>, minimum: bool) -> Option<f64> {
+    let (start, end) = range_axis(lo, hi, min, max)?;
+    let step = (hi - lo).max(1.0);
+    Some(if minimum {
+        max.filter(|m| start >= *m).map_or(start, |m| m - step)
+    } else {
+        min.filter(|m| end <= *m).map_or(end, |m| m + step)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::range_limit;
+
+    /// Fixed from the Format pane, a range's end (#5314) is where its scale is now, or clear of the
+    /// other end where that is fixed past it.
+    #[test]
+    fn a_ranges_fixed_end_is_clear_of_its_other() {
+        assert_eq!(range_limit((12.0, 20.0), None, None, true), Some(12.0));
+        assert_eq!(range_limit((12.0, 20.0), None, None, false), Some(20.0));
+        assert_eq!(range_limit((5.0, 5.0), None, None, false), Some(6.0), "above equal ends");
+        assert_eq!(range_limit((12.0, 20.0), Some(30.0), None, false), Some(38.0));
+        assert_eq!(range_limit((12.0, 20.0), None, Some(2.0), true), Some(-6.0));
+        assert_eq!(range_limit((f64::INFINITY, f64::NEG_INFINITY), None, None, true), None);
+    }
 }

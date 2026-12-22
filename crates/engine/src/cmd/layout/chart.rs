@@ -4,13 +4,16 @@ use super::*;
 
 /// What a chart's options given for another element are told.
 pub(in crate::cmd::layout) const ONLY_CHART_OPTIONS: &str = "only charts take a label, group, statistic, order, bars, other, stack, field2, values, decimals, \
-     barColor, classes, labelAlign, mirror, max, hideLabels, barOutline, form, percent or endColors";
+     barColor, classes, labelAlign, mirror, max, hideLabels, barOutline, form, percent, endColors or endNames";
 
 /// The keys only a chart takes: what it draws, then how it draws it.
 pub(in crate::cmd::layout) const CHART_DATA_KEYS: [&str; 8] = ["label", "group", "statistic", "order", "bars", "other", "stack", "field2"];
 /// What a chart is given that changes the room its title and key leave its bars, beside its size.
-pub(in crate::cmd::layout) const CHART_ROOM_KEYS: [&str; 6] = ["orientation", "title", "values", "decimals", "hideLabels", "percent"];
-pub(in crate::cmd::layout) const CHART_LOOK_KEYS: [&str; 12] = [
+pub(in crate::cmd::layout) const CHART_ROOM_KEYS: [&str; 7] =
+    ["orientation", "title", "values", "decimals", "hideLabels", "percent", "endNames"];
+/// How a chart draws, but for its `min`, which a profile takes too, as its own: a new element's
+/// kind and [`chart_update`] tell them apart.
+pub(in crate::cmd::layout) const CHART_LOOK_KEYS: [&str; 13] = [
     "values",
     "decimals",
     "barColor",
@@ -23,6 +26,7 @@ pub(in crate::cmd::layout) const CHART_LOOK_KEYS: [&str; 12] = [
     "form",
     "percent",
     "endColors",
+    "endNames",
 ];
 
 pub(in crate::cmd::layout) fn gives_chart_options(p: &Value) -> bool {
@@ -43,7 +47,7 @@ pub(in crate::cmd::layout) fn gives_chart_data(p: &Value) -> bool {
 /// Whether `p` changes a chart's look: with a colorbar's and a legend's `orientation` and
 /// `title`, and `null` too, which gives a chart's title or bar colour its default again.
 pub(in crate::cmd::layout) fn changes_chart_look(p: &Value) -> bool {
-    ["orientation", "title"].iter().chain(CHART_LOOK_KEYS.iter()).any(|k| p.get(*k).is_some())
+    ["orientation", "title", "min"].iter().chain(CHART_LOOK_KEYS.iter()).any(|k| p.get(*k).is_some())
 }
 
 /// What a scale bar's details given for another element are told.
@@ -140,6 +144,8 @@ pub(in crate::cmd::layout) struct ChartOptions {
     pub(in crate::cmd::layout) percent: bool,
     pub(in crate::cmd::layout) field2: Option<String>,
     pub(in crate::cmd::layout) end_colors: Option<[Rgba; 2]>,
+    pub(in crate::cmd::layout) end_names: Option<[String; 2]>,
+    pub(in crate::cmd::layout) min: Option<f64>,
     /// A range's `field2` is gone from its layer, so it is drawn as bars (#5314): set where its
     /// layer is read, never stored.
     pub(in crate::cmd::layout) field2_gone: bool,
@@ -170,6 +176,8 @@ impl Default for ChartOptions {
             percent: false,
             field2: None,
             end_colors: None,
+            end_names: None,
+            min: None,
             field2_gone: false,
         }
     }
@@ -276,17 +284,35 @@ pub(in crate::cmd::layout) fn chart_look_options(p: &Value, base: ChartOptions) 
         None => base.mirror,
         Some(v) => crate::cmd::bool_value(v).ok_or("mirror must be true or false")?,
     };
-    // Null or "auto" gives it back its bars' own; a maximum not above 0 has no bars' room to end.
+    // The shape it draws its bars' values as (#2860); whether it can take it is [`form_or_refuse`]'s.
+    let form = given_choice(p, "form", ChartForm::from_code, "\"bars\", \"treemap\" or \"range\"")?.unwrap_or(base.form);
+    // Null or "auto" gives it back its bars' own; a maximum not above 0 has no bars' room to end,
+    // but a range's scale (#5314) runs between any two numbers.
+    let auto = |v: &Value| v.is_null() || v.as_str().is_some_and(|t| t.trim().eq_ignore_ascii_case("auto"));
     let max = match p.get("max") {
         None => base.max,
-        Some(Value::Null) => None,
-        Some(v) if v.as_str().is_some_and(|t| t.trim().eq_ignore_ascii_case("auto")) => None,
+        Some(v) if auto(v) => None,
+        Some(v) if form == ChartForm::Range => {
+            Some(v.as_f64().ok_or("max is a number, or \"auto\" (or null) for the range's largest value")?)
+        }
         Some(v) => Some(
             v.as_f64()
                 .and_then(|m| rustgis_map::layout::chart_max(Some(m)))
-                .ok_or("max is a number above 0, or \"auto\" (or null) for its bars' own")?,
+                .ok_or("max is a number above 0, or \"auto\" (or null) for its bars' own (any number for a range)")?,
         ),
     };
+    let min = match p.get("min") {
+        None => base.min,
+        Some(v) if auto(v) => None,
+        Some(v) => Some(v.as_f64().ok_or("min is a number, or \"auto\" (or null) for the range's smallest value, rounded down")?),
+    };
+    if let (Some(a), Some(b)) = (min, max)
+        && a >= b
+        && form == ChartForm::Range
+        && ["min", "max", "form"].iter().any(|k| gives(p, k))
+    {
+        return Err(format!("a range's min is below its max: {a} isn't below {b}"));
+    }
     let hide_labels = match p.get("hideLabels").filter(|v| !v.is_null()) {
         None => base.hide_labels,
         Some(v) => crate::cmd::bool_value(v).ok_or("hideLabels must be true or false")?,
@@ -303,8 +329,6 @@ pub(in crate::cmd::layout) fn chart_look_options(p: &Value, base: ChartOptions) 
         }
         Some(_) => return Err("barOutline is an object of color and width (points, 0 for none), or null for none".into()),
     };
-    // The shape it draws its bars' values as (#2860); whether it can take it is [`form_or_refuse`]'s.
-    let form = given_choice(p, "form", ChartForm::from_code, "\"bars\", \"treemap\" or \"range\"")?.unwrap_or(base.form);
     // A range's two end colours (#5314); null gives it back its own.
     let end_colors = match p.get("endColors") {
         None => base.end_colors,
@@ -314,6 +338,22 @@ pub(in crate::cmd::layout) fn chart_look_options(p: &Value, base: ChartOptions) 
             let colour = |c: &Value| c.as_str().and_then(Rgba::from_hex).ok_or(bad);
             match v.as_array().map(Vec::as_slice) {
                 Some([a, b]) => Some([colour(a)?, colour(b)?]),
+                _ => return Err(bad.into()),
+            }
+        }
+    };
+    // The names its key gives them; a blank one, or null, its field's.
+    let end_names = match p.get("endNames") {
+        None => base.end_names,
+        Some(Value::Null) => None,
+        Some(v) => {
+            let bad = "endNames is two texts, [first, second], \"\" for a field's own name, or null for both fields'";
+            let name = |n: &Value| {
+                let n = n.as_str().ok_or(bad)?.trim();
+                crate::cmd::within("endNames", "the name of a range's end", n, rustgis_map::layout::MAX_END_NAME_CHARS)
+            };
+            match v.as_array().map(Vec::as_slice) {
+                Some([a, b]) => Some([name(a)?, name(b)?]).filter(|n| n.iter().any(|n| !n.is_empty())),
                 _ => return Err(bad.into()),
             }
         }
@@ -339,8 +379,18 @@ pub(in crate::cmd::layout) fn chart_look_options(p: &Value, base: ChartOptions) 
         form,
         percent,
         end_colors,
+        end_names,
+        min,
         ..base
     })
+}
+
+/// Lets go of a maximum not above 0 that only a range draws to, when its second field is taken
+/// away (#5314): bars have no room that ends there, and a file read again wouldn't keep it. Said.
+fn max_or_let_go(o: &mut ChartOptions) -> Option<String> {
+    let max = o.max.filter(|m| o.field2.is_none() && *m <= 0.0)?;
+    o.max = None;
+    Some(format!("the chart no longer ends at its maximum of {max}: only a range's scale ends at one not above 0"))
 }
 
 /// A stack field a chart of `o` can't draw ([`rustgis_map::layout::chart_stack_refusal`], #2487
@@ -386,8 +436,7 @@ fn refusal(o: &ChartOptions) -> Option<&'static str> {
 
 /// What a chart of `o` says of the keys `p` gives that its form doesn't read: a treemap has no
 /// order but the largest first, no orientation, mirror, maximum or stack, and its names are in its
-/// boxes (#2860); a range's rows run across, with no Other row, stack, colours by classes or
-/// outline (#5314). They are kept, for its bars; a range's own keys are kept for a range. None for
+/// boxes (#2860); a range has no Other row, mirror, stack, colours by classes or outline (#5314). They are kept, for its bars; a range's own keys are kept for a range. None for
 /// bars given none of those, nor for a stored form it can't take or a range whose field2 is gone,
 /// which are drawn as bars and read them.
 pub(in crate::cmd::layout) fn unread_by_form(p: &Value, o: &ChartOptions) -> Option<String> {
@@ -400,7 +449,12 @@ pub(in crate::cmd::layout) fn unread_by_form(p: &Value, o: &ChartOptions) -> Opt
         said.push(format!("a {} doesn't read {}: kept for when the chart is drawn as bars", drawn.code(), unread.join(", ")));
     }
     // Only those it keeps: `"field2": ""` and `"endColors": null` take them away.
-    let kept = [("field2", o.field2.is_some()), ("endColors", o.end_colors.is_some())];
+    let kept = [
+        ("field2", o.field2.is_some()),
+        ("endColors", o.end_colors.is_some()),
+        ("endNames", o.end_names.is_some()),
+        ("min", o.min.is_some()),
+    ];
     let own: Vec<&str> = kept.iter().filter(|(k, set)| *set && drawn != ChartForm::Range && gives(p, k)).map(|(k, _)| *k).collect();
     if !own.is_empty() {
         said.push(format!("only a range reads {}: kept for when the chart is drawn as one", own.join(", ")));
@@ -454,6 +508,13 @@ pub(in crate::cmd::layout) fn is_chart(s: &Session, li: usize, id: u32) -> bool 
     matches!(s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind), Some(ElementKind::Chart { .. }))
 }
 
+/// Whether `p` gives a range (#5314) a `null` for an end of its scale: the other one, alone now, may
+/// be past its values.
+pub(in crate::cmd::layout) fn range_limit_let_go(s: &Session, li: usize, id: u32, p: &Value) -> bool {
+    let form = s.project.layouts.get(li).and_then(|l| l.element(id)).and_then(|e| e.kind.chart_form());
+    form == Some(ChartForm::Range) && ["min", "max"].iter().any(|k| p.get(*k).is_some())
+}
+
 /// A chart's options after `layout.update`, the field it now measures when it changes, and what it
 /// says.
 pub(in crate::cmd::layout) type ChartChange = (ChartOptions, Option<String>, Vec<String>);
@@ -499,6 +560,8 @@ pub(in crate::cmd::layout) fn chart_update(
         percent,
         field2,
         end_colors,
+        end_names,
+        min,
         ..
     } = &e.kind
     else {
@@ -531,6 +594,8 @@ pub(in crate::cmd::layout) fn chart_update(
         percent: *percent,
         field2: field2.clone(),
         end_colors: *end_colors,
+        end_names: end_names.clone(),
+        min: *min,
         field2_gone: false,
     };
     // Whether its stored form is drawn now: one that isn't (a hand-edited file) is left as it is.
@@ -578,6 +643,7 @@ pub(in crate::cmd::layout) fn chart_update(
     let mut o = chart_options(p, base, ds)?;
     said.extend(stack_or_refuse(p, &mut o)?);
     said.extend(form_or_refuse(p, &mut o, drawn)?);
+    said.extend(max_or_let_go(&mut o));
     let f = ds.field_index(field).and_then(|i| ds.fields.get(i)).ok_or_else(|| format!("no field '{field}' in {layer}"))?;
     if gives(p, "field") || chart_takes(f, &o) {
         chart_measures(f, &o)?;
@@ -645,6 +711,9 @@ pub(in crate::cmd) fn say_chart_note(s: &mut Session, (text, code): ChartNote) {
     }
 }
 
+/// Said of a chart whose bars, or the room they run in, come under a point.
+const THIN: &str = "the chart is too small for its bars: some draw under 1 pt until its box is larger";
+
 /// The notices of the chart element `e` drawing `data`; `crowded_only`, that its box is too small
 /// for it alone. None of an element that isn't a chart.
 pub(in crate::cmd::layout) fn chart_notices(
@@ -693,9 +762,21 @@ pub(in crate::cmd::layout) fn chart_notices(
             Crowded::Columns => {
                 "the chart's labels and values leave its columns no height: it draws as a placeholder until its box is taller".to_string()
             }
-            Crowded::Thin => "the chart is too small for its bars: some draw under 1 pt until its box is larger".to_string(),
-            Crowded::RangeRoom => {
-                "the chart's labels, values and marks leave its rows no room: it draws as a placeholder until its box is larger".to_string()
+            Crowded::Thin => THIN.to_string(),
+            Crowded::RangeRoom => "the chart's title, key, labels, values and marks leave its rows no room: it draws as a placeholder \
+                 until its box is larger"
+                .to_string(),
+            // A range's name cut short in its key is a loss, as a treemap's is.
+            Crowded::RangeKey { cut, thin } => {
+                let (names, are) = if cut == 1 { ("1 name", "is") } else { ("2 names", "are") };
+                let text = format!(
+                    "{names} of the chart's key {are} cut short with \"…\" to its width, until the chart is wider or the names shorter"
+                );
+                said.push((text, Some(LossCode::DroppedChartShape)));
+                if !thin {
+                    return one_per_code(said);
+                }
+                THIN.to_string()
             }
             Crowded::TreemapHead => {
                 "the chart's title leaves its boxes no room: it draws as a placeholder until its box is taller".to_string()
@@ -749,6 +830,42 @@ pub(in crate::cmd::layout) fn one_per_code(said: Vec<ChartNote>) -> Vec<ChartNot
         }
     }
     out
+}
+
+/// What a range (#5314) drawing `data` says of the ends its scale is given: one it doesn't take, and
+/// the rows that run past one it does, a loss, as they stop there. Read as the drawing reads them
+/// ([`rustgis_map::layout::range_limits`]).
+fn range_limit_notes(data: &rustgis_map::layout::ChartData, min: Option<f64>, max: Option<f64>) -> Vec<ChartNote> {
+    let (lo, hi) = data.range_span();
+    if !(lo.is_finite() && hi.is_finite()) {
+        return Vec::new();
+    }
+    let text = |v: f64| rustgis_map::layout::chart_value_text(v, None);
+    if let (Some(min), Some(max)) = (min, max)
+        && min >= max
+    {
+        let (min, max) = (text(min), text(max));
+        return vec![(format!("the chart's minimum of {min} isn't below its maximum of {max}: its scale runs over its rows' own"), None)];
+    }
+    let (start, end) = rustgis_map::layout::range_limits(lo, hi, min, max);
+    let mut said = Vec::new();
+    for (what, given, taken, side, of, own, scale) in [
+        ("minimum", min, start, "below its largest", hi, "starts", "start"),
+        ("maximum", max, end, "above its smallest", lo, "ends", "end"),
+    ] {
+        let Some(limit) = given else { continue };
+        let past = |v: f64| if scale == "start" { v < limit } else { v > limit };
+        let n = data.bars.iter().zip(&data.ends).filter(|((a, _), b)| past(*a) || past(**b)).count();
+        if taken.is_none() {
+            let (limit, of) = (text(limit), text(of));
+            said.push((format!("the chart's {what} of {limit} isn't {side} value, {of}: its scale {own} at its rows' own"), None));
+        } else if n > 0 {
+            let (plural, run) = if n == 1 { ("", "runs") } else { ("s", "run") };
+            let note = format!("{n} row{plural} of the chart {run} past its {what} of {}: drawn to the {scale} of its scale", text(limit));
+            said.push((note, Some(rustgis_data::loss::LossCode::DroppedChartShape)));
+        }
+    }
+    said
 }
 
 /// What [`say_chart_losses`] says of the chart `kind` of `layer` and `field`, drawing `data`.
@@ -876,25 +993,11 @@ pub(in crate::cmd::layout) fn chart_losses(
     {
         said.push((format!("the chart is drawn as bars, not as a {}: {why}", stored.code()), Some(LossCode::DroppedChartShape)));
     }
-    // A range's maximum (#5314) ends its scale only above the start, its smallest value rounded down.
-    let max = kind.chart_look().and_then(|l| l.max);
-    if let Some(max) = max.filter(|_| range) {
-        // Read as the drawing reads it ([`rustgis_map::layout::range_axis`]).
-        let (lo, _) = data.range_span();
-        let text = rustgis_map::layout::chart_value_text(max, None);
-        let n = data.bars.iter().zip(&data.ends).filter(|((a, _), b)| *a > max || **b > max).count();
-        if lo.is_finite() && !rustgis_map::layout::range_reads_max(lo, max) {
-            let lo = rustgis_map::layout::chart_value_text(lo, None);
-            said.push((
-                format!("the chart's maximum of {text} isn't above its smallest value, {lo}: its scale ends at its rows' own"),
-                None,
-            ));
-        } else if n > 0 {
-            let (plural, run) = if n == 1 { ("", "runs") } else { ("s", "run") };
-            // A value not drawn in full: its row stops at the scale's end.
-            let text = format!("{n} row{plural} of the chart {run} past its maximum of {text}: drawn to the end of its scale");
-            said.push((text, Some(LossCode::DroppedChartShape)));
-        }
+    // As it is drawn: a range drawn as bars, its field2 gone, doesn't end at a maximum below 0 (#5314).
+    let look = kind.chart_drawn_look(data);
+    let (min, max) = look.map_or((None, None), |l| (l.min, l.max));
+    if range {
+        said.extend(range_limit_notes(data, min, max));
     }
     if let Some(max) = max.filter(|_| drawn == Some(ChartForm::Bars)) {
         // How far each bar reaches above zero, its stretches above it added up when stacked.

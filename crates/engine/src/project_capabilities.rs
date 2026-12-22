@@ -2201,7 +2201,8 @@ fn command_uses_section(id: &str, params: &Value) -> bool {
 }
 
 /// The keys of `layout.update` only a profile reads (#2863 part 2), besides a `section` given as a
-/// name, which a map frame takes as an object.
+/// name, which a map frame takes as an object. A chart drawn as a range takes `min` too (#5314):
+/// an update doesn't say which it changes, and a reader that knows the range knows the profile.
 const PROFILE_ONLY_KEYS: &[&str] = &["band", "side", "gap", "thickness", "unit", "lineColor", "lineWidth", "guides", "min"];
 
 /// A layout command that adds, changes or brings in a profile beside a map frame (#2863 part 2): an
@@ -2675,23 +2676,26 @@ fn charts_range(e: &rustgis_map::layout::Element) -> bool {
     e.kind.chart_uses_range()
 }
 
-/// A layout command that draws a chart as a range, or gives a chart a range's second field or end
-/// colours (#5314): an older reader ignores the keys, draws its bars and saves it again without
-/// them. `"bars"`, `""` and null keep a chart as an older reader draws it; only a chart takes the
-/// keys, so a `layout.update` is read by it alone.
+/// A layout command that draws a chart as a range, or gives a chart a range's second field, end
+/// colours or names, or minimum (#5314): an older reader ignores the keys, draws its bars and saves it again without
+/// them. `"bars"`, `""`, `"auto"` and null keep a chart as an older reader draws it; only a chart
+/// takes the keys, so a `layout.update` is read by them alone, but for `min`, which a profile takes
+/// too: there it is a range's only beside one of the others, or on a chart its project already
+/// requires it for.
 fn command_uses_chart_range(id: &str, params: &Value) -> bool {
     let given = || {
         command_uses_chart_form(rustgis_map::layout::ChartForm::Range, charts_range, command_uses_chart_range, id, params)
             || params.get("field2").and_then(Value::as_str).is_some_and(|f| !f.trim().is_empty())
-            || params.get("endColors").is_some_and(|c| !c.is_null())
+            || ["endColors", "endNames"].iter().any(|k| params.get(*k).is_some_and(|c| !c.is_null()))
     };
     match id {
         "layout.addElement" => {
-            params.get("kind").and_then(Value::as_str).is_some_and(|k| k.trim().eq_ignore_ascii_case("chart")) && given()
+            params.get("kind").and_then(Value::as_str).is_some_and(|k| k.trim().eq_ignore_ascii_case("chart"))
+                && (given() || params.get("min").is_some_and(Value::is_number))
         }
         "layout.update" => given(),
         "layout.import" | "report.existingTemplate" => {
-            imported_layout_uses(id, params, &["\"form\"", "\"field2\"", "\"end_colors\""], charts_range)
+            imported_layout_uses(id, params, &["\"form\"", "\"field2\"", "\"end_colors\"", "\"end_names\"", "\"min\""], charts_range)
         }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_chart_range)),
         _ => false,
@@ -8256,11 +8260,14 @@ mod tests {
         let fixture = Project::from_json(include_str!("../../../schema/fixtures/layout_chart_range.rgis")).unwrap();
         let saved = serde_json::to_value(&fixture).unwrap();
         assert_eq!(saved["requires"], json!(["layout-chart-range"]));
-        assert!(matches!(&fixture.layouts[0].elements[1].kind, ElementKind::Chart { form: ChartForm::Range, field2: Some(_), .. }));
+        let look = fixture.layouts[0].elements[1].kind.chart_look().unwrap();
+        assert_eq!((look.form, look.min), (ChartForm::Range, Some(-10.0)));
+        let names = fixture.layouts[0].elements[1].kind.chart_end_names();
+        assert_eq!(names, Some(["Residents", "visitors"].map(String::from)), "a blank name is its field's");
         // Drawn as bars, its second field kept still requires it; without its own keys, nothing.
         let mut kept = fixture;
-        if let ElementKind::Chart { form, end_colors, .. } = &mut kept.layouts[0].elements[1].kind {
-            (*form, *end_colors) = (ChartForm::Bars, None);
+        if let ElementKind::Chart { form, end_colors, end_names, min, .. } = &mut kept.layouts[0].elements[1].kind {
+            (*form, *end_colors, *end_names, *min) = (ChartForm::Bars, None, None, None);
         }
         assert_eq!(serde_json::to_value(&kept).unwrap()["requires"], json!(["layout-chart-range"]));
         if let ElementKind::Chart { field2, .. } = &mut kept.layouts[0].elements[1].kind {
@@ -8275,6 +8282,9 @@ mod tests {
             ("layout.addElement", json!({"kind": "legend", "field2": "b"}), false),
             ("layout.update", json!({"element": 2, "endColors": ["#000000", "#FFFFFF"]}), true),
             ("layout.update", json!({"element": 2, "endColors": null, "form": "bars"}), false),
+            ("layout.addElement", json!({"kind": "chart", "min": -1}), true),
+            ("layout.addElement", json!({"kind": "chart", "min": "auto", "endNames": null}), false),
+            ("layout.update", json!({"element": 2, "endNames": ["March", ""]}), true),
             ("layout.import", json!({"text": saved["layouts"][0].to_string()}), true),
         ] {
             let mut document = base.clone();
@@ -8283,6 +8293,8 @@ mod tests {
             let expected = if required { json!(["layout-chart-range"]) } else { Value::Null };
             assert_eq!(saved.get("requires").cloned().unwrap_or(Value::Null), expected, "{id} {params}");
         }
+        // A profile takes a minimum too, so one alone is read as a profile's, not a range's.
+        assert!(!command_uses_chart_range("layout.update", &json!({"element": 2, "min": -1})));
     }
 
     /// A chart writing its values as shares (#2860 part 2) requires `layout-chart-percent`, in a

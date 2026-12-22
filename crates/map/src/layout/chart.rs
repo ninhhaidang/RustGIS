@@ -115,6 +115,8 @@ pub fn grouped_bars_within(
         percent: false,
         field2: None,
         end_colors: None,
+        end_names: None,
+        min: None,
     }
     .chart_data_within(ds, kept, None, tally_cap)
 }
@@ -173,9 +175,9 @@ pub enum ChartForm {
     Bars,
     /// A box per bar, its area in proportion to its value, laid out squarified ([`treemap`]).
     Treemap,
-    /// A row per bar (#5314): a line from its value to its second one, its `field2`'s
-    /// ([`ChartData::ends`]), a circle at the first end and a diamond at the second, on a scale from
-    /// the smallest value rounded down ([`range_axis`]).
+    /// A row per bar (#5314), or a column: a line from its value to its second one, its `field2`'s
+    /// ([`ChartData::ends`]), a circle at the first end and a diamond at the second, which a key
+    /// over the rows names, on a scale from the smallest value rounded down ([`range_axis`]).
     Range,
 }
 
@@ -200,13 +202,13 @@ impl ChartForm {
     }
     /// The chart keys, as commands name them, that a chart drawn in this form doesn't read, kept
     /// for its bars: a treemap has no order but the largest first, no orientation, mirror, maximum
-    /// or stack, and its names are in its boxes (#2860); a range's rows run across, with no Other
-    /// row, stack, colours by classes or outline (#5314). None for bars.
+    /// or stack, and its names are in its boxes (#2860); a range has no Other row, mirror, stack,
+    /// colours by classes or outline (#5314). None for bars.
     pub fn unread_keys(self) -> &'static [&'static str] {
         match self {
             ChartForm::Bars => &[],
             ChartForm::Treemap => &["order", "orientation", "labelAlign", "mirror", "max", "hideLabels", "stack"],
-            ChartForm::Range => &["other", "orientation", "mirror", "stack", "classes", "barOutline"],
+            ChartForm::Range => &["other", "mirror", "stack", "classes", "barOutline"],
         }
     }
     /// Whether its shapes are parts of a whole, their sizes adding up to it: a grouped chart then
@@ -257,21 +259,36 @@ pub const CHART_RANGE_ENDS: [Rgba; 2] = [Rgba::rgb(0x2E, 0x8B, 0x57), Rgba::rgb(
 /// The colour of the line between a range's ends unless given a bar colour: a light grey.
 pub const CHART_RANGE_LINE: Rgba = Rgba::rgb(0xBD, 0xBD, 0xBD);
 
-/// Whether a range whose smallest value is `lo` ends its scale at `max` ([`range_axis`]): only a
-/// finite `max` above it; else at its largest value.
-pub fn range_reads_max(lo: f64, max: f64) -> bool {
-    max.is_finite() && max > lo
+/// The most characters of a name given to one of a range's ends (#5314).
+pub const MAX_END_NAME_CHARS: usize = 100;
+
+/// The minimum and maximum a range (#5314) of values from `lo` to `hi` takes its scale's ends from:
+/// both given, both when the minimum is below the maximum, wherever its values are, so that charts
+/// given the same two share a scale; one alone, a minimum below `hi` or a maximum above `lo`. One it
+/// doesn't take is none here, and that end is its values' own.
+pub fn range_limits(lo: f64, hi: f64, min: Option<f64>, max: Option<f64>) -> (Option<f64>, Option<f64>) {
+    let (min, max) = (min.filter(|m| m.is_finite()), max.filter(|m| m.is_finite()));
+    match (min, max) {
+        (Some(a), Some(b)) if a < b => (min, max),
+        (Some(_), Some(_)) => (None, None),
+        _ => (min.filter(|m| *m < hi), max.filter(|m| *m > lo)),
+    }
 }
 
-/// The scale a range (#5314) draws values from `lo` to `hi` on: from `lo` rounded down to a
-/// multiple of the power of ten under half their span (0.31 to 0.82 from 0.3), not from zero, as the
-/// rows' positions carry their values; to `max` when it is above `lo`, else to `hi`. A span of
-/// nothing runs a step past `lo`. None when they aren't finite or `lo` is above `hi`.
-pub fn range_axis(lo: f64, hi: f64, max: Option<f64>) -> Option<(f64, f64)> {
+/// The scale a range (#5314) draws values from `lo` to `hi` on, between the `min` and `max` it
+/// takes ([`range_limits`]). Without a minimum it starts at `lo` rounded down to a multiple of the
+/// power of ten under half its span (0.31 to 0.82 from 0.3), not at zero, as the rows' positions
+/// carry their values; without a maximum it ends at `hi`. A span of nothing runs a step past `lo`.
+/// None when the values aren't finite or `lo` is above `hi`.
+pub fn range_axis(lo: f64, hi: f64, min: Option<f64>, max: Option<f64>) -> Option<(f64, f64)> {
     if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
         return None;
     }
-    let hi = max.filter(|m| range_reads_max(lo, *m)).unwrap_or(hi);
+    let (min, max) = range_limits(lo, hi, min, max);
+    let hi = max.unwrap_or(hi);
+    if let Some(min) = min {
+        return Some((min, hi));
+    }
     let ten = |v: f64| 10f64.powf(v.log10().floor());
     // Half the span, so one past a number's range is measured all the same.
     let half = hi / 2.0 - lo / 2.0;
@@ -394,8 +411,11 @@ pub struct ChartLook {
     pub label_align: TextAlign,
     /// Drawn as its mirror image ([`ElementKind::Chart`]'s `mirror`).
     pub mirror: bool,
-    /// The value at the far end of its bars' room, above 0; none, its bars' own.
+    /// The value at the far end of its bars' room, above 0; none, its bars' own. Drawn as a range
+    /// (#5314), any number, the end of its scale ([`range_limits`]).
     pub max: Option<f64>,
+    /// Drawn as a range, the start of its scale ([`range_limits`]); none, its values' own.
+    pub min: Option<f64>,
     pub hide_labels: bool,
     /// The line round each bar, as it is read ([`chart_outline`]); none, no line.
     pub bar_outline: Option<ChartOutline>,
@@ -450,6 +470,7 @@ impl Default for ChartLook {
             label_align: TextAlign::Left,
             mirror: false,
             max: None,
+            min: None,
             hide_labels: false,
             bar_outline: None,
             form: ChartForm::Bars,
@@ -526,6 +547,8 @@ pub struct ChartData {
     /// Drawn as a range (#5314), each bar's second value, its `field2`'s, in the order of `bars`;
     /// empty for another form.
     pub ends: Vec<f64>,
+    /// Drawn as a range, the names its key gives its first and second ends; empty for another form.
+    pub end_names: [String; 2],
     /// Drawn as a range and grouped, the features with no number in its `field2`, left out of that
     /// field's statistic.
     pub no_number2: usize,
