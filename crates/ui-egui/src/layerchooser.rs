@@ -103,11 +103,12 @@ fn links(path: &str) -> bool {
 }
 
 /// Whether a file lists its layers without reading their features, so it can ask which to add:
-/// a File Geodatabase (or one of its tables), a GeoPackage, a DuckDB database, a file GDAL reads,
-/// or an ArcGIS package (unpacked first, the listing's Cancel stopping it).
-/// Files read whole (KML, GPX, zips), those that always hold one layer (GeoParquet, FlatGeobuf,
-/// LAS/LAZ) and those whose "layer" means something else (a DXF's drawing layers, a spreadsheet's
-/// sheet) add as before.
+/// a File Geodatabase (or one of its tables), a GeoPackage, a GeoParquet (one layer for each
+/// geometry column), a DuckDB database, a file GDAL reads, or an ArcGIS package (unpacked first,
+/// the listing's Cancel stopping it). A GeoParquet of one geometry column lists one layer, and is
+/// added as before. Files read whole (KML, GPX, zips), those that always hold one layer
+/// (FlatGeobuf, LAS/LAZ) and those whose "layer" means something else (a DXF's drawing layers, a
+/// spreadsheet's sheet) add as before.
 pub fn lists_layers(path: &str) -> bool {
     if cfg!(target_arch = "wasm32") {
         return false;
@@ -133,8 +134,9 @@ pub fn lists_layers(path: &str) -> bool {
     if is_package(trimmed) {
         return true;
     }
-    // Of the formats read in place, only a GeoPackage holds several layers.
-    lower.ends_with(".gpkg")
+    // Of the formats read in place, a GeoPackage holds several layers, and a GeoParquet one for
+    // each geometry column.
+    lower.ends_with(".gpkg") || lower.ends_with(".parquet") || lower.ends_with(".geoparquet")
 }
 
 /// Whether `path` names an ArcGIS package (#4159), skipping an Arc/Info grid folder named like one (#4633).
@@ -1104,25 +1106,14 @@ mod tests {
             "x.lpkx",
             "x.mpk",
             "x.lpk",
+            "x.parquet",
+            "x.GeoParquet",
         ] {
             assert!(lists_layers(p), "{p}");
         }
-        for p in [
-            "ppkx",
-            "x.geojson",
-            "x.kml",
-            "x.zip",
-            "x.dxf",
-            "x.xlsx",
-            "x.tif",
-            "x.csv",
-            "x.parquet",
-            "x.fgb",
-            "x.las",
-            "x.laz",
-            "x.shp",
-            "x.ppkx.zip",
-        ] {
+        for p in
+            ["ppkx", "x.geojson", "x.kml", "x.zip", "x.dxf", "x.xlsx", "x.tif", "x.csv", "x.fgb", "x.las", "x.laz", "x.shp", "x.ppkx.zip"]
+        {
             assert!(!lists_layers(p), "{p}");
         }
         assert!(is_package("C:/data/Chile.PPKX") && !is_package("Chile.ppkx.zip") && !is_package("ppkx"));

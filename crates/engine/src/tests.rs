@@ -21,6 +21,8 @@ mod drop_shadow;
 mod empty_group_order;
 #[path = "tests/parquet_columns.rs"]
 mod parquet_columns;
+#[path = "tests/parquet_geometry_columns.rs"]
+mod parquet_geometry_columns;
 #[path = "tests/shared_raster_files.rs"]
 mod shared_raster_files;
 #[path = "tests/style_apply_notices.rs"]

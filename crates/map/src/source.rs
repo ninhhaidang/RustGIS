@@ -1934,7 +1934,8 @@ impl SourceLayer {
             conversion_zm_dropped = false;
             new.path = Some(path.into());
             new.table = table.map(String::from).or_else(|| self.table.clone());
-            if path.to_ascii_lowercase().ends_with(".gpkg")
+            let lower = path.to_ascii_lowercase();
+            if lower.ends_with(".gpkg")
                 && let Ok(layers) = rustgis_data::source::layers(std::path::Path::new(path))
             {
                 let list = layers.join(", ");
@@ -1946,6 +1947,19 @@ impl SourceLayer {
                 {
                     return Err(format!("{path} has no table '{t}' (it has {list}): choose one (\"table\")"));
                 }
+            }
+            // A persisted GeoParquet geometry column (`self.table`) identifies an exact column,
+            // never a file-stem alias, so Repair/Reload refuses a replacement missing that column.
+            let persisted = table.is_none() || table == self.table.as_deref();
+            if (lower.ends_with(".parquet") || lower.ends_with(".geoparquet"))
+                && persisted
+                && let Some(t) = &new.table
+                && let Ok(cols) = rustgis_data::source::parquet::geometry_columns(std::path::Path::new(path))
+                && !cols.is_empty()
+                && !cols.iter().any(|c| c == t)
+            {
+                let list = cols.iter().map(|c| format!("'{c}'")).collect::<Vec<_>>().join(", ");
+                return Err(format!("{path}: no geometry column '{t}': its geometry columns are {list}"));
             }
         }
         let named = |e: &str| rustgis_data::diagnostics::message_with_address(path, e);
@@ -1995,6 +2009,10 @@ impl SourceLayer {
                 };
             }
             new.conversion_info = Some(info);
+        }
+        let lower = path.to_ascii_lowercase();
+        if self.duckdb.is_none() && (lower.ends_with(".parquet") || lower.ends_with(".geoparquet")) {
+            new.table = new.handle.as_deref().and_then(|h| h.geometry_column()).map(str::to_string);
         }
         Ok(new)
     }
