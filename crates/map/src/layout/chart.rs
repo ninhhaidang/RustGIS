@@ -30,6 +30,8 @@ pub(super) const PER_STACK_VALUE: usize = 96;
 pub(super) const PER_KEY: usize = 48;
 /// What a pair of a group value and a stack value holds: a sum, a colour and two indexes in a B-tree.
 pub(super) const PER_CELL: usize = 64;
+/// What a range's second tally holds for each group value, its `field2`'s (#5314).
+pub(super) const PER_TALLY: usize = 48;
 
 /// The most bytes a grouped chart's tally of group values, stack values and their pairs may take
 /// before it is refused, with a way out (#4191): what [`rustgis_data::memory::planned`] leaves of the
@@ -111,6 +113,8 @@ pub fn grouped_bars_within(
         bar_outline: None,
         form: ChartForm::Bars,
         percent: false,
+        field2: None,
+        end_colors: None,
     }
     .chart_data_within(ds, kept, None, tally_cap)
 }
@@ -169,14 +173,19 @@ pub enum ChartForm {
     Bars,
     /// A box per bar, its area in proportion to its value, laid out squarified ([`treemap`]).
     Treemap,
+    /// A row per bar (#5314): a line from its value to its second one, its `field2`'s
+    /// ([`ChartData::ends`]), a circle at the first end and a diamond at the second, on a scale from
+    /// the smallest value rounded down ([`range_axis`]).
+    Range,
 }
 
 impl ChartForm {
-    pub const ALL: [ChartForm; 2] = [ChartForm::Bars, ChartForm::Treemap];
+    pub const ALL: [ChartForm; 3] = [ChartForm::Bars, ChartForm::Treemap, ChartForm::Range];
     pub fn code(self) -> &'static str {
         match self {
             ChartForm::Bars => "bars",
             ChartForm::Treemap => "treemap",
+            ChartForm::Range => "range",
         }
     }
     pub fn from_code(s: &str) -> Option<ChartForm> {
@@ -186,13 +195,25 @@ impl ChartForm {
         match self {
             ChartForm::Bars => "Bars",
             ChartForm::Treemap => "Treemap",
+            ChartForm::Range => "Range",
+        }
+    }
+    /// The chart keys, as commands name them, that a chart drawn in this form doesn't read, kept
+    /// for its bars: a treemap has no order but the largest first, no orientation, mirror, maximum
+    /// or stack, and its names are in its boxes (#2860); a range's rows run across, with no Other
+    /// row, stack, colours by classes or outline (#5314). None for bars.
+    pub fn unread_keys(self) -> &'static [&'static str] {
+        match self {
+            ChartForm::Bars => &[],
+            ChartForm::Treemap => &["order", "orientation", "labelAlign", "mirror", "max", "hideLabels", "stack"],
+            ChartForm::Range => &["other", "orientation", "mirror", "stack", "classes", "barOutline"],
         }
     }
     /// Whether its shapes are parts of a whole, their sizes adding up to it: a grouped chart then
     /// only sums or counts, and a value of zero or below has no shape.
     pub fn is_whole(self) -> bool {
         match self {
-            ChartForm::Bars => false,
+            ChartForm::Bars | ChartForm::Range => false,
             ChartForm::Treemap => true,
         }
     }
@@ -202,22 +223,68 @@ impl ChartForm {
         match self {
             ChartForm::Bars => None,
             ChartForm::Treemap => Some("layout-chart-treemap"),
+            ChartForm::Range => Some("layout-chart-range"),
         }
     }
 }
 
-/// Why a chart grouped by `group` and taking `statistic` can't be drawn in `form`; none when it
-/// can (#2860). A form whose shapes are parts of a whole ([`ChartForm::is_whole`]) needs its values
-/// to add up to one: a bar per feature does, and a grouped chart summing or counting. Commands
-/// refuse a form given otherwise and draw a chart a change leaves unable to take it as bars again,
-/// with this reason; a stored one that can't is drawn as bars ([`ElementKind::chart_form`]).
-pub fn chart_form_refusal(form: ChartForm, group: Option<&str>, statistic: StatKind) -> Option<&'static str> {
+/// Why a chart grouped by `group`, taking `statistic` and with the second field `field2`, can't be
+/// drawn in `form`; none when it can (#2860). A form whose shapes are parts of a whole
+/// ([`ChartForm::is_whole`]) needs its values to add up to one: a bar per feature does, and a
+/// grouped chart summing or counting. A range (#5314) needs a second field to draw each row to, and
+/// grouped, a statistic that reads numbers: a count is the same for both fields. Commands refuse a
+/// form given otherwise and draw a chart a change leaves unable to take it as bars again, with this
+/// reason; a stored one that can't is drawn as bars ([`ElementKind::chart_form`]).
+pub fn chart_form_refusal(form: ChartForm, group: Option<&str>, statistic: StatKind, field2: Option<&str>) -> Option<&'static str> {
     match group {
         Some(_) if form.is_whole() && !matches!(statistic, StatKind::Sum | StatKind::Count) => {
             Some("its shapes add up to the whole, which a mean, least or greatest of each group's features doesn't")
         }
+        _ if form == ChartForm::Range && field2.is_none_or(|f| f.trim().is_empty()) => {
+            Some("it has no second field (field2) to draw each row to")
+        }
+        Some(_) if form == ChartForm::Range && statistic == StatKind::Count => {
+            Some("a count of each group's features is the same for both its fields")
+        }
         _ => None,
     }
+}
+
+/// The colours of a range's two ends (#5314) unless given others: a green circle at its first
+/// value and an orange diamond at its second.
+pub const CHART_RANGE_ENDS: [Rgba; 2] = [Rgba::rgb(0x2E, 0x8B, 0x57), Rgba::rgb(0xE6, 0x7E, 0x22)];
+
+/// The colour of the line between a range's ends unless given a bar colour: a light grey.
+pub const CHART_RANGE_LINE: Rgba = Rgba::rgb(0xBD, 0xBD, 0xBD);
+
+/// Whether a range whose smallest value is `lo` ends its scale at `max` ([`range_axis`]): only a
+/// finite `max` above it; else at its largest value.
+pub fn range_reads_max(lo: f64, max: f64) -> bool {
+    max.is_finite() && max > lo
+}
+
+/// The scale a range (#5314) draws values from `lo` to `hi` on: from `lo` rounded down to a
+/// multiple of the power of ten under half their span (0.31 to 0.82 from 0.3), not from zero, as the
+/// rows' positions carry their values; to `max` when it is above `lo`, else to `hi`. A span of
+/// nothing runs a step past `lo`. None when they aren't finite or `lo` is above `hi`.
+pub fn range_axis(lo: f64, hi: f64, max: Option<f64>) -> Option<(f64, f64)> {
+    if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+        return None;
+    }
+    let hi = max.filter(|m| range_reads_max(lo, *m)).unwrap_or(hi);
+    let ten = |v: f64| 10f64.powf(v.log10().floor());
+    // Half the span, so one past a number's range is measured all the same.
+    let half = hi / 2.0 - lo / 2.0;
+    let step = if half > 0.0 {
+        ten(half)
+    } else if lo != 0.0 {
+        ten(lo.abs())
+    } else {
+        1.0
+    };
+    let floor = (lo / step).floor() * step;
+    let floor = if floor.is_finite() && floor <= lo { floor } else { lo };
+    Some((floor, if hi > floor { hi } else { floor + step }))
 }
 
 /// The boxes of a treemap of `values` in the box at `(x, y)`, `w` × `h` (#2860): each one's `(x,
@@ -337,6 +404,9 @@ pub struct ChartLook {
     /// Its values written as their share of the whole ([`ChartData::share`]), as it is read: only
     /// by a form whose shapes are parts of a whole; drawn only with `values` on (#2860 part 2).
     pub percent: bool,
+    /// Drawn as a range (#5314), the colours of its first and second ends; [`CHART_RANGE_ENDS`]
+    /// unless given others.
+    pub end_colors: [Rgba; 2],
     /// What the page shows under it, opaque: its paper, or its element's background over that.
     /// White unless the page that draws it says otherwise; a treemap's ink is chosen over it.
     pub paper: Rgba,
@@ -384,6 +454,7 @@ impl Default for ChartLook {
             bar_outline: None,
             form: ChartForm::Bars,
             percent: false,
+            end_colors: CHART_RANGE_ENDS,
             paper: Rgba::rgb(0xFF, 0xFF, 0xFF),
         }
     }
@@ -450,8 +521,18 @@ pub struct ChartData {
     /// Other bar's counts the bars it would gather.
     pub out_of_range: usize,
     /// Features with no number in its field (not a number, or not finite), left out; a count
-    /// counts them.
+    /// counts them. Drawn as a range and not grouped, those with a number in neither field.
     pub no_number: usize,
+    /// Drawn as a range (#5314), each bar's second value, its `field2`'s, in the order of `bars`;
+    /// empty for another form.
+    pub ends: Vec<f64>,
+    /// Drawn as a range and grouped, the features with no number in its `field2`, left out of that
+    /// field's statistic.
+    pub no_number2: usize,
+    /// Drawn as a range, the rows (features, or groups) with only one of their two values, left out.
+    pub one_end: usize,
+    /// Stored as a range, its `field2` isn't in the layer (deleted since, say): it is drawn as bars.
+    pub field2_gone: bool,
     /// Its group or stack values, with their pairs, would take more memory than [`tally_limit`]
     /// gives the tally (#4191): no bars were read, and `bars` is empty.
     pub too_many_values: bool,
@@ -504,6 +585,13 @@ pub struct ChartData {
 }
 
 impl ChartData {
+    /// Drawn as a range (#5314), its smallest and largest values, of both its fields, that are
+    /// numbers: what [`range_axis`] takes, and what its notices read.
+    pub fn range_span(&self) -> (f64, f64) {
+        let all = || self.bars.iter().map(|(v, _)| *v).chain(self.ends.iter().copied()).filter(|v| v.is_finite());
+        (all().fold(f64::INFINITY, f64::min), all().fold(f64::NEG_INFINITY, f64::max))
+    }
+
     /// The bars whose value is zero or below, which a form drawing parts of a whole
     /// ([`ChartForm::is_whole`]) draws no shape for: they have no area; those gathered in its Other
     /// bar too, which add nothing to its shape. A value that isn't finite

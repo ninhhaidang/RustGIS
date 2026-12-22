@@ -2771,8 +2771,8 @@ fn a_charts_form_is_saved_when_set_and_drawn_only_where_it_adds_up() {
     // A bar per feature is each feature's own value, which adds up whatever the statistic says.
     let ungrouped = chart(serde_json::json!({"field": "people", "statistic": "mean", "form": "treemap"}));
     assert_eq!(ungrouped.chart_form(), Some(ChartForm::Treemap));
-    assert!(chart_form_refusal(ChartForm::Treemap, Some("region"), StatKind::Mean).is_some());
-    assert!(chart_form_refusal(ChartForm::Bars, Some("region"), StatKind::Mean).is_none());
+    assert!(chart_form_refusal(ChartForm::Treemap, Some("region"), StatKind::Mean, None).is_some());
+    assert!(chart_form_refusal(ChartForm::Bars, Some("region"), StatKind::Mean, None).is_none());
     assert_eq!(ChartForm::from_code(" Treemap "), Some(ChartForm::Treemap));
     assert_eq!(ChartForm::from_code("pie"), None);
     assert_eq!((ChartForm::Bars.capability(), ChartForm::Treemap.capability()), (None, Some("layout-chart-treemap")));
@@ -2781,6 +2781,158 @@ fn a_charts_form_is_saved_when_set_and_drawn_only_where_it_adds_up() {
         serde_json::from_value::<ElementKind>(serde_json::json!({"Chart": {"frame": 1, "layer": "t", "field": "people", "form": "pie"}}))
             .is_err()
     );
+}
+
+/// Places with two numbers each, March and September (#5314): one with only one of them, one with
+/// neither.
+fn seasons() -> rustgis_data::Dataset {
+    use rustgis_data::{Dataset, Field, FieldType, Value};
+    let fields = ["name", "region", "mar", "sep"]
+        .iter()
+        .enumerate()
+        .map(|(i, n)| Field::new(*n, if i < 2 { FieldType::Text } else { FieldType::Double }))
+        .collect();
+    let mut ds = Dataset::new("t", rustgis_data::GeometryType::Point, fields);
+    let n = |v: Option<f64>| v.map_or(Value::Null, Value::Float);
+    for (name, region, mar, sep) in [
+        ("a", "N", Some(8.0), Some(4.0)),
+        ("b", "N", Some(6.0), Some(5.0)),
+        ("c", "S", Some(3.0), None),
+        ("d", "S", Some(5.0), Some(7.0)),
+        ("e", "E", None, None),
+        ("f", "E", None, Some(2.0)),
+    ] {
+        ds.push(None, vec![Value::Text(name.into()), Value::Text(region.into()), n(mar), n(sep)]);
+    }
+    ds
+}
+
+/// A range (#5314) draws a row per feature with both its values, its second in `ends`; a feature
+/// with one of them is counted in `one_end`, one with neither in `no_number`. Grouped, each field
+/// takes the statistic, a group with only one of them is counted, and each field's features with
+/// no number are counted apart. It gathers nothing in an Other row, and without a second field, or
+/// counting, it is drawn as bars.
+#[test]
+fn a_range_pairs_two_fields_and_counts_rows_with_one_of_them() {
+    let ds = seasons();
+    let d = chart(serde_json::json!({"field": "mar", "field2": "sep", "label": "name", "form": "range"})).chart_data(&ds).unwrap();
+    assert_eq!(bars(&d), [(8.0, "a"), (6.0, "b"), (5.0, "d")]);
+    assert_eq!(d.ends, [4.0, 5.0, 7.0]);
+    assert_eq!((d.one_end, d.no_number, d.no_number2, d.title.as_str()), (2, 1, 0, "mar and sep"));
+    let grouped = chart(serde_json::json!({"field": "mar", "field2": "sep", "group": "region", "statistic": "mean", "form": "range"}));
+    let d = grouped.chart_data(&ds).unwrap();
+    assert_eq!((bars(&d), d.ends.as_slice()), (vec![(7.0, "N"), (4.0, "S")], [4.5, 7.0].as_slice()));
+    assert_eq!((d.one_end, d.no_number, d.no_number2, d.title.as_str()), (1, 2, 2, "Mean of mar and sep by region"));
+    // Past its limit, rows are left out, never gathered.
+    let d = chart(serde_json::json!({"field": "mar", "field2": "sep", "form": "range", "bars": 1, "other": true})).chart_data(&ds).unwrap();
+    assert_eq!((d.bars.len(), d.ends.len(), d.left_out), (1, 1, 2));
+    // Drawn as bars: no second values, and its features counted as bars count them.
+    for kept in [
+        serde_json::json!({"form": "range"}),
+        serde_json::json!({"field2": "sep", "group": "region", "statistic": "count", "form": "range"}),
+    ] {
+        let mut c = serde_json::json!({"field": "mar"});
+        c.as_object_mut().unwrap().extend(kept.as_object().unwrap().clone());
+        let c = chart(c);
+        assert_eq!(c.chart_form(), Some(ChartForm::Bars), "{c:?}");
+        let d = c.chart_data(&ds).unwrap();
+        assert!(d.ends.is_empty() && d.one_end == 0, "{d:?}");
+    }
+    // A second field the layer hasn't draws it as bars, and says so.
+    let d = chart(serde_json::json!({"field": "mar", "field2": "gone", "form": "range"})).chart_data(&ds).unwrap();
+    assert_eq!((d.field2_gone, d.bars.len(), d.ends.len(), d.one_end, d.no_number), (true, 4, 0, 0, 2));
+    assert!(!chart(serde_json::json!({"field": "mar", "field2": "sep", "form": "range"})).chart_data(&ds).unwrap().field2_gone);
+}
+
+/// A range (#5314) is its own capability, with its second field and end colours, kept on a chart
+/// drawn as bars; left out when none, and read back as written. Its line is light grey and its
+/// ends green and orange unless given others, which aren't look options of bars.
+#[test]
+fn a_ranges_fields_are_saved_when_set_and_its_look_has_its_own_defaults() {
+    let plain = chart(serde_json::json!({"field": "mar"}));
+    let text = serde_json::to_string(&plain).unwrap();
+    assert!(!text.contains("field2") && !text.contains("end_colors"), "{text}");
+    assert!(!plain.chart_uses_range());
+    let range =
+        chart(serde_json::json!({"field": "mar", "field2": "sep", "form": "range", "end_colors": [[17, 34, 51, 255], [68, 85, 102, 255]]}));
+    let back: ElementKind = serde_json::from_value(serde_json::to_value(&range).unwrap()).unwrap();
+    assert_eq!(back, range);
+    // A stored range it can't take, with no second field or grouped by count, is looked at as bars.
+    for refused in [
+        serde_json::json!({"field": "mar", "form": "range"}),
+        serde_json::json!({"field": "mar", "field2": "sep", "form": "range", "group": "region", "statistic": "count"}),
+    ] {
+        let look = chart(refused).chart_look().unwrap();
+        assert_eq!((look.form, look.bar_color), (crate::layout::ChartForm::Bars, crate::layout::CHART_BAR));
+    }
+    assert!(range.chart_uses_range() && !range.chart_uses_look_options());
+    let look = range.chart_look().unwrap();
+    assert_eq!((look.form, look.bar_color), (ChartForm::Range, CHART_RANGE_LINE));
+    assert_eq!(look.end_colors, [Rgba::from_hex("#112233").unwrap(), Rgba::from_hex("#445566").unwrap()]);
+    let own = chart(serde_json::json!({"field": "mar", "field2": "sep", "form": "range"})).chart_look().unwrap();
+    assert_eq!(own.end_colors, CHART_RANGE_ENDS);
+    assert!(chart(serde_json::json!({"field": "mar", "field2": "sep"})).chart_uses_range());
+    assert_eq!((ChartForm::from_code("Range"), ChartForm::Range.capability()), (Some(ChartForm::Range), Some("layout-chart-range")));
+    assert!(chart_form_refusal(ChartForm::Range, None, StatKind::Sum, Some(" ")).is_some());
+    assert!(chart_form_refusal(ChartForm::Range, Some("region"), StatKind::Max, Some("sep")).is_none());
+}
+
+/// A range whose second field is gone from its layer (#5314) is drawn as bars in every way: its
+/// stack is read, its given title names its one field, and its colour is the bars' unless given.
+#[test]
+fn a_range_with_its_second_field_gone_is_drawn_as_bars_in_every_way() {
+    use crate::layout::{CHART_BAR, CHART_RANGE_LINE, ChartForm};
+    let ds = seasons();
+    let stacked = chart(
+        serde_json::json!({"field": "mar", "field2": "gone", "form": "range", "group": "region", "statistic": "sum", "stack": "name"}),
+    );
+    let d = stacked.chart_data(&ds).unwrap();
+    assert!(d.field2_gone && !d.stack_gone && d.stretches.iter().any(|s| !s.is_empty()), "{d:?}");
+    assert_eq!(d.title, "Sum of mar by region");
+    assert_eq!(stacked.chart_drawn_form(&d), Some(ChartForm::Bars));
+    assert_eq!(stacked.chart_drawn_look(&d).map(|l| (l.form, l.bar_color)), Some((ChartForm::Bars, CHART_BAR)));
+    // With both its fields, a range neither stacks nor names one field.
+    let both = chart(
+        serde_json::json!({"field": "mar", "field2": "sep", "form": "range", "group": "region", "statistic": "sum", "stack": "name"}),
+    );
+    let d = both.chart_data(&ds).unwrap();
+    assert!(d.stretches.iter().all(|s| s.is_empty()) && d.title == "Sum of mar and sep by region", "{d:?}");
+    // A colour given, even the range's grey, is kept.
+    let grey = chart(serde_json::json!({"field": "mar", "field2": "gone", "form": "range", "bar_color": [189, 189, 189, 255]}));
+    let d = grey.chart_data(&ds).unwrap();
+    assert_eq!(grey.chart_drawn_look(&d).map(|l| l.bar_color), Some(CHART_RANGE_LINE));
+}
+
+/// Each form names the keys it doesn't read (#2860, #5314), which the commands say and the Format
+/// pane hides: a range reads its order, labels and maximum, not an Other row, classes or outline.
+#[test]
+fn each_chart_form_names_the_keys_it_doesnt_read() {
+    use crate::layout::ChartForm;
+    assert!(ChartForm::Bars.unread_keys().is_empty());
+    let range = ChartForm::Range.unread_keys();
+    for read in ["order", "hideLabels", "max", "labelAlign"] {
+        assert!(!range.contains(&read), "{read}");
+    }
+    assert_eq!(range, ["other", "orientation", "mirror", "stack", "classes", "barOutline"]);
+    assert!(ChartForm::Treemap.unread_keys().contains(&"max"));
+}
+
+/// A range's scale (#5314) starts at its smallest value rounded down, not at zero, and ends at its
+/// largest, or at a maximum above that start; a span of nothing still has a length.
+#[test]
+fn a_ranges_axis_starts_at_its_smallest_value_rounded_down() {
+    let (lo, hi) = range_axis(0.31, 0.82, None).unwrap();
+    assert!((lo - 0.3).abs() < 1e-12 && hi == 0.82, "{lo} {hi}");
+    assert_eq!(range_axis(12.0, 20.0, None), Some((12.0, 20.0)));
+    assert_eq!(range_axis(-3.5, 2.0, None), Some((-4.0, 2.0)));
+    assert_eq!(range_axis(5.0, 5.0, None), Some((5.0, 6.0)));
+    assert_eq!(range_axis(0.0, 0.0, None), Some((0.0, 1.0)));
+    assert_eq!(range_axis(12.0, 20.0, Some(50.0)), Some((10.0, 50.0)));
+    assert_eq!(range_axis(12.0, 20.0, Some(10.0)), Some((12.0, 20.0)));
+    assert_eq!(range_axis(f64::NAN, 1.0, None), None);
+    assert_eq!(range_axis(2.0, 1.0, None), None);
+    let (lo, hi) = range_axis(-f64::MAX, f64::MAX, None).unwrap();
+    assert!(lo.is_finite() && lo <= -f64::MAX && hi == f64::MAX, "{lo} {hi}");
 }
 
 /// A treemap always takes its largest values first, so its limit keeps the largest whatever its

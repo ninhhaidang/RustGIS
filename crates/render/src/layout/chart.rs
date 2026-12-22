@@ -50,6 +50,16 @@ pub(super) fn drawn_chart(id: u32, data: &rustgis_map::layout::ChartData) {
     });
 }
 
+/// The look a chart is drawn in, following the data it was read as: a range look over rows with
+/// no second values (read as bars) draws them as bars, in its own colours. The page takes its look
+/// from [`rustgis_map::layout::ElementKind::chart_drawn_look`], which already does (#5314).
+fn drawn_look(data: &rustgis_map::layout::ChartData, look: &ChartLook) -> ChartLook {
+    if look.form != ChartForm::Range || data.ends.len() == data.bars.len() {
+        return *look;
+    }
+    ChartLook { form: ChartForm::Bars, ..*look }
+}
+
 /// A bar chart of `data`'s bars ([`ElementKind::chart_data_of`]) drawn as `look` says, its title,
 /// labels and values in `dark`, its values with a decimal comma when `comma`. With a negative
 /// value, bars run either way from a zero line (#2487). Stacked, each bar is drawn as its
@@ -58,6 +68,21 @@ pub(super) fn drawn_chart(id: u32, data: &rustgis_map::layout::ChartData) {
 pub(super) fn chart(pm: &mut Canvas, r: Rect, data: &rustgis_map::layout::ChartData, look: &ChartLook, dark: Rgba, ppp: f64, comma: bool) {
     let ppp = ppp as f32;
     let vals = &data.bars;
+    let look = &drawn_look(data, look);
+    if look.form == ChartForm::Range {
+        let px = 7.5 * 1.33 * ppp;
+        let title_h = if data.title.is_empty() { 0.0 } else { px * 1.6 };
+        match RangeRows::new(r, title_h, data, look, (px, ppp), comma) {
+            Some(rows) if rows.has_room() => {
+                if !data.title.is_empty() {
+                    text::text_at(pm, &data.title, r.x(), r.y() + title_h / 2.0, px * 1.15, dark, true, text::Align::Left, false);
+                }
+                rows.draw(pm, data, look, dark);
+            }
+            _ => placeholder(pm, r, "Chart", ppp as f64),
+        }
+        return;
+    }
     if look.form == ChartForm::Treemap {
         let px = 7.5 * 1.33 * ppp;
         if treemap(Some(pm), r, data, look, (px, ppp), comma, dark).is_err() {
@@ -549,6 +574,9 @@ pub enum Crowded {
     Columns,
     /// Its bars, or the room they run in, come under a point.
     Thin,
+    /// A range (#5314) whose labels, values and marks leave its rows no room: it draws its
+    /// placeholder.
+    RangeRoom,
 }
 
 /// Why a chart with bars to draw, `w` × `h` mm in its look, can't be read in that box, if it
@@ -557,6 +585,15 @@ pub enum Crowded {
 pub fn chart_crowded(data: &rustgis_map::layout::ChartData, look: &ChartLook, w: f64, h: f64) -> Option<Crowded> {
     let r = Rect::from_xywh(0.0, 0.0, (w * PT_PER_MM).max(1.0) as f32, (h * PT_PER_MM).max(1.0) as f32)?;
     let px = 7.5 * 1.33;
+    let look = &drawn_look(data, look);
+    if look.form == ChartForm::Range {
+        let title_h = if data.title.is_empty() { 0.0 } else { px * 1.6 };
+        let rows = RangeRows::new(r, title_h, data, look, (px, 1.0), false)?;
+        if !rows.has_room() {
+            return Some(Crowded::RangeRoom);
+        }
+        return (rows.row_h * BAR_SHARE < POINT || rows.plot_w < POINT).then_some(Crowded::Thin);
+    }
     if look.form == ChartForm::Treemap {
         return match treemap(None, r, data, look, (px, 1.0), false, INK) {
             Err(NoBoxes::Head) => Some(Crowded::TreemapHead),
@@ -889,6 +926,139 @@ impl<'a> ChartBars<'a> {
             && let Some(line) = Rect::from_xywh(r.x(), place(zero - 0.375 * ppp, 0.75 * ppp), r.width(), 0.75 * ppp)
         {
             pm.fill_rect(line, &paint(self.dark, 1.0), Transform::identity(), None);
+        }
+    }
+}
+
+/// How a range (#5314) lays out its rows: a row per bar running across under its title, its label
+/// in a column at its left as bars have theirs, a line from its value to its second one
+/// ([`rustgis_map::layout::ChartData::ends`]) on the scale [`rustgis_map::layout::range_axis`]
+/// gives, a circle at the first end and a diamond at the second. With values, each row's smaller
+/// value is written left of its end and its larger right of its end, with room kept at either side
+/// for the widest, written smaller when they take over half the width beside the labels.
+pub(super) struct RangeRows {
+    label_w: f32,
+    row_h: f32,
+    size: f32,
+    value_size: f32,
+    /// The scale's start and end along the page, and how far a mark reaches either side of its value.
+    plot_x: f32,
+    pub(super) plot_w: f32,
+    reach: f32,
+    axis: (f64, f64),
+    top: f32,
+    r: Rect,
+    ppp: f32,
+    /// Each row's smaller and larger value written out, empty without values.
+    written: Vec<(String, String)>,
+}
+
+impl RangeRows {
+    /// The rows of `data` in `r` under a title `title_h` high, text `px` high at `ppp` pixels per
+    /// point, values with a decimal comma when `comma`. None without a row with both its values,
+    /// whose placeholder it draws.
+    pub(super) fn new(
+        r: Rect,
+        title_h: f32,
+        data: &rustgis_map::layout::ChartData,
+        look: &ChartLook,
+        (px, ppp): (f32, f32),
+        comma: bool,
+    ) -> Option<Self> {
+        if data.bars.is_empty() || data.ends.len() != data.bars.len() {
+            return None;
+        }
+        let (lo, hi) = data.range_span();
+        let axis = rustgis_map::layout::range_axis(lo, hi, look.max)?;
+        let label_w = if data.labelled && !look.hide_labels { r.width() * 0.32 } else { 0.0 };
+        let row_h = ((r.height() - title_h) / data.bars.len() as f32).min(18.0 * ppp);
+        let size = px.min(row_h * 0.9);
+        let reach = (row_h * 0.3).min(px * 0.4) * 1.25;
+        let gap = 2.0 * ppp;
+        let text = |v: f64| decimal(rustgis_map::layout::chart_value_text(v, look.decimals), comma);
+        let written: Vec<(String, String)> = if look.values {
+            data.bars.iter().zip(&data.ends).map(|((a, _), b)| (text(a.min(*b)), text(a.max(*b)))).collect()
+        } else {
+            Vec::new()
+        };
+        let widest = |size: f32, high: bool| {
+            let w = written.iter().map(|(l, h)| text::measure(if high { h } else { l }, size / 1.33, false)).fold(0.0, f32::max);
+            if w > 0.0 { w + gap } else { 0.0 }
+        };
+        // Values take at most half the width beside the labels, written smaller past that.
+        let beside = r.width() - label_w - 4.0 * ppp;
+        let (mut room_lo, mut room_hi) = (widest(size, false), widest(size, true));
+        let mut value_size = size;
+        if room_lo + room_hi > beside * 0.5 {
+            value_size = (size * (beside * 0.5 - 2.0 * gap) / (room_lo + room_hi - 2.0 * gap)).max(0.0);
+            (room_lo, room_hi) = (widest(value_size, false), widest(value_size, true));
+        }
+        let plot_x = r.x() + label_w + room_lo + reach;
+        let plot_w = beside - room_lo - room_hi - 2.0 * reach;
+        Some(RangeRows { label_w, row_h, size, value_size, plot_x, plot_w, reach, axis, top: r.y() + title_h, r, ppp, written })
+    }
+
+    /// Whether its rows have room to be drawn: else it draws its placeholder.
+    pub(super) fn has_room(&self) -> bool {
+        self.plot_w > 0.0 && self.row_h > 0.0
+    }
+
+    /// Where `v` is along the page: a value past the scale's end at its end.
+    pub(super) fn x(&self, v: f64) -> f32 {
+        let (lo, hi) = self.axis;
+        // Taken whole, so a span of the smallest numbers isn't halved to nothing; by halves only
+        // when it is past a number's range, so it is measured all the same.
+        let span = hi - lo;
+        let share = if hi > lo && span.is_finite() {
+            (v.min(hi) - lo) / span
+        } else if hi > lo {
+            (v.min(hi) / 2.0 - lo / 2.0) / (hi / 2.0 - lo / 2.0)
+        } else {
+            0.5
+        };
+        let share = if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.5 };
+        self.plot_x + self.plot_w * share as f32
+    }
+
+    /// Draws each row: its line, its ends, its label and with values its values.
+    fn draw(&self, pm: &mut Canvas, data: &rustgis_map::layout::ChartData, look: &ChartLook, dark: Rgba) {
+        let (ppp, gap) = (self.ppp, 2.0 * self.ppp);
+        let radius = self.reach / 1.25;
+        let shape = |pm: &mut Canvas, path: Option<tiny_skia::Path>, colour: Rgba| {
+            if let Some(path) = path {
+                pm.fill_path(&path, &paint(colour, 1.0), FillRule::Winding, Transform::identity(), None);
+            }
+        };
+        for (i, ((a, name), b)) in data.bars.iter().zip(&data.ends).enumerate() {
+            let y = self.top + self.row_h * (i as f32 + 0.5);
+            let (xa, xb) = (self.x(*a), self.x(*b));
+            let thick = (self.row_h * 0.12).max(0.5 * ppp).min(radius);
+            fill(pm, look.bar_color, xa.min(xb), y - thick / 2.0, (xa - xb).abs(), thick);
+            shape(pm, PathBuilder::from_circle(xa, y, radius), look.end_colors[0]);
+            let mut diamond = PathBuilder::new();
+            diamond.move_to(xb, y - self.reach);
+            diamond.line_to(xb + self.reach, y);
+            diamond.line_to(xb, y + self.reach);
+            diamond.line_to(xb - self.reach, y);
+            diamond.close();
+            shape(pm, diamond.finish(), look.end_colors[1]);
+            if self.label_w > 0.0 {
+                let t = fit_label(name, |t| text::measure(t, 7.5, false) * ppp > self.label_w - 4.0 * ppp);
+                let (lx, align) = if look.label_align == TextAlign::Right {
+                    (self.r.x() + self.label_w - 2.0 * ppp, text::Align::Right)
+                } else {
+                    (self.r.x(), text::Align::Left)
+                };
+                text::text_at(pm, &t, lx, y, self.size, dark, false, align, false);
+            }
+            if let Some((low, high)) = self.written.get(i) {
+                let (left, right) = (xa.min(xb) - self.reach - gap, xa.max(xb) + self.reach + gap);
+                // Equal values are written once, at the right.
+                if a != b {
+                    text::text_at(pm, low, left, y, self.value_size, dark, false, text::Align::Right, false);
+                }
+                text::text_at(pm, high, right, y, self.value_size, dark, false, text::Align::Left, false);
+            }
         }
     }
 }

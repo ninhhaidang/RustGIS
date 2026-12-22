@@ -297,7 +297,7 @@ fn a_charts_form_is_set_refused_and_let_go() {
     assert!(refused.contains("can't be drawn as a treemap"), "{refused}");
     for bad in [json!("pie"), json!(3), json!(true)] {
         let refused = s.run("layout.update", &json!({"element": tree, "form": bad})).unwrap_err();
-        assert!(refused.contains("form is \"bars\" or \"treemap\""), "{bad}: {refused}");
+        assert!(refused.contains("form is \"bars\", \"treemap\" or \"range\""), "{bad}: {refused}");
     }
     // Taking a mean, it is drawn as bars again, and says so.
     let t = said(&mut s, "layout.update", json!({"element": tree, "statistic": "mean"}));
@@ -575,4 +575,160 @@ fn percent_is_said_where_it_isnt_read() {
     assert!(s.run("layout.update", &json!({"element": tm, "percent": [1]})).unwrap_err().contains("percent must be true or false"));
     let rect = s.run("layout.addElement", &json!({"kind": "rectangle"})).unwrap()["element"].as_u64().unwrap();
     assert!(s.run("layout.update", &json!({"element": rect, "percent": true})).unwrap_err().contains("only charts"));
+}
+
+/// A layout "Ranges" over a map with the points layer "Biomes": `name`, `mar` and `sep`, one row
+/// with only `mar` and one with neither (#5314).
+fn biomes() -> Session {
+    let mut s = Session::new(sample::world_project());
+    let fields = vec![Field::new("name", FieldType::Text), Field::new("mar", FieldType::Double), Field::new("sep", FieldType::Double)];
+    let mut ds = Dataset::new("Biomes", GeometryType::Point, fields);
+    let n = |v: Option<f64>| v.map_or(Data::Null, Data::Float);
+    for (name, mar, sep) in [("A", Some(0.8), Some(0.4)), ("B", Some(0.6), Some(0.7)), ("C", Some(0.5), None), ("D", None, None)] {
+        ds.push(Some(Geometry::Point(rustgis_data::Coord::new(0.0, 0.0))), vec![Data::Text(name.into()), n(mar), n(sep)]);
+    }
+    s.map_mut().add_dataset(ds);
+    s.run("layout.new", &json!({"name": "Ranges"})).unwrap();
+    s
+}
+
+/// A range (#5314) is added with its second field and drawn in every export, its ends in their
+/// colours; it says the rows it leaves out with one value or none, and a row past its maximum. It
+/// is refused without a second field, with one that isn't a number or counting; the keys it
+/// doesn't read are named, kept for bars, and bars keep its own keys; without its second field it
+/// is drawn as bars again, and says so.
+#[test]
+fn a_range_draws_two_fields_and_says_what_it_leaves_out() {
+    let mut s = biomes();
+    let p = json!({"kind": "chart", "layer": "Biomes", "field": "mar", "field2": "sep", "label": "name", "form": "range",
+                   "values": true, "endColors": ["#FF0000", "#0000FF"], "w": 120, "h": 60});
+    let mark = s.notice_mark();
+    let id = s.run("layout.addElement", &p).unwrap()["element"].as_u64().unwrap();
+    // The rows and features it leaves out are one loss, with its code, so `--strict` sees it.
+    let t: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
+    let one = "1 row of the chart left out: has a value in only one of mar and sep";
+    let neither = "1 feature of Biomes with no number in either mar or sep left out of the chart";
+    let left_out = format!("{one}; {neither}");
+    assert_eq!(t, [(left_out.clone(), Some(rustgis_data::loss::LossCode::DroppedFeature))]);
+    // A row past its maximum isn't drawn in full: a loss of its shape.
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": id, "max": 0.75})).unwrap();
+    let past = "1 row of the chart runs past its maximum of 0.75: drawn to the end of its scale";
+    let t: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
+    assert!(t.contains(&(past.to_string(), Some(rustgis_data::loss::LossCode::DroppedChartShape))), "{t:?}");
+    for ext in ["png", "pdf", "svg"] {
+        assert_eq!(exported(&mut s, ext), [of(&s, id, &left_out), of(&s, id, past)], "{ext}");
+    }
+    // Its ends are drawn in their colours, through the same path as every other shape.
+    let dir = std::env::temp_dir().join(format!("rustgis-5314-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("range.svg");
+    s.run("layout.export", &json!({"path": path})).unwrap();
+    let svg = std::fs::read_to_string(&path).unwrap().to_lowercase();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(svg.contains("#ff0000") && svg.contains("#0000ff"), "both ends");
+    // Refused without a second field, with one that isn't a number, or counting.
+    let base = json!({"kind": "chart", "layer": "Biomes", "field": "mar", "form": "range"});
+    let refused = s.run("layout.addElement", &base).unwrap_err();
+    assert!(refused.contains("can't be drawn as a range: it has no second field (field2)"), "{refused}");
+    let mut text = base.clone();
+    text["field2"] = json!("name");
+    assert!(s.run("layout.addElement", &text).unwrap_err().contains("'name' isn't a numeric field"));
+    let mut count = text.clone();
+    (count["field2"], count["group"], count["statistic"]) = (json!("sep"), json!("name"), json!("count"));
+    assert!(s.run("layout.addElement", &count).unwrap_err().contains("a count of each group's features is the same"));
+    for bad in [json!(["#FF0000"]), json!("#FF0000"), json!(["#FF0000", 3])] {
+        assert!(
+            s.run("layout.update", &json!({"element": id, "endColors": bad})).unwrap_err().contains("endColors is two colours"),
+            "{bad}"
+        );
+    }
+    // What it doesn't read is named and kept, and a range's own keys are kept on bars.
+    let t = said(&mut s, "layout.update", json!({"element": id, "other": true, "orientation": "vertical"}));
+    assert!(t.iter().any(|t| t == "a range doesn't read other, orientation: kept for when the chart is drawn as bars"), "{t:?}");
+    let t = said(&mut s, "layout.update", json!({"element": id, "field2": ""}));
+    let again = "the chart is drawn as bars again, no longer as a range: it has no second field (field2) to draw each row to";
+    let as_bars = [
+        again,
+        "1 feature of Biomes with no number in mar left out of the chart",
+        "1 bar of the chart runs past its maximum of 0.75: drawn to the end of its bars' room",
+    ];
+    assert_eq!(t, as_bars, "nothing said of a field2 taken away");
+    // Added with no second field, it says only what bars leave out.
+    let blank = json!({"kind": "chart", "layer": "Biomes", "field": "mar", "field2": ""});
+    assert_eq!(said(&mut s, "layout.addElement", blank), ["1 feature of Biomes with no number in mar left out of the chart"]);
+    let t = said(&mut s, "layout.update", json!({"element": id, "endColors": null, "field2": "sep"}));
+    assert!(t.iter().any(|t| t == "only a range reads field2: kept for when the chart is drawn as one"), "{t:?}");
+    s.run("layout.update", &json!({"element": id, "form": "range"})).unwrap();
+    let kind = &s.project.layouts[0].element(id as u32).unwrap().kind;
+    assert!(matches!(kind, rustgis_map::layout::ElementKind::Chart { end_colors: None, .. }) && kind.chart_uses_range());
+    assert_eq!(kind.chart_form(), Some(rustgis_map::layout::ChartForm::Range));
+}
+
+/// Grouped, a range (#5314) says the features each field's statistic leaves out, not the chart,
+/// and its rows past a number's range; a second field gone from its layer draws it as bars and
+/// says so, as does a stale second field kept on bars when it is made a range again.
+#[test]
+fn a_grouped_range_says_each_fields_losses_and_a_second_field_gone() {
+    let mut s = Session::new(sample::world_project());
+    let fields =
+        ["zone", "mar", "sep", "huge"].iter().map(|f| Field::new(*f, if *f == "zone" { FieldType::Text } else { FieldType::Double }));
+    let mut ds = Dataset::new("Zones", GeometryType::Point, fields.collect());
+    let n = |v: Option<f64>| v.map_or(Data::Null, Data::Float);
+    for (zone, mar, sep, huge) in
+        [("x", Some(1.0), Some(2.0), f64::MAX), ("x", Some(3.0), None, f64::MAX), ("y", None, None, 1.0), ("y", Some(4.0), Some(5.0), 2.0)]
+    {
+        ds.push(
+            Some(Geometry::Point(rustgis_data::Coord::new(0.0, 0.0))),
+            vec![Data::Text(zone.into()), n(mar), n(sep), Data::Float(huge)],
+        );
+    }
+    s.map_mut().add_dataset(ds);
+    s.run("layout.new", &json!({"name": "Zones"})).unwrap();
+    let p = json!({"kind": "chart", "layer": "Zones", "field": "mar", "field2": "sep", "group": "zone", "statistic": "mean",
+                   "form": "range", "w": 120, "h": 60});
+    use rustgis_data::loss::LossCode;
+    let coded = |s: &mut Session, command: &str, p: Value| {
+        let mark = s.notice_mark();
+        s.run(command, &p).unwrap();
+        s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect::<Vec<_>>()
+    };
+    let t = coded(&mut s, "layout.addElement", p.clone());
+    let (mar, sep) = (
+        "1 feature of Zones with no number in mar left out of the mean of mar",
+        "2 features of Zones with no number in sep left out of the mean of sep",
+    );
+    assert_eq!(t, [(format!("{mar}; {sep}"), Some(LossCode::DroppedFeature))]);
+    let mut sum = p.clone();
+    (sum["field"], sum["statistic"]) = (json!("huge"), json!("sum"));
+    let t = coded(&mut s, "layout.addElement", sum);
+    let past = "1 row of the chart left out: its statistic is past a number's range";
+    // Joined with the other features it leaves out, of the same code.
+    assert!(t.iter().any(|(t, c)| t.contains(past) && *c == Some(LossCode::DroppedFeature)), "{t:?}");
+    // Past its limit of rows, those left out are a loss too, said with the others of their code.
+    let one_row = json!({"kind": "chart", "layer": "Zones", "field": "mar", "field2": "sep", "form": "range", "bars": 1});
+    let t = coded(&mut s, "layout.addElement", one_row);
+    let limit = "the chart draws 1 of 2 rows: 1 left out (\"bars\" draws up to 100)";
+    assert!(t.iter().any(|(t, c)| t.starts_with(limit) && *c == Some(LossCode::DroppedFeature)), "{t:?}");
+    // Its second field gone from the layer, it is drawn as bars and says so; a stale one kept on
+    // bars made a range again says so too.
+    let ungrouped = json!({"kind": "chart", "layer": "Zones", "field": "mar", "field2": "sep", "form": "range"});
+    let id = s.run("layout.addElement", &ungrouped).unwrap()["element"].as_u64().unwrap();
+    s.run("layout.update", &json!({"element": id, "form": "bars"})).unwrap();
+    // A treemap keeping a second field reads it as a treemap still once it is gone.
+    let treemap = json!({"kind": "chart", "layer": "Zones", "field": "mar", "field2": "sep", "form": "treemap"});
+    let tm = s.run("layout.addElement", &treemap).unwrap()["element"].as_u64().unwrap();
+    s.run("edit.deleteField", &json!({"layer": "Zones", "field": "sep"})).unwrap();
+    let t = said(&mut s, "layout.update", json!({"element": tm, "orientation": "vertical"}));
+    assert!(t.iter().any(|t| t.starts_with("a treemap doesn't read orientation")), "{t:?}");
+    s.run("layout.removeElement", &json!({"element": tm})).unwrap();
+    let t = coded(&mut s, "layout.update", json!({"element": id, "form": "range"}));
+    let gone = "the chart is drawn as bars, not as a range: Zones has no field 'sep' to draw each row to";
+    assert!(t.iter().any(|(t, c)| t == gone && *c == Some(LossCode::DroppedChartShape)), "{t:?}");
+    // Drawn as bars, it reads its orientation: no notice says a range doesn't.
+    let t = said(&mut s, "layout.update", json!({"element": id, "orientation": "vertical"}));
+    assert!(!t.iter().any(|t| t.contains("doesn't read")), "{t:?}");
+    let e = exported(&mut s, "png");
+    // Said on export too, joined with the other charts whose field2 is gone.
+    assert!(e.iter().any(|t| t.starts_with("4 charts") && t.ends_with(gone)), "{e:?}");
 }

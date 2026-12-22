@@ -1555,6 +1555,24 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   **Stack by** are hidden while it is one, and kept for its bars. From a command:
   `layout.addElement={"kind":"chart","layer":"solos","field":"km2","group":"grupo","form":"treemap","classes":true,"values":true,"percent":true}`,
   and `layout.update={"element":6,"form":"bars"}` for bars again.
+- **Range**: a chart drawn with `"form": "range"` (#5314) draws a row per bar, running across: a
+  line from its value to a second one, its `field2`'s, with a circle at the first end and a
+  diamond at the second, so the ends can be told apart without their colours (`endColors`, green
+  and orange by default; the line takes `barColor`, light grey by default). Grouped, each field
+  takes the same statistic (a sum, mean, minimum or maximum; counting is refused, as it is the same
+  for both). The scale starts at the smallest value rounded down, not at zero, as a row's position
+  carries its value, and ends at the largest, or at `max` when that is above the smallest. With
+  **Values**, each row's smaller value is written left of its end and its larger right of its end.
+  A row with only one of its two values is left out, and a warning counts it, as it counts features
+  with no number; grouped, a feature with no number in one field is left out of that field's
+  statistic only, and said so. A `field2` the layer no longer has draws it as bars, saying so:
+  with their stack, a title naming its one field, the bars' colour unless one is given, and the
+  Format pane's rows for bars.
+  **Format** shows a range only the rows it reads. A range has no Other row and doesn't read `other`, `orientation`, `mirror`,
+  `stack`, `classes` or `barOutline`, kept for its bars, which a notice names; taking its `field2`
+  away draws it as bars again, saying so. **Form** offers Range only on a chart with a second
+  field, which only commands give for now:
+  `layout.addElement={"kind":"chart","layer":"biomas","field":"ndvi_mar","field2":"ndvi_set","label":"nome","form":"range","values":true}`.
 - **Pages still loading**: the Layout view does not wait for web tiles or cast shadows. It draws
   the page with what has arrived, with a busy mark in the view's corner while something is still
   on its way, then draws it again as the rest lands, less often the longer the page takes to

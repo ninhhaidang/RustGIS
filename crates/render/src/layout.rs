@@ -1361,7 +1361,7 @@ fn draw_page(
                         let paper = layout.paper.unwrap_or(Rgba::rgb(0xFF, 0xFF, 0xFF));
                         let paper =
                             e.background.as_ref().map_or(paper, |b| paper.lerp(b.fill.with_alpha(255), f64::from(b.fill.a()) / 255.0));
-                        let look = ChartLook { paper, ..e.kind.chart_look().unwrap_or_default() };
+                        let look = ChartLook { paper, ..e.kind.chart_drawn_look(&data).unwrap_or_default() };
                         chart(&mut pm, r, &data, &look, color.unwrap_or(INK), ppp, layout.decimal_comma)
                     }
                     None => placeholder(&mut pm, r, "Chart", ppp),

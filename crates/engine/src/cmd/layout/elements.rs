@@ -979,6 +979,8 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                 bar_outline: o.bar_outline,
                 form: o.form,
                 percent: o.percent,
+                field2: o.field2,
+                end_colors: o.end_colors,
             };
             ("Chart Frame", place(p, l, (pw * 0.55, ph * 0.6, pw * 0.4, ph * 0.35))?, k)
         }
@@ -1797,6 +1799,8 @@ const ADD_CHART_KEYS: &[&str] = &[
     "barOutline",
     "form",
     "percent",
+    "field2",
+    "endColors",
 ];
 
 /// Keys read by `layout.addElement` for a rectangle (#3074).

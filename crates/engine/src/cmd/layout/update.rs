@@ -404,8 +404,9 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     // "dash": null makes a line solid, "background": null takes the background away, and
     // "border": null gives a map frame its default border,
     // "color": null gives a legend, colorbar, table or chart its default ink, "title",
-    // "barColor", "max" or "barOutline": null a chart its given title, default bars, its bars'
-    // own scale or no outline, and "unitLabel": null a scale bar its unit's abbreviation
+    // "barColor", "endColors", "max" or "barOutline": null a chart its given title, default bars,
+    // a range's own ends, its bars' own scale or no outline, and "unitLabel": null a scale bar its
+    // unit's abbreviation
     // ([`ElementKind::null_resets`]), so they are changes too.
     let current = s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind);
     let bar = matches!(current, Some(ElementKind::ScaleBar { .. }));
@@ -1357,6 +1358,8 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             bar_outline,
             form,
             percent,
+            field2,
+            end_colors,
             ..
         } => {
             if let Some((l, f)) = &checked {
@@ -1372,6 +1375,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
                 (*classes, *stack) = (o.classes, o.stack);
                 (*mirror, *max, *hide_labels, *bar_outline, *form, *percent) =
                     (o.mirror, o.max, o.hide_labels, o.bar_outline, o.form, o.percent);
+                (*field2, *end_colors) = (o.field2, o.end_colors);
             }
             if let Some(f) = chart_field {
                 *field = f;
