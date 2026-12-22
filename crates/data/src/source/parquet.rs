@@ -3939,12 +3939,21 @@ pub struct ParquetLayout {
     /// The bbox covering column, whose rows' boxes let a reader skip rows as well as row groups:
     /// `None` for the version's default, kept in 1.1 and left out in 2.0.
     pub covering: Option<bool>,
+    /// Rows written in Hilbert order of their boxes' centres, so each row group covers a small
+    /// area and a reader of one area skips more of the file: `None` for the version's default,
+    /// in 2.0 and not in 1.1. Only a layer held in memory is reordered.
+    pub spatial_order: Option<bool>,
 }
 
 impl ParquetLayout {
     /// Whether the file keeps a bbox covering column.
     pub fn covering(&self) -> bool {
         self.covering.unwrap_or(self.version == GeoParquetVersion::V1_1)
+    }
+
+    /// Whether the rows are written in Hilbert order.
+    pub fn spatial_order(&self) -> bool {
+        self.spatial_order.unwrap_or(self.version == GeoParquetVersion::V2_0)
     }
 }
 
@@ -4229,7 +4238,9 @@ fn write_features_on<W: std::io::Write + Send>(
 
 /// [`write_features`] of a layer in memory: each row group's rows are read where the layer keeps
 /// them, and only their geometry is converted ([`crate::io::Placing`]) when the file is in another
-/// system, so neither a group's rows as features nor a converted copy of the layer is made.
+/// system, so neither a group's rows as features nor a converted copy of the layer is made. In
+/// spatial order ([`ParquetLayout::spatial_order`]) the rows are taken in Hilbert order of their
+/// boxes' centres in the layer's own system ([`crate::hilbert::order`], 8 bytes a row).
 pub(crate) fn write_layer<W: std::io::Write + Send>(
     ds: &crate::Dataset,
     crs: Crs,
@@ -4237,8 +4248,10 @@ pub(crate) fn write_layer<W: std::io::Write + Send>(
     placing: &mut crate::io::Placing<'_>,
     out: W,
 ) -> Result<(W, Vec<usize>, Vec<crate::loss::Note>)> {
+    let order =
+        if layout.spatial_order() && ds.geometry_type != GeometryType::None { Some(crate::hilbert::order(&ds.features)?) } else { None };
     write_groups_on(crate::threads::max(), layout, ds.geometry_type, &ds.fields, crs, out, &mut |geometry, add| {
-        placing.visit_groups(ds, WRITE_GROUP_ROWS, geometry, add)
+        placing.visit_groups(ds, order.as_deref(), WRITE_GROUP_ROWS, geometry, add)
     })
 }
 
@@ -4755,7 +4768,7 @@ mod tests {
         let first: &[Feature] = &rows[..WRITE_GROUP_ROWS];
         assert!(encode_threads(&first, 2 + fields.len(), 4) > 1, "the first group is encoded on several threads");
         // GeoParquet 2.0 too, whose geometry column's statistics are set as each group is encoded.
-        let v2 = ParquetLayout { version: GeoParquetVersion::V2_0, covering: None };
+        let v2 = ParquetLayout { version: GeoParquetVersion::V2_0, covering: None, spatial_order: None };
         for layout in [ParquetLayout::default(), v2] {
             let write = |threads| {
                 write_features_on(threads, layout, GeometryType::Point, &fields, Crs::LonLat, Vec::new(), &mut |add| add(&rows)).unwrap()
@@ -5890,7 +5903,7 @@ mod tests {
         let empty = Feature::new(4, Some(Geometry::MultiPoint(Vec::new())), Vec::new());
         let ring = vec![Coord::new(5.5, 6.5), Coord::new(6.0, 6.5), Coord::new(6.0, 7.0), Coord::new(5.5, 6.5)];
         let polygon = Feature::new(7, Some(Geometry::Polygon(vec![vec![ring]])), Vec::new());
-        let v2 = |covering| ParquetLayout { version: GeoParquetVersion::V2_0, covering };
+        let v2 = |covering| ParquetLayout { version: GeoParquetVersion::V2_0, covering, spatial_order: None };
         for (crs, layout) in [(Crs::LonLat, v2(None)), (utm, v2(None)), (Crs::LonLat, v2(Some(true)))] {
             let (bytes, _, _) = write_features_laid(layout, GeometryType::Point, &[], crs, Vec::new(), &mut |add| {
                 add(&[point(1, 1.0), point(2, 2.0)])?;

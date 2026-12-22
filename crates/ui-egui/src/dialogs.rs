@@ -109,6 +109,9 @@ pub struct Dialogs {
     pub gpkg_mode: &'static str,
     /// Export Features' GeoParquet version: one of [`GEOPARQUET_VERSIONS`]' codes (empty: 1.1).
     pub geoparquet: &'static str,
+    /// Export Features' choice to reorder a GeoParquet's rows by location (`None`: the version's
+    /// default, on for 2.0).
+    pub spatial_order: Option<bool>,
     /// Export Orbit's file picker is open: the button stays disabled until it answers.
     pub orbit_picking: bool,
     /// The request id owning `orbit_picking`, so a stale answer cannot clear a newer picker.
@@ -412,6 +415,7 @@ impl Dialogs {
                 self.mode = "geojson";
                 self.gpkg_mode = "newFile";
                 self.geoparquet = "1.1";
+                self.spatial_order = None;
                 self.export_layer = active.map(|l| (l.id, l.instance_id()));
                 // The GeoPackage table's name.
                 self.text = active.map(|l| l.name.clone()).unwrap_or_default();
@@ -1369,6 +1373,12 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
                 .response
                 .labelled_by(version_label.id);
             ui.end_row();
+            ui.label("");
+            let mut reorder = app.dialogs.spatial_order.unwrap_or(app.dialogs.geoparquet == "2.0");
+            if ui.checkbox(&mut reorder, tl!("Reorder rows by location, for faster reads by area")).changed() {
+                app.dialogs.spatial_order = Some(reorder);
+            }
+            ui.end_row();
         }
     });
     if app.dialogs.mode == "shp" && web {
@@ -1399,6 +1409,9 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
         }
         if app.dialogs.mode == "parquet" && !table && !app.dialogs.geoparquet.is_empty() {
             p["geoparquet"] = json!(app.dialogs.geoparquet);
+            if let Some(reorder) = app.dialogs.spatial_order {
+                p["spatialOrder"] = json!(reorder);
+            }
         }
         let result = app.run(command, p)?;
         started = web || !result.is_null();

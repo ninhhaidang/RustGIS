@@ -32,6 +32,7 @@ pub mod geometry;
 pub mod georss;
 pub mod gml;
 pub mod gpx;
+mod hilbert;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http;
 pub mod incident;

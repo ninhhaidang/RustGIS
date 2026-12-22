@@ -1015,3 +1015,48 @@ fn write_dataset_filtered_matches_whole_filter_and_gpkg_losses() {
     assert_eq!(gpkg_exp.unheld_yes_no, vec![0, 0, 1]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A GeoParquet in spatial order: a layer held in memory is written with its rows reordered by
+/// location, whole or through a definition query, and in the layer's order when that is asked.
+#[test]
+fn geoparquet_rows_reordered_by_location() {
+    use crate::source::parquet::{GeoParquetVersion, ParquetLayout, ParquetSource};
+    let dir = folder("spatial-order");
+    let mut ds = Dataset::new("p", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+    for i in 0..40i64 {
+        // Rows alternate between two places far apart.
+        let x = if i % 2 == 0 { 0.0 } else { 100.0 } + i as f64 * 0.01;
+        ds.push(Some(Geometry::Point(Coord::new(x, x))), vec![Value::Int(i)]);
+    }
+    let v2 = ParquetLayout { version: GeoParquetVersion::V2_0, ..Default::default() };
+    let ns = |path: &Path| -> Vec<i64> {
+        let src = ParquetSource::open_path(path, "p").unwrap();
+        let batch = src.read(&Request::all()).unwrap();
+        batch
+            .features
+            .into_iter()
+            .map(|f| match f.into_parts().2.first() {
+                Some(Value::Int(n)) => *n,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    let sides = |n: &[i64]| n.windows(2).filter(|w| w[0] % 2 != w[1] % 2).count();
+    let whole = dir.join("whole.parquet");
+    crate::io::write_path_placed(&ds, &whole, Crs::LonLat, &GpkgTable::default(), v2).unwrap();
+    let n = ns(&whole);
+    assert_eq!((n.len(), sides(&n)), (40, 1), "{n:?}");
+    let queried = dir.join("queried.parquet");
+    write_dataset_filtered(&ds, &queried, Crs::LonLat, &GpkgTable::default(), v2, Some("n >= 10")).unwrap();
+    let n = ns(&queried);
+    assert_eq!((n.len(), sides(&n)), (30, 1), "{n:?}");
+    let kept = dir.join("kept.parquet");
+    crate::io::write_path_placed(&ds, &kept, Crs::LonLat, &GpkgTable::default(), ParquetLayout { spatial_order: Some(false), ..v2 })
+        .unwrap();
+    assert_eq!(ns(&kept), (0..40).collect::<Vec<_>>());
+    // A query that picks rows by their place in the layer keeps the layer's order.
+    let numbered = dir.join("numbered.parquet");
+    write_dataset_filtered(&ds, &numbered, Crs::LonLat, &GpkgTable::default(), v2, Some("@row_number <= 10")).unwrap();
+    assert_eq!(ns(&numbered), (0..10).collect::<Vec<_>>());
+    std::fs::remove_dir_all(dir).unwrap();
+}

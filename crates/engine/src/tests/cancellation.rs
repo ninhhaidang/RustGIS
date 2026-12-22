@@ -179,6 +179,8 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("share.exportLayer", json!({"layer": "Cities", "path": out("cities.geojson")})),
         // CSV is written to its staged file as it goes, as are KML and GPX.
         ("share.exportLayer", json!({"layer": "Cities", "path": out("cities.csv")})),
+        // GeoParquet 2.0 reorders the rows by location before writing them.
+        ("share.exportLayer", json!({"layer": "Cities", "path": out("cities.parquet"), "geoparquet": "2.0"})),
         (
             "share.exportTable",
             json!({"table": "ranks", "path": out("ranks.csv"), "sort": [{"field": "score", "descending": true}], "limit": 1}),

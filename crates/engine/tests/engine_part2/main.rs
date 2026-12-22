@@ -205,8 +205,9 @@ fn exporting_features_refuses_to_replace_an_existing_geopackage() {
 }
 
 /// `geoparquet` writes GeoParquet 2.0, which reads back as the layer, without the bbox column
-/// unless `covering` keeps it; a layer without geometry says they don't apply; both are refused
-/// for another format, and a version not written.
+/// unless `covering` keeps it; a layer read in place, or through a query reading `@row_number`, keeps
+/// its order, which the export says unless `spatialOrder` is off; a layer without geometry says the
+/// options don't apply; they are refused for another format, and a version not written.
 #[test]
 fn a_layer_exports_as_geoparquet_2() {
     let dir = std::env::temp_dir().join(format!("rustgis-engine-geoparquet2-{}", std::process::id()));
@@ -237,20 +238,47 @@ fn a_layer_exports_as_geoparquet_2() {
         assert_eq!(back.info().count, Some(count as u64), "{name}");
         assert!(back.info().notes.is_empty(), "{name}: {:?}", back.info().notes);
     }
+    // A layer read in place is written in the order it is read, which the export says.
+    s.run("layer.addData", &json!({"path": dir.join("plain.parquet"), "stream": true})).unwrap();
+    let streamed = s.map().layer(s.active_layer.unwrap()).unwrap();
+    assert!(streamed.is_streamed());
+    let streamed = streamed.name.clone();
+    let said = |s: &Session, mark: u64| s.notices_since(mark).iter().filter(|n| n.text.contains("not reordered by location")).count();
+    for (order, expected) in [(None, 1), (Some(false), 0)] {
+        let mut p = json!({"layer": streamed, "path": dir.join("streamed.parquet"), "geoparquet": "2.0"});
+        if let Some(o) = order {
+            p["spatialOrder"] = json!(o);
+        }
+        let mark = s.notice_mark();
+        s.run("share.exportLayer", &p).unwrap();
+        assert_eq!(said(&s, mark), expected, "{order:?}: {:?}", s.notices_since(mark));
+        std::fs::remove_file(dir.join("streamed.parquet")).unwrap();
+    }
+    // A definition query that reads `@row_number` keeps the layer's order, which the export says.
+    s.run("layer.definitionQuery", &json!({"layer": "Cities", "where": "@row_number <= 5"})).unwrap();
+    let mark = s.notice_mark();
+    s.run("share.exportLayer", &json!({"layer": "Cities", "path": dir.join("numbered.parquet"), "geoparquet": "2.0"})).unwrap();
+    assert_eq!(said(&s, mark), 1, "{:?}", s.notices_since(mark));
+    s.run("layer.definitionQuery", &json!({"layer": "Cities", "where": ""})).unwrap();
     // A layer without geometry is written as plain Parquet, which says the options don't apply.
     use rustgis_data::{Dataset, Field, FieldType, GeometryType};
     let mut table = Dataset::new("no places", GeometryType::None, vec![Field::new("n", FieldType::Integer)]);
     table.push(None, vec![rustgis_data::Value::Int(1)]);
     rustgis_engine::cmd::layer::add_dataset(&mut s, table);
-    for (name, version, expected) in [("table2.parquet", Some("2.0"), 1), ("table11.parquet", Some("1.1"), 1), ("table.parquet", None, 0)] {
+    for (name, key, expected) in [
+        ("table2.parquet", Some(("geoparquet", json!("2.0"))), 1),
+        ("table3.parquet", Some(("spatialOrder", json!(true))), 1),
+        ("table11.parquet", Some(("geoparquet", json!("1.1"))), 1),
+        ("table.parquet", None, 0),
+    ] {
         let mut p = json!({"layer": "no places", "path": dir.join(name)});
-        if let Some(v) = version {
-            p["geoparquet"] = json!(v);
+        if let Some((k, v)) = key {
+            p[k] = v;
         }
         let mark = s.notice_mark();
         s.run("share.exportLayer", &p).unwrap();
-        let said = s.notices_since(mark).iter().filter(|n| n.text.contains("written as plain Parquet")).count();
-        assert_eq!(said, expected, "{name}: {:?}", s.notices_since(mark));
+        let plain = s.notices_since(mark).iter().filter(|n| n.text.contains("written as plain Parquet")).count();
+        assert_eq!(plain, expected, "{name}: {:?}", s.notices_since(mark));
     }
     // A standalone table is written as plain Parquet, so its export refuses the options.
     let mut totals = Dataset::new("totals", GeometryType::None, vec![Field::new("n", FieldType::Integer)]);
@@ -262,6 +290,7 @@ fn a_layer_exports_as_geoparquet_2() {
     let geojson = dir.join("cities.geojson");
     assert!(refused(json!({"layer": "Cities", "path": geojson, "geoparquet": "2.0"})).contains("for a GeoParquet"));
     assert!(refused(json!({"layer": "Cities", "path": geojson, "covering": false})).contains("for a GeoParquet"));
+    assert!(refused(json!({"layer": "Cities", "path": geojson, "spatialOrder": true})).contains("for a GeoParquet"));
     let parquet = dir.join("cities.parquet");
     assert!(refused(json!({"layer": "Cities", "path": parquet, "geoparquet": "3.0"})).contains("unknown geoparquet '3.0'"));
     assert!(refused(json!({"layer": "Cities", "path": parquet, "covering": "yes"})).contains("covering must be true or false"));

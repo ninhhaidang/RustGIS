@@ -8673,6 +8673,7 @@ impl RustGisApp {
                     "tableName": p.get("tableName").cloned(),
                     "geoparquet": p.get("geoparquet").cloned(),
                     "covering": p.get("covering").cloned(),
+                    "spatialOrder": p.get("spatialOrder").cloned(),
                 });
                 if gpkg.mode != rustgis_engine::data::io::GpkgMode::NewFile {
                     let base = base.clone();
