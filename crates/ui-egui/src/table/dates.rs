@@ -343,6 +343,24 @@ mod tests {
         assert_eq!(choices[0].examples[0].1, "1926-03-05T14:30:00");
     }
 
+    /// #5416: dates without leading zeros list both orders when ambiguous, one when not, and a
+    /// column that mixes padded and unpadded dates still finds its formats.
+    #[test]
+    fn date_scan_reads_dates_without_leading_zeros() {
+        let labels = |texts: &[&str]| {
+            let mut ds = Dataset::new("dates", rustgis_engine::data::GeometryType::None, vec![Field::new("d", FieldType::Text)]);
+            for text in texts {
+                ds.push(None, vec![V::Text((*text).into())]);
+            }
+            let choices = scan(&ds, 0, FieldType::Date, None, &AtomicBool::new(false), &AtomicUsize::new(0)).unwrap();
+            choices.iter().map(|c| PRESETS[c.index].0).collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&["6/3/2021"]), ["MM/DD/YYYY", "DD/MM/YYYY"]);
+        assert_eq!(labels(&["6/3/2021", "6/23/2021"]), ["MM/DD/YYYY"]);
+        assert_eq!(labels(&["06/03/2021", "6/3/2021"]), ["MM/DD/YYYY", "DD/MM/YYYY"]);
+        assert!(labels(&["6-3-2021"]).is_empty());
+    }
+
     /// Inline date conversion drops the dialog's dataset snapshot before running
     /// `edit.convertField`, so no extra `Arc` reference pins the rows during mutation.
     #[test]

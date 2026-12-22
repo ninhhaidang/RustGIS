@@ -136,6 +136,8 @@ A text column's menu also has **Convert to Date** and **Convert to Date and Time
 (`edit.convertField`, `"type"`: `date` or `datetime`). A dialog lists only presets that read
 every non-empty value, with a few rows showing the result for each format. Choose a format and
 click **Convert**: `03/05/2026` means March 5 with **MM/DD/YYYY**, May 3 with **DD/MM/YYYY**.
+Formats that separate the year, month and day also read them without leading zeros, so
+**MM/DD/YYYY** reads `6/3/2021` too; formats without separators, such as **YYYYMMDD**, need both digits.
 No format is selected for you. Checking the column and converting run in the background on the
 desktop, with progress and **Cancel**. Changing the column while its dialog is open closes the
 dialog, so an old preview can't convert new text.

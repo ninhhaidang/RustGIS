@@ -282,40 +282,42 @@ fn decimal_days(text: &str) -> Option<(i64, i64, bool)> {
     Some((whole, if negative { -micros } else { micros }, rounded))
 }
 
-/// Dialog presets: human-readable labels and command patterns. Both date orders stay choices.
+/// Dialog presets: human-readable labels and command patterns. Both date orders stay choices. Formats that
+/// separate the year, month and day read one digit or two for the month, the day and the 24-hour hour (#5416);
+/// formats without separators keep two digits, where one would be ambiguous.
 pub const PRESETS: &[(&str, &str)] = &[
     ("ISO 8601", "iso"),
-    ("MM/DD/YYYY", "%m/%d/%Y"),
-    ("DD/MM/YYYY", "%d/%m/%Y"),
-    ("YYYY-MM-DD", "%Y-%m-%d"),
+    ("MM/DD/YYYY", "%-m/%-d/%Y"),
+    ("DD/MM/YYYY", "%-d/%-m/%Y"),
+    ("YYYY-MM-DD", "%Y-%-m-%-d"),
     ("YYYYMMDD", "%Y%m%d"),
-    ("DD.MM.YYYY", "%d.%m.%Y"),
-    ("MM/DD/YYYY HH:MM", "%m/%d/%Y %H:%M"),
-    ("DD/MM/YYYY HH:MM", "%d/%m/%Y %H:%M"),
-    ("YYYY-MM-DD HH:MM", "%Y-%m-%d %H:%M"),
+    ("DD.MM.YYYY", "%-d.%-m.%Y"),
+    ("MM/DD/YYYY HH:MM", "%-m/%-d/%Y %-H:%M"),
+    ("DD/MM/YYYY HH:MM", "%-d/%-m/%Y %-H:%M"),
+    ("YYYY-MM-DD HH:MM", "%Y-%-m-%-d %-H:%M"),
     ("YYYYMMDD HH:MM", "%Y%m%d %H:%M"),
-    ("DD.MM.YYYY HH:MM", "%d.%m.%Y %H:%M"),
-    ("MM/DD/YYYY HH:MM:SS", "%m/%d/%Y %H:%M:%S"),
-    ("DD/MM/YYYY HH:MM:SS", "%d/%m/%Y %H:%M:%S"),
-    ("YYYY-MM-DD HH:MM:SS", "%Y-%m-%d %H:%M:%S"),
+    ("DD.MM.YYYY HH:MM", "%-d.%-m.%Y %-H:%M"),
+    ("MM/DD/YYYY HH:MM:SS", "%-m/%-d/%Y %-H:%M:%S"),
+    ("DD/MM/YYYY HH:MM:SS", "%-d/%-m/%Y %-H:%M:%S"),
+    ("YYYY-MM-DD HH:MM:SS", "%Y-%-m-%-d %-H:%M:%S"),
     ("YYYYMMDD HH:MM:SS", "%Y%m%d %H:%M:%S"),
-    ("DD.MM.YYYY HH:MM:SS", "%d.%m.%Y %H:%M:%S"),
+    ("DD.MM.YYYY HH:MM:SS", "%-d.%-m.%Y %-H:%M:%S"),
     ("M/D/YYYY h:MM:SS AM/PM", "%-m/%-d/%Y %I:%M:%S %p"),
-    ("MM/DD/YY", "%m/%d/%y"),
-    ("DD/MM/YY", "%d/%m/%y"),
-    ("YY-MM-DD", "%y-%m-%d"),
+    ("MM/DD/YY", "%-m/%-d/%y"),
+    ("DD/MM/YY", "%-d/%-m/%y"),
+    ("YY-MM-DD", "%y-%-m-%-d"),
     ("YYMMDD", "%y%m%d"),
-    ("DD.MM.YY", "%d.%m.%y"),
-    ("MM/DD/YY HH:MM", "%m/%d/%y %H:%M"),
-    ("DD/MM/YY HH:MM", "%d/%m/%y %H:%M"),
-    ("YY-MM-DD HH:MM", "%y-%m-%d %H:%M"),
+    ("DD.MM.YY", "%-d.%-m.%y"),
+    ("MM/DD/YY HH:MM", "%-m/%-d/%y %-H:%M"),
+    ("DD/MM/YY HH:MM", "%-d/%-m/%y %-H:%M"),
+    ("YY-MM-DD HH:MM", "%y-%-m-%-d %-H:%M"),
     ("YYMMDD HH:MM", "%y%m%d %H:%M"),
-    ("DD.MM.YY HH:MM", "%d.%m.%y %H:%M"),
-    ("MM/DD/YY HH:MM:SS", "%m/%d/%y %H:%M:%S"),
-    ("DD/MM/YY HH:MM:SS", "%d/%m/%y %H:%M:%S"),
-    ("YY-MM-DD HH:MM:SS", "%y-%m-%d %H:%M:%S"),
+    ("DD.MM.YY HH:MM", "%-d.%-m.%y %-H:%M"),
+    ("MM/DD/YY HH:MM:SS", "%-m/%-d/%y %-H:%M:%S"),
+    ("DD/MM/YY HH:MM:SS", "%-d/%-m/%y %-H:%M:%S"),
+    ("YY-MM-DD HH:MM:SS", "%y-%-m-%-d %-H:%M:%S"),
     ("YYMMDD HH:MM:SS", "%y%m%d %H:%M:%S"),
-    ("DD.MM.YY HH:MM:SS", "%d.%m.%y %H:%M:%S"),
+    ("DD.MM.YY HH:MM:SS", "%-d.%-m.%y %-H:%M:%S"),
     ("Spreadsheet days (1900)", "excel1900"),
     ("Spreadsheet days (1904)", "excel1904"),
 ];
@@ -343,6 +345,44 @@ mod tests {
         assert!(DateFormat::new("iso", Some(1926)).is_err());
         for s in ["20260229", "202603050", "2026年03月05", "00000305"] {
             assert!(DateFormat::new("%Y%m%d", None).unwrap().parse(s, FieldType::Date).0.is_null());
+        }
+    }
+
+    /// #5416: every dialog preset builds (the dialog drops one that doesn't, without a word), and
+    /// the ones that separate year, month and day read one digit or two, padded or mixed.
+    #[test]
+    fn separated_presets_read_dates_without_leading_zeros() {
+        let preset = |label: &str| PRESETS.iter().find(|(l, _)| *l == label).map(|(_, p)| *p).unwrap();
+        for (label, pattern) in PRESETS {
+            let pivot = pattern.contains("%y").then_some(1926);
+            assert!(DateFormat::new(pattern, pivot).is_ok(), "{label}: {pattern}");
+        }
+        let read = |label, text, ty| {
+            let pattern = preset(label);
+            DateFormat::new(pattern, pattern.contains("%y").then_some(1926)).unwrap().parse(text, ty).0.to_string()
+        };
+        for (label, text, expected) in [
+            ("MM/DD/YYYY", "6/3/2021", "2021-06-03"),
+            ("MM/DD/YYYY", "06/03/2021", "2021-06-03"),
+            ("MM/DD/YYYY", "6/23/2021", "2021-06-23"),
+            ("DD/MM/YYYY", "6/3/2021", "2021-03-06"),
+            ("DD.MM.YYYY", "3.6.2021", "2021-06-03"),
+            ("YYYY-MM-DD", "2021-6-3", "2021-06-03"),
+            ("MM/DD/YY", "6/3/21", "2021-06-03"),
+            ("YY-MM-DD", "21-6-3", "2021-06-03"),
+        ] {
+            assert_eq!(read(label, text, FieldType::Date), expected, "{label} {text}");
+        }
+        assert_eq!(read("MM/DD/YYYY HH:MM", "6/3/2021 5:00", FieldType::DateTime), "2021-06-03T05:00:00");
+        assert_eq!(read("DD.MM.YYYY HH:MM:SS", "3.6.2021 05:07:09", FieldType::DateTime), "2021-06-03T05:07:09");
+        // Minutes and seconds keep two digits; formats without separators stay two-digit.
+        let minutes = DateFormat::new(preset("MM/DD/YYYY HH:MM"), None).unwrap();
+        assert!(minutes.parse("6/3/2021 5:0", FieldType::DateTime).0.is_null());
+        for (label, text) in [("YYYYMMDD", "202163"), ("YYMMDD", "2163"), ("YYYYMMDD HH:MM", "20210603 5:00")] {
+            let pattern = preset(label);
+            let f = DateFormat::new(pattern, pattern.contains("%y").then_some(1926)).unwrap();
+            let ty = if label.contains("HH") { FieldType::DateTime } else { FieldType::Date };
+            assert!(f.parse(text, ty).0.is_null(), "{label} {text}");
         }
     }
 
