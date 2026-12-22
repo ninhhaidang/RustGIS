@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use crate::theme::{Tokens, c32, regular, semibold};
 use crate::{RustGisApp, icons};
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Key {
     rev: u64,
     cam: (i64, i64, i64, i64, i64),
@@ -432,6 +432,23 @@ struct SelectionGesture {
     rect: Rect,
 }
 
+/// The frame key that triggered the last tile-label lock check for a map: the main view's
+/// [`Key`] or the side-by-side view's cache key (as raw bits).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LockTilesFrame {
+    Main(Option<Key>),
+    Split([u64; 13]),
+}
+
+/// Per-map state for `DroppedLockedTileLabel` notices (#4607, #5115).
+#[derive(Default)]
+struct LockTilesState {
+    /// Runtime ids (`TileLayer::instance_id`) of tile layers already named under the current lock.
+    said: std::collections::HashSet<u64>,
+    /// The revision and frame shown when this map was last checked while holding a lock.
+    seen: Option<(u64, LockTilesFrame)>,
+}
+
 pub struct MapView {
     /// The project whose frames and reported tile errors are kept here.
     project: Option<u64>,
@@ -577,12 +594,9 @@ pub struct MapView {
     /// The frame `motion_frame` is drawing is no longer wanted (the map came to rest, or changed):
     /// it is dropped when it lands, even if it finished before it saw the stop.
     motion_dropped: bool,
-    /// The tile layers (name and address) the label lock held hides the labels of, already named
-    /// (#4607), until the lock goes or another map is made active ([`say_locked_tile_labels`]).
-    lock_tiles_said: Vec<(String, String)>,
-    /// The map (its instance id), revision and frame shown they were last looked for at while a
-    /// lock was held, so they aren't looked for again until one changes.
-    lock_tiles_seen: Option<(u64, u64, Option<Key>)>,
+    /// Per-map tile-label lock notice state (#4607, #5115), keyed by `Map::instance_id()` and
+    /// pruned to live maps ([`say_locked_tile_labels_for`]).
+    lock_tiles: std::collections::HashMap<u64, LockTilesState>,
     /// The change (revision, camera and size) whose frame waits for streamed reads still on their
     /// way, and since when ([`STREAM_WAIT_S`]).
     stream_wait: Option<(StreamWait, f64)>,
@@ -704,8 +718,7 @@ impl Default for MapView {
             tilt_settle: Default::default(),
             motion_frame: Default::default(),
             motion_dropped: false,
-            lock_tiles_said: Vec::new(),
-            lock_tiles_seen: None,
+            lock_tiles: std::collections::HashMap::new(),
             stream_wait: None,
             stream_waiting: false,
             change_waiting: false,
@@ -763,8 +776,7 @@ impl MapView {
             self.callout_map.clear();
             self.attribution.clear();
             self.tile_errors.clear();
-            self.lock_tiles_said.clear();
-            self.lock_tiles_seen = None;
+            self.lock_tiles.clear();
             self.drape = Default::default();
             // With their relays: what the old project's frames approximated on workers isn't the
             // new one's. The drape's mesh builds still take turns with the old project's.
@@ -1319,6 +1331,7 @@ fn paint_split_view(app: &mut RustGisApp, ui: &mut Ui, other: usize, rect: Rect,
         }
     }
     m.paper = saved_paper;
+    say_locked_tile_labels_for(app, other, LockTilesFrame::Split(key.map(f64::to_bits)));
     if let (Some((_, bufs, labels)), Some(gr)) = (&app.map.split_gpu, &app.map.gpu_renderer) {
         painter.add(egui_wgpu::Callback::new_paint_callback(
             rect,
@@ -6552,59 +6565,66 @@ fn take_lock(app: &mut RustGisApp, key: Key, drawn: &rustgis_engine::map::Map, c
     // The tile labels it hides are named once the frame is painted (`say_locked_tile_labels`).
 }
 
-/// Names the tile layers whose labels the label lock held hides (#4607): every frame drawn with a
-/// lock leaves tile labels out, whether it placed any or not (its tiles still on their way, its
-/// tile labels crowded out by the layers'), on a flat Web Mercator map (`labelled_tile_layers`).
-/// Each is named once while its map stays active and holds the lock, however the lock was taken
-/// (a worker's frame or one drawn on the live map) and whenever the layer starts drawing labels:
-/// there as the lock is taken, or added, shown, raised from opacity 0, picked as the basemap or
-/// flattened from a tilted view while it holds, or an archive or style read at last after a
-/// failed read (one still loading is named at once). A layer is told by its name and address, so
-/// two of one name are named apart, and a layer renamed, or a dated one whose address the time
-/// slider changes, is named again. Looked for again when the revision or the frame shown changes
-/// (a style read, tiles drawn, the camera moved), not each paint; forgotten when the active map
-/// holds no lock, so the next lock names them again, and when another map is made active (a map
-/// made active again names its layers again, though its lock held all along). While Pause is on,
-/// which hides tile labels itself, they are named all the same. (A lock let go and taken again
-/// within one paint, by commands run between two, keeps the names already said: Lock was on
-/// throughout.)
+/// Names the tile layers whose labels the label lock held hides (#4607, #5115): every frame drawn
+/// with a lock leaves tile labels out, whether it placed any or not (its tiles still on their way,
+/// its tile labels crowded out by the layers'), on a flat Web Mercator map
+/// (`labelled_tile_layers`). Each is named once per map while that map holds the lock, however the
+/// lock was taken (a worker's frame or one drawn on the live map, in the main view or in a
+/// side-by-side view) and whenever the layer starts drawing labels: there as the lock is taken, or
+/// added, shown, raised from opacity 0, picked as the basemap or flattened from a tilted view
+/// while it holds, or an archive or style read at last after a failed read (one still loading is
+/// named at once). A layer is told by its runtime identity (`TileLayer::instance_id`), so two of
+/// one name are named apart, while renaming it or stepping its dated URL with the time slider does
+/// not name it again. State is kept per map (`Map::instance_id`, pruned to live locked maps), so
+/// switching to another map and back while the lock holds does not name its layers again. Looked
+/// for again when the revision or the frame shown changes (a style read, tiles drawn, the camera
+/// moved), not each paint; forgotten for that map when its lock goes, so the next lock names them
+/// again. While Pause is on, which hides tile labels itself, they are named all the same. (A lock
+/// let go and taken again within one paint, by commands run between two, keeps the names already
+/// said: Lock was on throughout.)
 fn say_locked_tile_labels(app: &mut RustGisApp) {
+    say_locked_tile_labels_for(app, app.session.project.active_map, LockTilesFrame::Main(app.map.key));
+}
+
+fn say_locked_tile_labels_for(app: &mut RustGisApp, map_index: usize, frame: LockTilesFrame) {
     use rustgis_engine::data::loss::{LossCode, Note};
-    if app.session.map().label_lock.is_none() {
-        app.map.lock_tiles_said.clear();
-        app.map.lock_tiles_seen = None;
+    if !app.map.lock_tiles.is_empty() {
+        app.map.lock_tiles.retain(|id, _| app.session.project.maps.iter().any(|m| m.instance_id() == *id && m.label_lock.is_some()));
+    }
+    let Some(map) = app.session.project.maps.get(map_index) else { return };
+    let map_id = map.instance_id();
+    if map.label_lock.is_none() {
         return;
     }
-    let seen = (app.session.map().instance_id(), app.session.revision, app.map.key);
-    if app.map.lock_tiles_seen == Some(seen) {
+    let seen = (app.session.revision, frame);
+    if app.map.lock_tiles.get(&map_id).is_some_and(|s| s.seen == Some(seen)) {
         return;
     }
-    if app.map.lock_tiles_seen.is_some_and(|(map, _, _)| map != seen.0) {
-        app.map.lock_tiles_said.clear();
-    }
-    app.map.lock_tiles_seen = Some(seen);
-    let said = &app.map.lock_tiles_said;
-    let new: Vec<(String, String)> = labelled_tile_layers(app.session.map()).into_iter().filter(|l| !said.contains(l)).collect();
+    let entry = app.map.lock_tiles.entry(map_id).or_default();
+    entry.seen = Some(seen);
+    let new: Vec<(u64, String)> = labelled_tile_layers(map).into_iter().filter(|(id, _)| !entry.said.contains(id)).collect();
     if new.is_empty() {
         return;
     }
-    let names = new.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+    let names = new.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ");
+    for (id, _) in &new {
+        entry.said.insert(*id);
+    }
     let text = crate::i18n::fmt(
         "While Lock is on, a flat Web Mercator map draws no labels from these tile layers ({count}): {layers}. Turn Lock off to see them again, and Pause too if it is on.",
         &[("count", &new.len().to_string()), ("layers", &names)],
     );
     app.session.say(Note::loss(LossCode::DroppedLockedTileLabel, text));
-    app.map.lock_tiles_said.extend(new);
 }
 
-/// The tile layers of `map` (name and address) that are drawn and can draw labels of their own
-/// (`tile_draws_labels`: not a style of pictures alone, raster tiles or an archive that can't be
-/// read) and whose labels a lock hides. None unless the map is a flat Web Mercator one, the only
-/// one whose tiles are drawn with their labels (the globe and other projections draw them as a
-/// mosaic without); none while it is tilted (a tilted view of a map with tile layers is drawn by
-/// `render_tilted`, which places every label afresh with the lock taken out, tile labels too, so a
-/// lock hides none); and none at opacity 0 (not drawn).
-fn labelled_tile_layers(map: &rustgis_engine::map::Map) -> Vec<(String, String)> {
+/// The tile layers of `map` (runtime identity and name) that are drawn and can draw labels of
+/// their own (`tile_draws_labels`: not a style of pictures alone, raster tiles or an archive that
+/// can't be read) and whose labels a lock hides. None unless the map is a flat Web Mercator one,
+/// the only one whose tiles are drawn with their labels (the globe and other projections draw them
+/// as a mosaic without); none while it is tilted (a tilted view of a map with tile layers is drawn
+/// by `render_tilted`, which places every label afresh with the lock taken out, tile labels too,
+/// so a lock hides none); and none at opacity 0 (not drawn).
+fn labelled_tile_layers(map: &rustgis_engine::map::Map) -> Vec<(u64, String)> {
     use rustgis_engine::map::projection::Flat;
     if map.projection.is_globe() || !matches!(map.flat(), Flat::Mercator) || map.camera.pitch != 0.0 {
         return Vec::new();
@@ -6612,7 +6632,7 @@ fn labelled_tile_layers(map: &rustgis_engine::map::Map) -> Vec<(String, String)>
     map.tiles
         .iter()
         .filter(|t| t.draws() && t.opacity > 0.0 && rustgis_engine::render::tile_draws_labels(t))
-        .map(|t| (t.name.clone(), t.url.clone()))
+        .map(|t| (t.instance_id(), t.name.clone()))
         .collect()
 }
 
@@ -10368,6 +10388,114 @@ mod tests {
         say_locked_tile_labels(&mut app);
         let said = said_with(&app, mark, LossCode::DroppedLockedTileLabel);
         assert!(said.len() == 2 && said[1].contains("Places"), "named for the first map too: {said:?}");
+        // #5115 (9a): switching back under the same lock does not name already-named layers again.
+        app.run("map.activate", json!({"name": "Second"})).expect("activate the second map again");
+        say_locked_tile_labels(&mut app);
+        assert_eq!(
+            said_with(&app, mark, LossCode::DroppedLockedTileLabel).len(),
+            2,
+            "returning to the second map under the same lock must not name its tile layers again"
+        );
+        app.run("map.activate", json!({"name": name})).expect("activate the first map again");
+        say_locked_tile_labels(&mut app);
+        assert_eq!(
+            said_with(&app, mark, LossCode::DroppedLockedTileLabel).len(),
+            2,
+            "returning to the first map under the same lock must not name its tile layers again"
+        );
+        // Unlocking an inactive map while another map paints clears its notice state, so a later
+        // lock on it names its tile layers again.
+        app.run("map.activate", json!({"name": "Second"})).expect("activate the second map");
+        app.session.map_mut().label_lock = None;
+        let Some(m) = app.session.project.maps.get_mut(first) else { panic!("the first map") };
+        m.label_lock = None;
+        say_locked_tile_labels(&mut app);
+        let Some(m) = app.session.project.maps.get_mut(first) else { panic!("the first map") };
+        m.label_lock = Some(Vec::new());
+        app.run("map.activate", json!({"name": name})).expect("activate the first map for new lock");
+        say_locked_tile_labels(&mut app);
+        let said = said_with(&app, mark, LossCode::DroppedLockedTileLabel);
+        assert!(said.len() == 3 && said[2].contains("Places"), "a new lock after unlocking while inactive names again: {said:?}");
+    }
+
+    /// #5115 (9b): renaming a tile layer or changing its URL (as the time slider does) while the
+    /// same lock holds does not name it again; unlocking and locking again names it once more.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn renaming_or_stepping_a_tile_layer_under_a_lock_does_not_name_it_again() {
+        let mut app = RustGisApp::with_sample();
+        app.run("map.projection", json!({"type": "mercator"})).expect("mercator");
+        app.run("map.addTiles", json!({"url": "https://rename-lock.test/2026-01-01/{z}/{x}/{y}.pbf", "kind": "vector", "name": "Places"}))
+            .expect("vector tiles");
+        let mark = app.session.notice_mark();
+        app.session.map_mut().label_lock = Some(Vec::new());
+        say_locked_tile_labels(&mut app);
+        assert_eq!(said_with(&app, mark, LossCode::DroppedLockedTileLabel).len(), 1, "named once when locked");
+        app.run("map.setTiles", json!({"index": 0, "rename": "Renamed Places"})).expect("rename tile layer");
+        say_locked_tile_labels(&mut app);
+        assert_eq!(
+            said_with(&app, mark, LossCode::DroppedLockedTileLabel).len(),
+            1,
+            "renaming a tile layer under the same lock must not name it again"
+        );
+        app.session.map_mut().tiles[0].url = "https://rename-lock.test/2026-01-02/{z}/{x}/{y}.pbf".into();
+        app.session.revision += 1;
+        say_locked_tile_labels(&mut app);
+        assert_eq!(
+            said_with(&app, mark, LossCode::DroppedLockedTileLabel).len(),
+            1,
+            "changing a tile layer's URL under the same lock must not name it again"
+        );
+        app.session.map_mut().label_lock = None;
+        say_locked_tile_labels(&mut app);
+        app.session.map_mut().label_lock = Some(Vec::new());
+        say_locked_tile_labels(&mut app);
+        let said = said_with(&app, mark, LossCode::DroppedLockedTileLabel);
+        assert!(said.len() == 2 && said[1].contains("Renamed Places"), "a new lock names the layer again: {said:?}");
+    }
+
+    /// #5115 (4): the second map of a side-by-side view holding a lock over tile labels emits
+    /// `dropped.locked-tile-label` once, and does not repeat it when repainted or made active.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_side_by_side_map_with_a_held_lock_names_its_tile_layers() {
+        use rustgis_engine::map::tiles::{TileKind, TileLayer};
+        use rustgis_engine::render::rustgis_tiles::{cache, mvt};
+        let _turn = crate::fetching::turn();
+        let empty = mvt::encode(&mvt::Tile { layers: Vec::new() });
+        cache::set_fetcher(move |_, done| done(Ok(empty.clone())));
+        let mut app = RustGisApp::with_sample();
+        app.map.gpu_enabled = false;
+        app.run("map.projection", json!({"type": "mercator"})).expect("mercator");
+        let first = app.session.project.active_map;
+        app.run("map.new", json!({"name": "Second"})).expect("a second map");
+        app.run("map.projection", json!({"type": "mercator"})).expect("mercator");
+        let Some(m) = app.session.project.maps.get_mut(first) else { panic!("the first map") };
+        m.tiles.push(TileLayer::new("Split Places", TileKind::Vector, "https://split-lock.test/{z}/{x}/{y}.pbf"));
+        m.label_display.locked = true;
+        m.label_lock = Some(Vec::new());
+        let mark = app.session.notice_mark();
+        let ctx = egui::Context::default();
+        let paint_other = |app: &mut RustGisApp| {
+            let input = egui::RawInput { max_texture_side: Some(4096), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                split_view(app, ui, first, Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0)), &Tokens::light());
+            });
+            output.textures_delta.clear();
+        };
+        paint_other(&mut app);
+        let said = said_with(&app, mark, LossCode::DroppedLockedTileLabel);
+        assert!(said.len() == 1 && said[0].contains("Split Places"), "the side-by-side map names its tile layers: {said:?}");
+        paint_other(&mut app);
+        assert_eq!(said_with(&app, mark, LossCode::DroppedLockedTileLabel).len(), 1, "not named again on repaint");
+        let first_name = app.session.project.maps.get(first).map(|m| m.name.clone()).unwrap_or_default();
+        app.run("map.activate", json!({"name": first_name})).expect("activate the first map");
+        say_locked_tile_labels(&mut app);
+        assert_eq!(
+            said_with(&app, mark, LossCode::DroppedLockedTileLabel).len(),
+            1,
+            "not named again when made active under the same lock"
+        );
     }
 
     /// #4607: a tilted view places its labels afresh, tile labels too, so a lock held there hides

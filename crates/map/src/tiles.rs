@@ -233,6 +233,10 @@ pub struct TileLayer {
     /// `Session::notice_landed_rasters`. At most [`MAX_STEPS`](crate::time::MAX_STEPS).
     #[serde(skip)]
     pub headers_shown: Vec<String>,
+    /// Process-local identity, preserved by snapshots and edits (rename, time steps) but never
+    /// stored in a project.
+    #[serde(skip)]
+    pub instance: crate::layout::Instance,
 }
 
 /// The longest legend address kept.
@@ -472,7 +476,13 @@ impl TileLayer {
             single_image: false,
             headers_said: Vec::new(),
             headers_shown: Vec::new(),
+            instance: crate::layout::Instance::default(),
         }
+    }
+
+    /// Identifies this live tile layer, whatever its name or address.
+    pub fn instance_id(&self) -> u64 {
+        self.instance.id()
     }
 
     /// Whether the service draws its pictures on request, for any box and size (a WMS's GetMap,
@@ -810,6 +820,7 @@ impl TileLayer {
             single_image: _,
             headers_said: _,
             headers_shown: _,
+            instance: _,
         } = self;
         use crate::TileRole as R;
         let mut out = vec![(R::Url, url.as_str(), self.local_file().is_some())];
@@ -1139,5 +1150,23 @@ mod tests {
             assert!(t.legends.iter().all(|l| l.min_scale.is_none() && l.max_scale.is_none() || l.min_scale.is_some_and(|m| m > 0.0)));
         }
         assert_eq!(checked_legends([Legend { url: format!("https://x.org/{}", "a".repeat(MAX_LEGEND_URL)), ..Legend::default() }]), []);
+    }
+
+    /// #5115 (9b): each live tile layer has a runtime identity that is preserved across clones
+    /// (undo snapshots), ignored by `PartialEq`, omitted from saved JSON, and assigned afresh on
+    /// load.
+    #[test]
+    fn runtime_identity_is_transparent_and_not_saved() {
+        let a = TileLayer::new("Places", TileKind::Vector, "https://places.test/{z}/{x}/{y}.pbf");
+        let b = TileLayer::new("Places", TileKind::Vector, "https://places.test/{z}/{x}/{y}.pbf");
+        assert_eq!(a, b);
+        assert_ne!(a.instance_id(), b.instance_id());
+        let cloned = a.clone();
+        assert_eq!(cloned.instance_id(), a.instance_id());
+        let saved = serde_json::to_value(&a).unwrap();
+        assert!(saved.get("instance").is_none(), "runtime identity must not be serialized: {saved}");
+        let loaded: TileLayer = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded, a);
+        assert_ne!(loaded.instance_id(), a.instance_id());
     }
 }

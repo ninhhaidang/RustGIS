@@ -221,14 +221,14 @@ pub fn draws_pictures(t: &TileLayer) -> Result<Option<bool>, String> {
 }
 
 /// Whether a tile layer can draw labels of its own (#4607): a style, vector tiles or an archive of
-/// vector tiles whose resolved style has a shown symbol layer (the built-in style's place names, a
-/// style's or the layer's own), or is still loading, as is an archive whose header is on its way.
-/// Not raster tiles, a GeoTIFF, a raster archive, vector tiles drawn in shapes alone (the named
-/// layers' colours, own style layers without a symbol layer), a style of pictures alone (a
-/// satellite basemap's), or one that can't be read (it draws nothing). The style is asked for,
-/// which starts loading it, as the layer's tiles are drawn: under the open guard the layer kept
-/// (#4005). A symbol layer is counted by its kind and visibility alone: one whose source the style
-/// lacks draws nothing, though it counts (the style says what it left out).
+/// vector tiles whose resolved style has a shown symbol layer drawing from one of its sources (the
+/// built-in style's place names, a style's or the layer's own), or is still loading, as is an
+/// archive whose header is on its way. Not raster tiles, a GeoTIFF, a raster archive, vector tiles
+/// drawn in shapes alone (the named layers' colours, own style layers without a symbol layer), a
+/// style of pictures alone (a satellite basemap's), or one that can't be read (it draws nothing).
+/// The style is asked for, which starts loading it, as the layer's tiles are drawn: under the open
+/// guard the layer kept (#4005). A symbol layer counts only when its source exists in the style
+/// and can draw from it (for vector sources, with a `source-layer`).
 pub fn draws_labels(t: &TileLayer) -> bool {
     let _guard = t.open_guard.enter();
     match t.kind {
@@ -241,9 +241,7 @@ pub fn draws_labels(t: &TileLayer) -> bool {
         TileKind::Vector | TileKind::Style => {}
     }
     match rustgis_tiles::source::resolve(&spec(t)) {
-        rustgis_tiles::source::Resolve::Ready(r) => {
-            r.style.layers.iter().any(|l| l.visible && l.kind == rustgis_tiles::style::LayerKind::Symbol)
-        }
+        rustgis_tiles::source::Resolve::Ready(r) => r.draws_labels(),
         rustgis_tiles::source::Resolve::Pending => true,
         rustgis_tiles::source::Resolve::Failed(_) => false,
     }
@@ -2652,5 +2650,68 @@ pub(crate) mod tests {
         assert!(!vector("owned", &["parcels"], fill), "own style layers without a symbol layer");
         let names = r#"[{"id":"n","type":"symbol","source-layer":"parcels","layout":{"text-field":"{id}"}}]"#;
         assert!(vector("named", &["parcels"], names), "own style layers with a symbol layer");
+    }
+
+    /// #5115 (9c): a symbol layer whose source the style lacks, whose source isn't a vector
+    /// source, or that has no `source-layer` draws no labels.
+    #[test]
+    fn symbol_layers_without_a_drawable_source_draw_no_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        let style = |name: &str, layers: serde_json::Value| {
+            let path = dir.path().join(name);
+            let doc = serde_json::json!({
+                "version": 8,
+                "sources": {
+                    "photo": {"type": "raster", "tiles": ["https://photo.test/{z}/{x}/{y}.jpg"], "tileSize": 256},
+                    "streets": {"type": "vector", "tiles": ["https://streets.test/{z}/{x}/{y}.pbf"]}
+                },
+                "layers": layers,
+            });
+            std::fs::write(&path, doc.to_string()).unwrap();
+            TileLayer::new(name, TileKind::Style, path.to_string_lossy())
+        };
+        let resolved = |t: &TileLayer| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30); // test-wait: a bound on the style file's read, not a timer
+            while matches!(super::style_view(t), Ok(None)) {
+                assert!(std::time::Instant::now() < end, "the style was never read");
+                std::thread::yield_now();
+            }
+            assert!(matches!(super::style_view(t), Ok(Some(_))), "the style must be read before its labels are judged");
+            super::draws_labels(t)
+        };
+        let missing_source = style(
+            "missing-source.json",
+            serde_json::json!([
+                {"id": "names", "type": "symbol", "source": "nope", "source-layer": "place", "layout": {"text-field": "{name}"}}
+            ]),
+        );
+        assert!(!resolved(&missing_source), "a symbol layer whose source the style lacks draws no labels");
+        let raster_source = style(
+            "raster-source.json",
+            serde_json::json!([
+                {"id": "names", "type": "symbol", "source": "photo", "source-layer": "place", "layout": {"text-field": "{name}"}}
+            ]),
+        );
+        assert!(!resolved(&raster_source), "a symbol layer on a raster source draws no labels");
+        let no_source_layer = style(
+            "no-source-layer.json",
+            serde_json::json!([
+                {"id": "names", "type": "symbol", "source": "streets", "layout": {"text-field": "{name}"}}
+            ]),
+        );
+        assert!(!resolved(&no_source_layer), "a vector symbol layer without source-layer draws no labels");
+        let valid = style(
+            "valid.json",
+            serde_json::json!([
+                {"id": "names", "type": "symbol", "source": "streets", "source-layer": "place", "layout": {"text-field": "{name}"}}
+            ]),
+        );
+        assert!(resolved(&valid), "a vector symbol layer with a source and source-layer draws labels");
+
+        let mut own_no_sl = TileLayer::new("OwnNoSl", TileKind::Vector, "https://own-nosl.test/{z}/{x}/{y}.pbf");
+        own_no_sl.layers = vec!["parcels".into()];
+        own_no_sl.style_layers = r#"[{"id":"n","type":"symbol","layout":{"text-field":"{id}"}}]"#.into();
+        assert!(matches!(rustgis_tiles::source::resolve(&super::spec(&own_no_sl)), rustgis_tiles::source::Resolve::Ready(_)));
+        assert!(!super::draws_labels(&own_no_sl), "an own symbol layer without source-layer draws no labels");
     }
 }

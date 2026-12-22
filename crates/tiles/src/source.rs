@@ -127,6 +127,16 @@ impl Resolved {
         crate::sprite::load_from(&self.sprites, hi_dpi, self.from.as_ref())
     }
 
+    /// Whether this style has a shown symbol layer that draws from one of its sources (for vector
+    /// sources, with a `source-layer`).
+    pub fn draws_labels(&self) -> bool {
+        self.style.layers.iter().any(|l| {
+            l.visible
+                && l.kind == LayerKind::Symbol
+                && l.source.as_deref().and_then(|id| self.style.source(id)).is_some_and(|src| draws_from(l, src))
+        })
+    }
+
     /// Whether it may still be used as it is.
     fn current(&self) -> bool {
         !self.waiting && (!self.retry || self.made.lock().unwrap_or_else(|e| e.into_inner()).elapsed() < cache::RETRY)
@@ -558,13 +568,20 @@ fn missing_source(kind: LayerKind, source: Option<&Source>) -> bool {
     }
 }
 
+/// Whether a style layer draws from a vector source without naming a `source-layer`.
+fn missing_source_layer(layer: &StyleLayer, source: Option<&Source>) -> bool {
+    matches!(layer.kind, LayerKind::Fill | LayerKind::FillExtrusion | LayerKind::Line | LayerKind::Circle | LayerKind::Symbol)
+        && matches!(source, Some(Source::Vector { .. }))
+        && layer.source_layer.is_none()
+}
+
 /// Source diagnostics describe the style across zooms, not just the current view.
 fn draws_from(layer: &StyleLayer, src: &Source) -> bool {
     layer.may_draw_at_some_zoom()
         && !matches!(layer.kind, LayerKind::Background | LayerKind::Other)
         && crate::draw::drawable(layer)
         && !missing_source(layer.kind, Some(src))
-        && (!matches!(src, Source::Vector { .. }) || layer.source_layer.is_some())
+        && !missing_source_layer(layer, Some(src))
 }
 
 /// Resolves the sources of `style` in place: what was left out of it, or `None` while some the
@@ -584,6 +601,19 @@ fn resolve_sources(style: &mut Style, spec: &Spec, base: &address::Origin) -> Re
         let names = layer_names(&skipped);
         left_out
             .push(format!("{} style layer(s) skipped because their source is missing, undefined or unsupported: {names}", skipped.len()));
+    }
+    let no_source_layer: Vec<&str> = style
+        .layers
+        .iter()
+        .filter(|l| missing_source_layer(l, l.source.as_deref().and_then(|id| style.source(id))))
+        .map(|l| l.id.as_str())
+        .collect();
+    if !no_source_layer.is_empty() {
+        left_out.push(format!(
+            "{} style layer(s) skipped because they have no source-layer: {}",
+            no_source_layer.len(),
+            layer_names(&no_source_layer)
+        ));
     }
     let unsupported: Vec<&str> = style.layers.iter().filter(|l| l.kind == LayerKind::Other).map(|l| l.id.as_str()).collect();
     if !unsupported.is_empty() {
@@ -2376,7 +2406,7 @@ mod tests {
         assert!(
             notes(serde_json::json!([
                 {"id": "bg", "type": "background"},
-                {"id": "roads", "type": "line", "source": "s"}
+                {"id": "roads", "type": "line", "source": "s", "source-layer": "roads"}
             ]))
             .is_empty()
         );
@@ -2385,7 +2415,7 @@ mod tests {
                 {"id": "absent", "type": kind},
                 {"id": "unknown", "type": kind, "source": "missing"},
                 {"id": "unsupported", "type": kind, "source": "unsupported"},
-                {"id": "valid", "type": "line", "source": "s"},
+                {"id": "valid", "type": "line", "source": "s", "source-layer": "roads"},
                 {"id": "bg", "type": "background"}
             ]));
             assert_eq!(
@@ -2394,6 +2424,13 @@ mod tests {
                 "{kind}"
             );
         }
+        let said = notes(serde_json::json!([
+            {"id": "roads", "type": "line", "source": "s"},
+            {"id": "names", "type": "symbol", "source": "s"},
+            {"id": "valid", "type": "symbol", "source": "s", "source-layer": "place"},
+            {"id": "bg", "type": "background"}
+        ]));
+        assert_eq!(said, ["2 style layer(s) skipped because they have no source-layer: roads, names"]);
         let long = "名".repeat(2000);
         let layers: Vec<_> = (0..20).map(|i| json!({"id": format!("{i}-{long}"), "type": "line"})).collect();
         let said = notes(json!(layers)).join("; ");
@@ -2416,7 +2453,7 @@ mod tests {
                     "v":{"type":"vector","tiles":["https://types.example/{z}/{x}/{y}.pbf"]},
                     "r":{"type":"raster","tiles":["https://types.example/{z}/{x}/{y}.png"]},
                     "d":{"type":"raster-dem","tiles":["https://types.example/{z}/{x}/{y}.png"]}},
-                    "layers":[{"id":"test","type":kind,"source":source,
+                    "layers":[{"id":"test","type":kind,"source":source,"source-layer":"l",
                         "paint":{"color-relief-color":["interpolate",["linear"],["elevation"],0,"#00f",10,"#f00"]}}]});
                 let mut style = Style::parse(&doc).unwrap();
                 let base = "https://types.example/style.json";
