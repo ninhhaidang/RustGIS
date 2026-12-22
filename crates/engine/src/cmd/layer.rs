@@ -8416,7 +8416,8 @@ pub(crate) fn add_layer_text_within(s: &mut Session, text: &str, reach: crate::r
     if super::group_file::holds_group(text) {
         return super::group_file::add_within(s, text, reach, &Value::Null);
     }
-    let mut layer: rustgis_map::Layer = serde_json::from_str(text).map_err(|e| format!("not a RustGIS layer file: {e}"))?;
+    let mut layer: rustgis_map::Layer =
+        crate::project::parsed(text, "layer file")?.map_err(|e| format!("not a RustGIS layer file: {e}"))?;
     if layer.dataset.source.as_deref().is_some_and(|source| source.starts_with("geolibre-pending:")) {
         return Err("a layer file cannot contain runtime GeoLibre download reservations".into());
     }

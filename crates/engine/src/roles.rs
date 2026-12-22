@@ -427,13 +427,11 @@ fn document(kind: Document, v: &Value, depth: usize, report: &mut Report) -> Opt
     }
     let result = match kind {
         Document::Project => text_document::<crate::Project>(text, depth),
-        Document::Map => {
-            if serde_json::from_str::<crate::Project>(text).is_ok() {
-                text_document::<crate::Project>(text, depth)
-            } else {
-                text_document::<rustgis_map::Map>(text, depth)
-            }
-        }
+        Document::Map => match crate::project::parsed::<crate::Project>(text, "project") {
+            Ok(Ok(parsed)) => clean_document(parsed, text, depth),
+            Ok(Err(_)) => text_document::<rustgis_map::Map>(text, depth),
+            Err(error) => Err(error),
+        },
         Document::Task => task_document(text, depth),
         Document::Presentation => text_document::<rustgis_map::presentation::Presentation>(text, depth),
         Document::Notebook => crate::cmd::notebook::durable_document(text, depth),
@@ -451,7 +449,11 @@ fn document(kind: Document, v: &Value, depth: usize, report: &mut Report) -> Opt
 
 /// Uses the owning type's ordinary deserializer, without losing unchanged text representation.
 fn text_document<T: DeserializeOwned + Serialize + Durable>(text: &str, depth: usize) -> Result<(String, Report), String> {
-    let parsed = serde_json::from_str::<T>(text).map_err(|e| e.to_string())?;
+    let parsed = crate::project::parsed::<T>(text, "document")?.map_err(|e| e.to_string())?;
+    clean_document(parsed, text, depth)
+}
+
+fn clean_document<T: Serialize + Durable>(parsed: T, text: &str, depth: usize) -> Result<(String, Report), String> {
     durable::output_owned_changed(parsed, depth, |value, changed| {
         if changed { serde_json::to_string(value).map_err(|e| e.to_string()) } else { Ok(text.into()) }
     })

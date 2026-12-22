@@ -208,7 +208,7 @@ pub(crate) fn output_within(s: &mut Session, p: &Value, out: Output<'_>) -> Resu
 
 /// The group file in `text`, refused whole when it is damaged.
 fn read(text: &str) -> Result<GroupFile, String> {
-    let file: GroupFile = serde_json::from_str(text).map_err(|e| format!("not a RustGIS layer file: {e}"))?;
+    let file: GroupFile = crate::project::parsed(text, "layer file")?.map_err(|e| format!("not a RustGIS layer file: {e}"))?;
     check(&file).map_err(|e| format!("the layer file is damaged: {e}"))?;
     Ok(file)
 }

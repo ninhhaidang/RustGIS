@@ -652,7 +652,11 @@ fn start_replay(
                 let bytes = stamp.read_verified(path, rustgis_engine::project::max_bytes()).map_err(ReplayFailure::ProjectFile)?;
                 let text = String::from_utf8(bytes).map_err(|_| folder::damaged_copy())?;
                 let mut session = rustgis_engine::data::progress::without_counting(|| {
-                    rustgis_engine::cmd::project::recovery_base_in(&text, false, path.parent())
+                    rustgis_engine::cmd::project::recovery_base_stamped(&text, false, path.parent())
+                })
+                .map_err(|error| match error {
+                    rustgis_engine::cmd::project::RecoveryBaseError::TooLarge(_) => ReplayFailure::ProjectFile(StampedReadError::TooLarge),
+                    rustgis_engine::cmd::project::RecoveryBaseError::Other(msg) => ReplayFailure::Open(msg),
                 })?;
                 session.project.name.clone_from(&about.name);
                 session

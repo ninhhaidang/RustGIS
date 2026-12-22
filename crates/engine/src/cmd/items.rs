@@ -634,7 +634,8 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
     // In a window, their saved database layers open off the frame once they are in, as a
     // project's do (`connections::resolve_project`).
     let defer_databases = super::project::defer_point_clouds(s);
-    let (maps, named): (Vec<Map>, _) = match serde_json::from_str::<Map>(&text) {
+    let map = crate::project::parsed::<Map>(&text, "map file").inspect_err(|_| super::connections::restore_active(s))?;
+    let (maps, named): (Vec<Map>, _) = match map {
         Ok(mut m) => {
             if crate::project::ensure_map_imports_complete(&m).is_err() {
                 super::connections::restore_active(s);
@@ -862,7 +863,7 @@ fn import_styles(s: &mut Session, p: &Value) -> CmdResult {
     crate::project::check_format(&text, "layer file, map file or project")?;
     let layers: Vec<Layer> = if super::group_file::holds_group(&text) {
         super::group_file::layers_for_styles(s, &text)?
-    } else if let Ok(l) = serde_json::from_str::<Layer>(&text) {
+    } else if let Ok(l) = crate::project::parsed::<Layer>(&text, "layer file")? {
         for notice in crate::project::label_losses::layer_notices(&text, &l, false, true) {
             s.say_read(notice);
         }
@@ -870,7 +871,7 @@ fn import_styles(s: &mut Session, p: &Value) -> CmdResult {
             s.notify_text(notice, false);
         }
         vec![l]
-    } else if let Ok(m) = serde_json::from_str::<Map>(&text) {
+    } else if let Ok(m) = crate::project::parsed::<Map>(&text, "map file")? {
         for notice in crate::project::label_losses::map_notices(&text, &m, false, true) {
             s.say_read(notice);
         }

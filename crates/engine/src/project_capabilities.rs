@@ -368,14 +368,16 @@ fn layer_text_requires(text: &str) -> Option<Vec<&'static str>> {
                 .unwrap_or_default(),
         );
     }
-    serde_json::from_str::<Layer>(text).ok().map(|layer| layer_file_requires(&layer))
+    crate::project::parsed::<Layer>(text, "layer file").ok()?.ok().map(|layer| layer_file_requires(&layer))
 }
 
 /// What the map file or else the project in `text` requires, as `map.import` reads them.
 fn map_text_requires(text: &str, depth: usize, reads: &OpenedReads) -> Vec<&'static str> {
-    match serde_json::from_str::<Map>(text) {
-        Ok(map) => map_file_requires(&map),
-        Err(_) => opened_capabilities(Opened::Project, text, depth, reads),
+    match crate::project::parsed::<Map>(text, "map file") {
+        Ok(Ok(map)) => map_file_requires(&map),
+        // Too large: refused by the command too, so it requires nothing.
+        Err(_) => Vec::new(),
+        Ok(Err(_)) => opened_capabilities(Opened::Project, text, depth, reads),
     }
 }
 

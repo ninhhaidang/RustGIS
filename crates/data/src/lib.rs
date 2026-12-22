@@ -29,6 +29,7 @@ mod footprint;
 pub mod formats;
 pub mod gcp_file;
 pub mod geometry;
+pub mod geometry_limit;
 pub mod georss;
 pub mod gml;
 pub mod gpx;

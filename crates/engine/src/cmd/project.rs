@@ -1407,6 +1407,24 @@ fn open_text(s: &mut Session, p: &Value) -> CmdResult {
     Ok(Value::Null)
 }
 
+/// Failure from [`recovery_base_stamped`], distinguishing a geometry memory limit refusal
+/// so desktop Restore can fall back to an earlier autosave copy.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub enum RecoveryBaseError {
+    TooLarge(String),
+    Other(String),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RecoveryBaseError {
+    fn into_message(self) -> String {
+        match self {
+            Self::TooLarge(msg) | Self::Other(msg) => msg,
+        }
+    }
+}
+
 /// Loads the private recovery base in an isolated session. Installation and connection
 /// activation belong to the live session, after the desktop accepts the replay result.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1418,7 +1436,14 @@ pub fn recovery_base(text: &str, package: bool) -> Result<Session, String> {
 /// paths from the original project folder.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn recovery_base_in(text: &str, package: bool, dir: Option<&std::path::Path>) -> Result<Session, String> {
-    let (project, named) = Project::from_import_json_within(text, dir, crate::render::rustgis_tiles::address::Reach::Local, false)?;
+    recovery_base_stamped(text, package, dir).map_err(RecoveryBaseError::into_message)
+}
+
+/// [`recovery_base_in`] returning [`RecoveryBaseError::TooLarge`] when geometry memory limits
+/// refuse the verified project file.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn recovery_base_stamped(text: &str, package: bool, dir: Option<&std::path::Path>) -> Result<Session, RecoveryBaseError> {
+    let (project, named) = Project::from_recovery_json_within(text, dir, crate::render::rustgis_tiles::address::Reach::Local, false)?;
     let mut s = Session::new(project);
     s.log.set_on(false);
     // Match Open's persisted repairs before any command takes an Undo snapshot. Keep
