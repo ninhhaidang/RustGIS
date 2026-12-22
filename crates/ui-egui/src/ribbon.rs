@@ -5028,11 +5028,19 @@ fn mask_menu(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgis_engine::map::Lay
             let _ = app.run("layer.mask", json!({"mask": null}));
             ui.close();
         }
-        for n in &polys {
-            if choice_row(ui, cur.as_deref() == Some(n.as_str()), crate::i18n::shaped(n)).clicked() {
-                let _ = app.run("layer.mask", json!({"mask": n}));
-                ui.close();
-            }
+        if !polys.is_empty() {
+            let label = cur.as_deref().map_or_else(
+                || tl!("Polygon layer").to_string(),
+                |name| crate::i18n::fmt("Polygon layer: {name}", &[("name", &crate::i18n::shaped(name))]),
+            );
+            crate::widgets::long_submenu(ui, &label, |ui| {
+                for n in &polys {
+                    if choice_row(ui, cur.as_deref() == Some(n.as_str()), crate::i18n::shaped(n)).clicked() {
+                        let _ = app.run("layer.mask", json!({"mask": n}));
+                        ui.close();
+                    }
+                }
+            });
         }
         ui.separator();
         raster_mask_form(ui, app, layer);
@@ -5105,24 +5113,33 @@ pub(crate) fn raster_mask_form(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgi
     egui::Grid::new(("raster_mask_grid", layer.id)).num_columns(2).show(ui, |ui| {
         let label = ui.label(tl!("Raster"));
         if egui::containers::menu::is_in_menu(ui) {
-            // In a menu the rasters are rows in it: a dropdown's list is a popup of its own, and
-            // opening it closed the menu (#4529). A RadioGroup, not a plain vertical, whose node
-            // screen readers never see, so the label names it.
-            let column = egui::UiBuilder::new()
-                .layout(egui::Layout::top_down(egui::Align::Min))
-                .accessibility_role(egui::accesskit::Role::RadioGroup);
-            ui.scope_builder(column, |ui| {
-                // A mask raster no longer in the map keeps its name in the draft: shown, not offered.
-                if !rasters.contains(&f.raster) {
-                    let gone = crate::i18n::fmt("{name} (not in the map)", &[("name", &crate::i18n::shaped(&f.raster))]);
-                    ui.add_enabled(false, egui::RadioButton::new(true, gone));
-                }
-                for r in &rasters {
-                    ui.radio_value(&mut f.raster, r.clone(), crate::i18n::shaped(r));
-                }
-            })
-            .response
-            .labelled_by(label.id);
+            // A submenu, not a dropdown: a dropdown's list is a popup of its own, and opening it
+            // closed the menu (#4529). The list can be long without pushing the form below it.
+            let missing = !rasters.contains(&f.raster);
+            let shown = if missing {
+                crate::i18n::fmt("{name} (not in the map)", &[("name", &crate::i18n::shaped(&f.raster))])
+            } else {
+                crate::i18n::shaped(&f.raster)
+            };
+            let submenu = crate::widgets::long_submenu(ui, &shown, |ui| {
+                // A RadioGroup, not a plain vertical, whose node screen readers never see.
+                let column = egui::UiBuilder::new()
+                    .layout(egui::Layout::top_down(egui::Align::Min))
+                    .accessibility_role(egui::accesskit::Role::RadioGroup);
+                ui.scope_builder(column, |ui| {
+                    // A mask raster no longer in the map keeps its name in the draft: shown, not offered.
+                    if missing {
+                        ui.add_enabled(false, egui::RadioButton::new(true, &shown));
+                    }
+                    for r in &rasters {
+                        ui.radio_value(&mut f.raster, r.clone(), crate::i18n::shaped(r));
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+            });
+            let accessible = crate::i18n::fmt("Raster: {name}", &[("name", &shown)]);
+            submenu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, submenu.enabled(), &accessible));
         } else {
             egui::ComboBox::from_id_salt(("raster_mask_raster", layer.id))
                 .selected_text(crate::i18n::shaped(&f.raster))
@@ -7053,6 +7070,12 @@ mod tests {
         app
     }
 
+    fn cities_masked_by_countries() -> RustGisApp {
+        let mut app = cities();
+        app.run("layer.mask", json!({"mask": "Countries"})).unwrap();
+        app
+    }
+
     /// One tab's groups on `app`, as the ribbon draws them.
     fn tab_harness(app: RustGisApp, tab: fn(&mut RustGisApp, &mut Ui)) -> egui_kittest::Harness<'static, RustGisApp> {
         let mut fonts = false;
@@ -7078,22 +7101,26 @@ mod tests {
     fn a_menu_that_closes_on_a_pick_marks_its_choice_with_a_dot() {
         use egui::accesskit::{Role, Toggled};
         use egui_kittest::kittest::NodeT;
-        type Case = (fn(&mut RustGisApp, &mut Ui), fn() -> RustGisApp, &'static str, &'static str, &'static str);
+        type Case = (fn(&mut RustGisApp, &mut Ui), fn() -> RustGisApp, &'static str, &'static str, &'static str, Option<&'static str>);
         let cases: [Case; 5] = [
-            (settings_tab, RustGisApp::with_sample, "Interface Scale", "100%", "110%"),
-            (view_tab, RustGisApp::with_sample, "Projection", "Web Mercator", "Robinson"),
-            (view_tab, RustGisApp::with_sample, "Weather", "None", "Haze"),
-            (feature_style_groups, cities, "Aggregation", "None", "Hexagons"),
-            (feature_style_groups, cities, "Masking", "No mask", "Countries"),
+            (settings_tab, RustGisApp::with_sample, "Interface Scale", "100%", "110%", None),
+            (view_tab, RustGisApp::with_sample, "Projection", "Web Mercator", "Robinson", None),
+            (view_tab, RustGisApp::with_sample, "Weather", "None", "Haze", None),
+            (feature_style_groups, cities, "Aggregation", "None", "Hexagons", None),
+            (feature_style_groups, cities_masked_by_countries, "Masking", "Countries", "Lakes", Some("Polygon layer: Countries")),
         ];
         let mut wrong = Vec::new();
         for (theme, tokens) in [("light", Tokens::light()), ("dark", Tokens::dark())] {
-            for (tab, app, menu, current, other) in &cases {
+            for (tab, app, menu, current, other, submenu) in &cases {
                 let mut h = tab_harness(app(), *tab);
                 crate::theme::apply(&h.ctx, &tokens, &crate::theme::Metrics::standard());
                 h.run_steps(2);
                 h.get_by_label_contains(menu).click();
                 h.run_steps(3);
+                if let Some(submenu) = submenu {
+                    h.get_by_label(submenu).click();
+                    h.run_steps(3);
+                }
                 // The pointer fills the row it is on, so that one shows that the check sees a fill.
                 h.hover_at(h.get_by_label(other).rect().center());
                 h.run_steps(3);
@@ -9271,6 +9298,79 @@ mod tests {
         }
     }
 
+    /// Cities with `count` empty polygon layers, named in their insertion order.
+    fn add_polygon_layers(app: &mut RustGisApp, count: usize) {
+        use rustgis_engine::data::Dataset;
+        for i in 0..count {
+            app.session.map_mut().add_dataset(Dataset::new(format!("Mask {i:02}"), GeometryType::Polygon, vec![]));
+        }
+    }
+
+    /// Long polygon choices stay in their scrolling submenu, leaving the raster form in the
+    /// window; the submenu shows its current polygon and a pick closes the menu (#5351).
+    #[test]
+    fn the_masking_menus_polygon_choices_stay_in_a_submenu() {
+        let mut app = cities();
+        add_polygon_layers(&mut app, 30);
+        add_two_rasters(&mut app);
+        let mut h = tab_harness(app, feature_style_groups);
+        h.get_by_label("Masking").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Mask 00").is_none(), "polygon choices start inside a closed submenu");
+        let form = h.get_by_label("Mask by Values").rect();
+        assert!(h.ctx.content_rect().contains_rect(form), "the raster form stays in the window: {form:?}");
+
+        h.get_by_label("Polygon layer").click();
+        h.run_steps(3);
+        h.get_by_label("Mask 00").scroll_to_me();
+        h.run();
+        let last = h.get_by_label("Mask 00").rect();
+        assert!(h.ctx.content_rect().contains_rect(last), "the last polygon choice can be reached: {last:?}");
+        h.get_by_label("Mask 00").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Mask by Values").is_none(), "a polygon pick closes the masking menu");
+        assert_eq!(h.state().session.map().layer_by_name("Cities").unwrap().mask.as_deref(), Some("Mask 00"));
+
+        h.get_by_label("Masking").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Polygon layer: Mask 00").is_some(), "the submenu names the current polygon");
+    }
+
+    /// Empty polygon and raster lists do not leave empty submenus, and a raster mask does not
+    /// make the polygon submenu name a polygon (#5351).
+    #[test]
+    fn the_masking_menu_handles_empty_lists_and_a_raster_mask() {
+        let mut app = cities();
+        let city = app.session.map().layer_by_name("Cities").unwrap().id;
+        let polygons: Vec<u32> = app
+            .session
+            .map()
+            .layers
+            .iter()
+            .filter(|layer| layer.id != city && layer.geometry_type() == GeometryType::Polygon)
+            .map(|layer| layer.id)
+            .collect();
+        for polygon in polygons {
+            app.run("layer.remove", json!({"layer": polygon})).unwrap();
+        }
+        let mut h = tab_harness(app, feature_style_groups);
+        h.get_by_label("Masking").click();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("Polygon layer").is_none(), "there is no empty polygon submenu");
+        assert!(h.query_by_label("Add a raster to mask by its values.").is_some());
+
+        let mut app = cities();
+        add_two_rasters(&mut app);
+        let city = app.session.map().layer_by_name("Cities").unwrap().id;
+        app.session.map_mut().layer_mut(city).unwrap().raster_mask =
+            Some(ValueMask { raster: "DEM A".into(), min: None, max: None, inside: true, feather: 0.0 });
+        let mut h = tab_harness(app, feature_style_groups);
+        h.get_by_label("Masking").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Polygon layer").is_some(), "a raster mask does not name a polygon in the submenu label");
+        assert!(h.query_by_label_contains("Polygon layer:").is_none());
+    }
+
     /// Masking's raster is a radio row in the menu, a pick keeps the menu open, and "Mask by
     /// Values" masks by it (#4529); a mask raster no longer in the map still shows.
     #[test]
@@ -9280,6 +9380,9 @@ mod tests {
             add_two_rasters(&mut app);
             let mut h = tab_harness(app, feature_style_groups);
             h.get_by_label("Masking").click();
+            h.run();
+            assert!(h.query_by_role_and_label(egui::accesskit::Role::RadioGroup, "Raster").is_none(), "the raster list starts closed");
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Raster: DEM B").click();
             h.run();
             h.get_by_role_and_label(egui::accesskit::Role::RadioGroup, "Raster");
             let at = h.get_by_label("DEM A").rect().center();
@@ -9302,6 +9405,8 @@ mod tests {
         app.run("layer.select", json!({"layer": "Cities"})).unwrap();
         let mut h = tab_harness(app, feature_style_groups);
         h.get_by_label("Masking").click();
+        h.run();
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Raster: DEM A (not in the map)").click();
         h.run();
         assert!(h.query_by_label("DEM A (not in the map)").is_some(), "the mask's raster still shows");
     }
