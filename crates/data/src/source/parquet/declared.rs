@@ -465,6 +465,23 @@ impl Column {
             ));
         }
     }
+
+    /// Whether polygon rings lie on their left side: true only when the `geo` metadata declares
+    /// `"orientation": "counterclockwise"` and the column's edges are spherical (the native
+    /// `GEOGRAPHY` type's algorithm when present, otherwise `geo`'s `"edges"`).
+    pub(super) fn polygon_on_left(&self) -> bool {
+        let meta = self.meta();
+        let counterclockwise =
+            meta.and_then(|c| c.get("orientation")).and_then(Value::as_str).is_some_and(|o| o.eq_ignore_ascii_case("counterclockwise"));
+        if !counterclockwise {
+            return false;
+        }
+        let edges = match &self.native {
+            Some(native) => native.edges.as_deref(),
+            None => meta.and_then(|c| c.get("edges")).and_then(Value::as_str),
+        };
+        edges.is_some_and(|e| e.eq_ignore_ascii_case("spherical"))
+    }
 }
 
 /// The notice for a file that declares its system unknown, which says so when its coordinates
@@ -1174,21 +1191,93 @@ mod tests {
     }
 
     /// A file whose `geo` metadata says its rings wind counterclockwise (`orientation`) gives
-    /// datasets whose polygons lie on the left of their rings, which a ring looping around a pole
-    /// reads by (#1354); without it, or with another value, they don't, and nothing is said either
-    /// way.
+    /// datasets whose polygons lie on the left of their rings only when the column's edges are
+    /// spherical (#1354, #5443); planar or non-spherical edges never enable it.
     #[test]
     fn orientation_counterclockwise_puts_polygons_on_the_left() {
-        for (orientation, left) in
-            [(Some("counterclockwise"), true), (Some("Counterclockwise"), true), (Some("clockwise"), false), (None, false)]
-        {
-            let more = orientation.map_or_else(|| json!({}), |o| json!({"orientation": o}));
-            let s = open(&[("geometry", None)], DEGREES, &[geo("1.1.0", more)]);
-            assert_eq!(s.polygon_on_left(), left, "{orientation:?}");
-            assert_eq!(notes(&s), [], "{orientation:?}");
+        for (more, left) in [
+            (json!({"orientation": "counterclockwise", "edges": "spherical"}), true),
+            (json!({"orientation": "Counterclockwise", "edges": "Spherical"}), true),
+            (json!({"orientation": "clockwise", "edges": "spherical"}), false),
+            (json!({"edges": "spherical"}), false),
+            (json!({"orientation": "counterclockwise"}), false),
+            (json!({"orientation": "counterclockwise", "edges": "planar"}), false),
+            (json!({"orientation": "counterclockwise", "edges": "vincenty"}), false),
+            (json!({}), false),
+        ] {
+            let s = open(&[("geometry", None)], DEGREES, &[geo("1.1.0", more.clone())]);
+            assert_eq!(s.polygon_on_left(), left, "{more}");
             let (ds, _) = crate::source::materialize(&s).unwrap();
-            assert_eq!(ds.polygon_on_left, left, "{orientation:?}");
+            assert_eq!(ds.polygon_on_left, left, "{more}");
+            let edges = more.get("edges").and_then(Value::as_str);
+            if edges.is_none() || edges == Some("planar") {
+                assert_eq!(notes(&s), [], "{more}");
+            }
         }
+        // Native logical type is the source of truth for edges.
+        let ccw_spherical = [geo("2.0.0", json!({"orientation": "counterclockwise", "edges": "spherical"}))];
+        let ccw_only = [geo("2.0.0", json!({"orientation": "counterclockwise"}))];
+        for (ty, meta, left) in [
+            (LogicalType::geography(None, None), &ccw_only[..], true),
+            (LogicalType::geography(None, Some(Edges::SPHERICAL)), &ccw_only[..], true),
+            (LogicalType::geography(None, Some(Edges::VINCENTY)), &ccw_spherical[..], false),
+            (LogicalType::geometry(None), &ccw_spherical[..], false),
+        ] {
+            let s = open(&[("geometry", Some(ty.clone()))], DEGREES, meta);
+            assert_eq!(s.polygon_on_left(), left, "{ty:?}");
+        }
+    }
+
+    /// A pole-looping ring in a planar GeoParquet declaring counterclockwise orientation is read
+    /// by its smaller side, while a spherical file uses its left (southern) side (#5443).
+    #[test]
+    fn planar_pole_loop_uses_smaller_side_and_spherical_uses_left() {
+        let ring = [(0.0, 80.0), (-120.0, 80.0), (120.0, 81.0), (0.0, 80.0)].into_iter().map(|(x, y)| Coord::new(x, y)).collect();
+        let poly = Geometry::Polygon(vec![vec![ring]]);
+        let schema = Arc::new(
+            parquet::schema::types::Type::group_type_builder("schema")
+                .with_fields(vec![Arc::new(
+                    parquet::schema::types::Type::primitive_type_builder("geometry", Physical::BYTE_ARRAY)
+                        .with_repetition(Repetition::REQUIRED)
+                        .build()
+                        .unwrap(),
+                )])
+                .build()
+                .unwrap(),
+        );
+        let write = |col_meta: Value| {
+            let geo_json = json!({"version": "1.1.0", "primary_column": "geometry", "columns": {"geometry": col_meta}}).to_string();
+            let kv = vec![KeyValue::new("geo".to_string(), geo_json)];
+            let props = Arc::new(WriterProperties::builder().set_key_value_metadata(Some(kv)).build());
+            let mut writer = SerializedFileWriter::new(Vec::new(), schema.clone(), props).unwrap();
+            let mut group = writer.next_row_group().unwrap();
+            let mut column = group.next_column().unwrap().unwrap();
+            let wkb = crate::wkb::encode(&poly);
+            column.typed::<ByteArrayType>().write_batch(&[wkb.into()], None, None).unwrap();
+            column.close().unwrap();
+            group.close().unwrap();
+            writer.into_inner().unwrap()
+        };
+        let half_earth_m2 = 2.55e14;
+        let planar_src = ParquetSource::open_bytes(
+            write(json!({"encoding": "WKB", "geometry_types": ["Polygon"], "orientation": "counterclockwise"})),
+            "planar",
+        )
+        .unwrap();
+        let (planar_ds, _) = crate::source::materialize(&planar_src).unwrap();
+        assert!(!planar_ds.polygon_on_left);
+        let planar_area = planar_ds.wgs84_measure(planar_ds.features.geometry(0).unwrap(), crate::Measure::Area).unwrap().unwrap();
+        assert!(planar_area < half_earth_m2, "planar pole loop area should be the smaller polar cap, got {planar_area}");
+
+        let spherical_src = ParquetSource::open_bytes(
+            write(json!({"encoding": "WKB", "geometry_types": ["Polygon"], "orientation": "counterclockwise", "edges": "spherical"})),
+            "spherical",
+        )
+        .unwrap();
+        let (spherical_ds, _) = crate::source::materialize(&spherical_src).unwrap();
+        assert!(spherical_ds.polygon_on_left);
+        let spherical_area = spherical_ds.wgs84_measure(spherical_ds.features.geometry(0).unwrap(), crate::Measure::Area).unwrap().unwrap();
+        assert!(spherical_area > half_earth_m2, "spherical pole loop area should be its left/southern side, got {spherical_area}");
     }
 
     /// The statistics of every row group say that a geography holds points alone.
