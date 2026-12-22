@@ -111,6 +111,13 @@ tooltip gives. Clear the alias and press Enter to show the field's name again. A
 renamed column is saved with the project and kept when Reload Data reads the layer again, and
 Undo takes the rename back. Scripts and the Assistant rename a column with `edit.fieldAlias`.
 
+**Delete Field** in the same menu removes the field and its values from the layer, with editing on
+or off. A notice says when labels, symbology, a diagram or attribute rules lose it. It is refused
+while the definition query, a display filter or the time slider uses the field. It is greyed on a
+layer read in place from its file (**Load All Features** first) and on a column that shares its
+name with an earlier one but for case. Undo brings it all back. The file or database table the
+layer came from keeps the field.
+
 **Statistics…** in the same menu shows the count, sum, mean, minimum, maximum and standard
 deviation of a number column in a small window, without making a table. With **Selected only** on
 it covers the selected rows, otherwise every row; the window says which. Rows the layer's

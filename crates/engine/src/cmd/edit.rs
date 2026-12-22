@@ -44,7 +44,7 @@ pub fn commands() -> Vec<C> {
             .table_edit("Add Field", add_field)
             .when(need_layer_or_table)
             .params(r#"{"layer"?, "table"?: name|id (a standalone table, instead of a layer), "name": string, "type": "long"|"double"|"text"|"boolean"|"date"|"datetime"}"#),
-        C::new("edit.deleteField", "Delete Field", "Data › Data Design › Fields", delete_field).inputs(target_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
+        C::new("edit.deleteField", "Delete Field", "Attribute Table", delete_field).inputs(target_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .table_edit("Delete Field", delete_field)
             .when(need_layer_or_table)
             .params(r#"{"layer"?, "table"?: name|id (a standalone table, instead of a layer), "field": string (the exact name first; a name matching several fields only ignoring case is refused)}"#),

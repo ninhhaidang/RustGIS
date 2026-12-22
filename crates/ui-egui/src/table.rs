@@ -1158,18 +1158,19 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                                     ui.close();
                                 }
                             }
-                            // A layer's fields are deleted from Data › Data Design; a
-                            // table has no other place to delete them.
-                            if !is_layer {
-                                ui.separator();
-                                if ui
-                                    .add_enabled(named, egui::Button::new(tl!("Delete Field")))
-                                    .on_disabled_hover_text(shadowed())
-                                    .clicked()
-                                {
-                                    delete_field = Some(i);
-                                    ui.close();
-                                }
+                            ui.separator();
+                            // A layer read in place refuses the edit, as it does Rename Column.
+                            if ui
+                                .add_enabled(!streamed && named, egui::Button::new(tl!("Delete Field")))
+                                .on_disabled_hover_text(if streamed {
+                                    tl!("Load All Features before deleting a field.")
+                                } else {
+                                    shadowed()
+                                })
+                                .clicked()
+                            {
+                                delete_field = Some(i);
+                                ui.close();
                             }
                         });
                     });
@@ -3351,6 +3352,117 @@ mod tests {
             }
             assert!(h.state().session.project.tables[0].dataset.field_index("alpha").is_none());
             assert!(h.state().table.sort.is_none(), "the old index would now sort by delta instead of gamma");
+        }
+    }
+
+    /// Delete Field in a layer's column menu deletes from the layer whose table is open, not the
+    /// one selected in Layers, with editing off, in one step to undo.
+    #[test]
+    fn deleting_a_field_from_a_layers_column_menu() {
+        use rustgis_engine::data::{Geometry, GeometryType};
+        use rustgis_engine::geom::Coord;
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let points = |name: &str| {
+            let mut ds = Dataset::new(name, GeometryType::Point, fields(&["alpha", "beta"]));
+            ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![V::Text("a".into()), V::Text("b".into())]);
+            ds
+        };
+        let id = app.session.map_mut().add_dataset(points("Places"));
+        let other = app.session.map_mut().add_dataset(points("Other"));
+        app.session.table_layer = Some(id);
+        app.session.active_layer = Some(other);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                app.logic(&ui.ctx().clone());
+                show(app, ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        let names = |app: &RustGisApp, layer: u32| -> Vec<String> {
+            app.session.map().layer(layer).unwrap().dataset.fields.iter().map(|f| f.name.clone()).collect()
+        };
+        let before = h.state().session.undo_depth();
+        let mark = h.state().session.notice_mark();
+        h.get_by_label("alpha").click_secondary();
+        h.run_steps(2);
+        h.get_by_label("Delete Field").click();
+        h.run_steps(4);
+        assert_eq!(names(h.state(), id), ["beta"]);
+        assert_eq!(names(h.state(), other), ["alpha", "beta"]);
+        assert!(h.state().session.notices_since(mark).is_empty(), "nothing used the field, so nothing is said");
+        assert_eq!(h.state().session.undo_depth(), before + 1);
+        assert_eq!(h.state().session.registry.get("edit.deleteField").map(|c| c.location), Some("Attribute Table"));
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(names(h.state(), id), ["alpha", "beta"]);
+
+        // A definition query that reads the field: it stays, and the refusal is said.
+        h.state_mut().session.map_mut().layer_mut(id).unwrap().definition_query = Some("alpha = 'a'".into());
+        h.run_steps(2);
+        let before = h.state().session.undo_depth();
+        let mark = h.state().session.notice_mark();
+        h.get_by_label("alpha").click_secondary();
+        h.run_steps(2);
+        h.get_by_label("Delete Field").click();
+        h.run_steps(4);
+        assert_eq!(names(h.state(), id), ["alpha", "beta"]);
+        assert_eq!(h.state().session.undo_depth(), before);
+        let said = h.state().session.notices_since(mark);
+        assert!(
+            said.iter().any(|n| n.error && n.text.contains("the definition query (alpha = 'a') uses 'alpha': change or clear it first")),
+            "{:?}",
+            said.iter().map(|n| &n.text).collect::<Vec<_>>()
+        );
+    }
+
+    /// A layer's Delete Field is greyed, saying why, on a column an earlier one shadows but for
+    /// case and on a layer read in place from its file.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_layers_delete_field_is_greyed_where_it_cant_delete() {
+        use egui_kittest::kittest::NodeT;
+        use rustgis_engine::data::{Geometry, GeometryType, raster::Crs, source::gpkg};
+        use rustgis_engine::geom::Coord;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("places.gpkg");
+        let points = |names: &[&str]| {
+            let mut ds = Dataset::new("places", GeometryType::Point, fields(names));
+            ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), names.iter().map(|_| V::Text("a".into())).collect());
+            ds
+        };
+        gpkg::write_in(&points(&["kind"]), &path, Crs::LonLat).unwrap();
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let twins = app.session.map_mut().add_dataset(points(&["Name", "name"]));
+        let added = app.run("layer.addData", json!({"path": path, "stream": true})).unwrap();
+        let streamed = added["layer"].as_u64().unwrap() as u32;
+        assert!(app.session.map().layer(streamed).unwrap().is_streamed());
+        app.session.table_layer = Some(twins);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                app.logic(&ui.ctx().clone());
+                show(app, ui);
+            },
+            app,
+        );
+        for (layer, column, why) in [
+            (twins, "Name", None),
+            (twins, "name", Some(shadowed())),
+            (streamed, "kind", Some("Load All Features before deleting a field.")),
+        ] {
+            h.state_mut().session.table_layer = Some(layer);
+            h.run_steps(4);
+            h.get_by_label(column).click_secondary();
+            h.run_steps(2);
+            let button = h.get_by_label("Delete Field");
+            assert_eq!(button.accesskit_node().is_disabled(), why.is_some(), "{column}");
+            if let Some(why) = why {
+                button.hover();
+                h.run_steps(4);
+                assert!(h.query_by_label(why).is_some(), "{column}: {why}");
+            }
+            h.key_press(egui::Key::Escape);
+            h.run_steps(2);
+            assert!(h.query_by_label("Delete Field").is_none(), "the menu closed");
         }
     }
 
