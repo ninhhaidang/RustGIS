@@ -1611,7 +1611,7 @@ fn layer_group_row(
             let _ = app.run("group.expand", json!({"group": group.id}));
         }
         let resp = if elided { resp.on_hover_text(crate::i18n::shaped(&group.name)) } else { resp };
-        resp.context_menu(|ui| {
+        crate::widgets::show_context_menu(&resp, |ui| {
             if ui.button(if group.visible { tl!("Hide Group") } else { tl!("Show Group") }).clicked() {
                 let _ = app.run("group.set", json!({"group": group.id, "visible": !group.visible}));
                 ui.close();
@@ -1987,7 +1987,7 @@ fn tile_row(app: &mut RustGisApp, ui: &mut Ui, i: usize, moves: [bool; 2], reord
         hover.push_str(detail);
     }
     let resp = resp.on_hover_text(hover);
-    resp.context_menu(|ui| {
+    crate::widgets::show_context_menu(&resp, |ui| {
         service_login_menu(app, ui, &tile.connection);
         // Stored bounds, an archive, a GeoTIFF or a TileJSON document say what the layer covers.
         if tile.bounds.is_some()
@@ -12907,6 +12907,111 @@ pub(crate) mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: polls for the export thread's file
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "total\n42\n");
+    }
+
+    fn menu_controls_harness(app: RustGisApp) -> egui_kittest::Harness<'static, RustGisApp> {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(1000.0, 700.0))
+            .with_context_setup(|ctx| crate::theme::install_fonts(ctx, &[], None))
+            .build_ui_state(|ui, app| contents(app, ui, &Tokens::light()), app);
+        h.run_steps(3);
+        h
+    }
+
+    fn menu_controls_click(h: &mut egui_kittest::Harness<'_, RustGisApp>, at: egui::Pos2) {
+        h.event(egui::Event::PointerMoved(at));
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run();
+        }
+    }
+
+    /// The group menu stays open on the transparency track and number, but a command closes it (#5260).
+    #[test]
+    fn group_menu_controls_stay_open() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.run("group.add", json!({"name": "Water", "layers": ["Rivers"]})).unwrap();
+        let group = app.session.map().groups.iter().find(|g| g.name == "Water").unwrap().id;
+        let mut h = menu_controls_harness(app);
+        h.get_by_label("Water").click_secondary();
+        h.run_steps(3);
+        let track = h.get_by_role(Role::Slider).rect().center();
+        menu_controls_click(&mut h, track);
+        h.run_steps(2);
+        assert!(h.query_by_label("Hide Group").is_some(), "clicking the transparency track keeps the group menu open");
+        let transparency = |h: &egui_kittest::Harness<'_, RustGisApp>| h.state().session.map().group(group).unwrap().transparency;
+        let before = transparency(&h);
+        assert!(before > 0.0 && before < 100.0, "the track click changes transparency");
+        let number = h.get_by_role(Role::SpinButton).rect().center();
+        menu_controls_click(&mut h, number);
+        h.run_steps(2);
+        assert!(h.query_by_label("Hide Group").is_some(), "clicking the transparency number keeps the group menu open");
+        h.event(egui::Event::Text("25".into()));
+        h.run();
+        assert_eq!(transparency(&h), before);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(transparency(&h), 25.0);
+        assert!(h.query_by_label("Hide Group").is_some(), "Enter commits without closing the group menu");
+        menu_controls_click(&mut h, pos2(20.0, 680.0));
+        assert!(h.query_by_role(Role::Slider).is_none(), "clicking outside closes the group menu");
+        h.get_by_label("Water").click_secondary();
+        h.run_steps(3);
+        h.get_by_label("Hide Group").click();
+        h.run_steps(2);
+        assert!(!h.state().session.map().group(group).unwrap().visible);
+        assert!(h.query_by_role(Role::Slider).is_none(), "a group command closes its menu");
+    }
+
+    /// Tile opacity and both zoom-range numbers can be edited without dismissing the menu (#5260).
+    #[test]
+    fn tile_menu_controls_stay_open() {
+        let _turn = crate::fetching::turn();
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.run("map.addTiles", json!({"url": "https://example.org/{z}/{x}/{y}.png", "name": "Depths", "overlay": true})).unwrap();
+        let tile = app.session.map().tiles.iter().position(|t| t.name == "Depths").unwrap();
+        let mut h = menu_controls_harness(app);
+        h.get_by_label("Depths").click_secondary();
+        h.run_steps(3);
+        let track = h.get_by_role(Role::Slider).rect().center();
+        menu_controls_click(&mut h, track);
+        h.run_steps(2);
+        assert!(h.query_by_role(Role::Slider).is_some(), "clicking the opacity track keeps the tile menu open");
+        let before = h.state().session.map().tiles[tile].opacity;
+        assert!(before > 0.0 && before < 1.0, "the track click changes opacity");
+        for (number, text) in [(0, "65"), (1, "3"), (2, "12")] {
+            let at = h.query_all_by_role(Role::SpinButton).nth(number).unwrap().rect().center();
+            menu_controls_click(&mut h, at);
+            h.run_steps(2);
+            assert!(h.query_by_role(Role::Slider).is_some(), "clicking a tile number keeps the menu open");
+            h.event(egui::Event::Text(text.into()));
+            h.run();
+            h.key_press(egui::Key::Enter);
+            h.run_steps(2);
+            assert!(h.query_by_role(Role::Slider).is_some(), "committing a tile number keeps the menu open");
+        }
+        let layer = &h.state().session.map().tiles[tile];
+        assert!((layer.opacity - 0.65).abs() < 1e-6);
+        assert_eq!((layer.min_zoom, layer.max_zoom), (3, 12));
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert!(h.query_by_role(Role::Slider).is_none(), "Escape closes the tile menu");
+        h.get_by_label("Depths").click_secondary();
+        h.run_steps(3);
+        h.get_by_label("Remove").click();
+        h.run_steps(2);
+        assert!(h.state().session.map().tiles.iter().all(|t| t.name != "Depths"));
+        assert!(h.query_by_role(Role::Slider).is_none(), "a tile command closes its menu");
     }
 
     /// #808: a web tile layer is listed at its place among the map's layers, moves past them

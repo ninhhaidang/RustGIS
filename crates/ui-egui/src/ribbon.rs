@@ -2493,7 +2493,7 @@ fn view_tab(app: &mut RustGisApp, ui: &mut Ui) {
         });
         col(ui, |ui| {
             let fx = v.effects.clone();
-            small_menu(
+            small_form_menu(
                 ui,
                 app,
                 "contrast",
@@ -7518,6 +7518,43 @@ mod tests {
         assert!(at(0.0, 100.0).is_some_and(|b| b[0] < b[2]), "an ordinary view");
         assert_eq!(at(1.5 * world, 100.0), None, "wholly past the antimeridian");
         assert_eq!(at(0.0, 1e-4), None, "under the least side");
+    }
+
+    /// A track click and typed number in Postprocessing keep the menu open (#5260).
+    #[test]
+    fn postprocessing_menu_controls_stay_open() {
+        use egui::accesskit::Role;
+
+        let mut h = tab_harness(RustGisApp::with_sample(), view_tab);
+        h.get_by_label("Postprocessing").click();
+        h.run_steps(2);
+        let track = h.query_all_by_role(Role::Slider).next().unwrap().rect();
+        let at = pos2(track.left() + track.width() * 0.75, track.center().y);
+        tap_at(&mut h, at, true, false);
+        assert!(h.query_by_label("Reset Effects").is_some(), "clicking the brightness track keeps the menu open");
+        assert!(h.state().session.map().view.effects.brightness > 0.0, "the track click changes brightness");
+
+        let at = h.query_all_by_role(Role::SpinButton).next().unwrap().rect().center();
+        tap_at(&mut h, at, true, false);
+        assert!(h.query_by_label("Reset Effects").is_some(), "clicking the brightness number keeps the menu open");
+        let before = h.state().session.map().view.effects.brightness;
+        h.event(egui::Event::Text("25".into()));
+        h.run();
+        assert_eq!(h.state().session.map().view.effects.brightness, before, "typing alone does not commit the value");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(h.state().session.map().view.effects.brightness, 25.0);
+        assert!(h.query_by_label("Reset Effects").is_some(), "Enter commits without closing the menu");
+
+        h.get_by_label("Reset Effects").click();
+        h.run_steps(2);
+        assert_eq!(h.state().session.map().view.effects.brightness, 0.0);
+        assert!(h.query_by_label("Reset Effects").is_none(), "the reset command closes the menu");
+        h.get_by_label("Postprocessing").click();
+        h.run_steps(2);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert!(h.query_by_label("Reset Effects").is_none(), "Escape closes the menu");
     }
 
     /// The terrain menu's numbers: a typed number is set on Enter, not on each key, and an arrow key
