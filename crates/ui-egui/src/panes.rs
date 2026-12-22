@@ -10422,7 +10422,7 @@ fn relief_presets(app: &mut RustGisApp, ui: &mut Ui, layer: u32) {
         }
         ui.data_mut(|m| m.insert_temp(key, name));
         if !saved.is_empty() {
-            ui.menu_button(tl!("Remove Preset"), |ui| {
+            crate::widgets::menu_button(ui, tl!("Remove Preset"), egui::PopupCloseBehavior::CloseOnClick, |ui| {
                 for gone in &saved {
                     if ui.button(gone).clicked() {
                         if let Err(e) = app.run("raster.saveReliefPreset", json!({"remove": gone})) {

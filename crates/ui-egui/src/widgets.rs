@@ -819,6 +819,18 @@ pub(crate) fn show_menu<R>(opener: &Response, close: egui::PopupCloseBehavior, a
     shown.map(|r| r.inner)
 }
 
+/// A plain button whose menu uses [`show_menu`], so a long list scrolls within the window.
+pub(crate) fn menu_button<R>(
+    ui: &mut Ui,
+    label: impl Into<egui::WidgetText>,
+    close: egui::PopupCloseBehavior,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> Response {
+    let opener = ui.button(label);
+    show_menu(&opener, close, add);
+    opener
+}
+
 /// Whether this frame holds a press-and-release tap on the scroll bar area stored in `bar_area`,
 /// with no release from a press elsewhere.
 fn same_frame_bar_tap(ctx: &egui::Context, bar_area: egui::Id) -> bool {
@@ -1530,6 +1542,82 @@ mod tests {
         }
         h.run_steps(2);
         assert!(h.query_by_label("Row 1").is_none(), "a click outside closes it");
+    }
+
+    /// The long top-level menus named in #5349 share the same bounded list and retain the close
+    /// behavior their callers choose.
+    #[test]
+    fn a_forty_row_menu_stays_in_a_1280_by_720_window() {
+        for close in [egui::PopupCloseBehavior::CloseOnClick, egui::PopupCloseBehavior::CloseOnClickOutside] {
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(
+                move |ui, picked: &mut Option<usize>| {
+                    super::menu_button(ui, "Open", close, |ui| {
+                        for i in 0..40 {
+                            if ui.button(format!("Row {i}")).clicked() {
+                                *picked = Some(i);
+                            }
+                        }
+                    });
+                },
+                None,
+            );
+            let open = |h: &mut egui_kittest::Harness<'_, Option<usize>>| {
+                h.get_by_label("Open").click();
+                h.run_steps(4);
+                assert!(h.query_by_label("Row 0").is_some(), "the menu opens ({close:?})");
+            };
+
+            open(&mut h);
+            h.get_by_label("Row 39").scroll_to_me();
+            h.run_steps(3);
+            let last = h.get_by_label("Row 39").rect();
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+            assert!(window.contains_rect(last), "the last row is reachable within the window ({close:?}): {last:?}");
+
+            let bar = egui::pos2(last.max.x + 7.0, last.center().y);
+            h.event(egui::Event::PointerMoved(bar));
+            h.run();
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos: bar,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.run();
+            }
+            h.run_steps(2);
+            assert!(h.query_by_label("Row 39").is_some(), "a scroll bar click keeps the menu open ({close:?})");
+
+            let outside = egui::pos2(1275.0, 715.0);
+            h.event(egui::Event::PointerMoved(outside));
+            h.run();
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos: outside,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.run();
+            }
+            h.run_steps(2);
+            assert!(h.query_by_label("Row 39").is_none(), "a click outside closes the menu ({close:?})");
+
+            open(&mut h);
+            h.get_by_label("Row 39").scroll_to_me();
+            h.run();
+            let last = h.get_by_label("Row 39").rect();
+            assert!(window.contains_rect(last), "the last row is visible before it is picked ({close:?}): {last:?}");
+            h.get_by_label("Row 39").click();
+            h.run_steps(2);
+            assert_eq!(*h.state(), Some(39), "the last row can be picked ({close:?})");
+            assert_eq!(
+                h.query_by_label("Row 39").is_some(),
+                close == egui::PopupCloseBehavior::CloseOnClickOutside,
+                "the caller's close behavior is retained ({close:?})"
+            );
+        }
     }
 
     /// A long submenu inside a menu that closes on any click scrolls within the window, a press

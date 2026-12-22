@@ -793,7 +793,7 @@ fn card(
                             }
                         } else if !d.resources.is_empty() {
                             ui.add_enabled_ui(!busy, |ui| {
-                                ui.menu_button(tl!("Add ▾"), |ui| {
+                                crate::widgets::menu_button(ui, tl!("Add ▾"), egui::PopupCloseBehavior::CloseOnClick, |ui| {
                                     for r in &d.resources {
                                         if ui.button(&r.format).on_hover_text(&r.url).clicked() {
                                             // A file of a dataset is named after the file.

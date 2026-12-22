@@ -808,7 +808,7 @@ fn toolbar(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, problems: &[model::Pro
                 }
                 let models: Vec<String> = app.session.project.models.iter().map(|m| m.name.clone()).collect();
                 ui.add_enabled_ui(!models.is_empty(), |ui| {
-                    ui.menu_button(tl!("Open"), |ui| {
+                    crate::widgets::menu_button(ui, tl!("Open"), egui::PopupCloseBehavior::CloseOnClick, |ui| {
                         for m in &models {
                             if ui.button(m).clicked() {
                                 if app.mb.saved_as.as_deref() != Some(m) {
@@ -818,7 +818,6 @@ fn toolbar(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, problems: &[model::Pro
                             }
                         }
                     })
-                    .response
                     .on_hover_text(tl!("Open a model of this project"));
                 });
                 if ui.button(tl!("Save")).on_hover_text(tl!("Save the model in the project")).clicked() {
@@ -2044,8 +2043,12 @@ mod tests {
     use super::*;
 
     fn harness(app: RustGisApp) -> egui_kittest::Harness<'static, RustGisApp> {
+        harness_sized(app, vec2(1300.0, 800.0))
+    }
+
+    fn harness_sized(app: RustGisApp, size: egui::Vec2) -> egui_kittest::Harness<'static, RustGisApp> {
         let mut fonts = false;
-        egui_kittest::Harness::builder().with_size(vec2(1300.0, 800.0)).build_ui_state(
+        egui_kittest::Harness::builder().with_size(size).build_ui_state(
             move |ui, app: &mut RustGisApp| {
                 if !fonts {
                     crate::theme::install_fonts(ui.ctx(), &[], None);
@@ -2058,6 +2061,73 @@ mod tests {
             },
             app,
         )
+    }
+
+    #[test]
+    fn forty_saved_models_stay_reachable_in_the_open_menu() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = RustGisApp::with_sample();
+        app.run("ui.modelDesigner", Value::Null).unwrap();
+        app.session.project.models = (0..40)
+            .map(|i| rustgis_engine::project::Model {
+                name: format!("Saved {i:02}"),
+                graph: Some(ModelGraph::default()),
+                ..Default::default()
+            })
+            .collect();
+        let mut h = harness_sized(app, vec2(1280.0, 720.0));
+        h.run_steps(2);
+        let open = |h: &mut egui_kittest::Harness<'_, RustGisApp>| {
+            h.get_by_label("Open").click();
+            h.run_steps(4);
+            assert!(h.query_by_label("Saved 00").is_some(), "the Open menu opens");
+        };
+
+        open(&mut h);
+        h.get_by_label("Saved 39").scroll_to_me();
+        h.run_steps(3);
+        let last = h.get_by_label("Saved 39").rect();
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
+        assert!(window.contains_rect(last), "the last model is reachable within the window: {last:?}");
+
+        let bar = egui::pos2(last.max.x + 7.0, last.center().y);
+        h.event(egui::Event::PointerMoved(bar));
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: bar,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run();
+        }
+        h.run_steps(2);
+        assert!(h.query_by_label("Saved 39").is_some(), "a scroll bar click keeps the Open menu open");
+
+        let outside = egui::pos2(1275.0, 715.0);
+        h.event(egui::Event::PointerMoved(outside));
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: outside,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run();
+        }
+        h.run_steps(2);
+        assert!(h.query_by_label("Saved 39").is_none(), "a click outside closes the Open menu");
+
+        open(&mut h);
+        h.get_by_label("Saved 39").scroll_to_me();
+        h.run();
+        h.get_by_label("Saved 39").click();
+        h.run_steps(2);
+        assert_eq!(h.state().mb.saved_as.as_deref(), Some("Saved 39"), "the last model can be picked");
+        assert!(h.query_by_label("Saved 38").is_none(), "picking a model closes the Open menu");
     }
 
     #[test]

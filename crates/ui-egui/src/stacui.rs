@@ -2476,7 +2476,7 @@ fn results(app: &mut RustGisApp, ui: &mut egui::Ui) {
                                 }
                                 // The user's saved formulas this item's bands can make, then Custom formula….
                                 if public && !all.is_empty() {
-                                    ui.menu_button(tl!("Index"), |ui| {
+                                    crate::widgets::menu_button(ui, tl!("Index"), egui::PopupCloseBehavior::CloseOnClick, |ui| {
                                         for (id, name) in &indices {
                                             if ui.button(menu_name(name)).clicked() {
                                                 index = Some((i, *id));
@@ -2512,7 +2512,6 @@ fn results(app: &mut RustGisApp, ui: &mut egui::Ui) {
                                             ui.close();
                                         }
                                     })
-                                    .response
                                     .on_hover_text(tl!("Add a spectral index of the item's bands, for the part of the map in view"));
                                 }
                                 // The item's bands were cut (too many to keep): a combination or index whose

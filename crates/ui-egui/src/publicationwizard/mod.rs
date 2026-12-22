@@ -453,7 +453,7 @@ fn statistic_menu(ui: &mut egui::Ui, d: &mut Draft, map: &Map, own: Field) {
     if !StatLayer::any(map) {
         return;
     }
-    ui.menu_button(tl!("Insert Statistic"), |ui| {
+    crate::widgets::menu_button(ui, tl!("Insert Statistic"), egui::PopupCloseBehavior::CloseOnClick, |ui| {
         crate::textform::stat_layers(ui, &StatLayer::of_map(map), &mut |token| d.add_statistic(&token, own));
     });
 }

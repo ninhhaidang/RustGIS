@@ -334,48 +334,53 @@ fn header(app: &mut RustGisApp, ui: &mut Ui, t: &TimeSlider, steps: &[f64], tk: 
 fn layers_menu(app: &mut RustGisApp, ui: &mut Ui) {
     let m = app.session.map();
     let n = m.layers.iter().filter(|l| l.time.is_some()).count() + m.tiles.iter().filter(|t| t.time_url.is_some()).count();
-    let button = ui.button(crate::i18n::fmt("Layers ({n})", &[("n", &n.to_string())]));
-    egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        // Read only while the menu is open: finding date fields reads every field's values.
-        let layers: Vec<(u32, String, Option<String>, Vec<(String, f64)>)> = app
-            .session
-            .map()
-            .layers
-            .iter()
-            .filter(|l| !l.is_raster())
-            .map(|l| (l.id, l.name.clone(), l.time.as_ref().map(|t| t.field.clone()), time_fields(&l.dataset)))
-            .filter(|(_, _, bound, fields)| bound.is_some() || !fields.is_empty())
-            .collect();
-        let dated_tiles: Vec<String> = app.session.map().tiles.iter().filter(|t| t.time_url.is_some()).map(|t| t.name.clone()).collect();
-        if layers.is_empty() && dated_tiles.is_empty() {
-            ui.label(tl!("No layer has a field of dates."));
-        }
-        for (id, name, bound, fields) in &layers {
-            ui.horizontal(|ui| {
-                let mut on = bound.is_some();
-                if ui.checkbox(&mut on, crate::i18n::shaped(name)).changed() {
-                    let _ = if on { app.run("time.bind", json!({"layer": id})) } else { app.run("time.unbind", json!({"layer": id})) };
-                }
-                let current = bound.clone().or_else(|| fields.first().map(|f| f.0.clone())).unwrap_or_default();
-                // A submenu, not a dropdown: a dropdown's list is a popup of its own, and opening
-                // it closed this menu (#4529). A pick leaves the menu open. It scrolls: whole
-                // numbers 1000–9999 read as years, so a table of counts can list many fields.
-                crate::widgets::long_submenu(ui, &crate::i18n::fmt("Field: {field}", &[("field", &current)]), |ui| {
-                    for (f, share) in fields {
-                        if ui.radio(*f == current, field_share(f, *share)).clicked() {
-                            let _ = app.run("time.bind", json!({"layer": id, "field": f}));
-                        }
-                    }
-                });
-            });
-        }
-        if !dated_tiles.is_empty() {
-            ui.separator();
-            for name in &dated_tiles {
-                ui.label(crate::i18n::fmt("{name} (dated tiles)", &[("name", name)]));
+    crate::widgets::menu_button(
+        ui,
+        crate::i18n::fmt("Layers ({n})", &[("n", &n.to_string())]),
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            // Read only while the menu is open: finding date fields reads every field's values.
+            let layers: Vec<(u32, String, Option<String>, Vec<(String, f64)>)> = app
+                .session
+                .map()
+                .layers
+                .iter()
+                .filter(|l| !l.is_raster())
+                .map(|l| (l.id, l.name.clone(), l.time.as_ref().map(|t| t.field.clone()), time_fields(&l.dataset)))
+                .filter(|(_, _, bound, fields)| bound.is_some() || !fields.is_empty())
+                .collect();
+            let dated_tiles: Vec<String> =
+                app.session.map().tiles.iter().filter(|t| t.time_url.is_some()).map(|t| t.name.clone()).collect();
+            if layers.is_empty() && dated_tiles.is_empty() {
+                ui.label(tl!("No layer has a field of dates."));
             }
-        }
-    });
+            for (id, name, bound, fields) in &layers {
+                ui.horizontal(|ui| {
+                    let mut on = bound.is_some();
+                    if ui.checkbox(&mut on, crate::i18n::shaped(name)).changed() {
+                        let _ = if on { app.run("time.bind", json!({"layer": id})) } else { app.run("time.unbind", json!({"layer": id})) };
+                    }
+                    let current = bound.clone().or_else(|| fields.first().map(|f| f.0.clone())).unwrap_or_default();
+                    // A submenu, not a dropdown: a dropdown's list is a popup of its own, and opening
+                    // it closed this menu (#4529). A pick leaves the menu open. It scrolls: whole
+                    // numbers 1000–9999 read as years, so a table of counts can list many fields.
+                    crate::widgets::long_submenu(ui, &crate::i18n::fmt("Field: {field}", &[("field", &current)]), |ui| {
+                        for (f, share) in fields {
+                            if ui.radio(*f == current, field_share(f, *share)).clicked() {
+                                let _ = app.run("time.bind", json!({"layer": id, "field": f}));
+                            }
+                        }
+                    });
+                });
+            }
+            if !dated_tiles.is_empty() {
+                ui.separator();
+                for name in &dated_tiles {
+                    ui.label(crate::i18n::fmt("{name} (dated tiles)", &[("name", name)]));
+                }
+            }
+        },
+    );
 }
 
 fn transport(app: &mut RustGisApp, ui: &mut Ui, steps: &[f64]) {
