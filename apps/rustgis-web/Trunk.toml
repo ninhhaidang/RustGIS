@@ -4,6 +4,34 @@ target = "index.html"
 dist = "../../dist/web"
 public_url = "./"
 filehash = true
+# Trunk injects this loader in place of its default one. Catching the import and init here shows
+# the failure notice for a missing or blocked Wasm file without global error listeners, and keeps
+# the default bindings and TrunkApplicationStarted contract on success.
+pattern_script = '''
+<script type="module">
+let bindings, wasm;
+try {
+  bindings = await import('{base}{js}');
+  wasm = await bindings.default({ module_or_path: '{base}{wasm}' });
+} catch (error) {
+  console.error("RustGIS couldn't load:", error);
+  const loading = document.getElementById("rustgis_loading");
+  if (loading) {
+    loading.remove();
+    const notice = document.getElementById("rustgis_load_failed");
+    if (notice) {
+      notice.hidden = false;
+      const button = document.getElementById("rustgis_reload");
+      if (button) button.focus();
+    }
+  }
+}
+if (wasm !== undefined) {
+  window.wasmBindings = bindings;
+  dispatchEvent(new CustomEvent("TrunkApplicationStarted", { detail: { wasm: wasm } }));
+}
+</script>
+'''
 
 [serve]
 addresses = ["127.0.0.1"]
