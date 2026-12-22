@@ -1218,3 +1218,11 @@ in the status bar tries the GPU again, as does the next start (the setting stays
 that follow from running out in the same moment aren't said on their own. Any other error the
 graphics card reports is said once, as the map (or, with the map on the CPU, the window) may
 then be drawn wrongly; so is running out of memory with the map already on the CPU.
+
+A tilted map's 3D layers use the graphics card in the desktop and phone apps whether GPU
+Rendering is on or off, so that a tilted city of extruded buildings moves smoothly. To keep
+them off the graphics card, turn GPU Rendering on and then off again: off by your choice, it
+keeps them on the CPU, and that is remembered too. Running out of memory while sending them to
+the card also leaves them on the CPU, with a notice, until GPU Rendering is next turned on (if it
+is already on, turn it off and on again); on the phone, which has no such switch, until the app
+is restarted.

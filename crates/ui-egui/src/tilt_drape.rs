@@ -397,14 +397,24 @@ impl TiltDrape {
     }
 
     /// egui's wgpu render state, for placing the kept mesh on the GPU: its pipeline is made once.
-    /// Without one (another renderer, or none, as in tests) the mesh is placed on the CPU.
+    /// Without one (another renderer, or none, as in tests) the mesh is placed on the CPU. With it
+    /// comes the flag its uploads' workers set when they find the card out of memory, held by the
+    /// map view, so it outlives this placer and this drape.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn set_gpu(&mut self, rs: Option<&egui_wgpu::RenderState>) {
-        match rs {
-            Some(rs) if self.placer.is_none() => self.placer = Some(Arc::new(crate::tilt_place::Placer::new(rs))),
+    pub fn set_gpu(&mut self, gpu: Option<(&egui_wgpu::RenderState, &Arc<AtomicBool>)>) {
+        match gpu {
+            Some((rs, ran_out)) if self.placer.is_none() => {
+                self.placer = Some(Arc::new(crate::tilt_place::Placer::new(rs).reporting_ran_out_to(Arc::clone(ran_out))));
+            }
             Some(_) => {}
             None => self.placer = None,
         }
+    }
+
+    /// Tests: what places the kept mesh on the GPU, if anything does.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn placer(&self) -> Option<Arc<crate::tilt_place::Placer>> {
+        self.placer.clone()
     }
 
     /// Whether a drape is being drawn off the UI thread, or one let go is still stopping before it
@@ -2390,7 +2400,7 @@ mod tests {
         let Some(rs) = headless_render_state() else { return };
         let ctx = egui::Context::default();
         let (m, mut d) = blocks(&ctx);
-        d.set_gpu(Some(&rs));
+        d.set_gpu(Some((&rs, &Arc::default())));
         let placer = d.placer.clone().expect("made");
         placer.hold_uploads(true);
         let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
@@ -2439,7 +2449,7 @@ mod tests {
         let Some(rs) = headless_render_state() else { return };
         let ctx = egui::Context::default();
         let (m, mut d) = blocks(&ctx);
-        d.set_gpu(Some(&rs));
+        d.set_gpu(Some((&rs, &Arc::default())));
         let placer = d.placer.clone().expect("made");
         placer.hold_uploads(true);
         placer.fail_uploads(true);
@@ -2491,7 +2501,7 @@ mod tests {
         let Some(rs) = headless_render_state() else { return };
         let ctx = egui::Context::default();
         let (mut m, mut d) = blocks(&ctx);
-        d.set_gpu(Some(&rs));
+        d.set_gpu(Some((&rs, &Arc::default())));
         let placer = d.placer.clone().expect("made");
         let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
         let _ = d.extrusion_shape(&ctx, rect, &m.camera, fog());

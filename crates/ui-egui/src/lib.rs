@@ -7114,6 +7114,12 @@ impl RustGisApp {
             "ui.map.gpu" => {
                 self.map.gpu_enabled = p.get("on").and_then(Value::as_bool).unwrap_or(!self.map.gpu_enabled);
                 self.map.gpu_turned_off = !self.map.gpu_enabled;
+                // Replace the flag and drop any retained placer so an upload from before this
+                // click cannot undo turning the GPU on, and a mesh marked failed on the old
+                // placer is tried again.
+                if self.map.gpu_enabled {
+                    self.map.reset_tilt_placement();
+                }
                 // `"remember": false` turns it on or off for this visit only (a `?gpu` link).
                 if p.get("remember").and_then(Value::as_bool) != Some(false) {
                     self.save_pref("ui.map.gpu", if self.map.gpu_enabled { "1" } else { "0" });
