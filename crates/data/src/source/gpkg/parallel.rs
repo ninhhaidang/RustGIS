@@ -196,27 +196,31 @@ impl GpkgSource {
         let room = AtomicUsize::new(workspace_left().saturating_sub(fixed));
         let stop = Arc::new(AtomicBool::new(false));
         let probe = crate::progress::current();
+        // Each worker opens the database again, so the run's guard goes with it.
+        let guard = crate::open_guard::current();
         let mut part_kept = 0usize;
         let ended = std::thread::scope(|scope| {
             let mut taken = Vec::with_capacity(threads);
             for first in 0..threads {
                 let (tx, rx) = mpsc::sync_channel::<Done>(1);
                 taken.push(rx);
-                let (ranges, room, stop, probe) = (&ranges, &room, stop.clone(), probe.clone());
+                let (ranges, room, stop, probe, guard) = (&ranges, &room, stop.clone(), probe.clone(), guard.clone());
                 // A thread the system refuses drops its sender: its first range ends the split.
                 let _ = std::thread::Builder::new().spawn_scoped(scope, move || {
-                    self.work(
-                        ranges,
-                        first,
-                        threads,
-                        room,
-                        stop,
-                        probe,
-                        only,
-                        #[cfg(test)]
-                        split.stop_at,
-                        &tx,
-                    );
+                    crate::open_guard::with_guard(guard, || {
+                        self.work(
+                            ranges,
+                            first,
+                            threads,
+                            room,
+                            stop,
+                            probe,
+                            only,
+                            #[cfg(test)]
+                            split.stop_at,
+                            &tx,
+                        );
+                    });
                 });
             }
             let ended = self.join(&taken, &ranges, &room, fixed, workspace_left, parts, &mut out, &mut part_kept);
@@ -592,10 +596,14 @@ mod tests {
 
     /// The whole read of `path` into columns, within `budget`, split as `split` says.
     fn read(path: &std::path::Path, split: Split, budget: u64) -> crate::Result<Read> {
-        let source = super::GpkgSource::open(path, None).unwrap();
+        read_source(&super::GpkgSource::open(path, None).unwrap(), split, budget)
+    }
+
+    /// [`read`] of a source already open.
+    fn read_source(source: &super::GpkgSource, split: Split, budget: u64) -> crate::Result<Read> {
         let before = JOINED.with(Cell::get);
         SPLIT.with(|s| s.set(Some(split)));
-        let read = crate::source::read_chunks(&source, budget, None);
+        let read = crate::source::read_chunks(source, budget, None);
         SPLIT.with(|s| s.set(None));
         let (batch, features) = read?;
         let counts = vec![
@@ -752,6 +760,45 @@ mod tests {
         assert!(matches!(error, crate::DataError::Cancelled), "{error}");
         let done = probe.done.load(Relaxed);
         assert!(done < 17_000, "{done} rows counted");
+    }
+
+    /// A probe that makes a folder where the database's shared-memory index goes as the read
+    /// begins to count: the reading thread's connection is open then, and no worker has started.
+    struct Swapped(std::path::PathBuf);
+
+    impl crate::progress::Probe for Swapped {
+        fn cancelled(&self) -> bool {
+            false
+        }
+        fn begin(&self, _total: u64) {
+            std::fs::create_dir(&self.0).unwrap();
+        }
+        fn advance(&self, _n: u64) {}
+    }
+
+    /// The workers open the database under the guard of the run that reads it, not only the one it
+    /// was opened under: a file beside it swapped after the reading thread's check stops them, and
+    /// the rows are read on the connection that passed.
+    #[test]
+    fn a_split_reads_workers_open_under_the_runs_guard() {
+        use crate::open_guard::{Guard, with_guard};
+        let dir = tempfile::tempdir().unwrap();
+        let path = fixture(dir.path(), true);
+        let one = read(&path, threads(1), 1 << 40).unwrap();
+        // Opened with no guard, so the source keeps none for its workers to check.
+        let source = super::GpkgSource::open(&path, None).unwrap();
+        let guard = Guard::new(Vec::new(), std::slice::from_ref(&path), "run it yourself").inside(dir.path().canonicalize().unwrap());
+
+        let plain = with_guard(Some(guard.clone()), || read_source(&source, threads(4), 1 << 40)).unwrap();
+        assert!(plain.joined > 0, "the guard lets workers open an unchanged database");
+
+        let shm = dir.path().join("split.gpkg-shm");
+        let _probe = crate::progress::install(Some(std::sync::Arc::new(Swapped(shm.clone()))));
+        let swapped = with_guard(Some(guard), || read_source(&source, threads(4), 1 << 40)).unwrap();
+        assert!(shm.is_dir());
+        assert_eq!(swapped.joined, 0, "rows joined from workers the run's guard refuses");
+        assert!(swapped.features == one.features);
+        assert_eq!(swapped.counts, one.counts);
     }
 
     /// The memory budget: a split read takes what one connection takes, and past it refuses as
