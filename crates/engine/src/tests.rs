@@ -18278,12 +18278,12 @@ fn scopeguard_remove(path: &std::path::Path) -> impl Drop + use<'_> {
     Remove(path.to_path_buf())
 }
 
-/// Exploratory Analysis, Data Engineering and Domains answer from the features read for the view
-/// of a layer read in place, and say how many of the layer's they looked at (#4940). A layer read
-/// in full or loaded whole says nothing.
+/// Exploratory Analysis, Data Engineering, Domains and Find Similar answer from the features read
+/// for the view of a layer read in place, and say how many of the layer's they looked at (#4940). A
+/// layer read in full or loaded whole says nothing.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn explore_profile_and_domain_on_a_streamed_layer_say_how_much_they_looked_at() {
+fn explore_profile_domain_and_similar_on_a_streamed_layer_say_how_much_they_looked_at() {
     let path = grid_fgb("exploreprofile", 50);
     let _file = scopeguard_remove(&path);
     let mut s = Session::new(Project::default());
@@ -18297,6 +18297,7 @@ fn explore_profile_and_domain_on_a_streamed_layer_say_how_much_they_looked_at() 
         ("data.explore", json!({"layer": layer}), "analyzed"),
         ("data.profile", json!({"layer": layer}), "analyzed"),
         ("data.domain", json!({"layer": layer, "field": "x", "min": -200, "max": 200}), "checked"),
+        ("data.similar", json!({"layer": layer, "row": 0, "fields": ["x"], "select": false}), "analyzed"),
     ];
     for (command, params, verb) in &commands {
         let mark = s.notice_mark();
@@ -48478,6 +48479,37 @@ fn similar_zoom_keeps_results_until_the_active_filter_set_changes() {
             assert!(!s.notices.iter().any(|n| n.text.contains("without replacing the current selection")));
         }
     }
+}
+
+/// Find Similar prepared ahead for a partly read streamed layer says how much of the layer it
+/// ranked once, when the read lands.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn prepared_similar_on_a_streamed_layer_says_how_much_it_looked_at_once() {
+    use crate::cmd::reads::{read_ahead, read_land};
+    use rustgis_analysis::control::Control;
+    let path = grid_fgb("streamedsimilar", 50);
+    let _file = scopeguard_remove(&path);
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true})).unwrap();
+    let layer = s.map().layers[0].id;
+    let v = view_of(&mut s, rustgis_geom::Extent::new(0.0, 0.0, 60.0, 40.0));
+    crate::render::render_png(s.map_mut(), &v).unwrap();
+    let read_count = s.map().layer(layer).unwrap().dataset.features.len();
+    assert!(read_count > 0 && read_count < 2500, "part of the layer is read: {read_count}");
+    let p = json!({"layer": layer, "row": 0, "fields": ["x"], "select": false});
+    let mark = s.notice_mark();
+    let read = read_ahead(&mut s, "data.similar", &p).unwrap().run(&Control::stoppable()).unwrap();
+    assert!(s.notices_since(mark).is_empty(), "prepared work says nothing until it lands");
+    read_land(&mut s, read).unwrap();
+    let notices: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert_eq!(notices.len(), 1, "landing: {notices:?}");
+    assert!(
+        notices[0].contains("streamedsimilar")
+            && notices[0].contains(&format!("only {read_count} of its 2500 features read for the view were analyzed"))
+            && notices[0].contains("layer.loadAll"),
+        "{notices:?}"
+    );
 }
 
 #[test]

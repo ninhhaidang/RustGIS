@@ -277,5 +277,7 @@ pub(super) fn run(s: &mut Session, p: &Value) -> CmdResult {
     for notice in done.notices {
         s.notify_text(notice, false);
     }
+    // The features ranked are the part of a layer read in place that was read for the view.
+    super::select::say_streamed_checked(s, input.target.id, super::select::Checked::Analysis);
     Ok(done.answer)
 }

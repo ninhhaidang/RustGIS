@@ -691,7 +691,8 @@ fn say_streamed_covered(s: &mut Session, id: u32, what: Covered) {
 pub(super) enum Checked {
     /// A domain's count of the values outside it.
     Domain,
-    /// Data Engineering, or Exploratory Analysis without a definition query.
+    /// Data Engineering, Exploratory Analysis without a definition query, or Find Similar
+    /// (whose ranking ignores the definition query; its selection still applies it).
     Analysis,
     /// Exploratory Analysis when a definition query filters the layer.
     FilteredAnalysis,
