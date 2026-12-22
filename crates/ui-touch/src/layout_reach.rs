@@ -53,6 +53,14 @@ fn surfaces() -> Vec<Surface> {
             crate::tests::needing_attention(app);
             set_sheet(ctx, Sheet::Attention);
         }),
+        // Exclude asking for its reason, in a box that opens the system's text field.
+        Surface::new("phone needs attention, excluding", Vec::new(), |app, ctx| sheet(ctx) == Sheet::Attention && app.exclude_form_open())
+            .then(|app, ctx| {
+                crate::tests::needing_attention(app);
+                app.services.enter_text = Some(Box::new(|_| Ok(())));
+                app.open_exclude_form("Parcels");
+                set_sheet(ctx, Sheet::Attention);
+            }),
         // The position's rows, shown while it is.
         sheet_surface("phone more, position", Vec::new(), Sheet::More).then(|app, ctx| {
             app.locate = true;

@@ -5042,7 +5042,7 @@ impl RustGisApp {
     /// status-bar badge shows), for a shell's own badge ([`RustGisApp::chrome`]). Called each
     /// frame, as that badge is, so the list's Resolved group sees what was fixed.
     pub fn needs_attention_count(&mut self) -> usize {
-        self.ui.resolved_attention.observe(&self.session)
+        diagnosticlog::observe(self)
     }
 
     /// The badge's words for `count` rows that need attention.
@@ -5054,6 +5054,30 @@ impl RustGisApp {
     /// least `finger` points on a side, and no action that opens a pane the shell doesn't draw.
     pub fn needs_attention_sheet(&mut self, ui: &mut egui::Ui, finger: f32) {
         diagnosticlog::sheet(self, ui, finger);
+    }
+
+    /// Opens the reason form of the Exclude on the geometry row of the active map's layer named
+    /// `layer`, as its Exclude… does: for the phone's layout check.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn open_exclude_form(&mut self, layer: &str) {
+        // A project just opened clears the forms of the one before it as it is first seen.
+        self.ui.resolved_attention.observe(&self.session);
+        if let Some(layer) = self.session.map().layer_by_name(layer) {
+            self.ui.resolved_attention.excluding =
+                Some(diagnosticlog::Excluding::new(layer.instance_id(), diagnosticlog::ExcludeTarget::Row));
+        }
+    }
+
+    /// Whether an Exclude is asking for its reason: for the phone's layout check.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn exclude_form_open(&self) -> bool {
+        self.ui.resolved_attention.excluding.is_some()
+    }
+
+    /// Takes what the system's text field sent back for the reason of an Exclude in
+    /// [`Self::needs_attention_sheet`], and gives back the rest.
+    pub fn take_typed_reason(&mut self, typed: Vec<rustgis_engine::platform::Typed>) -> Vec<rustgis_engine::platform::Typed> {
+        diagnosticlog::take_typed(self, typed)
     }
 
     /// Whether this shell opens files by path (the desktop app; the web app picks them in the

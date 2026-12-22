@@ -509,7 +509,7 @@ pub fn status_bar(app: &mut RustGisApp, ui: &mut Ui) {
                         app.ui.messages_tab = Some(crate::diagnosticlog::Tab::History);
                         app.ui.open_right(crate::RightPane::DiagnosticLog);
                     }
-                    let count = app.ui.resolved_attention.observe(&app.session);
+                    let count = crate::diagnosticlog::observe(app);
                     if count > 0
                         && ui.add(
                             egui::Button::new(egui::RichText::new(crate::diagnosticlog::badge_label(count)).strong())
@@ -4174,10 +4174,26 @@ mod tests {
         h.run();
         h.get_by_label("Exclude…").click();
         h.run();
+        // Another Exclude… takes the form's place: a reason typed in it is said not kept, once, and
+        // nothing is said without one.
+        let why = "Why do these need no attention? The reason is saved with the project.";
+        let layer = h.state().session.map().layer_by_name("Parcels").unwrap().instance_id();
+        let another = || crate::diagnosticlog::Excluding::new(layer, crate::diagnosticlog::ExcludeTarget::Row);
+        let lost = |h: &egui_kittest::Harness<RustGisApp>, mark| {
+            h.state().session.notices_since(mark).iter().filter(|n| n.text.starts_with("The reason typed wasn't kept")).count()
+        };
+        let mark = h.state().session.notice_mark();
+        h.state_mut().ui.resolved_attention.replace_form(Some(another()));
+        h.run();
+        assert_eq!(lost(&h, mark), 0);
+        h.get_by_role_and_label(Role::TextInput, why).type_text("Lost");
+        h.run();
+        h.state_mut().ui.resolved_attention.replace_form(Some(another()));
+        h.run();
+        assert_eq!(lost(&h, mark), 1);
         // Nothing to exclude with until a reason is given.
         assert!(h.get_by_label("Exclude these 3").accesskit_node().is_disabled());
-        h.get_by_role_and_label(Role::TextInput, "Why do these need no attention? The reason is saved with the project.")
-            .type_text("Checked on site");
+        h.get_by_role_and_label(Role::TextInput, why).type_text("Checked on site");
         h.run();
         h.get_by_label("Exclude these 3").click();
         h.run();

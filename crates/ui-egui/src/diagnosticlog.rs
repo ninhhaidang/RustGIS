@@ -47,6 +47,26 @@ pub(crate) struct Resolved {
     pub(crate) excluding: Option<Excluding>,
     /// Show excluded is open.
     pub(crate) excluded_open: bool,
+    /// How many times the system's text field was opened for a reason: each opening's id is its
+    /// own ([`reason_entry_id`]).
+    entries: usize,
+    /// The last form closed by the user after its reason was typed in the system's text field.
+    done: Option<DoneForm>,
+    /// The openings whose text was said not kept, so each is said once.
+    late_said: Vec<String>,
+    /// A form with a reason typed in it was dropped, which is still to be said ([`say_dropped`]).
+    dropped: bool,
+    /// The reason is typed in the system's own text field (a phone's), opened from a box showing
+    /// it: set as the list is drawn.
+    native: bool,
+}
+
+/// A form whose reason was typed in the system's text field, closed by the user.
+struct DoneForm {
+    /// Its openings of that field ([`Excluding::entries`]).
+    entries: Vec<String>,
+    /// The reason its Exclude saved; `None` for Cancel, which what the field still sends goes with.
+    saved: Option<String>,
 }
 
 /// An Exclude asking for its reason inline, under what it excludes: the command never asks.
@@ -59,8 +79,20 @@ pub(crate) struct Excluding {
     /// or exclusion change invalidates a stale draft instead of applying its reason to new findings.
     generation: Option<u64>,
     exclusions: Option<rustgis_engine::map::exclusions::TableKey>,
-    /// The reason's field takes the keyboard when it first shows.
+    /// The form has shown: as it first shows, it is brought into view and its field takes the
+    /// keyboard.
     focused: bool,
+    /// The openings of the system's text field for the reason ([`TextEntry::id`]), on a phone,
+    /// oldest first: a field replaced by a later opening can still send its last text.
+    ///
+    /// [`TextEntry::id`]: rustgis_engine::platform::TextEntry::id
+    entries: Vec<String>,
+    /// Which of them the reason was last taken from: one before it no longer replaces the reason.
+    typed_in: usize,
+    /// The latest of them is open.
+    entry_open: bool,
+    /// The reason was cut to its length, which is said once.
+    cut: bool,
 }
 
 /// What an Exclude takes.
@@ -73,9 +105,21 @@ pub(crate) enum ExcludeTarget {
 }
 
 impl Excluding {
-    #[cfg(all(test, target_os = "linux"))]
+    // Used by the pub open_exclude_form hook, so not dead code on any system.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn new(layer: u64, target: ExcludeTarget) -> Self {
-        Self { layer, target, reason: String::new(), generation: None, exclusions: None, focused: false }
+        Self {
+            layer,
+            target,
+            reason: String::new(),
+            generation: None,
+            exclusions: None,
+            focused: false,
+            entries: Vec::new(),
+            typed_in: 0,
+            entry_open: false,
+            cut: false,
+        }
     }
 
     fn for_row(row: &GeometryAttention, target: ExcludeTarget) -> Self {
@@ -86,6 +130,10 @@ impl Excluding {
             generation: Some(row.generation()),
             exclusions: Some(row.layer.exclusions.table_key()),
             focused: false,
+            entries: Vec::new(),
+            typed_in: 0,
+            entry_open: false,
+            cut: false,
         }
     }
 
@@ -112,6 +160,17 @@ struct ListedPage {
 const GEOMETRY_PAGE: usize = 20;
 
 impl Resolved {
+    /// Puts `next` in the place of the form asking for a reason, noting a reason typed in it.
+    /// What its text field sends later is the same loss, said once with it.
+    pub(crate) fn replace_form(&mut self, next: Option<Excluding>) {
+        if let Some(old) = std::mem::replace(&mut self.excluding, next)
+            && !old.reason.trim().is_empty()
+        {
+            self.late_said.extend(old.entries);
+            self.dropped = true;
+        }
+    }
+
     /// Called by the status bar even with the pane closed. The count comes from current state,
     /// and a layer removed from the project never appears as repaired. A pending reader
     /// may clear an error before delivering data, so resolution also checks that it opened.
@@ -122,7 +181,7 @@ impl Resolved {
             self.geometry_open.clear();
             self.geometry_offset.clear();
             self.geometry_pages.clear();
-            self.excluding = None;
+            self.replace_form(None);
         }
         let mut open = 0;
         for layer in session.project.maps.iter().flat_map(|map| &map.layers) {
@@ -189,7 +248,7 @@ pub(crate) fn show(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
 /// the shell doesn't have (Repair Geometry's form is in the Tools pane).
 pub(crate) fn sheet(app: &mut RustGisApp, ui: &mut Ui, finger: f32) {
     let t = Tokens::get(ui.ctx());
-    let count = app.ui.resolved_attention.observe(&app.session);
+    let count = observe(app);
     needs_attention(app, ui, &t, count, Some(finger));
 }
 
@@ -242,6 +301,9 @@ fn needs_attention(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, count: usize, 
         ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
     }
 
+    // A phone types the reason in the system's own text field, opened from a box that shows it.
+    app.ui.resolved_attention.native = finger.is_some() && app.services.enter_text.is_some();
+    drop_stale_form(app);
     let project = &app.session.project;
     let mut selected = None;
     let mut geometry_clicked = None;
@@ -369,6 +431,10 @@ fn needs_attention(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, count: usize, 
     if open_url.is_some() {
         app.ui.open_url = open_url;
     }
+    if let Some((_, _, _, GeometryClick::EnterReason)) = geometry_clicked {
+        enter_reason(app);
+        return;
+    }
     if let Some((map, name, layer, clicked)) = geometry_clicked {
         if activate_map(app, map, &name) {
             run_geometry_action(app, ui.ctx(), layer, clicked);
@@ -419,6 +485,140 @@ enum GeometryClick {
     Feature(FeatureAction),
     Exclude(Value),
     Include(Value),
+    /// Open the system's text field for the reason of the Exclude asking for one.
+    EnterReason,
+}
+
+/// The id of the `n`th opening of the system's text field for an Exclude's reason.
+fn reason_entry_id(n: usize) -> String {
+    format!("attention:reason:{n}")
+}
+
+/// Opens the system's text field for the reason of the Exclude asking for one, holding what is
+/// typed so far; what it sends back goes in the reason ([`take_typed`]).
+fn enter_reason(app: &mut RustGisApp) {
+    let Some(enter) = &app.services.enter_text else { return };
+    let state = &mut app.ui.resolved_attention;
+    let Some(excluding) = state.excluding.as_mut() else { return };
+    let id = reason_entry_id(state.entries);
+    state.entries += 1;
+    let entry = rustgis_engine::platform::TextEntry {
+        id: id.clone(),
+        value: excluding.reason.clone(),
+        label: tl!("Why do these need no attention? The reason is saved with the project.").to_string(),
+        kind: rustgis_engine::platform::TextKind::Plain,
+        done: tl!("Done").to_string(),
+    };
+    match enter(&entry) {
+        Ok(()) => {
+            excluding.entries.push(id);
+            excluding.entry_open = true;
+        }
+        Err(e) => app.session.notify(e, true),
+    }
+}
+
+/// Takes what the system's text field sent back for an Exclude's reason, and gives back the rest.
+/// Text for the form asking goes in its reason as it changes, whichever opening of the field sends
+/// it, unless a later opening has sent some; it is cut to the reason's length, which is said once.
+/// Text not kept is said, once an opening: its form went away (the features it was for changed, or
+/// another Exclude was opened), or the Exclude had saved another reason. What a form closed with
+/// Cancel still sends goes with it.
+pub(crate) fn take_typed(app: &mut RustGisApp, typed: Vec<rustgis_engine::platform::Typed>) -> Vec<rustgis_engine::platform::Typed> {
+    use crate::i18n::fmt;
+    use rustgis_engine::map::exclusions::MAX_REASON;
+    use rustgis_engine::platform::Typed;
+    let mut rest = Vec::new();
+    for typed in typed {
+        let id = match &typed {
+            Typed::Text { id, .. } | Typed::Closed { id, .. } => id,
+        };
+        if !id.starts_with("attention:reason:") {
+            rest.push(typed);
+            continue;
+        }
+        let state = &mut app.ui.resolved_attention;
+        let opening = state.excluding.as_ref().and_then(|e| e.entries.iter().position(|entry| entry == id));
+        let (id, text) = match typed {
+            Typed::Text { id, text } => (id, text),
+            Typed::Closed { .. } => {
+                if let (Some(excluding), Some(n)) = (state.excluding.as_mut(), opening)
+                    && n + 1 == excluding.entries.len()
+                {
+                    excluding.entry_open = false;
+                }
+                continue;
+            }
+        };
+        let lost = if let (Some(excluding), Some(n)) = (state.excluding.as_mut(), opening) {
+            if n >= excluding.typed_in {
+                excluding.typed_in = n;
+                excluding.reason = text.chars().take(MAX_REASON).collect();
+                if excluding.reason.len() < text.len() && !std::mem::replace(&mut excluding.cut, true) {
+                    let limit = thousands(MAX_REASON);
+                    app.session.notify(fmt("The reason was cut to its first {count} characters.", &[("count", &limit)]), true);
+                }
+                continue;
+            }
+            // The field opened after it has sent newer text; the same text isn't lost.
+            (text != excluding.reason).then(|| tl!("What an earlier text field sent for the reason wasn't kept: newer text was typed."))
+        } else {
+            match state.done.as_ref().filter(|done| done.entries.contains(&id)) {
+                Some(done) => done
+                    .saved
+                    .as_ref()
+                    .filter(|saved| saved.as_str() != text.trim())
+                    .map(|_| tl!("The reason's last change wasn't kept: the features were already excluded. Undo, or use Include, to exclude them again.")),
+                None => Some(tl!("The reason typed wasn't kept: its Exclude… closed before it was saved.")),
+            }
+        };
+        if let Some(lost) = lost
+            && !text.is_empty()
+            && !state.late_said.contains(&id)
+        {
+            state.late_said.push(id);
+            app.session.notify(lost, true);
+        }
+    }
+    rest
+}
+
+/// Closes the form asking for a reason when what it is for changed (checked again, repaired, or
+/// excluded some other way).
+fn drop_stale_form(app: &mut RustGisApp) {
+    let Some(excluding) = &app.ui.resolved_attention.excluding else { return };
+    let session = &app.session;
+    if attention::geometry::rows(&session.project, &session.geometry_checks, session.opened)
+        .any(|row| row.layer.instance_id() == excluding.layer && row.count() > 0 && excluding.matches(&row))
+    {
+        return;
+    }
+    app.ui.resolved_attention.replace_form(None);
+    say_dropped(app);
+}
+
+/// Says that a reason typed was dropped with its form: what it was for changed, another Exclude…
+/// or another project was opened.
+fn say_dropped(app: &mut RustGisApp) {
+    if std::mem::take(&mut app.ui.resolved_attention.dropped) {
+        app.session.notify(tl!("The reason typed wasn't kept: its Exclude… closed before it was saved."), true);
+    }
+}
+
+/// [`Resolved::observe`], with what it dropped said.
+pub(crate) fn observe(app: &mut RustGisApp) -> usize {
+    let count = app.ui.resolved_attention.observe(&app.session);
+    say_dropped(app);
+    count
+}
+
+/// Closes the form asking for a reason, by Cancel or, with the reason it `saved`, its Exclude.
+fn close_form(state: &mut Resolved, saved: Option<String>) {
+    if let Some(excluding) = state.excluding.take()
+        && !excluding.entries.is_empty()
+    {
+        state.done = Some(DoneForm { entries: excluding.entries, saved });
+    }
 }
 
 /// The heading of what is excluded: the features excluded by themselves, the number the rows say
@@ -561,45 +761,96 @@ fn excluded_groups(ui: &mut Ui, t: &Tokens, session: &Session, finger: Option<f3
     clicked
 }
 
+/// What the reason form of an Exclude was asked for.
+enum ReasonForm {
+    /// One of its buttons, with the reason given.
+    Chosen(ExcludeScope, String),
+    /// Its box, on a phone: the system's text field is to open for the reason.
+    Enter,
+}
+
 /// The reason field of an Exclude, under what it excludes, with its buttons: `go` labels the
 /// ones that exclude and says what each excludes (the row's features listed, or the layer).
-/// Which was clicked, with the reason given, or none; Cancel closes it.
-fn reason_form(ui: &mut Ui, state: &mut Resolved, go: &[(String, ExcludeScope)]) -> Option<(ExcludeScope, String)> {
+/// Cancel closes it. With `finger`, every control is at least that on a side; on a phone
+/// ([`Resolved::native`]) the reason is typed in the system's own text field, opened from a box
+/// that shows it.
+fn reason_form(ui: &mut Ui, t: &Tokens, state: &mut Resolved, go: &[(String, ExcludeScope)], finger: Option<f32>) -> Option<ReasonForm> {
+    let native = state.native;
     let excluding = state.excluding.as_mut()?;
+    // Brought into view as it first shows: under a long row, it can open below what the list shows.
+    let first = !excluding.focused;
+    excluding.focused = true;
     let mut chosen = None;
     let mut cancel = false;
-    egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 0, top: 2, bottom: 4 }).show(ui, |ui| {
+    let button = |label: &str| match finger {
+        Some(finger) => egui::Button::new(label.to_string()).min_size(egui::vec2(finger, finger)),
+        None => egui::Button::new(label.to_string()).small(),
+    };
+    let form = egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 0, top: 2, bottom: 4 }).show(ui, |ui| {
         let question = ui.label(tl!("Why do these need no attention? The reason is saved with the project."));
-        let field = ui
-            .add(
-                egui::TextEdit::singleline(&mut excluding.reason)
-                    .hint_text(tl!("Reason, such as: checked on site, drawn this way on purpose"))
-                    .char_limit(rustgis_engine::map::exclusions::MAX_REASON)
-                    .desired_width(ui.available_width() - 4.0),
-            )
-            .labelled_by(question.id);
-        if !excluding.focused {
-            field.request_focus();
-            excluding.focused = true;
+        let hint = tl!("Reason, such as: checked on site, drawn this way on purpose");
+        let mut entered = false;
+        if native {
+            let size = egui::vec2(ui.available_width() - 4.0, finger.unwrap_or(0.0));
+            let field = reason_box(ui, t, size, &excluding.reason, hint, excluding.entry_open).labelled_by(question.id);
+            if field.clicked() {
+                chosen = Some(ReasonForm::Enter);
+            }
+        } else {
+            let mut edit = egui::TextEdit::singleline(&mut excluding.reason)
+                .hint_text(hint)
+                .char_limit(rustgis_engine::map::exclusions::MAX_REASON)
+                .desired_width(ui.available_width() - 4.0);
+            if let Some(finger) = finger {
+                edit = edit.min_size(egui::vec2(0.0, finger)).align(egui::Align2::LEFT_CENTER);
+            }
+            let field = ui.add(edit).labelled_by(question.id);
+            if first {
+                field.request_focus();
+            }
+            entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         }
         let given = !excluding.reason.trim().is_empty();
-        let entered = given && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.horizontal_wrapped(|ui| {
             for (i, (label, scope)) in go.iter().enumerate() {
-                let button = ui.add_enabled(given, egui::Button::new(label.as_str()).small());
-                if button.clicked() || (entered && i == 0) {
-                    chosen = Some((*scope, excluding.reason.trim().to_string()));
+                let clicked = ui.add_enabled(given, button(label)).clicked();
+                if given && (clicked || (entered && i == 0)) {
+                    chosen = Some(ReasonForm::Chosen(*scope, excluding.reason.trim().to_string()));
                 }
             }
-            if ui.add(egui::Button::new(tl!("Cancel")).small()).clicked() {
+            if ui.add(button(tl!("Cancel"))).clicked() {
                 cancel = true;
             }
         });
     });
+    if first {
+        form.response.scroll_to_me(None);
+    }
     if cancel {
-        state.excluding = None;
+        close_form(state, None);
+        return None;
     }
     chosen
+}
+
+/// The box an Exclude's reason shows in on a phone, which opens the system's text field when
+/// tapped: the reason, or `hint` while there is none, on one line; outlined in the accent while
+/// the system's field is `open`.
+fn reason_box(ui: &mut Ui, t: &Tokens, size: egui::Vec2, value: &str, hint: &str, open: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::text_edit(ui.is_enabled(), value, value, hint));
+    if ui.is_rect_visible(rect) {
+        let stroke = if open { egui::Stroke::new(2.0, t.accent) } else { egui::Stroke::new(1.0, t.input_border) };
+        ui.painter().rect(rect, egui::CornerRadius::same(4), t.input, stroke, egui::StrokeKind::Inside);
+        let (text, color) = if value.is_empty() { (hint, t.text_dim) } else { (value, t.text) };
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let mut layout = egui::text::LayoutJob::simple_singleline(crate::i18n::shaped(text), font, color);
+        layout.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 16.0).max(0.0));
+        let galley = ui.painter().layout_job(layout);
+        let at = egui::pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0);
+        ui.painter().galley(at, galley, color);
+    }
+    response
 }
 
 /// What an Exclude's button takes.
@@ -698,9 +949,6 @@ fn geometry_row(
     let guide = row.kind().doc_url();
     advice(ui, t, row.kind().spec().action, &guide, finger, open_url);
     let instance = row.layer.instance_id();
-    if state.excluding.as_ref().is_some_and(|e| e.layer == instance && !e.matches(row)) {
-        state.excluding = None;
-    }
     let asking = state.excluding.as_ref().filter(|e| e.layer == instance).map(|e| e.target);
     ui.horizontal_wrapped(|ui| {
         for action in row.actions() {
@@ -718,20 +966,18 @@ fn geometry_row(
         if finger.is_some() && learn_more(ui, &guide, finger) {
             *open_url = Some(guide.clone());
         }
-        // Says these features, or the layer, need no attention, asking why first. Not for a
-        // finger: typing a reason in the phone's sheet is left for later.
-        if finger.is_none()
-            && row.acts()
+        // Says these features, or the layer, need no attention, asking why first.
+        if row.acts()
             && row.count() > 0
             && ui
-                .add_enabled(asking != Some(ExcludeTarget::Row), egui::Button::new(tl!("Exclude…")))
+                .add_enabled(asking != Some(ExcludeTarget::Row), row_button(tl!("Exclude…"), false, finger))
                 .on_hover_text(tl!("Say these need no attention, with why"))
                 .clicked()
         {
-            state.excluding = Some(Excluding::for_row(row, ExcludeTarget::Row));
+            state.replace_form(Some(Excluding::for_row(row, ExcludeTarget::Row)));
         }
     });
-    if finger.is_none() && row.count() > 0 && asking == Some(ExcludeTarget::Row) {
+    if row.count() > 0 && asking == Some(ExcludeTarget::Row) {
         let limit = attention::exclusions::MAX_FINGERPRINTS;
         let these = if row.count() == 1 {
             tl!("Exclude this one").to_string()
@@ -741,16 +987,20 @@ fn geometry_row(
             fmt("Exclude these {count}", &[("count", &count)])
         };
         let go = [(these, ExcludeScope::Features), (tl!("Exclude the whole layer").to_string(), ExcludeScope::Layer)];
-        if let Some((scope, reason)) = reason_form(ui, state, &go) {
-            let params = match scope {
-                ExcludeScope::Features => {
-                    let mut fingerprints = row.open_fingerprints();
-                    fingerprints.truncate(limit);
-                    json!({"kind": row.kind().spec().id, "scope": "feature", "fingerprints": fingerprints, "reason": reason})
-                }
-                ExcludeScope::Layer => json!({"kind": row.kind().spec().id, "scope": "layer", "reason": reason}),
-            };
-            clicked = Some(GeometryClick::Exclude(params));
+        match reason_form(ui, t, state, &go, finger) {
+            Some(ReasonForm::Chosen(scope, reason)) => {
+                let params = match scope {
+                    ExcludeScope::Features => {
+                        let mut fingerprints = row.open_fingerprints();
+                        fingerprints.truncate(limit);
+                        json!({"kind": row.kind().spec().id, "scope": "feature", "fingerprints": fingerprints, "reason": reason})
+                    }
+                    ExcludeScope::Layer => json!({"kind": row.kind().spec().id, "scope": "layer", "reason": reason}),
+                };
+                clicked = Some(GeometryClick::Exclude(params));
+            }
+            Some(ReasonForm::Enter) => clicked = Some(GeometryClick::EnterReason),
+            None => {}
         }
     }
     // Nothing listed while every flagged feature is excluded: Show excluded has them.
@@ -809,14 +1059,13 @@ fn geometry_row(
                     }
                     // By its fingerprint, so even a feature not compared since an edit. Only
                     // while the row's map can be told from the others, as its other actions.
-                    if finger.is_none()
-                        && row.acts()
+                    if row.acts()
                         && ui
-                            .add_enabled(asking != Some(target), egui::Button::new(tl!("Exclude…")).small())
+                            .add_enabled(asking != Some(target), row_button(tl!("Exclude…"), true, finger))
                             .on_hover_text(tl!("Say this feature needs no attention, with why"))
                             .clicked()
                     {
-                        state.excluding = Some(Excluding::for_row(row, target));
+                        state.replace_form(Some(Excluding::for_row(row, target)));
                     }
                 };
                 if narrow {
@@ -834,12 +1083,16 @@ fn geometry_row(
                         buttons(ui);
                     });
                 }
-                if finger.is_none() && asking == Some(target) {
+                if asking == Some(target) {
                     let go = [(tl!("Exclude").to_string(), ExcludeScope::Features)];
-                    if let Some((_, reason)) = reason_form(ui, state, &go) {
-                        let params =
-                            json!({"kind": row.kind().spec().id, "scope": "feature", "fingerprints": [fingerprint], "reason": reason});
-                        clicked = Some(GeometryClick::Exclude(params));
+                    match reason_form(ui, t, state, &go, finger) {
+                        Some(ReasonForm::Chosen(_, reason)) => {
+                            let params =
+                                json!({"kind": row.kind().spec().id, "scope": "feature", "fingerprints": [fingerprint], "reason": reason});
+                            clicked = Some(GeometryClick::Exclude(params));
+                        }
+                        Some(ReasonForm::Enter) => clicked = Some(GeometryClick::EnterReason),
+                        None => {}
                     }
                 }
             });
@@ -984,15 +1237,18 @@ fn run_geometry_action(app: &mut RustGisApp, ctx: &egui::Context, layer: u64, cl
         }
         GeometryClick::Exclude(mut params) => {
             params["layer"] = json!(id);
+            let reason = params.get("reason").and_then(Value::as_str).map(str::to_string);
             // Kept open with its reason when refused, to correct it.
             if app.run("attention.exclude", params).is_ok() {
-                app.ui.resolved_attention.excluding = None;
+                close_form(&mut app.ui.resolved_attention, reason);
             }
         }
         GeometryClick::Include(mut params) => {
             params["layer"] = json!(id);
             let _ = app.run("attention.include", params);
         }
+        // Opened before a map is brought into view ([`needs_attention`]).
+        GeometryClick::EnterReason => {}
     }
     app.map.invalidate();
 }

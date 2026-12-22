@@ -216,7 +216,8 @@ checked** until you use **Check again**, which applies the exclusions to what it
 counted in the badge. A copy of the layer (Duplicate Map, Copy and Paste) keeps its exclusions; an
 export of its features doesn't carry them. A project with exclusions needs this version of RustGIS
 or later to open. Scripts and agents use `attention.exclude`, `attention.include` and
-`attention.exclusions`. On the phone the rows show, without Exclude yet.
+`attention.exclusions`. On the phone, the reason is typed in the phone's own text field, opened from
+the box under **Exclude…**.
 
 #### History
 
