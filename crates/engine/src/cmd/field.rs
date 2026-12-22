@@ -1431,6 +1431,20 @@ fn plain_file(file: &str) -> bool {
     !file.is_empty() && file == plain_name(file)
 }
 
+/// Whether a package's project says which project and area it came from, even as null.
+#[derive(serde::Deserialize)]
+struct Identity {
+    #[serde(default, deserialize_with = "present")]
+    field_origin: bool,
+    #[serde(default, deserialize_with = "present")]
+    origin_id: bool,
+}
+
+/// True for a key that is there, its value passed over without being held.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    <serde::de::IgnoredAny as serde::Deserialize>::deserialize(d).map(|_| true)
+}
+
 /// Brings a field package's edits back (`offline.bringBack`): the package (`path`, or `data` in
 /// base64) holds an offline area's map, which must be an area of this project. Its photos go in a
 /// folder beside this project (`<area> photos`), or the app's own `field photos/<area>` for a
@@ -1503,12 +1517,12 @@ pub(crate) fn bring_back(s: &mut Session, p: &Value) -> Result<Value, String> {
     let (project, named) = Project::from_import_json_within(&text, None, s.file_reach(p), false)?;
     named.say(s, "the field package");
     let ai = if let Some(area) = legacy_area {
-        let raw: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let identity: Identity = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         // Only entirely absent identities qualify. Null/empty/malformed metadata is not a
         // reason to discard a present association; typed parsing already rejects bad IDs.
-        if raw.get("requires").and_then(Value::as_array).is_some_and(|caps| caps.iter().any(|cap| cap.as_str() == Some("field-origin")))
-            || raw.get("field_origin").is_some()
-            || raw.get("origin_id").is_some()
+        if crate::project::requires(&text, "project", "field-origin")?
+            || identity.field_origin
+            || identity.origin_id
             || project.field_origin.is_some()
             || !project.origin_id.is_empty()
         {
@@ -3556,12 +3570,14 @@ mod tests {
         let mark = home.notice_mark();
         home.run("offline.bringBack", &json!({"path": path, "legacyArea":"Site"})).unwrap();
         assert!(home.notices_since(mark).iter().any(|notice| notice.text.contains("unverified origin")));
-        let mut incomplete = serde_json::to_value(&legacy).unwrap();
-        incomplete["requires"] = json!(["field-origin"]);
-        let incomplete = rustgis_data::zip::write(&[("Site.rgis".into(), serde_json::to_vec(&incomplete).unwrap())]).unwrap();
-        std::fs::write(&path, incomplete).unwrap();
-        let err = home.run("offline.bringBack", &json!({"path":path,"legacyArea":"Site"})).unwrap_err();
-        assert!(err.contains("cannot override"), "{err}");
+        for (key, value) in [("requires", json!(["field-origin"])), ("field_origin", Value::Null), ("origin_id", json!(""))] {
+            let mut incomplete = serde_json::to_value(&legacy).unwrap();
+            incomplete[key] = value;
+            let incomplete = rustgis_data::zip::write(&[("Site.rgis".into(), serde_json::to_vec(&incomplete).unwrap())]).unwrap();
+            std::fs::write(&path, incomplete).unwrap();
+            let err = home.run("offline.bringBack", &json!({"path":path,"legacyArea":"Site"})).unwrap_err();
+            assert!(err.contains("cannot override"), "{key}: {err}");
+        }
         std::fs::write(&path, &back).unwrap();
         let before = serde_json::to_value(&home.project).unwrap();
         let err = home.run("offline.bringBack", &json!({"path":path,"legacyArea":"Site"})).unwrap_err();

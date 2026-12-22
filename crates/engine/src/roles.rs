@@ -427,36 +427,39 @@ fn document(kind: Document, v: &Value, depth: usize, report: &mut Report) -> Opt
     }
     let result = match kind {
         Document::Project => text_document::<crate::Project>(text, depth),
-        Document::Map => match crate::project::parsed::<crate::Project>(text, "project") {
-            Ok(Ok(parsed)) => clean_document(parsed, text, depth),
+        Document::Map => match text_document::<crate::Project>(text, depth) {
             Ok(Err(_)) => text_document::<rustgis_map::Map>(text, depth),
-            Err(error) => Err(error),
+            project => project,
         },
-        Document::Task => task_document(text, depth),
+        Document::Task => Ok(task_document(text, depth)),
         Document::Presentation => text_document::<rustgis_map::presentation::Presentation>(text, depth),
-        Document::Notebook => crate::cmd::notebook::durable_document(text, depth),
-        Document::Model => model_document(text, depth),
+        Document::Notebook => Ok(crate::cmd::notebook::durable_document(text, depth)),
+        Document::Model => Ok(model_document(text, depth)),
     };
     match result {
-        Ok((clean, r)) => {
+        Ok(Ok((clean, r))) => {
             let changed = clean != text;
             report.merge(&r);
             changed.then_some(Value::String(clean))
         }
-        Err(_) => invalid(v, report),
+        Ok(Err(_)) => invalid(v, report),
+        // Its shapes take too much memory to read it, so its steps can't be cleaned.
+        Err(_) => {
+            report.withheld = report.withheld.saturating_add(1);
+            Some(Value::String(WITHHELD.into()))
+        }
     }
 }
 
-/// Uses the owning type's ordinary deserializer, without losing unchanged text representation.
-fn text_document<T: DeserializeOwned + Serialize + Durable>(text: &str, depth: usize) -> Result<(String, Report), String> {
-    let parsed = crate::project::parsed::<T>(text, "document")?.map_err(|e| e.to_string())?;
-    clean_document(parsed, text, depth)
-}
-
-fn clean_document<T: Serialize + Durable>(parsed: T, text: &str, depth: usize) -> Result<(String, Report), String> {
-    durable::output_owned_changed(parsed, depth, |value, changed| {
-        if changed { serde_json::to_string(value).map_err(|e| e.to_string()) } else { Ok(text.into()) }
-    })
+/// Uses the owning type's ordinary deserializer, without losing unchanged text representation. The
+/// outer error is a document whose shapes take too much memory ([`crate::project::parsed`]).
+fn text_document<T: DeserializeOwned + Serialize + Durable>(text: &str, depth: usize) -> Result<Result<(String, Report), String>, String> {
+    let parsed = crate::project::parsed::<T>(text, "document")?;
+    Ok(parsed.map_err(|e| e.to_string()).and_then(|parsed| {
+        durable::output_owned_changed(parsed, depth, |value, changed| {
+            if changed { serde_json::to_string(value).map_err(|e| e.to_string()) } else { Ok(text.into()) }
+        })
+    }))
 }
 
 /// A task document is cleaned through the typed task, as it always was, and then `format`,
@@ -472,7 +475,7 @@ fn task_document(text: &str, depth: usize) -> Result<(String, Report), String> {
         let report = Report { withheld: 1, ..Report::default() };
         return Ok((WITHHELD.into(), report));
     }
-    let (clean, report) = text_document::<crate::project::Task>(text, depth)?;
+    let (clean, report) = text_document::<crate::project::Task>(text, depth)??;
     // Keys this RustGIS doesn't know (a newer one may have added them) are kept, written again or
     // not, unless one of them holds a credential: then the document is withheld whole, as one
     // whose header holds one is, since the typed task never looks there (a stray `token` beside

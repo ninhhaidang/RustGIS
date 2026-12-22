@@ -1209,7 +1209,9 @@ fn package_project(s: &mut Session, notes: &mut rustgis_data::loss::Notes, out: 
     let package_too_large = || format!("the project is too large to package (maximum {} MiB)", limit >> 20);
     let most = usize::try_from(room).unwrap_or(usize::MAX);
     let (text, report) = crate::durable::output_owned(p, |p| {
-        out.file_up_to(most, package_too_large, |w| serde_json::to_writer(w, p).map_err(|e| e.to_string()))
+        crate::project::within_geometry_limit_to("package", || {
+            out.file_up_to(most, package_too_large, |w| serde_json::to_writer(w, p).map_err(|e| e.to_string()))
+        })?
     })?;
     crate::durable::notify(s, &report);
     notes.extend(linked);
