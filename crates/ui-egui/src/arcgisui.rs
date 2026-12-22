@@ -171,12 +171,25 @@ fn form(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
         }
         progress => {
             if let Progress::Failed(e) = &progress {
-                ui.push_id("sign_in_failed", |ui| crate::diagnosticlog::error_line(ui, e, |text| text.color(t.red)));
+                ui.push_id("sign_in_failed", |ui| crate::diagnosticlog::error_line(ui, failure_text(e), |text| text.color(t.red)));
             }
             if crate::widgets::dialog_button(ui, tl!("Sign in"), Some(t.accent), egui::vec2(96.0, 28.0)).clicked() {
                 start(app);
             }
         }
+    }
+}
+
+/// Why the last sign-in failed, as the dialog says it: Cancel and the five-minute limit in the
+/// interface language, anything else as `arcgis_auth` gives it. `arcgis.status` keeps the English.
+#[cfg(not(target_arch = "wasm32"))]
+fn failure_text(error: &str) -> &str {
+    match error {
+        "the sign-in was cancelled" => tl!("Sign-in cancelled."),
+        "the sign-in timed out: the browser didn't come back within five minutes" => {
+            tl!("the sign-in timed out: finish it within five minutes")
+        }
+        _ => error,
     }
 }
 
@@ -214,5 +227,28 @@ mod tests {
         s.portal.clear();
         prefill(&mut s);
         assert_eq!(s.client_id, "mine");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_cancelled_or_timed_out_sign_in_is_said_in_every_language() {
+        use crate::i18n::{self, Lang};
+        // The real flow's words after Cancel; the timeout's take five minutes, so they are given.
+        arcgis_auth::start_sign_in("", "", 0).unwrap();
+        arcgis_auth::cancel_sign_in();
+        let arcgis_auth::Progress::Failed(cancelled) = arcgis_auth::progress() else { panic!("not cancelled") };
+        let timed_out = "the sign-in timed out: the browser didn't come back within five minutes";
+        for lang in Lang::all().filter(|l| l.code() != "en") {
+            i18n::set_current(lang);
+            for (error, key) in
+                [(cancelled.as_str(), "Sign-in cancelled."), (timed_out, "the sign-in timed out: finish it within five minutes")]
+            {
+                assert_eq!(failure_text(error), i18n::tr(lang, key));
+                assert_ne!(failure_text(error), key, "{} has no translation of {key:?}", lang.code());
+            }
+            assert_eq!(failure_text("the sign-in was declined"), "the sign-in was declined");
+        }
+        i18n::set_current(Lang::EN);
+        assert_eq!(failure_text(&cancelled), "Sign-in cancelled.");
     }
 }
