@@ -4749,7 +4749,7 @@ impl GroupWriter<'_> {
                 let (bytes, mut closed) =
                     self.column(0, &mut |c| c.typed::<ByteArrayType>().write_batch(&vals, Some(&defs), None).map(drop))?;
                 if self.native {
-                    let stats = Box::new(geo_statistics(rows));
+                    let stats = Box::new(geo_statistics((0..rows.len()).filter_map(|i| rows.geometry(i))));
                     closed.metadata = closed.metadata.into_builder().set_geo_statistics(stats).build().map_err(err)?;
                 }
                 Ok(Encoded { columns: vec![(bytes, closed)], unfit: 0 })
@@ -4831,26 +4831,63 @@ impl GroupWriter<'_> {
         k: usize,
         write: &mut dyn FnMut(&mut parquet::file::writer::SerializedColumnWriter<'_>) -> parquet::errors::Result<()>,
     ) -> Result<(Bytes, parquet::column::writer::ColumnCloseResult)> {
-        use parquet::file::writer::{SerializedColumnWriter, SerializedPageWriter, TrackedWrite};
-        let descr = self.leaf(k)?;
-        let mut sink = TrackedWrite::new(Vec::new());
-        let mut closed = None;
-        {
-            let pages = Box::new(SerializedPageWriter::new(&mut sink));
-            let inner = parquet::column::writer::get_column_writer(descr, self.props.clone(), pages);
-            let mut c = SerializedColumnWriter::new(
+        encode_column(self.leaf(k)?, self.props, write)
+    }
+}
+
+/// The leaf column `descr` encoded by `write` into a buffer of its own, which a file writer
+/// splices in as it is (`append_column`), with its metadata to set more on first.
+pub(crate) fn encode_column(
+    descr: parquet::schema::types::ColumnDescPtr,
+    props: &parquet::file::properties::WriterPropertiesPtr,
+    write: &mut dyn FnMut(&mut parquet::file::writer::SerializedColumnWriter<'_>) -> parquet::errors::Result<()>,
+) -> Result<Chunk> {
+    let mut one = encode_columns(vec![descr], props, &mut |writers| match writers.first_mut() {
+        Some(c) => write(c),
+        None => Ok(()),
+    })?;
+    one.pop().ok_or_else(|| DataError::Format("GeoParquet: a column wasn't encoded".into()))
+}
+
+/// A leaf column's encoded chunk and its metadata ([`encode_column`]).
+pub(crate) type Chunk = (Bytes, parquet::column::writer::ColumnCloseResult);
+
+/// [`encode_column`] for several leaf columns `descrs` written together by `write`, each into a
+/// buffer of its own, in the order given: so a pass over the rows can fill them all.
+pub(crate) fn encode_columns(
+    descrs: Vec<parquet::schema::types::ColumnDescPtr>,
+    props: &parquet::file::properties::WriterPropertiesPtr,
+    write: &mut dyn FnMut(&mut [parquet::file::writer::SerializedColumnWriter<'_>]) -> parquet::errors::Result<()>,
+) -> Result<Vec<Chunk>> {
+    use parquet::file::writer::{SerializedColumnWriter, SerializedPageWriter, TrackedWrite};
+    let mut sinks: Vec<TrackedWrite<Vec<u8>>> = descrs.iter().map(|_| TrackedWrite::new(Vec::new())).collect();
+    let mut closed: Vec<Option<parquet::column::writer::ColumnCloseResult>> = descrs.iter().map(|_| None).collect();
+    {
+        let mut writers = Vec::with_capacity(descrs.len());
+        for ((descr, sink), slot) in descrs.into_iter().zip(sinks.iter_mut()).zip(closed.iter_mut()) {
+            let pages = Box::new(SerializedPageWriter::new(sink));
+            let inner = parquet::column::writer::get_column_writer(descr, props.clone(), pages);
+            writers.push(SerializedColumnWriter::new(
                 inner,
-                Some(Box::new(|r| {
-                    closed = Some(r);
+                Some(Box::new(move |r| {
+                    *slot = Some(r);
                     Ok(())
                 })),
-            );
-            write(&mut c).map_err(err)?;
+            ));
+        }
+        write(&mut writers).map_err(err)?;
+        for c in writers {
             c.close().map_err(err)?;
         }
-        let closed = closed.ok_or_else(|| DataError::Format("GeoParquet: a column closed without its metadata".into()))?;
-        Ok((Bytes::from(sink.into_inner().map_err(err)?), closed))
     }
+    sinks
+        .into_iter()
+        .zip(closed)
+        .map(|(sink, closed)| {
+            let closed = closed.ok_or_else(|| DataError::Format("GeoParquet: a column closed without its metadata".into()))?;
+            Ok((Bytes::from(sink.into_inner().map_err(err)?), closed))
+        })
+        .collect()
 }
 
 /// A row group's statistics of its geometry column (Parquet's GEOMETRY type): the box of its
@@ -4859,11 +4896,13 @@ impl GroupWriter<'_> {
 /// closed: the `parquet` crate leaves them to an accumulator built only with its `geospatial`
 /// feature or registered once for the whole process, which whatever writes a GEOMETRY column first
 /// would fix.
-fn geo_statistics(rows: &dyn GroupRows) -> parquet::geospatial::statistics::GeospatialStatistics {
+pub(crate) fn geo_statistics<'g>(
+    geometries: impl Iterator<Item = &'g crate::Geometry>,
+) -> parquet::geospatial::statistics::GeospatialStatistics {
     use parquet::geospatial::{bounding_box::BoundingBox, statistics::GeospatialStatistics};
     let mut extent = Extent::EMPTY;
     let mut types: Vec<i32> = Vec::new();
-    for g in (0..rows.len()).filter_map(|i| rows.geometry(i)) {
+    for g in geometries {
         extent = extent.union(&g.extent());
         let code = wkb_type_code(g);
         if !types.contains(&code) {

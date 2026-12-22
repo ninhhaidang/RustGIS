@@ -28,6 +28,8 @@ enum Enc {
     /// A timestamp in an INT64 column, in this unit, the UTC instant when `true`.
     Timestamp(TimeUnit, bool),
     Text,
+    /// Text in a column annotated JSON: each value must be JSON, or it doesn't fit.
+    Json,
 }
 
 /// What a leaf column of the file holds.
@@ -54,6 +56,9 @@ pub(crate) struct Form {
     /// Whether its `geo` metadata says polygon rings wind counterclockwise (exteriors) and
     /// clockwise (holes), which the rings written must then do.
     counterclockwise: bool,
+    /// Whether the geometry column is Parquet's `GEOMETRY` type (GeoParquet 2.0), whose row
+    /// groups' statistics give their box and geometry types.
+    native: bool,
     /// Whether each leaf column has a bloom filter in any row group, built again for it.
     bloom: Vec<bool>,
     /// How many columns its row groups say their rows are sorted by (the most of any group): a
@@ -62,6 +67,8 @@ pub(crate) struct Form {
     /// The most bytes any of its row groups holds uncompressed: about what reading that group
     /// decodes at once, which a publish plans its memory by.
     pub(crate) group_bytes: u64,
+    /// Each leaf column's largest chunk, uncompressed: what writing it is planned to add.
+    chunk_bytes: Vec<u64>,
     /// The fields it reads, which the layer written must have.
     pub(crate) fields: Vec<Field>,
 }
@@ -71,7 +78,8 @@ impl ParquetSource {
     /// something: a column RustGIS doesn't read, one read as JSON text, one whose type it doesn't
     /// write as it was (decimals, unsigned integers, INT96 and time-of-day values, a covering that
     /// isn't floating-point), a column compressed differently in different row groups, or a
-    /// geometry column of Parquet's own `GEOMETRY` type (GeoParquet 2.0).
+    /// geometry column of Parquet's `GEOGRAPHY` type. A GeoParquet 2.0 file (Parquet's own
+    /// `GEOMETRY` type) is written as 2.0, its geometry column's statistics set for each row group.
     pub(crate) fn form(&self) -> std::result::Result<Form, String> {
         if self.remote.is_some() || self.converted {
             return Err("it isn't a file on this computer".into());
@@ -86,11 +94,20 @@ impl ParquetSource {
             return Err(format!("the layer reads {} as JSON text, which a rewrite would write as text in their place", named.join(", ")));
         }
         let geometry = schema.column(self.geom_col);
-        if matches!(geometry.logical_type_ref(), Some(LogicalType::Geometry(_) | LogicalType::Geography(_)))
-            || self.geo_version().is_some_and(|v| !v.starts_with('0') && !v.starts_with('1'))
-        {
-            return Err("it is a GeoParquet 2.0 file, which RustGIS doesn't write yet; export a copy instead".into());
+        if matches!(geometry.logical_type_ref(), Some(LogicalType::Geography(_))) {
+            return Err("its geometry column is Parquet's GEOGRAPHY type, whose edges RustGIS doesn't write; export a copy instead".into());
         }
+        // A `geo` value that isn't JSON can't have its bbox set for the rows written, and the
+        // reader ignores it: refused rather than written again without it.
+        if self.geo_json().is_none() && md.file_metadata().key_value_metadata().is_some_and(|kv| kv.iter().any(|e| e.key == "geo")) {
+            return Err(
+                "its `geo` metadata isn't JSON, so a rewrite couldn't set its bbox for the rows written; export a copy instead".into()
+            );
+        }
+        if let Some(v) = self.geo_version().filter(|v| !["0", "1", "2"].iter().any(|major| v.split('.').next() == Some(*major))) {
+            return Err(format!("it is GeoParquet {v}, which this version of RustGIS doesn't write; export a copy instead"));
+        }
+        let native = matches!(geometry.logical_type_ref(), Some(LogicalType::Geometry(_)));
         let mut leaves = Vec::with_capacity(schema.num_columns());
         for i in 0..schema.num_columns() {
             let c = schema.column(i);
@@ -131,6 +148,9 @@ impl ParquetSource {
             (0..schema.num_columns()).map(|i| md.row_groups().iter().any(|g| g.column(i).bloom_filter_offset().is_some())).collect();
         let sorted_by = md.row_groups().iter().filter_map(|g| g.sorting_columns().map(Vec::len)).max().unwrap_or(0);
         let group_bytes = md.row_groups().iter().map(|g| u64::try_from(g.total_byte_size()).unwrap_or(0)).max().unwrap_or(0);
+        let chunk_bytes = (0..schema.num_columns())
+            .map(|i| md.row_groups().iter().map(|g| u64::try_from(g.column(i).uncompressed_size()).unwrap_or(0)).max().unwrap_or(0))
+            .collect();
         Ok(Form {
             schema: schema.root_schema_ptr(),
             leaves,
@@ -139,10 +159,13 @@ impl ParquetSource {
             version,
             metadata: md.file_metadata().key_value_metadata().cloned().unwrap_or_default(),
             primary: geometry.path().string(),
-            counterclockwise: self.orientation().as_deref() == Some("counterclockwise"),
+            // Spelled in any case, as the reader takes it.
+            counterclockwise: self.orientation().is_some_and(|o| o.eq_ignore_ascii_case("counterclockwise")),
+            native,
             bloom,
             sorted_by,
             group_bytes,
+            chunk_bytes,
             fields: self.info.fields.clone(),
         })
     }
@@ -174,6 +197,10 @@ fn encoding(c: &parquet::schema::types::ColumnDescPtr) -> Option<Enc> {
     }
     let ty = field_type(c)?;
     let logical = c.logical_type_ref();
+    // A column of nulls only: a value written under it would contradict its type.
+    if matches!(logical, Some(LogicalType::Unknown)) {
+        return None;
+    }
     if matches!(logical, Some(LogicalType::Integer(t)) if !t.is_signed)
         || matches!(
             c.converted_type(),
@@ -202,6 +229,11 @@ fn encoding(c: &parquet::schema::types::ColumnDescPtr) -> Option<Enc> {
             (_, parquet::basic::ConvertedType::TIMESTAMP_MILLIS) => Enc::Timestamp(TimeUnit::MILLIS, true),
             _ => Enc::Timestamp(TimeUnit::MICROS, true),
         },
+        (FieldType::Text, Physical::BYTE_ARRAY)
+            if matches!(logical, Some(LogicalType::Json)) || c.converted_type() == parquet::basic::ConvertedType::JSON =>
+        {
+            Enc::Json
+        }
         (FieldType::Text, Physical::BYTE_ARRAY) if is_text(c) => Enc::Text,
         _ => return None,
     })
@@ -227,7 +259,13 @@ impl Form {
     /// system, in this form, with a bloom filter built again for each column that had one. Looks at
     /// Cancel between columns and every [`BATCH_ROWS`] rows within a row group's passes, and counts
     /// its rows as progress.
-    pub(crate) fn write(&self, ds: &Dataset) -> Result<Written> {
+    ///
+    /// The file is written in memory, and refused once it holds more than `most` bytes: before
+    /// each column chunk, when the file's own chunk of that column, uncompressed, would take it
+    /// past, after each chunk, and once the file is closed (its footer, page indexes and bloom
+    /// filters). So the most it can go past is one column chunk of one row group, which the read
+    /// already held as rows, or what closing it writes.
+    pub(crate) fn write(&self, ds: &Dataset, most: u64) -> Result<Written> {
         use parquet::data_type::{BoolType, ByteArray, ByteArrayType, DoubleType, FloatType, Int32Type, Int64Type};
         use parquet::file::writer::SerializedFileWriter;
 
@@ -240,42 +278,84 @@ impl Form {
             }
             props = props.set_column_compression(path, *codec);
         }
-        let mut w = SerializedFileWriter::new(Vec::new(), self.schema.clone(), Arc::new(props.build())).map_err(err)?;
+        let props = Arc::new(props.build());
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut w = SerializedFileWriter::new(Counted { buf: Vec::new(), count: count.clone() }, self.schema.clone(), props.clone())
+            .map_err(err)?;
         let names: Vec<String> = (0..leaves.num_columns()).map(|i| leaves.column(i).path().string()).collect();
         let mut unfit = vec![0usize; self.leaves.len()];
         let mut types: Vec<&'static str> = Vec::new();
         let mut extent = Extent::EMPTY;
         let mut wound = 0;
         let n = ds.features.len();
+        // The covering's corner columns: (leaf, corner, single precision, definition level).
+        let corner_leaves: Vec<(usize, usize, bool, i16)> = self
+            .leaves
+            .iter()
+            .enumerate()
+            .filter_map(|(k, &(leaf, max_def))| if let Leaf::Corner(c, single) = leaf { Some((k, c, single, max_def)) } else { None })
+            .collect();
+        // The file written is held whole until it is read back: refused once it holds more than
+        // `most`, and before a column whose chunk in the file, uncompressed, would take it past.
+        let written = || u64::try_from(count.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(u64::MAX);
+        let past = |column: Option<&str>| {
+            let mib = most.div_ceil(1 << 20);
+            DataError::Format(match column {
+                Some(column) => format!(
+                    "the file written would grow past the {mib} MiB RustGIS can take for it now with its column {column}; write the layer to a new file with Export Features"
+                ),
+                None => format!(
+                    "the file written grew past the {mib} MiB RustGIS can take for it now; write the layer to a new file with Export Features"
+                ),
+            })
+        };
+        let ahead = |planned: u64, column: &str| if written().saturating_add(planned) > most { Err(past(Some(column))) } else { Ok(()) };
+        let after = || if written() > most { Err(past(None)) } else { Ok(()) };
         crate::progress::begin(n);
         for start in (0..n).step_by(self.group_rows) {
             let rows = start..n.min(start.saturating_add(self.group_rows));
-            // Each row's box, measured once: for the covering's columns and the file's `bbox`.
-            let mut boxes: Vec<Option<Extent>> = Vec::with_capacity(rows.len());
+            // The group's geometry types, the file's `bbox` and rings wound against the metadata.
+            // The covering's boxes are measured as its columns are written, a batch at a time.
             for r in rows.clone() {
                 if (r - start) % BATCH_ROWS == 0 {
                     crate::progress::check()?;
                 }
                 let Some(g) = ds.features.geometry(r) else {
-                    boxes.push(None);
                     continue;
                 };
                 let t = wkb_type_name(g);
                 if !types.contains(&t) {
                     types.push(t);
                 }
-                let b = g.extent();
-                extent = extent.union(&b);
-                boxes.push(Some(b).filter(|e| !e.is_empty()));
+                extent = extent.union(&g.extent());
                 if self.counterclockwise {
                     wound += opposed(g);
                 }
             }
             let mut rg = w.next_row_group().map_err(err)?;
+            // The covering's columns, encoded together at the first of them, each appended in turn.
+            let mut corners: Option<Vec<(usize, super::Chunk, usize)>> = None;
             for (k, &(leaf, max_def)) in self.leaves.iter().enumerate() {
                 crate::progress::check()?;
-                let mut col =
-                    rg.next_column().map_err(err)?.ok_or_else(|| DataError::Format("GeoParquet: the schema ended early".into()))?;
+                if let Leaf::Corner(..) = leaf {
+                    if corners.is_none() {
+                        let planned = corner_leaves
+                            .iter()
+                            .fold(0u64, |n, &(leaf, ..)| n.saturating_add(self.chunk_bytes.get(leaf).copied().unwrap_or(0)));
+                        ahead(planned, names.get(k).map_or("", String::as_str))?;
+                        corners = Some(encode_corners(&corner_leaves, &leaves, &props, ds, rows.clone())?);
+                    }
+                    let mine = corners.as_mut().and_then(|all| all.iter().position(|e| e.0 == k).map(|at| all.swap_remove(at)));
+                    let (_, (bytes, closed), nulls) =
+                        mine.ok_or_else(|| DataError::Format("GeoParquet: a covering column wasn't encoded".into()))?;
+                    rg.append_column(&bytes, closed).map_err(err)?;
+                    after()?;
+                    if let Some(u) = unfit.get_mut(k) {
+                        *u += nulls;
+                    }
+                    continue;
+                }
+                ahead(self.chunk_bytes.get(k).copied().unwrap_or(0), names.get(k).map_or("", String::as_str))?;
                 let missed = std::cell::Cell::new(0usize);
                 // A null in a column that takes none, counted once here.
                 if max_def == 0 {
@@ -286,13 +366,58 @@ impl Form {
                         }
                         let null = match leaf {
                             Leaf::Geometry => ds.features.geometry(r).is_none(),
-                            Leaf::Corner(..) => boxes.get(i).is_some_and(Option::is_none),
+                            // Counted as the covering is encoded.
+                            Leaf::Corner(..) => false,
                             Leaf::Field(f, _) => ds.features.value(r, f).is_null(),
                         };
                         nulls += usize::from(null);
                     }
                     missed.set(nulls);
                 }
+                // A GEOMETRY column (2.0) is encoded apart, so its statistics, the group's box and
+                // geometry types, can be set on it as it goes in; in batches too.
+                if self.native && leaf == Leaf::Geometry {
+                    // Cancel, looked at before each batch, ends the column's encoding.
+                    let mut cancelled = false;
+                    let encoded = super::encode_column(leaves.column(k), &props, &mut |c| {
+                        let (mut vals, mut defs) = (Vec::new(), Vec::new());
+                        for start in rows.clone().step_by(BATCH_ROWS) {
+                            if crate::progress::check().is_err() {
+                                cancelled = true;
+                                return Err(parquet::errors::ParquetError::General("cancelled".into()));
+                            }
+                            vals.clear();
+                            defs.clear();
+                            for g in (start..rows.end.min(start.saturating_add(BATCH_ROWS))).map(|r| ds.features.geometry(r)) {
+                                match g {
+                                    Some(g) => {
+                                        vals.push(ByteArray::from(crate::wkb::encode(g)));
+                                        defs.push(max_def);
+                                    }
+                                    None if max_def > 0 => defs.push(0),
+                                    // Counted above; the file isn't kept.
+                                    None => vals.push(ByteArray::default()),
+                                }
+                            }
+                            c.typed::<ByteArrayType>().write_batch(&vals, (max_def > 0).then_some(defs.as_slice()), None)?;
+                        }
+                        Ok(())
+                    });
+                    if cancelled {
+                        return Err(DataError::Cancelled);
+                    }
+                    let (bytes, mut closed) = encoded?;
+                    let stats = super::geo_statistics(rows.clone().filter_map(|r| ds.features.geometry(r)));
+                    closed.metadata = closed.metadata.into_builder().set_geo_statistics(Box::new(stats)).build().map_err(err)?;
+                    rg.append_column(&bytes, closed).map_err(err)?;
+                    after()?;
+                    if let Some(u) = unfit.get_mut(k) {
+                        *u += missed.get();
+                    }
+                    continue;
+                }
+                let mut col =
+                    rg.next_column().map_err(err)?.ok_or_else(|| DataError::Format("GeoParquet: the schema ended early".into()))?;
                 // The present values and their definition levels, a batch of rows at a time so
                 // what is staged doesn't grow with the file's row groups: a null is level 0, which
                 // a column that takes no null can't hold.
@@ -331,19 +456,8 @@ impl Form {
                     Leaf::Geometry => {
                         put!(ByteArrayType, rows.clone().map(|r| ds.features.geometry(r).map(|g| ByteArray::from(crate::wkb::encode(g)))))
                     }
-                    Leaf::Corner(c, single) => {
-                        let corner = |e: Extent| match c {
-                            0 => e.min_x,
-                            1 => e.min_y,
-                            2 => e.max_x,
-                            _ => e.max_y,
-                        };
-                        if single {
-                            put!(FloatType, boxes.iter().map(|b| b.map(|e| outward(corner(e), c < 2))))
-                        } else {
-                            put!(DoubleType, boxes.iter().map(|b| b.map(&corner)))
-                        }
-                    }
+                    // Appended above, encoded together.
+                    Leaf::Corner(..) => return Err(DataError::Format("GeoParquet: a covering column out of place".into())),
                     Leaf::Field(f, enc) => {
                         let cells = rows.clone().map(|r| ds.features.value(r, f));
                         match enc {
@@ -410,15 +524,31 @@ impl Form {
                                     if let ValueRef::Text(s) = v { Some(ByteArray::from(s.as_bytes().to_vec())) } else { None }
                                 ))
                             ),
+                            // Text that isn't JSON doesn't fit a JSON column: counted, and refused.
+                            Enc::Json => put!(
+                                ByteArrayType,
+                                cells.map(|v| fit(
+                                    &missed,
+                                    v,
+                                    match v {
+                                        ValueRef::Text(s) if serde_json::from_str::<serde::de::IgnoredAny>(s).is_ok() => {
+                                            Some(ByteArray::from(s.as_bytes().to_vec()))
+                                        }
+                                        _ => None,
+                                    }
+                                ))
+                            ),
                         }
                     }
                 }
                 col.close().map_err(err)?;
+                after()?;
                 if let Some(u) = unfit.get_mut(k) {
                     *u += missed.get();
                 }
             }
             rg.close().map_err(err)?;
+            after()?;
             crate::progress::step(rows.len())?;
         }
         crate::progress::check()?;
@@ -431,7 +561,9 @@ impl Form {
                 _ => kv.clone(),
             });
         }
-        let bytes = w.into_inner().map_err(err)?;
+        let bytes = w.into_inner().map_err(err)?.buf;
+        // What closing the file writes counts too: its footer, page indexes and bloom filters.
+        after()?;
         let unfit = names.into_iter().zip(unfit).filter(|(_, n)| *n > 0).collect();
         Ok(Written { bytes, unfit, wound })
     }
@@ -487,6 +619,104 @@ fn turn(ring: &[rustgis_geom::Coord]) -> Option<bool> {
     (area != 0.0).then_some(area > 0.0)
 }
 
+/// The covering's corner columns `corners` (leaf, corner, single precision, definition level) for
+/// `rows` of `ds`, encoded together a batch at a time, so each row's box is measured once for all
+/// four: each column's encoded chunk, and the rows with no box in a column that takes none, which
+/// it can't hold. Looks at Cancel before each batch.
+fn encode_corners(
+    corners: &[(usize, usize, bool, i16)],
+    leaves: &SchemaDescriptor,
+    props: &parquet::file::properties::WriterPropertiesPtr,
+    ds: &Dataset,
+    rows: std::ops::Range<usize>,
+) -> Result<Vec<(usize, super::Chunk, usize)>> {
+    use parquet::data_type::{DoubleType, FloatType};
+    let mut missed = vec![0usize; corners.len()];
+    let mut cancelled = false;
+    let descrs = corners.iter().map(|&(k, ..)| leaves.column(k)).collect();
+    let encoded = super::encode_columns(descrs, props, &mut |writers| {
+        let mut boxes: Vec<Option<Extent>> = Vec::with_capacity(BATCH_ROWS.min(rows.len()));
+        let (mut singles, mut doubles, mut defs) = (Vec::new(), Vec::new(), Vec::new());
+        for start in rows.clone().step_by(BATCH_ROWS) {
+            if crate::progress::check().is_err() {
+                cancelled = true;
+                return Err(parquet::errors::ParquetError::General("cancelled".into()));
+            }
+            boxes.clear();
+            boxes.extend(
+                (start..rows.end.min(start.saturating_add(BATCH_ROWS)))
+                    .map(|r| ds.features.geometry(r).map(|g| g.extent()).filter(|e| !e.is_empty())),
+            );
+            for ((c, &(_, corner, single, max_def)), nulls) in writers.iter_mut().zip(corners).zip(missed.iter_mut()) {
+                let at = |e: &Extent| match corner {
+                    0 => e.min_x,
+                    1 => e.min_y,
+                    2 => e.max_x,
+                    _ => e.max_y,
+                };
+                singles.clear();
+                doubles.clear();
+                defs.clear();
+                for b in &boxes {
+                    let value = match b {
+                        Some(e) => {
+                            defs.push(max_def);
+                            Some(at(e))
+                        }
+                        None if max_def > 0 => {
+                            defs.push(0);
+                            None
+                        }
+                        // The file isn't kept: the count refuses it.
+                        None => {
+                            *nulls += 1;
+                            Some(0.0)
+                        }
+                    };
+                    if let Some(v) = value {
+                        if single {
+                            singles.push(outward(v, corner < 2));
+                        } else {
+                            doubles.push(v);
+                        }
+                    }
+                }
+                let defs = (max_def > 0).then_some(defs.as_slice());
+                if single {
+                    c.typed::<FloatType>().write_batch(&singles, defs, None)?;
+                } else {
+                    c.typed::<DoubleType>().write_batch(&doubles, defs, None)?;
+                }
+            }
+        }
+        Ok(())
+    });
+    if cancelled {
+        return Err(DataError::Cancelled);
+    }
+    Ok(corners.iter().zip(encoded?).zip(missed).map(|((&(k, ..), chunk), nulls)| (k, chunk, nulls)).collect())
+}
+
+/// The file being written, in memory, with how many bytes it holds (the buffer's capacity, which
+/// growing can double, not only what is written in it), which a column's writer borrowing the
+/// file can't be asked.
+struct Counted {
+    buf: Vec<u8>,
+    count: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl std::io::Write for Counted {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(bytes);
+        self.count.store(self.buf.capacity(), std::sync::atomic::Ordering::Relaxed);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// `value`, the value `v` takes in its column, counted in `missed` when there is none for a value.
 fn fit<T>(missed: &std::cell::Cell<usize>, v: ValueRef<'_>, value: Option<T>) -> Option<T> {
     if value.is_none() && !v.is_null() {
@@ -496,8 +726,8 @@ fn fit<T>(missed: &std::cell::Cell<usize>, v: ValueRef<'_>, value: Option<T>) ->
 }
 
 /// The `geo` metadata `text` with the primary column's `bbox` and `geometry_types` (when it listed
-/// them) of the rows written; `None` (dropped) only when it isn't JSON, which [`ParquetSource::form`]
-/// never gives, as such a file reads with a notice.
+/// them) of the rows written; `None` (dropped) only when it isn't JSON, which never reaches here:
+/// [`ParquetSource::form`] refuses such a file.
 fn geo(text: &str, primary: &str, types: &mut [&'static str], extent: &Extent) -> Option<String> {
     let mut geo: serde_json::Value = serde_json::from_str(text).ok()?;
     if let Some(column) = geo.get_mut("columns").and_then(|c| c.get_mut(primary)).and_then(serde_json::Value::as_object_mut) {

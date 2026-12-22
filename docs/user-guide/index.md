@@ -677,23 +677,30 @@ or in a coordinate system given to Add Data can't, as the file couldn't be writt
 was: Add Data says so. The whole file is written again in the form it had: the same columns in the same
 order with the same types, each column's compression (at its default level, which a file doesn't
 record), row groups of its largest group's size, its Parquet version and its metadata, with the
-`geo` metadata's `bbox` and geometry types set for the rows written. It refuses, with nothing
-written, when:
+`geo` metadata's `bbox` and geometry types set for the rows written. A GeoParquet 2.0 file stays
+2.0: its geometry column keeps Parquet's `GEOMETRY` type with its coordinate system, each row
+group's statistics give its box and geometry types, and it has a bbox column only if it had one.
+The rows stay in the layer's order: unlike Export, a publish doesn't sort them in space. A
+pandas range index is updated for the rows written. A row group's declared sort order isn't kept,
+and the publish says so; key-value metadata kept on a column chunk is lost without a notice, as
+RustGIS can't read it yet ([#5421](https://github.com/opengeos/RustGIS/issues/5421)). It
+refuses, with nothing written, when:
 
 - the file changed since the layer was read, or reads otherwise now;
 - it has columns RustGIS doesn't read (lists, maps, structs, binary columns, another geometry
   column), or nested columns read as JSON text: the message names them, as writing it again
   would lose them;
 - a column has a type RustGIS doesn't write back as it was (decimals, unsigned integers, INT96
-  and time-of-day values), or the file is GeoParquet 2.0 (Parquet's own `GEOMETRY` type);
+  and time-of-day values), or its geometry column is Parquet's `GEOGRAPHY` type;
 - reading it says anything (a value rounded, Z values dropped), or it splits into layers of
   several geometry types;
 - the layer's fields aren't the file's (one added, removed, renamed or of another type), or its
   coordinate system was changed since it was read;
 - a column is compressed differently in different row groups;
 - a value doesn't fit its column (a whole number past a 32-bit column, a number a single-precision
-  column rounds, no value in a column that takes none): the message names each column and how
-  many values;
+  column rounds, no value in a column that takes none, text that isn't JSON in a JSON column): the
+  message names each column and how many values;
+- its `geo` metadata isn't JSON, so its `bbox` can't be set for the rows written;
 - its `geo` metadata says polygon rings wind counterclockwise and any of the layer's rings winds
   the other way, even one the file already held (the file then contradicts its own metadata):
   the message says how many;
