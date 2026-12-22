@@ -17,11 +17,20 @@ use rustgis_engine::{
 };
 use serde_json::json;
 
-const FORMATS: [&str; 8] = ["geojson", "csv", "fgb", "gpkg", "parquet", "shp", "kml", "gpx"];
+const FORMATS: [&str; 10] = ["geojson", "csv", "fgb", "gpkg", "parquet", "shp", "kml", "gpx", "kmz", "zip"];
 
 /// Formats that hold only features with geometry: an export to one leaves the others out and says
 /// so, and what comes back is compared with the layer without them.
-const GEOMETRY_ONLY: [&str; 4] = ["fgb", "shp", "kml", "gpx"];
+const GEOMETRY_ONLY: [&str; 6] = ["fgb", "shp", "kml", "gpx", "kmz", "zip"];
+
+/// The format whose limits an extension has: a KMZ is a zipped KML, and a `.zip` holds a Shapefile's files.
+fn kind(ext: &str) -> &str {
+    match ext {
+        "kmz" => "kml",
+        "zip" => "shp",
+        other => other,
+    }
+}
 
 /// Changes a format makes without a notice, as (format, the start of a change from [`changes`],
 /// why). Each is what the format can hold or how its reader works, not a loss of a value's
@@ -638,7 +647,7 @@ fn an_export_that_changes_a_layer_says_so() {
             let mut renamed = renames(&notices);
             // KML and GPX write the first field named like `name` as each feature's name, which
             // reads back as `name`.
-            if matches!(ext, "kml" | "gpx")
+            if matches!(kind(ext), "kml" | "gpx")
                 && let Some(f) = held.fields.iter().find(|f| f.name.eq_ignore_ascii_case("name"))
             {
                 renamed.insert(0, (f.name.clone(), "name".to_string()));
@@ -651,7 +660,7 @@ fn an_export_that_changes_a_layer_says_so() {
                 Err(e) => vec![(format!("not read back: {e}"), None)],
             };
             // Each change is said by a notice of its kind ([`is_said`]).
-            let (allowed, rest): (Vec<Change>, Vec<Change>) = found.into_iter().partition(|(c, _)| declared(ext, c));
+            let (allowed, rest): (Vec<Change>, Vec<Change>) = found.into_iter().partition(|(c, _)| declared(kind(ext), c));
             let silent: Vec<String> =
                 rest.iter().filter(|(c, field)| !is_said(c, field.as_deref(), &said, &renamed)).map(|(c, _)| c.clone()).collect();
             if !silent.is_empty() {
@@ -667,7 +676,7 @@ fn an_export_that_changes_a_layer_says_so() {
             if rest.is_empty() && !allowed.iter().any(|(c, _)| c.starts_with("not read back")) {
                 let of_allowed =
                     |n: &String| allowed.iter().any(|(_, field)| field.as_ref().is_some_and(|f| n.contains(&format!("'{f}'"))));
-                let quiet = |n: &String| QUIET.iter().any(|(f, part, _)| (*f == ext || *f == "*") && n.contains(part));
+                let quiet = |n: &String| QUIET.iter().any(|(f, part, _)| (*f == kind(ext) || *f == "*") && n.contains(part));
                 let loud: Vec<&String> =
                     notices.iter().filter(|n| !explained.contains(&n.as_str()) && !of_allowed(n) && !quiet(n)).collect();
                 if !loud.is_empty() {
