@@ -202,7 +202,7 @@ pub fn presentation(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         if let Some(fresh) = field(app, resp, "notes", v, &page.notes) {
             app.docs.notes = fresh;
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let input_label = ui.label(tl!("Seconds"));
             let resp = ui
                 .add(egui::DragValue::new(&mut app.docs.seconds).update_while_editing(false).range(0.5..=3600.0).speed(0.5))
@@ -246,10 +246,13 @@ pub fn presentation(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         }
     });
     ui.horizontal(|ui| {
+        // The field leaves the button its width, whatever the language.
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let button = crate::widgets::text_w(ui, tl!("Video"), font) + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
         ui.add(
             egui::TextEdit::singleline(&mut app.docs.video_source)
                 .hint_text(tl!("Video file or URL"))
-                .desired_width(ui.available_width() - 60.0),
+                .desired_width((ui.available_width() - button).max(0.0)),
         );
         if ui.button(tl!("Video")).clicked() {
             let source = app.docs.video_source.trim().to_string();
@@ -660,6 +663,34 @@ mod tests {
             .fold(!0u32, |c, &b| (0..8).fold(c ^ u32::from(b), |c, _| (c >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(c & 1))));
         bytes[29..33].copy_from_slice(&crc.to_be_bytes());
         bytes
+    }
+
+    /// The buttons of a page's rows end where its text fields do at the width the pane opens at:
+    /// Delete was cut off there (#5310).
+    #[test]
+    fn a_pages_buttons_fit_the_presentation_pane() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.run("presentation.new", Value::Null).unwrap();
+        app.run("ui.pane.presentation", Value::Null).unwrap();
+        // The page's text field has no name for screen readers yet, which the check would fail.
+        let builder = egui_kittest::Harness::builder().with_accessibility_check(false);
+        let mut h = builder.with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        let right = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Title").rect().right();
+        // The first Delete is the presentation's own.
+        for label in ["Delete", "Video"] {
+            for button in h.get_all_by_role_and_label(egui::accesskit::Role::Button, label) {
+                let end = button.rect().right();
+                assert!(end <= right + 0.5, "{label} ends at {end}, past the fields' {right}");
+            }
+        }
     }
 
     #[test]
