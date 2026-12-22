@@ -374,18 +374,19 @@ pub const BYTES_FLOOR: u64 = 512 << 20;
 /// The most [`max_bytes`] grows to, however much memory the computer has (4 GiB).
 pub const BYTES_CEILING: u64 = 4 << 30;
 
-/// The memory an open project takes for each byte of its file, as measured opening projects of
-/// GeoJSON layers from the command line:
-/// - polygons of 40 vertices and 8 attributes: about 2 (337 MiB took 731 MiB; 674 MiB, 1.41 GiB;
-///   the app took 576 MiB more than empty to open and draw the first);
-/// - points with 12 short text attributes: about 4.4 (101 MiB took 449 MiB);
-/// - points with 30 one-letter attributes, about the most a byte of file costs: about 5.2
-///   (87 MiB took 453 MiB).
+/// The memory an open project takes for each byte of its file, as measured on RustGIS 0.12.0 opening
+/// projects of one layer from the command line, above what an empty run takes:
+/// - points of 12 short text attributes, points of 30 one-letter attributes, and polygons of 40
+///   vertices and 8 attributes: 0.7 to 0.8 (an 87 MB file took 69 MiB, a 121 MB one 96 MiB);
+/// - points with no attributes and whole-number coordinates: 1.2;
+/// - lines and polygons of a few vertices with one-digit coordinates and no attributes, about the
+///   most a byte of file costs: 2.7 to 3 (a 77 MB file took 217 MiB).
 ///
-/// Planned at 5: at the limit, even the most measured takes little more than a quarter of the
-/// memory, and a project of the size in #1615 (659 MiB) opens on a computer sold as 16 GB, which
-/// reports a little less than 16 GiB.
-const MEMORY_PER_BYTE: u64 = 5;
+/// Editing such a layer and saving it again took no more than 0.4 a byte beside that. Planned at 3:
+/// at the limit, even the most measured takes about a quarter of the memory. Import Maps and a
+/// recovery copy hold the text beside the project, about 1 more: up to a third. A file made for it
+/// takes more (a line of empty parts, `[],` each, about 8), so two thirds at the limit.
+const MEMORY_PER_BYTE: u64 = 3;
 
 /// Largest project file read or saved on this computer (#1615): on the desktop as much as a
 /// quarter of its memory holds open at [`MEMORY_PER_BYTE`] a byte, from [`BYTES_FLOOR`] up to
@@ -408,7 +409,7 @@ fn max_bytes_for(memory: Option<u64>) -> u64 {
 }
 
 /// The most [`max_bytes`] grows to in this build: [`BYTES_CEILING`] on a 64-bit build. A 32-bit
-/// build stays at [`BYTES_FLOOR`] whatever the memory: an open project takes 2 to 5 times its file
+/// build stays at [`BYTES_FLOOR`] whatever the memory: an open project takes up to 3 times its file
 /// in address space, which 4 GiB doesn't hold for a larger one.
 fn ceiling() -> u64 {
     if usize::BITS >= 64 { BYTES_CEILING } else { BYTES_FLOOR }
@@ -4616,17 +4617,17 @@ mod limit_tests {
         std::fs::remove_file(&path).unwrap();
     }
 
-    /// A quarter of the memory, at 5 bytes a byte of project: a twentieth of it, from 512 MiB to
+    /// A quarter of the memory, at 3 bytes a byte of project: a twelfth of it, from 512 MiB to
     /// 4 GiB; 512 MiB where the memory isn't known (the browser).
     #[test]
     fn the_project_limit_follows_the_memory() {
         assert_eq!(max_bytes_for(None), BYTES_FLOOR);
-        assert_eq!(max_bytes_for(Some(8 * GIB)), BYTES_FLOOR, "never below the floor");
+        assert_eq!(max_bytes_for(Some(5 * GIB)), BYTES_FLOOR, "never below the floor");
         // Within this build's ceiling: a 32-bit build stays at the floor.
         let within = |v: u64| v.clamp(BYTES_FLOOR, ceiling());
-        assert_eq!(max_bytes_for(Some(16 * GIB)), within(16 * GIB / 20));
-        assert_eq!(max_bytes_for(Some(64 * GIB)), within(64 * GIB / 20));
-        assert_eq!(max_bytes_for(Some(80 * GIB)), ceiling());
+        assert_eq!(max_bytes_for(Some(16 * GIB)), within(16 * GIB / 12));
+        assert_eq!(max_bytes_for(Some(32 * GIB)), within(32 * GIB / 12));
+        assert_eq!(max_bytes_for(Some(48 * GIB)), ceiling());
         assert_eq!(max_bytes_for(Some(1024 * GIB)), ceiling(), "never above the ceiling");
         assert_eq!(max_bytes_for(Some(u64::MAX)), ceiling(), "no overflow");
         // The 659 MiB project of #1615 opens on a computer sold as 16 GB, which reports less (in a
@@ -4645,7 +4646,7 @@ mod limit_tests {
         if usize::BITS >= 64 {
             assert!(max_bytes_for(Some(needed)) >= size && max_bytes_for(Some(needed - GIB)) < size);
         }
-        assert_eq!(needed / GIB, 13);
+        assert_eq!(needed / GIB, 8);
     }
 
     /// Writing stops at the limit: what comes after it is never serialized.

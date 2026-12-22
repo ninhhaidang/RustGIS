@@ -19,7 +19,7 @@ refuses a project saved with a layout open; save it on the map view for it to op
 A project file holds the features of every layer loaded whole (GeoJSON, KML/KMZ, GPX, and
 Shapefiles of up to 100,000 features), so a project of many such layers grows large. How large a
 project can be saved and opened follows the computer's memory: on the desktop, as much as a
-quarter of it holds open (about 800 MiB of project for every 16 GB), from 512 MiB up to 4 GiB; in
+quarter of it holds open (about 1.3 GiB of project for every 16 GB), from 512 MiB up to 4 GiB; in
 the web app and a 32-bit build, 512 MiB. Save refuses a project past it, rather than writing one that can't be opened
 again, and Open refuses a larger file, saying its size, the limit, and how much memory a computer
 needs to open it. A project saved on a
