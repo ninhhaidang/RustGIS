@@ -2048,6 +2048,13 @@ fn tile_row(app: &mut RustGisApp, ui: &mut Ui, i: usize, moves: [bool; 2], reord
             }
         })
         .on_hover_text(tl!("How the layer's colours combine with the tile layers and basemap beneath."));
+        // Greyed, lightened or changed in contrast (#5200), as a raster's Tone menu offers.
+        crate::widgets::submenu(ui, tl!("Tone"), |ui| {
+            if let Some(mut p) = crate::ribbon::tone_rows(ui, ("tiles", i as u64), tile.tone) {
+                p["index"] = json!(i);
+                action = Some(("layer.tone", p));
+            }
+        });
         // Shown only inside a polygon layer's shapes (#2530), as a layer's Masking menu offers.
         crate::widgets::submenu(ui, tl!("Masking"), |ui| {
             if ui.radio(tile.mask.is_none(), tl!("No mask")).clicked() {
@@ -13085,6 +13092,40 @@ pub(crate) mod tests {
         h.run_steps(2);
         assert!(h.state().session.map().tiles.iter().all(|t| t.name != "Depths"));
         assert!(h.query_by_role(Role::Slider).is_none(), "a tile command closes its menu");
+    }
+
+    /// Tone in a tile layer's menu (#5200) greys that layer, one step a change, and takes it off.
+    #[test]
+    fn a_tile_layers_menu_sets_its_tone() {
+        let _turn = crate::fetching::turn();
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        for name in ["Depths", "Roads"] {
+            app.run(
+                "map.addTiles",
+                json!({"url": format!("https://example.org/{name}/{{z}}/{{x}}/{{y}}.png"), "name": name, "overlay": true}),
+            )
+            .unwrap();
+        }
+        let tone = |h: &egui_kittest::Harness<'_, RustGisApp>, name: &str| {
+            h.state().session.map().tiles.iter().find(|t| t.name == name).unwrap().tone
+        };
+        let mut h = menu_controls_harness(app);
+        h.get_by_label("Depths").click_secondary();
+        h.run_steps(3);
+        h.get_by_label("Tone").click();
+        h.run_steps(3);
+        let track = h.get_by_role_and_label(Role::Slider, "Saturation").rect();
+        menu_controls_click(&mut h, track.left_center() + vec2(1.0, 0.0));
+        h.run_steps(2);
+        let set = tone(&h, "Depths").expect("the track click sets a tone");
+        assert!(set.saturation < -80.0 && set.brightness == 0.0 && set.contrast == 0.0, "{set:?}");
+        assert_eq!(tone(&h, "Roads"), None, "the other tile layer is as it was");
+        assert!(h.query_by_role_and_label(Role::Slider, "Saturation").is_some(), "the menu stays open");
+        h.get_by_label("Reset").click();
+        h.run_steps(2);
+        assert_eq!(tone(&h, "Depths"), None);
     }
 
     /// #808: a web tile layer is listed at its place among the map's layers, moves past them

@@ -705,8 +705,8 @@ their credits are shown in the corner of the map and drawn on exports. A layer's
 (`attribution`) stands in place of its tiles' (a TileJSON's or an archive's), which show when it
 names none; a MapLibre style keeps its sources' credits beside it.
 
-The `layer.tone` command greys, lightens or changes the contrast of one tile layer alone
-(see [Layer effects](cartography.md#layer-effects)).
+**Tone** in a tile layer's menu greys, lightens or changes the contrast of that layer alone
+(`layer.tone`, see [Layer effects](cartography.md#layer-effects)).
 
 Use Explore to click features in vector PMTiles, MBTiles or MVT layers added as data and see
 their source-layer names and attributes in a pop-up. This works with **Topmost Layer** or

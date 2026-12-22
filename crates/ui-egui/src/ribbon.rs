@@ -5472,6 +5472,35 @@ fn beneath_controls(
     }
 }
 
+/// A raster or tile layer's tone (#5200): a slider for each setting, then a button that takes it
+/// off. Answers the keys to give `layer.tone` once one is changed (a drag when it is let go). `id`
+/// names the layer; a tone saved out of range (edited by hand) shows as drawn.
+pub(crate) fn tone_rows(ui: &mut Ui, id: (&'static str, u64), current: Option<rustgis_engine::map::effects::Tone>) -> Option<Value> {
+    use rustgis_engine::map::effects::TONE_RANGE;
+    let tone = current.map(|t| t.drawn()).unwrap_or_default();
+    let mut set = None;
+    egui::Grid::new(("layer_tone", id)).num_columns(2).show(ui, |ui| {
+        for (key, label, value) in [
+            ("saturation", tl!("Saturation"), tone.saturation),
+            ("brightness", tl!("Brightness"), tone.brightness),
+            ("contrast", tl!("Contrast"), tone.contrast),
+        ] {
+            let input_label = ui.label(label);
+            let mut v = value;
+            let drag = Dragged::lend(ui, egui::Id::unique(("layer_tone", key, id)), &mut v);
+            let resp = ui.add(egui::Slider::new(&mut v, -TONE_RANGE..=TONE_RANGE).update_while_editing(false)).labelled_by(input_label.id);
+            if drag.settled(ui, &resp, &mut v) && v != value {
+                set = Some(json!({key: v}));
+            }
+            ui.end_row();
+        }
+    });
+    if ui.add_enabled(current.is_some(), egui::Button::new(tl!("Reset"))).clicked() {
+        set = Some(json!({"reset": true}));
+    }
+    set
+}
+
 /// A heat map's settings on layer `id` (#882 piece 8b): its radius and unit, the weight field,
 /// the maximum (automatic or fixed) and the colour ramp, each sent to `layer.aggregation` as it
 /// changes (a drag when it is let go).
@@ -6366,6 +6395,15 @@ fn raster_style_groups(app: &mut RustGisApp, ui: &mut Ui) {
                     let _ = app.run("raster.rotation", json!({"angle": a}));
                 }
                 ui.label(egui::RichText::new(tl!("Rotation")).size(11.5));
+            });
+        });
+        col(ui, |ui| {
+            let (id, tone) = (layer.id, layer.tone);
+            small_form_menu(ui, app, "contrast", "Tone", "Grey, lighten or change the contrast of this layer alone.", move |ui, app| {
+                if let Some(mut p) = tone_rows(ui, ("ribbon", u64::from(id)), tone) {
+                    p["layer"] = json!(id);
+                    let _ = app.run("layer.tone", p);
+                }
             });
         });
     });

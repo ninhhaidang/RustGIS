@@ -1412,8 +1412,8 @@ ribbon and the layer's right-click menu. A tab per topic shows one part at a tim
   empty, the layer shows none, and **Use the File's Credit** goes back to the file's
   (`layer.credit`).
 - **Display**: the visibility range (**Out Beyond**, **In Beyond**, **Clear Limits**),
-  **Transparency**, **Masking**, a raster's **Layer Blend** or a feature layer's **Reference
-  scale**, and the **Depth priority** that View › Scene › Raise and Lower Priority change (a
+  **Transparency**, **Masking**, a raster's **Layer Blend** and **Tone** or a feature layer's
+  **Reference scale**, and the **Depth priority** that View › Scene › Raise and Lower Priority change (a
   higher one draws on top, whatever the layer order). A polygon layer also has its
   **Extrusion**, as Style › Extrusion, Faces and Light and Shadow set it: the **Type** (None,
   Constant height or By a numeric field) and, once extruded, the **Height (m)** of a constant
@@ -1627,21 +1627,23 @@ that isn't extruded yet refuses the whole list and changes none; the message nam
 
 For a raster layer, the **Style** tab also has **Layer Blend** (multiply, screen, overlay,
 darken, lighten, difference), **Swipe** (the layer shows only left of a divider you slide, to
-compare it with what's beneath), **Masking** and **Rotation**.
+compare it with what's beneath), **Masking**, **Rotation** and **Tone**.
 
-The `layer.tone` command changes the colours of one raster or tile layer and of nothing above or
-below it: `saturation` (-100 is grey), `brightness` (-100 is black, 100 white) and `contrast`, each
--100 to 100 and 0 as the layer is. Greyed and lightened, imagery or an OpenStreetMap basemap steps
-back behind the data drawn over it, or behind a copy of itself in natural colour shown only inside
-the study area with **Masking**. The numbers mean what they do in **View › Postprocessing**, which
-changes the whole view. What is transparent stays so, the layer's transparency, blend and mask work
-as before, and a page, a PNG, a PDF, an SVG and the web app draw it alike. A tile layer draws its
-labels in the tone too. A toned tile layer is slower to pan and zoom in the window, as a masked one
-is: it is drawn as a picture instead of tile by tile on the graphics card. The legend keeps the
-layer's own colours, and **Export Raster** its own values. Feature layers take no tone: their
-symbols have colours of their own. Name a raster by `"layer"`, and a tile layer by its name in
-`"layer"` or by its `"index"`: `{"layer": "OpenStreetMap", "saturation": -100, "brightness": 25}`.
-`"reset": true` takes the tone off.
+**Tone** changes the colours of one raster or tile layer and of nothing above or below it:
+**Saturation** (-100 is grey), **Brightness** (-100 is black, 100 white) and **Contrast**, each 0 as
+the layer is. Greyed and lightened, imagery or an OpenStreetMap basemap steps back behind the data
+drawn over it, or behind a copy of itself in natural colour shown only inside the study area with
+**Masking**. The numbers mean what they do in **View › Postprocessing**, which changes the whole
+view. What is transparent stays so, the layer's transparency, blend and mask work as before, and a
+page, a PNG, a PDF, an SVG and the web app draw it alike. For a raster it is on the **Style** tab
+and in the Layer Properties pane's Display tab; for a tile layer (which draws its labels in the tone
+too) in its menu in the Layers pane. A toned tile layer is slower to pan and zoom in the window, as
+a masked one is: it is drawn as a picture instead of tile by tile on the graphics card. The legend
+keeps the layer's own colours, and **Export Raster** its own values. Feature layers take no tone:
+their symbols have colours of their own.
+`layer.tone` sets it (`saturation`, `brightness`, `contrast`, each -100 to 100; `"reset": true`
+takes it off), on a raster by `"layer"` and on a tile layer by its name in `"layer"` or its
+`"index"`: `{"layer": "OpenStreetMap", "saturation": -100, "brightness": 25}`.
 
 **Masking** can also show a layer only where a raster's values are in a range, such as a rock
 texture on slopes above 25° or a shading on the plains below 300 m. Pick the **Raster** (a slope
