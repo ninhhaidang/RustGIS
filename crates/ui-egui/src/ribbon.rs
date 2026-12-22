@@ -9088,10 +9088,13 @@ mod tests {
         }
         let mut app = cities();
         add_two_rasters(&mut app);
-        app.run("layer.mask", json!({"layer": "Cities", "mask": {"raster": "DEM A"}})).unwrap();
         let a = app.session.map().layer_by_name("DEM A").unwrap().id;
         app.run("layer.remove", json!({"layer": a})).unwrap();
-        assert!(app.session.map().layer_by_name("Cities").unwrap().raster_mask.is_some(), "the mask outlives its raster");
+        // A project or layer file can name a mask raster not present in the map; the menu still
+        // shows it as a disabled row.
+        let cities_id = app.session.map().layer_by_name("Cities").unwrap().id;
+        app.session.map_mut().layer_mut(cities_id).unwrap().raster_mask =
+            Some(rustgis_engine::map::effects::ValueMask { raster: "DEM A".into(), min: None, max: None, inside: true, feather: 0.0 });
         app.run("layer.select", json!({"layer": "Cities"})).unwrap();
         let mut h = tab_harness(app, feature_style_groups);
         h.get_by_label("Masking").click();

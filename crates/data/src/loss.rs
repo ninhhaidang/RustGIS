@@ -242,7 +242,7 @@ loss_codes! {
     DroppedMask => (
         "dropped.mask",
         Dropped,
-        "A layer's mask was cleared because the destination map has no compatible mask layer by that name.",
+        "A layer's mask was cleared because its map no longer has a compatible mask layer by that name.",
         "Copy or add the mask layer with the layer it masks."
     ),
     DroppedMaskCoverage => (

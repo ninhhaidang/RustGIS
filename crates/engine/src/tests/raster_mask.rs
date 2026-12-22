@@ -40,6 +40,72 @@ fn layer_mask_takes_a_rasters_values_in_place_of_polygons() {
     assert_eq!(masks(&s, "Cities"), (None, None));
 }
 
+/// Removing the raster whose values mask a layer takes the mask off and says so once; undo brings
+/// the raster and mask back.
+#[test]
+fn removing_a_layers_raster_mask_takes_its_mask_off_and_says_so() {
+    let (mut s, dem) = with_dem();
+    s.run("layer.mask", &json!({"layer": "Cities", "mask": {"raster": dem, "min": 250}})).unwrap();
+    let mark = s.notice_mark();
+    s.run("layer.remove", &json!({"layer": dem})).unwrap();
+    let notices: Vec<_> = s
+        .notices_since(mark)
+        .iter()
+        .filter(|notice| notice.loss() == Some(rustgis_data::loss::LossCode::DroppedMask))
+        .map(|notice| notice.text.clone())
+        .collect();
+    assert_eq!(notices, ["1 feature or raster layer(s) lost their mask when layer 'dem' was removed: 'Cities'; they draw whole"]);
+    assert_eq!(masks(&s, "Cities"), (None, None));
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert!(s.map().layer_by_name("dem").is_some());
+    assert_eq!(masks(&s, "Cities").1.map(|mask| (mask.raster, mask.min)), Some(("dem".to_string(), Some(250.0))));
+
+    s.run("layer.mask", &json!({"layer": "dem", "mask": "Countries"})).unwrap();
+    s.run("layer.remove", &json!({"layer": "Countries"})).unwrap();
+    assert_eq!(masks(&s, "dem"), (None, None), "raster layers use the same polygon-mask field");
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!(masks(&s, "dem").0.as_deref(), Some("Countries"));
+}
+
+/// A layer holding both a polygon mask and a raster mask (as a layer file can) keeps the other
+/// mask when one source is removed, and the notice does not claim it draws whole until the last
+/// mask is gone.
+#[test]
+fn removing_one_mask_from_a_dual_masked_layer_keeps_the_other_and_wording_matches() {
+    let (mut s, dem) = with_dem();
+    let cities = s.map().layer_by_name("Cities").unwrap().id;
+    {
+        let layer = s.map_mut().layer_mut(cities).unwrap();
+        layer.mask = Some("Lakes".to_string());
+        layer.raster_mask = Some(ValueMask { raster: "dem".to_string(), min: Some(250.0), max: None, inside: true, feather: 0.0 });
+    }
+    let mark = s.notice_mark();
+    s.run("layer.remove", &json!({"layer": "Lakes"})).unwrap();
+    let notices: Vec<_> = s
+        .notices_since(mark)
+        .iter()
+        .filter(|notice| notice.loss() == Some(rustgis_data::loss::LossCode::DroppedMask))
+        .map(|notice| notice.text.clone())
+        .collect();
+    assert_eq!(
+        notices,
+        ["1 feature or raster layer(s) lost a mask when layer 'Lakes' was removed: 'Cities'; their remaining mask still applies"]
+    );
+    assert_eq!(masks(&s, "Cities").0, None);
+    assert_eq!(masks(&s, "Cities").1.map(|mask| mask.raster), Some("dem".to_string()));
+
+    let mark = s.notice_mark();
+    s.run("layer.remove", &json!({"layer": dem})).unwrap();
+    let notices: Vec<_> = s
+        .notices_since(mark)
+        .iter()
+        .filter(|notice| notice.loss() == Some(rustgis_data::loss::LossCode::DroppedMask))
+        .map(|notice| notice.text.clone())
+        .collect();
+    assert_eq!(notices, ["1 feature or raster layer(s) lost their mask when layer 'dem' was removed: 'Cities'; they draw whole"]);
+    assert_eq!(masks(&s, "Cities"), (None, None));
+}
+
 #[test]
 fn a_raster_mask_that_cant_mask_is_refused_and_changes_nothing() {
     let (mut s, dem) = with_dem();

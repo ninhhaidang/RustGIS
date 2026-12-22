@@ -13168,6 +13168,7 @@ fn references_follow_layer(s: &mut Session, old: &str, new: &str) {
 pub(crate) fn drop_layers(s: &mut Session, ids: &[u32]) {
     let m = s.map_mut();
     let names: Vec<String> = m.layers.iter().filter(|l| ids.contains(&l.id)).map(|l| l.name.clone()).collect();
+    let removed_masks = masks_before_removal(m, ids);
     let outgoing_rasters: Vec<rustgis_map::RasterLayer> =
         m.layers.iter_mut().filter(|l| ids.contains(&l.id)).filter_map(|l| l.raster.take()).collect();
     // The tile layers drawn over them and any empty-group outline anchors keep their place.
@@ -13175,19 +13176,104 @@ pub(crate) fn drop_layers(s: &mut Session, ids: &[u32]) {
     for old in outgoing_rasters {
         s.settle_replaced_raster(old, "removed before it landed");
     }
-    follow_removal(s, &names);
+    follow_removal(s, &names, &removed_masks);
 }
 
 /// What follows the removal of the layers called `names` from the active map.
-fn follow_removal(s: &mut Session, names: &[String]) {
+fn follow_removal(s: &mut Session, names: &[String], removed_masks: &RemovedMasks) {
     terrain_follows_removal(s, names);
     square_labels_follow_removal(s, names);
     layouts_follow_removal(s, names);
     pages_follow_removal(s, names);
-    tiles_follow_removal(s, names);
+    masks_follow_removal(s, names, removed_masks);
     // A legend that left it out forgets it.
     for n in names {
         legends_follow_layer(s, n, None);
+    }
+}
+
+/// Surviving layers whose resolved polygon or raster mask source is in the removed set.
+#[derive(Default)]
+struct RemovedMasks {
+    polygon_targets: std::collections::HashSet<u32>,
+    raster_targets: std::collections::HashSet<u32>,
+}
+
+/// Indexes, by lowercase name, the first polygon layer id and the first two raster layer ids in
+/// `map`, matching the renderer's polygon-mask and value-mask lookup order in one pass.
+fn mask_source_index(
+    map: &rustgis_map::Map,
+) -> (std::collections::HashMap<String, u32>, std::collections::HashMap<String, (u32, Option<u32>)>) {
+    let mut first_polygon: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    let mut first_rasters: std::collections::HashMap<String, (u32, Option<u32>)> = std::collections::HashMap::new();
+    for layer in &map.layers {
+        if layer.geometry_type() == GeometryType::Polygon {
+            first_polygon.entry(layer.name.to_ascii_lowercase()).or_insert(layer.id);
+        }
+        if layer.is_raster() {
+            first_rasters
+                .entry(layer.name.to_ascii_lowercase())
+                .and_modify(|(_, second)| {
+                    if second.is_none() {
+                        *second = Some(layer.id);
+                    }
+                })
+                .or_insert((layer.id, None));
+        }
+    }
+    (first_polygon, first_rasters)
+}
+
+/// Finds surviving layers whose active polygon or raster mask source is among `ids`, before those
+/// layers are removed.
+fn masks_before_removal(map: &rustgis_map::Map, ids: &[u32]) -> RemovedMasks {
+    let removed: std::collections::HashSet<u32> = ids.iter().copied().collect();
+    let has_masked = map.layers.iter().any(|layer| !removed.contains(&layer.id) && (layer.mask.is_some() || layer.raster_mask.is_some()));
+    if !has_masked {
+        return RemovedMasks::default();
+    }
+    let (first_polygon, first_rasters) = mask_source_index(map);
+    let mut polygon_targets = std::collections::HashSet::new();
+    let mut raster_targets = std::collections::HashSet::new();
+    for layer in &map.layers {
+        if removed.contains(&layer.id) {
+            continue;
+        }
+        if let Some(mask_name) = layer.mask.as_deref()
+            && let Some(&source_id) = first_polygon.get(&mask_name.to_ascii_lowercase())
+            && source_id != layer.id
+            && removed.contains(&source_id)
+        {
+            polygon_targets.insert(layer.id);
+        }
+        if let Some(value_mask) = layer.raster_mask.as_ref()
+            && let Some(&(first_id, second_id)) = first_rasters.get(&value_mask.raster.to_ascii_lowercase())
+        {
+            let source_id = if first_id != layer.id { Some(first_id) } else { second_id };
+            if source_id.is_some_and(|id| removed.contains(&id)) {
+                raster_targets.insert(layer.id);
+            }
+        }
+    }
+    RemovedMasks { polygon_targets, raster_targets }
+}
+
+/// After layers called `names` are removed: clears polygon and raster masks on surviving map
+/// layers and tile layers whose mask source was removed with no compatible layer left, and
+/// publishes one `DroppedMask` notice covering all affected layers; Undo restores the removed
+/// layers and masks together.
+fn masks_follow_removal(s: &mut Session, names: &[String], removed_masks: &RemovedMasks) {
+    let layer_notice = layers_follow_removal(s, names, removed_masks);
+    let tile_notice = tiles_follow_removal(s, names);
+    let notice = match (layer_notice, tile_notice) {
+        (Some(layers), Some(tiles)) => {
+            Some(crate::notice_text::NoticeText::format("{layers}; {tiles}", [("layers", layers), ("tiles", tiles)]))
+        }
+        (Some(notice), None) | (None, Some(notice)) => Some(notice),
+        (None, None) => None,
+    };
+    if let Some(notice) = notice {
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedMask, notice);
     }
 }
 
@@ -13201,6 +13287,83 @@ fn removed_notice(keys: [&'static str; 2], count: usize, named: &[&str]) -> Opti
     let key = if named.len() == 1 { one } else { more };
     let names = named.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ");
     Some(crate::notice_text::NoticeText::format(key, [("count", count.to_string().into()), ("names", names.into())]))
+}
+
+/// After layers called `names` are removed: a feature or raster layer whose mask source was
+/// removed, with no compatible layer of that name left, loses that mask, so it isn't masked unseen
+/// by a layer of that name added later. Returns one notice text for all such layers.
+fn layers_follow_removal(s: &mut Session, names: &[String], removed_masks: &RemovedMasks) -> Option<crate::notice_text::NoticeText> {
+    if removed_masks.polygon_targets.is_empty() && removed_masks.raster_targets.is_empty() {
+        return None;
+    }
+    let (first_polygon, first_rasters) = mask_source_index(s.map());
+    let removed: Vec<&String> = names.iter().collect();
+    let mut named: Vec<&str> = Vec::new();
+    let mut affected = Vec::new();
+    let mut still_masked = 0usize;
+    for layer in &mut s.map_mut().layers {
+        let polygon_gone = removed_masks.polygon_targets.contains(&layer.id)
+            && layer.mask.as_deref().is_some_and(|mask_name| {
+                let has_other = first_polygon.get(&mask_name.to_ascii_lowercase()).is_some_and(|&source_id| source_id != layer.id);
+                !has_other && reads_removed(&[mask_name], &removed, &mut named)
+            });
+        let raster_gone = removed_masks.raster_targets.contains(&layer.id)
+            && layer.raster_mask.as_ref().is_some_and(|value_mask| {
+                let has_other = first_rasters
+                    .get(&value_mask.raster.to_ascii_lowercase())
+                    .is_some_and(|&(first_id, second_id)| first_id != layer.id || second_id.is_some());
+                !has_other && reads_removed(&[&value_mask.raster], &removed, &mut named)
+            });
+        if polygon_gone {
+            layer.mask = None;
+        }
+        if raster_gone {
+            layer.raster_mask = None;
+        }
+        if polygon_gone || raster_gone {
+            let has_remaining_mask = layer.mask.as_deref().is_some_and(|mask_name| {
+                first_polygon.get(&mask_name.to_ascii_lowercase()).is_some_and(|&source_id| source_id != layer.id)
+            }) || layer.raster_mask.as_ref().is_some_and(|value_mask| {
+                first_rasters
+                    .get(&value_mask.raster.to_ascii_lowercase())
+                    .is_some_and(|&(first_id, second_id)| first_id != layer.id || second_id.is_some())
+            });
+            if has_remaining_mask {
+                still_masked += 1;
+            }
+            affected.push(crate::notice_text::NoticeText::format("'{name}'", [("name", layer.name.clone().into())]));
+        }
+    }
+    let count = affected.len();
+    if count == 0 {
+        return None;
+    }
+    let keys = if still_masked == 0 {
+        [
+            "{count} feature or raster layer(s) lost their mask when layer {names} was removed: {layers}; they draw whole",
+            "{count} feature or raster layer(s) lost their mask when layers {names} were removed: {layers}; they draw whole",
+        ]
+    } else if still_masked == count {
+        [
+            "{count} feature or raster layer(s) lost a mask when layer {names} was removed: {layers}; their remaining mask still applies",
+            "{count} feature or raster layer(s) lost a mask when layers {names} were removed: {layers}; their remaining mask still applies",
+        ]
+    } else {
+        [
+            "{count} feature or raster layer(s) lost a mask when layer {names} was removed: {layers}; layers with no mask left draw whole",
+            "{count} feature or raster layer(s) lost a mask when layers {names} were removed: {layers}; layers with no mask left draw whole",
+        ]
+    };
+    let key = if named.len() == 1 { keys[0] } else { keys[1] };
+    let removed_names = named.iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(", ");
+    Some(crate::notice_text::NoticeText::format(
+        key,
+        [
+            ("count", count.to_string().into()),
+            ("names", removed_names.into()),
+            ("layers", crate::notice_text::NoticeText::list_capped(affected)),
+        ],
+    ))
 }
 
 /// After layers called `names` are removed: a table's, chart's, colorbar's or profile's layer, and a
@@ -13252,7 +13415,7 @@ fn layouts_follow_removal(s: &mut Session, names: &[String]) {
 /// polygon layer of that name left, loses its mask, so it draws whole as it is shown and saved,
 /// and isn't masked unseen by a layer of that name added later: how many tile layers, said once.
 /// Undo brings the mask back with the layer.
-fn tiles_follow_removal(s: &mut Session, names: &[String]) {
+fn tiles_follow_removal(s: &mut Session, names: &[String]) -> Option<crate::notice_text::NoticeText> {
     let polygon =
         |s: &Session, n: &str| s.map().layers.iter().any(|l| l.name.eq_ignore_ascii_case(n) && l.geometry_type() == GeometryType::Polygon);
     let gone: Vec<&String> = names.iter().filter(|n| !polygon(s, n)).collect();
@@ -13268,9 +13431,7 @@ fn tiles_follow_removal(s: &mut Session, names: &[String]) {
         "{count} tile layer(s) were masked by the removed layer {names}: their mask is taken off, so they draw whole",
         "{count} tile layer(s) were masked by the removed layers {names}: their mask is taken off, so they draw whole",
     ];
-    if let Some(notice) = removed_notice(keys, count, &named) {
-        s.notify_loss(rustgis_data::loss::LossCode::DroppedMask, notice);
-    }
+    removed_notice(keys, count, &named)
 }
 
 /// Whether `reads`, the layer names one item reads, hold a removed one: each of `gone` it reads
@@ -13458,6 +13619,7 @@ fn remove(s: &mut Session, p: &Value) -> CmdResult {
     // The layer that takes the place of the topmost one removed becomes the active layer.
     let at = ids.iter().filter_map(|id| m.layer_index(*id)).min().ok_or("no such layer")?;
     let names: Vec<String> = ids.iter().filter_map(|id| m.layer(*id).map(|l| l.name.clone())).collect();
+    let removed_masks = masks_before_removal(m, &ids);
     let outgoing_rasters: Vec<rustgis_map::RasterLayer> =
         m.layers.iter_mut().filter(|l| ids.contains(&l.id)).filter_map(|l| l.raster.take()).collect();
     // The tile layers drawn over them and any empty-group outline anchors keep their place.
@@ -13467,7 +13629,7 @@ fn remove(s: &mut Session, p: &Value) -> CmdResult {
         s.settle_replaced_raster(old, "removed before it landed");
     }
     s.set_layer_selection(next.into_iter().collect(), next);
-    follow_removal(s, &names);
+    follow_removal(s, &names, &removed_masks);
     Ok(Value::Null)
 }
 
