@@ -37,6 +37,9 @@ pub mod pam;
 #[cfg(feature = "pdf")]
 pub mod pdf;
 pub mod planetary;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod read_by_gdal;
 pub mod reproject;
 pub mod texture;
 pub mod wkt;

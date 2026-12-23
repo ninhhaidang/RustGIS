@@ -285,9 +285,9 @@ fn read(program: Program, path: &Path, crs: Crs) -> (Vec<String>, Vec<(Json, Jso
                 // Readers skip rows by their box, so it must fit the shape.
                 let numbers: Vec<f64> = wkt.split(['(', ')', ',', ' ']).filter_map(|n| n.parse().ok()).collect();
                 let along = |axis| numbers.iter().skip(axis).step_by(2).copied();
-                let [low, high] = [f64::INFINITY, f64::NEG_INFINITY];
-                let (xmin, ymin) = (along(0).fold(low, f64::min), along(1).fold(low, f64::min));
-                let (xmax, ymax) = (along(0).fold(high, f64::max), along(1).fold(high, f64::max));
+                let [no_min, no_max] = [f64::INFINITY, f64::NEG_INFINITY];
+                let (xmin, ymin) = (along(0).fold(no_min, f64::min), along(1).fold(no_min, f64::min));
+                let (xmax, ymax) = (along(0).fold(no_max, f64::max), along(1).fold(no_max, f64::max));
                 let bbox = json!({"xmin": xmin, "ymin": ymin, "xmax": xmax, "ymax": ymax});
                 assert_eq!(row["bbox"], bbox, "{}: the box of {wkt}", path.display());
                 from_wkt(wkt, crs)

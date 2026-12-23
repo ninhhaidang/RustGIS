@@ -204,9 +204,10 @@ jobs:
                     wasm_browser=false
                   fi
                   # GDAL/DuckDB second pass runs on PRs touching GDAL/DuckDB/external/reload paths, the
-                  # vector writers (GDAL and DuckDB read their files: export/other_programs.rs),
+                  # vector and raster writers (GDAL and DuckDB read their files: export/other_programs.rs,
+                  # raster/read_by_gdal.rs),
                   # engine tests, or any diff touching `test_runs(`, plus every push to main and nightly.
-                  if ! grep -zqE '^(crates/data/src/(source/(gdal|duckdb|external|fgb|geojson|gpkg|parquet|shp)|raster/gdal|filegdb|export|formats|interop|io[./]|sqlite|xml|wkb|zip\.|date|value)|crates/engine/src/(cmd/|project|sources|tests)|crates/engine/tests/|Cargo\.lock$|rust-toolchain|\.github/(scripts/(gdal-duckdb|install-gdal-duckdb)|workflows/(ci|test-rust)\.yml))' "$changed_file" \
+                  if ! grep -zqE '^(crates/data/src/(source/(gdal|duckdb|external|fgb|geojson|gpkg|parquet|shp)|raster/|filegdb|export|formats|interop|io[./]|sqlite|xml|wkb|zip\.|date|value)|crates/engine/src/(cmd/|project|sources|tests)|crates/engine/tests/|Cargo\.lock$|rust-toolchain|\.github/(scripts/(gdal-duckdb|install-gdal-duckdb)|workflows/(ci|test-rust)\.yml))' "$changed_file" \
                     && [ -z "$(git diff -G 'test_runs[[:space:]]*\(' --name-only "$fork_point" HEAD -- crates/data crates/engine 2>/dev/null)" ]; then
                     programs=false
                   fi

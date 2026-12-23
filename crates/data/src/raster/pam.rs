@@ -1143,7 +1143,10 @@ pub fn parse_gdal_metadata(text: &str) -> Option<Pam> {
     let (mut odd_bands, mut twice, mut cut) = (0usize, 0usize, 0usize);
     // An item's text, and whether it is longer than is kept (counted only once it is kept).
     let item_text = |item: roxmltree::Node| {
-        let t = item.text().map(str::trim).filter(|d| !d.is_empty())?;
+        // GDAL escapes a value before it writes the XML, which escapes it again. RustGIS escaped it
+        // once until 0.12: a name of its that holds the text of an entity (`&lt;`) can't be told apart.
+        let t = item.text()?.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&");
+        let t = Some(t.trim()).filter(|d| !d.is_empty())?;
         Some((t.chars().take(MAX_NAME).collect::<String>(), t.chars().nth(MAX_NAME).is_some()))
     };
     // The bands described so far, so a long document isn't searched again for each item.
@@ -1440,9 +1443,10 @@ pub fn gdal_metadata(
         items.push_str(&open);
         for c in name.chars() {
             match c {
-                '&' => items.push_str("&amp;"),
-                '<' => items.push_str("&lt;"),
-                '>' => items.push_str("&gt;"),
+                // Escaped twice, as GDAL does: it cuts a name at a character escaped once.
+                '&' => items.push_str("&amp;amp;"),
+                '<' => items.push_str("&amp;lt;"),
+                '>' => items.push_str("&amp;gt;"),
                 c if c.is_ascii() && !c.is_ascii_control() => items.push(c),
                 c if xml_cannot_hold(c) => items.push(' '),
                 c => items.push_str(&format!("&#{};", u32::from(c))),
@@ -1538,6 +1542,16 @@ mod tests {
         // A character XML can't hold is written as a space, so the document still reads.
         let xml = gdal_metadata(&[Some("a\u{1}b")], &[], &[], &[]).unwrap();
         assert_eq!(parse_gdal_metadata(&xml).unwrap().band(1).unwrap().description.as_deref(), Some("a b"));
+    }
+
+    /// GDAL escapes a name twice. One escaped once, as RustGIS wrote until 0.12, reads as well.
+    #[test]
+    fn names_gdal_escaped_twice_are_read() {
+        for escaped in ["Near &amp;amp; &amp;lt;far&amp;gt; &amp;quot;q&amp;quot;", "Near &amp; &lt;far&gt; \"q\""] {
+            let item = format!(r#"<Item name="DESCRIPTION" sample="0" role="description">{escaped}</Item>"#);
+            let pam = parse_gdal_metadata(&format!("<GDALMetadata>{item}</GDALMetadata>")).unwrap();
+            assert_eq!(pam.band(1).unwrap().description.as_deref(), Some("Near & <far> \"q\""));
+        }
     }
 
     /// A band whose scale or offset isn't a number keeps its stored values whole: the number its

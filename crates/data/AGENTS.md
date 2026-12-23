@@ -13,7 +13,9 @@ Read with the root [AGENTS.md](../../AGENTS.md); these rules add to it for data.
   catalogs in `src/query.rs` (`Func::spec`, `VARS`, `Kw`), which the parser reads, and in
   `docs/user-guide/expressions.md`.
 - **An export is checked with another program**: reading it back with our own reader can't show a
-  column only RustGIS finds, as #3203's KML had. A change to what a vector writer writes is checked by
+  column only RustGIS finds, as #3203's KML had. A change to what a vector export writes is checked by
   `src/export/other_programs.rs`, where GDAL or DuckDB reads every format we write; a new format goes
   in its `READ_BY`. `held` takes only a limit of the format that the export or the guide says, or a
-  change the other program makes itself, never one our writer could avoid.
+  change the other program makes itself, never one our writer could avoid. `src/raster/read_by_gdal.rs`
+  does the same for the GeoTIFFs and COGs we write. Publish to Source rewrites a file with writers of
+  its own (`src/publish/`), which neither checks.
