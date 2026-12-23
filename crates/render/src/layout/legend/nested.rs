@@ -22,6 +22,8 @@ pub(in crate::layout) struct Ink {
     plain: bool,
     /// Its patch gives the outline's width, which is final: no edge is added to it.
     no_edge: bool,
+    /// The legend gives it a title (#5196), which a block doesn't draw.
+    pub(super) detailed: bool,
 }
 
 impl Ink {
@@ -68,38 +70,36 @@ fn ink_of(l: &rustgis_map::Layer, s: &rustgis_map::Symbol, strokes: &[rustgis_ma
     let side = point_side(l, s, strokes, scale);
     // One its row would give no room is not drawn.
     if side <= 0.0 {
-        return Ink { up: 0.0, down: 0.0, side: 0.0, plain: false, no_edge: false };
+        return Ink { up: 0.0, down: 0.0, side: 0.0, plain: false, no_edge: false, detailed: false };
     }
     let k = l.size_factor(scale);
     // Its colour changes nothing here.
     let (symbol, stack) = if no_edge { (*s, Cow::Borrowed(strokes)) } else { edged(s, strokes, k, INK) };
     let Some((up, down)) = point_marks::ink_reach(&symbol, &stack) else {
-        return Ink { up: 0.0, down: 0.0, side: 0.0, plain: false, no_edge: false };
+        return Ink { up: 0.0, down: 0.0, side: 0.0, plain: false, no_edge: false, detailed: false };
     };
     let (up, down) = (up * k, down * k);
     // One past the largest a legend draws is cut to its square.
     let (up, down) = if up + down > MAX_LEGEND_SIDE as f32 { (side / 2.0, side / 2.0) } else { (up, down) };
-    Ink { up, down, side, plain: false, no_edge }
+    Ink { up, down, side, plain: false, no_edge, detailed: false }
 }
 
 /// The row of the sizes `entries` of the point layer `l` at 1:`scale`: the tallest marker first.
 ///
 /// An entry with a patch of the legend's own (#3735) takes its colours and draws no stacked strokes,
 /// as its row would.
-pub(super) fn block<'a>(
-    l: &'a rustgis_map::Layer,
-    entries: Vec<(LegendEntry, Option<rustgis_map::layout::LegendPatch>)>,
-    scale: f64,
-) -> LegendRow<'a> {
+pub(super) fn block<'a>(l: &'a rustgis_map::Layer, entries: Vec<(LegendEntry, super::details::Own)>, scale: f64) -> LegendRow<'a> {
     let mut block: Vec<(LegendEntry, Ink)> = entries
         .into_iter()
-        .map(|(mut en, patch)| {
+        .map(|(mut en, own)| {
+            let patch = own.patch;
             if let Some(patch) = patch {
                 en.symbol = patch.apply(&en.symbol);
             }
             let plain = patch.is_some();
             let no_edge = patch.is_some_and(|p| p.width.is_some());
-            let ink = Ink { plain, ..ink_of(l, &en.symbol, if plain { &[] } else { row_strokes(l, &en) }, scale, no_edge) };
+            let ink = ink_of(l, &en.symbol, if plain { &[] } else { row_strokes(l, &en) }, scale, no_edge);
+            let ink = Ink { plain, detailed: own.detail.is_some(), ..ink };
             (en, ink)
         })
         .collect();

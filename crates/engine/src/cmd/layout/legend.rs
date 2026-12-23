@@ -132,12 +132,13 @@ pub(in crate::cmd::layout) fn tells_legend_fit(kind: &ElementKind, p: &Value) ->
         || !column_breaks.is_empty()
         || *text_size != rustgis_map::layout::LEGEND_TEXT_PT
         || fit.kept() != LegendFit::Manual;
-    let refitted = ["w", "h", "title", "allClasses", "hideOther", "exclude", "layerOrder", "labels", "classLabels", "hiddenClasses"]
-        .iter()
-        .any(|k| given(k));
+    let refitted =
+        ["w", "h", "title", "allClasses", "hideOther", "exclude", "layerOrder", "labels", "classLabels", "classDetails", "hiddenClasses"]
+            .iter()
+            .any(|k| given(k));
     ["columns", "showNoData", "labels", "classLabels", "hiddenClasses", "patches", "fit", "showLayerNames", "showCounts", "title", "subtitle", "sizes", "oneRow"]
         .iter()
-        .chain(&["headings"])
+        .chain(&["headings", "classDetails"])
         .any(|k| given(k))
         || given("patchWidth")
         || given("patchHeight")
@@ -213,6 +214,7 @@ fn say_legend(s: &mut Session, li: usize, id: u32, whole: bool) {
         class_labels,
         hidden_classes,
         headings,
+        class_details,
         patches,
         show_counts,
         subtitle,
@@ -257,7 +259,7 @@ fn say_legend(s: &mut Session, li: usize, id: u32, whole: bool) {
     let styles = *styles;
     let wrap = *wrap_width;
     let one_row = *one_row;
-    let headings = headings.list.clone();
+    let (headings, class_details) = (headings.list.clone(), class_details.clone());
     let found = shown
         .and_then(|(name, center, scale)| Some((s.project.maps.iter_mut().find(|m| m.name.eq_ignore_ascii_case(&name))?, center, scale)));
     let Some((map, center, scale)) = found else {
@@ -285,6 +287,7 @@ fn say_legend(s: &mut Session, li: usize, id: u32, whole: bool) {
         class_labels: &class_labels,
         hidden_classes: &hidden_classes,
         headings: &headings,
+        class_details: Some(&class_details),
         patches: &patches,
         show_counts,
         sizes,
@@ -977,6 +980,9 @@ pub(in crate::cmd::layout) fn with_labels(
     Ok(out)
 }
 
+/// The refusal for `classDetails` on an element other than a legend.
+pub(in crate::cmd::layout) const ONLY_LEGEND_CLASS_DETAILS: &str = "only legends take classDetails";
+
 /// The refusal for `classLabels` on an element other than a legend.
 pub(in crate::cmd::layout) const ONLY_LEGEND_CLASS_LABELS: &str = "only legends take classLabels";
 
@@ -987,72 +993,159 @@ pub(in crate::cmd::layout) const CLASS_LABELS_SHAPE: &str =
 /// The most class names a refusal lists.
 const CLASSES_SAID: usize = 10;
 
-/// A legend's `classLabels` as given: each layer, as the map spells it, with each class and the
-/// text to show for it (`None`: the layer's own label again), or `None` for the layer to show all
-/// of its own labels again.
-pub(in crate::cmd::layout) type GivenClassLabels = Vec<(String, Option<Vec<(String, Option<String>)>>)>;
+/// What a legend is given for its layers' classes: each layer, as the map spells it, with each class
+/// and what it gets (`None`: what the legend holds for it goes), or `None` for all of the layer's.
+pub(in crate::cmd::layout) type GivenByClass<T> = Vec<(String, Option<Vec<(String, Option<T>)>>)>;
 
-/// A legend's `classLabels` from `p` (#3187): `None` when not given; an empty list for `{}`, which
-/// shows every class's own label again. A text for a class the layer doesn't list or for a layer
-/// with no classes to rename, a layer the map hasn't or a layer named twice is an error; taking a
-/// text off isn't, whatever the layer lists now.
+/// A legend's `classLabels` as given: the text to show for each class, or the layer's own again.
+pub(in crate::cmd::layout) type GivenClassLabels = GivenByClass<String>;
+
+/// A legend's `classDetails` as given (#5196): the title of each class.
+pub(in crate::cmd::layout) type GivenClassDetails = GivenByClass<ClassDetail>;
+
+/// How a key that gives something to a legend's classes by name is refused.
+struct ByClass {
+    key: &'static str,
+    shape: &'static str,
+    /// Of more classes than a legend holds.
+    too_many: &'static str,
+    /// Of a layer without classes, after its name.
+    no_classes: &'static str,
+}
+
+const CLASS_LABELS: ByClass = ByClass {
+    key: "classLabels",
+    shape: CLASS_LABELS_SHAPE,
+    too_many: "a legend can label at most",
+    no_classes: "has no classes to rename; give its name in labels",
+};
+
+const CLASS_DETAILS: ByClass = ByClass {
+    key: "classDetails",
+    shape: r#"classDetails is an object of layer names and their classes' details: {"<layer>": {"<class label>": {"title"?: "<text>"} | null} | null}"#,
+    too_many: "a legend can give details to at most",
+    no_classes: "has no classes to give details",
+};
+
+/// A legend's `classLabels` from `p` (#3187), as [`given_by_class`] reads them.
 pub(in crate::cmd::layout) fn legend_class_labels(
     input: &impl crate::cmd::InputSource,
     l: &Layout,
     frame: u32,
     p: &Value,
 ) -> Result<Option<GivenClassLabels>, String> {
-    let Some(v) = p.get("classLabels").filter(|v| !v.is_null()) else { return Ok(None) };
-    let given = v.as_object().ok_or(CLASS_LABELS_SHAPE)?;
-    let too_many = || format!("a legend can label at most {MAX_LEGEND_LABELS} classes");
+    given_by_class(
+        input,
+        (l, frame),
+        p,
+        &CLASS_LABELS,
+        |(name, class), text| match text {
+            Value::String(t) if t.trim().is_empty() => Ok(None),
+            Value::String(t) if t.chars().count() > MAX_LEGEND_LABEL_CHARS => Err(format!(
+                "a legend's label is at most {MAX_LEGEND_LABEL_CHARS} characters ('{class}' of '{name}' has {})",
+                t.chars().count()
+            )),
+            Value::String(t) => Ok(Some(t.clone())),
+            _ => Err(CLASS_LABELS.shape.into()),
+        },
+        |_| true,
+    )
+}
+
+/// A legend's `classDetails` from `p` (#5196), as [`given_by_class`] reads them: a class's title,
+/// within its limit; a blank or `null` title clears only the title (keeping a file's code and
+/// text), while `{}` or `null` takes off all the class holds; another key is an error.
+pub(in crate::cmd::layout) fn legend_class_details(
+    input: &impl crate::cmd::InputSource,
+    (l, frame): (&Layout, u32),
+    p: &Value,
+) -> Result<Option<GivenClassDetails>, String> {
+    given_by_class(
+        input,
+        (l, frame),
+        p,
+        &CLASS_DETAILS,
+        |(name, class), given| {
+            let map = given.as_object().ok_or(CLASS_DETAILS.shape)?;
+            if map.is_empty() {
+                return Ok(None);
+            }
+            let mut detail = ClassDetail::default();
+            for (key, text) in map {
+                if key != "title" {
+                    return Err(format!("a class's details are its title: a legend draws no '{key}' for one"));
+                }
+                match text {
+                    Value::Null => {}
+                    Value::String(t) if t.trim().is_empty() => {}
+                    Value::String(t) if t.chars().count() > MAX_LEGEND_LABEL_CHARS => {
+                        let chars = t.chars().count();
+                        return Err(format!(
+                            "a class's title is at most {MAX_LEGEND_LABEL_CHARS} characters ('{class}' of '{name}' has {chars})"
+                        ));
+                    }
+                    Value::String(t) => detail.title.clone_from(t),
+                    _ => return Err(CLASS_DETAILS.shape.into()),
+                }
+            }
+            Ok(Some(detail))
+        },
+        |detail| !detail.is_blank(),
+    )
+}
+
+/// What `p` gives a legend's classes under a [`ByClass`] key, each read by `read` from the layer's
+/// and the class's name and the value: `None` when not given; an empty list for `{}`, which takes
+/// off all the legend holds under it. Something for a class the layer doesn't list or for a layer
+/// with no classes (when `sets` holds), a layer the map hasn't or a layer named twice is an error;
+/// taking off isn't, whatever the layer lists now.
+fn given_by_class<T>(
+    input: &impl crate::cmd::InputSource,
+    (l, frame): (&Layout, u32),
+    p: &Value,
+    by: &ByClass,
+    read: impl Fn((&str, &str), &Value) -> Result<Option<T>, String>,
+    sets: impl Fn(&T) -> bool,
+) -> Result<Option<GivenByClass<T>>, String> {
+    let Some(v) = p.get(by.key).filter(|v| !v.is_null()) else { return Ok(None) };
+    let given = v.as_object().ok_or(by.shape)?;
     if given.len() > MAX_LEGEND_LABELS {
-        return Err(format!("classLabels names at most {MAX_LEGEND_LABELS} layers"));
+        return Err(format!("{} names at most {MAX_LEGEND_LABELS} layers", by.key));
     }
     let map = legend_map(input, l, frame)?;
     let mut room = MAX_LEGEND_LABELS;
-    let mut out: GivenClassLabels = Vec::new();
+    let mut out: GivenByClass<T> = Vec::new();
     for (n, classes) in given {
         let classes = match classes {
             Value::Null => None,
             Value::Object(c) if c.is_empty() => None,
             Value::Object(c) => Some(c),
-            _ => return Err(CLASS_LABELS_SHAPE.into()),
+            _ => return Err(by.shape.into()),
         };
         let name = legend_layer(map, n)?;
         if out.iter().any(|(o, _)| o.eq_ignore_ascii_case(name)) {
-            return Err(format!("classLabels names layer '{name}' twice"));
+            return Err(format!("{} names layer '{name}' twice", by.key));
         }
         let Some(classes) = classes else {
             out.push((name.clone(), None));
             continue;
         };
-        room = room.checked_sub(classes.len()).ok_or_else(too_many)?;
-        // Read once a layer, and only if a text is given: layers may share a name.
+        room = room.checked_sub(classes.len()).ok_or_else(|| format!("{} {MAX_LEGEND_LABELS} classes", by.too_many))?;
+        // Read once a layer, and only if something is given: layers may share a name.
         let mut listed: Option<Vec<String>> = None;
         let mut entries = Vec::new();
-        for (class, text) in classes {
-            let text = match text {
-                Value::Null => None,
-                Value::String(t) if t.trim().is_empty() => None,
-                Value::String(t) if t.chars().count() > MAX_LEGEND_LABEL_CHARS => {
-                    return Err(format!(
-                        "a legend's label is at most {MAX_LEGEND_LABEL_CHARS} characters ('{class}' of '{name}' has {})",
-                        t.chars().count()
-                    ));
-                }
-                Value::String(t) => Some(t.clone()),
-                _ => return Err(CLASS_LABELS_SHAPE.into()),
-            };
-            if text.is_some() {
+        for (class, value) in classes {
+            let value = if value.is_null() { None } else { read((name, class), value)? };
+            if value.as_ref().is_some_and(&sets) {
                 let listed = listed.get_or_insert_with(|| class_rows(map, name));
                 if listed.is_empty() {
-                    return Err(format!("'{name}' has no classes to rename; give its name in labels"));
+                    return Err(format!("'{name}' {}", by.no_classes));
                 }
                 if !listed.contains(class) {
                     return Err(not_listed(name, class, listed));
                 }
             }
-            entries.push((class.clone(), text));
+            entries.push((class.clone(), value));
         }
         out.push((name.clone(), Some(entries)));
     }
@@ -1349,28 +1442,91 @@ pub(in crate::cmd::layout) fn with_patches(kept: &LegendPatches, given: GivenPat
     Ok(out)
 }
 
-/// A legend's class labels with those `given` ([`legend_class_labels`]) put in, class by class;
-/// none at all for an empty list. More than a legend keeps is an error.
+/// A legend's class labels with those `given` ([`legend_class_labels`]) put in ([`put_by_class`]).
 pub(in crate::cmd::layout) fn with_class_labels(kept: &ClassLabels, given: GivenClassLabels) -> Result<ClassLabels, String> {
-    let mut out = if given.is_empty() { ClassLabels::default() } else { kept.clone() };
+    let mut out = kept.clone();
+    put_by_class(&mut out.by_layer, given, &CLASS_LABELS)?;
+    Ok(out)
+}
+
+/// A legend's class details with those `given` ([`legend_class_details`]) put in ([`put_by_class`]):
+/// a class's title in place of its own (a blank or `null` title clears the title alone), beside
+/// the code and text a file gave it, which no command could give again. `null` or `{}` takes off
+/// all the class holds.
+pub(in crate::cmd::layout) fn with_class_details(kept: &ClassDetails, given: GivenClassDetails) -> Result<ClassDetails, String> {
+    let mut out = kept.clone();
+    let merged = given
+        .into_iter()
+        .map(|(layer, classes)| {
+            let classes = classes.map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|(class, detail)| {
+                        let next = detail.and_then(|detail| {
+                            let merged = match kept.of(&layer).and_then(|c| c.get(&class)) {
+                                Some(had) => ClassDetail { title: detail.title, ..had.clone() },
+                                None => detail,
+                            };
+                            (!merged.is_blank()).then_some(merged)
+                        });
+                        (class, next)
+                    })
+                    .collect()
+            });
+            (layer, classes)
+        })
+        .collect();
+    put_by_class(&mut out.by_layer, merged, &CLASS_DETAILS)?;
+    Ok(out)
+}
+
+/// Puts what is `given` in what a legend `kept` for its classes, class by class; an empty list takes
+/// it all off. More than a legend keeps is an error.
+fn put_by_class<T>(kept: &mut BTreeMap<String, BTreeMap<String, T>>, given: GivenByClass<T>, by: &ByClass) -> Result<(), String> {
+    if given.is_empty() {
+        kept.clear();
+    }
     for (name, classes) in given {
-        let spellings: Vec<String> = out.by_layer.keys().filter(|n| n.eq_ignore_ascii_case(&name)).cloned().collect();
-        let mut own: BTreeMap<String, String> = spellings.iter().filter_map(|n| out.by_layer.remove(n)).flatten().collect();
+        let spellings: Vec<String> = kept.keys().filter(|n| n.eq_ignore_ascii_case(&name)).cloned().collect();
+        let mut own: BTreeMap<String, T> = spellings.iter().filter_map(|n| kept.remove(n)).flatten().collect();
         let Some(classes) = classes else { continue };
-        for (class, text) in classes {
-            match text {
-                Some(text) => own.insert(class, text),
+        for (class, value) in classes {
+            match value {
+                Some(value) => own.insert(class, value),
                 None => own.remove(&class),
             };
         }
         if !own.is_empty() {
-            out.by_layer.insert(name, own);
+            kept.insert(name, own);
         }
     }
-    if out.by_layer.values().map(BTreeMap::len).sum::<usize>() > MAX_LEGEND_LABELS {
-        return Err(format!("a legend can label at most {MAX_LEGEND_LABELS} classes"));
+    if kept.values().map(BTreeMap::len).sum::<usize>() > MAX_LEGEND_LABELS {
+        return Err(format!("{} {MAX_LEGEND_LABELS} classes", by.too_many));
     }
-    Ok(out)
+    Ok(())
+}
+
+/// Refuses a class `p` names for which the legend would end with both a text in `classLabels` and a
+/// title (#5196), which takes the label's place, saying how to take off either. A file's other classes with
+/// both don't stand in the way of the command.
+pub(in crate::cmd::layout) fn titles_beside_labels(p: &Value, labels: &ClassLabels, details: &ClassDetails) -> Result<(), String> {
+    let named = |key: &str, layer: &str, class: &str| {
+        let layers = p.get(key).and_then(Value::as_object).into_iter().flatten();
+        let mut given = layers.filter(|(n, _)| n.trim().eq_ignore_ascii_case(layer.trim())).map(|(_, given)| given);
+        given.any(|given| given.get(class).is_some())
+    };
+    for (layer, classes) in &details.by_layer {
+        let labelled = labels.of(layer);
+        for (class, _) in classes.iter().filter(|(class, d)| !d.title.is_empty() && labelled.is_some_and(|l| l.contains_key(*class))) {
+            if named(CLASS_LABELS.key, layer, class) || named(CLASS_DETAILS.key, layer, class) {
+                let off = json!({layer.as_str(): {class.as_str(): null}});
+                return Err(format!(
+                    "'{class}' of '{layer}' has a text in classLabels and a title in classDetails: give it one of them. Take off its text with classLabels {off}, or its details, the title among them, with classDetails {off}"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

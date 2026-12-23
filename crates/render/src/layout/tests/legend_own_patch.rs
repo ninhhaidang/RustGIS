@@ -120,7 +120,7 @@ fn a_class_patch_goes_to_its_row_alone_by_the_layers_label() {
     own.by_layer.insert("pts".into(), [("c1".into(), "Second".into())].into());
     let rows = legend_rows(&map, None, &LegendOptions { patches: &patches, class_labels: &own, ..opts(true) });
     let given: Vec<(String, Option<LegendPatch>)> =
-        rows.iter().filter_map(|r| if let LegendRow::Class(_, e, p) = r { Some((e.label.clone(), *p)) } else { None }).collect();
+        rows.iter().filter_map(|r| if let LegendRow::Class(_, e, own) = r { Some((e.label.clone(), own.patch)) } else { None }).collect();
     assert_eq!(given, [("c0".to_string(), None), ("Second".to_string(), Some(patch)), ("c2".to_string(), None), ("c99".to_string(), None)]);
     // A point row's patch draws its marker plain in its colours: as wide as its outline makes it.
     let side = |p: &LegendPatches| {

@@ -701,6 +701,14 @@ commands whose `hiddenClasses` name a class require it too; `null`, an empty lis
 object need nothing. A saved `layout.import` whose `text` has such a legend requires it as well,
 and a layout file (`.rgislayout`) with one lists it in its header.
 
+Projects with a legend that gives a class a title (`class_details` on a legend element) require
+`layout-legend-class-titles`, so an older reader refuses them instead of drawing the labels alone
+and saving the legend again without them (#5196). A code or a text beside it isn't drawn, which is
+said on opening and drawing, and this name doesn't stand for them. Saved `layout.addElement` and
+`layout.update` commands whose `classDetails` give one require it too; `null`, a blank title and an
+empty object need nothing. A saved `layout.import` whose `text` has such a legend requires it as
+well, and a layout file (`.rgislayout`) with one lists it in its header.
+
 Projects with a legend that gives a layer or class a patch of its own (`patches` on a legend
 element) require `layout-legend-patches`, so an older reader refuses them instead of drawing the
 symbols and saving the legend again without them (#3735). Saved `layout.addElement` and

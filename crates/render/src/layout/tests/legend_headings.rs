@@ -16,7 +16,7 @@ fn heading(text: &str, layers: &[&str], (layer, classes): (&str, &[&str])) -> Le
 /// The rows of `map`'s legend under `headings`, as `# <heading>`, `head <name>` and class labels,
 /// and what the headings name that no row under them shows.
 fn rows_of(map: &Map, o: &LegendOptions, headings: &[LegendHeading]) -> (Vec<String>, Vec<String>) {
-    let (rows, _, unshown) = legend_rows_headed(map, None, o, headings);
+    let (rows, _, unshown) = legend_rows_headed(map, None, o, (headings, None));
     let rows = rows
         .iter()
         .map(|r| match r {
@@ -42,7 +42,7 @@ fn a_legend_draws_each_heading_over_its_block_in_the_maps_order() {
     let mut pm = Pixmap::new(600, 600).unwrap();
     crate::canvas::with_canvas(&mut pm, |c| {
         let r = Rect::from_xywh(0.0, 0.0, 600.0, 600.0).unwrap();
-        legend_headed(c, r, &map, (("Legend", ""), 1, LegendFit::Manual, &headings), None, o, INK, 1.0);
+        legend_headed(c, r, &map, (("Legend", ""), 1, LegendFit::Manual, (&headings, None)), None, o, INK, 1.0);
     });
     let lines = LINES_DRAWN.take().unwrap_or_default();
     let texts: Vec<&str> = lines.iter().map(|(t, _)| t.as_str()).collect();
@@ -50,7 +50,7 @@ fn a_legend_draws_each_heading_over_its_block_in_the_maps_order() {
     let px = |s: &str| lines.iter().find(|(t, _)| t == s).map_or(0.0, |l| l.1);
     assert!((px("Cenozoic") - px("pts") * LEGEND_HEADING_PT / LEGEND_NAME_PT).abs() < 1e-4, "{lines:?}");
     // Each heading's row is taller than a row, so the blocks stand apart.
-    let (rows, ..) = legend_rows_headed(&map, None, &o, &headings);
+    let (rows, ..) = legend_rows_headed(&map, None, &o, (&headings, None));
     let sides = symbol_sides(&rows, 1e6);
     let sizes = RowSizes::of(&rows, &sides, 1.0, o.look());
     assert_eq!(Measured::new(&rows, &sides, &sizes).heights.first().copied(), Some(LEGEND_ROW * LEGEND_TITLE_ROWS));
@@ -68,7 +68,7 @@ fn a_legend_without_headings_draws_as_before() {
     let mut pm = Pixmap::new(300, 300).unwrap();
     crate::canvas::with_canvas(&mut pm, |c| {
         let r = Rect::from_xywh(0.0, 0.0, 300.0, 300.0).unwrap();
-        legend_headed(c, r, &map, (("Legend", ""), 2, LegendFit::Manual, &[]), None, opts(true), INK, 1.0);
+        legend_headed(c, r, &map, (("Legend", ""), 2, LegendFit::Manual, (&[], None)), None, opts(true), INK, 1.0);
     });
     let at = |t: &str, x: f32, y: f32, px: f32| (t.to_string(), x, y, px);
     let drawn: Vec<_> =
@@ -141,7 +141,7 @@ fn a_block_stays_whole_in_a_column_unless_taller_than_one() {
     let map = rows_map(6);
     let o = LegendOptions { hide_other: true, ..opts(true) };
     let headings = [heading("A", &[], ("pts", &["c0"])), heading("B", &[], ("pts", &["c1", "c2", "c3"]))];
-    let (rows, ..) = legend_rows_headed(&map, None, &o, &headings);
+    let (rows, ..) = legend_rows_headed(&map, None, &o, (&headings, None));
     let sides = symbol_sides(&rows, 1e6);
     let sizes = RowSizes::of(&rows, &sides, 1.0, o.look());
     let m = Measured::new(&rows, &sides, &sizes);
@@ -155,7 +155,7 @@ fn a_block_stays_whole_in_a_column_unless_taller_than_one() {
 
 /// The rows of `map`'s legend under `headings` with `o`, measured at their size.
 fn measured_rows<'a>(map: &'a Map, o: &LegendOptions<'a>, headings: &'a [LegendHeading]) -> (Vec<LegendRow<'a>>, Vec<f32>, RowSizes) {
-    let (rows, ..) = legend_rows_headed(map, None, o, headings);
+    let (rows, ..) = legend_rows_headed(map, None, o, (headings, None));
     let sides = symbol_sides(&rows, 1e6);
     let sizes = RowSizes::of(&rows, &sides, 1.0, o.look());
     (rows, sides, sizes)
@@ -205,14 +205,14 @@ fn a_heading_naming_nested_sizes_takes_their_row() {
     assert!(sized.len() > 1, "{sized:?}");
     let headings = [heading("Sizes", &[], ("towns", &[sized[0].as_str()]))];
     let nested = LegendOptions { sizes: rustgis_map::layout::LegendSizes::Nested, ..opts(true) };
-    let (rows, _, unshown) = legend_rows_headed(&map, None, &nested, &headings);
+    let (rows, _, unshown) = legend_rows_headed(&map, None, &nested, (&headings, None));
     let heading_at = rows.iter().position(|r| matches!(r, LegendRow::Heading(_)));
     let sizes_at = rows.iter().position(|r| matches!(r, LegendRow::Sizes(..)));
     assert!(heading_at.is_some() && heading_at < sizes_at, "{heading_at:?} {sizes_at:?}");
     assert!(unshown.is_empty(), "{unshown:?}");
     // Named under two headings, the row stays whole under the first; the second's size is said.
     let headings = [heading("Small", &[], ("towns", &[sized[0].as_str()])), heading("Large", &[], ("towns", &[sized[1].as_str()]))];
-    let (rows, _, unshown) = legend_rows_headed(&map, None, &nested, &headings);
+    let (rows, _, unshown) = legend_rows_headed(&map, None, &nested, (&headings, None));
     let titles: Vec<&str> = rows.iter().filter_map(|r| if let LegendRow::Heading(t) = r { Some(&**t) } else { None }).collect();
     assert_eq!(titles, ["Small"]);
     assert_eq!(rows.iter().filter(|r| matches!(r, LegendRow::Sizes(..))).count(), 1);
@@ -232,7 +232,7 @@ fn a_heading_without_room_for_its_first_entry_is_not_drawn() {
         let mut pm = Pixmap::new(300, 300).unwrap();
         crate::canvas::with_canvas(&mut pm, |c| {
             let r = Rect::from_xywh(0.0, 0.0, 300.0, room).unwrap();
-            legend_headed(c, r, &map, (("", ""), 1, LegendFit::Manual, &headings), None, o, INK, 1.0);
+            legend_headed(c, r, &map, (("", ""), 1, LegendFit::Manual, (&headings, None)), None, o, INK, 1.0);
         });
         LINES_DRAWN.take().unwrap_or_default().into_iter().map(|(t, _)| t).collect::<Vec<_>>()
     };
@@ -259,7 +259,8 @@ fn a_heading_over_a_legend_picture_needs_a_row_of_its_pixels() {
         let mut pm = Pixmap::new(300, 300).unwrap();
         crate::canvas::with_canvas(&mut pm, |c| {
             let r = Rect::from_xywh(0.0, 0.0, 300.0, room).unwrap();
-            legend_column(c, r, Measured::new(&rows, &sides, &sizes), (true, 0.0), &map, &o, INK, 1.0, Pass::Ink);
+            let (m, mut none) = (Measured::new(&rows, &sides, &sizes), Default::default());
+            legend_column(c, r, m, (true, 0.0), &map, &o, INK, 1.0, (Pass::Ink, &mut none));
         });
         LINES_DRAWN.take().unwrap_or_default().into_iter().map(|(t, _)| t).collect::<Vec<_>>()
     };
@@ -285,7 +286,8 @@ fn a_heading_over_a_legend_picture_with_no_width_to_draw_in_is_not_drawn() {
         crate::canvas::with_canvas(&mut pm, |c| {
             // The picture's indent, six points, is the whole column.
             let r = Rect::from_xywh(0.0, 0.0, 6.0 * o.size, 300.0).unwrap();
-            legend_column(c, r, Measured::new(&rows, &sides, &sizes), (true, 0.0), &map, &o, INK, 1.0, Pass::Ink);
+            let (m, mut none) = (Measured::new(&rows, &sides, &sizes), Default::default());
+            legend_column(c, r, m, (true, 0.0), &map, &o, INK, 1.0, (Pass::Ink, &mut none));
         });
         let drawn = LINES_DRAWN.take().unwrap_or_default().into_iter().map(|(t, _)| t).collect::<Vec<_>>();
         assert_eq!(drawn, Vec::<String>::new(), "{} rows", rows.len());
@@ -312,6 +314,7 @@ fn a_block_split_in_the_room_is_measured_as_drawn() {
         class_labels: &NO_CLASS_LABELS,
         hidden_classes: &NO_HIDDEN_CLASSES,
         headings: &headings,
+        class_details: None,
         patches: &NO_PATCHES,
         show_counts: false,
         sizes: Default::default(),

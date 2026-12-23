@@ -285,6 +285,8 @@ mod elevation_tiles;
 #[path = "tests/tile_fetch_error.rs"]
 mod tile_fetch_error;
 
+#[path = "tests/layout_legend_class_details.rs"]
+mod layout_legend_class_details;
 #[path = "tests/layout_legend_class_labels.rs"]
 mod layout_legend_class_labels;
 
@@ -9455,6 +9457,7 @@ fn a_legend_titled_past_its_box_says_the_rows_the_wrapped_title_takes() {
         class_labels: &NO_CLASS_LABELS,
         hidden_classes: &NO_HIDDEN_CLASSES,
         headings: &[],
+        class_details: None,
         patches: &NO_PATCHES,
         show_counts: false,
         one_row: false,
@@ -9508,6 +9511,7 @@ fn a_manual_legend_that_overflows_still_warns_and_a_fitted_one_does_not() {
         class_labels: &NO_CLASS_LABELS,
         hidden_classes: &NO_HIDDEN_CLASSES,
         headings: &[],
+        class_details: None,
         patches: &NO_PATCHES,
         show_counts: false,
         sizes: Default::default(),
@@ -9572,6 +9576,7 @@ fn a_fit_that_cannot_make_a_legend_fit_says_so() {
         class_labels: &NO_CLASS_LABELS,
         hidden_classes: &NO_HIDDEN_CLASSES,
         headings: &[],
+        class_details: None,
         patches: &NO_PATCHES,
         show_counts: false,
         sizes: Default::default(),
@@ -9663,6 +9668,7 @@ fn a_report_says_the_fitted_legends_on_its_layouts_that_no_longer_fit() {
         class_labels: &NO_CLASS_LABELS,
         hidden_classes: &NO_HIDDEN_CLASSES,
         headings: &[],
+        class_details: None,
         patches: &NO_PATCHES,
         show_counts: false,
         sizes: Default::default(),
@@ -9740,6 +9746,7 @@ fn a_fitted_legend_that_no_longer_fits_says_so_at_export() {
         class_labels: &NO_CLASS_LABELS,
         hidden_classes: &NO_HIDDEN_CLASSES,
         headings: &[],
+        class_details: None,
         patches: &NO_PATCHES,
         show_counts: false,
         sizes: Default::default(),

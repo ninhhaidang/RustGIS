@@ -69,6 +69,7 @@ fn a_hidden_class_is_not_measured() {
             class_labels: &NO_CLASS_LABELS,
             hidden_classes: hidden,
             headings: &[],
+            class_details: None,
             patches: &rustgis_map::layout::LegendPatches::NONE,
             show_counts: false,
             sizes: Default::default(),

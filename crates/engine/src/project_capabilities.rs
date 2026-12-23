@@ -915,6 +915,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-legend-class-labels", command_uses_legend_class_labels),
     ("layout-legend-hidden-classes", command_uses_legend_hidden_classes),
     ("layout-legend-headings", command_uses_legend_headings),
+    ("layout-legend-class-titles", command_uses_legend_class_titles),
     ("layout-legend-patches", command_uses_legend_patches),
     ("layout-legend-counts", command_uses_legend_counts),
     ("layout-legend-subtitle", command_uses_legend_subtitle),
@@ -1881,6 +1882,26 @@ fn command_uses_legend_headings(id: &str, params: &Value) -> bool {
 /// Whether a layout element is a legend with headings.
 fn legend_has_headings(e: &rustgis_map::layout::Element) -> bool {
     e.kind.legend_has_headings()
+}
+
+/// A layout command that gives a legend's class a title (#5196): an older reader ignores
+/// `classDetails`, and a legend saved with them, writing the labels alone. `null`, a blank title and
+/// an empty object only take them off.
+fn command_uses_legend_class_titles(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" | "layout.update" => params.get("classDetails").and_then(Value::as_object).is_some_and(|layers| {
+            let mut classes = layers.values().filter_map(Value::as_object).flat_map(|c| c.values());
+            classes.any(|d| d.get("title").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty()))
+        }),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"class_details\""], legend_details_classes),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_legend_class_titles)),
+        _ => false,
+    }
+}
+
+/// Whether a layout element is a legend that gives a class a code, title or text.
+fn legend_details_classes(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.legend_details_classes()
 }
 
 /// A layout command that gives a legend's layer or class a patch of its own (#3735): an older reader
@@ -4441,6 +4462,7 @@ fn project_any_saved_crs(project: &Project, pred: impl Fn(rustgis_data::raster::
         removed_shared_keys: _,
         read_notices: _,
         styles_unread: _,
+        class_texts_undrawn: _,
         unread_rasters: _,
         halos_unread: _,
         turns_dropped: _,
@@ -4646,6 +4668,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(legend_labels_classes), "layout-legend-class-labels"),
         (elements().any(legend_hides_classes), "layout-legend-hidden-classes"),
         (elements().any(legend_has_headings), "layout-legend-headings"),
+        (elements().any(legend_details_classes), "layout-legend-class-titles"),
         (elements().any(legend_has_patches), "layout-legend-patches"),
         (elements().any(legend_counts_features), "layout-legend-counts"),
         (elements().any(legend_subtitle_features), "layout-legend-subtitle"),
@@ -6222,6 +6245,7 @@ mod tests {
             (&["layout-legend-class-labels"], "layout.update", json!({"element": 1, "classLabels": {"a": {"x": "X"}}})),
             (&["layout-legend-hidden-classes"], "layout.update", json!({"element": 1, "hiddenClasses": {"a": ["x"]}})),
             (&["layout-legend-headings"], "layout.update", json!({"element": 1, "headings": [{"text": "H"}]})),
+            (&["layout-legend-class-titles"], "layout.update", json!({"element": 1, "classDetails": {"a": {"x": {"title": "T"}}}})),
             (&["layout-legend-patches"], "layout.update", json!({"element": 1, "patches": {"a": {"fill": "#8C8C8C"}}})),
             (&["layout-legend-patches"], "layout.update", json!({"element": 1, "patches": {"a": {"x": {"outline": "#FFFFFF"}}}})),
             (&["layout-legend-counts"], "layout.update", json!({"element": 1, "showCounts": true})),

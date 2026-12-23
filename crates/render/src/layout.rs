@@ -1144,6 +1144,7 @@ fn draw_page(
                 class_labels,
                 hidden_classes,
                 headings,
+                class_details,
                 patches,
                 show_counts,
                 subtitle,
@@ -1210,8 +1211,9 @@ fn draw_page(
                     // Whether a picture was still on its way when the rows were made: the very lookup
                     // that drew the legend, not an earlier one a retry or an eviction could outdate.
                     let ink = color.unwrap_or(INK);
+                    let rows = (&headings.list[..], Some(class_details));
                     let (missing, fitted) =
-                        legend_headed(&mut pm, r, map, ((title, subtitle), *columns, *fit, &headings.list), drawn, opts, ink, ppp);
+                        legend_headed(&mut pm, r, map, ((title, subtitle), *columns, *fit, rows), drawn, opts, ink, ppp);
                     let missing = missing && on_canvas;
                     pending.legends |= missing;
                     // A fit still leaving rows out, for an export to say ([`unfitted_legends`]).
@@ -2058,6 +2060,7 @@ pub(crate) fn legend_pin_pages() -> Vec<(Layout, Vec<Map>)> {
             class_labels: Default::default(),
             hidden_classes: Default::default(),
             headings: Default::default(),
+            class_details: Default::default(),
             patches: Default::default(),
             show_counts: Default::default(),
             subtitle: Default::default(),

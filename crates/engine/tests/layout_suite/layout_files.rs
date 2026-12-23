@@ -147,6 +147,7 @@ fn a_saved_layout_file_requires_what_its_elements_use_and_reads_back_the_same() 
         ("legend-class-labels", include_str!("../../../../schema/fixtures/layout_legend_class_labels.rgis")),
         ("legend-hidden-classes", include_str!("../../../../schema/fixtures/layout_legend_hidden_classes.rgis")),
         ("legend-headings", include_str!("../../../../schema/fixtures/layout_legend_headings.rgis")),
+        ("legend-class-titles", include_str!("../../../../schema/fixtures/layout_legend_class_titles.rgis")),
         ("legend-patches", include_str!("../../../../schema/fixtures/layout_legend_patches.rgis")),
         ("legend-counts", include_str!("../../../../schema/fixtures/layout_legend_counts.rgis")),
         ("legend-subtitle", include_str!("../../../../schema/fixtures/layout_legend_subtitle.rgis")),

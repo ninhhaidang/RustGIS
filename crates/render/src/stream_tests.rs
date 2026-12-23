@@ -835,6 +835,7 @@ fn layout_export_keeps_all_drawn_legend_classes() {
             class_labels: Default::default(),
             hidden_classes: Default::default(),
             headings: Default::default(),
+            class_details: Default::default(),
             patches: Default::default(),
             show_counts: Default::default(),
             subtitle: Default::default(),

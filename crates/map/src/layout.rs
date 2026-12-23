@@ -1071,6 +1071,7 @@ impl Layout {
                     class_labels,
                     hidden_classes,
                     headings,
+                    class_details,
                     patches,
                     show_counts,
                     subtitle,
@@ -1100,6 +1101,7 @@ impl Layout {
                     cut |= class_labels.clamp();
                     cut |= hidden_classes.clamp();
                     cut |= headings.clamp();
+                    cut |= class_details.clamp();
                     cut |= patches.clamp();
                     *text_size = layout_text_in_range(*text_size, LEGEND_TEXT_PT);
                     // A file's unknown name or wrong kind of value is read as a marker: back to the

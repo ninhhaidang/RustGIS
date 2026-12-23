@@ -139,8 +139,9 @@ fn a_legend_picture_takes_no_halo() {
         let sizes = RowSizes::of(&rows, &sides, opts.size, opts.look());
         crate::canvas::with_canvas(&mut pm, |c| {
             let r = Rect::from_xywh(0.0, 0.0, 200.0, 100.0).unwrap();
-            legend_column(c, r, Measured::new(&rows, &sides, &sizes), (false, 0.0), &map, &opts, GREEN, 1.0, Pass::Halos);
-            legend_column(c, r, Measured::new(&rows, &sides, &sizes), (false, 0.0), &map, &opts, GREEN, 1.0, Pass::Ink);
+            let (m, mut none) = (Measured::new(&rows, &sides, &sizes), Default::default());
+            legend_column(c, r, m, (false, 0.0), &map, &opts, GREEN, 1.0, (Pass::Halos, &mut none));
+            legend_column(c, r, m, (false, 0.0), &map, &opts, GREEN, 1.0, (Pass::Ink, &mut none));
         });
         pm
     };

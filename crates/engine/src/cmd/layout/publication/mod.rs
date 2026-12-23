@@ -2488,6 +2488,7 @@ fn publication_inner(
                     class_labels: Default::default(),
                     hidden_classes: Default::default(),
                     headings: Default::default(),
+                    class_details: Default::default(),
                     patches: Default::default(),
                     show_counts: Default::default(),
                     subtitle: Default::default(),

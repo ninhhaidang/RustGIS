@@ -5166,8 +5166,15 @@ impl Session {
         }
     }
 
-    /// [`Session::say_styles_unread`], [`Session::say_halos_unread`] and
-    /// [`Session::say_turns_dropped`] of the project just read.
+    /// Says, once, the legends just read that give a class a code or a text (#5196), which are kept
+    /// and not drawn.
+    pub(crate) fn say_class_texts_undrawn(&mut self, legends: usize) {
+        let count = u32::try_from(legends).unwrap_or(u32::MAX);
+        self.notify_counted(Some(rustgis_data::loss::LossCode::DroppedLegendDetail), crate::project::CLASS_TEXTS_UNDRAWN, count);
+    }
+
+    /// [`Session::say_styles_unread`], [`Session::say_halos_unread`],
+    /// [`Session::say_turns_dropped`] and [`Session::say_class_texts_undrawn`] of the project just read.
     pub(crate) fn say_unread_styles(&mut self) {
         let legends = std::mem::take(&mut self.project.styles_unread);
         self.say_styles_unread(legends);
@@ -5175,6 +5182,8 @@ impl Session {
         self.say_halos_unread(&layouts);
         let layouts = std::mem::take(&mut self.project.turns_dropped);
         self.say_turns_dropped(&layouts);
+        let legends = std::mem::take(&mut self.project.class_texts_undrawn);
+        self.say_class_texts_undrawn(legends);
     }
 
     /// Counts a notice that remains true after rollback. Only static templates with `{n}` enter

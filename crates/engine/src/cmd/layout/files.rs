@@ -23,6 +23,7 @@ pub(crate) fn import(s: &mut Session, text: &str) -> CmdResult {
     s.say_styles_unread(repairs.styles_unread);
     s.say_halos_unread(&[(l.name.clone(), repairs.halos_unread)]);
     s.say_turns_dropped(&[(l.name.clone(), repairs.turns_dropped)]);
+    s.say_class_texts_undrawn(l.elements.iter().filter(|e| e.kind.legend_has_class_texts()).count());
     let (name, cut) = unique_name(s, "Import Layout", "the layout file's name", &l.name);
     l.name = name;
     if let Some(cut) = cut {

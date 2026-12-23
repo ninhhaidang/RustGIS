@@ -727,7 +727,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     short fills each column in turn and leaves out the last rows (a **Fit**, below, can change
     that).
     A legend says when its box loses rows or closes its columns up when it is given `"columns"`,
-    `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"hiddenClasses"`, `"headings"`, `"patches"`, `"fit"`, `"showLayerNames"`, `"showCounts"`, `"title"`, `"subtitle"`, `"sizes"`, `"patchWidth"`, `"patchHeight"`, `"wrapWidth"`, `"font"`, `"fallback"`, `"titleBold"`, `"layerNameBold"`,
+    `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"hiddenClasses"`, `"headings"`, `"classDetails"`, `"patches"`, `"fit"`, `"showLayerNames"`, `"showCounts"`, `"title"`, `"subtitle"`, `"sizes"`, `"patchWidth"`, `"patchHeight"`, `"wrapWidth"`, `"font"`, `"fallback"`, `"titleBold"`, `"layerNameBold"`,
     `"labelBold"`, `"titleSizeFactor"`, `"layerNameSizeFactor"` or `"labelSizeFactor"` (each of these six
     also when it is `null`), and,
     in columns, at a text size of its own or with a fit, when its box, the order of its layers or
@@ -913,6 +913,27 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     layer removed, is taken off, which is said too. A project or layout file with such a legend
     lists it in its `requires`; one whose heading names nothing, or a layer or class twice, is
     brought into range on opening.
+  - **Class titles** (`"classDetails"`, set by commands): a title the legend writes for a class, in
+    bold by default (or regular when `"labelBold"` is `false`) in place of its label, as the sheets
+    of geological and soil maps do:
+    `layout.update {"element": 3, "classDetails": {"Geology": {"Qa": {"title": "Alluvium"}}}}`. A
+    class is named as in `"classLabels"`, by the label the layer shows for it. The title takes the
+    label's place, so a class can't have one and a text in `"classLabels"` too: the second is
+    refused, in the class's label box of the Format pane as well, saying how to take off the first
+    (if a file gives a class both, the title is drawn and the skipped `"classLabels"` text is said
+    when the legend is drawn).
+    `"showCounts"` still writes the count after a title. A class with no title keeps its row as it
+    was, and a hidden one shows none. At most 200 characters a title, for 1000 classes; more is
+    refused, and so is a layer the map hasn't or a class its layer doesn't list. `null` or `{}`
+    takes off all a class has (a blank or `null` `"title"` takes off the title alone, keeping a
+    file's code and text), a layer's `null` or `{}` all of its classes', and `{}` the whole
+    legend's. Sizes drawn one inside another (`"sizes": "nested"`) keep their labels, which is said
+    when the legend is drawn. Titles follow a renamed layer as its class labels do; when a class's
+    own label changes, its title waits for it under the old one, as its class label does. A project
+    or layout file with such a legend lists it in its `requires`, and longer titles (past 200
+    characters), codes (past 20) and texts (past 1000) in one are cut on opening, and said. A code
+    or a text a file gives a class (`code`, `text`) is kept and not drawn, which is said on opening
+    it and when the legend is drawn.
   - **Patches** (`"patches"`, or the colour button beside a class in the Layers section): a patch
     of the legend's own for a layer or a class, drawn in place of its symbol's colours while the map
     keeps the symbol, a white outline on white paper say:

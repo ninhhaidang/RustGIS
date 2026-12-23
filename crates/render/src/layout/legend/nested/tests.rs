@@ -197,7 +197,7 @@ fn stacked_markers_are_measured_by_their_ink() {
     let stroke = LineStroke { color: Some(RED), width: Some(0.0), offset: 3.0, markers: Some(mark), ..LineStroke::default() };
     let mut entry = l.renderer.legend().remove(0);
     entry.strokes = vec![stroke];
-    let LegendRow::Sizes(_, block) = block(l, vec![(entry, None)], 1e6) else { panic!() };
+    let LegendRow::Sizes(_, block) = block(l, vec![(entry, Default::default())], 1e6) else { panic!() };
     let ink = block[0].1;
     assert!((ink.height() - 20.5).abs() < 0.1 && (ink.down - 13.25).abs() < 0.1, "{} {}", ink.height(), ink.down);
 }
@@ -248,7 +248,7 @@ fn a_stacked_mark_sized_zero_takes_no_height() {
     let stroke = LineStroke { color: Some(RED), width: Some(0.0), markers: Some(mark), ..LineStroke::default() };
     let mut entry = l.renderer.legend().remove(0);
     (entry.symbol.size, entry.strokes) = (0.0, vec![stroke]);
-    let LegendRow::Sizes(_, block) = block(l, vec![(entry, None)], 1e6) else { panic!() };
+    let LegendRow::Sizes(_, block) = block(l, vec![(entry, Default::default())], 1e6) else { panic!() };
     assert_eq!((block[0].1.height(), block[0].1.side), (0.0, 0.0));
 }
 
@@ -294,7 +294,7 @@ fn every_mark_stands_on_the_base_and_its_leader_meets_its_top() {
             let l = &map.layers[0];
             let mut entry = l.renderer.legend().remove(0);
             entry.strokes = strokes.clone();
-            let LegendRow::Sizes(_, block) = block(l, vec![(entry, None)], 1e6) else { panic!() };
+            let LegendRow::Sizes(_, block) = block(l, vec![(entry, Default::default())], 1e6) else { panic!() };
             let (base, _, _) = places(&heights(&block), LINE);
             let height = block[0].1.height();
             for opacity in [1.0, 0.5] {
@@ -330,7 +330,7 @@ fn a_hash_marks_ink_is_as_long_as_it_is_drawn() {
     for width in [2.0, 0.0] {
         let mut entry = l.renderer.legend().remove(0);
         entry.strokes = plus(width);
-        let LegendRow::Sizes(_, block) = block(l, vec![(entry, None)], 1e6) else { panic!() };
+        let LegendRow::Sizes(_, block) = block(l, vec![(entry, Default::default())], 1e6) else { panic!() };
         let height = block[0].1.height();
         assert!((height - 10.0).abs() < 0.1, "width {width}: {height}");
     }
@@ -394,13 +394,13 @@ fn a_mark_that_does_not_show_gets_no_edge() {
     let mut entry = l.renderer.legend().remove(0);
     entry.strokes = vec![spacer, dot];
     assert_eq!(edged(&entry.symbol, &entry.strokes, 1.0, INK).1[0], spacer);
-    let LegendRow::Sizes(_, stack) = block(l, vec![(entry, None)], 1e6) else { panic!() };
+    let LegendRow::Sizes(_, stack) = block(l, vec![(entry, Default::default())], 1e6) else { panic!() };
     assert!((stack[0].1.height() - 10.5).abs() < 0.1, "{}", stack[0].1.height());
     // A plain marker with no fill and no outline: no ink.
     let mut entry = l.renderer.legend().remove(0);
     entry.symbol.fill = Rgba::new(0, 0, 0, 0);
     assert_eq!(edged(&entry.symbol, &[], 1.0, INK).0, entry.symbol);
-    let LegendRow::Sizes(_, plain) = block(l, vec![(entry, None)], 1e6) else { panic!() };
+    let LegendRow::Sizes(_, plain) = block(l, vec![(entry, Default::default())], 1e6) else { panic!() };
     assert_eq!(plain[0].1.height(), 0.0);
 }
 
@@ -546,8 +546,10 @@ fn an_oversized_nested_block_without_memory_says_so_once() {
     // to composite every size in the block.
     let entries = l.renderer.legend();
     assert!(entries.len() >= 2);
-    let block: Vec<(LegendEntry, Ink)> =
-        entries.into_iter().map(|en| (en, Ink { up: 10.0, down: 10.0, side: 20.0, plain: false, no_edge: false })).collect();
+    let block: Vec<(LegendEntry, Ink)> = entries
+        .into_iter()
+        .map(|en| (en, Ink { up: 10.0, down: 10.0, side: 20.0, plain: false, no_edge: false, detailed: false }))
+        .collect();
     let none = Rgba::new(0, 0, 0, 0);
     let run = |fail: bool| {
         let mut pm = Pixmap::new(120, 120).unwrap();
@@ -649,4 +651,34 @@ fn a_nested_block_takes_its_layers_patch() {
     let plain = legend_rows(&map, None, &options(LegendSizes::Nested));
     let [LegendRow::Sizes(_, block)] = plain.as_slice() else { panic!("{} rows", plain.len()) };
     assert!(block.iter().all(|(e, _)| e.symbol.fill == RED));
+}
+
+/// Sizes drawn one inside another keep their labels alone: the titles the legend gives them (#5196)
+/// are left out and said, those of sizes listed in rows drawn.
+#[test]
+fn nested_sizes_leave_out_their_details_and_say_so() {
+    use rustgis_map::layout::{ClassDetail, ClassDetails};
+    let map = circles(10.0, 40.0, 1.0);
+    let label = map.layers[0].renderer.legend()[0].label.clone();
+    let mut given = ClassDetails::default();
+    given.by_layer.insert("Towns".into(), [(label.clone(), ClassDetail { title: "Hamlet".into(), ..Default::default() })].into());
+    for (sizes, shown, said) in [
+        (
+            LegendSizes::Nested,
+            label.as_str(),
+            vec!["the classDetails of 1 class(es) aren't drawn, as their sizes are drawn one inside another"],
+        ),
+        (LegendSizes::Rows, "Hamlet", vec![]),
+    ] {
+        let _ = crate::approximations::take();
+        crate::layout::tests::LINES_DRAWN.set(Some(Vec::new()));
+        crate::canvas::with_canvas(&mut Pixmap::new(300, 300).unwrap(), |c| {
+            let r = Rect::from_xywh(0.0, 0.0, 300.0, 300.0).unwrap();
+            let head = (("", ""), 1, LegendFit::Manual, (&[][..], Some(&given)));
+            legend_headed(c, r, &map, head, None, options(sizes), INK, 1.0);
+        });
+        let lines = crate::layout::tests::LINES_DRAWN.take().unwrap_or_default();
+        assert!(lines.iter().any(|(t, _)| t == shown), "{lines:?}");
+        assert_eq!(crate::approximations::take().into_iter().map(|n| n.text).collect::<Vec<_>>(), said);
+    }
 }

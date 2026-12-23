@@ -172,6 +172,7 @@ impl PublicationLegend {
                     class_labels: &rustgis_map::layout::ClassLabels::NONE,
                     hidden_classes: &rustgis_map::layout::HiddenClasses::NONE,
                     headings: &[],
+                    class_details: None,
                     patches: &rustgis_map::layout::LegendPatches::NONE,
                     show_counts: false,
                     sizes: Default::default(),

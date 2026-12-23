@@ -12,6 +12,7 @@ mod grid_halo;
 mod grid_labels_outside;
 mod grid_step_y;
 mod legend_breaks;
+mod legend_details;
 mod legend_effects;
 mod legend_flush;
 mod legend_font;
@@ -50,6 +51,9 @@ thread_local! {
     /// `(text, x, y, px)`.
     pub(super) static LINES_AT: std::cell::RefCell<Option<Vec<(String, f32, f32, f32)>>> = const { std::cell::RefCell::new(None) };
 }
+
+/// The page under a legend drawn on its own.
+const WHITE: Rgba = Rgba::rgb(0xFF, 0xFF, 0xFF);
 
 /// `rows` at 1:`scale`, measured at `size` times the default as the drawing measures them
 /// ([`Measured`]), given to `with`.
@@ -1149,6 +1153,7 @@ fn layout_text_clipping_uses_ink_and_visibility() {
             class_labels: Default::default(),
             hidden_classes: Default::default(),
             headings: Default::default(),
+            class_details: Default::default(),
             patches: Default::default(),
             show_counts: Default::default(),
             subtitle: Default::default(),
@@ -1220,6 +1225,7 @@ fn legend_page(url: &str) -> (Layout, Vec<Map>) {
             class_labels: Default::default(),
             hidden_classes: Default::default(),
             headings: Default::default(),
+            class_details: Default::default(),
             patches: Default::default(),
             show_counts: Default::default(),
             subtitle: Default::default(),
@@ -1347,6 +1353,7 @@ fn an_svg_export_gives_up_on_held_legends_at_one_deadline() {
             class_labels: Default::default(),
             hidden_classes: Default::default(),
             headings: Default::default(),
+            class_details: Default::default(),
             patches: Default::default(),
             show_counts: Default::default(),
             subtitle: Default::default(),
@@ -2652,6 +2659,7 @@ fn layer_names_can_be_left_off_a_legend() {
             class_labels: &NO_CLASS_LABELS,
             hidden_classes: &NO_HIDDEN_CLASSES,
             headings: &[],
+            class_details: None,
             patches: &NO_PATCHES,
             show_counts: false,
             sizes: Default::default(),
@@ -2767,6 +2775,7 @@ fn fit_page(map: Map, (w, h): (f64, f64), (columns, fit): (usize, LegendFit), (t
             class_labels: Default::default(),
             hidden_classes: Default::default(),
             headings: Default::default(),
+            class_details: Default::default(),
             patches: Default::default(),
             show_counts: Default::default(),
             subtitle: Default::default(),
@@ -2805,6 +2814,7 @@ fn a_legends_fit_is_the_same_at_every_resolution() {
         class_labels: &NO_CLASS_LABELS,
         hidden_classes: &NO_HIDDEN_CLASSES,
         headings: &[],
+        class_details: None,
         patches: &NO_PATCHES,
         show_counts: false,
         sizes: Default::default(),
@@ -2856,6 +2866,7 @@ fn a_fitted_legend_exports_as_a_manual_legend_of_its_fitted_size() {
         class_labels: &NO_CLASS_LABELS,
         hidden_classes: &NO_HIDDEN_CLASSES,
         headings: &[],
+        class_details: None,
         patches: &NO_PATCHES,
         show_counts: false,
         sizes: Default::default(),
@@ -3197,6 +3208,7 @@ fn a_legend_measured_in_its_own_columns_lays_out_only_those() {
         class_labels: &NO_CLASS_LABELS,
         hidden_classes: &NO_HIDDEN_CLASSES,
         headings: &[],
+        class_details: None,
         patches: &NO_PATCHES,
         show_counts: false,
         sizes: Default::default(),
@@ -6131,6 +6143,7 @@ fn a_legends_title_lines_past_its_box_are_left_out_and_said() {
             class_labels: Default::default(),
             hidden_classes: Default::default(),
             headings: Default::default(),
+            class_details: Default::default(),
             patches: Default::default(),
             color: None,
             text_size: rustgis_map::layout::LEGEND_TEXT_PT,
@@ -6208,6 +6221,7 @@ fn a_legends_subtitle_is_checked_under_its_wrapped_title() {
             class_labels: Default::default(),
             hidden_classes: Default::default(),
             headings: Default::default(),
+            class_details: Default::default(),
             patches: Default::default(),
             color: None,
             text_size: rustgis_map::layout::LEGEND_TEXT_PT,
@@ -6267,6 +6281,7 @@ fn a_legends_wrapped_title_leaves_its_subtitle_room_in_the_box() {
             class_labels: Default::default(),
             hidden_classes: Default::default(),
             headings: Default::default(),
+            class_details: Default::default(),
             patches: Default::default(),
             color: None,
             text_size: rustgis_map::layout::LEGEND_TEXT_PT,
@@ -6342,6 +6357,7 @@ fn a_transparent_legends_title_is_not_lost_text() {
             class_labels: Default::default(),
             hidden_classes: Default::default(),
             headings: Default::default(),
+            class_details: Default::default(),
             patches: Default::default(),
             color,
             text_size: 9.0,
@@ -10936,6 +10952,7 @@ fn a_legend_labels_a_layers_classes_itself() {
             class_labels,
             hidden_classes: &NO_HIDDEN_CLASSES,
             headings: &[],
+            class_details: None,
             patches: &NO_PATCHES,
             show_counts: false,
             sizes: Default::default(),

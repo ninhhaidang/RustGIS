@@ -3369,6 +3369,52 @@ fn legend_headings_save_only_when_set_and_load_into_range() {
     assert_eq!((&saved["one_row"], saved.get("columns"), saved.get("fit")), (&json!(true), None, None));
 }
 
+/// A legend's class details (#5196) save only when set; a hand-edited file's are brought into range
+/// and counted, and never fail the read.
+#[test]
+fn legend_class_details_save_only_when_set_and_load_into_range() {
+    use serde_json::json;
+    let plain = r#"{"Legend":{"frame":1,"title":"L","all_classes":false,"hide_other":false}}"#;
+    let titled = r#"{"Legend":{"frame":1,"title":"L","all_classes":false,"hide_other":false,"class_details":{"a":{"x":{"title":"T"}}}}}"#;
+    let coded =
+        r#"{"Legend":{"frame":1,"title":"L","all_classes":false,"hide_other":false,"class_details":{"a":{"x":{"code":"Q","text":"t"}}}}}"#;
+    for (text, needs) in [(plain, (false, false)), (titled, (true, false)), (coded, (true, true))] {
+        let k: ElementKind = serde_json::from_str(text).unwrap();
+        assert_eq!(serde_json::to_string(&k).unwrap(), text);
+        assert_eq!((k.legend_details_classes(), k.legend_has_class_texts()), needs);
+    }
+    let load = |given: &serde_json::Value| {
+        let frame = json!({"id": 1, "name": "f", "x": 0, "y": 0, "w": 100, "h": 100,
+            "kind": {"MapFrame": {"map": "M", "center": {"x": 0, "y": 0}, "scale": 1e6}}});
+        let kind = json!({"frame": 1, "title": "L", "all_classes": false, "hide_other": false, "class_details": given});
+        let legend = json!({"id": 2, "name": "l", "x": 0, "y": 0, "w": 50, "h": 50, "kind": {"Legend": kind}});
+        let mut l: Layout = serde_json::from_value(json!({"name": "x", "width": 297, "height": 210, "elements": [frame, legend]})).unwrap();
+        let repairs = l.clamp();
+        let saved = serde_json::to_value(&l.element(2).unwrap().kind).unwrap()["Legend"]["class_details"].clone();
+        (saved, repairs.elements_adjusted, repairs.elements_cut)
+    };
+    let of = |key: &str, chars: usize| json!({"a": {"x": {key: "é".repeat(chars)}}});
+    // (what the file holds, the details kept, adjusted, cut: a cut element counts as adjusted too)
+    let cases = [
+        (json!(7), json!(null), 1, 0),
+        (json!(null), json!(null), 0, 0),
+        (json!({"a": {"x": {"title": "T"}, "y": 3}, "b": "z"}), json!({"a": {"x": {"title": "T"}}}), 1, 0),
+        (json!({"a": {"x": {"code": 5, "title": "T", "extra": "e"}}}), json!({"a": {"x": {"title": "T"}}}), 1, 0),
+        (json!({"a": {"x": {"title": " "}}, "b": {"y": {"code": "Q", "text": ""}}}), json!({"b": {"y": {"code": "Q"}}}), 1, 0),
+        (json!({"A": {"x": {"code": "1"}}, "a": {"x": {"code": "2"}}}), json!({"A": {"x": {"code": "1"}}}), 1, 1),
+        (of("code", 21), of("code", 20), 1, 1),
+        (of("title", 201), of("title", 200), 1, 1),
+        (of("text", 1001), of("text", 1000), 1, 1),
+        (of("text", 1000), of("text", 1000), 0, 0),
+    ];
+    for (given, kept, adjusted, cut) in cases {
+        assert_eq!(load(&given), (kept, adjusted, cut), "{given}");
+    }
+    let many: serde_json::Map<_, _> = (0..=MAX_LEGEND_LABELS).map(|i| (format!("c{i:05}"), json!({"code": "Q"}))).collect();
+    let (saved, _, cut) = load(&json!({"a": many}));
+    assert_eq!((saved["a"].as_object().unwrap().len(), cut), (MAX_LEGEND_LABELS, 1));
+}
+
 /// A legend's own patches (#3735) save only when set; a hand-edited file's are brought into range
 /// and counted, and never fail the read.
 #[test]
