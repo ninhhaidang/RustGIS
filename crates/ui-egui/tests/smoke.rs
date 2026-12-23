@@ -6109,6 +6109,21 @@ fn ogc_group_context_menus_refresh_all_or_one_child() {
     assert_eq!(h.state().session.map().layers.len(), 2);
 }
 
+/// Import All with a group name over 200 characters is refused as it starts: nothing is downloaded.
+#[test]
+fn ogc_group_import_refuses_a_long_name_before_any_request() {
+    let server = ogc_server::Server::group_fixture();
+    let mut h = harness();
+    let p = json!({"url": server.root(), "name": "x".repeat(201)});
+    let e = h.state_mut().run("ui.importService", p).unwrap_err().to_string();
+    assert!(e.contains("201 characters"), "{e}");
+    assert!(h.state().ui.service_import.is_none(), "no import started");
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(server.requests().is_empty(), "{:?}", server.requests());
+}
+
 #[test]
 fn ogc_group_background_import_does_not_land_in_a_new_project() {
     use ogc_server::{ITEMS, LINE_ITEMS, ROOT, Route, Server, fixture_features, fixture_group_collections, fixture_lines};

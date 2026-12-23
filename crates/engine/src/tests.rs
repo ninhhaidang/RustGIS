@@ -32607,6 +32607,8 @@ fn params_name_every_key_a_command_reads() {
         ("stac.download", "path"),
         ("sources.remove", "name"),
         ("sources.remove", "extra"),
+        // Checked only for a new group; a refresh names one that exists.
+        ("service.refresh", "name"),
     ];
     let s = Session::new(Project::default());
     let mut missing = Vec::new();
@@ -33951,6 +33953,47 @@ fn ogc_group_import_refresh_and_persistence() {
     assert_eq!(server.requests()[before..].iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), [ROOT, CATALOG, ITEMS, LINE_ITEMS]);
     assert_eq!(s.map().service_groups[0].children.iter().map(|c| c.layer).collect::<Vec<_>>(), [points, lines]);
     assert!(!s.map().layer(points).unwrap().visible);
+}
+
+/// A service group's name over 200 characters is refused with its length, not cut without a word.
+#[test]
+fn a_service_groups_long_name_is_refused() {
+    use crate::map::{ServiceChild, ServiceGroup};
+    let mut s = Session::new(sample::world_project());
+    let layer = s.map().layers[0].id;
+    let group = s.map_mut().add_service_group(ServiceGroup {
+        id: 0,
+        name: "Survey".into(),
+        url: String::new(),
+        kind: "wms".into(),
+        anonymous: false,
+        expanded: true,
+        children: vec![ServiceChild { layer, collection: "a".into(), source_url: String::new() }],
+    });
+    let was = s.map().layers[0].visible;
+    let refused = |s: &mut Session, name: Value| {
+        let e = s.run("service.group", &json!({"group": group, "name": name, "visible": !was, "expanded": false})).unwrap_err();
+        // A refused name changes nothing else.
+        let g = &s.map().service_groups[0];
+        assert_eq!((g.name.as_str(), g.expanded), ("Survey", true));
+        assert_eq!(s.map().layers[0].visible, was);
+        // Nor does it remove the group.
+        let removing = s.run("service.group", &json!({"group": group, "name": name, "remove": true})).unwrap_err();
+        assert_eq!(removing.to_string(), e.to_string());
+        assert_eq!((s.map().service_groups.len(), s.map().layers[0].id), (1, layer));
+        e.to_string()
+    };
+    let e = refused(&mut s, json!("x".repeat(201)));
+    assert!(e.contains("201 characters") && e.contains("at most 200"), "{e}");
+    let e = refused(&mut s, json!(" "));
+    assert!(e.contains("name is required"), "{e}");
+    let e = refused(&mut s, json!(5));
+    assert!(e.contains("name must be text"), "{e}");
+    // 200 characters, counted without the spaces around them, are taken.
+    let name = "é".repeat(200);
+    s.run("service.group", &json!({"group": group, "name": format!(" {name} "), "visible": !was})).unwrap();
+    assert_eq!(s.map().service_groups[0].name, name);
+    assert_eq!(s.map().layers[0].visible, !was);
 }
 
 /// Importing a service group frames the first one on an empty map and leaves the view where it is

@@ -240,6 +240,12 @@ pub(crate) fn focused_at_pass_start(ctx: &egui::Context) -> Option<egui::Id> {
     ctx.data(|d| d.get_temp::<EscapeNote>(escape_key())).and_then(|(now, _)| now)
 }
 
+/// The widget this pass's Escape took the focus from, as [`note_escape`] noted it.
+pub(crate) fn escaped_this_pass(ctx: &egui::Context) -> Option<egui::Id> {
+    let (_, escaped) = ctx.data(|d| d.get_temp::<EscapeNote>(escape_key()))?;
+    escaped.filter(|(_, pass)| *pass == ctx.cumulative_pass_nr()).map(|(id, _)| id)
+}
+
 /// Whether a change of `r` is egui setting the text typed into it before Escape. egui sets it on a
 /// lost focus unless it sees the Escape: a shortcut drawn before the field can take the key on the
 /// Escape's own frame, and egui 0.37 tells a field it lost the focus for two frames, the second

@@ -62,6 +62,12 @@ fn request(s: &mut Session, p: &Value) -> CmdResult {
         q["url"] = json!(crate::render::rustgis_tiles::logins::inner(&group.url));
         q["type"] = json!(group.kind);
         q["name"] = json!(group.name);
+    } else {
+        // A new group's, refused before anything is read or downloaded.
+        if p.get("name").is_some_and(|v| !v.is_null() && !v.is_string()) {
+            return Err("name must be text".into());
+        }
+        crate::cmd::name_given(p, "a service group's name", 200)?;
     }
     if anonymous {
         q["anonymous"] = json!(true);
@@ -321,7 +327,8 @@ fn import(s: &mut Session, p: &Value) -> CmdResult {
         }
         children.push(child);
     }
-    let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or("My OGC Layer").chars().take(200).collect();
+    // Its length was checked first, by `request`.
+    let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or("My OGC Layer").to_string();
     let req = listing.get("request").ok_or("missing service request")?;
     let group = ServiceGroup {
         id: 0,
@@ -810,6 +817,8 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
 
 fn set_group(s: &mut Session, p: &Value) -> CmdResult {
     let (group, _) = target(s, p)?.ok_or("group is required")?;
+    // Read first: a name refused changes nothing.
+    let name = crate::cmd::group::name_of(p)?;
     if p.get("remove").and_then(Value::as_bool) == Some(true) {
         let ids: Vec<u32> = group.children.iter().map(|c| c.layer).collect();
         crate::cmd::layer::drop_layers(s, &ids);
@@ -824,11 +833,7 @@ fn set_group(s: &mut Session, p: &Value) -> CmdResult {
         }
     }
     let g = s.map_mut().service_groups.iter_mut().find(|g| g.id == group.id).ok_or("no such service group")?;
-    if let Some(name) = ps(p, "name") {
-        let name: String = name.trim().chars().take(200).collect();
-        if name.is_empty() {
-            return Err("name is required".into());
-        }
+    if let Some(name) = name {
         g.name = name;
     }
     if let Some(expanded) = p.get("expanded").and_then(Value::as_bool) {
@@ -915,6 +920,34 @@ mod tests {
         q["responses"] = answers(&mut s, &q, &features());
         s.run("service.refresh", &q).unwrap();
         assert_eq!(s.map().layer(old).unwrap().connection, connection);
+    }
+
+    /// A name over 200 characters is refused with its length before the service is read, by the
+    /// import and by the plan the window starts with; one of 200 is kept whole (#2139).
+    #[test]
+    fn a_long_group_name_is_refused_before_the_service_is_read() {
+        let mut s = Session::new(crate::Project::default());
+        let url = "https://group-none757.example.org/collections";
+        let long = "x".repeat(201);
+        // The listing isn't one: reading it first would give another error.
+        for (command, p) in [
+            ("service.import", json!({"url": url, "name": long, "text": "not a listing"})),
+            ("service.groupPlan", json!({"url": url, "name": long, "sourceOnly": true})),
+        ] {
+            let e = s.run(command, &p).unwrap_err().to_string();
+            assert!(e.contains("201 characters") && e.contains("at most 200"), "{command}: {e}");
+            let mut p = p;
+            p["name"] = json!(5);
+            let e = s.run(command, &p).unwrap_err().to_string();
+            assert!(e.contains("name must be text"), "{command}: {e}");
+        }
+        assert!(s.map().layers.is_empty() && s.map().service_groups.is_empty());
+
+        let name = "é".repeat(200);
+        let mut p = json!({"url": url, "type": "ogcapi", "name": format!(" {name} "), "text": document(&["old"]).to_string()});
+        p["responses"] = answers(&mut s, &p, &features());
+        s.run("service.import", &p).unwrap();
+        assert_eq!(s.map().service_groups[0].name, name);
     }
 
     #[test]
