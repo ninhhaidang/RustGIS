@@ -11557,6 +11557,15 @@ impl JoinMatch {
     }
 }
 
+/// Whether `a` contains `b`, by geo's `Contains` except for a multipoint in polygons
+/// ([`crate::multipoint::contains_points`]).
+fn geo_contains(a: &geo::Geometry<f64>, b: &geo::Geometry<f64>) -> bool {
+    match (a, b) {
+        (geo::Geometry::MultiPolygon(polygons), geo::Geometry::MultiPoint(points)) => crate::multipoint::contains_points(polygons, points),
+        _ => Contains::contains(a, b),
+    }
+}
+
 /// Whether two features satisfy a spatial predicate (`Intersects`, `Contains`, or `Within`),
 /// given their extents, plane geometries, and reached poles. Shared by Spatial Join and Select
 /// Layer By Location so both tools agree.
@@ -11570,8 +11579,8 @@ fn spatial_match(
     j_poles: (bool, bool),
 ) -> bool {
     match mode {
-        JoinMatch::Contains => extent_contains(t_ext, j_ext) && Contains::contains(t_geo, j_geo),
-        JoinMatch::Within => extent_contains(j_ext, t_ext) && Contains::contains(j_geo, t_geo),
+        JoinMatch::Contains => extent_contains(t_ext, j_ext) && geo_contains(t_geo, j_geo),
+        JoinMatch::Within => extent_contains(j_ext, t_ext) && geo_contains(j_geo, t_geo),
         _ => meet_at_a_pole(t_poles, j_poles) || (t_ext.intersects(j_ext) && t_geo.intersects(j_geo)),
     }
 }
@@ -24267,6 +24276,50 @@ mod tests {
             serde_json::json!({"input": "pts", "select": "stops", "relationship": "Intersects", "distance": -1, "mode": "remove"});
         let e = crate::run("selectByLocation", &m, &negative).err().unwrap_or_default();
         assert!(e.contains("can't be negative"), "{e}");
+    }
+
+    /// A multipoint in a polygon's hole is outside it however the hole is wound: geo's indexed
+    /// multipolygon lookup counted one in a hole wound the same way as the exterior ring as inside.
+    #[test]
+    fn a_multipoint_in_a_hole_is_not_contained_however_the_hole_is_wound() {
+        let ring = |pts: &[(f64, f64)]| -> Vec<Coord> { pts.iter().map(|&(x, y)| Coord::new(x, y)).collect() };
+        let shell = |x: f64| ring(&[(x, 0.0), (x + 6.0, 0.0), (x + 6.0, 6.0), (x, 6.0), (x, 0.0)]);
+        let mut polys = Dataset::new("polys", GeometryType::Polygon, vec![]);
+        // Row 0: the hole wound against the exterior ring. Row 1: wound the same way.
+        polys.push(
+            Some(Geometry::Polygon(vec![vec![shell(0.0), ring(&[(2.0, 2.0), (2.0, 4.0), (4.0, 4.0), (4.0, 2.0), (2.0, 2.0)])]])),
+            vec![],
+        );
+        polys.push(
+            Some(Geometry::Polygon(vec![vec![shell(10.0), ring(&[(12.0, 2.0), (14.0, 2.0), (14.0, 4.0), (12.0, 4.0), (12.0, 2.0)])]])),
+            vec![],
+        );
+        // Row 2: same-wound hole whose only multipoint lies inside the hole, so Contains excludes it.
+        polys.push(
+            Some(Geometry::Polygon(vec![vec![shell(20.0), ring(&[(22.0, 2.0), (24.0, 2.0), (24.0, 4.0), (22.0, 4.0), (22.0, 2.0)])]])),
+            vec![],
+        );
+        let mut pts = Dataset::new("pts", GeometryType::Point, vec![]);
+        // Rows 0 and 1: in the first and second polygons' holes. Rows 2 and 3: in those polygons, with a
+        // point on the hole's edge.
+        pts.push(Some(Geometry::MultiPoint(ring(&[(3.0, 3.0)]))), vec![]);
+        pts.push(Some(Geometry::MultiPoint(ring(&[(13.0, 3.0)]))), vec![]);
+        pts.push(Some(Geometry::MultiPoint(ring(&[(1.0, 1.0), (2.0, 3.0)]))), vec![]);
+        pts.push(Some(Geometry::MultiPoint(ring(&[(11.0, 1.0), (12.0, 3.0)]))), vec![]);
+        // Row 4: one point in the second polygon and one in its hole.
+        pts.push(Some(Geometry::MultiPoint(ring(&[(11.0, 1.0), (13.0, 3.0)]))), vec![]);
+        // Row 5: in the third polygon's same-wound hole only.
+        pts.push(Some(Geometry::MultiPoint(ring(&[(23.0, 3.0)]))), vec![]);
+        let m = Map(HashMap::from([("polys".to_string(), polys), ("pts".to_string(), pts)]));
+        let select = |p: serde_json::Value| -> Vec<usize> {
+            match crate::run("selectByLocation", &m, &p).unwrap_or_else(|e| panic!("{p}: {e}")).output {
+                Output::Selection { rows, .. } => rows,
+                _ => panic!("expected selection"),
+            }
+        };
+        assert_eq!(select(serde_json::json!({"input": "pts", "select": "polys", "relationship": "Within"})), vec![2, 3]);
+        assert_eq!(select(serde_json::json!({"input": "polys", "select": "pts", "relationship": "Contains"})), vec![0, 1]);
+        assert_eq!(select(serde_json::json!({"input": "pts", "select": "polys", "relationship": "Intersects"})), vec![2, 3, 4]);
     }
 
     #[test]

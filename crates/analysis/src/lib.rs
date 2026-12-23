@@ -27,6 +27,7 @@ mod join;
 mod knn;
 pub mod kriging;
 mod merge;
+mod multipoint;
 pub mod network;
 pub mod neural;
 mod parallel;
