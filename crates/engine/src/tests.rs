@@ -24969,7 +24969,7 @@ fn geocoding_places_and_addresses() {
     let refusing = format!("{}/missing", serve(ANSWER, 2));
     let e = s.run("layer.geocode", &json!({"table": "sites", "address": ["street", "city"], "url": refusing})).unwrap_err();
     assert!(e.contains("none of the addresses"), "{e}");
-    assert!(s.notices.iter().any(|n| n.error && n.text.contains("2 addresses couldn't be looked up")));
+    assert!(s.notices.iter().any(|n| n.error && n.text.contains("2 addresses couldn't be looked up (5 Av. Anatole, Paris: ")));
     // A public server takes a hundred addresses a run.
     let g = Geocoder::new(None, None).unwrap();
     assert!(crate::cmd::geocode::check_batch(&g, 101).unwrap_err().contains("100"));
@@ -25133,10 +25133,16 @@ fn geocoding_skips_addresses_too_long_for_the_server() {
     let r = s
         .run("layer.geocode", &json!({"table": "lang", "address": "address", "provider": "locatieserver", "url": format!("{base}/free")}))
         .unwrap();
-    assert_eq!((r["matched"].as_u64(), r["unmatched"].as_u64()), (Some(1), Some(6)), "{r}");
+    assert_eq!((r["matched"].as_u64(), r["unmatched"].as_u64(), r["failed"].as_u64()), (Some(1), Some(0), Some(6)), "{r}");
+    let ds = &s.map().layer_by_name("lang (geocoded)").unwrap().dataset;
+    let status = ds.field_index("match_status").unwrap();
+    assert_eq!((ds.value(0, status).to_string(), ds.value(6, status).to_string()), ("failed".into(), "matched".into()));
     let failed: Vec<_> = s.notices.iter().filter(|n| n.text.contains("couldn't be looked up")).map(|n| n.text.clone()).collect();
     assert_eq!(failed.len(), 1, "{failed:?}");
-    assert!(failed[0].starts_with("6 addresses") && failed[0].contains("401 characters"), "{failed:?}");
+    assert!(
+        failed[0].starts_with("6 addresses") && failed[0].contains("(ffff") && failed[0].contains("f…: a query of 401 characters"),
+        "{failed:?}"
+    );
     // Only the address that fits was sent.
     assert_eq!(asked.lock().unwrap().len(), 1);
 }

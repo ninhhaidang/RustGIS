@@ -1044,10 +1044,13 @@ are looked up, each distinct address once. The result is a new point layer holdi
 plus `geocoded`, what the geocoder called the place, and a text field `match_status`:
 
 - `matched`: the geocoder returned a usable point for the row's address.
-- `unmatched`: the row has no usable point, including an empty address or a failed lookup.
+- `unmatched`: the geocoder returned no place, or the row's address is empty.
+- `failed`: the lookup failed (a timeout, a refusal, or no place with a usable position), or the address
+  was not sent: it is too long, or the run stopped after repeated errors.
 
-Rows that weren't found stay in its table without a point, and a notice counts them; filter
-`match_status = 'unmatched'` to review them. A field of the same name in the input is kept, and
+Rows without a point stay in its table. One notice counts the `unmatched` rows, another the distinct
+addresses that failed; filter
+`match_status = 'unmatched'` or `match_status = 'failed'` to review them. A field of the same name in the input is kept, and
 the generated field gets underscores appended until its name is unique (`match_status_`,
 `match_status__`, and so on); filter the generated field. `matched` means the geocoder returned a point, not that
 it is the exact address: it may be placed along the street or at a broader place. The geocoders

@@ -14,7 +14,7 @@ pub fn commands() -> Vec<C> {
             r#"{"query": "a place or an address", "provider"?: "nominatim" (OpenStreetMap, default) | "photon" | "census" (U.S. street addresses, current address ranges) | "locatieserver" (PDOK, the Netherlands' addresses and places), "url"?: "a geocoding server of your own", "limit"?: 1–20, "go"?: bool (zooms to the first, default true)}"#,
         ),
         C::new("layer.geocode", "Geocode Addresses", "Home › Add › Add Data", geocode).inputs(source_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network)).params(
-            r#"{"table"?: name|id (a standalone table, such as a CSV of addresses), "layer"?: name|id (or the active layer), "address": field | [fields] (joined with commas, such as street, city, country), "provider"?: "nominatim" | "photon" | "census" (U.S. street addresses, current address ranges; up to 10,000 a run) | "locatieserver" (PDOK, Dutch addresses; up to 10,000 a run), "url"?: "a geocoding server of your own (more than 100 addresses with nominatim or photon)", "name"?: text, "places"?: "answers already looked up, {address: {lon, lat, name} | null} (the app's background run; nothing is fetched)"}"#,
+            r#"{"table"?: name|id (a standalone table, such as a CSV of addresses), "layer"?: name|id (or the active layer), "address": field | [fields] (joined with commas, such as street, city, country), "provider"?: "nominatim" | "photon" | "census" (U.S. street addresses, current address ranges; up to 10,000 a run) | "locatieserver" (PDOK, Dutch addresses; up to 10,000 a run), "url"?: "a geocoding server of your own (more than 100 addresses with nominatim or photon)", "name"?: text, "places"?: "answers already looked up, {address: {lon, lat, name} | null} (the app's background run; nothing is fetched, and an address left out is one whose lookup failed)"}"#,
         ),
     ]
 }
@@ -195,7 +195,8 @@ fn rustgis_tiles_max() -> usize {
 }
 
 /// Turns addresses into points; desktop dialogs fetch off-frame and supply `places`.
-/// Keeps every source row and appends its returned name and whether it has a usable point.
+/// Keeps every source row and appends its returned name and whether it has a usable point, or its
+/// lookup failed.
 /// Without `places`, native lookup is synchronous, including the existing Script pane
 /// fallback, with no progress or Cancel. Moving that path off-frame needs cached network
 /// answers for script replay, so requests and later row-dependent commands are not repeated.
@@ -248,18 +249,21 @@ fn geocode(s: &mut Session, p: &Value) -> CmdResult {
     }
     fields.push(Field::new(status_col, FieldType::Text));
     let mut ds = rustgis_data::Dataset::new(name, GeometryType::Point, fields);
-    let (mut matched, mut unmatched) = (0usize, 0usize);
+    let (mut matched, mut unmatched, mut failed) = (0usize, 0usize, 0usize);
     for (i, (feat, address)) in src.features.rows().zip(&rows).enumerate() {
-        let place = if address.is_empty() { None } else { found.get(address).and_then(Option::as_ref) };
+        // An address without an answer is one whose lookup failed, not one that wasn't found.
+        let answer = if address.is_empty() { Some(&None) } else { found.get(address) };
+        let place = answer.and_then(Option::as_ref);
         let mut attrs: Vec<_> = feat.values().map(|v| v.to_value()).collect();
         attrs.resize(src.fields.len(), Attr::Null);
         attrs.push(place.map(|pl| Attr::Text(pl.name.clone())).unwrap_or(Attr::Null));
-        attrs.push(Attr::Text(if place.is_some() { "matched" } else { "unmatched" }.into()));
-        if place.is_some() {
-            matched += 1;
-        } else {
-            unmatched += 1;
-        }
+        let (status, count) = match answer {
+            Some(Some(_)) => ("matched", &mut matched),
+            Some(None) => ("unmatched", &mut unmatched),
+            None => ("failed", &mut failed),
+        };
+        attrs.push(Attr::Text(status.into()));
+        *count += 1;
         // Rows not found stay in the table, without a point.
         ds.features.push_parts(i as u64, place.map(|pl| Geometry::Point(Coord::new(pl.lon, pl.lat))), attrs);
     }
@@ -270,7 +274,7 @@ fn geocode(s: &mut Session, p: &Value) -> CmdResult {
     if unmatched > 0 {
         s.notify(format!("{unmatched} of {} rows weren't found; they are in the table without a point", rows.len()), false);
     }
-    Ok(json!({"layer": new, "matched": matched, "unmatched": unmatched}))
+    Ok(json!({"layer": new, "matched": matched, "unmatched": unmatched, "failed": failed}))
 }
 
 /// What a run found: each address's place (or none), and the addresses whose requests failed.
@@ -288,6 +292,7 @@ struct Lookup {
 /// Geocodes each address, waiting between requests as the server asks.
 #[cfg(not(target_arch = "wasm32"))]
 fn lookup(g: &Geocoder, distinct: &[String]) -> Result<Lookup, String> {
+    use crate::render::rustgis_tiles::geocode::short_address;
     let mut out = Lookup::default();
     let (mut succeeded, mut in_a_row) = (0usize, 0usize);
     let mut sent = false;
@@ -296,7 +301,7 @@ fn lookup(g: &Geocoder, distinct: &[String]) -> Result<Lookup, String> {
         // isn't a refusal by the server (which would stop the run).
         if let Err(e) = g.check_query(a) {
             out.failed += 1;
-            out.error = Some(e);
+            out.error = Some(format!("{}: {e}", short_address(a)));
             continue;
         }
         if sent {
@@ -314,6 +319,7 @@ fn lookup(g: &Geocoder, distinct: &[String]) -> Result<Lookup, String> {
             // A failed request isn't "not found": it is counted apart, and a server that refuses
             // every request (or starts to, as a rate limit does) stops the run.
             Err(e) => {
+                let e = format!("{}: {e}", short_address(a));
                 in_a_row += 1;
                 out.failed += 1;
                 if in_a_row >= 3 && succeeded == 0 {

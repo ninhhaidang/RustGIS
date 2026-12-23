@@ -380,12 +380,21 @@ fn encode(s: &str) -> String {
     out
 }
 
+/// An address as a message names it: its start, when it is long.
+pub fn short_address(address: &str) -> String {
+    match address.char_indices().nth(80) {
+        Some((end, _)) => format!("{}…", &address[..end]),
+        None => address.to_string(),
+    }
+}
+
 /// Finds places, waiting for the answer (the command line; the app searches off the frame).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn search_blocking(g: &Geocoder, query: &str, limit: usize) -> Result<Found, String> {
     g.check_fetch()?;
     g.check_query(query)?;
-    let mut found = g.read(&crate::cache::download_blocking(&g.url(query, limit))?)?;
+    use crate::cache::{BLOCKING_TIMEOUT, MAX_DOWNLOAD, download_blocking_within};
+    let mut found = g.read(&download_blocking_within(&g.url(query, limit), MAX_DOWNLOAD, BLOCKING_TIMEOUT)?)?;
     // Census has no result-limit parameter; honour the command's limit locally too.
     found.limit(limit);
     Ok(found)
