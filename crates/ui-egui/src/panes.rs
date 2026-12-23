@@ -2577,7 +2577,7 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
             None => l.renderer.field().unwrap_or("").to_string(),
         };
         // At most 40 classes, then the size rows the legend ends with.
-        let sizes = l.with_size_legend(Vec::new()).len().min(vector_legend.len());
+        let sizes = vector_legend.iter().rev().take_while(|e| e.sized).count();
         // A single symbol's line widths by a field (#3684) have no classed field: their rows name
         // it, so no empty heading. Any other layer keeps its heading line.
         if !field.is_empty() || sizes == 0 {
@@ -12757,6 +12757,44 @@ pub(crate) mod tests {
     #[test]
     fn square_bins_show_their_colour_bar_in_the_layers_pane() {
         aggregation_bins_show_colour_bar("square", false);
+    }
+
+    /// Proportional Symbols' rows in the Layers pane are drawn at one scale, so their circles
+    /// compare as the map's do (#5381), not each held to 14 points.
+    #[test]
+    fn proportional_symbols_rows_compare_in_the_layers_pane() {
+        use egui_kittest::kittest::Queryable;
+        let app = RustGisApp::with_sample();
+        let l = app.session.map().layer_by_name("Cities").unwrap();
+        assert!(matches!(l.renderer, Renderer::Proportional { .. }));
+        let rows: Vec<(String, f32)> = l.renderer.legend().into_iter().map(|e| (e.label, e.symbol.size)).collect();
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(300.0, 700.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                contents(app, ui, &Tokens::light());
+            },
+            app,
+        );
+        h.run_steps(3);
+        let across = |label: &str| {
+            let row = h.get_by_label(label).rect();
+            let circle = h.output().shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Circle(dot) if row.contains(dot.center) => Some(2.0 * dot.radius),
+                _ => None,
+            });
+            circle.unwrap_or_else(|| panic!("no circle in the row {label}"))
+        };
+        let drawn: Vec<f32> = rows.iter().map(|(label, _)| across(label)).collect();
+        assert_eq!(drawn.len(), 3, "the smallest, middle and largest value");
+        assert!(drawn[2] <= 14.0, "the largest fits its patch: {drawn:?}");
+        for ((_, size), across) in rows.iter().zip(&drawn) {
+            assert!((across / drawn[2] - size / rows[2].1).abs() < 1e-3, "{drawn:?} for sizes {rows:?}");
+        }
     }
 
     fn layer(app: &RustGisApp, name: &str) -> u32 {
