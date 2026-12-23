@@ -13,6 +13,8 @@ const MAX_TILES: u64 = 512;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const TILE_SIZE: u32 = 256;
 const MAX_LAT: f64 = 85.051_128_779_806_6;
+/// Said of an archive with no tile to hold.
+const NO_VISIBLE_PIXELS: &str = "the raster has no visible pixels in the requested tiles";
 /// Waits in a row that bring nothing new before an export stops waiting for them.
 const IDLE_WAITS: usize = 6;
 
@@ -91,6 +93,10 @@ pub fn export_within(
             return Err(format!("raster export exceeds {MAX_TILES} tiles; reduce the zoom range or raster extent"));
         }
         ranges.push((z, x0, x1, y0, y1));
+    }
+    // Wholly transparent, no tile has a pixel to show: none is drawn, nor its light worked out.
+    if opacity <= 0.0 {
+        return Err(NO_VISIBLE_PIXELS.into());
     }
     let tone = crate::post::Adjust::of(tone);
     let stats = layer.masked_stats();
@@ -204,7 +210,7 @@ pub fn export_within(
         return Err(rustgis_data::DataError::Cancelled.to_string());
     }
     if archive.is_empty() {
-        return Err("the raster has no visible pixels in the requested tiles".into());
+        return Err(NO_VISIBLE_PIXELS.into());
     }
     archive.finish(&NewArchive {
         tile_type: TileType::Png,

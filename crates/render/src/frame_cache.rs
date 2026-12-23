@@ -1790,4 +1790,41 @@ mod tests {
         assert_eq!(draw(&mut map, &view), Some(0));
         assert_eq!(REUSED_LAYERS.get(), 2, "only the two unchanged layers are reused; direct-drawn transparency redraws");
     }
+
+    /// A layer made wholly transparent and shown again, by its transparency or a group's, draws
+    /// at once from a kept frame as from nothing, on the CPU (its picture kept apart) and on the
+    /// GPU: no picture kept while it showed nothing stands in for it.
+    #[test]
+    fn a_layer_shown_again_from_none_is_drawn_at_once() {
+        let (map, view, below, above) = over_a_raster();
+        let raster = map.layers.last().map(|l| l.id).expect("the raster");
+        for id in [raster, below, above] {
+            for grouped in [false, true] {
+                for gpu in [false, true] {
+                    let mut map = map.clone();
+                    PICTURES.take();
+                    for transparency in [0.0, 100.0, 50.0, 100.0, 0.0] {
+                        map.groups.clear();
+                        let own = if grouped {
+                            let mut g = rustgis_map::LayerGroup::new("g");
+                            g.children = vec![id];
+                            g.transparency = transparency;
+                            map.groups.push(g);
+                            0.0
+                        } else {
+                            transparency
+                        };
+                        if let Some(l) = map.layer_mut(id) {
+                            l.transparency = own;
+                        }
+                        if gpu {
+                            draw_gpu(&mut map, &view);
+                        } else {
+                            draw(&mut map, &view);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

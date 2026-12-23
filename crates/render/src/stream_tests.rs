@@ -3388,3 +3388,46 @@ fn streamed_shadow_reaches_render_and_sync_tilted() {
     assert!(ext_st.max_x > ext_pt.max_x, "shadowed tilted sync must read farther: {ext_st:?} vs {ext_pt:?}");
     assert_eq!(asked_st.lock().unwrap().len(), 1, "bands share one read for the same layer");
 }
+
+/// A streamed layer wholly transparent, unlabelled and unselected isn't read (a read of this one
+/// fails), as a hidden one isn't; one whose file is gone fails as reading it would; shown, it is
+/// read.
+#[test]
+fn a_streamed_layer_wholly_transparent_is_not_read() {
+    struct Gone(Chunks);
+    impl FeatureSource for Gone {
+        fn info(&self) -> &SourceInfo {
+            self.0.info()
+        }
+        fn read(&self, request: &Request) -> rustgis_data::Result<Batch> {
+            self.0.read(request)
+        }
+        fn streams_chunks(&self) -> bool {
+            true
+        }
+        fn same_as_opened(&self) -> rustgis_data::Result<bool> {
+            Err(rustgis_data::DataError::Format("the file is gone".into()))
+        }
+    }
+    let mut ds = Dataset::new("points", GeometryType::Point, vec![]);
+    ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![]);
+    let mut map = Map::new("transparent");
+    map.add_dataset(ds.clone());
+    map.layers[0] = streamed(&map.layers[0], 0);
+    map.layers[0].transparency = 100.0;
+    let view = View { width: 320.0, height: 240.0, pixels_per_point: 1.0, camera: map.camera, sky: false };
+    let tilted = View { camera: Camera { pitch: 60.0, ..map.camera }, ..view };
+    for backend in [Backend::Cpu, Backend::Gpu] {
+        assert!(render_with_backend(&mut map, &view, true, backend).is_some(), "{backend:?}");
+        assert!(map.layers[0].source.as_ref().unwrap().error.is_none(), "{backend:?}");
+    }
+    assert!(render(&mut map, &tilted).is_some(), "tilted view skips snapshot traversal");
+    assert!(map.layers[0].source.as_ref().unwrap().error.is_none(), "tilted view leaves no error");
+    map.layers[0].transparency = 50.0;
+    assert!(render(&mut map, &view).is_none(), "shown, it is read");
+    let info = map.layers[0].source.as_ref().unwrap().info().unwrap().clone();
+    map.layers[0].source = Some(SourceLayer::from_path("gone.shp", None, Box::new(Gone(Chunks { info, ds, size: 1 }))));
+    map.layers[0].transparency = 100.0;
+    assert!(render(&mut map, &view).is_none());
+    assert!(map.layers[0].source.as_ref().unwrap().error.as_ref().unwrap().contains("gone"));
+}

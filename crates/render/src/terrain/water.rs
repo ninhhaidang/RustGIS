@@ -711,12 +711,12 @@ impl Glint {
         }
         let water = ground.water.clone()?;
         // A Shaded Relief layer drawn at the view's centre (shown, its groups too, within their
-        // scale ranges), as `relief_water` takes it.
+        // scale ranges, and not wholly transparent), as `relief_water` takes it.
         let scale = map.ground_res_at(&view.camera) / rustgis_geom::PIXEL_M;
         let (azimuth, altitude) = map
             .layers
             .iter()
-            .filter(|l| map.draws_at(l, scale))
+            .filter(|l| map.draws_at(l, scale) && map.layer_opacity(l) > 0.0)
             .find_map(|l| match l.raster.as_ref()?.style.renderer {
                 rustgis_map::RasterRenderer::ShadedRelief { azimuth, altitude, .. } => Some((azimuth, altitude)),
                 _ => None,
@@ -1757,6 +1757,18 @@ mod tests {
         let (a, e) = (GLINT_SUN.0.to_radians(), GLINT_SUN.1.to_radians());
         let want = [a.sin() * e.cos(), -a.cos() * e.cos(), e.sin()];
         assert!(north_west.iter().zip(want).all(|(s, w)| (s - w).abs() < 1e-9), "{north_west:?} against {want:?}");
+        // Wholly transparent, by itself or its group, the relief's sun is not used either.
+        m.layer_mut(dem).unwrap().max_scale = None;
+        m.layer_mut(dem).unwrap().transparency = 100.0;
+        let transparent = sun(&m);
+        assert!(transparent.iter().zip(want).all(|(s, w)| (s - w).abs() < 1e-9), "transparent: {transparent:?} against {want:?}");
+        m.layer_mut(dem).unwrap().transparency = 0.0;
+        let mut g = rustgis_map::LayerGroup::new("g");
+        g.children = vec![dem];
+        g.transparency = 100.0;
+        m.groups.push(g);
+        let grouped = sun(&m);
+        assert!(grouped.iter().zip(want).all(|(s, w)| (s - w).abs() < 1e-9), "grouped: {grouped:?} against {want:?}");
     }
 
     /// The test hill's lake drawn in mid-blue over a Shaded Relief, seen from straight above

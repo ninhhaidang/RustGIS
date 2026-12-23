@@ -2922,6 +2922,7 @@ pub(crate) fn is_local_shapefile(source: &rustgis_map::source::SourceLayer) -> b
 fn needs_tilted_snapshot(map: &Map, layer: &rustgis_map::Layer, complete_layers: &std::collections::HashSet<u32>, scale: f64) -> bool {
     complete_layers.contains(&layer.id)
         && map.draws_at(layer, scale)
+        && (map.layer_opacity(layer) > 0.0 || layer.labels.enabled || !layer.selection.is_empty())
         && layer.source.as_ref().and_then(|s| s.chunk_source()).is_some()
         && (stands_up(map, layer) || (layer.geometry_type() == GeometryType::Polygon && layer.extrusion.is_some()))
 }
@@ -2937,6 +2938,13 @@ thread_local! {
     /// The layers meshed on this test thread, in order (`mesh::collect_layer`), and whether each
     /// came back too dense to mesh.
     pub(crate) static MESHED: std::cell::RefCell<Vec<(String, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The layers whose own drawing ran on this test thread, a batch at a time: a raster's pixels,
+    /// a vector layer's fills, strokes and markers (what a layer wholly transparent leaves out).
+    pub(crate) static OWN_DRAWING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(test)]
@@ -5044,6 +5052,10 @@ fn upright_markers_with(map: &mut Map, view: &View, margin: f64, env: &Env) -> V
             continue;
         }
         let opacity = layer.opacity() * group_opacity.get(&layer.id).copied().unwrap_or(1.0);
+        // Wholly transparent, its markers show only as a selection's halo.
+        if opacity <= 0.0 && layer.selection.is_empty() {
+            continue;
+        }
         // Markers sized for a reference scale grow and shrink with the map.
         let size_factor = layer.size_factor(scale);
         let rows = layer.drawn_rows_with(scale, env);
@@ -5974,6 +5986,7 @@ fn relief_water(map: &Map, view: &View, labels_to: &Labels, scale: f64) -> Optio
     let relief = map.layers.iter().any(|l| {
         l.visible
             && map.draws_at(l, scale)
+            && map.layer_opacity(l) > 0.0
             && l.raster.as_ref().is_some_and(|r| matches!(r.style.renderer, rustgis_map::RasterRenderer::ShadedRelief { .. }))
     });
     if !relief {
@@ -6955,8 +6968,11 @@ fn render_frame_attempt(
                 } else {
                     1.0
                 };
-                let paint = PixmapPaint { opacity, ..PixmapPaint::default() };
-                pm.draw_pixmap(0, 0, (**px).as_ref(), &paint, Transform::identity(), None);
+                // (Nothing to place for a layer its groups now make wholly transparent.)
+                if opacity > 0.0 {
+                    let paint = PixmapPaint { opacity, ..PixmapPaint::default() };
+                    pm.draw_pixmap(0, 0, (**px).as_ref(), &paint, Transform::identity(), None);
+                }
             }
             if !pic.sprites.is_empty() {
                 let mut dst = ctx.sprites.borrow_mut();
@@ -6980,7 +6996,15 @@ fn render_frame_attempt(
         // The water under the shore band, read only when its layer is drawn; shore tiles on
         // their way leave the frame pending, for the band to be drawn once they land.
         let shore = shore_of
-            .filter(|(id, _)| map.layers.get(li).is_some_and(|l| l.id == *id && l.visible && l.in_scale_range(scale) && !held.contains(id)))
+            .filter(|(id, _)| {
+                map.layers.get(li).is_some_and(|l| {
+                    l.id == *id
+                        && l.visible
+                        && l.in_scale_range(scale)
+                        && !held.contains(id)
+                        && l.opacity() * group_opacity.get(&l.id).copied().unwrap_or(1.0) > 0.0
+                })
+            })
             .and_then(|(_, darkness)| {
                 let (water, pending) = frame_water(map, view, &labels_to)?;
                 tile_out.pending |= pending;
@@ -7032,6 +7056,12 @@ fn render_frame_attempt(
         pm.layer_with_id(&layer_name(layer), u64::from(layer.id));
         approximations::layer(Some(&layer.name));
         let opacity = layer.opacity() * group_opacity.get(&layer.id).copied().unwrap_or(1.0);
+        // Whether anything of its own drawing shows: a layer wholly transparent draws only what
+        // takes no transparency, its labels and its selection's highlight.
+        let shows = opacity > 0.0;
+        // Whether its features are drawn: when they show, and in a layer with a selection, whose
+        // highlight draws a selected line's marks over it and says those it leaves out.
+        let draws = shows || !layer.selection.is_empty();
         let mask = masks.iter().find(|(id, _)| *id == layer.id).map(|(_, m)| m);
         let (blend, layer_blend) = (blend_mode(layer.blend), layer.blend);
         // A vector layer's drop shadow and outer glow (#3734), cast from its own drawing: none from
@@ -7050,6 +7080,10 @@ fn render_frame_attempt(
         // On the GPU, a picture of its own placed at its opacity (see `GPU_ALONE`).
         let mut gpu_own = gpu && offscreen && mask.is_none() && layer.blend == rustgis_map::effects::Blend::Normal && gpu_alone < GPU_ALONE;
         let composite = |pm: &mut Canvas, target: &Pixmap| {
+            // Wholly transparent: nothing to place (and in a recording, no picture kept unseen).
+            if !shows {
+                return;
+            }
             // A recording keeps the masked layer as a picture cut by its mask, placed with its
             // opacity and blend over the vectors beneath.
             if pm.is_recording()
@@ -7099,7 +7133,8 @@ fn render_frame_attempt(
             // waits for it first (`export_overviews`). One read whole that failed or was cancelled
             // is drawn as on the command line, without it.
             if preview && full_res_rasters && (rl.reads_in_place() || rl.is_reading()) {
-                if rl.is_reading() {
+                // One drawn wholly transparent isn't waited for: nothing of it would show.
+                if rl.is_reading() && shows {
                     tile_out.pending = true;
                     tile_out.pending_in_place.push(layer.id);
                 } else if let Some(error) = &rl.error {
@@ -7111,6 +7146,13 @@ fn render_frame_attempt(
                 }
                 continue;
             }
+            // Wholly transparent (its opacity or a group's at 0), it shows nothing: neither drawn,
+            // nor its tiles read, nor its light worked out (a hidden layer's way).
+            if !shows {
+                continue;
+            }
+            #[cfg(test)]
+            OWN_DRAWING.with_borrow_mut(|d| d.push(layer.name.clone()));
             let address = in_place_address(layer);
             // Made once its header lands, then kept on the layer for the rest of the read.
             let remote_grid = (preview && rl.in_place && rl.is_reading() && rl.drawing_grid().is_none())
@@ -7250,6 +7292,19 @@ fn render_frame_attempt(
             continue;
         }
         let source = layer.source.as_ref().and_then(|s| s.chunk_source());
+        // Wholly transparent, with no labels and nothing selected, nothing of it shows: its rows
+        // aren't read, as a hidden layer's aren't. A file of it gone or changed so it can't be
+        // read still fails the frame, as reading it would.
+        if !shows && !layer.labels.enabled && layer.selection.is_empty() {
+            if let Some(Err(e)) = source.as_ref().map(|s| s.same_as_opened()) {
+                if let Some(s) = &mut layer.source {
+                    s.error = Some(e.to_string());
+                }
+                *failed_source = Some(layer.instance_id());
+                return None;
+            }
+            continue;
+        }
         let complete_source = source.is_some();
         // Whether its selection is drawn as a pass of its own ([`selection_apart`]): not once its
         // file has changed since it was opened, when the rows it holds may be of another version
@@ -7482,6 +7537,8 @@ fn render_frame_attempt(
         let mut target = match (offscreen, records, reserved) {
             (true, true, Some(pic)) => Canvas::recording_on(pic),
             (true, false, Some(pic)) => Canvas::padded(pic, pad),
+            // Wholly transparent, nothing is drawn on it (see `shows`).
+            (true, _, None) if !draws => Canvas::new(1, 1)?,
             (true, true, None) => pm.sub(w, h)?,
             (true, false, None) => Canvas::new(w, h)?,
             (false, ..) => Canvas::new(1, 1)?,
@@ -7778,14 +7835,15 @@ fn render_frame_attempt(
             // themselves (`unmerged`). On the flat map only: the globe and its drape draw them apart. A
             // layer read in place draws apart, as its batches and views change every frame, and so
             // does one larger than memory allows merging; all three said.
-            if let Some(why) = layer.merged_apart() {
+            if draws && let Some(why) = layer.merged_apart() {
                 approximations::merged_kept_not_drawn(&layer.name, why);
             }
             let on_globe = globe.is_some() || DRAPING_GLOBE.with(std::cell::Cell::get);
-            if layer.merges() && on_globe {
+            if draws && layer.merges() && on_globe {
                 approximations::merged_on_the_globe(&layer.name);
             }
-            let merging = layer.merges() && !on_globe;
+            // (False for a layer wholly transparent, which draws no fills or strokes.)
+            let merging = draws && layer.merges() && !on_globe;
             if merging && in_place {
                 approximations::merged_read_in_place(&layer.name);
             }
@@ -7849,10 +7907,10 @@ fn render_frame_attempt(
             // features themselves. On the flat map only, and not a layer read in place, whose
             // batches would each fill the view; all said, as is a layer whose rings in view are
             // more than memory allows copying.
-            if let Some(why) = layer.inverted_apart_on(on_globe, in_place) {
+            if draws && let Some(why) = layer.inverted_apart_on(on_globe, in_place) {
                 approximations::inverted_not_drawn(&layer.name, why);
             }
-            let inverted = (layer.inverts() && !on_globe && !in_place)
+            let inverted = (draws && layer.inverts() && !on_globe && !in_place)
                 .then(|| {
                     // A tilted view's bands each show what the whole view does.
                     let view_box = TILTED_VIEW.with(std::cell::Cell::get).unwrap_or_else(|| cull_extent(view, 0.0));
@@ -8043,7 +8101,8 @@ fn render_frame_attempt(
             }
             // The layer's diagram, its fields, and how far a chart reaches past its feature (map
             // units). Graphics take none (`layer.diagram` refuses them).
-            let diagram = layer.diagram.as_ref().filter(|_| !layer.graphics).map(|d| {
+            // (None drawn in a layer wholly transparent: they take its opacity.)
+            let diagram = layer.diagram.as_ref().filter(|_| !layer.graphics && draws).map(|d| {
                 // Grown by the largest diagram, as a point's marks are.
                 (d, d.field_indices(ds_ptr), f64::from(diagrams::reach(d) * ctx.ppp) * map_per_px)
             });
@@ -8089,7 +8148,11 @@ fn render_frame_attempt(
             // False for a layer drawn elsewhere: nothing goes into the picture for it.
             let upright_layer = upright.contains(&lid);
             let mut drawn_here = true;
-            if !gpu_done {
+            // Its fills, strokes, markers, pictures, diagrams and aggregates, drawn only when they
+            // show (or for a selection, see `draws`); its labels and highlight come below either way.
+            if !gpu_done && draws {
+                #[cfg(test)]
+                OWN_DRAWING.with_borrow_mut(|d| d.push(layer.name.clone()));
                 let dest = if direct { &mut pm } else { &mut target };
                 let aggregate = layer.aggregation.as_ref().filter(|_| layer.bins_points());
                 let extrude = layer.extrusion.as_ref().filter(|_| layer.geometry_type() == GeometryType::Polygon && globe.is_none());
@@ -8478,7 +8541,7 @@ fn render_frame_attempt(
                 cpu_dirty |= drawn_here;
                 layer_drew |= drawn_here;
             }
-            if !complete_source {
+            if !complete_source && draws {
                 if let (Some(a), Some(base)) = (&layer.aggregation, aggregate_symbol) {
                     draw_aggregate(if direct { &mut pm } else { &mut target }, ctx, a, &base, &bins, heat_grid.as_ref());
                 }
@@ -10533,7 +10596,7 @@ fn render_frame_attempt(
             let dest = if direct { &mut pm } else { &mut target };
             dest.place(sheet, Transform::identity(), 1.0, rustgis_map::effects::Blend::Normal, None);
         }
-        if complete_source {
+        if complete_source && draws {
             if let (Some(a), Some(base)) = (&layer.aggregation, aggregate_symbol) {
                 draw_aggregate(if direct { &mut pm } else { &mut target }, ctx, a, &base, &bins, heat_grid.as_ref());
             }
@@ -11152,7 +11215,8 @@ fn layer_masks_in(
     let wanted: Vec<Wanted> = map
         .layers
         .iter()
-        .filter(|l| map.draws_at(l, scale) && only.is_none_or(|ids| ids.contains(&l.id)))
+        // Not for a layer wholly transparent, which draws nothing a mask would cut.
+        .filter(|l| map.draws_at(l, scale) && map.layer_opacity(l) > 0.0 && only.is_none_or(|ids| ids.contains(&l.id)))
         .filter_map(|l| {
             let swipe = map.swipe.filter(|(id, _)| *id == l.id).map(|(_, x)| x.clamp(0.0, 1.0));
             (l.mask.is_some() || l.raster_mask.is_some() || swipe.is_some()).then(|| (l.id, l.mask.clone(), l.raster_mask.clone(), swipe))
@@ -14278,11 +14342,11 @@ pub(crate) fn frame_with_shadows_to_come<T>(f: impl FnOnce() -> T) -> (T, bool) 
 
 /// Waits for the cast shadows, sky and texture of the map's Shaded Relief layers drawn in `view` (visible, in
 /// their and their groups' scale range at the view's centre or, tilted, at one of its bands, as
-/// `render_pass` draws them), as an export does (it runs off the interface's thread); the wait
-/// gives up when the run is cancelled.
+/// `render_pass` draws them, and not wholly transparent), as an export does (it runs off the
+/// interface's thread); the wait gives up when the run is cancelled.
 fn wait_for_cast_shadows(map: &Map, view: &View) {
     let scales = drawn_scales(map, view);
-    for layer in map.layers.iter().filter(|l| scales.iter().any(|s| map.draws_at(l, *s))) {
+    for layer in map.layers.iter().filter(|l| map.layer_opacity(l) > 0.0 && scales.iter().any(|s| map.draws_at(l, *s))) {
         if let Some(rl) = &layer.raster {
             let owner = (map.instance_id(), layer.instance_id());
             rl.cast_shadows(true, owner, shadows_landed);
@@ -14311,7 +14375,8 @@ fn export_overviews(map: &mut Map, view: &View, wait: bool) -> Vec<(u32, String)
     camera.bearing = rustgis_map::camera::normalize_bearing(camera.bearing);
     camera.pitch = rustgis_map::camera::normalize_pitch(camera.pitch);
     let scales = drawn_scales(map, view);
-    let drawn = map.layers.iter().filter(|l| scales.iter().any(|scale| map.draws_at(l, *scale)));
+    // (Not one wholly transparent, which shows nothing: neither it nor its value mask is waited for.)
+    let drawn = map.layers.iter().filter(|l| map.layer_opacity(l) > 0.0 && scales.iter().any(|scale| map.draws_at(l, *scale)));
     let mut dependencies: std::collections::HashSet<_> =
         drawn.clone().filter_map(|l| value_mask_layer(map, l.id, &l.raster_mask.as_ref()?.raster).map(|mask| mask.id)).collect();
     let dem = map.view.terrain.as_ref().and_then(|terrain| {
@@ -23699,17 +23764,24 @@ mod tests {
         m.layer_mut(id).unwrap().renderer = rustgis_map::Renderer::Single(symbol(Marker::Picture(Picture::new(&picture_png())), 2e5));
         let r = render(&mut m, &view).unwrap();
         assert!(r.pixmap.pixel(100, 100).is_some_and(|p| p.green() > 200 && p.red() < 60), "the circle");
-        // Standing up in a tilted view, the image takes its layer's transparency.
+        // Standing up in a tilted view, the image takes its layer's transparency; wholly
+        // transparent, it stands up only selected, for its halo.
         m.layer_mut(id).unwrap().renderer = rustgis_map::Renderer::Single(symbol(Marker::Picture(Picture::new(&picture_png())), 40.0));
         let camera = Camera { center: Coord::new(0.0, 0.0), res: 1000.0, bearing: 30.0, pitch: 70.0 };
         let view = View { width: 400.0, height: 300.0, pixels_per_point: 1.0, camera, sky: false };
         for (transparency, shows) in [(0.0, true), (100.0, false)] {
             m.layer_mut(id).unwrap().transparency = transparency;
             let up = upright_markers(&mut m, &view, 0.3);
-            assert!(up.first().is_some_and(|u| (u.opacity - (1.0 - transparency / 100.0)).abs() < 1e-6));
+            if shows {
+                assert!(up.first().is_some_and(|u| (u.opacity - (1.0 - transparency / 100.0)).abs() < 1e-6));
+            } else {
+                assert!(up.is_empty());
+            }
             let r = render(&mut m, &view).unwrap();
             assert_eq!(r.pixmap.pixels().iter().any(|p| red(*p)), shows, "{transparency}");
         }
+        m.layer_mut(id).unwrap().selection = vec![0];
+        assert!(upright_markers(&mut m, &view, 0.3).first().is_some_and(|u| u.selected && u.opacity == 0.0));
     }
 
     #[test]
@@ -25473,6 +25545,9 @@ mod heat_tests;
 
 #[cfg(test)]
 mod layer_tone_tests;
+
+#[cfg(test)]
+mod transparent_tests;
 
 #[cfg(test)]
 mod cluster_tests;
