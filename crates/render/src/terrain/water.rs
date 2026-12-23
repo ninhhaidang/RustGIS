@@ -859,10 +859,14 @@ pub(crate) fn paint_shore(pm: &mut crate::Canvas, water: &Water, frame: &crate::
 impl Water {
     /// Lakes at known levels (Web Mercator rings) over `raster`, for tests elsewhere.
     pub(crate) fn levelled(raster: Raster, lakes: Vec<(Vec<Vec<Coord>>, f64)>) -> Water {
-        let ground =
-            Ground { heights: Heights::Raster { raster: Arc::new(raster), wrap_width: None }, exaggeration: 1.0, body: 1.0, water: None };
-        Water::build(lakes.into_iter().map(|(rings, level)| (rings, Some(level))).collect(), &ground, MAX_SHORE_SAMPLES)
+        Water::build(lakes.into_iter().map(|(rings, level)| (rings, Some(level))).collect(), &raster_ground(raster), MAX_SHORE_SAMPLES)
     }
+}
+
+/// The ground of an elevation `raster` alone, for tests.
+#[cfg(test)]
+fn raster_ground(raster: Raster) -> Ground {
+    Ground { heights: Heights::Raster { raster: Arc::new(raster), wrap_width: None }, exaggeration: 1.0, body: 1.0, water: None }
 }
 
 #[cfg(test)]
@@ -1358,8 +1362,7 @@ mod tests {
             "Float32",
         )
         .unwrap();
-        let g =
-            Ground { heights: Heights::Raster { raster: Arc::new(raster), wrap_width: None }, exaggeration: 1.0, body: 1.0, water: None };
+        let g = raster_ground(raster);
         let c = cell_size(&g).unwrap();
         assert!((c - 1.0).abs() < 1e-6, "{c}");
     }
