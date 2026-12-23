@@ -6,6 +6,36 @@ use rustgis_geom::{Coord, lonlat_to_merc};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn other_srid_losses_are_counted_and_clean_columns_are_silent() {
+    assert!(other_srid_note(4326, 0).is_none());
+    let one = other_srid_note(4326, 1).unwrap();
+    assert_eq!(one.loss, Some(crate::loss::LossCode::DroppedFeature));
+    assert_eq!(one.text, "the column doesn't fix a coordinate system: 1 row was left out because its SRID isn't EPSG:4326");
+    let several = other_srid_note(3857, 7).unwrap();
+    assert_eq!(several.loss, Some(crate::loss::LossCode::DroppedFeature));
+    assert!(several.text.contains("7 rows were left out") && several.text.ends_with("EPSG:3857"), "{}", several.text);
+
+    assert!(other_srid_note(0, 0).is_none());
+    let zero = other_srid_note(0, 2).unwrap();
+    assert_eq!(zero.loss, Some(crate::loss::LossCode::DroppedFeature));
+    assert!(
+        zero.text.contains("2 rows were left out") && zero.text.ends_with("0 (unspecified)") && !zero.text.contains("EPSG:0"),
+        "{}",
+        zero.text
+    );
+
+    let timed_out = other_srid_unchecked_note(26910, OtherSridUnchecked::TimedOut(10));
+    assert!(timed_out.contains("couldn't be checked within 10 s") && timed_out.contains("EPSG:26910"), "{timed_out}");
+    let failed = other_srid_unchecked_note(26910, OtherSridUnchecked::Error("permission denied"));
+    assert!(failed.contains("permission denied") && !failed.contains("within") && failed.contains("EPSG:26910"), "{failed}");
+    let large = other_srid_unchecked_note(4326, OtherSridUnchecked::LargeTable);
+    assert!(large.contains("large tables aren't scanned") && large.contains("EPSG:4326"), "{large}");
+    let no_count = other_srid_unchecked_note(0, OtherSridUnchecked::NoCount);
+    assert!(no_count.contains("couldn't be checked") && no_count.contains("0 (unspecified)") && !no_count.contains("EPSG:0"), "{no_count}");
+}
+
 /// Builds a minimal synthetic X.509 v3 CA certificate in DER and PEM for offline CA-loader tests.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn synthetic_ca_cert() -> (Vec<u8>, String) {

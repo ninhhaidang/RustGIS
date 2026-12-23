@@ -305,6 +305,66 @@ pub fn part_kept_note(features: usize) -> Option<crate::loss::Note> {
     ))
 }
 
+/// How what opening a table says of a column with no fixed SRID begins.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const ANY_SRID: &str = "the column doesn't fix a coordinate system";
+
+/// Why an unconstrained database spatial column's other-SRID probe did not return a count.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) enum OtherSridUnchecked<'a> {
+    /// The table is at or above the exact-count threshold, so opening does not scan it.
+    LargeTable,
+    /// The bounded probe exceeded its timeout in seconds.
+    TimedOut(u64),
+    /// The probe returned a non-timeout error.
+    Error(&'a str),
+    /// The probe returned no readable count.
+    NoCount,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn other_srid_target(srid: i64) -> String {
+    if srid == 0 { "0 (unspecified)".to_string() } else { format!("EPSG:{srid}") }
+}
+
+/// A database row whose geometry carries another SRID than the one inferred for an
+/// unconstrained spatial column. Nothing is said when the check found none.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn other_srid_note(srid: i64, rows: u64) -> Option<crate::loss::Note> {
+    let (what, whose) = match rows {
+        0 => return None,
+        1 => ("1 row was".to_string(), "its"),
+        n => (format!("{n} rows were"), "their"),
+    };
+    let target = other_srid_target(srid);
+    Some(crate::loss::Note::loss(
+        crate::loss::LossCode::DroppedFeature,
+        format!("{ANY_SRID}: {what} left out because {whose} SRID isn't {target}"),
+    ))
+}
+
+/// What an unconstrained database spatial column says when its other-SRID check did not run or did
+/// not finish. This is a plain notice ("may"), not a coded loss: an unverified table may have all
+/// rows in one SRID, so failing `--strict` on it would reject clean tables.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn other_srid_unchecked_note(srid: i64, reason: OtherSridUnchecked<'_>) -> String {
+    let target = other_srid_target(srid);
+    match reason {
+        OtherSridUnchecked::LargeTable => {
+            format!("{ANY_SRID}: large tables aren't scanned for rows whose SRID isn't {target}; any such rows are left out")
+        }
+        OtherSridUnchecked::TimedOut(seconds) => {
+            format!("{ANY_SRID}: it couldn't be checked within {seconds} s for rows whose SRID isn't {target}; any such rows are left out")
+        }
+        OtherSridUnchecked::Error(err) => {
+            format!("{ANY_SRID}: it couldn't be checked for rows whose SRID isn't {target} ({err}); any such rows are left out")
+        }
+        OtherSridUnchecked::NoCount => {
+            format!("{ANY_SRID}: it couldn't be checked for rows whose SRID isn't {target}; any such rows are left out")
+        }
+    }
+}
+
 /// A vector area read leaves out features whose geometry has no location: counted by its tally,
 /// which [`read_area`] takes to say them with the area's unreadable rows in one notice.
 fn unlocated_area_note(count: usize) -> Option<crate::loss::Note> {

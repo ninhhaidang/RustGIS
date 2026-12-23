@@ -143,8 +143,8 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         let conn = postgis::connect_writable(&dsn, ask)
             .map_err(|e| format!("{} (connect again: Home › Add Data › Database…, Load for editing)", e.with_context(&label)))?;
         let t = postgis::find_table(&conn, &table).map_err(err)?;
-        let src =
-            postgis::PostgisSource::open(std::sync::Arc::clone(&conn), t, edit.origin.family, edit.origin.crs.as_deref()).map_err(err)?;
+        let src = postgis::PostgisSource::open_for_editing(std::sync::Arc::clone(&conn), t, edit.origin.family, edit.origin.crs.as_deref())
+            .map_err(err)?;
         let rows = changes.insert_rows.clone();
         let edits = rustgis_data::source::edits::Edits { updates: changes.updates, deletes: changes.deletes, inserts: changes.inserts };
         // In the system the layer holds its geometry in: the table's own, longitude/latitude for
@@ -341,8 +341,8 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
         let conn = postgis::connect(&dsn, ask)
             .map_err(|e| format!("{} (connect again: Home › Add Data › Database…, Load for editing)", e.with_context(&label)))?;
         let t = postgis::find_table(&conn, &edit.origin.table).map_err(err)?;
-        let src =
-            postgis::PostgisSource::open(std::sync::Arc::clone(&conn), t, edit.origin.family, edit.origin.crs.as_deref()).map_err(err)?;
+        let src = postgis::PostgisSource::open_for_editing(std::sync::Arc::clone(&conn), t, edit.origin.family, edit.origin.crs.as_deref())
+            .map_err(err)?;
         let limit = if edit.limit == 0 { postgis::MAX_EDITABLE } else { edit.limit.clamp(1, postgis::MAX_EDITABLE) };
         let editable = src.read_editable(edit.condition.as_deref(), limit).map_err(err)?;
         let read: std::collections::HashMap<u64, i64> = editable.versions.iter().copied().collect();
@@ -569,7 +569,7 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
         );
         let (mut ids, mut loaded, mut matched, mut skipped, mut writable) = (Vec::new(), 0u64, 0u64, 0u64, true);
         for family in families {
-            let src = postgis::PostgisSource::open(conn.clone(), table.clone(), Some(family), crs).map_err(err)?;
+            let src = postgis::PostgisSource::open_for_editing(conn.clone(), table.clone(), Some(family), crs).map_err(err)?;
             let key = src.key().map(str::to_string);
             let editable = src.read_editable(condition, limit).map_err(err)?;
             let layer_name = match ps(p, "name").map(str::trim).filter(|n| !n.is_empty() && !mixed) {

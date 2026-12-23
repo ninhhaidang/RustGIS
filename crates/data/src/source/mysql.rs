@@ -834,15 +834,35 @@ impl MysqlSource {
             };
         let raw_srid = match declared {
             Some(s) => s,
-            None => conn
-                .with(|c| c.query_first::<Option<u32>, _>(format!("SELECT ST_SRID({g}) FROM {from} WHERE {g} IS NOT NULL LIMIT 1")))?
-                .flatten()
-                .unwrap_or(0),
+            None => {
+                let base = format!("SELECT ST_SRID({g}) FROM {from} WHERE {g} IS NOT NULL");
+                let scoped = family.filter(|_| table.declared_family().is_none()).map(|family| {
+                    let dimension = match family {
+                        Family::Points => 0,
+                        Family::Lines => 1,
+                        Family::Polygons => 2,
+                    };
+                    server.timed(&format!("{base} AND ST_Dimension({g}) = {dimension} LIMIT 1"), PROBE_TIMEOUT)
+                });
+                let row = if let Some(sql) = scoped {
+                    // Bounded like the other opening probes: when `families()` timed out on a
+                    // large table and guessed all three families, an absent family falls back to
+                    // the first non-null row instead of failing open.
+                    let first: Option<Option<Option<u32>>> = conn.with(|c| match c.query_first(sql.as_str()) {
+                        Err(e) if Server::timed_out(&e) => Ok(None),
+                        result => result.map(Some),
+                    })?;
+                    match first {
+                        Some(row) => row,
+                        None => conn.with(|c| c.query_first::<Option<u32>, _>(format!("{base} LIMIT 1")))?,
+                    }
+                } else {
+                    conn.with(|c| c.query_first::<Option<u32>, _>(format!("{base} LIMIT 1")))?
+                };
+                row.flatten().unwrap_or(0)
+            }
         };
         let constrained = declared.is_some();
-        if !constrained && raw_srid != 0 {
-            notes.push(format!("the column doesn't fix a coordinate system: rows in one other than EPSG:{raw_srid} are left out"));
-        }
         let mut srid = raw_srid;
         if srid == 0 {
             match crs.map(str::trim).filter(|c| !c.is_empty()) {
@@ -940,7 +960,9 @@ impl MysqlSource {
             pushed: None,
         };
         src.info.indexed = src.has_index();
-        src.info.count = src.count_rows();
+        let estimate = src.row_estimate();
+        src.info.count = src.count_rows(estimate);
+        src.check_other_srid(estimate);
         if src.info.count != Some(0) {
             src.info.extent = src.measure();
             if src.info.extent.is_empty() {
@@ -966,11 +988,10 @@ impl MysqlSource {
             .is_some()
     }
 
-    /// The rows with a geometry (of the family read), exactly unless the table is large.
-    fn count_rows(&self) -> Option<u64> {
+    /// The catalog's row estimate for the table (`None` for a view).
+    fn row_estimate(&self) -> Option<u64> {
         let t = &self.table;
-        let estimate = self
-            .conn
+        self.conn
             .with(|c| {
                 c.exec_first::<Option<u64>, _, _>(
                     "SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
@@ -979,7 +1000,61 @@ impl MysqlSource {
             })
             .ok()
             .flatten()
-            .flatten();
+            .flatten()
+    }
+
+    /// Counts rows omitted only because an unconstrained column carries another SRID. Large tables
+    /// (at or above [`EXACT_COUNT_BELOW`]) and tables whose row count already timed out skip the
+    /// scan and say only that rows in another SRID are left out; a completed zero is silent.
+    fn check_other_srid(&mut self, estimate: Option<u64>) {
+        if self.constrained || self.raw_srid == 0 {
+            return;
+        }
+        let srid = i64::from(self.raw_srid);
+        if estimate.is_some_and(|n| n >= EXACT_COUNT_BELOW) {
+            self.info.notes.push(super::other_srid_unchecked_note(srid, super::OtherSridUnchecked::LargeTable));
+            return;
+        }
+        if self.info.count.is_none() {
+            self.info.notes.push(super::other_srid_unchecked_note(srid, super::OtherSridUnchecked::NoCount));
+            return;
+        }
+        let g = ident(&self.table.column);
+        let mut filter = format!("{g} IS NOT NULL AND ST_SRID({g}) <> {}", self.raw_srid);
+        if let Some(f) = self.family.filter(|_| self.table.declared_family().is_none()) {
+            let dimension = match f {
+                Family::Points => 0,
+                Family::Lines => 1,
+                Family::Polygons => 2,
+            };
+            filter.push_str(&format!(" AND ST_Dimension({g}) = {dimension}"));
+        }
+        let sql = self.conn.server.timed(&format!("SELECT COUNT(*) FROM {} WHERE {filter}", self.table.sql_from()), PROBE_TIMEOUT);
+        let probe: Result<Option<Option<Option<u64>>>> = self.conn.with(|c| match c.query_first(sql.as_str()) {
+            Err(e) if Server::timed_out(&e) => Ok(None),
+            result => result.map(Some),
+        });
+        match probe {
+            Ok(Some(Some(Some(rows)))) => {
+                if let Some(note) = super::other_srid_note(srid, rows) {
+                    self.info.notes.push(note);
+                }
+            }
+            Ok(Some(_)) => {
+                self.info.notes.push(super::other_srid_unchecked_note(srid, super::OtherSridUnchecked::NoCount));
+            }
+            Ok(None) => {
+                self.info.notes.push(super::other_srid_unchecked_note(srid, super::OtherSridUnchecked::TimedOut(PROBE_TIMEOUT)));
+            }
+            Err(e) => {
+                self.info.notes.push(super::other_srid_unchecked_note(srid, super::OtherSridUnchecked::Error(&e.to_string())));
+            }
+        }
+    }
+
+    /// The rows with a geometry (of the family read), exactly unless the table is large.
+    fn count_rows(&self, estimate: Option<u64>) -> Option<u64> {
+        let t = &self.table;
         match estimate {
             Some(n) if n >= EXACT_COUNT_BELOW => Some(n),
             // No estimate (a view) or a small one: counted, within the probe's time.
@@ -1661,6 +1736,47 @@ mod tests {
     fn live_alone() -> std::sync::MutexGuard<'static, ()> {
         static LIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         LIVE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    #[ignore = "needs a live MySQL or MariaDB database with table creation rights in RUSTGIS_TEST_MYSQL"]
+    fn mysql_live_other_srids_are_counted_and_clean_tables_are_silent() {
+        let Ok(given) = std::env::var("RUSTGIS_TEST_MYSQL") else { return };
+        let _alone = live_alone();
+        let super::super::duckdb::Database::Mysql(address) = super::super::duckdb::Database::parse(&given) else {
+            panic!("not a connection")
+        };
+        let cfg = config(&address).unwrap_or_else(|e| panic!("{e}"));
+        let password = super::super::duckdb::remembered_password(&address);
+        let (mut writer, _) = connect_tls(&cfg, password.as_deref(), Duration::from_secs(60)).unwrap_or_else(|e| panic!("{e}"));
+        let name = format!("rustgis_srid_{}", std::process::id());
+        for sql in [
+            format!("DROP TABLE IF EXISTS {name}_mixed, {name}_clean"),
+            format!("CREATE TABLE {name}_mixed (id INT PRIMARY KEY, geom GEOMETRY NOT NULL)"),
+            format!("INSERT INTO {name}_mixed VALUES (1, ST_GeomFromText('POINT(1 2)', 4326)), (2, ST_GeomFromText('POINT(3 4)', 3857))"),
+            format!("CREATE TABLE {name}_clean (id INT PRIMARY KEY, geom GEOMETRY NOT NULL)"),
+            format!("INSERT INTO {name}_clean VALUES (1, ST_GeomFromText('POINT(1 2)', 4326)), (2, ST_GeomFromText('POINT(3 4)', 4326))"),
+        ] {
+            writer.query_drop(sql).unwrap_or_else(|e| panic!("{e}"));
+        }
+        struct Dropped(mysql::Conn, String);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                let _ = self.0.query_drop(format!("DROP TABLE IF EXISTS {0}_mixed, {0}_clean", self.1));
+            }
+        }
+        let _dropped = Dropped(writer, name.clone());
+        let conn = connect(&address, true).unwrap_or_else(|e| panic!("{e}"));
+        let open = |suffix: &str| {
+            let table = find_table(&conn, &format!("{name}_{suffix}")).unwrap_or_else(|e| panic!("{e}"));
+            MysqlSource::open(conn.clone(), table, Some(Family::Points), None).unwrap_or_else(|e| panic!("{e}"))
+        };
+        let mixed = open("mixed");
+        let losses: Vec<_> = mixed.info().notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedFeature)).collect();
+        assert_eq!(losses.len(), 1, "{:?}", mixed.info().notes);
+        assert!(losses[0].contains("1 row was left out") && losses[0].contains("EPSG:"), "{}", losses[0].text);
+        let clean = open("clean");
+        assert!(!clean.info().notes.iter().any(|n| n.contains("doesn't fix a coordinate system")), "{:?}", clean.info().notes);
     }
 
     /// A walk hands on every row a complete read gives, with the same ids, for a table with a key
