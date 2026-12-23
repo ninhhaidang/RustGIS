@@ -154,6 +154,28 @@ fn an_engineering_tiff_is_shown_in_a_map_of_its_own() {
     assert!(!s.notices.iter().any(|n| n.loss().is_some()), "{:?}", s.notices);
 }
 
+/// A placed file written again as a local engineering drawing is not switched to the other units
+/// in a map that can't show it (#3954).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn switching_units_keeps_an_engineering_drawing_off_the_globe() {
+    let file = TiffFile::new("switch-engineering", System::Mgi);
+    std::fs::write(
+        file.0.with_extension("tif.aux.xml"),
+        r#"<PAMDataset><PAMRasterBand band="1"><Scale>0.1</Scale></PAMRasterBand></PAMDataset>"#,
+    )
+    .unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": file.0})).unwrap();
+    assert!(shown(&s).in_physical_units);
+    std::fs::write(&file.0, tiff(System::LocalMetres)).unwrap();
+    let depth = s.undo_depth();
+    let error = s.run("raster.scaled", &json!({"layer": "switch-engineering"})).unwrap_err();
+    assert!(error.contains("local engineering drawing"), "{error}");
+    assert!(shown(&s).in_physical_units && shown(&s).crs != Crs::Engineering);
+    assert_eq!(s.undo_depth(), depth);
+}
+
 /// The `"crs"` given places a file with no system, or a local one, says so once with no loss code,
 /// is kept with the layer, and places it again when the project reopens.
 #[test]

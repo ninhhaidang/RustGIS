@@ -27933,6 +27933,305 @@ fn a_raster_added_by_path_is_in_physical_units() {
     assert!(s.map().layer_by_name("stored").is_none());
 }
 
+/// `raster.scaled` reads a raster layer again with its band's scale applied or as stored (#3954):
+/// both ways, with Undo, Redo and a project saved and opened again; a style that names values is
+/// kept and said so; with nothing to switch, or a source that lost its scale, the layer is left.
+#[test]
+fn raster_scaled_switches_a_layer_between_stored_values_and_physical_units() {
+    use rustgis_data::loss::LossCode;
+    let guard = scaled_dir("switch-units");
+    let dir = guard.0.clone();
+    let path = scaled_tiff(&dir, "aeti", [28.0, -9999.0, 46.0, 3.0]);
+    let physical = (true, vec![2.8, -9999.0, 4.6, 0.3]);
+    let stored = (false, vec![28.0, -9999.0, 46.0, 3.0]);
+    let layer = |s: &Session, name: &str| s.map().layer_by_name(name).unwrap().raster.clone().unwrap();
+    let pixels = |s: &Session, name: &str| {
+        let r = layer(s, name);
+        let d = r.data.clone().unwrap();
+        (r.scaled, d.bands[0].data.clone())
+    };
+    let said = |s: &Session, mark, text: &str| s.notices_since(mark).iter().any(|n| n.text.contains(text));
+    let opened = |s: &Session| {
+        let mut again = Session::new(Project::default());
+        again.run("project.openText", &json!({"text": serde_json::to_string(&s.project).unwrap()})).unwrap();
+        again
+    };
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+
+    let mark = s.notice_mark();
+    let answer = s.run("raster.scaled", &json!({"layer": "aeti", "scaled": false})).unwrap();
+    assert_eq!((answer["scaled"].clone(), answer["changed"].clone()), (json!(false), json!(true)), "{answer}");
+    assert_eq!(pixels(&s, "aeti"), stored);
+    assert!(said(&s, mark, "aeti: showing stored values"), "{:?}", s.notices_since(mark));
+    assert!(s.notices_since(mark).iter().any(|n| n.loss() == Some(LossCode::DroppedScale)), "{:?}", s.notices_since(mark));
+    // The default stretch names no values: nothing is said of the style.
+    assert!(!said(&s, mark, "were kept as set"), "{:?}", s.notices_since(mark));
+    let text = serde_json::to_string(&s.project).unwrap();
+    assert!(!text.contains("\"scaled\":true") && !text.contains("raster-scaled"), "{text}");
+    assert_eq!(pixels(&opened(&s), "aeti"), stored);
+    assert!(s.undo());
+    assert_eq!(pixels(&s, "aeti"), physical);
+    assert_eq!(s.map().layer_by_name("aeti").unwrap().raster.as_ref().unwrap().other_units(), Some(false));
+    assert!(s.redo());
+    assert_eq!(pixels(&s, "aeti"), stored);
+
+    // Left out: the other of the two.
+    let mark = s.notice_mark();
+    s.run("raster.scaled", &json!({"layer": "aeti"})).unwrap();
+    assert_eq!(pixels(&s, "aeti"), physical);
+    assert!(said(&s, mark, "aeti: showing physical units"), "{:?}", s.notices_since(mark));
+    let text = serde_json::to_string(&s.project).unwrap();
+    assert!(text.contains("\"scaled\":true") && text.contains("raster-scaled"), "{text}");
+    assert_eq!(pixels(&opened(&s), "aeti"), physical);
+
+    // Already so: no Undo step.
+    let (depth, mark) = (s.undo_depth(), s.notice_mark());
+    let answer = s.run("raster.scaled", &json!({"layer": "aeti", "scaled": true})).unwrap();
+    assert_eq!(answer["changed"], false, "{answer}");
+    assert!(said(&s, mark, "already shows physical units"), "{:?}", s.notices_since(mark));
+    assert_eq!(s.undo_depth(), depth);
+    assert!(s.run("raster.scaled", &json!({"layer": "aeti", "scaled": "maybe"})).unwrap_err().contains("true or false"));
+
+    // A range typed in one unit is kept, and said.
+    s.run("raster.stretch", &json!({"layer": "aeti", "type": "custom", "min": 0, "max": 3})).unwrap();
+    let style = layer(&s, "aeti").style;
+    let mark = s.notice_mark();
+    s.run("raster.scaled", &json!({"layer": "aeti", "scaled": false})).unwrap();
+    assert!(layer(&s, "aeti").style == style);
+    assert!(said(&s, mark, "were kept as set"), "{:?}", s.notices_since(mark));
+
+    // A source that no longer gives the scale: switching would be one way, so the layer is left.
+    s.run("raster.scaled", &json!({"layer": "aeti", "scaled": true})).unwrap();
+    std::fs::remove_file(dir.join("aeti.tif.aux.xml")).unwrap();
+    let error = s.run("raster.scaled", &json!({"layer": "aeti", "scaled": false})).unwrap_err();
+    assert!(error.contains("no scale or offset"), "{error}");
+    assert_eq!(pixels(&s, "aeti"), physical);
+
+    // A file without a scale.
+    let plain = scaled_tiff(&dir, "plain", [28.0, -9999.0, 46.0, 3.0]);
+    std::fs::remove_file(dir.join("plain.tif.aux.xml")).unwrap();
+    s.run("layer.addData", &json!({"path": plain.display().to_string()})).unwrap();
+    for p in [json!({"layer": "plain"}), json!({"layer": "plain", "scaled": false})] {
+        let (depth, mark) = (s.undo_depth(), s.notice_mark());
+        let answer = s.run("raster.scaled", &p).unwrap();
+        assert_eq!(answer["changed"], false, "{answer}");
+        assert!(said(&s, mark, "no band has a scale or offset to switch"), "{:?}", s.notices_since(mark));
+        assert_eq!(s.undo_depth(), depth);
+    }
+
+    // A scale that can't be applied: said, and the values stay stored.
+    let zero = scaled_tiff(&dir, "zero", [28.0, -9999.0, 46.0, 3.0]);
+    std::fs::write(dir.join("zero.tif.aux.xml"), r#"<PAMDataset><PAMRasterBand band="1"><Scale>0</Scale></PAMRasterBand></PAMDataset>"#)
+        .unwrap();
+    s.run("layer.addData", &json!({"path": zero.display().to_string(), "scaled": false})).unwrap();
+    let (depth, mark) = (s.undo_depth(), s.notice_mark());
+    // No button for it, and the command says why without reading it again.
+    assert_eq!(layer(&s, "zero").other_units(), None);
+    let answer = s.run("raster.scaled", &json!({"layer": "zero"})).unwrap();
+    assert_eq!(answer["changed"], false, "{answer}");
+    assert!(said(&s, mark, "no band has a scale or offset that can be switched"), "{:?}", s.notices_since(mark));
+    assert_eq!((s.undo_depth(), pixels(&s, "zero")), (depth, stored.clone()));
+    // Added by default, every scale refused already: there is none to switch.
+    s.run("layer.addData", &json!({"path": zero.display().to_string(), "name": "refused"})).unwrap();
+    let (depth, mark) = (s.undo_depth(), s.notice_mark());
+    let answer = s.run("raster.scaled", &json!({"layer": "refused"})).unwrap();
+    assert_eq!(answer["changed"], false, "{answer}");
+    assert!(said(&s, mark, "no band has a scale or offset that can be switched"), "{:?}", s.notices_since(mark));
+    assert_eq!(s.undo_depth(), depth);
+
+    // A scale that became one that can't be applied since the layer was read.
+    let sidecar = |name: &str, scale: &str| {
+        let text = format!(r#"<PAMDataset><PAMRasterBand band="1"><Scale>{scale}</Scale></PAMRasterBand></PAMDataset>"#);
+        std::fs::write(dir.join(format!("{name}.tif.aux.xml")), text).unwrap();
+    };
+    let turns = scaled_tiff(&dir, "turns", [28.0, -9999.0, 46.0, 3.0]);
+    s.run("layer.addData", &json!({"path": turns.display().to_string(), "scaled": false})).unwrap();
+    s.run("layer.addData", &json!({"path": turns.display().to_string(), "name": "turned"})).unwrap();
+    sidecar("turns", "0");
+    let (depth, mark) = (s.undo_depth(), s.notice_mark());
+    let answer = s.run("raster.scaled", &json!({"layer": "turns"})).unwrap();
+    assert_eq!(answer["changed"], false, "{answer}");
+    assert!(
+        s.notices_since(mark).iter().any(|n| n.loss() == Some(LossCode::DroppedScale) && n.text.contains("its scale is 0")),
+        "{:?}",
+        s.notices_since(mark)
+    );
+    assert_eq!((s.undo_depth(), pixels(&s, "turns")), (depth, stored.clone()));
+    // Stored values could not be switched back: the layer is left.
+    let error = s.run("raster.scaled", &json!({"layer": "turned"})).unwrap_err();
+    assert!(error.contains("no scale or offset"), "{error}");
+    assert_eq!((s.undo_depth(), pixels(&s, "turned")), (depth, physical.clone()));
+
+    // A raster kept in the project (an upload), its scale in the file's own tag.
+    use base64::Engine;
+    let bytes = rustgis_data::raster::cog::example_with(&rustgis_data::raster::cog::Example {
+        size: 16,
+        tile: 16,
+        no_overviews: true,
+        scaled: true,
+        ..Default::default()
+    });
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    s.run("layer.addDataBytes", &json!({"fileName": "upload.tif", "data": data})).unwrap();
+    let applied = pixels(&s, "upload").1;
+    s.run("raster.scaled", &json!({"layer": "upload"})).unwrap();
+    let (scaled, values) = pixels(&s, "upload");
+    assert!(!scaled && values[5] == 5.0 && applied[5] == 0.5, "{} {}", values[5], applied[5]);
+    s.run("raster.scaled", &json!({"layer": "upload"})).unwrap();
+    assert_eq!(pixels(&s, "upload").1, applied);
+}
+
+/// A `raster.scaled` asked while there was nothing to read (a run queued behind another switch)
+/// makes no read as it lands, which would be on the window's thread (#3954).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn raster_scaled_asked_with_nothing_to_read_does_not_read_as_it_lands() {
+    let guard = scaled_dir("switch-queued");
+    let dir = guard.0.clone();
+    let path = scaled_tiff(&dir, "aeti", [28.0, -9999.0, 46.0, 3.0]);
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    let shown = |s: &Session| s.map().layers[0].raster.as_ref().unwrap().data.as_ref().unwrap().in_physical_units;
+    let asked = crate::cmd::reads::read_ahead(&mut s, "raster.scaled", &json!({"layer": "aeti", "scaled": true})).unwrap();
+    assert!(!asked.reads());
+    s.run("raster.scaled", &json!({"layer": "aeti", "scaled": false})).unwrap();
+    let depth = s.undo_depth();
+    let read = asked.run(&rustgis_analysis::control::Control::new()).unwrap();
+    let error = crate::cmd::reads::read_land(&mut s, read).unwrap_err();
+    assert!(error.contains("aeti: the layer changed since this was asked; run the command again"), "{error}");
+    assert_eq!((s.undo_depth(), shown(&s)), (depth, false));
+}
+
+/// A read that has no pixels yet, as the browser's by address, is not installed (#3954).
+#[test]
+fn raster_scaled_installs_no_read_still_under_way() {
+    let guard = scaled_dir("switch-pending");
+    let path = scaled_tiff(&guard.0, "aeti", [28.0, -9999.0, 46.0, 3.0]);
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    let mut layer = s.map().layers[0].raster.clone().unwrap();
+    assert!(crate::cmd::raster::units_pixels("aeti", &layer).is_ok());
+    layer.data = None;
+    let error = crate::cmd::raster::units_pixels("aeti", &layer).unwrap_err();
+    assert!(error.starts_with("aeti: ") && error.contains("the layer was not changed"), "{error}");
+}
+
+/// In the web app a raster read from its address as the map draws is refused before anything is
+/// fetched (#3954).
+#[test]
+fn raster_scaled_refuses_a_web_read_by_address_before_it_starts() {
+    let guard = scaled_dir("switch-web");
+    let path = scaled_tiff(&guard.0, "aeti", [28.0, -9999.0, 46.0, 3.0]);
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    let file = s.map().layers[0].raster.clone().unwrap();
+    let p = json!({"layer": "aeti"});
+    // Neither address can be requested, should the refusal ever be lost.
+    let signed_in = format!("{}aeti", rustgis_data::login_address::PREFIX);
+    for (address, in_place) in [(signed_in.as_str(), false), ("https://example.invalid/aeti.tif", true)] {
+        let mut layer = file.clone();
+        layer.path = Some(address.into());
+        layer.in_place = in_place;
+        assert!(layer.reads_later_in_browser(), "{address}");
+        s.map_mut().layers[0].raster = Some(layer);
+        let depth = s.undo_depth();
+        let error = crate::cmd::raster::scaled_units_on(&mut s, &p, true).unwrap_err();
+        assert!(error.contains("aeti: the web app reads this raster from its address"), "{error}");
+        assert_eq!(s.undo_depth(), depth);
+    }
+    assert!(!file.reads_later_in_browser());
+    s.map_mut().layers[0].raster = Some(file);
+    assert_eq!(crate::cmd::raster::scaled_units_on(&mut s, &p, true).unwrap()["changed"], true);
+}
+
+/// A file written again with fewer bands than the layer's style draws is refused, not installed
+/// under a style naming a band it lacks (#3954).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn raster_scaled_leaves_a_layer_whose_style_names_a_band_the_file_lost() {
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+    let guard = scaled_dir("switch-bands");
+    let dir = guard.0.clone();
+    let path = dir.join("rgb.tif");
+    let write = |bands: usize, hint: ColorHint| {
+        let gt = GeoTransform { origin_x: -43.0, origin_y: -20.7, pixel_width: 0.1, pixel_height: -0.1 };
+        let r = Raster::new("rgb", 2, 2, vec![vec![28.0; 4]; bands], gt, Crs::LonLat, None, hint, "Int16").unwrap();
+        std::fs::write(&path, geotiff::write(&r, 0).unwrap()).unwrap();
+        let scaled: String = (1..=bands).map(|b| format!(r#"<PAMRasterBand band="{b}"><Scale>0.1</Scale></PAMRasterBand>"#)).collect();
+        std::fs::write(dir.join("rgb.tif.aux.xml"), format!("<PAMDataset>{scaled}</PAMDataset>")).unwrap();
+    };
+    write(3, ColorHint::Rgb { alpha: false });
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    let layer = |s: &Session| s.map().layers[0].raster.clone().unwrap();
+    let (style, data) = (layer(&s).style, layer(&s).data.unwrap());
+    assert_eq!(style.renderer.bands().len(), 3);
+    write(1, ColorHint::Gray);
+    let depth = s.undo_depth();
+    let error = s.run("raster.scaled", &json!({"layer": "rgb"})).unwrap_err();
+    assert!(error.contains("draws band 3"), "{error}");
+    assert!(layer(&s).style == style && std::sync::Arc::ptr_eq(&layer(&s).data.unwrap(), &data));
+    assert_eq!(s.undo_depth(), depth);
+}
+
+/// A zip member whose `.aux.xml` sidecar overrides the file's own scale keeps only the file in the
+/// project: read again it would give other values, so `raster.scaled` leaves it, either way (#3954).
+#[test]
+fn raster_scaled_leaves_a_raster_whose_sidecar_the_project_lost() {
+    use base64::Engine;
+    let tif = rustgis_data::raster::cog::example_with(&rustgis_data::raster::cog::Example {
+        size: 16,
+        tile: 16,
+        no_overviews: true,
+        scaled: true,
+        ..Default::default()
+    });
+    let sidecar = br#"<PAMDataset><PAMRasterBand band="1"><Scale>0.5</Scale></PAMRasterBand></PAMDataset>"#;
+    let zip = rustgis_data::zip::write(&[("over.tif".into(), tif), ("over.tif.aux.xml".into(), sidecar.to_vec())]).unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(zip);
+    for (scaled, fifth) in [(true, 2.5), (false, 5.0)] {
+        let mut s = Session::new(Project::default());
+        s.run("layer.addDataBytes", &json!({"fileName": "over.zip", "data": data, "layer": "over.tif", "scaled": scaled})).unwrap();
+        let value = |s: &Session| s.map().layers[0].raster.as_ref().unwrap().data.as_ref().unwrap().bands[0].data[5];
+        assert_eq!(value(&s), fifth);
+        let depth = s.undo_depth();
+        let error = s.run("raster.scaled", &json!({"layer": s.map().layers[0].id})).unwrap_err();
+        assert!(error.contains("another scale or offset"), "{error}");
+        assert_eq!((value(&s), s.undo_depth()), (fifth, depth));
+    }
+}
+
+/// A GeoPackage coverage's scale and offset are always applied when it is read, so `raster.scaled`
+/// says so and leaves it, on disk or uploaded (#3954).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn raster_scaled_leaves_a_geopackage_coverage_as_it_is() {
+    use base64::Engine;
+    let guard = scaled_dir("switch-gpkg");
+    let path = guard.0.join("r_scaled.gpkg");
+    add_scaled_uint16_coverage_table(&rusqlite::Connection::open(&path).unwrap());
+    let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&path).unwrap());
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path, "layer": "r_scaled", "name": "disk"})).unwrap();
+    s.run("layer.addDataBytes", &json!({"fileName": "r_scaled.gpkg", "data": data, "layer": "r_scaled", "name": "upload"})).unwrap();
+    for name in ["disk", "upload"] {
+        // Neither the menu nor the Source tab offers it.
+        assert_eq!(s.map().layer_by_name(name).unwrap().raster.as_ref().unwrap().other_units(), None, "{name}");
+        for p in [json!({"layer": name}), json!({"layer": name, "scaled": false})] {
+            let (depth, mark) = (s.undo_depth(), s.notice_mark());
+            let answer = s.run("raster.scaled", &p).unwrap();
+            assert_eq!(answer["changed"], false, "{answer}");
+            let said = s.notices_since(mark);
+            let why = format!("{name}: a GeoPackage coverage's scale and offset are always applied");
+            assert!(said.iter().any(|n| n.text.contains(&why)), "{said:?}");
+            assert_eq!(s.undo_depth(), depth);
+            let read = s.map().layer_by_name(name).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+            assert_eq!(read.value(0, 1, 0), Some(100.5));
+        }
+    }
+}
+
 /// `"scaled"` given for data with no raster bands (a table) is said to be ignored, as a plain
 /// notice the interface translates; for a layer file, that it keeps the settings it was saved
 /// with; not given, or given for a raster, nothing is said of it (#3882).

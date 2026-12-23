@@ -1240,6 +1240,65 @@ impl RasterLayer {
         self.reload_in(true)
     }
 
+    /// Whether its pixels are read from a GeoPackage, whose coverage's scale and offset are
+    /// always applied: [`RasterLayer::scaled`] changes nothing there.
+    pub fn reads_geopackage(&self) -> bool {
+        use rustgis_data::{login_address, s3_address};
+        let name = if self.embedded.is_some() {
+            self.file_name.as_deref()
+        } else {
+            // A local file's name may hold the `?` and `#` that end an address's.
+            self.path.as_deref().map(|path| {
+                let inner = login_address::inner(s3_address::inner(path));
+                if inner.contains("://") { inner.split(['?', '#']).next().unwrap_or(inner) } else { inner }
+            })
+        };
+        name.is_some_and(rustgis_data::raster::is_gpkg_name)
+    }
+
+    /// The other units its values can be read again in ([`RasterLayer::read_scaled`], `true`:
+    /// physical), `None` when there is nothing to switch: unread, no scale or offset that can be
+    /// applied, or a GeoPackage's (#3954). `None` too in the browser for a file read from its
+    /// address as the map draws, whose new read couldn't be checked before it replaced this one.
+    pub fn other_units(&self) -> Option<bool> {
+        let data = self.data.as_ref().filter(|_| !self.reads_geopackage())?;
+        if cfg!(target_arch = "wasm32") && self.reads_later_in_browser() {
+            return None;
+        }
+        if data.in_physical_units { Some(false) } else { data.applicable_scales().iter().any(Option::is_some).then_some(true) }
+    }
+
+    /// The layer read again from its source with its bands' scales and offsets applied or not
+    /// ([`RasterLayer::scaled`], #3954), this one left as it was. Waited for natively, a download
+    /// too; in the browser one read by its address has no pixels yet, and lands as the map draws.
+    pub fn read_scaled(&self, scaled: bool) -> Result<RasterLayer, String> {
+        let mut layer = self.clone().with_scaled(scaled);
+        layer.reset_replacement_read();
+        self.open_guard.with(|| {
+            layer.reload()?;
+            #[cfg(not(target_arch = "wasm32"))]
+            layer.wait_for_read(Instant::now() + rustgis_data::raster::IN_PLACE_WAIT)?;
+            Ok::<(), String>(())
+        })?;
+        Ok(layer)
+    }
+
+    /// Whether [`RasterLayer::reload`] downloads the file through a sign-in or from S3.
+    fn downloads_through_wrapper(&self) -> bool {
+        self.embedded.is_none()
+            && self.path.as_deref().is_some_and(|p| {
+                rustgis_data::login_address::is_wrapper(p)
+                    || rustgis_data::s3_address::is_wrapper(p)
+                    || p.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("s3://"))
+            })
+    }
+
+    /// Whether the browser's [`RasterLayer::reload`] is still reading as it returns: a file read in
+    /// place, or one downloaded through a sign-in or from S3.
+    pub fn reads_later_in_browser(&self) -> bool {
+        self.time_zarr.is_none() && (self.reads_in_place() || self.downloads_through_wrapper())
+    }
+
     /// [`RasterLayer::reload`] without waiting for a layer read in place: its overview lands as
     /// the map draws ([`RasterLayer::poll_reload`]), natively as in the browser, so a command on
     /// the desktop's own thread isn't held by a slow host. The error is a read that can't start.
@@ -1312,12 +1371,8 @@ impl RasterLayer {
                 Ok(()) => return Ok(()),
             }
         }
-        if self.embedded.is_none()
-            && let Some(path) = self.path.as_deref().filter(|p| {
-                rustgis_data::login_address::is_wrapper(p)
-                    || rustgis_data::s3_address::is_wrapper(p)
-                    || p.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("s3://"))
-            })
+        if self.downloads_through_wrapper()
+            && let Some(path) = self.path.as_deref()
         {
             let name = rustgis_data::login_address::inner(rustgis_data::s3_address::inner(path))
                 .split(['?', '#'])
@@ -4320,7 +4375,7 @@ impl RasterStyle {
     /// Whether the style holds values of the raster's own (fixed bounds, classes, a mask), or
     /// lights them as heights: what draws otherwise when the values are the other way round. A
     /// stretch worked out from the pixels draws the same ([`Normalizer::drawn`]).
-    fn names_values(&self) -> bool {
+    pub fn names_values(&self) -> bool {
         !matches!(self.renderer, RasterRenderer::Stretch { .. } | RasterRenderer::Rgb { .. })
             || matches!(self.stretch, Stretch::Custom { .. })
             || self.mask != RasterMask::default()

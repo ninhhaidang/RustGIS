@@ -354,6 +354,7 @@ fn run_presented(
                 | "data.similar"
                 | "raster.imageGrid"
                 | "raster.spectral"
+                | "raster.scaled"
                 | "edit.previewShapeConversion"
                 | "layer.sizeBy"
                 | "analysis.lineOfSight"

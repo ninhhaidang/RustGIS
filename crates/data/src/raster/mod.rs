@@ -1623,6 +1623,15 @@ impl Raster {
         &self.scales
     }
 
+    /// What [`Raster::to_physical`] would apply now, by band, without applying it: none for a
+    /// band it would leave as stored.
+    pub fn applicable_scales(&self) -> Vec<Option<pam::Scaling>> {
+        let palette = matches!(self.color, ColorHint::Palette(_));
+        let alpha = self.color.alpha(self.bands.len()).is_some();
+        let taken = |band: &Band, s: &pam::Scaling| unscaled_because(palette, !band.classes.is_empty(), alpha, s).is_none();
+        self.bands.iter().zip(&self.scales).map(|(band, given)| given.as_ref().map(|(s, _)| *s).filter(|s| taken(band, s))).collect()
+    }
+
     /// Whether [`Raster::to_physical`] would change a value: some band has a pending scale that is not left as
     /// stored (a colour table, named classes, an alpha band or a scale that can't be applied).
     pub fn has_applicable_scale(&self) -> bool {

@@ -150,7 +150,7 @@ impl Session {
         }
         let CallKind::Command { id, params } = &call.kind else {
             return Err(
-                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, size-by-field, routing, label-conversion, label-report, style-apply, paste-symbology, calculate-geometry or package-listing commands can prepare a scoped read".into()
+                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, raster-units, size-by-field, routing, label-conversion, label-report, style-apply, paste-symbology, calculate-geometry or package-listing commands can prepare a scoped read".into()
             );
         };
         if !matches!(
@@ -171,6 +171,7 @@ impl Session {
                 | "topology.validate"
                 | "edit.previewShapeConversion"
                 | "raster.imageGrid"
+                | "raster.scaled"
                 | "layer.sizeBy"
                 | "analysis.route"
                 | "labels.convert"
@@ -181,7 +182,7 @@ impl Session {
                 | "info.fileLayers"
         ) {
             return Err(
-                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, size-by-field, routing, label-conversion, label-report, style-apply, paste-symbology, calculate-geometry or package-listing commands can prepare a scoped read".into()
+                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, raster-units, size-by-field, routing, label-conversion, label-report, style-apply, paste-symbology, calculate-geometry or package-listing commands can prepare a scoped read".into()
             );
         }
         let capture = |s: &mut Session| s.capture_read(id, params);
@@ -226,10 +227,11 @@ impl Session {
         // was approved. Their admitted owner pins the resolved target; landing rechecks that these
         // selectors still name it (for `edit.calculateGeometry`, `geometry_calc::land_computed`
         // re-resolves `s.layer_id(p)` and requires `id == c.plan.id && layer.instance_id() == c.instance`).
-        let keeps_approved_selector =
-            (matches!(command, "edit.previewShapeConversion" | "raster.imageGrid" | "raster.spectral" | "edit.calculateGeometry")
-                || crate::cmd::surface::COMMANDS.contains(&command))
-                && !self.policy_user();
+        let keeps_approved_selector = (matches!(
+            command,
+            "edit.previewShapeConversion" | "raster.imageGrid" | "raster.spectral" | "raster.scaled" | "edit.calculateGeometry"
+        ) || crate::cmd::surface::COMMANDS.contains(&command))
+            && !self.policy_user();
         let pins_layer = matches!(
             command,
             "layer.loadAll"
@@ -242,6 +244,7 @@ impl Session {
                 | "data.similar"
                 | "raster.imageGrid"
                 | "raster.spectral"
+                | "raster.scaled"
                 | "edit.previewShapeConversion"
                 | "layer.sizeBy"
                 | "analysis.route"

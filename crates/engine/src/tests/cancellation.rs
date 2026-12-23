@@ -849,6 +849,19 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     read(&s, "labels.report", &json!({"layer": "Cities"}));
     s.run("labels.enable", &json!({"layer": "Cities", "on": false})).unwrap();
     read(&s, "layer.reloadData", &json!({"layer": "towns in place"}));
+    // A raster read again in its other units (#3954).
+    {
+        use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+        let gt = GeoTransform { origin_x: 10.0, origin_y: 45.1, pixel_width: 0.05, pixel_height: -0.05 };
+        let cells = vec![vec![28.0, 30.0, 46.0, 3.0]];
+        let r = Raster::new("units", 2, 2, cells, gt, Crs::LonLat, None, ColorHint::Gray, "Int16").unwrap();
+        std::fs::write(out("units.tif"), geotiff::write(&r, 0).unwrap()).unwrap();
+        let scale = r#"<PAMDataset><PAMRasterBand band="1"><Scale>0.1</Scale></PAMRasterBand></PAMDataset>"#;
+        std::fs::write(out("units.tif.aux.xml"), scale).unwrap();
+        let mut units = world();
+        units.run("layer.addData", &json!({"path": out("units.tif")})).unwrap();
+        read(&units, "raster.scaled", &json!({"layer": "units"}));
+    }
     read(&s, "source.syncState", &json!({"layer": "towns"}));
     let graph = json!({"nodes": [
         {"id": "squares", "kind": "input", "layer": "Squares"},

@@ -5471,6 +5471,10 @@ impl RustGisApp {
             if id == "layer.repairSource" {
                 return readjob::run(self, "layer.repairSource", params);
             }
+            // Reading a raster again in its other units reads its whole source.
+            if id == "raster.scaled" {
+                return readjob::run(self, "raster.scaled", params);
+            }
             // Geotagged photos are listed, hashed, parsed and thumbnailed off the frame.
             if id == "layer.addPhotos" {
                 return readjob::run(self, "layer.addPhotos", params);

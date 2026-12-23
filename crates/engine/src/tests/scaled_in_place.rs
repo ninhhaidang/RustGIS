@@ -429,3 +429,30 @@ fn a_sidecars_scale_applies_to_a_file_read_in_place() {
     assert_eq!(identified(&mut s, lon, lat), identified(&mut whole, lon, lat));
     assert_eq!(identified(&mut s, lon, lat), "\"15\"");
 }
+
+/// `raster.scaled` switches a file read in place, which stays read in place (#3954): its overview
+/// and identify give the values in the units asked.
+#[test]
+fn a_tiled_file_read_in_place_switches_units() {
+    let d = dir("switch");
+    let path = scaled_file(&d);
+    let _held = HeldWhole::at(1_000_000);
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path})).unwrap();
+    // Pixel (100, 30) stores 130.
+    let (lon, lat) = pixel(100, 30, 2048);
+    let value = |s: &mut Session| identified(s, lon, lat).trim_matches('"').parse::<f64>().unwrap();
+    let state = |s: &Session| {
+        let rl = raster(s, "aeti");
+        (rl.tiled, rl.scaled, rl.data.as_ref().unwrap().bands[0].stats.max)
+    };
+    assert!((value(&mut s) - 13.0).abs() < 1e-3);
+    s.run("raster.scaled", &json!({"layer": "aeti"})).unwrap();
+    let (tiled, scaled, max) = state(&s);
+    assert!(tiled && !scaled && max > 200.0, "{tiled} {scaled} {max}");
+    assert!((value(&mut s) - 130.0).abs() < 1e-3);
+    s.run("raster.scaled", &json!({"layer": "aeti"})).unwrap();
+    let (tiled, scaled, max) = state(&s);
+    assert!(tiled && scaled && max <= 25.5 + 1e-3, "{tiled} {scaled} {max}");
+    assert!((value(&mut s) - 13.0).abs() < 1e-3);
+}

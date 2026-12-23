@@ -520,6 +520,7 @@ raster.resampling layer? type
 raster.rotation layer? angle
 raster.saveCurve layer? path
 raster.saveReliefPreset layer? save? remove?
+raster.scaled layer? scaled?
 raster.setDefaultStyle fromLayer? layer? ramp? invert? stretch? low? high? n? resampling? reset?
 raster.spectral layer lon? lat? points? zone?
 raster.stretch layer? type low? high? n? min? max? like?

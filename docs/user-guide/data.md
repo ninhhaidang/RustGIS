@@ -1877,6 +1877,16 @@ spectral profiles and the tools that read its file all give the values in physic
 window of one (`"bbox"`) is scaled as well. A raster from a web service (Add Service Layer: a
 GeoTIFF answer or a WCS coverage) and a raster a geoprocessing tool, a GeoLibre tool or a plugin
 makes are scaled in the same way; `"scaled": false` on `service.add` keeps a service's stored values.
+On a raster layer already added, **Show Stored Values** and **Show Physical Units** (its menu, the
+Source tab of its properties, or the `raster.scaled` command) read it again the other way, and Undo
+switches back. The style's ranges, classes, mask and Z factor are not converted. Switching is refused
+when the source, read again, gives no scale or offset or, for a file kept in the project, a different
+one: an upload or zip member whose scale came from its sidecar, or a scaled window of a cloud-optimised GeoTIFF added with a `"bbox"`,
+which the project keeps already scaled. It is refused too when the file no longer has the bands the
+style draws, or the map can no longer show it (a local engineering drawing and a place on the globe
+never share a map), and in the web app for a raster read from its address as the map draws (a tiled
+file read in place, or one behind a sign-in or on S3), which can't be checked before it is replaced.
+A GeoPackage coverage's scale and offset are always applied.
 A dated series and a data cube's file, drawn as tile layers, keep their stored values and say so,
 unless `"scaled": true` on Add Data or `layer.addUrl` asks for physical units: the map then draws
 their values scaled, and their stretch and a `range` given with it are in those units. Tile layers

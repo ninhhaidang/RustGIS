@@ -335,6 +335,7 @@ fn source(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
         if crate::reloaddata::supported(l) && ui.button(tl!("Reload Data")).on_hover_text(tl!(crate::reloaddata::HELP)).clicked() {
             run(app, "ui.reloadData", json!({"layer": l.id}));
         }
+        crate::panes::units_button(app, ui, l);
         if !l.is_raster() && ui.button(tl!("Define Projection…")).clicked() {
             run(app, "ui.dialog", json!({"name": "defineProjection"}));
         }
