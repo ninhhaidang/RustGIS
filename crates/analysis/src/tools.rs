@@ -9068,7 +9068,8 @@ struct SummarizeZone {
 
 /// One feature's matches against zones, produced by a worker thread in [`count_points_with_limit`].
 struct FeatureSummaryMatch {
-    /// `(zone_index_in_zones, ground_measure_m_or_nan, share)` for each zone this feature meets.
+    /// `(zone_index_in_zones, ground_measure_m_or_nan, share)` for each zone this feature meets;
+    /// a line's share is 0 where the run has no weighted SUM to use it.
     met: Vec<(usize, f64, f64)>,
     /// True when this feature had no valid geometry of the summary layer's kind and was left out.
     left_out: bool,
@@ -9342,7 +9343,7 @@ fn count_points_with_limit(inp: &dyn Inputs, p: &Json, threads: Option<usize>, m
                 if kind == SummaryKind::Polygons {
                     summarize_polygon_feature(pts, r, &zones, &index, cand_buf, to, own_plane)
                 } else {
-                    summarize_line_feature(pts, r, &zones, &index, cand_buf, to)
+                    summarize_line_feature(pts, r, &zones, &index, cand_buf, to, num_w_sums > 0)
                 }
             }
         })?;
@@ -9908,6 +9909,27 @@ fn path_length(g: &Geometry, step: f64, to_lonlat: &rustgis_data::raster::Reproj
     Ok((total > 0.0 && total.is_finite()).then_some(total))
 }
 
+/// Whether [`path_length`] gives the line `g` a length, for a run that needs no more than that. In
+/// longitude/latitude the first step with a length settles it: between vertices that have a place,
+/// every step has one ([`crate::convert::from_plane`] stays within ±90°). In a projected system any
+/// step may have none, so the whole path is measured.
+fn path_has_length(g: &Geometry, step: f64, to_lonlat: &rustgis_data::raster::Reprojection) -> Result<bool, String> {
+    if !to_lonlat.is_identity() {
+        return Ok(path_length(g, step, to_lonlat)?.is_some());
+    }
+    let Geometry::Line(parts) = g else { return Ok(false) };
+    for (i, w) in parts.iter().flat_map(|p| p.windows(2)).enumerate() {
+        if (i + 1).is_multiple_of(CHECK_EVERY) {
+            crate::control::check()?;
+        }
+        let Geometry::Line(path) = along_path(&Geometry::Line(vec![w.to_vec()]), step) else { continue };
+        if path.iter().flat_map(|p| p.windows(2)).any(|s| ground_line_length(&Geometry::Line(vec![s.to_vec()])) > 0.0) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The line `g` with each segment cut into steps of at most `step` in the run's plane (at most
 /// [`PATH_STEPS`] a segment), each step straight in the plane as the overlay clips it, so that
 /// measured on the ground it follows the overlay's path rather than the shortest way between its
@@ -10053,6 +10075,8 @@ fn summarize_polygon_feature(
 }
 
 /// Clips one line summary feature against all candidate zones, returning `(zone_idx, ground_length_m, share)`.
+/// The shares, which take hundreds of geodesics a line, are measured only with `shares`: a weighted
+/// SUM alone uses them. Each is 0 without it.
 fn summarize_line_feature(
     pts: &Dataset,
     r: usize,
@@ -10060,6 +10084,7 @@ fn summarize_line_feature(
     index: &ExtentIndex,
     cand_buf: &mut Vec<usize>,
     to_lonlat: &rustgis_data::raster::Reprojection,
+    shares: bool,
 ) -> Result<FeatureSummaryMatch, String> {
     let Some(g) = pts.features.geometry(r).filter(|g| has_line_shape(g)) else {
         return Ok(FeatureSummaryMatch { met: Vec::new(), left_out: true, unplaced: false, unresolved: false });
@@ -10082,10 +10107,11 @@ fn summarize_line_feature(
     // stay as Calculate Geometry measures them.
     let step = ext.width().max(ext.height()) / f64::from(PATH_STEPS);
     let path_len = |part: &Geometry| path_length(part, step, to_lonlat);
-    let whole_path_len = if whole_ground_len.is_some() { path_len(g)? } else { None };
+    let whole_path_len = if shares && whole_ground_len.is_some() { path_len(g)? } else { None };
+    let has_path = if shares { whole_path_len.is_some() } else { whole_ground_len.is_some() && path_has_length(g, step, to_lonlat)? };
     // No length along the map's path either (a line from -180° to 180° has none between its ends
     // on the ground, but goes round the map): nothing to share out.
-    if whole_ground_len.is_some() && whole_path_len.is_none() {
+    if whole_ground_len.is_some() && !has_path {
         return Ok(FeatureSummaryMatch { met: Vec::new(), left_out: true, unplaced: false, unresolved: false });
     }
     let mut met = Vec::new();
@@ -10098,9 +10124,9 @@ fn summarize_line_feature(
             Some((piece, _)) => match to_lonlat_checked(to_lonlat, &piece) {
                 Some(ll) => {
                     let len = ground_line_length(&ll);
-                    let share = match (path_len(&piece)?, whole_path_len) {
-                        (Some(part), Some(whole)) => (part / whole).min(1.0),
-                        _ => 0.0,
+                    let share = match whole_path_len {
+                        Some(whole) => path_len(&piece)?.map_or(0.0, |part| (part / whole).min(1.0)),
+                        None => 0.0,
                     };
                     if len > 0.0 && len.is_finite() { Some((len, share)) } else { None }
                 }
@@ -20927,6 +20953,100 @@ mod tests {
             let Output::Layers(l1) = one.output else { panic!("layers") };
             let Output::Layers(l4) = four.output else { panic!("layers") };
             assert_eq!(format!("{l1:?}"), format!("{l4:?}"), "{target}");
+        }
+    }
+
+    /// Only a weighted SUM uses a line's share of a zone. Asking for one changes nothing else: the
+    /// counts, lengths, group table, messages and losses are those of a run with no statistic, with
+    /// a weighted MEAN, or with whole values, in longitude/latitude and in a projected system,
+    /// lines with no length on the ground or along the map's path included.
+    #[test]
+    fn summarize_within_lines_are_the_same_with_and_without_shares() {
+        fn line(parts: &[&[(f64, f64)]]) -> Option<Geometry> {
+            Some(Geometry::Line(parts.iter().map(|p| p.iter().map(|&(x, y)| Coord::new(x, y)).collect()).collect()))
+        }
+        let layers = |boxes: &[[f64; 4]], geometries: Vec<Option<Geometry>>| -> HashMap<String, Dataset> {
+            let mut zones = Dataset::new("zones", GeometryType::Polygon, vec![Field::new("z", FieldType::Integer)]);
+            for (i, &[x0, y0, x1, y1]) in boxes.iter().enumerate() {
+                let ring = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)].map(|(x, y)| Coord::new(x, y)).to_vec();
+                zones.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![Value::Int(i as i64)]);
+            }
+            let fields = vec![Field::new("id", FieldType::Integer), Field::new("v", FieldType::Double)];
+            let mut lines = Dataset::new("lines", GeometryType::Polyline, fields);
+            for (i, g) in geometries.into_iter().enumerate() {
+                lines.push(g, vec![Value::Int(i as i64), Value::Float(i as f64 + 0.5)]);
+            }
+            HashMap::from([("zones".to_string(), zones), ("lines".to_string(), lines)])
+        };
+        // All a run gives but its statistics: each zone's count and length, the group table (a row
+        // for each zone and line), the messages and the losses.
+        let without_statistics = |r: ToolResult| {
+            let ToolResult { output, messages, losses, .. } = r;
+            let Output::Layers(outputs) = output else { panic!("expected a layer and a table") };
+            let [OutputLayer::Vector(out), OutputLayer::Table(groups)] = &outputs[..] else { panic!("expected a layer and a table") };
+            let zones: Vec<Vec<Value>> = (0..out.features.len())
+                .map(|row| ["z", "line_count", "length_km"].map(|f| out.value(row, out.field_index(f).unwrap()).to_value()).to_vec())
+                .collect();
+            let messages: Vec<String> = messages.into_iter().filter(|m| !m.contains("weighted is false")).collect();
+            (format!("{zones:?}"), format!("{:?}", groups.features), messages, losses)
+        };
+        let params = |statistics: &[&str], weighted: bool| {
+            let statistics: Vec<_> = statistics.iter().map(|s| serde_json::json!({"field": "v", "statistic": s})).collect();
+            serde_json::json!({"polygons": "zones", "points": "lines", "groupField": "id", "weighted": weighted, "statistics": statistics})
+        };
+        let unshared = [params(&[], true), params(&["MEAN", "MAX"], true), params(&["SUM", "MEAN"], false)];
+
+        let lonlat = Map(layers(
+            &[[-1.0, -1.0, 1.0, 1.0], [1.0, -1.0, 3.0, 1.0], [0.5, -0.5, 1.5, 0.5], [-20.0, 79.0, 20.0, 90.0]],
+            vec![
+                line(&[&[(-0.6, -0.3), (-0.2, 0.1), (0.3, 0.2)]]),              // wholly inside a zone
+                line(&[&[(0.2, 0.1), (1.7, 0.3), (2.1, -0.4)]]),                // across zones, two of them overlapping
+                line(&[&[(1.0, -0.9), (1.0, 0.9)]]),                            // along the edge two zones share
+                line(&[&[(3.0, 0.0), (4.0, 0.0)]]),                             // from a zone's edge outwards
+                line(&[&[(10.0, 10.0), (11.0, 11.0)]]),                         // outside every zone
+                line(&[&[(0.2, 0.2), (0.2, 0.2)]]),                             // no length
+                line(&[&[(0.2, 0.2), (0.2, 0.2), (0.4, 0.2)]]),                 // a repeated vertex first
+                line(&[&[(-0.5, 0.5), (0.5, 0.5)], &[(2.0, 0.0), (5.0, 0.0)]]), // two parts, in two zones
+                line(&[&[(-0.5, 0.5)], &[(0.1, 0.1), (0.1, 0.4)]]),             // a part of one vertex
+                None,
+                line(&[&[(f64::NAN, 0.0), (0.5, 0.0)]]),
+                line(&[&[(0.0, 0.0), (1e-16, 0.0)]]), // shorter than the ellipsoid's measure tells apart
+                line(&[&[(0.3, 0.3), (0.3 + 1e-13, 0.3)]]), // shorter than the overlay tells apart
+                line(&[&[(179.0, 0.2), (-179.0, 0.2)]]), // over the antimeridian, not split there
+                line(&[&[(-180.0, 0.5), (180.0, 0.5)]]), // round the map, from a place to itself
+                line(&[&[(-10.0, 90.0), (10.0, 90.0)]]), // along a pole: a point on the ground
+                line(&[&[(-60.0, 80.0), (60.0, 86.0)]]),
+            ],
+        ));
+        let shared = params(&["SUM"], true);
+        let expected = without_statistics(crate::run("countPoints", &lonlat, &shared).unwrap());
+        assert_eq!(expected.3.len(), 2, "{:?}", expected.3); // lines approximated and left out
+        for p in &unshared {
+            assert_eq!(without_statistics(crate::run("countPoints", &lonlat, p).unwrap()), expected, "{p}");
+            let four = |p| without_statistics(count_points_on(&lonlat, p, Some(4)).unwrap());
+            assert_eq!(four(p), four(&shared), "4 threads: {p}");
+        }
+
+        let (x, y) = (500_000.0, 4_500_000.0);
+        let mut projected = layers(
+            &[[x, y, x + 1e4, y + 1e4], [x + 1e4, y, x + 2e4, y + 1e4]],
+            vec![
+                line(&[&[(x + 1e3, y + 1e3), (x + 5e3, y + 2e3), (x + 6e3, y + 4e3)]]),
+                line(&[&[(x + 5e3, y + 5e3), (x + 3e4, y + 6e3)]]),
+                line(&[&[(x + 1e4, y), (x + 1e4, y + 1e4)]]),
+                line(&[&[(x + 1e3, y + 1e3), (x + 1e3, y + 1e3)]]),
+                line(&[&[(x + 5e4, y), (x + 6e4, y)]]),
+                line(&[&[(x + 5e3, y + 5e3), (x + 5e3, y + 1e9)]]), // to a place with no longitude/latitude
+                None,
+            ],
+        );
+        for ds in projected.values_mut() {
+            ds.crs = Some(Crs::Epsg(32614));
+        }
+        let projected = ProjectedMap { layers: projected, selections: HashMap::new(), crs: Crs::Epsg(32614) };
+        let expected = without_statistics(crate::run("countPoints", &projected, &shared).unwrap());
+        for p in &unshared {
+            assert_eq!(without_statistics(crate::run("countPoints", &projected, p).unwrap()), expected, "{p}");
         }
     }
 
