@@ -214,6 +214,46 @@ pub(super) fn file_places(l: &Layer) -> Result<Option<Vec<std::path::PathBuf>>, 
     Ok(source.embedded.as_ref().map(|_| Vec::new()))
 }
 
+/// The local files drawing `maps` can read, `None` when they can't all be listed, or why when that
+/// is known: those of the layers read in place, vector ([`file_places`]) and raster. A layer or
+/// raster held in memory reads none, nor do web tiles, whose fetches are the export's network
+/// effect ([`super::tiles::render_reach`]), or an uploaded archive. A layer or raster read in place
+/// from the web isn't listed, as no effect of the export says it connects; nor is a raster to hold
+/// whole that isn't read yet, a drawn tile archive, or a drawn style file. One read in place lists
+/// its files whether or not its overview is read yet, as the overview comes from them.
+pub(super) fn drawn_file_places<'a>(
+    maps: impl IntoIterator<Item = &'a rustgis_map::Map>,
+) -> Result<Option<Vec<std::path::PathBuf>>, super::Unlisted> {
+    let web = |url: &str| url.starts_with("https://") || url.starts_with("http://");
+    let mut places = Vec::new();
+    for map in maps {
+        let archive = |t: &rustgis_map::TileLayer| matches!(t.kind, rustgis_map::TileKind::PmTiles | rustgis_map::TileKind::MbTiles);
+        let reads_file = |t: &rustgis_map::TileLayer| {
+            super::tiles::tile_source_reach(t).contains(crate::policy::Effect::Files) || !(archive(t) || web(&t.url))
+        };
+        if map.tiles.iter().any(|t| t.draws() && t.opacity > 0.0 && reads_file(t)) || !super::tiles::terrain_tiles(map).is_none_or(web) {
+            return Ok(None);
+        }
+        for layer in &map.layers {
+            if let Some(raster) = &layer.raster {
+                match raster.path.as_deref().filter(|_| raster.tiled) {
+                    Some(path) => places.extend(super::layer::raster_file_places(std::path::Path::new(path), super::layer::FOLDER_LISTED)?),
+                    None if raster.data.is_some() && !raster.in_place => {}
+                    None => return Ok(None),
+                }
+            }
+            if let Some(source) = &layer.source {
+                if source.path.as_deref().is_some_and(rustgis_data::source::is_remote_name) {
+                    return Ok(None);
+                }
+                let Some(read) = file_places(layer)? else { return Ok(None) };
+                places.extend(read);
+            }
+        }
+    }
+    Ok(Some(places))
+}
+
 /// Readers with a single file or a fixed set of companion paths, or why they can't be listed: a
 /// Shapefile in a folder of more than [`super::layer::FOLDER_LISTED`] entries
 /// ([`super::Unlisted::LargeFolder`]), any other reader ([`super::Unlisted::Unknown`]).

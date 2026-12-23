@@ -198,6 +198,15 @@ fn element_reads(input: &crate::cmd::InputContext<'_>, p: &Value, kind: &str) ->
 pub(in crate::cmd::layout) fn layout_inputs(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate::cmd::Inputs, String> {
     Ok(render_inputs_at(input, index(input, p)?))
 }
+/// [`layout_inputs`], with the files the export reads and writes when they can all be listed.
+pub(in crate::cmd::layout) fn export_inputs(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate::cmd::Inputs, String> {
+    let mut inputs = layout_inputs(input, p)?;
+    if !inputs.unresolved {
+        let drawn: Vec<_> = input.project.maps.iter().filter(|m| inputs.maps.contains(&m.instance_id())).collect();
+        inputs.list_export(drawn, p);
+    }
+    Ok(inputs)
+}
 /// Collects only maps actually referenced by renderer frames; never renders or opens a source.
 pub(crate) fn render_inputs_at(input: &impl crate::cmd::InputSource, li: usize) -> crate::cmd::Inputs {
     let context = input.input_context();

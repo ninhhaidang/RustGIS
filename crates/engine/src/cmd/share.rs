@@ -23,8 +23,11 @@ use crate::{CommandSpec as C, Session, notice_text::NoticeText};
 fn map_inputs(s: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
     let map = s.map();
     let mut inputs = super::tiles::render_inputs(map);
-    if map.tiles.is_empty() && map.view.terrain.is_none() && !map.layers.iter().any(|l| l.is_streamed() || l.is_raster()) {
-        inputs.file_places = ps(p, "path").map(|path| vec![path.into()]);
+    // A style or an archive added with its own view is read for it before the map is drawn, shown or
+    // not ([`super::tiles::follow_style_view`]). While that one is hidden, the list of what the map
+    // draws would miss it, so nothing is listed and the export asks.
+    if super::tiles::awaited_view(s).is_none_or(|t| t.draws() && t.opacity > 0.0) {
+        inputs.list_export([map], p);
     }
     Ok(inputs)
 }

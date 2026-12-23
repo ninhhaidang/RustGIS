@@ -919,6 +919,19 @@ impl Inputs {
         inputs.unresolved = true;
         inputs
     }
+    /// Lists the files an export of `maps` to `p`'s `path` reads and writes, when they can all be
+    /// listed ([`whole::drawn_file_places`]), or keeps why not.
+    pub fn list_export<'a>(&mut self, maps: impl IntoIterator<Item = &'a rustgis_map::Map>, p: &serde_json::Value) {
+        match whole::drawn_file_places(maps) {
+            Ok(places) => {
+                self.file_places = places.zip(ps(p, "path")).map(|(mut places, path)| {
+                    places.push(path.into());
+                    places
+                });
+            }
+            Err(unlisted) => self.unlisted = unlisted,
+        }
+    }
     /// Combines operation-owned dependency selections without widening to unrelated namespaces.
     pub fn extend(&mut self, other: Self) {
         self.layers.extend(other.layers);

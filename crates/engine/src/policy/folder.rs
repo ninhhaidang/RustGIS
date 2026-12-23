@@ -170,6 +170,11 @@ pub(super) fn stays_inside(s: &Session, node: &Node, folder: &Path) -> bool {
     {
         return false;
     }
+    // A map that reads files as it is drawn asks: a layer read in place opens them again under the
+    // guard it was added with, which needn't keep them to this folder.
+    if spec.id == "share.exportMap" && bound.len() > 1 {
+        return false;
+    }
     let Some((parent, name)) = local_path(saved_folder, folder, path) else { return false };
     if !siblings_allow(&parent, name, how) {
         return false;

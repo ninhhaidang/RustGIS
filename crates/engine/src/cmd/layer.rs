@@ -3327,7 +3327,7 @@ pub(super) const FOLDER_LISTED: usize = 10_000;
 /// can't tell whether an entry was added (FAT doesn't change it). The work is bounded by `max`: it
 /// reads at most that many names from one folder, never a file's contents, as the reader's own
 /// world-file lookup does.
-fn raster_file_places(path: &Path, max: usize) -> Result<Vec<std::path::PathBuf>, super::Unlisted> {
+pub(super) fn raster_file_places(path: &Path, max: usize) -> Result<Vec<std::path::PathBuf>, super::Unlisted> {
     use super::Unlisted::{LargeFolder, Unknown};
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     // Each letter in lower case on its own, not by its neighbours (Rust's `to_lowercase` writes a
