@@ -1767,13 +1767,15 @@ fn run_keys(app: &mut RustGisApp, ctx: &egui::Context, run: &[(String, Value, Pa
             continue;
         }
         // In a layer's table, Delete is the toolbar's Delete selected rows: never a layout's
-        // element or the vertex being edited.
-        if pane == Pane::Table && id == "edit.delete" && !targeted_delete && app.session.table_layer.is_some() {
-            match why_disabled(app, id) {
+        // element, the vertex being edited or a feature selected in another layer.
+        if pane == Pane::Table
+            && id == "edit.delete"
+            && !targeted_delete
+            && let Some(layer) = app.session.table_layer
+        {
+            match crate::table::layer_delete_refusal(app, layer) {
                 Some(why) => cannot_run(app, tl_raw!("Delete"), tl_raw!(why)),
-                None => {
-                    let _ = app.run_by_user(id, p);
-                }
+                None => crate::table::delete_layer_rows(app, layer),
             }
             continue;
         }

@@ -3176,7 +3176,8 @@ impl Session {
     }
 
     /// Resolves only existing edit contracts, never an Inputs dependency as a write target.
-    /// Selection-wide commands retain their existing active-layer preflight.
+    /// Selection-wide commands retain their existing active-layer preflight, except Delete, which is
+    /// judged by the layers it deletes from.
     fn edit_preflight_target(
         &self,
         spec: &CommandSpec,
@@ -3190,6 +3191,10 @@ impl Session {
         }
         if spec.id == "edit.addPoint" {
             return cmd::edit::point_target(self, params);
+        }
+        if spec.id == "edit.delete" {
+            // Every layer's selected features go: one read in place among them refuses it.
+            return Ok(self.map().layers.iter().find(|l| !l.selection.is_empty() && l.is_streamed()).map(|l| l.id));
         }
         if spec.mutates && edits_features(spec.id) {
             let p = if spec.id == "edit.applyShapeConversion" { params.get("preview").unwrap_or(params) } else { params };
@@ -3292,7 +3297,8 @@ impl Session {
     /// A command run by another (a script's, a task's step) isn't checked: its history belongs to
     /// the command running it, which may still roll back. A table edit the desktop runs in the
     /// background is checked when its work starts ([`cmd::reads::ReadAhead::refresh_table_input`]).
-    /// An edit of several layers is measured by the one it names, and memory outside the project
+    /// An edit of several layers is measured by the one it names (except Delete, which sums every
+    /// selected layer), and memory outside the project
     /// (results, caches, the clipboard) is left to the quarter [`rustgis_data::memory::usable`]
     /// keeps free.
     pub(crate) fn room_for_edit(
@@ -3312,7 +3318,55 @@ impl Session {
         {
             return Ok(None);
         }
-        let edit_layer = layer_id.and_then(|id| self.project.map().layer(id)).filter(|l| !l.is_streamed());
+        let (name, full_copy, why, prepared_column_bytes) = if id == "edit.delete" && table.is_none() {
+            let mut full_copy: u64 = 0;
+            let mut count = 0usize;
+            let mut name = String::new();
+            for l in &self.project.map().layers {
+                if l.selection.is_empty() || l.is_streamed() {
+                    continue;
+                }
+                full_copy = full_copy.saturating_add(self.undo_memory.rows_bytes(&l.dataset.features));
+                if count == 0 {
+                    name = l.name.clone();
+                }
+                count += 1;
+            }
+            if count == 0 {
+                return Ok(None);
+            }
+            if count > 1 {
+                (format!("{count} layers"), full_copy, "the edit copies their rows", 0)
+            } else {
+                (name, full_copy, "the edit copies its rows", 0)
+            }
+        } else {
+            let edit_layer = layer_id.and_then(|id| self.project.map().layer(id)).filter(|l| !l.is_streamed());
+            let target = match table {
+                Some(t) => self.project.table(t).map(|t| (t.dataset.name.clone(), t.dataset.features.clone(), false)),
+                None => edit_layer.map(|l| (l.name.clone(), l.dataset.features.clone(), l.edit_versions().is_some())),
+            };
+            let Some((name, features, versioned)) = target else { return Ok(None) };
+            let keys = if versioned && matches!(id, "edit.addField" | "edit.deleteField") {
+                source_id_set_bytes(features.len()) as u64
+            } else {
+                0
+            };
+            let (edit_bytes, why) = match id {
+                "edit.addField" if keys > 0 => {
+                    (features.column_edit_bytes(true) as u64, "the edit allocates a column, table indexes and source row keys")
+                }
+                "edit.addField" => (features.column_edit_bytes(true) as u64, "the edit allocates a new column and table indexes"),
+                "edit.deleteField" if keys > 0 => {
+                    (features.column_edit_bytes(false) as u64, "the edit allocates table indexes and source row keys")
+                }
+                "edit.deleteField" => (features.column_edit_bytes(false) as u64, "the edit copies the table indexes"),
+                _ => (self.undo_memory.rows_bytes(&features), "the edit copies its rows"),
+            };
+            let full_copy = edit_bytes.saturating_add(keys);
+            let prepared_column_bytes = if keys > 0 && id == "edit.addField" { edit_bytes } else { 0 };
+            (name, full_copy, why, prepared_column_bytes)
+        };
         let calculation = |budget: &mut undo_memory::Budget, below| {
             // The Undo snapshot clones design data even for layers the calculation does not edit.
             if cmd::reads::is_layer_calculation(id, params)
@@ -3323,32 +3377,14 @@ impl Session {
                     .chain(self.project.offline_areas.iter().map(|area| &area.data))
                     .all(|map| map.layers.iter().all(|layer| layer.design.is_empty()))
             {
-                edit_layer.map_or(Ok(None), |layer| cmd::edit::layer_calculation_bytes(layer, params, budget, below))
+                layer_id
+                    .and_then(|id| self.project.map().layer(id))
+                    .filter(|l| !l.is_streamed())
+                    .map_or(Ok(None), |layer| cmd::edit::layer_calculation_bytes(layer, params, budget, below))
             } else {
                 Ok(None)
             }
         };
-        let target = match table {
-            Some(t) => self.project.table(t).map(|t| (t.dataset.name.clone(), t.dataset.features.clone(), false)),
-            None => edit_layer.map(|l| (l.name.clone(), l.dataset.features.clone(), l.edit_versions().is_some())),
-        };
-        let Some((name, features, versioned)) = target else { return Ok(None) };
-        let keys =
-            if versioned && matches!(id, "edit.addField" | "edit.deleteField") { source_id_set_bytes(features.len()) as u64 } else { 0 };
-        let (edit_bytes, why) = match id {
-            "edit.addField" if keys > 0 => {
-                (features.column_edit_bytes(true) as u64, "the edit allocates a column, table indexes and source row keys")
-            }
-            "edit.addField" => (features.column_edit_bytes(true) as u64, "the edit allocates a new column and table indexes"),
-            "edit.deleteField" if keys > 0 => {
-                (features.column_edit_bytes(false) as u64, "the edit allocates table indexes and source row keys")
-            }
-            "edit.deleteField" => (features.column_edit_bytes(false) as u64, "the edit copies the table indexes"),
-            _ => (self.undo_memory.rows_bytes(&features), "the edit copies its rows"),
-        };
-        let full_copy = edit_bytes.saturating_add(keys);
-        let prepared_column_bytes = if keys > 0 && id == "edit.addField" { edit_bytes } else { 0 };
-        drop(features);
         // Reads kept for tools only save reading their files again: they go before any history,
         // and before the edit is refused.
         let kept = self.kept_read.bytes();
@@ -3366,21 +3402,59 @@ impl Session {
             })),
             Err(undo_memory::RoomError::Estimate(err)) => Err(err.to_string()),
             Err(undo_memory::RoomError::NoRoom { held, usable, free }) => {
-                let size = undo_memory::size_said(full_copy);
-                match free {
-                    Some(free) => Err(format!(
-                        "{label}: not enough memory to edit {name}: {why} (about {size}), and the computer has only about {} free now, with about {} kept for drawing and the window, as other programs (and memory RustGIS freed but keeps for reuse) use the rest. Close other programs, or remove layers or tables you no longer need, then try again.",
-                        undo_memory::size_said(free),
-                        undo_memory::size_said(self.undo_memory.memory.map_or(0, rustgis_data::memory::margin)),
-                    )),
-                    None => Err(format!(
-                        "{label}: not enough memory to edit {name}: {why} (about {size}), and the open layers and tables already hold about {} of the {} RustGIS plans to use on this computer. Remove layers or tables you no longer need, then try again.",
-                        undo_memory::size_said(held),
-                        undo_memory::size_said(usable),
-                    )),
-                }
+                Err(self.no_room_message(label, &name, why, full_copy, held, usable, free))
             }
         }
+    }
+
+    fn no_room_message(&self, label: &str, name: &str, why: &str, full_copy: u64, held: u64, usable: u64, free: Option<u64>) -> String {
+        let size = undo_memory::size_said(full_copy);
+        match free {
+            Some(free) => format!(
+                "{label}: not enough memory to edit {name}: {why} (about {size}), and the computer has only about {} free now, with about {} kept for drawing and the window, as other programs (and memory RustGIS freed but keeps for reuse) use the rest. Close other programs, or remove layers or tables you no longer need, then try again.",
+                undo_memory::size_said(free),
+                undo_memory::size_said(self.undo_memory.memory.map_or(0, rustgis_data::memory::margin)),
+            ),
+            None => format!(
+                "{label}: not enough memory to edit {name}: {why} (about {size}), and the open layers and tables already hold about {} of the {} RustGIS plans to use on this computer. Remove layers or tables you no longer need, then try again.",
+                undo_memory::size_said(held),
+                undo_memory::size_said(usable),
+            ),
+        }
+    }
+
+    /// Checks whether `edit.delete` can run on `layer` alone (editing setting, streamed status,
+    /// and memory budget) without mutating selections, Undo/Redo history, or the journal.
+    pub fn check_layer_delete(&mut self, layer: u32) -> Result<(), String> {
+        if let Some(why) = self.extensions.blocks("edit.delete") {
+            return Err(why);
+        }
+        self.reclaim_rooms();
+        let Some(l) = self.map().layer(layer) else {
+            return Err("Delete: layer not found".into());
+        };
+        if let Some(why) = cmd::design::layer_delete_disabled(self, l) {
+            return Err(rustgis_data::error::ErrorCode::EditingDisabled.message(format!("Delete: {why}")));
+        }
+        if l.is_streamed() {
+            return Err(streamed_refusal("Delete", &l.name));
+        }
+        if self.depth == 0 && self.undo_memory.memory.is_some() {
+            let name = l.name.clone();
+            let features = l.dataset.features.clone();
+            let full_copy = self.undo_memory.rows_bytes(&features);
+            drop(features);
+            let kept = self.kept_read.bytes();
+            if kept > 0 && !self.undo_memory.fits_as_is(&self.project, &self.undo, &self.redo, full_copy, kept, self.state) {
+                self.kept_read.clear();
+            }
+            if let Err(undo_memory::RoomError::NoRoom { held, usable, free }) =
+                self.undo_memory.can_fit(&self.project, &self.undo, &self.redo, full_copy, self.state)
+            {
+                return Err(self.no_room_message("Delete", &name, "the edit copies its rows", full_copy, held, usable, free));
+            }
+        }
+        Ok(())
     }
 
     /// After an edit that had room made for it: steps it never needed freed (it failed, or wrote

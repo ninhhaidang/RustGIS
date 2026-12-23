@@ -10,6 +10,7 @@ use std::sync::Weak;
 
 use egui::{Sense, Stroke, Ui, vec2};
 use egui_extras::{Column, TableBuilder};
+use rustgis_engine::cmd::design::layer_delete_disabled;
 use rustgis_engine::data::value::cmp_values;
 use rustgis_engine::data::{Dataset, Field, ValueRef};
 use serde_json::{Value, json};
@@ -176,6 +177,30 @@ pub(crate) fn delete_picked_rows(app: &mut RustGisApp, id: u32) {
             let _ = app.run_by_user("edit.delete", json!({"table": id, "rows": rows}));
         }
         None => app.session.warn(tl!("Too many separate row ranges. Delete in smaller groups.")),
+    }
+}
+
+/// Why the selected rows of `layer`'s table can't be deleted now, for the toolbar's Delete and the
+/// Delete key.
+pub(crate) fn layer_delete_refusal(app: &RustGisApp, layer: u32) -> Option<&'static str> {
+    let Some(l) = app.session.map().layer(layer) else { return Some("nothing is selected") };
+    if l.selection.is_empty() { Some("nothing is selected") } else { row_delete_refusal(app, l) }
+}
+
+/// Why no row of `l` can be deleted now, whatever is selected in other layers. With editing off,
+/// graphics are deleted all the same. Returns an untranslated catalog key so callers translate it
+/// once in the form they need (display form for menus, logical form for `i18n::fmt`).
+fn row_delete_refusal(app: &RustGisApp, l: &rustgis_engine::map::Layer) -> Option<&'static str> {
+    layer_delete_disabled(&app.session, l).or_else(|| {
+        l.is_streamed().then_some("This layer is read in place from its file. Use Load All Features in the Layers pane to edit it.")
+    })
+}
+
+/// Deletes the selected rows of `layer`'s table, as the row menu's Delete does: the features
+/// selected in other layers stay, and leave the selection.
+pub(crate) fn delete_layer_rows(app: &mut RustGisApp, layer: u32) {
+    if let Some(row) = app.session.map().layer(layer).and_then(|l| l.selection.first().copied()) {
+        rowmenu::run_on_acted(app, layer, row, "edit.delete");
     }
 }
 
@@ -986,7 +1011,10 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                         let why = app.session.why_blocked("select.switch", &switch);
                         small_for(ui, app, "select", "", "Switch selection", "select.switch", switch, why);
                         small(ui, app, "clear_sel", "", "Clear selection", "select.clear", Value::Null, false);
-                        small(ui, app, "delete", "", "Delete selected rows", "edit.delete", Value::Null, false);
+                        let why = layer_delete_refusal(app, lid);
+                        if small_for_clicked(ui, app, "delete", "", "Delete selected rows", "edit.delete", &Value::Null, why) {
+                            delete_layer_rows(app, lid);
+                        }
                         let add_field = json!({"name": "addField", "layer": lid});
                         let why = app.session.why_blocked("edit.addField", &add_field);
                         small_for(ui, app, "field", "", "Add field", "ui.dialog", add_field, why);
@@ -2417,8 +2445,9 @@ mod tests {
         assert_eq!(selected(h.state(), id), [0, 2]);
         assert_eq!(selected(h.state(), other), [0], "opening the menu changed nothing");
         assert!(h.query_by_label("Zoom To 2 Rows").is_some());
-        // No keys beside Copy and Delete here: the keys would take the other layer's row too.
-        assert!(h.query_by_label("Copy 2 Rows Ctrl+C").is_none() && h.query_by_label("Delete 2 Rows Delete").is_none());
+        // No key beside Copy here, which would take the other layer's row too. The table's Delete
+        // key leaves that row, as the menu's Delete does.
+        assert!(h.query_by_label("Copy 2 Rows Ctrl+C").is_none() && h.query_by_label("Delete 2 Rows Delete").is_some());
         h.get_by_label("Copy 2 Rows").click();
         h.run_steps(3);
         let text = h.state().ui.copy_out.clone().unwrap();
@@ -2428,7 +2457,7 @@ mod tests {
         h.run_steps(2);
         h.get_by_label("Charlie").click_secondary();
         h.run_steps(3);
-        h.get_by_label("Delete 2 Rows").click();
+        h.get_by_label("Delete 2 Rows Delete").click();
         h.run_steps(3);
         assert_eq!(names(h.state(), id), ["Bravo"]);
         assert_eq!(names(h.state(), other), ["Elsewhere"], "only this table's rows went");
@@ -2719,6 +2748,152 @@ mod tests {
         );
         h.run_steps(6);
         h
+    }
+
+    /// In a layer's table, the toolbar's Delete and the Delete key take that table's selected rows
+    /// and never the features selected in another layer (#5405): both are kept from running when
+    /// only another layer has a selection. One Undo brings the rows back.
+    #[test]
+    fn a_layers_table_deletes_only_its_own_selected_rows() {
+        use egui_kittest::kittest::NodeT;
+        let (mut app, id) = places();
+        let other = show_many(&mut app);
+        app.session.table_layer = Some(id);
+        app.run("select.rows", json!({"layer": other, "rows": [0]})).unwrap();
+        let mut h = window(app);
+        let left = |h: &Window| [id, other].map(|l| h.state().session.map().layer(l).unwrap().dataset.features.len());
+        assert_eq!(left(&h), [4, 40]);
+
+        assert!(h.get_by_label("Delete selected rows").accesskit_node().is_disabled(), "nothing is selected in this table");
+        let row = h.get_by_label("Alpha").rect().center();
+        wheel(&mut h, row, 1.0);
+        key(&mut h, egui::Key::Delete);
+        assert_eq!(left(&h), [4, 40], "nor does the key take the other layer's row");
+        assert!(h.state().session.notices.iter().any(|n| n.text == "Delete: nothing is selected"), "said why");
+
+        for by_key in [false, true] {
+            h.state_mut().run("select.rows", json!({"layer": id, "rows": [0, 2], "mode": "new"})).unwrap();
+            h.state_mut().run("select.rows", json!({"layer": other, "rows": [0], "mode": "add"})).unwrap();
+            h.run_steps(2);
+            if by_key {
+                key(&mut h, egui::Key::Delete);
+            } else {
+                h.get_by_label("Delete selected rows").click();
+                h.run_steps(3);
+            }
+            assert_eq!(left(&h), [2, 40], "by the key: {by_key}");
+            h.state_mut().run("edit.undo", Value::Null).unwrap();
+            h.run_steps(2);
+            assert_eq!(left(&h), [4, 40], "one Undo brings them back");
+        }
+
+        h.state_mut().run("edit.enable", json!({"on": false})).unwrap();
+        h.run_steps(2);
+        assert!(h.get_by_label("Delete selected rows").accesskit_node().is_disabled(), "editing is off");
+    }
+
+    /// The table's Delete goes by its layer, whichever is picked in Layers (#5405): a layer read in
+    /// place from its file, picked there, doesn't stop it; that layer's own rows are refused, for
+    /// that reason, with another picked.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_layers_table_deletes_whichever_layer_is_picked_in_layers() {
+        use rustgis_engine::data::{Geometry, GeometryType, raster::Crs, source::gpkg};
+        use rustgis_engine::geom::{Coord, Extent};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wells.gpkg");
+        let mut wells = Dataset::new("wells", GeometryType::Point, fields(&["kind"]));
+        wells.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![V::Text("a".into())]);
+        gpkg::write_in(&wells, &path, Crs::LonLat).unwrap();
+        let (mut app, id) = places();
+        let added = app.run("layer.addData", json!({"path": path, "stream": true})).unwrap();
+        let streamed = added["layer"].as_u64().unwrap() as u32;
+        let layer = app.session.map_mut().layer_mut(streamed).unwrap();
+        layer.sync_source(&Extent::new(-10.0, -10.0, 10.0, 10.0), true);
+        assert!(layer.is_streamed() && layer.dataset.features.len() == 1);
+        app.run("select.rows", json!({"layer": streamed, "rows": [0]})).unwrap();
+        app.session.active_layer = Some(id);
+        assert!(layer_delete_refusal(&app, streamed).is_some_and(|why| why.contains("read in place")));
+
+        app.run("select.rows", json!({"layer": id, "rows": [0], "mode": "new"})).unwrap();
+        app.session.active_layer = Some(streamed);
+        app.session.table_layer = Some(id);
+        let mut h = window(app);
+        let left = |h: &Window| h.state().session.map().layer(id).unwrap().dataset.features.len();
+        assert_eq!(h.state().session.active_layer, Some(streamed));
+        h.get_by_label("Delete selected rows").click();
+        h.run_steps(3);
+        assert_eq!(left(&h), 3, "the toolbar's");
+        h.state_mut().run("select.rows", json!({"layer": id, "rows": [0], "mode": "new"})).unwrap();
+        let row = h.get_by_label("Bravo").rect().center();
+        wheel(&mut h, row, 1.0);
+        key(&mut h, egui::Key::Delete);
+        assert_eq!(left(&h), 2, "the key's");
+    }
+
+    /// Graphics are deleted with editing off, from their table too while a feature is selected in
+    /// another layer, which stays (#5405).
+    #[test]
+    fn a_graphics_table_deletes_with_editing_off_whatever_else_is_selected() {
+        use egui_kittest::kittest::NodeT;
+        let (mut app, id) = places();
+        let text = json!({"shape": "text", "points": [[5.0, 5.0]], "text": "Here"});
+        let graphics = app.run("graphics.add", text).unwrap()["layer"].as_u64().unwrap() as u32;
+        app.run("edit.enable", json!({"on": false})).unwrap();
+        app.run("select.rows", json!({"layer": graphics, "rows": [0], "mode": "new"})).unwrap();
+        app.run("select.rows", json!({"layer": id, "rows": [0], "mode": "add"})).unwrap();
+        app.session.table_layer = Some(graphics);
+        let mut h = window(app);
+        let left = |h: &Window| [graphics, id].map(|l| h.state().session.map().layer(l).unwrap().dataset.features.len());
+        assert_eq!(left(&h), [1, 4]);
+
+        h.get_by_label("Here").click_secondary();
+        h.run_steps(3);
+        assert!(!h.get_by_label("Delete Delete").accesskit_node().is_disabled(), "in the row's menu");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        h.get_by_label("Delete selected rows").click();
+        h.run_steps(3);
+        assert_eq!(left(&h), [0, 4]);
+    }
+
+    /// With editing off and only a graphics layer selected, a regular layer's table still refuses
+    /// Delete rather than inheriting the graphics layer's edit-off allowance.
+    #[test]
+    fn regular_table_refuses_delete_when_editing_off_even_if_graphics_selected() {
+        let (mut app, id) = places();
+        let text = json!({"shape": "text", "points": [[5.0, 5.0]], "text": "Here"});
+        let graphics = app.run("graphics.add", text).unwrap()["layer"].as_u64().unwrap() as u32;
+        app.run("edit.enable", json!({"on": false})).unwrap();
+        app.run("select.rows", json!({"layer": graphics, "rows": [0], "mode": "new"})).unwrap();
+        let layer = app.session.map().layer(id).unwrap();
+        assert!(row_delete_refusal(&app, layer).is_some(), "regular layer still needs editing");
+    }
+
+    /// If table Delete is refused before deleting, other layers' selections, Undo/Redo history,
+    /// and the session state (journal chain) stay untouched.
+    #[test]
+    fn failed_table_delete_restores_other_layers_selection() {
+        let (mut app, id) = places();
+        let other = show_many(&mut app);
+        // Turn editing off first, then build selections plus a real Redo step before calling Delete.
+        app.run("edit.enable", json!({"on": false})).unwrap();
+        app.run("select.rows", json!({"layer": id, "rows": [0], "mode": "new"})).unwrap();
+        app.run("select.rows", json!({"layer": other, "rows": [0, 1], "mode": "add"})).unwrap();
+        app.run("select.rows", json!({"layer": id, "rows": [1], "mode": "add"})).unwrap();
+        app.run("edit.undo", Value::Null).unwrap();
+        assert!(app.session.can_redo(), "precondition: Redo has a step");
+        let state_before = app.session.state();
+        let depth_before = app.session.undo_depth();
+        let mark = app.session.notice_mark();
+        delete_layer_rows(&mut app, id);
+        assert_eq!(app.session.map().layer(id).unwrap().dataset.features.len(), 4, "no row deleted");
+        assert_eq!(app.session.map().layer(id).unwrap().selection, [0], "table layer selection preserved");
+        assert_eq!(app.session.map().layer(other).unwrap().selection, [0, 1], "other layer selection preserved");
+        assert_eq!(app.session.state(), state_before, "session state unchanged for the journal");
+        assert_eq!(app.session.undo_depth(), depth_before, "no stray Select Rows undo step");
+        assert!(app.session.can_redo(), "existing Redo step preserved");
+        assert!(app.session.notices_since(mark).iter().any(|n| n.error), "refusal notice shown");
     }
 
     /// An app whose table shows "Places", with fields Name, Note and Rank and editing on: four

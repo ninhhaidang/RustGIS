@@ -310,6 +310,12 @@ pub(crate) fn deletes_without_editing(l: &rustgis_map::Layer) -> bool {
     l.graphics && l.design.is_empty()
 }
 
+/// Why a layer's rows cannot be deleted with the map's current editing setting: editing is off and
+/// the layer is not a plain graphics layer.
+pub fn layer_delete_disabled(s: &Session, l: &rustgis_map::Layer) -> Option<&'static str> {
+    (!s.map().editing.settings.enabled && !deletes_without_editing(l)).then_some(EDITING_DISABLED)
+}
+
 /// Most edits an archive keeps.
 const MAX_ARCHIVE: usize = 100_000;
 

@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::ViewKey;
 use crate::RustGisApp;
-use crate::widgets::{menu_row, shortcut_text, why_disabled};
+use crate::widgets::{menu_row, shortcut_text};
 
 /// The cell the menu was opened on.
 #[derive(Clone, Copy)]
@@ -174,10 +174,9 @@ struct LayerRow {
     count: usize,
     /// Whether any of them has a shape to zoom to.
     shaped: bool,
-    /// Whether no other layer has a selection: the Copy and Delete keys, which take every
-    /// layer's, then do what the menu's rows do, and the rows show them.
+    /// Whether no other layer has a selection: the Copy key, which takes every layer's, then does
+    /// what the menu's row does, and the row shows it.
     alone: bool,
-    streamed: bool,
 }
 
 /// Reads [`LayerRow`] for row `row`, or None when the layer or the row has gone since the menu
@@ -197,7 +196,6 @@ fn read_layer_row(app: &RustGisApp, view: ViewKey, row: usize) -> Option<LayerRo
         count: acted.len(),
         shaped: acted.iter().any(|&r| features.geometry(r).is_some()),
         alone: app.session.map().layers.iter().all(|o| o.id == layer || o.selection.is_empty()),
-        streamed: l.is_streamed(),
     })
 }
 
@@ -216,8 +214,16 @@ fn select_acted(app: &mut RustGisApp, layer: u32, row: usize) -> bool {
     app.run("select.rows", json!({"layer": layer, "rows": rows, "mode": "new"})).is_ok()
 }
 
-/// Runs `command` on the rows the menu acts on (see [`select_acted`]).
-fn run_on_acted(app: &mut RustGisApp, layer: u32, row: usize, command: &str) {
+/// Runs `command` on the rows the menu acts on (see [`select_acted`]). For `edit.delete`, checks
+/// the layer's delete preflight first so a refusal leaves other layers' selections, Undo/Redo
+/// history, and the recovery journal untouched.
+pub(super) fn run_on_acted(app: &mut RustGisApp, layer: u32, row: usize, command: &str) {
+    if command == "edit.delete"
+        && let Err(e) = app.session.check_layer_delete(layer)
+    {
+        app.session.notify(e, true);
+        return;
+    }
     if select_acted(app, layer, row) {
         // A refusal is said by `run`.
         let _ = app.run(command, serde_json::Value::Null);
@@ -248,12 +254,12 @@ fn layer_rows(app: &mut RustGisApp, ui: &mut Ui, view: ViewKey, row: usize) {
         ui.close();
     }
     ui.separator();
-    // A key is shown only where it does what its row does: with a selection in another layer,
-    // the key takes that one too, and the row doesn't; and with this row no longer selected (a
-    // command changed the selection under the open menu), the key takes other rows.
-    let same = at.alone && at.selected;
-    let key = |app: &RustGisApp, ui: &Ui, command: &str| if same { shortcut_text(ui.ctx(), app, command) } else { String::new() };
-    let shortcut = key(app, ui, "edit.copy");
+    // A key is shown only where it does what its row does: with this row no longer selected (a
+    // command changed the selection under the open menu), the key takes other rows; and with a
+    // selection in another layer, the Copy key takes that one too, and the row doesn't.
+    let key =
+        |app: &RustGisApp, ui: &Ui, command: &str, same: bool| if same { shortcut_text(ui.ctx(), app, command) } else { String::new() };
+    let shortcut = key(app, ui, "edit.copy", at.alone && at.selected);
     let copy = if several { crate::i18n::fmt("Copy {n} Rows", &args) } else { tl!("Copy").to_string() };
     if menu_row(ui, "", &copy, &shortcut, true).clicked() {
         run_on_acted(app, at.layer, row, "ui.copy");
@@ -261,12 +267,10 @@ fn layer_rows(app: &mut RustGisApp, ui: &mut Ui, view: ViewKey, row: usize) {
     }
     copy_value(app, ui, at.text);
     ui.separator();
-    let shortcut = key(app, ui, "edit.delete");
+    let shortcut = key(app, ui, "edit.delete", at.selected);
     let delete = if several { crate::i18n::fmt("Delete {n} Rows", &args) } else { tl!("Delete").to_string() };
-    // Greyed as the ribbon's Delete is, and for a layer whose edits the command refuses.
-    let why = why_disabled(app, "edit.delete").map(|why| tl!(why)).or_else(|| {
-        at.streamed.then(|| tl!("This layer is read in place from its file. Use Load All Features in the Layers pane to edit it."))
-    });
+    // Greyed where the toolbar's Delete is.
+    let why = app.session.map().layer(at.layer).and_then(|l| super::row_delete_refusal(app, l)).map(|why| tl!(why));
     if menu_row(ui, "", &delete, &shortcut, why.is_none()).on_disabled_hover_text(why.unwrap_or_default()).clicked() {
         run_on_acted(app, at.layer, row, "edit.delete");
         ui.close();

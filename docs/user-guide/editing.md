@@ -30,7 +30,8 @@ Set `"newLayer":true` to create a Points layer regardless of selection; do not c
 for a point, or click each vertex and double-click to finish a line or polygon (++esc++ cancels;
 ++backspace++ or ++ctrl+z++ removes the last vertex, a traced edge a point at a time, and Undo works
 as usual once none is left).
-**Delete** (++delete++) removes the selected features across the map's layers. Edit attributes in
+**Delete** (++delete++) removes the selected features across the map's layers; while the attribute
+table is in use, the key takes only that table's rows. Edit attributes in
 the attribute table (++ctrl+t++): double-click a cell to change it. **Data › Data Design** (and
 **Data › Fields**) adds fields and calculates a field from an expression; to delete a field,
 right-click its column header in the attribute table and choose **Delete Field**. **Calculate

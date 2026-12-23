@@ -749,6 +749,31 @@ impl Budget {
         Ok((Some(aside).filter(|aside| aside.len() > 0), copy))
     }
 
+    /// Checks whether `copy` bytes can fit once older history is set aside, without mutating
+    /// `undo` or `redo`. Matches the `NoRoom` refusal condition of [`Self::make_room`].
+    pub(crate) fn can_fit(&mut self, live: &Project, undo: &[Step], redo: &[Step], copy: u64, state: u64) -> Result<(), RoomError> {
+        let Some(memory) = self.memory else { return Ok(()) };
+        let Some(usable) = rustgis_data::memory::usable(Some(memory)) else { return Ok(()) };
+        let running = self.in_flight.load(Ordering::Relaxed);
+        let free = (self.free)();
+        let margin = rustgis_data::memory::margin(memory);
+        let live_buffers = self.live_buffer_bytes(live, state);
+        let before = self.held_with_live_buffers(live, undo, redo, live_buffers);
+        let planned = |held: u64, bytes: u64| held.saturating_add(running).saturating_add(bytes) <= usable;
+        let fits = |held: u64, bytes: u64| {
+            copy_fits(usable, running, margin, free.map(|free| free.saturating_add(before.saturating_sub(held))), held, bytes)
+        };
+        if fits(before, copy) {
+            return Ok(());
+        }
+        let open = self.held_with_live_buffers(live, &[], &[], live_buffers);
+        if !fits(open, copy) {
+            let free = if planned(open, copy) { free } else { None };
+            return Err(RoomError::NoRoom { held: open.saturating_add(running), usable, free });
+        }
+        Ok(())
+    }
+
     /// Whether dropping steps to make room is to be said: once a project.
     pub(crate) fn say_room(&mut self) -> bool {
         !std::mem::replace(&mut self.room_said, true)
@@ -2696,5 +2721,62 @@ mod tests {
         for command in ["edit.elevation", "edit.groundToGrid"] {
             assert!(matches!(session.room_for_edit(command, true, "Settings", id, None, &json!({})), Ok(None)), "{command}");
         }
+    }
+
+    /// Delete copies every selected layer's rows, so its memory gate sums all of them rather than
+    /// picking one layer by map order.
+    #[test]
+    fn delete_memory_gate_sums_every_selected_layer() {
+        use rustgis_data::{Coord, Geometry};
+        let mut session = session(4096);
+        session.undo_memory.memory = None;
+        let big = session.map().layer_by_name("rows").unwrap().id;
+        let mut tiny_ds = Dataset::new("tiny", GeometryType::Point, vec![Field::new("text", FieldType::Text)]);
+        tiny_ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![Value::Text("x".into())]);
+        let tiny = session.map_mut().add_dataset(tiny_ds);
+        let big_bytes = session.undo_memory.rows_bytes(&session.map().layer(big).unwrap().dataset.features.clone());
+        let tiny_bytes = session.undo_memory.rows_bytes(&session.map().layer(tiny).unwrap().dataset.features.clone());
+        assert!(big_bytes > tiny_bytes * 4, "big={big_bytes}, tiny={tiny_bytes}");
+        let open = session.undo_memory.held(&session.project, &[], &[]);
+        // Budget admits a copy of `tiny` alone, but not `big` + `tiny` together.
+        let need_tiny = open + tiny_bytes + 64;
+        let need_both = open + big_bytes + tiny_bytes;
+        assert!(need_tiny < need_both);
+        session.undo_memory.memory = Some((need_tiny * 4).div_ceil(3) + 4);
+        assert!(rustgis_data::memory::usable(session.undo_memory.memory).unwrap() < need_both);
+
+        session.active_layer = Some(big);
+        session.map_mut().layer_mut(big).unwrap().selection = vec![0];
+        session.map_mut().layer_mut(tiny).unwrap().selection = vec![0];
+        let err = session.run("edit.delete", &json!({})).unwrap_err();
+        assert!(err.contains("not enough memory to edit 2 layers: the edit copies their rows"), "{err}");
+        assert_eq!(session.map().layer(big).unwrap().dataset.features.len(), 1);
+        assert_eq!(session.map().layer(tiny).unwrap().dataset.features.len(), 1);
+
+        // Selecting only `tiny` still fits under the same budget.
+        session.map_mut().layer_mut(big).unwrap().selection.clear();
+        assert_eq!(session.run("edit.delete", &json!({})), Ok(json!({"deleted": 1})));
+        assert_eq!(session.map().layer(big).unwrap().dataset.features.len(), 1);
+        assert!(session.map().layer(tiny).unwrap().dataset.features.is_empty());
+    }
+
+    /// Preflighting a single-layer delete refuses before narrowing selections when the layer does
+    /// not fit in memory, keeping Undo, Redo, selections and the journal state untouched.
+    #[test]
+    fn check_layer_delete_refuses_under_tight_memory_without_mutating_history() {
+        let mut session = session(4096);
+        session.undo_memory.memory = None;
+        let big = session.map().layer_by_name("rows").unwrap().id;
+        edit(&mut session, "b");
+        session.run("edit.undo", &json!({})).unwrap();
+        assert!(session.can_redo());
+        let state_before = session.state();
+        let depth_before = session.undo_depth();
+        session.undo_memory.memory = Some(4);
+        let err = session.check_layer_delete(big).unwrap_err();
+        assert!(err.contains("not enough memory to edit rows: the edit copies its rows"), "{err}");
+        assert_eq!(session.state(), state_before);
+        assert_eq!(session.undo_depth(), depth_before);
+        assert!(session.can_redo(), "Redo history stays intact");
     }
 }

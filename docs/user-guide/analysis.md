@@ -56,8 +56,11 @@ Click a column header to sort by it (a second click reverses the order, a third 
 keeps to the selected rows and **Filter rows…** keeps rows where any value contains the text typed,
 ignoring letter case. While **Selected only** is on or **Filter rows…** has text, the toolbar says
 how many rows are shown (**3 of 24 rows shown**); if none are left, **No rows to show** appears under
-the column names. The toolbar opens Select By Attributes and zooms to, switches, clears or deletes
-the selection, adds or calculates a field, and calculates geometry attributes.
+the column names. The toolbar opens Select By Attributes and zooms to, switches or clears the
+selection, deletes the table's selected rows, adds or calculates a field, and calculates geometry
+attributes. Its Delete, and the ++delete++ key while the table is in use, delete only this table's
+rows: features selected in other layers are kept, no longer selected. **Delete** on the ribbon
+deletes those too.
 The first column, **Feature ID**, shows each feature's identifier, not its current row position
 after sorting or filtering. It is not a dataset field: do not use it as a geoprocessing field name.
 

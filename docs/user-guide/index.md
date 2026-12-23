@@ -741,7 +741,7 @@ with `{"layer":"parcels"}`.
 | ++home++ | Full extent |
 | ++esc++ | Back to Explore; cancel a sketch |
 | ++backspace++ | While drawing a line, polygon or measurement on the map, remove its last vertex (in the layer list it still removes the selected layers) |
-| ++delete++ | Delete selected features; with Edit Vertices, the chosen vertex; in a layout, the selected element; in the layer list, remove the selected layers (++backspace++ too) |
+| ++delete++ | Delete selected features; in the attribute table, only its selected rows; with Edit Vertices, the chosen vertex; in a layout, the selected element; in the layer list, remove the selected layers (++backspace++ too) |
 | ++ctrl+d++ | Duplicate the selected layout element |
 | Arrow keys / ++shift++ + arrow keys | Nudge the selected layout element / nudge it further |
 | Arrow keys / ++enter++ | In the attribute table, move the current cell / edit it |

@@ -18845,6 +18845,25 @@ fn a_refused_edit_of_a_streamed_layer_says_why() {
     let _ = std::fs::remove_file(path);
 }
 
+/// Delete takes the features selected, whichever layer is active: a layer read in place that is
+/// active, with nothing selected in it, doesn't stop the delete of another's (#5405).
+#[test]
+fn a_streamed_active_layer_does_not_stop_a_delete_in_another() {
+    use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
+    let path = grid_fgb("active", 20);
+    let mut s = Session::new(Project::default());
+    let mut d = Dataset::new("other", GeometryType::Point, vec![]);
+    d.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![]);
+    let other = s.map_mut().add_dataset(d);
+    let r = s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true})).unwrap();
+    let streamed = r["layer"].as_u64().unwrap() as u32;
+    s.active_layer = Some(streamed);
+    s.map_mut().layer_mut(other).unwrap().selection = vec![0];
+    assert_eq!(s.run("edit.delete", &Value::Null), Ok(json!({"deleted": 1})));
+    assert!(s.map().layer(other).unwrap().dataset.features.is_empty());
+    let _ = std::fs::remove_file(path);
+}
+
 #[test]
 fn large_sources_stream_a_view_at_a_time() {
     let path = grid_fgb("big", 150);
