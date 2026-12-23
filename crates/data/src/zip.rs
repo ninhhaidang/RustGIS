@@ -88,12 +88,47 @@ fn write_readers<'a, R: BufRead + Seek>(
     entries: impl ExactSizeIterator<Item = (&'a str, R, u64)>,
     out: &mut (impl Write + Seek),
 ) -> std::io::Result<()> {
+    let entries = entries.map(|(name, mut input, len)| {
+        let produce = move |sink: &mut dyn Write| -> std::io::Result<()> {
+            input.rewind()?;
+            std::io::copy(&mut std::io::Read::take(&mut input, len), sink).map(|_| ())
+        };
+        (name, len, produce)
+    });
+    write_entries(entries, out)
+}
+
+/// Writes a zip archive of entries made as they are written: for each, its name, its length,
+/// known before it is made, and what writes its bytes to the writer it is given, from the first
+/// each time. Each is deflated into `out` as it comes, so none is held. One whose deflated form
+/// takes as much room as it does is made a second time and stored as it is. An entry made longer
+/// or shorter than its length is an error, never an archive.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_streamed<E: From<std::io::Error>>(
+    entries: Vec<(&str, u64, Make<'_, E>)>,
+    out: &mut (impl Write + Seek),
+) -> Result<(), E> {
+    write_entries(entries.into_iter(), out)
+}
+
+/// What makes an entry of [`write_streamed`]: writes its bytes to the writer it is given.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type Make<'a, E> = Box<dyn FnMut(&mut dyn Write) -> Result<(), E> + 'a>;
+
+/// How much of an entry is gathered before it is deflated.
+const GATHERED: usize = 8 * PIECE;
+
+fn write_entries<'n, E, P>(entries: impl ExactSizeIterator<Item = (&'n str, u64, P)>, out: &mut (impl Write + Seek)) -> Result<(), E>
+where
+    E: From<std::io::Error>,
+    P: FnMut(&mut dyn Write) -> Result<(), E>,
+{
     let too_big = |_| std::io::Error::other("the archive is too large for a zip file");
     let count = u16::try_from(entries.len()).map_err(too_big)?;
     // What each entry's central record repeats of it.
     let mut records = Vec::with_capacity(entries.len());
     let mut written = 0u64;
-    for (name, mut input, len) in entries {
+    for (name, len, mut produce) in entries {
         let n = name.as_bytes();
         let name_len = u16::try_from(n.len()).map_err(too_big)?;
         let data_len = u32::try_from(len).map_err(too_big)?;
@@ -103,30 +138,30 @@ fn write_readers<'a, R: BufRead + Seek>(
         let local = record.header(n, false);
         out.write_all(&local)?;
         let body_at = written + local.len() as u64;
-        match deflate_to(&mut input, len, out)? {
+        let mut deflating = Deflating::new(&mut *out, len);
+        let made = make(&mut produce, &mut deflating);
+        let deflated = match made {
+            Ok(()) => deflating.finish()?,
+            // Compression would take as much space: the entry is stored instead.
+            Err(_) if deflating.larger => None,
+            Err(e) => return Err(e),
+        };
+        match deflated {
             Some((compressed, crc)) => {
                 record.method = 8;
                 record.body_len = u32::try_from(compressed).map_err(too_big)?;
                 record.crc = crc;
             }
             None => {
-                // Compression would take as much space. Replace the compressed bytes with the input.
+                // Replace the compressed bytes with the entry as it is.
                 out.seek(SeekFrom::Start(body_at))?;
-                input.rewind()?;
-                record.body_len = data_len;
-                let mut crc = u32::MAX;
-                let mut remaining = len;
-                let mut piece = [0; PIECE];
-                while remaining > 0 {
-                    check_cancel()?;
-                    let n = remaining.min(PIECE as u64) as usize;
-                    let bytes = piece.get_mut(..n).unwrap_or_default();
-                    input.read_exact(bytes)?;
-                    out.write_all(bytes)?;
-                    crc = crc32_update(crc, bytes);
-                    remaining -= n as u64;
+                let mut storing = Storing { out: &mut *out, left: len, crc: u32::MAX };
+                make(&mut produce, &mut storing)?;
+                if storing.left != 0 {
+                    return Err(short_entry().into());
                 }
-                record.crc = !crc;
+                record.body_len = data_len;
+                record.crc = !storing.crc;
             }
         }
         out.seek(SeekFrom::Start(written))?;
@@ -152,7 +187,152 @@ fn write_readers<'a, R: BufRead + Seek>(
     end.extend_from_slice(&cd_len.to_le_bytes());
     end.extend_from_slice(&cd_offset.to_le_bytes());
     end.extend_from_slice(&0u16.to_le_bytes());
-    out.write_all(&end)
+    out.write_all(&end).map_err(E::from)
+}
+
+/// Makes an entry with `produce` into `sink`, gathered a few pieces at a time.
+fn make<E: From<std::io::Error>>(produce: &mut impl FnMut(&mut dyn Write) -> Result<(), E>, sink: &mut dyn Write) -> Result<(), E> {
+    let mut gathered = std::io::BufWriter::with_capacity(GATHERED, sink);
+    if let Err(e) = produce(&mut gathered) {
+        // Drop buffered bytes unflushed so they cannot mark `Deflating::larger` and hide `e`.
+        let _ = gathered.into_parts();
+        return Err(e);
+    }
+    gathered.flush()?;
+    Ok(())
+}
+
+fn short_entry() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "short zip entry")
+}
+
+fn long_entry() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, "a zip entry came to more bytes than it was measured at")
+}
+
+/// An entry being deflated into `out` as its bytes come.
+struct Deflating<'o, W> {
+    out: &'o mut W,
+    compressor: Box<miniz_oxide::deflate::core::CompressorOxide>,
+    piece: Box<[u8; PIECE]>,
+    /// The entry's length, and how much of it has come.
+    len: u64,
+    taken: u64,
+    /// How much its deflated form has come to.
+    made: u64,
+    crc: u32,
+    /// Whether the deflated form came to the entry's length, so it is stored instead.
+    larger: bool,
+    done: bool,
+}
+
+impl<'o, W: Write> Deflating<'o, W> {
+    fn new(out: &'o mut W, len: u64) -> Self {
+        use miniz_oxide::deflate::core::{CompressorOxide, create_comp_flags_from_zip_params};
+        Self {
+            out,
+            compressor: Box::new(CompressorOxide::new(create_comp_flags_from_zip_params(6, 0, 0))),
+            piece: Box::new([0; PIECE]),
+            len,
+            taken: 0,
+            made: 0,
+            crc: u32::MAX,
+            larger: false,
+            done: false,
+        }
+    }
+
+    /// Deflates `bytes`, finishing the stream with the entry's last.
+    fn feed(&mut self, mut bytes: &[u8]) -> std::io::Result<()> {
+        use miniz_oxide::deflate::core::{TDEFLFlush, TDEFLStatus, compress};
+        loop {
+            check_cancel()?;
+            let last = self.taken.saturating_add(bytes.len() as u64) >= self.len;
+            let flush = if last { TDEFLFlush::Finish } else { TDEFLFlush::None };
+            let (status, taken, made) = compress(&mut self.compressor, bytes, self.piece.as_mut_slice(), flush);
+            self.made += made as u64;
+            if self.made >= self.len {
+                self.larger = true;
+                return Err(std::io::Error::other("the entry is stored, as deflating doesn't make it smaller"));
+            }
+            self.out.write_all(self.piece.get(..made).unwrap_or_default())?;
+            self.crc = crc32_update(self.crc, bytes.get(..taken).unwrap_or_default());
+            bytes = bytes.get(taken..).unwrap_or_default();
+            self.taken += taken as u64;
+            match status {
+                TDEFLStatus::Done => {
+                    self.done = true;
+                    return Ok(());
+                }
+                TDEFLStatus::Okay if taken > 0 || made > 0 => {
+                    if bytes.is_empty() && !last {
+                        return Ok(());
+                    }
+                }
+                _ => return Err(std::io::Error::other("the entry couldn't be compressed")),
+            }
+        }
+    }
+
+    /// The deflated length and CRC, once all the entry has come; `None` when it is to be stored.
+    fn finish(mut self) -> std::io::Result<Option<(u64, u32)>> {
+        if self.taken != self.len {
+            return Err(short_entry());
+        }
+        if !self.done && !self.larger {
+            // Only an empty entry has had no last bytes to finish with.
+            if let Err(e) = self.feed(&[]) {
+                return if self.larger { Ok(None) } else { Err(e) };
+            }
+        }
+        Ok((!self.larger).then_some((self.made, !self.crc)))
+    }
+}
+
+impl<W: Write> Write for Deflating<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.larger {
+            return Err(std::io::Error::other("the entry is stored, as deflating doesn't make it smaller"));
+        }
+        if bytes.len() as u64 > self.len - self.taken {
+            return Err(long_entry());
+        }
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        self.feed(bytes)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// An entry being stored in `out` as its bytes come.
+struct Storing<'o, W> {
+    out: &'o mut W,
+    left: u64,
+    crc: u32,
+}
+
+impl<W: Write> Write for Storing<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() as u64 > self.left {
+            return Err(long_entry());
+        }
+        for chunk in bytes.chunks(PIECE) {
+            check_cancel()?;
+            self.out.write_all(chunk)?;
+            self.crc = crc32_update(self.crc, chunk);
+            self.left -= chunk.len() as u64;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// An entry as its local header and its central record describe it.
@@ -197,39 +377,6 @@ impl Record {
 
 fn check_cancel() -> std::io::Result<()> {
     crate::progress::check().map_err(std::io::Error::other)
-}
-
-/// Deflates the entry in pieces. `None` means the compressed form already takes as much
-/// space as the input, leaving room for the caller to overwrite it with the stored form.
-fn deflate_to(input: &mut impl BufRead, len: u64, out: &mut impl Write) -> std::io::Result<Option<(u64, u32)>> {
-    use miniz_oxide::deflate::core::{CompressorOxide, TDEFLFlush, TDEFLStatus, compress, create_comp_flags_from_zip_params};
-    let mut compressor = CompressorOxide::new(create_comp_flags_from_zip_params(6, 0, 0));
-    let mut piece = [0; PIECE];
-    let (mut left, mut written, mut crc) = (len, 0u64, u32::MAX);
-    loop {
-        check_cancel()?;
-        let bytes = input.fill_buf()?;
-        if bytes.is_empty() && left != 0 {
-            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "short zip entry"));
-        }
-        let final_input = bytes.len() as u64 >= left;
-        let bytes = if final_input { bytes.get(..left as usize).unwrap_or_default() } else { bytes };
-        let flush = if final_input { TDEFLFlush::Finish } else { TDEFLFlush::None };
-        let (status, taken, made) = compress(&mut compressor, bytes, &mut piece, flush);
-        written += made as u64;
-        if written >= len {
-            return Ok(None);
-        }
-        out.write_all(piece.get(..made).unwrap_or_default())?;
-        crc = crc32_update(crc, bytes.get(..taken).unwrap_or_default());
-        input.consume(taken);
-        left -= taken as u64;
-        match status {
-            TDEFLStatus::Done => return Ok(Some((written, !crc))),
-            TDEFLStatus::Okay if taken > 0 || made > 0 => {}
-            _ => return Err(std::io::Error::other("the entry couldn't be compressed")),
-        }
-    }
 }
 
 fn u16_at(b: &[u8], i: usize) -> Option<usize> {
@@ -1089,7 +1236,59 @@ mod tests {
             assert_eq!(u32_at(&archive, 18), Some(body.len()));
             assert_eq!(archive.get(31..end), Some(body.as_slice()));
             assert_eq!(u32_at(&archive, end), Some(0x0201_4B50));
+            // Made a piece at a time, however the pieces fall, it is the same archive.
+            for size in [1, 7, 4096, 65_537, 100_003] {
+                let mut out = std::io::Cursor::new(Vec::new());
+                let pieces = |sink: &mut dyn Write| data.chunks(size).try_for_each(|piece| sink.write_all(piece));
+                let pieces: Make<'_, std::io::Error> = Box::new(pieces);
+                write_streamed(vec![("e", data.len() as u64, pieces)], &mut out).unwrap();
+                assert!(out.into_inner() == archive, "{} bytes in pieces of {size}", data.len());
+            }
         }
+        // An entry made longer or shorter than its length is an error.
+        for made in [99, 101] {
+            let mut out = std::io::Cursor::new(Vec::new());
+            let entry = move |sink: &mut dyn Write| sink.write_all(&vec![b'x'; made]);
+            let entry: Make<'_, std::io::Error> = Box::new(entry);
+            assert!(write_streamed(vec![("e", 100, entry)], &mut out).is_err(), "{made}");
+        }
+        // A producer error on an incompressible entry is returned, not masked by dropping buffered
+        // bytes into Deflating and replaying into Storing.
+        let mut calls = 0usize;
+        let noisy = whole.get(5).cloned().unwrap_or_default();
+        let small_noisy = noisy.get(..1024).unwrap_or_default();
+        let failing: Make<'_, std::io::Error> = Box::new(|sink: &mut dyn Write| {
+            calls += 1;
+            sink.write_all(small_noisy)?;
+            Err(std::io::Error::other("producer failed"))
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        let err = write_streamed(vec![("e", 1024, failing)], &mut out).unwrap_err();
+        assert_eq!(err.to_string(), "producer failed");
+        assert_eq!(calls, 1);
+        // Storing an incompressible entry writes to `out` in chunks of at most `PIECE` bytes.
+        struct MaxWrite {
+            inner: std::io::Cursor<Vec<u8>>,
+            max_write: usize,
+        }
+        impl Write for MaxWrite {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.max_write = self.max_write.max(buf.len());
+                self.inner.write(buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.inner.flush()
+            }
+        }
+        impl Seek for MaxWrite {
+            fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+                self.inner.seek(pos)
+            }
+        }
+        let mut capped_out = MaxWrite { inner: std::io::Cursor::new(Vec::new()), max_write: 0 };
+        let big: Make<'_, std::io::Error> = Box::new(|sink: &mut dyn Write| sink.write_all(&noisy));
+        write_streamed(vec![("e", noisy.len() as u64, big)], &mut capped_out).unwrap();
+        assert!(capped_out.max_write <= PIECE, "stored write {} exceeded PIECE {PIECE}", capped_out.max_write);
         let entries: Vec<(String, Vec<u8>)> = whole.into_iter().enumerate().map(|(i, d)| (i.to_string(), d)).collect();
         assert_eq!(read(&write(&entries).unwrap()).unwrap(), entries);
     }

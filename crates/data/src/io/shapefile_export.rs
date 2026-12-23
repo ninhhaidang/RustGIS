@@ -1,6 +1,7 @@
 //! A Shapefile written to its staged parts as its rows are encoded, for a layer read a chunk at a
-//! time ([`write_chunks`]) and for one in memory ([`write_dataset`]). Rows are read twice: the
-//! first time for the widths and decimals of the `.dbf`'s columns.
+//! time ([`write_chunks`]) and for one in memory ([`write_dataset`]), or straight into a zip
+//! archive ([`write_zipped`]). Rows are read twice, the first time for the widths and decimals of
+//! the `.dbf`'s columns; into an archive, once more to measure the parts, and then for each part.
 
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
@@ -12,8 +13,8 @@ use super::shapefile_encode::{
     shape_type_code, shp_header, words,
 };
 use super::{
-    PathWritten, SHAPEFILE_HEADER, SHX_RECORD, Spec, StagedWrite, TextLosses, check_shapes_written, column_spec, dbf_decimals,
-    dbf_loss_notes, dbf_names, open_staged_with, save_shapefile, shape_loss_notes, shapefile_keeps, shapefile_prj, stage_at, sync_staged,
+    PathWritten, SHAPEFILE_HEADER, SHX_RECORD, Spec, TextLosses, check_shapes_written, column_spec, dbf_decimals, dbf_loss_notes,
+    dbf_names, open_staged_with, save_shapefile, shape_loss_notes, shapefile_keeps, shapefile_prj, stage_at, sync_staged,
 };
 use crate::raster::Crs;
 use crate::source::chunk_memory::geometry_bytes;
@@ -151,7 +152,8 @@ struct Plan<'a> {
 }
 
 impl Plan<'_> {
-    fn encode<'a>(&self, rows: impl Iterator<Item = RowRef<'a>>, piece: &mut Piece) -> Result<()> {
+    /// Encodes `rows` into `piece`: their `.shp` records, and with `dbf` their `.dbf` records too.
+    fn encode<'a>(&self, rows: impl Iterator<Item = RowRef<'a>>, dbf: bool, piece: &mut Piece) -> Result<()> {
         piece.shp.clear();
         piece.dbf.clear();
         piece.records.clear();
@@ -173,7 +175,9 @@ impl Plan<'_> {
             piece.bounds.add_box(shape.bounds);
             piece.vertices += shape.vertices;
             piece.parts += shape.parts;
-            encode_dbf_record(&mut piece.dbf, row, &self.layout, None, Some(&mut piece.losses))?;
+            if dbf {
+                encode_dbf_record(&mut piece.dbf, row, &self.layout, None, Some(&mut piece.losses))?;
+            }
         }
         Ok(())
     }
@@ -184,12 +188,13 @@ impl Plan<'_> {
     }
 }
 
-/// The parts being written, their headers filled in at the end.
-struct Parts<'a> {
+/// The parts being written, each to its writer when it has one: their records only, as their
+/// headers are written apart.
+struct Parts<'a, 'w, W: Write + ?Sized> {
     plan: &'a Plan<'a>,
-    shp: BufWriter<File>,
-    shx: BufWriter<File>,
-    dbf: BufWriter<File>,
+    shp: Option<&'w mut W>,
+    shx: Option<&'w mut W>,
+    dbf: Option<&'w mut W>,
     shp_bytes: u64,
     written: usize,
     bounds: ShpBox,
@@ -197,7 +202,20 @@ struct Parts<'a> {
     pieces: Vec<Mutex<Piece>>,
 }
 
-impl Parts<'_> {
+impl<'a, 'w, W: Write + ?Sized> Parts<'a, 'w, W> {
+    fn new(plan: &'a Plan<'a>, threads: usize, [shp, shx, dbf]: [Option<&'w mut W>; 3]) -> Self {
+        Self {
+            plan,
+            shp,
+            shx,
+            dbf,
+            shp_bytes: SHAPEFILE_HEADER as u64,
+            written: 0,
+            bounds: ShpBox::EMPTY,
+            pieces: (0..threads.max(1)).map(|_| Mutex::new(new_piece(plan.fields))).collect(),
+        }
+    }
+
     /// Writes rows `0..n` after those written before; `done` hears how many at a time.
     fn write(&mut self, n: usize, rows: Rows<'_>, done: &dyn Fn(usize) -> Result<()>) -> Result<()> {
         let mut start = 0;
@@ -211,25 +229,33 @@ impl Parts<'_> {
                 (end, bytes) = (end + 1, more);
             }
             let threads = if bytes < PARALLEL_BYTES { 1 } else { self.pieces.len() };
+            let dbf = self.dbf.is_some();
+            let (plan, pieces) = (self.plan, &self.pieces);
             on_threads(threads, threads, &|k| {
-                let Some(piece) = self.pieces.get(k) else { return Ok(()) };
+                let Some(piece) = pieces.get(k) else { return Ok(()) };
                 let mut piece = piece.lock().unwrap_or_else(PoisonError::into_inner);
-                self.plan.encode(part_of(start..end, k, threads).filter_map(rows), &mut piece)
+                plan.encode(part_of(start..end, k, threads).filter_map(rows), dbf, &mut piece)
             })?;
             for piece in self.pieces.iter_mut().take(threads) {
                 let piece = piece.get_mut().unwrap_or_else(PoisonError::into_inner);
                 for &(at, length) in &piece.records {
                     self.written += 1;
                     number_record(&mut piece.shp, at, self.written)?;
-                    self.shx.write_all(&words(self.shp_bytes)?.to_be_bytes())?;
-                    self.shx.write_all(&length.to_be_bytes())?;
+                    if let Some(shx) = self.shx.as_mut() {
+                        shx.write_all(&words(self.shp_bytes)?.to_be_bytes())?;
+                        shx.write_all(&length.to_be_bytes())?;
+                    }
                     self.shp_bytes = self.shp_bytes.saturating_add(8 + 2 * u64::from(length.unsigned_abs()));
                     // The format stores lengths and offsets as signed counts of 16-bit words.
                     words(self.shp_bytes)?;
                 }
                 self.bounds.add_box(piece.bounds);
-                self.shp.write_all(&piece.shp)?;
-                self.dbf.write_all(&piece.dbf)?;
+                if let Some(shp) = self.shp.as_mut() {
+                    shp.write_all(&piece.shp)?;
+                }
+                if let Some(dbf) = self.dbf.as_mut() {
+                    dbf.write_all(&piece.dbf)?;
+                }
                 // About its share of a batch is kept for the next, not the room a larger row took.
                 for buffer in [&mut piece.shp, &mut piece.dbf] {
                     buffer.clear();
@@ -242,23 +268,11 @@ impl Parts<'_> {
         Ok(())
     }
 
-    /// Fills in the headers and syncs the files, giving each the mode of the one its `staged` part
-    /// replaces; what the rows came to, as one piece.
-    fn finish(mut self, staged: [&StagedWrite; 3]) -> Result<Piece> {
+    /// What the rows came to, once all are written: the parts' sizes and box, and what was counted
+    /// over the rows, as one piece. Refuses a Shapefile of no shapes.
+    fn finish(self) -> Result<(Measure, Piece)> {
         check_shapes_written(self.written, self.plan.gt)?;
-        let shape_type = shape_type_code(self.plan.gt, self.plan.multi_points);
-        let shx_bytes = SHAPEFILE_HEADER.saturating_add(self.written.saturating_mul(SHX_RECORD)) as u64;
-        for (file, bytes) in [(&mut self.shp, self.shp_bytes), (&mut self.shx, shx_bytes)] {
-            file.seek(SeekFrom::Start(0))?;
-            file.write_all(&shp_header(shape_type, bytes, self.bounds)?)?;
-        }
-        self.dbf.write_all(&[DBF_EOF])?;
-        self.dbf.seek(SeekFrom::Start(DBF_COUNT_AT as u64))?;
-        self.dbf.write_all(&dbf_count(self.written)?)?;
-        for (file, part) in [self.shp, self.shx, self.dbf].into_iter().zip(staged) {
-            part.take_destination_mode(file.get_ref())?;
-            sync_staged(file)?;
-        }
+        let measure = Measure::new(self.plan, self.shp_bytes, self.written, self.bounds)?;
         let mut all = new_piece(self.plan.fields);
         for piece in self.pieces {
             let piece = piece.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -268,7 +282,41 @@ impl Parts<'_> {
             all.losses.add(&piece.losses);
             all.sized.add(&piece.sized);
         }
-        Ok(all)
+        Ok((measure, all))
+    }
+}
+
+/// What a Shapefile's parts come to, which their headers say.
+#[derive(Clone, Copy)]
+struct Measure {
+    shape_type: i32,
+    shp_bytes: u64,
+    shx_bytes: u64,
+    records: usize,
+    bounds: ShpBox,
+}
+
+impl Measure {
+    /// Refuses parts larger than the format's lengths and counts can say.
+    fn new(plan: &Plan<'_>, shp_bytes: u64, records: usize, bounds: ShpBox) -> Result<Self> {
+        let shx_bytes = SHAPEFILE_HEADER.saturating_add(records.saturating_mul(SHX_RECORD)) as u64;
+        words(shp_bytes)?;
+        words(shx_bytes)?;
+        dbf_count(records)?;
+        Ok(Self { shape_type: shape_type_code(plan.gt, plan.multi_points), shp_bytes, shx_bytes, records, bounds })
+    }
+
+    fn shp_header(&self) -> Result<[u8; SHAPEFILE_HEADER]> {
+        shp_header(self.shape_type, self.shp_bytes, self.bounds)
+    }
+
+    fn shx_header(&self) -> Result<[u8; SHAPEFILE_HEADER]> {
+        shp_header(self.shape_type, self.shx_bytes, self.bounds)
+    }
+
+    /// The `.dbf`'s length, after `header`.
+    fn dbf_bytes(&self, header: usize, record: usize) -> u64 {
+        (header as u64).saturating_add((self.records as u64).saturating_mul(record as u64)).saturating_add(1)
     }
 }
 
@@ -303,7 +351,7 @@ fn write_parts(
     target: &Target<'_>,
     sized: &Sizing,
     threads: usize,
-    fill: impl FnOnce(&mut Parts<'_>) -> Result<()>,
+    fill: impl FnOnce(&mut Parts<'_, '_, BufWriter<File>>) -> Result<()>,
 ) -> Result<(PathWritten, Piece)> {
     let columns = sized.columns(fields);
     let header = dbf_header(&dbf_names(fields), &columns, None)?;
@@ -314,22 +362,30 @@ fn write_parts(
         // Owner-only while written, as encoding the rows takes a while.
         let (shp, shp_out) = open_staged_with(files.path("shp"), 64 << 10, true)?;
         let (shx, shx_out) = open_staged_with(files.path("shx"), 64 << 10, true)?;
-        let (dbf, dbf_out) = open_staged_with(files.path("dbf"), 64 << 10, true)?;
-        let mut parts = Parts {
-            plan: &plan,
-            shp: shp_out,
-            shx: shx_out,
-            dbf: dbf_out,
-            shp_bytes: SHAPEFILE_HEADER as u64,
-            written: 0,
-            bounds: ShpBox::EMPTY,
-            pieces: (0..threads.max(1)).map(|_| Mutex::new(new_piece(fields))).collect(),
-        };
-        parts.shp.write_all(&[0; SHAPEFILE_HEADER])?;
-        parts.shx.write_all(&[0; SHAPEFILE_HEADER])?;
-        parts.dbf.write_all(&header)?;
+        let (dbf, mut dbf_out) = open_staged_with(files.path("dbf"), 64 << 10, true)?;
+        let mut outs = [shp_out, shx_out];
+        // Their headers are filled in once the records are written.
+        for out in &mut outs {
+            out.write_all(&[0; SHAPEFILE_HEADER])?;
+        }
+        dbf_out.write_all(&header)?;
+        let [shp_out, shx_out] = &mut outs;
+        let mut parts = Parts::new(&plan, threads, [Some(shp_out), Some(shx_out), Some(&mut dbf_out)]);
         fill(&mut parts)?;
-        counted = parts.finish([&shp, &shx, &dbf])?;
+        let measure;
+        (measure, counted) = parts.finish()?;
+        let [mut shp_out, mut shx_out] = outs;
+        for (out, header) in [(&mut shp_out, measure.shp_header()?), (&mut shx_out, measure.shx_header()?)] {
+            out.seek(SeekFrom::Start(0))?;
+            out.write_all(&header)?;
+        }
+        dbf_out.write_all(&[DBF_EOF])?;
+        dbf_out.seek(SeekFrom::Start(DBF_COUNT_AT as u64))?;
+        dbf_out.write_all(&dbf_count(measure.records)?)?;
+        for (out, part) in [shp_out, shx_out, dbf_out].into_iter().zip([&shp, &shx, &dbf]) {
+            part.take_destination_mode(out.get_ref())?;
+            sync_staged(out)?;
+        }
         if target.changing && (counted.sized.columns(fields) != columns || counted.sized.multipoints != sized.multipoints) {
             return Err(DataError::Format("Shapefile source changed while measuring its fields and geometry; try the export again".into()));
         }
@@ -435,11 +491,11 @@ fn write_dataset_counted(ds: &Dataset, path: &Path, crs: Crs, leaving_out: bool,
     write_parts(layer, &target, &sized, threads, |parts| parts.write(n, rows, &crate::progress::step))
 }
 
-/// Writes a layer in memory as a zipped Shapefile at `path`, its parts named `base` inside: they
-/// are encoded as [`write_dataset`] encodes them, into a private folder beside the archive
-/// ([`staging_folder`]), then deflated into it one at a time, so neither the parts nor the archive
-/// is held in memory. Gives how many features it left out and, with `loss_target`, the notes of
-/// the values its `.dbf` couldn't hold, naming `loss_target`.
+/// Writes a layer in memory as a zipped Shapefile at `path`, its parts named `base` inside. Each
+/// part is encoded as [`write_dataset`] encodes it, straight into its entry of the archive's staged
+/// file, so neither the parts nor the archive is held in memory, and nothing else is written
+/// beside it. Gives how many features it left out and, with `loss_target`, the notes of the values
+/// its `.dbf` couldn't hold, naming `loss_target`.
 pub(crate) fn write_zipped(
     ds: &Dataset,
     path: &Path,
@@ -447,67 +503,113 @@ pub(crate) fn write_zipped(
     base: &str,
     loss_target: Option<&str>,
 ) -> Result<(usize, Vec<crate::loss::Note>)> {
-    // Checked again just before the folder is made, as the archive's own write checks it, so a
-    // destination swapped into a protected folder since the export began gets none of the layer.
+    // Refused before the layer is measured; the archive's own write checks it again as it is made.
     crate::open_guard::check(path)?;
-    let at = super::link_target(path)?;
-    let folder = at.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let parts = staging_folder(folder)?;
-    // The parts take a short name of their own on the disk, whatever the layer's name: inside the
-    // archive they are named after it.
-    let (written, counted) = write_dataset_counted(ds, &parts.path().join(format!("{STAGED_STEM}.shp")), crs, false, false)?;
-    // In the order the archive has always held them.
-    let exts = ["shp", "shx", "dbf"].into_iter().chain(shapefile_prj(crs).map(|_| "prj")).chain(["cpg"]);
-    let entries = exts
-        .map(|ext| File::open(parts.path().join(format!("{STAGED_STEM}.{ext}"))).map(|file| (format!("{base}.{ext}"), file)))
-        .collect::<std::io::Result<Vec<_>>>()?;
-    super::write_atomic_with(path, |out| crate::zip::write_files(&entries, out))?;
+    let (left_out, counted) =
+        zipped_parts(ds, crs, base, &mut |entries| super::write_atomic_with(path, |out| crate::zip::write_streamed(entries, out)))?;
     let notes = loss_target.map(|target| dbf_loss_notes(&ds.fields, &counted.losses.dbf, target)).unwrap_or_default();
-    Ok((written.left_out, notes))
+    Ok((left_out, notes))
 }
 
-/// What a zipped Shapefile's parts are named while they are staged.
-const STAGED_STEM: &str = "part";
+/// The entries a zipped Shapefile of a layer in memory holds, each made as `zip` writes it.
+type Entries<'e> = Vec<(&'e str, u64, Make<'e>)>;
 
-/// What the folder a zipped Shapefile's parts are staged in begins with.
-const STAGING_PREFIX: &str = ".rustgis-zip-";
+/// What makes an entry: writes its bytes to the writer it is given.
+type Make<'e> = crate::zip::Make<'e, DataError>;
 
-/// How old a staging folder found beside a new one is when it is taken for one an export that was
-/// stopped (the program closed or killed) left behind.
-const STAGING_ABANDONED: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
-
-/// A new folder in `folder` to stage a zipped Shapefile's parts in, removed when it is dropped.
-/// On Unix only its owner can open it (`0700`), as the parts are a copy of the layer; on Windows it
-/// takes the access rules of `folder`, as a file [`super::write_atomic_private_with`] writes does.
-/// Staging folders in `folder` more than [`STAGING_ABANDONED`] old, which an export that was
-/// stopped before it could remove its own left behind, are removed first.
-fn staging_folder(folder: &Path) -> std::io::Result<tempfile::TempDir> {
-    remove_abandoned_staging(folder);
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(STAGING_PREFIX);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o700));
-    }
-    builder.tempdir_in(folder)
-}
-
-/// Removes the staging folders in `folder` more than [`STAGING_ABANDONED`] old. One that can't be
-/// read or removed is left: it is only a leftover, and the export goes on.
-fn remove_abandoned_staging(folder: &Path) {
-    let Ok(entries) = std::fs::read_dir(folder) else { return };
-    for entry in entries.flatten() {
-        if !entry.file_name().to_string_lossy().starts_with(STAGING_PREFIX) {
-            continue;
+/// Measures the rows of `ds`, as its parts' headers need their lengths and box before any record,
+/// then gives `zip` the parts as entries named `base`, each written from the rows as the archive
+/// takes it: the `.shp`, `.shx` and `.dbf`, then the `.prj` and `.cpg`, as they have always come.
+/// The values the `.dbf` can't hold are counted only as it is written, and what is left out only as
+/// the rows are measured, so each is counted once. Gives how many features were left out, and what
+/// the `.dbf` counted.
+fn zipped_parts(ds: &Dataset, crs: Crs, base: &str, zip: &mut dyn FnMut(Entries<'_>) -> Result<()>) -> Result<(usize, Piece)> {
+    let fields = ds.fields.as_slice();
+    let (n, threads) = (ds.features.len(), crate::threads::max());
+    let rows: Rows<'_> = &|i| ds.features.row(i);
+    // Counted four times: measured, then as each of the three parts is made from them.
+    crate::progress::begin(n.saturating_mul(4));
+    let mut sized = Sizing::new(fields);
+    sized.count_all(n, rows, (fields, ds.geometry_type), threads)?;
+    let columns = sized.columns(fields);
+    let mut header = dbf_header(&dbf_names(fields), &columns, None)?;
+    let plan =
+        Plan { fields, gt: ds.geometry_type, multi_points: sized.multipoints, measured: None, layout: DbfLayout::new(fields, &columns) };
+    // A Shapefile too large for the format, or of nothing to draw, is refused before it is written.
+    let mut measuring = Parts::<dyn Write>::new(&plan, threads, [None, None, None]);
+    measuring.write(n, rows, &crate::progress::step)?;
+    let (measure, counted) = measuring.finish()?;
+    let count = header
+        .get_mut(DBF_COUNT_AT..DBF_COUNT_AT + 4)
+        .ok_or_else(|| DataError::Format("the Shapefile's .dbf header was too short".into()))?;
+    count.copy_from_slice(&dbf_count(measure.records)?);
+    let dbf_bytes = measure.dbf_bytes(header.len(), plan.layout.record);
+    u32::try_from(dbf_bytes).map_err(|_| DataError::Format("the Shapefile's .dbf is too large for a zip file".into()))?;
+    // What the `.dbf` loses is counted by the pass that writes it (the last, when a part that
+    // isn't made smaller by deflating is made again to be stored); a part made again only credits
+    // the rows its deflate pass did not reach, so each part advances progress by `n` once.
+    let losses = std::cell::Cell::new(None);
+    let credited = std::cell::Cell::new([0usize; 3]);
+    let part = |k: usize, sinks: fn(&mut dyn Write) -> [Option<&mut dyn Write>; 3]| {
+        let (plan, losses, credited, header) = (&plan, &losses, &credited, &header);
+        move |sink: &mut dyn Write| -> Result<()> {
+            match k {
+                0 => sink.write_all(&measure.shp_header()?)?,
+                1 => sink.write_all(&measure.shx_header()?)?,
+                _ => sink.write_all(header)?,
+            }
+            let mut parts = Parts::new(plan, threads, sinks(sink));
+            let pass_done = std::cell::Cell::new(0usize);
+            let step = |done: usize| {
+                let total = pass_done.get().saturating_add(done);
+                pass_done.set(total);
+                let mut seen = credited.get();
+                let already = seen.get(k).copied().unwrap_or(0);
+                let more = total.saturating_sub(already);
+                if more > 0 {
+                    if let Some(slot) = seen.get_mut(k) {
+                        *slot = total;
+                    }
+                    credited.set(seen);
+                    crate::progress::step(more)
+                } else {
+                    crate::progress::check()
+                }
+            };
+            parts.write(n, rows, &step)?;
+            if k == 2 {
+                parts.dbf.as_mut().map_or(Ok(()), |dbf| dbf.write_all(&[DBF_EOF]))?;
+            }
+            let (made, piece) = parts.finish()?;
+            if made.shp_bytes != measure.shp_bytes || made.records != measure.records {
+                return Err(DataError::Format("a zipped Shapefile's part came to another length than it was measured at".into()));
+            }
+            if k == 2 {
+                losses.set(Some(piece.losses));
+            }
+            Ok(())
         }
-        // Never a link: only a folder of its own is removed.
-        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
-        let old = meta.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > STAGING_ABANDONED);
-        if meta.is_dir() && old {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
+    };
+    let names = ["shp", "shx", "dbf", "prj", "cpg"].map(|ext| format!("{base}.{ext}"));
+    let [shp, shx, dbf, prj, cpg] = &names;
+    let (shp_part, shx_part, dbf_part): (Make<'_>, Make<'_>, Make<'_>) = (
+        Box::new(part(0, |sink| [Some(sink), None, None])),
+        Box::new(part(1, |sink| [None, Some(sink), None])),
+        Box::new(part(2, |sink| [None, None, Some(sink)])),
+    );
+    let mut entries: Entries<'_> =
+        vec![(shp.as_str(), measure.shp_bytes, shp_part), (shx.as_str(), measure.shx_bytes, shx_part), (dbf.as_str(), dbf_bytes, dbf_part)];
+    let small = |bytes: Vec<u8>| -> Make<'static> { Box::new(move |sink| Ok(sink.write_all(&bytes)?)) };
+    if let Some(text) = shapefile_prj(crs) {
+        entries.push((prj.as_str(), text.len() as u64, small(text.into_bytes())));
     }
+    entries.push((cpg.as_str(), 5, small(b"UTF-8".to_vec())));
+    zip(entries)?;
+    let mut counted = counted;
+    if let Some(dbf) = losses.into_inner() {
+        counted.losses = dbf;
+    }
+    Ok((counted.left_out, counted))
 }
 
 #[cfg(test)]
@@ -689,8 +791,8 @@ mod tests {
     }
 
     /// A layer whose name is as long as a file name can be is zipped all the same: its parts are
-    /// staged under a short name of their own, and are named after the layer inside the archive,
-    /// as the archive made in memory names them.
+    /// named after it only inside the archive, as the archive made in memory names them, and
+    /// nothing but the archive is left beside it.
     #[test]
     fn a_layer_with_a_name_as_long_as_a_file_name_is_zipped() {
         let mut ds = Dataset::new("a".repeat(252), GeometryType::Point, vec![Field::new("N", FieldType::Integer)]);
@@ -704,12 +806,154 @@ mod tests {
         assert_eq!(left, ["out.zip"]);
     }
 
+    /// Layers of each kind of `rows` rows, a null and an undrawable shape among them.
+    fn layers(rows: i32) -> Vec<Dataset> {
+        let c = Coord::new;
+        let square = |x: f64, s: f64| vec![c(x, 0.0), c(x, s), c(x + s, s), c(x + s, 0.0), c(x, 0.0)];
+        let fields = vec![Field::new("N", FieldType::Integer), Field::new("NAME", FieldType::Text), Field::new("V", FieldType::Double)];
+        let kinds: [(GeometryType, &dyn Fn(f64) -> Geometry); 4] = [
+            (GeometryType::Point, &|x| Geometry::Point(c(x, x / 3.0))),
+            (GeometryType::Point, &|x| Geometry::MultiPoint(vec![c(x, 1.0), c(x + 0.5, 2.0)])),
+            (GeometryType::Polyline, &|x| Geometry::Line(vec![vec![c(x, 0.0), c(x + 1.0, 2.0), c(x + 3.0, 1.0)]])),
+            // With a hole, and a second polygon.
+            (GeometryType::Polygon, &|x| {
+                let mut hole = square(x + 2.0, 4.0);
+                hole.reverse();
+                Geometry::Polygon(vec![vec![square(x, 8.0), hole], vec![square(x + 10.0, 1.0)]])
+            }),
+        ];
+        kinds
+            .into_iter()
+            .map(|(gt, shape)| {
+                let mut ds = Dataset::new("layer", gt, fields.clone());
+                for i in 0..rows {
+                    let geometry = match i % 97 {
+                        5 => None,
+                        9 => Some(Geometry::Point(c(f64::NAN, 1.0))),
+                        _ => Some(shape(f64::from(i))),
+                    };
+                    let name = if i % 13 == 0 { Value::Null } else { Value::Text(format!("feature {i}")) };
+                    ds.push(geometry, vec![Value::Int(i64::from(i)), name, Value::Float(f64::from(i) / 7.0)]);
+                }
+                ds
+            })
+            .collect()
+    }
+
+    /// A zipped Shapefile holds, in their order, the parts a Shapefile export writes, byte for
+    /// byte, and is the archive made in memory, for each kind of layer; one of nothing to draw is
+    /// refused as a Shapefile is, leaving nothing.
+    #[test]
+    fn a_zipped_shapefile_holds_the_parts_a_shapefile_export_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        for ds in layers(3_000) {
+            let (plain, zipped) = (dir.path().join("layer.shp"), dir.path().join("layer.zip"));
+            let left_out = crate::io::write_path(&ds, &plain).unwrap();
+            assert_eq!(crate::io::write_path(&ds, &zipped).unwrap(), left_out);
+            let archive = std::fs::read(&zipped).unwrap();
+            let entries = crate::zip::read(&archive).unwrap();
+            let names: Vec<_> = entries.iter().map(|(name, _)| name.as_str()).collect();
+            let exts = ["shp", "shx", "dbf", "prj", "cpg"].into_iter().filter(|ext| plain.with_extension(ext).exists());
+            assert_eq!(names, exts.clone().map(|ext| format!("layer.{ext}")).collect::<Vec<_>>(), "{:?}", ds.geometry_type);
+            for ((_, bytes), ext) in entries.iter().zip(exts) {
+                assert!(*bytes == std::fs::read(plain.with_extension(ext)).unwrap(), "{:?} .{ext}", ds.geometry_type);
+            }
+            let (made, _) = super::super::vector_write::zipped_shapefile(&ds, Crs::LonLat, &super::super::Limit::none()).unwrap();
+            assert!(archive == made, "{:?}: the archive differs from the one made in memory", ds.geometry_type);
+            for ext in ["zip", "shp", "shx", "dbf", "prj", "cpg"] {
+                let _ = std::fs::remove_file(dir.path().join(format!("layer.{ext}")));
+            }
+        }
+        let empty = Dataset::new("layer", GeometryType::Point, vec![Field::new("N", FieldType::Integer)]);
+        let e = crate::io::write_path(&empty, &dir.path().join("empty.zip")).unwrap_err().to_string();
+        assert!(e.contains("no features to draw"), "{e}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// Looks in a folder at each check for Cancel, cancelling from the `after`th.
+    struct Watch {
+        folder: std::path::PathBuf,
+        after: u64,
+        checks: std::sync::atomic::AtomicU64,
+        /// Whether a folder was ever seen in it, and the most entries seen at once.
+        folders: std::sync::atomic::AtomicBool,
+        most: std::sync::atomic::AtomicUsize,
+    }
+
+    impl crate::progress::Probe for Watch {
+        fn cancelled(&self) -> bool {
+            use std::sync::atomic::Ordering::Relaxed;
+            let entries: Vec<_> = std::fs::read_dir(&self.folder).unwrap().flatten().collect();
+            if entries.iter().any(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
+                self.folders.store(true, Relaxed);
+            }
+            self.most.fetch_max(entries.len(), Relaxed);
+            self.checks.fetch_add(1, Relaxed) >= self.after
+        }
+        fn begin(&self, _: u64) {}
+        fn advance(&self, _: u64) {}
+    }
+
+    /// A zipped export writes nothing beside its archive but the archive's own staged file, never
+    /// a folder, so a destination that takes files but not folders takes it. Cancelled at each
+    /// check in turn, or failing as it is put in place, it leaves the destination as it was and
+    /// nothing else.
+    #[test]
+    fn a_zipped_export_cancelled_or_failing_leaves_the_destination_as_it_was() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.zip");
+        let ds = layers(300).swap_remove(3);
+        let (made, _) = super::super::vector_write::zipped_shapefile(&ds, Crs::LonLat, &super::super::Limit::none()).unwrap();
+        let mut after = 0;
+        loop {
+            std::fs::write(&path, b"before").unwrap();
+            let watch = std::sync::Arc::new(Watch {
+                folder: dir.path().to_path_buf(),
+                after,
+                checks: Default::default(),
+                folders: Default::default(),
+                most: Default::default(),
+            });
+            let written = {
+                let _probe = crate::progress::install(Some(watch.clone()));
+                crate::io::write_path(&ds, &path)
+            };
+            assert!(!watch.folders.load(Relaxed), "a folder was made beside the archive");
+            assert!(watch.most.load(Relaxed) <= 2, "more than the archive's staged file beside it");
+            let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+            assert_eq!(left, ["out.zip"], "after {after} checks");
+            match written {
+                Ok(_) => {
+                    assert!(std::fs::read(&path).unwrap() == made);
+                    break;
+                }
+                Err(e) => {
+                    assert!(matches!(e, DataError::Cancelled), "after {after} checks: {e}");
+                    assert_eq!(std::fs::read(&path).unwrap(), b"before", "after {after} checks");
+                }
+            }
+            after += 1;
+            assert!(after < 5_000, "the export never finished");
+        }
+        assert!(after > 10, "only {after} checks");
+        // A destination that can't be replaced (a folder of that name) fails the write, after the
+        // archive is made, and is left as it was, with nothing beside it.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("kept"), b"x").unwrap();
+        assert!(crate::io::write_path(&ds, &path).is_err());
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["out.zip"]);
+        assert_eq!(std::fs::read(path.join("kept")).unwrap(), b"x");
+    }
+
     /// A zipped export whose destination was swapped for a link into a protected folder after the
-    /// export began is refused before any of its parts are staged there: the protected folder is
-    /// read-only here, so staging in it would fail with another error.
+    /// export began is refused before anything is written there: the protected folder is
+    /// read-only here, so writing in it would fail with another error.
     #[cfg(unix)]
     #[test]
-    fn a_zipped_export_swapped_into_a_protected_folder_stages_nothing_there() {
+    fn a_zipped_export_swapped_into_a_protected_folder_writes_nothing_there() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let (protected, ordinary) = (dir.path().join("app"), dir.path().join("data"));
@@ -730,29 +974,57 @@ mod tests {
         assert_eq!(std::fs::read_dir(&protected).unwrap().count(), 0);
     }
 
-    /// The folder a zipped Shapefile's parts are staged in is its owner's alone, and one an export
-    /// stopped a day or more before left behind is removed as the next is made beside it; a newer
-    /// one, which may be another export's under way, and other files are left.
-    #[cfg(unix)]
+    /// Even when a part aborts mid-deflate and is made a second time to be stored, progress
+    /// advances to the declared total without double-counting.
     #[test]
-    fn a_staging_folder_is_private_and_removes_one_left_behind() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let (old, recent, other) = (dir.path().join(".rustgis-zip-old"), dir.path().join(".rustgis-zip-recent"), dir.path().join("keep"));
-        for folder in [&old, &recent, &other] {
-            std::fs::create_dir_all(folder).unwrap();
-            std::fs::write(folder.join("part.shp"), b"x").unwrap();
+    fn a_zipped_export_with_a_stored_part_advances_progress_to_its_total() {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        struct Tally {
+            total: AtomicU64,
+            advanced: AtomicU64,
         }
-        let two_days_ago = std::time::SystemTime::now() - 2 * STAGING_ABANDONED;
-        for folder in [&old, &other] {
-            File::open(folder).unwrap().set_modified(two_days_ago).unwrap();
+        impl crate::progress::Probe for Tally {
+            fn cancelled(&self) -> bool {
+                false
+            }
+            fn begin(&self, total: u64) {
+                self.total.store(total, Relaxed);
+            }
+            fn advance(&self, done: u64) {
+                self.advanced.fetch_add(done, Relaxed);
+            }
         }
-        let staged = staging_folder(dir.path()).unwrap();
-        assert_eq!(std::fs::metadata(staged.path()).unwrap().permissions().mode() & 0o777, 0o700);
-        assert!(!old.exists(), "the folder left behind is removed");
-        assert!(recent.exists() && other.exists());
-        let path = staged.path().to_path_buf();
-        drop(staged);
-        assert!(!path.exists());
+        struct FailAfter(usize);
+        impl Write for FailAfter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if self.0 == 0 {
+                    return Err(std::io::Error::other("simulated deflate overflow"));
+                }
+                let take = buf.len().min(self.0);
+                self.0 -= take;
+                Ok(take)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let ds = layers(300).swap_remove(3);
+        let tally = std::sync::Arc::new(Tally { total: AtomicU64::new(0), advanced: AtomicU64::new(0) });
+        let _probe = crate::progress::install(Some(tally.clone()));
+        zipped_parts(&ds, Crs::LonLat, "layer", &mut |entries| {
+            for (i, (_, _, mut make)) in entries.into_iter().enumerate() {
+                if i == 0 {
+                    // First pass aborts mid-part (as Deflating::larger does) before `done` credits it.
+                    let mut short = FailAfter(SHAPEFILE_HEADER + 16);
+                    assert!(make(&mut short).is_err());
+                }
+                // Full pass (as Storing does) runs to completion.
+                make(&mut std::io::sink())?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(tally.total.load(Relaxed), 4 * 300);
+        assert_eq!(tally.advanced.load(Relaxed), 4 * 300);
     }
 }

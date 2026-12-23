@@ -10,6 +10,7 @@ join_added_mib = 25.00
 calculate_added_mib = 25.00
 export_added_mib = 35.00
 export_filtered_added_mib = 25.00
+export_zip_added_mib = 35.00
 select_added_mib = 20.00
 edits_2_added_mib = 20.00
 edits_24_added_mib = 20.00

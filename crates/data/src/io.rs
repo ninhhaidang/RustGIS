@@ -1559,7 +1559,7 @@ fn write_path_as(
             (unplaced, placed) = (placing.unplaced, placing.placed());
             PathWritten { left_out, table: None, notes: Vec::new(), declaration_changes: DeclarationChanges::Unchanged }
         }
-        // On the desktop, a zipped Shapefile's parts are encoded to files and zipped from them.
+        // On the desktop, a zipped Shapefile's parts are encoded straight into the archive's entries.
         #[cfg(not(target_arch = "wasm32"))]
         (PathWriter::Archive, _, _) => {
             let declaration_changes =

@@ -140,6 +140,14 @@ fn scenarios(dir: &Path) -> Vec<Scenario> {
             ],
             save: false,
         },
+        // Each part is written into the archive as it is made: neither the parts nor the archive
+        // is held, so this adds a few batches of records, not a copy of the table.
+        Scenario {
+            name: "export_zip",
+            what: "Export the table to a zipped Shapefile",
+            cmds: vec![format!(r#"share.exportLayer={{"layer":"rows","path":{}}}"#, path("export.zip"))],
+            save: false,
+        },
         Scenario {
             name: "select",
             what: "a click and a rectangle select, through the index of the points' boxes (#2330)",
