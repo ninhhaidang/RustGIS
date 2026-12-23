@@ -505,10 +505,41 @@ pub(crate) fn write_zipped(
 ) -> Result<(usize, Vec<crate::loss::Note>)> {
     // Refused before the layer is measured; the archive's own write checks it again as it is made.
     crate::open_guard::check(path)?;
-    let (left_out, counted) =
-        zipped_parts(ds, crs, base, &mut |entries| super::write_atomic_with(path, |out| crate::zip::write_streamed(entries, out)))?;
+    let (left_out, counted) = zipped_parts(ds, crs, base, &mut |entries| {
+        // Owner-only while written, as encoding the parts takes a while.
+        super::write_atomic_private_while_written_with(path, |out| crate::zip::write_streamed(entries, out))
+    })?;
     let notes = loss_target.map(|target| dbf_loss_notes(&ds.fields, &counted.losses.dbf, target)).unwrap_or_default();
     Ok((left_out, notes))
+}
+
+/// The progress each part of a zipped Shapefile has counted, so a part counts its `n` rows once.
+/// A part whose deflated form is no smaller is made a second time, to be stored. That pass counts
+/// only the rows the first didn't reach before it stopped, so a finished export counts each row
+/// once in each pass, and never more than the total it began with.
+struct Credit {
+    counted: std::cell::Cell<[usize; 3]>,
+}
+
+impl Credit {
+    /// A step for one pass of part `k`: it hears how many rows that pass has done at a time.
+    fn pass(&self, k: usize) -> impl Fn(usize) -> Result<()> + '_ {
+        let done_in_pass = std::cell::Cell::new(0usize);
+        move |done: usize| {
+            let total = done_in_pass.get().saturating_add(done);
+            done_in_pass.set(total);
+            let mut counted = self.counted.get();
+            let more = total.saturating_sub(counted.get(k).copied().unwrap_or(0));
+            if more == 0 {
+                return crate::progress::check();
+            }
+            if let Some(slot) = counted.get_mut(k) {
+                *slot = total;
+            }
+            self.counted.set(counted);
+            crate::progress::step(more)
+        }
+    }
 }
 
 /// The entries a zipped Shapefile of a layer in memory holds, each made as `zip` writes it.
@@ -546,12 +577,11 @@ fn zipped_parts(ds: &Dataset, crs: Crs, base: &str, zip: &mut dyn FnMut(Entries<
     let dbf_bytes = measure.dbf_bytes(header.len(), plan.layout.record);
     u32::try_from(dbf_bytes).map_err(|_| DataError::Format("the Shapefile's .dbf is too large for a zip file".into()))?;
     // What the `.dbf` loses is counted by the pass that writes it (the last, when a part that
-    // isn't made smaller by deflating is made again to be stored); a part made again only credits
-    // the rows its deflate pass did not reach, so each part advances progress by `n` once.
+    // isn't made smaller by deflating is made again to be stored).
     let losses = std::cell::Cell::new(None);
-    let credited = std::cell::Cell::new([0usize; 3]);
+    let credit = Credit { counted: std::cell::Cell::new([0; 3]) };
     let part = |k: usize, sinks: fn(&mut dyn Write) -> [Option<&mut dyn Write>; 3]| {
-        let (plan, losses, credited, header) = (&plan, &losses, &credited, &header);
+        let (plan, losses, credit, header) = (&plan, &losses, &credit, &header);
         move |sink: &mut dyn Write| -> Result<()> {
             match k {
                 0 => sink.write_all(&measure.shp_header()?)?,
@@ -559,24 +589,7 @@ fn zipped_parts(ds: &Dataset, crs: Crs, base: &str, zip: &mut dyn FnMut(Entries<
                 _ => sink.write_all(header)?,
             }
             let mut parts = Parts::new(plan, threads, sinks(sink));
-            let pass_done = std::cell::Cell::new(0usize);
-            let step = |done: usize| {
-                let total = pass_done.get().saturating_add(done);
-                pass_done.set(total);
-                let mut seen = credited.get();
-                let already = seen.get(k).copied().unwrap_or(0);
-                let more = total.saturating_sub(already);
-                if more > 0 {
-                    if let Some(slot) = seen.get_mut(k) {
-                        *slot = total;
-                    }
-                    credited.set(seen);
-                    crate::progress::step(more)
-                } else {
-                    crate::progress::check()
-                }
-            };
-            parts.write(n, rows, &step)?;
+            parts.write(n, rows, &credit.pass(k))?;
             if k == 2 {
                 parts.dbf.as_mut().map_or(Ok(()), |dbf| dbf.write_all(&[DBF_EOF]))?;
             }
@@ -878,6 +891,28 @@ mod tests {
         /// Whether a folder was ever seen in it, and the most entries seen at once.
         folders: std::sync::atomic::AtomicBool,
         most: std::sync::atomic::AtomicUsize,
+        /// Whether a staged archive (a file not named `out.zip` or `plain.txt`) was seen, and
+        /// whether one was open to others.
+        #[cfg(unix)]
+        staged: std::sync::atomic::AtomicBool,
+        #[cfg(unix)]
+        shared: std::sync::atomic::AtomicBool,
+    }
+
+    impl Watch {
+        fn new(folder: &Path, after: u64) -> Self {
+            Self {
+                folder: folder.to_path_buf(),
+                after,
+                checks: Default::default(),
+                folders: Default::default(),
+                most: Default::default(),
+                #[cfg(unix)]
+                staged: Default::default(),
+                #[cfg(unix)]
+                shared: Default::default(),
+            }
+        }
     }
 
     impl crate::progress::Probe for Watch {
@@ -888,6 +923,13 @@ mod tests {
                 self.folders.store(true, Relaxed);
             }
             self.most.fetch_max(entries.len(), Relaxed);
+            #[cfg(unix)]
+            for entry in entries.iter().filter(|e| e.file_name() != "out.zip" && e.file_name() != "plain.txt") {
+                self.staged.store(true, Relaxed);
+                if entry.metadata().is_ok_and(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o077 != 0) {
+                    self.shared.store(true, Relaxed);
+                }
+            }
             self.checks.fetch_add(1, Relaxed) >= self.after
         }
         fn begin(&self, _: u64) {}
@@ -908,13 +950,7 @@ mod tests {
         let mut after = 0;
         loop {
             std::fs::write(&path, b"before").unwrap();
-            let watch = std::sync::Arc::new(Watch {
-                folder: dir.path().to_path_buf(),
-                after,
-                checks: Default::default(),
-                folders: Default::default(),
-                most: Default::default(),
-            });
+            let watch = std::sync::Arc::new(Watch::new(dir.path(), after));
             let written = {
                 let _probe = crate::progress::install(Some(watch.clone()));
                 crate::io::write_path(&ds, &path)
@@ -946,6 +982,35 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, ["out.zip"]);
         assert_eq!(std::fs::read(path.join("kept")).unwrap(), b"x");
+    }
+
+    /// The archive is owner-only while it is written, a new one or a replacement, and once in
+    /// place has the mode a plain write gives it: the umask's for a new file, the replaced file's
+    /// otherwise.
+    #[cfg(unix)]
+    #[test]
+    fn a_zipped_export_is_owner_only_while_written_and_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::Ordering::Relaxed;
+        let dir = tempfile::tempdir().unwrap();
+        let ds = layers(300).swap_remove(0);
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let plain = dir.path().join("plain.txt");
+        crate::io::write_atomic(&plain, b"x").unwrap();
+        let path = dir.path().join("out.zip");
+        for replaced in [None, Some(0o640)] {
+            if let Some(m) = replaced {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m)).unwrap();
+            }
+            let watch = std::sync::Arc::new(Watch::new(dir.path(), u64::MAX));
+            {
+                let _probe = crate::progress::install(Some(watch.clone()));
+                crate::io::write_path(&ds, &path).unwrap();
+            }
+            assert!(watch.staged.load(Relaxed), "the staged archive was never seen");
+            assert!(!watch.shared.load(Relaxed), "the staged archive was open to others");
+            assert_eq!(mode(&path), replaced.unwrap_or_else(|| mode(&plain)), "{replaced:?}");
+        }
     }
 
     /// A zipped export whose destination was swapped for a link into a protected folder after the
@@ -1008,23 +1073,33 @@ mod tests {
                 Ok(())
             }
         }
-        let ds = layers(300).swap_remove(3);
+        // Lines long enough that the rows span two batches: eight in the first, four in the next.
+        const ROWS: usize = 12;
+        const VERTICES: usize = 60_000;
+        let record = 8 + 44 + 4 + 16 * VERTICES;
+        let mut ds = Dataset::new("layer", GeometryType::Polyline, vec![Field::new("N", FieldType::Integer)]);
+        for i in 0..ROWS {
+            let line = (0..VERTICES).map(|v| Coord::new(v as f64, i as f64)).collect();
+            ds.push(Some(Geometry::Line(vec![line])), vec![Value::Int(i as i64)]);
+        }
         let tally = std::sync::Arc::new(Tally { total: AtomicU64::new(0), advanced: AtomicU64::new(0) });
         let _probe = crate::progress::install(Some(tally.clone()));
         zipped_parts(&ds, Crs::LonLat, "layer", &mut |entries| {
             for (i, (_, _, mut make)) in entries.into_iter().enumerate() {
                 if i == 0 {
-                    // First pass aborts mid-part (as Deflating::larger does) before `done` credits it.
-                    let mut short = FailAfter(SHAPEFILE_HEADER + 16);
+                    // The first pass stops in the second batch (as Deflating::larger does), after
+                    // the first batch's rows are counted.
+                    let mut short = FailAfter(SHAPEFILE_HEADER + 9 * record);
                     assert!(make(&mut short).is_err());
+                    assert_eq!(tally.advanced.load(Relaxed), (ROWS + 8) as u64);
                 }
-                // Full pass (as Storing does) runs to completion.
+                // The pass that stores it (as Storing does) runs to the end, counting only the rest.
                 make(&mut std::io::sink())?;
             }
             Ok(())
         })
         .unwrap();
-        assert_eq!(tally.total.load(Relaxed), 4 * 300);
-        assert_eq!(tally.advanced.load(Relaxed), 4 * 300);
+        assert_eq!(tally.total.load(Relaxed), 4 * ROWS as u64);
+        assert_eq!(tally.advanced.load(Relaxed), 4 * ROWS as u64);
     }
 }

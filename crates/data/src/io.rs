@@ -2316,6 +2316,26 @@ enum StagePrivacy {
     ReplaceOnly,
     /// Owner-only (`0600`) at open time for new files as well as replacements, with no `chmod` on new files.
     Always,
+    /// Owner-only (`0600`) at open time while written, for new files as well as replacements. A
+    /// new file is installed with the mode a plain new file gets in that folder (`0666` less the
+    /// umask, or the mount's fixed mode); a replacement keeps the destination's mode.
+    #[cfg(not(target_arch = "wasm32"))]
+    WhileWritten,
+}
+
+/// [`write_atomic_with`] for a write that takes a while: on Unix filesystems that enforce mode
+/// bits, the temporary file is opened owner-only (`0600`) while it is written, whether it replaces
+/// a file or not, and is installed with the mode [`write_atomic_with`] would give it (the replaced
+/// file's, or for a new one `0666` less the umask). On mounts that ignore mode bits and on Windows
+/// it inherits its folder's access rules, as there.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_atomic_private_while_written_with<T, E: From<std::io::Error>>(
+    path: &Path,
+    write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    crate::open_guard::check(path)?;
+    let path = link_target(path)?;
+    atomic_write_at_with(path, StagePrivacy::WhileWritten, write)
 }
 
 /// Stages and installs a write, retaining the old file on error or cancellation.
@@ -2334,8 +2354,8 @@ fn atomic_write_at_with<T, E: From<std::io::Error>>(
 ) -> std::result::Result<T, E> {
     let (staged, mut out) = open_staged_mode(path, 8 << 10, privacy)?;
     let value = write(&mut out)?;
-    sync_staged(out)?;
-    staged.commit()?;
+    let file = sync_staged_file(out)?;
+    staged.commit_with_file(file)?;
     Ok(value)
 }
 
@@ -2385,6 +2405,8 @@ fn open_staged_mode(
     let private = match privacy {
         StagePrivacy::Default => false,
         StagePrivacy::ReplaceOnly => destination_permissions.is_some(),
+        #[cfg(not(target_arch = "wasm32"))]
+        StagePrivacy::WhileWritten => true,
         StagePrivacy::Always => true,
     };
     #[cfg(unix)]
@@ -2394,14 +2416,25 @@ fn open_staged_mode(
     }
     // Opened before the guard, so a name already taken is never removed.
     let file = options.open(&tmp)?;
-    let staged = StagedWrite {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut staged = StagedWrite {
         path,
         tmp: Some(tmp),
         reserved: None,
         folder: None,
         #[cfg(unix)]
         destination_permissions,
+        #[cfg(unix)]
+        new_mode: None,
     };
+    // A new file written owner-only (`StagePrivacy::WhileWritten`) is installed with the mode a
+    // plain new file gets in this folder (0666 less the umask, or the mount's fixed mode). Measure
+    // that with an empty probe file beside the destination so the staged file itself is opened
+    // owner-only from the start and never holds data under a wider mode.
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    if matches!(privacy, StagePrivacy::WhileWritten) && staged.destination_permissions.is_none() {
+        staged.new_mode = Some(default_new_file_mode(&staged.path)?);
+    }
     // The new file takes the old one's mode before any content is written, so a private file
     // (0600) never becomes readable by others. On Windows a new file inherits its folder's access
     // rules, and copying a read-only flag would only make the rename fail.
@@ -2417,6 +2450,24 @@ fn open_staged_mode(
     Ok((staged, std::io::BufWriter::with_capacity(buffer, file)))
 }
 
+/// The mode a plain new file gets beside `path` (`0666` less the umask, or the mount's fixed mode),
+/// measured with an empty probe file that is removed before returning.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn default_new_file_mode(path: &Path) -> std::io::Result<std::fs::Permissions> {
+    let probe = temp_beside(path)?;
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe)?;
+    struct ProbeGuard(std::path::PathBuf);
+    impl Drop for ProbeGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _guard = ProbeGuard(probe);
+    let permissions = file.metadata()?.permissions();
+    drop(file);
+    Ok(permissions)
+}
+
 #[cfg(unix)]
 fn destination_permissions(path: &Path) -> std::io::Result<Option<std::fs::Permissions>> {
     match path.symlink_metadata() {
@@ -2427,10 +2478,16 @@ fn destination_permissions(path: &Path) -> std::io::Result<Option<std::fs::Permi
     }
 }
 
-fn sync_staged(mut out: std::io::BufWriter<std::fs::File>) -> std::io::Result<()> {
+fn sync_staged_file(mut out: std::io::BufWriter<std::fs::File>) -> std::io::Result<std::fs::File> {
     use std::io::Write;
     out.flush()?;
-    out.get_ref().sync_all()?;
+    let file = out.into_inner().map_err(std::io::IntoInnerError::into_error)?;
+    file.sync_all()?;
+    Ok(file)
+}
+
+fn sync_staged(out: std::io::BufWriter<std::fs::File>) -> std::io::Result<()> {
+    sync_staged_file(out)?;
     Ok(())
 }
 
@@ -2442,6 +2499,10 @@ pub struct StagedWrite {
     /// Mode copied to the temporary file before writing.
     #[cfg(unix)]
     destination_permissions: Option<std::fs::Permissions>,
+    /// For a new destination written owner-only ([`StagePrivacy::WhileWritten`]), the mode it is
+    /// installed with.
+    #[cfg(unix)]
+    new_mode: Option<std::fs::Permissions>,
     /// The destination reserved, and the folder made for it ([`stage_streamed_new`]).
     reserved: Option<std::path::PathBuf>,
     folder: Option<std::path::PathBuf>,
@@ -2494,7 +2555,17 @@ impl StagedWrite {
 
     /// Installs the staged file, checking Cancel just before the rename. The previous file
     /// remains in place if installation fails.
-    pub fn commit(mut self) -> std::io::Result<()> {
+    pub fn commit(self) -> std::io::Result<()> {
+        self.commit_inner(None)
+    }
+
+    /// [`Self::commit`] while still holding the staged file's handle, so on Unix any permission
+    /// change applies to the file that was written rather than its pathname.
+    fn commit_with_file(self, file: std::fs::File) -> std::io::Result<()> {
+        self.commit_inner(Some(file))
+    }
+
+    fn commit_inner(mut self, file: Option<std::fs::File>) -> std::io::Result<()> {
         if crate::progress::check().is_err() {
             return Err(std::io::Error::other(DataError::Cancelled));
         }
@@ -2503,11 +2574,19 @@ impl StagedWrite {
             // is the one installed, not the one copied at staging. Mounts that can't chmod need no
             // call when the staged file already has it.
             #[cfg(unix)]
-            if let Some(mode) = destination_permissions(&self.path)?.or_else(|| self.destination_permissions.clone())
-                && std::fs::metadata(tmp)?.permissions() != mode
+            if let Some(mode) =
+                destination_permissions(&self.path)?.or_else(|| self.destination_permissions.clone()).or_else(|| self.new_mode.clone())
             {
-                std::fs::set_permissions(tmp, mode)?;
+                if let Some(file) = file.as_ref() {
+                    if file.metadata()?.permissions() != mode {
+                        file.set_permissions(mode)?;
+                    }
+                } else if std::fs::metadata(tmp)?.permissions() != mode {
+                    std::fs::set_permissions(tmp, mode)?;
+                }
             }
+            // Close the handle before renaming (Windows cannot rename an open file).
+            drop(file);
             rename_file(tmp, &self.path)?;
             self.tmp = None;
             (self.reserved, self.folder) = (None, None);
@@ -11755,6 +11834,49 @@ mod tests {
         .unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"secret");
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_private_while_written_opens_owner_only_and_restores_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("plain.txt");
+        write_atomic(&plain, b"x").unwrap();
+        let expected_new = std::fs::metadata(&plain).unwrap().permissions().mode() & 0o777;
+        let path = dir.path().join("fresh.zip");
+        write_atomic_private_while_written_with(&path, |out| {
+            let others: Vec<_> = std::fs::read_dir(dir.path())?.flatten().map(|e| e.path()).filter(|p| p != &plain).collect();
+            assert_eq!(others.len(), 1, "only the staged file should exist beside plain.txt");
+            assert_eq!(out.get_ref().metadata()?.permissions().mode() & 0o777, 0o600, "owner-only before any write");
+            out.write_all(b"archive")
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"archive");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, expected_new);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commit_with_file_restores_mode_through_handle_not_pathname() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret.txt");
+        std::fs::write(&secret, b"private").unwrap();
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let dest = dir.path().join("fresh.zip");
+        let (mut staged, mut out) = open_staged_mode(dest, 8 << 10, StagePrivacy::WhileWritten).unwrap();
+        assert_eq!(out.get_ref().metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        // Pin a wider restore mode so the test exercises chmod even under a restrictive umask.
+        staged.new_mode = Some(std::fs::Permissions::from_mode(0o644));
+        out.write_all(b"archive").unwrap();
+        let file = sync_staged_file(out).unwrap();
+        // Replace the staged pathname with a symlink to a private file before commit.
+        let tmp = staged.tmp.clone().unwrap();
+        std::fs::remove_file(&tmp).unwrap();
+        std::os::unix::fs::symlink(&secret, &tmp).unwrap();
+        staged.commit_with_file(file).unwrap();
+        assert_eq!(std::fs::metadata(&secret).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     /// A text file written to a path is made as it goes, byte for byte the file the buffered
