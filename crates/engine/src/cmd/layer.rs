@@ -28,7 +28,7 @@ pub fn commands() -> Vec<C> {
     vec![
         C::new("layer.addData", "Add Data", "Home › Add", add_data).inputs(add_data_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .read_ahead("Add Data", false, add_data_prepare)
-            .params(r#"{"path": "string; an Arc/Info binary grid (a folder holding hdr.adf, or that hdr.adf; integer cells, no CCITT blocks, read as WGS 84 longitude/latitude) is a raster layer; an ArcGIS package (.ppkx, .mpkx, .lpkx, .mpk, .lpk; not in the browser) is unpacked to the packages folder (RustGIS/Packages among the documents, or RUSTGIS_PACKAGES_DIR), or the folder an earlier open unpacked it to is reused, and the data in its commondata/ and its newest version folder (p30, v107) is added, what isn't data said; in the desktop and phone apps a large tiled GeoTIFF on this computer can answer before its overview is read, with \"pending\": true and null width and height, while the map draws its tiles (the command line and Python wait for it)", "name"?: "string; for a PDF opened as its layers, or a CityJSON or CityGML model added by itself that gives several layers, the group's (its layers keep their names; in a zip it goes to the first layer)", "layer"?: "GeoPackage, GDAL, DuckDB or DXF layer, or a PDF's page number (the first when left out or blank); for a GeoParquet of several geometry columns, one of them, as info.fileLayers lists them (the main one when left out), read as a layer named after the file and the column, its other geometry columns left out as for the main one; for an ArcGIS package, a dataset by its path inside it (p30/chile.gdb) or one of its layers (p30/chile.gdb/roads), as info.fileLayers lists them (every dataset when left out); for a zip, a name ending in .tif or .tiff is a GeoTIFF member of it, by its path (read whole, its .aux.xml applied)", "layers"?: "[strings]: for an ArcGIS package, several of its datasets or layers by those names (as \"layer\" takes them), added in one request, so one Undo step takes them all away: the package is looked through once and the datasets named are sized together (each file once, as every dataset of a package is; one dataset named by itself isn't); one that isn't found or fails is said and the others are added; not together with \"layer\", and for no other file", "pdfLayers"?: "bool: a PDF page with layers (optional content groups) as a group of them, one raster each, true by default; false opens the page as one picture", "paperSpace"?: "bool: a DXF's layout entities too", "blocks"?: "bool: a DXF's block (图块) contents, true by default", "stream"?: "bool: true links the file instead of copying it (read in place, a view at a time; the project keeps its path, not its features), false copies it into the project; left out, decided by its size or feature count", "as"?: "scan" (a TIFF, PNG, JPEG or PDF page, even a photo with a GPS position, a GeoTIFF (whatever its GeoTIFF tags say, one whose system can't be placed too) or a GeoPDF, as a picture with no coordinates; a JPEG with no GPS position and no world file opens as a scan with no coordinates), "crs"?: "EPSG:… (or WKT, or ENGINEERING for a local engineering drawing in metres, which goes in a map of its own) for Shapefile coordinates (overrides .prj), an ESRI ASCII grid (.asc: overrides its .prj, said when that names another system; kept when the project reopens), LAS or LAZ coordinates (overrides the file's CRS; for a virtual point cloud (.vpc) of LAS or LAZ tiles, every tile's), a CSV, a DXF (which never says), a CityJSON or CityGML model (it replaces the system a model file names; in a zip, it is used for a model naming none RustGIS knows), a GeoTIFF (.tif, also uploaded) that names no coordinate system or only a local one (LOCAL_CS) that can't be placed (read in it, said; a file naming its own usable system keeps it, and the one given is said set aside; kept when the project reopens; not with \"as\": \"scan\"), a GeoParquet (its coordinates read in it whatever the file declares, a system the file declares that differs said set aside; kept when the project reopens), or a GDAL or DuckDB file that doesn't say (GDAL takes an authority code such as EPSG:2263 or the exact names WGS84, WGS72, NAD27, NAD83, not WKT or a file)", "encoding"?: "dBASE text code page name or number (such as Shift_JIS or 932), overriding .cpg and the DBF language driver, for Shapefiles and .dbf tables, including in ZIP", "x"?: "CSV or workbook x/longitude column (in a zip, for each CSV and workbook member that has it)", "y"?: "CSV or workbook y/latitude column (as x)", "wkt"?: "CSV or workbook WKT geometry column (as x)", "delimiter"?: ","|";"|"\\t"|"|", "fields"?: "[column names]: of a Parquet file with no geometry column (a standalone table), read only these, in this order (the others are never decoded)", "columns"?: "[paths]: of a GeoParquet, nested columns read as fields too, kept with the layer: a struct's field by its dotted path (names.primary), and a list, map or struct by its path (address_levels) as one Text field holding the value's JSON text; a path the file hasn't, or a column that can't be read, is said", "qgisStyle"?: "bool: a QGIS style (.qml) of the file's base name beside it (roads.qml beside roads.shp) is applied to the layers it adds, as QGIS applies it, true by default; false leaves it unapplied; in the browser, where a picked file has no folder to look in, a .qml picked with the file is given to layer.addDataBytes or addDataText as qgisStyleText", "scaled"?: "bool: a raster's bands with a scale and offset (in its GDAL metadata or a .aux.xml sidecar) have them applied, so its values are in the units the file says they mean (Float32), true by default; false keeps the values as stored. A raster read in place is scaled too (its overview, the map, identify and tools). A dated series and a data cube's file (tile layers) keep their stored values unless given true (their range then in physical units, map.setTiles switching them), and say so; embeddings keep theirs", "undef"?: "bool: a GrADS descriptor's (.ctl) cells equal to its UNDEF are no data, true by default; false keeps them as values, the grid then having no no-data value, and the notice counting them says they are kept. The layer keeps the choice when any cell was UNDEF, so a saved project reads them so again. Said ignored for any other file", "ctl"?: "a GrADS descriptor's text (what a .ctl file holds, at most 1 MiB) for a data file published without one (.bin, .dat, .grd…): the file is read with it whole at its first variable, level and time, its DSET line and OPTIONS template set aside (said), \"undef\" applying as to a .ctl, and kept in the project as a GeoTIFF (the file and the text aren't kept); null is the same as left out; refused for a .ctl, a file of another format RustGIS reads (GDAL's rasters too; .dat and .grd are read with it), or with any of \"as\", \"bbox\", \"bytes\", \"cog\", \"cube\", \"dates\", \"service\", \"allPages\", \"coverage\", \"layers\" or \"stream\" given (and not false); \"x\", \"y\", \"wkt\", \"delimiter\", \"where\", \"cellSize\", \"paperSpace\", \"blocks\", \"pdfLayers\", \"start\", \"end\", \"unit\", \"interval\", \"format\", \"bounds\" and \"coverageCrs\" given are said ignored, as are \"layer\", \"crs\" and \"scaled\""}"#),
+            .params(r#"{"path": "string; an Arc/Info binary grid (a folder holding hdr.adf, or that hdr.adf; integer cells, no CCITT blocks, read as WGS 84 longitude/latitude) is a raster layer; a File Geodatabase (a .gdb folder; not in the browser) added whole puts the layers of each feature dataset in a group of its name, and leaves out its network datasets' internal tables; an ArcGIS package (.ppkx, .mpkx, .lpkx, .mpk, .lpk; not in the browser) is unpacked to the packages folder (RustGIS/Packages among the documents, or RUSTGIS_PACKAGES_DIR), or the folder an earlier open unpacked it to is reused, and the data in its commondata/ and its newest version folder (p30, v107) is added, what isn't data said; in the desktop and phone apps a large tiled GeoTIFF on this computer can answer before its overview is read, with \"pending\": true and null width and height, while the map draws its tiles (the command line and Python wait for it)", "name"?: "string; for a PDF opened as its layers, or a CityJSON or CityGML model added by itself that gives several layers, the group's (its layers keep their names; in a zip it goes to the first layer)", "layer"?: "GeoPackage, GDAL, DuckDB or DXF layer, or a PDF's page number (the first when left out or blank); for a GeoParquet of several geometry columns, one of them, as info.fileLayers lists them (the main one when left out), read as a layer named after the file and the column, its other geometry columns left out as for the main one; for an ArcGIS package, a dataset by its path inside it (p30/chile.gdb) or one of its layers (p30/chile.gdb/roads), as info.fileLayers lists them (every dataset when left out); for a zip, a name ending in .tif or .tiff is a GeoTIFF member of it, by its path (read whole, its .aux.xml applied)", "layers"?: "[strings]: for an ArcGIS package, several of its datasets or layers by those names (as \"layer\" takes them), added in one request, so one Undo step takes them all away: the package is looked through once and the datasets named are sized together (each file once, as every dataset of a package is; one dataset named by itself isn't); one that isn't found or fails is said and the others are added; not together with \"layer\", and for no other file", "pdfLayers"?: "bool: a PDF page with layers (optional content groups) as a group of them, one raster each, true by default; false opens the page as one picture", "paperSpace"?: "bool: a DXF's layout entities too", "blocks"?: "bool: a DXF's block (图块) contents, true by default", "stream"?: "bool: true links the file instead of copying it (read in place, a view at a time; the project keeps its path, not its features), false copies it into the project; left out, decided by its size or feature count", "as"?: "scan" (a TIFF, PNG, JPEG or PDF page, even a photo with a GPS position, a GeoTIFF (whatever its GeoTIFF tags say, one whose system can't be placed too) or a GeoPDF, as a picture with no coordinates; a JPEG with no GPS position and no world file opens as a scan with no coordinates), "crs"?: "EPSG:… (or WKT, or ENGINEERING for a local engineering drawing in metres, which goes in a map of its own) for Shapefile coordinates (overrides .prj), an ESRI ASCII grid (.asc: overrides its .prj, said when that names another system; kept when the project reopens), LAS or LAZ coordinates (overrides the file's CRS; for a virtual point cloud (.vpc) of LAS or LAZ tiles, every tile's), a CSV, a DXF (which never says), a CityJSON or CityGML model (it replaces the system a model file names; in a zip, it is used for a model naming none RustGIS knows), a GeoTIFF (.tif, also uploaded) that names no coordinate system or only a local one (LOCAL_CS) that can't be placed (read in it, said; a file naming its own usable system keeps it, and the one given is said set aside; kept when the project reopens; not with \"as\": \"scan\"), a GeoParquet (its coordinates read in it whatever the file declares, a system the file declares that differs said set aside; kept when the project reopens), or a GDAL or DuckDB file that doesn't say (GDAL takes an authority code such as EPSG:2263 or the exact names WGS84, WGS72, NAD27, NAD83, not WKT or a file)", "encoding"?: "dBASE text code page name or number (such as Shift_JIS or 932), overriding .cpg and the DBF language driver, for Shapefiles and .dbf tables, including in ZIP", "x"?: "CSV or workbook x/longitude column (in a zip, for each CSV and workbook member that has it)", "y"?: "CSV or workbook y/latitude column (as x)", "wkt"?: "CSV or workbook WKT geometry column (as x)", "delimiter"?: ","|";"|"\\t"|"|", "fields"?: "[column names]: of a Parquet file with no geometry column (a standalone table), read only these, in this order (the others are never decoded)", "columns"?: "[paths]: of a GeoParquet, nested columns read as fields too, kept with the layer: a struct's field by its dotted path (names.primary), and a list, map or struct by its path (address_levels) as one Text field holding the value's JSON text; a path the file hasn't, or a column that can't be read, is said", "qgisStyle"?: "bool: a QGIS style (.qml) of the file's base name beside it (roads.qml beside roads.shp) is applied to the layers it adds, as QGIS applies it, true by default; false leaves it unapplied; in the browser, where a picked file has no folder to look in, a .qml picked with the file is given to layer.addDataBytes or addDataText as qgisStyleText", "scaled"?: "bool: a raster's bands with a scale and offset (in its GDAL metadata or a .aux.xml sidecar) have them applied, so its values are in the units the file says they mean (Float32), true by default; false keeps the values as stored. A raster read in place is scaled too (its overview, the map, identify and tools). A dated series and a data cube's file (tile layers) keep their stored values unless given true (their range then in physical units, map.setTiles switching them), and say so; embeddings keep theirs", "undef"?: "bool: a GrADS descriptor's (.ctl) cells equal to its UNDEF are no data, true by default; false keeps them as values, the grid then having no no-data value, and the notice counting them says they are kept. The layer keeps the choice when any cell was UNDEF, so a saved project reads them so again. Said ignored for any other file", "ctl"?: "a GrADS descriptor's text (what a .ctl file holds, at most 1 MiB) for a data file published without one (.bin, .dat, .grd…): the file is read with it whole at its first variable, level and time, its DSET line and OPTIONS template set aside (said), \"undef\" applying as to a .ctl, and kept in the project as a GeoTIFF (the file and the text aren't kept); null is the same as left out; refused for a .ctl, a file of another format RustGIS reads (GDAL's rasters too; .dat and .grd are read with it), or with any of \"as\", \"bbox\", \"bytes\", \"cog\", \"cube\", \"dates\", \"service\", \"allPages\", \"coverage\", \"layers\" or \"stream\" given (and not false); \"x\", \"y\", \"wkt\", \"delimiter\", \"where\", \"cellSize\", \"paperSpace\", \"blocks\", \"pdfLayers\", \"start\", \"end\", \"unit\", \"interval\", \"format\", \"bounds\" and \"coverageCrs\" given are said ignored, as are \"layer\", \"crs\" and \"scaled\""}"#),
         C::new("layer.addPhotos", "Add Photos", "Home › Add", add_photos).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .read_ahead("Add Photos", true, prepare_add_photos)
             .params(
@@ -37,7 +37,7 @@ pub fn commands() -> Vec<C> {
         C::new("info.fileLayers", "List Layers in File", "Home › Add › Add Data", file_layers).inputs(file_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .read_ahead("List Layers in File", true, file_layers_prepare)
             .view()
-            .params(r#"{"path": "string; an ArcGIS package is unpacked (as layer.addData) and its datasets listed by their paths inside it, a file holding several layers by each of them (p30/chile.gdb/roads), with the folder it was unpacked to; for a GeoParquet (not in the browser), the answer's columns lists the nested columns it doesn't read unless asked, each {path, kind}: lists, maps and structs, and a struct's own columns (kind list, map, struct or value), which layer.addData's columns takes", "crs"?: "EPSG:… (or ENGINEERING for a model in local metres) for a CityJSON model (.city.json, a .json, or in a zip) or a CityGML model (.gml, .xml, or in a zip): it replaces the system a model file names; in a zip, it is used for a model naming none RustGIS knows (as layer.addData)", "link"?: "bool: for a file Add Data can link instead of copying (GeoPackage, GeoParquet, FlatGeobuf, Shapefile, .geojson; desktop), also say how it would take it, as link: linked (what it does without stream; for a .geojson, by its size alone, so Add Data sends the answer, as layer.addData unasked also looks at its count) and copy (whether it can be read whole); it opens the tables, up to the first read in place, so only when asked"}"#),
+            .params(r#"{"path": "string; for a File Geodatabase (not in the browser), the answer's items lists its feature datasets, classes, tables, network datasets and topologies as its item definitions have them, each {name, kind, dataset, path} (a feature dataset, a network dataset and a topology aren't layers to add); an ArcGIS package is unpacked (as layer.addData) and its datasets listed by their paths inside it, a file holding several layers by each of them (p30/chile.gdb/roads), with the folder it was unpacked to; for a GeoParquet (not in the browser), the answer's columns lists the nested columns it doesn't read unless asked, each {path, kind}: lists, maps and structs, and a struct's own columns (kind list, map, struct or value), which layer.addData's columns takes", "crs"?: "EPSG:… (or ENGINEERING for a model in local metres) for a CityJSON model (.city.json, a .json, or in a zip) or a CityGML model (.gml, .xml, or in a zip): it replaces the system a model file names; in a zip, it is used for a model naming none RustGIS knows (as layer.addData)", "link"?: "bool: for a file Add Data can link instead of copying (GeoPackage, GeoParquet, FlatGeobuf, Shapefile, .geojson; desktop), also say how it would take it, as link: linked (what it does without stream; for a .geojson, by its size alone, so Add Data sends the answer, as layer.addData unasked also looks at its count) and copy (whether it can be read whole); it opens the tables, up to the first read in place, so only when asked"}"#),
         C::new("info.fileColumns", "List Columns in File", "Home › Add › Add Data › Delimited Text", file_columns).inputs(file_columns_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).view().params(
             r#"{"path": "a delimited text file (CSV, TSV, TXT, DAT, or gzip-compressed text) or a spreadsheet", "delimiter"?: ","|";"|"\\t"|"|", "layer"?: "a spreadsheet's sheet (the first by default)", "crs"?: "EPSG:… (or WKT), as layer.addData: a projected system keeps the columns found by name"}"#,
         ),
@@ -2873,6 +2873,124 @@ fn gdb_failed_error(path: &str, failed: &[String]) -> String {
     ErrorCode::with_context(&format!("several datasets couldn't be added: {}", failed.join("; ")), path)
 }
 
+/// An item of a File Geodatabase as `info.fileLayers` gives it, with its path as ArcGIS writes it.
+#[cfg(not(target_arch = "wasm32"))]
+fn catalog_item(item: &rustgis_data::filegdb::CatalogItem) -> Value {
+    let path = match &item.dataset {
+        Some(dataset) => format!("\\{dataset}\\{}", item.name),
+        None => format!("\\{}", item.name),
+    };
+    json!({"name": item.name, "kind": item.kind, "dataset": item.dataset, "path": path})
+}
+
+/// The layers of a feature dataset added to one map: its name, the map and their ids.
+#[cfg(not(target_arch = "wasm32"))]
+type DatasetLayers = (String, usize, Vec<u32>);
+
+/// The layers `result` added, each with its map: those of its `"layers"` (or its `"layer"`) are on
+/// the map in view, and each of its `"onOtherMaps"` on the map it names (a local engineering
+/// drawing's layers and the others land apart, #1971). Layer ids are each map's. `began` is the map
+/// that was in view when the add started.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn landed_layers(s: &Session, began: usize, result: &Value) -> Vec<(usize, u32)> {
+    let here = s.project.active_map;
+    let id = |v: &Value| v.as_u64().and_then(|id| u32::try_from(id).ok());
+    let in_view: Vec<&Value> = match result.get("layers").and_then(Value::as_array) {
+        Some(ids) => ids.iter().collect(),
+        None => result.get("layer").into_iter().collect(),
+    };
+    let elsewhere = result.get("onOtherMaps").and_then(Value::as_array).into_iter().flatten().filter_map(|other| {
+        let map = other.get("map")?.as_str()?;
+        // An add puts layers only on the map it began on and on maps it makes, whose names no
+        // other map has. A file can hold two maps of one name, so the first of it isn't taken.
+        let named = |m: &rustgis_map::Map| m.name == map;
+        let at = if s.project.maps.get(began).is_some_and(named) { began } else { s.project.maps.iter().position(named)? };
+        Some((at, id(other.get("layer")?)?))
+    });
+    in_view.into_iter().filter_map(id).map(|id| (here, id)).chain(elsewhere).collect()
+}
+
+/// The layers `added` as a result says them: the ids on the map in view (`"layers"`), then those
+/// elsewhere, each with its map's name (`"onOtherMaps"`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn layers_by_view(s: &Session, added: &[(usize, u32)]) -> (Vec<Value>, Vec<Value>) {
+    let here = s.project.active_map;
+    let layers = added.iter().filter(|(m, _)| *m == here).map(|(_, id)| json!(id)).collect();
+    let elsewhere = added
+        .iter()
+        .filter(|(m, _)| *m != here)
+        .map(|(m, id)| json!({"map": s.project.maps.get(*m).map(|m| m.name.as_str()), "layer": id}))
+        .collect();
+    (layers, elsewhere)
+}
+
+/// Notes the layers `added` as `dataset`'s on the map of each, in the order added. A standalone
+/// table isn't a layer, and a layer of no dataset goes in no group.
+#[cfg(not(target_arch = "wasm32"))]
+fn note_dataset_layers(grouped: &mut Vec<DatasetLayers>, dataset: Option<&str>, added: &[(usize, u32)]) {
+    let Some(dataset) = dataset else { return };
+    for &(map, id) in added {
+        match grouped.iter_mut().find(|(d, m, _)| d == dataset && *m == map) {
+            Some((_, _, all)) => all.push(id),
+            None => grouped.push((dataset.to_string(), map, vec![id])),
+        }
+    }
+}
+
+/// Puts each feature dataset's layers in a group of its name, one layer or more; returns the
+/// groups made on the map in view. A dataset of standalone tables alone gets none.
+#[cfg(not(target_arch = "wasm32"))]
+fn group_feature_datasets(s: &mut Session, file_name: &str, grouped: Vec<DatasetLayers>) -> Vec<u32> {
+    use crate::notice_text::NoticeText;
+    let here = s.project.active_map;
+    let mut groups = Vec::new();
+    let (mut ungrouped, mut cut) = (0usize, 0usize);
+    for (dataset, map, mut ids) in grouped {
+        let Some(m) = s.project.maps.get_mut(map) else { continue };
+        if ids.is_empty() {
+            continue;
+        }
+        if m.groups.len() >= rustgis_map::MAX_GROUPS {
+            ungrouped += 1;
+            continue;
+        }
+        let (title, was_cut) = cut_name(&dataset);
+        cut += usize::from(was_cut);
+        // Top first, as the map draws them (the layers went in bottom first).
+        ids.reverse();
+        let mut group = rustgis_map::LayerGroup::new(title);
+        group.children = ids;
+        let id = m.add_group(group);
+        if map == here {
+            groups.push(id);
+        }
+    }
+    if ungrouped > 0 {
+        let template = if ungrouped == 1 {
+            "{file_name}: {count} feature dataset added without a group: a map holds at most {max} groups"
+        } else {
+            "{file_name}: {count} feature datasets added without a group: a map holds at most {max} groups"
+        };
+        let args = [
+            ("file_name", file_name.to_string().into()),
+            ("count", ungrouped.to_string().into()),
+            ("max", rustgis_map::MAX_GROUPS.to_string().into()),
+        ];
+        s.notify_text(NoticeText::format(template, args), false);
+    }
+    if cut > 0 {
+        let template = if cut == 1 {
+            "{file_name}: {count} group or layer name cut to {max} characters"
+        } else {
+            "{file_name}: {count} group or layer names cut to {max} characters"
+        };
+        let args =
+            [("file_name", file_name.to_string().into()), ("count", cut.to_string().into()), ("max", MAX_LAYER_NAME.to_string().into())];
+        s.notify_loss(rustgis_data::loss::LossCode::ChangedCut, NoticeText::format(template, args));
+    }
+    groups
+}
+
 /// Adds a File Geodatabase's feature classes, tables and raster datasets (`"layer"` picks one).
 /// Feature classes and tables are read without GDAL (falling back to GDAL's vector route when
 /// needed); raster datasets are read through GDAL 3.7+'s `OpenFileGDB` raster route into a cached
@@ -2897,7 +3015,17 @@ pub(crate) fn add_geodatabase_with(
         Ok(read) => read,
         // A geodatabase file that isn't a regular file isn't for GDAL, whose open would wait on it.
         Err(e) if rustgis_data::source::gdal::available() && !rustgis_data::filegdb::refuses(&e) => {
-            return add_gdal(s, p, path).map_err(|g| gdal_fallback_error(path, &e, &g));
+            let out = add_gdal(s, p, path).map_err(|g| gdal_fallback_error(path, &e, &g))?;
+            // A network's internal table named by "layer" is said as such, however it was read.
+            if let Some(note) = layer.and_then(|l| rustgis_data::filegdb::internal_table_note(Path::new(path), l)) {
+                s.say(note);
+            } else if layer.is_none()
+                && rustgis_data::filegdb::list(Path::new(path))
+                    .is_ok_and(|listing| listing.items.iter().any(|i| i.dataset.is_some()) || !listing.internal.is_empty())
+            {
+                s.notify(format!("{path}: read through GDAL without feature-dataset grouping or network-table filtering"), false);
+            }
+            return Ok(out);
         }
         Err(e) => return Err(e.with_context(path)),
     };
@@ -2918,20 +3046,46 @@ pub(crate) fn add_geodatabase_with(
         }
         return super::raster::add_gdal_path(s, &q, path);
     }
-    let reads: Vec<_> = read
-        .layers
-        .into_iter()
-        .map(|(dataset, report)| rustgis_data::io::LayerRead { dataset, report, styles: Vec::new(), group: None })
-        .collect();
+    // The layers of each feature dataset are added apart from the rest, to go in a group of its
+    // name. One named by "layer" goes where a layer added by itself does.
+    let dataset_of =
+        |table: &str| layer.is_none().then(|| read.feature_datasets.iter().find(|(t, _)| t == table)).flatten().map(|(_, d)| d.as_str());
+    let mut parts: Vec<(Option<&str>, Vec<rustgis_data::io::LayerRead>)> = Vec::new();
+    for (dataset, report) in read.layers {
+        let home = dataset_of(&dataset.name);
+        let one = rustgis_data::io::LayerRead { dataset, report, styles: Vec::new(), group: None };
+        match parts.iter_mut().find(|(h, _)| *h == home) {
+            Some((_, reads)) => reads.push(one),
+            None => parts.push((home, vec![one])),
+        }
+    }
+    // Each part goes on top of those before it, so those holding polygons go first; among equals,
+    // the first in catalog order goes last, on top.
+    parts.reverse();
+    parts.sort_by_key(|(_, reads)| reads.iter().map(|r| stack_rank(r.dataset.geometry_type)).min());
+    let mut grouped: Vec<DatasetLayers> = Vec::new();
+    // Every layer added, with its map: the parts below can land on different ones.
+    let mut added: Vec<(usize, u32)> = Vec::new();
     // The tables read, then those it couldn't read (compressed, standalone raster fields), through
     // GDAL's vector route when installed; else, or if GDAL can't either, said. Raster datasets go
     // through GDAL 3.7+'s raster route (`OpenFileGDB`), or give one notice when unavailable.
     let mut results: Vec<Value> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
-    if !reads.is_empty() {
-        match add_reads(s, p, path, reads, Vec::new(), None) {
-            Ok(r) => results.push(r),
-            Err(e) => failed.push(e),
+    // A name given goes to the first layer added, so to the first part that adds one.
+    let mut params = p.clone();
+    for (home, reads) in parts {
+        let began = s.project.active_map;
+        match add_reads(s, &params, path, reads, Vec::new(), None) {
+            Ok(r) => {
+                let landed = landed_layers(s, began, &r);
+                note_dataset_layers(&mut grouped, home, &landed);
+                added.extend(landed);
+                results.push(r);
+                if let Some(o) = params.as_object_mut() {
+                    o.remove("name");
+                }
+            }
+            Err(e) => failed.push(ErrorCode::with_context(&e, path)),
         }
     }
     let gdal = rustgis_data::source::gdal::available();
@@ -2953,8 +3107,14 @@ pub(crate) fn add_geodatabase_with(
         }
         // The name as notices show it: a table's name is the file's, and may hold control characters.
         let shown = rustgis_data::loss::shown(&table);
+        let began = s.project.active_map;
         match gdal.then(|| add_gdal(s, &q, path)) {
-            Some(Ok(r)) => results.push(r),
+            Some(Ok(r)) => {
+                let landed = landed_layers(s, began, &r);
+                note_dataset_layers(&mut grouped, dataset_of(&table), &landed);
+                added.extend(landed);
+                results.push(r);
+            }
             Some(Err(g)) => failed.push(ErrorCode::with_context(&g, format!("{path}: {shown} not read: {why}; through GDAL"))),
             None if rustgis_data::RUNS_PROGRAMS => failed.push(format!("{path}: {shown} not read: {why} (GDAL, when installed, reads it)")),
             // Installing GDAL is no help where no program runs (a phone, #1902).
@@ -3005,13 +3165,17 @@ pub(crate) fn add_geodatabase_with(
                     o.insert("layer".into(), json!(raster_name));
                     o.remove("name");
                 }
+                let began = s.project.active_map;
                 let res = match ready.remove(raster_name) {
                     Some(Ok((c, r))) => super::raster::add_gdal_read(s, &q, path, physical, c, r),
                     Some(Err(e)) => Err(e),
                     None => super::raster::add_gdal_path(s, &q, path),
                 };
                 match res {
-                    Ok(r) => results.push(r),
+                    Ok(r) => {
+                        added.extend(landed_layers(s, began, &r));
+                        results.push(r);
+                    }
                     Err(e) => {
                         if rustgis_data::progress::check().is_err() {
                             return Err(e);
@@ -3053,20 +3217,22 @@ pub(crate) fn add_geodatabase_with(
     if let Some(text) = gdb_raster_failed_notice(path, &raster_failed) {
         s.notify_loss(rustgis_data::loss::LossCode::DroppedFeature, text.into());
     }
-    // One result, as adding a single file gives it: every layer, the first, and the features.
-    let mut layers: Vec<Value> = Vec::new();
-    for r in &results {
-        if let Some(arr) = r.get("layers").and_then(Value::as_array) {
-            layers.extend(arr.iter().cloned());
-        } else if let Some(id) = r.get("layer") {
-            layers.push(id.clone());
-        }
-    }
+    let groups = group_feature_datasets(s, path, grouped);
+    // One result, as adding a single file gives it: every layer, the first, and the features. The
+    // ids are each map's: those on the map in view are `layers`, the rest named by map (#1971).
+    let (layers, elsewhere) = layers_by_view(s, &added);
     let tables: Vec<Value> = results.iter().filter_map(|r| r.get("tables").and_then(Value::as_array)).flatten().cloned().collect();
     let features = results.iter().filter_map(|r| r.get("features").and_then(Value::as_u64)).fold(0, u64::saturating_add);
     let mut out = json!({"layers": layers, "tables": tables, "features": features});
     if let (Some(o), Some(first)) = (out.as_object_mut(), layers.first()) {
         o.insert("layer".into(), first.clone());
+    }
+    if let (Some(o), false) = (out.as_object_mut(), elsewhere.is_empty()) {
+        o.insert("onOtherMaps".into(), Value::Array(elsewhere));
+    }
+    if let (Some(o), Some(first)) = (out.as_object_mut(), groups.first()) {
+        o.insert("group".into(), json!(first));
+        o.insert("groups".into(), json!(groups));
     }
     Ok(out)
 }
@@ -4751,8 +4917,11 @@ pub(crate) fn add_data_ahead(p: &Value, preview: bool) -> Option<super::reads::R
             }
             None => {
                 if let Ok(listing) = rustgis_data::filegdb::list(Path::new(&path)) {
+                    // Use the sole-raster key only when landing will also take the sole-raster
+                    // shortcut (`read.notes.is_empty()`): omitted internal tables or past-limit
+                    // notices route landing through the batch `gdb_rasters_key` path instead.
                     match listing.entries.as_slice() {
-                        [only] if only.raster => {
+                        [only] if only.raster && listing.internal.is_empty() && listing.past_limit.is_none() => {
                             let raster_name = only.name.clone();
                             let key = super::raster::gdal_key(&path, physical);
                             return Some(ahead(NAME, key, move || {
@@ -5467,9 +5636,16 @@ pub(crate) fn listed_layers(s: &mut Session, p: &Value) -> CmdResult {
                 if !rasters.is_empty() {
                     out["rasters"] = json!(rasters);
                 }
+                if !listing.items.is_empty() {
+                    out["items"] = listing.items.iter().map(catalog_item).collect();
+                }
                 // The datasets past the limit aren't listed: counted, and said with their first names.
                 if let Some((left_out, note)) = listing.past_limit {
                     out["leftOut"] = json!(left_out);
+                    s.say(note);
+                }
+                if let Some((left_out, note)) = listing.items_past_limit {
+                    out["itemsLeftOut"] = json!(left_out);
                     s.say(note);
                 }
                 return Ok(out);
@@ -16162,6 +16338,26 @@ mod geodatabase_tests {
             push_name(&mut f, "OBJECTID");
             f.extend([6, 4, 2]);
             match kind {
+                TestGdbTable::Items(items) => {
+                    for field in ["Name", "Path", "Type", "Definition"] {
+                        push_name(&mut f, field);
+                        f.push(4);
+                        f.extend(255i32.to_le_bytes());
+                        f.extend([5, 0]);
+                    }
+                    let rows: Vec<Vec<u8>> = items
+                        .iter()
+                        .map(|item| {
+                            let mut row = vec![0u8]; // 4 nullable fields, none null
+                            for value in item {
+                                row.extend(varuint(value.len() as u64));
+                                row.extend(value.as_bytes());
+                            }
+                            row
+                        })
+                        .collect();
+                    finish_table(0, 5, &f, &rows)
+                }
                 TestGdbTable::RasterField => {
                     push_name(&mut f, "RASTER");
                     f.push(9);
@@ -16185,11 +16381,12 @@ mod geodatabase_tests {
                     row.extend(val.as_bytes());
                     finish_table(0, 2, &f, &[row])
                 }
-                TestGdbTable::Point(lon, lat) => {
+                TestGdbTable::Point(lon, lat) | TestGdbTable::LocalPoint(lon, lat) => {
+                    const LOCAL: &str = r#"LOCAL_CS["Site grid",UNIT["metre",1.0]]"#;
                     const WKT: &str = r#"GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]"#;
                     push_name(&mut f, "SHAPE");
                     f.extend([7, 0, 7]);
-                    let w = utf16(WKT);
+                    let w = utf16(if matches!(kind, TestGdbTable::LocalPoint(..)) { LOCAL } else { WKT });
                     f.extend((w.len() as i16).to_le_bytes());
                     f.extend(w);
                     f.push(1);
@@ -16254,6 +16451,259 @@ mod geodatabase_tests {
         Blob(&'static str),
         Text(&'static str, &'static str),
         Point(f64, f64),
+        /// A point of a local engineering drawing, in metres.
+        LocalPoint(f64, f64),
+        /// `GDB_Items`' rows: each item's name, path, type and definition.
+        Items(&'static [[&'static str; 4]]),
+    }
+
+    /// A File Geodatabase added whole puts each feature dataset's layers in a group named after
+    /// it, and leaves a network dataset's internal tables out with a notice; `info.fileLayers` says
+    /// each item's kind, dataset and path, and a table left out still opens by name (#4514).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn filegdb_feature_datasets_become_groups_and_network_tables_are_left_out() {
+        use crate::Session;
+        use serde_json::json;
+        const ITEMS: &[[&str; 4]] = &[
+            ["Transport", "\\Transport", "", "<DEFeatureDataset/>"],
+            ["root_points", "\\root_points", "", "<DEFeatureClassInfo/>"],
+            ["inside_points", "\\Transport\\inside_points", "", "<DEFeatureClassInfo/>"],
+            ["Streets_ND", "\\Transport\\Streets_ND", "{7771FC7D-A38B-4FD3-8225-639D17E9A131}", "<DENetworkDataset/>"],
+            ["ND_1_DirtyObjects", "\\Transport\\ND_1_DirtyObjects", "", "<DETableInfo/>"],
+        ];
+        let dir = Dir(std::env::temp_dir().join(format!("rustgis-gdb-datasets-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let gdb = dir.0.join("fd.gdb");
+        write_test_gdb(
+            &gdb,
+            &[
+                ("GDB_Items", TestGdbTable::Items(ITEMS)),
+                ("root_points", TestGdbTable::Point(8.5, 47.4)),
+                ("inside_points", TestGdbTable::Point(8.6, 47.5)),
+                ("N_1_Desc", TestGdbTable::Text("note", "row")),
+                ("ND_1_DirtyObjects", TestGdbTable::Text("note", "row")),
+            ],
+        )
+        .unwrap();
+        let path = gdb.display().to_string();
+        let mut s = Session::new(crate::Project::default());
+
+        let listed = s.run("info.fileLayers", &json!({"path": path})).unwrap();
+        assert_eq!(listed["layers"], json!(["root_points", "inside_points"]), "{listed}");
+        assert_eq!(
+            listed["items"],
+            json!([
+                {"name": "Transport", "kind": "featureDataset", "dataset": null, "path": "\\Transport"},
+                {"name": "root_points", "kind": "featureClass", "dataset": null, "path": "\\root_points"},
+                {"name": "inside_points", "kind": "featureClass", "dataset": "Transport", "path": "\\Transport\\inside_points"},
+                {"name": "Streets_ND", "kind": "networkDataset", "dataset": "Transport", "path": "\\Transport\\Streets_ND"},
+            ]),
+            "{listed}"
+        );
+
+        let mark = s.notice_mark();
+        let out = s.run("layer.addData", &json!({"path": path})).unwrap();
+        let id = |s: &Session, name: &str| s.map().layer_by_name(name).map(|l| l.id).unwrap();
+        let (root, inside) = (id(&s, "root_points"), id(&s, "inside_points"));
+        let groups: Vec<_> = s.map().groups.iter().map(|g| (g.name.as_str(), g.children.clone())).collect();
+        assert_eq!(groups, [("Transport", vec![inside])], "{out}");
+        assert!(s.map().group_of(root).is_none());
+        assert_eq!(out["groups"], json!([s.map().groups[0].id]), "{out}");
+        assert!(s.project.tables.is_empty());
+        let notices: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
+        let said = "fd: 2 internal tables of its network datasets aren't added; open one by its name with \"layer\"";
+        assert_eq!(notices, [(said.to_string(), None)]);
+        // One Undo step takes the layers and their group.
+        s.run("edit.undo", &json!({})).unwrap();
+        assert!(s.map().layers.is_empty() && s.map().groups.is_empty());
+
+        let mut s = Session::new(crate::Project::default());
+        let mark = s.notice_mark();
+        s.run("layer.addData", &json!({"path": path, "layer": "N_1_Desc"})).unwrap();
+        assert_eq!(s.project.tables.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["N_1_Desc"]);
+        let notices: Vec<_> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert_eq!(notices, ["fd: N_1_Desc is an internal table of a network dataset"]);
+        // A class named by "layer" isn't grouped: only the whole geodatabase is.
+        s.run("layer.addData", &json!({"path": path, "layer": "inside_points"})).unwrap();
+        assert!(s.map().groups.is_empty());
+
+        // In a package too, a table left out of its listing opens by name.
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderMethod};
+        let mut w = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+        w.set_content_methods(vec![EncoderMethod::LZMA.into()]);
+        let mut entry = |name: &str, bytes: Vec<u8>| {
+            w.push_archive_entry(ArchiveEntry::new_file(name), Some(std::io::Cursor::new(bytes))).unwrap();
+        };
+        entry("esriinfo/item.pkinfo", b"<pkinfo><name>F</name><version>3.1</version><type>Map Package</type></pkinfo>".to_vec());
+        for file in std::fs::read_dir(&gdb).unwrap().flatten() {
+            entry(&format!("p30/fd.gdb/{}", file.file_name().to_string_lossy()), std::fs::read(file.path()).unwrap());
+        }
+        let package = dir.0.join("F.mpkx");
+        std::fs::write(&package, w.finish().unwrap().into_inner()).unwrap();
+        let mut s = Session::new(crate::Project::default());
+        s.set_packages_folder(Some(dir.0.join("Packages")));
+        s.run("layer.addData", &json!({"path": package.display().to_string(), "layer": "p30/fd.gdb/N_1_Desc"})).unwrap();
+        assert_eq!(s.project.tables.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["N_1_Desc"]);
+        // Added whole (no "layer" or "layers", or "layer" naming the geodatabase itself), the
+        // package's geodatabase is grouped.
+        s.run("layer.addData", &json!({"path": package.display().to_string()})).unwrap();
+        assert_eq!(s.map().groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Transport"]);
+        s.run("layer.addData", &json!({"path": package.display().to_string(), "layer": "p30/fd.gdb"})).unwrap();
+        assert_eq!(s.map().groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Transport", "Transport"]);
+    }
+
+    /// Layer ids are each map's: when a geodatabase's feature datasets and root classes land on
+    /// maps of their own (a local engineering drawing beside classes with a place on the globe,
+    /// #1971), `layers` holds the ids on the map in view and `onOtherMaps` names the rest (#4514).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn filegdb_layers_landed_on_other_maps_are_named_by_map() {
+        use crate::Session;
+        use serde_json::json;
+        // The names of the layers `out` says were added, sorted: each id of `layers` found on the
+        // map in view, each of `onOtherMaps` on the other map it names.
+        let landed_names = |s: &Session, out: &serde_json::Value| {
+            let name = |m: &rustgis_map::Map, id: &serde_json::Value| {
+                let id = u32::try_from(id.as_u64().unwrap()).unwrap();
+                m.layer(id).map(|l| l.name.clone()).unwrap_or_else(|| panic!("no layer {id} on '{}': {out}", m.name))
+            };
+            let mut names: Vec<String> = out["layers"].as_array().unwrap().iter().map(|id| name(s.map(), id)).collect();
+            for e in out["onOtherMaps"].as_array().unwrap_or_else(|| panic!("nothing on other maps: {out}")) {
+                let map = s.project.maps.iter().find(|m| e["map"] == m.name.as_str()).unwrap();
+                assert_ne!(map.name, s.map().name, "{out}");
+                names.push(name(map, &e["layer"]));
+            }
+            names.sort();
+            names
+        };
+        const ITEMS: &[[&str; 4]] = &[
+            ["Site", "\\Site", "", "<DEFeatureDataset/>"],
+            ["pipes", "\\Site\\pipes", "", "<DEFeatureClassInfo/>"],
+            ["roads", "\\roads", "", "<DEFeatureClassInfo/>"],
+            ["yard", "\\yard", "", "<DEFeatureClassInfo/>"],
+        ];
+        let dir = Dir(std::env::temp_dir().join(format!("rustgis-gdb-maps-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let gdb = dir.0.join("site.gdb");
+        write_test_gdb(
+            &gdb,
+            &[
+                ("GDB_Items", TestGdbTable::Items(ITEMS)),
+                ("roads", TestGdbTable::Point(8.5, 47.4)),
+                ("yard", TestGdbTable::LocalPoint(10.0, 20.0)),
+                ("pipes", TestGdbTable::LocalPoint(30.0, 40.0)),
+            ],
+        )
+        .unwrap();
+        let mut s = Session::new(crate::Project::default());
+        let out = s.run("layer.addData", &json!({"path": gdb.display().to_string()})).unwrap();
+        assert_eq!(landed_names(&s, &out), ["pipes", "roads", "yard"], "{out}");
+        // The dataset's group is on the map its layer landed on.
+        let grouped: Vec<Vec<&str>> = s
+            .project
+            .maps
+            .iter()
+            .flat_map(|m| m.groups.iter().map(|g| g.children.iter().filter_map(|id| m.layer(*id).map(|l| l.name.as_str())).collect()))
+            .collect();
+        assert_eq!(grouped, [["pipes"]], "{out}");
+
+        // A package says the same of the geodatabase it holds, and of a dataset added after it.
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderMethod};
+        let mut w = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+        w.set_content_methods(vec![EncoderMethod::LZMA.into()]);
+        let mut entry = |name: &str, bytes: Vec<u8>| {
+            w.push_archive_entry(ArchiveEntry::new_file(name), Some(std::io::Cursor::new(bytes))).unwrap();
+        };
+        entry("esriinfo/item.pkinfo", b"<pkinfo><name>S</name><version>3.1</version><type>Map Package</type></pkinfo>".to_vec());
+        for file in std::fs::read_dir(&gdb).unwrap().flatten() {
+            entry(&format!("p30/site.gdb/{}", file.file_name().to_string_lossy()), std::fs::read(file.path()).unwrap());
+        }
+        let wells = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[8.5,47.4]}}]}"#;
+        entry("p30/wells.geojson", wells.to_vec());
+        let package = dir.0.join("S.mpkx");
+        std::fs::write(&package, w.finish().unwrap().into_inner()).unwrap();
+        for p in [
+            json!({"path": package.display().to_string()}),
+            json!({"path": package.display().to_string(), "layers": ["p30/site.gdb", "p30/wells.geojson"]}),
+        ] {
+            let mut s = Session::new(crate::Project::default());
+            s.set_packages_folder(Some(dir.0.join("Packages")));
+            let out = s.run("layer.addData", &p).unwrap();
+            assert_eq!(landed_names(&s, &out), ["pipes", "roads", "wells", "yard"], "{out}");
+            assert_eq!(out["layer"], out["layers"][0], "{out}");
+        }
+    }
+
+    /// A project file can hold two maps of one name: a feature dataset's group still goes on the
+    /// map its layers landed on, not on the first of that name (#4514).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn filegdb_groups_go_on_the_map_landed_on_among_maps_of_one_name() {
+        use crate::Session;
+        use serde_json::json;
+        const ITEMS: &[[&str; 4]] = &[
+            ["Mixed", "\\Mixed", "", "<DEFeatureDataset/>"],
+            ["roads", "\\Mixed\\roads", "", "<DEFeatureClassInfo/>"],
+            ["yard", "\\Mixed\\yard", "", "<DEFeatureClassInfo/>"],
+        ];
+        let dir = Dir(std::env::temp_dir().join(format!("rustgis-gdb-twins-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let gdb = dir.0.join("twins.gdb");
+        write_test_gdb(
+            &gdb,
+            &[
+                ("GDB_Items", TestGdbTable::Items(ITEMS)),
+                ("roads", TestGdbTable::Point(8.5, 47.4)),
+                ("yard", TestGdbTable::LocalPoint(10.0, 20.0)),
+            ],
+        )
+        .unwrap();
+        let mut s = Session::new(crate::Project::default());
+        let twin = rustgis_map::Map::new(s.map().name.clone());
+        s.project.maps.push(twin);
+        s.project.active_map = 1;
+        let out = s.run("layer.addData", &json!({"path": gdb.display().to_string()})).unwrap();
+        let grouped: Vec<(usize, Vec<&str>)> = s
+            .project
+            .maps
+            .iter()
+            .enumerate()
+            .flat_map(|(i, m)| {
+                m.groups.iter().map(move |g| (i, g.children.iter().filter_map(|id| m.layer(*id).map(|l| l.name.as_str())).collect()))
+            })
+            .collect();
+        assert_eq!(grouped, [(1, vec!["roads"]), (2, vec!["yard"])], "{out}");
+    }
+
+    /// A feature dataset's group past the map's limit, and a dataset name too long for a group,
+    /// are said; one with standalone tables alone gets no group and nothing is said of it (#4514).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn filegdb_feature_dataset_groups_say_what_they_leave_out_or_cut() {
+        use crate::Session;
+        use rustgis_data::loss::LossCode;
+        let layers = |s: &mut Session| {
+            s.run("project.sample", &serde_json::json!({})).unwrap();
+            s.map_mut().groups.clear();
+            s.map().layers.iter().take(2).map(|l| l.id).collect::<Vec<_>>()
+        };
+        let mut s = Session::new(crate::Project::default());
+        let ids = layers(&mut s);
+        let mark = s.notice_mark();
+        let grouped = vec![("Tables".to_string(), 0, Vec::new()), ("x".repeat(201), 0, ids.clone())];
+        assert_eq!(super::group_feature_datasets(&mut s, "g.gdb", grouped).len(), 1);
+        assert_eq!(s.map().groups[0].name.chars().count(), super::MAX_LAYER_NAME);
+        let notices: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
+        assert_eq!(notices, [("g.gdb: 1 group or layer name cut to 200 characters".to_string(), Some(LossCode::ChangedCut))]);
+
+        while s.map().groups.len() < rustgis_map::MAX_GROUPS {
+            s.map_mut().add_group(rustgis_map::LayerGroup::new("full"));
+        }
+        let mark = s.notice_mark();
+        assert!(super::group_feature_datasets(&mut s, "g.gdb", vec![("Transport".into(), 0, ids)]).is_empty());
+        let notices: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
+        assert_eq!(notices, [("g.gdb: 1 feature dataset added without a group: a map holds at most 2000 groups".to_string(), None)]);
     }
 
     /// A File Geodatabase past the 512-table limit: `info.fileLayers` counts those left out in
@@ -16832,6 +17282,33 @@ mod geodatabase_tests {
         let vec_ahead =
             super::super::reads::read_ahead(&mut s_vec, "layer.addData", &json!({"path": vector_only.display().to_string()})).unwrap();
         assert!(!vec_ahead.reads(), "vector-only .gdb should not prepare raster work");
+
+        // A sole visible raster beside an omitted network internal table produces a note during
+        // landing, so preparation must use `GdbRastersRead` (batch key) rather than the sole-raster
+        // key so landing consumes the prepared result instead of re-reading on the UI thread.
+        const NET_ITEMS: &[[&str; 4]] =
+            &[["Streets_ND", "\\Transport\\Streets_ND", "{7771FC7D-A38B-4FD3-8225-639D17E9A131}", "<DENetworkDataset/>"]];
+        let raster_with_internal = dir.0.join("raster_net.gdb");
+        write_test_gdb(
+            &raster_with_internal,
+            &[
+                ("GDB_Items", TestGdbTable::Items(NET_ITEMS)),
+                ("int8", TestGdbTable::RasterField),
+                ("fras_ras_int8", TestGdbTable::Blob("storage_def")),
+                ("N_1_Desc", TestGdbTable::Text("note", "row")),
+            ],
+        )
+        .unwrap();
+        let mut s_net = Session::new(crate::Project::default());
+        let net_ahead =
+            super::super::reads::read_ahead(&mut s_net, "layer.addData", &json!({"path": raster_with_internal.display().to_string()}))
+                .unwrap();
+        assert!(net_ahead.reads(), "sole raster with internal network table should prepare off-frame work");
+        let net_done = net_ahead.run(&Control::new()).unwrap();
+        assert!(
+            super::super::reads::prepared::<super::GdbRastersRead>(&net_done).is_some(),
+            "sole raster with internal network table must prepare GdbRastersRead to match landing"
+        );
     }
 
     /// With GDAL 3.7+ installed (`raster::gdal::test_runs()`), a mixed `.gdb`'s feature class is

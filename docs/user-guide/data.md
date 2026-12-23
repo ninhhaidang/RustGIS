@@ -48,7 +48,8 @@ database or a file read through GDAL) asks which to add when it is picked, dropp
 double-clicked in the Browser: **Choose Layers** lists them, all ticked, with **Select All**,
 **Select None** and a filter for a long list. Turn **Ask Which Layers to Add** off in the Add Data
 menu to add every layer, as before. Scripts pick one with `layer.addData`'s `"layer"`;
-`info.fileLayers` lists them.
+`info.fileLayers` lists them. A File Geodatabase added whole (everything ticked) puts the layers
+of each feature dataset in a group named after it.
 A DXF drawing opens **Import DXF** when it is picked, dropped or double-clicked: it asks for the
 coordinate system the drawing's coordinates are in (the map's, to start with; blank keeps them as
 they are) and whether its blocks (图块) are drawn. Drawings dropped together ask one after the
@@ -60,9 +61,10 @@ You can also put each set in a separate folder.
 
 A KML, KMZ, GPX, OpenStreetMap, DXF, LandXML or GeoRSS file, a zip of Shapefiles or a File
 Geodatabase that RustGIS reads itself, with layers of several geometry types, adds its polygons
-first and its points last, so its points are drawn on top, and a KML's ground overlays go under
-them. A name given goes to the first map layer added, the bottom one (a standalone table only gets
-it when the file has no map layer). A GeoPackage adds its tables in name order, and a file read
+first and its points last, so its points are drawn on top (in a geodatabase with feature
+datasets, within each dataset), and a KML's ground overlays go under them. A name given goes to the
+first map layer added, the bottom one (a standalone table only gets it when the file has no map
+layer). A GeoPackage adds its tables in name order, and a file read
 through GDAL keeps its layers in the file's order and orders only the types within each layer.
 GeoPackage attribute-only tables are not supported. Adding a whole file reports their count in one
 notice. Tile and other unsupported GeoPackage contents are also counted by type. The omission counts

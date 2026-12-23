@@ -15,6 +15,9 @@ pub struct Chooser {
     listing: Option<crate::Slot<Result<Value, String>>>,
     /// Its layers, and whether each is ticked.
     layers: Vec<(String, bool)>,
+    /// Whether some are in a geodatabase's feature datasets: with all ticked, the whole file is
+    /// added, which puts each dataset's layers in a group.
+    datasets: bool,
     filter: String,
     encoding: String,
     /// Whether its layers are chosen (Ask Which Layers to Add on, and a file that lists them).
@@ -54,6 +57,7 @@ impl Chooser {
             path: path.to_string(),
             listing: Some(slot),
             layers: Vec::new(),
+            datasets: false,
             filter: String::new(),
             encoding: String::new(),
             pick: false,
@@ -184,6 +188,7 @@ pub fn add_file(app: &mut RustGisApp, path: &str) -> Result<Value, String> {
         path: path.to_string(),
         listing: Some(slot),
         layers: Vec::new(),
+        datasets: false,
         filter: String::new(),
         encoding: String::new(),
         pick,
@@ -282,6 +287,15 @@ fn requests(path: &str, layers: &[String], linked: Option<bool>, encoding: &str,
     layers.iter().map(|layer| with(json!({"path": path, "layer": layer}))).collect()
 }
 
+/// The layers [`requests`] takes for those ticked in `layers`: none, for the whole file, when all
+/// are and some are in a feature dataset (`datasets`), whose group only the whole file makes.
+fn ticked(layers: &[(String, bool)], datasets: bool) -> Vec<String> {
+    if datasets && layers.iter().all(|(_, on)| *on) {
+        return Vec::new();
+    }
+    layers.iter().filter(|(_, on)| *on).map(|(n, _)| n.clone()).collect()
+}
+
 /// Adds the layers ticked ([`requests`]), after any file read before them, in turn.
 fn add_chosen(app: &mut RustGisApp, path: &str, layers: &[String], linked: Option<bool>, encoding: &str, columns: &[String]) {
     for p in requests(path, layers, linked, encoding, columns) {
@@ -370,6 +384,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 if c.pick && several(&v) {
                     c.layers =
                         v["layers"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|l| (l.to_string(), true)).collect();
+                    c.datasets = v["items"].as_array().into_iter().flatten().any(|i| i["dataset"].is_string());
                     // Those the listing left out aren't offered: said, as the listing said them.
                     for text in v["leftOutSaid"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                         let over = rustgis_engine::data::loss::LossCode::DroppedOverLimit;
@@ -498,7 +513,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                     .inner
                     .clicked();
                 if enabled && (clicked || (keys_free && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)))) {
-                    add = Some(chosen.clone());
+                    add = Some(ticked(&c.layers, c.datasets));
                 }
                 cancel = crate::widgets::dialog_button(ui, tl!("Cancel"), None, egui::vec2(84.0, 28.0)).clicked();
             });
@@ -614,6 +629,17 @@ mod tests {
         assert_eq!(one_layer_request("G.mpkx", Err("unreadable".into())), json!({"path": "G.mpkx"}));
     }
 
+    /// A geodatabase with feature datasets and every layer ticked is added whole, so they become
+    /// groups; with one unticked, or with no dataset, each ticked layer is added by name (#4514).
+    #[test]
+    fn a_geodatabase_with_feature_datasets_ticked_whole_is_added_whole() {
+        let layers = |on: bool| vec![("roads".to_string(), true), ("rails".to_string(), on)];
+        let asked = |on, datasets| requests("t.gdb", &ticked(&layers(on), datasets), None, "", &[]);
+        assert_eq!(asked(true, true), [json!({"path": "t.gdb"})]);
+        assert_eq!(asked(false, true), [json!({"path": "t.gdb", "layer": "roads"})]);
+        assert_eq!(asked(true, false), [json!({"path": "t.gdb", "layer": "roads"}), json!({"path": "t.gdb", "layer": "rails"})]);
+    }
+
     /// A `.sde` file dropped or added opens the geodatabase form filled from it, and adds no layer.
     #[test]
     fn a_sde_file_added_opens_the_geodatabase_form() {
@@ -657,6 +683,7 @@ mod tests {
             path: path.to_string(),
             listing: Some(slot),
             layers: Vec::new(),
+            datasets: false,
             filter: String::new(),
             encoding: String::new(),
             pick: true,

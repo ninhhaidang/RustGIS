@@ -37,6 +37,8 @@ const NAMED_PAST_LIMIT: usize = 5;
 const MAX_FIELDS: usize = 4096;
 /// Most parts and points one geometry may have (its blob's length bounds them first).
 const MAX_PARTS: u64 = 1 << 24;
+/// The `GDB_Items` type of a network dataset.
+const NETWORK_DATASET: &str = "{7771FC7D-A38B-4FD3-8225-639D17E9A131}";
 /// Most faces of one multipatch merged into its footprint; beyond, its outline is its points' hull.
 const MAX_FACES: usize = 200_000;
 /// Most faces merged for one table, whatever its rows ask: past it, multipatches are hulls, so a
@@ -59,6 +61,8 @@ pub struct Read {
     /// The tables refused because a file of theirs isn't a regular file (by name, with why): not
     /// for GDAL, whose open would wait on that file just the same.
     pub refused: Vec<(String, String)>,
+    /// The tables inside a feature dataset, each with its dataset's name, in catalog order.
+    pub feature_datasets: Vec<(String, String)>,
     /// What the geodatabase as a whole lost or couldn't read: the tables past the first 512 left
     /// out; its item definitions, when a table was read without them.
     pub notes: Vec<crate::loss::Note>,
@@ -107,17 +111,54 @@ fn read_catalog(dir: &Path) -> Result<Vec<(u64, String, Option<f64>, usize)>> {
 pub struct Listing {
     pub entries: Vec<LayerEntry>,
     pub past_limit: Option<(usize, crate::loss::Note)>,
+    /// What the item definitions say of the geodatabase's contents: its feature datasets, the
+    /// entries listed that they define, then its network datasets and topologies.
+    pub items: Vec<CatalogItem>,
+    /// Non-layer items (empty feature datasets, network datasets, topologies) past [`MAX_TABLES`]
+    /// left out of `items`, with the note that says them.
+    pub items_past_limit: Option<(usize, crate::loss::Note)>,
+    /// The internal tables of its network datasets, which aren't in `entries`.
+    pub internal: Vec<String>,
 }
 
-/// The feature classes, tables and raster datasets of a geodatabase folder, from its catalog alone
-/// (leaving out `GDB_…` bookkeeping and raster datasets' internal `fras_…` storage tables), up to
-/// the first 512: those past it are counted, with the note that says them, for the caller to say.
+/// One item of a File Geodatabase as its item definitions describe it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogItem {
+    pub name: String,
+    /// `featureDataset`, `featureClass`, `table`, `rasterDataset`, `networkDataset` or `topology`.
+    pub kind: &'static str,
+    /// The feature dataset it is in.
+    pub dataset: Option<String>,
+}
+
+/// The feature classes, tables and raster datasets of a geodatabase folder, from its catalog and
+/// its item definitions (leaving out `GDB_…` bookkeeping, raster datasets' internal `fras_…` storage
+/// tables and a network dataset's internal tables), up to the first 512: those past it are
+/// counted, with the note that says them, for the caller to say.
 pub fn list(dir: &Path) -> Result<Listing> {
     let name = dir.file_stem().and_then(|s| s.to_str()).unwrap_or("geodatabase");
-    let mut tables = own_tables(read_catalog(dir)?);
+    let listed = read_catalog(dir)?;
+    // Definitions that can't be read leave the listing as the catalog has it: reading says why.
+    let items = load_items(&listed, &|file: &str| read_file(dir, file)).items;
+    let lookup = Lookup::new(&items);
+    let mut tables = own_tables(listed);
+    let internal = take_internal(&mut tables, &lookup);
     let past_limit = cut_to_limit(name, &mut tables, "listed");
-    let entries = tables.into_iter().map(|t| LayerEntry { name: t.name, raster: t.raster }).collect();
-    Ok(Listing { entries, past_limit })
+    let entries: Vec<LayerEntry> = tables.into_iter().map(|t| LayerEntry { name: t.name, raster: t.raster }).collect();
+    let (items, items_past_limit) = catalog_items(name, &entries, &items, &lookup);
+    Ok(Listing { entries, past_limit, items, items_past_limit, internal })
+}
+
+/// What [`read`] says of the table `layer` names when it is one a network dataset keeps for
+/// itself, for a caller that reads it another way (GDAL).
+pub fn internal_table_note(dir: &Path, layer: &str) -> Option<crate::loss::Note> {
+    let name = dir.file_stem().and_then(|s| s.to_str()).unwrap_or("geodatabase");
+    let internal = list(dir).ok()?.internal;
+    internal.iter().find(|t| t.eq_ignore_ascii_case(layer)).map(|table| internal_note(name, table))
+}
+
+fn internal_note(name: &str, table: &str) -> crate::loss::Note {
+    crate::loss::Note::plain(format!("{name}: {} is an internal table of a network dataset", crate::loss::shown(table)))
 }
 
 /// Resolves a raster dataset in a geodatabase folder (`layer` by name, ignoring case, or by one of
@@ -345,6 +386,169 @@ fn cut_to_limit(name: &str, tables: &mut Vec<OwnTable>, done: &str) -> Option<(u
     Some((cut.len(), note))
 }
 
+/// Whether `name` is `prefix`, a number, `_` and one of `suffixes` (ignoring case).
+fn numbered(name: &str, prefix: &str, suffixes: &[&str]) -> bool {
+    strip_ascii_prefix(name, prefix).and_then(|rest| rest.split_once('_')).is_some_and(|(id, suffix)| {
+        !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && suffixes.iter().any(|s| s.eq_ignore_ascii_case(suffix))
+    })
+}
+
+/// What the item definitions say by name, gathered once: the rows of the catalog and of `GDB_Items`
+/// are the file's and may repeat by the million, so no table looks through the items.
+struct Lookup<'a> {
+    /// The definition of each class or table, by its name in lower case.
+    tables: std::collections::HashMap<String, &'a Item>,
+    /// Every name `GDB_Items` gives, in lower case.
+    named: std::collections::HashSet<String>,
+    /// Those of them in a feature dataset that holds a network dataset.
+    beside_network: std::collections::HashSet<String>,
+    /// Whether some item is a network dataset.
+    network: bool,
+}
+
+impl<'a> Lookup<'a> {
+    fn new(items: &'a [Item]) -> Self {
+        let networks: std::collections::HashSet<String> =
+            items.iter().filter(|i| i.network).filter_map(|i| i.dataset.as_deref()).map(str::to_lowercase).collect();
+        let mut tables = std::collections::HashMap::new();
+        let mut named = std::collections::HashSet::new();
+        let mut beside_network = std::collections::HashSet::new();
+        // A domain of a table's name isn't its definition, and a relationship class is only when
+        // no class or table has the name.
+        for roots in [&["DEFeatureClassInfo", "DETableInfo", "DERasterDataset"][..], &["DERelationshipClassInfo"]] {
+            for item in items.iter().filter(|i| roots.contains(&i.root.as_str())) {
+                tables.entry(item.name.to_ascii_lowercase()).or_insert(item);
+            }
+        }
+        for item in items {
+            let name = item.name.to_ascii_lowercase();
+            if item.dataset.as_deref().is_some_and(|d| networks.contains(&d.to_lowercase())) {
+                beside_network.insert(name.clone());
+            }
+            named.insert(name);
+        }
+        Lookup { tables, named, beside_network, network: items.iter().any(|i| i.network) }
+    }
+
+    /// The definition of the class or table named `table`.
+    fn table(&self, table: &str) -> Option<&'a Item> {
+        self.tables.get(&table.to_ascii_lowercase()).copied()
+    }
+
+    /// Whether `table` is one a network dataset keeps for itself, which ArcGIS doesn't show: its
+    /// `N_<id>_…` tables, which `GDB_Items` doesn't name, and the dirty areas and objects
+    /// registered in `GDB_Items` under its feature dataset (as ArcGIS Pro writes them, #4514;
+    /// this assumes they are registered there). Only these names: another table `GDB_Items`
+    /// doesn't name may be the user's.
+    fn internal(&self, table: &str) -> bool {
+        if numbered(table, "N_", &["Desc", "Topology", "EdgeWeight", "JunctionWeight", "TurnWeight", "Props"]) {
+            return self.network && !self.named.contains(&table.to_ascii_lowercase());
+        }
+        numbered(table, "ND_", &["DirtyAreas", "DirtyObjects"]) && self.beside_network.contains(&table.to_ascii_lowercase())
+    }
+}
+
+/// Takes the network datasets' internal tables out of `tables`: their names.
+fn take_internal(tables: &mut Vec<OwnTable>, lookup: &Lookup) -> Vec<String> {
+    let mut internal = Vec::new();
+    tables.retain(|t| {
+        let out = !t.raster && lookup.internal(&t.name);
+        if out {
+            internal.push(t.name.clone());
+        }
+        !out
+    });
+    internal
+}
+
+/// What [`list`] says of each item: the feature datasets of what is listed, then those with
+/// nothing listed in them (at most [`MAX_TABLES`]), then `entries` as their definitions have them
+/// and the network datasets and topologies (at most [`MAX_TABLES`]). Any non-layer items past the
+/// limit are counted and returned with a [`crate::loss::LossCode::DroppedOverLimit`] note.
+fn catalog_items(
+    name: &str,
+    entries: &[LayerEntry],
+    items: &[Item],
+    lookup: &Lookup,
+) -> (Vec<CatalogItem>, Option<(usize, crate::loss::Note)>) {
+    let mut listed: Vec<CatalogItem> = entries
+        .iter()
+        .filter_map(|e| {
+            let item = lookup.table(&e.name)?;
+            let kind = match item.root.as_str() {
+                _ if e.raster => "rasterDataset",
+                "DEFeatureClassInfo" => "featureClass",
+                _ => "table",
+            };
+            Some(CatalogItem { name: e.name.clone(), kind, dataset: item.dataset.clone() })
+        })
+        .collect();
+    let others = items.iter().filter_map(|i| {
+        let kind = if i.network {
+            "networkDataset"
+        } else if i.root == "DETopology" {
+            "topology"
+        } else {
+            return None;
+        };
+        Some(CatalogItem { name: i.name.clone(), kind, dataset: i.dataset.clone() })
+    });
+    let mut cut_count = 0usize;
+    let mut cut_names: Vec<String> = Vec::new();
+    let mut kept_others = 0usize;
+    for item in others {
+        if kept_others < MAX_TABLES {
+            listed.push(item);
+            kept_others += 1;
+        } else {
+            if cut_names.len() < NAMED_PAST_LIMIT {
+                cut_names.push(crate::loss::shown(&item.name));
+            }
+            cut_count += 1;
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<CatalogItem> = listed
+        .iter()
+        .filter_map(|i| i.dataset.as_ref())
+        .filter(|d| seen.insert(d.to_lowercase()))
+        .map(|d| CatalogItem { name: d.clone(), kind: "featureDataset", dataset: None })
+        .collect();
+    let mut kept_empty = 0usize;
+    for item in items.iter().filter(|i| i.root == "DEFeatureDataset") {
+        if !seen.insert(item.name.to_lowercase()) {
+            continue;
+        }
+        if kept_empty < MAX_TABLES {
+            out.push(CatalogItem { name: item.name.clone(), kind: "featureDataset", dataset: None });
+            kept_empty += 1;
+        } else {
+            if cut_names.len() < NAMED_PAST_LIMIT {
+                cut_names.push(crate::loss::shown(&item.name));
+            }
+            cut_count += 1;
+        }
+    }
+    out.extend(listed);
+    let past_limit = (cut_count > 0).then(|| {
+        if cut_count > cut_names.len() {
+            cut_names.push(format!("{} more", cut_count - cut_names.len()));
+        }
+        let names = match cut_names.split_last() {
+            Some((last, [])) => last.clone(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+            None => String::new(),
+        };
+        let what = if cut_count == 1 {
+            format!("1 catalog item past the first {MAX_TABLES} isn't listed")
+        } else {
+            format!("{cut_count} catalog items past the first {MAX_TABLES} aren't listed")
+        };
+        (cut_count, crate::loss::Note::loss(crate::loss::LossCode::DroppedOverLimit, format!("{name}: {what}: {names}")))
+    });
+    (out, past_limit)
+}
+
 /// Whether `table` is the one `layer` names (ignoring case); a raster dataset also by one of its
 /// `fras_*` storage tables.
 fn named(table: &OwnTable, layer: &str) -> bool {
@@ -395,33 +599,22 @@ pub fn read(name: &str, open: &dyn Fn(&str) -> Result<Option<Vec<u8>>>, layer: O
     // What the item definitions say of each table, by its name. Definitions the catalog lists but
     // that can't be read are said once a table is read without them: its system then comes from
     // its own WKT, and its area and length fields are found by their names.
-    let mut items_unread: Option<String> = None;
-    let mut items_refused = false;
-    let items = match listed.iter().find(|(_, n, _, _)| n == "GDB_Items") {
-        None => Vec::new(),
-        Some((row, _, _, _)) => {
-            let file = format!("a{row:08x}");
-            match open(&format!("{file}.gdbtable")).and_then(|t| Ok((t, open(&format!("{file}.gdbtablx"))?))) {
-                Ok((Some(t), Some(x))) => items(&t, &x).unwrap_or_else(|why| {
-                    items_unread = Some(why);
-                    Vec::new()
-                }),
-                Ok((t, x)) => {
-                    items_unread = Some(missing_files(&file, t.is_none(), x.is_none()));
-                    Vec::new()
-                }
-                Err(e) => {
-                    items_refused = refuses(&e);
-                    items_unread = Some(e.to_string());
-                    Vec::new()
-                }
-            }
-        }
-    };
+    let ItemsRead { items, unread: items_unread, refused: items_refused } = load_items(&listed, open);
+    let lookup = Lookup::new(&items);
     // A table named in `layer` is looked for in the whole catalog: the limit is on what is read.
     let mut tables = own_tables(listed);
-    if let Some(l) = layer {
-        tables.retain(|t| named(t, l));
+    // A network dataset's internal tables are read only when named.
+    match layer {
+        Some(l) => tables.retain(|t| named(t, l)),
+        None => match take_internal(&mut tables, &lookup).len() {
+            0 => {}
+            1 => out.notes.push(crate::loss::Note::plain(format!(
+                "{name}: 1 internal table of its network datasets isn't added; open it by its name with \"layer\""
+            ))),
+            n => out.notes.push(crate::loss::Note::plain(format!(
+                "{name}: {n} internal tables of its network datasets aren't added; open one by its name with \"layer\""
+            ))),
+        },
     }
     out.notes.extend(cut_to_limit(name, &mut tables, "read").map(|(_, note)| note));
     // The notes each table read may share with others (of its coordinate system).
@@ -432,6 +625,10 @@ pub fn read(name: &str, open: &dyn Fn(&str) -> Result<Option<Vec<u8>>>, layer: O
                 out.rasters.push(table_name);
             }
             continue;
+        }
+        // Said of a table left for GDAL too, so it goes in its dataset's group.
+        if let Some(dataset) = lookup.table(&table_name).and_then(|i| i.dataset.clone()) {
+            out.feature_datasets.push((table_name.clone(), dataset));
         }
         if compressed {
             out.unread.push((table_name, "it is compressed".into()));
@@ -470,6 +667,9 @@ pub fn read(name: &str, open: &dyn Fn(&str) -> Result<Option<Vec<u8>>>, layer: O
         });
         match read_table_sharing(&table_name, &t, &x, wkid, measures.as_deref()) {
             Ok(Some((ds, mut report, sharing))) => {
+                if layer.is_some() && lookup.internal(&table_name) {
+                    report.messages.push(internal_note(name, &table_name));
+                }
                 if name_unreadable > 0 {
                     report.messages.insert(0, encoding(&table_name, "its name", name_unreadable));
                 }
@@ -523,6 +723,49 @@ struct Item {
     /// `LengthFieldName`): none for a point class, or for a definition that names neither; `None`
     /// for an item that isn't a feature class (a domain, a relationship class, a table).
     measures: Option<Vec<String>>,
+    /// The local name of its definition's root element ([`root_name`]).
+    root: String,
+    /// The feature dataset it is in, from its `Path`.
+    dataset: Option<String>,
+    /// Whether it is a network dataset.
+    network: bool,
+}
+
+/// The item definitions read ([`load_items`]): none without a `GDB_Items`, and why when it is
+/// listed but can't be read, `refused` when that is for a file that isn't a regular file.
+#[derive(Default)]
+struct ItemsRead {
+    items: Vec<Item>,
+    unread: Option<String>,
+    refused: bool,
+}
+
+/// Reads `GDB_Items` of the geodatabase whose catalog is `listed`, its files given by `open`.
+fn load_items(listed: &[(u64, String, Option<f64>, usize)], open: &dyn Fn(&str) -> Result<Option<Vec<u8>>>) -> ItemsRead {
+    let mut read = ItemsRead::default();
+    let Some((row, _, _, _)) = listed.iter().find(|(_, n, _, _)| n == "GDB_Items") else { return read };
+    let file = format!("a{row:08x}");
+    match open(&format!("{file}.gdbtable")).and_then(|t| Ok((t, open(&format!("{file}.gdbtablx"))?))) {
+        Ok((Some(t), Some(x))) => match items(&t, &x) {
+            Ok(items) => read.items = items,
+            Err(why) => read.unread = Some(why),
+        },
+        Ok((t, x)) => read.unread = Some(missing_files(&file, t.is_none(), x.is_none())),
+        Err(e) => {
+            read.refused = refuses(&e);
+            read.unread = Some(e.to_string());
+        }
+    }
+    read
+}
+
+/// The feature dataset an item's `Path` puts it in: the first part of `\dataset\name`.
+fn feature_dataset(path: &str) -> Option<String> {
+    let mut parts = path.split('\\').filter(|p| !p.is_empty());
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(dataset), Some(_), None) => Some(dataset.to_string()),
+        _ => None,
+    }
 }
 
 /// The local name of an XML definition's root element, past its prolog and any comments before
@@ -556,6 +799,8 @@ fn items(t: &[u8], x: &[u8]) -> std::result::Result<Vec<Item>, String> {
     let (Some(name_at), Some(def_at)) = (table.field("Name"), table.field("Definition")) else {
         return Err("it lacks its Name or Definition field".into());
     };
+    // Without these (another release's table), no item is in a feature dataset or a network.
+    let (path_at, type_at) = (table.field("Path"), table.field("Type"));
     let text = |xml: &str, tag: &str| -> Option<String> {
         let open = format!("<{tag}>");
         let start = xml.find(&open)? + open.len();
@@ -572,7 +817,18 @@ fn items(t: &[u8], x: &[u8]) -> std::result::Result<Vec<Item>, String> {
             // ArcGIS writes the root `<DEFeatureClassInfo …>`, GDAL `<typens:DEFeatureClassInfo …>`.
             let measures = (root_name(def) == "DEFeatureClassInfo")
                 .then(|| ["AreaFieldName", "LengthFieldName"].iter().filter_map(|tag| text(def, tag)).filter(|n| !n.is_empty()).collect());
-            Some(Item { name, wkid: code("LatestWKID").or_else(|| code("WKID")), measures })
+            let field = |at: Option<usize>| match at.and_then(|i| values.get(i)).map(|v| &v.value) {
+                Some(Value::Text(text)) => Some(text.as_str()),
+                _ => None,
+            };
+            Some(Item {
+                name,
+                wkid: code("LatestWKID").or_else(|| code("WKID")),
+                measures,
+                root: root_name(def).to_string(),
+                dataset: field(path_at).and_then(feature_dataset),
+                network: field(type_at).is_some_and(|t| t.eq_ignore_ascii_case(NETWORK_DATASET)),
+            })
         })
         .collect::<Vec<_>>())
 }

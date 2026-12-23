@@ -219,10 +219,11 @@ fn table(layer_flags: u32, fields: &[F], rows: &[Vec<V>]) -> (Vec<u8>, Vec<u8>) 
     t[24..32].copy_from_slice(&size.to_le_bytes());
     t[32..40].copy_from_slice(&40i64.to_le_bytes());
     let mut x = Vec::new();
-    for v in [3i32, 1, rows.len() as i32, 4] {
+    let blocks = offsets.len().div_ceil(1024).max(1);
+    for v in [3i32, blocks as i32, rows.len() as i32, 4] {
         x.extend(v.to_le_bytes());
     }
-    for i in 0..1024 {
+    for i in 0..blocks * 1024 {
         x.extend(offsets.get(i).copied().unwrap_or(0).to_le_bytes());
     }
     x.extend([0u8; 16]);
@@ -2036,4 +2037,211 @@ fn the_error_of_an_unreadable_geodatabase_escapes_the_table_name() {
     files.retain(|(n, _)| n != "a00000002.gdbtable");
     let err = read("ctrl", &|name: &str| Ok(files.iter().find(|(n, _)| n == name).map(|(_, b)| b.clone())), None).unwrap_err();
     assert_eq!(err.to_string(), "unsupported file type: ctrl: roads\\u{a}\\u{1b}[31mFAKE: its file a00000002.gdbtable is missing");
+}
+
+/// A network dataset's internal tables are left out only beside a network dataset, by their own
+/// names: a table `GDB_Items` defines, or one in another feature dataset, is kept (#4514).
+#[test]
+fn network_internal_tables_are_hidden_only_beside_a_network() {
+    const NETWORK: &str = "{7771fc7d-a38b-4fd3-8225-639d17e9a131}";
+    let row = |name: &'static str, path: &'static str, kind: &'static str, definition: &'static str| {
+        vec![V::Text(Some(name)), V::Text(Some(path)), V::Text(Some(kind)), V::Text(Some(definition))]
+    };
+    let text = |name| (name, table(0, &[F::Oid, F::Text("note")], &[vec![V::Text(Some("row"))]]));
+    let names = ["Kept", "n_1_props", "N_2_Props", "N_x_Props", "N_1_Other", "ND_1_DirtyAreas", "nd_2_dirtyobjects"];
+    let gdb = |network: bool| {
+        let mut items = vec![
+            // Registered, so the user's own.
+            row("N_2_Props", "\\N_2_Props", "", "<DETableInfo/>"),
+            row("ND_1_DirtyAreas", "\\Other\\ND_1_DirtyAreas", "", "<DEFeatureClassInfo/>"),
+            row("nd_2_dirtyobjects", "\\Roads\\nd_2_dirtyobjects", "", "<DETableInfo/>"),
+        ];
+        if network {
+            items.push(row("Roads_ND", "\\ROADS\\Roads_ND", NETWORK, "<DENetworkDataset/>"));
+        }
+        let fields = [F::Oid, F::Text("Name"), F::Text("Path"), F::Text("Type"), F::Text("Definition")];
+        let mut tables = vec![("GDB_Items", table(0, &fields, &items))];
+        tables.extend(names.into_iter().map(text));
+        let files = geodatabase(tables);
+        read("test", &|name: &str| Ok(files.iter().find(|(n, _)| n == name).map(|(_, b)| b.clone())), None).unwrap()
+    };
+    let read_names = |r: &Read| r.layers.iter().map(|(ds, _)| ds.name.clone()).collect::<Vec<_>>();
+
+    let without = gdb(false);
+    assert_eq!(read_names(&without), names);
+    assert!(without.notes.is_empty(), "{:?}", without.notes);
+
+    let with = gdb(true);
+    assert_eq!(read_names(&with), ["Kept", "N_2_Props", "N_x_Props", "N_1_Other", "ND_1_DirtyAreas"]);
+    assert_eq!(with.feature_datasets, [("ND_1_DirtyAreas".to_string(), "Other".to_string())]);
+    let notes: Vec<_> = with.notes.iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(notes, ["test: 2 internal tables of its network datasets aren't added; open one by its name with \"layer\""]);
+
+    for (path, dataset) in [("", None), ("\\", None), ("\\a", None), ("\\a\\b", Some("a")), ("\\a\\b\\c", None)] {
+        assert_eq!(feature_dataset(path).as_deref(), dataset, "{path:?}");
+    }
+}
+
+/// A feature dataset `GDB_Items` defines is an item even with nothing listed in it, and one that
+/// has something is listed once (#4514).
+#[test]
+fn a_feature_dataset_with_nothing_listed_is_still_an_item() {
+    let row = |name: &'static str, path: &'static str, definition: &'static str| {
+        vec![V::Text(Some(name)), V::Text(Some(path)), V::Text(Some("")), V::Text(Some(definition))]
+    };
+    let items = [
+        row("Empty", "\\Empty", "<DEFeatureDataset/>"),
+        row("Transport", "\\Transport", "<typens:DEFeatureDataset/>"),
+        row("roads", "\\Transport\\roads", "<DETableInfo/>"),
+    ];
+    let fields = [F::Oid, F::Text("Name"), F::Text("Path"), F::Text("Type"), F::Text("Definition")];
+    let roads = table(0, &[F::Oid, F::Text("note")], &[vec![V::Text(Some("row"))]]);
+    let dir = tempfile::tempdir().unwrap();
+    for (file, bytes) in geodatabase(vec![("GDB_Items", table(0, &fields, &items)), ("roads", roads)]) {
+        std::fs::write(dir.path().join(file), bytes).unwrap();
+    }
+    let listed = list(dir.path()).unwrap();
+    let items: Vec<_> = listed.items.iter().map(|i| (i.name.as_str(), i.kind, i.dataset.as_deref())).collect();
+    assert_eq!(items, [("Transport", "featureDataset", None), ("Empty", "featureDataset", None), ("roads", "table", Some("Transport"))]);
+}
+
+/// A network's internal table read another way than [`read`] (through GDAL) is said as one (#4514).
+#[test]
+fn a_network_table_read_another_way_is_still_said() {
+    let text = || table(0, &[F::Oid, F::Text("note")], &[vec![V::Text(Some("row"))]]);
+    let network =
+        vec![V::Text(Some("Net")), V::Text(Some("\\Roads\\Net")), V::Text(Some(NETWORK_DATASET)), V::Text(Some("<DENetworkDataset/>"))];
+    let fields = [F::Oid, F::Text("Name"), F::Text("Path"), F::Text("Type"), F::Text("Definition")];
+    let dir = tempfile::tempdir().unwrap();
+    let gdb = dir.path().join("net.gdb");
+    std::fs::create_dir(&gdb).unwrap();
+    for (file, bytes) in geodatabase(vec![("GDB_Items", table(0, &fields, &[network])), ("N_1_Desc", text()), ("roads", text())]) {
+        std::fs::write(gdb.join(file), bytes).unwrap();
+    }
+    let note = internal_table_note(&gdb, "n_1_desc").map(|n| n.text);
+    assert_eq!(note.as_deref(), Some("net: N_1_Desc is an internal table of a network dataset"));
+    assert!(internal_table_note(&gdb, "roads").is_none());
+}
+
+/// The feature dataset of a class in a geodatabase GDAL writes (3.6 or later) is read from its
+/// item definitions.
+#[test]
+fn gdal_feature_dataset_is_read() {
+    if !crate::source::gdal::test_runs().unwrap() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let gdb = dir.path().join("fd.gdb");
+    let gdb_s = gdb.display().to_string();
+    let csv = |name: &str, wkt: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, format!("id,WKT\n1,\"{wkt}\"\n")).unwrap();
+        path.display().to_string()
+    };
+    let (a, b) = (csv("a.csv", "POINT (0 0)"), csv("b.csv", "LINESTRING (0 0,1 1)"));
+    let run = |args: &[&str]| {
+        let ok = std::process::Command::new("ogr2ogr").args(args).status().is_ok_and(|s| s.success());
+        assert!(ok, "ogr2ogr {args:?}");
+    };
+    let common = ["-a_srs", "EPSG:4326", "-oo", "GEOM_POSSIBLE_NAMES=WKT"];
+    let mut first = vec!["-f", "OpenFileGDB", &gdb_s, &a, "-nln", "root_points", "-nlt", "POINT"];
+    first.extend(common);
+    run(&first);
+    let mut second = vec!["-f", "OpenFileGDB", "-update", &gdb_s, &b, "-nln", "inside_lines", "-nlt", "LINESTRING"];
+    second.extend(common);
+    second.extend(["-lco", "FEATURE_DATASET=Transport"]);
+    run(&second);
+    let listed = list(&gdb).unwrap();
+    let items: Vec<_> = listed.items.iter().map(|i| (i.name.as_str(), i.kind, i.dataset.as_deref())).collect();
+    assert_eq!(
+        items,
+        [("Transport", "featureDataset", None), ("root_points", "featureClass", None), ("inside_lines", "featureClass", Some("Transport"))]
+    );
+    let read = read_dir(&gdb, None).unwrap();
+    assert_eq!(read.feature_datasets, [("inside_lines".to_string(), "Transport".to_string())]);
+}
+
+/// Looking for network tables stays linear however many rows the catalog and `GDB_Items` repeat,
+/// as a damaged or crafted row index can (#4514); the generous wall-clock bound guards against a
+/// quadratic regression without flaking on loaded debug runners.
+#[test]
+fn network_tables_are_found_quickly_however_many_rows_name_them() {
+    let row = |name: &'static str, path: &'static str, kind: &'static str| {
+        vec![V::Text(Some(name)), V::Text(Some(path)), V::Text(Some(kind)), V::Text(Some("<DETableInfo/>"))]
+    };
+    let fields = [F::Oid, F::Text("Name"), F::Text("Path"), F::Text("Type"), F::Text("Definition")];
+    let items: Vec<Vec<V>> = (0..20_000)
+        .map(|_| row("ND_1_DirtyAreas", "\\Other\\ND_1_DirtyAreas", ""))
+        .chain([row("Net", "\\Roads\\Net", NETWORK_DATASET)])
+        .collect();
+    let (items_t, items_x) = table(0, &fields, &items);
+    let names = ["GDB_SystemCatalog", "GDB_Items"]
+        .into_iter()
+        .chain(std::iter::repeat_n("ND_1_DirtyAreas", 10_000))
+        .chain(std::iter::repeat_n("N_1_Desc", 10_000));
+    let catalog: Vec<Vec<V>> = names.map(|n| vec![V::Text(Some(n)), V::Int(Some(0))]).collect();
+    let (t, x) = table(0, &[F::Oid, F::Text("Name"), F::Int("FileFormat")], &catalog);
+    let dir = tempfile::tempdir().unwrap();
+    let write = |file: &str, bytes: &[u8]| std::fs::write(dir.path().join(file), bytes).unwrap();
+    write("a00000001.gdbtable", &t);
+    write("a00000001.gdbtablx", &x);
+    write("a00000002.gdbtable", &items_t);
+    write("a00000002.gdbtablx", &items_x);
+    let start = std::time::Instant::now();
+    let listed = list(dir.path()).unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(60), "{:?}", start.elapsed());
+    // N_1_Desc is the network's; ND_1_DirtyAreas, in another dataset, isn't.
+    assert_eq!(listed.internal.len(), 10_000);
+    assert_eq!(listed.entries.len(), MAX_TABLES);
+}
+
+/// Non-layer catalog items (empty feature datasets, network datasets, topologies) past `MAX_TABLES`
+/// are counted and reported with `DroppedOverLimit`; within the limit, nothing is reported (#4514).
+#[test]
+fn catalog_items_past_the_limit_are_counted_and_said() {
+    let fields = [F::Oid, F::Text("Name"), F::Text("Path"), F::Text("Type"), F::Text("Definition")];
+    let make_gdb = |count: usize| {
+        let rows: Vec<Vec<V>> = (0..count)
+            .map(|_| vec![V::Text(Some("Topo")), V::Text(Some("\\Topo")), V::Text(Some("")), V::Text(Some("<DETopology/>"))])
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let gdb = dir.path().join("many.gdb");
+        std::fs::create_dir(&gdb).unwrap();
+        for (file, bytes) in geodatabase(vec![("GDB_Items", table(0, &fields, &rows))]) {
+            std::fs::write(gdb.join(file), bytes).unwrap();
+        }
+        (dir, gdb)
+    };
+
+    let (_clean_dir, clean_gdb) = make_gdb(MAX_TABLES);
+    let clean = list(&clean_gdb).unwrap();
+    assert_eq!(clean.items.len(), MAX_TABLES);
+    assert!(clean.items_past_limit.is_none());
+
+    let (_over_dir, over_gdb) = make_gdb(MAX_TABLES + 3);
+    let over = list(&over_gdb).unwrap();
+    assert_eq!(over.items.len(), MAX_TABLES);
+    let (cut, note) = over.items_past_limit.expect("items past limit must be reported");
+    assert_eq!(cut, 3);
+    assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedOverLimit));
+    assert!(note.text.contains("3 catalog items past the first 512"), "{}", note.text);
+
+    // Distinct empty feature datasets past `MAX_TABLES` are also counted and reported.
+    let empty_items: Vec<Item> = (0..MAX_TABLES + 2)
+        .map(|i| Item {
+            name: format!("DS_{i:04}"),
+            wkid: None,
+            measures: None,
+            root: "DEFeatureDataset".to_string(),
+            dataset: None,
+            network: false,
+        })
+        .collect();
+    let lookup = Lookup::new(&empty_items);
+    let (kept, past) = catalog_items("many", &[], &empty_items, &lookup);
+    assert_eq!(kept.len(), MAX_TABLES);
+    let (cut, note) = past.expect("empty feature datasets past limit must be reported");
+    assert_eq!(cut, 2);
+    assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedOverLimit));
+    assert!(note.text.contains("DS_0512") && note.text.contains("DS_0513"), "{}", note.text);
 }
