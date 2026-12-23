@@ -465,26 +465,7 @@ fn status(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
         crate::i18n::fmt("Connected agents: {n} ({names})", &[("n", &count), ("names", &names.join(", "))])
     };
     ui.label(RichText::new(said).small().color(if n > 0 { t.green } else { t.text }));
-    if let Some(last) = relay.last_action() {
-        let secs = last.at.elapsed().as_secs().to_string();
-        let args = [("call", last.detail.as_str()), ("secs", secs.as_str())];
-        let text = if last.ok {
-            crate::i18n::fmt("Last agent call: {call} ({secs} s ago)", &args)
-        } else {
-            crate::i18n::fmt("Last agent call failed: {call} ({secs} s ago)", &args)
-        };
-        ui.label(RichText::new(text).small().color(if last.ok { t.text_dim } else { t.red }));
-        // The age counts while it is shown.
-        ui.ctx().request_repaint_after(Duration::from_secs(1));
-    } else if n == 0 {
-        ui.label(
-            RichText::new(tl!(
-                "An agent connects when it starts, once RustGIS is added to it. One that uses HTTP doesn't stay connected: only its calls show here."
-            ))
-            .small()
-            .color(t.text_dim),
-        );
-    }
+    connection_activity(ui, t, n, relay.last_action());
     ui.horizontal_wrapped(|ui| {
         let hint = tl!("Starts rustgis-cli as your agent would and asks this app for an answer. It doesn't check the agent's own setup.");
         if ui.add_enabled(!testing, egui::Button::new(tl!("Test connection"))).on_hover_text(hint).clicked() {
@@ -507,6 +488,28 @@ fn status(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
             );
         }
         None => {}
+    }
+}
+
+/// The last call and the notes that explain the two ways an agent reaches this relay.
+fn connection_activity(ui: &mut egui::Ui, t: &Tokens, attached: usize, last: Option<rustgis_assistant::relay::Action>) {
+    if let Some(last) = last.as_ref() {
+        let secs = last.at.elapsed().as_secs().to_string();
+        let args = [("call", last.detail.as_str()), ("secs", secs.as_str())];
+        let text = if last.ok {
+            crate::i18n::fmt("Last agent call: {call} ({secs} s ago)", &args)
+        } else {
+            crate::i18n::fmt("Last agent call failed: {call} ({secs} s ago)", &args)
+        };
+        ui.label(RichText::new(text).small().color(if last.ok { t.text_dim } else { t.red }));
+        // The age counts while it is shown.
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
+    if attached == 0 {
+        if last.is_none() {
+            ui.label(RichText::new(tl!("An agent connects when it starts, once RustGIS is added to it.")).small().color(t.text_dim));
+        }
+        ui.label(RichText::new(tl!("One that uses HTTP doesn't stay connected: only its calls show here.")).small().color(t.text_dim));
     }
 }
 
@@ -736,6 +739,39 @@ fn instructions(app: &RustGisApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// HTTP agents leave their last call behind, but not an attachment; their explanation stays
+    /// until another agent is attached, while the start-up explanation is only shown beforehand.
+    #[test]
+    fn the_http_agent_note_stays_after_a_call_while_no_agent_is_attached() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut h = egui_kittest::Harness::builder().build_ui_state(
+            |ui, state: &mut (usize, bool)| {
+                let last = state.1.then(|| rustgis_assistant::relay::Action {
+                    label: "map.zoomIn".into(),
+                    detail: "map.zoomIn".into(),
+                    ok: true,
+                    at: std::time::Instant::now(),
+                });
+                connection_activity(ui, &Tokens::light(), state.0, last);
+            },
+            (0, false),
+        );
+        const START: &str = "An agent connects when it starts, once RustGIS is added to it.";
+        const HTTP: &str = "One that uses HTTP doesn't stay connected: only its calls show here.";
+        h.get_by_label(START);
+        h.get_by_label(HTTP);
+
+        h.state_mut().1 = true;
+        h.run_steps(2);
+        assert!(h.query_by_label(START).is_none(), "the start-up note remains after the first call");
+        h.get_by_label(HTTP);
+
+        h.state_mut().0 = 1;
+        h.run_steps(2);
+        assert!(h.query_by_label(HTTP).is_none(), "the HTTP note remains while an agent is attached");
+    }
 
     /// A remembered relay that cannot start leaves agents on with the file bridge, and says so.
     #[test]
