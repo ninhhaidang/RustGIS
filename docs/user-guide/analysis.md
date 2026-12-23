@@ -1616,7 +1616,10 @@ instead.
   the cell holding them, and keeps only the cells that hold any. It adds `count` and
   `density_per_km2` (by that cell's area, since H3, S2 and hexagon cells differ in size), and a
   numeric field's `_sum` and `_mean`, where a feature's value counts once in each cell (a
-  multipoint's, however many of its points fall there). In the same system and resolution the two
+  multipoint's, however many of its points fall there). Features with no point to count (no
+  geometry, an empty one, or a line or polygon) are left out and counted in a notice
+  (`dropped.feature`); points with no usable position, and the points of a cell that can't be
+  drawn, are counted in another (`dropped.geometry`). In the same system and resolution the two
   tools give the same ids, so their layers join on the id field.
 - **Every layer** writes the cell's id, `resolution` and `area_km2`, the cell's own area on the
   ground, measured on the authalic sphere (the one with the WGS 84 ellipsoid's total area), so it
@@ -1627,8 +1630,9 @@ instead.
   the same cell whatever layer or extent it's gridded with. Its ids only mean something in that
   projection, which the `plane` field names. In a projection local to the area (a national or UTM
   system), every cell has about the same area on the ground; in Web Mercator, cells shrink on the
-  ground away from the equator, and stop at 85.05° north and south: an area past it is cut there,
-  and a point past it left out, each said in the run's message. A cell whose corners the
+  ground away from the equator, and stop at 85.05° north and south: Generate Tessellation cuts an
+  area past it there and says so in the run's message, and Aggregate Points to Grid leaves a
+  point past it out and counts it in its notice. A cell whose corners the
   projection can't take back to longitudes and latitudes is left out, and counted too.
 - **Limits:** a run makes at most 200,000 cells, and one whose area would need far more is refused
   before it's covered, with the count in the message.
