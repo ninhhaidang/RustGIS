@@ -530,6 +530,18 @@ mod native {
 
         /// As [`FileSync::changed`], with the source's parts as [`FileSync::parts_of`] gives them.
         pub(crate) fn changed_among(&self, now: &[(String, PathBuf)]) -> Result<Vec<String>> {
+            self.changed_among_inner(now, false)
+        }
+
+        /// As [`FileSync::changed`], but returns an I/O error instead of counting an unreadable
+        /// file as differing: used by the desktop watcher so a temporary content-read failure
+        /// reports unreadable and retries on the next scan rather than recording a lasting
+        /// mismatch.
+        pub fn try_changed(&self, path: &Path) -> Result<Vec<String>> {
+            self.changed_among_inner(&parts(path), true)
+        }
+
+        fn changed_among_inner(&self, now: &[(String, PathBuf)], err_on_io: bool) -> Result<Vec<String>> {
             let mut changed = Vec::new();
             let (pairs, theirs) = pair(self, now);
             // Files there now that aren't the record's; not a name `parts` gives for a part that
@@ -564,8 +576,10 @@ mod native {
                     (Some(was), Ok(Some(len))) if len == was.len => match sha256(p) {
                         Ok(hash) => hash == was.sha256,
                         Err(DataError::Cancelled) => return Err(DataError::Cancelled),
+                        Err(e @ DataError::Io(_)) if err_on_io => return Err(e),
                         Err(_) => false,
                     },
+                    (_, Err(e @ DataError::Io(_))) if err_on_io => return Err(e),
                     _ => false,
                 };
                 if !same {
@@ -885,5 +899,29 @@ mod tests {
         assert!(!geojson.every_spelling);
         assert!(!serde_json::to_string(&geojson).unwrap().contains("every spelling"));
         assert!(FileSync::read(&dir.path().join("b.shp")).unwrap().every_spelling);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn try_changed_reports_io_error_while_changed_keeps_conservative_diff() {
+        use std::os::unix::fs::PermissionsExt;
+        struct Restore(std::path::PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.geojson");
+        std::fs::write(&path, r#"{"type":"FeatureCollection","features":[]}"#).unwrap();
+        let record = FileSync::read(&path).unwrap();
+        let _restore = Restore(path.clone());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&path).is_ok() {
+            // Running as root bypasses 0o000 permissions.
+            return;
+        }
+        assert!(matches!(record.try_changed(&path), Err(crate::DataError::Io(_))));
+        assert_eq!(record.changed(&path).unwrap(), vec!["a.geojson"]);
     }
 }

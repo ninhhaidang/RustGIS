@@ -8,6 +8,8 @@
 //! targets, runs the scans and shows what the monitor says. Monitor state is the app's alone: it
 //! never dirties the project or adds an undo step.
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rustgis_engine::Session;
 use rustgis_engine::data::sync::FileSync;
@@ -447,9 +449,101 @@ fn targets(s: &Session) -> Vec<Found> {
     out
 }
 
-/// One scan's observations by key, and each published layer's file parts that differ from its
-/// record by length or presence ([`FileSync::resized`]), with the record compared.
-type Scanned = crate::Slot<(Vec<(String, Seen)>, Vec<(Target, FileSync, Vec<String>)>)>;
+/// Outcome of one published layer's check against its record on a scan thread.
+enum CheckOutcome {
+    /// Length or presence check ([`FileSync::resized`]).
+    Resized(Vec<String>),
+    /// Full hash check ([`FileSync::try_changed`]) completed for `generation`; `parts` is empty
+    /// when the file matches `record`.
+    Verified { generation: u64, parts: Vec<String> },
+    /// Full hash check failed with an I/O read error while metadata was still readable: keep
+    /// `verify` pending so a later scan retries when access returns, and report unreadable.
+    Unreadable { generation: u64, error: String },
+    /// Full hash check was cancelled before completing: leave `verify` pending.
+    Cancelled,
+}
+
+/// One published layer's check against its record on a scan thread.
+struct RecordCheck {
+    target: Target,
+    record: FileSync,
+    outcome: CheckOutcome,
+}
+
+/// One scan's observations by key, and each published layer's check against its record: by length
+/// or presence normally ([`FileSync::resized`]), or by hash ([`FileSync::try_changed`]) on the
+/// first scan after an outside publish.
+type Scanned = crate::Slot<(Vec<(String, Seen)>, Vec<RecordCheck>)>;
+
+/// Shared progress clock and cancel flag for an in-flight scan: bumped by the scan thread after
+/// each file it checks and after each chunk hashed by [`FileSync::try_changed`], so slow hashing
+/// of a large local file does not trip the [`STALLED`] notice while an unresponsive drive still
+/// does, and cancelled when the owning [`ActiveScan`] is dropped (for example on a project switch).
+#[derive(Clone)]
+struct ScanProgress {
+    started: web_time::Instant,
+    /// Milliseconds elapsed since `started` when the scan last made progress.
+    last_ms: Arc<AtomicU64>,
+    /// Set when the owning [`ActiveScan`] is dropped so the scan thread stops reading disk.
+    cancelled: Arc<AtomicBool>,
+}
+
+impl ScanProgress {
+    fn new(started: web_time::Instant) -> Self {
+        Self { started, last_ms: Arc::new(AtomicU64::new(0)), cancelled: Arc::new(AtomicBool::new(false)) }
+    }
+
+    fn touch(&self) {
+        let elapsed = u64::try_from(web_time::Instant::now().saturating_duration_since(self.started).as_millis()).unwrap_or(u64::MAX);
+        self.last_ms.fetch_max(elapsed, Ordering::Relaxed);
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    fn is_stalled(&self, now: web_time::Instant) -> bool {
+        let elapsed = now.saturating_duration_since(self.started);
+        let last = web_time::Duration::from_millis(self.last_ms.load(Ordering::Relaxed));
+        elapsed.saturating_sub(last) >= STALLED
+    }
+}
+
+impl rustgis_engine::data::progress::Probe for ScanProgress {
+    fn cancelled(&self) -> bool {
+        self.is_cancelled()
+    }
+    fn begin(&self, _: u64) {
+        self.touch();
+    }
+    fn advance(&self, _: u64) {
+        self.touch();
+    }
+}
+
+/// An in-flight scan owned by [`Watch`]. Dropping it cancels the scan thread's probe so a project
+/// switch or watcher teardown stops an ongoing verifying hash instead of reading to EOF.
+struct ActiveScan {
+    id: u64,
+    slot: Scanned,
+    progress: ScanProgress,
+}
+
+impl ActiveScan {
+    fn new(id: u64, slot: Scanned, progress: ScanProgress) -> Self {
+        Self { id, slot, progress }
+    }
+}
+
+impl Drop for ActiveScan {
+    fn drop(&mut self) {
+        self.progress.cancel();
+    }
+}
 
 /// The app's side of the monitor: its targets, its one scan at a time and when the next is due.
 #[derive(Default)]
@@ -459,16 +553,37 @@ pub struct Watch {
     opened: u64,
     revision: Option<u64>,
     scans: u64,
-    scan: Option<(u64, Scanned, web_time::Instant)>,
+    scan: Option<ActiveScan>,
     due: Option<web_time::Instant>,
     wanted: bool,
     focused: bool,
     /// A scan couldn't start, or one hasn't answered for [`STALLED`]: said once each.
     said_failed: bool,
     said_stalled: bool,
-    /// Each published layer's file parts the latest scan found resized against the record it
-    /// compared with; it counts only while the layer still has that record.
+    /// Each published layer's file parts the latest length-only scan found resized against the
+    /// record it compared with; it counts only while the layer still has that record. The first
+    /// readable scan after an outside publish hashes the file instead ([`Watch::verify`]) and
+    /// keeps any mismatch in [`Watch::mismatch`].
     resized: HashMap<Target, (FileSync, Vec<String>)>,
+    /// Published targets whose record changed outside [`wrote`] (an outside publish) and whose
+    /// next readable scan must hash the file against that record ([`FileSync::try_changed`])
+    /// before trusting the new baseline, paired with the publish generation that scheduled the
+    /// check.
+    verify: HashMap<Target, u64>,
+    /// Monotonic counter bumped whenever a publish schedules a verifying hash ([`Watch::verify`]),
+    /// so an older scan cannot clear a later publish's check even when both have the same record.
+    publish_gen: u64,
+    /// Records just acknowledged by [`wrote`] (RustGIS's own `source.publish`) since the last
+    /// [`tick`], so the record-change check does not re-hash our own publish.
+    own_publish: HashMap<Target, FileSync>,
+    /// Each published layer's file parts that a verifying hash check ([`FileSync::try_changed`])
+    /// found differing from its record: kept across later length-only scans while the layer still
+    /// has that record, and cleared on a later record change, own publish, target removal, or
+    /// project change.
+    mismatch: HashMap<Target, (FileSync, Vec<String>)>,
+    /// Content-read errors from the latest verifying hash check while metadata remained readable:
+    /// reported as [`Status::Unreadable`] while `verify` stays pending for the next scan to retry.
+    verify_unreadable: HashMap<Target, (FileSync, String)>,
 }
 
 impl Watch {
@@ -478,17 +593,25 @@ impl Watch {
 }
 
 /// What the Layers pane says of a layer of the active map. A layer that publishes to its file is
-/// changed, too, when its files' lengths or presence differ from its record: that catches a change
-/// made while the project was closed, which the first scan takes as the baseline.
+/// changed, too, when its files' lengths or presence differ from its record (which catches a
+/// change made while the project was closed, before the first scan takes a baseline) or when the
+/// hash check on the first scan after an outside publish found its contents differing from that
+/// record (which catches a same-length replacement before the new baseline settles).
 pub(crate) fn layer_status(app: &RustGisApp, layer: &rustgis_engine::map::Layer) -> Status {
     let target = Target::Layer { map: app.session.map().instance_id(), layer: layer.instance_id() };
     let status = app.diskwatch.status(&target);
-    let resized = app
-        .diskwatch
-        .resized
-        .get(&target)
-        .is_some_and(|(record, parts)| !parts.is_empty() && layer.synced.as_ref().is_some_and(|s| s.files == *record));
-    if status == Status::Unchanged && resized { Status::Changed } else { status }
+    if status != Status::Unchanged {
+        return status;
+    }
+    if let Some((_, error)) =
+        app.diskwatch.verify_unreadable.get(&target).filter(|(record, _)| layer.synced.as_ref().is_some_and(|s| s.files == *record))
+    {
+        return Status::Unreadable(error.clone());
+    }
+    let differs = |map: &HashMap<Target, (FileSync, Vec<String>)>| {
+        map.get(&target).is_some_and(|(record, parts)| !parts.is_empty() && layer.synced.as_ref().is_some_and(|s| s.files == *record))
+    };
+    if differs(&app.diskwatch.resized) || differs(&app.diskwatch.mismatch) { Status::Changed } else { status }
 }
 
 /// Whether Reload Data can read the layer again; a layer that publishes to its file can't.
@@ -556,24 +679,39 @@ pub(crate) fn tick(app: &mut RustGisApp, ctx: &egui::Context) {
         let before = std::mem::take(&mut w.found);
         w.found = targets(&app.session);
         w.wanted |= w.monitor.track(w.found.iter().map(|f| (f.target.clone(), f.key.clone())));
-        // A published layer whose record changed was published, however the command reached the
-        // session (the assistant's relay and file bridge run it without this watcher's hooks): the
-        // file now holds what it does, so the next scan is its baseline again.
+        // A published layer whose record changed outside this watcher's hooks (the assistant's
+        // relay and file bridge run `source.publish` directly on the session): the next readable
+        // scan becomes its baseline again, and also hashes the file against the new record
+        // (`FileSync::try_changed`, off the UI thread) so a same-length replacement before that
+        // scan is still marked changed. RustGIS's own publish already went through [`wrote`] and
+        // checked the file before writing, so it skips re-hashing here.
         for f in &w.found {
             if let Some(record) = &f.record
                 && before.iter().any(|b| b.target == f.target && b.record.as_ref().is_some_and(|old| old != record))
             {
-                w.wanted |= w.monitor.rebaseline(&f.target, w.scans + 1);
+                w.mismatch.remove(&f.target);
+                w.verify_unreadable.remove(&f.target);
+                if w.own_publish.remove(&f.target).as_ref() == Some(record) {
+                    w.verify.remove(&f.target);
+                } else {
+                    w.wanted |= w.monitor.rebaseline(&f.target, w.scans + 1);
+                    w.publish_gen = w.publish_gen.wrapping_add(1);
+                    w.verify.insert(f.target.clone(), w.publish_gen);
+                }
             }
         }
+        w.own_publish.clear();
+        w.verify.retain(|t, _| w.found.iter().any(|f| f.target == *t && f.record.is_some()));
+        w.mismatch.retain(|t, (record, _)| w.found.iter().any(|f| f.target == *t && f.record.as_ref() == Some(record)));
+        w.verify_unreadable.retain(|t, (record, _)| w.found.iter().any(|f| f.target == *t && f.record.as_ref() == Some(record)));
     }
     let focused = ctx.input(|i| i.focused);
     w.wanted |= focused && !w.focused;
     w.focused = focused;
-    if let Some((scan, slot, _)) = &w.scan {
-        let done = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-        if let Some((results, resized)) = done {
-            let scan = *scan;
+    if let Some(active) = &w.scan {
+        let done = active.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some((results, checks)) = done {
+            let scan = active.id;
             w.scan = None;
             // A scan answered: a later stall is a new episode, said again.
             w.said_stalled = false;
@@ -585,20 +723,47 @@ pub(crate) fn tick(app: &mut RustGisApp, ctx: &egui::Context) {
             // As for the observations: a file being written by RustGIS (a publish) is its write's,
             // not a change, until it lands.
             let found = &w.found;
-            w.resized = resized
-                .into_iter()
-                .filter(|(target, _, _)| {
-                    exporting.is_none() || found.iter().find(|f| f.target == *target).map(|f| f.key.as_str()) != exporting.as_deref()
-                })
-                .map(|(target, record, parts)| (target, (record, parts)))
-                .collect();
+            w.resized.clear();
+            w.verify_unreadable.clear();
+            for check in checks {
+                let Some(entry) = found.iter().find(|f| f.target == check.target) else {
+                    continue;
+                };
+                if exporting.as_deref() == Some(entry.key.as_str()) {
+                    continue;
+                }
+                match check.outcome {
+                    CheckOutcome::Verified { generation, parts } => {
+                        if entry.record.as_ref() == Some(&check.record) && w.verify.get(&check.target) == Some(&generation) {
+                            w.verify.remove(&check.target);
+                            if parts.is_empty() {
+                                w.mismatch.remove(&check.target);
+                            } else {
+                                w.mismatch.insert(check.target, (check.record, parts));
+                            }
+                        }
+                    }
+                    CheckOutcome::Unreadable { generation, error } => {
+                        if entry.record.as_ref() == Some(&check.record) && w.verify.get(&check.target) == Some(&generation) {
+                            // Do not adopt this unreadable observation as the baseline; wait for
+                            // the next scheduled scan rather than tight-looping on an error.
+                            let _ = w.monitor.rebaseline(&check.target, scan + 1);
+                            w.verify_unreadable.insert(check.target, (check.record, error));
+                        }
+                    }
+                    CheckOutcome::Resized(parts) => {
+                        w.resized.insert(check.target, (check.record, parts));
+                    }
+                    CheckOutcome::Cancelled => {}
+                }
+            }
         }
     }
     let now = web_time::Instant::now();
     // A file that never answers (a network drive gone away) holds the scan, and with it every
     // later one: said, once, rather than shown as up to date.
     let mut say = None;
-    if !w.said_stalled && w.scan.as_ref().is_some_and(|(_, _, started)| now.saturating_duration_since(*started) >= STALLED) {
+    if !w.said_stalled && w.scan.as_ref().is_some_and(|scan| scan.progress.is_stalled(now)) {
         w.said_stalled = true;
         say = Some(tl!("Checking linked files for changes on disk is waiting for a file that doesn't answer (a network drive?). Changes aren't reported until it does, and reloading, saving or exporting a file there may wait for it too.").to_string());
     }
@@ -623,7 +788,7 @@ pub(crate) fn tick(app: &mut RustGisApp, ctx: &egui::Context) {
             }
         }
         // A scan under way is looked at often, until it has stalled: then every few seconds.
-        let stalled = w.scan.as_ref().is_some_and(|(_, _, started)| now.saturating_duration_since(*started) >= STALLED);
+        let stalled = w.scan.as_ref().is_some_and(|scan| scan.progress.is_stalled(now));
         let wait = if stalled {
             EVERY
         } else if w.scan.is_some() {
@@ -646,26 +811,60 @@ fn start(w: &mut Watch, now: web_time::Instant) -> Result<(), String> {
     for f in &w.found {
         paths.entry(f.key.clone()).or_insert_with(|| f.path.clone());
     }
-    let records: Vec<(Target, String, FileSync)> =
-        w.found.iter().filter_map(|f| Some((f.target.clone(), f.path.clone(), f.record.clone()?))).collect();
+    let records: Vec<(Target, String, String, FileSync, Option<u64>)> = w
+        .found
+        .iter()
+        .filter_map(|f| {
+            let record = f.record.clone()?;
+            let verify = w.verify.get(&f.target).copied();
+            Some((f.target.clone(), f.key.clone(), f.path.clone(), record, verify))
+        })
+        .collect();
     let slot = Scanned::default();
     let out = slot.clone();
+    let progress = ScanProgress::new(now);
+    let scan_progress = progress.clone();
     let spawned = std::thread::Builder::new().name("Changed on disk".into()).spawn(move || {
-        let results = paths.into_iter().map(|(key, path)| (key, look(&path))).collect();
-        let resized = records
-            .into_iter()
-            .map(|(target, path, record)| {
-                let parts = record.resized(std::path::Path::new(&path));
-                (target, record, parts)
-            })
-            .collect();
-        *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((results, resized));
+        let _probe = rustgis_engine::data::progress::install(Some(Arc::new(scan_progress.clone())));
+        let mut results: Vec<(String, Seen)> = Vec::with_capacity(paths.len());
+        for (key, path) in paths {
+            if scan_progress.is_cancelled() {
+                return;
+            }
+            let seen = look(&path);
+            scan_progress.touch();
+            results.push((key, seen));
+        }
+        let mut checks: Vec<RecordCheck> = Vec::with_capacity(records.len());
+        for (target, key, path, record, verify) in records {
+            if scan_progress.is_cancelled() {
+                return;
+            }
+            let unreadable = results.iter().any(|(k, s)| *k == key && matches!(s, Seen::Unreadable(_)));
+            let path = std::path::Path::new(&path);
+            let outcome = if let Some(generation) = verify
+                && !unreadable
+            {
+                match record.try_changed(path) {
+                    Ok(parts) => CheckOutcome::Verified { generation, parts },
+                    Err(rustgis_engine::data::DataError::Cancelled) => CheckOutcome::Cancelled,
+                    Err(e) => CheckOutcome::Unreadable { generation, error: e.to_string() },
+                }
+            } else {
+                CheckOutcome::Resized(record.resized(path))
+            };
+            scan_progress.touch();
+            checks.push(RecordCheck { target, record, outcome });
+        }
+        if !scan_progress.is_cancelled() {
+            *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((results, checks));
+        }
     });
     w.due = Some(now + EVERY);
     w.wanted = false;
     spawned.map_err(|e| e.to_string())?;
     w.scans += 1;
-    w.scan = Some((w.scans, slot, now));
+    w.scan = Some(ActiveScan::new(w.scans, slot, progress));
     Ok(())
 }
 
@@ -942,6 +1141,14 @@ pub(crate) fn wrote(app: &mut RustGisApp, mut write: Write, answer: &Value) {
         .map(|f| f.target.clone())
         .collect();
     write.stale.extend(unopened);
+    let published_record = write
+        .verified
+        .then(|| {
+            let Target::Layer { map, layer } = write.writer.as_ref()? else { return None };
+            let l = app.session.project.maps.iter().find(|m| m.instance_id() == *map)?.layers.iter().find(|l| l.instance_id() == *layer)?;
+            Some(l.synced.as_ref()?.files.clone())
+        })
+        .flatten();
     let w = &mut app.diskwatch;
     // A scan under way started before the write; the next one is the first after it.
     w.monitor.wrote_keys(&matched_keys, before, result, write.stale, write.writer.as_ref(), w.scans + 1);
@@ -949,6 +1156,12 @@ pub(crate) fn wrote(app: &mut RustGisApp, mut write: Write, answer: &Value) {
         && let Some(writer) = &write.writer
     {
         w.monitor.verified(&write.key, writer);
+        w.mismatch.remove(writer);
+        w.verify.remove(writer);
+        w.verify_unreadable.remove(writer);
+        if let Some(record) = published_record {
+            w.own_publish.insert(writer.clone(), record);
+        }
     }
 }
 
@@ -1495,13 +1708,71 @@ mod tests {
         // A scan in flight for longer than `STALLED` whose slot never fills: said once, and no
         // second scan is started over it.
         let started = web_time::Instant::now().checked_sub(STALLED * 2).unwrap();
-        app.diskwatch.scan = Some((app.diskwatch.scans + 1, Scanned::default(), started));
+        app.diskwatch.scan = Some(ActiveScan::new(app.diskwatch.scans + 1, Scanned::default(), ScanProgress::new(started)));
         let scans = app.diskwatch.scans;
         for _ in 0..3 {
             tick(&mut app, &ctx);
         }
         assert_eq!(said(&app, mark), 1);
         assert_eq!(app.diskwatch.scans, scans, "no scan starts while one is in flight");
+    }
+
+    #[test]
+    fn a_scan_making_progress_is_not_stalled_while_one_without_progress_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("places.geojson");
+        // Larger than one 64 KiB hashing chunk so `FileSync::try_changed` advances progress multiple times.
+        let payload = format!(r#"{{"type":"FeatureCollection","features":[],"pad":"{}"}}"#, "a".repeat(130_000));
+        std::fs::write(&path, payload).unwrap();
+        let mut app = RustGisApp::new(Session::new(rustgis_engine::Project::default()));
+        app.watch_files = true;
+        app.run("layer.addData", json!({"path": path, "stream": true})).unwrap();
+        let ctx = egui::Context::default();
+        let said = |app: &RustGisApp, mark| app.session.notices_since(mark).iter().filter(|n| n.text.contains("doesn't answer")).count();
+        scan(&mut app, &ctx, 2);
+        let mark = app.session.notice_mark();
+        // A scan that started longer than `STALLED` ago but made progress within `STALLED`
+        // (including via `FileSync::try_changed`'s chunked progress probe) is not reported as stalled.
+        let started = web_time::Instant::now().checked_sub(STALLED * 2).unwrap();
+        let progress = ScanProgress::new(started);
+        let record = FileSync::read(&path).unwrap();
+        {
+            let _probe = rustgis_engine::data::progress::install(Some(Arc::new(progress.clone())));
+            assert!(record.try_changed(&path).unwrap().is_empty());
+        }
+        app.diskwatch.scan = Some(ActiveScan::new(app.diskwatch.scans + 1, Scanned::default(), progress));
+        for _ in 0..3 {
+            tick(&mut app, &ctx);
+        }
+        assert_eq!(said(&app, mark), 0, "a scan that made progress within STALLED must not trip the stall notice");
+        // A scan whose last progress is at least `STALLED` old is reported as stalled.
+        let stale_started = web_time::Instant::now().checked_sub(STALLED * 2).unwrap();
+        let stale_progress = ScanProgress::new(stale_started);
+        stale_progress.last_ms.store(u64::try_from(STALLED.as_millis()).unwrap(), Ordering::Relaxed);
+        app.diskwatch.scan = Some(ActiveScan::new(app.diskwatch.scans + 1, Scanned::default(), stale_progress));
+        tick(&mut app, &ctx);
+        assert_eq!(said(&app, mark), 1, "a scan with no progress for STALLED must still be reported as stalled");
+    }
+
+    #[test]
+    fn switching_project_cancels_the_active_scans_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("places.geojson");
+        let payload = format!(r#"{{"type":"FeatureCollection","features":[],"pad":"{}"}}"#, "a".repeat(130_000));
+        std::fs::write(&path, payload).unwrap();
+        let record = FileSync::read(&path).unwrap();
+        let mut app = RustGisApp::new(Session::new(rustgis_engine::Project::default()));
+        app.watch_files = true;
+        let ctx = egui::Context::default();
+        let progress = ScanProgress::new(web_time::Instant::now());
+        app.diskwatch.scan = Some(ActiveScan::new(app.diskwatch.scans + 1, Scanned::default(), progress.clone()));
+        assert!(!progress.is_cancelled());
+        // Opening another project resets Watch and drops ActiveScan, cancelling the probe.
+        app.session.opened = app.session.opened.wrapping_add(1);
+        tick(&mut app, &ctx);
+        assert!(progress.is_cancelled(), "resetting Watch must cancel the active scan's probe");
+        let _probe = rustgis_engine::data::progress::install(Some(Arc::new(progress)));
+        assert!(matches!(record.try_changed(&path), Err(rustgis_engine::data::DataError::Cancelled)));
     }
 
     #[test]
@@ -1680,7 +1951,7 @@ mod tests {
         // A scan looks at the file as it is, and its answer waits, untaken.
         app.diskwatch.wanted = true;
         tick(&mut app, &ctx);
-        let slot = app.diskwatch.scan.as_ref().map(|(_, slot, _)| slot.clone()).unwrap();
+        let slot = app.diskwatch.scan.as_ref().map(|scan| scan.slot.clone()).unwrap();
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while slot.lock().unwrap().is_none() {
             assert!(std::time::Instant::now() < end, "the scan never answered");
@@ -1692,6 +1963,191 @@ mod tests {
         app.session.run("source.publish", &json!({"layer": id})).unwrap();
         scan(&mut app, &ctx, 3);
         assert_eq!(status_of(&app, id), Status::Unchanged, "the answer from before the publish isn't the baseline");
+    }
+
+    #[test]
+    fn an_outside_publish_then_same_length_replacement_stays_marked_until_republished() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, id, path) = published_layer(dir.path());
+        let ctx = egui::Context::default();
+        scan(&mut app, &ctx, 2);
+        assert_eq!(status_of(&app, id), Status::Unchanged);
+        // Publish through the session alone (as the assistant relay or file bridge does), without
+        // the watcher's hooks.
+        app.session.run("edit.enable", &json!({"on": true})).unwrap();
+        app.session.run("edit.setValue", &json!({"layer": id, "row": 0, "field": "owner", "value": "Jones"})).unwrap();
+        app.session.run("source.publish", &json!({"layer": id})).unwrap();
+        // Before the next scan, overwrite the file with different bytes of the exact same length.
+        let published = std::fs::read(&path).unwrap();
+        let replaced = String::from_utf8(published.clone()).unwrap().replacen("Jones", "Brown", 1);
+        assert_eq!(replaced.len(), published.len());
+        assert_ne!(replaced.as_bytes(), published.as_slice());
+        std::fs::write(&path, &replaced).unwrap();
+        let target = target_of_layer(&app, id);
+        scan(&mut app, &ctx, 2);
+        assert_eq!(app.diskwatch.status(&target), Status::Unchanged, "the monitor adopted the replacement as its baseline");
+        assert_eq!(status_of(&app, id), Status::Changed, "same-length replacement after an outside publish must be marked changed");
+        assert!(!app.diskwatch.verify.contains_key(&target), "the verifying scan ran once and cleared verify");
+        // Later length-only scans must not clear the sticky hash mismatch.
+        scan(&mut app, &ctx, 2);
+        assert_eq!(status_of(&app, id), Status::Changed, "the hash mismatch stays sticky across later length-only scans");
+        // Once the file matches again and a new publish updates the record, the sticky mismatch clears.
+        std::fs::write(&path, &published).unwrap();
+        app.session.run("edit.setValue", &json!({"layer": id, "row": 0, "field": "owner", "value": "Clark"})).unwrap();
+        app.session.run("source.publish", &json!({"layer": id})).unwrap();
+        scan(&mut app, &ctx, 3);
+        assert_eq!(status_of(&app, id), Status::Unchanged, "a later publish whose file matches clears the sticky mismatch");
+        assert!(!app.diskwatch.mismatch.contains_key(&target));
+        assert!(!app.diskwatch.verify.contains_key(&target));
+    }
+
+    #[test]
+    fn an_outside_publish_with_matching_file_stays_unchanged_and_clears_verify() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, id, _) = published_layer(dir.path());
+        let target = target_of_layer(&app, id);
+        let ctx = egui::Context::default();
+        scan(&mut app, &ctx, 2);
+        app.session.run("edit.enable", &json!({"on": true})).unwrap();
+        app.session.run("edit.setValue", &json!({"layer": id, "row": 0, "field": "owner", "value": "Jones"})).unwrap();
+        app.session.run("source.publish", &json!({"layer": id})).unwrap();
+        scan(&mut app, &ctx, 3);
+        assert_eq!(status_of(&app, id), Status::Unchanged, "an outside publish whose file matches the record stays unchanged");
+        assert!(!app.diskwatch.verify.contains_key(&target), "the target is no longer in verify once checked");
+        assert!(!app.diskwatch.mismatch.contains_key(&target));
+    }
+
+    #[test]
+    fn our_own_publish_does_not_schedule_verify_while_an_outside_publish_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, id, _) = published_layer(dir.path());
+        let target = target_of_layer(&app, id);
+        let ctx = egui::Context::default();
+        scan(&mut app, &ctx, 2);
+        app.run("edit.enable", json!({"on": true})).unwrap();
+        // Hold a placeholder in-flight scan while inspecting `verify` right after `tick`.
+        app.diskwatch.scan =
+            Some(ActiveScan::new(app.diskwatch.scans + 1, Scanned::default(), ScanProgress::new(web_time::Instant::now())));
+        // RustGIS's own synchronous publish goes through `wrote`: must not schedule a verify hash.
+        app.run("edit.setValue", json!({"layer": id, "row": 0, "field": "owner", "value": "Jones"})).unwrap();
+        app.run("source.publish", json!({"layer": id})).unwrap();
+        tick(&mut app, &ctx);
+        assert!(!app.diskwatch.verify.contains_key(&target), "our own publish must not insert into verify");
+        app.diskwatch.scan = None;
+        scan(&mut app, &ctx, 3);
+        assert_eq!(status_of(&app, id), Status::Unchanged);
+        // RustGIS's own background publish goes through `wrote` too: must not schedule a verify hash.
+        app.run("edit.setValue", json!({"layer": id, "row": 0, "field": "owner", "value": "Brown"})).unwrap();
+        crate::exportjob::start(&mut app, "source.publish", json!({"layer": id})).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while crate::exportjob::land(&mut app) {
+            assert!(std::time::Instant::now() < end, "the publish never landed");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: legacy polling for publish completion
+        }
+        app.diskwatch.scan =
+            Some(ActiveScan::new(app.diskwatch.scans + 1, Scanned::default(), ScanProgress::new(web_time::Instant::now())));
+        tick(&mut app, &ctx);
+        assert!(!app.diskwatch.verify.contains_key(&target), "our own background publish must not insert into verify");
+        app.diskwatch.scan = None;
+        scan(&mut app, &ctx, 3);
+        assert_eq!(status_of(&app, id), Status::Unchanged);
+        // An outside publish (directly on the session, without `wrote`) must schedule a verify hash.
+        app.diskwatch.scan =
+            Some(ActiveScan::new(app.diskwatch.scans + 1, Scanned::default(), ScanProgress::new(web_time::Instant::now())));
+        app.session.run("edit.setValue", &json!({"layer": id, "row": 0, "field": "owner", "value": "Clark"})).unwrap();
+        app.session.run("source.publish", &json!({"layer": id})).unwrap();
+        tick(&mut app, &ctx);
+        assert!(app.diskwatch.verify.contains_key(&target), "an outside publish must insert into verify");
+        app.diskwatch.scan = None;
+        scan(&mut app, &ctx, 3);
+        assert!(!app.diskwatch.verify.contains_key(&target));
+        assert_eq!(status_of(&app, id), Status::Unchanged);
+    }
+
+    #[test]
+    fn an_older_verifying_scan_does_not_clear_a_later_publish_with_the_same_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, id, path) = published_layer(dir.path());
+        let target = target_of_layer(&app, id);
+        let ctx = egui::Context::default();
+        scan(&mut app, &ctx, 2);
+        app.session.run("edit.enable", &json!({"on": true})).unwrap();
+        // Outside publish #1 writes "Jones" and starts a verifying scan whose result stays unread.
+        app.session.run("edit.setValue", &json!({"layer": id, "row": 0, "field": "owner", "value": "Jones"})).unwrap();
+        app.session.run("source.publish", &json!({"layer": id})).unwrap();
+        let first_record = app.session.map().layer(id).unwrap().synced.as_ref().unwrap().files.clone();
+        tick(&mut app, &ctx);
+        let slot = app.diskwatch.scan.as_ref().map(|scan| scan.slot.clone()).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while slot.lock().unwrap().is_none() {
+            assert!(std::time::Instant::now() < end, "the verifying scan never answered");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: legacy polling for the unread verifying scan
+        }
+        let old_scan = app.diskwatch.scan.take().unwrap();
+        // While that verifying scan has not landed yet, two later outside publishes change the
+        // file and then restore the exact same bytes/record, rescheduling `verify`.
+        app.diskwatch.scan =
+            Some(ActiveScan::new(app.diskwatch.scans + 1, Scanned::default(), ScanProgress::new(web_time::Instant::now())));
+        app.session.run("edit.setValue", &json!({"layer": id, "row": 0, "field": "owner", "value": "Brown"})).unwrap();
+        app.session.run("source.publish", &json!({"layer": id})).unwrap();
+        tick(&mut app, &ctx);
+        app.session.run("edit.setValue", &json!({"layer": id, "row": 0, "field": "owner", "value": "Jones"})).unwrap();
+        app.session.run("source.publish", &json!({"layer": id})).unwrap();
+        tick(&mut app, &ctx);
+        assert_eq!(app.session.map().layer(id).unwrap().synced.as_ref().unwrap().files, first_record);
+        // Overwrite the file with same-length different bytes after the later publish.
+        let published = std::fs::read(&path).unwrap();
+        let replaced = String::from_utf8(published.clone()).unwrap().replacen("Jones", "Clark", 1);
+        assert_eq!(replaced.len(), published.len());
+        std::fs::write(&path, &replaced).unwrap();
+        // Landing the older scan (whose record equals the current record) must not clear the
+        // newer verify entry.
+        app.diskwatch.scan = Some(old_scan);
+        tick(&mut app, &ctx);
+        assert!(app.diskwatch.verify.contains_key(&target), "an older verifying scan must not clear the later publish's verify entry");
+        // The next scan runs the newer verify, detects the same-length replacement, and clears verify.
+        scan(&mut app, &ctx, 2);
+        assert!(!app.diskwatch.verify.contains_key(&target), "the newer scan clears verify once it lands");
+        assert_eq!(status_of(&app, id), Status::Changed, "the newer verifying scan catches the same-length replacement");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_content_read_failure_during_verify_reports_unreadable_and_retries() {
+        use std::os::unix::fs::PermissionsExt;
+        struct Restore(std::path::PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, id, path) = published_layer(dir.path());
+        let target = target_of_layer(&app, id);
+        let ctx = egui::Context::default();
+        scan(&mut app, &ctx, 2);
+        app.session.run("edit.enable", &json!({"on": true})).unwrap();
+        app.session.run("edit.setValue", &json!({"layer": id, "row": 0, "field": "owner", "value": "Jones"})).unwrap();
+        app.session.run("source.publish", &json!({"layer": id})).unwrap();
+        let _restore = Restore(path.clone());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&path).is_ok() {
+            // Running as root bypasses 0o000 permissions.
+            return;
+        }
+        // Metadata is still readable, but content hashing fails: report Unreadable, do not store
+        // a sticky mismatch, and keep verify pending for a retry.
+        scan(&mut app, &ctx, 2);
+        assert!(matches!(status_of(&app, id), Status::Unreadable(_)), "got {:?}", status_of(&app, id));
+        assert!(app.diskwatch.verify.contains_key(&target), "verify must remain pending after a content-read failure");
+        assert!(!app.diskwatch.mismatch.contains_key(&target), "a content-read failure must not record a sticky mismatch");
+        // Once access returns and the bytes still match, the retried verify clears and returns Unchanged.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        scan(&mut app, &ctx, 2);
+        assert_eq!(status_of(&app, id), Status::Unchanged);
+        assert!(!app.diskwatch.verify.contains_key(&target));
+        assert!(!app.diskwatch.mismatch.contains_key(&target));
+        assert!(!app.diskwatch.verify_unreadable.contains_key(&target));
     }
 
     #[test]
