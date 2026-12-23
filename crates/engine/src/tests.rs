@@ -55196,3 +55196,56 @@ fn the_getting_started_select_and_export_walkthrough_gives_the_cities_in_the_sel
     let text = std::fs::read_to_string(&path).unwrap();
     assert_eq!(text.lines().count(), cities + 1, "a header and a row for each city");
 }
+
+/// Getting Started's "Edit a layer and save the result": editing on, a named point added to
+/// Cities, a name changed, a city deleted, Undo bringing it back, and the saved project holding
+/// the edits when it is opened again.
+#[test]
+fn the_getting_started_edit_and_save_walkthrough_keeps_the_edits_in_the_saved_project() {
+    let mut s = world();
+    // The folder goes even when an assertion fails.
+    struct Folder(std::path::PathBuf);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = Folder(std::env::temp_dir().join(format!("rustgis-edit-walkthrough-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let names = |s: &Session| -> Vec<String> {
+        let layer = s.map().layer_by_name("Cities").unwrap();
+        let i = layer.dataset.field_index("name").unwrap();
+        (0..layer.dataset.features.len()).map(|row| layer.dataset.value(row, i).to_string()).collect()
+    };
+    let start = names(&s);
+    assert!(start.iter().any(|n| n == "Paris") && start.iter().any(|n| n == "Tokyo"));
+    // 1. Turn editing on. 2. Add a point with a name to Cities.
+    s.run("edit.enable", &json!({"on": true})).unwrap();
+    s.run("edit.addPoint", &json!({"layer": "Cities", "x": 14.3, "y": -41.2, "name": "Survey"})).unwrap();
+    assert_eq!(names(&s).len(), start.len() + 1, "one point was added to Cities, not to a new layer");
+    assert_eq!(names(&s).last().map(String::as_str), Some("Survey"));
+    // 3. Change a name in the attribute table.
+    let row = names(&s).iter().position(|n| n == "Paris").unwrap();
+    s.run("edit.setValue", &json!({"layer": "Cities", "row": row, "field": "name", "value": "Paris (capital)"})).unwrap();
+    // 4. Select a city and delete it.
+    s.run("select.byAttributes", &json!({"layer": "Cities", "where": "name = 'Tokyo'"})).unwrap();
+    s.run("edit.delete", &json!({})).unwrap();
+    assert!(!names(&s).iter().any(|n| n == "Tokyo"), "Tokyo was deleted");
+    // 5. Undo brings the deleted city back, and keeps the other two edits.
+    s.run("edit.undo", &json!({})).unwrap();
+    let undone = names(&s);
+    assert!(undone.iter().any(|n| n == "Tokyo"), "Undo restored Tokyo");
+    assert!(undone.iter().any(|n| n == "Survey") && undone.iter().any(|n| n == "Paris (capital)"));
+    // 6. Delete it again and save the project.
+    s.run("select.byAttributes", &json!({"layer": "Cities", "where": "name = 'Tokyo'"})).unwrap();
+    s.run("edit.delete", &json!({})).unwrap();
+    let path = dir.0.join("atlas.rgis");
+    s.run("project.saveAs", &json!({"path": path})).unwrap();
+    let mut reopened = Session::new(Project::default());
+    reopened.run("project.open", &json!({"path": path})).unwrap();
+    let saved = names(&reopened);
+    assert_eq!(saved.len(), start.len(), "one point added, one city deleted");
+    assert!(saved.iter().any(|n| n == "Survey"), "the added point is in the saved project");
+    assert!(saved.iter().any(|n| n == "Paris (capital)") && !saved.iter().any(|n| n == "Paris"), "the changed name is saved");
+    assert!(!saved.iter().any(|n| n == "Tokyo"), "the deleted city is gone from the saved project");
+}

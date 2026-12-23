@@ -67,6 +67,39 @@ say where it is.
 For other formats, the same dialog writes GeoJSON, GeoParquet, Shapefile, FlatGeobuf, KML and GPX,
 and on the desktop GeoPackage too; see [Supported Data Formats](user-guide/data-formats.md#writing).
 
+## Edit a layer and save the result
+
+A third walk-through with the World Atlas: add a point to the *Cities* layer, change a name,
+delete a city, undo that, delete it again, and save the project with your edits.
+Press ++ctrl+k++ to find a command by name wherever a step doesn't say where it is.
+
+1. **Turn editing on.** Click *Cities* in the Layers pane and choose **Edit › Manage Edits › Edit**.
+   With editing off, creating features, changing geometry and editing attributes are disabled.
+2. **Add a point.** Choose **Edit › Features › Create ▾ › Point by Coordinates…**, enter `14.3`
+   for *X* and `-41.2` for *Y*, type `Survey` as the *Name* and press **Add Point**. With the
+   coordinate system left blank, X and Y are longitude and latitude in degrees. The point
+   joins *Cities*, the selected layer, and is one Undo step.
+3. **Change a value.** Press ++ctrl+t++ to open the attribute table of *Cities*. Double-click
+   the `name` cell in the row for Paris, type ` (capital)` after the name and press ++enter++.
+   (++esc++ leaves the cell as it was.)
+4. **Delete a city.** Open **Home › Select By Attributes**, choose *Cities* under *Input Rows*,
+   enter `name = 'Tokyo'` under *Where* and press *Apply*. Then choose **Edit › Features ›
+   Delete** (++delete++). Tokyo disappears from the map and the table.
+5. **Undo.** Choose **Edit › Manage Edits › Undo** (++ctrl+z++). Tokyo comes back, and the new
+   point and the changed name stay.
+6. **Delete Tokyo again.** Repeat step 4 so that Tokyo is gone from the saved project.
+   **Edit › Manage Edits › Status** lists what was added, changed and deleted since the last save.
+7. **Save.** Choose **Edit › Manage Edits › Save** (++ctrl+s++). The first save asks where to put
+   the `.rgis` project file; in the web app it asks for a file name, and **Save** downloads the
+   file to your browser's download folder. The edited layer is kept inside the project. Open the
+   file again with **Project › Open** to see the point, the changed name and the deleted city as
+   you left them.
+
+Saving the project keeps your edits inside it. To write the edited layer as a file of its own,
+click *Cities* in the Layers pane and choose **Data › Export › Export Features…**, as in step 5 of
+[Select and export a list](#select-and-export-a-list). The layer made in that walkthrough is a copy
+taken before these edits, so exporting it would leave them out.
+
 ## Your own data
 
 **Home › Add › Add Data** opens data files directly; its arrow offers other ways to add data,
