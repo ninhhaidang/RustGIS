@@ -98,15 +98,27 @@ impl Synced {
         if self.native.is_some() { native_digest(ds) } else { rows_digest(ds) }
     }
 
+    /// [`Synced::digest_of`] `ds` with each row's geometry as `rewrite` gives it when it gives one
+    /// (a GeoParquet's rings wound as its metadata says), without a copy of the layer.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn digest_of_rewritten(&self, ds: &crate::Dataset, rewrite: Rewrite<'_>) -> crate::Result<u64> {
+        let native = self.native.is_some() && ds.coord_crs() != crate::raster::Crs::LonLat;
+        let (rows, held) = hashes(ds, !native, native, None, Some(rewrite))?;
+        Ok(if native { held } else { rows }.unwrap_or_default())
+    }
+
     /// [`Synced::digest_of`] `ds` with its fields, and each row's values, in `order` (indices of
     /// its fields), read through that order rather than copied: a GeoJSON file as a reader before
     /// #4196 gave its fields, which a record saved then holds.
     pub fn digest_of_in(&self, ds: &crate::Dataset, order: &[usize]) -> crate::Result<u64> {
         let native = self.native.is_some() && ds.coord_crs() != crate::raster::Crs::LonLat;
-        let (rows, held) = hashes(ds, !native, native, Some(order))?;
+        let (rows, held) = hashes(ds, !native, native, Some(order), None)?;
         Ok(if native { held } else { rows }.unwrap_or_default())
     }
 }
+
+/// A row's geometry rewritten for a digest, `None` to keep it as it is.
+pub(crate) type Rewrite<'a> = &'a dyn Fn(&crate::Geometry) -> Option<crate::Geometry>;
 
 /// A hash of what a dataset holds: its fields, coordinate system, and each row's geometry and
 /// attributes in order (FNV-1a over their JSON, written to the hash as it is made). Not its name
@@ -117,7 +129,7 @@ impl Synced {
 /// does. Its work grows with the rows: each is counted as progress ([`crate::progress`]), and it
 /// stops once the run is cancelled; the desktop app runs it off the UI thread.
 pub fn rows_digest(ds: &crate::Dataset) -> crate::Result<u64> {
-    Ok(hashes(ds, true, false, None)?.0.unwrap_or_default())
+    Ok(hashes(ds, true, false, None, None)?.0.unwrap_or_default())
 }
 
 /// The digests [`Synced::record`] keeps of `ds`: its [`rows_digest`], and its [`native_digest`]
@@ -126,7 +138,7 @@ pub fn digests(ds: &crate::Dataset) -> crate::Result<(u64, Option<u64>)> {
     if ds.coord_crs() == crate::raster::Crs::LonLat {
         return Ok((rows_digest(ds)?, None));
     }
-    let (rows, native) = hashes(ds, true, true, None)?;
+    let (rows, native) = hashes(ds, true, true, None, None)?;
     Ok((rows.unwrap_or_default(), native))
 }
 
@@ -137,13 +149,20 @@ pub fn native_digest(ds: &crate::Dataset) -> crate::Result<u64> {
     if ds.coord_crs() == crate::raster::Crs::LonLat {
         return rows_digest(ds);
     }
-    Ok(hashes(ds, false, true, None)?.1.unwrap_or_default())
+    Ok(hashes(ds, false, true, None, None)?.1.unwrap_or_default())
 }
 
 /// The digests of `ds`: its [`rows_digest`] (its geometry in longitude/latitude) when `lonlat`,
 /// and its [`native_digest`] (as held) when `native`, in one pass over the rows; its fields and
-/// values in `order` when one is given ([`Synced::digest_of_in`]).
-fn hashes(ds: &crate::Dataset, lonlat: bool, native: bool, order: Option<&[usize]>) -> crate::Result<(Option<u64>, Option<u64>)> {
+/// values in `order` when one is given ([`Synced::digest_of_in`]), and a row's geometry as `rewrite`
+/// gives it when it gives one ([`Synced::digest_of_rewritten`]).
+fn hashes(
+    ds: &crate::Dataset,
+    lonlat: bool,
+    native: bool,
+    order: Option<&[usize]>,
+    rewrite: Option<Rewrite<'_>>,
+) -> crate::Result<(Option<u64>, Option<u64>)> {
     /// FNV-1a over the bytes written to it.
     struct Fnv(u64);
     impl std::io::Write for Fnv {
@@ -221,15 +240,18 @@ fn hashes(ds: &crate::Dataset, lonlat: bool, native: bool, order: Option<&[usize
     let converts = to.as_ref().filter(|t| !t.is_identity());
     crate::progress::begin(ds.features.len());
     for f in ds.features.rows() {
+        // Only a row whose geometry is rewritten is copied, and only for its own hash.
+        let rewritten = rewrite.and_then(|r| f.geometry().and_then(r));
+        let geometry = rewritten.as_ref().or(f.geometry());
         if lonlat {
             match converts {
-                Some(to) => put(&mut a, &(&f.geometry().map(|g| to.geometry(g)), Saved(f, order))),
-                None => put(&mut a, &(f.geometry(), Saved(f, order))),
+                Some(to) => put(&mut a, &(&geometry.map(|g| to.geometry(g)), Saved(f, order))),
+                None => put(&mut a, &(geometry, Saved(f, order))),
             }
             non_finite_in(&mut a, f, order);
         }
         if native {
-            put(&mut b, &(f.geometry(), Saved(f, order)));
+            put(&mut b, &(geometry, Saved(f, order)));
             non_finite_in(&mut b, f, order);
         }
         crate::progress::step(1)?;

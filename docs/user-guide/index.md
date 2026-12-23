@@ -683,8 +683,14 @@ group's statistics give its box and geometry types, and it has a bbox column onl
 The rows stay in the layer's order: unlike Export, a publish doesn't sort them in space. A
 pandas range index is updated for the rows written. A row group's declared sort order isn't kept,
 and the publish says so; key-value metadata kept on a column chunk is lost without a notice, as
-RustGIS can't read it yet ([#5421](https://github.com/opengeos/RustGIS/issues/5421)). It
-refuses, with nothing written, when:
+RustGIS can't read it yet ([#5421](https://github.com/opengeos/RustGIS/issues/5421)). When the
+`geo` metadata says polygon rings wind counterclockwise, a ring wound the other way is turned, an
+outer ring to counterclockwise and a hole to clockwise (judged at its lowest, then leftmost, point,
+so a ring that crosses itself turns as its outline does), including any the file held the other
+way; the publish says how many rings in how many rows it turned. The shapes are the same, their
+points in the other order. A ring with no way round, its points in a line or touching itself at
+that lowest point, is written as it is, and the same notice counts it. In longitude and latitude, a ring that loops around a pole is
+written as it is, as its winding says which side is inside. It refuses, with nothing written, when:
 
 - the file changed since the layer was read, or reads otherwise now;
 - it has columns RustGIS doesn't read (lists, maps, structs, binary columns, another geometry
@@ -701,9 +707,6 @@ refuses, with nothing written, when:
   column rounds, no value in a column that takes none, text that isn't JSON in a JSON column): the
   message names each column and how many values;
 - its `geo` metadata isn't JSON, so its `bbox` can't be set for the rows written;
-- its `geo` metadata says polygon rings wind counterclockwise and any of the layer's rings winds
-  the other way, even one the file already held (the file then contradicts its own metadata):
-  the message says how many;
 - its largest row group, read twice at once (the file, and the file written), is more than the
   memory RustGIS can take for it now. A file written as one large group can need about four
   times the layer's memory; write it again in smaller row groups to publish to it. The edited

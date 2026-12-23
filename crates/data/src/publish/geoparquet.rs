@@ -25,8 +25,15 @@ use std::path::Path;
 /// 4. The layer, written, reads back as the layer: every value its column couldn't hold (a whole
 ///    number past an INT32, a decimal single precision rounds, a time between a column's
 ///    milliseconds) is named, and anything else that reads back otherwise refuses the write.
-/// 5. When the `geo` metadata says rings wind counterclockwise, no ring written winds against it:
-///    a file whose own rings already do contradicts its metadata, and is refused too.
+/// 5. When the `geo` metadata says rings wind counterclockwise, a ring wound the other way (an
+///    exterior counterclockwise, a hole clockwise, at its lowest, then leftmost, vertex, so a ring
+///    that crosses itself turns as its outline does), the file's own rings too, is turned, and how
+///    many were, in how many rows, is said: the shape is the same, its vertices in the other order.
+///    A ring with no way round (its points in a line, too few, or touching itself at that
+///    vertex) is written as it is, and counted in the same notice. In longitude and latitude (in
+///    whatever angular unit), a ring that loops around a pole is written as it is, without a
+///    notice, as its winding says which side is inside. (A file with spherical edges, whose
+///    winding says the same of every ring, doesn't read losslessly and is refused under 1.)
 ///
 /// The file keeps its columns, their order and types, each column's codec (at that codec's
 /// default level: a file doesn't record the level it was written at), its largest row group's
@@ -112,15 +119,6 @@ pub fn geoparquet(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Publishe
         let named: Vec<String> = written.unfit.iter().map(|(column, n)| format!("{column} ({n})")).collect();
         return Err(refused(path, format!("its columns' types can't hold some of the layer's values: {}", named.join(", "))));
     }
-    if written.wound > 0 {
-        return Err(refused(
-            path,
-            format!(
-                "its `geo` metadata says polygon rings wind counterclockwise, and {} of the layer's rings wind the other way, which the file would contradict (as it already does, if they were in the file); write the layer to a new file with Export Features",
-                written.wound
-            ),
-        ));
-    }
     let shared = std::sync::Arc::new(written.bytes);
     let back = ParquetSource::open_shared(crate::source::Shared(shared.clone()), &name)?;
     let (mut read, report) = crate::source::split::materialize(&back).map_err(|e| map_publish_err(path, e))?;
@@ -132,7 +130,9 @@ pub fn geoparquet(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Publishe
     drop(back);
     read.crs = ds.crs;
     read.source.clone_from(&ds.source);
-    if synced.digest_of(&read)? != synced.digest_of(ds)? {
+    // Compared with the layer's rows as they were meant to be written: rings wound as the file says.
+    let rewind = |g: &crate::Geometry| form.rewind(g);
+    if synced.digest_of(&read)? != synced.digest_of_rewritten(ds, &rewind)? {
         return Err(refused(path, "the file couldn't hold the edited layer's geometry and values"));
     }
     let bytes = std::sync::Arc::unwrap_or_clone(shared);
@@ -158,6 +158,21 @@ pub fn geoparquet(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Publishe
     // Its rows are the layer's, in the layer's order: the file's claim that they are sorted isn't
     // written again, and is said.
     let mut notes = crate::loss::Notes::default();
+    // Not a loss: the same shapes, their vertices in the other order.
+    let (rings, in_rows) = written.rewound;
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    let mut wound = Vec::new();
+    if rings > 0 {
+        let (s, r) = (plural(rings), plural(in_rows));
+        wound.push(format!("{rings} ring{s} in {in_rows} row{r} rewound to match the file's declared orientation"));
+    }
+    if written.flat > 0 {
+        let (k, s) = (written.flat, plural(written.flat));
+        wound.push(format!("{k} ring{s} with no way round left as {}", if k == 1 { "it was" } else { "they were" }));
+    }
+    if !wound.is_empty() {
+        notes.push(crate::loss::Note::plain(format!("{}: {}", path.display(), wound.join("; "))));
+    }
     if form.sorted_by > 0 {
         let s = if form.sorted_by == 1 { "" } else { "s" };
         notes.push(crate::loss::Note::loss(
@@ -524,36 +539,6 @@ mod tests {
         }
     }
 
-    /// A file whose `geo` metadata says rings wind counterclockwise refuses a layer with a ring
-    /// that winds the other way, and takes one that winds as it says.
-    #[test]
-    fn rings_against_the_files_orientation_are_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = written_fixture(dir.path(), None, false, r#","orientation":"counterclockwise""#);
-        let (mut ds, sync) = read(&path);
-        let square =
-            |ring: [(f64, f64); 5]| crate::Geometry::Polygon(vec![vec![ring.iter().map(|&(x, y)| crate::Coord::new(x, y)).collect()]]);
-        ds.features.edit_rows(|rows| rows[1].geometry = Some(square([(0., 0.), (0., 1.), (1., 1.), (1., 0.), (0., 0.)])));
-        let e = geoparquet(&ds, &path, &sync).err().unwrap().to_string();
-        assert!(e.contains("wind counterclockwise") && e.contains("1 of the layer's rings"), "{e}");
-        // A layer of one geometry type, as one of points and polygons reads back as two layers.
-        ds.features.edit_rows(|rows| {
-            for (k, row) in rows.iter_mut().enumerate() {
-                let x = k as f64 * 2.0;
-                row.geometry = Some(square([(x, 0.), (x + 1., 0.), (x + 1., 1.), (x, 1.), (x, 0.)]));
-            }
-        });
-        geoparquet(&ds, &path, &sync).unwrap();
-        // Rings are counted, not features: a second clockwise polygon in a feature that has one
-        // is one more against the file.
-        let (mut ds, sync) = read(&path);
-        let clockwise =
-            |x: f64| vec![[(x, 0.), (x, 1.), (x + 1., 1.), (x + 1., 0.), (x, 0.)].iter().map(|&(x, y)| crate::Coord::new(x, y)).collect()];
-        ds.features.edit_rows(|rows| rows[0].geometry = Some(crate::Geometry::Polygon(vec![clockwise(0.0), clockwise(10.0)])));
-        let e = geoparquet(&ds, &path, &sync).err().unwrap().to_string();
-        assert!(e.contains("2 of the layer's rings"), "{e}");
-    }
-
     /// A bounding-box covering in single precision, as GDAL writes one, is written so again,
     /// rounded outward so each box holds its geometry.
     #[test]
@@ -587,34 +572,224 @@ mod tests {
         }
     }
 
-    /// A file that already holds a ring against its orientation contradicts its own metadata: a
-    /// publish is refused, even of an edit that doesn't touch it, and so is one that moves the
-    /// ring to another row (a swap keeps the count, not the rule).
+    /// Whether every ring of `path`'s polygons winds as GeoParquet's `"counterclockwise"` says:
+    /// an exterior counterclockwise, a hole clockwise.
+    fn wound_as_declared(path: &Path) -> bool {
+        let (ds, _) = read(path);
+        (0..ds.features.len()).filter_map(|r| ds.features.geometry(r)).all(|g| match g {
+            crate::Geometry::Polygon(polygons) => polygons.iter().all(|rings| {
+                rings.iter().enumerate().all(|(i, ring)| {
+                    let area = crate::geometry::ring_area(ring);
+                    if i == 0 { area > 0.0 } else { area < 0.0 }
+                })
+            }),
+            _ => true,
+        })
+    }
+
+    /// A polygon of `rings`, each given by its corners in order (closed here).
+    fn rings(rings: &[&[(f64, f64)]]) -> crate::Geometry {
+        let ring =
+            |pts: &[(f64, f64)]| -> Vec<crate::Coord> { pts.iter().chain(pts.first()).map(|&(x, y)| crate::Coord::new(x, y)).collect() };
+        crate::Geometry::Polygon(vec![rings.iter().map(|r| ring(r)).collect()])
+    }
+
+    /// A file whose `geo` metadata says rings wind counterclockwise gets each ring written so:
+    /// one the file already held the other way, and the layer's own (a ring moved to another row,
+    /// a hole, a second polygon), counted in rings and rows, said in a plain notice (the shapes
+    /// are the same). The layer then holds them as the file does.
     #[test]
-    fn a_ring_against_the_orientation_is_refused_wherever_it_is() {
-        let dir = tempfile::tempdir().unwrap();
+    fn rings_are_rewound_to_the_files_orientation() {
         let ccw = |x: f64| polygon(&[(x, 0.), (x + 1., 0.), (x + 1., 1.), (x, 1.), (x, 0.)]);
-        let cw = polygon(&[(0., 0.), (0., 1.), (1., 1.), (1., 0.), (0., 0.)]);
-        let shapes = [cw, ccw(2.0), ccw(4.0)];
-        let path = written_fixture_of(dir.path(), None, false, r#","orientation":"counterclockwise""#, shapes, "Polygon", |b| b);
-        let before = std::fs::read(&path).unwrap();
+        let cw = |x: f64| polygon(&[(x, 0.), (x, 1.), (x + 1., 1.), (x + 1., 0.), (x, 0.)]);
+        let declared = r#","orientation":"counterclockwise""#;
+        // The file's own ring, under an edit that doesn't touch it.
+        let dir = tempfile::tempdir().unwrap();
+        let path = written_fixture_of(dir.path(), None, false, declared, [cw(0.0), ccw(2.0), ccw(4.0)], "Polygon", |b| b);
+        assert!(!wound_as_declared(&path));
         let (mut ds, sync) = read(&path);
         let n = ds.field_index("n").unwrap();
         ds.features.set_value(1, n, Value::Int(9));
-        let e = geoparquet(&ds, &path, &sync).err().unwrap().to_string();
-        assert!(e.contains("1 of the layer's rings wind the other way") && e.contains("Export Features"), "{e}");
-        // Row 0 put right and row 2 turned: still one ring against it, refused.
-        let ring = |pts: [(f64, f64); 5]| crate::Geometry::Polygon(vec![vec![pts.iter().map(|&(x, y)| crate::Coord::new(x, y)).collect()]]);
+        let published = geoparquet(&ds, &path, &sync).unwrap();
+        let said: Vec<_> = published.notes.iter().map(|note| (note.loss, note.as_str().to_string())).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].0, None);
+        assert!(said[0].1.ends_with("1 ring in 1 row rewound to match the file's declared orientation"), "{said:?}");
+        assert!(wound_as_declared(&path));
+        // A swap: the file's ring put right in row 0, a hole wound the wrong way in row 1, and
+        // row 2 turned, with a second polygon also turned.
+        let dir = tempfile::tempdir().unwrap();
+        let path = written_fixture_of(dir.path(), None, false, declared, [cw(0.0), ccw(2.0), ccw(4.0)], "Polygon", |b| b);
+        let (mut ds, sync) = read(&path);
         ds.features.edit_rows(|rows| {
-            rows[0].geometry = Some(ring([(0., 0.), (1., 0.), (1., 1.), (0., 1.), (0., 0.)]));
-            rows[2].geometry = Some(ring([(4., 0.), (4., 1.), (5., 1.), (5., 0.), (4., 0.)]));
+            rows[0].geometry = Some(rings(&[&[(0., 0.), (1., 0.), (1., 1.), (0., 1.)]]));
+            rows[1].geometry = Some(rings(&[&[(2., 0.), (5., 0.), (5., 3.), (2., 3.)], &[(3., 1.), (4., 1.), (4., 2.), (3., 2.)]]));
+            let turned = |x: f64| {
+                vec![[(x, 0.), (x, 1.), (x + 1., 1.), (x + 1., 0.), (x, 0.)].iter().map(|&(x, y)| crate::Coord::new(x, y)).collect()]
+            };
+            rows[2].geometry = Some(crate::Geometry::Polygon(vec![turned(6.0), turned(10.0)]));
         });
-        let e = geoparquet(&ds, &path, &sync).err().unwrap().to_string();
-        assert!(e.contains("1 of the layer's rings wind the other way"), "{e}");
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        // Every ring as the metadata says: published.
-        ds.features.edit_rows(|rows| rows[2].geometry = Some(ring([(4., 0.), (5., 0.), (5., 1.), (4., 1.), (4., 0.)])));
+        let published = geoparquet(&ds, &path, &sync).unwrap();
+        let said: Vec<String> = published.notes.iter().map(|note| note.as_str().to_string()).collect();
+        assert!(said.len() == 1 && said[0].ends_with("3 rings in 2 rows rewound to match the file's declared orientation"), "{said:?}");
+        assert!(wound_as_declared(&path));
+        assert_eq!(published.features, 3);
+    }
+
+    /// A file whose rings all wind as its metadata says is published with nothing said of them.
+    #[test]
+    fn rings_already_wound_as_declared_say_nothing() {
+        let ccw = |x: f64| polygon(&[(x, 0.), (x + 1., 0.), (x + 1., 1.), (x, 1.), (x, 0.)]);
+        let dir = tempfile::tempdir().unwrap();
+        let declared = r#","orientation":"counterclockwise""#;
+        let path = written_fixture_of(dir.path(), None, false, declared, [ccw(0.0), ccw(2.0), ccw(4.0)], "Polygon", |b| b);
+        let (mut ds, sync) = read(&path);
+        let n = ds.field_index("n").unwrap();
+        ds.features.set_value(1, n, Value::Int(9));
+        let published = geoparquet(&ds, &path, &sync).unwrap();
+        assert!(published.notes.is_empty(), "{:?}", published.notes);
+        assert!(wound_as_declared(&path));
+    }
+
+    /// A ring with no way round (its points in a line) is written as it is and counted in the
+    /// same notice as the rings turned; a figure-eight turns as its outline does, here
+    /// counterclockwise, so it is kept with nothing said of it.
+    #[test]
+    fn rings_with_no_way_round_are_left_and_counted() {
+        let cw = |x: f64| polygon(&[(x, 0.), (x, 1.), (x + 1., 1.), (x + 1., 0.), (x, 0.)]);
+        let line = polygon(&[(0., 0.), (1., 1.), (2., 2.), (0., 0.)]);
+        let dir = tempfile::tempdir().unwrap();
+        let declared = r#","orientation":"counterclockwise""#;
+        let path = written_fixture_of(dir.path(), None, false, declared, [line, cw(2.0), cw(4.0)], "Polygon", |b| b);
+        let (mut ds, sync) = read(&path);
+        let n = ds.field_index("n").unwrap();
+        ds.features.set_value(1, n, Value::Int(9));
+        let published = geoparquet(&ds, &path, &sync).unwrap();
+        let said: Vec<String> = published.notes.iter().map(|note| note.as_str().to_string()).collect();
+        let meant = "2 rings in 2 rows rewound to match the file's declared orientation; 1 ring with no way round left as it was";
+        assert!(said.len() == 1 && said[0].ends_with(meant), "{said:?}");
+        assert_eq!(read(&path).0.features.geometry(0), Some(&rings(&[&[(0., 0.), (1., 1.), (2., 2.)]])));
+
+        let eight = [(0., 0.), (1., 1.), (1., 0.), (0., 1.), (0., 0.)];
+        let dir = tempfile::tempdir().unwrap();
+        let ccw = |x: f64| polygon(&[(x, 0.), (x + 1., 0.), (x + 1., 1.), (x, 1.), (x, 0.)]);
+        let path = written_fixture_of(dir.path(), None, false, declared, [polygon(&eight), ccw(2.0), ccw(4.0)], "Polygon", |b| b);
+        let (mut ds, sync) = read(&path);
+        ds.features.set_value(1, n, Value::Int(9));
+        let published = geoparquet(&ds, &path, &sync).unwrap();
+        assert!(published.notes.is_empty(), "{:?}", published.notes);
+        assert_eq!(read(&path).0.features.geometry(0), Some(&rings(&[&[(0., 0.), (1., 1.), (1., 0.), (0., 1.)]])));
+    }
+
+    /// A ring that touches itself at its lowest, then leftmost, vertex has two corners there, and
+    /// which one is read depends on where it starts: it has no way round, so it is left and
+    /// counted, and publishing again leaves the file as it was, not turned back.
+    #[test]
+    fn a_ring_touching_itself_at_its_lowest_corner_is_left() {
+        let touching = [(-1., 2.), (0., 0.), (-2., 1.), (1., 2.), (0., 0.), (2., 1.), (-1., 2.)];
+        let ccw = |x: f64| polygon(&[(x, 0.), (x + 1., 0.), (x + 1., 1.), (x, 1.), (x, 0.)]);
+        let dir = tempfile::tempdir().unwrap();
+        let declared = r#","orientation":"counterclockwise""#;
+        let path = written_fixture_of(dir.path(), None, false, declared, [polygon(&touching), ccw(3.0), ccw(5.0)], "Polygon", |b| b);
+        let (mut ds, sync) = read(&path);
+        let n = ds.field_index("n").unwrap();
+        ds.features.set_value(1, n, Value::Int(9));
+        let published = geoparquet(&ds, &path, &sync).unwrap();
+        let said: Vec<String> = published.notes.iter().map(|note| note.as_str().to_string()).collect();
+        assert!(said.len() == 1 && said[0].ends_with(": 1 ring with no way round left as it was"), "{said:?}");
+        let once = std::fs::read(&path).unwrap();
+        let (ds, sync) = read(&path);
         geoparquet(&ds, &path, &sync).unwrap();
+        assert!(std::fs::read(&path).unwrap() == once);
+        let open: Vec<(f64, f64)> = touching[..6].to_vec();
+        assert_eq!(read(&path).0.features.geometry(0), Some(&rings(&[&open])));
+    }
+
+    /// A clockwise ring whose lowest corner is written twice in a row, as a doubled corner or a
+    /// doubled closing point, has one corner there and is turned like any other.
+    #[test]
+    fn a_ring_with_a_doubled_lowest_corner_is_turned() {
+        let doubled_corner = [(0., 0.), (0., 0.), (0., 1.), (1., 1.), (1., 0.), (0., 0.)];
+        let doubled_close = [(0., 0.), (0., 1.), (1., 1.), (1., 0.), (0., 0.), (0., 0.)];
+        let dir = tempfile::tempdir().unwrap();
+        let declared = r#","orientation":"counterclockwise""#;
+        let rows = [polygon(&doubled_corner), polygon(&doubled_close), polygon(&doubled_corner)];
+        let path = written_fixture_of(dir.path(), None, false, declared, rows, "Polygon", |b| b);
+        let (mut ds, sync) = read(&path);
+        let n = ds.field_index("n").unwrap();
+        ds.features.set_value(1, n, Value::Int(9));
+        let published = geoparquet(&ds, &path, &sync).unwrap();
+        let said: Vec<String> = published.notes.iter().map(|note| note.as_str().to_string()).collect();
+        assert!(said.len() == 1 && said[0].ends_with(": 3 rings in 3 rows rewound to match the file's declared orientation"), "{said:?}");
+        assert!(wound_as_declared(&path));
+    }
+
+    /// A geographic system in grads (EPSG:4807) has its rings read in degrees for a loop around a
+    /// pole: one at 95 to 96 grads (85.5° to 86.4°) is kept as it is, with nothing said.
+    #[test]
+    fn a_pole_loop_in_grads_is_kept() {
+        let ring = [(0., 95.), (-400. / 3., 95.), (400. / 3., 96.), (0., 95.)];
+        let dir = tempfile::tempdir().unwrap();
+        let declared = r#","orientation":"counterclockwise","crs":{"type":"GeographicCRS","name":"NTF (Paris)","id":{"authority":"EPSG","code":4807}}"#;
+        let path =
+            written_fixture_of(dir.path(), None, false, declared, [polygon(&ring), polygon(&ring), polygon(&ring)], "Polygon", |b| b);
+        let (mut ds, sync) = read(&path);
+        let n = ds.field_index("n").unwrap();
+        ds.features.set_value(1, n, Value::Int(9));
+        let published = geoparquet(&ds, &path, &sync).unwrap();
+        assert!(published.notes.is_empty(), "{:?}", published.notes);
+        let open: Vec<(f64, f64)> = ring[..3].to_vec();
+        assert_eq!(read(&path).0.features.geometry(0), Some(&rings(&[&open])));
+    }
+
+    /// Where a ring's winding says which side is inside, the ring is kept as the layer holds it,
+    /// with nothing said of its winding: a ring of longitudes and latitudes that loops around a
+    /// pole in a file whose edges are planar is published unturned. The same coordinates in Web
+    /// Mercator are metres, loop around nothing, and are turned as any ring. A file whose edges
+    /// are spherical isn't read losslessly (its edges are read as straight lines), so it is
+    /// refused with nothing written, its clockwise ring untouched.
+    #[test]
+    fn rings_whose_winding_says_their_inside_are_kept() {
+        let cw: &[(f64, f64)] = &[(0., 0.), (0., 1.), (1., 1.), (1., 0.)];
+        let around: &[(f64, f64)] = &[(0., 80.), (-120., 80.), (120., 81.)];
+        let mercator = r#","orientation":"counterclockwise","crs":{"type":"ProjectedCRS","name":"WGS 84 / Pseudo-Mercator","id":{"authority":"EPSG","code":3857}}"#;
+        let metres: &[(f64, f64)] = &[(0., 0.), (150., 80.), (300., 0.)];
+        for (declared, ring, spherical) in [
+            (r#","orientation":"counterclockwise","edges":"spherical""#, cw, true),
+            (r#","orientation":"counterclockwise""#, around, false),
+            (mercator, metres, false),
+        ] {
+            let closed: Vec<(f64, f64)> = ring.iter().chain(ring.first()).copied().collect();
+            let dir = tempfile::tempdir().unwrap();
+            let rows = [polygon(&closed), polygon(&closed), polygon(&closed)];
+            let path = written_fixture_of(dir.path(), None, false, declared, rows, "Polygon", |b| b);
+            let before = std::fs::read(&path).unwrap();
+            let (mut ds, sync) = read(&path);
+            let n = ds.field_index("n").unwrap();
+            ds.features.set_value(1, n, Value::Int(9));
+            match geoparquet(&ds, &path, &sync) {
+                Err(e) if spherical => {
+                    assert!(e.to_string().contains("spherical"), "{e}");
+                    assert!(std::fs::read(&path).unwrap() == before);
+                }
+                Ok(published) if ring == around => {
+                    assert!(published.notes.is_empty(), "{:?}", published.notes);
+                    let back = read(&path).0;
+                    assert!((0..3).all(|r| back.features.geometry(r) == Some(&rings(&[ring]))));
+                }
+                Ok(published) if !spherical => {
+                    let said: Vec<String> = published.notes.iter().map(|note| note.as_str().to_string()).collect();
+                    assert!(
+                        said.len() == 1 && said[0].ends_with("3 rings in 3 rows rewound to match the file's declared orientation"),
+                        "{said:?}"
+                    );
+                    let back = read(&path).0;
+                    let turned = rings(&[&[(0., 0.), (300., 0.), (150., 80.)]]);
+                    assert!((0..3).all(|r| back.features.geometry(r) == Some(&turned)));
+                }
+                other => panic!("{declared}: {:?}", other.map(|p| p.notes)),
+            }
+        }
     }
 
     /// A layer whose rows were all deleted is published as a file of no rows, which reads back as
@@ -706,8 +881,8 @@ mod tests {
         assert!(fits_in_memory(&path, u64::MAX, u64::MAX - 1).is_err());
     }
 
-    /// An orientation spelled in another case, which the reader takes, still refuses a ring wound
-    /// against it.
+    /// An orientation spelled in another case, which the reader takes, still has a ring wound
+    /// against it turned.
     #[test]
     fn an_orientation_spelled_otherwise_is_kept_to() {
         let dir = tempfile::tempdir().unwrap();
@@ -716,8 +891,10 @@ mod tests {
         let ring: Vec<crate::Coord> =
             [(0., 0.), (0., 1.), (1., 1.), (1., 0.), (0., 0.)].iter().map(|&(x, y)| crate::Coord::new(x, y)).collect();
         ds.features.edit_rows(|rows| rows[1].geometry = Some(crate::Geometry::Polygon(vec![vec![ring]])));
-        let e = geoparquet(&ds, &path, &sync).err().unwrap().to_string();
-        assert!(e.contains("1 of the layer's rings"), "{e}");
+        let published = geoparquet(&ds, &path, &sync).unwrap();
+        let said: Vec<String> = published.notes.iter().map(|note| note.as_str().to_string()).collect();
+        assert!(said.len() == 1 && said[0].ends_with("1 ring in 1 row rewound to match the file's declared orientation"), "{said:?}");
+        assert!(wound_as_declared(&path));
     }
 
     /// A `geo` value that isn't JSON is refused, not written again without it.
