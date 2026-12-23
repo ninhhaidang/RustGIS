@@ -685,7 +685,10 @@ An element of an XML file that this reader doesn't keep was left out, such as th
 **Where you see it:** opening a GPX file whose waypoints, routes, tracks or their points carry
 elements other than the name, elevation, time, description, comment, symbol, type and number
 RustGIS reads, such as a fitness device's heart rate and cadence in `extensions`, or route points
-with details of their own (a route is read as a line, without its points' names or times).
+with details of their own (a route is read as a line, without its points' names or times); or a KML
+or KMZ file whose placemarks carry a time (`TimeStamp`, `TimeSpan`), address, phone number, snippet,
+link, author or `Metadata`, whose `gx:Track`s carry times (`when`), angles or data of their own, or
+that links to other KML files (`NetworkLink`), which aren't read.
 
 **What to do:** Keep the source file. Export the details you need to another format before importing, or read them with a tool that keeps them.
 

@@ -463,6 +463,13 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             kml(&[&format!("<MultiGeometry><Point><coordinates>1,2</coordinates></Point>{}</MultiGeometry>", track(&["0 0"]))]),
             Imported("1 KML line part with fewer than two usable coordinates was left out"),
         ),
+        case(
+            "KML: a placemark's time",
+            "a.kml",
+            kml(&["<Point><coordinates>1,2</coordinates></Point>"]),
+            kml(&["<TimeStamp><when>2024-07-01</when></TimeStamp><Point><coordinates>1,2</coordinates></Point>"]),
+            Expect::Classified(LossCode::DroppedElement, "TimeStamp on 1 placemark"),
+        ),
         // GPX.
         case(
             "GPX: a waypoint without usable coordinates",

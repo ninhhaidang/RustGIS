@@ -7,9 +7,9 @@
 //! around; a hostile file must be an error, never a crash. Where a DTD is allowed, a document whose
 //! entities expand to far more than it is long is refused too.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use roxmltree::{Document, ParsingOptions};
+use roxmltree::{Document, Node, ParsingOptions};
 
 /// How deep elements may nest. Real files stay far below it (KML folders, GML geometry and WMS
 /// layer trees are a few dozen deep at most).
@@ -357,6 +357,46 @@ pub fn entity_with_markup(decl: &[u8]) -> bool {
         at = end;
     }
     false
+}
+
+/// Details of features that are kept, left out because their reader doesn't read them: how many
+/// features (by what they are) had an element of each name.
+pub(crate) type LeftOut = BTreeMap<(&'static str, String), usize>;
+
+/// Counts in `left_out`, by `place` (what `n` is) and name, the child elements of `n` that `lost`
+/// picks. Each name counts once for `n`, however often it repeats there, so the count is of
+/// features.
+pub(crate) fn count_elements(n: &Node, place: &'static str, lost: impl Fn(&Node) -> bool, left_out: &mut LeftOut) {
+    let mut names: Vec<&str> = n.children().filter(|c| c.is_element() && lost(c)).map(|c| c.tag_name().name()).collect();
+    names.sort_unstable();
+    names.dedup();
+    for name in names {
+        *left_out.entry((place, name.to_string())).or_default() += 1;
+    }
+}
+
+/// `extensions on 120 track points, name on 3 route points`, at most six kinds and then how many
+/// more, so a file with many kinds of detail gives one readable line.
+pub(crate) fn left_out_list(left_out: &LeftOut) -> String {
+    let mut by_count: Vec<_> = left_out.iter().collect();
+    by_count.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+    let mut parts: Vec<String> = by_count
+        .iter()
+        .take(6)
+        .map(|((place, element), n)| {
+            let place = match (**n, *place) {
+                (1, p) => p.to_string(),
+                (_, "track") => "tracks".to_string(),
+                (_, "route") => "routes".to_string(),
+                (_, p) => format!("{p}s"),
+            };
+            format!("{element} on {n} {place}")
+        })
+        .collect();
+    if by_count.len() > 6 {
+        parts.push(format!("{} more kinds", by_count.len() - 6));
+    }
+    parts.join(", ")
 }
 
 #[cfg(test)]

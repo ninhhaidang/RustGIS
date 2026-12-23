@@ -14,12 +14,43 @@ use std::collections::{HashMap, HashSet};
 use roxmltree::{Node, ParsingOptions};
 use rustgis_geom::Coord;
 
+use crate::xml::{LeftOut, count_elements, left_out_list};
 use crate::{DataError, Dataset, Field, FieldType, Geometry, GeometryType, ReadReport, Result, Value};
 
 /// Most extended-data columns (distinct names) a document gets.
 const MAX_KEYS: usize = 256;
 /// Deepest nesting of folders and multi-geometries followed.
 const MAX_DEPTH: usize = 64;
+
+/// The elements of a placemark, and of a `gx:Track`, that say something of the place and aren't
+/// read. How Google Earth shows it (`visibility`, `open`, `LookAt`, `Camera`, `Region`) isn't
+/// among them: it says nothing of the place itself.
+const PLACEMARK_DETAILS: [&str; 10] =
+    ["TimeStamp", "TimeSpan", "address", "AddressDetails", "phoneNumber", "Snippet", "snippet", "link", "author", "Metadata"];
+const TRACK_DETAILS: [&str; 3] = ["when", "angles", "ExtendedData"];
+
+/// Whether text holds anything but spaces.
+fn filled(text: Option<&str>) -> bool {
+    text.is_some_and(|t| !t.trim().is_empty())
+}
+
+/// Whether an element holds anything: text, or the address of a link. Some programs write an
+/// empty `Snippet` on every placemark.
+fn holds_something(n: &Node) -> bool {
+    filled(n.attribute("href")) || n.descendants().any(|t| t.is_text() && filled(t.text()))
+}
+
+/// Whether a `NetworkLink` names a file: its `Link` (`Url` before KML 2.2) has an `href` with
+/// text of its own. Only the children of each are looked at: an icon in its style is another
+/// address, and elements nested in one another are then read once, however deep a file nests
+/// them.
+fn names_a_file(link: &Node) -> bool {
+    link.children()
+        .filter(|l| l.is_element() && matches!(local(l), "Link" | "Url"))
+        .flat_map(|l| l.children())
+        .filter(|h| h.is_element() && local(h) == "href")
+        .any(|h| h.children().any(|t| t.is_text() && filled(t.text())))
+}
 
 /// How a KML style draws: colours as RGBA.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -87,6 +118,8 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<Layer>> {
         string_keys: Default::default(),
         skipped: 0,
         geometry_losses: GeometryLosses::default(),
+        left_out: LeftOut::new(),
+        network_links: 0,
     };
     r.collect_styles(doc.root());
     r.walk(doc.root(), &schema_strings(doc.root()), &mut Vec::new(), 0);
@@ -225,6 +258,10 @@ struct Reader {
     duplicate_placemarks: usize,
     skipped: usize,
     geometry_losses: GeometryLosses,
+    /// Details of the placemarks kept that aren't read.
+    left_out: LeftOut,
+    /// Links to other KML files, which aren't opened.
+    network_links: usize,
 }
 
 /// Resolve an explicit XML Schema string type by namespace, independent of the chosen prefix.
@@ -440,6 +477,8 @@ struct Parts {
     /// An altitude other than 0 was dropped from the points, lines or polygons.
     zm: [Cell<bool>; 3],
     losses: GeometryLosses,
+    /// Details of the tracks kept that aren't read.
+    left_out: LeftOut,
 }
 
 /// Adds a geometry element's parts to `out` (MultiGeometry flattened, to `MAX_DEPTH`), marking
@@ -541,6 +580,7 @@ fn geometry(n: &Node, out: &mut Parts, depth: usize) {
             if c.len() >= 2 {
                 out.zm[1].set(out.zm[1].get() || alt);
                 out.lines.push(c);
+                count_elements(n, "track", |c| TRACK_DETAILS.contains(&local(c)) && holds_something(c), &mut out.left_out);
             } else if has_coordinates {
                 out.losses.short_lines += 1;
             }
@@ -649,6 +689,8 @@ impl Reader {
                 "Placemark" => self.placemark(&c, strings, folders),
                 // Pictures, read by `ground_overlays`.
                 "GroundOverlay" => {}
+                // One without an address names no file.
+                "NetworkLink" if names_a_file(&c) => self.network_links += 1,
                 "kml" => self.walk(c, strings, folders, depth + 1),
                 _ => {}
             }
@@ -764,6 +806,10 @@ impl Reader {
         }
         if any {
             self.geometry_losses.add(&losses);
+            count_elements(pm, "placemark", |c| PLACEMARK_DETAILS.contains(&local(c)) && holds_something(c), &mut self.left_out);
+            for (k, n) in parts.left_out {
+                *self.left_out.entry(k).or_default() += n;
+            }
         }
         if !any {
             self.skipped += 1;
@@ -872,6 +918,24 @@ impl Reader {
             // The notes go with the first layer only.
             if i == 0 {
                 self.geometry_losses.report(name, &mut report);
+                if !self.left_out.is_empty() {
+                    report.messages.push(crate::loss::Note::loss(
+                        crate::loss::LossCode::DroppedElement,
+                        format!("{name}: KML details this reader doesn't keep were left out: {}", left_out_list(&self.left_out)),
+                    ));
+                }
+                if self.network_links > 0 {
+                    let what = if self.network_links == 1 {
+                        "link to another KML file (NetworkLink) was left out; the file it names"
+                    } else {
+                        "links to other KML files (NetworkLink) were left out; the files they name"
+                    };
+                    let verb = if self.network_links == 1 { "isn't" } else { "aren't" };
+                    report.messages.push(crate::loss::Note::loss(
+                        crate::loss::LossCode::DroppedElement,
+                        format!("{name}: {} {what} {verb} read", self.network_links),
+                    ));
+                }
                 report.skipped = self.skipped;
                 if self.skipped > 0 {
                     report.messages.push(crate::loss::Note::loss(
@@ -1105,6 +1169,64 @@ mod tests {
   <Placemark><name>Nothing</name></Placemark>
   <GroundOverlay><Icon><href>map.png</href></Icon></GroundOverlay>
 </Document></kml>"##;
+
+    /// What a placemark or track says of its place besides what is read is said once for the
+    /// document, with its count and code. How Google Earth shows it, an empty element, and the
+    /// details of a placemark or track left out whole are not.
+    #[test]
+    fn details_this_reader_doesnt_keep_are_said() {
+        let doc = |content: &str| {
+            format!(
+                r#"<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2" xmlns:atom="http://www.w3.org/2005/Atom"><Document>{content}</Document></kml>"#
+            )
+        };
+        let point = "<Point><coordinates>1,2</coordinates></Point>";
+        let lossy = doc(&format!(
+            r#"<Placemark><name>a</name><TimeStamp><when>2024-07-01</when></TimeStamp><address>1 Main St</address><Snippet>hi</Snippet><atom:link href="https://example.com/a"/><atom:link href="https://example.com/b"/>{point}</Placemark>
+<Placemark><TimeStamp><when>2024-07-02</when></TimeStamp><MultiGeometry>{point}<LineString><coordinates>1,2 3,4</coordinates></LineString></MultiGeometry></Placemark>
+<Placemark><TimeSpan><begin>2024</begin></TimeSpan><gx:Track><when>2024-07-01T00:00:00Z</when><when>2024-07-01T00:01:00Z</when><gx:coord>1 2 0</gx:coord><gx:coord>3 4 0</gx:coord></gx:Track></Placemark>
+<Placemark><phoneNumber>tel:2</phoneNumber></Placemark>
+<Placemark><MultiGeometry>{point}<gx:Track><when>2024</when><gx:coord>1 2 0</gx:coord></gx:Track></MultiGeometry></Placemark>
+<Folder><NetworkLink><Link><href>b.kml</href></Link></NetworkLink><NetworkLink><Url><href><![CDATA[c.kml]]></href></Url></NetworkLink></Folder>"#
+        ));
+        let clean = doc(&format!(
+            r#"<visibility>1</visibility><open>1</open><Placemark><name>a</name><description>d</description><visibility>0</visibility><open>1</open><Snippet maxLines="0"></Snippet><address> </address><LookAt><longitude>1</longitude></LookAt><Region><LatLonAltBox><north>1</north></LatLonAltBox></Region><styleUrl>#s</styleUrl><ExtendedData><Data name="address"><value>1 Main St</value></Data></ExtendedData>{point}</Placemark>
+<NetworkLink><name>n</name><Link><href> </href></Link></NetworkLink><NetworkLink/>
+<NetworkLink><Style><ListStyle><ItemIcon><href>fetching.png</href></ItemIcon></ListStyle></Style><Link><href/></Link></NetworkLink>
+<Placemark><atom:link href=""/><atom:link href=" "/>{point}</Placemark>
+<Placemark><Camera><longitude>1</longitude></Camera><gx:Track><altitudeMode>absolute</altitudeMode><gx:coord>1 2 0</gx:coord><gx:coord>3 4 0</gx:coord></gx:Track></Placemark>"#
+        ));
+        let said = |file: &str, bytes: &[u8]| -> Vec<Vec<String>> {
+            let dropped = Some(crate::loss::LossCode::DroppedElement);
+            let layers = read(file, bytes).unwrap();
+            layers
+                .iter()
+                .map(|l| l.report.messages.iter().filter(|m| m.loss == dropped).map(|m| m.as_str().to_string()).collect())
+                .collect()
+        };
+        let kmz = |xml: &str| crate::zip::write(&[("doc.kml".into(), xml.as_bytes().to_vec())]).unwrap();
+        for (file, lossy, clean) in [("a.kml", lossy.clone().into_bytes(), clean.clone().into_bytes()), ("a.kmz", kmz(&lossy), kmz(&clean))]
+        {
+            let first = vec![
+                "a: KML details this reader doesn't keep were left out: TimeStamp on 2 placemarks, Snippet on 1 placemark, \
+                 TimeSpan on 1 placemark, address on 1 placemark, link on 1 placemark, when on 1 track"
+                    .to_string(),
+                "a: 2 links to other KML files (NetworkLink) were left out; the files they name aren't read".to_string(),
+            ];
+            assert_eq!(said(file, &lossy), [first, Vec::new()], "{file}: once, with the first layer");
+            assert_eq!(said(file, &clean), [Vec::<String>::new(), Vec::new()], "{file}");
+        }
+        let track = doc(
+            "<Placemark><phoneNumber>tel:1</phoneNumber><gx:Track><when>2024</when><gx:coord>1 2 0</gx:coord><gx:coord>3 4 0</gx:coord><gx:angles>45 0 0</gx:angles></gx:Track></Placemark><NetworkLink><Link><href>b.kml</href></Link></NetworkLink>",
+        );
+        assert_eq!(
+            said("t.kml", track.as_bytes()),
+            [[
+                "t: KML details this reader doesn't keep were left out: phoneNumber on 1 placemark, angles on 1 track, when on 1 track",
+                "t: 1 link to another KML file (NetworkLink) was left out; the file it names isn't read"
+            ]]
+        );
+    }
 
     #[test]
     fn duplicate_extended_data_is_counted_once_per_document() {

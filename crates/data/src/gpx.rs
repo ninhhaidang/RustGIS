@@ -8,6 +8,7 @@
 use roxmltree::{Node, ParsingOptions};
 use rustgis_geom::Coord;
 
+use crate::xml::{LeftOut, count_elements, left_out_list};
 use crate::{DataError, Dataset, Field, FieldType, Geometry, GeometryType, ReadReport, Result, Value};
 
 fn local<'a>(n: &Node<'a, '_>) -> &'a str {
@@ -70,39 +71,9 @@ const POINT_ELEMENTS: [&str; 7] = ["name", "ele", "time", "desc", "cmt", "sym", 
 const LINE_ELEMENTS: [&str; 5] = ["name", "desc", "cmt", "type", "number"];
 
 /// Counts, by where they were and their name, the child elements of `n` that aren't in `kept` and
-/// so are left out of what is read: `extensions`, `link`, `hdop` and the like. Each name counts once
-/// for `n`, however often it repeats there, so the count is of points, routes or tracks.
-fn count_left_out(n: &Node, place: &'static str, kept: &[&str], left_out: &mut std::collections::BTreeMap<(&'static str, String), usize>) {
-    let mut names: Vec<&str> = n.children().filter(|c| c.is_element() && !kept.contains(&local(c))).map(|c| local(&c)).collect();
-    names.sort_unstable();
-    names.dedup();
-    for name in names {
-        *left_out.entry((place, name.to_string())).or_default() += 1;
-    }
-}
-
-/// `extensions on 120 track points, name on 3 route points`, at most six kinds and then how many
-/// more, so a file with many kinds of detail gives one readable line.
-fn left_out_list(left_out: &std::collections::BTreeMap<(&'static str, String), usize>) -> String {
-    let mut by_count: Vec<_> = left_out.iter().collect();
-    by_count.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
-    let mut parts: Vec<String> = by_count
-        .iter()
-        .take(6)
-        .map(|((place, element), n)| {
-            let place = match (**n, *place) {
-                (1, p) => p.to_string(),
-                (_, "track") => "tracks".to_string(),
-                (_, "route") => "routes".to_string(),
-                (_, p) => format!("{p}s"),
-            };
-            format!("{element} on {n} {place}")
-        })
-        .collect();
-    if by_count.len() > 6 {
-        parts.push(format!("{} more kinds", by_count.len() - 6));
-    }
-    parts.join(", ")
+/// so are left out of what is read: `extensions`, `link`, `hdop` and the like.
+fn count_left_out(n: &Node, place: &'static str, kept: &[&str], left_out: &mut LeftOut) {
+    count_elements(n, place, |c| !kept.contains(&local(c)), left_out);
 }
 
 fn text(v: Option<String>) -> Value {
@@ -125,7 +96,7 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<(Dataset, ReadReport)>>
     // Route points without usable coordinates: vertices left out of their route, not features.
     let mut route_points = 0usize;
     // Details of features that are kept, left out because this reader doesn't read them.
-    let mut left_out = std::collections::BTreeMap::new();
+    let mut left_out = LeftOut::new();
     let point_fields = |extra: &[(&str, FieldType)]| {
         let mut f: Vec<Field> = extra.iter().map(|(n, t)| Field::new(*n, *t)).collect();
         f.extend(["name", "ele", "time", "desc", "cmt", "sym", "type"].iter().map(|n| Field::new(*n, FieldType::Text)));
@@ -159,7 +130,7 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<(Dataset, ReadReport)>>
     let mut routes = Dataset::new(format!("{name} routes"), GeometryType::Polyline, line_fields());
     for r in children(&gpx, "rte") {
         let (mut pts, mut unplaced) = (Vec::new(), 0usize);
-        let mut route_left_out = std::collections::BTreeMap::new();
+        let mut route_left_out = LeftOut::new();
         for p in children(&r, "rtept") {
             match coord(&p) {
                 Some(c) => {
@@ -195,7 +166,7 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<(Dataset, ReadReport)>>
         let mut parts = Vec::new();
         let mut count = 0;
         // A segment's details are the track's: said only when the track is kept.
-        let mut track_left_out = std::collections::BTreeMap::new();
+        let mut track_left_out = LeftOut::new();
         for (si, seg) in children(&t, "trkseg").enumerate() {
             let mut part = Vec::new();
             count_left_out(&seg, "track segment", &["trkpt"], &mut track_left_out);
