@@ -236,14 +236,18 @@ pub(in crate::cmd::layout) fn add_profile(s: &mut Session, p: &Value) -> CmdResu
     Ok(json!({"element": id}))
 }
 
+/// Refuses a `layout.update` that gives `what`, a kind of element, a key not among `keys`.
+pub(in crate::cmd::layout) fn only_reads(p: &Value, what: &str, keys: impl Iterator<Item = &'static &'static str>) -> Result<(), String> {
+    let keys: Vec<&str> = keys.copied().collect();
+    let Some(k) = p.as_object().and_then(|o| o.keys().find(|k| !keys.contains(&k.as_str()) && gives(p, k))) else { return Ok(()) };
+    let shown: String = k.chars().take(40).map(|c| if c.is_control() { '?' } else { c }).collect();
+    Err(format!("layout.update: {what} takes no \"{shown}\" (it reads {})", keys.join(", ")))
+}
+
 /// `layout.update` for a profile: its own options, its name, visibility, lock and background, and
 /// `x`, `y`, `w` and `h` read as its gap and thickness, along its frame it keeping the frame's.
 pub(in crate::cmd::layout) fn update_profile(s: &mut Session, p: &Value, li: usize, id: u32) -> CmdResult {
-    let keys: Vec<&str> = UPDATE_PROFILE_KEYS.iter().chain(PROFILE_KEYS).copied().collect();
-    if let Some(k) = p.as_object().and_then(|o| o.keys().find(|k| !keys.contains(&k.as_str()) && gives(p, k))) {
-        let shown: String = k.chars().take(40).map(|c| if c.is_control() { '?' } else { c }).collect();
-        return Err(format!("layout.update: a profile takes no \"{shown}\" (it reads {})", keys.join(", ")));
-    }
+    only_reads(p, "a profile", UPDATE_PROFILE_KEYS.iter().chain(PROFILE_KEYS))?;
     let l = s.project.layouts.get(li).ok_or("no layout")?;
     let e = l.element(id).ok_or_else(|| format!("no element {id}"))?;
     let ElementKind::Profile(current) = &e.kind else { return Err(format!("element {id} isn't a profile")) };

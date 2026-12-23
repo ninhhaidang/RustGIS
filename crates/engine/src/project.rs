@@ -158,6 +158,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-frame-border",
     "layout-section",
     "layout-profile",
+    "layout-bivariate",
     NATIVE_COORDINATES,
     CRS_BLOCK,
     POLYGON_ON_LEFT,

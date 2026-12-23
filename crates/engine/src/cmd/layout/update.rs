@@ -473,6 +473,8 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             _ => None,
         }
     };
+    // A bivariate key's options (#5197), read over its own.
+    let new_key = bivariate_update(s, p, li, id)?;
     // Set back to no layer: it follows the map's default, which may have nothing to show (#1679).
     let emptied_colorbar = matches!(&colorbar, Some((Some(None), ..)));
     // Given a layer, it says which classes switched off it leaves out (#5197).
@@ -912,7 +914,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     }
     // Checked before anything changes; read again over the legend's own below.
     legend_styles_param(p, Default::default())?;
-    if p.get("textSize").is_some_and(|v| !v.is_null()) && !sized && !is_table && !is_colorbar {
+    if p.get("textSize").is_some_and(|v| !v.is_null()) && !sized && !is_table && !is_colorbar && new_key.is_none() {
         return Err(ONLY_LAYOUT_TEXT_SIZE.into());
     }
     // A grid's label size is one of its options, given in "grid".
@@ -1275,6 +1277,11 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
                 *reverse = v;
             }
         }
+        ElementKind::Bivariate(key) => {
+            if let Some((new, _)) = &new_key {
+                key.clone_from(new);
+            }
+        }
         ElementKind::MapFrame { map, center, scale, bearing, pitch, border_color, border_width, sections, shape, .. } => {
             if let Some(v) = new_shape {
                 *shape = v;
@@ -1466,6 +1473,14 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     if named_colorbar {
         say_colorbar_classes_off(s, li, id);
     }
+    if let Some((_, dropped)) = &new_key {
+        if let Some(said) = dropped {
+            s.say_warning(crate::data::loss::Note::loss(crate::data::loss::LossCode::DroppedReference, said.clone()));
+        }
+        if changes_bivariate(p) {
+            say_bivariate(s, li, id, p);
+        }
+    }
     if emptied_colorbar {
         let frame = s.project.layouts.get(li).and_then(|l| match l.element(id).map(|e| &e.kind) {
             Some(ElementKind::Colorbar { frame, layer: None, .. }) => Some(*frame),
@@ -1516,6 +1531,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         || BAR_FIT_KEYS.iter().any(|k| p.get(*k).is_some())
         || given(&["title", "subtitle"])
         // `null` too, which gives the title its own weight or ink back (#3676).
+        || (new_key.is_some() && changes_bivariate(p))
         || (is_legend && ["titleBold", "titleColor", "titleSizeFactor"].iter().any(|k| p.get(*k).is_some()))
     {
         say_text_fit(s, li, id, true);

@@ -183,19 +183,22 @@ pub fn colorbar_shows(l: &Layer) -> bool {
 }
 
 /// Whether vector layer `l` is drawn with a symbol stack for its geometry: a line's or point's
-/// strokes (`Layer::line_strokes`, or a Graduated Colors class's own), a polygon's fill layers
+/// strokes (`Layer::line_strokes`, or a class's own), a polygon's fill layers
 /// (`Layer::fill_layers`, or a class's own). A class's empty stack is none, as the map draws it.
-fn stacked(l: &Layer) -> bool {
+pub(super) fn stacked(l: &Layer) -> bool {
     use crate::symbology::Renderer;
     let (class_strokes, class_fills) = match &l.renderer {
-        Renderer::Graduated { class_strokes, class_fills, .. } => (Some(class_strokes), Some(class_fills)),
-        _ => (None, None),
+        Renderer::Graduated { class_strokes, class_fills, .. } => {
+            (class_strokes.values().any(|s| !s.is_empty()), class_fills.values().any(|f| !f.is_empty()))
+        }
+        Renderer::Unique { class_strokes, class_fills, .. } => {
+            (class_strokes.values().any(|s| !s.is_empty()), class_fills.values().any(|f| !f.is_empty()))
+        }
+        Renderer::Single(_) | Renderer::Proportional { .. } => (false, false),
     };
     match l.geometry_type() {
-        rustgis_data::GeometryType::Polyline | rustgis_data::GeometryType::Point => {
-            !l.line_strokes.is_empty() || class_strokes.is_some_and(|c| c.values().any(|s| !s.is_empty()))
-        }
-        rustgis_data::GeometryType::Polygon => !l.fill_layers.is_empty() || class_fills.is_some_and(|c| c.values().any(|f| !f.is_empty())),
+        rustgis_data::GeometryType::Polyline | rustgis_data::GeometryType::Point => !l.line_strokes.is_empty() || class_strokes,
+        rustgis_data::GeometryType::Polygon => !l.fill_layers.is_empty() || class_fills,
         rustgis_data::GeometryType::None => false,
     }
 }
@@ -254,7 +257,11 @@ fn class_symbol(l: &Layer, i: usize) -> crate::symbology::Symbol {
 /// point's fill, as the map draws the class's plain symbol. A hollow polygon or point (a fill that
 /// doesn't show) shows its outline where the map draws one (a colour that shows, of some width).
 fn class_colour(l: &Layer, i: usize) -> Rgba {
-    let symbol = class_symbol(l, i);
+    plain_colour(l, &class_symbol(l, i))
+}
+
+/// The colour a feature of `l` drawn in the plain `symbol` shows ([`class_colour`]).
+pub(super) fn plain_colour(l: &Layer, symbol: &crate::symbology::Symbol) -> Rgba {
     match l.geometry_type() {
         rustgis_data::GeometryType::Polyline => symbol.stroke,
         _ if symbol.fill.a() == 0 && symbol.stroke.a() > 0 && symbol.stroke_width > 0.0 => symbol.stroke,

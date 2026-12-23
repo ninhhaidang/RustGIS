@@ -6,6 +6,7 @@ use common::*;
 use rustgis_engine::{Project, Session, sample};
 use serde_json::{Value, json};
 
+mod layout_bivariate;
 mod layout_colorbar;
 mod layout_definition_query;
 mod layout_extents;

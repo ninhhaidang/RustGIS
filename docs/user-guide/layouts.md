@@ -590,7 +590,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   zone's. From a command: `layout.update={"element":1,"grid":{"type":"measured","mgrs":true}}`. A
   project with MGRS labels on a graticule or naming another system (a hand-edited file) opens with
   them off, and says so.
-- **Map surrounds**: north arrow, scale bar, legend, colorbar, table frame (a layer's attribute table) and
+- **Map surrounds**: north arrow, scale bar, legend, colorbar, bivariate key, table frame (a layer's attribute table) and
   chart frame (a bar chart of a numeric field), plus a neatline or backdrop. A north arrow's
   properties pick its **Style** (classic arrow, compass rose, triangle or star) and its **Fill**
   and **Outline** colours (`"style":"compass","fill":"#B91C1C"`), and the **Font** of its N
@@ -1071,6 +1071,32 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   picked. From a command:
   `layout.addElement={"kind":"colorbar","layer":"DEM","title":"Elevation (m)","orientation":"vertical","ticks":3,"textSize":12,"decimals":1}`.
   For a Graduated Colors layer: `layout.addElement={"kind":"colorbar","layer":"Countries","title":"Population"}`.
+- **Bivariate Key**, added by a command: the key of a map coloured by two variables at once, as a square
+  grid of the layer's class colours: the classes of the first variable grow to the right, those of
+  the second upward, with an arrow along each side. The layer is a vector layer drawn by
+  **Unique Values**, by a field or by an expression, each class value naming its class of both
+  variables, the horizontal one first, joined by one mark: `1-1` to `3-3`, `Low|High` or
+  `0-10_High`; 2 to 6 classes each. Where more than one mark could join them, the key takes the one
+  that leaves the fewest cells empty, and of those that leave as few the first of `|`, `;`, `/`, `\`,
+  `:`, `_`, `-`, `–`, `,`, `+` and `&`, then a space and `.`. An expression that classes two fields is
+  `case when income < 20 then '1' when income < 50 then '2' else '3' end || '-' || case when forest < 0.3 then '1' when forest < 0.6 then '2' else '3' end`.
+  A layer that doesn't fit, one drawn with stacked strokes or fills or with image markers, or one
+  whose colours an expression sets (`layer.symbolBy`), is refused, saying why.
+  `"layer"` names it (without one, the top visible layer that fits is taken, other than one whose
+  values split only at a space or a decimal point), and `"xTitle"` and `"yTitle"` the variables (a
+  long title is broken to up to three lines along its axis). Classes that are numbers go by value,
+  low to high, and words in the order of the layer's class list, which goes by the legend labels
+  given to classes too: `High, Low, Medium`, unless reordered there. A notice says that order, and
+  `"xClasses"` and `"yClasses"` give another, low to high. `"textSize"` and `"color"` set the text
+  size and the ink. `layout.update` changes them all; another layer whose classes an order doesn't
+  name drops that order, which a notice says.
+  The key follows the layer's colours. A combination that no class has, or whose class is switched
+  off, is an empty outlined cell, and a class of missing values (`<Null>`) has no cell: a notice
+  says so, as an export does. When the layer is removed, or drawn another way so that it no longer
+  fits, the key is an empty placeholder, which an export says, until it is put back or another one
+  is picked. Titles without the room to be written whole are said with the page's cut-off texts.
+  For example:
+  `layout.addElement={"kind":"bivariate","layer":"Municipalities","xTitle":"Income","yTitle":"Forest cover","xClasses":["Low","Medium","High"]}`.
 - **Shapes**: **Rectangle**, **Circle**, **Ellipse** and **Line** add a shape in the middle of
   the page, to frame, highlight or divide parts of it. The Line menu starts a horizontal, vertical
   or diagonal line; turn it to any angle with its rotation handle or properties.
@@ -1393,8 +1419,9 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   colour is the page's, with the backgrounds, rectangles and ellipses under the element and its own
   background over it (a map or a picture there isn't read and hides what is under it). Turned off it
   is the dark grey again. A legend's title, layer names and class labels, a colorbar's title,
-  outline, ticks and labels, a table's text and a chart's title and labels take it; a chart's bars
-  and a colorbar's colours keep theirs. A table with an ink draws no white cells of its own, only
+  outline, ticks and labels, a bivariate key's titles, arrows and outlines, a table's text and a
+  chart's title and labels take it; a chart's bars and a colorbar's or a bivariate key's colours keep
+  theirs. A table with an ink draws no white cells of its own, only
   its header and every other row in a light tint of the ink, so it reads on whatever is behind it:
   give it a **Background** for a box. From a command:
   `layout.update={"element":5,"color":"#FFFFFF"}`, and `"color":null` for the default;

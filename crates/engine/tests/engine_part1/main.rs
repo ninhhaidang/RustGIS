@@ -10565,7 +10565,8 @@ fn scale_bars_and_grids_take_a_label_size() {
     ] {
         let err = s.run(cmd, &p).unwrap_err();
         assert!(
-            err.contains("only legends, scale bars, tables and colorbars take textSize") || err.contains("only grids take labelSize"),
+            err.contains("only legends, scale bars, tables, colorbars and bivariate keys take textSize")
+                || err.contains("only grids take labelSize"),
             "{p}: {err}"
         );
     }
@@ -10630,9 +10631,9 @@ fn a_legend_takes_a_text_size() {
     assert_eq!(size(&s, id), LEGEND_TEXT_PT, "undone");
     let arrow = s.run("layout.addElement", &json!({"kind": "northArrow"})).unwrap();
     let err = s.run("layout.addElement", &json!({"kind": "northArrow", "textSize": 12})).unwrap_err();
-    assert!(err.contains("only legends, scale bars, tables and colorbars take textSize"), "{err}");
+    assert!(err.contains("only legends, scale bars, tables, colorbars and bivariate keys take textSize"), "{err}");
     let err = s.run("layout.update", &json!({"element": arrow["element"], "textSize": 12})).unwrap_err();
-    assert!(err.contains("only legends, scale bars, tables and colorbars take textSize"), "{err}");
+    assert!(err.contains("only legends, scale bars, tables, colorbars and bivariate keys take textSize"), "{err}");
     // A null there is let through, as for showNoData: it asks for nothing.
     s.run("layout.addElement", &json!({"kind": "northArrow", "textSize": null})).unwrap();
     s.run("layout.update", &json!({"element": arrow["element"], "textSize": null})).unwrap();

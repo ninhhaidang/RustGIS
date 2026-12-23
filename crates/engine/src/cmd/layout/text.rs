@@ -144,7 +144,8 @@ pub(crate) fn align_footer(
     }
 }
 
-pub(in crate::cmd::layout) const ONLY_LAYOUT_TEXT_SIZE: &str = "only legends, scale bars, tables and colorbars take textSize";
+pub(in crate::cmd::layout) const ONLY_LAYOUT_TEXT_SIZE: &str =
+    "only legends, scale bars, tables, colorbars and bivariate keys take textSize";
 
 /// What a scale bar's `fit` given alongside a division asked for by length says (#3741): the
 /// divisions take the length asked, so the fit isn't read.

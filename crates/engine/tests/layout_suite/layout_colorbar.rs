@@ -143,8 +143,8 @@ fn a_chart_still_takes_its_options_and_other_elements_take_neither() {
     let rect = s.run("layout.addElement", &json!({"kind": "rectangle"})).unwrap()["element"].clone();
     refused(&mut s, "layout.addElement", json!({"kind": "rectangle", "decimals": 2}), "only charts take");
     refused(&mut s, "layout.update", json!({"element": rect, "decimals": 2}), "only charts take");
-    refused(&mut s, "layout.addElement", json!({"kind": "rectangle", "textSize": 12}), "colorbars take textSize");
-    refused(&mut s, "layout.update", json!({"element": rect, "textSize": 12}), "colorbars take textSize");
+    refused(&mut s, "layout.addElement", json!({"kind": "rectangle", "textSize": 12}), "bivariate keys take textSize");
+    refused(&mut s, "layout.update", json!({"element": rect, "textSize": 12}), "bivariate keys take textSize");
 }
 
 /// The sample's Countries drawn by Graduated Colors in five quantile classes (#5197).

@@ -908,6 +908,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-frame-border", command_uses_frame_border),
     ("layout-section", command_uses_section),
     ("layout-profile", command_uses_profile),
+    ("layout-bivariate", command_uses_bivariate),
     ("layout-text-size", command_uses_text_size),
     ("layout-legend-fit", command_uses_legend_fit),
     ("layout-legend-class-labels", command_uses_legend_class_labels),
@@ -2242,6 +2243,24 @@ fn command_uses_profile(id: &str, params: &Value) -> bool {
         // A layout file, read as each of these commands reads its own (`imported_layout_text`).
         "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"Profile\""], |e| e.kind.is_profile()),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_profile)),
+        _ => false,
+    }
+}
+
+/// Whether an element is the key of a layer drawn by two variables (#5197).
+fn is_bivariate(e: &rustgis_map::layout::Element) -> bool {
+    matches!(e.kind, rustgis_map::layout::ElementKind::Bivariate(_))
+}
+
+/// A layout command that adds, changes or brings in a bivariate key (#5197): an older reader
+/// refuses the kind `bivariate` of `layout.addElement`, ignores the keys of `layout.update` only
+/// such a key reads, and refuses the kind `Bivariate` of a layout file.
+fn command_uses_bivariate(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" => params.get("kind").and_then(Value::as_str) == Some("bivariate"),
+        "layout.update" => crate::cmd::layout::BIVARIATE_ONLY_KEYS.iter().any(|k| params.get(*k).is_some()),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"Bivariate\""], is_bivariate),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_bivariate)),
         _ => false,
     }
 }
@@ -4584,6 +4603,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(|e| e.kind.has_custom_border()), "layout-frame-border"),
         (elements().any(|e| e.kind.has_sections()), "layout-section"),
         (elements().any(|e| e.kind.is_profile()), "layout-profile"),
+        (elements().any(is_bivariate), "layout-bivariate"),
         (elements().any(|e| e.kind.has_custom_text_size()), "layout-text-size"),
         (elements().any(|e| e.anchor.is_some()), "layout-element-anchor"),
         (elements().any(|e| e.shadow.is_some()), "layout-element-shadow"),
@@ -6158,6 +6178,8 @@ mod tests {
             (&["layout-section"], "layout.update", json!({"element": 1, "section": {"name": "A", "y": 0}})),
             (&["layout-profile"], "layout.import", json!({"text": profile_layout})),
             (&["layout-profile"], "layout.addElement", json!({"kind": "profile"})),
+            (&["layout-bivariate"], "layout.addElement", json!({"kind": "bivariate", "layer": "Towns"})),
+            (&["layout-bivariate"], "layout.update", json!({"element": 2, "xClasses": null})),
             (&["layout-profile"], "layout.update", json!({"element": 2, "thickness": 20})),
             (&["layout-text-size"], "layout.update", json!({"element": 1, "textSize": 12})),
             (&["layout-legend-fit"], "layout.update", json!({"element": 1, "fit": "adjustSize"})),

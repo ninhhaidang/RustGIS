@@ -265,7 +265,10 @@ fn a_layer_or_class_drawn_with_a_symbol_stack_is_refused_and_draws_a_placeholder
         assert!(boxes.iter().all(|(c, _)| !classes.contains(c)), "{:?}: {boxes:?}", l.geometry_type());
         let id = layout.elements.iter().find(|e| matches!(e.kind, ElementKind::Colorbar { .. })).unwrap().id;
         let said = format!("the colorbar \"Colorbar\" draws an empty placeholder: {refused}");
-        assert_eq!(crate::layout::colorbars_said(&layout, std::slice::from_ref(map)), vec![(id, said)]);
+        assert_eq!(
+            crate::layout::colorbars_said(&layout, std::slice::from_ref(map)),
+            vec![(id, rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedColorKey, said))]
+        );
     }
 }
 

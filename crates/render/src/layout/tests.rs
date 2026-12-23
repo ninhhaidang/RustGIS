@@ -1,5 +1,6 @@
 use super::*;
 
+pub(crate) mod bivariate;
 mod colorbar_classes;
 mod colorbar_labels;
 mod element_rotation;

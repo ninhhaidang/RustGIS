@@ -13343,6 +13343,7 @@ fn references_follow_layer(s: &mut Session, old: &str, new: &str) {
                 }
                 ElementKind::Colorbar { frame, layer: Some(layer), .. } if frames.contains(frame) => replace(layer),
                 ElementKind::Profile(p) if frames.contains(&p.frame) => replace(&mut p.layer),
+                ElementKind::Bivariate(key) if frames.contains(&key.frame) => replace(&mut key.layer),
                 // A frame of this map shaped by its layer (#3457).
                 ElementKind::MapFrame { shape: rustgis_map::layout::FrameShape::Layer { layer, .. }, .. }
                     if frames.contains(&element.id) =>
@@ -13678,10 +13679,10 @@ fn layers_follow_removal(s: &mut Session, names: &[String], removed_masks: &Remo
     ))
 }
 
-/// After layers called `names` are removed: a table's, chart's, colorbar's or profile's layer, and a
-/// text's layer statistics (#2853), keep the name, so a layer of that name brings them back, and are
-/// drawn without it meanwhile: how many elements, said once. Which elements read the active map is
-/// as for a rename (`references_follow_layer`).
+/// After layers called `names` are removed: a table's, chart's, colorbar's, profile's or bivariate
+/// key's layer, and a text's layer statistics (#2853), keep the name, so a layer of that name brings
+/// them back, and are drawn without it meanwhile: how many elements, said once. Which elements read
+/// the active map is as for a rename (`references_follow_layer`).
 fn layouts_follow_removal(s: &mut Session, names: &[String]) {
     use rustgis_map::layout::ElementKind;
 
@@ -13700,6 +13701,7 @@ fn layouts_follow_removal(s: &mut Session, names: &[String]) {
                 }
                 ElementKind::Colorbar { frame, layer: Some(layer), .. } if frames.contains(frame) => vec![layer],
                 ElementKind::Profile(p) if frames.contains(&p.frame) => vec![&p.layer],
+                ElementKind::Bivariate(key) if frames.contains(&key.frame) => vec![&key.layer],
                 ElementKind::Text { text, .. } if texts_read_this_map => {
                     rustgis_map::layout::stat_tokens(text).iter().map(|t| t.layer).collect()
                 }

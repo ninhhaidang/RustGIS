@@ -893,6 +893,18 @@ mod tests {
             ("colorbar in a tiny box", 0.0, (40.0, 30.0, 4.0, 4.0), serde_json::json!({"Colorbar": {"frame": 1}})),
             ("legend", 0.0, tall, serde_json::json!({"Legend": {"frame": 1, "title": "Legend"}})),
             ("colorbar", 0.0, tall, serde_json::json!({"Colorbar": {"frame": 1}})),
+            (
+                "bivariate key in a tiny box",
+                0.0,
+                (40.0, 30.0, 4.0, 4.0),
+                serde_json::json!({"Bivariate": {"frame": 1, "layer": "Two", "x_title": "Income", "y_title": "Forest"}}),
+            ),
+            (
+                "bivariate key",
+                0.0,
+                tall,
+                serde_json::json!({"Bivariate": {"frame": 1, "layer": "Two", "x_title": "Income of the households", "y_title": "Forest", "text_size": 20.0}}),
+            ),
             ("picture", 0.0, tall, serde_json::json!({"Picture": {"image": ""}})),
         ];
         let info = PageInfo::default();
@@ -900,6 +912,10 @@ mod tests {
         let mut leaks = Vec::new();
         for (what, turn, rect, kind) in cases {
             let (mut layout, mut maps, frame) = page();
+            if what.starts_with("bivariate") {
+                maps = vec![crate::layout::tests::bivariate::nine()];
+                maps[0].name = "Map".into();
+            }
             let map = layout.element_mut(frame).unwrap();
             map.visible = false;
             if let ElementKind::MapFrame { bearing, .. } = &mut map.kind {

@@ -473,7 +473,11 @@ A file written again no longer says its rows are sorted: they are written in the
 
 Something that refers to an item that isn't there, such as a layout element or map series tied to a map frame its layout lacks, was left out.
 
-**Where you see it:** opening a project, importing a layout file, or deleting a field (`edit.deleteField`) used as a relationship key.
+**Where you see it:** opening a project, importing a layout file, or deleting a field
+(`edit.deleteField`) used as a relationship key; exporting a layout, or changing the titles, text
+size or order of a bivariate key, when the key's layer, or its frame's map, is no longer there, so
+the key draws an empty placeholder; giving a bivariate key another layer, whose classes its order
+doesn't name.
 
 **What to do:** Correct the file so it holds the item referred to, or add what was left out again. After deleting a relationship's key field, Undo brings the relationship back; otherwise define it again.
 
@@ -654,6 +658,17 @@ layer does not use a vector style's symbols, so pictures named only by those sym
 this loss; the skipped note says that the symbols were left out.
 
 **What to do:** Embed the picture in the QGIS style or project, or put a readable picture file within the limits beside the style or project and import that style or project from its file.
+
+### `dropped.color-key` { #dropped.color-key }
+
+A layout's colorbar or bivariate key was drawn as an empty placeholder, as its layer is no longer drawn in a way it can show.
+
+**Where you see it:** exporting a layout, after the element's layer was given another symbology or
+stacked strokes or fills, and, for a bivariate key, colours set by an expression or classes the key's
+order doesn't name, also when the key's titles, text size, layer or order is changed. A key whose
+layer is gone is [`dropped.reference`](#dropped.reference).
+
+**What to do:** Draw the layer again in a way the element shows, which its notice says, or pick another layer for it. For a bivariate key whose order no longer names the classes, give the order again, or null for the usual one.
 
 ### `dropped.element` { #dropped.element }
 

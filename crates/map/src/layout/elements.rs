@@ -594,6 +594,8 @@ pub enum ElementKind {
     },
     /// A raster's profile along a section line of a map frame, beside the frame (#2863 part 2).
     Profile(Profile),
+    /// The key of a layer drawn by two variables at once: a grid of its class colours (#5197).
+    Bivariate(BivariateKey),
 }
 
 pub(super) fn rows() -> usize {
@@ -1004,6 +1006,7 @@ impl ElementKind {
             ElementKind::Ellipse { .. } => "ellipse",
             ElementKind::Line { .. } => "line",
             ElementKind::Profile(_) => "profile",
+            ElementKind::Bivariate(_) => "bivariate",
         }
     }
     pub fn label(&self) -> &'static str {
@@ -1021,6 +1024,7 @@ impl ElementKind {
             ElementKind::Ellipse { .. } => "Ellipse",
             ElementKind::Line { .. } => "Line",
             ElementKind::Profile(_) => "Profile",
+            ElementKind::Bivariate(_) => "Bivariate Key",
         }
     }
     /// Whether an element of this kind takes a background (#2257): all but a map frame, which
@@ -1053,9 +1057,9 @@ impl ElementKind {
         !matches!(self, ElementKind::MapFrame { .. } | ElementKind::Line { .. } | ElementKind::Profile(_))
     }
 
-    /// Whether an element of this kind takes an ink (#2257): a legend, colorbar, table, chart or
-    /// profile, whose text and lines are otherwise dark grey. The other kinds' colours are their own
-    /// options.
+    /// Whether an element of this kind takes an ink (#2257): a legend, colorbar, table, chart,
+    /// profile or bivariate key, whose text and lines are otherwise dark grey. The other kinds'
+    /// colours are their own options.
     pub fn takes_ink(&self) -> bool {
         matches!(
             self,
@@ -1064,6 +1068,7 @@ impl ElementKind {
                 | ElementKind::Table { .. }
                 | ElementKind::Chart { .. }
                 | ElementKind::Profile(_)
+                | ElementKind::Bivariate(_)
         )
     }
 
@@ -1074,7 +1079,8 @@ impl ElementKind {
     /// text's, north arrow's, scale bar's or legend's `haloColor` (automatic) and `haloWidth`, a
     /// text's `outline` (none) and `fill` (solid, #3459), a table's `sort` (none), a north arrow's `svg` (its
     /// own drawing, the built-in arrow back), and a profile's
-    /// `fill` (none), `min` and `max` (its samples' own), and the weight, colour and size of each of
+    /// `fill` (none), `min` and `max` (its samples' own), a bivariate key's `xClasses` and `yClasses`
+    /// (the order its classes are found in, #5197), and the weight, colour and size of each of
     /// a legend's levels (#3676).
     pub fn null_resets(&self, key: &str) -> bool {
         (self.takes_ink() && key == "color")
@@ -1082,7 +1088,11 @@ impl ElementKind {
                 && matches!(key, "title" | "barColor" | "endColors" | "endNames" | "min" | "max" | "barOutline"))
             || (matches!(
                 self,
-                ElementKind::Legend { .. } | ElementKind::ScaleBar { .. } | ElementKind::Table { .. } | ElementKind::Colorbar { .. }
+                ElementKind::Legend { .. }
+                    | ElementKind::ScaleBar { .. }
+                    | ElementKind::Table { .. }
+                    | ElementKind::Colorbar { .. }
+                    | ElementKind::Bivariate(_)
             ) && key == "textSize")
             || (matches!(self, ElementKind::ScaleBar { .. }) && matches!(key, "unitLabel" | "divisionValue"))
             || (matches!(
@@ -1093,6 +1103,7 @@ impl ElementKind {
             || (matches!(self, ElementKind::Table { .. }) && key == "sort")
             || (matches!(self, ElementKind::NorthArrow { .. }) && key == "svg")
             || (self.is_profile() && matches!(key, "fill" | "min" | "max"))
+            || (matches!(self, ElementKind::Bivariate(_)) && matches!(key, "xClasses" | "yClasses"))
             || (matches!(self, ElementKind::Legend { .. })
                 && matches!(
                     key,
@@ -1115,7 +1126,8 @@ impl ElementKind {
             | ElementKind::Colorbar { color, .. }
             | ElementKind::Table { color, .. }
             | ElementKind::Chart { color, .. }
-            | ElementKind::Profile(Profile { color, .. }) => *color,
+            | ElementKind::Profile(Profile { color, .. })
+            | ElementKind::Bivariate(BivariateKey { color, .. }) => *color,
             _ => None,
         }
     }
@@ -1127,7 +1139,8 @@ impl ElementKind {
             | ElementKind::Colorbar { color, .. }
             | ElementKind::Table { color, .. }
             | ElementKind::Chart { color, .. }
-            | ElementKind::Profile(Profile { color, .. }) => Some(color),
+            | ElementKind::Profile(Profile { color, .. })
+            | ElementKind::Bivariate(BivariateKey { color, .. }) => Some(color),
             _ => None,
         }
     }
@@ -1213,7 +1226,8 @@ impl ElementKind {
             | ElementKind::Colorbar { frame, .. }
             | ElementKind::Table { frame, .. }
             | ElementKind::Chart { frame, .. }
-            | ElementKind::Profile(Profile { frame, .. }) => Some(*frame),
+            | ElementKind::Profile(Profile { frame, .. })
+            | ElementKind::Bivariate(BivariateKey { frame, .. }) => Some(*frame),
             _ => None,
         }
     }

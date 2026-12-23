@@ -30,7 +30,8 @@ pub struct TextLoss {
     /// its first label. For a colorbar, also set, with no line counted, when its labels would
     /// spill out of its box, or an end is left out for touching the other ([`colorbar_plan`]). For
     /// a profile, also set, with no line counted, when its title is shortened or left out between
-    /// its section's names ([`profile_title_cut`]).
+    /// its section's names ([`profile_title_cut`]). For a bivariate key, also set, with no line
+    /// counted, when its titles don't fit ([`bivariate_cut`]).
     pub below_box: bool,
     /// Some of them come past the 200 lines a text draws, whatever its box: only splitting the
     /// text draws them.
@@ -156,6 +157,19 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
             // (#3316).
             if let ElementKind::Profile(p) = &e.kind {
                 return profile_title_cut(layout, maps, p, r, ppp).then(|| TextLoss {
+                    id: e.id,
+                    name: e.name.clone(),
+                    left_out: 0,
+                    at_least: false,
+                    below_box: true,
+                    past_limit: false,
+                    off_page: false,
+                    unit_label: None,
+                });
+            }
+            // A bivariate key's titles without the room to be drawn whole (#5197).
+            if let ElementKind::Bivariate(key) = &e.kind {
+                return bivariate_cut(layout, maps, key, r, ppp).then(|| TextLoss {
                     id: e.id,
                     name: e.name.clone(),
                     left_out: 0,
@@ -405,6 +419,8 @@ pub fn clipped_text_notice(layout: &Layout, clipped: &[(u32, String)]) -> Option
     let colorbars = clipped.iter().all(|(id, _)| matches!(layout.element(*id).map(|e| &e.kind), Some(ElementKind::Colorbar { .. })));
     // Profiles alone: their titles are shortened to the room between their section's names (#3316).
     let profiles = clipped.iter().all(|(id, _)| matches!(layout.element(*id).map(|e| &e.kind), Some(ElementKind::Profile(_))));
+    // Bivariate keys alone: their titles are broken to their axes already (#5197).
+    let keys = clipped.iter().all(|(id, _)| matches!(layout.element(*id).map(|e| &e.kind), Some(ElementKind::Bivariate(_))));
     let advice = if bars && clipped.len() == 1 {
         "move it inside the page or make its box larger, or reduce its text size"
     } else if bars {
@@ -413,6 +429,8 @@ pub fn clipped_text_notice(layout: &Layout, clipped: &[(u32, String)]) -> Option
         "make the colorbar larger or its title shorter, so its title lines and tick labels fit"
     } else if profiles {
         "make the profile longer or its title shorter, so its title fits between its section's names"
+    } else if keys {
+        "make the bivariate key larger, its axis titles shorter or its text size smaller, so its titles fit"
     } else if wraps.contains(&Some(false)) {
         "resize or move the text, reduce its size, add line breaks, or turn on Wrap to the box"
     } else if wraps.iter().all(|w| *w == Some(true)) {
@@ -828,29 +846,32 @@ pub fn named_off_page_notice(named: Vec<String>) -> Option<String> {
 /// What `layout`'s colorbars that name a vector layer say on the page (#5197): one drawn as an
 /// empty placeholder, its layer restyled (to a renderer a colorbar can't show, or as bins) or its
 /// classes all switched off since it was named, with why; and otherwise the class bounds one
-/// leaves unwritten, not being numbers; each with the colorbar's id. An export says them, as it
-/// says its other losses.
-pub fn colorbars_said(layout: &Layout, maps: &[Map]) -> Vec<(u32, String)> {
+/// leaves unwritten, not being numbers; each with the colorbar's id. And what its bivariate keys
+/// say ([`rustgis_map::layout::bivariate_said`]). An export says them, as it says its other losses.
+pub fn colorbars_said(layout: &Layout, maps: &[Map]) -> Vec<(u32, rustgis_data::loss::Note)> {
+    use rustgis_data::loss::{LossCode, Note};
     use rustgis_map::layout::{colorbar_bounds_unwritten, colorbar_refusal, colorbar_scale};
     let mut said = Vec::new();
     for e in &layout.elements {
-        let ElementKind::Colorbar { frame, layer: Some(name), .. } = &e.kind else { continue };
         // A hidden colorbar isn't drawn, so it draws no placeholder and no bounds.
         if !e.visible {
             continue;
         }
+        if let ElementKind::Bivariate(key) = &e.kind {
+            let layer = bivariate_map(layout, maps, key).and_then(|m| m.layer_by_name(&key.layer));
+            said.extend(rustgis_map::layout::bivariate_said(layer, key, &e.name).into_iter().map(|said| (e.id, said)));
+            continue;
+        }
+        let ElementKind::Colorbar { frame, layer: Some(name), .. } = &e.kind else { continue };
         let Some(ElementKind::MapFrame { map, .. }) = layout.element(*frame).map(|f| &f.kind) else { continue };
         let Some(l) = map_index(maps, map).and_then(|i| maps.get(i)).and_then(|m| m.layer_by_name(name)).filter(|l| !l.is_raster()) else {
             continue;
         };
-        let why = match colorbar_refusal(l) {
-            Some(why) => Some(why),
-            None if colorbar_scale(l).is_none() => Some(format!("every class of '{}' is switched off", l.name)),
-            None => None,
-        };
-        match why {
-            Some(why) => said.push((e.id, format!("the colorbar \"{}\" draws an empty placeholder: {why}", e.name))),
-            None => said.extend(colorbar_bounds_unwritten(l).map(|n| (e.id, n))),
+        let empty = |why: String| format!("the colorbar \"{}\" draws an empty placeholder: {why}", e.name);
+        match colorbar_refusal(l) {
+            Some(why) => said.push((e.id, Note::loss(LossCode::DroppedColorKey, empty(why)))),
+            None if colorbar_scale(l).is_none() => said.push((e.id, empty(format!("every class of '{}' is switched off", l.name)).into())),
+            None => said.extend(colorbar_bounds_unwritten(l).map(|n| (e.id, n.into()))),
         }
     }
     said

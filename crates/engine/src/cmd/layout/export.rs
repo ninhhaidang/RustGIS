@@ -164,7 +164,7 @@ pub(super) fn layout_page(
         s.warn(note);
     }
     for (_, note) in colorbars {
-        s.warn(note);
+        s.say_warning(note);
     }
     // A region has a budget of its own: of it, only what it draws a turned element below.
     let drawn_page = rustgis_render::layout::anchored_page(&layout, &s.project.maps);
@@ -451,7 +451,7 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
         s.warn(note);
     }
     for (_, note) in colorbars {
-        s.warn(note);
+        s.say_warning(note);
     }
     say_unfitted_legends(s, &unfitted);
     for note in rustgis_render::layout::table_notices(&cut.into_values().collect::<Vec<_>>()) {
@@ -762,7 +762,7 @@ fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd
         s.warn(note);
     }
     for (_, note) in colorbars {
-        s.warn(note);
+        s.say_warning(note);
     }
     say_unfitted_legends(s, &unfitted);
     for note in rustgis_render::layout::table_notices(&cut) {

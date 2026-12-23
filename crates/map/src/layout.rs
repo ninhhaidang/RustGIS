@@ -14,6 +14,7 @@ use crate::report::StatKind;
 use crate::symbology::Dash;
 use crate::{Camera, Layer, Map, Rgba};
 
+mod bivariate;
 mod chart;
 mod colorbar;
 mod elements;
@@ -29,6 +30,7 @@ mod section;
 mod stats;
 mod text;
 
+pub use bivariate::*;
 pub use chart::*;
 pub use colorbar::*;
 pub use elements::*;
@@ -1253,6 +1255,7 @@ impl Layout {
                 // dropped.
                 ElementKind::Picture { source, .. } if source.as_deref().is_some_and(|s| !picture_source_kept(s)) => *source = None,
                 ElementKind::Profile(p) => cut |= p.clamp(),
+                ElementKind::Bivariate(key) => cut |= key.clamp(),
                 _ => {}
             }
             // A map frame draws its map and its paper itself: a background on one (a hand-edited

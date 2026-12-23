@@ -655,6 +655,12 @@ profile reads (`band`, `side`, `gap`, `thickness`, `unit`, `lineColor`, `lineWid
 `min`, or a `section` given as a name). A saved `layout.import` whose `text` has one requires it as
 well.
 
+Projects with the key of a layer drawn by two variables (an element of kind `Bivariate`) require
+`layout-bivariate`, so an older reader refuses them instead of dropping the element (#5197). A saved
+`layout.addElement` of one requires it too, and so does a `layout.update` with a key only it reads
+(`xTitle`, `yTitle`, `xClasses`, `yClasses`) and a saved `layout.import` whose `text` has
+one.
+
 Projects with a legend, a scale bar or a grid whose text isn't its default size (`text_size` on
 a legend, 9 points by default, or on a scale bar, 8; `label_size` on a frame's grid, 8) require
 `layout-text-size`, so an older reader refuses them instead of drawing that text at the default
