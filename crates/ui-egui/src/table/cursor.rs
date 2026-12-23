@@ -118,10 +118,19 @@ impl Shown<'_> {
         {
             commits.push((e.fid, e.col, e.text, e.was));
         }
-        let value = self.ds.value(row, field);
-        let text = if matches!(value, ValueRef::Null) { String::new() } else { value.to_string() };
+        let text = edit_text(self.ds.value(row, field));
         *editing = Some(CellEdit::new(self.view, fid, field, text, fields, self.table_instance));
         true
+    }
+}
+
+/// Text shown in the cell editor when opening a cell: empty for null, and full precision for
+/// floats instead of the table's six-decimal display rounding (matching Copy Value).
+fn edit_text(value: ValueRef<'_>) -> String {
+    match value {
+        ValueRef::Null => String::new(),
+        ValueRef::Float(number) => number.to_string(),
+        shown => shown.to_string(),
     }
 }
 
@@ -217,5 +226,45 @@ pub(super) fn outline(ui: &Ui, t: &Tokens, view: Rangef) {
         let mut painter = ui.painter().clone();
         painter.set_clip_rect(clip);
         painter.rect_stroke(rect, 2.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustgis_engine::data::{Dataset, Field, FieldType, GeometryType, Value};
+
+    use super::*;
+
+    #[test]
+    fn open_editor_keeps_full_float_precision_and_leaves_null_empty() {
+        let mut ds = Dataset::new(
+            "Rates",
+            GeometryType::Point,
+            vec![Field::new("rate", FieldType::Double), Field::new("empty", FieldType::Double), Field::new("note", FieldType::Text)],
+        );
+        ds.push(None, vec![Value::Float(12.345_678_912_3), Value::Null, Value::Text("Alpha".into())]);
+        let fid = ds.features.row(0).unwrap().id();
+        let shown = Shown { view: ViewKey::Layer(1), table_instance: None, ds: &ds, rows: None, columns: &[0, 1, 2] };
+        let mut editing = None;
+        let mut commits = Vec::new();
+
+        assert_eq!(edit_text(ValueRef::Float(0.000_000_1)), "0.0000001");
+        assert_eq!(edit_text(ValueRef::Float(42.0)), "42");
+        assert_eq!(edit_text(ValueRef::Int(7)), "7");
+
+        assert!(shown.open_editor((0, fid, 0), &mut editing, &mut commits, None));
+        let float_edit = editing.take().unwrap();
+        assert_eq!(float_edit.text, "12.3456789123");
+        assert_eq!(float_edit.was, "12.3456789123");
+        assert_eq!(Value::parse("112.3456789123", FieldType::Double), Value::Float(112.345_678_912_3));
+
+        assert!(shown.open_editor((0, fid, 1), &mut editing, &mut commits, None));
+        let null_edit = editing.take().unwrap();
+        assert_eq!(null_edit.text, "");
+        assert_eq!(null_edit.was, "");
+
+        assert!(shown.open_editor((0, fid, 2), &mut editing, &mut commits, None));
+        let text_edit = editing.take().unwrap();
+        assert_eq!(text_edit.text, "Alpha");
     }
 }
