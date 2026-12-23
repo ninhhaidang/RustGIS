@@ -188,13 +188,35 @@ pub(crate) fn targeted_delete_refusal(app: &mut RustGisApp, p: &Value) -> Option
     named.and_then(|id| rows_moving(app, id)).or_else(|| app.session.why_blocked("edit.delete", p))
 }
 
-/// Select All in the standalone table the attribute table shows: every row. False when it shows
-/// none (a layer's view selects with `select.all`).
+/// The rows the attribute table shows while Filter rows or Selected only hides others, or `None`
+/// when it shows them all.
+pub(crate) fn rows_left_shown(app: &mut RustGisApp) -> Option<Vec<usize>> {
+    let state = &mut app.table;
+    if !state.selected_only && state.filter.trim().is_empty() {
+        return None;
+    }
+    let layer_id = app.session.table_layer;
+    let key = match layer_id {
+        Some(id) => ViewKey::Layer(app.session.map().layer(id)?.instance_id()),
+        None => ViewKey::Table(app.session.table_standalone?),
+    };
+    let (ds, selection) = source(&app.session, &state.table_selection, layer_id, key)?;
+    RowOrder::displayed(&mut state.row_order, ds, state.sort, &state.filter, state.selected_only.then_some(selection))
+        .map(<[usize]>::to_vec)
+}
+
+/// Select All in the standalone table the attribute table shows: every row shown. False when it
+/// shows none (a layer's view selects with `select.all` or `select.rows`).
 pub(crate) fn select_all_shown_table(app: &mut RustGisApp) -> bool {
     if app.session.table_layer.is_some() {
         return false;
     }
+    let filtered = rows_left_shown(app);
     let Some(table) = app.session.table_standalone.and_then(|id| app.session.project.table(id)) else { return false };
+    if let Some(rows) = filtered {
+        app.table.select_table_rows(table, &rows, "new");
+        return true;
+    }
     // Every row, sorted and once each already: one list of exactly that size (8 bytes a row),
     // with no copy to pass through `select_table_rows`.
     let rows: Vec<usize> = (0..table.dataset.features.len()).collect();
@@ -2226,6 +2248,47 @@ mod tests {
         h.run_steps(3);
         assert_eq!(selected(&h), [0, 1, 2, 3], "the range runs from Foxtrot, where it started");
         assert_eq!(h.state().session.undo_depth(), depth, "selecting a table's rows is no Undo step");
+    }
+
+    /// Ctrl+A takes the rows Filter rows leaves, of a layer or a standalone table, whatever the
+    /// sort, and every row once the filter is cleared.
+    #[test]
+    fn select_all_takes_only_the_rows_a_filter_leaves() {
+        let (app, id) = places();
+        let mut h = window(app);
+        let ctrl_a = |h: &mut Window| {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.run_steps(3);
+        };
+        let selected = |h: &Window| h.state().session.map().layer(id).unwrap().selection.clone();
+        h.get_by_label("Alpha").click();
+        h.run_steps(3);
+        h.state_mut().table.filter = "l".into();
+        h.run_steps(3);
+        ctrl_a(&mut h);
+        assert_eq!(selected(&h), [0, 2, 3], "Bravo is hidden");
+        h.state_mut().table.filter.clear();
+        h.run_steps(3);
+        ctrl_a(&mut h);
+        assert_eq!(selected(&h), [0, 1, 2, 3]);
+
+        let added =
+            h.state_mut().run("layer.addDataText", json!({"fileName": "sites.csv", "text": "Name\nEcho\nFoxtrot\nGolf\nHotel\n"})).unwrap();
+        h.state_mut().session.table_layer = None;
+        h.state_mut().session.table_standalone = added["id"].as_u64().and_then(|t| u32::try_from(t).ok());
+        h.state_mut().table.filter = "ot".into();
+        h.run_steps(3);
+        // Set after the table is first shown, which clears the layer's sort.
+        h.state_mut().table.sort = Some((0, false));
+        h.run_steps(3);
+        assert_eq!(rows_left_shown(h.state_mut()), Some(vec![3, 1]), "sorted descending");
+        let selected = |h: &Window| crate::table::shown_table_selection(h.state()).map(|(_, rows)| rows.to_vec()).unwrap_or_default();
+        ctrl_a(&mut h);
+        assert_eq!(selected(&h), [1, 3], "Foxtrot and Hotel");
+        h.state_mut().table.filter.clear();
+        h.run_steps(3);
+        ctrl_a(&mut h);
+        assert_eq!(selected(&h), [0, 1, 2, 3]);
     }
 
     /// A right-click on a row selects it, or keeps a selection it is in, and opens its menu, whose

@@ -1720,13 +1720,16 @@ fn run_keys(app: &mut RustGisApp, ctx: &egui::Context, run: &[(String, Value, Pa
             continue;
         }
         // In the attribute table, Select All is for the layer it shows, which needn't be the
-        // active one.
+        // active one, and takes only the rows a filter leaves.
         if id == "select.all"
             && p.get("layer").is_none()
             && pane == Pane::Table
             && let Some(layer) = app.session.table_layer
         {
-            let _ = app.run("select.all", json!({"layer": layer}));
+            let _ = match crate::table::rows_left_shown(app) {
+                Some(rows) => app.run("select.rows", json!({"layer": layer, "rows": rows, "mode": "new"})),
+                None => app.run("select.all", json!({"layer": layer})),
+            };
             continue;
         }
         // In a standalone table's view, Select All selects its rows and Delete deletes them, never

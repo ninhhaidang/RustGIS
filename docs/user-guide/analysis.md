@@ -80,7 +80,7 @@ the map, and `ui.table.window` does either (`{"detached": true}` or `{"detached"
 of the two without it; with no table open, it only puts the window back). Closing the table (**×**)
 closes its window too, and the next table opened (++ctrl+t++) opens in a window again until it is
 attached. In the desktop window the shortcuts with Ctrl (⌘) work as in the app, acting on the
-table (++ctrl+a++ selects all its rows), the arrow keys and Enter move and open the current cell,
+table (++ctrl+a++ selects all the rows it shows), the arrow keys and Enter move and open the current cell,
 and other keys stay in the window. A modal dialog, a question or the command search comes up in
 the main window, which comes forward; the table waits,
 greyed, and says why. Whether the table is in its window, and where the desktop window was and how
@@ -242,7 +242,7 @@ to a file: right-click the table in the Layers pane, or search for it in Command
 use `share.exportTable`).
 
 Select a standalone table's rows as a layer's: click a row, Ctrl-click (⌘-click) to add or take
-one away, or press Ctrl+A (⌘A) for them all; **Selected only** then shows just those. While
+one away, or press Ctrl+A (⌘A) for all the rows shown; **Selected only** then shows just those. While
 editing is on, **Delete selected rows** in the toolbar, **Delete** in a row's menu or the Delete
 key deletes them, and Undo brings them back. A table's selection belongs to its view: it isn't
 saved with the project, selecting isn't an Undo step, and it is forgotten whenever the table's
