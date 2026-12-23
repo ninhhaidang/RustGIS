@@ -83,6 +83,7 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<Layer>> {
         duplicate_placemarks: 0,
         rows: Vec::new(),
         keys: Vec::new(),
+        declared: Vec::new(),
         string_keys: Default::default(),
         skipped: 0,
         geometry_losses: GeometryLosses::default(),
@@ -216,6 +217,8 @@ struct Reader {
     keys: Vec<String>,
     /// Explicit string keys from retained points, lines and polygons, each bounded by MAX_KEYS.
     string_keys: [HashSet<String>; 3],
+    /// Names of `Data` without a `value`, which declare a column, each once.
+    declared: Vec<String>,
     /// Extended data entries past the column cap.
     dropped_keys: usize,
     duplicate_entries: usize,
@@ -579,18 +582,20 @@ impl Reader {
         }
     }
 
-    /// Adds declared headers after populated keys, so empty declarations cannot displace
-    /// fields with values at the column cap. It retains only the existing bounded key list.
+    /// Adds declared headers, a `Schema`'s and those of `Data` without a value, after populated
+    /// keys, so empty declarations cannot displace fields with values at the column cap. It retains
+    /// only the existing bounded key list.
     fn collect_fields(&mut self, root: Node) {
-        for schema in root.descendants().filter(|n| n.is_element() && local(n) == "Schema") {
-            for field in schema.children().filter(|f| f.is_element() && local(f) == "SimpleField") {
-                let Some(name) = field.attribute("name").filter(|n| !n.trim().is_empty()) else { continue };
-                if !self.keys.iter().any(|k| k == name) {
-                    if self.keys.len() >= MAX_KEYS {
-                        self.dropped_keys += 1;
-                    } else {
-                        self.keys.push(name.to_string());
-                    }
+        let declared = std::mem::take(&mut self.declared);
+        let schemas = root.descendants().filter(|n| n.is_element() && local(n) == "Schema");
+        let fields = schemas.flat_map(|s| s.children().filter(|f| f.is_element() && local(f) == "SimpleField"));
+        let names = fields.filter_map(|f| f.attribute("name")).filter(|n| !n.trim().is_empty());
+        for name in names.chain(declared.iter().map(String::as_str)) {
+            if !self.keys.iter().any(|k| k == name) {
+                if self.keys.len() >= MAX_KEYS {
+                    self.dropped_keys += 1;
+                } else {
+                    self.keys.push(name.to_string());
                 }
             }
         }
@@ -665,6 +670,16 @@ impl Reader {
         let mut duplicates = 0usize;
         if let Some(ext) = child(pm, "ExtendedData") {
             for d in ext.descendants().filter(|d| d.is_element()) {
+                if local(&d) == "Data" && child(&d, "value").is_none() {
+                    // One more than the column cap is enough for `collect_fields` to say so.
+                    if let Some(k) = d.attribute("name").filter(|k| !k.trim().is_empty())
+                        && self.declared.len() <= MAX_KEYS
+                        && !self.declared.iter().any(|known| known == k)
+                    {
+                        self.declared.push(k.to_string());
+                    }
+                    continue;
+                }
                 let pair = match local(&d) {
                     "Data" => d.attribute("name").map(|k| {
                         let value = child(&d, "value");
@@ -1247,6 +1262,56 @@ mod tests {
         assert!(back.dataset.field_index("id_1").is_none());
         assert_eq!(back.dataset.value(0, back.dataset.field_index("id").unwrap()), &Value::Text("Permits.001".into()));
         assert!(back.dataset.field_index("empty").is_some());
+    }
+
+    /// The first placemark names the columns it has no value for; the ones after it don't.
+    #[test]
+    fn columns_with_no_value_are_named_once_and_survive_a_kml_round_trip() {
+        let fields = ["never", "later", "Shape.STArea()"].map(|n| Field::new(n, FieldType::Text)).to_vec();
+        let mut ds = Dataset::new("t", GeometryType::Point, fields);
+        ds.push(None, vec![Value::Null, Value::Text("no place".into()), Value::Null]);
+        for (x, later) in [(1.0, Value::Null), (2.0, Value::Text("b".into())), (3.0, Value::Null)] {
+            ds.push(Some(Geometry::Point(Coord::new(x, 2.0))), vec![Value::Null, later, Value::Text("5 ha".into())]);
+        }
+        let xml = crate::interop::to_kml(&ds, None).unwrap();
+        assert_eq!(xml.matches("<Data name=\"never\"/>").count(), 1, "{xml}");
+        assert_eq!(xml.matches("<Data name=\"later\"/>").count(), 1, "{xml}");
+        assert!(!xml.contains("<Schema"));
+        let back = read("t.kml", xml.as_bytes()).unwrap().remove(0);
+        assert!(back.report.messages.is_empty(), "{:?}", back.report.messages);
+        let column = |name: &str| {
+            let at = back.dataset.field_index(name).unwrap();
+            (0..3).map(|row| back.dataset.value(row, at).to_value()).collect::<Vec<_>>()
+        };
+        assert_eq!(column("never"), [Value::Null, Value::Null, Value::Null]);
+        assert_eq!(column("later"), [Value::Null, Value::Text("b".into()), Value::Null]);
+        assert_eq!(column("Shape.STArea()")[0], Value::Text("5 ha".into()));
+    }
+
+    /// With no placemark to name the columns in, a `Schema` does.
+    #[test]
+    fn a_kml_without_placemarks_still_names_its_columns() {
+        let mut ds = Dataset::new("t", GeometryType::Point, vec![Field::new("a b", FieldType::Text)]);
+        for _ in 0..2 {
+            let xml = crate::interop::to_kml(&ds, None).unwrap();
+            assert!(xml.contains("<SimpleField name=\"a b\" type=\"string\"/>"), "{xml}");
+            ds.push(None, vec![Value::Text("no place".into())]);
+        }
+    }
+
+    /// In any file, a `Data` without a value is null, and a value given for its name elsewhere counts.
+    #[test]
+    fn data_without_a_value_names_a_column_and_gives_none() {
+        let xml = br#"<kml><Document>
+          <Placemark><ExtendedData><Data name="k"/><Data name="k"><value>7</value></Data><Data name="only"/></ExtendedData><Point><coordinates>1,2</coordinates></Point></Placemark>
+          <Placemark><ExtendedData><Data name="k"/><Data name="e"><value></value></Data></ExtendedData><Point><coordinates>3,4</coordinates></Point></Placemark>
+        </Document></kml>"#;
+        let layer = read("t.kml", xml).unwrap().remove(0);
+        assert!(layer.report.messages.is_empty(), "{:?}", layer.report.messages);
+        let ds = &layer.dataset;
+        let value = |row, name: &str| ds.value(row, ds.field_index(name).unwrap()).to_value();
+        assert_eq!([value(0, "k"), value(1, "k")], [Value::Int(7), Value::Null]);
+        assert_eq!([value(0, "only"), value(1, "only")], [Value::Null, Value::Null]);
     }
 
     /// Numeric-looking source identifiers are opaque text even when an accepted input id is

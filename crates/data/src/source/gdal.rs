@@ -1312,6 +1312,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// GDAL reads every column of a KML we write, including names it changes on reading and columns
+    /// the first placemark has no value for.
+    #[test]
+    fn gdal_reads_every_column_of_an_exported_kml() {
+        if !test_runs().unwrap() {
+            return;
+        }
+        let fields = ["plain", "two words", "Shape.STArea()", "later"].map(|n| crate::Field::new(n, crate::FieldType::Text));
+        let mut ds = crate::Dataset::new("t", GeometryType::Point, fields.to_vec());
+        for (x, later) in [(1.0, crate::Value::Null), (2.0, crate::Value::Text("v-later".into()))] {
+            let mut row = ["v-plain", "v-words", "v-area"].map(|v| crate::Value::Text(v.into())).to_vec();
+            row.push(later);
+            ds.push(Some(crate::Geometry::Point(rustgis_geom::Coord::new(x, 2.0))), row);
+        }
+        let dir = std::env::temp_dir().join(format!("rustgis-gdal-kml-columns-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let kml = dir.join("t.kml");
+        std::fs::write(&kml, crate::interop::to_kml(&ds, None).unwrap()).unwrap();
+        let out = Command::new(program("ogrinfo").unwrap()).args(["-q", "-al"]).arg(&kml).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        for (value, rows) in [("v-plain", 2), ("v-words", 2), ("v-area", 2), ("v-later", 1)] {
+            assert_eq!(text.matches(value).count(), rows, "{value}: {text}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn unknown_nonempty_conversion_counts_are_reported_and_known_clean_counts_are_silent() {
         let note = conversion_count_note("source", None, 1, true).unwrap();
