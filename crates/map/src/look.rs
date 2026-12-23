@@ -155,7 +155,7 @@ fn bare(layer: &Layer) -> Layer {
         raster_mask: raster_mask.clone(),
         shadow: *shadow,
         glow: *glow,
-        tone: *tone,
+        tone: tone.clone(),
         display_filters: display_filters.clone(),
         aggregation: aggregation.clone(),
         extrusion: extrusion.clone(),

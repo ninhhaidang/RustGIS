@@ -122,24 +122,14 @@ pub(crate) fn frame_requires_complete(map: &Map, view: &View) -> bool {
     let complete = |source: &rustgis_map::source::SourceLayer| {
         source.chunk_source().is_some() || (!source.is_open() && crate::is_local_shapefile(source))
     };
-    map.layers.iter().filter(|l| scales.iter().any(|scale| map.draws_at(l, *scale))).any(|layer| {
-        layer.source.as_ref().is_some_and(complete)
-            || layer
-                .mask
-                .as_deref()
-                .and_then(|name| {
-                    map.layers.iter().find(|m| m.name.eq_ignore_ascii_case(name) && m.geometry_type() == GeometryType::Polygon)
-                })
-                .and_then(|mask| mask.source.as_ref())
-                .is_some_and(complete)
-    }) || map.tiles.iter().filter(|t| t.draws() && t.opacity > 0.0).filter_map(|t| t.mask.as_deref()).any(|name| {
-        // A drawn tile layer's mask layer (#2530), as a layer's.
-        map.layers
-            .iter()
-            .find(|m| m.name.eq_ignore_ascii_case(name) && m.geometry_type() == GeometryType::Polygon)
-            .and_then(|mask| mask.source.as_ref())
-            .is_some_and(complete)
-    })
+    // Their mask layers too, and those of the drawn tile layers (#2530).
+    let masks =
+        |name: &str| map.mask_polygon_layer(name).and_then(|i| map.layers.get(i)).and_then(|m| m.source.as_ref()).is_some_and(complete);
+    map.layers
+        .iter()
+        .filter(|l| scales.iter().any(|scale| map.draws_at(l, *scale)))
+        .any(|layer| layer.source.as_ref().is_some_and(complete) || layer.mask_names().any(masks))
+        || map.tiles.iter().filter(|t| t.draws() && t.opacity > 0.0).any(|t| t.mask_names().any(masks))
 }
 
 /// Only maps placed in visible frames participate in this page's archive revision.

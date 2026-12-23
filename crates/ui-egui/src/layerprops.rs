@@ -357,7 +357,7 @@ fn display(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
     if l.is_raster() {
         blend_row(app, ui, l);
         egui::CollapsingHeader::new(tl!("Tone")).id_salt(("layer_properties_tone", l.id)).default_open(l.tone.is_some()).show(ui, |ui| {
-            if let Some(mut p) = crate::ribbon::tone_rows(ui, ("properties", l.instance_id()), l.tone) {
+            if let Some(mut p) = crate::ribbon::tone_rows(ui, ("properties", l.instance_id()), l.tone.clone()) {
                 p["layer"] = json!(l.id);
                 run(app, "layer.tone", p);
             }
@@ -1128,7 +1128,7 @@ mod tests {
         h.run_steps(2);
         h.get_by_label("Tone").click();
         h.run();
-        let tone = |h: &egui_kittest::Harness<'static, RustGisApp>| h.state().session.map().layer(raster).unwrap().tone;
+        let tone = |h: &egui_kittest::Harness<'static, RustGisApp>| h.state().session.map().layer(raster).unwrap().tone.clone();
         assert!(h.get_by_role_and_label(Role::Button, "Reset").accesskit_node().is_disabled(), "nothing to take off");
         let steps = h.state().session.undo_depth();
         let track = h.get_by_role_and_label(Role::Slider, "Brightness").rect();

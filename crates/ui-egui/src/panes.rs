@@ -2050,7 +2050,7 @@ fn tile_row(app: &mut RustGisApp, ui: &mut Ui, i: usize, moves: [bool; 2], reord
         .on_hover_text(tl!("How the layer's colours combine with the tile layers and basemap beneath."));
         // Greyed, lightened or changed in contrast (#5200), as a raster's Tone menu offers.
         crate::widgets::submenu(ui, tl!("Tone"), |ui| {
-            if let Some(mut p) = crate::ribbon::tone_rows(ui, ("tiles", i as u64), tile.tone) {
+            if let Some(mut p) = crate::ribbon::tone_rows(ui, ("tiles", i as u64), tile.tone.clone()) {
                 p["index"] = json!(i);
                 action = Some(("layer.tone", p));
             }
@@ -13179,7 +13179,7 @@ pub(crate) mod tests {
             .unwrap();
         }
         let tone = |h: &egui_kittest::Harness<'_, RustGisApp>, name: &str| {
-            h.state().session.map().tiles.iter().find(|t| t.name == name).unwrap().tone
+            h.state().session.map().tiles.iter().find(|t| t.name == name).unwrap().tone.clone()
         };
         let mut h = menu_controls_harness(app);
         h.get_by_label("Depths").click_secondary();
@@ -13193,6 +13193,11 @@ pub(crate) mod tests {
         assert!(set.saturation < -80.0 && set.brightness == 0.0 && set.contrast == 0.0, "{set:?}");
         assert_eq!(tone(&h, "Roads"), None, "the other tile layer is as it was");
         assert!(h.query_by_role_and_label(Role::Slider, "Saturation").is_some(), "the menu stays open");
+        h.state_mut().session.run("layer.tone", &json!({"layer": "Depths", "mask": {"layer": "Countries"}})).unwrap();
+        let track = h.get_by_role_and_label(Role::Slider, "Contrast").rect();
+        menu_controls_click(&mut h, track.right_center() - vec2(1.0, 0.0));
+        h.run_steps(2);
+        assert!(tone(&h, "Depths").is_some_and(|t| t.contrast > 80.0 && t.mask.is_some()), "a slider keeps the mask");
         h.get_by_label("Reset").click();
         h.run_steps(2);
         assert_eq!(tone(&h, "Depths"), None);

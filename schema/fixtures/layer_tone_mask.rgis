@@ -1,0 +1,7 @@
+{
+  "format": 2, "name": "Masked tone", "active_map": 0, "requires": ["layer-tone", "layer-tone-mask"],
+  "maps": [{
+    "name": "Map", "layers": [], "basemap": "Paper", "camera": {"center": {"x": 0.0, "y": 2000000.0}, "res": 30000.0},
+    "tiles": [{"name": "Imagery", "kind": "raster", "url": "https://tiles.example/{z}/{x}/{y}.png", "tone": {"saturation": -100.0, "mask": {"layer": "Study area", "inside": false, "feather": 3.0}}}]
+  }]
+}

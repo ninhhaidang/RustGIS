@@ -2062,7 +2062,7 @@ fn info_with_archive_metadata(s: &mut Session, p: &Value, archive_metadata: bool
                 o.extend(extra);
                 o.insert("group".into(), json!(m.group_of(l.id).map(|g| g.name.as_str())));
                 o.insert("transparency".into(), json!(percent(l.transparency)));
-                if let Some(tone) = l.tone {
+                if let Some(tone) = &l.tone {
                     o.insert("tone".into(), super::effects::tone_json(tone));
                 }
                 o.insert("source".into(), json!(source(l)));

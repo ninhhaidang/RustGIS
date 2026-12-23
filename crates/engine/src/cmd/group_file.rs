@@ -122,7 +122,7 @@ pub(crate) fn add_within(s: &mut Session, text: &str, reach: Reach, p: &Value) -
     s.notify(format!("Added {}", pasted_what(placed.layers.len(), placed.groups.len())), false);
     placed.say(s, "Add Layer File");
     super::layer::settle_added(s, &placed.layers)?;
-    Ok(json!({"layers": placed.layers, "groups": placed.groups, "unmasked": placed.unmasked}))
+    Ok(json!({"layers": placed.layers, "groups": placed.groups, "unmasked": placed.cleared()}))
 }
 
 /// Whether `layer.save` is given a group to save in place of a layer.

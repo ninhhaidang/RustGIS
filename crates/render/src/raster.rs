@@ -32,6 +32,13 @@ thread_local! {
 pub(crate) struct ScaleView(Option<View>);
 
 impl ScaleView {
+    /// How many of `view`'s points a point of the whole frame spans on the ground: 1 for a frame
+    /// drawn whole.
+    pub(crate) fn stretch(view: &View) -> f64 {
+        let whole = SCALE_VIEW.with(std::cell::Cell::get).unwrap_or(*view);
+        if view.camera.res > 0.0 { whole.camera.res / view.camera.res } else { 1.0 }
+    }
+
     pub(crate) fn set(view: &View) -> Self {
         let flat = View { camera: rustgis_map::Camera { pitch: 0.0, ..view.camera }, ..*view };
         Self(SCALE_VIEW.with(|s| s.replace(Some(flat))))

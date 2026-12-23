@@ -5481,7 +5481,7 @@ fn beneath_controls(
 /// names the layer; a tone saved out of range (edited by hand) shows as drawn.
 pub(crate) fn tone_rows(ui: &mut Ui, id: (&'static str, u64), current: Option<rustgis_engine::map::effects::Tone>) -> Option<Value> {
     use rustgis_engine::map::effects::TONE_RANGE;
-    let tone = current.map(|t| t.drawn()).unwrap_or_default();
+    let tone = current.as_ref().map(|t| t.drawn()).unwrap_or_default();
     let mut set = None;
     egui::Grid::new(("layer_tone", id)).num_columns(2).show(ui, |ui| {
         for (key, label, value) in [
@@ -6402,7 +6402,7 @@ fn raster_style_groups(app: &mut RustGisApp, ui: &mut Ui) {
             });
         });
         col(ui, |ui| {
-            let (id, tone) = (layer.id, layer.tone);
+            let (id, tone) = (layer.id, layer.tone.clone());
             small_form_menu(ui, app, "contrast", "Tone", "Grey, lighten or change the contrast of this layer alone.", move |ui, app| {
                 if let Some(mut p) = tone_rows(ui, ("ribbon", u64::from(id)), tone) {
                     p["layer"] = json!(id);

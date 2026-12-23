@@ -359,6 +359,23 @@ fn widen(alpha: &mut [f32], w: usize, h: usize, r: f32) -> Widened {
         return Widened::NoMemory;
     }
     d.extend(alpha.iter().map(|&a| if a >= SEED { 0.0 } else { f32::INFINITY }));
+    match distances(&mut d, w, h) {
+        Widened::Done => {}
+        other => return other,
+    }
+    for (a, d2) in alpha.iter_mut().zip(&d) {
+        // What the layer drew at a quarter or more keeps its own alpha: the glow under it is no
+        // stronger than it.
+        if *d2 > 0.0 {
+            *a = a.max((r + 1.0 - d2.sqrt()).clamp(0.0, 1.0));
+        }
+    }
+    if stopped() { Widened::Stopped } else { Widened::Done }
+}
+
+/// The squared distance of each cell of `d` (a `w` × `h` grid) to the nearest one of 0, in place;
+/// the others start infinite. As [`widen`] says, it can stop part-way, or run out of memory.
+pub(crate) fn distances(d: &mut [f32], w: usize, h: usize) -> Widened {
     let n = w.max(h);
     let line = || Some(Line { f: zeros(n, 0.0)?, out: zeros(n, 0.0)?, v: zeros(n, 0)?, z: zeros(n.checked_add(1)?, 0.0)? });
     let Some(mut line) = line() else { return Widened::NoMemory };
@@ -388,14 +405,7 @@ fn widen(alpha: &mut [f32], w: usize, h: usize, r: f32) -> Widened {
             *c = *v as f32;
         }
     }
-    for (a, d2) in alpha.iter_mut().zip(&d) {
-        // What the layer drew at a quarter or more keeps its own alpha: the glow under it is no
-        // stronger than it.
-        if *d2 > 0.0 {
-            *a = a.max((r + 1.0 - d2.sqrt()).clamp(0.0, 1.0));
-        }
-    }
-    if stopped() { Widened::Stopped } else { Widened::Done }
+    Widened::Done
 }
 
 /// Whether the frame a shadow is cast for was stopped (see `cancel`). A test counts each look,
@@ -416,7 +426,7 @@ fn stopped() -> bool {
 
 /// How [`widen`] ended.
 #[derive(Debug, PartialEq)]
-enum Widened {
+pub(crate) enum Widened {
     Done,
     /// Its distance grid or scratch couldn't be reserved.
     NoMemory,
@@ -485,7 +495,7 @@ const GRID_FLOOR: usize = 1 << 24;
 
 /// The cells a shadow's grid may hold, each an `f32` and a pixel of its picture (8 bytes), as the
 /// memory left allows ([`rustgis_data::memory::planned`]).
-fn grid_limit() -> usize {
+pub(crate) fn grid_limit() -> usize {
     #[cfg(test)]
     if let Some(n) = GRID_LIMIT.with(std::cell::Cell::get) {
         return n;

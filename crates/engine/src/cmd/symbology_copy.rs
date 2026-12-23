@@ -84,9 +84,12 @@ impl Look {
         let label_expressions = label_reads(l);
         let fields = named_fields(l, &label_expressions);
         match &l.raster {
-            Some(r) => {
-                Look::Raster(Box::new(RasterLook { style: r.style.clone(), transparency: l.transparency, blend: l.blend, tone: l.tone }))
-            }
+            Some(r) => Look::Raster(Box::new(RasterLook {
+                style: r.style.clone(),
+                transparency: l.transparency,
+                blend: l.blend,
+                tone: l.tone.clone(),
+            })),
             None => Look::Features(Box::new(FeatureLook {
                 geometry: l.geometry_type(),
                 fields,
@@ -334,6 +337,9 @@ fn paste(s: &mut Session, p: &Value) -> CmdResult {
         Look::Raster(look) => units_of(&look.style),
         Look::Features(_) => Vec::new(),
     };
+    // A tone's mask (#5200) goes where the map has its polygon layer.
+    let mut tone = if let Look::Raster(look) = &clip.look { look.tone.clone() } else { None };
+    super::effects::unmask_tone(s, "Paste Symbology", &mut tone);
     for id in &pasting {
         let Some(l) = s.map_mut().layer_mut(*id) else { continue };
         names.push(l.name.clone());
@@ -361,7 +367,7 @@ fn paste(s: &mut Session, p: &Value) -> CmdResult {
                 }
                 l.transparency = look.transparency;
                 l.blend = look.blend;
-                l.tone = look.tone;
+                l.tone.clone_from(&tone);
             }
         }
     }

@@ -8713,6 +8713,7 @@ pub(crate) fn add_layer_text_within(s: &mut Session, text: &str, reach: crate::r
         s.notify_loss(code, text);
     }
     layer.clear_read_counts();
+    super::effects::unmask_tone(s, &layer.name, &mut layer.tone);
     let id = s.map_mut().add_layer(layer);
     settle_added(s, &[id])?;
     s.active_layer = Some(id);
@@ -13483,11 +13484,17 @@ fn references_follow_layer(s: &mut Session, old: &str, new: &str) {
         if let Some(values) = &mut layer.raster_mask {
             replace(&mut values.raster);
         }
+        if let Some(mask) = layer.tone.as_mut().and_then(|t| t.mask.as_mut()) {
+            replace(&mut mask.layer);
+        }
     }
-    // A tile layer's mask too (#2530).
+    // A tile layer's mask too (#2530), and its tone's (#5200).
     for tile in &mut s.map_mut().tiles {
         if let Some(mask) = &mut tile.mask {
             replace(mask);
+        }
+        if let Some(mask) = tile.tone.as_mut().and_then(|t| t.mask.as_mut()) {
+            replace(&mut mask.layer);
         }
     }
     // The terrain's water layer (#1915), kept by name as a mask is.
@@ -13813,16 +13820,9 @@ fn masks_before_removal(map: &rustgis_map::Map, ids: &[u32]) -> RemovedMasks {
 /// publishes one `DroppedMask` notice covering all affected layers; Undo restores the removed
 /// layers and masks together.
 fn masks_follow_removal(s: &mut Session, names: &[String], removed_masks: &RemovedMasks) {
-    let layer_notice = layers_follow_removal(s, names, removed_masks);
-    let tile_notice = tiles_follow_removal(s, names);
-    let notice = match (layer_notice, tile_notice) {
-        (Some(layers), Some(tiles)) => {
-            Some(crate::notice_text::NoticeText::format("{layers}; {tiles}", [("layers", layers), ("tiles", tiles)]))
-        }
-        (Some(notice), None) | (None, Some(notice)) => Some(notice),
-        (None, None) => None,
-    };
-    if let Some(notice) = notice {
+    let notices = [layers_follow_removal(s, names, removed_masks), tiles_follow_removal(s, names), tones_follow_removal(s, names)];
+    let joined = |a, b| crate::notice_text::NoticeText::format("{layers}; {tiles}", [("layers", a), ("tiles", b)]);
+    if let Some(notice) = notices.into_iter().flatten().reduce(joined) {
         s.notify_loss(rustgis_data::loss::LossCode::DroppedMask, notice);
     }
 }
@@ -13967,9 +13967,7 @@ fn layouts_follow_removal(s: &mut Session, names: &[String]) {
 /// and isn't masked unseen by a layer of that name added later: how many tile layers, said once.
 /// Undo brings the mask back with the layer.
 fn tiles_follow_removal(s: &mut Session, names: &[String]) -> Option<crate::notice_text::NoticeText> {
-    let polygon =
-        |s: &Session, n: &str| s.map().layers.iter().any(|l| l.name.eq_ignore_ascii_case(n) && l.geometry_type() == GeometryType::Polygon);
-    let gone: Vec<&String> = names.iter().filter(|n| !polygon(s, n)).collect();
+    let gone: Vec<&String> = names.iter().filter(|n| s.map().mask_polygon_layer(n).is_none()).collect();
     let mut named: Vec<&str> = Vec::new();
     let mut count = 0usize;
     for t in &mut s.map_mut().tiles {
@@ -13981,6 +13979,26 @@ fn tiles_follow_removal(s: &mut Session, names: &[String]) -> Option<crate::noti
     let keys = [
         "{count} tile layer(s) were masked by the removed layer {names}: their mask is taken off, so they draw whole",
         "{count} tile layer(s) were masked by the removed layers {names}: their mask is taken off, so they draw whole",
+    ];
+    removed_notice(keys, count, &named)
+}
+
+/// As [`tiles_follow_removal`], for the raster and tile layers whose tone (#5200) one of them
+/// masked: the tone covers them whole.
+fn tones_follow_removal(s: &mut Session, names: &[String]) -> Option<crate::notice_text::NoticeText> {
+    let gone: Vec<&String> = names.iter().filter(|n| s.map().mask_polygon_layer(n).is_none()).collect();
+    let mut named: Vec<&str> = Vec::new();
+    let mut count = 0usize;
+    let m = s.map_mut();
+    for tone in m.layers.iter_mut().map(|l| &mut l.tone).chain(m.tiles.iter_mut().map(|t| &mut t.tone)).flatten() {
+        if tone.mask.as_ref().is_some_and(|m| reads_removed(&[&m.layer], &gone, &mut named)) {
+            tone.mask = None;
+            count += 1;
+        }
+    }
+    let keys = [
+        "{count} layer(s) had their tone masked by the removed layer {names}: the mask is taken off, so the tone covers them whole",
+        "{count} layer(s) had their tone masked by the removed layers {names}: the mask is taken off, so the tone covers them whole",
     ];
     removed_notice(keys, count, &named)
 }

@@ -188,7 +188,7 @@ fn list_inner(s: &Session, redact: bool, archive_metadata: bool) -> Value {
                     o["mask"] = json!(mask);
                 }
                 // Its colours changed (`layer.tone`, #5200).
-                if let Some(tone) = t.tone {
+                if let Some(tone) = &t.tone {
                     o["tone"] = super::effects::tone_json(tone);
                 }
                 // Picked in the Layers pane (`map.selectTiles`).
@@ -1050,7 +1050,7 @@ pub(crate) fn cog_tiles_to_rasters(m: &mut rustgis_map::Map, mut say: impl FnMut
             l.transparency = (1.0 - t.opacity.clamp(0.0, 1.0)) * 100.0;
             l.blend = t.blend;
             // One that changes nothing isn't kept; one out of range is, and is said as a raster's is.
-            l.tone = t.tone.filter(rustgis_map::effects::Tone::shows);
+            l.tone = t.tone.clone().filter(rustgis_map::effects::Tone::shows);
             // Read again through the saved connection it came from, as the tile layer was; one an
             // anonymous plugin command added takes no saved login, as before.
             l.connection = t.connection.clone();

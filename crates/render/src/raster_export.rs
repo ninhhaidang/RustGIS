@@ -31,6 +31,15 @@ pub fn export(layer: &RasterLayer, min_zoom: u8, max_zoom: u8, opacity: f32) -> 
     export_within(layer, layer.anonymous, None, min_zoom, max_zoom, opacity, &Limit::none())
 }
 
+/// Refuses for web tiles a layer whose `tone` is masked (#5200): a mask's edge fades over millimetres
+/// of the page, which a tile hasn't, and toned whole the tiles would show what the map doesn't.
+pub fn whole_tone(tone: Option<&rustgis_map::effects::Tone>) -> Result<(), String> {
+    let Some(mask) = tone.and_then(rustgis_map::effects::Tone::mask_layer) else { return Ok(()) };
+    Err(format!(
+        "the layer's tone is masked by the polygons of '{mask}', which web tiles can't take: take the mask off (layer.tone with \"mask\": null), or the tone (\"reset\": true), before exporting tiles"
+    ))
+}
+
 /// [`export`] with the archive held to `limit`: no tile is drawn after the one that passes it
 /// ([`Limit::passed`] then says so). `anonymous` also honors the parent
 /// [`rustgis_map::Layer::anonymous`] flag so in-place COG reads match the map render path even
@@ -38,7 +47,7 @@ pub fn export(layer: &RasterLayer, min_zoom: u8, max_zoom: u8, opacity: f32) -> 
 pub fn export_within(
     layer: &RasterLayer,
     anonymous: bool,
-    tone: Option<rustgis_map::effects::Tone>,
+    tone: Option<&rustgis_map::effects::Tone>,
     min_zoom: u8,
     max_zoom: u8,
     opacity: f32,
@@ -69,6 +78,7 @@ pub fn export_within(
     if layer.style.dra || layer.style.rotation.rem_euclid(360.0) != 0.0 {
         return Err("turn off dynamic range adjustment and raster rotation before exporting tiles".into());
     }
+    whole_tone(tone)?;
     let e = r.extent();
     if e.is_empty()
         || ![e.min_x, e.min_y, e.max_x, e.max_y].iter().all(|x| x.is_finite())
@@ -193,7 +203,7 @@ pub fn export_within(
             None => raster::draw(&mut image, r, &layer.style, stats, &view, opacity, true, place, light),
         }
         if let Some(t) = tone {
-            t.pixels(&mut image);
+            t.pixels(&mut image, |_| 255);
         }
         if image.data().as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0) {
             continue;

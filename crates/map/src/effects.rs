@@ -254,7 +254,7 @@ pub const TONE_RANGE: f64 = 100.0;
 /// changed. Each is -100 to 100, 0 as the layer is, and means what it does in
 /// [`crate::view::ViewEffects`], which adjusts the whole view. Transparency isn't touched. A key
 /// left out of a saved one is 0.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tone {
     /// -100: greys; 100: twice as vivid.
@@ -266,6 +266,25 @@ pub struct Tone {
     /// -100: one flat grey; 100: twice the contrast.
     #[serde(skip_serializing_if = "is_zero")]
     pub contrast: f64,
+    /// Only inside, or only outside, a polygon layer's shapes; the whole layer when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mask: Option<ToneMask>,
+}
+
+/// The widest edge a [`ToneMask`] fades over, in millimetres.
+pub const TONE_FEATHER_MM: f64 = 50.0;
+
+/// Where a [`Tone`] applies (#5200): inside a polygon layer's shapes, or outside them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToneMask {
+    /// The polygon layer, by name, as a layer's own mask names one ([`crate::Map::mask_polygon_layer`]).
+    pub layer: String,
+    #[serde(default = "yes")]
+    pub inside: bool,
+    /// How far past the shapes' edge, in millimetres on the page, the inside fades out (0: cut
+    /// there), as a [`ValueMask`]'s range does past its ends; the outside is the rest.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub feather: f64,
 }
 
 impl Tone {
@@ -276,19 +295,29 @@ impl Tone {
                 return Err(format!("{name} is -{TONE_RANGE} to {TONE_RANGE}"));
             }
         }
+        if self.mask.as_ref().is_some_and(|m| !(0.0..=TONE_FEATHER_MM).contains(&m.feather)) {
+            return Err(format!("feather is 0 to {TONE_FEATHER_MM} mm"));
+        }
         Ok(())
     }
 
     /// The tone drawn: each setting held to its range (one that isn't a number is 0), as
     /// [`Tone::check`] would have it.
     pub fn drawn(&self) -> Tone {
-        let held = |v: f64| if v.is_finite() { v.clamp(-TONE_RANGE, TONE_RANGE) } else { 0.0 };
-        Tone { saturation: held(self.saturation), brightness: held(self.brightness), contrast: held(self.contrast) }
+        let within = |v: f64, lo: f64, hi: f64| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
+        let held = |v: f64| within(v, -TONE_RANGE, TONE_RANGE);
+        let mask = self.mask.as_ref().map(|m| ToneMask { feather: within(m.feather, 0.0, TONE_FEATHER_MM), ..m.clone() });
+        Tone { saturation: held(self.saturation), brightness: held(self.brightness), contrast: held(self.contrast), mask }
     }
 
     /// Whether it changes a colour: a setting that isn't 0.
     pub fn shows(&self) -> bool {
-        self.drawn() != Tone::default()
+        Tone { mask: None, ..self.drawn() } != Tone::default()
+    }
+
+    /// The polygon layer its mask names, of a tone that shows.
+    pub fn mask_layer(&self) -> Option<&str> {
+        self.mask.as_ref().filter(|_| self.shows()).map(|m| m.layer.as_str())
     }
 }
 

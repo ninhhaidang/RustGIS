@@ -577,6 +577,7 @@ fn build_package(
         // also includes loaded layers and basemaps, so retry once without the streamed copies.
         losses.pop();
         let map = project.maps.first_mut().ok_or("the field package holds no map")?;
+        let masked = masked_by(map, &copied);
         map.release_tiles(&copied);
         map.layers.retain(|l| {
             if copied.contains(&l.id) {
@@ -590,6 +591,7 @@ fn build_package(
                 true
             }
         });
+        losses.extend(masked);
         manifest = manifest_bytes(&archive_errors, &losses)?;
         (text, report) = crate::durable::output(&mut project, None, |p| {
             crate::project::json_within(p, project_room(companions + manifest.len() as u64))
@@ -786,11 +788,30 @@ fn copy_streams(
         }
     }
     if !omitted.is_empty() {
+        let masked = masked_by(map, &omitted);
         map.release_tiles(&omitted);
         let omitted: std::collections::HashSet<_> = omitted.into_iter().collect();
         map.layers.retain(|l| !omitted.contains(&l.id));
+        losses.extend(masked);
     }
     Ok(copied)
+}
+
+/// Takes off the masks of the tones (#5200) masked by a layer of `left_out`, and gives what is said
+/// of them and of the layers and tile layers one masked: without it they are drawn or toned whole.
+fn masked_by(map: &mut rustgis_map::Map, left_out: &[u32]) -> Option<rustgis_data::loss::Note> {
+    let gone = |map: &rustgis_map::Map, name: &str| map.masks_named(std::iter::once(name)).iter().any(|id| left_out.contains(id));
+    let layers = map.layers.iter().filter(|l| !left_out.contains(&l.id) && l.mask_names().any(|n| gone(map, n))).map(|l| l.name.as_str());
+    let tiles = map.tiles.iter().filter(|t| t.mask_names().any(|n| gone(map, n))).map(|t| t.name.as_str());
+    let names: Vec<&str> = layers.chain(tiles).collect();
+    let text = format!("{}: drawn or toned whole in the field package, as the layer that masks it was left out", names.join(", "));
+    let note = (!names.is_empty()).then(|| rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedMask, text));
+    let tones = map.layers.iter().map(|l| &l.tone).chain(map.tiles.iter().map(|t| &t.tone)).flatten();
+    let lost: Vec<String> = tones.filter_map(|t| t.mask.as_ref()).filter(|m| gone(map, &m.layer)).map(|m| m.layer.clone()).collect();
+    for tone in map.layers.iter_mut().map(|l| &mut l.tone).chain(map.tiles.iter_mut().map(|t| &mut t.tone)).flatten() {
+        tone.mask.take_if(|m| lost.contains(&m.layer));
+    }
+    note
 }
 
 /// Counts every in-area row even when the layer is too large, dropping the retained rows as
@@ -2419,6 +2440,31 @@ mod tests {
         let notice = s.notices_since(mark).iter().find(|n| n.text.starts_with("3 tile source file(s) couldn't")).unwrap();
         assert!(notice.text.contains("Style") && notice.text.contains("PMTiles") && notice.text.contains("MBTiles"));
         assert!(notice.text.contains("folder, which isn't known"));
+    }
+
+    /// What a streamed layer left out masked, itself or its tone (#5200), is said to be drawn whole.
+    #[test]
+    fn field_package_says_the_masks_lost_with_a_streamed_layer() {
+        let temp = Temp::new("mask");
+        let path = temp.path().join("area.gpkg");
+        let mut s = sample();
+        s.run("share.exportLayer", &json!({"layer": "Countries", "path": path})).unwrap();
+        s.run("layer.addData", &json!({"name": "Area", "path": path, "stream": true})).unwrap();
+        s.map_mut().tiles.clear();
+        let mut toned = TileLayer::new("Toned", TileKind::Raster, "https://tiles.example/{z}/{x}/{y}.png");
+        let mask = rustgis_map::effects::ToneMask { layer: "area".into(), inside: false, feather: 0.0 };
+        toned.tone = Some(rustgis_map::effects::Tone { saturation: -100.0, mask: Some(mask), ..Default::default() });
+        let plain = TileLayer::new("Plain", TileKind::Raster, "https://tiles.example/{z}/{x}/{y}.png");
+        s.map_mut().tiles.extend([toned, plain]);
+        s.map_mut().layers.iter_mut().find(|l| l.name == "Cities").unwrap().mask = Some("Area".into());
+        let mut losses = rustgis_data::loss::Notes::new();
+        let mut map = s.map().clone();
+        copy_streams(&mut map, rustgis_data::Extent::new(-20.0, -40.0, 60.0, 40.0), 0, &mut losses).unwrap();
+        let said: Vec<&str> =
+            losses.iter().filter(|n| n.loss == Some(rustgis_data::loss::LossCode::DroppedMask)).map(|n| n.text.as_str()).collect();
+        assert_eq!(said, ["Cities, Toned: drawn or toned whole in the field package, as the layer that masks it was left out"]);
+        // The tone stays, without a mask that a layer added later could take up.
+        assert_eq!(map.tiles[0].tone, Some(rustgis_map::effects::Tone { saturation: -100.0, ..Default::default() }));
     }
 
     #[test]

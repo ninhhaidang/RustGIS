@@ -302,7 +302,7 @@ layer.swipe layer? position? off?
 layer.symbolBy layer? size? fill? stroke? strokeWidth? angle?
 layer.symbology layer? type field? expression? classes? maxClasses? method? breaks? ramp? min? max? minSize? maxSize?
 layer.template template name?
-layer.tone layer? index? saturation? brightness? contrast? reset?
+layer.tone layer? index? saturation? brightness? contrast? mask? reset?
 layer.transparency layer? value
 layer.visibility layer? visible?
 layer.zoomTo layer?

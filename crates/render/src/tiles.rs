@@ -46,17 +46,19 @@ pub(crate) struct TileOutput {
 }
 
 impl TileOutput {
-    /// Its labels and their icons in a layer's tone (#5200), as the pixels beneath them are.
-    pub fn tone(&mut self, tone: crate::post::Adjust) {
-        // Labels share their icons: each picture is toned once.
-        let mut icons: std::collections::HashMap<*const tiny_skia::Pixmap, Arc<tiny_skia::Pixmap>> = std::collections::HashMap::new();
+    /// Its labels and their icons in a layer's tone (#5200), as the pixels beneath them are: each
+    /// by the `share` of 255 the tone has at its anchor.
+    pub fn tone(&mut self, tone: crate::post::Adjust, share: impl Fn(&PlacedLabel) -> u8) {
+        // Labels share their icons: each picture is toned once for a share.
+        let mut icons: std::collections::HashMap<(*const tiny_skia::Pixmap, u8), Arc<tiny_skia::Pixmap>> = std::collections::HashMap::new();
         for (l, _) in &mut self.labels {
-            l.color = tone.color(l.color);
-            l.halo = l.halo.map(|h| tone.color(h));
+            let share = share(l);
+            l.color = tone.color(l.color, share);
+            l.halo = l.halo.map(|h| tone.color(h, share));
             if let Some(icon) = &mut l.icon {
-                let toned = icons.entry(Arc::as_ptr(&icon.image)).or_insert_with(|| {
+                let toned = icons.entry((Arc::as_ptr(&icon.image), share)).or_insert_with(|| {
                     let mut own = tiny_skia::Pixmap::clone(&icon.image);
-                    tone.pixels(&mut own);
+                    tone.pixels(&mut own, |_| share);
                     Arc::new(own)
                 });
                 icon.image = Arc::clone(toned);
@@ -1903,6 +1905,18 @@ pub(crate) mod tests {
         m.layer_mut(area).unwrap().visible = false;
         m.tiles[0].mask = Some("Nowhere".into());
         assert_eq!(at(&mut m), ([220, 20, 20, 255], [220, 20, 20, 255]), "no such polygon layer: whole");
+        // A tone masked by it (#5200) greys one side of its shapes, on the globe too.
+        m.tiles[0].mask = None;
+        for (globe, inside) in [(false, true), (false, false), (true, true), (true, false)] {
+            m.set_projection(if globe { Projection::Globe } else { Projection::WebMercator });
+            let mask = rustgis_map::effects::ToneMask { layer: "Area".into(), inside, feather: 0.0 };
+            m.tiles[0].tone = Some(rustgis_map::effects::Tone { saturation: -100.0, mask: Some(mask), ..Default::default() });
+            let grey = |c: [u8; 4]| c[0] == c[1] && c[1] == c[2];
+            let (west, east) = at(&mut m);
+            assert_eq!((grey(west), grey(east)), (inside, !inside), "globe {globe}: {west:?} {east:?}");
+            let other = if inside { east } else { west };
+            assert!(other[0] > 200, "red as it was: {other:?}");
+        }
     }
 
     /// A tile layer in a tone of its own (#5200) is grey, over another left as it was: on pixels,
@@ -1916,7 +1930,7 @@ pub(crate) mod tests {
         m.tiles.push(TileLayer::new("Red", TileKind::Raster, "https://tiles.test/red/{z}/{x}/{y}.png"));
         m.tiles.push(TileLayer::new("Green", TileKind::Raster, "https://tiles.test/green/{z}/{x}/{y}.png"));
         let grey = rustgis_map::effects::Tone { saturation: -100.0, ..Default::default() };
-        m.tiles[1].tone = Some(grey);
+        m.tiles[1].tone = Some(grey.clone());
         assert_eq!(pixel(&mut m), [220, 20, 20, 255], "the layer beneath is toned, not this one");
         m.tiles[1].tone = None;
         m.tiles[0].tone = Some(grey);
@@ -1961,7 +1975,7 @@ pub(crate) mod tests {
                 m.tiles[last].tone = None;
                 let plain = pixel(m);
                 assert!(plain[0] < 60 && plain[1] < 60, "{what}, {projection:?}: green multiplied with red: {plain:?}");
-                m.tiles[last].tone = Some(slight);
+                m.tiles[last].tone = Some(slight.clone());
                 let p = pixel(m);
                 assert!((0..3).all(|c| p[c].abs_diff(plain[c]) <= 3), "{what}, {projection:?}: {p:?}, not {plain:?}");
             };
@@ -2032,12 +2046,18 @@ pub(crate) mod tests {
         };
         let mut out = TileOutput { labels: vec![(label.clone(), 0.0), (label, 1.0)], ..Default::default() };
         let grey = rustgis_map::effects::Tone { saturation: -100.0, ..Default::default() };
-        out.tone(crate::post::Adjust::of(Some(grey)).unwrap());
+        out.tone(crate::post::Adjust::of(Some(&grey)).unwrap(), |_| 255);
         let icons: Vec<_> = out.labels.iter().filter_map(|(l, _)| l.icon.as_ref()).map(|i| Arc::clone(&i.image)).collect();
         assert!(Arc::ptr_eq(&icons[0], &icons[1]));
         assert_eq!(icons[0].pixel(1, 1).map(|p| (p.red(), p.green(), p.blue(), p.alpha())), Some((63, 63, 63, 255)));
         assert_eq!((out.labels[0].0.color, out.labels[0].0.halo), (Rgba([63, 63, 63, 128]), Some(Rgba([63, 63, 63, 200]))));
         assert_eq!(image.pixel(0, 0).map(|p| p.red()), Some(220), "the kept icon is as it was");
+        // By the share at each one's anchor.
+        let at = |x: f32| (PlacedLabel { x, ..crate::tests::label("Hoek", 5.0, None, 0.0) }, 0.0);
+        let mut out = TileOutput { labels: vec![at(10.0), at(90.0)], ..Default::default() };
+        out.labels.iter_mut().for_each(|(l, _)| l.color = Rgba([220, 20, 20, 255]));
+        out.tone(crate::post::Adjust::of(Some(&grey)).unwrap(), |l| if l.x < 50.0 { 0 } else { 255 });
+        assert_eq!(out.labels.iter().map(|(l, _)| l.color.0[0]).collect::<Vec<_>>(), [220, 63]);
     }
 
     /// A masked tile layer (#2530) leaves the other tile layers drawn together as without it: on

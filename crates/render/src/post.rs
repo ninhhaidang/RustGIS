@@ -25,7 +25,7 @@ impl Adjust {
     }
 
     /// A layer's tone, held to its range; `None` when it changes nothing.
-    pub(crate) fn of(tone: Option<rustgis_map::effects::Tone>) -> Option<Adjust> {
+    pub(crate) fn of(tone: Option<&rustgis_map::effects::Tone>) -> Option<Adjust> {
         tone.map(|t| t.drawn()).filter(|t| t.shows()).map(|t| Adjust::new(t.brightness, t.contrast, t.saturation))
     }
 
@@ -42,26 +42,36 @@ impl Adjust {
         rgb
     }
 
-    /// A colour with its alpha as it was.
-    pub(crate) fn color(self, c: rustgis_map::Rgba) -> rustgis_map::Rgba {
+    /// [`Adjust::rgb`] mixed with the colour as it was: `share` of 255 of it.
+    fn part(self, rgb: [f32; 3], share: u8) -> [f32; 3] {
+        let (mut to, k) = (self.rgb(rgb), f32::from(share) / 255.0);
+        if share < 255 {
+            to.iter_mut().zip(rgb).for_each(|(t, was)| *t = was + (*t - was) * k);
+        }
+        to
+    }
+
+    /// A colour with its alpha as it was, changed by `share` of 255.
+    pub(crate) fn color(self, c: rustgis_map::Rgba, share: u8) -> rustgis_map::Rgba {
         let [r, g, b, a] = c.0;
-        let [r, g, b] = self.rgb([r, g, b].map(|v| f32::from(v) / 255.0)).map(|v| (v * 255.0).round() as u8);
+        let [r, g, b] = self.part([r, g, b].map(|v| f32::from(v) / 255.0), share).map(|v| (v * 255.0).round() as u8);
         rustgis_map::Rgba([r, g, b, a])
     }
 
-    /// Every pixel of a layer drawn alone, its alpha as it was: on several threads for a large
-    /// picture.
-    pub(crate) fn pixels(self, pm: &mut Pixmap) {
+    /// Every pixel of a layer drawn alone, its alpha as it was, each changed by the `share` of 255
+    /// its place in the picture gives (0: left as it is): on several threads for a large picture.
+    pub(crate) fn pixels(self, pm: &mut Pixmap, share: impl Fn(usize) -> u8 + Sync) {
         let n = pm.pixels().len();
         let threads = crate::raster::threads_for(n);
-        crate::raster::each_chunk(threads, pm.pixels_mut().chunks_mut(n.div_ceil(threads).max(1)), |part| {
-            for px in part {
-                let a = px.alpha();
-                if a == 0 {
+        let size = n.div_ceil(threads).max(1);
+        crate::raster::each_chunk(threads, pm.pixels_mut().chunks_mut(size).enumerate(), |(chunk, part)| {
+            for (i, px) in part.iter_mut().enumerate() {
+                let (a, share) = (px.alpha(), share(chunk * size + i));
+                if a == 0 || share == 0 {
                     continue;
                 }
                 let d = px.demultiply();
-                let rgb = self.rgb([d.red(), d.green(), d.blue()].map(|v| f32::from(v) / 255.0));
+                let rgb = self.part([d.red(), d.green(), d.blue()].map(|v| f32::from(v) / 255.0), share);
                 let [r, g, b] = rgb.map(|v| (v * f32::from(a)).round() as u8);
                 if let Some(p) = PremultipliedColorU8::from_rgba(r, g, b, a) {
                     *px = p;

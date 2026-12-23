@@ -214,6 +214,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layer-shadow",
     "layer-glow",
     "layer-tone",
+    "layer-tone-mask",
     "layer-credit",
     ATTENTION_EXCLUSIONS,
     "unique-keep-order",
@@ -2774,6 +2775,10 @@ impl Project {
         let snapshots = p.offline_areas.iter().filter(|_| map_limit.is_none() && !styles_only).map(|a| &a.data);
         let shadows = label_losses::effect_notices(p.maps.iter().chain(snapshots).flat_map(|m| &m.layers));
         p.read_notices.extend(shadows.into_iter().map(|(code, text)| (ReadPart::Maps, ReadNotice::loss(code, text))));
+        let snapshots = p.offline_areas.iter().filter(|_| map_limit.is_none() && !styles_only).map(|a| &a.data);
+        if let Some((code, text)) = label_losses::unmasked_tones(p.maps.iter().chain(snapshots)) {
+            p.read_notices.push((ReadPart::Maps, ReadNotice::loss(code, text)));
+        }
         // The snapshots' too as the project opens; not when only its maps or styles are imported.
         let snapshots = p.offline_areas.iter_mut().filter(|_| map_limit.is_none() && !styles_only).map(|a| &mut a.data);
         if let Some(text) = shared_files_lost(p.maps.iter_mut().chain(snapshots)) {

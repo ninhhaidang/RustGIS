@@ -2,9 +2,9 @@
 
 use super::*;
 use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
-use rustgis_map::effects::{Blend, Tone};
+use rustgis_map::effects::{Blend, Tone, ToneMask};
 
-const GREY: Tone = Tone { saturation: -100.0, brightness: 0.0, contrast: 0.0 };
+const GREY: Tone = Tone { saturation: -100.0, brightness: 0.0, contrast: 0.0, mask: None };
 
 /// A colour raster of 4 x 2 pixels, 10 degrees each, from (`west`, 10): columns red, green, blue
 /// and one of no colour (transparent).
@@ -60,11 +60,11 @@ fn a_greyed_raster_is_grey_and_the_others_keep_their_pixels() {
     assert_eq!(toned[3..], before[3..], "the transparent column shows what is beneath, and the other photo is as it was");
     // One that changes nothing draws as none, pixel for pixel; so does a tone taken off.
     for none in [Some(Tone::default()), None] {
-        m.layer_mut(a).unwrap().tone = none;
+        m.layer_mut(a).unwrap().tone = none.clone();
         assert!(render(&mut m, &view()).unwrap().pixmap.data() == plain.data(), "{none:?}");
     }
     // One out of range (edited by hand) is held to it, and junk is 0.
-    m.layer_mut(a).unwrap().tone = Some(Tone { saturation: -900.0, brightness: f64::NAN, contrast: 0.0 });
+    m.layer_mut(a).unwrap().tone = Some(Tone { saturation: -900.0, brightness: f64::NAN, ..Tone::default() });
     assert_eq!(drawn(&mut m), toned);
 }
 
@@ -72,9 +72,9 @@ fn a_greyed_raster_is_grey_and_the_others_keep_their_pixels() {
 #[test]
 fn a_tone_is_the_views_postprocessing_for_one_layer() {
     let (mut m, a, b) = photos();
-    let t = Tone { saturation: -40.0, brightness: 15.0, contrast: 30.0 };
+    let t = Tone { saturation: -40.0, brightness: 15.0, contrast: 30.0, mask: None };
     for id in [a, b] {
-        m.layer_mut(id).unwrap().tone = Some(t);
+        m.layer_mut(id).unwrap().tone = Some(t.clone());
     }
     let layers = drawn(&mut m);
     let (mut m, ..) = photos();
@@ -140,14 +140,237 @@ fn a_large_picture_is_toned_alike_on_every_thread() {
         let c = tiny_skia::ColorU8::from_rgba((i % 251) as u8, (i % 83) as u8, (i % 7 * 30) as u8, (i % 256) as u8);
         *p = c.premultiply();
     }
-    let tone = post::Adjust::of(Some(Tone { saturation: -60.0, brightness: 20.0, contrast: -10.0 })).unwrap();
+    let tone = post::Adjust::of(Some(&Tone { saturation: -60.0, brightness: 20.0, contrast: -10.0, mask: None })).unwrap();
     let mut whole = pm.clone();
-    tone.pixels(&mut whole);
+    tone.pixels(&mut whole, |_| 255);
     let row = Pixmap::new(400, 1).unwrap();
     for (y, line) in pm.data().as_chunks::<1600>().0.iter().enumerate() {
         let mut one = row.clone();
         one.data_mut().copy_from_slice(line.as_slice());
-        tone.pixels(&mut one);
+        tone.pixels(&mut one, |_| 255);
         assert!(one.data() == &whole.data()[y * 1600..(y + 1) * 1600], "row {y}");
     }
+}
+
+/// A hidden polygon layer over the longitudes `west` to `east`.
+fn area(m: &mut Map, west: f64, east: f64) -> u32 {
+    let mut d = Dataset::new("Area", GeometryType::Polygon, vec![]);
+    d.push(Some(square(west, east)), vec![]);
+    let id = m.add_dataset(d);
+    m.layer_mut(id).unwrap().visible = false;
+    id
+}
+
+fn square(west: f64, east: f64) -> Geometry {
+    let ring = [(west, -20.0), (east, -20.0), (east, 20.0), (west, 20.0), (west, -20.0)];
+    Geometry::Polygon(vec![vec![ring.map(|(x, y)| Coord::new(x, y)).to_vec()]])
+}
+
+fn masked(inside: bool, feather: f64) -> Option<Tone> {
+    Some(Tone { mask: Some(ToneMask { layer: "area".into(), inside, feather }), ..GREY })
+}
+
+/// Only inside, or only outside, a polygon layer's shapes; an edit of the shapes is drawn, a
+/// polygon layer that is gone leaves the tone over the whole layer.
+#[test]
+fn a_masked_tone_greys_one_side_of_the_polygons() {
+    let (mut m, a, _) = photos();
+    let plain = drawn(&mut m);
+    // Over the first photo's western two columns.
+    let mask = area(&mut m, -40.0, -20.0);
+    let greyed = |m: &mut Map, tone| {
+        m.layer_mut(a).unwrap().tone = tone;
+        let now = drawn(m);
+        assert_eq!(now[3..], plain[3..]);
+        [0, 1, 2].map(|i| {
+            assert!(now[i] == plain[i] || is_grey(&now[i]) && now[i][3] == 255, "column {i}: {:?}", now[i]);
+            is_grey(&now[i])
+        })
+    };
+    assert_eq!(greyed(&mut m, masked(true, 0.0)), [true, true, false]);
+    assert_eq!(greyed(&mut m, masked(false, 0.0)), [false, false, true]);
+    // The layer's table edited, with a frame kept from before.
+    let l = m.layer_mut(mask).unwrap();
+    l.dataset.features.set_geometry(0, Some(square(-40.0, -30.0))).unwrap();
+    l.touch_geometry();
+    assert_eq!(greyed(&mut m, masked(false, 0.0)), [false, true, true]);
+    m.layer_mut(mask).unwrap().name = "Other".into();
+    assert_eq!(greyed(&mut m, masked(false, 0.0)), [true, true, true]);
+}
+
+/// The edge fades evenly over the feather's millimetres past the shapes, at any pixel density,
+/// also from shapes just past the picture.
+#[test]
+fn a_masked_tones_feather_fades_over_its_millimetres() {
+    let (mut m, id, _) = photos();
+    // The shapes end between the first photo's first two columns, 50 points across the view.
+    area(&mut m, -60.0, -30.0);
+    // 10 mm at 96 points to the inch.
+    let feather = 10.0 * rustgis_map::layout::PT_PER_MM;
+    // The last: moved east, so the shapes end 10 points past the view's western edge.
+    for (ppp, inside, east) in [(1.0, true, 0.0), (2.0, true, 0.0), (1.0, false, 0.0), (1.0, true, 60.0)] {
+        let mut view = View { pixels_per_point: ppp, ..view() };
+        view.camera.center.x += east * view.camera.res;
+        let [plain, grey, now] = [None, Some(GREY), masked(inside, 10.0)].map(|tone| {
+            m.layer_mut(id).unwrap().tone = tone;
+            render(&mut m, &view).unwrap().pixmap
+        });
+        let edge = 50.0 - east;
+        for past in (1..80).map(f64::from).filter(|past| edge + past >= 0.0) {
+            let x = ((edge + past) * ppp) as u32;
+            let at = |pm: &Pixmap| pm.pixel(x, (30.0 * ppp) as u32).map(|p| [p.red(), p.green(), p.blue()].map(f64::from)).unwrap();
+            let (was, all, now) = (at(&plain), at(&grey), at(&now));
+            // From the edge to the pixel's middle.
+            let inner = (1.0 - ((f64::from(x) + 0.5) / ppp - edge) / feather).max(0.0);
+            let share = if inside { inner } else { 1.0 - inner };
+            let near = (0..3).all(|c| (now[c] - (was[c] + (all[c] - was[c]) * share)).abs() <= 2.0);
+            assert!(near, "{ppp} {inside} {east}, {past}: {now:?}, {share} from {was:?} to {all:?}");
+        }
+    }
+}
+
+/// A FlatGeobuf layer of the square over `west` to `east`, read in place and hidden, named "Area".
+fn streamed_area(m: &mut Map, west: f64, east: f64) -> u32 {
+    let mut d = Dataset::new("Area", GeometryType::Polygon, vec![]);
+    d.push(Some(square(west, east)), vec![]);
+    let (bytes, _) = rustgis_data::io::write_bytes(&d, "fgb").unwrap();
+    let source = rustgis_data::source::open_bytes("area.fgb", bytes, None).unwrap();
+    let id = m.add_streamed("Area", rustgis_map::source::SourceLayer::from_path("area.fgb", None, source));
+    m.layer_mut(id).unwrap().visible = false;
+    id
+}
+
+/// A frame on screen reads the shapes of a mask layer read in place that is hidden, or out of its
+/// scale range, for the tone or the layer they mask, and those of no other hidden layer.
+#[test]
+fn a_hidden_mask_layer_read_in_place_is_read_for_what_it_masks() {
+    // The rows read, and which of the first photo's columns, the shapes over its western two, are
+    // grey (the blank map's white, where the photo isn't drawn, too).
+    let first = |tone: Option<Tone>, mask: Option<&str>, far: bool, tiles: Option<Tone>| {
+        let (mut m, a, _) = photos();
+        let area = streamed_area(&mut m, -40.0, -20.0);
+        if far {
+            let l = m.layer_mut(area).unwrap();
+            (l.visible, l.max_scale) = (true, Some(1e12));
+        }
+        let l = m.layer_mut(a).unwrap();
+        (l.tone, l.mask) = (tone, mask.map(Into::into));
+        let pictures = tiles.is_none();
+        if !pictures {
+            let mut t = rustgis_map::tiles::TileLayer::new("t", rustgis_map::tiles::TileKind::Raster, "https://tiles.test/none");
+            t.tone = tiles;
+            m.tiles.push(t);
+        }
+        while sync_view(&mut m, &view()) {
+            std::thread::sleep(std::time::Duration::from_millis(1)); // test-wait: legacy polling for streamed map reads
+        }
+        let read = m.layer(area).unwrap().dataset.features.len();
+        let now = if pictures { drawn(&mut m) } else { vec![[0; 4]; 3] };
+        (read, [0, 1, 2].map(|i| is_grey(&now[i])))
+    };
+    assert_eq!(first(masked(true, 0.0), None, false, None), (1, [true, true, false]));
+    assert_eq!(first(masked(false, 0.0), None, false, None), (1, [false, false, true]));
+    assert_eq!(first(masked(false, 0.0), None, true, None), (1, [false, false, true]));
+    assert_eq!(first(None, Some("Area"), false, None), (1, [false, false, true]));
+    assert_eq!(first(None, None, false, masked(true, 0.0)).0, 1);
+    // One that names another layer.
+    assert_eq!(first(None, Some("Other"), false, None), (0, [false; 3]));
+}
+
+/// The shapes of a mask layer read in place are read as far past the view as the tone fades out
+/// from them, flat and tilted.
+#[test]
+fn a_mask_layer_read_in_place_is_read_as_far_as_the_tone_fades() {
+    let read = |feather: f64, pitch: f64| {
+        let (mut m, asked, _) = super::stream_tests::recording_stream_map(&[(0.0, 0.0)], None);
+        let l = &mut m.layers[0];
+        (l.name, l.visible, l.dataset.geometry_type) = ("Area".into(), false, GeometryType::Polygon);
+        let a = photo(&mut m, "a", -40.0);
+        m.layer_mut(a).unwrap().tone = masked(true, feather);
+        let camera = Camera { pitch, ..Camera::new(Coord::new(0.0, 0.0), 1000.0) };
+        let view = View { width: 400.0, height: 300.0, pixels_per_point: 1.0, camera, sky: false };
+        assert!(render_with_backend(&mut m, &view, true, Backend::Cpu).is_some());
+        asked.lock().unwrap()[0].expect("an extent")
+    };
+    for pitch in [0.0, 40.0] {
+        let (cut, faded) = (read(0.0, pitch), read(30.0, pitch));
+        // The window read is the view and some more on every side, in proportion.
+        let past = lonlat_to_merc(Coord::new(faded.max_x, 0.0)).x - lonlat_to_merc(Coord::new(cut.max_x, 0.0)).x;
+        let feather = 30.0 * rustgis_map::layout::PT_PER_MM * 1000.0;
+        assert!(past >= 0.99 * feather, "{pitch}: {past} past {cut:?}, not {feather}");
+    }
+}
+
+/// Two layers in one tone mask share its picture, and a feather whose grid is past what memory
+/// allows fails the frame, as any other mask that can't be held does.
+#[test]
+fn a_tones_mask_is_made_once_and_within_the_memory_allowed() {
+    let (mut m, a, b) = photos();
+    area(&mut m, -60.0, -30.0);
+    let looks = |m: &mut Map| {
+        shadow::LOOKS.with(|n| n.set(0));
+        render(m, &view()).unwrap();
+        shadow::LOOKS.with(std::cell::Cell::get)
+    };
+    m.layer_mut(a).unwrap().tone = masked(false, 5.0);
+    let one = looks(&mut m);
+    m.layer_mut(b).unwrap().tone = masked(false, 5.0);
+    assert!(one > 0);
+    assert_eq!(looks(&mut m), one);
+    m.layer_mut(b).unwrap().tone = masked(true, 5.0);
+    assert_eq!(looks(&mut m), 2 * one, "the other side is another mask");
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            shadow::GRID_LIMIT.with(|n| n.set(None));
+        }
+    }
+    let _reset = Reset;
+    // The picture's pixels: less than the grid, which the feather widens.
+    shadow::GRID_LIMIT.with(|n| n.set(Some(400 * 80)));
+    assert!(render(&mut m, &view()).is_none());
+    // Tilted, no band is left out of the picture in its place.
+    let mut tilted = view();
+    tilted.camera.pitch = 60.0;
+    assert!(render(&mut m, &tilted).is_none());
+    for id in [a, b] {
+        m.layer_mut(id).unwrap().tone = masked(true, 0.0);
+    }
+    assert!(render(&mut m, &tilted).is_some());
+    assert!(render(&mut m, &view()).is_some());
+}
+
+/// In a tilted view the edge fades over the same ground in every band, so no step shows where one
+/// meets the next.
+#[test]
+fn a_tilted_views_bands_fade_over_the_same_ground() {
+    let (mut m, a, _) = photos();
+    // Down the middle of the first photo's red column, and of the view.
+    area(&mut m, -60.0, -35.0);
+    let degree = rustgis_geom::MERCATOR_R.to_radians();
+    let camera = Camera { pitch: 60.0, ..Camera::new(Coord::new(-35.0 * degree, 0.0), degree / 40.0) };
+    let view = View { width: 300.0, height: 400.0, pixels_per_point: 1.0, camera, sky: false };
+    let [plain, grey, now] = [None, Some(GREY), masked(true, 10.0)].map(|tone| {
+        m.layer_mut(a).unwrap().tone = tone;
+        render(&mut m, &view).unwrap().pixmap
+    });
+    let feather = 10.0 * rustgis_map::layout::PT_PER_MM * camera.res;
+    let (look, bands) = (camera.ground_lookup(300.0, 400.0), camera.tilt_bands(300.0, 400.0));
+    let mut seen = vec![0usize; bands.len()];
+    for (i, now) in now.pixels().iter().enumerate() {
+        let Some((at, depth)) = look.at((i % 300) as f64 + 0.5, (i / 300) as f64 + 0.5) else { continue };
+        let past = (at.x + 35.0 * degree) / feather;
+        let (was, all) = (plain.pixels()[i], grey.pixels()[i]);
+        // Well inside the feather, on the photo.
+        if !(0.1..0.9).contains(&past) || at.y.abs() > 9.0 * degree || was.red().abs_diff(all.red()) < 30 {
+            continue;
+        }
+        let want = f64::from(was.red()) + (f64::from(all.red()) - f64::from(was.red())) * (1.0 - past);
+        // Within the pixel or so the bands are sampled apart from the view's.
+        assert!((f64::from(now.red()) - want).abs() <= 12.0, "{past} of the feather at depth {depth}: {now:?}, not {want}");
+        if let Some(n) = bands.iter().position(|b| (b.depth.0..b.depth.1).contains(&depth)) {
+            seen[n] += 1;
+        }
+    }
+    assert!(seen.iter().filter(|n| **n > 50).count() > 1, "{seen:?}");
 }

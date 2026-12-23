@@ -531,6 +531,11 @@ impl TileLayer {
         self.visible && !self.time_hidden && self.error.is_none()
     }
 
+    /// The polygon layers its mask and its tone's name, as [`crate::Layer::mask_names`].
+    pub fn mask_names(&self) -> impl Iterator<Item = &str> {
+        self.mask.as_deref().into_iter().chain(self.tone.as_ref().and_then(crate::effects::Tone::mask_layer))
+    }
+
     /// Selects this tile's date and address from a normalized slider, without fetching it.
     /// With no slider, a dated list shows its last entry and a template keeps its saved date.
     pub fn apply_time(&mut self, time: Option<&crate::time::TimeSlider>) {
@@ -648,9 +653,9 @@ impl TileLayer {
         // Bounds from a project must describe a finite geographic rectangle. Invalid metadata
         // doesn't make the tiles unreadable; it only leaves their coverage unknown.
         let settings = (self.bounds, self.min_zoom, self.max_zoom, self.tile_size, self.opacity);
-        let tone = self.tone;
+        let tone = self.tone.take();
         // Held to its range; one that changes nothing isn't kept.
-        self.tone = tone.map(|t| t.drawn()).filter(|t| t.shows());
+        self.tone = tone.as_ref().map(|t| t.drawn()).filter(|t| t.shows());
         self.bounds = self.bounds.filter(valid_bounds);
         self.max_zoom = self.max_zoom.min(MAX_ZOOM);
         self.min_zoom = self.min_zoom.min(self.max_zoom);

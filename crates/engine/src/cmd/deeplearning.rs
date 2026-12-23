@@ -454,6 +454,8 @@ pub(super) fn hosted_within(s: &mut Session, p: &Value, out: super::exports::Out
     let r = raster(s, p)?;
     let lname = super::imagery::raster_name(s.map(), p)?.to_string();
     let mut layer = s.map().layer_by_name(&lname).cloned().ok_or("no such layer")?;
+    super::effects::whole_for_tiles(s.map(), &layer)?;
+    rustgis_render::raster_export::whole_tone(layer.tone.as_ref())?;
     // Tiled even when hidden on the map.
     layer.visible = true;
     // The raster's extent in longitude/latitude, from its corners and edges.

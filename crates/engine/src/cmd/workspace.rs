@@ -429,6 +429,9 @@ pub fn commands() -> Vec<C> {
                 for (code, text) in crate::project::label_losses::effect_notices(m.layers.iter()) {
                     s.notify_loss(code, text);
                 }
+                if let Some((code, text)) = crate::project::label_losses::unmasked_tones(std::iter::once(&m)) {
+                    s.notify_loss(code, text);
+                }
                 for notice in m.tiles.iter().filter_map(super::tiles::ignored_tms) {
                     s.notify(notice, false);
                 }

@@ -653,6 +653,9 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
             for (code, text) in crate::project::label_losses::effect_notices(m.layers.iter()) {
                 s.notify_loss(code, text);
             }
+            if let Some((code, text)) = crate::project::label_losses::unmasked_tones(std::iter::once(&m)) {
+                s.notify_loss(code, text);
+            }
             if let Some(text) = crate::project::shared_files_lost(std::iter::once(&mut m)) {
                 s.notify_loss(rustgis_data::loss::LossCode::DroppedReference, text);
             }
@@ -1236,14 +1239,19 @@ fn mobile_map(mut m: Map) -> Map {
         Some(rustgis_map::view::Terrain { source: rustgis_map::view::TerrainSource::Layer(n), .. }) => Some(n.clone()),
         _ => None,
     };
-    let kept = |l: &rustgis_map::Layer| l.visible || (l.is_raster() && dem.as_deref().is_some_and(|d| l.name.eq_ignore_ascii_case(d)));
+    let shown = |l: &rustgis_map::Layer| l.visible || (l.is_raster() && dem.as_deref().is_some_and(|d| l.name.eq_ignore_ascii_case(d)));
+    // And a hidden layer still masks what is kept, or its tone (#5200).
+    let names = m.layers.iter().filter(|l| shown(l)).flat_map(rustgis_map::Layer::mask_names);
+    let masks = m.masks_named(names.chain(m.tiles.iter().flat_map(rustgis_map::tiles::TileLayer::mask_names)));
+    let kept = |l: &rustgis_map::Layer| shown(l) || masks.contains(&l.id);
     let hidden: Vec<u32> = m.layers.iter().filter(|l| !kept(l)).map(|l| l.id).collect();
     m.release_tiles(&hidden);
     m.layers.retain(|l| kept(l));
     m
 }
 
-/// A package of the active map; `mobile` drops hidden layers and simplifies geometry.
+/// A package of the active map; `mobile` drops hidden layers that nothing drawn needs and
+/// simplifies geometry.
 fn package_map(
     s: &mut Session,
     mobile: bool,
