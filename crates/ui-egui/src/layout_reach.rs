@@ -290,6 +290,18 @@ fn problems(h: &mut dyn Window, surface: &str, whole_window: bool, bare: &Bare) 
     let at = format!("{surface} at {}", h.ctx().content_rect().width());
     let mut found = Vec::new();
     let all: Vec<Control> = controls(h).into_iter().filter(|c| !bare.under.contains(&c.layer)).collect();
+    // In a menu, `under` holds the layers already drawn before it opened. Every control
+    // left in `all` is on the popup's layers. Egui keeps one popup open per viewport.
+    if !bare.under.is_empty() {
+        for control in &all {
+            let advice = match control.role {
+                Role::ComboBox => "Put the choices in menu rows or a submenu (submenu, submenu_row or long_submenu).",
+                Role::ColorWell => "Draw the picker in the menu with CloseOnClickOutside, or put the colour button in a pane or dialog.",
+                _ => continue,
+            };
+            found.push(format!("{at}: {} opens a popup that closes its menu. {advice}", control.name()));
+        }
+    }
     // What the bare window shows (the header, the ribbon, the Layers pane) is tested on the surfaces
     // of the whole window, not again on each of the rest, unless this surface moves or narrows it.
     let here: Vec<&Control> = all.iter().filter(|c| whole_window || !unmoved(bare, c)).collect();
@@ -634,7 +646,7 @@ pub fn run(window: &mut dyn Window, suite: &Suite, surfaces: Vec<Surface>) {
     let new: Vec<&String> = found.difference(&known).collect();
     assert!(
         new.is_empty(),
-        "controls or text that overlap, or controls that scrolling doesn't bring into view. Let the row wrap, scroll or shrink; don't list it as known:\n{new:#?}"
+        "layout reach found new problems. For overlap or clipping, let the row wrap, scroll or shrink. For nested popups, follow the guidance below. Don't list new problems as known:\n{new:#?}"
     );
     let gone: Vec<&String> = known.difference(&found).collect();
     assert!(gone.is_empty(), "no longer there: take these out of the known problems:\n{gone:#?}");
