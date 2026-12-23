@@ -411,6 +411,24 @@ fn indent_destination(map: &Map, item: Outline) -> Result<u32, String> {
     };
     group_above(map, parent, item)
 }
+/// Whether Indent can currently move `item` into the group just above it: not a service layer, a
+/// layer group sits immediately above at the same level, and for a group there is room under
+/// [`MAX_GROUP_DEPTH`]. Kept separate from `indent_destination` so strict script planning can
+/// still bind `group.indent` when an earlier step frees nesting depth.
+pub fn can_indent(map: &Map, item: Outline) -> bool {
+    if let Outline::Layer(id) = item
+        && in_service(map, id)
+    {
+        return false;
+    }
+    let Ok(into) = indent_destination(map, item) else {
+        return false;
+    };
+    match item {
+        Outline::Layer(_) => true,
+        Outline::Group(id) => map.can_nest(id, Some(into)).is_ok(),
+    }
+}
 /// Computes the parent and following layer used by the real layer outdent.
 fn outdent_layer_destination(map: &Map, id: u32) -> Result<(Option<u32>, Option<u32>), String> {
     let group = map.group_of(id).ok_or("the layer isn't in a group")?;

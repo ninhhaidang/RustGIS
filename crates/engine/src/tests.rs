@@ -35731,6 +35731,41 @@ fn outline_commands_indent_and_outdent_one_level_in_one_step() {
     assert_eq!(top.iter().rev().take(2).collect::<Vec<_>>(), [&rustgis_map::Outline::Group(e1), &rustgis_map::Outline::Group(e2)]);
 }
 
+/// Strict script planning binds `group.indent` without rejecting a nesting depth that an earlier
+/// step in the same script reduces, while `can_indent` still reports the current map's limit.
+#[test]
+fn assistant_script_outdent_then_indent_plans_and_runs_at_depth_limit() {
+    use crate::policy::{Call, Effects, Outcome, Revocation, Scope};
+    struct Live;
+    impl Revocation for Live {
+        fn allows(&self, _: Effects) -> bool {
+            true
+        }
+    }
+    let mut s = world();
+    s.run("group.add", &json!({"name": "Towns", "layers": ["Cities"]})).unwrap();
+    s.run("group.add", &json!({"name": "Water", "layers": ["Rivers"]})).unwrap();
+    let mut parent = "Water".to_string();
+    for level in 2..=rustgis_map::MAX_GROUP_DEPTH {
+        let name = format!("Level {level}");
+        s.run("group.add", &json!({"name": name, "parent": parent})).unwrap();
+        parent = name;
+    }
+    let towns = group_named(&s, "Towns");
+    let water = group_named(&s, "Water");
+    assert!(!crate::cmd::group::can_indent(s.map(), rustgis_map::Outline::Group(water)));
+    let deepest = format!("Level {}", rustgis_map::MAX_GROUP_DEPTH);
+    let script = format!("group.outdent {{\"group\":\"{deepest}\"}}\ngroup.indent {{\"group\":\"Water\"}}");
+    let scope = Scope::assistant(552401, std::sync::Arc::new(Live));
+    let call = Call::command("script.run", json!({"script": script}));
+    match s.review(&scope, &call) {
+        Outcome::Allowed => s.run_scoped(scope, &call).unwrap(),
+        Outcome::NeedsApproval(pending) => s.run_permitted(scope, pending.allow(), &call).unwrap(),
+        Outcome::Refused(e) => panic!("script should plan and run, got refusal: {e}"),
+    };
+    assert_eq!(s.map().group(water).unwrap().parent, Some(towns));
+}
+
 /// Large elevation models come as tiles in a projected coordinate system (#155): mosaic them on
 /// their own grid, clip by a polygon layer, share one stretch, and say when a raster is an overview.
 #[test]

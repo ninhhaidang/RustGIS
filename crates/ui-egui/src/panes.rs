@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use egui::{Align2, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
 use rustgis_engine::Session;
 use rustgis_engine::analysis::{ParamKind, tools};
+use rustgis_engine::cmd::group::can_indent;
 use rustgis_engine::cmd::layer::hidden_fill_opacity;
 use rustgis_engine::data::GeometryType;
 use rustgis_engine::map::effects::{HeatMap, bin_colour, heat_colour};
@@ -1640,7 +1641,8 @@ fn layer_group_row(
             ui.separator();
             // Not while the list is filtered: the group would move among hidden rows.
             let tip = tl!("Into the group just above it, as its last item");
-            if ui.add_enabled(reorder, egui::Button::new(tl!("Indent"))).on_hover_text(tip).clicked() {
+            let indents = reorder && can_indent(app.session.map(), Outline::Group(group.id));
+            if ui.add_enabled(indents, egui::Button::new(tl!("Indent"))).on_hover_text(tip).clicked() {
                 let _ = app.run("group.indent", json!({"group": group.id}));
                 ui.close();
             }
@@ -2969,7 +2971,8 @@ fn layer_menu(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, reorder: bool) {
         ui.close();
     }
     let tip = tl!("Into the group just above it, as its last item");
-    if ui.add_enabled(reorder && !service_child, egui::Button::new(tl!("Indent"))).on_hover_text(tip).clicked() {
+    let indents = reorder && !service_child && can_indent(app.session.map(), Outline::Layer(l.id));
+    if ui.add_enabled(indents, egui::Button::new(tl!("Indent"))).on_hover_text(tip).clicked() {
         let _ = app.run("layer.indent", json!({"layer": l.id}));
         ui.close();
     }
@@ -15114,6 +15117,99 @@ pub(crate) mod tests {
         assert_eq!(offered(grouped, "Lakes"), [true, false]);
         assert_eq!(offered(grouped, "Cities"), [false, true]);
         assert_eq!(offered(grouped, "Countries"), [true, false]);
+    }
+
+    /// The sample's layers, their symbols folded, and a group on each layer named in `groups`.
+    fn grouped(groups: &[(&str, &str)]) -> RustGisApp {
+        let mut app = RustGisApp::with_sample();
+        for layer in ["Cities", "Rivers", "Lakes", "Countries"] {
+            app.run("layer.expand", json!({"layer": layer, "on": false})).unwrap();
+        }
+        for (group, layer) in groups {
+            app.run("group.add", json!({"name": group, "layers": [layer]})).unwrap();
+        }
+        app
+    }
+
+    /// Whether the Layers pane's menu of a layer or group offers Indent, and whether its command
+    /// works there, run on a copy of the app.
+    fn indent_offered_and_works(app: impl Fn() -> RustGisApp, name: &str) -> (bool, bool) {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = menu_controls_harness(app());
+        h.get_by_label(name).click_secondary();
+        h.run_steps(3);
+        let offered = !h.get_by_label("Indent").accesskit_node().is_disabled();
+        let mut app = app();
+        let done = match app.session.map().layer_by_name(name) {
+            Some(_) => app.session.run("layer.indent", &json!({"layer": name})),
+            None => app.session.run("group.indent", &json!({"group": name})),
+        };
+        (offered, done.is_ok())
+    }
+
+    /// The layer menu offers Indent only with a group just above the layer: not first at its
+    /// level, nor under a layer or a service's group (#5380).
+    #[test]
+    fn the_layer_menu_offers_indent_only_under_a_group() {
+        // Cities, the group Water with Rivers in it, Lakes, Countries.
+        let app = || grouped(&[("Water", "Rivers")]);
+        let seen = ["Cities", "Rivers", "Lakes", "Countries"].map(|layer| indent_offered_and_works(app, layer));
+        assert_eq!(seen, [(false, false), (false, false), (true, true), (false, false)]);
+    }
+
+    /// A group's menu offers Indent only where `group.indent` works: with a layer group just above
+    /// the group, and room for its levels in there (#5380).
+    #[test]
+    fn a_groups_menu_offers_indent_only_where_it_works() {
+        use rustgis_engine::map::{ServiceChild, ServiceGroup};
+        let one = || grouped(&[("Water", "Rivers")]);
+        let two = || grouped(&[("Towns", "Cities"), ("Water", "Rivers")]);
+        // Water with groups in it, one in the other, down to `levels` in all.
+        let deep = |levels: usize| {
+            move || {
+                let mut app = two();
+                let mut parent = "Water".to_string();
+                for level in 2..=levels {
+                    let name = format!("Level {level}");
+                    app.run("group.add", json!({"name": name, "parent": parent})).unwrap();
+                    parent = name;
+                }
+                app
+            }
+        };
+        // Rivers, just above, is a service's.
+        let service = || {
+            let mut app = grouped(&[("Water", "Lakes")]);
+            let layer = app.session.map().layer_by_name("Rivers").unwrap().id;
+            app.session.map_mut().add_service_group(ServiceGroup {
+                id: 0,
+                name: "Service".into(),
+                url: String::new(),
+                kind: "wms".into(),
+                anonymous: false,
+                expanded: true,
+                children: vec![ServiceChild { layer, collection: "Rivers".into(), source_url: String::new() }],
+            });
+            app
+        };
+        let seen = [
+            ("under a layer", indent_offered_and_works(one, "Water")),
+            ("first", indent_offered_and_works(two, "Towns")),
+            ("under a group", indent_offered_and_works(two, "Water")),
+            ("with room for its levels", indent_offered_and_works(deep(MAX_GROUP_DEPTH - 1), "Water")),
+            ("too deep", indent_offered_and_works(deep(MAX_GROUP_DEPTH), "Water")),
+            ("under a service's group", indent_offered_and_works(service, "Water")),
+        ];
+        let (yes, no) = ((true, true), (false, false));
+        let expected = [
+            ("under a layer", no),
+            ("first", no),
+            ("under a group", yes),
+            ("with room for its levels", yes),
+            ("too deep", no),
+            ("under a service's group", no),
+        ];
+        assert_eq!(seen, expected);
     }
 
     /// A feature layer's menu converts its labels into an annotation layer (#858), as View ›

@@ -4890,7 +4890,7 @@ impl Map {
 
     /// Whether `group` can go in `parent` (`None`: the top level): not in itself or one of its
     /// subgroups, and no deeper than [`MAX_GROUP_DEPTH`] levels.
-    fn can_nest(&self, group: u32, parent: Option<u32>) -> Result<(), String> {
+    pub fn can_nest(&self, group: u32, parent: Option<u32>) -> Result<(), String> {
         self.group(group).ok_or("no such group")?;
         let Some(p) = parent else { return Ok(()) };
         self.group(p).ok_or("no such group to go in")?;
