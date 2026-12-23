@@ -932,7 +932,8 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                     }
                     ui.add_space(10.0);
                     let was_selected_only = app.table.selected_only;
-                    if is_layer {
+                    // The table's layer, even when another layer is active in Layers.
+                    if is_layer && let Some(lid) = layer_id {
                         small(
                             ui,
                             app,
@@ -940,16 +941,21 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                             "Select By Attributes",
                             "Select rows with a SQL expression.",
                             "ui.dialog",
-                            json!({"name": "selectByAttributes"}),
+                            json!({"name": "selectByAttributes", "layer": lid}),
                             false,
                         );
                         small(ui, app, "zoom_sel", "", "Zoom to selection", "select.zoomTo", Value::Null, false);
-                        small(ui, app, "select", "", "Switch selection", "select.switch", Value::Null, false);
+                        let switch = json!({"layer": lid});
+                        let why = app.session.why_blocked("select.switch", &switch);
+                        small_for(ui, app, "select", "", "Switch selection", "select.switch", switch, why);
                         small(ui, app, "clear_sel", "", "Clear selection", "select.clear", Value::Null, false);
                         small(ui, app, "delete", "", "Delete selected rows", "edit.delete", Value::Null, false);
-                        small(ui, app, "field", "", "Add field", "ui.dialog", json!({"name": "addField"}), false);
-                        small(ui, app, "calculate", "", "Calculate field", "ui.dialog", json!({"name": "calculateField"}), false);
-                        // The table's layer, even when another layer is active in Layers.
+                        let add_field = json!({"name": "addField", "layer": lid});
+                        let why = app.session.why_blocked("edit.addField", &add_field);
+                        small_for(ui, app, "field", "", "Add field", "ui.dialog", add_field, why);
+                        let calculate = json!({"name": "calculateField", "layer": lid});
+                        let why = app.session.why_blocked("edit.calculateField", &calculate);
+                        small_for(ui, app, "calculate", "", "Calculate field", "ui.dialog", calculate, why);
                         small(
                             ui,
                             app,
@@ -957,7 +963,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                             "",
                             "Calculate Geometry",
                             "ui.dialog",
-                            json!({"name": "calculateGeometry", "layer": layer_id}),
+                            json!({"name": "calculateGeometry", "layer": lid}),
                             false,
                         );
                         ui.add_space(6.0);
@@ -4349,5 +4355,62 @@ mod tests {
         // Removing a column copies nothing shared; the Undo snapshot alone keeps the old rows.
         assert!(!fired);
         assert_eq!(weak.strong_count(), 1, "table::show must not hold an extra Dataset Arc across edit.deleteField");
+    }
+
+    /// The table toolbar's Switch selection, Select By Attributes, Add field and Calculate field
+    /// act on the table's layer, even when Layers has another layer selected.
+    #[test]
+    fn table_toolbar_targets_the_tables_layer_not_the_layers_pane() {
+        use rustgis_engine::data::{FieldType, GeometryType};
+        let make = |name: &str, n: usize| {
+            let mut ds =
+                Dataset::new(name, GeometryType::Point, vec![Field::new("Name", FieldType::Text), Field::new("Pop", FieldType::Integer)]);
+            for i in 0..n {
+                ds.push(None, vec![V::Text(format!("r{i}")), V::Int(i as i64)]);
+            }
+            ds
+        };
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let cities = app.session.map_mut().add_dataset(make("Cities", 2));
+        let lakes = app.session.map_mut().add_dataset(make("Lakes", 3));
+        app.run("edit.enable", json!({"on": true})).unwrap();
+        app.session.table_layer = Some(cities);
+        app.session.active_layer = Some(lakes);
+        // The table alone, without the ribbon's own Select By Attributes button.
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).with_max_steps(64).with_step_dt(0.25).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                show(app, ui);
+            },
+            app,
+        );
+        h.run_steps(6);
+
+        h.get_by_label("Switch selection").click();
+        h.run_steps(3);
+        assert_eq!(h.state().session.map().layer(cities).unwrap().selection, [0, 1]);
+        assert!(h.state().session.map().layer(lakes).unwrap().selection.is_empty(), "Layers' pick keeps its own selection");
+
+        h.get_by_label("Select By Attributes").click();
+        h.run_steps(3);
+        let d = &h.state().dialogs;
+        assert_eq!((d.open, d.layer.as_str()), (Some("selectByAttributes"), "Cities"));
+        h.state_mut().dialogs.open = None;
+        h.run_steps(2);
+
+        h.get_by_label("Add field").click();
+        h.run_steps(3);
+        let d = &h.state().dialogs;
+        assert_eq!((d.open, d.layer.as_str()), (Some("addField"), "Cities"));
+        assert_eq!(d.field_layer.map(|(id, _)| id), Some(cities));
+        h.state_mut().dialogs.open = None;
+        h.run_steps(2);
+
+        h.get_by_label("Calculate field").click();
+        h.run_steps(3);
+        let d = &h.state().dialogs;
+        assert_eq!((d.open, d.layer.as_str(), d.a.as_str()), (Some("calculateField"), "Cities", "Pop"));
+        assert_eq!(d.field_layer.map(|(id, _)| id), Some(cities));
     }
 }

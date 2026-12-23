@@ -8972,6 +8972,13 @@ impl RustGisApp {
                     self.dialogs.open_on_table(which, &self.session, id)?;
                     return Ok(Value::Null);
                 }
+                // Add Field and Calculate Field opened from a layer table act on its layer, like
+                // Calculate Geometry; the dialog keeps it while it is open.
+                if matches!(which, "addField" | "calculateField") && p.get("layer").is_some_and(|v| !v.is_null()) {
+                    let id = self.session.layer_id(p)?;
+                    self.dialogs.open_on_layer(which, &self.session, id)?;
+                    return Ok(Value::Null);
+                }
                 // Select By Attributes opened as a failure's fix targets the layer that failed.
                 let select_layer = if which == "selectByAttributes" && p.get("layer").is_some_and(|v| !v.is_null()) {
                     let id = self.session.layer_id(p)?;

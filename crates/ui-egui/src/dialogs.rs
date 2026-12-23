@@ -63,6 +63,11 @@ pub struct Dialogs {
     pub projection_layer: Option<u32>,
     /// Map-local layer IDs require the dialog to retain its original project and map as well.
     pub projection_map: Option<MapOwner>,
+    /// The layer Add Field and Calculate Field act on (its id and live instance), captured when
+    /// they open: changing what Layers selects must not retarget them.
+    pub field_layer: Option<(u32, u64)>,
+    /// The map `field_layer` lives in: its ids are only good while that map is in view.
+    pub field_map: Option<MapOwner>,
     pub geometry: Option<crate::geometrycalc::Form>,
     /// Layout Wizard: what it has asked so far (#2850).
     pub publication: Option<crate::publicationwizard::Draft>,
@@ -302,9 +307,63 @@ impl Dialogs {
         }
     }
 
+    /// The layer Add Field and Calculate Field act on: the one captured when they opened, else
+    /// the active layer; None for a standalone table.
+    fn field_target<'a>(&self, s: &'a Session) -> Option<&'a rustgis_engine::map::Layer> {
+        if self.table.is_some() {
+            return None;
+        }
+        match self.field_layer {
+            Some((id, instance)) => self
+                .field_map
+                .as_ref()
+                .filter(|owner| owner.holds(s))
+                .and_then(|_| s.map().layer(id))
+                .filter(|l| l.instance_id() == instance),
+            None => s.active_layer.and_then(|id| s.map().layer(id)),
+        }
+    }
+
+    /// `p` with what Add Field and Calculate Field act on: `"table"` for a standalone table, else
+    /// `"layer"` for the one they captured. Refused once that map or layer is gone, so nothing
+    /// is written to another one.
+    fn on_field(&self, s: &Session, p: Value) -> Result<Value, String> {
+        let mut p = self.on_table(s, p)?;
+        if self.table.is_some() {
+            return Ok(p);
+        }
+        let Some((id, instance)) = self.field_layer else {
+            return Ok(p);
+        };
+        if !self.field_map.as_ref().is_some_and(|owner| owner.holds(s)) {
+            return Err(tl!("The active project or map changed; reopen the dialog for the intended layer.").into());
+        }
+        if s.map().layer(id).is_none_or(|l| l.instance_id() != instance) {
+            return Err(tl!("The layer is no longer in the map; reopen the dialog for the intended layer.").into());
+        }
+        p["layer"] = json!(id);
+        Ok(p)
+    }
+
     /// Opens a dialog on the current selection, capturing the target of CRS changes.
     pub fn open(&mut self, which: &str, s: &Session) -> Result<(), String> {
-        let active = s.active_layer.and_then(|id| s.map().layer(id));
+        self.open_for(which, s, None)
+    }
+
+    /// Opens Add Field or Calculate Field on layer `id`, as its attribute table asks: the layer
+    /// stays the target while the dialog is open, whatever Layers selects.
+    pub fn open_on_layer(&mut self, which: &str, s: &Session, id: u32) -> Result<(), String> {
+        if !matches!(which, "addField" | "calculateField") {
+            return Err(i18n::fmt("dialog '{which}' doesn't open on a layer", &[("which", which)]));
+        }
+        self.open_for(which, s, Some(id))
+    }
+
+    fn open_for(&mut self, which: &str, s: &Session, layer: Option<u32>) -> Result<(), String> {
+        let active = match layer {
+            Some(id) => s.map().layer(id),
+            None => s.active_layer.and_then(|id| s.map().layer(id)),
+        };
         let name: &'static str = match which {
             "selectByAttributes" => "selectByAttributes",
             "goToXY" => "goToXY",
@@ -374,6 +433,13 @@ impl Dialogs {
         let opened = self.opened + 1;
         *self = Dialogs { open: Some(name), mode: "new", edit: which == "pgAddLayer", reset_collapse: true, opened, ..Dialogs::default() };
         self.layer = active.or_else(|| s.map().layers.first()).map(|l| l.name.clone()).unwrap_or_default();
+        if matches!(name, "addField" | "calculateField")
+            && layer.is_some()
+            && let Some(l) = active
+        {
+            self.field_layer = Some((l.id, l.instance_id()));
+            self.field_map = Some(MapOwner::of(s));
+        }
         match name {
             "defineProjection" => {
                 self.projection_layer = active.map(|l| l.id);
@@ -1020,21 +1086,21 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                     ui.end_row();
                 });
                 close = buttons(app, ui, "Add", |app| {
-                    let p = app.dialogs.on_table(&app.session, json!({"name": app.dialogs.a, "type": app.dialogs.b}))?;
+                    let p = app.dialogs.on_field(&app.session, json!({"name": app.dialogs.a, "type": app.dialogs.b}))?;
                     app.run("edit.addField", p).map(|_| ())
                 });
             }
             "calculateField" => {
-                /// The data Calculate Field reads: the table's it was opened on, else the active layer's.
+                /// The data Calculate Field reads: the table's it was opened on, else its layer's.
                 fn data(app: &crate::RustGisApp) -> Option<&rustgis_engine::data::Dataset> {
-                    data_of(app.dialogs.table, &app.session)
+                    data_of(&app.dialogs, &app.session)
                 }
-                /// The same, from the dialog's table and the session apart, so the box can be
-                /// written while it's read.
-                fn data_of(table: Option<(u64, u32)>, session: &rustgis_engine::Session) -> Option<&rustgis_engine::data::Dataset> {
-                    match table {
+                /// The same, from the dialog and the session apart, so the box can be written
+                /// while it's read.
+                fn data_of<'a>(dialogs: &Dialogs, session: &'a rustgis_engine::Session) -> Option<&'a rustgis_engine::data::Dataset> {
+                    match dialogs.table {
                         Some((opened, id)) => session.project.table(id).filter(|_| opened == session.opened).map(|t| &t.dataset),
-                        None => session.active_layer.and_then(|id| session.map().layer(id)).map(|l| &l.dataset),
+                        None => dialogs.field_target(session).map(|l| &l.dataset),
                     }
                 }
                 let fields: Vec<String> = data(app).map(|d| calculation_fields(d).map(|f| f.name.clone()).collect()).unwrap_or_default();
@@ -1053,7 +1119,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 });
                 let input_label = ui.label(format!("{} =", app.dialogs.a));
                 // Suggestions as it's typed: the fields, functions, variables and keywords (#1240).
-                let ds = data_of(app.dialogs.table, &app.session);
+                let ds = data_of(&app.dialogs, &app.session);
                 fn style(edit: egui::TextEdit<'_>) -> egui::TextEdit<'_> {
                     edit.hint_text(tl!("e.g.  pop_est / 1000000   or   upper(name) || ' ' || round(area, 1)"))
                         .char_limit(rustgis_engine::data::query::MAX_LEN)
@@ -1068,10 +1134,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 // first three of the selection, in the order Calculate takes it, else the first three.
                 // A layer's checks too, which say which rows the edit would be refused for (#2837);
                 // a standalone table has none.
-                let layer = match app.dialogs.table {
-                    Some(_) => None,
-                    None => app.session.active_layer.and_then(|id| app.session.map().layer(id)),
-                };
+                let layer = app.dialogs.field_target(&app.session);
                 let selected = layer.map_or(&[][..], |l| &l.selection[..]);
                 let design = layer.map(|l| &l.design);
                 let field = Some(&app.dialogs.a).filter(|a| fields.contains(a));
@@ -1109,10 +1172,10 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 };
                 ui.label(egui::RichText::new(help).small().weak());
                 close = buttons(app, ui, "Calculate", |app| {
+                    let p = app.dialogs.on_field(&app.session, json!({"field": app.dialogs.a, "expression": app.dialogs.text}))?;
                     if !fields.contains(&app.dialogs.a) {
                         return Err(tl!("Choose a field from the list: the previous choice is missing or shadowed by an earlier field with the same name ignoring case.").into());
                     }
-                    let p = app.dialogs.on_table(&app.session, json!({"field": app.dialogs.a, "expression": app.dialogs.text}))?;
                     app.run("edit.calculateField", p).map(|_| ())
                 });
             }
@@ -5068,6 +5131,68 @@ mod tests {
         assert_eq!(dialogs.opened, second + 1, "a refused opening is not counted");
         assert!(dialogs.open_on_table("addField", &app.session, 9999).is_err());
         assert_eq!(dialogs.opened, second + 1, "nor one on a table that is not there");
+    }
+
+    /// Add Field and Calculate Field opened from a layer's table act on that layer, not the one
+    /// picked in Layers, keep it while the dialog is open, and refuse once its map or layer is
+    /// gone.
+    #[test]
+    fn field_dialogs_keep_the_layer_their_table_shows() {
+        use rustgis_engine::data::{Dataset, Field, FieldType, GeometryType, Value as V};
+        let make = |name: &str| {
+            let mut ds =
+                Dataset::new(name, GeometryType::Point, vec![Field::new("Name", FieldType::Text), Field::new("Pop", FieldType::Integer)]);
+            ds.push(None, vec![V::Text("a".into()), V::Int(1)]);
+            ds
+        };
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let cities = app.session.map_mut().add_dataset(make("Cities"));
+        let lakes = app.session.map_mut().add_dataset(make("Lakes"));
+        app.run("edit.enable", json!({"on": true})).unwrap();
+        app.session.active_layer = Some(lakes);
+
+        app.run("ui.dialog", json!({"name": "addField", "layer": cities})).unwrap();
+        assert_eq!(app.dialogs.layer, "Cities");
+        assert_eq!(app.dialogs.field_layer.map(|(id, _)| id), Some(cities));
+        let p = app.dialogs.on_field(&app.session, json!({"name": "Score", "type": "Long"})).unwrap();
+        assert_eq!(p, json!({"name": "Score", "type": "Long", "layer": cities}), "the table's layer, not Layers' pick");
+        app.run("edit.addField", p).unwrap();
+        assert!(app.session.map().layer(cities).unwrap().dataset.field_index("Score").is_some());
+        assert!(app.session.map().layer(lakes).unwrap().dataset.field_index("Score").is_none(), "Lakes is untouched");
+
+        app.run("ui.dialog", json!({"name": "calculateField", "layer": cities})).unwrap();
+        assert_eq!(app.dialogs.layer, "Cities");
+        assert_eq!(app.dialogs.a, "Score", "the table's last field");
+        app.session.active_layer = Some(lakes);
+        assert_eq!(app.dialogs.field_target(&app.session).map(|l| l.name.as_str()), Some("Cities"));
+        let p = app.dialogs.on_field(&app.session, json!({"field": "Pop", "expression": "Pop * 3"})).unwrap();
+        assert_eq!(p["layer"], json!(cities));
+        app.run("edit.calculateField", p).unwrap();
+        let pop = |app: &RustGisApp, id: u32| {
+            let d = &app.session.map().layer(id).unwrap().dataset;
+            d.value(0, d.field_index("Pop").unwrap()).to_string()
+        };
+        assert_eq!((pop(&app, cities), pop(&app, lakes)), ("3".to_string(), "1".to_string()));
+
+        app.run("ui.dialog", json!({"name": "addField", "layer": cities})).unwrap();
+        app.run("layer.remove", json!({"layer": cities})).unwrap();
+        let e = app.dialogs.on_field(&app.session, json!({"name": "Score", "type": "Long"})).unwrap_err();
+        assert!(e.contains("no longer in the map"), "{e}");
+
+        app.run("ui.dialog", json!({"name": "calculateField", "layer": lakes})).unwrap();
+        app.run("map.new", json!({"name": "Second"})).unwrap();
+        assert!(app.dialogs.field_target(&app.session).is_none());
+        let e = app.dialogs.on_field(&app.session, json!({"field": "Pop", "expression": "1"})).unwrap_err();
+        assert!(e.contains("active project or map changed"), "{e}");
+    }
+
+    /// Add Field opened from the ribbon or command search follows whatever Layers picks, as before.
+    #[test]
+    fn ribbon_field_dialog_still_follows_layers() {
+        let mut app = RustGisApp::with_sample();
+        app.run("ui.dialog", json!({"name": "addField"})).unwrap();
+        assert!(app.dialogs.field_layer.is_none());
+        assert!(app.dialogs.field_map.is_none());
     }
 
     /// **Use** in the coordinate systems window only fills the box of the dialog that asked (Project
