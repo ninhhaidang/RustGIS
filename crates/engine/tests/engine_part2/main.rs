@@ -1593,13 +1593,22 @@ fn zarr_stores_in_folders_and_handed_over() {
     // A slice the app read: its GeoTIFF handed over by id, named by its store and selection.
     let tif = rustgis_data::raster::geotiff::write(&again, 0).unwrap();
     let id = s.download_started();
-    assert!(s.download_landed(id, tif));
+    assert!(s.download_landed(id, tif.clone()));
     let r = s
         .run("layer.addZarr", &json!({"url": "https://example.org/data/air.zarr", "variable": "t", "index": {"time": 1}, "ran": id}))
         .unwrap();
     let l = s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap();
     assert!(l.name.starts_with("air t[time=1]"), "{}", l.name);
     assert!(s.run("layer.addZarr", &json!({"url": "https://example.org/a.zarr", "ran": id})).is_err(), "used once");
+    // A slice keeps the system given for its store; a summary, which has no series, doesn't (#5540).
+    for (summary, kept) in [(false, Some("EPSG:4326")), (true, None)] {
+        let id = s.download_started();
+        assert!(s.download_landed(id, tif.clone()));
+        let p = json!({"url": "https://example.org/a.zarr", "variable": "t", "crs": "EPSG:4326", "summary": summary, "ran": id});
+        let layer = s.run("layer.addZarr", &p).unwrap()["layer"].as_u64().unwrap() as u32;
+        let raster = s.map().layer(layer).unwrap().raster.as_ref().unwrap();
+        assert_eq!((raster.crs.as_deref(), raster.subdataset.is_some()), (kept, !summary));
+    }
     for bad in [
         json!({}),
         json!({"path": path, "variable": "nope"}),

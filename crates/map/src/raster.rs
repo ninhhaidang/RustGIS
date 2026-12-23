@@ -2677,7 +2677,9 @@ fn read_placed(
 }
 
 /// Whether a raster held in a file named `name` with a subdataset is a Zarr slice kept as a
-/// GeoTIFF, whose `crs` is the one typed for the store (#5540). An uploaded TIFF has none.
+/// GeoTIFF, whose `crs` is the one typed for the store (#5540). No other TIFF a project holds has a
+/// subdataset: an upload's is a PDF's page or a GeoPackage's table, and only a layer read from its
+/// path can be repaired.
 fn is_kept_slice(name: &str, subdataset: Option<&str>) -> bool {
     subdataset.is_some() && rustgis_data::raster::is_tiff_name(name)
 }
@@ -2697,8 +2699,8 @@ fn read_held(
     let read =
         |crs: Option<&str>| rustgis_data::raster::read_shared_page_with_crs(name, bytes.clone(), subdataset, placement.is_none(), crs);
     // A kept slice names its own system: given the store's too, it would be said set aside. One
-    // that doesn't, or is a drawing not typed as one (a repair can leave a subdataset on a TIFF),
-    // is read in `crs` as any other.
+    // that doesn't, or is a drawing not typed as one (a project edited by hand), is read in `crs`
+    // as any other: a second read, only then.
     let slice = crs.filter(|_| is_kept_slice(name, subdataset)).and_then(|typed| {
         let drawing = |r: &Raster| r.crs == Crs::Engineering && !Crs::parse(typed).is_ok_and(|c| c == Crs::Engineering);
         let mut r = read(None).ok().filter(|r| r.georeferenced && !r.crs_assumed && !drawing(r))?;

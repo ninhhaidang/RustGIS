@@ -529,10 +529,12 @@ pub(crate) fn add(s: &mut Session, p: &Value) -> CmdResult {
         // The layer is its GeoTIFF's bytes (`from_bytes`: no path), so it's never read again from
         // the store and `subdataset` only names it: a slice by its variable and steps, a summary
         // (said by the app that worked it out) by nothing, so it isn't taken for a slice.
-        layer.subdataset = (super::b(p, "summary") != Some(true)).then(|| sel.label());
-        // The coordinate system given for a store that doesn't say, kept for its series and
-        // summaries, as a folder's slice keeps it.
-        layer.crs = crs.map(str::to_string);
+        let summary = super::b(p, "summary") == Some(true);
+        layer.subdataset = (!summary).then(|| sel.label());
+        // The coordinate system given for a store that doesn't say (the app, which has the store,
+        // gives none for one that does), kept for a slice's series and summaries, as a folder's
+        // slice keeps it. A summary has neither, and its GeoTIFF names its own (#5540).
+        layer.crs = crs.filter(|_| !summary).map(str::to_string);
         return super::raster::add_raster(s, &name, layer);
     }
     #[cfg(target_arch = "wasm32")]
