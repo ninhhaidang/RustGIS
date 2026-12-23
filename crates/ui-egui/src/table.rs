@@ -523,6 +523,7 @@ impl TableState {
     }
 
     /// Fills the Filter rows box, for a test outside the table's module.
+    #[cfg(target_os = "linux")]
     pub(crate) fn seed_filter_for_tests(&mut self, text: &str) {
         self.filter = text.into();
     }
