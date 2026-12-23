@@ -1,0 +1,1 @@
+@../ui-egui/AGENTS.md

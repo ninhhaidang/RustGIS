@@ -17,8 +17,8 @@ name: Claude autofix
 #     a contributor's commit.
 #   - A branch in this repository was pushed by someone with write access, so there Claude may
 #     also run cargo fmt, check, clippy and the tests of the crates it changed.
-#   - Instruction and settings files from the head (AGENTS.md, CLAUDE.md, .claude/, .mcp.json)
-#     are moved aside while Claude works and the base branch's AGENTS.md files take their place: a pull
+#   - Instruction and settings files from the head (AGENTS.md, CLAUDE.md, .claude/, .agents/, .mcp.json)
+#     are moved aside while Claude works and the base branch's AGENTS.md and .agents/ files take their place: a pull
 #     request mustn't rewrite the rules it's fixed to, or add hooks and servers to the agent. They
 #     are put back before each commit, so the commits leave them as they were.
 #   - Review comments reach Claude only from bots and people who can push to the repository.
@@ -284,7 +284,7 @@ jobs:
           # Checked on the NUL-separated list: git still quotes a path with `"`, `\` or a control
           # character even with quotePath off, and a quoted name would slip past the pattern.
           git diff --name-only -z --diff-filter=U > "$RUNNER_TEMP/conflicts.z"
-          if grep -zqiE '^\.github/|(^|/)(agents|claude)\.md$|(^|/)\.claude/|(^|/)CLAUDE\.local\.md$|^\.mcp\.json$' \
+          if grep -zqiE '^\.github/|(^|/)(agents|claude)\.md$|(^|/)\.(claude|agents)(/|$)|(^|/)CLAUDE\.local\.md$|^\.mcp\.json$' \
               "$RUNNER_TEMP/conflicts.z"; then
             echo "::error::A conflict in .github/ or an instruction file needs a person."
             exit 1
@@ -305,14 +305,17 @@ jobs:
           base="$BASE"
           gh api -X GET "repos/$repo/contents/AGENTS.md" -f ref="$base" \
             -H "Accept: application/vnd.github.raw" > "$context/AGENTS.md"
-          # Discover the area rules once and fetch the exact blobs named by that tree.
+          # Discover the area rules and shared skills once and fetch the exact blobs named by that tree.
           # A partial tree could hide a rule, so fail the step if GitHub truncates it.
-          gh api -X GET "repos/$repo/git/trees/$base" -f recursive=1 |
-            jq -e 'if .truncated != false then error("Incomplete base tree") else
-              [.tree[] | select(.type == "blob" and (.mode == "100644" or .mode == "100755")
-                and (.path | endswith("/AGENTS.md")))] end' > "$RUNNER_TEMP/area-rules.json"
+          gh api -X GET "repos/$repo/git/trees/$base" -f recursive=1 > "$RUNNER_TEMP/base-tree.json"
+          jq -e 'if .truncated != false then error("Incomplete base tree") else
+            [.tree[] | select(.type == "blob" and (.mode == "100644" or .mode == "100755")
+              and (.path | endswith("/AGENTS.md")))] end' "$RUNNER_TEMP/base-tree.json" > "$RUNNER_TEMP/area-rules.json"
+          jq -e '[.tree[] | select(.type == "blob" and (.mode == "100644" or .mode == "100755")
+            and (.path | startswith(".agents/")))]' "$RUNNER_TEMP/base-tree.json" > "$RUNNER_TEMP/agent-skills.json"
           jq 'map(.path)' "$RUNNER_TEMP/area-rules.json" > "$context/area-rules.json"
-          jq -j '.[] | .sha, "\u0000", .path, "\u0000"' "$RUNNER_TEMP/area-rules.json" |
+          jq 'map(.path)' "$RUNNER_TEMP/agent-skills.json" > "$context/agent-skills.json"
+          jq -j '.[] | .sha, "\u0000", .path, "\u0000"' "$RUNNER_TEMP/area-rules.json" "$RUNNER_TEMP/agent-skills.json" |
             while IFS= read -r -d '' sha && IFS= read -r -d '' path; do
               mkdir -p -- "$(dirname -- "$context/$path")"
               gh api "repos/$repo/git/blobs/$sha" -H "Accept: application/vnd.github.raw" > "$context/$path"
@@ -327,7 +330,7 @@ jobs:
           saved="$RUNNER_TEMP/git-saved"
           files() {
             find . \( -path ./.git -o -path ./.autofix -o -path ./target \) -prune \
-              -o -name .claude -prune "$@" \
+              -o \( -name .claude -o -name .agents \) -prune "$@" \
               -o \( -iname AGENTS.md -o -iname CLAUDE.md -o -name CLAUDE.local.md -o -path ./.mcp.json \) "$@"
           }
           case "$1" in
@@ -346,6 +349,15 @@ jobs:
                   # Mirror only into real checkout directories, without following symlinks.
                   case "$path" in .autofix/*|target/*) continue ;; esac
                   dir="$(dirname -- "$path")"
+                  if [ -d "./$dir" ] && [ "$(realpath -e -- "./$dir")" = "$root/$dir" ]; then
+                    cp --remove-destination -T -- "$context/$path" "./$path"
+                  fi
+                done
+              jq -j '.[] | ., "\u0000"' "$context/agent-skills.json" |
+                while IFS= read -r -d '' path; do
+                  case "$path" in .agents/*) ;; *) continue ;; esac
+                  dir="$(dirname -- "$path")"
+                  mkdir -p -- "./$dir"
                   if [ -d "./$dir" ] && [ "$(realpath -e -- "./$dir")" = "$root/$dir" ]; then
                     cp --remove-destination -T -- "$context/$path" "./$path"
                   fi

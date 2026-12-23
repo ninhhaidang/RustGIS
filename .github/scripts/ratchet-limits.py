@@ -1,7 +1,7 @@
 """Fails a pull request that raises a limit which only goes down.
 
 `xtask/row-uses.txt` (`cargo xtask rows`) and `xtask/memory-limits.txt` (`cargo xtask memory`) are
-committed limits that AGENTS.md says only come down: the xtask checks fail when the code is over
+committed limits that only come down: the xtask checks fail when the code is over
 its limit, but nothing stopped a pull request from editing the limit up to make them pass. This
 check compares each limit with the one on the base commit (the pull request's base branch, or the
 merge queue entry's parent) and fails when one is higher or has been removed. A new line (a new

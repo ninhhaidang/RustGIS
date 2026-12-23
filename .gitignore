@@ -4,7 +4,8 @@
 /site
 .wrangler/
 /dist
-/.claude/
+/.claude/*
+!/.claude/skills
 /private/
 
 # Docs tooling: the Zensical build cache and the Python environment it runs in.

@@ -119,7 +119,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           MERGE_GROUP_REF: ${{ github.event.merge_group.head_ref }}
         run: python3 .github/scripts/review-deferrals.py
-      # xtask/row-uses.txt and xtask/memory-limits.txt only go down (AGENTS.md): the check against
+      # xtask/row-uses.txt and xtask/memory-limits.txt only go down: the check against
       # the base commit (.github/scripts/ratchet-limits.py) fails when one rose or went.
       - name: No limit raised
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'

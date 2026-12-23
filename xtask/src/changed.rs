@@ -4,10 +4,11 @@
 //! - The base is the merge-base of `HEAD` with `base`, or with whichever `<remote>/main` (else
 //!   `main`) leaves the fewest commits ahead, so it works on a fork and on a stacked branch.
 //! - The changes are the diff from the base to the working tree, plus untracked files.
-//! - A file inside a package changes that package. A file outside every package changes the
-//!   packages whose sources name it for the build to read (`include_str!`, `include_bytes!`,
-//!   `include!`, `#[path]`, `rerun-if-changed`); any other file outside them (`Cargo.lock`, a
-//!   workspace setting) changes everything. A file a test opens only at run time, or one a macro
+//! - Agent instructions (`is_agent_notes`) change nothing. Any other file inside a package
+//!   changes that package. A file outside every package changes the packages whose sources name it
+//!   for the build to read (`include_str!`, `include_bytes!`, `include!`, `#[path]`,
+//!   `rerun-if-changed`); any other file outside them (`Cargo.lock`, a workspace setting) changes
+//!   everything. A file a test opens only at run time, or one a macro
 //!   names only from its argument, isn't seen: a change to it checks what the rules above find,
 //!   which may leave its reader out.
 //! - Every package that depends on a changed one, as a dependency of any kind, is checked too. So
@@ -15,8 +16,8 @@
 //!   package left out turns on in an outside crate isn't, which can make a result differ from CI's.
 //! - `test-hygiene` always looks at the whole workspace. When Rust packages are checked,
 //!   formatting, `layers` and `rows` look at the whole workspace too, as a change anywhere can
-//!   break them; when nothing changed, or only the non-code files `is_non_code` names, they
-//!   don't run.
+//!   break them; when nothing changed, or only the non-code files `is_non_code` names and
+//!   agent instructions, they don't run.
 //!
 //! `--list` prints the packages it would check, one a line, or `all`, or `none`, and checks nothing.
 
@@ -46,12 +47,18 @@ pub(crate) enum Selection {
     Packages { changed: BTreeSet<String>, checked: BTreeSet<String> },
 }
 
+/// Agent instructions: an `AGENTS.md` or `CLAUDE.md` anywhere, inside a package or not, and the
+/// shared agent skills. No build reads them unless `compile_time_reads` says so.
+fn is_agent_notes(file: &str) -> bool {
+    let name = file.rsplit('/').next().unwrap_or(file);
+    matches!(name, "AGENTS.md" | "CLAUDE.md") || file.starts_with(".agents/")
+}
+
 /// Files outside every package that no Rust crate reads unless `compile_time_reads` says so.
 fn is_non_code(file: &str) -> bool {
     matches!(
         file,
-        "AGENTS.md"
-            | "ATTRIBUTION.md"
+        "ATTRIBUTION.md"
             | "CITATION.cff"
             | "CONTRIBUTING.md"
             | "LICENSE"
@@ -90,6 +97,7 @@ pub(crate) fn select(files: &[String], packages: &[Package], reads: &BTreeMap<St
         let readers: Vec<&String> =
             reads.iter().filter(|(r, _)| file == *r || file.starts_with(&format!("{r}/"))).flat_map(|(_, p)| p).collect();
         match owner(file, packages) {
+            _ if readers.is_empty() && is_agent_notes(file) => continue,
             Some(p) => {
                 changed.insert(p.name.clone());
             }
@@ -456,6 +464,15 @@ mod tests {
         }
         // Non-code root files don't force the whole workspace when edited alone or alongside a crate.
         assert_eq!(select(&files(&["ROADMAP.md", "README.md"]), &ws, &reads), Selection::NoPackages);
+        // Nor do agent instructions, even inside a package.
+        assert_eq!(
+            select(
+                &files(&["CLAUDE.md", "crates/ui-egui/AGENTS.md", "crates/ui-egui/CLAUDE.md", ".agents/skills/a/SKILL.md"]),
+                &ws,
+                &reads
+            ),
+            Selection::NoPackages
+        );
         assert_eq!(
             select(&files(&["crates/ui-egui/src/lib.rs", "ROADMAP.md"]), &ws, &reads),
             Selection::Packages { changed: names(&["rustgis-ui-egui"]), checked: names(&["rustgis", "rustgis-ui-egui", "rustgis-web"]) }

@@ -1,7 +1,7 @@
 """Fails a pull request that leaves a defect for the release quality pass.
 
 A review point may wait for the release quality pass when the reply to it ends with
-`<!-- quality-sweep -->`, but only a quality point may (AGENTS.md, "Review comments"). The Claude
+`<!-- quality-sweep -->`, but only a quality point may (`.agents/skills/review-replies`). The Claude
 review (claude-code-review.yml, posting as github-actions) ends each inline finding with its
 category, a last line `Category: bug` and so on, so the reviewer classifies a finding and the
 author doesn't. This check refuses a deferral reply in a thread that the reviewer opened with a

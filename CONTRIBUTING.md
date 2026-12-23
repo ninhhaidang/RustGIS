@@ -33,7 +33,7 @@ something on the roadmap (or not on it) interests you, propose it and open a pul
    [pull request template](.github/pull_request_template.md). If the change shows on screen, add
    screenshots to the description (before and after for a change to existing UI, after only for
    new UI); see [attachments](docs/contributing.md#documentation). Before it is ready for review,
-   it must meet the rules and quality gates in [AGENTS.md](AGENTS.md).
+   it must meet the rules and checks in [AGENTS.md](AGENTS.md).
 
 ## Pick freely or coordinate first
 
