@@ -282,3 +282,85 @@ fn a_transparent_relief_in_a_glinting_view_matches_hidden() {
         assert!(exported(&mut m, &view) == hidden, "grouped {grouped}: transparent relief matches hidden in glinting view");
     }
 }
+
+/// What a GPU scene of `m` in `v` draws, command by command, and its labels; `None` when the view
+/// goes to the CPU.
+fn gpu_scene_of(m: &mut Map, v: &View) -> Option<(Vec<Vec<u8>>, Vec<PlacedLabel>)> {
+    use gpu_scene::DrawCmd;
+    frame_cache::release();
+    let Some(RenderOutput::Gpu(scene)) = render_backend(m, v, Backend::Gpu) else { return None };
+    let cmds = scene
+        .cmds
+        .iter()
+        .map(|c| match c {
+            DrawCmd::Image { pixmap, opacity } => [pixmap.data(), &opacity.to_bits().to_le_bytes()].concat(),
+            DrawCmd::Mesh { vertices, indices, .. } => {
+                [bytemuck::cast_slice::<_, u8>(vertices.as_slice()), bytemuck::cast_slice(indices.as_slice())].concat()
+            }
+            DrawCmd::Points { instances, .. } => bytemuck::cast_slice::<_, u8>(instances.as_slice()).to_vec(),
+            DrawCmd::Extrusion { vertices, indices, .. } => {
+                [bytemuck::cast_slice::<_, u8>(vertices.as_slice()), bytemuck::cast_slice(indices.as_slice())].concat()
+            }
+            _ => b"tiles".to_vec(),
+        })
+        .collect();
+    Some((cmds, scene.labels))
+}
+
+/// A turned or tilted view with a layer wholly transparent, by its own transparency or a group's,
+/// stays on the GPU as with the layer hidden, and draws the same scene; labelled, its labels are
+/// drawn as when it is shown. Partly transparent, it still goes to the CPU.
+#[test]
+fn a_layer_wholly_transparent_keeps_a_turned_view_on_the_gpu() {
+    let tilted = |v: View| View { camera: Camera { pitch: 60.0, ..v.camera }, ..v };
+    let turned = |v: View| View { camera: Camera { bearing: 30.0, ..v.camera }, ..v };
+    for target in ["dem", "square"] {
+        for grouped in [false, true] {
+            for (how, turn) in [("tilted", tilted as fn(View) -> View), ("turned", turned)] {
+                let (mut m, view, raster, square) = hill_and_square();
+                let view = turn(view);
+                let case = format!("{target}, grouped {grouped}, {how}");
+                // The raster stays on the CPU when shown: hidden under the square's own case.
+                let id = if target == "dem" {
+                    raster
+                } else {
+                    m.layer_mut(raster).unwrap().visible = false;
+                    square
+                };
+                m.layer_mut(id).unwrap().visible = false;
+                let hidden = gpu_scene_of(&mut m, &view).unwrap_or_else(|| panic!("{case}: hidden, on the GPU"));
+                m.layer_mut(id).unwrap().visible = true;
+                see_through(&mut m, id, 100.0, grouped);
+                assert!(gpu_may_turn(&m, &view), "{case}");
+                let transparent = gpu_scene_of(&mut m, &view).unwrap_or_else(|| panic!("{case}: on the GPU"));
+                assert!(transparent == hidden, "{case}: the scene drawn with it hidden");
+                see_through(&mut m, id, 50.0, grouped);
+                assert!(!gpu_may_turn(&m, &view), "{case}: partly transparent, on the CPU");
+            }
+        }
+    }
+    // Labelled, it is drawn on the GPU for its labels, which stand where they do shown.
+    for (how, turn) in [("tilted", tilted as fn(View) -> View), ("turned", turned)] {
+        let (mut m, view, raster, square) = hill_and_square();
+        let view = turn(view);
+        m.layer_mut(raster).unwrap().visible = false;
+        if let Some(l) = m.layer_mut(square) {
+            l.labels.enabled = true;
+            l.labels.obstacle_weight = 0;
+            l.visible = false;
+        }
+        let (hidden, _) = gpu_scene_of(&mut m, &view).unwrap_or_else(|| panic!("{how}: hidden"));
+        m.layer_mut(square).unwrap().visible = true;
+        let (_, shown) = gpu_scene_of(&mut m, &view).unwrap_or_else(|| panic!("{how}: shown"));
+        assert!(shown.iter().any(|l| l.text == "Square"), "{how}: {shown:?}");
+        for grouped in [false, true] {
+            see_through(&mut m, square, 100.0, grouped);
+            let (cmds, labels) = gpu_scene_of(&mut m, &view).unwrap_or_else(|| panic!("{how}, grouped {grouped}: on the GPU"));
+            assert!(cmds == hidden, "{how}, grouped {grouped}: nothing of its own drawn");
+            assert_eq!(labels, shown, "{how}, grouped {grouped}: its labels as shown");
+        }
+        // Selected, its highlight is drawn: on the CPU, as before.
+        m.layer_mut(square).unwrap().selection = vec![0];
+        assert!(!gpu_may_turn(&m, &view), "{how}: selected");
+    }
+}

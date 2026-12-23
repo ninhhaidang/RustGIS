@@ -3426,6 +3426,12 @@ fn a_streamed_layer_wholly_transparent_is_not_read() {
     map.layers[0].transparency = 100.0;
     let view = View { width: 320.0, height: 240.0, pixels_per_point: 1.0, camera: map.camera, sky: false };
     let tilted = View { camera: Camera { pitch: 60.0, ..map.camera }, ..view };
+    // Shown, its points would stand up tilted, from a read of all its rows (`needs_tilted_snapshot`).
+    let complete = std::iter::once(map.layers[0].id).collect();
+    let tilted_scale = map.ground_res_at(&tilted.camera) / rustgis_geom::PIXEL_M;
+    map.layers[0].transparency = 50.0;
+    assert!(needs_tilted_snapshot(&map, &map.layers[0], &complete, tilted_scale));
+    map.layers[0].transparency = 100.0;
     for backend in [Backend::Cpu, Backend::Gpu] {
         assert!(render_with_backend(&mut map, &view, true, backend).is_some(), "{backend:?}");
         assert!(map.layers[0].source.as_ref().unwrap().error.is_none(), "{backend:?}");
@@ -3439,4 +3445,7 @@ fn a_streamed_layer_wholly_transparent_is_not_read() {
     map.layers[0].transparency = 100.0;
     assert!(render(&mut map, &view).is_none());
     assert!(map.layers[0].source.as_ref().unwrap().error.as_ref().unwrap().contains("gone"));
+    map.layers[0].source.as_mut().unwrap().error = None;
+    assert!(render(&mut map, &tilted).is_none(), "tilted too");
+    assert!(map.layers[0].source.as_ref().unwrap().error.as_ref().unwrap().contains("gone"), "tilted too");
 }

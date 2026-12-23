@@ -4484,8 +4484,10 @@ fn place_tilted_labels(map: &Map, view: &View, gathered: impl Into<Gathered>, gr
 /// what the GPU draws itself shows (no tiles, rasters, see-through, masked, swiped, blended or
 /// shadowed layers, aggregations, graphics or stacked line strokes; no view effects; extrusions only
 /// stand up in a tilted one; nor characters or images standing up, which the GPU has no
-/// template for). A cheap check made before any drawing; labels with icons can still decline
-/// the scene once it is drawn.
+/// template for). A layer wholly transparent and unselected draws nothing of its own, on the GPU
+/// as on the CPU (`render_frame_attempt`): with no labels it doesn't count, and labelled it counts
+/// as an opaque layer, for its labels. A cheap check made before any drawing; labels with icons can
+/// still decline the scene once it is drawn.
 pub fn gpu_may_turn(map: &Map, view: &View) -> bool {
     if map.projection.is_globe()
         || !map.view.effects.is_none()
@@ -4501,9 +4503,12 @@ pub fn gpu_may_turn(map: &Map, view: &View) -> bool {
     // Layers in a see-through group (none, mostly: then nothing is collected).
     let faded = map.group_opacities();
     map.layers.iter().filter(|l| l.visible && l.in_scale_range(scale) && !held.contains(&l.id)).all(|l| {
+        let shows_nothing = map.layer_opacity(l) <= 0.0 && l.selection.is_empty();
+        if shows_nothing && !l.labels.enabled {
+            return true;
+        }
         l.raster.is_none()
-            && l.opacity() >= 0.999
-            && !faded.contains_key(&l.id)
+            && (shows_nothing || (l.opacity() >= 0.999 && !faded.contains_key(&l.id)))
             && l.mask.is_none()
             && l.raster_mask.is_none()
             && l.blend == rustgis_map::effects::Blend::Normal
@@ -7015,11 +7020,7 @@ fn render_frame_attempt(
         let shore = shore_of
             .filter(|(id, _)| {
                 map.layers.get(li).is_some_and(|l| {
-                    l.id == *id
-                        && l.visible
-                        && l.in_scale_range(scale)
-                        && !held.contains(id)
-                        && l.opacity() * group_opacity.get(&l.id).copied().unwrap_or(1.0) > 0.0
+                    l.id == *id && l.visible && l.in_scale_range(scale) && !held.contains(id) && map.layer_opacity(l) > 0.0
                 })
             })
             .and_then(|(_, darkness)| {
@@ -7097,7 +7098,8 @@ fn render_frame_attempt(
         // On the GPU, a picture of its own placed at its opacity (see `GPU_ALONE`).
         let mut gpu_own = gpu && offscreen && mask.is_none() && layer.blend == rustgis_map::effects::Blend::Normal && gpu_alone < GPU_ALONE;
         let composite = |pm: &mut Canvas, target: &Pixmap| {
-            // Wholly transparent: nothing to place (and in a recording, no picture kept unseen).
+            // Wholly transparent: nothing of the layer's pixels to place. (A recording or a GPU
+            // picture of one drawn for its selection is placed below, not here, at opacity 0.)
             if !shows {
                 return;
             }
@@ -7598,7 +7600,9 @@ fn render_frame_attempt(
         // one, whose batches are tiled apart, nor one mesh (a tilted view).
         let mut mesh_room =
             if mesh_tiled.is_some() && !complete_source { mesh::layer_room(scene_budget, scene_meshed) } else { mesh::MAX_LAYER_VERTICES };
+        // (None for a layer drawing nothing of its own, which would spool nothing; see `draws`.)
         let mut extrusions = if complete_source
+            && draws
             && layer.geometry_type() == GeometryType::Polygon
             && layer.extrusion.is_some()
             && globe.is_none()
