@@ -400,11 +400,14 @@ fn command_ids_in_hand_kept_lists_are_registered() {
     let mut ids: HashSet<&str> = commands.iter().map(|c| c.id).collect();
     for id in rustgis_ui_egui::ui_command_ids() {
         assert!(id.starts_with("ui."), "UI command {id} must start with ui.");
-        assert!(ids.insert(id), "duplicate UI command id {id}");
+        assert!(ids.insert(id), "duplicate UI command id {id}: keep one registration");
     }
     let namespaces: BTreeSet<&str> = ids.iter().filter_map(|id| id.split('.').next()).collect();
     let ends_like_a_file = ids.iter().filter(|id| id.rsplit('.').next().is_some_and(|w| NOT_IDS.contains(&w))).collect::<Vec<_>>();
-    assert!(ends_like_a_file.is_empty(), "registered ids end in a word NOT_IDS treats as a file or host name: {ends_like_a_file:?}");
+    assert!(
+        ends_like_a_file.is_empty(),
+        "registered ids end in a word NOT_IDS treats as a file or host name. Narrow that exclusion to keep these ids in the scan: {ends_like_a_file:?}"
+    );
 
     let root = root();
     let mut files = Vec::new();
@@ -444,10 +447,10 @@ fn command_ids_in_hand_kept_lists_are_registered() {
     assert!(seen > 2000, "the scan found {seen} command ids");
     assert!(
         dangling.is_empty(),
-        "{} command ids in the source are not commands (a command renamed or removed? or add to EXEMPT with a reason):\n{}",
+        "{} command ids in the source are not commands. Update references to renamed ids and remove references to deleted commands. For a literal that is not a command id, add an EXEMPT entry with a reason:\n{}",
         dangling.len(),
         dangling.join("\n")
     );
     let stale: Vec<_> = EXEMPT.iter().filter(|(id, _)| !exempt_seen.contains(id)).map(|(id, _)| *id).collect();
-    assert!(stale.is_empty(), "EXEMPT lists literals the source no longer has: {stale:?}");
+    assert!(stale.is_empty(), "Remove these EXEMPT entries for literals the source no longer has: {stale:?}");
 }

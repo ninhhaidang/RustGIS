@@ -30,12 +30,17 @@ fn check(root: &Path) -> Result<(), String> {
         let path = entry.map_err(|e| format!("{FIXTURES}: {e}"))?.path();
         if path.extension().is_some_and(|x| x == "rgis") {
             let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            Project::from_json(&text).map_err(|e| format!("{} doesn't open: {e}", path.display()))?;
+            Project::from_json(&text).map_err(|e| {
+                format!(
+                    "{} doesn't open: {e}. Fix the reader if the fixture is a supported project, or repair an invalid fixture",
+                    path.display()
+                )
+            })?;
             fixtures += 1;
         }
     }
     if fixtures == 0 {
-        return Err(format!("no fixture projects (.rgis) in {FIXTURES}"));
+        return Err(format!("no fixture projects (.rgis) in {FIXTURES}: add a project the reader must open"));
     }
     println!("{} matches the types; {fixtures} fixture projects open", schema::PATH);
     Ok(())

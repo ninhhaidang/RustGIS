@@ -19675,7 +19675,11 @@ mod tests {
             for p in &junk {
                 // A panic is caught and becomes this error, which would pass unnoticed.
                 let r = crate::run(t.id, &m, p);
-                assert!(!matches!(&r, Err(e) if e.contains("failed unexpectedly")), "{} panicked on {p}", t.id);
+                assert!(
+                    !matches!(&r, Err(e) if e.contains("failed unexpectedly")),
+                    "{} panicked on {p}. Handle the malformed parameters without panicking and add a regression test",
+                    t.id
+                );
             }
         }
     }

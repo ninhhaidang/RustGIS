@@ -60,14 +60,15 @@ fn ui_commands_handle_hostile_params() {
         // Check for Updates. Synchronous file open/save dialogs already cancel in unit tests.
         let mut h = Harness::builder().build_ui_state(|ui, app: &mut RustGisApp| app.frame_ctx = Some(ui.ctx().clone()), app);
         for params in cases {
-            let outcome = catch_unwind(AssertUnwindSafe(|| h.state_mut().run_ui(id, params)))
-                .unwrap_or_else(|_| panic!("{id} panicked with {params}"));
+            let outcome = catch_unwind(AssertUnwindSafe(|| h.state_mut().run_ui(id, params))).unwrap_or_else(|_| {
+                panic!("{id} panicked with {params}. Handle malformed parameters without panicking and add a regression test")
+            });
             if let Err(error) = outcome {
                 assert!(
                     !error.starts_with("unknown command ") && ErrorCode::from_message(&error) != Some(ErrorCode::UnknownCommand),
-                    "{id} with {params}: {error}"
+                    "{id} with {params}: {error}. Wire the registered id into run_ui or correct its registration"
                 );
-                assert!(incident::named(&error).is_none(), "{id} with {params}: {error}");
+                assert!(incident::named(&error).is_none(), "{id} with {params}: {error}. Fix the caught panic and add a regression test");
             }
         }
     }

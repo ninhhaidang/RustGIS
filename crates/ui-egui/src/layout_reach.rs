@@ -585,7 +585,7 @@ pub fn run(window: &mut dyn Window, suite: &Suite, surfaces: Vec<Surface>) {
     let h = window;
     // The window with nothing opened: a surface shows controls it hasn't got.
     let opened = open(h, suite, &Surface::new("bare", Vec::new(), |_, _| true));
-    assert!(opened.is_ok(), "{opened:?}");
+    assert!(opened.is_ok(), "{opened:?}. Fix the shared test window setup");
     let bare: Vec<Bare> = suite
         .sizes
         .iter()
@@ -598,7 +598,10 @@ pub fn run(window: &mut dyn Window, suite: &Suite, surfaces: Vec<Surface>) {
     let (mut found, mut tested, mut read) = (BTreeSet::new(), BTreeSet::new(), 0);
     for surface in &surfaces {
         let opened = open(h, suite, surface);
-        assert!(opened.is_ok(), "{opened:?}");
+        assert!(
+            opened.is_ok(),
+            "{opened:?}. For a new pane, dialog, view or sheet, add a surface with setup and a shown predicate that confirms it opened"
+        );
         let name = &surface.name;
         for (size, bare) in suite.sizes.iter().zip(&bare) {
             // A surface that downloads as it is laid out at another size fails as one that
@@ -607,10 +610,10 @@ pub fn run(window: &mut dyn Window, suite: &Suite, surfaces: Vec<Surface>) {
             h.set_size(*size);
             h.run_steps(3);
             let ctx = h.ctx().clone();
-            assert!((surface.shown)(h.app(), &ctx), "{name} at {}: not shown", size.x);
+            assert!((surface.shown)(h.app(), &ctx), "{name} at {}: not shown. Fix the surface setup or its shown predicate", size.x);
             let all = controls(h);
             let own = surface.bare || all.iter().any(|c| !bare.controls.contains_key(&c.id));
-            assert!(own, "{name} at {}: shows no control of its own", size.x);
+            assert!(own, "{name} at {}: shows no control of its own. Give custom controls a role and name with widget_info", size.x);
             read += all.len();
             found.extend(problems(h, name, surface.whole, bare));
             assert!(DOWNLOADS.get() == downloads, "{name} at {}: it downloads as it is laid out", size.x);
@@ -622,7 +625,10 @@ pub fn run(window: &mut dyn Window, suite: &Suite, surfaces: Vec<Surface>) {
     assert_eq!(tested.len(), surfaces.len(), "two surfaces share a name");
     // Reading few of the controls would pass as few problems.
     let each = read / (tested.len() * suite.sizes.len());
-    assert!(each >= suite.min_controls, "only {each} controls were read on a surface, on average");
+    assert!(
+        each >= suite.min_controls,
+        "only {each} controls were read on a surface, on average. Check surface setup and give custom controls a role and name with widget_info"
+    );
     let known: BTreeSet<String> =
         suite.known.iter().filter(|k| tested.iter().any(|s| k.starts_with(&format!("{s} at ")))).map(|k| k.to_string()).collect();
     let new: Vec<&String> = found.difference(&known).collect();

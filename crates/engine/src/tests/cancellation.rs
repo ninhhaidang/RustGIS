@@ -166,7 +166,11 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         .into_iter()
         .filter_map(|spec| matches!(spec.off_the_window, crate::OffTheWindow::Raster { .. }).then_some(spec.id))
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(listed(&rasters), registered, "add a new background raster command here");
+    assert_eq!(
+        listed(&rasters),
+        registered,
+        "match the rasters list to the .raster(...) registry and give new commands a cancellable fixture"
+    );
     for (command, p) in &rasters {
         // Embeddings and STAC bands read from the network beyond their first check. Keep the
         // first-check coverage, but never run their boundary sweep or retry against the network.
@@ -239,7 +243,10 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         .filter_map(|spec| matches!(spec.off_the_window, crate::OffTheWindow::Export { .. }).then_some(spec.id))
         .collect::<std::collections::BTreeSet<_>>();
     let known = listed(&exports).into_iter().chain(exempt.iter().map(|(c, _)| *c)).collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(known, registered, "add a new background export here, or exempt it with the reason it isn't run");
+    assert_eq!(
+        known, registered,
+        "match the exports list to the .export(...) registry. Add a fixture for each new export, or explain why it cannot run here"
+    );
     // Reuse the same origin and generation on every retry (each package's own identity is new, and
     // `comparable` blanks it). The open area includes a real streamed layer to exercise
     // cancellation during its source traversal as well as the write.
@@ -374,8 +381,14 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         let before = contents(&shapes.project);
         let control = Control::cancelled_once_started();
         let result = Kind::Read.run(&mut shapes, "edit.previewShapeConversion", &json!({"layer":id,"row":0,"kind":"rotatedBox"}), &control);
-        assert!(result.as_ref().is_err_and(|e| e.contains("cancelled")), "edit.previewShapeConversion ran on after Cancel: {result:?}");
-        assert!(control.looked() > 0, "edit.previewShapeConversion never looks at Cancel");
+        assert!(
+            result.as_ref().is_err_and(|e| e.contains("cancelled")),
+            "edit.previewShapeConversion ran on after Cancel: {result:?}. Propagate the cancellation error before publishing the result"
+        );
+        assert!(
+            control.looked() > 0,
+            "edit.previewShapeConversion never looks at Cancel: check the existing Control between items of long work"
+        );
         assert!(contents(&shapes.project) == before, "edit.previewShapeConversion changed the project after Cancel");
     }
     // A vector area read by address (`layer.addUrl` with a box) grows with the features in the
@@ -423,8 +436,11 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
             let _progress = rustgis_data::progress::install(Some(control.clone()));
             area.run("layer.addUrl", &json!({"url": format!("{base}/points.fgb"), "bbox": [0, 0, 2, 2], "name": "Area"}))
         };
-        assert!(result.as_ref().is_err_and(|e| e.contains("cancelled")), "a vector area read ran on after Cancel: {result:?}");
-        assert!(control.looked() > 0, "a vector area read never looks at Cancel");
+        assert!(
+            result.as_ref().is_err_and(|e| e.contains("cancelled")),
+            "a vector area read ran on after Cancel: {result:?}. Propagate the cancellation error before publishing the result"
+        );
+        assert!(control.looked() > 0, "a vector area read never looks at Cancel: check the existing Control between items of long work");
         assert!(contents(&area.project) == before, "a vector area read changed the project after Cancel");
     }
     // A Shapefile and a GeoJSON file read in place are opened on the same queue: the Shapefile's
@@ -685,8 +701,11 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         } else {
             let control = Control::cancelled_once_started();
             let (result, _) = run.run(&control);
-            assert!(result.as_ref().is_err_and(|e| e.contains("cancelled")), "zarr.series ran on after Cancel: {result:?}");
-            assert!(control.looked() > 0, "zarr.series never looks at Cancel");
+            assert!(
+                result.as_ref().is_err_and(|e| e.contains("cancelled")),
+                "zarr.series ran on after Cancel: {result:?}. Propagate the cancellation error before publishing the result"
+            );
+            assert!(control.looked() > 0, "zarr.series never looks at Cancel: check the existing Control between items of long work");
         }
         assert!(contents(&s.project) == before, "zarr.series changed the project");
         let _ = std::fs::remove_dir_all(store);
@@ -744,7 +763,11 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         .into_iter()
         .filter_map(|spec| matches!(spec.off_the_window, crate::OffTheWindow::TableEdit { .. }).then_some(spec.id))
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(listed(&edits), table_edits, "add a new table worker here");
+    assert_eq!(
+        listed(&edits),
+        table_edits,
+        "match the edits list to the .table_edit(...) registry and give new commands a cancellable fixture"
+    );
     for (command, p) in edits {
         read(&s, command, &p);
         let script = json!({"script": format!("{command} {p}")});
@@ -958,7 +981,10 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     // The boundary sweep leaves out the reads that keep first-check coverage only, so the first-check
     // run is the one that must reach every read.
     if !boundaries {
-        assert_eq!(known, registered, "a declared read-ahead command is run here, or exempted with the reason it isn't");
+        assert_eq!(
+            known, registered,
+            "match the read-ahead cases to the .read_ahead(...) registry. Add a fixture for each new command, or explain why it cannot run here"
+        );
     }
 }
 
@@ -1244,7 +1270,7 @@ fn exercise(fixture: &Session, command: &str, p: &Value, kind: Kind, dir: &std::
     let expected = if boundaries {
         let count = Control::cancelled_at_look(u64::MAX);
         kind.run(&mut normal, command, p, &count).unwrap_or_else(|e| panic!("{command} {p}: normal run: {e}"));
-        assert!(count.looked() > 0, "{command} {p}: never looks at Cancel");
+        assert!(count.looked() > 0, "{command} {p}: never looks at Cancel: check the existing Control between items of long work");
         // Kept from scratch, a keep looks between rows, not only once.
         assert!(bases.is_none() || count.looked() > 2, "{command} {p}: looked {} times; it kept nothing", count.looked());
         assert!(count.looked() < MAX_CHECKS, "{command} {p}: {} checks; shrink the fixture to fit the cap", count.looked());
@@ -1265,11 +1291,20 @@ fn exercise(fixture: &Session, command: &str, p: &Value, kind: Kind, dir: &std::
         let result = kind.run(&mut s, command, p, &control);
         let what = format!("{command} {p}, check {n} (looked {})", control.looked());
         if let Err(error) = &result {
-            assert!(error.contains("cancelled"), "{what}: {result:?}");
-            assert!(control.is_cancelled() && control.looked() >= n, "{what}: didn't reach Cancel");
-            assert!(contents(&s.project) == before, "{what}: project changed after Cancel");
-            assert!(history(&s) == undo, "{what}: history changed after Cancel");
-            assert!(files() == before_files, "{what}: partial output or changed input after Cancel");
+            assert!(error.contains("cancelled"), "{what}: {result:?}. Propagate the cancellation error from the interrupted work");
+            assert!(
+                control.is_cancelled() && control.looked() >= n,
+                "{what}: didn't reach Cancel. Check that the worker uses the supplied Control through completion"
+            );
+            assert!(
+                contents(&s.project) == before,
+                "{what}: project changed after Cancel. Stage changes until the work succeeds or restore the project on cancellation"
+            );
+            assert!(history(&s) == undo, "{what}: history changed after Cancel. Preserve both Undo and Redo until completion");
+            assert!(
+                files() == before_files,
+                "{what}: partial output or changed input after Cancel. Stage writes until completion and clean up on cancellation"
+            );
             if !boundaries {
                 return;
             }
@@ -1278,9 +1313,10 @@ fn exercise(fixture: &Session, command: &str, p: &Value, kind: Kind, dir: &std::
                 // opened again: the retry opens it again.
                 s.project.given.clone_from(&fixture.project.given);
             }
-            kind.run(&mut s, command, p, &Control::new()).unwrap_or_else(|e| panic!("{what}: retry: {e}"));
+            kind.run(&mut s, command, p, &Control::new())
+                .unwrap_or_else(|e| panic!("{what}: retry failed: {e}. Release resources and discard partial work when cancelling"));
         } else {
-            assert!(boundaries, "{what}: ran on after Cancel");
+            assert!(boundaries, "{what}: ran on after Cancel. Check Cancel during the work and propagate the cancellation error");
         }
         let (expected, complete_files) = expected.as_ref().unwrap();
         assert!(&contents(&s.project) == expected, "{what}: completion differs from normal run");

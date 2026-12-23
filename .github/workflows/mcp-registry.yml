@@ -67,7 +67,7 @@ jobs:
           set -euo pipefail
           name="$(jq -r .name server.json)"
           grep -qF "io.modelcontextprotocol.server.name=\"$name\"" packaging/docker/cli.Dockerfile \
-            || { echo "::error::packaging/docker/cli.Dockerfile has no LABEL io.modelcontextprotocol.server.name=\"$name\""; exit 1; }
+            || { echo "::error::Set LABEL io.modelcontextprotocol.server.name=\"$name\" in packaging/docker/cli.Dockerfile to match server.json"; exit 1; }
 
       # The registry checks the PyPI package's README for this line, and that each pypi package is
       # a project this repository builds.
@@ -77,14 +77,19 @@ jobs:
           name="$(jq -r .name server.json)"
           readme=packaging/pypi/rustgis-mcp/README.md
           grep -qF "<!-- mcp-name: $name -->" "$readme" \
-            || { echo "::error::$readme has no <!-- mcp-name: $name --> line"; exit 1; }
+            || { echo "::error::set the <!-- mcp-name: $name --> line in $readme to match server.json"; exit 1; }
           for id in $(jq -r '.packages[] | select(.registryType == "pypi") | .identifier' server.json); do
             grep -qxF "name = \"$id\"" packaging/pypi/rustgis-mcp/pyproject.toml \
-              || { echo "::error::server.json lists the PyPI package $id, which packaging/pypi/rustgis-mcp doesn't build"; exit 1; }
+              || { echo "::error::server.json lists the PyPI package $id, which packaging/pypi/rustgis-mcp doesn't build. Use the identifier from packaging/pypi/rustgis-mcp/pyproject.toml"; exit 1; }
           done
 
       - name: Validate
-        run: mcp-publisher validate server.json
+        run: |
+          mcp-publisher validate server.json || {
+            status=$?
+            echo "::error::Fix the fields reported above in server.json to match its registry schema."
+            exit "$status"
+          }
 
   publish:
     name: Publish

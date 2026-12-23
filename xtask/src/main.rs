@@ -106,13 +106,15 @@ fn layer_errors(crates: &[(String, Vec<String>)]) -> Vec<String> {
         };
         for name in deps {
             if *level < 6 && UI_ONLY.contains(&name.as_str()) {
-                errs.push(format!("{krate} (L{level}) depends on UI crate {name}"));
+                errs.push(format!("{krate} (L{level}) depends on UI crate {name}: move the UI code to L6 or above"));
             }
             if let Some(dep) = name.strip_prefix("rustgis-")
                 && let Some((_, dl)) = LAYERS.iter().find(|(k, _)| *k == dep)
                 && dl >= level
             {
-                errs.push(format!("{krate} (L{level}) depends on {dep} (L{dl})"));
+                errs.push(format!(
+                    "{krate} (L{level}) depends on {dep} (L{dl}): move shared code to a lower layer or move the caller above L{dl}"
+                ));
             }
         }
     }
@@ -396,10 +398,16 @@ mod tests {
         let plain = all_crates(&[("engine", &[("rfd", None, None)])]);
         let targeted = all_crates(&[("engine", &[("rfd", None, Some("cfg(not(target_arch = \"wasm32\"))"))])]);
         for meta in [plain, targeted] {
-            assert_eq!(layer_errors(&crate_deps(&meta)), vec!["engine (L4) depends on UI crate rfd".to_string()]);
+            assert_eq!(
+                layer_errors(&crate_deps(&meta)),
+                vec!["engine (L4) depends on UI crate rfd: move the UI code to L6 or above".to_string()]
+            );
         }
         let upward = all_crates(&[("data", &[("rustgis-engine", None, Some("cfg(windows)"))])]);
-        assert_eq!(layer_errors(&crate_deps(&upward)), vec!["data (L1) depends on engine (L4)".to_string()]);
+        assert_eq!(
+            layer_errors(&crate_deps(&upward)),
+            vec!["data (L1) depends on engine (L4): move shared code to a lower layer or move the caller above L4".to_string()]
+        );
     }
 
     #[test]

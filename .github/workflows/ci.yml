@@ -129,6 +129,12 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           MERGE_GROUP_REF: ${{ github.event.merge_group.head_ref }}
         run: python3 .github/scripts/ratchet-limits.py
+      - name: AGENTS.md size
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: time python3 .github/scripts/agents-size.py "$BASE_SHA" "$HEAD_SHA"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -434,7 +440,12 @@ jobs:
           python3 -m unittest discover -s .github/scripts -p 'test_*.py'
           python3 .github/scripts/check-cargo-sources.py
       - name: Dependency licences and sources
-        run: cargo deny --locked check licenses sources
+        run: |
+          cargo deny --locked check licenses sources || {
+            status=$?
+            echo "::notice::For a rejected licence, choose a dependency or version with a licence accepted in deny.toml. For a rejected source, check the dependency's registry or Git revision against deny.toml."
+            exit "$status"
+          }
       - name: Third-party notices
         # Exit code 2 is stale notices (a warning); anything else (cargo-about failing, a licence
         # it can't work out) fails the job.

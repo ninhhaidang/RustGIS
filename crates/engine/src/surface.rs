@@ -266,7 +266,7 @@ mod tests {
         let commands = crate::cmd::all();
         let mut seen = std::collections::HashSet::new();
         let twice: Vec<_> = commands.iter().filter(|c| !seen.insert(c.id)).map(|c| c.id).collect();
-        assert!(twice.is_empty(), "registered twice: {twice:?}");
+        assert!(twice.is_empty(), "registered twice: {twice:?}. Keep one registration per command id");
         // A Windows checkout may turn the file's line endings into CRLF; the snapshot is LF.
         let saved = include_str!("../command-surface.txt").replace("\r\n", "\n");
         let current = text(&commands);

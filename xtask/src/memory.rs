@@ -474,8 +474,8 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "memory: the peak grew past its limit\n  {}\nA scenario holds more memory than it did: look for a new copy of the layer's rows in the commands it runs. \
-             Limits only come down; if the growth is deliberate and unavoidable, raise its line in {LIMITS} and say why in the pull request.",
+            "memory: the peak grew past its limit\n  {}\nFind what allocates or retains more memory in the listed scenario and reduce its peak. \
+             A deliberate, unavoidable increase in {LIMITS} needs a maintainer's approval comment using the line printed by CI's No limit raised check.",
             over.join("\n  ")
         ))
     }

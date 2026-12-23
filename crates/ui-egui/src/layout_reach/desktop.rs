@@ -636,9 +636,12 @@ fn known_problems_name_surfaces() {
     let names: Vec<String> = surfaces().into_iter().map(|s| s.name).collect();
     assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), names.len());
     for line in KNOWN {
-        assert!(names.iter().any(|n| SIZES.iter().any(|s| line.starts_with(&format!("{n} at {}: ", s.x)))), "{line}: no such surface");
+        assert!(
+            names.iter().any(|n| SIZES.iter().any(|s| line.starts_with(&format!("{n} at {}: ", s.x)))),
+            "{line}: no such surface. Remove the stale KNOWN entry"
+        );
     }
-    assert!(PANES.iter().all(|p| pane_command(*p).is_some()));
+    assert!(PANES.iter().all(|p| pane_command(*p).is_some()), "Give each pane in PANES an opening command in pane_command");
 }
 
 /// The test sees a problem of each kind, and a surface that doesn't open, so a test that stopped

@@ -1479,7 +1479,7 @@ impl Session {
                 if let Some(before) = declared
                     && self.restored().layers != before
                 {
-                    self.declaration_broken.get_or_insert_with(|| format!("{} doesn't mutate but changed the layers", spec.id));
+                    self.declaration_broken.get_or_insert_with(|| format!("{} doesn't mutate but changed the layers. Keep layers unchanged in a .view() command, or remove .view() so the change gets an Undo step", spec.id));
                 }
                 self.url_completion_landed(spec.id, &params, &result);
                 if result.is_ok() && (spec.mutates || spec.effects.contains(crate::policy::Effect::History)) && spec.id != "data.similar" {

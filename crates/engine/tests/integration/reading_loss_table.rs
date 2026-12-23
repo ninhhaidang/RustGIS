@@ -273,7 +273,9 @@ fn check_row(dir: &std::path::Path, row: &str, does: Does, c: &Case) -> Vec<Stri
                 (_, None) => failures.push(format!("{row}: reading didn't add exactly one layer")),
             }
         }
-        (_, other) => failures.push(format!("{row}: reading didn't do what the row says: {other:?}")),
+        (_, other) => failures.push(format!(
+            "{row}: reading differed from the row: {other:?}. Fix the reader or update the case and row to match the intended behavior"
+        )),
     }
     failures
 }
@@ -296,7 +298,7 @@ fn the_reading_loss_table_is_checked() {
         .collect();
     if unchecked.len() != UNCHECKED {
         failures.push(format!(
-            "{} rows have no case, but UNCHECKED says {UNCHECKED}: set it to the count. They are:\n{}",
+            "{} rows have no case, but UNCHECKED says {UNCHECKED}: Add cases for uncovered rows where possible, then set UNCHECKED to the remaining count:\n{}",
             unchecked.len(),
             unchecked.join("\n")
         ));
@@ -314,7 +316,7 @@ fn the_reading_loss_table_is_checked() {
     for (name, gdal) in all.iter().map(|c| (c.name, false)).chain(reading_loss_gdal::NAMES.iter().map(|n| (*n, true))) {
         let reader = name.split(':').next().unwrap_or_default();
         if readers.contains(reader) && !named(gdal).contains(&name) {
-            failures.push(format!("{name}: no row names this case as {}", if gdal { "Gdal" } else { "Cases" }));
+            failures.push(format!("{name}: list this case in its TABLE row under {}", if gdal { "Gdal" } else { "Cases" }));
         }
     }
     let mut gdal_rows = 0;
@@ -325,20 +327,20 @@ fn the_reading_loss_table_is_checked() {
             Unchecked(_) => continue,
         };
         if names.is_empty() {
-            failures.push(format!("{reader}, {holds}: no case; say why with Unchecked"));
+            failures.push(format!("{reader}, {holds}: add a case, or give the reason it has none with Unchecked"));
         }
         for name in *names {
             let row = format!("{reader}, {holds} ({name})");
             if !name.starts_with(&format!("{reader}:")) {
-                failures.push(format!("{row}: the case is another reader's"));
+                failures.push(format!("{row}: use a case named for this reader"));
             } else if gdal && !reading_loss_gdal::NAMES.contains(name) {
-                failures.push(format!("{row}: no such case in reading_loss_gdal.rs"));
+                failures.push(format!("{row}: add the case to reading_loss_gdal.rs or correct its name"));
             } else if gdal {
                 gdal_rows += 1;
             } else if let Some(c) = all.iter().find(|c| c.name == *name) {
                 failures.extend(check_row(&dir, &row, *does, c));
             } else {
-                failures.push(format!("{row}: no such case in never_silent_reading.rs"));
+                failures.push(format!("{row}: add the case to never_silent_reading.rs or correct its name"));
             }
         }
     }
@@ -356,21 +358,23 @@ fn the_reading_loss_table_is_checked() {
                 let found = functions(&code, name);
                 let codes: BTreeSet<String> = found.iter().flat_map(|f| codes_in(f)).collect();
                 if codes.is_empty() {
-                    failures.push(format!("{reader}: {path} has no function {name} that names a loss code; take it out of SOURCES"));
+                    failures.push(format!("{reader}: {path} has no function {name} that names a loss code; update SOURCES if the reporting function moved, or remove the entry if it no longer reports loss"));
                 }
                 reported.extend(codes);
             }
         }
         if reported.is_empty() {
-            failures.push(format!("{reader}: SOURCES finds no code it reports"));
+            failures.push(format!("{reader}: update SOURCES to point to the reader code that reports the loss"));
         }
         for name in reported {
             let Some(code) = LossCode::ALL.iter().find(|c| format!("{c:?}") == name) else {
-                failures.push(format!("{reader}: LossCode::{name} isn't a code"));
+                failures.push(format!(
+                    "{reader}: LossCode::{name} isn't a code: use a registered LossCode or add the new code to LossCode::ALL"
+                ));
                 continue;
             };
             if !TABLE.iter().any(|row| row.0 == *reader && row.2 == Loses(*code)) {
-                failures.push(format!("{reader}: its code can report {name}, but no row says what it loses with it"));
+                failures.push(format!("{reader}: add a TABLE row for LossCode::{name} with a case in never_silent_reading.rs or reading_loss_gdal.rs, or explain why it has no case"));
             }
         }
     }

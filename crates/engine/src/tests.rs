@@ -7280,7 +7280,12 @@ pub(crate) fn assert_no_panics(panics: &Panics) {
     let list: Vec<String> =
         panics.iter().map(|((id, caught), (n, first))| format!("{id}: {caught}\n    {n} run(s), first {first}")).collect();
     let runs: usize = panics.values().map(|(n, _)| n).sum();
-    assert!(list.is_empty(), "{runs} panic(s) caught, {} distinct by command and message:\n{}", list.len(), list.join("\n"));
+    assert!(
+        list.is_empty(),
+        "{runs} panic(s) caught, {} distinct by command and message. Handle the listed inputs without panicking and add regression coverage for each fix:\n{}",
+        list.len(),
+        list.join("\n")
+    );
 }
 
 /// Every command with junk parameters returns Ok or Err, never panics, and leaves a usable session.
@@ -7340,7 +7345,10 @@ fn hostile_params_never_panic(shard: usize) {
     let unlike = |result: &RunResult, moved: bool, id: &str, p: &Value| match result {
         Ok(_) => true,
         Err(error) => {
-            assert!(!moved || error.outcome().id().is_none(), "{id} changed the project with {p} and said it didn't: {error}");
+            assert!(
+                !moved || error.outcome().id().is_none(),
+                "{id} changed the project with {p} and said it didn't: {error}. Roll back the change or use Outcome::NotStated"
+            );
             moved
         }
     };

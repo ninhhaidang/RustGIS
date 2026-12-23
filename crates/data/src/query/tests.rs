@@ -931,7 +931,9 @@ fn every_keyword_is_listed_once_and_read() {
 /// give the guide CRLF line endings (`core.autocrlf`), so they are read as LF.
 fn guide_section(heading: &str) -> String {
     let guide = include_str!("../../../../docs/user-guide/expressions.md").replace("\r\n", "\n");
-    let start = guide.find(&format!("\n## {heading}\n")).unwrap_or_else(|| panic!("no {heading} section"));
+    let start = guide
+        .find(&format!("\n## {heading}\n"))
+        .unwrap_or_else(|| panic!("restore the {heading} section in docs/user-guide/expressions.md"));
     let rest = guide.get(start + 1..).unwrap_or_default();
     rest.get(3..).and_then(|r| r.find("\n## ")).map_or(rest, |end| rest.get(..end + 3).unwrap_or(rest)).to_string()
 }
@@ -947,22 +949,25 @@ fn the_user_guide_lists_what_the_catalogs_hold() {
         let first = row.split('|').nth(1).unwrap_or_default();
         for call in first.split('`').skip(1).step_by(2) {
             let name = call.split('(').next().unwrap_or_default();
-            assert!(super::functions().any(|s| s.name == name), "the guide lists `{call}`, which isn't a function");
+            assert!(
+                super::functions().any(|s| s.name == name),
+                "docs/user-guide/expressions.md: remove or correct the unknown function `{call}` in Functions"
+            );
         }
     }
     // The units the measures take.
     for m in [Measure::Area, Measure::Perimeter, Measure::Length] {
         for (unit, _) in m.units() {
-            assert!(listed.contains(&format!("'{unit}'")), "Functions should name the unit '{unit}'");
+            assert!(listed.contains(&format!("'{unit}'")), "docs/user-guide/expressions.md: Functions should name the unit '{unit}'");
         }
     }
     let values = guide_section("Values");
     for name in VARS.iter().flat_map(|s| s.names) {
-        assert!(values.contains(&format!("`{name}`")), "Values should list `{name}`");
+        assert!(values.contains(&format!("`{name}`")), "docs/user-guide/expressions.md: Values should list `{name}`");
     }
     let grammar = guide_section("Grammar");
     for k in Kw::ALL {
-        assert!(grammar.contains(&format!("\"{}\"", k.word())), "the grammar should use \"{}\"", k.word());
+        assert!(grammar.contains(&format!("\"{}\"", k.word())), "docs/user-guide/expressions.md: Grammar should use \"{}\"", k.word());
     }
 }
 
