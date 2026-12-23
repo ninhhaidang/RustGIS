@@ -11563,6 +11563,36 @@ fn export_map_to_geotiff_places_the_view_on_the_ground() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A map in an ESRI projection is saved in the system it is drawn in, not by the code's PROJ
+/// definition, which places World Miller 21 km off and older datums by up to hundreds of metres
+/// (#5474).
+#[test]
+fn export_map_to_geotiff_keeps_an_esri_projections_place() {
+    use rustgis_data::raster::geotiff;
+    use rustgis_geom::{Coord, wgs84_distance_m};
+    let mut s = world();
+    s.map_mut().basemap = rustgis_map::Basemap::Blank;
+    let path = std::env::temp_dir().join(format!("rustgis-esri-map-{}.tif", std::process::id()));
+    // World Miller, South America Albers and Korean 1985 Central Belt; World Robinson was right.
+    for (code, lon, lat) in
+        [("ESRI:54003", 20.0, 40.0), ("ESRI:102033", -60.0, -15.0), ("ESRI:102086", 127.5, 37.0), ("ESRI:54030", 20.0, 40.0)]
+    {
+        s.run("map.projection", &json!({"type": code})).unwrap();
+        s.run("map.goToXY", &json!({"lon": lon, "lat": lat, "scale": 500})).unwrap();
+        for cog in [false, true] {
+            let out = s.run("share.exportMap", &json!({"path": path, "width": 64, "height": 64, "cog": cog})).unwrap();
+            assert_eq!(out["crs"], code);
+            let r = geotiff::read(std::io::Cursor::new(std::fs::read(&path).unwrap()), "map").unwrap();
+            let t = r.transform;
+            let middle = Coord::new(t.origin_x + 32.0 * t.pixel_width, t.origin_y + 32.0 * t.pixel_height);
+            let at = r.crs.transformer().unwrap().to_lonlat(middle).unwrap();
+            let off = wgs84_distance_m(at, Coord::new(lon, lat));
+            assert!(off < 0.1, "{code}, cog {cog}: the file's centre is {off} m off, at {at:?}");
+        }
+    }
+    std::fs::remove_file(&path).unwrap();
+}
+
 /// A GeoTIFF of a map in another projection is in that projection: an EPSG one by its code,
 /// another by its definition; one the GeoTIFF keys can't say is refused.
 #[test]

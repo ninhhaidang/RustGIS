@@ -4101,7 +4101,7 @@ mod tests {
     }
 
     /// Nor does an ESRI system given by its definition: with its WKT, as a project saves it, or
-    /// without, as a map's projection is saved in a GeoTIFF.
+    /// without.
     #[test]
     fn esri_definitions_take_no_room_from_files() {
         let own = |proj4: &str, label: &str, wkt: Option<&str>| {

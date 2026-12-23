@@ -846,15 +846,13 @@ fn map_crs(m: &rustgis_map::Map) -> Result<Crs, String> {
                 return Ok(crs);
             }
             let shown = label.clone();
-            let def = rustgis_data::raster::crs::CustomCrs {
-                proj4,
-                label,
-                geokeys: Vec::new(),
-                doubles: Vec::new(),
-                ascii: String::new(),
-                wkt: None,
+            // An ESRI code is drawn by its WKT, so it is written by it too: its PROJ definition can
+            // place points elsewhere (World Miller by 21 km).
+            let esri = label.strip_prefix("ESRI:").and_then(|n| n.parse().ok()).and_then(rustgis_data::raster::crs::esri_crs);
+            let crs = match esri {
+                Some(crs) => crs,
+                None => Crs::custom_typed(rustgis_data::raster::crs::CustomCrs { proj4, label, ..Default::default() })?,
             };
-            let crs = Crs::custom_typed(def)?;
             if !rustgis_data::raster::geotiff::describes(crs) {
                 return Err(format!(
                     "the map's projection, {shown}, can't be described in a GeoTIFF: switch the map to an EPSG projection, or export a PNG"
