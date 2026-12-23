@@ -29834,6 +29834,44 @@ fn a_zarr_slice_says_a_typed_grid_only_when_it_uses_it() {
     }
 }
 
+/// A folder layer reopened with its project says its typed system's shift again, once, with its
+/// code, as when it was added (#5527); a clean typed system, and a store that gives its own, say
+/// no shift.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_reopened_zarr_layer_says_its_typed_grid_again() {
+    let _cache = zarr_cache_lock();
+    let (bound, _, _) = nad27_bound_by_conus();
+    for (attrs, typed, expected) in
+        [(json!({}), bound.as_str(), 1), (json!({}), "EPSG:32617", 0), (json!({"epsg_code": 32617}), bound.as_str(), 0)]
+    {
+        let (dir, path) = zarr_store_with("reopened-grid", &attrs, true);
+        for following in [false, true] {
+            let mut p = json!({"path": path, "variable": "t", "crs": typed});
+            if following {
+                p["time"] = json!(true);
+            } else {
+                p["index"] = json!({"time": 1});
+            }
+            let project = dir.join("p.rgis").display().to_string();
+            let mut s = Session::new(Project::default());
+            let id = s.run("layer.addZarr", &p).unwrap()["layer"].as_u64().unwrap() as u32;
+            s.run("project.saveAs", &json!({"path": project})).unwrap();
+            let mut t = Session::new(Project::default());
+            let mark = t.notice_mark();
+            t.run("project.open", &json!({"path": project})).unwrap();
+            assert!(t.map().layer(id).unwrap().raster.as_ref().unwrap().data.is_some(), "{attrs} following={following}");
+            let notices = t.notices_since(mark);
+            let said: Vec<_> = notices.iter().filter(|n| n.text.contains("(conus) isn't applied")).collect();
+            assert_eq!(said.len(), expected, "{typed} {attrs} following={following}: {notices:?}");
+            assert!(said.iter().all(|n| n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedTransformation)), "{notices:?}");
+            let shifts = notices.iter().filter(|n| n.text.contains("isn't applied") || n.text.contains("has no conversion")).count();
+            assert_eq!(shifts, expected, "{typed} {attrs} following={following}: {notices:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// A store by web address is kept in the project as a GeoTIFF, whose keys say the store's geographic
 /// system: another body's (in an ESRI PE citation) as WGS 84 is (#2008). A system the keys couldn't
 /// say is refused saying so (`zarr::write_project_slice`, tested in `zarr`).
