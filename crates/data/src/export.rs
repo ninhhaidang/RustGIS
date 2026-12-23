@@ -711,4 +711,6 @@ fn first_kind(src: &dyn FeatureSource, bytes: usize) -> Result<GeometryType> {
 }
 
 #[cfg(test)]
+mod other_programs;
+#[cfg(test)]
 mod tests;
