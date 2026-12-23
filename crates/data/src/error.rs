@@ -252,8 +252,8 @@ pub(crate) struct ProgramLaunchDenied {
 }
 
 impl ProgramLaunchDenied {
-    pub(crate) fn redact(self, secret: &str) -> Self {
-        Self { program: crate::without_secret(self.program, secret), source: crate::redact_io(self.source, secret) }
+    pub(crate) fn redact(self, secrets: &[&str]) -> Self {
+        Self { program: crate::without_secrets(self.program, secrets), source: crate::redact_io(self.source, secrets) }
     }
 }
 
@@ -277,8 +277,8 @@ pub(crate) struct IoContext {
 }
 
 impl IoContext {
-    pub(crate) fn redact(self, secret: &str) -> Self {
-        Self { context: crate::without_secret(self.context, secret), code: self.code, source: crate::redact_io(self.source, secret) }
+    pub(crate) fn redact(self, secrets: &[&str]) -> Self {
+        Self { context: crate::without_secrets(self.context, secrets), code: self.code, source: crate::redact_io(self.source, secrets) }
     }
 }
 

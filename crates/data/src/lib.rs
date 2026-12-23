@@ -217,40 +217,82 @@ impl From<std::io::Error> for DataError {
     }
 }
 
-/// Replaces `secret` in `message` with asterisks; the text itself when it holds none.
-fn without_secret(message: String, secret: &str) -> String {
-    if message.contains(secret) { message.replace(secret, "********") } else { message }
+/// Replaces every occurrence of any non-empty secret in `secrets` against the original `message`,
+/// merging overlapping spans so a shorter secret cannot expose a longer secret's remaining tail.
+fn without_secrets(message: String, secrets: &[&str]) -> String {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for &secret in secrets {
+        if secret.is_empty() {
+            continue;
+        }
+        for (start, _) in message.char_indices() {
+            if message.get(start..).is_some_and(|rest| rest.starts_with(secret)) {
+                spans.push((start, start + secret.len()));
+            }
+        }
+    }
+    if spans.is_empty() {
+        return message;
+    }
+    spans.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+    for (start, end) in spans {
+        if let Some(last) = merged.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
+    let mut out = String::with_capacity(message.len());
+    let mut cursor = 0;
+    for (start, end) in merged {
+        if let Some(prefix) = message.get(cursor..start) {
+            out.push_str(prefix);
+        }
+        out.push_str("********");
+        cursor = end;
+    }
+    if let Some(tail) = message.get(cursor..) {
+        out.push_str(tail);
+    }
+    out
 }
 
-/// Whether an I/O error's message holds `secret`. Only one carrying text from elsewhere (a
-/// driver's, a server's) can: the system's own errors are fixed text and are not even formatted,
-/// so the common case allocates nothing.
-fn io_mentions(e: &std::io::Error, secret: &str) -> bool {
-    e.get_ref().is_some() && e.to_string().contains(secret)
+/// Whether an I/O error's message holds any secret in `secrets`. Only one carrying text from
+/// elsewhere (a driver's, a server's) can: the system's own errors are fixed text and are not even
+/// formatted, so the common case allocates nothing.
+fn io_mentions(e: &std::io::Error, secrets: &[&str]) -> bool {
+    if e.get_ref().is_none() {
+        return false;
+    }
+    let text = e.to_string();
+    secrets.iter().any(|secret| !secret.is_empty() && text.contains(secret))
 }
 
-fn redact_io(e: std::io::Error, secret: &str) -> std::io::Error {
-    if !io_mentions(&e, secret) {
+fn redact_io(e: std::io::Error, secrets: &[&str]) -> std::io::Error {
+    if !io_mentions(&e, secrets) {
         return e;
     }
     let kind = e.kind();
     // io_mentions found a custom error; keep its kind defensively if that invariant changes.
     let Some(inner) = e.into_inner() else { return std::io::Error::from(kind) };
     let inner = match inner.downcast::<error::IoContext>() {
-        Ok(context) => return std::io::Error::new(kind, context.redact(secret)),
+        Ok(context) => return std::io::Error::new(kind, context.redact(secrets)),
         Err(inner) => inner,
     };
     let inner = match inner.downcast::<error::MissingProgram>() {
         Ok(missing) => {
             let source = missing.0;
-            let source = std::io::Error::new(source.kind(), without_secret(source.to_string(), secret));
+            let source = std::io::Error::new(source.kind(), without_secrets(source.to_string(), secrets));
             return std::io::Error::new(kind, error::MissingProgram(source));
         }
         Err(inner) => inner,
     };
     match inner.downcast::<error::ProgramLaunchDenied>() {
-        Ok(launch) => std::io::Error::new(kind, launch.redact(secret)),
-        Err(inner) => std::io::Error::new(kind, without_secret(inner.to_string(), secret)),
+        Ok(launch) => std::io::Error::new(kind, launch.redact(secrets)),
+        Err(inner) => std::io::Error::new(kind, without_secrets(inner.to_string(), secrets)),
     }
 }
 
@@ -264,15 +306,24 @@ impl DataError {
         if secret.is_empty() {
             return self;
         }
+        self.redact_secrets(&[secret])
+    }
+
+    /// As [`DataError::redact_secret`], masking every secret in `secrets` against the original
+    /// message so overlapping secrets (such as a shared prefix) cannot leave a tail visible.
+    pub fn redact_secrets(self, secrets: &[&str]) -> Self {
+        if !secrets.iter().any(|s| !s.is_empty()) {
+            return self;
+        }
         match self {
-            DataError::Format(m) => DataError::Format(without_secret(m, secret)),
-            DataError::Login(m) => DataError::Login(without_secret(m, secret)),
-            DataError::MissingGeoreferencing(m) => DataError::MissingGeoreferencing(without_secret(m, secret)),
-            DataError::Unsupported(m) => DataError::Unsupported(without_secret(m, secret)),
-            DataError::NoReader(m) => DataError::NoReader(without_secret(m, secret)),
-            DataError::NoChunks(m) => DataError::NoChunks(without_secret(m, secret)),
-            DataError::Network(cause, m) => DataError::Network(cause, without_secret(m, secret)),
-            DataError::Io(e) => DataError::Io(redact_io(e, secret)),
+            DataError::Format(m) => DataError::Format(without_secrets(m, secrets)),
+            DataError::Login(m) => DataError::Login(without_secrets(m, secrets)),
+            DataError::MissingGeoreferencing(m) => DataError::MissingGeoreferencing(without_secrets(m, secrets)),
+            DataError::Unsupported(m) => DataError::Unsupported(without_secrets(m, secrets)),
+            DataError::NoReader(m) => DataError::NoReader(without_secrets(m, secrets)),
+            DataError::NoChunks(m) => DataError::NoChunks(without_secrets(m, secrets)),
+            DataError::Network(cause, m) => DataError::Network(cause, without_secrets(m, secrets)),
+            DataError::Io(e) => DataError::Io(redact_io(e, secrets)),
             DataError::Cancelled => DataError::Cancelled,
         }
     }

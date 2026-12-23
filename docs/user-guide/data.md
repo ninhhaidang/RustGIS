@@ -553,10 +553,12 @@ uses TLS but doesn't check the server's certificate. On networks you don't trust
 web's roots. `disable` turns TLS off. The connection is a libpq connection string
 (`host=localhost port=5432 dbname=gis user=postgres`) or a `postgresql://user@host/dbname`
 address; what it leaves out comes from `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE`, as with
-libpq. **List Tables** (`info.databaseTables`) shows the tables and views with a geometry or
-geography column, and every one of them becomes a layer unless one is chosen (`table`,
-`schema.table`, or `table:column` for one of several geometry columns). The connection is read
-only.
+libpq. Multiple hosts can be listed and optionally ordered with `load_balance_hosts=random`, and
+an explicit `password` in the connection string takes precedence over `PGPASSWORD` and the
+password file (matched per host), as in libpq. **List Tables** (`info.databaseTables`) shows the
+tables and views with a geometry or geography column, and every one of them becomes a layer unless
+one is chosen (`table`, `schema.table`, or `table:column` for one of several geometry columns).
+The connection is read only.
 
 A table of more than 100,000 rows (or any, with `"stream": true`) is read in place a view at a
 time, like a large GeoParquet: the view's box is matched against the column's spatial index, and
