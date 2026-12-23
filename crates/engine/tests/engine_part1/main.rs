@@ -10650,8 +10650,7 @@ fn a_legend_takes_a_text_size() {
     let mark = s.notice_mark();
     s.run("layout.update", &json!({"element": id, "textSize": 9})).unwrap();
     assert_eq!(said(&s, mark), "");
-    // Added in a box too small for it: told whenever a text size is given, 9 included, as
-    // `"columns"` is; given nothing, it says nothing, as before.
+    // Added in a box too small for it: told with a text size given, 9 included, and with none.
     for pt in [40, 9] {
         let mark = s.notice_mark();
         s.run("layout.addElement", &json!({"kind": "legend", "textSize": pt, "x": 10, "y": 10, "w": 5, "h": 5})).unwrap();
@@ -10659,9 +10658,9 @@ fn a_legend_takes_a_text_size() {
     }
     let mark = s.notice_mark();
     s.run("layout.addElement", &json!({"kind": "legend", "x": 10, "y": 10, "w": 5, "h": 5})).unwrap();
-    assert_eq!(said(&s, mark), "", "nothing given, nothing said");
-    // With a size of its own, a box made too small for it says so too, in one column; at the
-    // default size a resize says nothing, as before.
+    assert!(said(&s, mark).contains("are left out"), "{}", said(&s, mark));
+    // A box made too small for it says so too, in one column, at a size of its own and at the
+    // default one, which the same box holds.
     s.run("layout.update", &json!({"element": id, "w": 150, "h": 150})).unwrap();
     s.run("layout.update", &json!({"element": id, "textSize": 40})).unwrap();
     let mark = s.notice_mark();
@@ -10670,7 +10669,10 @@ fn a_legend_takes_a_text_size() {
     s.run("layout.update", &json!({"element": id, "textSize": null, "w": 150, "h": 150})).unwrap();
     let mark = s.notice_mark();
     s.run("layout.update", &json!({"element": id, "w": 40, "h": 40})).unwrap();
-    assert_eq!(said(&s, mark), "", "a default legend is told on a resize only in columns");
+    assert_eq!(said(&s, mark), "", "it still fits");
+    s.run("layout.update", &json!({"element": id, "w": 5, "h": 5})).unwrap();
+    assert!(said(&s, mark).contains("are left out"), "{}", said(&s, mark));
+    s.run("layout.update", &json!({"element": id, "w": 40, "h": 40})).unwrap();
     // `null` columns or missing-value row changes nothing and says nothing; a `null` text size gives
     // 9 points back and is told, as a new size is.
     let mark = s.notice_mark();
@@ -10684,7 +10686,7 @@ fn a_legend_takes_a_text_size() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A legend given `"columns"` says when its box doesn't hold them, and only then.
+/// A legend says when its box doesn't hold its columns, and only then.
 #[test]
 fn a_legends_columns_say_when_its_box_is_too_small() {
     let dir = std::env::temp_dir().join(format!("rustgis-legend-box-{}", std::process::id()));
@@ -10742,11 +10744,11 @@ fn a_legends_columns_say_when_its_box_is_too_small() {
     let mark = s.notice_mark();
     s.run("layout.update", &json!({"element": id, "w": 12})).unwrap();
     assert!(said(&s, mark).contains("they close up"), "{}", said(&s, mark));
-    // In one column a change of its box says nothing, as before columns.
+    // In one column a change of its box is told too.
     s.run("layout.update", &json!({"element": id, "w": 150, "h": 150, "columns": 1})).unwrap();
     let mark = s.notice_mark();
     s.run("layout.update", &json!({"element": id, "h": 15})).unwrap();
-    assert_eq!(said(&s, mark), "");
+    assert!(said(&s, mark).contains("its last rows or the ends of long labels are left out"), "{}", said(&s, mark));
     // Nothing listed: nothing to lose, in a box shorter than its title too.
     let mut empty = new_session(Project::default());
     empty.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();

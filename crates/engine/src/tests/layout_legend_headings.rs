@@ -423,12 +423,8 @@ impl rustgis_data::source::FeatureSource for Broken {
     }
 }
 
-/// A change to what it lists, not its fit, doesn't measure a legend with headings, yet a source it
-/// can't read through to say what they don't show is said, as the fit's own check says it. A move
-/// reads nothing and says nothing.
-#[test]
-fn a_legend_with_headings_says_when_a_source_cannot_be_read_on_a_change_to_what_it_lists() {
-    let (mut s, legend) = laid_out();
+/// Adds a layer read in place whose file breaks off, and counts the times it is read.
+fn add_broken(s: &mut Session) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
     let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let info = rustgis_data::source::SourceInfo {
         name: "parcels".into(),
@@ -444,6 +440,31 @@ fn a_legend_with_headings_says_when_a_source_cannot_be_read_on_a_change_to_what_
     };
     let source = rustgis_map::source::SourceLayer::from_path("parcels.shp", None, Box::new(Broken { info, reads: reads.clone() }));
     s.map_mut().add_streamed("Parcels", source);
+    reads
+}
+
+/// A legend of default settings doesn't read a layer read in place when it is added or resized, on
+/// the window's thread; one given what sets its fit does, as before.
+#[test]
+fn a_default_legend_added_or_resized_reads_no_layer_in_place() {
+    let (mut s, _) = laid_out();
+    let reads = add_broken(&mut s);
+    let read = || reads.load(std::sync::atomic::Ordering::Relaxed);
+    let before = read();
+    let legend = s.run("layout.addElement", &json!({"kind": "legend", "h": 10})).unwrap()["element"].clone();
+    s.run("layout.update", &json!({"element": legend, "h": 12})).unwrap();
+    assert_eq!(read(), before);
+    s.run("layout.update", &json!({"element": legend, "columns": 1})).unwrap();
+    assert!(read() > before);
+}
+
+/// A change to what it lists, not its fit, doesn't measure a legend with headings, yet a source it
+/// can't read through to say what they don't show is said, as the fit's own check says it. A move
+/// reads nothing and says nothing.
+#[test]
+fn a_legend_with_headings_says_when_a_source_cannot_be_read_on_a_change_to_what_it_lists() {
+    let (mut s, legend) = laid_out();
+    let reads = add_broken(&mut s);
     s.run("layout.update", &json!({"element": legend, "headings": [{"text": "Water", "layers": ["Rivers"]}]})).unwrap();
     let unchecked = "a layer's source couldn't be read through, so the legend's fit in its box wasn't checked; exporting says why";
     s.notices.clear();

@@ -7273,7 +7273,7 @@ fn a_legends_labels_say_when_they_dont_fit() {
     let mut s = new_session(sample::world_project());
     s.run("layout.new", &json!({"name": "Rótulos"})).unwrap();
     let said = |s: &Session, mark: u64| s.notices_since(mark).iter().map(|n| n.text.clone()).collect::<Vec<_>>().join(" | ");
-    let cut = "the ends of long labels are left out";
+    let cut = "the ends of long labels run past it";
     let box_ = json!({"kind": "legend", "x": 10, "y": 10, "w": 150, "h": 180});
     let with = |labels: Value| {
         let mut p = box_.clone();

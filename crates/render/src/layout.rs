@@ -1219,7 +1219,7 @@ fn draw_page(
                         legend_headed(&mut pm, r, map, ((title, subtitle), *columns, *fit, rows), drawn, opts, ink, ppp);
                     let missing = missing && on_canvas;
                     pending.legends |= missing;
-                    // A fit still leaving rows out, for an export to say ([`unfitted_legends`]).
+                    // One leaving rows out, for an export to say ([`unfitted_legends`]).
                     if let Some(f) = fitted.filter(|f| on_canvas && !f.fits()) {
                         unfitted((e.id, &e.name), *fit, &f);
                     }

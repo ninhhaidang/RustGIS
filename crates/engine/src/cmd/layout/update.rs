@@ -1426,7 +1426,6 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     // can't key.
     let excluding =
         matches!(&e.kind, ElementKind::Legend { .. }) && (p.get("exclude").is_some_and(|v| !v.is_null()) || b(p, "allClasses").is_some());
-    let fit = tells_legend_fit(&e.kind, p);
     // A legend with headings says what they name that it doesn't show (#5196) when what it lists
     // changes; a move or a change of its look builds no rows.
     let headed = matches!(&e.kind, ElementKind::Legend { headings, .. } if !headings.is_empty())
@@ -1458,7 +1457,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     for said in [fields_dropped, sort_dropped].into_iter().flatten() {
         s.notify(said, false);
     }
-    if fit {
+    if tells_legend_fit(s, li, id, p, false) {
         say_legend_fit(s, li, id);
     } else if headed {
         say_legend_headings(s, li, id);

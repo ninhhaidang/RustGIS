@@ -1186,7 +1186,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             e.set_rotation(turn);
         }
     }
-    if l.element(id).is_some_and(|e| tells_legend_fit(&e.kind, p)) {
+    if tells_legend_fit(s, i, id, p, true) {
         say_legend_fit(s, i, id);
     }
     if kind == "legend" {

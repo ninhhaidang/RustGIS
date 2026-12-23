@@ -3042,6 +3042,35 @@ fn a_legend_picture_is_measured_as_its_column_draws_it() {
     }
 }
 
+/// Pictures that closed-up columns narrow, and so shorten, until they are drawn whole aren't said to
+/// be left out, by a fit as by hand, though measured before that they are taller than the box; in a
+/// lower box they are cut, and said.
+#[test]
+fn a_fit_whose_pictures_are_drawn_whole_leaves_nothing_out() {
+    let mut map = Map::new("m");
+    for i in 0..2 {
+        let url = format!("https://tiles.test/waits/closed-up-{i}-legend.png");
+        let fetch = crate::tiles::tests::hold_fetch(&url);
+        let mut tile = rustgis_map::TileLayer::new("Walls", rustgis_map::TileKind::Raster, "https://tiles.test/red/{z}/{x}/{y}.png");
+        tile.legends = vec![rustgis_data::ogc::Legend { url, ..Default::default() }];
+        map.tiles.push(tile);
+        assert!(tile_legends_pending(&map, 1e6, &[]), "the picture is asked for");
+        fetch.recv_timeout(std::time::Duration::from_secs(5)).unwrap()(Ok(red_picture_of(100)));
+        wait_for_tile_legends(&map, 1e6, &[], web_time::Instant::now() + LEGEND_WAIT).unwrap();
+    }
+    let mut pm = Pixmap::new(200, 200).unwrap();
+    let mut verdict = |h: f32, fit| {
+        crate::canvas::with_canvas(&mut pm, |c| {
+            let r = Rect::from_xywh(0.0, 0.0, 100.0, h).unwrap();
+            let f = legend_missing(c, r, &map, (("", ""), 2, fit), None, opts(false), INK, 1.0).1.unwrap();
+            (f.columns, f.too_wide, f.too_tall)
+        })
+    };
+    for fit in [LegendFit::Manual, LegendFit::AdjustColumns] {
+        assert_eq!((verdict(60.0, fit), verdict(20.0, fit)), ((2, true, false), (2, true, true)), "{fit:?}");
+    }
+}
+
 /// Legends with nothing to list, a box shorter than its title or no room at all draw and fit
 /// without a panic, a NaN or a loop: nothing to list fits, rows with no room are cut and say so.
 #[test]

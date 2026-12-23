@@ -9487,6 +9487,83 @@ fn a_legend_titled_past_its_box_says_the_rows_the_wrapped_title_takes() {
     assert_eq!(legend_said(&s, mark), Vec::<String>::new());
 }
 
+/// A legend of default settings says what its box loses when it is added, when its box is made
+/// smaller, and in every export, with the loss code; one whose box holds its rows says nothing.
+#[test]
+fn a_default_legend_in_too_small_a_box_says_what_it_leaves_out() {
+    let mut s = world();
+    s.run("layout.new", &json!({"page": "a4", "orientation": "landscape", "template": "map"})).unwrap();
+    for e in s.project.layouts[0].elements.iter_mut().filter(|e| matches!(e.kind, rustgis_map::layout::ElementKind::Legend { .. })) {
+        e.visible = false;
+    }
+    let cut = "the legend lists more than fits its box: its last rows or the ends of long labels are left out";
+    let mark = s.notice_mark();
+    let legend = json!({"kind": "legend", "x": 10, "y": 10, "w": 120, "h": 190});
+    let id = s.run("layout.addElement", &legend).unwrap()["element"].clone();
+    crate::cmd::layout::layout_png(&mut s, 0, 48.0, None).unwrap();
+    assert_eq!(legend_said(&s, mark), Vec::<String>::new(), "it fits");
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": id, "h": 12})).unwrap();
+    assert_eq!(legend_said(&s, mark), [cut]);
+    let mark = s.notice_mark();
+    s.run("layout.addElement", &json!({"kind": "legend", "x": 150, "y": 10, "w": 120, "h": 12})).unwrap();
+    assert_eq!(legend_said(&s, mark), [cut]);
+    // One column only too narrow for its labels draws them past its box: it isn't said to leave
+    // anything out.
+    let mark = s.notice_mark();
+    s.run("layout.addElement", &json!({"kind": "legend", "columns": 1, "x": 150, "y": 10, "w": 15, "h": 190})).unwrap();
+    assert_eq!(legend_said(&s, mark), ["the legend lists more than fits its box's width: the ends of long labels run past it"]);
+    let mark = s.notice_mark();
+    crate::cmd::layout::layout_png(&mut s, 0, 48.0, None).unwrap();
+    let said: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains(cut)).cloned().collect();
+    assert!(said.len() == 1 && said[0].text.starts_with("2 legends ("), "{said:?}");
+    assert_eq!(said[0].loss(), Some(rustgis_data::loss::LossCode::ChangedCut));
+    // Added with no box given, its default one is checked too.
+    for i in 0..40 {
+        s.run("layer.addDataText", &json!({"fileName": format!("extra{i}.csv"), "text": "lon,lat\n1,2\n"})).unwrap();
+    }
+    let mark = s.notice_mark();
+    s.run("layout.addElement", &json!({"kind": "legend"})).unwrap();
+    assert_eq!(legend_said(&s, mark), [cut]);
+    // A label longer than its box is drawn past it whole: an export says no row is left out.
+    let mut s = world();
+    s.run("layout.new", &json!({"page": "a4", "orientation": "landscape", "template": "map"})).unwrap();
+    s.project.layouts[0].elements.retain(|e| !matches!(e.kind, rustgis_map::layout::ElementKind::Legend { .. }));
+    s.run("layout.addElement", &json!({"kind": "legend", "x": 10, "y": 10, "w": 12, "h": 190})).unwrap();
+    let mark = s.notice_mark();
+    crate::cmd::layout::layout_png(&mut s, 0, 48.0, None).unwrap();
+    assert!(!s.notices_since(mark).iter().any(|n| n.text.contains(cut)));
+}
+
+/// Adding or resizing a legend, whose command says nothing of connecting, asks for no service
+/// legend picture; drawing the page does. The tiles' cache is process-wide, so this runs in an
+/// instance of its own.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn checking_a_legends_fit_asks_for_no_picture() {
+    if isolate_process_test("tests::checking_a_legends_fit_asks_for_no_picture") {
+        return;
+    }
+    static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    crate::render::rustgis_tiles::cache::set_fetcher(|url, done| {
+        ASKED.lock().unwrap().push(url);
+        done(Err("HTTP 404".into()));
+    });
+    let key = "https://tiles.test/fit/legend.png";
+    let mut s = world();
+    let mut tile = rustgis_map::TileLayer::new("Web", rustgis_map::TileKind::Raster, "https://tiles.test/{z}/{x}/{y}.png");
+    tile.legends = vec![rustgis_data::ogc::Legend { url: key.into(), ..Default::default() }];
+    s.map_mut().tiles.push(tile);
+    s.run("layout.new", &json!({"page": "a4", "orientation": "landscape", "template": "map"})).unwrap();
+    ASKED.lock().unwrap().clear();
+    let id = s.run("layout.addElement", &json!({"kind": "legend"})).unwrap()["element"].clone();
+    s.run("layout.update", &json!({"element": id, "h": 12})).unwrap();
+    crate::render::rustgis_tiles::cache::wait(std::time::Duration::from_secs(5));
+    assert_eq!(*ASKED.lock().unwrap(), Vec::<String>::new());
+    let _ = crate::cmd::layout::layout_png(&mut s, 0, 48.0, None);
+    assert!(ASKED.lock().unwrap().iter().any(|url| url == key), "drawing the page asks for it");
+}
+
 /// A manual legend that overflows its box says so as it always has; the same legend set to a fit
 /// that makes it fit says nothing, made a little smaller still nothing; given back manual, it says
 /// so again, word for word.
@@ -9724,7 +9801,7 @@ fn a_report_says_the_fitted_legends_on_its_layouts_that_no_longer_fit() {
 /// id: as PNG, PDF and SVG, and as the page the Assistant is shown. Two that fail alike are one
 /// notice, counted and both named; one failing otherwise is a notice of its own; a long name is
 /// shortened, and an empty one, quotes or a line break in one keep the notice whole. While a legend
-/// still fits, an export says nothing of it; nor, as before, does a manual legend's.
+/// still fits, an export says nothing of it. Each is a loss; a manual legend's is said too.
 #[test]
 fn a_fitted_legend_that_no_longer_fits_says_so_at_export() {
     use std::collections::BTreeMap;
@@ -9779,12 +9856,20 @@ fn a_fitted_legend_that_no_longer_fits_says_so_at_export() {
         let lost = |n: &str| n.contains("the legend lists") || n.contains("the legend's columns");
         s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|n| lost(n)).collect()
     };
+    // Whether what was said of legends' boxes since `mark` is a loss where rows are left out, and
+    // only there (columns that close up leave none out).
+    let coded = |s: &Session, mark: u64| {
+        let cut = Some(rustgis_data::loss::LossCode::ChangedCut);
+        let rows = s.notices_since(mark).iter().filter(|n| n.text.contains("the legend lists")).all(|n| n.loss() == cut);
+        rows && s.notices_since(mark).iter().filter(|n| n.text.contains("the legend's columns")).all(|n| n.loss().is_none())
+    };
     // What each export says of the legends' boxes.
     let exports = |s: &mut Session| -> Vec<(&'static str, Vec<String>)> {
         let mut told = Vec::new();
         for ext in ["png", "pdf", "svg"] {
             let mark = s.notice_mark();
             s.run("layout.export", &json!({"path": dir.join(format!("page.{ext}")), "dpi": 48})).unwrap();
+            assert!(coded(s, mark), "{ext}");
             told.push((ext, fit_said(s, mark)));
         }
         let mark = s.notice_mark();
@@ -9828,12 +9913,14 @@ fn a_fitted_legend_that_no_longer_fits_says_so_at_export() {
             "{ext}"
         );
     }
-    // Made manual, their exports say nothing of their boxes, as before legends had a fit.
+    // Made manual, their exports still say what their boxes lose, together, in the manual words.
     for id in [a, b, c] {
         s.run("layout.update", &json!({"element": id, "fit": "manual"})).unwrap();
     }
-    let said = told(&mut s);
-    assert!(said.is_empty(), "manual legends' exports: {said:?}");
+    let manual = "the legend lists more than fits its box: its last rows or the ends of long labels are left out";
+    for (ext, said) in exports(&mut s) {
+        assert_eq!(said, [format!("3 legends (\"{shortened}\" ({a}), \"\" ({b}), \"Key C\" ({c})): {manual}")], "{ext}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -9873,14 +9960,15 @@ fn fnv_bytes(b: &[u8]) -> u64 {
 
 /// What [`legend_notices_and_publications_are_as_before`] heard and laid out before legends had a
 /// fit or more than three columns, in the built-in face: what each of its legends was told, in
-/// turn.
+/// turn. A one-column legend at the default size (2 and 5) is since told when its box changes too,
+/// and one only too narrow (2) that its labels run past the box, not that they are left out.
 #[cfg(not(target_arch = "wasm32"))]
 const PINNED_LEGEND_NOTICES: [u64; 6] = [
     0x214b_b413_045f_6d4e, // 1: two columns, too narrow and too short
-    0x7daa_504e_46ff_6418, // 2: one column, too narrow
+    0x2a03_2912_1394_bded, // 2: one column, too narrow, and too short as well once shorter
     0x98c3_7e4b_aff1_2feb, // 3: text of 20 points
     0x66ee_667f_12a6_c320, // 4: three columns that fit, then too short
-    0x744f_5513_44ff_865e, // 5: no-data rows, what the frame draws
+    0xbeac_65b5_9e45_eda0, // 5: no-data rows, what the frame draws, and said again once shorter
     0x7010_ddb2_f99e_6f4a, // 6: three columns, too narrow only
 ];
 /// The answer and the layout of each of its publications, in turn.

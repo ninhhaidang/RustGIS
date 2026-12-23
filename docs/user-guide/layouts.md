@@ -726,16 +726,19 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     too narrow they close up and long labels run into the next or past the box, and a box too
     short fills each column in turn and leaves out the last rows (a **Fit**, below, can change
     that).
-    A legend says when its box loses rows or closes its columns up when it is given `"columns"`,
-    `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"hiddenClasses"`, `"headings"`, `"classDetails"`, `"patches"`, `"fit"`, `"showLayerNames"`, `"showCounts"`, `"title"`, `"subtitle"`, `"sizes"`, `"patchWidth"`, `"patchHeight"`, `"wrapWidth"`, `"font"`, `"fallback"`, `"titleBold"`, `"layerNameBold"`,
-    `"labelBold"`, `"titleSizeFactor"`, `"layerNameSizeFactor"` or `"labelSizeFactor"` (each of these six
-    also when it is `null`), and,
-    in columns, at a text size of its own or with a fit, when its box, the order of its layers or
-    what it lists changes. A legend in one column at the default size and with no fit is told so
-    only when given one of those. A manual legend is checked when it is added or changed, as it always has been, not again
-    when the map's layers change later. A legend with a fit is checked then too, and again by every
-    export, which says, in the same words, when its fit no longer makes it fit (a layer added to the
-    map, the frame's scale changed); the drawing itself fits again on every draw, as below.
+    A legend says when its box loses rows, closes its columns up or is too narrow for one column's
+    labels, which then run past it: when it is added, when it is given `"w"`, `"h"`, `"columns"`,
+    `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"hiddenClasses"`,
+    `"headings"`, `"classDetails"`, `"patches"`, `"fit"`, `"showLayerNames"`, `"showCounts"`,
+    `"title"`, `"subtitle"`, `"sizes"`, `"patchWidth"`, `"patchHeight"`, `"wrapWidth"`, `"font"`,
+    `"fallback"`, `"titleBold"`, `"layerNameBold"`, `"labelBold"`, `"titleSizeFactor"`,
+    `"layerNameSizeFactor"` or `"labelSizeFactor"` (each of these six also when it is `null`), and
+    when the order of its layers or what it lists changes. When its map has a layer read in place,
+    which the check reads whole, a legend of one column at the usual text size with no fit is
+    checked only when it is given one of these other than its box. Every export checks it again and
+    says, in the same words, when rows are left out or columns close up (a layer added to the map,
+    the frame's scale changed): with the loss code [`changed.cut`](loss-codes.md#changed.cut) where
+    rows are left out. A legend with a fit is fitted again on every draw, as below.
   - **Title** (`"title"`): a title wider than the legend's box wraps to it, as a colorbar's does,
     and the rows start under its last line, so a long title leaves them less room (said as above).
     Lines that don't fit the box's height are left out, and the cut-off notice counts the legend. The

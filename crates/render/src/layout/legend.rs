@@ -863,6 +863,24 @@ pub fn tile_listed(t: &rustgis_map::TileLayer) -> bool {
     t.draws() && t.opacity > 0.0 && !t.legends.is_empty()
 }
 
+thread_local! {
+    /// Whether [`held_pictures`] runs on this thread.
+    static HELD_PICTURES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `f`, in which a legend lists the service pictures already held and asks for none: for a check of
+/// a legend by a command that says nothing of connecting. One not held counts as on its way.
+pub fn held_pictures<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            HELD_PICTURES.set(self.0);
+        }
+    }
+    let _restore = Restore(HELD_PICTURES.replace(true));
+    f()
+}
+
 /// A WMS or WMTS layer's legend picture for the map at 1:`scale`, as the Layers pane shows it:
 /// the first of its legends there that is a picture. `None` while the one to show is still on
 /// its way (`pending` then set), or when none can be shown. The addresses come from a service or
@@ -877,7 +895,12 @@ pub(super) fn tile_legend(
         if rustgis_tiles::address::check(&l.url, Some(&t.url)).is_err() {
             continue;
         }
-        match cache::get(&l.url, Want::Image) {
+        let state = if HELD_PICTURES.get() {
+            cache::peek(&l.url).map_or_else(|| cache::peek_failure(&l.url).map_or(State::Pending, State::Failed), State::Ready)
+        } else {
+            cache::get(&l.url, Want::Image)
+        };
+        match state {
             // No larger than the Layers pane shows one.
             State::Ready(p) if matches!(&*p, Payload::Image(pm) if pm.width() <= MAX_LEGEND_SIDE && pm.height() <= MAX_LEGEND_SIDE) => {
                 return Some(p);
@@ -981,9 +1004,9 @@ pub(crate) fn legend_budget() -> LegendBudget {
     LegendBudget(opened)
 }
 
-/// A legend under a fit other than manual that the page drew still wider or taller than the room
-/// its title leaves in its box ([`unfitted_legends`]): the columns and verdict of the very fit
-/// ([`fit_legend_patched`]) its rows were drawn by.
+/// A legend the page drew wider or taller than the room its title leaves in its box
+/// ([`unfitted_legends`]): the columns its rows were drawn in, as set or as its fit
+/// ([`fit_legend_patched`]) left them, and what they lost.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UnfittedLegend {
     /// The legend element's id.
@@ -998,8 +1021,8 @@ pub struct UnfittedLegend {
 }
 
 thread_local! {
-    /// While [`unfitted_legends`] runs on this thread: the fitted legends drawn that still don't
-    /// fit, each element once for each way it didn't.
+    /// While [`unfitted_legends`] runs on this thread: the legends drawn that don't fit, each
+    /// element once for each way it didn't.
     static UNFITTED: std::cell::RefCell<Option<Vec<UnfittedLegend>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -1014,14 +1037,12 @@ impl Drop for UnfittedList {
     }
 }
 
-/// `f`, and the legends under a fit other than manual that the pages it drew on this thread drew
-/// still wider or taller than their boxes, each element once for each way it was (too wide, too
-/// tall or both: a map series draws a legend a page, and it can fail differently on two), the
-/// first time it was, with the columns of that page: what an
-/// export says of them, as setting the fit said it, since a fit can stop succeeding after it is
-/// set (a layer added to its map, its frame's scale changed, a legend picture arrived). A manual
-/// legend is never listed. A call inside another lists nothing and leaves its legends to the
-/// outer one.
+/// `f`, and the legends that the pages it drew on this thread drew wider or taller than their
+/// boxes, each element once for each way it was (too wide, too tall or both: a map series draws a
+/// legend a page, and it can fail differently on two), the first time it was, with the columns of
+/// that page: what an export says of them, as setting the legend said it, since one can stop
+/// fitting after it is set (a layer added to its map, its frame's scale changed, a legend picture
+/// arrived). A call inside another lists nothing and leaves its legends to the outer one.
 pub fn unfitted_legends<T>(f: impl FnOnce() -> T) -> (T, Vec<UnfittedLegend>) {
     let opened = UNFITTED.with_borrow_mut(|u| {
         let none = u.is_none();
@@ -1984,9 +2005,8 @@ pub(super) fn legend_missing(
 /// heights and texts once a size. Under its `headings` (#5196), each is drawn over its block of
 /// rows, and a block isn't split across columns unless it is taller than one.
 ///
-/// Whether a picture of its rows was still on its way, and, under a fit other than manual, what
-/// the fit drew them at ([`Fitted`]), which an export says when they still don't fit
-/// ([`unfitted_legends`]).
+/// Whether a picture of its rows was still on its way, and what they were drawn at ([`Fitted`]),
+/// which an export says when they don't fit ([`unfitted_legends`]).
 pub(super) fn legend_headed(
     pm: &mut Canvas,
     r: Rect,
@@ -2054,6 +2074,7 @@ pub(super) fn legend_headed(
     // Every halo first, where there are any (#3722), then everything else over them.
     let passes: &[Pass] = if opts.halo.on { &[Pass::Halos, Pass::Ink] } else { &[Pass::Ink] };
     let mut undrawn = details::Undrawn::default();
+    let mut whole = true;
     for &pass in passes {
         for (text, at, px, ink, face) in &head {
             legend_line(pm, text, *at, *px, *ink, *face, (pass, opts.halo, ppp));
@@ -2062,16 +2083,34 @@ pub(super) fn legend_headed(
         for (k, (part, width)) in m.parts(&starts).zip(column_widths(m, &starts)).enumerate() {
             // The last has the rest of the box's width.
             let right = if k + 1 < starts.len() { x + width * ppp * close_up } else { r.right() };
-            let Some(column) = Rect::from_ltrb(x, y, right, r.bottom()) else { break };
+            let Some(column) = Rect::from_ltrb(x, y, right, r.bottom()) else {
+                whole = false;
+                break;
+            };
             // The room left of it that holds nothing: none at the box's edge, the gap between columns
             // as drawn after it.
             let lead = if k == 0 { 0.0 } else { gap * ppp * close_up };
-            legend_column(pm, column, part, (columns > 1, lead), map, &opts, ink, ppp, (pass, &mut undrawn));
+            whole &= legend_column(pm, column, part, (columns > 1, lead), map, &opts, ink, ppp, (pass, &mut undrawn));
             x = right + gap * ppp * close_up;
         }
     }
     undrawn.say();
-    (missing, fitted)
+    // A legend says what its drawing lost: the rows left out, and columns closed up. One column's
+    // long label, as set, is drawn past the box, none of it left out. A fit measures its pictures
+    // before closed-up columns narrow them, so its rows too are left out only as drawn.
+    let too_tall = !rows.is_empty() && !whole;
+    let fitted = match fitted {
+        Some(f) => Fitted { too_tall, ..f },
+        None => Fitted {
+            columns,
+            size: opts.size,
+            text_size: opts.text_size,
+            too_wide: columns > 1 && beyond(across / ppp, r.width() / ppp, opts.size),
+            too_tall,
+            starts,
+        },
+    };
+    (missing, Some(fitted))
 }
 
 /// [`legend_missing`], for a legend whose missing pictures nobody asks about.
@@ -2100,7 +2139,7 @@ pub(super) enum Pass {
 /// symbols' sides and heights, measured once). With `name_with_class`, a layer's name only with
 /// room for the class under it, as [`flow`] keeps them together. `lead` pixels left of it hold
 /// nothing, which its swatches may reach into. What of a class's details isn't drawn is counted in
-/// `undrawn`.
+/// `undrawn`. Whether every row was drawn, whole.
 pub(super) fn legend_column(
     pm: &mut Canvas,
     r: Rect,
@@ -2111,7 +2150,7 @@ pub(super) fn legend_column(
     dark: Rgba,
     ppp: f32,
     (pass, undrawn): (Pass, &mut details::Undrawn),
-) {
+) -> bool {
     let mut y = r.y();
     let size = opts.size;
     let line = LEGEND_ROW * size * ppp;
@@ -2132,7 +2171,7 @@ pub(super) fn legend_column(
                 rustgis_tiles::cache::Payload::Image(pic) => match legend_picture(pm, r, y, pic, ppp * size, pass) {
                     Some((h, true)) => y += h,
                     // Cut at the bottom, or no room for it.
-                    _ => break,
+                    _ => return false,
                 },
                 _ => continue,
             }
@@ -2142,20 +2181,20 @@ pub(super) fn legend_column(
         // and a thousandth of a row's slack: a legend sized to its rows keeps the last one.
         let height = row_height * ppp;
         if y + height > r.bottom() + line * 1e-3 {
-            break;
+            return false;
         }
         // A WMS or WMTS layer's name only with room for some of its picture under it.
         if let (LegendRow::Head(_), Some((((LegendRow::Picture(p), _), _), _))) = (&row, rows.peek())
             && let rustgis_tiles::cache::Payload::Image(pic) = &**p
             && y + height + picture_scale(r, pic, ppp * size) > r.bottom() + line * 1e-3
         {
-            break;
+            return false;
         }
         if let (true, LegendRow::Head(_), Some(&(((next, &next_height), _), _))) = (name_with_class, &row, rows.peek())
             && matches!(next, LegendRow::Class(..) | LegendRow::Sizes(..) | LegendRow::Heat(..))
             && y + height + next_height * ppp > r.bottom() + line * 1e-3
         {
-            break;
+            return false;
         }
         // A heading (#5196) only with room for the first entry under it: a layer's name with the row
         // under that, of a WMS or WMTS legend picture one row of its pixels, as under a name alone,
@@ -2183,7 +2222,7 @@ pub(super) fn legend_column(
                 None => 0.0,
             };
             if y + height + first > r.bottom() + line * 1e-3 {
-                break;
+                return false;
             }
         }
         // An entry given more than it takes, as in one row, is drawn at its own height in the
@@ -2292,6 +2331,7 @@ pub(super) fn legend_column(
         }
         y += height;
     }
+    true
 }
 
 /// The pixels a legend picture's pixel takes in the legend `r`: a pixel a point, narrowed to fit
