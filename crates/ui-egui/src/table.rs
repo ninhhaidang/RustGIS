@@ -1575,10 +1575,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         // Text that isn't a value of the field (a number mistyped) is refused, not
         // written as null or false.
         if !fits(&text, fd.ty) {
-            let msg = crate::i18n::fmt(
-                "“{text}” isn't a {type} value: {field} is left as it was.",
-                &[("text", text.trim()), ("type", tl_raw!(fd.ty.label())), ("field", &fd.name)],
-            );
+            let msg = refusal(&text, &fd);
             app.session.notify(msg, true);
             continue;
         }
@@ -1803,6 +1800,27 @@ fn fits(text: &str, ty: rustgis_engine::data::FieldType) -> bool {
             T::Date => rustgis_engine::data::Date::parse(t).is_some(),
             T::DateTime => rustgis_engine::data::DateTime::parse(t).is_some(),
         }
+}
+
+/// Why `text` isn't kept in `field`, which it doesn't fit: for a date, how to write one, since
+/// `3/6/2026` can be either of two days.
+fn refusal(text: &str, field: &rustgis_engine::data::Field) -> String {
+    use rustgis_engine::data::FieldType as T;
+    let (text, name) = (text.trim(), field.name.as_str());
+    match field.ty {
+        T::Date => crate::i18n::fmt(
+            "“{text}” isn't a date: write it as YYYY-MM-DD. {field} is left as it was.",
+            &[("text", text), ("field", name)],
+        ),
+        T::DateTime => crate::i18n::fmt(
+            "“{text}” isn't a date and time: write it as YYYY-MM-DD HH:MM. {field} is left as it was.",
+            &[("text", text), ("field", name)],
+        ),
+        ty => crate::i18n::fmt(
+            "“{text}” isn't a {type} value: {field} is left as it was.",
+            &[("text", text), ("type", tl_raw!(ty.label())), ("field", name)],
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -4045,6 +4063,58 @@ mod tests {
         }
         // The view survives the frames, and the table drew only the shown columns.
         assert_eq!(h.state().table.views.get(&ViewKey::Layer(instance)).map(|v| v.shown(&fields)), Some(shown));
+    }
+
+    /// A date typed another way is refused with the form that works, which is then taken.
+    #[test]
+    fn a_refused_date_says_how_to_write_it() {
+        use rustgis_engine::data::{Dataset, Field, FieldType, GeometryType};
+        let mut ds = Dataset::new(
+            "Visits",
+            GeometryType::Point,
+            vec![Field::new("visited", FieldType::Date), Field::new("seen", FieldType::DateTime), Field::new("n", FieldType::Integer)],
+        );
+        ds.push(None, vec![V::Null, V::Null, V::Null]);
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let id = app.session.map_mut().add_dataset(ds);
+        app.run("edit.enable", json!({"on": true})).unwrap();
+        app.session.table_layer = Some(id);
+        let layer = app.session.map().layer(id).unwrap();
+        let (key, schema) = (ViewKey::Layer(layer.instance_id()), layer.dataset.fields.clone());
+        let fid = layer.dataset.features.iter().next().unwrap().id;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        // Types `text` into column `col`: what the cell holds then, and what was said.
+        let mut enter = |col: usize, text: &str| {
+            let mark = h.state().session.notice_mark();
+            h.state_mut().table.editing = Some(CellEdit::new(key, fid, col, String::new(), &schema, None));
+            h.run_steps(2);
+            h.event(egui::Event::Text(text.into()));
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(2);
+            let said: Vec<String> = h.state().session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+            (h.state().session.map().layer(id).unwrap().dataset.value(0, col).to_string(), said.join(" "))
+        };
+        let null = V::Null.to_string();
+        for (col, how, good) in [(0, "YYYY-MM-DD.", "2026-03-06"), (1, "YYYY-MM-DD HH:MM.", "2026-03-06 14:30")] {
+            let (value, said) = enter(col, "3/6/2026");
+            assert_eq!(value, null, "refused, not guessed");
+            assert!(said.contains("“3/6/2026”") && said.contains(&format!("write it as {how}")), "{said}");
+            let (value, said) = enter(col, good);
+            assert_ne!(value, null, "{good} is taken");
+            assert!(!said.contains("write it as"), "{said}");
+        }
+        // Another type is refused as before.
+        let (_, said) = enter(2, "12a");
+        assert!(said.contains("“12a” isn't a") && !said.contains("write it as"), "{said}");
     }
 
     #[test]
