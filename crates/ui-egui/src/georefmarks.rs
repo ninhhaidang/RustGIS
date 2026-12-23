@@ -17,14 +17,12 @@ pub(crate) struct Mark {
     pub number: usize,
     /// The row is switched on: a row left out is drawn dimmed and has no line.
     pub on: bool,
-    /// The image point, in longitude and latitude: where the scan is drawn now, or on a fitted scan where the fit places it.
+    /// The image point, in longitude and latitude: where the scan is drawn now, or on a fitted scan where its kept fit puts it.
     pub image: Option<Coord>,
     /// The map point, in longitude and latitude.
     pub map: Option<Coord>,
     /// Where the fit places the image point, in longitude and latitude: the end of the residual line.
     pub fitted: Option<Coord>,
-    /// [`Mark::fitted`] for a row switched off too, which the fit places all the same (a fitted scan draws it so).
-    pub placed: Option<Coord>,
 }
 
 /// A place on the map's own copy of the world.
@@ -61,7 +59,7 @@ pub(crate) fn marks(rows: &Rows, crs: Crs, image_at: impl Fn(f64, f64) -> Option
                     Coord::new(wrapped(start).x + dl, end.y)
                 });
             let fitted = placed.filter(|_| *on);
-            Mark { number: i + 1, on: *on, image, map, fitted, placed }
+            Mark { number: i + 1, on: *on, image, map, fitted }
         })
         .collect()
 }

@@ -71,6 +71,10 @@ pub fn commands() -> Vec<C> {
         C::new("raster.gcpFit", "Control Point Fit", "Imagery › Alignment", gcp_fit).roles(&[]).effects(crate::policy::Effects::NONE).view().read_ahead("Control Point Fit", true, |s, p, _| gcp_fit_ahead(s, p).map(Into::into)).params(
             r#"{"points": [[column, row, x, y, on?], …] (column and row in the file's pixels; on: 1/0 or true/false, default on), "transform"?: "similarity"|"affine"|"projective"|"polynomial2"|"polynomial3"|"spline" (default: similarity under 3 points, else affine), "compare"?: bool (fit every transform and recommend one; transform and leaveOneOut are then ignored), "leaveOneOut"?: bool (default true)}"#,
         ),
+        // Where a place on a fitted scan lies in its file: a reading of the layer's kept fit, no project change.
+        C::new("raster.georefPixel", "Georeference Pixel", "Imagery › Alignment", georef_pixel).roles(&[]).effects(crate::policy::Effects::NONE).view().params(
+            r#"{"layer": raster name|id (a scan with its fit kept by keepSource), "lon": longitude in degrees, "lat": latitude in degrees; answers {column, row} in the file's pixels (the pixels the points are given in), taken back through the layer's own fit, or an error when the place is outside the image}"#,
+        ),
         // Reading and writing a control point file is text in, text out: the program picks the file.
         C::new("raster.gcpRead", "Read Control Points", "Imagery › Alignment", gcp_read).roles(&[]).effects(crate::policy::Effects::NONE).view().params(
             r#"{"text": the file's text (QGIS .points, an IIIF Georeference Annotation, or CSV/TXT; up to 8 MB and 1000 points), "format"?: "points"|"iiif"|"csv" (default: what the text looks like), "offset"?: zero-based first point, "limit"?: 1..100 points}. Answers the file's format, count, target (the width and height in pixels of the image an IIIF annotation was made for, or null), points ([[column, row, x, y, on], …], as raster.gcpFit takes them), crs (the system of x and y when the file gives one; an IIIF annotation: EPSG:4326) and transformation (the transform the file names, as raster.gcpFit calls it, or null); rows it can't read are said, with their lines. With neither offset nor limit the full, backwards-compatible answer is returned. MCP's default result budget is 40,000 bytes: give either paging parameter for at most 100 points and total_points, offset, truncated and next_offset continuation metadata"#,
@@ -690,6 +694,10 @@ impl WarpPlan {
         });
         if self.keep {
             info["sourceSize"] = json!([source.width, source.height]);
+            // The same in the file's own order: a scan turned by its EXIF orientation has its sides the other way round, and
+            // the control points (and a click taken back through the fit) are in the file's pixels.
+            let (file_width, file_height) = source.file_size();
+            info["sourceFileSize"] = json!([file_width, file_height]);
         }
         if self.keep || self.from_file.is_some() {
             // The fit's misses, as Check Fit gives them for these points, for the pane to show after Apply.
@@ -739,7 +747,14 @@ fn keep_source_check(s: &Session, p: &Value) -> Result<(), String> {
 }
 
 /// The layer's own raster with the warped pixels in it and the fit kept: what replaces it.
-fn kept_source(s: &Session, layer: &str, warped: Arc<Raster>, p: &Value, source_size: Option<Value>) -> Result<RasterLayer, String> {
+fn kept_source(
+    s: &Session,
+    layer: &str,
+    warped: Arc<Raster>,
+    p: &Value,
+    source_size: Option<Value>,
+    file_size: Option<Value>,
+) -> Result<RasterLayer, String> {
     let mut kept = s.map().layer_by_name(layer).and_then(|l| l.raster.clone()).ok_or_else(|| format!("no raster layer '{layer}'"))?;
     // A read still under way for the old fit must not land over this one.
     kept.reset_replacement_read();
@@ -748,6 +763,9 @@ fn kept_source(s: &Session, layer: &str, warped: Arc<Raster>, p: &Value, source_
     // The size of the picture the points are in, to tell it from another when the file is read again.
     if let (Some(size), Some(fit)) = (source_size, fit.as_object_mut()) {
         fit.insert("sourceSize".into(), size);
+    }
+    if let (Some(size), Some(fit)) = (file_size, fit.as_object_mut()) {
+        fit.insert("sourceFileSize".into(), size);
     }
     kept.georef = Some(fit);
     Ok(kept)
@@ -770,6 +788,16 @@ fn fit_source_size(fit: &Value) -> Option<(u64, u64)> {
     match fit.get("sourceSize")?.as_array()?.as_slice() {
         [w, h] => Some((w.as_u64()?, h.as_u64()?)),
         _ => None,
+    }
+}
+
+/// The width and height of the picture a saved fit was made on, in the file's own pixels (the sides swapped for a scan turned by
+/// its EXIF orientation); a fit saved before that was kept has only the displayed size, which is the file's only for a square
+/// picture (turning it changes nothing), so any other is refused and fitted again.
+fn fit_file_size(fit: &Value) -> Option<(u64, u64)> {
+    match fit.get("sourceFileSize").and_then(Value::as_array).map(Vec::as_slice) {
+        Some([w, h]) => Some((w.as_u64()?, h.as_u64()?)),
+        _ => fit_source_size(fit).filter(|(w, h)| w == h),
     }
 }
 
@@ -1031,7 +1059,9 @@ fn warp_to_fit(s: &mut Session, p: &Value, layer: &str, r: &Arc<Raster>) -> CmdR
     // A kept scan holds only the warp's pixels (no GeoTIFF is made of them); its file and the fit stay.
     // A file written is the layer's source; without one the pixels are kept in the project.
     let rl = match (out, &path) {
-        (WarpOut::Raster(out), None) if keep => kept_source(s, layer, Arc::new(*out), p, info.get("sourceSize").cloned())?,
+        (WarpOut::Raster(out), None) if keep => {
+            kept_source(s, layer, Arc::new(*out), p, info.get("sourceSize").cloned(), info.get("sourceFileSize").cloned())?
+        }
         // The plan makes no layer for a kept scan.
         (WarpOut::Layer(_), None) if keep => return Err("the warp was made for a layer; ask again".into()),
         (WarpOut::Raster(out), Some(path)) => {
@@ -1931,6 +1961,69 @@ fn fit_answer(pts: &[Gcp], kind: Option<Kind>, leave_one_out: bool) -> CmdResult
     };
     let r = georef::assess(kind, pts, leave_one_out)?;
     fit_report(&r)
+}
+
+/// The fit a scan layer keeps ([`rustgis_map::RasterLayer::georef`]) made again, to place its file's pixels on the map and
+/// to take a place on the map back to them: the same placement the warp samples through.
+pub struct KeptFit {
+    placement: warp::Placement,
+    /// The width and height of the file's picture, which the points are in.
+    pub size: (u64, u64),
+}
+
+impl KeptFit {
+    /// Fits the saved points again (at most [`georef::MAX_POINTS`]): no wait worth a Cancel, but not for every frame.
+    pub fn of(saved: &Value) -> Result<KeptFit, String> {
+        let size = fit_file_size(saved).ok_or("the kept fit doesn't say the size of its picture: fit it again")?;
+        let kind = ps(saved, "transform").and_then(Kind::parse).ok_or("the kept fit has no transform")?;
+        let points_crs = crs_param_read(saved, "pointsCrs")?.0.unwrap_or(Crs::LonLat);
+        let crs = crs_param_read(saved, "crs")?.0.unwrap_or(points_crs);
+        let points = gcps(saved)?;
+        // A spline solves two dense systems: past this the fit is not made for a click or a frame.
+        if kind == Kind::Spline && points.iter().filter(|g| g.on).count() > georef::MAX_SPLINE_LEAVE_ONE_OUT {
+            return Err(format!(
+                "a spline of more than {} points is not taken back for a click: use another transformation",
+                georef::MAX_SPLINE_LEAVE_ONE_OUT
+            ));
+        }
+        let fit = georef::fit(kind, &points)?;
+        Ok(KeptFit { placement: warp::Placement::new(fit, points_crs, crs)?, size })
+    }
+
+    /// Where the warped image shows the file's pixel position (`col`, `row`), in longitude and latitude.
+    pub fn lonlat_of(&self, col: f64, row: f64) -> Option<Coord> {
+        self.placement.lonlat_of(col, row)
+    }
+
+    /// The file's pixel position under a place on the warped image, or why there is none (off the image). A longitude is
+    /// also tried a turn either side: a globe reports it within ±180° where the image lies past it.
+    pub fn file_of(&self, lon: f64, lat: f64) -> Result<(f64, f64), String> {
+        let mut found = false;
+        for at in [lon, lon + 360.0, lon - 360.0] {
+            let Some((column, row)) = self.placement.file_of(at, lat) else { continue };
+            found = true;
+            if (0.0..self.size.0 as f64).contains(&column) && (0.0..self.size.1 as f64).contains(&row) {
+                return Ok((column, row));
+            }
+        }
+        Err(if found { "that place is outside the image" } else { "that place can't be taken back to the file's pixels" }.into())
+    }
+}
+
+/// `raster.georefPixel`: the file's pixel under a place on a fitted scan. The scan shows the warp's pixels, so a click on
+/// it is taken back through the fit it was warped by: the layer's kept one. It runs on the window's thread, with no
+/// background path: the fit is made from at most [`georef::MAX_POINTS`] points (a spline from at most
+/// `MAX_SPLINE_LEAVE_ONE_OUT` switched on) and no pixels are read, so there is no wait worth a Cancel.
+fn georef_pixel(s: &mut Session, p: &Value) -> CmdResult {
+    let name = raster_name(s.map(), p)?;
+    let layer = s.map().layer_by_name(name).and_then(|l| l.raster.as_ref()).ok_or_else(|| format!("no raster layer '{name}'"))?;
+    let saved = layer.georef.as_ref().ok_or("this layer has no fit kept: fit it with keepSource first")?;
+    let (lon, lat) = match (f(p, "lon"), f(p, "lat")) {
+        (Some(lon), Some(lat)) => (lon, lat),
+        _ => return Err("lon and lat are required: numbers, in degrees".into()),
+    };
+    let (column, row) = KeptFit::of(saved)?.file_of(lon, lat)?;
+    Ok(json!({"column": column, "row": row}))
 }
 
 /// `raster.gcpRead`: the control points a file's text holds (see [`rustgis_data::gcp_file`]). Bounded by its 8 MB and
@@ -5296,5 +5389,56 @@ mod held_by_a_refit_tests {
         assert_eq!(held_by_a_refit(10, 10, &raster(10, 10)), 3 * 10 * 10 * 3 * 4);
         // A rotated scan's warp is larger than its file: its pixels and the output are the larger size.
         assert_eq!(held_by_a_refit(10, 10, &raster(20, 10)), (100 + 200 + 200) * 3 * 4);
+    }
+}
+
+#[cfg(test)]
+mod kept_fit_tests {
+    use super::*;
+
+    /// A fit of `n` points on a grid, as a layer saves it.
+    fn saved(transform: &str, n: usize) -> Value {
+        let points: Vec<Value> = (0..n)
+            .map(|i| json!([(i % 20) as f64 * 2.0, (i / 20) as f64 * 3.0, 10.0 + (i % 20) as f64 * 0.1, 50.0 - (i / 20) as f64 * 0.1]))
+            .collect();
+        json!({"transform": transform, "points": points, "sourceSize": [40, 60], "sourceFileSize": [40, 60]})
+    }
+
+    #[test]
+    fn a_spline_of_many_points_is_not_made_again_for_a_click() {
+        assert!(KeptFit::of(&saved("spline", georef::MAX_SPLINE_LEAVE_ONE_OUT)).is_ok());
+        let e = KeptFit::of(&saved("spline", georef::MAX_SPLINE_LEAVE_ONE_OUT + 1)).err().unwrap_or_default();
+        assert!(e.contains("use another transformation"), "{e}");
+        // Another transformation takes as many points.
+        assert!(KeptFit::of(&saved("affine", georef::MAX_SPLINE_LEAVE_ONE_OUT + 1)).is_ok());
+    }
+
+    #[test]
+    fn a_saved_fit_that_cant_be_made_says_why() {
+        let mut no_size = saved("affine", 6);
+        no_size["sourceSize"] = Value::Null;
+        no_size["sourceFileSize"] = Value::Null;
+        assert!(KeptFit::of(&no_size).err().unwrap_or_default().contains("size of its picture"));
+        assert!(KeptFit::of(&json!({"sourceSize": [4, 4]})).err().unwrap_or_default().contains("no transform"));
+    }
+
+    /// A scan turned by its EXIF orientation is drawn with its sides swapped, but its points and a click taken back are in the
+    /// file's pixels: the bounds are the file's, from `sourceFileSize`.
+    #[test]
+    fn a_turned_scans_click_is_bounded_by_the_files_sides() {
+        // A 60 × 40 file shown as 40 × 60: pixel (c, r) is at (c / 10, -r / 10).
+        let points = json!([[0, 0, 0.0, 0.0], [60, 0, 6.0, 0.0], [0, 40, 0.0, -4.0], [60, 40, 6.0, -4.0]]);
+        let mut turned = json!({"transform": "affine", "points": points, "sourceSize": [40, 60], "sourceFileSize": [60, 40]});
+        let fit = KeptFit::of(&turned).unwrap();
+        // Pixel (50, 10) is in the file, and (10, 50) is not.
+        let (c, r) = fit.file_of(5.0, -1.0).unwrap();
+        assert!((c - 50.0).abs() < 1e-6 && (r - 10.0).abs() < 1e-6, "{c} {r}");
+        assert!(fit.file_of(1.0, -5.0).err().unwrap_or_default().contains("outside the image"));
+        // A fit saved before the file's order was kept holds only the displayed size: a square picture is the same turned or
+        // not, any other can't say which way its sides go.
+        turned.as_object_mut().unwrap().remove("sourceFileSize");
+        assert!(KeptFit::of(&turned).err().unwrap_or_default().contains("size of its picture"));
+        turned["sourceSize"] = json!([60, 60]);
+        assert!(KeptFit::of(&turned).is_ok());
     }
 }

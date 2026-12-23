@@ -113,6 +113,36 @@ impl Reproject {
     }
 }
 
+/// Where a fit puts the file's pixels, and the way back, in longitude and latitude: what [`warp`] places the image by,
+/// made once for many positions (the systems are set up here, not for each one).
+pub struct Placement {
+    fit: Fit,
+    re: Reproject,
+    out: Transformer,
+}
+
+impl Placement {
+    /// The placement of `fit`, whose map coordinates are in `points_crs`, on a grid in `crs`.
+    pub fn new(fit: Fit, points_crs: Crs, crs: Crs) -> Result<Placement, String> {
+        Ok(Placement { re: Reproject::new(points_crs, crs)?, out: crs.transformer()?, fit })
+    }
+
+    /// The longitude and latitude the fit puts the file's pixel position (`col`, `row`) at. The warp samples through the
+    /// fit's way back, which for a fit that is not exact (more points than the transform needs, or a polynomial) is its own
+    /// least-squares fit: the two differ by about the fit's residual.
+    pub fn lonlat_of(&self, col: f64, row: f64) -> Option<Coord> {
+        let (x, y) = self.fit.to_map(col, row).and_then(|(x, y)| self.re.forward(x, y))?;
+        self.out.to_lonlat_unnoted(Coord::new(x, y)).filter(|c| c.x.is_finite() && c.y.is_finite())
+    }
+
+    /// The file's pixel position (column, row) under a place in longitude and latitude on the warped image: the way back
+    /// of the placement the warp samples through, so a feature seen on the image is found where the file has it.
+    pub fn file_of(&self, lon: f64, lat: f64) -> Option<(f64, f64)> {
+        let out = self.out.from_lonlat(Coord::new(lon, lat))?;
+        self.re.back(out.x, out.y).and_then(|(x, y)| self.fit.to_pixel(x, y)).filter(|(c, r)| c.is_finite() && r.is_finite())
+    }
+}
+
 /// Reads pixels at fractional image positions.
 struct Sampler<'a> {
     grid: SampleGrid,

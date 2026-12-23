@@ -12437,6 +12437,64 @@ fn a_scan_warped_onto_its_points_is_placed_for_real() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// #5493: a scan turned by its EXIF orientation is drawn with its sides swapped, but its points and a click taken back are in
+/// the file's pixels. Apply keeps both sizes, and a click is bounded by the file's, before and after the project reopens.
+#[test]
+fn a_turned_scans_fit_keeps_the_files_own_sides() {
+    use image::ImageEncoder as _;
+    let dir = std::env::temp_dir().join(format!("rustgis-turned-fit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // 40 wide and 20 high in the file; EXIF 6 turns it a quarter, so it is shown 20 wide and 40 high.
+    let jpg = dir.join("plate.jpg");
+    let mut bytes = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 95);
+    let mut exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+    exif.extend([6, 0, 0, 0, 0, 0, 0, 0]);
+    encoder.set_exif_metadata(exif).unwrap();
+    encoder
+        .write_image(
+            image::RgbImage::from_fn(40, 20, |x, y| image::Rgb([x as u8, y as u8, 9])).as_raw(),
+            40,
+            20,
+            image::ExtendedColorType::Rgb8,
+        )
+        .unwrap();
+    std::fs::write(&jpg, bytes).unwrap();
+    let mut s = world();
+    s.run("layer.addData", &json!({"path": jpg.display().to_string()})).unwrap();
+    let name = "plate";
+    // Points in the file's pixels: ten metres a pixel.
+    let points: Vec<Value> = [(0.0, 0.0), (40.0, 0.0), (0.0, 20.0), (40.0, 20.0), (20.0, 10.0), (10.0, 15.0)]
+        .iter()
+        .map(|&(c, r)| json!([c, r, 500_000.0 + 10.0 * c, 4_000_000.0 - 10.0 * r]))
+        .collect();
+    s.run(
+        "raster.georeference",
+        &json!({"layer": name, "transform": "affine", "pointsCrs": 32613, "points": points, "resampling": "nearest", "keepSource": true}),
+    )
+    .unwrap();
+    let fit = |s: &Session| s.map().layer_by_name(name).unwrap().raster.as_ref().unwrap().georef.clone().unwrap();
+    assert_eq!(fit(&s)["sourceSize"], json!([20, 40]), "the picture as it is shown");
+    assert_eq!(fit(&s)["sourceFileSize"], json!([40, 20]), "and the file's own sides");
+    // A place a click is taken back to: the file's pixel (30, 5) is inside, (5, 30) is not a pixel of a 40 × 20 file.
+    let click = |s: &mut Session, col: f64, row: f64| {
+        let (x, y) = (500_000.0 + 10.0 * col, 4_000_000.0 - 10.0 * row);
+        let at = rustgis_geom::utm::from_utm(13, true, x, y).unwrap();
+        s.run("raster.georefPixel", &json!({"layer": name, "lon": at.x, "lat": at.y}))
+    };
+    let ok = click(&mut s, 30.0, 5.0).unwrap();
+    assert!((ok["column"].as_f64().unwrap() - 30.0).abs() < 0.5 && (ok["row"].as_f64().unwrap() - 5.0).abs() < 0.5, "{ok}");
+    assert!(click(&mut s, 5.0, 30.0).unwrap_err().contains("outside the image"));
+    // The project saves both sizes and the reopened layer answers the same.
+    let text = serde_json::to_string(&s.project).unwrap();
+    let mut t = new_session(Project::default());
+    t.run("project.openText", &json!({"text": text})).unwrap();
+    assert_eq!(fit(&t)["sourceFileSize"], json!([40, 20]));
+    assert!(click(&mut t, 5.0, 30.0).unwrap_err().contains("outside the image"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// With `keepSource`, Apply adjusts the scan's own layer and keeps what it was fitted from: the file,
 /// the control points and the fit's choices. A second Apply starts from the file again, so it equals
 /// a first one with the same points (warps never stack), the layer keeps its identity, and the
@@ -12519,6 +12577,7 @@ fn applying_control_points_in_place_keeps_the_source_and_the_fit() {
     assert_eq!(l.path.as_deref(), Some(png.display().to_string().as_str()));
     assert!(l.embedded.is_none() && l.georef.is_some());
     assert_eq!(l.georef.as_ref().unwrap()["sourceSize"], json!([40, 20]), "the fit remembers the picture it was made on");
+    assert_eq!(l.georef.as_ref().unwrap()["sourceFileSize"], json!([40, 20]), "and the file's own sides, which a click is bounded by");
     let text = serde_json::to_string(&s.project).unwrap();
     let mut t = new_session(Project::default());
     t.run("project.openText", &json!({"text": text})).unwrap();
@@ -16718,4 +16777,112 @@ fn area_archive_restore_cannot_invalidate_a_saved_filter() {
     let result = session.run("data.archiveRestore", &json!({"layer":"Archived area","time":0}));
     assert!(result.is_err_and(|error| error.to_string().contains("area is ambiguous")));
     assert_eq!(session.map().layer(id).unwrap().dataset.features[0], clean);
+}
+
+/// A place on a fitted scan is taken back to the file's pixel through the layer's kept fit (#5493): the pixel whose map
+/// position is the place, for every transform and whether the fit's system is the output's or another one.
+#[test]
+fn a_place_on_a_fitted_scan_is_taken_back_to_its_file_pixel() {
+    let dir = std::env::temp_dir().join(format!("rustgis-georef-pixel-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("plate.png");
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(40, 20, |x, y| image::Rgb([x as u8, y as u8, 9])))
+        .save_with_format(&png, image::ImageFormat::Png)
+        .unwrap();
+    // A turned and sheared placement, so the way back is not a shift.
+    let place = |c: f64, r: f64| (500_000.0 + 10.0 * c + 2.0 * r, 4_000_000.0 - 10.0 * r + 1.0 * c);
+    let points: Vec<Value> = [0.0, 13.0, 26.0, 40.0]
+        .iter()
+        .flat_map(|&c| [0.0, 7.0, 13.0, 20.0].map(|r| (c, r)))
+        .map(|(c, r)| {
+            let (x, y) = place(c, r);
+            json!([c, r, x, y])
+        })
+        .collect();
+    let utm = rustgis_data::raster::Crs::parse_coded("32613").unwrap();
+    let lonlat = |x: f64, y: f64| {
+        let at = utm.transformer().unwrap().to_lonlat(rustgis_geom::Coord::new(x, y)).unwrap();
+        (at.x, at.y)
+    };
+    for (transform, crs) in [
+        ("similarity", None),
+        ("affine", None),
+        ("projective", None),
+        ("polynomial2", None),
+        ("polynomial3", None),
+        ("spline", None),
+        ("affine", Some(4326)),
+    ] {
+        let mut s = world();
+        s.run("layer.addData", &json!({"path": png.display().to_string()})).unwrap();
+        let mut ask = json!({"layer": "plate", "transform": transform, "pointsCrs": 32613, "points": points, "keepSource": true});
+        if let Some(crs) = crs {
+            ask["crs"] = json!(crs);
+        }
+        s.run("raster.georeference", &ask).unwrap();
+        // Similarity can't hold the shear: only the others are exact, and the check is on the ones that can.
+        let exact = transform != "similarity";
+        for (c, r) in [(1.0, 1.0), (20.0, 10.0), (38.5, 18.25), (10.0, 15.0)] {
+            let (x, y) = place(c, r);
+            let (lon, lat) = lonlat(x, y);
+            let got = s.run("raster.georefPixel", &json!({"layer": "plate", "lon": lon, "lat": lat}));
+            if !exact {
+                assert!(got.is_ok(), "{transform}: {got:?}");
+                continue;
+            }
+            let got = got.unwrap_or_else(|e| panic!("{transform} {crs:?} ({c}, {r}): {e}"));
+            let (gc, gr) = (got["column"].as_f64().unwrap(), got["row"].as_f64().unwrap());
+            assert!((gc - c).abs() < 0.02 && (gr - r).abs() < 0.02, "{transform} {crs:?}: ({c}, {r}) came back as ({gc}, {gr})");
+        }
+        // Past the image's edge, or anywhere off the scan, is refused, and the layers stay as they are.
+        let (x, y) = place(60.0, 10.0);
+        let (lon, lat) = lonlat(x, y);
+        let e = s.run("raster.georefPixel", &json!({"layer": "plate", "lon": lon, "lat": lat})).unwrap_err();
+        assert!(e.contains("outside the image"), "{e}");
+    }
+    // A scan with no fit kept, a missing layer and parameters that are not numbers are errors, not panics.
+    let mut s = world();
+    s.run("layer.addData", &json!({"path": png.display().to_string()})).unwrap();
+    let before = s.map().layers.len();
+    let e = s.run("raster.georefPixel", &json!({"layer": "plate", "lon": 1, "lat": 2})).unwrap_err();
+    assert!(e.contains("no fit kept"), "{e}");
+    for p in [
+        json!({"layer": "nope", "lon": 1, "lat": 2}),
+        json!({"layer": "plate"}),
+        json!({"layer": "plate", "lon": "x", "lat": null}),
+        json!({"lon": 1, "lat": 2}),
+    ] {
+        assert!(s.run("raster.georefPixel", &p).is_err(), "{p}");
+    }
+    assert_eq!(s.map().layers.len(), before);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A scan fitted across the antimeridian is found from the longitude a globe reports (within ±180°) as from the one it is
+/// drawn at (#5493).
+#[test]
+fn a_place_past_180_degrees_on_a_fitted_scan_is_taken_back_from_either_longitude() {
+    let dir = std::env::temp_dir().join(format!("rustgis-georef-pixel-180-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("plate.png");
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(40, 20, |x, y| image::Rgb([x as u8, y as u8, 9])))
+        .save_with_format(&png, image::ImageFormat::Png)
+        .unwrap();
+    let points: Vec<Value> = [(0.0, 0.0), (40.0, 0.0), (0.0, 20.0), (40.0, 20.0), (20.0, 10.0)]
+        .iter()
+        .map(|&(c, r)| json!([c, r, 178.0 + 0.1 * c, 50.0 - 0.1 * r]))
+        .collect();
+    let mut s = world();
+    s.run("layer.addData", &json!({"path": png.display().to_string()})).unwrap();
+    s.run("raster.georeference", &json!({"layer": "plate", "transform": "affine", "points": points, "keepSource": true})).unwrap();
+    // Pixel (35, 10) is at 181.5°, which a globe reports as -178.5°.
+    for lon in [181.5, -178.5] {
+        let got = s.run("raster.georefPixel", &json!({"layer": "plate", "lon": lon, "lat": 49.0})).unwrap();
+        assert!((got["column"].as_f64().unwrap() - 35.0).abs() < 0.02, "{lon}: {got}");
+    }
+    let e = s.run("raster.georefPixel", &json!({"layer": "plate", "lon": 100.0, "lat": 49.0})).unwrap_err();
+    assert!(e.contains("outside the image"), "{e}");
+    std::fs::remove_dir_all(&dir).ok();
 }

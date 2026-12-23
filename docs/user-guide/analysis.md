@@ -2823,8 +2823,17 @@ commands described here aren't on the tab or part of the extension, and run whet
   as it is (the command is `raster.georeference` with `name` on the fitted scan). Pressing it again adds
   another layer; the scan is never replaced.
 
-  For layers that are not scans, Apply makes a new layer "<layer> georeferenced", as before. A fitted scan is
-  not picked with the mouse (its pixels are the warp's): type its points in the table. If its file is
+  For layers that are not scans, Apply makes a new layer "<layer> georeferenced", as before. A fitted scan is picked
+  with the mouse all the same: its pixels are the warp's, so the click is taken back through the fit the
+  layer keeps to the pixel of the file under it (`raster.georefPixel`, with `lon` and `lat`); a click
+  outside the image is refused, and so is a spline of more than 250 points (use another transformation).
+  An image mark of a fitted scan is drawn where the fit puts its pixel, which differs from where the warped
+  image shows it by about the fit's residual when the points don't lie on the transformation. The orange image
+  mark of a row can be dragged (Esc drops the drag) to move that point: letting go writes the column and row of
+  the file's pixel under it, and Apply fits again. The blue square, the row's place on the map, is dragged the same
+  way and writes its x and y. A row's **Edit** button takes its two points again with two clicks on the map (the
+  image point, then the map point) without adding a row; Esc, another tool or the button again ends it. A fit saved
+  before RustGIS kept the file's own size can be picked and drawn only on a square scan: Apply it again for the rest. If its file is
   missing on open the layer opens with a notice and no pixels; Repair Data Source relinks it, keeping the fit.
   **Check Fit** shows the RMSE and each point's residual and
   leave-one-out error for the chosen transformation, and **Compare All** the RMSE and leave-one-out
