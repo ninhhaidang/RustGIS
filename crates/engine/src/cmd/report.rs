@@ -1400,6 +1400,7 @@ fn report_pages_bytes(
             say_report_credits(s, &credits);
             say_report_clipped(s, &clipped);
             say_report_off_page(s, &drawn_layouts);
+            say_report_keys(s, &drawn_layouts);
             say_report_tables(s, tables);
             say_sections_not_drawn(s, pages, 1);
             say_report_pictures(s, pages, 1);
@@ -1443,6 +1444,7 @@ fn report_pages_bytes(
     say_report_credits(s, &credits);
     say_report_clipped(s, &clipped);
     say_report_off_page(s, &drawn_layouts);
+    say_report_keys(s, &drawn_layouts);
     super::layout::pictured_notices(s, &frames_pictured, &pages_pictured);
     say_report_tables(s, tables);
     say_sections_not_drawn(s, pages, n);
@@ -1620,6 +1622,22 @@ fn say_report_clipped(s: &mut Session, clipped: &ClippedTexts) {
         let Some(note) = rustgis_render::layout::clipped_text_notice(layout, &texts) else { continue };
         let name = crate::project::short_name(&layout.name);
         s.warn(format!("The report, layout \"{name}\": {note}"));
+    }
+}
+
+/// Says what the colorbars and bivariate keys of the layouts the report's pages draw leave out or
+/// draw as a placeholder (#5197), as a layout's export says it, each notice naming its layout.
+fn say_report_keys(s: &mut Session, drawn: &std::collections::BTreeSet<usize>) {
+    let mut said = Vec::new();
+    for layout in drawn.iter().filter_map(|li| s.project.layouts.get(*li)) {
+        let name = crate::project::short_name(&layout.name);
+        // An anchored one whose frame doesn't show its place isn't drawn (#3925).
+        let layout = rustgis_render::layout::anchored_page(layout, &s.project.maps);
+        let notes = rustgis_render::layout::colorbars_said(&layout, &s.project.maps);
+        said.extend(notes.into_iter().map(|(_, note)| note.prefixed(&format!("The report, layout \"{name}\""))));
+    }
+    for note in said {
+        s.say_warning(note);
     }
 }
 

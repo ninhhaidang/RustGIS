@@ -1,6 +1,7 @@
 //! The Format pane of the selected layout element; each element's own rows are in its file under `format/`.
 
 mod anchor;
+mod bivariate;
 mod chart;
 mod checklist;
 mod colorbar;
@@ -21,6 +22,8 @@ use crate::points::Unit;
 use crate::theme::{Tokens, semibold};
 use crate::widgets::Dragged;
 use anchor::*;
+use bivariate::*;
+pub(super) use bivariate::{class_orders, order_settles};
 use chart::*;
 use colorbar::*;
 use egui::{Color32, Ui, vec2};
@@ -119,6 +122,8 @@ pub(super) fn field_change(field: &Field, current: &str, text: String, place: Op
         },
         // An emptied unit label gives the unit's abbreviation back.
         Field::Own("unitLabel") if text.is_empty() => json!({"unitLabel": Value::Null}),
+        // A bivariate key's order box is a list.
+        Field::Own(key @ ("xClasses" | "yClasses")) => json!({*key: order_named(&text)}),
         Field::Own(key) => json!({*key: text}),
         Field::Label { layer, class: None } => json!({"labels": {&**layer: text}}),
         Field::Label { layer, class: Some(class) } => json!({"classLabels": {&**layer: {&**class: text}}}),
@@ -413,6 +418,7 @@ pub(super) fn properties(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li:
                     ElementKind::Text { .. } => text_rows(app, ui, &e, &update),
                     ElementKind::Legend { .. } => legend_property_rows(app, ui, li, &e, &update),
                     ElementKind::Colorbar { .. } => colorbar_rows(app, ui, layout, li, &e, &update),
+                    ElementKind::Bivariate(_) => bivariate_rows(app, ui, layout, li, &e, &update),
                     ElementKind::MapFrame { .. } => frame_rows(app, ui, li, &e, &update),
                     ElementKind::NorthArrow { .. } => north_arrow_rows(app, ui, &e, &update),
                     ElementKind::Picture { .. } => picture_rows(app, ui, li, &e, &update),
@@ -423,8 +429,8 @@ pub(super) fn properties(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li:
                     ElementKind::Line { .. } => line_rows(app, ui, li, &e, &update),
                     _ => {}
                 }
-                // A legend's, colorbar's, table's or chart's ink (#2257), on and off as a background
-                // is: off is the default dark grey, which isn't the same as a dark grey ink (a table
+                // A legend's, colorbar's, table's, chart's or bivariate key's ink (#2257), on and off
+                // as a background is: off is the default dark grey, which isn't the same as a dark grey ink (a table
                 // keeps its white cells only without one). Turned on, it starts white over a dark
                 // colour and dark grey otherwise (`first_ink`), so its text never disappears.
                 if e.kind.takes_ink() {

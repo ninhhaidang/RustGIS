@@ -189,6 +189,27 @@ fn a_streamed_layers_classes_count_the_whole_source() {
     }
 }
 
+/// A bivariate key's shares (#5197) are of the features the layer's definition query keeps, held
+/// whole or read in place.
+#[test]
+fn a_bivariate_keys_classes_count_the_features_the_query_keeps() {
+    for streamed in [false, true] {
+        let mut map = classed(&["1-1", "2-1", "1-1", "zz", "2-2", "1-1"]);
+        let symbol = Symbol::default_for(GeometryType::Point, 0);
+        map.layers[0].renderer = unique(["1-1", "2-1", "1-2", "2-2"].map(String::from).to_vec(), symbol, None);
+        if streamed {
+            in_place(&mut map.layers[0], FILE);
+        }
+        let key = rustgis_map::layout::BivariateKey::new(1, "pts".into());
+        let mut counts = |query: &str| {
+            map.layers[0].definition_query = Some(query.into());
+            counted_classes(&mut map, &key, 1e6, &mut None, &Env::default()).unwrap().unwrap()[..4].to_vec()
+        };
+        assert_eq!(counts("g <> '2-1'"), [3, 0, 0, 1], "streamed {streamed}");
+        assert_eq!(counts("g = 'nothing'"), [0; 4], "streamed {streamed}");
+    }
+}
+
 /// Classes that look alike and share a label are one row, counting the features of all of them
 /// (#3298), on a layer held whole or read in place.
 #[test]

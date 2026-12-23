@@ -725,12 +725,13 @@ fn on_frame(mask: Option<&Mask>, (w, h): (u32, u32), (x, y): (f32, f32)) -> bool
 const EXTENT_NUMBER_SIZE: f32 = 10.0;
 
 /// What the page's legends read of their frames' maps before any element is drawn: each frame's
-/// shown classes (with or without their no-data rows), and the features each counting legend
-/// counted.
+/// shown classes (with or without their no-data rows), the features each counting legend counted,
+/// and those of each class of the layer each bivariate key with shares shows (#5197).
 #[derive(Default)]
 struct LegendReads {
     shown: Vec<(u32, bool, Vec<(u32, Vec<LegendEntry>)>)>,
     counted: Vec<(u32, Vec<StreamedCount>)>,
+    classes: Vec<(u32, Vec<u64>)>,
 }
 
 #[cfg(test)]
@@ -827,6 +828,19 @@ fn draw_page(
                 };
                 own.counted.push((e.id, counts));
             }
+        }
+        if let ElementKind::Bivariate(key) = &e.kind
+            && key.shares
+            && let Some(&(_, mi, cam, _, _)) = frame(key.frame)
+            && let Some(map) = maps.get_mut(mi)
+        {
+            let scale = map.ground_res_at(&cam) / rustgis_geom::PIXEL_M;
+            let mut failed_source = None;
+            let Some(counts) = counted_classes(map, key, scale, &mut failed_source, env) else {
+                *source_error = failed_source_error(map, failed_source);
+                return None;
+            };
+            own.classes.extend(counts.map(|counts| (e.id, counts)));
         }
     }
     let reads = within.unwrap_or(&own);
@@ -1356,11 +1370,7 @@ fn draw_page(
                 match data {
                     Some(data) => {
                         drawn_chart(e.id, &data);
-                        // What the page shows under it: its paper, and its background over that.
-                        let paper = layout.paper.unwrap_or(Rgba::rgb(0xFF, 0xFF, 0xFF));
-                        let paper =
-                            e.background.as_ref().map_or(paper, |b| paper.lerp(b.fill.with_alpha(255), f64::from(b.fill.a()) / 255.0));
-                        let look = ChartLook { paper, ..e.kind.chart_drawn_look(&data).unwrap_or_default() };
+                        let look = ChartLook { paper: paper_under(layout, e), ..e.kind.chart_drawn_look(&data).unwrap_or_default() };
                         chart(&mut pm, r, &data, &look, color.unwrap_or(INK), ppp, layout.decimal_comma)
                     }
                     None => placeholder(&mut pm, r, "Chart", ppp),
@@ -1375,7 +1385,11 @@ fn draw_page(
                 }
             }
             ElementKind::Bivariate(key) => match frame(key.frame).and_then(|fr| maps.get(fr.1)).and_then(|m| bivariate_shown(m, key)) {
-                Some(grid) => bivariate(&mut pm, r, (key, &grid), ppp as f32),
+                Some(grid) => {
+                    let counts = reads.classes.iter().find(|(id, _)| *id == e.id);
+                    let shares = counts.map(|(_, counts)| grid.shares(counts)).unwrap_or_default();
+                    bivariate(&mut pm, r, (key, &grid), (&shares, layout.decimal_comma), paper_under(layout, e), ppp as f32);
+                }
                 None => placeholder(&mut pm, r, "Bivariate Key", ppp),
             },
             ElementKind::Rectangle { fill, outline, width, radius, dash } => {
@@ -1834,6 +1848,12 @@ fn decimal(s: String, comma: bool) -> String {
             c => c,
         })
         .collect()
+}
+
+/// What the page shows under element `e`: its paper, and the element's background over that.
+fn paper_under(layout: &Layout, e: &rustgis_map::layout::Element) -> Rgba {
+    let paper = layout.paper.unwrap_or(Rgba::rgb(0xFF, 0xFF, 0xFF));
+    e.background.as_ref().map_or(paper, |b| paper.lerp(b.fill.with_alpha(255), f64::from(b.fill.a()) / 255.0))
 }
 
 /// A grey box with `label` in it, where a frame's map can't be drawn.

@@ -31,7 +31,7 @@ pub struct TextLoss {
     /// spill out of its box, or an end is left out for touching the other ([`colorbar_plan`]). For
     /// a profile, also set, with no line counted, when its title is shortened or left out between
     /// its section's names ([`profile_title_cut`]). For a bivariate key, also set, with no line
-    /// counted, when its titles don't fit ([`bivariate_cut`]).
+    /// counted, when its titles or shares don't fit ([`bivariate_cut`]).
     pub below_box: bool,
     /// Some of them come past the 200 lines a text draws, whatever its box: only splitting the
     /// text draws them.
@@ -167,7 +167,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                     unit_label: None,
                 });
             }
-            // A bivariate key's titles without the room to be drawn whole (#5197).
+            // A bivariate key's titles or shares without the room to be drawn whole (#5197).
             if let ElementKind::Bivariate(key) = &e.kind {
                 return bivariate_cut(layout, maps, key, r, ppp).then(|| TextLoss {
                     id: e.id,
@@ -430,7 +430,7 @@ pub fn clipped_text_notice(layout: &Layout, clipped: &[(u32, String)]) -> Option
     } else if profiles {
         "make the profile longer or its title shorter, so its title fits between its section's names"
     } else if keys {
-        "make the bivariate key larger, its axis titles shorter or its text size smaller, so its titles fit"
+        "make the bivariate key larger, its axis titles shorter or its text size smaller, so its titles and shares fit"
     } else if wraps.contains(&Some(false)) {
         "resize or move the text, reduce its size, add line breaks, or turn on Wrap to the box"
     } else if wraps.iter().all(|w| *w == Some(true)) {

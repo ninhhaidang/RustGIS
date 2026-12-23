@@ -3099,9 +3099,15 @@ impl Layer {
         }
     }
 
+    /// The features drawn in each class of `count`, Unique Values' in the order of its classes and
+    /// the fallback's last; `None` when they were too many to class.
+    pub fn class_counts<'a>(&self, count: &'a LegendCount) -> Option<&'a [u64]> {
+        (!self.renderer.too_many_to_class(count.features)).then_some(count.classes.as_slice())
+    }
+
     /// The legend rows and number of drawn features ([`Layer::counted_legend`]) of `count`.
     pub fn legend_of_count(&self, count: &LegendCount, all: bool, no_data: bool) -> (Vec<symbology::LegendEntry>, u64) {
-        let classes = (!self.renderer.too_many_to_class(count.features)).then_some(count.classes.as_slice());
+        let classes = self.class_counts(count);
         let mut entries = self.with_size_legend(self.renderer.counted_entries(&self.dataset, classes, all));
         if no_data
             && (all || count.missing > 0)

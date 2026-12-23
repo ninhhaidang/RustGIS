@@ -1385,6 +1385,18 @@ pub fn paint(painter: &Painter, r: Rect, name: &str, ink: Color32, accent: Color
                 p.line(&[(x - 1.6, 18.5), (x + 1.6, 18.5)], 1.3, ink);
             }
         }
+        // A grid of two ramps crossed, with an arrow along each side.
+        "bivariate_key" => {
+            for i in 0..9u8 {
+                let (x, y) = (f32::from(i % 3), f32::from(i / 3));
+                let fill = p.tint(40).lerp_to_gamma(accent, x / 2.0).lerp_to_gamma(amber, y / 4.0);
+                p.rect(7.0 + x * 5.0, 12.0 - y * 5.0, 4.6, 4.6, Some(fill), None, 0.0);
+            }
+            p.line(&[(4.0, 17.0), (4.0, 3.0)], 1.2, ink);
+            p.line(&[(2.0, 5.5), (4.0, 3.0), (6.0, 5.5)], 1.2, ink);
+            p.line(&[(7.0, 20.0), (21.0, 20.0)], 1.2, ink);
+            p.line(&[(18.5, 18.0), (21.0, 20.0), (18.5, 22.0)], 1.2, ink);
+        }
         "extension" => {
             // A puzzle piece with an on/off switch.
             p.rect(2.5, 4.5, 12.0, 11.0, Some(p.tint(40)), Some((1.3, ink)), 2.0);
@@ -1507,6 +1519,7 @@ pub const ALL: &[&str] = &[
     "stats",
     "chart",
     "colorbar",
+    "bivariate_key",
     "layout_profile",
     "count",
     "calc_geom",

@@ -159,6 +159,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-section",
     "layout-profile",
     "layout-bivariate",
+    "layout-bivariate-shares",
     NATIVE_COORDINATES,
     CRS_BLOCK,
     POLYGON_ON_LEFT,

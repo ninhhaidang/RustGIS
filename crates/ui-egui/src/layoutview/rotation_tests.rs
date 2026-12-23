@@ -15,6 +15,10 @@ const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkY
 /// layout's place and the element's id. `after` is set on it first.
 fn pane(params: Value, after: Value) -> (Harness, usize, u32) {
     let mut app = RustGisApp::with_sample();
+    if params["kind"] == "bivariate" {
+        let two = "case when pop_est < 5000000 then '1' else '2' end || '-' || case when name < 'K' then '1' else '2' end";
+        app.run("layer.symbology", json!({"layer": "Countries", "type": "unique", "expression": two})).unwrap();
+    }
     app.run("layout.new", json!({"name": "Turned"})).unwrap();
     let li = app.session.active_layout.unwrap();
     let frame = app.session.project.layouts[li].elements.iter().find(|e| matches!(e.kind, ElementKind::MapFrame { .. })).unwrap().id;
@@ -79,6 +83,7 @@ fn turning() -> Vec<Value> {
         json!({"kind": "scaleBar"}),
         json!({"kind": "legend"}),
         json!({"kind": "colorbar"}),
+        json!({"kind": "bivariate"}),
         json!({"kind": "table", "layer": "Countries"}),
         json!({"kind": "chart", "layer": "Countries", "field": "pop_est"}),
         json!({"kind": "rectangle", "x": 10, "y": 10, "w": 30, "h": 20}),

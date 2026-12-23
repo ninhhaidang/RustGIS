@@ -141,6 +141,7 @@ fn a_saved_layout_file_requires_what_its_elements_use_and_reads_back_the_same() 
         ("section", include_str!("../../../../schema/fixtures/layout_section.rgis")),
         ("profile", include_str!("../../../../schema/fixtures/layout_profile.rgis")),
         ("bivariate", include_str!("../../../../schema/fixtures/layout_bivariate.rgis")),
+        ("bivariate-shares", include_str!("../../../../schema/fixtures/layout_bivariate_shares.rgis")),
         ("legend-text", include_str!("../../../../schema/fixtures/layout_legend_text.rgis")),
         ("legend-fit", include_str!("../../../../schema/fixtures/layout_legend_fit.rgis")),
         ("legend-class-labels", include_str!("../../../../schema/fixtures/layout_legend_class_labels.rgis")),

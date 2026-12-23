@@ -1071,7 +1071,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   picked. From a command:
   `layout.addElement={"kind":"colorbar","layer":"DEM","title":"Elevation (m)","orientation":"vertical","ticks":3,"textSize":12,"decimals":1}`.
   For a Graduated Colors layer: `layout.addElement={"kind":"colorbar","layer":"Countries","title":"Population"}`.
-- **Bivariate Key**, added by a command: the key of a map coloured by two variables at once, as a square
+- **Bivariate Key**: the key of a map coloured by two variables at once, as a square
   grid of the layer's class colours: the classes of the first variable grow to the right, those of
   the second upward, with an arrow along each side. The layer is a vector layer drawn by
   **Unique Values**, by a field or by an expression, each class value naming its class of both
@@ -1082,21 +1082,27 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   `case when income < 20 then '1' when income < 50 then '2' else '3' end || '-' || case when forest < 0.3 then '1' when forest < 0.6 then '2' else '3' end`.
   A layer that doesn't fit, one drawn with stacked strokes or fills or with image markers, or one
   whose colours an expression sets (`layer.symbolBy`), is refused, saying why.
-  `"layer"` names it (without one, the top visible layer that fits is taken, other than one whose
-  values split only at a space or a decimal point), and `"xTitle"` and `"yTitle"` the variables (a
-  long title is broken to up to three lines along its axis). Classes that are numbers go by value,
-  low to high, and words in the order of the layer's class list, which goes by the legend labels
-  given to classes too: `High, Low, Medium`, unless reordered there. A notice says that order, and
-  `"xClasses"` and `"yClasses"` give another, low to high. `"textSize"` and `"color"` set the text
-  size and the ink. `layout.update` changes them all; another layer whose classes an order doesn't
-  name drops that order, which a notice says.
+  Its properties pick the **Layer** (to start with, the top visible one that fits, other than one
+  whose values split only at a space or a decimal point), the **X title** and **Y title** (none to
+  start with; a long one is broken to up to three lines along its axis), the **X classes** and
+  **Y classes** in order, low to high, the **Text size** and the **Ink**. Without an order given,
+  classes that are numbers go by value, and words in the order of the layer's class list, which goes
+  by the legend labels given to classes too: `High, Low, Medium`, unless reordered there. A notice
+  says that order. The boxes part the classes at commas: a class with a comma in its name is put in
+  order by a command, in `"xClasses"` or `"yClasses"`. Another layer whose classes an order doesn't
+  name drops that order, which a notice says. **Shares** writes in each cell its share of the
+  features in the key's classes, in black or white, whichever stands out, adding up to 100%: those
+  a legend's **Feature counts** count, wherever the frame looks. A layer whose features they don't
+  count (read from a database, over the web or a view at a time, or in Unique Values by an
+  expression over too many features and classes) has no shares, which a notice says.
   The key follows the layer's colours. A combination that no class has, or whose class is switched
   off, is an empty outlined cell, and a class of missing values (`<Null>`) has no cell: a notice
   says so, as an export does. When the layer is removed, or drawn another way so that it no longer
   fits, the key is an empty placeholder, which an export says, until it is put back or another one
-  is picked. Titles without the room to be written whole are said with the page's cut-off texts.
-  For example:
-  `layout.addElement={"kind":"bivariate","layer":"Municipalities","xTitle":"Income","yTitle":"Forest cover","xClasses":["Low","Medium","High"]}`.
+  is picked. Titles or shares without the room to be written whole are said with the page's cut-off
+  texts.
+  From a command:
+  `layout.addElement={"kind":"bivariate","layer":"Municipalities","xTitle":"Income","yTitle":"Forest cover","xClasses":["Low","Medium","High"],"shares":true}`.
 - **Shapes**: **Rectangle**, **Circle**, **Ellipse** and **Line** add a shape in the middle of
   the page, to frame, highlight or divide parts of it. The Line menu starts a horizontal, vertical
   or diagonal line; turn it to any angle with its rotation handle or properties.

@@ -2,7 +2,7 @@
 //! arrow and a title along each axis.
 
 use super::*;
-use rustgis_map::layout::{BivariateCell, BivariateGrid, BivariateKey, bivariate_grid};
+use rustgis_map::layout::{BivariateCell, BivariateGrid, BivariateKey, bivariate_grid, chart_ink_on, shares_unread};
 
 /// A title's line height, and the room an arrow takes between the grid and the title, as multiples
 /// of the text's size.
@@ -10,6 +10,8 @@ const TITLE_LINE: f32 = 1.2;
 const ARROW_ROOM: f32 = 0.9;
 /// The most lines an axis title is broken into.
 const MAX_TITLE_LINES: usize = 3;
+/// The widest share written ("100%" is narrower): what a cell must have room for.
+const WIDEST_SHARE: &str = "88.8%";
 
 /// A bivariate key laid out in its element ([`bivariate_plan`]): what [`bivariate`] draws, and what
 /// the page's cut-off check ([`text_losses`]) says of it, from one layout.
@@ -22,7 +24,9 @@ pub(super) struct BivariatePlan {
     cell: f32,
     /// The room of each axis' arrow; 0 in a box too small for the arrows and titles.
     arrow: f32,
-    /// Whether a title loses lines for want of room.
+    /// Whether the shares are written, when asked for: a cell has the room for one.
+    shares: bool,
+    /// Whether a title loses lines, or the shares are left out, for want of room.
     pub(super) cut: bool,
 }
 
@@ -95,12 +99,22 @@ pub(super) fn bivariate_plan(r: Rect, key: &BivariateKey, grid: &BivariateGrid, 
         (r.x() + (r.width() - left - cell * nx) / 2.0 + left).round(),
         (r.y() + (r.height() - under - cell * ny) / 2.0 + cell * ny).round(),
     );
-    BivariatePlan { x_title, y_title, corner, cell, arrow, cut }
+    let room = text::measure(WIDEST_SHARE, px / 1.33, false) + px * 0.2 <= cell && line <= cell;
+    BivariatePlan { x_title, y_title, corner, cell, arrow, shares: key.shares && room, cut: cut || (key.shares && !room) }
 }
 
 /// Draws `key`'s `grid` in `r`: its cells, x growing to the right and y upward, an empty outlined
-/// cell where no class is drawn; an arrow along each axis, to the higher classes; and the axis titles.
-pub(super) fn bivariate(pm: &mut Canvas, r: Rect, (key, grid): (&BivariateKey, &BivariateGrid), ppp: f32) {
+/// cell where no class is drawn; an arrow along each axis, to the higher classes; the axis titles;
+/// and `shares`, one per cell ([`BivariateGrid::shares`]; none, no numbers), in the ink that stands
+/// out from each cell's colour over `paper`, with a decimal `comma` or not.
+pub(super) fn bivariate(
+    pm: &mut Canvas,
+    r: Rect,
+    (key, grid): (&BivariateKey, &BivariateGrid),
+    (shares, comma): (&[Option<u32>], bool),
+    paper: Rgba,
+    ppp: f32,
+) {
     let plan = bivariate_plan(r, key, grid, ppp);
     let ink = key.color.unwrap_or(INK);
     let px = label_px(key.text_size, ppp);
@@ -123,8 +137,24 @@ pub(super) fn bivariate(pm: &mut Canvas, r: Rect, (key, grid): (&BivariateKey, &
     }
     for (i, c) in grid.cells.iter().enumerate() {
         let (x, y) = place(i);
-        if !matches!(c, BivariateCell::Class(..)) {
-            outline(pm, x, y, cell, cell);
+        match c {
+            BivariateCell::Class(_, colour) => {
+                if let Some(share) = shares.get(i).copied().flatten().filter(|_| plan.shares) {
+                    let ink = chart_ink_on(*colour, paper);
+                    text::text_at(
+                        pm,
+                        &share_text(share, comma),
+                        x + cell / 2.0,
+                        y + cell / 2.0,
+                        px,
+                        ink,
+                        false,
+                        text::Align::Center,
+                        false,
+                    );
+                }
+            }
+            BivariateCell::Off(_) | BivariateCell::Missing => outline(pm, x, y, cell, cell),
         }
     }
     outline(pm, x0, y0 - up, across, up);
@@ -163,6 +193,14 @@ fn arrow(pm: &mut Canvas, from: (f32, f32), to: (f32, f32), px: f32, ink: Rgba, 
     arrow_head(pm, to, (ux, uy), (head, head * 0.4), ink);
 }
 
+/// A share of `tenths` of a percent as a cell shows it: "11.1%", all of it "100%".
+fn share_text(tenths: u32, comma: bool) -> String {
+    if tenths >= 1000 {
+        return "100%".into();
+    }
+    format!("{}{}{}%", tenths / 10, if comma { ',' } else { '.' }, tenths % 10)
+}
+
 /// The grid `key` draws of its layer in `map`, its frame's; `None` where it draws a placeholder:
 /// its layer gone, one it can't show, or with every class switched off.
 pub(super) fn bivariate_shown(map: &Map, key: &BivariateKey) -> Option<BivariateGrid> {
@@ -175,12 +213,14 @@ pub(super) fn bivariate_map<'a>(layout: &Layout, maps: &'a [Map], key: &Bivariat
     maps.get(map_index(maps, map)?)
 }
 
-/// Whether key `key`, drawn in `r`, leaves out lines of its titles ([`bivariate_plan`]). One drawn
-/// as its placeholder, or without ink, says nothing of them.
+/// Whether key `key`, drawn in `r`, leaves out lines of its titles or its shares
+/// ([`bivariate_plan`]). One drawn as its placeholder says nothing of them, nor of its titles one
+/// without ink, whose shares are written in an ink of their own.
 pub(super) fn bivariate_cut(layout: &Layout, maps: &[Map], key: &BivariateKey, r: Rect, ppp: f32) -> bool {
-    if key.color.is_some_and(|c| c.a() == 0) {
-        return false;
-    }
-    let shown = bivariate_map(layout, maps, key).and_then(|m| bivariate_shown(m, key));
-    shown.is_some_and(|grid| bivariate_plan(r, key, &grid, ppp).cut)
+    let Some(map) = bivariate_map(layout, maps, key) else { return false };
+    let Some(grid) = bivariate_shown(map, key) else { return false };
+    // Shares that can't be counted are said as such: no size would write them.
+    let shares = key.shares && map.layer_by_name(&key.layer).is_some_and(|l| shares_unread(l).is_none());
+    let plan = bivariate_plan(r, &BivariateKey { shares, ..key.clone() }, &grid, ppp);
+    if key.color.is_some_and(|c| c.a() == 0) { shares && !plan.shares } else { plan.cut }
 }

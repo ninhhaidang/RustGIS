@@ -2214,6 +2214,89 @@ fn a_table_takes_its_header_and_text_size_in_the_format_pane() {
     assert_eq!(h.state().session.undo_depth(), undo + 1, "one step");
 }
 
+/// A bivariate key's title, order and shares are set in the Format pane through layout.update,
+/// each one undo step, and text left in a box is saved by a click on the page (#5197).
+#[test]
+fn a_bivariate_key_is_set_in_the_format_pane() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::layout::ElementKind;
+    let mut app = RustGisApp::with_sample();
+    let two = "case when pop_est < 5000000 then 'Low' else 'High' end || '|' || case when name < 'K' then '1' else '2' end";
+    app.run("layer.symbology", json!({"layer": "Countries", "type": "unique", "expression": two})).unwrap();
+    app.run("layout.new", json!({"name": "Keyed", "template": "map"})).unwrap();
+    let id = app.run("layout.addElement", json!({"kind": "bivariate"})).unwrap()["element"].as_u64().unwrap() as u32;
+    let li = app.session.active_layout.unwrap();
+    app.layout.selected = Some(id);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    let key = |h: &egui_kittest::Harness<'_, RustGisApp>| match &h.state().session.project.layouts[li].element(id).unwrap().kind {
+        ElementKind::Bivariate(key) => key.clone(),
+        k => panic!("{k:?}"),
+    };
+    let undo = h.state().session.undo_depth();
+    h.get_by_role_and_label(Role::CheckBox, "Shares").click_accesskit();
+    h.run_steps(3);
+    assert!(key(&h).shares);
+    let mut type_in = |label: &str, text: &str, enter: bool| {
+        h.get_by_role_and_label(Role::TextInput, label).focus();
+        h.run_steps(2);
+        h.event(egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+        if enter {
+            h.key_press(egui::Key::Enter);
+        } else {
+            super::commit_drafts(h.state_mut());
+        }
+        h.run_steps(3);
+        key(&h)
+    };
+    assert_eq!(type_in("X title", "Population", true).x_title, "Population");
+    // The box shows the order drawn, "High, Low" as the layer lists them.
+    assert_eq!(type_in("X classes", "Low, High", true).x_classes, ["Low", "High"]);
+    assert_eq!(type_in("Y classes", "2, 1", false).y_classes, ["2", "1"]);
+    // Emptied, the usual order again.
+    assert!(type_in("X classes", " ", true).x_classes.is_empty());
+    assert_eq!(h.state().session.undo_depth(), undo + 5, "one step each");
+    // Emptied again, or typed as it is drawn, the box still shows the order drawn; also when the
+    // window, on losing the keys, sends what is being typed.
+    for (text, entered) in [(" ", true), ("High,Low", true), (" ", false), ("High,Low", false)] {
+        h.get_by_role_and_label(Role::TextInput, "X classes").focus();
+        h.run_steps(2);
+        let all =
+            egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        h.event(all);
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+        if entered {
+            h.key_press(egui::Key::Enter);
+        } else {
+            super::commit_drafts(h.state_mut());
+        }
+        h.run_steps(3);
+        let shown = h.get_by_role_and_label(Role::TextInput, "X classes").value();
+        assert_eq!(shown.as_deref(), Some("High, Low"), "after '{text}', entered: {entered}");
+    }
+}
+
 /// A colorbar's text size is typed and its decimals picked in the Format pane through
 /// layout.update, each one undo step (#3437).
 #[test]

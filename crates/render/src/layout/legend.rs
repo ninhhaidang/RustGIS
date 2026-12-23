@@ -205,6 +205,38 @@ pub(super) fn complete_counted_legends(
     Some(out)
 }
 
+/// The features drawn at 1:`scale` in each class of the layer `key` shows (#5197), in the order of
+/// its classes, a streamed layer's from one whole read of its source, as
+/// [`complete_counted_legends`] reads it; `Some(None)` where they can't be counted
+/// ([`rustgis_map::layout::bivariate_said`] says why) or the key draws a placeholder.
+pub(super) fn counted_classes(
+    map: &mut Map,
+    key: &rustgis_map::layout::BivariateKey,
+    scale: f64,
+    failed_source: &mut Option<u64>,
+    env: &Env,
+) -> Option<Option<Vec<u64>>> {
+    if super::bivariate_shown(map, key).is_none() {
+        return Some(None);
+    }
+    let Some(id) = map.layer_by_name(&key.layer).map(|l| l.id) else { return Some(None) };
+    let Some(layer) = map.layers.iter_mut().find(|l| l.id == id) else { return Some(None) };
+    // Before any read: a source that can't be counted by class isn't read whole for nothing.
+    if rustgis_map::layout::shares_unread(layer).is_some() {
+        return Some(None);
+    }
+    let mut count = rustgis_map::LegendCount::default();
+    if layer.dataset.windowed {
+        let Some(source) = layer.source.as_ref().and_then(|s| s.count_source()) else { return Some(None) };
+        read_whole(layer, source.as_ref(), failed_source, &mut |chunk, offset| {
+            chunk.count_for_legend(scale, &env.at_row_offset(offset), &mut count);
+        })?;
+    } else {
+        layer.count_for_legend(scale, env, &mut count);
+    }
+    Some(layer.class_counts(&count).map(<[u64]>::to_vec))
+}
+
 /// The features a legend counts (#3237): those of the layers holding all of theirs, on the page
 /// `env`, and the streamed layers' from [`complete_counted_legends`].
 #[derive(Clone, Copy)]

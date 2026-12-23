@@ -658,8 +658,13 @@ well.
 Projects with the key of a layer drawn by two variables (an element of kind `Bivariate`) require
 `layout-bivariate`, so an older reader refuses them instead of dropping the element (#5197). A saved
 `layout.addElement` of one requires it too, and so does a `layout.update` with a key only it reads
-(`xTitle`, `yTitle`, `xClasses`, `yClasses`) and a saved `layout.import` whose `text` has
+(`xTitle`, `yTitle`, `xClasses`, `yClasses`, `shares`) and a saved `layout.import` whose `text` has
 one.
+
+Projects with a bivariate key that writes its cells' shares (`shares`) require
+`layout-bivariate-shares` besides, so an older reader refuses them instead of drawing the key without
+the numbers (#5197). A saved `layout.addElement` or `layout.update` that gives `shares` requires it
+too, and so does a saved `layout.import` whose `text` has such a key.
 
 Projects with a legend, a scale bar or a grid whose text isn't its default size (`text_size` on
 a legend, 9 points by default, or on a scale bar, 8; `label_size` on a frame's grid, 8) require

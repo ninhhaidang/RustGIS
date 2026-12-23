@@ -18,12 +18,15 @@ const COLOURS: [Rgba; 9] = [
     Rgba::rgb(0x3B, 0x49, 0x94),
 ];
 
-/// A map of one point layer, "Two", of nine classes "1-1" to "3-3" (x first), a feature in each.
+/// A map of one point layer, "Two", of nine classes "1-1" to "3-3" (x first), the class at cell
+/// `i` with `i + 1` features.
 pub(crate) fn nine() -> Map {
     let mut d = Dataset::new("Two", GeometryType::Point, vec![Field::new("class", FieldType::Text)]);
     let value = |i: usize| format!("{}-{}", i % 3 + 1, i / 3 + 1);
     for i in 0..9 {
-        d.push(Some(Geometry::Point(Coord::new(i as f64, 0.0))), vec![Value::Text(value(i))]);
+        for n in 0..=i {
+            d.push(Some(Geometry::Point(Coord::new(i as f64, n as f64))), vec![Value::Text(value(i))]);
+        }
     }
     let mut map = Map::new("m");
     let id = map.add_dataset(d);
@@ -59,7 +62,7 @@ fn key_of(layout: &Layout, id: u32) -> &BivariateKey {
     }
 }
 
-/// The colour in the corner of each cell of the key on `page`, bottom row first.
+/// The colour in the corner of each cell of the key on `page`, bottom row first, clear of its share.
 fn cells(layout: &Layout, id: u32, map: &Map, page: &Pixmap) -> Vec<(u8, u8, u8)> {
     let k = PT_PER_MM as f32;
     let r = Rect::from_xywh(10.0 * k, 10.0 * k, 60.0 * k, 60.0 * k).unwrap();
@@ -79,7 +82,7 @@ fn plain(colours: [Rgba; 9]) -> Vec<(u8, u8, u8)> {
 fn nine_cells_show_the_layers_colours_with_x_to_the_right_and_y_upward() {
     let mut map = nine();
     let (layout, id) = keyed(&map, |key| {
-        (key.x_title, key.y_title) = ("Income".into(), "Forest".into());
+        (key.x_title, key.y_title, key.shares) = ("Income".into(), "Forest".into(), true);
     });
     assert_eq!(cells(&layout, id, &map, &page(&layout, &map)), plain(COLOURS));
     // It follows the layer: a class recoloured shows its new colour.
@@ -158,8 +161,8 @@ fn a_key_draws_nothing_outside_its_box() {
 }
 
 #[test]
-fn titles_without_the_room_are_said() {
-    let map = nine();
+fn titles_and_shares_without_the_room_are_said() {
+    let mut map = nine();
     let lost = |change: fn(&mut BivariateKey)| {
         let (layout, id) = keyed(&map, change);
         let losses = crate::layout::text_losses(&layout, std::slice::from_ref(&map), 96.0, &PageInfo::default());
@@ -167,9 +170,9 @@ fn titles_without_the_room_are_said() {
         assert!(clipped.iter().all(|(i, _)| *i == id));
         crate::layout::clipped_text_notice(&layout, &clipped)
     };
-    assert_eq!(lost(|key| key.x_title = "Income".into()), None);
+    assert_eq!(lost(|key| (key.x_title, key.shares) = ("Income".into(), true)), None);
     let said = "Text is cut off in 1 layout element(s): Key (3); make the bivariate key larger, its axis titles shorter or its text \
-                size smaller, so its titles fit";
+                size smaller, so its titles and shares fit";
     let long = |key: &mut BivariateKey| key.x_title = "Income of the households ".repeat(8).trim().into();
     assert_eq!(lost(long).as_deref(), Some(said));
     // Without ink there is no title to lose.
@@ -178,6 +181,14 @@ fn titles_without_the_room_are_said() {
         key.color = Some(rustgis_map::Rgba([0, 0, 0, 0]));
     };
     assert_eq!(lost(inkless), None);
+    // The shares have an ink of their own.
+    assert_eq!(lost(|key| (key.text_size, key.shares) = (30.0, true)).as_deref(), Some(said));
+    let shares = |key: &mut BivariateKey| (key.text_size, key.shares, key.color) = (30.0, true, Some(rustgis_map::Rgba([0, 0, 0, 0])));
+    assert_eq!(lost(shares).as_deref(), Some(said));
+    // No size would write shares that can't be counted, which is said apart.
+    map.layers[0].dataset.windowed = true;
+    let (layout, _) = keyed(&map, |key| (key.text_size, key.shares) = (30.0, true));
+    assert!(crate::layout::text_losses(&layout, std::slice::from_ref(&map), 96.0, &PageInfo::default()).is_empty());
 }
 
 /// A layer drawn another way since, or gone, leaves a grey placeholder, which an export says.

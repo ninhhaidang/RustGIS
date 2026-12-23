@@ -24,12 +24,13 @@ pub(in crate::cmd::layout) const ADD_BIVARIATE_KEYS: &[&str] = &[
     "yTitle",
     "xClasses",
     "yClasses",
+    "shares",
     "color",
     "textSize",
 ];
 /// The keys only a bivariate key reads.
-pub(crate) const BIVARIATE_ONLY_KEYS: &[&str] = &["xTitle", "yTitle", "xClasses", "yClasses"];
-const ONLY_BIVARIATE: &str = "only bivariate keys take xTitle, yTitle, xClasses and yClasses";
+pub(crate) const BIVARIATE_ONLY_KEYS: &[&str] = &["xTitle", "yTitle", "xClasses", "yClasses", "shares"];
+const ONLY_BIVARIATE: &str = "only bivariate keys take xTitle, yTitle, xClasses, yClasses and shares";
 /// What `layout.update` reads for one besides [`ADD_BIVARIATE_KEYS`]; `shadow`, which is refused
 /// with the elements that cast none.
 const UPDATE_BIVARIATE_KEYS: &[&str] = &["element", "name", "visible", "locked", "anchor", "shadow"];
@@ -79,6 +80,11 @@ fn bivariate_params(
         if let Some(t) = given_name(p, k, "text")? {
             *title = crate::cmd::within(k, "an axis' title", t.trim(), MAX_BIVARIATE_TEXT)?;
         }
+    }
+    match p.get("shares").filter(|v| !v.is_null()) {
+        Some(Value::Bool(v)) => key.shares = *v,
+        Some(_) => return Err("shares is true or false".into()),
+        None => {}
     }
     if p.get("color").is_some() {
         key.color = given_color(p, "color")?;
@@ -154,8 +160,9 @@ pub(in crate::cmd::layout) fn changes_bivariate(p: &Value) -> bool {
 }
 
 /// Says what bivariate key `id` of layout `li`, added or changed by `p`, draws otherwise than asked:
-/// its empty cells, or the placeholder it is while its layer can't be shown; and, when `p` gives a
-/// layer or an order, or adds the key, the order its words are in for want of one.
+/// its empty cells, the shares it can't write, or the placeholder it is while its layer can't be
+/// shown; and, when `p` gives a layer or an order, or adds the key, the order its words are in for
+/// want of one.
 pub(in crate::cmd::layout) fn say_bivariate(s: &mut Session, li: usize, id: u32, p: &Value) {
     let said = s.project.layouts.get(li).and_then(|l| {
         let e = l.element(id)?;

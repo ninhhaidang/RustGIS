@@ -3908,6 +3908,10 @@ fn layout_groups(app: &mut RustGisApp, ui: &mut Ui) {
             if small(ui, app, "layout_profile", "Profile", desc, "ui.menu", Value::Null, false).clicked() {
                 add(app, json!({"kind": "profile"}));
             }
+            let desc = "Add the key of a layer coloured by two variables: a grid of its class colours.";
+            if small(ui, app, "bivariate_key", "Bivariate Key", desc, "ui.menu", Value::Null, false).clicked() {
+                add(app, json!({"kind": "bivariate"}));
+            }
         });
     });
     group(ui, "Shapes", |ui| {

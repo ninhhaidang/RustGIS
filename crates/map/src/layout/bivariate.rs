@@ -41,10 +41,13 @@ pub struct BivariateKey {
     pub x_classes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub y_classes: Vec<String>,
+    /// Whether each cell shows its class's share of the features the grid's classes draw.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shares: bool,
     /// The colour of its titles, arrows and outlines; none, the dark grey of [`INK`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Rgba>,
-    /// The size of its titles, in points, within [`LAYOUT_TEXT_SIZE`].
+    /// The size of its titles and shares, in points, within [`LAYOUT_TEXT_SIZE`].
     #[serde(default = "colorbar_text_pt", skip_serializing_if = "is_colorbar_text_pt")]
     pub text_size: f64,
 }
@@ -86,6 +89,7 @@ impl BivariateKey {
             y_title: String::new(),
             x_classes: Vec::new(),
             y_classes: Vec::new(),
+            shares: false,
             color: None,
             text_size: COLORBAR_TEXT_PT,
         }
@@ -114,6 +118,34 @@ impl BivariateGrid {
     /// Whether the layer draws none of its classes, every one switched off.
     pub fn all_off(&self) -> bool {
         !self.cells.iter().any(|c| matches!(c, BivariateCell::Class(..)))
+    }
+
+    /// Each cell's share of the features its classes draw, in tenths of a percent, from the number
+    /// each class of the layer has (`counts`, in the order of its list). They add up to 1000: what
+    /// rounding down leaves goes to the cells that lose most by it. Each is 0 when no feature is drawn;
+    /// `None` for a cell with no class drawn.
+    pub fn shares(&self, counts: &[u64]) -> Vec<Option<u32>> {
+        let of = |c: &BivariateCell| match c {
+            BivariateCell::Class(i, _) => Some(u128::from(counts.get(*i).copied().unwrap_or(0))),
+            BivariateCell::Off(_) | BivariateCell::Missing => None,
+        };
+        let total: u128 = self.cells.iter().filter_map(of).sum();
+        if total == 0 {
+            return self.cells.iter().map(|c| of(c).map(|_| 0)).collect();
+        }
+        let mut shares: Vec<Option<u32>> =
+            self.cells.iter().map(|c| of(c).map(|n| u32::try_from(n * 1000 / total).unwrap_or(1000))).collect();
+        let mut lost: Vec<(u128, usize)> =
+            self.cells.iter().enumerate().filter_map(|(i, c)| of(c).map(|n| (n * 1000 % total, i))).collect();
+        // The largest first; of equal ones, the first cell.
+        lost.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let left = 1000u32.saturating_sub(shares.iter().flatten().sum());
+        for (_, i) in lost.into_iter().take(left as usize) {
+            if let Some(Some(share)) = shares.get_mut(i) {
+                *share += 1;
+            }
+        }
+        shares
     }
 
     /// The combinations of the cells `which` picks, as the class values name them: the first 5.
@@ -309,8 +341,9 @@ pub fn bivariate_layer(map: &Map) -> Option<&Layer> {
 }
 
 /// What the bivariate key `name` of `l` says of what it draws otherwise than asked: that it draws
-/// an empty placeholder, or its empty cells (with no class, or one switched off) and the class of
-/// missing values it leaves out. `None` for `l`: its layer, its map or its map frame is gone.
+/// an empty placeholder, or its empty cells (with no class, or one switched off), the class of
+/// missing values it leaves out and the shares it can't write. `None` for `l`: its layer, its map or
+/// its map frame is gone.
 pub fn bivariate_said(l: Option<&Layer>, key: &BivariateKey, name: &str) -> Vec<Note> {
     let empty = |why: String| format!("the bivariate key \"{name}\" draws an empty placeholder: {why}");
     let Some(l) = l else {
@@ -347,7 +380,25 @@ pub fn bivariate_said(l: Option<&Layer>, key: &BivariateKey, name: &str) -> Vec<
         // Without its brackets, at which a notice would be cut (#4220).
         said.push(format!("the bivariate key \"{name}\" leaves out the Null class of '{}', whose features have no cell", l.name).into());
     }
+    if key.shares
+        && let Some(why) = shares_unread(l)
+    {
+        said.push(format!("the bivariate key \"{name}\" writes no shares: {why}").into());
+    }
     said
+}
+
+/// Why the features of `l` can't be counted by class, when they can't: read a part at a time from
+/// a source that isn't read whole for a page, or too many to class by an expression.
+pub fn shares_unread(l: &Layer) -> Option<String> {
+    let mut features = l.dataset.features.len();
+    if l.dataset.windowed {
+        let Some(source) = l.source.as_ref().and_then(|s| s.count_source()) else {
+            return Some(format!("'{}' is read from its source a part at a time, so its features aren't counted", l.name));
+        };
+        features = source.info().count.map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
+    }
+    l.renderer.too_many_to_class(features).then(|| format!("'{}' has too many features to class by its expression", l.name))
 }
 
 /// Which order the key `name` of `l` has the classes of an axis in, where they are words with no
@@ -615,5 +666,39 @@ mod tests {
         off(&mut l, &["1-1", "2-1", "2-2"]);
         let none = "the bivariate key \"K\" draws an empty placeholder: every class of 'Two' is switched off";
         assert_eq!(bivariate_said(Some(&l), &key, "K"), [none]);
+    }
+
+    #[test]
+    fn shares_that_cant_be_counted_are_said() {
+        let mut l = layer(&["1-1", "2-1", "1-2", "2-2"]);
+        let said = |l: &Layer, shares: bool| bivariate_said(Some(l), &BivariateKey { shares, ..BivariateKey::new(1, "Two".into()) }, "K");
+        assert_eq!(said(&l, true), [""; 0]);
+        let Renderer::Unique { expression, .. } = &mut l.renderer else { panic!() };
+        *expression = Some("class".into());
+        assert_eq!(said(&l, true), [""; 0], "few enough to class");
+        // Past the steps classing by an expression may take.
+        let row = l.dataset.features.iter().next().unwrap().clone();
+        l.dataset.features = vec![row; crate::symbology::MAX_LEGEND_STEPS / 4 + 1].into();
+        let many = "the bivariate key \"K\" writes no shares: 'Two' has too many features to class by its expression";
+        assert_eq!(said(&l, true), [many]);
+        // Read a part at a time, from no source that can be read whole.
+        l.dataset.windowed = true;
+        let part =
+            "the bivariate key \"K\" writes no shares: 'Two' is read from its source a part at a time, so its features aren't counted";
+        assert_eq!(said(&l, true), [part]);
+        assert_eq!(said(&l, false), [""; 0], "none asked for");
+    }
+
+    #[test]
+    fn shares_add_up_to_a_hundred_percent_of_the_classes_drawn() {
+        let mut l = layer(&["1-1", "2-1", "1-2", "2-2"]);
+        let grid = bivariate_grid(&l, &[], &[]).unwrap();
+        // The fallback's features, last, are no cell's.
+        assert_eq!(grid.shares(&[1, 1, 1, 0, 50]), [Some(334), Some(333), Some(333), Some(0)]);
+        assert_eq!(grid.shares(&[0, 0, 0, 0, 9]), [Some(0); 4]);
+        assert_eq!(grid.shares(&[u64::MAX, u64::MAX, 0, 0]), [Some(500), Some(500), Some(0), Some(0)]);
+        let Renderer::Unique { off, .. } = &mut l.renderer else { panic!() };
+        off.insert("2-2".into());
+        assert_eq!(bivariate_grid(&l, &[], &[]).unwrap().shares(&[1, 1, 2, 4]), [Some(250), Some(250), Some(500), None]);
     }
 }

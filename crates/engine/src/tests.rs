@@ -7112,7 +7112,7 @@ fn hostile_junk() -> Vec<Value> {
         json!({"type": "custom", "min": [1e308, "x", null, 4], "max": [null, -1e308, 5]}),
         json!({"type": "custom", "min": [1e308, null, 0], "max": [-1e308, f64::NAN, null], "red": 3}),
         json!({"kind": "colorbar", "ticks": -1e308, "tickSide": 7, "orientation": "x", "layer": "", "reverse": "maybe"}),
-        json!({"kind": "bivariate", "element": 1, "xTitle": "x".repeat(5000), "xClasses": [null, 1e308, {}], "yClasses": "a"}),
+        json!({"kind": "bivariate", "element": 1, "xTitle": "x".repeat(5000), "xClasses": [null, 1e308, {}], "yClasses": "a", "shares": 7}),
         json!({"kind": "bivariate", "element": 1, "layer": "Countries", "xTitle": "\n", "xClasses": ["", "", 2], "yClasses": [], "textSize": -1e308}),
         json!({"type": "albers", "lon_0": f64::MAX, "lat_1": "x", "lat_2": -1e308}),
         json!({"kind": "legend", "element": 1, "exclude": [null, 7, "", {"x": 1}]}),

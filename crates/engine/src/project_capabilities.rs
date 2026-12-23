@@ -909,6 +909,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-section", command_uses_section),
     ("layout-profile", command_uses_profile),
     ("layout-bivariate", command_uses_bivariate),
+    ("layout-bivariate-shares", command_uses_bivariate_shares),
     ("layout-text-size", command_uses_text_size),
     ("layout-legend-fit", command_uses_legend_fit),
     ("layout-legend-class-labels", command_uses_legend_class_labels),
@@ -2243,6 +2244,22 @@ fn command_uses_profile(id: &str, params: &Value) -> bool {
         // A layout file, read as each of these commands reads its own (`imported_layout_text`).
         "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"Profile\""], |e| e.kind.is_profile()),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_profile)),
+        _ => false,
+    }
+}
+
+/// Whether an element is a bivariate key that writes its cells' shares (#5197).
+fn has_bivariate_shares(e: &rustgis_map::layout::Element) -> bool {
+    matches!(&e.kind, rustgis_map::layout::ElementKind::Bivariate(key) if key.shares)
+}
+
+/// A layout command that gives a bivariate key's `shares` (#5197), or brings in one that writes
+/// them: an older reader refuses `shares` on a key, or draws the key without them.
+fn command_uses_bivariate_shares(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" | "layout.update" => params.get("shares").is_some_and(|v| !v.is_null()),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"shares\""], has_bivariate_shares),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_bivariate_shares)),
         _ => false,
     }
 }
@@ -4604,6 +4621,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(|e| e.kind.has_sections()), "layout-section"),
         (elements().any(|e| e.kind.is_profile()), "layout-profile"),
         (elements().any(is_bivariate), "layout-bivariate"),
+        (elements().any(has_bivariate_shares), "layout-bivariate-shares"),
         (elements().any(|e| e.kind.has_custom_text_size()), "layout-text-size"),
         (elements().any(|e| e.anchor.is_some()), "layout-element-anchor"),
         (elements().any(|e| e.shadow.is_some()), "layout-element-shadow"),
@@ -6180,6 +6198,9 @@ mod tests {
             (&["layout-profile"], "layout.addElement", json!({"kind": "profile"})),
             (&["layout-bivariate"], "layout.addElement", json!({"kind": "bivariate", "layer": "Towns"})),
             (&["layout-bivariate"], "layout.update", json!({"element": 2, "xClasses": null})),
+            (&["layout-bivariate"], "layout.addElement", json!({"kind": "bivariate", "shares": null})),
+            (&["layout-bivariate", "layout-bivariate-shares"], "layout.addElement", json!({"kind": "bivariate", "shares": true})),
+            (&["layout-bivariate", "layout-bivariate-shares"], "layout.update", json!({"element": 2, "shares": false})),
             (&["layout-profile"], "layout.update", json!({"element": 2, "thickness": 20})),
             (&["layout-text-size"], "layout.update", json!({"element": 1, "textSize": 12})),
             (&["layout-legend-fit"], "layout.update", json!({"element": 1, "fit": "adjustSize"})),
