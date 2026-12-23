@@ -132,7 +132,7 @@ fn a_huge_turned_elements_recording_box_is_within_the_budget() {
     (l.elements[0].x, l.elements[0].y, l.elements[0].w, l.elements[0].h) = (-2000.0, -2000.0, 5000.0, 5000.0);
     let (b, k, [_, _, w, _]) = element_bounds(&l, l.elements[0].id, 1200.0).unwrap().unwrap();
     assert!(f64::from(b.width()) * f64::from(b.height()) <= MAX_PIXELS, "{}x{}", b.width(), b.height());
-    assert!((w - 5000.0).abs() < 1.0 && k > 0.0, "{w} mm at {k}");
+    assert!((w - 5000.0).abs() <= 2.0 / k && k > 0.0, "{w} mm at {k}");
 }
 
 /// A 210 × 297 mm page with one element of `kind` in `at`, turned `turn`.

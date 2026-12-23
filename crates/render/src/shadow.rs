@@ -551,12 +551,7 @@ pub(crate) fn try_pixmap(w: u32, h: u32) -> Option<Pixmap> {
     if PIXMAP_LIMIT.with(std::cell::Cell::get).is_some_and(|n| (w as usize).saturating_mul(h as usize) > n) {
         return None;
     }
-    let size = IntSize::from_wh(w, h)?;
-    let n = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
-    let mut data = Vec::new();
-    data.try_reserve_exact(n).ok()?;
-    data.resize(n, 0);
-    Pixmap::from_vec(data, size)
+    crate::canvas::try_alloc_pixmap(w, h)
 }
 
 /// A transparent picture of a `w` × `h` canvas with `pad` round it, reserved without aborting;

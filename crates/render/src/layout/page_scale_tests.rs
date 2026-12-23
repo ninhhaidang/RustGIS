@@ -30,6 +30,44 @@ fn a_page_inside_the_budget_gives_no_notice() {
     }
 }
 
+/// The larger desktop budget keeps the useful large-paper resolutions from #5431 without an
+/// `approximated.resolution` notice.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn large_paper_keeps_the_requested_resolution_within_the_desktop_budget() {
+    for (name, width, height, dpi, pixels) in [("A1", 594.0, 841.0, 300.0, (7_015, 9_933)), ("A0", 841.0, 1189.0, 250.0, (8_277, 11_702))] {
+        let layout = Layout::new(name, width, height);
+        let (pixel_width, pixel_height, _) = page_geometry(&layout, dpi);
+        assert_eq!((pixel_width, pixel_height), pixels, "{name} at {dpi} dpi");
+        assert_eq!(page_scale_notice(&layout, dpi, "PNG"), None, "{name} at {dpi} dpi");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a0_at_300_dpi_is_still_lowered_to_the_desktop_budget() {
+    let layout = Layout::new("A0", 841.0, 1189.0);
+    let requested_pixels = 841.0 * asked(300.0) * 1189.0 * asked(300.0);
+    assert!((139_000_000.0..141_000_000.0).contains(&requested_pixels), "{requested_pixels}");
+
+    let (width, height, _) = page_geometry(&layout, 300.0);
+    assert!(f64::from(width) * f64::from(height) <= MAX_PIXELS, "{width} × {height}");
+    let notice = page_scale_notice(&layout, 300.0, "PNG").unwrap();
+    assert!(notice.contains("not the 300 dpi asked") && notice.contains("100 million pixels in all"), "{notice}");
+}
+
+#[test]
+fn a_page_allocation_failure_is_an_error() {
+    let layout = Layout::new("Page", 20.0, 20.0);
+    let (width, height, _) = page_geometry(&layout, 96.0);
+    crate::canvas::FAIL_SIDE.set(Some((width, height)));
+    let raster = render(&layout, &mut [], 96.0, &PageInfo::default());
+    let vector = render_drawing(&layout, &mut [], 96.0, &PageInfo::default());
+    crate::canvas::FAIL_SIDE.set(None);
+    assert_eq!(raster.err().as_deref(), Some("the page is too large to draw"));
+    assert_eq!(vector.err().as_deref(), Some("the page is too large to draw"));
+}
+
 #[test]
 fn a_page_past_the_side_limit_says_the_dpi_it_is_drawn_at() {
     let layout = Layout::new("Strip", 5000.0, 20.0);

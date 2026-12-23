@@ -114,7 +114,7 @@ pub fn frame_page_env<'a>(layout: &Layout, maps: &'a [Map], frame: u32) -> Resul
 /// Largest page drawn, in pixels per side and in all (less in the browser, where memory is
 /// tighter): a larger page is drawn at a lower resolution.
 pub const MAX_SIDE: f64 = 12_000.0;
-pub(crate) const MAX_PIXELS: f64 = if cfg!(target_arch = "wasm32") { 25_000_000.0 } else { 60_000_000.0 };
+pub(crate) const MAX_PIXELS: f64 = if cfg!(target_arch = "wasm32") { 25_000_000.0 } else { 100_000_000.0 };
 
 /// Whether skipping a failed frame would omit required complete-source content.
 pub(crate) fn frame_requires_complete(map: &Map, view: &View) -> bool {
@@ -752,8 +752,11 @@ fn draw_page(
     // the layer's status in `map.tiles` (#4201).
     let _off_view = rustgis_tiles::status::off_view();
     let ppp = k / PT_PER_MM;
-    let mut pm =
-        if record.is_some() { Canvas::recording(bounds.width(), bounds.height())? } else { Canvas::new(bounds.width(), bounds.height())? };
+    let mut pm = if record.is_some() {
+        Canvas::try_recording(bounds.width(), bounds.height())?
+    } else {
+        Canvas::try_new(bounds.width(), bounds.height())?
+    };
     if element.is_none() {
         // The page's colour (#2855), white unless given.
         let paper = layout.paper.unwrap_or(Rgba::rgb(0xFF, 0xFF, 0xFF));
