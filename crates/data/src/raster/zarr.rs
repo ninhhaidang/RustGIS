@@ -3121,7 +3121,8 @@ pub fn read_dir(dir: &std::path::Path, selection: &str, crs: Option<&str>) -> Re
     read_dir_in(&read_metadata(dir)?, dir, selection, crs)
 }
 
-/// [`read_dir`] with the store's metadata already read ([`read_metadata`]).
+/// [`read_dir`] with the store's metadata already read ([`read_metadata`]). The raster says what
+/// a typed `crs` it is in says ([`typed_crs_note`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_dir_in(store: &Store, dir: &std::path::Path, selection: &str, crs: Option<&str>) -> Result<Raster> {
     let mut sel = Selection::parse_strict(selection)?;
@@ -3154,9 +3155,14 @@ pub fn read_dir_in(store: &Store, dir: &std::path::Path, selection: &str, crs: O
     read_parts(dir, &p.parts, &mut chunks, &mut total)?;
     let inner = inner_parts(store, &p, &chunks)?;
     read_parts(dir, &inner, &mut chunks, &mut total)?;
-    let crs = crs.map(Crs::parse).transpose().map_err(DataError::Format)?;
+    let typed = crs.map(Crs::parse).transpose().map_err(DataError::Format)?;
     let stem = dir.file_stem().and_then(|s| s.to_str()).unwrap_or("zarr");
-    let mut r = assemble(store, &p, &chunks, &format!("{stem} {}", sel.label()), crs)?;
+    let mut r = assemble(store, &p, &chunks, &format!("{stem} {}", sel.label()), typed)?;
+    if let Some(note) = crs.and_then(|t| typed_crs_note(store, &sel.variable, &r, t))
+        && !r.lost.says(note.as_str())
+    {
+        r.lost.push(note);
+    }
     r.source = Some(dir.display().to_string());
     Ok(r)
 }

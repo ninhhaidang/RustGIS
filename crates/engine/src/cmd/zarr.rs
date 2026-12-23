@@ -415,7 +415,8 @@ pub fn pick_variable(store: &zarr::Store, sel: &mut zarr::Selection) -> Result<(
 
 /// Keep a typed WKT's compatibility choice, or a shift it gives that isn't applied, with the decoded
 /// raster's other read notices, when the raster is in the typed system ([`zarr::typed_crs_note`]):
-/// a store that gives its own system, or a longitude/latitude grid, doesn't use it.
+/// a store that gives its own system, or a longitude/latitude grid, doesn't use it. For a web
+/// read, which assembles the raster itself; a folder's read says it ([`zarr::read_dir_in`]).
 #[cfg(not(target_arch = "wasm32"))]
 fn crs_lost(r: &mut raster::Raster, text: Option<&str>, store: &zarr::Store, variable: &str) {
     if let Some(note) = text.and_then(|t| zarr::typed_crs_note(store, variable, r, t))
@@ -547,7 +548,6 @@ pub(crate) fn add(s: &mut Session, p: &Value) -> CmdResult {
             let cut = place_window(&d, &store, &mut sel, asked, false)?;
             let mut r = zarr::read_dir_in(&store, Path::new(&d), &sel.label(), crs).map_err(|e| format!("{d}: {e}"))?;
             r.lost.extend(cut);
-            crs_lost(&mut r, crs, &store, &sel.variable);
             let name = ps(p, "name").map(str::to_string).unwrap_or_else(|| r.name.clone());
             // Absolute, so the project finds the store again from anywhere.
             let full = std::path::absolute(&d).map(|p| p.display().to_string()).unwrap_or(d);
@@ -894,7 +894,9 @@ pub(crate) fn read_slice_with(zt: &ZarrTime, i: usize, anonymous: bool) -> Resul
     // apart by its error kind, not its message.
     match read {
         Ok(mut r) => {
-            crs_lost(&mut r, crs, &st, &zt.variable);
+            if is_web(&zt.store) {
+                crs_lost(&mut r, crs, &st, &zt.variable);
+            }
             Ok(Some(r))
         }
         Err(rustgis_data::DataError::NoChunks(_)) => Ok(None),
@@ -1804,7 +1806,7 @@ impl SeriesRun {
             let text = src.crs.as_deref().ok_or("the store doesn't say its coordinate system; give \"crs\" (such as EPSG:3035)")?;
             // Read as `parse_crs` reads it, its note said with the series'.
             let crs = Crs::parse(text)?;
-            // With its code, as the raster read says it (`crs_lost`): a formula chosen for
+            // With its code, as the raster read says it (`zarr::typed_crs_note`): a formula chosen for
             // compatibility joined to a shift not applied takes the shift's.
             if let Some(note) = raster::wkt::typed_crs_note(text, crs) {
                 notes.push(note.prefixed("crs"));
