@@ -4713,7 +4713,12 @@ impl RouteInput {
             return Err("routes run over a line layer".into());
         }
         let name = out_name(p, format!("Route on {}", l.name))?;
-        let cost = ps(p, "costField")
+        let cost_name = match p.get("costField") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(name)) => Some(name.as_str()),
+            Some(other) => return Err(ErrorCode::InvalidParameter.message(format!("costField must be text, not {other}"))),
+        };
+        let cost = cost_name
             .map(|n| l.dataset.field_index(n).ok_or_else(|| ErrorCode::FieldNotFound.message(format!("no field named '{n}'"))))
             .transpose()?;
         let joins = network::Joins::read(&l.dataset, p)?;

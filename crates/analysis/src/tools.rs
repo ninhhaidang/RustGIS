@@ -8792,10 +8792,6 @@ fn kernel_density_tool(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String>
     // grid's), else from longitude/latitude.
     let to_grid = ToGrid::new(inp.work_crs(), crs)?;
 
-    if p.get("field").is_some_and(|v| !v.is_null() && !v.is_string()) {
-        return Err("field must be text".into());
-    }
-
     let field_name = s(p, "field").trim();
     let fi = if !field_name.is_empty() {
         let idx = find_field_case_insensitive(ds, field_name)?;
@@ -16711,6 +16707,59 @@ mod tests {
         }
     }
 
+    /// A single-field parameter is a field name or null, never a silently ignored value (#5570).
+    #[test]
+    fn single_field_parameter_types_are_checked() {
+        let cases = [
+            ("dissolve", "field", "Dissolve Field", false, serde_json::json!({"input": "polys"})),
+            (
+                "serviceArea",
+                "costField",
+                "Cost Field",
+                false,
+                serde_json::json!({"network": "roads", "facilities": "stops", "breaks": "1"}),
+            ),
+            (
+                "odCostMatrix",
+                "costField",
+                "Cost Field",
+                false,
+                serde_json::json!({"network": "roads", "origins": "from", "destinations": "to"}),
+            ),
+            ("xyTableToPoint", "x", "X Field", true, serde_json::json!({"input": "places", "y": "lat"})),
+        ];
+        for (tool, parameter, label, required, mut params) in cases {
+            let spec = crate::tool(tool).unwrap();
+            for bad in [serde_json::json!(5), serde_json::json!(true), serde_json::json!(["field"])] {
+                params[parameter] = bad.clone();
+                params["unread"] = serde_json::json!(1);
+                assert_eq!(
+                    crate::resolve_params(spec, &params).unwrap_err(),
+                    format!(
+                        "[error.invalid-parameter] {}: '{label}' must be a field name (not {bad}) (given 'unread', which {} doesn't read)",
+                        spec.name, spec.name
+                    ),
+                    "{tool}.{parameter}"
+                );
+            }
+            params.as_object_mut().unwrap().remove("unread");
+            params[parameter] = serde_json::json!("field");
+            assert_eq!(crate::resolve_params(spec, &params).unwrap()[parameter], "field", "{tool}.{parameter}");
+            for empty in [serde_json::Value::Null, serde_json::json!("")] {
+                params[parameter] = empty.clone();
+                if required {
+                    assert_eq!(
+                        crate::resolve_params(spec, &params).unwrap_err(),
+                        format!("[error.missing-parameter] {}: '{label}' is required", spec.name),
+                        "{tool}.{parameter} {empty}"
+                    );
+                } else {
+                    assert_eq!(crate::resolve_params(spec, &params).unwrap()[parameter], empty, "{tool}.{parameter}");
+                }
+            }
+        }
+    }
+
     /// A tool's where clause is an expression, for the Script to complete as one; no other
     /// parameter is.
     #[test]
@@ -19375,14 +19424,14 @@ mod tests {
 
         // 8. Reject invalid field parameter types (must be string or null/missing)
         let err_num_field = crate::run("kernelDensity", &m, &serde_json::json!({"input": "stations", "field": 123})).unwrap_err();
-        assert!(err_num_field.contains("field must be text"), "{err_num_field}");
+        assert!(err_num_field.contains("'Population Field' must be a field name (not 123)"), "{err_num_field}");
         let err_bool_field = crate::run("kernelDensity", &m, &serde_json::json!({"input": "stations", "field": true})).unwrap_err();
-        assert!(err_bool_field.contains("field must be text"), "{err_bool_field}");
+        assert!(err_bool_field.contains("'Population Field' must be a field name (not true)"), "{err_bool_field}");
         let err_arr_field = crate::run("kernelDensity", &m, &serde_json::json!({"input": "stations", "field": ["pop"]})).unwrap_err();
-        assert!(err_arr_field.contains("field must be text"), "{err_arr_field}");
+        assert!(err_arr_field.contains("'Population Field' must be a field name (not [\"pop\"])"), "{err_arr_field}");
         let err_obj_field =
             crate::run("kernelDensity", &m, &serde_json::json!({"input": "stations", "field": {"name": "pop"}})).unwrap_err();
-        assert!(err_obj_field.contains("field must be text"), "{err_obj_field}");
+        assert!(err_obj_field.contains("'Population Field' must be a field name (not {\"name\":\"pop\"})"), "{err_obj_field}");
 
         // Explicit null field runs successfully unweighted
         assert!(crate::run("kernelDensity", &m, &serde_json::json!({"input": "stations", "field": null})).is_ok());
