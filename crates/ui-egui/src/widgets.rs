@@ -1897,6 +1897,21 @@ mod tests {
         assert!(h.query_by_label("Ctx row 39").is_none(), "picking a row closes the context menu");
     }
 
+    /// The ✕ in a search field clears its text.
+    #[test]
+    fn search_field_clear_button_clears_the_text() {
+        let mut h = egui_kittest::Harness::builder().build_ui_state(
+            |ui, text: &mut String| {
+                super::search_field(ui, text, "Search");
+            },
+            "abc".to_string(),
+        );
+        h.run_steps(2);
+        h.get_by_label("Clear").click();
+        h.run_steps(2);
+        assert_eq!(h.state(), "", "the ✕ clears the text");
+    }
+
     /// A toolbar control reached with Tab past the row's visible part is scrolled into view, so
     /// Enter doesn't press a button out of sight.
     #[test]

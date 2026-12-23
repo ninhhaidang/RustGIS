@@ -38,8 +38,14 @@ fn table(app: RustGisApp, width: f32) -> Harness<'static, RustGisApp> {
     h
 }
 
+/// The box's text area and its ✕: the text area makes room for the ✕ once there is text, so
+/// together they keep the width the box had before.
 fn filter_box(h: &Harness<'static, RustGisApp>) -> Rect {
-    h.get_by_role(Role::TextInput).rect()
+    let input = h.get_by_role(Role::TextInput).rect();
+    h.query_all_by_label("Clear")
+        .map(|n| n.rect())
+        .filter(|r| (r.center().y - input.center().y).abs() < 12.0)
+        .fold(input, |rect, clear| rect.union(clear))
 }
 
 /// Typed into the filter box, which has the focus, in one frame.

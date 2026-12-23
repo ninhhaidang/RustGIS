@@ -997,8 +997,21 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                         ui.checkbox(&mut app.table.selected_only, egui::RichText::new(tl!("Selected only")).size(11.5));
                         ui.add_space(6.0);
                     }
-                    let filter_box =
-                        ui.add(egui::TextEdit::singleline(&mut app.table.filter).hint_text(tl!("Filter rows…")).desired_width(160.0));
+                    // The Layers pane's filter box, in an outline of its own among the buttons:
+                    // Escape clears it and keeps the cursor, an empty box lets the cursor go,
+                    // and the ✕ clears it.
+                    let filter_box = egui::Frame::NONE
+                        .fill(t.input)
+                        .stroke(Stroke::new(1.0, t.input_border))
+                        .corner_radius(egui::CornerRadius::same(4))
+                        .inner_margin(egui::Margin::symmetric(6, 0))
+                        .show(ui, |ui| {
+                            ui.allocate_ui(vec2(160.0, 22.0), |ui| {
+                                crate::widgets::search_field(ui, &mut app.table.filter, tl!("Filter rows…"))
+                            })
+                            .inner
+                        })
+                        .inner;
                     // Only what the user did to the filter scrolls the toolbar, not a count
                     // changed by a row clicked or the map moved.
                     let reveal = filter_box.changed() || (app.table.selected_only && !was_selected_only);
@@ -3027,6 +3040,88 @@ mod tests {
         key(&mut h, ArrowDown);
         assert_ne!(place(&h), before, "the layout is in use");
         assert_eq!(current(&h), at("Bravo", "Name"));
+    }
+
+    /// The Filter rows box is the Layers pane's filter box (#5411): Escape clears the text and
+    /// keeps the cursor, an empty box lets the cursor go, neither moves the map's tool, and the ✕
+    /// clears the text too.
+    #[test]
+    fn escape_in_the_filter_rows_box_clears_it_without_changing_the_tool() {
+        use egui::Key::Escape;
+        use rustgis_engine::Tool;
+        let (mut app, _) = places();
+        app.session.tool = Tool::Select;
+        let mut h = window(app);
+        h.set_size(vec2(1400.0, 900.0));
+        h.run_steps(2);
+        h.get_by_label("Alpha").click();
+        h.run_steps(3);
+        let row = h.get_by_label("Selected only").rect().center().y;
+        let inputs = h.query_all_by_role(egui::accesskit::Role::TextInput);
+        let filter: Vec<_> = inputs.filter(|n| (n.rect().center().y - row).abs() < 12.0).collect();
+        assert_eq!(filter.len(), 1, "the filter box is the text box in the toolbar");
+        filter[0].click();
+        h.run_steps(2);
+        h.query_all_by_role(egui::accesskit::Role::TextInput).find(|n| n.is_focused()).unwrap().type_text("alp");
+        h.run_steps(2);
+        assert_eq!(h.state().table.filter, "alp");
+        key(&mut h, Escape);
+        h.run_steps(2);
+        assert_eq!(h.state().table.filter, "", "Escape cleared the text");
+        assert_eq!(h.state().session.tool, Tool::Select, "and left the map's tool alone");
+        assert!(h.ctx.egui_wants_keyboard_input(), "the cursor stays in the box");
+        key(&mut h, Escape);
+        h.run_steps(2);
+        assert_eq!(h.state().table.filter, "");
+        assert_eq!(h.state().session.tool, Tool::Select, "the empty box lets the cursor go without moving the tool");
+        assert!(!h.ctx.egui_wants_keyboard_input(), "the cursor left the box");
+        key(&mut h, Escape);
+        h.run_steps(2);
+        assert_eq!(h.state().session.tool, Tool::Explore, "out of the box, Escape is the map's again");
+        h.state_mut().session.tool = Tool::Select;
+
+        // The ✕ clears it while there is text.
+        let inputs = h.query_all_by_role(egui::accesskit::Role::TextInput);
+        let filter: Vec<_> = inputs.filter(|n| (n.rect().center().y - row).abs() < 12.0).collect();
+        filter[0].click();
+        h.run_steps(2);
+        h.query_all_by_role(egui::accesskit::Role::TextInput).find(|n| n.is_focused()).unwrap().type_text("bravo");
+        h.run_steps(2);
+        assert_eq!(h.state().table.filter, "bravo");
+        let clear: Vec<_> = h.query_all_by_label("Clear").filter(|n| (n.rect().center().y - row).abs() < 12.0).collect();
+        assert_eq!(clear.len(), 1, "the box has its own ✕");
+        clear[0].click();
+        h.run_steps(2);
+        assert_eq!(h.state().table.filter, "", "the ✕ cleared the text");
+        assert_eq!(h.state().session.tool, Tool::Select);
+    }
+
+    /// A standalone table gets the same Filter rows box as a layer's table.
+    #[test]
+    fn escape_in_a_standalone_tables_filter_rows_box_clears_it() {
+        use egui::Key::Escape;
+        use rustgis_engine::Tool;
+        let (mut app, _) = places();
+        let table = app.run("layer.addDataText", json!({"fileName": "sites.csv", "text": "Name\nAlpha\nBravo\n"})).unwrap();
+        app.session.table_layer = None;
+        app.session.table_standalone = table["id"].as_u64().and_then(|id| u32::try_from(id).ok());
+        app.session.tool = Tool::Select;
+        let mut h = window(app);
+        h.run_steps(2);
+        let row = h.get_by_label("Selected only").rect().center().y;
+        let inputs = h.query_all_by_role(egui::accesskit::Role::TextInput);
+        let filter: Vec<_> = inputs.filter(|n| (n.rect().center().y - row).abs() < 12.0).collect();
+        assert_eq!(filter.len(), 1, "the standalone table has the filter box");
+        filter[0].click();
+        h.run_steps(2);
+        h.query_all_by_role(egui::accesskit::Role::TextInput).find(|n| n.is_focused()).unwrap().type_text("alp");
+        h.run_steps(2);
+        assert_eq!(h.state().table.filter, "alp");
+        key(&mut h, Escape);
+        h.run_steps(2);
+        assert_eq!(h.state().table.filter, "", "Escape cleared the standalone table's filter");
+        assert_eq!(h.state().session.tool, Tool::Select);
+        assert!(h.ctx.egui_wants_keyboard_input(), "and kept the cursor in the box");
     }
 
     /// Enter edits the current cell as a double-click does: the value typed is kept, Escape leaves
