@@ -643,6 +643,23 @@ pub fn cmp_values<'a, 'b>(x: impl Into<ValueRef<'a>>, y: impl Into<ValueRef<'b>>
     cmp_value_refs(x.into(), y.into())
 }
 
+/// Orders two texts by their letters, each folded on its own ([`fold_case`]). A sort compares its
+/// texts many times over, so the ASCII letters both start with are compared as bytes: each folds to
+/// its own lower case alone, and equal ones don't change the order of what follows them. From the
+/// first other letter in either text, both are folded letter by letter: `ſ` sorts as `s`.
+fn cmp_folded(a: &str, b: &str) -> std::cmp::Ordering {
+    let (x, y) = (a.as_bytes(), b.as_bytes());
+    let same = x.iter().zip(y).take_while(|(p, q)| p.is_ascii() && p.eq_ignore_ascii_case(q)).count();
+    let (p, q) = (x.get(same), y.get(same));
+    if p.is_none_or(u8::is_ascii) && q.is_none_or(u8::is_ascii) {
+        // A text that ends here is the start of the other, and comes first.
+        return p.map(u8::to_ascii_lowercase).cmp(&q.map(u8::to_ascii_lowercase));
+    }
+    // Only ASCII precedes `same`, so a letter starts there in both texts.
+    let (a, b) = a.get(same..).zip(b.get(same..)).unwrap_or((a, b));
+    a.chars().flat_map(fold_case).cmp(b.chars().flat_map(fold_case))
+}
+
 fn cmp_value_refs(x: ValueRef<'_>, y: ValueRef<'_>) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     /// A number's kind, the tie-break between equal values: true/false, then whole, then decimal.
@@ -664,7 +681,7 @@ fn cmp_value_refs(x: ValueRef<'_>, y: ValueRef<'_>) -> std::cmp::Ordering {
         (ValueRef::Date(_) | ValueRef::DateTime(_), _) => {
             x.temporal_key().cmp(&y.temporal_key()).then_with(|| if x == y { Ordering::Equal } else { x.to_string().cmp(&y.to_string()) })
         }
-        (ValueRef::Text(a), ValueRef::Text(b)) => a.chars().flat_map(fold_case).cmp(b.chars().flat_map(fold_case)).then_with(|| a.cmp(b)),
+        (ValueRef::Text(a), ValueRef::Text(b)) => cmp_folded(a, b).then_with(|| a.cmp(b)),
         (ValueRef::Null, ValueRef::Null) => Ordering::Equal,
         _ => cmp_number_refs(x, y).then_with(|| kind(x).cmp(&kind(y))),
     })
@@ -1038,6 +1055,51 @@ mod tests {
         assert_eq!(upper.partial_cmp(&final_sigma), Some(Ordering::Equal));
         assert_eq!(upper.partial_cmp(&Value::Text("οδοσ".into())), Some(Ordering::Equal));
         assert_eq!(cmp_values(&upper, &final_sigma), Ordering::Less);
+    }
+
+    /// Texts order as their letters folded one at a time and then by character code, whatever
+    /// mix of ASCII and other letters they hold and wherever the two first differ.
+    #[test]
+    fn texts_order_by_their_folded_letters_then_by_code() {
+        /// The order as it is defined, with every letter of both texts folded.
+        fn plainly(a: &str, b: &str) -> std::cmp::Ordering {
+            a.chars().flat_map(fold_case).cmp(b.chars().flat_map(fold_case)).then_with(|| a.cmp(b))
+        }
+        // An ASCII letter folds to its own lower case alone, so ASCII bytes can stand for letters.
+        for c in '\0'..='\x7f' {
+            assert_eq!(fold_case(c).collect::<Vec<_>>(), [c.to_ascii_lowercase()]);
+        }
+        let mut texts: Vec<String> = [
+            // Empty, a prefix of another, equal but for case.
+            "| |a|A|ab|AB|aB|abc|ABD|abk|abK|abl|Main Street 9|MAIN street 10|main street",
+            // The characters around the letters: `[` to `` ` `` lie between `Z` and `a`.
+            "z|Z|@|[|\\|]|^|_|`|{|~|\0|\x7f|a_|aZ|a[|A{|0|9|a0|a-b|a b",
+            // Other letters, some of which fold to ASCII ones (`ſ`, the Kelvin sign) or to two (`İ`).
+            "k|K|\u{212A}|\u{212A}a|ka|kb|s|S|ſ|ſa|sa|t|i|I|İ|ı|i\u{307}|i\u{307}a|ia|é|É|e\u{301}|E\u{301}|e|f|café|CAFÉ|cafe|cafz",
+            "Straße|STRASSE|strasse|straßE|ẞ|ß|ΟΔΟΣ|οδοσ|οδος|aΣ|aς|aσ|東京|東京都|a東|A東|😀|a😀|A😀b|\u{FFFF}|\u{10FFFF}",
+        ]
+        .iter()
+        .flat_map(|texts| texts.split('|'))
+        .map(String::from)
+        .collect();
+        // Short texts of a few letters, so that many pairs share a start or tie. Repeatable.
+        let letters: Vec<char> = "aAzZkKsSiI_[@{0ſßİéÉσςΣ\u{212A}\u{307}東😀".chars().collect();
+        let mut seed = 1_u64;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        for _ in 0..300 {
+            let len = next(7);
+            // Half of them ASCII alone.
+            let among = if next(2) == 0 { 15 } else { letters.len() };
+            texts.push((0..len).map(|_| letters[next(among)]).collect());
+        }
+        for a in &texts {
+            for b in &texts {
+                assert_eq!(cmp_values(ValueRef::Text(a), ValueRef::Text(b)), plainly(a, b), "{a:?} and {b:?}");
+            }
+        }
     }
 
     /// Whole numbers order exactly against whole numbers and against decimals, so values equal to
