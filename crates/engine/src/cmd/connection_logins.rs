@@ -214,7 +214,7 @@ pub(crate) fn notice_landed(s: &mut Session) {
             // A layer not drawn yet takes what landed for it here. A database layer's open has
             // no note to give (only a GeoJSON file's has), and its failure is kept on its source.
             if l.source.as_ref().is_some_and(|src| !src.is_open() && src.is_pending()) {
-                let _ = l.open_saved_source();
+                let _ = l.open_saved_source(false);
             }
             if o.given_back
                 && let Some(src) = l.source.as_mut().filter(|src| src.error.as_deref() == Some(stop.as_str()))

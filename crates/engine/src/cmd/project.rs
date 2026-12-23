@@ -509,7 +509,7 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
                     converted = true;
                     // Inside the read's password scope, as when `repair` converted it: the
                     // outgoing project's saved logins aren't seen.
-                    if let Err(e) = rustgis_data::source::duckdb::with_isolated_passwords(|| layer.open_saved_source()) {
+                    if let Err(e) = rustgis_data::source::duckdb::with_isolated_passwords(|| layer.open_saved_source(false)) {
                         log::warn!("{}: {e}", layer.name);
                     }
                 }
@@ -590,7 +590,7 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
             let mut warnings = Vec::new();
             for layer in s.project.maps.iter_mut().flat_map(|m| &mut m.layers) {
                 if point_cloud_needs_open(layer)
-                    && let Err(error) = layer.open_saved_source()
+                    && let Err(error) = layer.open_saved_source(true)
                 {
                     if let Some(source) = layer.source.as_mut() {
                         source.error = Some(error.clone());
@@ -1095,7 +1095,7 @@ fn say_shared_dem_names(s: &mut Session) {
     }
 }
 
-/// Window sessions start assigned point cloud opens under the replacement generation.
+/// Window sessions start saved local point cloud opens under the replacement generation.
 pub(crate) fn defer_point_clouds(s: &Session) -> bool {
     cfg!(not(target_arch = "wasm32")) && !s.in_place_wait
 }
@@ -1103,7 +1103,7 @@ pub(crate) fn defer_point_clouds(s: &Session) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn point_cloud_needs_open(layer: &rustgis_map::Layer) -> bool {
     layer.source.as_ref().is_some_and(|src| {
-        src.reopens_assigned_point_cloud()
+        src.reopens_point_cloud()
             && !src.is_open()
             && !src.is_pending()
             && src.error.is_none()

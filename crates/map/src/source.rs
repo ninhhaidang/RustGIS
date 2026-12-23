@@ -1099,6 +1099,7 @@ pub struct LocalOpen {
     land: Weak<OpeningState>,
     progress: Option<Arc<OpeningProgress>>,
     still: Option<rustgis_data::source::remote::Still>,
+    guard: Option<rustgis_data::open_guard::Guard>,
     work: Option<SharedWork>,
     /// Its login checked alone, for a database layer ([`SourceLayer::defer_database_open`]).
     login: Option<LoginCheck>,
@@ -1166,14 +1167,16 @@ impl LocalOpen {
             (own, outer) => own.or(outer),
         };
         let _progress = rustgis_data::progress::install(probe);
-        rustgis_data::source::remote::with_optional_still(self.still.clone(), || {
-            rustgis_data::progress::check()?;
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|payload| {
-                let incident = rustgis_data::incident::caught(payload.as_ref());
-                Err(rustgis_data::DataError::Format(rustgis_data::incident::message("Opening the layer", false, &incident.id)))
-            })?;
-            rustgis_data::progress::check()?;
-            Ok(done)
+        rustgis_data::open_guard::with_guard(self.guard.clone(), || {
+            rustgis_data::source::remote::with_optional_still(self.still.clone(), || {
+                rustgis_data::progress::check()?;
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|payload| {
+                    let incident = rustgis_data::incident::caught(payload.as_ref());
+                    Err(rustgis_data::DataError::Format(rustgis_data::incident::message("Opening the layer", false, &incident.id)))
+                })?;
+                rustgis_data::progress::check()?;
+                Ok(done)
+            })
         })
     }
 
@@ -2392,12 +2395,12 @@ impl SourceLayer {
 
     /// Opens a linked layer with its saved field order where the file supports name-based reads.
     pub(crate) fn open_for_fields(&mut self, fields: &[rustgis_data::Field]) -> Result<(), String> {
-        self.open_fields(fields, false)
+        self.open_fields(fields, false, false)
     }
 
-    /// Reopens an assigned point cloud off the frame while restoring its project.
-    pub(crate) fn open_saved(&mut self, fields: &[rustgis_data::Field]) -> Result<(), String> {
-        self.open_fields(fields, true)
+    /// Restores a saved source, reopening point clouds off the frame when the session asks.
+    pub(crate) fn open_saved(&mut self, fields: &[rustgis_data::Field], defer_point_clouds: bool) -> Result<(), String> {
+        self.open_fields(fields, true, defer_point_clouds)
     }
 
     /// The DuckDB database file whose table this layer shows converted, when it shows a table of a
@@ -2540,10 +2543,15 @@ impl SourceLayer {
         cancelled || slot.lock().ok().is_some_and(|r| r.is_some())
     }
 
-    /// Whether opening the saved source starts a native local LAS or LAZ read.
+    /// Whether opening the saved source starts a native local LAS, LAZ or virtual point-cloud read
+    /// with an assigned coordinate system.
     pub fn reopens_assigned_point_cloud(&self) -> bool {
-        if self.lidar_crs.is_none()
-            || self.postgis.is_some()
+        self.lidar_crs.is_some() && self.reopens_point_cloud()
+    }
+
+    /// Whether opening the saved source starts a native local LAS, LAZ or virtual point-cloud read.
+    pub fn reopens_point_cloud(&self) -> bool {
+        if self.postgis.is_some()
             || self.mysql.is_some()
             || self.sqlserver.is_some()
             || self.path.as_deref().is_some_and(rustgis_data::source::is_remote_name)
@@ -2554,9 +2562,9 @@ impl SourceLayer {
         name.is_some_and(rustgis_data::vpc::is_cloud_path)
     }
 
-    fn open_fields(&mut self, fields: &[rustgis_data::Field], restoring: bool) -> Result<(), String> {
+    fn open_fields(&mut self, fields: &[rustgis_data::Field], restoring: bool, defer_point_clouds: bool) -> Result<(), String> {
         #[cfg(target_arch = "wasm32")]
-        let _ = restoring;
+        let _ = (restoring, defer_point_clouds);
         rustgis_data::source::remote::check_still(&rustgis_data::source::remote::current_still())?;
         if self.reconnect_required {
             self.error = Some(RECONNECT_REQUIRED.into());
@@ -2616,7 +2624,7 @@ impl SourceLayer {
             return self.open_remote(&url);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let reopen_point_cloud = restoring && self.reopens_assigned_point_cloud();
+        let reopen_point_cloud = restoring && self.reopens_point_cloud() && (defer_point_clouds || self.lidar_crs.is_some());
         let src = if let Some(pg) = &self.postgis {
             open_postgis(pg)
         } else if let Some(my) = &self.mysql {
@@ -2642,6 +2650,16 @@ impl SourceLayer {
             {
                 if reopen_point_cloud {
                     let (path, crs) = (std::path::PathBuf::from(p), self.lidar_crs);
+                    // Record the cloud file here, where the opening command's provenance capture
+                    // lives (the worker thread has none). For a `.vpc`, mark that its tiles are
+                    // read off the frame after the project shows.
+                    let full = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
+                    rustgis_data::provenance::path(&full);
+                    if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("vpc")) {
+                        rustgis_data::provenance::incomplete(&full, "tiles read after the project showed: not listed");
+                    }
+                    // LAS, LAZ and VPC readers ignore table names and saved field lists, and
+                    // `lidar_crs` is their only CRS override.
                     return self.open_local(move || rustgis_data::source::open_path_with_crs(&path, None, &[], crs));
                 }
                 // Made again in place (a window does it off the frame, landing above).
@@ -2822,6 +2840,7 @@ impl SourceLayer {
             land: Arc::downgrade(&slot),
             progress: slot.progress.clone(),
             still: slot.still.clone(),
+            guard: rustgis_data::open_guard::current(),
             work: Some(work),
             login: None,
             outer: None,
@@ -4535,7 +4554,7 @@ mod tests {
             ..Default::default()
         };
 
-        source.open_saved(&[]).unwrap();
+        source.open_saved(&[], false).unwrap();
         assert!(source.take_read_notes().is_empty());
         *opening.lock().unwrap() = Some(Ok(handle.clone()));
         source.open_for_fields(&[]).unwrap();
@@ -4608,7 +4627,7 @@ mod tests {
         let note = "GDAL: 2 features of another geometry type were left out";
         let (mut live, open) = reconversion_of(note);
         open.run();
-        live.open_saved(&[]).unwrap();
+        live.open_saved(&[], false).unwrap();
         assert!(live.take_read_notes().is_empty());
         assert_eq!(live.take_conversion_notes(), vec![note]);
         assert!(live.take_conversion_notes().is_empty());
@@ -5501,5 +5520,49 @@ mod tests {
         drop(src);
         assert!(!open.run());
         assert!(!ran.load(Ordering::Relaxed));
+    }
+
+    /// A deferred local point-cloud open carries the caller's open guard onto its worker thread
+    /// (refusing `.vpc` tiles in protected folders) and records the cloud file in the opening
+    /// command's provenance capture.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn deferred_point_cloud_worker_keeps_open_guard_and_records_provenance() {
+        let dir = Dir::new("5471-vpc-guard");
+        let protected = dir.0.join("protected");
+        std::fs::create_dir_all(&protected).unwrap();
+        let secret_tile = protected.join("tile.las");
+        std::fs::write(&secret_tile, b"not a las").unwrap();
+        let list = dir.0.join("survey.vpc");
+        let vpc = serde_json::json!({
+            "type": "FeatureCollection",
+            "features": [{"type": "Feature", "assets": {"data": {"href": "./protected/tile.las"}}}]
+        });
+        std::fs::write(&list, vpc.to_string()).unwrap();
+
+        let guard = rustgis_data::open_guard::Guard::new(
+            vec![std::fs::canonicalize(&protected).unwrap()],
+            std::slice::from_ref(&list),
+            "run it yourself",
+        );
+        let mut source = super::SourceLayer { path: Some(list.display().to_string()), ..Default::default() };
+        let capture = rustgis_data::provenance::Capture::start();
+        rustgis_data::open_guard::with_guard(Some(guard), || source.open_saved(&[], true)).unwrap();
+        let inputs = capture.inputs();
+        drop(capture);
+
+        assert!(source.is_pending());
+        let err = source.wait_open(std::time::Duration::from_secs(10)).unwrap_err();
+        assert!(err.contains("run it yourself"), "expected open_guard refusal, got: {err}");
+        assert!(!source.is_open());
+
+        assert!(
+            inputs.iter().any(|f| f.path.ends_with("survey.vpc") && f.incomplete.is_none()),
+            "expected .vpc file metadata in provenance: {inputs:?}"
+        );
+        assert!(
+            inputs.iter().any(|f| f.path.ends_with("survey.vpc") && f.incomplete.is_some()),
+            "expected incomplete tile marker in provenance: {inputs:?}"
+        );
     }
 }

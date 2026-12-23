@@ -4113,7 +4113,7 @@ impl Session {
         #[cfg(not(target_arch = "wasm32"))]
         for layer in self.project.maps.iter_mut().flat_map(|map| &mut map.layers) {
             if layer.source.as_ref().is_some_and(rustgis_map::source::SourceLayer::reconversion_landed)
-                && let Err(e) = layer.open_saved_source()
+                && let Err(e) = layer.open_saved_source(false)
             {
                 log::warn!("{}: {e}", layer.name);
             }

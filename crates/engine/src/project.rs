@@ -2359,10 +2359,10 @@ impl Project {
                         // A window opens these off the frame once the project is in
                         // (`connection_logins::resolve_project` for database layers), and makes
                         // a GDAL layer's or DuckDB table's conversion again there (#4605, #5113).
-                        && !(defer_point_clouds && (src.reopens_assigned_point_cloud() || src.reconverts_at_open())
+                        && !(defer_point_clouds && (src.reopens_point_cloud() || src.reconverts_at_open())
                             || defer_databases && crate::connections::defers_database(src))
                     {
-                        match l.open_saved_source() {
+                        match l.open_saved_source(defer_point_clouds) {
                             Ok(Some(note)) => added_fields.push(note.prefixed(&l.name).text.to_string()),
                             Ok(None) => {}
                             Err(e) => {

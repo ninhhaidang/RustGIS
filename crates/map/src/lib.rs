@@ -1059,12 +1059,14 @@ impl Layer {
         }
     }
 
-    /// Opens a saved project's source. A linked GeoJSON has already scanned its properties
-    /// by the time it opens, so adopt compatible additions before any window or export reads.
-    /// A refusal also closes the direct chunk paths until the schema is reconciled.
-    pub fn open_saved_source(&mut self) -> Result<Option<rustgis_data::loss::Note>, String> {
+    /// Opens a saved project's source. When `defer_point_clouds` is `true`, native local point
+    /// clouds (LAS, LAZ and `.vpc`) reopen off the UI frame even without a saved CRS override;
+    /// headless sessions pass `false` so no-CRS clouds open directly. A linked GeoJSON has already
+    /// scanned its properties by the time it opens, so adopt compatible additions before any window
+    /// or export reads. A refusal also closes the direct chunk paths until the schema is reconciled.
+    pub fn open_saved_source(&mut self, defer_point_clouds: bool) -> Result<Option<rustgis_data::loss::Note>, String> {
         let Some(source) = &mut self.source else { return Ok(None) };
-        source.open_saved(&self.dataset.fields)?;
+        source.open_saved(&self.dataset.fields, defer_point_clouds)?;
         let Some(info) = self.source.as_ref().and_then(source::SourceLayer::info).filter(|info| info.format == "GeoJSON") else {
             return Ok(None);
         };
