@@ -1,7 +1,7 @@
 analysis.interpolate layer field crs? cellSize? power? neighbors? name? ran?
 analysis.lineOfSight layer from to band? observerHeight? targetHeight? name?
 analysis.neighborhood lon lat radius layers? select?
-analysis.route layer from to costField? snapDistance? name?
+analysis.route layer from to costField? connect? levelField? snapDistance? name?
 analysis.simulate layer count? seed? field? rate? name?
 analysis.suitability criteria name? ran?
 analysis.viewshed layer lon lat band? height? radius? heights? name? ran?

@@ -118,7 +118,7 @@ pub fn commands() -> Vec<C> {
             .on_a_copy(OnACopy::UnlessItTouchesFiles)
             .read_ahead("Network Analysis", true, |s, p, _| route_ahead(s, p).map(Into::into))
             .params(
-                r#"{"layer": line network, "from": [lon, lat], "to": [lon, lat], "costField"?: field, "snapDistance"?: metres, "name"?: output}"#,
+                r#"{"layer": line network, "from": [lon, lat], "to": [lon, lat], "costField"?: field, "connect"?: "Any vertex" (default) | "Line ends" (lines join only where both end), "levelField"?: field (each line's level, 0 when empty: lines at different levels join only where both end), "snapDistance"?: metres, "name"?: output}"#,
             ),
         C::new("analysis.neighborhood", "Neighborhood Explorer", "Analyze › Workflows", neighborhood).roles(&[]).effects(crate::policy::Effects::NONE)
             .view()
@@ -4693,6 +4693,7 @@ struct RouteInput {
     data: Dataset,
     definition_query: Option<String>,
     cost_field: Option<usize>,
+    joins: network::Joins,
     from: Coord,
     to: Coord,
     snap_m: f64,
@@ -4715,6 +4716,7 @@ impl RouteInput {
         let cost = ps(p, "costField")
             .map(|n| l.dataset.field_index(n).ok_or_else(|| ErrorCode::FieldNotFound.message(format!("no field named '{n}'"))))
             .transpose()?;
+        let joins = network::Joins::read(&l.dataset, p)?;
         let from = point(p, "from")?;
         let to = point(p, "to")?;
         let snap_m = f(p, "snapDistance").unwrap_or(1000.0).clamp(0.0, 1e6);
@@ -4730,6 +4732,7 @@ impl RouteInput {
             data: l.dataset.clone(),
             definition_query: l.definition_query.clone(),
             cost_field: cost,
+            joins,
             from,
             to,
             snap_m,
@@ -4765,6 +4768,7 @@ impl RouteInput {
             && self.output_crs == now.output_crs
             && self.definition_query == now.definition_query
             && self.cost_field == now.cost_field
+            && self.joins == now.joins
             && self.from.x.to_bits() == now.from.x.to_bits()
             && self.from.y.to_bits() == now.from.y.to_bits()
             && self.to.x.to_bits() == now.to.x.to_bits()
@@ -4783,6 +4787,7 @@ struct RouteOutcome {
     segments: usize,
     skipped_segments: usize,
     overflowing: usize,
+    join_notes: Vec<String>,
     query_notice: Option<crate::notice_text::NoticeText>,
 }
 
@@ -4839,7 +4844,7 @@ fn route_here(input: &RouteInput) -> Result<RouteOutcome, String> {
     // layer's rows, so routes over a held network reuse it as they do over one in
     // longitude/latitude. A line with a place that can't be given there is left out of it, its
     // segments counted with those with invalid coordinates, rather than the route refused.
-    let r = network::shortest_route_held(&input.data, &rows, input.from, input.to, input.cost_field, input.snap_m)?;
+    let r = network::shortest_route_held(&input.data, &rows, input.from, input.to, input.cost_field, input.joins, input.snap_m)?;
     let system = (input.data.coord_crs(), input.data.crs);
     let mut dataset = Dataset::new(
         input.out_name.clone(),
@@ -4856,6 +4861,7 @@ fn route_here(input: &RouteInput) -> Result<RouteOutcome, String> {
         segments: r.rows.len(),
         skipped_segments: r.skipped_segments,
         overflowing: r.overflowing,
+        join_notes: input.joins.notes(&input.data, r.crossings, r.unlevelled),
         query_notice,
     })
 }
@@ -4966,6 +4972,9 @@ fn route(s: &mut Session, p: &Value) -> CmdResult {
             ),
             false,
         );
+    }
+    for note in outcome.join_notes {
+        s.notify(format!("Network Analysis: {note}"), false);
     }
     Ok(json!({"layer": nid, "lengthKm": outcome.length_m / 1000.0, "cost": outcome.cost, "segments": outcome.segments}))
 }

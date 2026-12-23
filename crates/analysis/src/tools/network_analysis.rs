@@ -1,8 +1,9 @@
 //! Service areas and origin–destination cost matrices over a line layer (#2344), searched on the
-//! network a route uses ([`crate::network::Graph`]): lines join where their vertices coincide, and
-//! each line's length, on the WGS 84 ellipsoid, is multiplied by its cost field's value.
+//! network a route uses ([`crate::network::Graph`]): lines join where their vertices coincide,
+//! or at fewer of those places when asked ([`crate::network::Joins`]), and each line's length, on the
+//! WGS 84 ellipsoid, is multiplied by its cost field's value.
 use super::*;
-use crate::network::{Graph, Placed, Search, Start};
+use crate::network::{Graph, Joins, Placed, Search, Start};
 pub(super) mod trace;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -41,7 +42,7 @@ struct Network<'a> {
     losses: Vec<rustgis_data::loss::LossMessage>,
 }
 
-/// Reads the `network`, `costField`, `units` and `snapDistance` parameters and builds (or reuses)
+/// Reads the `network`, `costField`, `connect`, `levelField`, `units` and `snapDistance` parameters and builds (or reuses)
 /// the graph over the network's selected lines, counting lines with no cost or closed by it, and
 /// segments with invalid coordinates, in notices. An error when no line is left to search.
 fn network<'a>(inp: &'a dyn Inputs, p: &Json, tool: &str) -> Result<Network<'a>, String> {
@@ -56,6 +57,7 @@ fn network<'a>(inp: &'a dyn Inputs, p: &Json, tool: &str) -> Result<Network<'a>,
                 rustgis_data::error::ErrorCode::FieldNotFound.message(format!("'{}' has no field named '{name}'", ds.name))
             })?),
         };
+    let joins = Joins::read(ds, p)?;
     let unit_m = to_metres(1.0, s(p, "units"))?;
     let snap_m = match p.get("snapDistance").filter(|v| !v.is_null() && v.as_str().is_none_or(|t| !t.trim().is_empty())) {
         None => SNAP_M,
@@ -99,7 +101,8 @@ fn network<'a>(inp: &'a dyn Inputs, p: &Json, tool: &str) -> Result<Network<'a>,
             notes.push(format!("{tool}: {closed} line(s) of '{}' cost zero or less in {field}, and are closed", ds.name));
         }
     }
-    let graph = Graph::of(ds, &rows, cost_field)?;
+    let graph = Graph::of(ds, &rows, cost_field, joins)?;
+    notes.extend(graph.join_notes(ds, joins).into_iter().map(|note| format!("{tool}: {note}")));
     if graph.overflowing() > 0 {
         let field = cost_field.and_then(|fi| ds.fields.get(fi)).map_or("", |f| f.name.as_str());
         losses.push(rustgis_data::loss::LossMessage {
@@ -869,6 +872,41 @@ mod tests {
         }
         fn selection(&self, _: &str) -> &[usize] {
             &[]
+        }
+    }
+
+    /// The tools take a network's joins alike: all of the crossing's four arms are reached by
+    /// default, with a notice, and two when the lines are kept apart.
+    #[test]
+    fn every_network_tool_keeps_crossing_lines_apart_when_asked() {
+        let mut ds = Dataset::new("streets", GeometryType::Polyline, vec![Field::new("level", FieldType::Integer)]);
+        for (line, level) in [([c(-0.01, 0.), c(0., 0.), c(0.01, 0.)], 0), ([c(0., -0.01), c(0., 0.), c(0., 0.01)], 1)] {
+            ds.push(Some(Geometry::Line(vec![line.to_vec()])), vec![Value::Int(level)]);
+        }
+        let inputs = map(vec![ds, points("west", &[Some(c(-0.01, 0.))]), points("ends", &[Some(c(0.01, 0.)), Some(c(0., 0.01))])]);
+        for (tool, params) in [
+            ("traceNetwork", json!({"network": "streets", "starts": "west", "direction": "connected"})),
+            ("serviceArea", json!({"network": "streets", "facilities": "west", "breaks": "10"})),
+            ("odCostMatrix", json!({"network": "streets", "origins": "west", "destinations": "ends"})),
+        ] {
+            let run = |extra: Option<(&str, &str)>| {
+                let mut params = params.clone();
+                if let Some((key, value)) = extra {
+                    params[key] = json!(value);
+                }
+                let r = crate::run(tool, &inputs, &params).unwrap();
+                let said = r.messages.iter().any(|m| m.contains("joined at 1 place(s)"));
+                // Pairs for the matrix; the metres reached, in arms, for the others.
+                let reached = match tool {
+                    "odCostMatrix" => dataset(&r).features.len() * 2,
+                    _ => (dataset(&r).features.iter().map(length).sum::<f64>() / 1110.0).round() as usize,
+                };
+                (reached, said)
+            };
+            assert_eq!(run(None), (4, true), "{tool}");
+            for extra in [("connect", "Line ends"), ("levelField", "level")] {
+                assert_eq!(run(Some(extra)), (2, false), "{tool} {extra:?}");
+            }
         }
     }
 
@@ -1950,7 +1988,7 @@ mod tests {
         for (x0, x1) in [(0.0, 0.01), (0.01, 0.02), (0.02, 0.03)] {
             boundary.push(Some(Geometry::Line(vec![vec![c(x0, 0.0), c(x1, 0.0)]])), vec![Value::Float(5e304)]);
         }
-        let boundary_graph = Graph::of(&boundary, &[0, 1, 2], Some(0)).unwrap();
+        let boundary_graph = Graph::of(&boundary, &[0, 1, 2], Some(0), Joins::Vertices).unwrap();
         assert!(!boundary_graph.paths_always_finite());
         let boundary_inputs =
             map(vec![boundary, points("orig", &[Some(c(0.0, 0.0))]), points("dest", &[Some(c(0.005, 0.0)), Some(c(0.03, 0.0))])]);

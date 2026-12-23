@@ -850,6 +850,46 @@ fn network_routes_report_invalid_segments_but_clean_networks_are_quiet() {
     }
 }
 
+/// A route over a bridge and the road beneath it: joined where their vertices meet, with a notice,
+/// and kept apart by a level field or by joining only line ends.
+#[test]
+fn network_routes_keep_a_bridge_from_the_road_beneath_it_when_asked() {
+    use rustgis_engine::data::{Field, FieldType, Geometry, GeometryType, Value as Attr};
+    use rustgis_engine::geom::Coord;
+    let mut s = Session::new(Project::default());
+    let mut ds = Dataset::new("roads", GeometryType::Polyline, vec![Field::new("layer", FieldType::Text)]);
+    let line = |at: [[f64; 2]; 3]| Some(Geometry::Line(vec![at.iter().map(|c| Coord::new(c[0], c[1])).collect()]));
+    ds.push(line([[4.99, 52.0], [5.0, 52.0], [5.01, 52.0]]), vec![Attr::Null]);
+    ds.push(line([[5.0, 51.99], [5.0, 52.0], [5.0, 52.01]]), vec![Attr::Text("1".into())]);
+    s.map_mut().add_dataset(ds);
+    let mut route = |to: [f64; 2], extra: serde_json::Value| {
+        let mut params = json!({"layer": "roads", "from": [4.99, 52.0], "to": to, "snapDistance": 1});
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let mark = s.notice_mark();
+        let run = s.run("analysis.route", &params);
+        (run, s.notices_since(mark).iter().map(|n| n.text.to_string()).collect::<Vec<_>>())
+    };
+    let (up, along) = ([5.0, 52.01], [5.01, 52.0]);
+    let (run, notices) = route(up, json!({}));
+    assert!(run.is_ok());
+    assert!(notices.len() == 1 && notices[0].contains("joined at 1 place(s)") && notices[0].contains("Level Field"), "{notices:?}");
+    for (extra, said) in [(json!({"connect": "Line ends"}), 0), (json!({"levelField": "layer"}), 1)] {
+        assert!(route(up, extra.clone()).0.unwrap_err().contains("aren't connected"), "{extra}");
+        let (run, notices) = route(along, extra);
+        assert!(run.is_ok());
+        assert_eq!(notices.len(), said, "{notices:?}");
+        assert!(notices.iter().all(|n| n.contains("1 line(s) of 'roads' have no number in layer")), "{notices:?}");
+    }
+    for bad in [
+        json!({"connect": "nowhere"}),
+        json!({"connect": true}),
+        json!({"levelField": "gone"}),
+        json!({"connect": "Line ends", "levelField": "layer"}),
+    ] {
+        assert!(route(along, bad.clone()).0.is_err(), "{bad}");
+    }
+}
+
 /// `layer.addSql` prepares off the window thread directly, inside `task.run`, and inside
 /// `script.run`, landing the same layer in step order with one Undo step (#4846).
 #[cfg(not(target_arch = "wasm32"))]

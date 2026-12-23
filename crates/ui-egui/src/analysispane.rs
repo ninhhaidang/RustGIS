@@ -71,6 +71,10 @@ pub struct Workflow {
     pub number2: String,
     /// The viewshed reads the ground between cells (bilinear heights), not the nearest cell.
     pub bilinear: bool,
+    /// A route's lines join only where both end, not at any vertex they share.
+    pub route_ends: bool,
+    /// The field a route takes each line's level from (empty: none).
+    pub route_level: String,
     pub text: String,
     pub function: String,
     /// Slope output is degrees unless the user chooses percent rise.
@@ -2397,7 +2401,38 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 options.extend(cost_fields);
                 combo(ui, "wf_nc", "Cost", &mut app.workflow.field, &options);
             });
-            if app.workflow.field != cost_before {
+            let joins_before = (app.workflow.route_ends, app.workflow.route_level.clone());
+            let mut levels = vec![String::new()];
+            levels.extend(fields_of(&app.workflow.layer, false));
+            if !levels.contains(&app.workflow.route_level) {
+                app.workflow.route_level.clear();
+            }
+            ui.horizontal(|ui| {
+                ui.label(tl!("Connect At"));
+                let (any, ends) = (tl!("Any vertex"), tl!("Line ends"));
+                egui::ComboBox::from_id_salt("wf_nj")
+                    .selected_text(if app.workflow.route_ends { ends } else { any })
+                    .width(180.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut app.workflow.route_ends, false, any);
+                        ui.selectable_value(&mut app.workflow.route_ends, true, ends);
+                    })
+                    .response
+                    .on_hover_text(tl!("Where lines join: at any vertex they share, or only where both end."));
+            });
+            if !app.workflow.route_ends {
+                ui.horizontal(|ui| {
+                    ui.label(tl!("Level Field"));
+                    combo(
+                        ui,
+                        "wf_nl",
+                        "Lines at different levels join only where both end, so a bridge doesn't join the road beneath it.",
+                        &mut app.workflow.route_level,
+                        &levels,
+                    );
+                });
+            }
+            if app.workflow.field != cost_before || joins_before != (app.workflow.route_ends, app.workflow.route_level.clone()) {
                 forget_route(&mut app.workflow);
                 (app.workflow.result, app.workflow.error) = (None, None);
             }
@@ -2408,6 +2443,11 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 let mut params = json!({"layer": app.workflow.layer, "from": [a.x, a.y], "to": [b.x, b.y], "snapDistance": 50_000});
                 if !app.workflow.field.is_empty() {
                     params["costField"] = json!(app.workflow.field);
+                }
+                if app.workflow.route_ends {
+                    params["connect"] = json!("Line ends");
+                } else if !app.workflow.route_level.is_empty() {
+                    params["levelField"] = json!(app.workflow.route_level);
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 start_route(app, params);

@@ -53,6 +53,24 @@ const AREA_UNITS: &[&str] = &["m2", "km2", "ha", "ac", "ft2", "mi2"];
 const LENGTH_UNITS: &[&str] = &["m", "km", "ft", "mi"];
 /// Where Feature To Point places each point: inside its polygon, or at its centroid.
 const POINT_LOCATIONS: &[&str] = &["inside", "centroid"];
+/// Where a network's lines join, for the tools over one ([`crate::network::Joins`]).
+const CONNECT: P = P {
+    name: "connect",
+    label: "Connect At",
+    kind: K::Choice(crate::network::CONNECT),
+    required: false,
+    default: "\"Any vertex\"",
+    help: "Where lines join: at any vertex they share, or only where both end.",
+};
+const LEVEL_FIELD: P = P {
+    name: "levelField",
+    label: "Level Field",
+    kind: K::Field,
+    required: false,
+    default: "",
+    help: "Each line's level as a number, such as 1 for a bridge; empty is 0. Lines at different levels join only where both end.",
+};
+
 /// The separator CONCATENATE joins values with, in the tools that take a statistics list.
 const SEPARATOR: P = P {
     name: "separator",
@@ -411,6 +429,8 @@ pub static TOOLS: &[ToolSpec] = &[
                 default: "\"Meters\"",
                 help: "Units of the distance limit and output length.",
             },
+            CONNECT,
+            LEVEL_FIELD,
             P {
                 name: "snapDistance",
                 label: "Snap Distance (m)",
@@ -478,6 +498,8 @@ pub static TOOLS: &[ToolSpec] = &[
                 default: "",
                 help: "Multiplies each line's length, so breaks count weighted distance. Empty counts the length alone; 0 or less closes a line.",
             },
+            CONNECT,
+            LEVEL_FIELD,
             P {
                 name: "snapDistance",
                 label: "Snap Distance (m)",
@@ -545,6 +567,8 @@ pub static TOOLS: &[ToolSpec] = &[
                 default: "",
                 help: "Keeps only this many of the cheapest destinations from each origin. Empty: all.",
             },
+            CONNECT,
+            LEVEL_FIELD,
             P {
                 name: "snapDistance",
                 label: "Snap Distance (m)",
