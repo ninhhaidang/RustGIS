@@ -88,7 +88,7 @@ fn run(h: &mut Harness<'static, RustGisApp>, id: &str, params: serde_json::Value
 }
 
 fn filtered(h: &mut Harness<'static, RustGisApp>, text: &str) {
-    h.state_mut().table.filter = text.into();
+    h.state_mut().table.seed_filter_for_tests(text);
     h.run_steps(3);
 }
 
@@ -185,7 +185,7 @@ fn a_narrow_toolbar_brings_the_count_into_view_only_on_input() {
     assert!(filter_box(&h).left() >= 0.0, "with the box");
 
     // Scrolled back to the start, a row selected elsewhere changes the count and scrolls nothing.
-    h.state_mut().table.selected_only = true;
+    h.state_mut().table.seed_selected_only_for_tests(true);
     h.run_steps(3);
     h.get_by_label("0 of 3 selected").scroll_to_me();
     h.run_steps(8);
@@ -197,8 +197,8 @@ fn a_narrow_toolbar_brings_the_count_into_view_only_on_input() {
     assert_eq!(h.get_by_label("1 of 3 selected").rect().left(), before.left(), "not scrolled");
 
     // Ticking Selected only brings it back into view.
-    h.state_mut().table.selected_only = false;
-    h.state_mut().table.filter.clear();
+    h.state_mut().table.seed_selected_only_for_tests(false);
+    h.state_mut().table.seed_filter_for_tests("");
     h.run_steps(3);
     h.get_by_label("1 of 3 selected").scroll_to_me();
     h.run_steps(8);

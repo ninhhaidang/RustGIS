@@ -102,8 +102,9 @@ Value and Delete act on its own selection.
 Right-click a column header for **Hide Column**, **Move Left**, **Move Right** and **Show All
 Columns**. A hidden column is only left out of the table: export, selection, expressions and the
 map are unchanged. The toolbar says how many columns are hidden, and clicking it shows them all.
-Hiding the column the rows are sorted by clears the sort. The order and hidden columns are kept
-per table until another project is opened, and are not saved in the project.
+Hiding the column the rows are sorted by clears the sort. The order and hidden columns, like the
+text in **Filter rows…** and **Selected only**, are kept per table until another project is opened,
+and are not saved in the project.
 
 **Rename Column…** in the same menu opens the column's name for typing: press Enter to show the
 column by the new name, or click elsewhere (including Close Table) to keep it. Escape cancels the

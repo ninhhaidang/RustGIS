@@ -27,17 +27,16 @@ pub struct TableState {
     sort: Option<(usize, bool)>,
     /// The displayed schema that gives a positional sort its meaning, until a command changes it.
     sort_schema: Option<(ViewKey, Vec<Field>)>,
-    selected_only: bool,
     editing: Option<CellEdit>,
     /// The column header being renamed (Rename Column…), typed in where its name is shown.
     renaming: Option<ColumnRename>,
     /// The pass the cell editor or the rename box last had the focus in (see [`had_focus`]).
     focus_pass: Option<u64>,
-    filter: String,
     /// The sorted or filtered row indices for the table on screen.
     row_order: Option<RowOrder>,
-    /// Which columns are hidden and in what order, per table (view only, kept for the session).
-    views: HashMap<ViewKey, ColumnView>,
+    /// Which columns are hidden and in what order, and which rows are left out, per table (view
+    /// only, kept for the session).
+    views: HashMap<ViewKey, TableView>,
     /// The project the views are for ([`rustgis_engine::Session::opened`]).
     opened: u64,
     /// The answer of Statistics… for a column, shown in a window until it is closed.
@@ -192,17 +191,14 @@ pub(crate) fn targeted_delete_refusal(app: &mut RustGisApp, p: &Value) -> Option
 /// when it shows them all.
 pub(crate) fn rows_left_shown(app: &mut RustGisApp) -> Option<Vec<usize>> {
     let state = &mut app.table;
-    if !state.selected_only && state.filter.trim().is_empty() {
-        return None;
-    }
     let layer_id = app.session.table_layer;
     let key = match layer_id {
         Some(id) => ViewKey::Layer(app.session.map().layer(id)?.instance_id()),
         None => ViewKey::Table(app.session.table_standalone?),
     };
+    let view = state.views.get(&key).filter(|v| v.selected_only || !v.filter.trim().is_empty())?;
     let (ds, selection) = source(&app.session, &state.table_selection, layer_id, key)?;
-    RowOrder::displayed(&mut state.row_order, ds, state.sort, &state.filter, state.selected_only.then_some(selection))
-        .map(<[usize]>::to_vec)
+    RowOrder::displayed(&mut state.row_order, ds, state.sort, &view.filter, view.selected_only.then_some(selection)).map(<[usize]>::to_vec)
 }
 
 /// Select All in the standalone table the attribute table shows: every row shown. False when it
@@ -349,16 +345,14 @@ fn shown_count(
     reveal: bool,
 ) {
     let state = &mut app.table;
-    if !state.selected_only && state.filter.trim().is_empty() {
-        return;
-    }
+    let Some(view) = state.views.get(&key).filter(|view| view.selected_only || !view.filter.trim().is_empty()) else { return };
     let Some((ds, selection)) = source(&app.session, &state.table_selection, layer_id, key) else { return };
     // Read after the toolbar's buttons, which may have deleted rows this frame.
     let total = ds.features.len();
     if total == 0 {
         return;
     }
-    let shown = RowOrder::displayed(&mut state.row_order, ds, state.sort, &state.filter, state.selected_only.then_some(selection))
+    let shown = RowOrder::displayed(&mut state.row_order, ds, state.sort, &view.filter, view.selected_only.then_some(selection))
         .map_or(total, <[usize]>::len);
     let (n, all) = (shown.to_string(), total.to_string());
     let args = [("n", n.as_str()), ("total", all.as_str())];
@@ -544,13 +538,25 @@ fn same_columns(a: &[Field], b: &[Field]) -> bool {
 impl TableState {
     pub(crate) fn seed_view_for_tests(&mut self, opened: u64, layer_instance: u64) {
         self.opened = opened;
-        self.views.insert(ViewKey::Layer(layer_instance), ColumnView::default());
+        self.views.insert(ViewKey::Layer(layer_instance), TableView::default());
     }
 
-    /// Fills the Filter rows box, for a test outside the table's module.
-    #[cfg(target_os = "linux")]
+    /// Fills the Filter rows box of the tables shown so far.
     pub(crate) fn seed_filter_for_tests(&mut self, text: &str) {
-        self.filter = text.into();
+        assert!(!self.views.is_empty(), "no table has been shown");
+        self.views.values_mut().for_each(|view| view.filter = text.into());
+    }
+
+    /// The text in the Filter rows box of the only table shown so far.
+    fn filter_for_tests(&self) -> &str {
+        assert_eq!(self.views.len(), 1, "one table has been shown");
+        &self.views.values().next().unwrap().filter
+    }
+
+    /// Ticks or clears Selected only of the tables shown so far.
+    fn seed_selected_only_for_tests(&mut self, on: bool) {
+        assert!(!self.views.is_empty(), "no table has been shown");
+        self.views.values_mut().for_each(|view| view.selected_only = on);
     }
 
     pub(crate) fn has_views_for_tests(&self) -> bool {
@@ -572,16 +578,21 @@ enum ColumnAction {
     Right,
 }
 
-/// The order and visibility of a table's field columns. Fields are kept by [`tag`] (name, and
-/// which field of that name), not by index, so deleting or adding a field leaves the other columns'
-/// state where it was. Fields missing from `order` (added since) follow at the end, in dataset
-/// order; tags no longer in the dataset are dropped by [`ColumnView::repair`].
+/// How a table is shown: the order and visibility of its field columns, and which rows are left
+/// out. Fields are kept by [`tag`] (name, and which field of that name), not by index, so deleting
+/// or adding a field leaves the other columns' state where it was. Fields missing from `order`
+/// (added since) follow at the end, in dataset order; tags no longer in the dataset are dropped by
+/// [`TableView::repair`].
 #[derive(Default, Clone, Debug, PartialEq)]
-struct ColumnView {
+struct TableView {
     /// Fields' tags in display order.
     order: Vec<(String, usize)>,
     /// Hidden fields' tags.
     hidden: Vec<(String, usize)>,
+    /// The text typed in Filter rows…
+    filter: String,
+    /// Whether only the selected rows are listed.
+    selected_only: bool,
 }
 
 /// Field `i`'s name, and how many fields of that name come before it: which of them it is, as a
@@ -591,7 +602,7 @@ fn tag(fields: &[Field], i: usize) -> Option<(String, usize)> {
     Some((name.clone(), fields.iter().take(i).filter(|f| &f.name == name).count()))
 }
 
-impl ColumnView {
+impl TableView {
     /// Forget fields that are gone, so a field added later under the same name starts visible.
     fn repair(&mut self, fields: &[Field]) {
         let has = |(n, k): &(String, usize)| fields.iter().filter(|f| &f.name == n).count() > *k;
@@ -957,7 +968,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                         show_all = true;
                     }
                     ui.add_space(10.0);
-                    let was_selected_only = app.table.selected_only;
+                    let was_selected_only = app.table.views.get(&key).is_some_and(|view| view.selected_only);
                     // The table's layer, even when another layer is active in Layers.
                     if is_layer && let Some(lid) = layer_id {
                         small(
@@ -993,7 +1004,8 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                             false,
                         );
                         ui.add_space(6.0);
-                        ui.checkbox(&mut app.table.selected_only, egui::RichText::new(tl!("Selected only")).size(11.5));
+                        let view = app.table.views.entry(key).or_default();
+                        ui.checkbox(&mut view.selected_only, egui::RichText::new(tl!("Selected only")).size(11.5));
                     } else if let ViewKey::Table(id) = key {
                         // A standalone table: rows and fields, judged as the commands judge them.
                         let add_row = json!({"table": id});
@@ -1026,9 +1038,11 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                             false,
                         );
                         ui.add_space(6.0);
-                        ui.checkbox(&mut app.table.selected_only, egui::RichText::new(tl!("Selected only")).size(11.5));
+                        let view = app.table.views.entry(key).or_default();
+                        ui.checkbox(&mut view.selected_only, egui::RichText::new(tl!("Selected only")).size(11.5));
                         ui.add_space(6.0);
                     }
+                    let view = app.table.views.entry(key).or_default();
                     // The Layers pane's filter box, in an outline of its own among the buttons:
                     // Escape clears it and keeps the cursor, an empty box lets the cursor go,
                     // and the ✕ clears it.
@@ -1039,14 +1053,18 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                         .inner_margin(egui::Margin::symmetric(6, 0))
                         .show(ui, |ui| {
                             ui.allocate_ui(vec2(160.0, 22.0), |ui| {
-                                crate::widgets::search_field(ui, &mut app.table.filter, tl!("Filter rows…"))
+                                // By the table, as the box keeps what Ctrl+Z brings back by its id.
+                                ui.push_id(("table_filter", key, table_instance), |ui| {
+                                    crate::widgets::search_field(ui, &mut view.filter, tl!("Filter rows…"))
+                                })
+                                .inner
                             })
                             .inner
                         })
                         .inner;
                     // Only what the user did to the filter scrolls the toolbar, not a count
                     // changed by a row clicked or the map moved.
-                    let reveal = filter_box.changed() || (app.table.selected_only && !was_selected_only);
+                    let reveal = filter_box.changed() || (view.selected_only && !was_selected_only);
                     shown_count(app, ui, t, layer_id, key, &filter_box, reveal);
                 });
             });
@@ -1056,8 +1074,8 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
     // the frame's commands are resolved to what they need, below.
     let streamed = is_layer && layer_id.and_then(|id| app.session.map().layer(id)).is_some_and(|l| l.is_streamed());
     let Some((ds, selection)) = source(&app.session, &app.table.table_selection, layer_id, key) else { return };
-    let rows =
-        RowOrder::displayed(&mut app.table.row_order, ds, app.table.sort, &app.table.filter, app.table.selected_only.then_some(selection));
+    let (filter, selected_only) = app.table.views.get(&key).map_or(("", false), |view| (view.filter.as_str(), view.selected_only));
+    let rows = RowOrder::displayed(&mut app.table.row_order, ds, app.table.sort, filter, selected_only.then_some(selection));
     let row_count = rows.map_or(ds.features.len(), <[usize]>::len);
     let table = cursor::Shown { view: key, table_instance, ds, rows, columns: &shown };
     if app.table.current.as_mut().is_some_and(|c| !c.follow(&table)) {
@@ -1401,7 +1419,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
     }
     // The panel under the map takes the height of what it holds: kept while rows are left out,
     // so the toolbar doesn't drop away from under the typing.
-    if app.table.selected_only || !app.table.filter.trim().is_empty() {
+    if selected_only || !filter.trim().is_empty() {
         ui.expand_to_include_y(ui.max_rect().bottom());
     }
     // The frame's click, then its keys: a cell clicked and a key pressed in one frame act
@@ -1484,7 +1502,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         && let Some(layer) = layer_id
     {
         // By the column's place, so a second column of the same name is its own.
-        let asked = json!({"layer": layer, "field": name, "index": i, "selected": app.table.selected_only});
+        let asked = json!({"layer": layer, "field": name, "index": i, "selected": selected_only});
         ask_statistics(app, asked);
     }
     // The layer or table the view shows, as the edit commands name it.
@@ -1863,7 +1881,7 @@ mod tests {
         h.run_steps(3);
         assert_eq!(indices(h.state()).as_ptr(), before, "unchanged frames reuse the sorted indices");
 
-        h.state_mut().table.filter = " PARCEL ".into();
+        h.state_mut().table.seed_filter_for_tests(" PARCEL ");
         h.run_steps(2);
         assert_eq!(indices(h.state()), [1, 0]);
         assert!(h.query_by_label("Other lot").is_none());
@@ -2134,7 +2152,7 @@ mod tests {
         assert_eq!(selected(h.state()), [0, 4, 5], "after a sort, the range is the rows shown between the two clicks");
 
         // When a filter hides the anchored row, Shift-click falls back to a plain click.
-        h.state_mut().table.filter = "a".into();
+        h.state_mut().table.seed_filter_for_tests("a");
         h.run_steps(3);
         h.get_by_label("Pear").click_modifiers(egui::Modifiers::SHIFT);
         h.run_steps(3);
@@ -2281,29 +2299,32 @@ mod tests {
         let selected = |h: &Window| h.state().session.map().layer(id).unwrap().selection.clone();
         h.get_by_label("Alpha").click();
         h.run_steps(3);
-        h.state_mut().table.filter = "l".into();
+        h.state_mut().table.seed_filter_for_tests("l");
         h.run_steps(3);
         ctrl_a(&mut h);
         assert_eq!(selected(&h), [0, 2, 3], "Bravo is hidden");
-        h.state_mut().table.filter.clear();
+        h.state_mut().table.seed_filter_for_tests("");
         h.run_steps(3);
         ctrl_a(&mut h);
         assert_eq!(selected(&h), [0, 1, 2, 3]);
+        h.state_mut().table.seed_filter_for_tests("l");
 
         let added =
             h.state_mut().run("layer.addDataText", json!({"fileName": "sites.csv", "text": "Name\nEcho\nFoxtrot\nGolf\nHotel\n"})).unwrap();
         h.state_mut().session.table_layer = None;
         h.state_mut().session.table_standalone = added["id"].as_u64().and_then(|t| u32::try_from(t).ok());
-        h.state_mut().table.filter = "ot".into();
         h.run_steps(3);
+        let selected = |h: &Window| crate::table::shown_table_selection(h.state()).map(|(_, rows)| rows.to_vec()).unwrap_or_default();
+        ctrl_a(&mut h);
+        assert_eq!(selected(&h), [0, 1, 2, 3], "the layer's filter hides none of the table's rows");
+        h.state_mut().table.seed_filter_for_tests("ot");
         // Set after the table is first shown, which clears the layer's sort.
         h.state_mut().table.sort = Some((0, false));
         h.run_steps(3);
         assert_eq!(rows_left_shown(h.state_mut()), Some(vec![3, 1]), "sorted descending");
-        let selected = |h: &Window| crate::table::shown_table_selection(h.state()).map(|(_, rows)| rows.to_vec()).unwrap_or_default();
         ctrl_a(&mut h);
         assert_eq!(selected(&h), [1, 3], "Foxtrot and Hotel");
-        h.state_mut().table.filter.clear();
+        h.state_mut().table.seed_filter_for_tests("");
         h.run_steps(3);
         ctrl_a(&mut h);
         assert_eq!(selected(&h), [0, 1, 2, 3]);
@@ -2769,18 +2790,18 @@ mod tests {
             assert!((now - top).abs() <= 1.0, "{when}: the table's top edge went from {top} to {now}");
         };
 
-        h.state_mut().table.filter = "zzz".into();
+        h.state_mut().table.seed_filter_for_tests("zzz");
         h.run_steps(4);
         same(&h, "no rows");
-        h.state_mut().table.filter.clear();
+        h.state_mut().table.seed_filter_for_tests("");
         h.run_steps(4);
         same(&h, "the filter cleared");
 
         h.state_mut().session.run("select.rows", &json!({"layer": many, "rows": [0], "mode": "new"})).unwrap();
-        h.state_mut().table.selected_only = true;
+        h.state_mut().table.seed_selected_only_for_tests(true);
         h.run_steps(4);
         same(&h, "one selected row");
-        h.state_mut().table.selected_only = false;
+        h.state_mut().table.seed_selected_only_for_tests(false);
         h.run_steps(4);
         same(&h, "every row again");
 
@@ -2805,7 +2826,7 @@ mod tests {
     fn a_table_with_no_rows_keeps_the_height_it_is_dragged_to() {
         let (app, _) = places();
         let mut h = window(app);
-        h.state_mut().table.filter = "zzz".into();
+        h.state_mut().table.seed_filter_for_tests("zzz");
         h.run_steps(4);
         let to = table_top(&h) + 2.0 - 150.0;
         drag_table_edge(&mut h, to);
@@ -2993,7 +3014,7 @@ mod tests {
         // Sorted by rank (Bravo, Delta, Alpha, Charlie), Rank moved to the front and Note hidden.
         let fields = h.state().session.map().layer(id).unwrap().dataset.fields.clone();
         let instance = h.state().session.map().layer(id).unwrap().instance_id();
-        let mut view = ColumnView::default();
+        let mut view = TableView::default();
         view.shift(&fields, 2, true);
         view.shift(&fields, 2, true);
         view.hide(&fields, 1);
@@ -3016,17 +3037,17 @@ mod tests {
         }
         // Filtered to the names with an "l" (Delta, Alpha, Charlie): Bravo is left out, so an arrow
         // starts at the first row shown, in the same column.
-        h.state_mut().table.filter = "l".into();
+        h.state_mut().table.seed_filter_for_tests("l");
         h.run_steps(2);
         for (pressed, want) in [(ArrowDown, "Delta"), (ArrowDown, "Alpha"), (ArrowDown, "Charlie"), (ArrowDown, "Charlie")] {
             key(&mut h, pressed);
             assert_eq!(current(&h), at(want, "Name"), "filtered, after {pressed:?}");
         }
         // A hidden column's cell starts again at the first column, in the same row.
-        let mut view = ColumnView::default();
+        let mut view = TableView::default();
         view.hide(&fields, 0);
         h.state_mut().table.views.insert(ViewKey::Layer(instance), view);
-        h.state_mut().table.filter.clear();
+        h.state_mut().table.seed_filter_for_tests("");
         h.state_mut().table.sort = None;
         h.run_steps(2);
         key(&mut h, ArrowUp);
@@ -3173,15 +3194,15 @@ mod tests {
         h.run_steps(2);
         h.query_all_by_role(egui::accesskit::Role::TextInput).find(|n| n.is_focused()).unwrap().type_text("alp");
         h.run_steps(2);
-        assert_eq!(h.state().table.filter, "alp");
+        assert_eq!(h.state().table.filter_for_tests(), "alp");
         key(&mut h, Escape);
         h.run_steps(2);
-        assert_eq!(h.state().table.filter, "", "Escape cleared the text");
+        assert_eq!(h.state().table.filter_for_tests(), "", "Escape cleared the text");
         assert_eq!(h.state().session.tool, Tool::Select, "and left the map's tool alone");
         assert!(h.ctx.egui_wants_keyboard_input(), "the cursor stays in the box");
         key(&mut h, Escape);
         h.run_steps(2);
-        assert_eq!(h.state().table.filter, "");
+        assert_eq!(h.state().table.filter_for_tests(), "");
         assert_eq!(h.state().session.tool, Tool::Select, "the empty box lets the cursor go without moving the tool");
         assert!(!h.ctx.egui_wants_keyboard_input(), "the cursor left the box");
         key(&mut h, Escape);
@@ -3196,12 +3217,12 @@ mod tests {
         h.run_steps(2);
         h.query_all_by_role(egui::accesskit::Role::TextInput).find(|n| n.is_focused()).unwrap().type_text("bravo");
         h.run_steps(2);
-        assert_eq!(h.state().table.filter, "bravo");
+        assert_eq!(h.state().table.filter_for_tests(), "bravo");
         let clear: Vec<_> = h.query_all_by_label("Clear").filter(|n| (n.rect().center().y - row).abs() < 12.0).collect();
         assert_eq!(clear.len(), 1, "the box has its own ✕");
         clear[0].click();
         h.run_steps(2);
-        assert_eq!(h.state().table.filter, "", "the ✕ cleared the text");
+        assert_eq!(h.state().table.filter_for_tests(), "", "the ✕ cleared the text");
         assert_eq!(h.state().session.tool, Tool::Select);
     }
 
@@ -3225,10 +3246,10 @@ mod tests {
         h.run_steps(2);
         h.query_all_by_role(egui::accesskit::Role::TextInput).find(|n| n.is_focused()).unwrap().type_text("alp");
         h.run_steps(2);
-        assert_eq!(h.state().table.filter, "alp");
+        assert_eq!(h.state().table.filter_for_tests(), "alp");
         key(&mut h, Escape);
         h.run_steps(2);
-        assert_eq!(h.state().table.filter, "", "Escape cleared the standalone table's filter");
+        assert_eq!(h.state().table.filter_for_tests(), "", "Escape cleared the standalone table's filter");
         assert_eq!(h.state().session.tool, Tool::Select);
         assert!(h.ctx.egui_wants_keyboard_input(), "and kept the cursor in the box");
     }
@@ -3436,7 +3457,7 @@ mod tests {
     #[test]
     fn columns_hide_reorder_and_show_all() {
         let fs = fields(&["a", "b", "c", "d"]);
-        let mut v = ColumnView::default();
+        let mut v = TableView::default();
         assert_eq!(v.shown(&fs), vec![0, 1, 2, 3]);
         // The ends can't move outward.
         assert_eq!(v.neighbour(&fs, 0, true), None);
@@ -3461,7 +3482,7 @@ mod tests {
     #[test]
     fn columns_survive_added_and_deleted_fields() {
         let mut fs = fields(&["a", "b", "c"]);
-        let mut v = ColumnView::default();
+        let mut v = TableView::default();
         v.hide(&fs, 1);
         v.shift(&fs, 2, true);
         v.shift(&fs, 0, false);
@@ -3488,7 +3509,7 @@ mod tests {
     #[test]
     fn columns_of_one_name_hide_apart() {
         let fs = fields(&["a", "a", "b"]);
-        let mut v = ColumnView::default();
+        let mut v = TableView::default();
         v.hide(&fs, 1);
         assert_eq!(v.shown(&fs), vec![0, 2]);
         assert_eq!(v.hidden_count(&fs), 1);
@@ -3502,7 +3523,7 @@ mod tests {
     #[test]
     fn columns_of_one_name_move_apart() {
         let mut fs = fields(&["a", "a", "b"]);
-        let mut v = ColumnView::default();
+        let mut v = TableView::default();
         v.shift(&fs, 1, true);
         assert_eq!(v.shown(&fs), vec![1, 0, 2]);
         v.shift(&fs, 1, false);
@@ -3535,7 +3556,7 @@ mod tests {
         let hide = |app: &mut RustGisApp, name: &str, field: &str| {
             let l = app.session.map().layers.iter().find(|l| l.name == name).unwrap();
             let i = l.dataset.field_index(field).unwrap();
-            let mut v = ColumnView::default();
+            let mut v = TableView::default();
             v.hide(&l.dataset.fields, i);
             app.table.views.insert(ViewKey::Layer(l.instance_id()), v);
         };
@@ -3570,7 +3591,7 @@ mod tests {
         prune_views(&mut app);
         let (id, fs) = table(&mut app);
         let table_instance = Some(app.session.project.table(id).unwrap().instance_id());
-        let mut v = ColumnView::default();
+        let mut v = TableView::default();
         v.hide(&fs, 0);
         app.table.views.insert(ViewKey::Table(id), v);
         prune_views(&mut app);
@@ -4015,7 +4036,7 @@ mod tests {
         let before: Vec<String> = (0..ds.fields.len()).map(|c| value(&app, c)).collect();
         let fields = ds.fields.clone();
         // Hide field 0 and move `col` to the front.
-        let mut v = ColumnView::default();
+        let mut v = TableView::default();
         v.hide(&fields, 0);
         while v.neighbour(&fields, col, true).is_some() {
             v.shift(&fields, col, true);
@@ -4491,13 +4512,83 @@ mod tests {
         assert!(app.table.stats.as_ref().is_some_and(|s| !s.of(&app, Some(id))), "a cleared query changes the rows counted");
     }
 
+    /// Filter rows… and Selected only are each table's own (#5407): another table opens with all its
+    /// rows, the first keeps what was typed for it, and Ctrl+Z in one's box doesn't bring back the
+    /// other's text.
+    #[test]
+    fn each_table_keeps_its_own_filter_and_selected_only() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::NodeT;
+        let dataset = |name: &str, rows: [&str; 2]| {
+            let mut ds = Dataset::new(name, rustgis_engine::data::GeometryType::Point, fields(&["Name"]));
+            for row in rows {
+                ds.push(None, vec![V::Text(row.into())]);
+            }
+            ds
+        };
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let lakes = app.session.map_mut().add_dataset(dataset("Lakes", ["Ohrid", "Prespa"]));
+        let countries = app.session.map_mut().add_dataset(dataset("Countries", ["Albania", "Greece"]));
+        let rivers = app.session.project.add_table(dataset("Rivers", ["Drin", "Vardar"]));
+        app.session.table_layer = Some(lakes);
+        app.session.run("select.rows", &json!({"layer": lakes, "rows": [0], "mode": "new"})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                app.logic(&ui.ctx().clone());
+                show(app, ui);
+            },
+            app,
+        );
+        type Table<'a> = egui_kittest::Harness<'a, RustGisApp>;
+        let open = |h: &mut Table, layer: Option<u32>, table: Option<u32>| {
+            h.state_mut().session.table_layer = layer;
+            h.state_mut().session.table_standalone = table;
+            h.run_steps(3);
+        };
+        let text = |h: &Table| h.get_by_role(Role::TextInput).value().unwrap_or_default();
+        let only = |h: &Table| h.get_by_label("Selected only").accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
+        let rows = |h: &Table| -> Vec<&str> {
+            let all = ["Ohrid", "Prespa", "Albania", "Greece", "Drin", "Vardar"];
+            all.into_iter().filter(|name| h.query_by_label(name).is_some()).collect()
+        };
+        h.run_steps(3);
+        h.get_by_role(Role::TextInput).click();
+        h.run_steps(2);
+        h.event(egui::Event::Text("ohr".into()));
+        h.run_steps(2);
+        h.get_by_label("Selected only").click();
+        h.run_steps(3);
+        assert_eq!((text(&h).as_str(), only(&h), rows(&h)), ("ohr", true, vec!["Ohrid"]));
+
+        // Another layer's table in its place, then a standalone table's: all their rows.
+        open(&mut h, Some(countries), None);
+        assert_eq!((text(&h).as_str(), only(&h), rows(&h)), ("", false, vec!["Albania", "Greece"]));
+        h.get_by_role(Role::TextInput).click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(2);
+        assert_eq!(text(&h), "", "Undo has nothing of the lakes' box");
+        open(&mut h, None, Some(rivers));
+        assert_eq!((text(&h).as_str(), only(&h), rows(&h)), ("", false, vec!["Drin", "Vardar"]));
+
+        // Closed and opened again, the first table is as it was left.
+        open(&mut h, None, None);
+        open(&mut h, Some(lakes), None);
+        assert_eq!((text(&h).as_str(), only(&h), rows(&h)), ("ohr", true, vec!["Ohrid"]));
+
+        // Another project forgets them.
+        let (project, _) = rustgis_engine::Project::default().saved_text(None).unwrap();
+        h.state_mut().open_peer_text(&project).unwrap();
+        assert!(h.state().table.views.is_empty());
+    }
+
     /// Replacing the project via `open_peer_text` prunes stale column views from the previous project.
     #[test]
     fn peer_project_replacement_prunes_stale_table_views() {
         let mut app = RustGisApp::with_sample();
         prune_views(&mut app);
         let layer = app.session.map().layers.iter().find(|l| l.name == "Countries").unwrap();
-        let mut v = ColumnView::default();
+        let mut v = TableView::default();
         v.hide(&layer.dataset.fields, 0);
         app.table.views.insert(ViewKey::Layer(layer.instance_id()), v);
         assert_eq!(app.table.views.len(), 1);

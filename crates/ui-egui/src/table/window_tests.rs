@@ -154,7 +154,7 @@ fn the_table_moves_to_its_window_and_back_with_its_state() {
     let (mut h, id) = harness(RustGisApp::with_sample(), true);
     h.get_by_label("Name").click();
     steps(&mut h);
-    h.state_mut().table.filter = "parcel".into();
+    h.state_mut().table.seed_filter_for_tests("parcel");
     h.state_mut().session.run("select.rows", &json!({"layer": id, "rows": [1], "mode": "new"})).unwrap();
     steps(&mut h);
     let sort = h.state().table.sort;
@@ -177,7 +177,7 @@ fn the_table_moves_to_its_window_and_back_with_its_state() {
     h.get_by_label("Alpha parcel");
     assert_eq!(h.state().session.table_layer, Some(id));
     assert_eq!(h.state().table.sort, sort);
-    assert_eq!(h.state().table.filter, "parcel");
+    assert!(h.state().table.views.values().all(|view| view.filter == "parcel"));
     assert_eq!(h.state().session.map().layer(id).unwrap().selection, [1]);
     // Without a value it goes the other way.
     run(&mut h, "ui.table.window", Value::Null);
