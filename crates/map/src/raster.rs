@@ -2607,7 +2607,8 @@ impl RasterLayer {
     /// said set aside the one given, so the project doesn't keep a request its file sets aside.
     fn forget_set_aside_crs(&mut self, read: &Raster) {
         let name = self.file_name.as_deref().or(self.path.as_deref());
-        if self.crs.is_some() && !read.crs_given && name.is_some_and(rustgis_data::raster::is_tiff_name) {
+        let slice = self.embedded.is_some() && name.is_some_and(|n| is_kept_slice(n, self.subdataset.as_deref()));
+        if self.crs.is_some() && !slice && !read.crs_given && name.is_some_and(rustgis_data::raster::is_tiff_name) {
             self.crs = None;
         }
     }
@@ -2675,6 +2676,14 @@ fn read_placed(
     Ok(r)
 }
 
+/// Whether a raster held in a file named `name` with a subdataset is a Zarr slice kept as a
+/// GeoTIFF, whose `crs` is the one typed for the store (#5540). No other TIFF a project holds has a
+/// subdataset: an upload's is a PDF's page or a GeoPackage's table, and only a layer read from its
+/// path can be repaired.
+fn is_kept_slice(name: &str, subdataset: Option<&str>) -> bool {
+    subdataset.is_some() && rustgis_data::raster::is_tiff_name(name)
+}
+
 /// A raster the project holds, `bytes` of a file named `name`, decoded as [`RasterLayer::reload`]
 /// decodes it: waited for, or off the window as its project opens ([`read_whole_off_frame`]). A
 /// scan goes back where it was laid, or in the pixel order its `exif` gives.
@@ -2686,11 +2695,25 @@ fn read_held(
     placement: Option<ScanPlacement>,
     exif: Option<rustgis_data::raster::ScanExif>,
 ) -> rustgis_data::Result<Raster> {
-    rustgis_data::raster::read_shared_page_with_crs(name, bytes, subdataset, placement.is_none(), crs).and_then(|r| {
-        match (placement, exif) {
-            (None, Some(mapping)) => r.with_scan_mapping(mapping),
-            (placement, _) => placed(r, placement),
+    use rustgis_data::raster::Crs;
+    let read =
+        |crs: Option<&str>| rustgis_data::raster::read_shared_page_with_crs(name, bytes.clone(), subdataset, placement.is_none(), crs);
+    // A kept slice names its own system: given the store's too, it would be said set aside. One
+    // that doesn't, or is a drawing not typed as one (a project edited by hand), is read in `crs`
+    // as any other: a second read, only then.
+    let slice = crs.filter(|_| is_kept_slice(name, subdataset)).and_then(|typed| {
+        let drawing = |r: &Raster| r.crs == Crs::Engineering && !Crs::parse(typed).is_ok_and(|c| c == Crs::Engineering);
+        let mut r = read(None).ok().filter(|r| r.georeferenced && !r.crs_assumed && !drawing(r))?;
+        for note in rustgis_data::raster::zarr::kept_crs_notes(&r, typed) {
+            if !r.lost.says(note.as_str()) {
+                r.lost.push(note);
+            }
         }
+        Some(r)
+    });
+    slice.map_or_else(|| read(crs), Ok).and_then(|r| match (placement, exif) {
+        (None, Some(mapping)) => r.with_scan_mapping(mapping),
+        (placement, _) => placed(r, placement),
     })
 }
 

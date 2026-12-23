@@ -2369,6 +2369,31 @@ pub fn write_project_slice(raster: &Raster) -> Result<Vec<u8>> {
     super::geotiff::write(raster, 0).map_err(|e| bad(format!("the slice can't be kept in a project as a GeoTIFF: {e}; no layer was added")))
 }
 
+/// What the system typed for a store says of `r`, a slice read back from the GeoTIFF a project keeps
+/// ([`write_project_slice`]), with no store to ask: that it isn't used on longitudes and latitudes
+/// ([`lonlat_assumption`]), else what its definition gives that isn't applied or kept, when `r` is in
+/// what it reads back as from a GeoTIFF (a bound NAD27 UTM zone reads back as its EPSG code).
+pub fn kept_crs_notes(r: &Raster, typed: &str) -> Vec<crate::loss::Note> {
+    use crate::loss::{LossCode, Note};
+    let Ok(crs) = Crs::parse(typed) else { return Vec::new() };
+    if r.crs == Crs::LonLat && crs != Crs::LonLat {
+        return lonlat_assumption(None, Some(crs)).map(|note| Note::loss(LossCode::AssumedCrs, note)).into_iter().collect();
+    }
+    let vertical = super::wkt::vertical_note(typed).map(|note| note.prefixed("crs"));
+    let notes: Vec<Note> = super::wkt::typed_crs_note(typed, crs).into_iter().chain(vertical).collect();
+    if notes.is_empty() || r.crs == crs || read_back(crs, r).is_some_and(|back| back == r.crs) { notes } else { Vec::new() }
+}
+
+/// The system a GeoTIFF written in `crs` is read in, over `r`'s extent: elsewhere the projection may
+/// have no place for it.
+fn read_back(crs: Crs, r: &Raster) -> Option<Crs> {
+    let mut transform = r.transform;
+    transform.pixel_width *= f64::from(r.width) / 2.0;
+    transform.pixel_height *= f64::from(r.height) / 2.0;
+    let tiny = Raster::new("crs", 2, 2, vec![vec![0.0; 4]], transform, crs, None, ColorHint::Gray, "Float32").ok()?;
+    super::geotiff::read(std::io::Cursor::new(write_project_slice(&tiny).ok()?), "crs").ok().map(|r| r.crs)
+}
+
 // --- What a store holds --------------------------------------------------------------------------
 
 /// The coordinate arrays [`info`] labels dimensions with (time, level): their chunk keys.
@@ -3186,6 +3211,30 @@ mod tests {
             "{e}"
         );
         assert!(write_project_slice(&slice(-1.0)).is_ok());
+    }
+
+    /// A system read back otherwise than typed says its note on a slice far from the coordinates'
+    /// zero, where the projection has no place for it: a false easting of 10,000 km (#5540).
+    #[test]
+    fn a_kept_slice_far_from_zero_says_its_typed_note() {
+        use crate::raster::{ColorHint, GeoTransform};
+        let degree = r#"ANGLEUNIT["degree",0.0174532925199433]"#;
+        let ellipsoid = |name: &str, datum: &str, axes: &str| format!(r#"DATUM["{name}",ELLIPSOID[{datum}]],PRIMEM["Greenwich",0]{axes}"#);
+        let base = ellipsoid("North American Datum 1927", r#""Clarke 1866",6378206.4,294.978698213898"#, "");
+        let axes = format!(r#",CS[ellipsoidal,2],AXIS["latitude",north],AXIS["longitude",east],{degree},ID["EPSG",4326]"#);
+        let wgs84 = ellipsoid("World Geodetic System 1984", r#""WGS 84",6378137,298.257223563"#, &axes);
+        for easting in [500_000.0, 1.0e7] {
+            let typed = format!(
+                r#"BOUNDCRS[SOURCECRS[PROJCRS["x",BASEGEOGCRS["x",{base}],CONVERSION["x",METHOD["Orthographic",ID["EPSG",9840]],PARAMETER["Latitude of natural origin",0,{degree}],PARAMETER["Longitude of natural origin",-81,{degree}],PARAMETER["False easting",{easting},LENGTHUNIT["metre",1]],PARAMETER["False northing",0,LENGTHUNIT["metre",1]]],CS[Cartesian,2],AXIS["(E)",east],AXIS["(N)",north],LENGTHUNIT["metre",1]]],TARGETCRS[GEOGCRS["WGS 84",{wgs84}]],ABRIDGEDTRANSFORMATION["x",METHOD["NTv2",ID["EPSG",9615]],PARAMETERFILE["Latitude and longitude difference file","conus",ID["EPSG",8656]]]]"#
+            );
+            let gt = GeoTransform { origin_x: easting, origin_y: 100.0, pixel_width: 10.0, pixel_height: -10.0 };
+            let crs = Crs::parse(&typed).unwrap();
+            let slice = Raster::new("s", 3, 3, vec![vec![0.0; 9]], gt, crs, None, ColorHint::Gray, "Float32").unwrap();
+            let kept = crate::raster::geotiff::read(std::io::Cursor::new(write_project_slice(&slice).unwrap()), "s").unwrap();
+            assert_ne!(kept.crs, crs, "{easting}");
+            let notes = kept_crs_notes(&kept, &typed);
+            assert!(notes.len() == 1 && notes[0].as_str().contains("(conus) isn't applied"), "{easting}: {notes:?}");
+        }
     }
 
     /// A CF date's parts, a year before 1 CE included (its sign isn't a separator).
