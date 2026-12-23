@@ -152,6 +152,14 @@ pub(super) fn command(s: &crate::cmd::InputContext<'_>, spec: &CommandSpec, para
             }
         }
     }
+    // A named copy of a fitted scan is made from the scan's file (a `keepSource` declares its read by its parameters).
+    if spec.id == "raster.georeference"
+        && crate::cmd::imagery::is_named_copy(params)
+        && let Ok(name) = crate::cmd::imagery::raster_name(s.map(), params)
+        && s.map().layer_by_name(name).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.georef.is_some())
+    {
+        effects = effects.with(Effect::Files);
+    }
     if spec.id == "raster.spectral"
         && let Ok(name) = crate::cmd::imagery::raster_name(s.map(), params)
         && let Some(raster) = s.map().layer_by_name(name).and_then(|l| l.raster.as_ref())
@@ -320,5 +328,27 @@ mod identify_tests {
         s.active_layer = None;
         let reach = super::command(&s.input_context(), s.registry.get("identify").unwrap(), &json!({"lon":10.025,"lat":45.995}), None);
         assert!(reach.contains(Effect::Files));
+    }
+    #[test]
+    fn a_named_copy_of_a_fitted_scan_reads_its_file() {
+        use crate::cmd::InputSource;
+        use crate::policy::Effect;
+        let mut s = point_session();
+        let id = s.map().layer_by_name("pixel").unwrap().id;
+        let copy = json!({"layer": "pixel", "transform": "affine", "points": [], "name": "copy"});
+        let reach = |s: &crate::Session, p: &serde_json::Value| {
+            super::command(&s.input_context(), s.registry.get("raster.georeference").unwrap(), p, None)
+        };
+        assert!(!reach(&s, &copy).contains(Effect::Files), "a scan never fitted is copied from its pixels");
+        s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().georef = Some(json!({}));
+        assert!(reach(&s, &copy).contains(Effect::Files), "a fitted one is copied from its file");
+        let mut p = copy.clone();
+        p["transform"] = serde_json::Value::Null;
+        assert!(!reach(&s, &p).contains(Effect::Files), "a null transform is not given: the call is refused");
+        for blank in [json!(""), json!("  "), json!(5)] {
+            let mut p = copy.clone();
+            p["name"] = blank;
+            assert!(!reach(&s, &p).contains(Effect::Files));
+        }
     }
 }

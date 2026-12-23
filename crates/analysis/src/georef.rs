@@ -177,22 +177,24 @@ pub fn assess(kind: Kind, points: &[Gcp], leave_one_out: bool) -> Result<Report,
 /// [`assess`] on `threads` threads (none: as many as pay off).
 fn assess_on(threads: Option<usize>, kind: Kind, points: &[Gcp], leave_one_out: bool) -> Result<Report, String> {
     let fit = fit(kind, points)?;
-    let residuals: Vec<Option<Residual>> = points.iter().map(|g| residual(&fit, g)).collect();
+    let per_point: Vec<Option<Residual>> = residuals(&fit, points);
     let used = points.iter().filter(|g| g.on).count();
     let minimum = kind.min_points();
-    let (mut sp, mut sm, mut n) = (0.0, 0.0, 0usize);
-    for (g, r) in points.iter().zip(&residuals) {
-        if let (true, Some(r)) = (g.on, r) {
-            sp += r.pixels.0.powi(2) + r.pixels.1.powi(2);
-            sm += r.map.0.powi(2) + r.map.1.powi(2);
-            n += 1;
-        }
-    }
-    let rmse = if n > 0 { ((sp / n as f64).sqrt(), (sm / n as f64).sqrt()) } else { (0.0, 0.0) };
+    let (sp, sm, _) = squared_errors(points, &per_point);
+    let rmse = rmse_of(points, &per_point);
     let mean_error =
         if used > minimum { ((sp / (used - minimum) as f64).sqrt(), (sm / (used - minimum) as f64).sqrt()) } else { (0.0, 0.0) };
-    let mut report =
-        Report { fit, used, minimum, residuals, rmse, mean_error, leave_one_out: None, leave_one_out_rmse: None, leave_one_out_note: None };
+    let mut report = Report {
+        fit,
+        used,
+        minimum,
+        residuals: per_point,
+        rmse,
+        mean_error,
+        leave_one_out: None,
+        leave_one_out_rmse: None,
+        leave_one_out_note: None,
+    };
     if !leave_one_out {
         return Ok(report);
     }
@@ -266,6 +268,30 @@ pub fn compare(points: &[Gcp]) -> (Vec<(Kind, Result<Report, String>)>, Option<K
 
 fn fit_loose(kind: Kind, points: &[Gcp]) -> Option<Fit> {
     fit(kind, points).ok()
+}
+
+/// The sums of squared errors (pixels, map) over the points that are on, and how many count.
+fn squared_errors(points: &[Gcp], per_point: &[Option<Residual>]) -> (f64, f64, usize) {
+    let (mut sp, mut sm, mut n) = (0.0, 0.0, 0usize);
+    for (g, r) in points.iter().zip(per_point) {
+        if let (true, Some(r)) = (g.on, r) {
+            sp += r.pixels.0.powi(2) + r.pixels.1.powi(2);
+            sm += r.map.0.powi(2) + r.map.1.powi(2);
+            n += 1;
+        }
+    }
+    (sp, sm, n)
+}
+
+/// The root mean square of those residuals (pixels, map), as a [`Report`] gives it.
+pub fn rmse_of(points: &[Gcp], per_point: &[Option<Residual>]) -> (f64, f64) {
+    let (sp, sm, n) = squared_errors(points, per_point);
+    if n > 0 { ((sp / n as f64).sqrt(), (sm / n as f64).sqrt()) } else { (0.0, 0.0) }
+}
+
+/// Each point's residual under a fit already made (`None` where a position can't be taken through it).
+pub fn residuals(fit: &Fit, points: &[Gcp]) -> Vec<Option<Residual>> {
+    points.iter().map(|g| residual(fit, g)).collect()
 }
 
 fn residual(fit: &Fit, g: &Gcp) -> Option<Residual> {

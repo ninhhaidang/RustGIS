@@ -57,7 +57,7 @@ pub fn commands() -> Vec<C> {
         }).null_path_in_memory()
             .read_ahead("Georeference", true, |s, p, _| georeference_ahead(s, p).map(Into::into))
             .params(
-            r#"{"layer": raster name|id, "points"?: [[column, row, lon, lat], …] (column and row in the file's pixels, also for a raster read reduced; two or more; each may end with on?: false to leave that point out; with "transform": [column, row, x, y, on?]), "extent"?: [minX, minY, maxX, maxY] in degrees, or in crs when given, | "view" (the map view, in the map's own system on a flat map of the Earth, so the raster fills the view as drawn); not with transform, "transform"?: "similarity"|"affine"|"projective"|"polynomial2"|"polynomial3"|"spline" (fits the points and warps the raster onto a north-up grid covering the warped image; without it the points and extent only shift and scale the grid), "pointsCrs"?: EPSG code or "EPSG:n" of the points' x and y (default 4326; with transform only, not with an extent), "crs"?: the output's (default pointsCrs); with an extent of four numbers, their system and the result's, "resampling"?: "nearest"|"bilinear"|"cubic" (default bilinear), "cellSize"?: output units (default about the source pixel's size on the ground), "name"?: new layer for the result (default replaces the layer's raster), "path"?: "*.tif" (also writes the warp as a cloud-optimised GeoTIFF), "keepSource"?: true (a scan with no coordinates, with transform: the layer keeps its file and the fit and is warped from them again, so a second fit starts from the file and the project saves the fit, not the warped pixels; not with name or path); resampling, cellSize, name, path and keepSource with transform only}"#,
+            r#"{"layer": raster name|id, "points"?: [[column, row, lon, lat], …] (column and row in the file's pixels, also for a raster read reduced; two or more; each may end with on?: false to leave that point out; with "transform": [column, row, x, y, on?]), "extent"?: [minX, minY, maxX, maxY] in degrees, or in crs when given, | "view" (the map view, in the map's own system on a flat map of the Earth, so the raster fills the view as drawn); not with transform, "transform"?: "similarity"|"affine"|"projective"|"polynomial2"|"polynomial3"|"spline" (fits the points and warps the raster onto a north-up grid covering the warped image; without it the points and extent only shift and scale the grid), "pointsCrs"?: EPSG code or "EPSG:n" of the points' x and y (default 4326; with transform only, not with an extent), "crs"?: the output's (default pointsCrs); with an extent of four numbers, their system and the result's, "resampling"?: "nearest"|"bilinear"|"cubic" (default bilinear), "cellSize"?: output units (default about the source pixel's size on the ground), "name"?: new layer for the result (default replaces the layer's raster; on a fitted scan, with transform and no keepSource or path, the new layer is made from its file and the scan stays as it is), "path"?: "*.tif" (also writes the warp as a cloud-optimised GeoTIFF), "keepSource"?: true (a scan with no coordinates, with transform: the layer keeps its file and the fit and is warped from them again, so a second fit starts from the file and the project saves the fit, not the warped pixels; not with name or path); resampling, cellSize, name, path and keepSource with transform only; with keepSource, or a name on a fitted scan, the answer carries rmse and residuals as raster.gcpFit gives them}"#,
         ),
         C::new("raster.project", "Project Raster", "Analyze › Raster", project_raster).inputs(project_inputs).roles(&[]).effects(crate::policy::Effects::NONE).null_path_in_memory().params(
             r#"{"layer": raster name|id, "crs"?: EPSG code or "EPSG:n" of the output (default the layer's), "cellSize"?: number or [x, y] in the output's units (default about the layer's pixel there), "origin"?: [x, y] a cell corner falls on (default [0, 0], so grids of the same cellSize line up), "extent"?: polygon layer (its selected or all features' bounds) | [west, south, east, north] in degrees | "view" (default the layer's footprint), "grid"?: raster layer whose coordinate system, cells and extent are taken exactly (instead of crs, cellSize, origin and extent), "resampling"?: "nearest" (default) | "bilinear" | "cubic" | "average" (the mean of the pixels whose centres fall in a cell) | "mode" (their most frequent value, the least of those tied), "name"?: new layer (default "<layer> projected"), "path"?: GeoTIFF to write it to}"#,
@@ -630,15 +630,16 @@ impl WarpPlan {
                 // The layer holds an earlier fit's pixels, and the file's are read beside them and the output:
                 // refused, with a way out, where the memory planned for a job can't hold the two.
                 let made_on = layer.georef.as_ref().and_then(fit_source_size);
-                if let (Some((w, h)), Some(data)) = (made_on, &layer.data) {
-                    // The layer's own pixels (an earlier fit's, held until the warp ends), the file's read and the
-                    // output are alive together: three copies of the file's size.
-                    let file_bytes = w.saturating_mul(h).saturating_mul(data.band_count() as u64).saturating_mul(4);
-                    refuse_unplanned(file_bytes, 3, "fit again")?;
+                // A fit without its size (a hand-edited project) is refused before the file is read, not after.
+                let Some((w, h)) = made_on else {
+                    return Err("the fit has no valid picture size: Repair Data Source to the picture its fit was made on".into());
+                };
+                if let Some(data) = &layer.data {
+                    // The encoded copy a new layer is made as is compressed, and not counted.
+                    refuse_unplanned(held_by_a_refit(w, h, data), 1, if self.keep { "fit again" } else { "make a layer from its file" })?;
                 }
                 let source = layer.read_source()?;
-                // The file may have been replaced since the fit: its points are not in another picture's pixels. A fit
-                // without its size is refused too, not warped unchecked.
+                // The file may have been replaced since the fit: its points are not in another picture's pixels.
                 if made_on != Some((u64::from(source.width), u64::from(source.height))) {
                     return Err("the file is not the size its fit was made on: Repair Data Source to the picture it was made on".into());
                 }
@@ -655,21 +656,27 @@ impl WarpPlan {
                 .saturating_mul(4);
             refuse_unplanned(file_bytes, 2, "fit")?;
         }
-        if self.keep {
+        if self.keep || self.from_file.is_some() {
             // A file's own scale is applied after a read: the warp a project makes as it opens, before that,
             // would not equal the one made here.
+            // (keep_source_check and refuse_fitted already turn such a layer away; this stays as the last look at the file.)
             if source.in_physical_units {
-                return Err("keepSource is not for a raster read in physical units (its file gives a scale and offset)".into());
+                return Err(
+                    "a scan fitted to its control points is not for a raster read in physical units (its file gives a scale and offset)"
+                        .into(),
+                );
             }
             // Past the memory budget a picture is read at reduced size: a fit kept on it would be made from
             // those pixels, and the project would make it so again on open, with no notice.
             if source.overview.is_some() {
-                return Err("keepSource is not for a picture too large to read whole: it is read at reduced size".into());
+                return Err(
+                    "a scan fitted to its control points is not for a picture too large to read whole (it is read at reduced size): close other layers or crop the file first".into()
+                );
             }
         }
         let mut out = warp::warp(&source, &fit, &self.options)?;
         // What the file's read lost is the layer's too, as when the project opens it again.
-        if self.keep {
+        if self.keep || self.from_file.is_some() {
             out.lost = source.lost.clone();
         }
         let used = warp::Method::Sample(self.options.resampling).used_on(&source).id().to_string();
@@ -684,6 +691,19 @@ impl WarpPlan {
         if self.keep {
             info["sourceSize"] = json!([source.width, source.height]);
         }
+        if self.keep || self.from_file.is_some() {
+            // The fit's misses, as Check Fit gives them for these points, for the pane to show after Apply.
+            let per_point = georef::residuals(&fit, &self.points);
+            info["rmse"] = pair(georef::rmse_of(&self.points, &per_point));
+            info["residuals"] = per_point
+                .into_iter()
+                .map(|res| {
+                    res.map_or(Value::Null, |x| json!({"pixels": [x.pixels.0, x.pixels.1], "map": [x.map.0, x.map.1], "leaveOneOut": null}))
+                })
+                .collect();
+        }
+        // The file's read is not needed past the warp: freed before the result is encoded.
+        drop(source);
         // A kept scan's pixels are not encoded: only the raster is held.
         let encode = encode && !self.keep;
         let out = if encode {
@@ -753,11 +773,24 @@ fn fit_source_size(fit: &Value) -> Option<(u64, u64)> {
     }
 }
 
+/// What a refit holds together: the layer's own pixels (an earlier fit's, on the warp's grid, held until the warp
+/// ends), the file's read (on the file's) and the output, about as large as the larger of the two.
+fn held_by_a_refit(file_width: u64, file_height: u64, own: &Raster) -> u64 {
+    let bands = own.band_count() as u64;
+    let file = file_width.saturating_mul(file_height).saturating_mul(bands).saturating_mul(4);
+    let held = u64::from(own.width).saturating_mul(u64::from(own.height)).saturating_mul(bands).saturating_mul(4);
+    file.saturating_add(held).saturating_add(file.max(held))
+}
+
 /// Refuses a fit that holds `copies` times `file_bytes` where the memory planned for a job can't hold them, with
 /// a way out.
 fn refuse_unplanned(file_bytes: u64, copies: u64, what: &str) -> Result<(), String> {
-    let need = file_bytes.saturating_mul(copies);
-    if need > rustgis_data::memory::planned(256 << 20, usize::MAX, 1) as u64 {
+    refuse_over(file_bytes.saturating_mul(copies), rustgis_data::memory::planned(256 << 20, usize::MAX, 1) as u64, what)
+}
+
+/// The refusal for `need` bytes held together where `planned` can be held: what it says and the way out.
+fn refuse_over(need: u64, planned: u64, what: &str) -> Result<(), String> {
+    if need > planned {
         return Err(format!(
             "this scan is too large to {what} with the memory free now ({} MiB for its pixels held together): close other layers or crop the file first",
             need >> 20
@@ -823,6 +856,11 @@ fn warp_plan(
         let raster = s.map().layer_by_name(layer).and_then(|l| l.raster.clone()).ok_or("keepSource: no such raster layer")?;
         plan.keep = true;
         // A first fit warps the layer's own pixels (the file's, as it was read); a later one reads the file again.
+        if raster.georef.is_some() {
+            plan.from_file = Some(Box::new(raster));
+        }
+    } else if let Some(raster) = raster_name(s.map(), p).ok().and_then(|n| s.map().layer_by_name(n)).and_then(|l| l.raster.clone()) {
+        // A new layer from a fitted scan is made from its file, not from the pixels of its fit.
         if raster.georef.is_some() {
             plan.from_file = Some(Box::new(raster));
         }
@@ -912,12 +950,32 @@ pub(super) fn georeference_ahead(s: &mut Session, p: &Value) -> Result<Option<su
     }
 }
 
-/// Its pixels are an earlier fit's and the points are in the file's: only keepSource fits it again, from the file.
+/// A new layer made from a fitted scan's file with the points given (Generate Result): a transform, a name that is
+/// text with something in it (a blank or other value names no layer, and would replace the scan), no path and no
+/// `keepSource`. One rule for the refusal and for the effect the policy declares.
+pub(crate) fn is_named_copy(p: &Value) -> bool {
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    given("transform")
+        && ps(p, "name").is_some_and(|n| !n.trim().is_empty())
+        && !given("path")
+        && p.get("keepSource") != Some(&Value::Bool(true))
+}
+
+/// Its pixels are an earlier fit's and the points are in the file's: only keepSource fits it again, from the file,
+/// or a name with a transform makes a new layer from it (Generate Result).
 fn refuse_fitted(s: &Session, p: &Value, layer: &str) -> Result<(), String> {
     let fitted = s.map().layer_by_name(layer).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.georef.is_some());
-    if fitted && p.get("keepSource") != Some(&Value::Bool(true)) {
+    // A new layer made from its file with the points given (Generate Result) leaves the scan as it is.
+    let copy = is_named_copy(p);
+    // Its file is read as a keepSource's is: a layer fitted in a hand-edited project with a web address or no file is not one.
+    if copy && fitted && !s.map().layer_by_name(layer).and_then(|l| l.raster.as_ref()).is_some_and(RasterLayer::is_keepable_scan) {
         return Err(format!(
-            "{layer} is fitted to its control points: Apply Control Points (keepSource with a transform) fits it again from its file"
+            "{layer} is fitted to its control points but is not a scan read from a file on this computer or held in the project: no new layer is made from it"
+        ));
+    }
+    if fitted && p.get("keepSource") != Some(&Value::Bool(true)) && !copy {
+        return Err(format!(
+            "{layer} is fitted to its control points: Apply Control Points (keepSource with a transform) fits it again from its file, and a name with a transform makes a new layer from it"
         ));
     }
     Ok(())
@@ -5203,4 +5261,40 @@ fn a_written_resample_overview_keeps_one_bit_style() {
     assert_eq!([0.0, 1.0].map(|v| c.color(&[v], None).unwrap()), [[0, 0, 0, 255], [255, 255, 255, 255]]);
     let reopened = raster::geotiff::read(std::io::Cursor::new(file.into_inner()), "reopened").unwrap();
     assert_eq!((reopened.data_type.as_str(), reopened.sample_bits), ("Float32", None));
+}
+
+#[cfg(test)]
+mod held_by_a_refit_tests {
+    use super::*;
+
+    fn raster(w: u32, h: u32) -> Raster {
+        Raster::new(
+            "r",
+            w,
+            h,
+            vec![vec![0.0; (w * h) as usize]; 3],
+            rustgis_data::raster::GeoTransform { origin_x: 0., origin_y: 0., pixel_width: 1., pixel_height: -1. },
+            rustgis_data::raster::Crs::LonLat,
+            None,
+            rustgis_data::raster::ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_refusal_for_memory_names_the_work_and_the_way_out() {
+        assert!(refuse_over(256 << 20, 256 << 20, "make a layer from its file").is_ok(), "what fits is not refused");
+        let e = refuse_over(300 << 20, 256 << 20, "make a layer from its file").unwrap_err();
+        assert!(e.contains("too large to make a layer from its file") && e.contains("300 MiB"), "{e}");
+        assert!(e.contains("close other layers or crop the file first"), "{e}");
+    }
+
+    #[test]
+    fn a_refit_counts_the_layers_own_pixels_on_the_warps_grid() {
+        // On the file's own grid: the file, the layer's pixels and the output, three of the same size.
+        assert_eq!(held_by_a_refit(10, 10, &raster(10, 10)), 3 * 10 * 10 * 3 * 4);
+        // A rotated scan's warp is larger than its file: its pixels and the output are the larger size.
+        assert_eq!(held_by_a_refit(10, 10, &raster(20, 10)), (100 + 200 + 200) * 3 * 4);
+    }
 }

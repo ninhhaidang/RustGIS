@@ -1124,6 +1124,51 @@ fn georeference_on_a_scan_fits_its_own_layer_and_keeps_the_fit() {
     assert!(raster.data.as_ref().is_some_and(|d| d.georeferenced), "the layer draws the fit");
 }
 
+/// #5468: after Apply on a scan the pane holds the fit's residuals, and Generate Result makes the definitive layer
+/// from the file while the scan layer stays fitted.
+#[test]
+fn generate_result_makes_the_definitive_layer_and_leaves_the_fitted_scan() {
+    let mut h = harness();
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAKUlEQVR4nA3HMQEAAAzCMN56QliFIXDLlyQ0GBaS0mJZP1JR5md0ODYO7WQL0VzUdpAAAAAASUVORK5CYII=";
+    h.state_mut().run("layer.addDataBytes", json!({"fileName":"plate.png", "data":png})).unwrap();
+    search_layer_command(&mut h, "raster.georeference");
+    h.state_mut().reads_off_frame = true;
+    h.state_mut().workflow.georef =
+        [("0", "0", "10", "50"), ("4", "0", "10.04", "50"), ("0", "4", "10", "49.96"), ("4", "4", "10.04", "49.96")]
+            .map(|(c, r, x, y)| (true, [c, r, x, y].map(String::from)))
+            .to_vec();
+    h.state_mut().workflow.transform = "Affine".into();
+    h.step();
+    let wait = |h: &mut egui_kittest::Harness<'_, RustGisApp>, done: &dyn Fn(&RustGisApp) -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !done(h.state()) {
+            assert!(std::time::Instant::now() < deadline, "nothing landed: {:?} {:?}", h.state().workflow.result, h.state().workflow.error);
+            std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: polling for the worker's landing, bounded by the deadline above
+            h.step();
+        }
+    };
+    h.get_by_label("Apply Control Points").click();
+    h.step();
+    wait(&mut h, &|app| app.session.map().layer_by_name("plate").and_then(|l| l.raster.as_ref()).is_some_and(|r| r.georef.is_some()));
+    assert!(
+        h.state().workflow.result.as_ref().is_some_and(|r| r["residuals"].as_array().is_some_and(|a| a.len() == 4)),
+        "Apply answers the residuals: {:?}",
+        h.state().workflow.result
+    );
+    let layers = h.state().session.map().layers.len();
+    h.get_by_label("Generate Result").click();
+    h.step();
+    wait(&mut h, &|app| app.session.map().layer_by_name("plate georeferenced").is_some());
+    assert_eq!(h.state().session.map().layers.len(), layers + 1, "one layer is added");
+    let scan = h.state().session.map().layer_by_name("plate").unwrap().raster.clone().unwrap();
+    assert!(scan.georef.is_some(), "the scan stays fitted");
+    assert!(
+        h.state().workflow.result.as_ref().is_some_and(|r| r["residuals"].as_array().is_some_and(|a| a.len() == 4)),
+        "the residuals stay beside the points after Generate Result: {:?}",
+        h.state().workflow.result
+    );
+}
+
 /// #4714: the residuals of a fit of the 1000 points the engine takes are laid out as the rows in view are, not a
 /// row of three labels each for every point on every frame the result is shown.
 #[test]

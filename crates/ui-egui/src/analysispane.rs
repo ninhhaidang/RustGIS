@@ -584,7 +584,14 @@ pub(crate) fn georef_marks(app: &RustGisApp) -> Vec<crate::georefmarks::Mark> {
         Some(if whole_turn { rustgis_engine::geom::Coord::new(crate::mapmenu::wrap_lon(at.x), at.y) } else { at })
     };
     let residuals = app.workflow.result.as_ref().filter(|_| georef_fitted(app)).and_then(|r| r["residuals"].as_array());
-    crate::georefmarks::marks(&app.workflow.georef, georef_entry_crs(app), image_at, residuals.map(Vec::as_slice))
+    let mut marks = crate::georefmarks::marks(&app.workflow.georef, georef_entry_crs(app), image_at, residuals.map(Vec::as_slice));
+    // On a fitted scan an image point is where the fit places it: the end of its residual line.
+    if georef_active_raster(app).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.georef.is_some()) {
+        for m in &mut marks {
+            m.image = m.placed;
+        }
+    }
+    marks
 }
 
 /// The column and row of a place clicked on a layer's image, in its file's pixels as
@@ -2685,7 +2692,15 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 // Shift and scale fits nothing, so there is no error to check.
                 let check = ui.add_enabled(choice != "shift", egui::Button::new(tl!("Check Fit"))).clicked();
                 let compare = ui.button(tl!("Compare All")).clicked();
-                if !(applies || check || compare) {
+                // A scan is adjusted in its own layer; once it is fitted, this makes the definitive layer from its file when the user is satisfied.
+                let scan_layer =
+                    georef_active_raster(app).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.is_keepable_scan() && r.georef.is_some());
+                let generate = scan_layer
+                    && ui
+                        .add_enabled(choice != "shift", egui::Button::new(tl!("Generate Result")))
+                        .on_hover_text(tl!("Make the georeferenced layer from the scan's file with these points"))
+                        .clicked();
+                if !(applies || check || compare || generate) {
                     return;
                 }
                 // Every attempt is numbered, a refused one too: an older fit still being made doesn't land over it.
@@ -2735,6 +2750,15 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                                             .is_some_and(|r| r.is_keepable_scan());
                                         let mut p = json!({"layer": id, "points": pts, "transform": t});
                                         if scan {
+                                            // The residuals the answer holds belong to these points and this transformation.
+                                            app.workflow.result = None;
+                                            app.workflow.georef_fit = Some((
+                                                app.workflow.layer.clone(),
+                                                app.workflow.transform.clone(),
+                                                app.workflow.georef.clone(),
+                                            ));
+                                        }
+                                        if scan && !generate {
                                             p["keepSource"] = json!(true);
                                         } else {
                                             // Data, not text of the interface: named as the engine names what it adds ("… projected").
@@ -4830,6 +4854,28 @@ mod tests {
         georef_pick(&mut app);
         assert!(app.workflow.georef_image.is_none(), "no image point is taken from the warped pixels");
         assert!(app.workflow.error.as_deref().is_some_and(|e| e.contains("already fitted")), "{:?}", app.workflow.error);
+    }
+
+    /// #5468: on a fitted scan the image points are drawn where the fit places them (the end of the residual line),
+    /// from the residuals Apply answers, and not at all while there are none for these rows.
+    #[test]
+    fn a_fitted_scans_image_points_are_drawn_where_the_fit_places_them() {
+        let mut app = RustGisApp::with_sample();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        type_points(&mut app);
+        app.session.map_mut().layer_mut(a).unwrap().raster.as_mut().unwrap().georef = Some(json!({"transform": "affine"}));
+        assert!(georef_marks(&app).iter().all(|m| m.image.is_none()), "no residuals, no place for them");
+        app.workflow.result = Some(json!({"residuals": [{"pixels": [0.5, 0.5], "map": [0.25, 0.25]}]}));
+        app.workflow.georef_fit = Some((app.workflow.layer.clone(), app.workflow.transform.clone(), app.workflow.georef.clone()));
+        let marks = georef_marks(&app);
+        assert!(marks[0].fitted.is_some(), "{marks:?}");
+        assert_eq!(marks[0].image, marks[0].fitted, "the image point is where the fit puts it");
+        // A row switched off is still placed by the fit: its point is drawn (dimmed), with no line.
+        app.workflow.georef[0].0 = false;
+        app.workflow.georef_fit = Some((app.workflow.layer.clone(), app.workflow.transform.clone(), app.workflow.georef.clone()));
+        let marks = georef_marks(&app);
+        assert!(marks[0].image.is_some() && marks[0].fitted.is_none(), "{marks:?}");
     }
 
     /// #5324: the map points need no scan, so they stay when the layer is gone and only the image points are left out.

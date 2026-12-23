@@ -2758,7 +2758,13 @@ commands described here aren't on the tab or part of the extension, and run whet
   file on this computer or held in the project) fits that layer itself (`keepSource`): the layer keeps its
   file and the fit, each Apply starts again from the file's own pixels, the project saves the file's
   reference and the points (not the warped pixels, which are made again on open), and Undo restores the
-  unfitted scan. Other layers get a new layer "<layer> georeferenced", as before. A fitted scan is
+  unfitted scan. After an Apply the table shows each point's residual, the red lines join each map point to
+  where the fit places its image point (drawn in orange), and **Generate Result** makes the definitive layer
+  "<layer> georeferenced" from the scan's file with the points in the table, leaving the adjustable scan
+  as it is (the command is `raster.georeference` with `name` on the fitted scan). Pressing it again adds
+  another layer; the scan is never replaced.
+
+  For layers that are not scans, Apply makes a new layer "<layer> georeferenced", as before. A fitted scan is
   not picked with the mouse (its pixels are the warp's): type its points in the table. If its file is
   missing on open the layer opens with a notice and no pixels; Repair Data Source relinks it, keeping the fit.
   **Check Fit** shows the RMSE and each point's residual and

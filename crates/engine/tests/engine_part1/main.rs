@@ -12583,6 +12583,107 @@ fn applying_control_points_in_place_keeps_the_source_and_the_fit() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The step after Apply (#5468): a scan fitted in its own layer answers the fit's residuals, as `raster.gcpFit` gives
+/// them, and Generate Result makes the definitive layer from the file with the points it is given (`name` on the fitted
+/// scan), leaving the scan layer, its fit and its pixels as they are.
+#[test]
+fn a_fitted_scan_answers_its_residuals_and_generates_the_definitive_layer_from_its_file() {
+    let dir = std::env::temp_dir().join(format!("rustgis-generate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("plate.png");
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(40, 20, |x, y| image::Rgb([x as u8, y as u8, 9])))
+        .save_with_format(&png, image::ImageFormat::Png)
+        .unwrap();
+    // The points miss a little (the last one is moved), so the residuals are not all zero.
+    let points = |m: f64| -> Vec<Value> {
+        [(0.0, 0.0), (40.0, 0.0), (0.0, 20.0), (40.0, 20.0), (20.0, 10.0), (10.0, 15.0)]
+            .iter()
+            .map(|&(c, r)| json!([c, r, 500_000.0 + m * c + if c == 10.0 { 3.0 } else { 0.0 }, 4_000_000.0 - m * r]))
+            .collect()
+    };
+    let call = |extra: Value, m: f64| {
+        let mut p = json!({"layer": "plate", "transform": "affine", "pointsCrs": 32613, "points": points(m), "resampling": "nearest"});
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        p
+    };
+    let mut s = world();
+    s.run("layer.addData", &json!({"path": png.display().to_string()})).unwrap();
+    let answer = s.run("raster.georeference", &call(json!({"keepSource": true}), 10.0)).unwrap();
+    // The residuals are the ones Check Fit gives for the same points and transformation.
+    let checked = s.run("raster.gcpFit", &json!({"points": points(10.0), "transform": "affine", "leaveOneOut": false})).unwrap();
+    assert_eq!(answer["residuals"], checked["residuals"], "Apply answers what Check Fit would");
+    assert_eq!(answer["rmse"], checked["rmse"], "and its summary line, which the pane shows above the table");
+    assert_eq!(answer["residuals"].as_array().map(Vec::len), Some(6));
+
+    let scan = |s: &Session| s.map().layer_by_name("plate").unwrap().raster.clone().unwrap();
+    let (fit, pixels, layers) = (scan(&s).georef.clone(), scan(&s).data.clone().unwrap(), s.map().layers.len());
+    // The definitive layer is made from the file with the points given, whatever the scan layer holds.
+    let generated = s.run("raster.georeference", &call(json!({"name": "plate georeferenced"}), 7.5)).unwrap();
+    assert_eq!(generated["residuals"].as_array().map(Vec::len), Some(6), "the answer keeps the residuals of its points");
+    assert_eq!(s.map().layers.len(), layers + 1, "one layer is added");
+    assert_eq!(scan(&s).georef, fit, "the scan keeps its fit");
+    assert!(std::sync::Arc::ptr_eq(&scan(&s).data.clone().unwrap(), &pixels), "and its pixels");
+    let made = s.map().layer_by_name("plate georeferenced").unwrap().raster.clone().unwrap();
+    assert!(made.georef.is_none() && made.data.as_ref().is_some_and(|d| d.georeferenced), "a plain georeferenced layer");
+    // Equal to what the new-layer Apply made of a scan never fitted.
+    let mut fresh = world();
+    fresh.run("layer.addData", &json!({"path": png.display().to_string()})).unwrap();
+    fresh.run("raster.georeference", &call(json!({"name": "plate georeferenced"}), 7.5)).unwrap();
+    let want = fresh.map().layer_by_name("plate georeferenced").unwrap().raster.clone().unwrap().data.clone().unwrap();
+    let got = made.data.clone().unwrap();
+    assert_eq!(got.transform, want.transform);
+    assert_eq!(got.bands.iter().map(|b| b.data.clone()).collect::<Vec<_>>(), want.bands.iter().map(|b| b.data.clone()).collect::<Vec<_>>());
+    // A name that is blank or not text names no layer: it must not replace the scan with a plain one.
+    let before = scan(&s).data.clone().unwrap();
+    for name in [json!(""), json!("   "), json!(5), json!(true)] {
+        let e = s.run("raster.georeference", &call(json!({"name": name.clone()}), 7.5)).unwrap_err();
+        assert!(e.contains("fitted to its control points"), "{name}: {e}");
+        assert!(scan(&s).georef.is_some() && std::sync::Arc::ptr_eq(&scan(&s).data.clone().unwrap(), &before), "{name}");
+    }
+    // What still has no sense on a fitted scan stays refused: no name, a file to write, or keepSource beside a name.
+    for p in [
+        json!({"layer": "plate", "points": [[0, 0, 10, 50], [40, 20, 11, 49]]}),
+        call(json!({"path": dir.join("out.tif").display().to_string()}), 7.5),
+        call(json!({"name": "x", "keepSource": true}), 7.5),
+    ] {
+        let e = s.run("raster.georeference", &p).unwrap_err();
+        assert!(e.contains("fitted to its control points") || e.contains("keepSource"), "{e}");
+    }
+    // Pressing it again adds a second layer and leaves the first: the name is made unique.
+    let n = s.map().layers.len();
+    s.run("raster.georeference", &call(json!({"name": "plate georeferenced"}), 7.5)).unwrap();
+    s.run("raster.georeference", &call(json!({"name": "plate georeferenced"}), 7.5)).unwrap();
+    let names: Vec<_> = s.map().layers.iter().map(|l| l.name.clone()).collect();
+    assert_eq!(s.map().layers.len(), n + 2);
+    assert_eq!(names.iter().filter(|x| x.as_str() == "plate georeferenced").count(), 1, "{names:?}");
+    // A fitted layer that is not a scan from a local file (a hand-edited project's web address) is not read for a copy.
+    let id = s.map().layer_by_name("plate").unwrap().id;
+    let local = s.map().layer_by_name("plate").unwrap().raster.as_ref().unwrap().path.clone();
+    s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().path = Some("https://example.com/plate.png".into());
+    let e = s.run("raster.georeference", &call(json!({"name": "web"}), 7.5)).unwrap_err();
+    assert!(e.contains("not a scan read from a file on this computer"), "{e}");
+    s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().path = local;
+    // A fit with no valid picture size is refused before the file is read, for a copy as for a refit.
+    let fit = s.map().layer_by_name("plate").unwrap().raster.as_ref().unwrap().georef.clone();
+    s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().georef.as_mut().unwrap()["sourceSize"] = Value::Null;
+    let e = s.run("raster.georeference", &call(json!({"name": "nosize"}), 7.5)).unwrap_err();
+    assert!(e.contains("its fit was made on"), "{e}");
+    s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().georef = fit;
+    // A fitted layer with no pixels (its project's open refused the fit for memory) is refused before its file is
+    // read, as any raster whose pixels are not loaded: Reload Data first.
+    s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().data = None;
+    let n = s.map().layers.len();
+    for extra in [json!({"name": "again"}), json!({"keepSource": true})] {
+        let e = s.run("raster.georeference", &call(extra, 7.5)).unwrap_err();
+        assert!(e.contains("pixels are not loaded"), "{e}");
+    }
+    assert_eq!(s.map().layers.len(), n);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// The browser's route: a scan held in the project (`embedded` bytes) keeps its fit, saves the bytes and `georef`
 /// and no warped pixels, and the project makes the same warp as it opens; a second Apply after that starts from
 /// the held file, not from the rebuilt pixels.
