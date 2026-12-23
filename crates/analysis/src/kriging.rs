@@ -398,13 +398,24 @@ pub struct CrossValidation {
 
 /// Leave-one-out cross-validation: each point predicted, by ordinary kriging with `params` and up
 /// to `neighbours` nearest points, from the others. `points` must be finite and apart (as
-/// [`kriging`] takes them). Looks at Cancel as it goes.
+/// [`kriging`] takes them). Looks at Cancel as it goes. A point whose equations can't be solved is
+/// predicted by inverse distance weighting, with the sill as its variance, and the rows don't say so.
 pub fn cross_validate(
     points: &[(Coord, f64)],
     params: &VariogramParams,
     neighbours: usize,
     geographic: bool,
 ) -> Result<Vec<Validated>, String> {
+    cross_validate_counting(points, params, neighbours, geographic).map(|(rows, _)| rows)
+}
+
+/// [`cross_validate`], and how many points' kriging equations could not be solved.
+pub(crate) fn cross_validate_counting(
+    points: &[(Coord, f64)],
+    params: &VariogramParams,
+    neighbours: usize,
+    geographic: bool,
+) -> Result<(Vec<Validated>, usize), String> {
     if points.len() < 2 {
         return Err("cross-validation needs at least two points with values".into());
     }
@@ -421,7 +432,8 @@ pub fn cross_validate(
         )));
     }
     let index = crate::knn::KnnIndex::build_with_budget(points, budget - rows)?;
-    crate::parallel::try_map_indices(
+    let unsolved = std::sync::atomic::AtomicUsize::new(0);
+    let rows = crate::parallel::try_map_indices(
         points.len(),
         256,
         || (Vec::with_capacity(k + 1), Vec::with_capacity(k + 1), KrigingBuffers::new()),
@@ -436,10 +448,14 @@ pub fn cross_validate(
             near.extend(
                 candidates.iter().filter(|c| c.index != i).take(k).filter_map(|c| points.get(c.index).map(|(p, v)| (c.d2.sqrt(), *v, *p))),
             );
-            let (predicted, variance) = ordinary_kriging_point(at, near, params, kx, buffers);
+            let (predicted, variance, solved) = kriged_or_weighted(at, near, params, kx, buffers);
+            if !solved {
+                unsolved.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             Ok::<_, String>(Validated { at, measured, predicted, variance })
         },
-    )
+    )?;
+    Ok((rows, unsolved.into_inner()))
 }
 
 /// The neighbours [`cross_validate`] takes for `n` points; refused when predicting each of them is
@@ -554,7 +570,8 @@ fn solve_linear_system(n: usize, a: &mut [f64], b: &mut [f64], x: &mut [f64]) ->
 /// `kx`: cosine of query latitude for metric consistency across both system sides (1 in a
 /// projected system).
 /// `buffers`: reusable linear system buffers to eliminate per-pixel heap allocations.
-/// Returns `(predicted_value, estimation_variance)`.
+/// Returns `(predicted_value, estimation_variance)`: the inverse distance weighting of `near` and
+/// the sill when the equations can't be solved, which the pair doesn't say.
 pub fn ordinary_kriging_point(
     query: Coord,
     near: &[(f64, f64, Coord)],
@@ -562,15 +579,29 @@ pub fn ordinary_kriging_point(
     kx: f64,
     buffers: &mut KrigingBuffers,
 ) -> (f64, f64) {
+    let (value, variance, _) = kriged_or_weighted(query, near, params, kx, buffers);
+    (value, variance)
+}
+
+/// [`ordinary_kriging_point`], and whether its equations could be solved: when not, the value is
+/// the inverse distance weighting of `near` and the variance the sill, for the caller to count
+/// ([`unsolved_text`]).
+fn kriged_or_weighted(
+    query: Coord,
+    near: &[(f64, f64, Coord)],
+    params: &VariogramParams,
+    kx: f64,
+    buffers: &mut KrigingBuffers,
+) -> (f64, f64, bool) {
     if near.is_empty() {
-        return (0.0, params.sill);
+        return (0.0, params.sill, true);
     }
     // Exact interpolator: if on or extremely close to a sample point, return its value exactly.
     // Check both metric distance and raw coordinate proximity so high latitudes don't false-trigger.
     if let Some((_, exact_val, _)) =
         near.iter().find(|(d, _, p)| *d < 1e-10 && (p.x - query.x).abs() < 1e-8 && (p.y - query.y).abs() < 1e-8)
     {
-        return (*exact_val, 0.0);
+        return (*exact_val, 0.0, true);
     }
 
     let k = near.len().min(32);
@@ -637,7 +668,7 @@ pub fn ordinary_kriging_point(
 
         // Clamp negative numerical rounding in variance
         let variance = if variance.is_finite() && variance > 0.0 { variance } else { 0.0 };
-        (est, variance)
+        (est, variance, true)
     } else {
         // Fallback to IDW when the matrix is singular (e.g. collinear points or duplicate coords)
         let nearest = near.iter().map(|(d, _, _)| *d).fold(f64::INFINITY, f64::min);
@@ -646,8 +677,16 @@ pub fn ordinary_kriging_point(
             (n + wgt * val, d + wgt)
         });
         let fallback_est = if den > 0.0 { num / den } else { near.first().map(|(_, v, _)| *v).unwrap_or(0.0) };
-        (fallback_est, params.sill)
+        (fallback_est, params.sill, false)
     }
+}
+
+/// What a loss says of `which`, a count of cells or points whose kriging equations could not be
+/// solved.
+pub(crate) fn unsolved_text(which: &str) -> String {
+    format!(
+        "{which} could not be kriged, as their kriging equations could not be solved: each takes the inverse distance weighting of its nearest points instead, with the sill as its variance"
+    )
 }
 
 /// Ordinary Kriging interpolation of point values onto a raster grid in `crs`. The points, extent,
@@ -751,6 +790,7 @@ fn kriging_on(
     // Neighbours the index named that `points` doesn't hold: none, as it was built on them, but
     // one would leave a cell short of a neighbour, so it fails the run.
     let unfound = std::sync::atomic::AtomicUsize::new(0);
+    let unsolved = std::sync::atomic::AtomicUsize::new(0);
     crate::control::begin(h);
     crate::parallel::for_each_row(
         rows,
@@ -775,7 +815,10 @@ fn kriging_on(
                     found
                 }));
 
-                let (val, var_est) = ordinary_kriging_point(c, near, params, kx, buffers);
+                let (val, var_est, solved) = kriged_or_weighted(c, near, params, kx, buffers);
+                if !solved {
+                    unsolved.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 // Each band counted on its own, so its note says which output lost the values.
                 *pred = crate::rasterops::stored_counting(val, &past_pred);
                 *var = crate::rasterops::stored_counting(var_est, &past_var);
@@ -791,6 +834,10 @@ fn kriging_on(
         .map_err(|e| e.to_string())?;
     finite.push_losses(&mut r);
     r.lost.extend(pole_note.map(|n| rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedCells, n)));
+    if let n @ 1.. = unsolved.into_inner() {
+        let text = unsolved_text(&format!("{name} and {name}_variance: {n} of {} cell(s)", w * h));
+        r.lost.push(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::ApproximatedKrigingFallback, text));
+    }
     // Named as the tool names its two outputs: the prediction, and `{name}_variance`.
     for (band, past) in [(name.to_string(), past_pred), (format!("{name}_variance"), past_var)] {
         if let Some(note) = crate::rasterops::past_f32_note(past.into_inner()) {
@@ -1264,6 +1311,41 @@ mod tests {
         let too_few = vec![(Coord::new(0.0, 0.0), 1.0), (Coord::new(f64::NAN, 0.0), 2.0), (Coord::new(1.0, 1.0), f64::NAN)];
         let err = kriging(&too_few, &extent, 0.5, &params, 4, "few", Crs::LonLat).unwrap_err();
         assert!(err.contains("at least two points") && err.contains("left out"), "{err}");
+    }
+
+    /// A cell whose kriging equations can't be solved is said and counted, with its numbers as they
+    /// were: inverse distance weighting, and the sill as its variance (#2008).
+    #[test]
+    fn cells_that_cannot_be_kriged_are_counted() {
+        use rustgis_data::loss::LossCode;
+
+        let pts: Vec<(Coord, f64)> =
+            (0..16).map(|i| (Coord::new(f64::from(i / 4), f64::from(i % 4)), f64::from((i / 4) * (i / 4)))).collect();
+        // Cells centred every 0.5 from 0 to 3: 16 of the 49 on a point, which takes its value.
+        let extent = Extent::new(-0.25, -0.25, 3.25, 3.25);
+        let run = |threads: usize, range: f64| {
+            let params = VariogramParams { model: VariogramModel::Gaussian, nugget: 0.0, sill: 2.0, range };
+            kriging_on(Some(threads), &pts, &extent, 0.5, &params, 16, "k", Crs::Epsg(3857)).unwrap()
+        };
+        for threads in [1, 7] {
+            let r = run(threads, 80.0);
+            // The cell at (1.5, 0.5), by hand.
+            let (sum, weights) = pts.iter().fold((0.0, 0.0), |(s, w), (p, v)| {
+                let weight = 1.0 / ((p.x - 1.5).powi(2) + (p.y - 0.5).powi(2));
+                (s + weight * v, w + weight)
+            });
+            let at = 5 * 7 + 3;
+            assert!((f64::from(r.bands[0].data[at]) - sum / weights).abs() < 1e-6, "{} {}", r.bands[0].data[at], sum / weights);
+            assert_eq!(r.bands[1].data.iter().filter(|v| **v == 2.0).count(), 33);
+            assert_eq!(r.bands[1].data.iter().filter(|v| **v == 0.0).count(), 16);
+            let lost: Vec<_> = r.lost.iter().map(|n| (n.loss, n.text.as_str())).collect();
+            let text = "k and k_variance: 33 of 49 cell(s) could not be kriged, as their kriging equations could not be solved: each takes the inverse distance weighting of its nearest points instead, with the sill as its variance";
+            assert_eq!(lost, [(Some(LossCode::ApproximatedKrigingFallback), text)], "{threads} threads");
+        }
+        // Solved, nothing is said.
+        let clean = run(1, 10.0);
+        assert!(clean.bands[1].data.iter().all(|v| *v < 1e-4));
+        assert!(clean.lost.is_empty(), "{:?}", clean.lost);
     }
 
     #[test]

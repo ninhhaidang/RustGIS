@@ -1031,6 +1031,14 @@ A page was drawn at a lower resolution than asked, because a page holds at most 
 
 **What to do:** Export a smaller page to keep the resolution asked. You can also ask for the dpi the notice gives when it is at least the lowest the command takes (36 dpi for a layout, 48 for a presentation, 72 for a report); a lower request is raised to that, so the notice comes back.
 
+### `approximated.kriging-fallback` { #approximated.kriging-fallback }
+
+Ordinary Kriging could not solve the kriging equations of some cells or cross-validated points, so each of them took the inverse distance weighting of its nearest points instead, with the variogram's sill as its variance: a stand-in, not a kriging estimate or a measure of its uncertainty.
+
+**Where you see it:** Ordinary Kriging (`kriging`) with no nugget, for example with the Gaussian model and a range much longer than the distance between points, or with points almost at one place. The notice counts the cells of the prediction and variance rasters, and apart from them the points of the `<output>_cv` table when `crossValidation` is on. IDW Interpolation and the Geostatistical Wizard, which use inverse distance weighting by design, never say it.
+
+**What to do:** Run Ordinary Kriging again with a small `nugget`, such as 1% of the `sill`. Joining points that lie almost at one place can be enough, and so can fewer `neighbours` or the Spherical or Exponential `model` when the `model` is Gaussian. Each of these changes the estimates, so check the new surface and its variance.
+
 ### `approximated.sight-line` { #approximated.sight-line }
 
 A line of sight read the ground at points more than a cell apart, because it reads at most 10,000 points along a line, so a ridge narrower than their spacing can be missed; or it found no ground under part of the line, off the elevation raster or on no-data, and counted it as hidden.

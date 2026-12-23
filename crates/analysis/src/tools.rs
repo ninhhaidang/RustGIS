@@ -7964,9 +7964,19 @@ fn kriging_interpolation(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, Strin
         OutputLayer::Raster { file_name: format!("{name}.tif"), name: name.clone(), bytes: pred_bytes },
         OutputLayer::Raster { file_name: format!("{var_name}.tif"), name: var_name, bytes: var_bytes },
     ];
+    let mut raster_lost = raster_losses(&r);
     // Each point predicted from the others (#4523): a row each, and ArcGIS's summary.
     let cross = if validate {
-        let rows = crate::kriging::cross_validate(&pts, &params, neighbours, geographic)?;
+        let (rows, unsolved) = crate::kriging::cross_validate_counting(&pts, &params, neighbours, geographic)?;
+        if unsolved > 0 {
+            // In the cells' loss when there is one, so a run says it once.
+            let code = rustgis_data::loss::LossCode::ApproximatedKrigingFallback;
+            let which = format!("{name}_cv: {unsolved} of {} point(s)", rows.len());
+            match raster_lost.iter_mut().find(|l| l.code == code) {
+                Some(cells) => cells.text = format!("{}; {which} likewise", cells.text),
+                None => raster_lost.push(rustgis_data::loss::LossMessage { code, text: crate::kriging::unsolved_text(&which) }),
+            }
+        }
         let summary = crate::kriging::summarize(&rows);
         // With no point predicted with a variance, there is no standardized error to give.
         let standardized = |v: f64| if summary.standardized == 0 { "n/a".to_string() } else { figure(v) };
@@ -8015,7 +8025,7 @@ fn kriging_interpolation(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, Strin
             .into_iter()
             .chain(beyond_note.map(projection_point_loss))
             .chain(note_loss(&crs_note))
-            .chain(raster_losses(&r))
+            .chain(raster_lost)
             .chain(cut_loss(extent_note))
             .collect(),
         output: Output::Layers(layers),
@@ -18753,6 +18763,34 @@ mod tests {
             "{:?}",
             fitted.messages
         );
+    }
+
+    /// Cells and cross-validated points that couldn't be kriged are said in one coded loss, counted
+    /// apart, whichever of the two there are; a run that solves them all has none (#2008).
+    #[test]
+    fn kriging_says_what_took_inverse_distance_weighting() {
+        let mut posts = Dataset::new("posts", GeometryType::Point, vec![Field::new("v", FieldType::Double)]);
+        for i in 0..16 {
+            let (x, y) = (f64::from(i / 4), f64::from(i % 4));
+            posts.push(Some(Geometry::Point(Coord::new(x, y))), vec![Value::Float(x * x)]);
+        }
+        let m = Map(HashMap::from([("posts".to_string(), posts)]));
+        let run = |range: f64, extent: &str, cell: f64, validate: bool| {
+            let p = serde_json::json!({
+                "input": "posts", "field": "v", "model": "Gaussian", "nugget": 0, "sill": 1, "range": range, "neighbours": 16,
+                "extent": extent, "pixelSize": cell, "crossValidation": validate, "output": "k"
+            });
+            crate::run("kriging", &m, &p).unwrap_or_else(|e| panic!("{e}")).losses.into_iter().map(|l| (l.code, l.text)).collect::<Vec<_>>()
+        };
+        let why = "could not be kriged, as their kriging equations could not be solved: each takes the inverse distance weighting of its nearest points instead, with the sill as its variance";
+        let said = |text: String| vec![(rustgis_data::loss::LossCode::ApproximatedKrigingFallback, text)];
+        let cells = format!("k and k_variance: 144 of 144 cell(s) {why}");
+        assert_eq!(run(80.0, "0,0,3,3", 0.25, false), said(cells.clone()));
+        assert_eq!(run(80.0, "0,0,3,3", 0.25, true), said(format!("{cells}; k_cv: 16 of 16 point(s) likewise")));
+        // Every cell on a point takes its value, so only the cross-validation has any.
+        assert_eq!(run(80.0, "-0.5,-0.5,3.5,3.5", 1.0, true), said(format!("k_cv: 16 of 16 point(s) {why}")));
+        assert_eq!(run(80.0, "-0.5,-0.5,3.5,3.5", 1.0, false), []);
+        assert_eq!(run(10.0, "0,0,3,3", 0.25, true), []);
     }
 
     #[test]

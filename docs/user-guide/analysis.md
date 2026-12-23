@@ -946,6 +946,12 @@ mean error, RMS, mean and RMS standardized error and average standard error. The
 ones kriging takes: points at one place are one, with their values averaged. It counts as
 kriging's work, and a run too large for it is refused before the rasters are made.
 
+A cell whose kriging equations can't be solved, as can happen without a nugget when points lie
+almost at one place, or with the Gaussian model and a range much longer than the distance between
+points, takes the inverse distance weighting of its nearest points instead, and the sill as its
+variance, which there is not a measured uncertainty. So does a point of the cross-validation. One
+notice counts the cells and the points, each on their own (`approximated.kriging-fallback`).
+
 IDW Interpolation and Ordinary Kriging make their raster in the projected coordinate system given
 as `crs` (such as `EPSG:32616` for UTM zone 16N, or a State Plane code), and then take the
 extent, pixel size and Kriging's `range` in its units, usually metres or feet. Without `crs`
