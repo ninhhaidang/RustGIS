@@ -1135,9 +1135,9 @@ impl Table {
         fields.map_or(self.columns.len(), |fields| fields.last().map_or(0, |last| last.saturating_add(1)).min(self.columns.len()))
     }
 
-    /// A row's values (after its deletion flag), counting in `unread_dates` the dates that
-    /// aren't ones ([`Batch::unread_dates`]), in `null_text` the text `<Null>` read as null
-    /// ([`Batch::null_text`]) and in `not_utf8` the text that isn't valid in `declared`, the
+    /// A row's values (after its deletion flag), counting in `unread_dates` the dates and
+    /// numbers that aren't ones ([`Batch::unread_dates`]), in `null_text` the text `<Null>` read as
+    /// null ([`Batch::null_text`]) and in `not_utf8` the text that isn't valid in `declared`, the
     /// encoding `decoder` reads ([`Batch::not_utf8`]).
     fn values(
         &self,
@@ -1189,13 +1189,21 @@ impl Table {
                     })
                     .map_or(Value::Null, Value::Date),
                 _ => {
-                    let mut was_nonfinite = false;
-                    let v = value(c, b, decoder, &mut was_nonfinite);
+                    let (mut was_nonfinite, mut unread) = (false, false);
+                    let v = value(c, b, decoder, &mut was_nonfinite, &mut unread);
                     if matches!(v, Value::Text(_)) && declared.malformed(padded(b)) {
                         super::not_utf8_at(not_utf8, k);
                     }
                     if was_nonfinite {
                         super::unread_dates_by(nonfinite, k, 1);
+                    }
+                    if unread {
+                        // `<Null>` is a missing value's marker, as in a date column.
+                        if std::str::from_utf8(padded(b)).is_ok_and(Value::is_null_marker) {
+                            super::null_text_at(null_text, k);
+                        } else {
+                            super::unread_date(unread_dates, k);
+                        }
                     }
                     v
                 }
@@ -1252,21 +1260,29 @@ fn finite_value(value: Option<f64>, nonfinite: &mut bool, convert: impl FnOnce(f
     }
 }
 
-/// One non-character, non-date `.dbf` value. Blank and unreadable values are null.
-fn value(c: &Column, b: &[u8], encoding: &dyn shapefile::dbase::Encoding, nonfinite: &mut bool) -> Value {
+/// One non-character, non-date `.dbf` value. Blank and unreadable values are null; `unread` is set
+/// for text in a number column that isn't a number.
+fn value(c: &Column, b: &[u8], encoding: &dyn shapefile::dbase::Encoding, nonfinite: &mut bool, unread: &mut bool) -> Value {
     match c.ty {
         b'N' | b'F' => {
             let t = trimmed(b);
-            if t.is_empty() {
+            // Blank, or filled with asterisks, as a number that doesn't fit its column is often
+            // written: empty and unsaid, as a Shapefile read whole has them.
+            if t.iter().all(|c| *c == b'*') {
                 return Value::Null;
             }
-            let Ok(t) = std::str::from_utf8(t) else { return Value::Null };
+            let Ok(t) = std::str::from_utf8(t) else {
+                *unread = true;
+                return Value::Null;
+            };
             let integer = c.out == FieldType::Integer;
             // Parse whole integers exactly before accepting decimal or exponent notation.
             if integer && let Ok(i) = t.parse::<i64>() {
                 return Value::Int(i);
             }
-            finite_value(t.parse::<f64>().ok(), nonfinite, |v| {
+            let number = t.parse::<f64>().ok();
+            *unread = number.is_none();
+            finite_value(number, nonfinite, |v| {
                 if integer && v.fract() == 0.0 && v.abs() < 9.0e15 { Value::Int(v as i64) } else { Value::Float(v) }
             })
         }

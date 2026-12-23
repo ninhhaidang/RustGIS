@@ -272,9 +272,9 @@ pub struct Batch {
     pub complete: bool,
     /// Rows that couldn't be read.
     pub skipped: usize,
-    /// Values in date fields that weren't dates, and text in yes/no fields that was neither yes nor
-    /// no ([`yes_no_text`]), read as null, counted for each field by its position; empty when there
-    /// were none. Said by [`unread_dates_note`].
+    /// Values in date fields that weren't dates, text in yes/no fields that was neither yes nor no
+    /// ([`yes_no_text`]) and text in number fields that wasn't a number ([`number_text`]),
+    /// read as null, counted for each field by its position; empty when there were none. Said by [`unread_dates_note`].
     pub unread_dates: Vec<usize>,
     /// Date-times of date fields that had digits past the microsecond, rounded to it, counted for
     /// each field by its position. Said by [`rounded_dates_note`].

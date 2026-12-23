@@ -42,7 +42,7 @@ enum Check {
 use Check::{Cases, Gdal, Unchecked};
 
 /// Rows still without a case.
-const UNCHECKED: usize = 17;
+const UNCHECKED: usize = 18;
 
 /// Why rows have no case yet.
 const PARQUET: &str = "needs a binary fixture: RustGIS doesn't write it, and the GDAL CI installs has no Parquet driver";
@@ -51,6 +51,7 @@ const LARGE: &str = "needs a fixture past the limit";
 const ZIP_LAYERS: &str = "a case would pass the 32 layers a ZIP reads, so `read_routes.rs` would fail it";
 const AREA: &str = "only a read of an area loses it, and `layer.addData` reads the whole file";
 const CASE: &str = "needs a file system that tells upper from lower case, which Windows' and macOS's don't";
+const IN_PLACE: &str = "only a read in place counts it: `layer.addData` reads these files whole, and leaves the feature out";
 
 /// (reader, what its format can hold, what reading does, the cases that show it).
 #[rustfmt::skip]
@@ -66,6 +67,7 @@ const TABLE: &[(&str, &str, Does, Check)] = &[
     ("Shapefile", "a .cpg or code page RustGIS doesn't read", Loses(AssumedEncoding), Gdal(&["Shapefile: a .cpg RustGIS doesn't read"])),
     ("Shapefile", "dates that aren't dates", Loses(DroppedValue), Gdal(&["Shapefile: a date that isn't one"])),
     ("Shapefile", "numbers that aren't finite", Loses(DroppedValue), Gdal(&["Shapefile: a number that isn't finite"])),
+    ("Shapefile", "text in a number field that isn't a number, in a read in place", Loses(DroppedValue), Unchecked(IN_PLACE)),
     ("Shapefile", "text written as Null", Loses(AssumedNullMarker), Gdal(&["Shapefile: text written as Null"])),
     ("Shapefile", "shapes that can't be read", Loses(DroppedFeature), Gdal(&["Shapefile: a shape that can't be read"])),
     ("Shapefile", "shapes past the .dbf's records, or records past the shapes", Loses(DroppedFeature), Gdal(&["Shapefile: more shapes than the .dbf has records"])),

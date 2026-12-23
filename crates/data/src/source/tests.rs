@@ -3252,7 +3252,57 @@ fn shapefile_in_place_says_numbers_that_arent_finite() {
     write_shapefile(&ds, &p);
     let (_, whole_report) = crate::io::read_path(&p).unwrap();
     let (_, report) = materialize(open_path(&p, None).unwrap().as_ref()).unwrap();
-    assert!(whole_report.messages.iter().chain(&report.messages).all(|m| !m.contains("finite")), "{:?}", report.messages);
+    let lost = |m: &crate::loss::Note| m.contains("finite") || m.loss == Some(crate::loss::LossCode::DroppedValue);
+    assert!(!whole_report.messages.iter().chain(&report.messages).any(lost), "{:?}", report.messages);
+}
+
+/// Text in a `.dbf` number column that isn't a number is read as empty in place, counted and said
+/// as `dropped.value`. A blank value and one filled with asterisks, as a number that doesn't fit
+/// its column is often written, are empty and say nothing; `<Null>` is counted and said as a
+/// missing value's marker.
+#[test]
+fn shapefile_in_place_says_numbers_it_cannot_read() {
+    let texts: [&[u8]; 5] = [b"12,50", b"12a", b"1\xff", b"*****", b"<Null>"];
+    let mut ds = Dataset::new("areas", GeometryType::Point, vec![Field::new("ha", FieldType::Double)]);
+    let numbers = (0..texts.len()).map(|i| Value::Float(1_234_560.0 + i as f64));
+    for (i, v) in numbers.chain([Value::Null, Value::Float(2.5)]).enumerate() {
+        ds.push(Some(Geometry::Point(Coord::new(i as f64, 0.0))), vec![v]);
+    }
+    let p = dir().join("shp-unread-numbers.shp");
+    write_shapefile(&ds, &p);
+    let (dropped, marker) = (crate::loss::LossCode::DroppedValue, crate::loss::LossCode::AssumedNullMarker);
+    // Numbers that can be read and a blank one say nothing.
+    let source = open_path(&p, None).unwrap();
+    assert!(source.read(&Request::all()).unwrap().unread_dates.is_empty());
+    let (_, clean) = materialize(source.as_ref()).unwrap();
+    assert!(clean.messages.iter().all(|m| m.loss != Some(dropped) && m.loss != Some(marker)), "{:?}", clean.messages);
+
+    let dbf = p.with_extension("dbf");
+    let mut bytes = std::fs::read(&dbf).unwrap();
+    for (i, text) in texts.into_iter().enumerate() {
+        // The whole number as written (`1234560.000…`), replaced by the text in the same width.
+        let number = format!("{}", 1_234_560 + i);
+        let at = bytes.windows(number.len()).position(|w| w == number.as_bytes()).unwrap();
+        let end = at + bytes[at..].iter().position(|c| *c == b' ' || *c == 0x1A).unwrap_or(bytes.len() - at);
+        bytes[at..end].fill(b' ');
+        bytes[end - text.len()..end].copy_from_slice(text);
+    }
+    std::fs::write(&dbf, bytes).unwrap();
+    let source = open_path(&p, None).unwrap();
+    let batch = source.read(&Request::all()).unwrap();
+    let values: Vec<Value> = batch.features.iter().map(|f| f.attrs[0].clone()).collect();
+    let mut expected = vec![Value::Null; texts.len() + 1];
+    expected.push(Value::Float(2.5));
+    assert_eq!(values, expected);
+    assert_eq!(batch.unread_dates, [3], "12,50, 12a and the bytes that aren't text");
+    assert_eq!(batch.null_text, [1]);
+    let (_, report) = materialize(source.as_ref()).unwrap();
+    let notes: Vec<_> = report.messages.iter().filter(|m| m.loss == Some(dropped)).collect();
+    assert_eq!(notes.len(), 1, "{:?}", report.messages);
+    assert!(notes[0].as_str().ends_with("3 values aren't numbers and were read as empty, in 'ha'"), "{notes:?}");
+    let notes: Vec<_> = report.messages.iter().filter(|m| m.loss == Some(marker)).collect();
+    assert_eq!(notes.len(), 1, "{:?}", report.messages);
+    assert!(notes[0].as_str().ends_with("1 value written as Null was read as empty, in 'ha'"), "{notes:?}");
 }
 
 #[test]
