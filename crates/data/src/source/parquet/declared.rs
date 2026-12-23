@@ -93,8 +93,18 @@ fn said_name(v: &Value) -> String {
 /// A usable system a file declares, as [`Column::declared`] names it to be set aside.
 enum DeclaredSystem {
     System(Crs),
-    /// An ESRI code, compared with the system given by name.
+    /// An ESRI code, compared with the system given by its definition without building it.
     Esri(u32),
+    /// Another body's longitude/latitude system, read as Earth longitude/latitude only as a
+    /// fallback: named as the file declares it, and never equal to a given system.
+    Planetary(String),
+}
+
+/// The system [`Column::system`] resolves a declaration to, keeping a planetary longitude/latitude
+/// fallback apart from a genuine Earth `Crs::LonLat`.
+enum ResolvedSystem {
+    System(Crs),
+    PlanetaryFallback,
 }
 
 impl DeclaredSystem {
@@ -102,7 +112,15 @@ impl DeclaredSystem {
     fn is(&self, given: Crs) -> bool {
         match self {
             DeclaredSystem::System(crs) => *crs == given,
-            DeclaredSystem::Esri(code) => given.label() == format!("ESRI:{code}"),
+            // Compare the supplied custom definition against the ESRI catalog entry rather than
+            // its display label: a custom WKT can carry the title `ESRI:<code>` with other
+            // parameters.
+            DeclaredSystem::Esri(code) => given.custom_def().is_some_and(|def| {
+                crate::raster::crs::esri_proj4(*code) == Some(def.proj4.as_str())
+                    && (def.wkt.as_deref() == crate::raster::crs::esri_wkt(*code)
+                        || (def.wkt.is_none() && def.label == format!("ESRI:{code}")))
+            }),
+            DeclaredSystem::Planetary(_) => false,
         }
     }
 
@@ -110,6 +128,7 @@ impl DeclaredSystem {
         match self {
             DeclaredSystem::System(crs) => named(*crs),
             DeclaredSystem::Esri(code) => format!("ESRI:{code}"),
+            DeclaredSystem::Planetary(name) => name.clone(),
         }
     }
 }
@@ -221,7 +240,9 @@ impl Column {
                         None
                     }
                 };
-                epoch_read = declared.as_ref().is_some_and(|d| d.is(given));
+                // The epoch comes from the `geo` metadata, so it belongs to the system read only
+                // when the metadata's own `crs` entry is the given system.
+                epoch_read = column.meta_crs().is_some_and(|said| column.declared(said).ok().flatten().is_some_and(|d| d.is(given)));
                 if let Some(declared) = declared.filter(|d| !d.is(given)) {
                     column.notes.push(format!(
                         "the file declares the coordinate system {}; {}, given when it was added, is used instead",
@@ -303,7 +324,10 @@ impl Column {
             _ => {}
         }
         // An ESRI code RustGIS knows, by its code: its system isn't built (or kept) to be set aside.
+        // Checked after `crs_code` and `planetary::projjson`, as [`Column::system`] resolves them.
         if let Said::System(v) = &said
+            && crs_code(Some(v)).is_none()
+            && planetary::projjson(v).is_none()
             && let Some(code) = esri_code(v)
         {
             return Ok(Some(DeclaredSystem::Esri(code)));
@@ -319,7 +343,23 @@ impl Column {
         let assumed = self.notes.iter().any(|n| n.loss == Some(LossCode::AssumedCrs));
         self.notes = notes;
         // One RustGIS refuses (another body's projected system, say), by its name.
-        named.map(|crs| (!assumed).then_some(DeclaredSystem::System(crs))).map_err(|_| name)
+        match named {
+            Ok(ResolvedSystem::PlanetaryFallback) => {
+                let name = if name.trim().is_empty() || name == "its coordinate system" { "another body's".to_string() } else { name };
+                Ok(Some(DeclaredSystem::Planetary(name)))
+            }
+            Ok(ResolvedSystem::System(crs)) => Ok((!assumed).then_some(DeclaredSystem::System(crs))),
+            Err(_) => Err(name),
+        }
+    }
+
+    /// The `geo` metadata's own `crs` entry, when the file has metadata for this column.
+    fn meta_crs(&self) -> Option<Said> {
+        self.meta().map(|meta| match meta.get("crs") {
+            None => Said::Default,
+            Some(Value::Null) => Said::Unknown,
+            Some(v) => Said::System(v.clone()),
+        })
     }
 
     /// The `geo` metadata's entry for this column.
@@ -336,11 +376,7 @@ impl Column {
     /// metadata's. A system the type only names, which the metadata gives in full, is read from the
     /// metadata; a type naming one RustGIS can't resolve is too. Says when they disagree.
     fn crs(&mut self, md: &ParquetMetaData) -> Said {
-        let geo = self.meta().map(|meta| match meta.get("crs") {
-            None => Said::Default,
-            Some(Value::Null) => Said::Unknown,
-            Some(v) => Said::System(v.clone()),
-        });
+        let geo = self.meta_crs();
         let Some(native) = &self.native else { return geo.unwrap_or(Said::Default) };
         let native = Said::native(native.crs.as_deref(), md);
         let Some(geo) = geo else { return native };
@@ -378,27 +414,30 @@ impl Column {
     /// How coordinates in the declared system are placed. Another body's system is said, or
     /// refused when its coordinates aren't longitude/latitude.
     fn resolve(&mut self, said: Said) -> Result<Reproject> {
-        let crs = self.system(said)?;
+        let crs = match self.system(said)? {
+            ResolvedSystem::System(crs) => crs,
+            ResolvedSystem::PlanetaryFallback => Crs::LonLat,
+        };
         Ok(Reproject::from_crs(crs, &mut self.notes))
     }
 
     /// The declared system [`Column::resolve`] places coordinates from, without what converts from
     /// it: longitude/latitude, with a note, for one RustGIS can't use.
-    fn system(&mut self, said: Said) -> Result<Crs> {
+    fn system(&mut self, said: Said) -> Result<ResolvedSystem> {
         let notes = &mut self.notes;
         let crs = match said {
-            Said::Default => return Ok(Crs::LonLat),
+            Said::Default => return Ok(ResolvedSystem::System(Crs::LonLat)),
             Said::Unknown => {
                 // Said once its coordinates can be looked at ([`unknown_note`]).
                 self.unknown_crs = true;
-                return Ok(Crs::LonLat);
+                return Ok(ResolvedSystem::System(Crs::LonLat));
             }
             Said::Unresolved(text) => {
                 notes.push(Note::loss(
                     LossCode::AssumedCrs,
                     format!("its geometry column's coordinate system '{text}' isn't one RustGIS can read; read as longitude/latitude"),
                 ));
-                return Ok(Crs::LonLat);
+                return Ok(ResolvedSystem::System(Crs::LonLat));
             }
             Said::System(v) => v,
         };
@@ -408,7 +447,7 @@ impl Column {
                 Some(Declared::Refused(e)) => return Err(DataError::Format(format!("its coordinate system: {e}"))),
                 Some(Declared::LonLat { note, .. }) => {
                     notes.push(note.prefixed("its coordinate system"));
-                    return Ok(Crs::LonLat);
+                    return Ok(ResolvedSystem::PlanetaryFallback);
                 }
                 None => {}
             }
@@ -421,14 +460,14 @@ impl Column {
                     }
                     notes.push(format!("its coordinate system: {}", planetary::read_note(&system)));
                 }
-                return Ok(esri);
+                return Ok(ResolvedSystem::System(esri));
             }
             if !is_crs84(&crs) {
                 // A coordinate system given without an EPSG code (and not OGC:CRS84) can't be converted.
                 notes.push(Note::loss(LossCode::AssumedCrs, "its coordinate system has no EPSG code; read as longitude/latitude"));
             }
         }
-        Ok(Reproject::epsg_system(code, notes))
+        Ok(ResolvedSystem::System(Reproject::epsg_system(code, notes)))
     }
 
     /// Says that the coordinates' epoch isn't kept.
@@ -1422,6 +1461,133 @@ mod tests {
         assert_eq!(named(zone16), "EPSG:26916");
         let custom = Crs::parse("+proj=tmerc +lat_0=0 +lon_0=-84 +k=0.9996 +x_0=500001 +y_0=0 +ellps=GRS80 +units=m").unwrap();
         assert!(named(custom).starts_with("+proj=tmerc +lat_0=0 +lon_0=-84"), "{}", named(custom));
+    }
+
+    #[test]
+    fn a_custom_wkt_titled_as_an_esri_code_does_not_match_esri() {
+        let open_given = |columns: &[(&str, Option<LogicalType>)], at: Coord, metadata: &[(&str, String)], crs: Crs| {
+            let bytes = file(columns, at, metadata);
+            let s = ParquetSource::open_shared_in(crate::source::Shared(Arc::new(bytes.clone())), "t", Some(crs)).unwrap();
+            let mut late = ParquetSource::open_bytes(bytes, "t").unwrap();
+            assert!(late.assign_crs(crs).unwrap());
+            assert_eq!(notes(&late), notes(&s));
+            assert_eq!(s.coord_crs(), crs);
+            notes(&s)
+        };
+        let real_esri = crate::raster::crs::esri_crs(102033).unwrap();
+        let fake_esri = Crs::parse(
+            r#"PROJCS["ESRI:102033",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["Degree",0.017453292519943295]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",-84],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500001],PARAMETER["false_northing",0],UNIT["Meter",1]]"#,
+        )
+        .unwrap();
+        assert_eq!(fake_esri.label(), "ESRI:102033");
+        assert_ne!(fake_esri, real_esri);
+
+        let origin = Coord::new(0.0, 0.0);
+        let expected_aside =
+            format!("the file declares the coordinate system ESRI:102033; {}, given when it was added, is used instead", named(fake_esri));
+        // Native ESRI:102033 set aside for a custom WKT merely titled "ESRI:102033".
+        let said = open_given(&[("geometry", geometry(Some("ESRI:102033")))], origin, &[], fake_esri);
+        assert_eq!(said, [(None, expected_aside.clone())]);
+
+        // Metadata ESRI:102033 with an epoch: set aside for the fake WKT (no DroppedEpoch), kept
+        // for the real ESRI:102033 (no set-aside, DroppedEpoch reported).
+        let dated = [geo("2.0.0", json!({"crs": {"id": {"authority": "ESRI", "code": 102033}}, "epoch": 2021.5}))];
+        let said = open_given(&[("geometry", None)], origin, &dated, fake_esri);
+        assert_eq!(said, [(None, expected_aside)]);
+        assert!(!said.iter().any(|(loss, _)| *loss == Some(LossCode::DroppedEpoch)), "{said:?}");
+
+        let said = open_given(&[("geometry", None)], origin, &dated, real_esri);
+        assert!(said.len() == 1 && said[0].0 == Some(LossCode::DroppedEpoch) && said[0].1.contains("2021.5"), "{said:?}");
+    }
+
+    #[test]
+    fn a_planetary_fallback_does_not_match_given_wgs84() {
+        let open_given = |columns: &[(&str, Option<LogicalType>)], at: Coord, metadata: &[(&str, String)], crs: Crs| {
+            let bytes = file(columns, at, metadata);
+            let s = ParquetSource::open_shared_in(crate::source::Shared(Arc::new(bytes.clone())), "t", Some(crs)).unwrap();
+            let mut late = ParquetSource::open_bytes(bytes, "t").unwrap();
+            assert!(late.assign_crs(crs).unwrap());
+            assert_eq!(notes(&late), notes(&s));
+            assert_eq!(s.coord_crs(), crs);
+            notes(&s)
+        };
+        let mars_dated = [geo("2.0.0", json!({"crs": {"id": {"authority": "IAU_2015", "code": 49900}}, "epoch": 2021.5}))];
+        let said = open_given(&[("geometry", None)], DEGREES, &mars_dated, Crs::LonLat);
+        assert_eq!(
+            said,
+            [(None, "the file declares the coordinate system IAU_2015:49900; EPSG:4326, given when it was added, is used instead".into())]
+        );
+        // Set aside for another Earth system too: named as the planetary declaration, not EPSG:4326.
+        let zone16 = Crs::from_epsg(26916).unwrap();
+        let said = open_given(&[("geometry", geometry(Some("IAU_2015:49900")))], DEGREES, &[], zone16);
+        assert_eq!(
+            said,
+            [(None, "the file declares the coordinate system IAU_2015:49900; EPSG:26916, given when it was added, is used instead".into())]
+        );
+        // An ellipsoid-only planetary geographic CRS also does not match given EPSG:4326.
+        let mars_ellipsoid = [geo(
+            "2.0.0",
+            json!({
+                "crs": {
+                    "type": "GeographicCRS",
+                    "name": "Mars 2000",
+                    "datum": {"ellipsoid": {"semi_major_axis": 3_396_190.0}}
+                },
+                "epoch": 2021.5
+            }),
+        )];
+        let said = open_given(&[("geometry", None)], DEGREES, &mars_ellipsoid, Crs::LonLat);
+        assert_eq!(
+            said,
+            [(None, "the file declares the coordinate system Mars 2000; EPSG:4326, given when it was added, is used instead".into())]
+        );
+        // A genuine EPSG:4326 declaration with an epoch still reports DroppedEpoch when EPSG:4326 is given.
+        let wgs84_dated = [geo(
+            "2.0.0",
+            json!({"crs": {"type": "GeographicCRS", "name": "WGS 84", "id": {"authority": "EPSG", "code": 4326}}, "epoch": 2021.5}),
+        )];
+        let said = open_given(&[("geometry", None)], DEGREES, &wgs84_dated, Crs::LonLat);
+        assert!(said.len() == 1 && said[0].0 == Some(LossCode::DroppedEpoch) && said[0].1.contains("2021.5"), "{said:?}");
+    }
+
+    #[test]
+    fn an_epoch_follows_the_metadata_crs_not_the_native_type() {
+        let open_given = |columns: &[(&str, Option<LogicalType>)], at: Coord, metadata: &[(&str, String)], crs: Crs| {
+            let bytes = file(columns, at, metadata);
+            let s = ParquetSource::open_shared_in(crate::source::Shared(Arc::new(bytes.clone())), "t", Some(crs)).unwrap();
+            let mut late = ParquetSource::open_bytes(bytes, "t").unwrap();
+            assert!(late.assign_crs(crs).unwrap());
+            assert_eq!(notes(&late), notes(&s));
+            assert_eq!(s.coord_crs(), crs);
+            notes(&s)
+        };
+        let (zone16, zone17) = (Crs::from_epsg(26916).unwrap(), Crs::from_epsg(26917).unwrap());
+        let utm17 = projjson(zone17).unwrap();
+        let meta_17 = [geo("2.0.0", json!({"crs": utm17, "epoch": 2021.5}))];
+        // Native type is zone 16, metadata is zone 17 with epoch.
+        // Given matches only the native type: no set-aside and no epoch note.
+        assert_eq!(open_given(&[("geometry", geometry(Some("EPSG:26916")))], UTM, &meta_17, zone16), []);
+        // Given matches only the metadata: native type is said set aside and the metadata's epoch is reported.
+        let said = open_given(&[("geometry", geometry(Some("EPSG:26916")))], UTM, &meta_17, zone17);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(
+            said[0],
+            (None, "the file declares the coordinate system EPSG:26916; EPSG:26917, given when it was added, is used instead".into())
+        );
+        assert_eq!(said[1].0, Some(LossCode::DroppedEpoch), "{said:?}");
+        assert!(said[1].1.contains("2021.5"), "{said:?}");
+        // Native type is zone 16, metadata declares unknown CRS with an epoch: given zone 16 gets no epoch note.
+        let meta_null = [geo("2.0.0", json!({"crs": null, "epoch": 2021.5}))];
+        assert_eq!(open_given(&[("geometry", geometry(Some("EPSG:26916")))], UTM, &meta_null, zone16), []);
+        // Native type is zone 16, metadata omits `crs` (defaults to OGC:CRS84) with an epoch: given WGS 84 gets both.
+        let meta_default = [geo("2.0.0", json!({"epoch": 2021.5}))];
+        let said = open_given(&[("geometry", geometry(Some("EPSG:26916")))], DEGREES, &meta_default, Crs::LonLat);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(
+            said[0],
+            (None, "the file declares the coordinate system EPSG:26916; EPSG:4326, given when it was added, is used instead".into())
+        );
+        assert_eq!(said[1].0, Some(LossCode::DroppedEpoch), "{said:?}");
     }
 
     #[test]
