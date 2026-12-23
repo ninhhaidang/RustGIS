@@ -2369,6 +2369,28 @@ pub fn write_project_slice(raster: &Raster) -> Result<Vec<u8>> {
     super::geotiff::write(raster, 0).map_err(|e| bad(format!("the slice can't be kept in a project as a GeoTIFF: {e}; no layer was added")))
 }
 
+/// What the system typed for a store says of `r`, a slice read back from the GeoTIFF a project keeps
+/// ([`write_project_slice`]), with no store to ask: that it isn't used on longitudes and latitudes
+/// ([`lonlat_assumption`]), else what its definition gives that isn't applied or kept, when `r` is in
+/// what it reads back as from a GeoTIFF (a bound NAD27 UTM zone reads back as its EPSG code).
+pub fn kept_crs_notes(r: &Raster, typed: &str) -> Vec<crate::loss::Note> {
+    use crate::loss::{LossCode, Note};
+    let Ok(crs) = Crs::parse(typed) else { return Vec::new() };
+    if r.crs == Crs::LonLat && crs != Crs::LonLat {
+        return lonlat_assumption(None, Some(crs)).map(|note| Note::loss(LossCode::AssumedCrs, note)).into_iter().collect();
+    }
+    let vertical = super::wkt::vertical_note(typed).map(|note| note.prefixed("crs"));
+    let notes: Vec<Note> = super::wkt::typed_crs_note(typed, crs).into_iter().chain(vertical).collect();
+    if notes.is_empty() || r.crs == crs || read_back(crs).is_some_and(|back| back == r.crs) { notes } else { Vec::new() }
+}
+
+/// The system a GeoTIFF written in `crs` is read in.
+fn read_back(crs: Crs) -> Option<Crs> {
+    let transform = GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
+    let tiny = Raster::new("crs", 2, 2, vec![vec![0.0; 4]], transform, crs, None, ColorHint::Gray, "Float32").ok()?;
+    super::geotiff::read(std::io::Cursor::new(write_project_slice(&tiny).ok()?), "crs").ok().map(|r| r.crs)
+}
+
 // --- What a store holds --------------------------------------------------------------------------
 
 /// The coordinate arrays [`info`] labels dimensions with (time, level): their chunk keys.

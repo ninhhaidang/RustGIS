@@ -567,7 +567,10 @@ pub(crate) fn add(s: &mut Session, p: &Value) -> CmdResult {
                 RasterLayer::from_path(r, full)
             };
             layer.subdataset = Some(sel.label());
-            layer.crs = crs.map(str::to_string);
+            // A window's GeoTIFF is reopened without its store, so it keeps the typed system only
+            // where the store gives none: the only case that used it (#5540).
+            let unused = sel.window.is_some() && zarr::grid_crs(&store, &sel.variable).is_some();
+            layer.crs = crs.filter(|_| !unused).map(str::to_string);
             super::raster::add_raster(s, &name, layer)
         }
         Source::Url(u) => {
@@ -596,8 +599,9 @@ pub(crate) fn add(s: &mut Session, p: &Value) -> CmdResult {
             let mut layer = RasterLayer::from_written(r, format!("{}.tif", store_name(&u)), tif);
             layer.subdataset = Some(sel.label());
             // The coordinate system given for a store that doesn't say, kept as a folder's slice
-            // keeps it, so a time series read from the layer finds it.
-            layer.crs = crs.map(str::to_string);
+            // keeps it, so a time series read from the layer finds it; only where the store gives
+            // none, the only case that used it (#5540).
+            layer.crs = crs.filter(|_| zarr::grid_crs(&store, &sel.variable).is_none()).map(str::to_string);
             let out = super::raster::add_raster(s, &name, layer)?;
             if anonymous
                 && let Some(id) = s.active_layer

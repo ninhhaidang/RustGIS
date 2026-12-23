@@ -190,7 +190,8 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
                     let mut p = json!({"url": root, "variable": sel.variable, "index": index, "ran": id, "name": name});
                     // The system typed for a store that doesn't say: the layer keeps it for its
                     // series, as a folder's slice does.
-                    if !typed.is_empty() {
+                    let store = app.ui.zarr.store.as_ref();
+                    if !typed.is_empty() && store.is_some_and(|s| zarr::grid_crs(s, &sel.variable).is_none()) {
                         p["crs"] = json!(typed);
                     }
                     // A failure here (the read handed over, then refused) is said in the dialog.
@@ -636,9 +637,9 @@ mod tests {
             let shifts = notices.iter().filter(|n| n.text.contains("isn't applied") || n.text.contains("has no conversion")).count();
             let own = notices.iter().filter(|n| n.text.contains("the definition's")).count();
             assert_eq!((said, shifts, own), (expected, expected, typed_said), "{attrs} {typed}: {notices:?}");
-            // The typed system goes with the layer, for its series.
+            // The typed system goes with the layer, for its series, when the store gives none.
             let kept = app.session.map().layers.first().and_then(|l| l.raster.as_ref()).and_then(|r| r.crs.clone());
-            assert_eq!(kept.as_deref(), Some(typed).filter(|t| !t.is_empty()), "{attrs} {typed}");
+            assert_eq!(kept.as_deref(), Some(typed).filter(|t| !t.is_empty() && attrs == json!({})), "{attrs} {typed}");
         }
     }
 }

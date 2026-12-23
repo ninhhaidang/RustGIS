@@ -263,6 +263,28 @@ fn an_uploaded_tiff_takes_the_crs_given_or_opens_as_a_scan() {
     assert!(!shown(&s).georeferenced);
 }
 
+/// An embedded TIFF that only the `"crs"` given places, or a drawing it places, keeps being read in
+/// it with a subdataset left on its layer (a repair of a NetCDF layer to it): it isn't taken for a
+/// Zarr slice (#5540).
+#[test]
+fn a_tiff_placed_by_the_crs_given_with_a_subdataset_is_no_zarr_slice() {
+    use base64::Engine;
+    for (tag, system) in [("feet", System::Local), ("metres", System::LocalMetres)] {
+        let file = TiffFile::new(&format!("subdataset-{tag}"), System::Local);
+        let data = base64::engine::general_purpose::STANDARD.encode(tiff(system));
+        let mut s = Session::new(Project::default());
+        s.run("layer.addDataBytes", &json!({"fileName": "local.tif", "data": data, "crs": "EPSG:31255"})).unwrap();
+        s.project.maps[0].layers.last_mut().unwrap().raster.as_mut().unwrap().subdataset = Some("temperature".into());
+        let project = file.0.with_file_name(format!("{tag}.rgis")).display().to_string();
+        s.run("project.saveAs", &json!({"path": project})).unwrap();
+        let mut s = Session::new(Project::default());
+        s.run("project.open", &json!({"path": project})).unwrap();
+        assert_eq!(shown(&s).crs, Crs::parse("EPSG:31255").unwrap(), "{tag}");
+        let layer = s.map().layers.last().unwrap().raster.as_ref().unwrap();
+        assert_eq!((layer.crs.as_deref(), &layer.error), (Some("EPSG:31255"), &None), "{tag}");
+    }
+}
+
 /// Original Image Grid of a file placed by the `"crs"` given is its grid in that system, from a
 /// local file and from an upload's copy alike (#4500).
 #[test]
