@@ -3638,6 +3638,131 @@ fn a_marker_sized_as_a_whole_reads_as_sizes_by_the_field() {
     assert_eq!(flags, [false, true, true]);
 }
 
+/// A marker's layers scale together where QGIS sizes them alike, however their sizes are written;
+/// a layer sized by something else is said, and the marks aren't Proportional Symbols then.
+#[test]
+fn a_marker_layer_sized_on_its_own_is_said() {
+    let layer_of = |size: &str, unit: &str, properties: &str| {
+        format!(
+            r#"<layer class="SimpleMarker" enabled="1"><Option type="Map"><Option name="name" value="circle"/><Option name="size" value="{size}"/><Option name="size_unit" value="{unit}"/></Option>{properties}</layer>"#
+        )
+    };
+    let sized = |size: &str, unit: &str, e: &str| layer_of(size, unit, &dd(&[("size", &e.replace('"', "&quot;"))]));
+    // An assistant over a field (`type` 2) or an expression (`type` 3).
+    let assistant = |size: &str, unit: &str, (from, to): (f64, f64), of: &str| {
+        let p = format!(
+            r#"<data_defined_properties><Option type="Map"><Option name="properties" type="Map"><Option name="size" type="Map"><Option name="active" value="true"/>{of}<Option name="transformer" type="Map"><Option name="d" type="Map"><Option name="exponent" value="0.5"/><Option name="maxSize" value="{to}"/><Option name="maxValue" value="50"/><Option name="minSize" value="{from}"/><Option name="minValue" value="0"/><Option name="nullSize" value="{size}"/><Option name="scaleType" value="1"/></Option><Option name="t" value="1"/></Option></Option></Option></Option></data_defined_properties>"#
+        );
+        layer_of(size, unit, &p)
+    };
+    let field = r#"<Option name="field" value="v"/><Option name="type" value="2"/>"#;
+    let over = r#"<Option name="expression" value="max(&quot;v&quot;, 3)"/><Option name="type" value="3"/>"#;
+    let read = |layers: [String; 2]| {
+        let qml = format!(
+            r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol"><symbols><symbol type="marker" name="0" alpha="1">{}</symbol></symbols></renderer-v2></qgis>"#,
+            layers.concat()
+        );
+        let mut report = Report::default();
+        let s = read_style(&qml, "points", &mut report).unwrap();
+        let said = report
+            .notes
+            .iter()
+            .filter(|n| {
+                n.text.starts_with("the layers of a marker sized by expression") && n.loss == Some(LossCode::ApproximatedQgisImport)
+            })
+            .count();
+        (said, report.notes.len(), matches!(s.renderer, Some(Renderer::Proportional { .. })))
+    };
+    let big = sized("4", "MM", "\"v\"");
+    let ranged = assistant("4", "MM", (1.0, 9.0), field);
+    let whole = "coalesce(scale_polynomial(\"v\", 0, 50, 1, 9, 0.5), 4)";
+    for (a, b, proportional) in [
+        (big.clone(), sized("2", "MM", "0.5*(\"v\")"), false),
+        // As people write it.
+        (big.clone(), sized("2", "MM", "0.5 * ( \"v\" )"), false),
+        (big.clone(), sized("2", "MM", "(\"v\")*0.5"), false),
+        (big.clone(), sized("2", "MM", "\"v\" * 0.5"), false),
+        // The same share in another unit, and through the factor RustGIS writes.
+        (big.clone(), sized("0.2", "MM", "0.05*(\"v\")"), false),
+        (big.clone(), sized("2", "Pixel", "0.5*(\"v\")"), false),
+        (sized("4", "MM", "(\"v\") * 0.5"), sized("2", "MM", "0.5*((\"v\") * 0.5)"), false),
+        (sized("9.6", "Pixel", "\"v\""), sized("7.2", "Point", "(\"v\") * 0.75"), false),
+        (ranged.clone(), sized("2", "MM", &format!("0.5*({whole})")), true),
+        (ranged.clone(), sized("2", "MM", &format!("0.5*(({whole}))")), true),
+        (big.clone(), sized("2", "MM", "(0.5*((\"v\")))"), false),
+        // One over an expression holding commas, which stays one.
+        (assistant("4", "MM", (1.0, 9.0), over), sized("2", "MM", &format!("0.5*({})", whole.replace("\"v\"", "max(\"v\", 3)"))), false),
+    ] {
+        for layers in [[a.clone(), b.clone()], [b, a]] {
+            assert_eq!(read(layers.clone()), (0, 0, proportional), "{layers:?}");
+        }
+    }
+    // Each by an assistant of its own: the top one's sizes, Proportional Symbols where it is the largest.
+    let own = assistant("2", "MM", (0.5, 4.5), field);
+    assert_eq!(read([own.clone(), ranged.clone()]), (0, 0, true));
+    assert_eq!(read([ranged.clone(), own]), (0, 0, false));
+    // A bare field reference in an expression assistant matches a field assistant over the same field.
+    let bare_expr = r#"<Option name="expression" value="v"/><Option name="type" value="3"/>"#;
+    assert_eq!(read([assistant("2", "MM", (0.5, 4.5), bare_expr), ranged.clone()]), (0, 0, true));
+    // When both layers have a hand-drawn curve, both ignored curves are counted; when only the
+    // lower layer is curved, the mismatch notice fires.
+    let bent = |size: &str, (from, to): (f64, f64)| {
+        let p = format!(
+            r#"<data_defined_properties><Option type="Map"><Option name="properties" type="Map"><Option name="size" type="Map"><Option name="active" value="true"/>{field}<Option name="transformer" type="Map"><Option name="d" type="Map"><Option name="exponent" value="0.5"/><Option name="maxSize" value="{to}"/><Option name="maxValue" value="50"/><Option name="minSize" value="{from}"/><Option name="minValue" value="0"/><Option name="nullSize" value="{size}"/><Option name="scaleType" value="1"/><Option name="curve" type="Map"><Option name="x" value="0,0.5,1"/><Option name="y" value="0,0.2,1"/></Option></Option><Option name="t" value="1"/></Option></Option></Option></Option></data_defined_properties>"#
+        );
+        layer_of(size, "MM", &p)
+    };
+    let both_bent_qml = format!(
+        r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol"><symbols><symbol type="marker" name="0" alpha="1">{}{}</symbol></symbols></renderer-v2></qgis>"#,
+        bent("2", (0.5, 4.5)),
+        bent("4", (1.0, 9.0)),
+    );
+    let mut bent_report = Report::default();
+    read_style(&both_bent_qml, "points", &mut bent_report).unwrap();
+    let curve_note =
+        bent_report.notes.iter().find(|n| n.text.contains("curves drawn by hand") && n.loss == Some(LossCode::ApproximatedQgisImport));
+    assert_eq!(curve_note.map(|n| n.count), Some(2), "{:?}", bent_report.notes);
+    assert_eq!(read([bent("2", (0.5, 4.5)), ranged.clone()]), (1, 1, false));
+    for (a, b) in [
+        (big.clone(), sized("2", "MM", "\"w\" * 2")),
+        // Both by the field itself, which QGIS draws at one size; and a share that isn't its own.
+        (big.clone(), sized("2", "MM", "\"v\"")),
+        (big.clone(), sized("2", "MM", "0.75*(\"v\")")),
+        // Not a number times one thing.
+        (big, sized("2", "MM", "0.5*(\"v\")+(\"w\")")),
+        (ranged.clone(), assistant("2", "MM", (1.0, 9.0), field)),
+        (ranged.clone(), sized("2", "MM", &format!("0.5*({})", whole.replace("\"v\"", "\"w\"")))),
+        (ranged.clone(), sized("2", "MM", "0.5*(\"v\")")),
+        (ranged, layer_of("2", "MM", "")),
+    ] {
+        for layers in [[a.clone(), b.clone()], [b, a]] {
+            let (said, _, proportional) = read(layers.clone());
+            assert_eq!((said, proportional), (1, false), "{layers:?}");
+        }
+    }
+    // A symbol-level size expression takes `by.size` before the layers are read, so per-layer
+    // sizes are not treated as scaling with it and emit the coded approximation notice.
+    let sym_qml = format!(
+        r#"<qgis version="4.4.0"><renderer-v2 type="singleSymbol"><symbols><symbol type="marker" name="0" alpha="1">{}{}{}</symbol></symbols></renderer-v2></qgis>"#,
+        dd(&[("size", "&quot;w&quot;")]),
+        sized("2", "MM", "0.5*(\"v\")"),
+        sized("4", "MM", "\"v\""),
+    );
+    let mut report = Report::default();
+    let s = read_style(&sym_qml, "points", &mut report).unwrap();
+    assert_eq!(
+        report
+            .notes
+            .iter()
+            .filter(|n| n.text.starts_with("the layers of a marker sized by expression") && n.loss == Some(LossCode::ApproximatedQgisImport))
+            .count(),
+        1,
+        "{:?}",
+        report.notes
+    );
+    assert!(!matches!(s.renderer, Some(Renderer::Proportional { .. })));
+}
+
 /// QGIS's line marker is a hash mark, on points and along lines: in its outline's colour and width,
 /// square and round ends reaching half its width past its length.
 #[test]

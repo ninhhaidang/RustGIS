@@ -874,6 +874,44 @@ fn the_rest_switched_off_is_written_when_it_draws() {
     assert!(!o.draws(GeometryType::Point), "{o:?}");
 }
 
+/// A class switched off whose stacked marks show nothing stays off, and its size by an expression,
+/// which the marks take, isn't said to be lost; a colour, which they don't, is.
+#[test]
+fn a_point_class_off_with_unseen_marks_keeps_its_size_expression() {
+    use crate::symbology::{LineMark, LineMarkers, Placements};
+    let mut l = layer(GeometryType::Point);
+    let mark = |color: Rgba| LineStroke {
+        color: Some(color),
+        width: Some(0.0),
+        markers: Some(LineMarkers { mark: LineMark::Marker(Marker::Circle), size: 9.0, at: Placements::FIRST, ..LineMarkers::default() }),
+        ..LineStroke::default()
+    };
+    let s = Symbol { size: 9.0, ..Symbol::default_for(GeometryType::Point, 0) };
+    let seen = vec![mark(Rgba::rgb(9, 90, 200)), mark(Rgba::rgb(200, 9, 90))];
+    l.renderer = Renderer::Unique {
+        field: "k".into(),
+        classes: vec![("a".into(), s), ("b".into(), s)],
+        other: s,
+        ramp: Default::default(),
+        class_labels: Default::default(),
+        other_label: None,
+        class_strokes: [("a".to_string(), vec![mark(Rgba::TRANSPARENT); 2]), ("b".to_string(), seen.clone())].into(),
+        other_strokes: seen,
+        class_fills: Default::default(),
+        other_fills: vec![],
+        expression: None,
+        keep_order: false,
+        off: ["a".to_string()].into(),
+        other_off: false,
+    };
+    l.symbol_by.size = Some("\"v\"".into());
+    let written = write_style(&l).unwrap();
+    assert!(written.notes.is_empty(), "{:?}", codes(&written));
+    assert_eq!(written.text.matches("render=\"false\"").count(), 1, "{}", written.text);
+    l.symbol_by.fill = Some("\"c\"".into());
+    assert!(codes(&write_style(&l).unwrap()).iter().any(|(_, t)| t.starts_with("its colours, outline widths and angles")));
+}
+
 /// A transparency that isn't a number is written opaque, and said; one that is, unsaid.
 #[test]
 fn a_transparency_not_a_number_is_written_opaque() {

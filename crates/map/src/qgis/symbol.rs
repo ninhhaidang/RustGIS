@@ -226,7 +226,9 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
     let mut sized: Option<(SizeBy, f64)> = None;
     // The size (in points) of the layer whose size expression was taken.
     let mut sized_layer: Option<f32> = None;
-    // How many of its layers are sized by expression.
+    // How that layer is sized against its own size, which the other layers' are held to.
+    let mut taken: Option<Sizing> = None;
+    // How many of its layers are sized by expression the same way as the one taken is.
     let mut sized_layers = 0;
     // A marker of several layers draws as marks scaled with its size: the top layer's is read first.
     let marks = is_marker && layers.len() > 1;
@@ -265,12 +267,23 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
             match field_angle(property).filter(|_| is_marker && name == "angle") {
                 Some(r) if rotation.as_ref().is_none_or(|had| *had == r) => rotation = Some(r),
                 Some(_) => report.approximated(layer, "marker layers turned by different fields, all turned by the first"),
-                // A lower layer's size: the marks scale with the top one's.
-                None if marks && name == "size" && by.size.is_some() => sized_layers += usize::from(p.is_some()),
+                // A lower layer's size: the marks scale with the top one's. One that QGIS sizes
+                // otherwise (or when a symbol-level size took `by.size`, leaving `taken` empty)
+                // isn't counted, which is said below.
+                None if marks && name == "size" && by.size.is_some() => {
+                    let own = p.and_then(|p| Sizing::of(property, p, own_size(p), largest, reference, layer));
+                    if own.zip(taken.as_ref()).is_some_and(|(own, taken)| own.alike(taken)) {
+                        sized_layers += 1;
+                        if curved(property) {
+                            report.lost(layer, NoteKind::Approximated, LossCode::ApproximatedQgisImport, CURVED);
+                        }
+                    }
+                }
                 None if by_expression(sym.attribute("type"), name, property, p, part, reference, &mut by, &mut sized, layer, report) => {
                     // (A size on the symbol itself scales the whole symbol: nothing to turn.)
                     if name == "size" && p.is_some() {
                         sized_layers += 1;
+                        taken = p.and_then(|p| Sizing::of(property, p, own_size(p), largest, reference, layer));
                         let whole = part.is_some_and(|part| expression(property).is_some_and(|e| whole_size(e, part).is_some()));
                         sized_layer = p.map(|p| if whole { largest } else { own_size(p) });
                     }
@@ -285,10 +298,15 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
             }
         }
     }
-    // Each layer sized by expression scales as QGIS scales them together; a layer of a fixed size
-    // scales with the rest.
+    // Each layer sized by expression scales as QGIS scales them together; a layer of a fixed size, or
+    // sized otherwise, scales with the rest.
     if marks && by.size.is_some() && sized_layers < layers.len() {
-        report.approximated(layer, "the layers of a marker sized by expression, all scaled with its size");
+        report.lost(
+            layer,
+            NoteKind::Approximated,
+            LossCode::ApproximatedQgisImport,
+            "the layers of a marker sized by expression, all scaled with its size",
+        );
     }
     let effects: Vec<_> = if drawn {
         layers.iter().filter_map(|(l, _)| super::effects::read(*l, reference, layer, report)).collect()
@@ -2137,34 +2155,49 @@ impl Assistant {
     /// no value, a number too), or `scale_polynomial`
     /// (in styles RustGIS writes, `scale_exp`, its older name) with an exponent. `None` for any other.
     fn written(text: &str) -> Option<(String, Assistant)> {
-        let rest = text.trim().strip_prefix("coalesce(")?.strip_suffix(')')?;
-        let (scale, rest) = rest.split_once('(')?;
+        let (of, a) = Assistant::written_over(text)?;
         // The field's name, a double quote in it doubled.
-        let quoted = rest.strip_prefix('"')?;
-        let mut end = 0;
-        while !quoted.get(end..)?.is_empty() {
-            end += quoted.get(end..)?.find('"')?;
-            if !quoted.get(end + 1..)?.starts_with('"') {
-                break;
-            }
-            end += 2;
+        let name = of.strip_prefix('"')?.strip_suffix('"')?;
+        (!name.replace("\"\"", "").contains('"')).then(|| (name.replace("\"\"", "\""), a))
+    }
+
+    /// [`Assistant::written`] over any expression, given as it is written: `scale_linear(of, …)`.
+    fn written_over(text: &str) -> Option<(&str, Assistant)> {
+        let body = unwrapped(text).strip_prefix("coalesce(")?.strip_suffix(')')?;
+        if !enclosed(body) {
+            return None;
         }
-        let field = quoted.get(..end)?.replace("\"\"", "\"");
-        let (inside, null) = quoted.get(end + 1..)?.strip_prefix(',')?.split_once(')')?;
+        let (scaled, null) = body.rsplit_once(',')?;
+        let (scale, inside) = scaled.trim().strip_suffix(')')?.split_once('(')?;
+        if !enclosed(inside) {
+            return None;
+        }
         let number = |v: &str| v.trim().parse::<f64>().ok().filter(|v| v.is_finite());
-        let ends: Vec<f64> = inside.split(',').map(number).collect::<Option<_>>()?;
-        let (min, max, from, to, exponent) = match (scale, ends.as_slice()) {
-            ("scale_linear", [min, max, from, to]) => (*min, *max, *from, *to, 1.0),
-            ("scale_polynomial" | "scale_exp", [min, max, from, to, exponent]) => (*min, *max, *from, *to, *exponent),
+        // The numbers are the last ones: what is scaled may hold commas of its own.
+        let (rest, exponent) = match scale.trim() {
+            "scale_linear" => (inside, 1.0),
+            "scale_polynomial" | "scale_exp" => inside.rsplit_once(',').and_then(|(rest, n)| Some((rest, number(n)?)))?,
             _ => return None,
         };
-        Some((field, Assistant { min, max, from, to, null: number(null.trim().strip_prefix(',')?)?, exponent, curved: false }))
+        let mut ends = rest.rsplitn(5, ',');
+        let mut next = || number(ends.next()?);
+        let (to, from, max, min) = (next()?, next()?, next()?, next()?);
+        let of = unwrapped(ends.next()?);
+        (!of.is_empty()).then_some((of, Assistant { min, max, from, to, null: number(null)?, exponent, curved: false }))
     }
 
     /// Whether `other` is this one, its numbers written to six digits.
     fn alike(&self, other: &Assistant) -> bool {
-        let numbers = |a: &Assistant| [a.min, a.max, a.from, a.to, a.null, a.exponent];
-        !self.curved && numbers(self).iter().zip(numbers(other)).all(|(a, b)| (a - b).abs() <= 1e-5 * a.abs().max(b.abs()))
+        !self.curved && self.numbers().iter().zip(other.numbers()).all(|(a, b)| (a - b).abs() <= 1e-5 * a.abs().max(b.abs()))
+    }
+
+    fn numbers(&self) -> [f64; 6] {
+        [self.min, self.max, self.from, self.to, self.null, self.exponent]
+    }
+
+    /// The assistant with each size it gives `k` times as large.
+    fn times(self, k: f64) -> Assistant {
+        Assistant { from: self.from * k, to: self.to * k, null: self.null * k, ..self }
     }
 }
 
@@ -2212,6 +2245,72 @@ fn whole_size(text: &str, part: f64) -> Option<&str> {
     part_of(text)
         .filter(|(n, inner)| (if part == 0.0 { *n == 0.0 } else { (n / part - 1.0).abs() < 1e-4 }) && !inner.trim().is_empty())
         .map(|(_, inner)| inner)
+}
+
+/// How data sizes a marker layer, against the layer's own size: `of` times `by`, through an assistant
+/// where it has one (its sizes against the layer's own too). Layers alike in it scale together.
+struct Sizing {
+    of: String,
+    by: f64,
+    assistant: Option<Assistant>,
+    /// A layer of no size that stays so, whatever the data.
+    none: bool,
+}
+
+impl Sizing {
+    /// The size `property` of a layer (its settings `p`) of `own` points, in a symbol of `largest`:
+    /// `None` where it isn't read.
+    fn of(property: Node, p: &[(String, String)], own: f32, largest: f32, reference: Option<f64>, layer: &str) -> Option<Sizing> {
+        let unit = prop(p, "size_unit").or(prop(p, SYMBOL_UNIT));
+        let k = super::in_points(1.0, unit, reference, layer, &mut Report::default());
+        let against = |own: f32| Some(k / f64::from(own)).filter(|by| by.is_finite());
+        if let Some(a) = Assistant::of(property) {
+            let of = match option(property, "type").map(str::trim) {
+                Some("2") => {
+                    let field = option(property, "field").filter(|f| f.chars().count() <= rustgis_data::query::MAX_LEN)?;
+                    format!("\"{}\"", field.replace('"', "\"\""))
+                }
+                Some("3") => {
+                    let expr = expression(property).filter(|e| e.chars().count() <= rustgis_data::query::MAX_LEN + 64)?;
+                    canonical_of(&super::expr::rustgis_scales(expr))
+                }
+                _ => return None,
+            };
+            return Some(Sizing { of, by: 1.0, assistant: Some(a.times(against(own)?)), none: false });
+        }
+        let text = property_text_within(property, rustgis_data::query::MAX_LEN + 64)?;
+        // A share of none, as QGIS writes a layer of no size: of the symbol's size all the same.
+        let none = own == 0.0 && whole_size(&text, 0.0).is_some();
+        let (mut of, mut by) = if none { (whole_size(&text, 0.0)?, against(largest)?) } else { (text.trim(), against(own)?) };
+        loop {
+            of = unwrapped(of);
+            let Some((n, inner)) = factored(of) else { break };
+            let next = by * n;
+            if !next.is_finite() {
+                return None;
+            }
+            (of, by) = (inner, next);
+        }
+        Some(match Assistant::written_over(of) {
+            Some((of, a)) => Sizing { of: canonical_of(of), by: 1.0, assistant: Some(a.times(by)), none },
+            None => Sizing { of: canonical_of(of), by, assistant: None, none },
+        })
+    }
+
+    /// Whether this layer scales as `taken`'s does, to the digits the shares are written with.
+    fn alike(&self, taken: &Sizing) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() <= 1e-4 * a.abs().max(b.abs());
+        self.none
+            || self.of == taken.of
+                && near(self.by, taken.by)
+                && match (&self.assistant, &taken.assistant) {
+                    (None, None) => true,
+                    // A hand-drawn curve on the taken layer is already reported as ignored; a curve
+                    // on a lower layer alone is a mismatch.
+                    (Some(a), Some(b)) => (b.curved || !a.curved) && a.numbers().into_iter().zip(b.numbers()).all(|(a, b)| near(a, b)),
+                    _ => false,
+                }
+    }
 }
 
 /// Whether a marker layer's offset by expression (`shifts`) only scales the offset it has (its
@@ -2363,6 +2462,76 @@ fn unscaled(text: &str, k: f64) -> Option<String> {
     let (inner, f) = text.strip_prefix('(')?.rsplit_once(") * ")?;
     let f: f64 = f.trim().parse().ok()?;
     ((f * k - 1.0).abs() < 1e-9 && enclosed(inner) && !inner.trim().is_empty()).then(|| inner.to_string())
+}
+
+/// A number times something in brackets or a quoted field, either first, as the number and the rest:
+/// as QGIS (`0.5*(size)`), RustGIS (`(size) * 0.264583`) and people (`"size" * 0.5`) write a size.
+fn factored(text: &str) -> Option<(f64, &str)> {
+    let number = |n: &str| n.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+    let first = text.split_once('*').and_then(|(n, of)| Some((number(n)?, of)));
+    let (n, of) = first.or_else(|| text.rsplit_once('*').and_then(|(of, n)| Some((number(n)?, of))))?;
+    let of = of.trim();
+    if let Some(inner) = of.strip_prefix('(').and_then(|of| of.strip_suffix(')')) {
+        let inner = inner.trim();
+        return (!inner.is_empty() && enclosed(inner)).then_some((n, inner));
+    }
+    let name = of.strip_prefix('"')?.strip_suffix('"')?;
+    (!name.replace("\"\"", "").contains('"')).then_some((n, of))
+}
+
+/// Strips redundant outer parentheses around `text` in a single pass, preserving operator precedence.
+fn unwrapped(text: &str) -> &str {
+    let text = text.trim();
+    if !text.starts_with('(') || !text.ends_with(')') {
+        return text;
+    }
+    let mut opens = Vec::new();
+    let mut pairs = Vec::new();
+    let mut quote = None;
+    for (i, c) in text.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '(') => opens.push(i),
+            (None, ')') => {
+                let Some(open) = opens.pop() else { return text };
+                pairs.push((open, i));
+            }
+            _ => {}
+        }
+    }
+    if quote.is_some() || !opens.is_empty() {
+        return text;
+    }
+    let mut slice = text;
+    let mut base = 0usize;
+    for (open, close) in pairs.into_iter().rev() {
+        let Some(rel_open) = open.checked_sub(base) else { break };
+        let Some(rel_close) = close.checked_sub(base) else { break };
+        if rel_open != 0 || rel_close + 1 != slice.len() {
+            break;
+        }
+        let Some(inner) = slice.get(1..rel_close) else { break };
+        let trimmed = inner.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        let lead = inner.len() - inner.trim_start().len();
+        base += 1 + lead;
+        slice = trimmed;
+    }
+    slice
+}
+
+/// Normalizes a sizing input expression for comparison: unwraps redundant outer parentheses and
+/// quotes a simple bare field identifier (e.g. `v` -> `"v"`), leaving keywords as-is.
+fn canonical_of(text: &str) -> String {
+    let text = unwrapped(text);
+    let bare = !text.is_empty()
+        && text.bytes().enumerate().all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
+        && !matches!(text.to_ascii_lowercase().as_str(), "true" | "false" | "null");
+    if bare { format!("\"{text}\"") } else { text.to_string() }
 }
 
 /// Whether brackets put round `inner` are its own: open nowhere below 0 inside it. (Brackets in
