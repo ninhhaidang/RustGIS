@@ -1623,6 +1623,17 @@ impl Raster {
         &self.scales
     }
 
+    /// Whether [`Raster::to_physical`] would change a value: some band has a pending scale that is not left as
+    /// stored (a colour table, named classes, an alpha band or a scale that can't be applied).
+    pub fn has_applicable_scale(&self) -> bool {
+        let palette = matches!(self.color, ColorHint::Palette(_));
+        let alpha = self.color.alpha(self.bands.len()).is_some();
+        self.scales.iter().enumerate().any(|(i, given)| {
+            let classes = self.bands.get(i).is_some_and(|b| !b.classes.is_empty());
+            given.as_ref().is_some_and(|(scaling, _)| unscaled_because(palette, classes, alpha, scaling).is_none())
+        })
+    }
+
     /// Applies the scales and offsets [`Raster::apply_pam`] found, in place: each valid value `v`
     /// of such a band becomes `v × scale + offset`, so the values are in the units the file says
     /// they mean, and the raster is `Float32`. No-data is compared before scaling, as GDAL defines

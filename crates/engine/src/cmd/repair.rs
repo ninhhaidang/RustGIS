@@ -355,6 +355,7 @@ fn install(s: &mut Session, prepared: Prepared) -> Result<(), String> {
                 || current.subdataset != prior.subdataset
                 || current.crs != prior.crs
                 || current.placement != prior.placement
+                || current.georef != prior.georef
                 || current.style != prior.style
                 || current.embedded != prior.embedded
                 || current.file_name != prior.file_name

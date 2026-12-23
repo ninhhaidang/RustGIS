@@ -192,6 +192,7 @@ fn source_choice(layer: Option<&rustgis_map::Layer>) -> Result<Option<String>, (
             &r.subdataset,
             &r.crs,
             r.placement,
+            &r.georef,
             r.time_zarr.as_ref().map(|z| (public(&z.store), &z.variable, &z.index, &z.dim, z.offset, &z.dates, &z.crs)),
             r.rows.as_ref().map(|g| (public(&g.url), g.bytes, g.bbox)),
         )

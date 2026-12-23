@@ -179,7 +179,9 @@ pub(crate) fn replay_tool_outputs(s: &mut Session, recorded: &[rustgis_map::Laye
             old.name != new.name
                 || match (&old.raster, &new.raster) {
                     (None, None) => false,
-                    (Some(a), Some(b)) => a.path != b.path || a.file_name != b.file_name || a.placement != b.placement,
+                    (Some(a), Some(b)) => {
+                        a.path != b.path || a.file_name != b.file_name || a.placement != b.placement || a.georef != b.georef
+                    }
                     _ => true,
                 }
         })

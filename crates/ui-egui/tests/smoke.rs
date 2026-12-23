@@ -1091,6 +1091,39 @@ fn georeference_lands_from_a_thread_of_its_own() {
     assert!(h.state().session.map().layer_by_name("grid georeferenced").is_some());
 }
 
+/// Apply on a scan with no coordinates fits its own layer and keeps its file and the fit, as a thread of its
+/// own lands it: no layer is added, and the layer keeps the control points it was fitted to.
+#[test]
+fn georeference_on_a_scan_fits_its_own_layer_and_keeps_the_fit() {
+    let mut h = harness();
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAKUlEQVR4nA3HMQEAAAzCMN56QliFIXDLlyQ0GBaS0mJZP1JR5md0ODYO7WQL0VzUdpAAAAAASUVORK5CYII=";
+    h.state_mut().run("layer.addDataBytes", json!({"fileName":"plate.png", "data":png})).unwrap();
+    search_layer_command(&mut h, "raster.georeference");
+    h.state_mut().reads_off_frame = true;
+    h.state_mut().workflow.georef =
+        [("0", "0", "10", "50"), ("4", "0", "10.04", "50"), ("0", "4", "10", "49.96"), ("4", "4", "10.04", "49.96")]
+            .map(|(c, r, x, y)| (true, [c, r, x, y].map(String::from)))
+            .to_vec();
+    h.state_mut().workflow.transform = "Affine".into();
+    h.step();
+    let layers = h.state().session.map().layers.len();
+    h.get_by_label("Apply Control Points").click();
+    h.step();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let fitted =
+        |app: &RustGisApp| app.session.map().layer_by_name("plate").and_then(|l| l.raster.as_ref()).is_some_and(|r| r.georef.is_some());
+    while !fitted(h.state()) {
+        assert!(std::time::Instant::now() < deadline, "nothing landed: {:?} {:?}", h.state().workflow.result, h.state().workflow.error);
+        std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: polling for the worker's landing, bounded by the deadline above
+        h.step();
+    }
+    assert!(h.state().workflow.error.is_none(), "{:?}", h.state().workflow.error);
+    assert_eq!(h.state().session.map().layers.len(), layers, "no layer is added");
+    assert!(h.state().session.map().layer_by_name("plate georeferenced").is_none());
+    let raster = h.state().session.map().layer_by_name("plate").unwrap().raster.clone().unwrap();
+    assert!(raster.data.as_ref().is_some_and(|d| d.georeferenced), "the layer draws the fit");
+}
+
 /// #4714: the residuals of a fit of the 1000 points the engine takes are laid out as the rows in view are, not a
 /// row of three labels each for every point on every frame the result is shown.
 #[test]

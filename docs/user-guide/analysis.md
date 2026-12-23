@@ -2754,8 +2754,14 @@ commands described here aren't on the tab or part of the extension, and run whet
   is `[column, row, x, y]` or `[column, row, x, y, on]`, with `on` `true`, `false`, `1` or `0`
   (another value is refused), and more than 1000 points are refused, with or without `transform`. The
   **Transformation** list picks the fit (*Shift and scale only*, the default, places the layer itself;
-  any other warps it into a new layer "<layer> georeferenced" and keeps the source, so each Apply
-  starts from the points' own pixels). **Check Fit** shows the RMSE and each point's residual and
+  any other warps it). Applying on a scan laid over the view (a picture with no place of its own, from a
+  file on this computer or held in the project) fits that layer itself (`keepSource`): the layer keeps its
+  file and the fit, each Apply starts again from the file's own pixels, the project saves the file's
+  reference and the points (not the warped pixels, which are made again on open), and Undo restores the
+  unfitted scan. Other layers get a new layer "<layer> georeferenced", as before. A fitted scan is
+  not picked with the mouse (its pixels are the warp's): type its points in the table. If its file is
+  missing on open the layer opens with a notice and no pixels; Repair Data Source relinks it, keeping the fit.
+  **Check Fit** shows the RMSE and each point's residual and
   leave-one-out error for the chosen transformation, and **Compare All** the RMSE and leave-one-out
   error of every transformation, the recommended one starred, with why one can't be fitted under the
   table. A warp, Check Fit and Compare All run on a thread of their own with progress and Cancel; a
