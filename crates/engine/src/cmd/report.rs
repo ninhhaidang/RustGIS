@@ -1231,7 +1231,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
 fn detached(project: &crate::project::Project) -> crate::project::Project {
     let mut project = project.clone();
     for m in &mut project.maps {
-        m.detach_reads();
+        m.detach_output();
     }
     project
 }

@@ -518,6 +518,7 @@ impl ShpSource {
                     .chain(nonfinite_note(&self.info.fields, &nonfinite, !complete))
                     .collect(),
                 not_utf8,
+                every_row: None,
             },
             boxes,
         ))
@@ -695,6 +696,7 @@ impl FeatureSource for ShpSource {
                 .chain(nonfinite_note(&self.info.fields, &nonfinite, !complete))
                 .collect(),
             not_utf8,
+            every_row: None,
         })
     }
     fn streams_chunks(&self) -> bool {

@@ -94,8 +94,8 @@ operator: write `a < b AND b < c`, not `a < b < c`.
 
 A definition query using `@row_number` needs whole-layer positions. When a view of a layer read
 in place is sampled or can't determine those positions, use **Load All Features**.
-Outside definition queries, `@row_number` in label and symbol expressions can still refer to the
-current window. Use **Load All Features** when those expressions need whole-layer positions.
+In label, symbol and display-filter expressions, `@row_number` is empty in such a view, so a
+display filter or label class using it may leave features out, and the layer says so.
 
 The three page variables are available to symbols, labels, definition queries and display filters
 in every map frame on a series page. They are null outside a series page, including in the map

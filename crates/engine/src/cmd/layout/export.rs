@@ -686,7 +686,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<crate::cmd::exports:
     series_layer(s, li)?;
     let mut project = s.project.clone();
     for m in &mut project.maps {
-        m.detach_reads();
+        m.detach_output();
     }
     let download = s.download_room()?;
     Ok(Box::new(move || {

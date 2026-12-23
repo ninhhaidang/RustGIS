@@ -827,6 +827,16 @@ pub(crate) fn drawn(
             Some((l.instance_id(), l.name.clone(), src.error.clone()?, src.clone()))
         })
         .collect();
+    // What the export's own reads of its layers lost or assumed, said of this export even when the
+    // screen or an earlier one already said it.
+    let noted: Vec<_> = maps
+        .iter()
+        .flat_map(|m| &m.layers)
+        .filter_map(|l| {
+            let src = l.source.as_ref().filter(|src| written.is_ok() && !src.read_notes().is_empty())?;
+            Some((l.instance_id(), l.name.clone(), src.clone()))
+        })
+        .collect();
     use crate::notice_text::NoticeText;
     let mut lost = Vec::new();
     if written.is_ok() {
@@ -861,7 +871,8 @@ pub(crate) fn drawn(
     }
     let source_notice = NoticeText::source_errors(failed.len(), source_errors, linked)
         .map(|message| NoticeText::format("{path}: {message}", [("path", path.clone().into()), ("message", message)]));
-    let refused_notes = lost.iter().chain(&source_notice).map(NoticeText::english).collect();
+    let mut refused_notes: Vec<String> = lost.iter().chain(&source_notice).map(NoticeText::english).collect();
+    refused_notes.extend(noted.iter().flat_map(|(_, name, src)| src.read_notes().clone().prefixed(name)).map(|note| note.text));
     let written_path = written.is_ok().then(|| path.clone());
     let answer = written.as_ref().map_or(Value::Null, Value::clone);
     let then: Then = Box::new(move |s: &mut Session, _: &mut Value| {
@@ -878,6 +889,18 @@ pub(crate) fn drawn(
             }
         }
         let mark = s.notice_mark();
+        for (instance, name, mut copied) in noted {
+            let notes = copied.take_read_notes();
+            let live = s.project.maps.iter_mut().flat_map(|m| m.layers.iter_mut()).find(|l| l.instance_id() == instance);
+            if let Some(src) = live.and_then(|l| l.source.as_mut())
+                && src.same_opening(&copied)
+            {
+                src.read_notes_said(&notes);
+            }
+            for note in notes {
+                s.say(note.prefixed(&name));
+            }
+        }
         for text in lost {
             s.notify_loss(rustgis_data::loss::LossCode::DroppedGeometry, text);
         }
@@ -1299,6 +1322,51 @@ mod tests {
             "{msg}"
         );
         assert!(msg.contains("Order to order_"), "{msg}");
+    }
+
+    /// An export reads its layers on a copy of the map: what that read couldn't give is said of
+    /// it, here the numbers of rows past the start of a FlatGeobuf (#1998).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_export_says_what_its_own_reads_lost() {
+        use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("rustgis-export-read-notes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ds = Dataset::new("sites", GeometryType::Point, Vec::new());
+        for x in [-60.0, 0.0, 60.0] {
+            ds.push(Some(Geometry::Point(Coord::new(x, 0.0))), Vec::new());
+        }
+        std::fs::write(dir.join("sites.fgb"), rustgis_data::source::fgb::write(&ds).unwrap()).unwrap();
+        for (command, text, lost) in
+            [("share.exportMap", "@row_number", 1), ("layout.export", "@row_number", 1), ("share.exportMap", "'site'", 0)]
+        {
+            let mut s = Session::new(crate::Project::default());
+            s.run("layer.addData", &json!({"path": dir.join("sites.fgb"), "name": "sites", "stream": true})).unwrap();
+            s.run("labels.by", &json!({"layer": "sites", "text": text})).unwrap();
+            s.run("labels.enable", &json!({"layer": "sites", "on": true})).unwrap();
+            s.run("map.zoomToExtent", &json!({"extent": [-2, -1, 2, 1]})).unwrap();
+            if command == "layout.export" {
+                s.run("layout.new", &json!({})).unwrap();
+            }
+            // One whose delivery is refused lists it with the file it wrote.
+            let (_, _, start) = background_export(command).unwrap();
+            let wrote = start(&s, &json!({"path": dir.join("out.png"), "dpi": 36})).unwrap()().unwrap();
+            let listed = wrote.completion_notes().iter().filter(|t| t.starts_with("sites: ") && t.contains("@row_number")).count();
+            assert_eq!(listed, lost, "{command} {text}");
+            // Each export says it, though the one before it already has.
+            for run in 1..=2 {
+                let mark = s.notice_mark();
+                s.run(command, &json!({"path": dir.join("out.png"), "dpi": 36})).unwrap();
+                let coded = rustgis_data::loss::LossCode::DroppedCalculationResult;
+                let said: Vec<_> = s.notices_since(mark).iter().filter(|n| n.loss() == Some(coded)).map(|n| n.text.clone()).collect();
+                assert!(
+                    said.len() == lost && said.iter().all(|t| t.starts_with("sites: ") && t.contains("@row_number")),
+                    "{command} {text}, export {run}: {said:?}"
+                );
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

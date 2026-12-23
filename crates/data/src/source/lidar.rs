@@ -150,6 +150,7 @@ impl FeatureSource for LidarSource {
             null_text: Vec::new(),
             notes: Default::default(),
             not_utf8: Vec::new(),
+            every_row: None,
         })
     }
 }

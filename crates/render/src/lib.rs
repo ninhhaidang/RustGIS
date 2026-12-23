@@ -3036,7 +3036,8 @@ fn draw_fields(layer: &rustgis_map::Layer) -> Option<Vec<usize>> {
     let ds = &layer.dataset;
     let mut used = vec![false; ds.fields.len()];
     let mut names = vec![layer.renderer.field()];
-    let mut expressions = vec![layer.renderer.expression(), layer.definition_query.as_deref()];
+    let mut expressions = layer.drawing_expressions(None, true);
+    expressions.extend(layer.definition_query.as_deref());
     if let Some(r) = &layer.marker_rotation {
         names.push(Some(&r.field));
     }
@@ -3051,30 +3052,18 @@ fn draw_fields(layer: &rustgis_map::Layer) -> Option<Vec<usize>> {
     }
     if let Some(weight) = layer.aggregation.as_ref().and_then(|a| a.heat.as_ref()).and_then(|h| h.weight.as_deref()) {
         names.push(Some(weight));
-        expressions.push(Some(weight));
     }
-    expressions.extend(layer.display_filters.iter().map(|f| Some(f.where_.as_str())));
-    let by = &layer.symbol_by;
-    expressions.extend([by.size.as_deref(), by.fill.as_deref(), by.stroke.as_deref(), by.stroke_width.as_deref(), by.angle.as_deref()]);
     for class in layer.labels.in_order().filter(|_| layer.labels.enabled) {
         names.extend([Some(class.field.as_str()), class.guide.as_ref().and_then(|guide| guide.field.as_deref())]);
         // The fields a callout's line starts at (#4558).
         names.extend(class.callout_from.iter().flatten().map(|name| Some(name.as_str())));
-        expressions.extend([
-            class.where_.as_deref(),
-            class.by.text.as_deref(),
-            class.by.size.as_deref(),
-            class.by.color.as_deref(),
-            class.by.angle.as_deref(),
-            class.priority.as_deref(),
-        ]);
     }
     for name in names.into_iter().flatten() {
         if let Some(slot) = ds.field_index(name).and_then(|i| used.get_mut(i)) {
             *slot = true;
         }
     }
-    for expr in expressions.into_iter().flatten().filter_map(|text| rustgis_data::query::parse_fields(text, ds).ok()) {
+    for expr in expressions.into_iter().filter_map(|text| rustgis_data::query::parse_fields(text, ds).ok()) {
         for (i, slot) in used.iter_mut().enumerate() {
             *slot |= rustgis_data::query::reads_field(&expr, i);
         }

@@ -1791,6 +1791,7 @@ impl ReadBuilder {
             lonlat_extent: Default::default(),
             max_id: None,
             id_floor: 0,
+            numbers: crate::RowNumbers::Rows,
         }
     }
 }

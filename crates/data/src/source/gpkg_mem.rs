@@ -490,6 +490,7 @@ impl FeatureSource for GpkgMemSource {
             null_text: Vec::new(),
             notes: parts.into_iter().collect(),
             not_utf8,
+            every_row: None,
         })
     }
 

@@ -652,6 +652,7 @@ impl GeoJsonSource {
             null_text: Vec::new(),
             notes: Default::default(),
             not_utf8: Vec::new(),
+            every_row: None,
         })
     }
     /// Decodes one indexed record. A missing or malformed record is unreadable, while a

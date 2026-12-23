@@ -1749,28 +1749,47 @@ pub fn parse_with_diagnostics(text: &str, ds: &Dataset) -> Result<Expr, String> 
     parse_expression(text, ds, true).map_err(ParseFailure::diagnostic)
 }
 
+/// Whether `hit` is true of `e` or of any expression in it.
+fn any_in(e: &Expr, hit: &dyn Fn(&Expr) -> bool) -> bool {
+    let of = |e: &Expr| any_in(e, hit);
+    let any = |es: &[Expr]| es.iter().any(of);
+    hit(e)
+        || match e {
+            Expr::Field(_) | Expr::Cmp { .. } | Expr::Like { .. } | Expr::IsNull { .. } | Expr::In { .. } | Expr::Lit(_) | Expr::Var(_) => {
+                false
+            }
+            Expr::And(es) | Expr::Or(es) | Expr::Concat(es) | Expr::Call(_, es) => any(es),
+            Expr::Not(e) | Expr::IsNullExpr { e, .. } => of(e),
+            Expr::Compare(_, a, b) | Expr::LikeExpr { e: a, pattern: b, .. } => of(a) || of(b),
+            Expr::InExpr { e, list, .. } => of(e) || any(list),
+            Expr::Between { e, lo, hi, .. } => of(e) || of(lo) || of(hi),
+            Expr::Chain(first, rest) => of(first) || rest.iter().any(|(_, e)| of(e)),
+            Expr::Case { subject, arms, otherwise } => {
+                subject.as_deref().is_some_and(of) || arms.iter().any(|(w, t)| of(w) || of(t)) || otherwise.as_deref().is_some_and(of)
+            }
+        }
+}
+
 /// Whether `e` reads field `field` (by its index in the dataset it was parsed against) anywhere.
 pub fn reads_field(e: &Expr, field: usize) -> bool {
-    let any = |es: &[Expr]| es.iter().any(|e| reads_field(e, field));
-    match e {
+    any_in(e, &|e| match e {
         Expr::Field(f)
         | Expr::Cmp { field: f, .. }
         | Expr::Like { field: f, .. }
         | Expr::IsNull { field: f, .. }
         | Expr::In { field: f, .. } => *f == field,
-        Expr::Lit(_) | Expr::Var(_) => false,
-        Expr::And(es) | Expr::Or(es) | Expr::Concat(es) | Expr::Call(_, es) => any(es),
-        Expr::Not(e) | Expr::IsNullExpr { e, .. } => reads_field(e, field),
-        Expr::Compare(_, a, b) | Expr::LikeExpr { e: a, pattern: b, .. } => reads_field(a, field) || reads_field(b, field),
-        Expr::InExpr { e, list, .. } => reads_field(e, field) || any(list),
-        Expr::Between { e, lo, hi, .. } => reads_field(e, field) || reads_field(lo, field) || reads_field(hi, field),
-        Expr::Chain(first, rest) => reads_field(first, field) || rest.iter().any(|(_, e)| reads_field(e, field)),
-        Expr::Case { subject, arms, otherwise } => {
-            subject.as_deref().is_some_and(|e| reads_field(e, field))
-                || arms.iter().any(|(w, t)| reads_field(w, field) || reads_field(t, field))
-                || otherwise.as_deref().is_some_and(|e| reads_field(e, field))
-        }
+        _ => false,
+    })
+}
+
+/// The conditions of `e` joined by AND that don't read `@row_number`: what every row it keeps must
+/// match, wherever the row is in the layer. `None` when all of them read it.
+pub fn without_row_number(e: &Expr) -> Option<Expr> {
+    if let Expr::And(terms) = e {
+        let kept: Vec<Expr> = terms.iter().filter_map(without_row_number).collect();
+        return (!kept.is_empty()).then_some(Expr::And(kept));
     }
+    (!any_in(e, &|e| matches!(e, Expr::Var(Var::RowNumber)))).then(|| e.clone())
 }
 
 /// The first field `wanted` that `e` can give the value of as it is: the field itself, or one passed
@@ -2430,11 +2449,14 @@ impl<'a> Eval<'a> {
                 }
                 Var::PageName => self.env.page.as_ref().map(|p| Value::Text(p.name.clone())).unwrap_or(Value::Null),
                 Var::PageNumber => self.env.page.as_ref().and_then(|p| i64::try_from(p.number).ok()).map(Value::Int).unwrap_or(Value::Null),
-                Var::RowNumber => i64::try_from(self.row.saturating_add(self.row_offset))
-                    .ok()
-                    .and_then(|r| r.checked_add(1))
-                    .map(Value::Int)
-                    .unwrap_or(Value::Null),
+                Var::RowNumber => match self.ds.features.row_numbers() {
+                    crate::RowNumbers::Rows => u64::try_from(self.row.saturating_add(self.row_offset)).ok(),
+                    crate::RowNumbers::IdsStartingAt(first) => self.ds.features.row(self.row).and_then(|r| r.id().checked_sub(first)),
+                    crate::RowNumbers::Unknown => None,
+                }
+                .and_then(|r| i64::try_from(r).ok()?.checked_add(1))
+                .map(Value::Int)
+                .unwrap_or(Value::Null),
                 Var::Id => self
                     .feature
                     .map(|f| f.id)

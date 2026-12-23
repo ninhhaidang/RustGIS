@@ -102,6 +102,7 @@ impl FeatureSource for Runs {
             null_text: Vec::new(),
             notes: Default::default(),
             not_utf8: Vec::new(),
+            every_row: None,
         })
     }
     fn visits_chunks(&self) -> bool {

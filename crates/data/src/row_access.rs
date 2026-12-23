@@ -474,6 +474,7 @@ impl Features {
             lonlat_extent: Default::default(),
             max_id: Some(n as u64),
             id_floor: 0,
+            numbers: Default::default(),
         })
     }
 
@@ -493,6 +494,7 @@ impl Features {
                 lonlat_extent: Default::default(),
                 max_id: Some(n),
                 id_floor: 0,
+                numbers: Default::default(),
             });
         }
         // A part at a time, so no more than a part's rows are held as rows, and each full part is
@@ -580,6 +582,17 @@ impl Features {
     /// it from elsewhere (a field package's), which a new row must never be taken for.
     pub fn keep_ids_above(&mut self, id: u64) {
         self.id_floor = self.id_floor.max(id);
+    }
+
+    /// Numbers the rows for `@row_number` as `numbers` says: for a window of a layer read in place.
+    /// Rows put in their place start again at [`crate::RowNumbers::Rows`].
+    pub fn number_rows(&mut self, numbers: crate::RowNumbers) {
+        self.numbers = numbers;
+    }
+
+    /// How the rows are numbered for `@row_number` ([`Features::number_rows`]).
+    pub fn row_numbers(&self) -> crate::RowNumbers {
+        self.numbers
     }
 
     /// The id new rows are kept above ([`Features::keep_ids_above`]), 0 for none.

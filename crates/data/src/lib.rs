@@ -595,6 +595,21 @@ pub struct Features {
     /// rows a field package gave, so a feature added on the phone never takes one of theirs
     /// ([`Features::keep_ids_above`]). Not saved with the rows; 0 for none.
     id_floor: u64,
+    /// What `@row_number` counts these rows from ([`Features::number_rows`]). Not saved with them.
+    numbers: RowNumbers,
+}
+
+/// How rows are numbered for `@row_number`, a row's position in its layer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowNumbers {
+    /// By their position here: the rows are the layer's, from its first.
+    #[default]
+    Rows,
+    /// By their ids, which are consecutive in the layer from this first one: a window of a layer
+    /// read in place.
+    IdsStartingAt(u64),
+    /// A window whose rows' positions in the layer aren't known: the number is null.
+    Unknown,
 }
 
 use columns::measured;
@@ -810,6 +825,7 @@ impl From<Vec<Feature>> for Features {
             lonlat_extent: Default::default(),
             max_id: None,
             id_floor: 0,
+            numbers: RowNumbers::Rows,
         }
     }
 }

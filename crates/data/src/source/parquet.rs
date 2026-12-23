@@ -1719,7 +1719,18 @@ impl ParquetSource {
             }
             _ => sample.items,
         };
-        Ok(Batch { matched, complete, skipped, features, unread_dates, rounded_dates, null_text: Vec::new(), notes, not_utf8: Vec::new() })
+        Ok(Batch {
+            matched,
+            complete,
+            skipped,
+            features,
+            unread_dates,
+            rounded_dates,
+            null_text: Vec::new(),
+            notes,
+            not_utf8: Vec::new(),
+            every_row: None,
+        })
     }
 
     /// A row group at a time, in file order: the features, ids and skipped rows of a complete
