@@ -55,6 +55,8 @@ An option that takes a value (`--save`, `--data`, `--cmd`, `--width` and the res
 gets another option in its place, is refused with status 2 before anything runs, and so is a
 `--width`, `--height` or `--dpi` of `render` that isn't a number above 0. A value that starts with
 `--` is read as an option: put `./` in front of a file with such a name.
+Give the value after a space: one joined with `=` (`--save=out.rgis`) is refused the same way,
+except for `--threads=N`, `--read-budget-mib=N` and `--allow=KIND|CODE`, which work.
 
 ## Chaining commands
 

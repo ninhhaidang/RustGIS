@@ -346,17 +346,34 @@ const VALUE_FLAGS: &[&str] = &[
     "--port",
 ];
 
+/// The [`VALUE_FLAGS`] whose `--name=value` form is handled further on: the first two are read in
+/// `cli`, and `--folder=` is refused with messages of its own.
+const JOINED_ELSEWHERE: &[&str] = &["--threads", "--read-budget-mib", "--folder"];
+
 /// Refuses an option from [`VALUE_FLAGS`] with no value, an empty one, or another option where the
 /// value goes (`run --save --cmd x` would save a project named `--cmd`), and a `render` size that
-/// isn't a finite number above 0. Every occurrence is checked, as `--data` and `--cmd` repeat.
+/// isn't a finite number above 0. Every occurrence is checked, as `--data` and `--cmd` repeat. One
+/// joined to its value (`--save=out.rgis`) would be ignored, so it is refused too, `mcp --attach=`
+/// included. No message here repeats a joined value, as it may hold a secret. One where the
+/// subcommand goes (`args[0]`) is no option of it: it is refused as an unknown subcommand.
 fn check_values(cmd: &str, args: &[String]) -> Result<(), String> {
     for (i, flag) in args.iter().enumerate() {
+        if i > 0
+            && let Some((name, _)) = flag.split_once('=')
+            && (VALUE_FLAGS.contains(&name) || (cmd == "mcp" && name == "--attach"))
+            && !JOINED_ELSEWHERE.contains(&name)
+        {
+            return Err(format!("{cmd} {name}: give the value after a space, as {name} VALUE"));
+        }
         if !VALUE_FLAGS.contains(&flag.as_str()) {
             continue;
         }
         let value = match args.get(i + 1).map(String::as_str) {
             None | Some("") => return Err(format!("{cmd} {flag}: expected a value")),
-            Some(next) if next.starts_with("--") => return Err(format!("{cmd} {flag}: expected a value, found the option {next}")),
+            Some(next) if next.starts_with("--") => {
+                let name = next.split_once('=').map_or(next, |(name, _)| name);
+                return Err(format!("{cmd} {flag}: expected a value, found the option {name}"));
+            }
             Some(value) => value,
         };
         if cmd == "render"
@@ -1802,6 +1819,15 @@ mod tests {
             (&["render", "a", "b.png", "--dpi", "0"], "render --dpi 0: expected a positive number"),
             (&["render", "a", "b.png", "--dpi", "-5"], "render --dpi -5: expected a positive number"),
             (&["render", "a", "b.png", "--width", "NaN"], "render --width NaN: expected a positive number"),
+            (&["run", "--save=out.rgis"], "run --save: give the value after a space, as --save VALUE"),
+            (&["run", "--save="], "run --save: give the value after a space, as --save VALUE"),
+            (&["run", "--cmd=x={\"a\":\"b=c\"}"], "run --cmd: give the value after a space, as --cmd VALUE"),
+            (&["run", "--worldview=chn"], "run --worldview: give the value after a space, as --worldview VALUE"),
+            (&["ask", "x", "--base-url=https://k@e.example"], "ask --base-url: give the value after a space, as --base-url VALUE"),
+            (&["mcp", "--attach=5000"], "mcp --attach: give the value after a space, as --attach VALUE"),
+            // Where a value goes, it is an option in the value's place, and named without its value.
+            (&["run", "--save", "--x=y"], "run --save: expected a value, found the option --x"),
+            (&["run", "--save", "--data=a"], "run --save: expected a value, found the option --data"),
         ] {
             assert_eq!(check(list).unwrap_err(), said);
         }
@@ -1812,8 +1838,15 @@ mod tests {
             &["render", "a", "b.png", "--width", "64.5", "--dpi", "96"],
             &["logo", "l.png", "--canvas", "10x10", "--at", "-5,-5"],
             &["mcp", "--attach"],
-            &["run", "--threads=4"],
+            &["run", "--threads=4", "--read-budget-mib=64", "--allow=dropped"],
+            // Refused with its own message, in `cli` and `mcp_folder`.
+            &["mcp", "--folder=data"],
             &["run", "--allow"],
+            // Where the subcommand goes, it is refused as an unknown one.
+            &["--save=out.rgis", "run"],
+            // An option no subcommand has, and an equals sign in a value.
+            &["run", "--colour=red"],
+            &["run", "--data", "a=b.geojson", "--cmd", "x={\"where\":\"--save=1\"}"],
             &["run", "--width", "abc"],
         ] {
             assert_eq!(check(list), Ok(()), "{list:?}");

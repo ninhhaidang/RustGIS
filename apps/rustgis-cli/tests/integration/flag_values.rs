@@ -1,5 +1,5 @@
 //! A flag that takes a value and gets none, and a `render` size that isn't a number, are refused
-//! with status 2 instead of being ignored (#2917).
+//! with status 2 instead of being ignored (#2917), and so is one joined to its value with `=`.
 
 use super::{TempDir, command};
 use std::process::Output;
@@ -62,6 +62,65 @@ fn the_flags_with_a_check_further_on_are_refused_up_front_too() {
         assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
         assert!(err.contains(want), "{args:?}: {err}");
     }
+}
+
+const POINT: &str =
+    r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1,2]}}]}"#;
+
+#[test]
+fn a_flag_joined_to_its_value_is_refused_before_anything_runs() {
+    let dir = TempDir::new("flag-joined");
+    std::fs::write(dir.0.join("pt.geojson"), POINT).unwrap();
+    let cases: [(&[&str], &str); 4] = [
+        (&["run", "--cmd", "gp.threads", "--save=out.rgis"], "run --save: give the value after a space, as --save VALUE"),
+        // Each occurrence is looked at, and the well-formed `--save` isn't written either.
+        (
+            &["run", "--data", "pt.geojson", "--data=pt.geojson", "--save", "spaced.rgis"],
+            "run --data: give the value after a space, as --data VALUE",
+        ),
+        (
+            &["render", "pt.geojson", "out.png", "--worldview", "default", "--height", "64", "--width=64"],
+            "render --width: give the value after a space, as --width VALUE",
+        ),
+        (&["explain", "dropped.ring", "--save=out.rgis"], "explain --save: give the value after a space, as --save VALUE"),
+    ];
+    for (args, want) in cases {
+        let out = cli(&dir, args);
+        let err = said(&out);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.contains(want), "{args:?}: {err}");
+        assert!(out.stdout.is_empty(), "{args:?} ran");
+    }
+    for file in ["out.rgis", "spaced.rgis", "out.png"] {
+        assert!(!dir.0.join(file).exists(), "{file} was written");
+    }
+}
+
+#[test]
+fn an_equals_sign_elsewhere_still_works() {
+    let dir = TempDir::new("flag-equals");
+    std::fs::write(dir.0.join("a=b.geojson"), POINT).unwrap();
+    let out = cli(
+        &dir,
+        &[
+            "run",
+            "--threads=1",
+            "--read-budget-mib=64",
+            "--strict",
+            "--allow=dropped",
+            "--worldview",
+            "default",
+            "--data",
+            "a=b.geojson",
+            "--cmd",
+            r#"share.exportMap={"path":"m=1.png","width":64,"height":40}"#,
+            "--save",
+            "out=1.rgis",
+        ],
+    );
+    let err = said(&out);
+    assert!(out.status.success(), "{err}");
+    assert!(dir.0.join("m=1.png").is_file() && dir.0.join("out=1.rgis").is_file(), "{err}");
 }
 
 #[test]
