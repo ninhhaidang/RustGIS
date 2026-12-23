@@ -476,6 +476,8 @@ pub fn show(app: &mut RustGisApp, ctx: &Context) {
         .open(&mut open)
         .default_width(620.0)
         .default_height(500.0)
+        // Near the middle, by its corner: folded, its title stays where it is.
+        .default_pos(ctx.content_rect().center() - egui::vec2(310.0, 290.0))
         .resizable(true)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {

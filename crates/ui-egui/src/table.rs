@@ -373,6 +373,8 @@ struct ColumnStats {
     /// another query stops it matching.
     query: Option<String>,
     answer: Value,
+    /// Just asked for: its window comes to the front, even if it was open already.
+    forward: bool,
 }
 
 impl ColumnStats {
@@ -418,6 +420,7 @@ pub(crate) fn statistics_landed(app: &mut RustGisApp, landed: crate::Landed) {
         selection: (answer.get("selected").and_then(Value::as_bool) == Some(true)).then(|| l.selection.clone()),
         query: l.definition_query.clone(),
         answer,
+        forward: true,
     });
 }
 
@@ -1574,14 +1577,17 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
 
 /// The window with a column's statistics, until it is closed.
 fn statistics_window(app: &mut RustGisApp, ctx: &egui::Context) {
-    let Some(st) = app.table.stats.as_ref() else { return };
+    let Some(st) = app.table.stats.as_mut() else { return };
+    let forward = std::mem::take(&mut st.forward);
     let (title, covers, lines) = (stats_title(&st.answer), stats_coverage(&st.answer), stats_lines(&st.answer));
     let mut open = true;
-    egui::Window::new(tl!("Column Statistics"))
+    let shown = egui::Window::new(tl!("Column Statistics"))
         .id(egui::Id::unique("column_statistics"))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.content_rect().center() + vec2(0.0, -40.0))
         .show(ctx, |ui| {
             ui.label(egui::RichText::new(title).strong());
             ui.label(egui::RichText::new(covers).weak());
@@ -1599,6 +1605,9 @@ fn statistics_window(app: &mut RustGisApp, ctx: &egui::Context) {
                 ui.ctx().copy_text(stats_tsv(&lines));
             }
         });
+    if let Some(shown) = shown.filter(|_| forward) {
+        ctx.move_to_top(shown.response.layer_id);
+    }
     if !open {
         app.table.stats = None;
     }
@@ -4004,6 +4013,101 @@ mod tests {
         assert!(h.state().table.stats.is_none());
     }
 
+    const STATISTICS: &str = "column_statistics";
+    const DATES: &str = "convert_dates";
+    const SHORTCUTS: &str = "shortcut_editor";
+
+    /// The app with the table of a layer of dates as text open.
+    fn dates_harness() -> egui_kittest::Harness<'static, RustGisApp> {
+        let mut app = RustGisApp::with_sample();
+        let mut ds = Dataset::new("Parcels", rustgis_engine::data::GeometryType::Point, fields(&["opened"]));
+        ds.push(None, vec![V::Text("03/05/2026".into())]);
+        app.session.table_layer = Some(app.session.map_mut().add_dataset(ds));
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h
+    }
+
+    /// Opens one of the three windows as a user does: from the column's menu, or Settings.
+    fn open_window(h: &mut egui_kittest::Harness<'static, RustGisApp>, window: &str) {
+        let item = match window {
+            STATISTICS => "Statistics…",
+            DATES => "Convert to Date",
+            _ => {
+                h.state_mut().run("ui.customizeShortcuts", Value::Null).unwrap();
+                h.run_steps(4);
+                return;
+            }
+        };
+        // The column's header, below the windows that name the field too.
+        let header = h.query_all_by_label("opened").max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).unwrap();
+        header.click_secondary();
+        h.run_steps(2);
+        h.get_by_label(item).click();
+        h.run_steps(4);
+    }
+
+    fn close_windows(h: &mut egui_kittest::Harness<'static, RustGisApp>) {
+        let app = h.state_mut();
+        (app.table.stats, app.table.dates, app.ui.shortcut_editor.open) = (None, None, false);
+        h.run_steps(2);
+    }
+
+    /// Column Statistics, Convert Field to Dates and Keyboard Shortcuts open near the middle of the
+    /// app, not over the Project button and Save. Dragged, each opens again where it was left (#5417).
+    #[test]
+    fn windows_open_near_the_middle_and_again_where_they_were_left() {
+        let mut h = dates_harness();
+        let middle = h.ctx.content_rect().center();
+        let place = |h: &egui_kittest::Harness<'static, RustGisApp>, window: &str| {
+            h.ctx.memory(|m| m.area_rect(egui::Id::unique(window))).expect("the window was drawn")
+        };
+        let opened = [STATISTICS, DATES, SHORTCUTS].map(|window| {
+            open_window(&mut h, window);
+            let at = place(&h, window);
+            close_windows(&mut h);
+            (window, at)
+        });
+        let away: Vec<_> = opened.iter().filter(|(_, at)| at.center().distance(middle) > 60.0).collect();
+        assert!(away.is_empty(), "not near {middle:?}: {away:?}");
+        for (window, at) in opened {
+            open_window(&mut h, window);
+            let title = at.center_top() + vec2(0.0, 12.0);
+            crate::panes::tests::drag_layer(&mut h, title, title + vec2(-250.0, -120.0));
+            h.run_steps(2);
+            let left = place(&h, window);
+            assert!(left.center().distance(at.center()) > 200.0, "{window} was dragged from {at:?} to {left:?}");
+            close_windows(&mut h);
+            open_window(&mut h, window);
+            let again = place(&h, window);
+            assert!(again.center().distance(left.center()) < 2.0, "{window} left at {left:?} opened at {again:?}");
+            close_windows(&mut h);
+        }
+    }
+
+    /// Statistics… or Convert to Date chosen again while its window is open behind another brings
+    /// it to the front (#5417).
+    #[test]
+    fn a_columns_window_asked_for_again_comes_to_the_front() {
+        let front = |asked: &str, other: &str| {
+            let mut h = dates_harness();
+            for window in [asked, other, asked] {
+                open_window(&mut h, window);
+            }
+            let both = [asked, other].map(egui::Id::unique);
+            h.ctx.memory(|m| m.layer_ids().map(|l| l.id).filter(|id| both.contains(id)).last())
+        };
+        let seen = [front(STATISTICS, DATES), front(DATES, STATISTICS)];
+        assert_eq!(seen, [STATISTICS, DATES].map(|window| Some(egui::Id::unique(window))));
+    }
+
     /// A whole-number sum from 1e15 up to 2^53 is grouped, not in scientific form, and the copy
     /// holds the digits the window rounds.
     #[test]
@@ -4093,6 +4197,7 @@ mod tests {
             selection: st.selection.clone(),
             query: st.query.clone(),
             answer: Value::Null,
+            forward: false,
         };
         assert!(!other_project.of(&app, Some(id)), "another project");
         other_project.opened = st.opened;

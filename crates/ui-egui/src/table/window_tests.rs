@@ -29,6 +29,8 @@ struct Window {
     screen: Option<egui::Vec2>,
     time: f64,
     asked: Vec<(ViewportId, ViewportCommand)>,
+    /// Where Column Statistics and Convert Field to Dates are in it.
+    dialogs: [Option<Rect>; 2],
 }
 
 thread_local! {
@@ -66,10 +68,15 @@ fn system_windows() {
             info.events.push(ViewportEvent::Close);
         }
         input.viewports.insert(id, info);
-        let mut out = ctx.run_ui(input, |ui| (window.viewport_ui_cb)(ui));
+        let mut dialogs = [None; 2];
+        let mut out = ctx.run_ui(input, |ui| {
+            (window.viewport_ui_cb)(ui);
+            dialogs = ["column_statistics", "convert_dates"].map(|id| ui.ctx().memory(|m| m.area_rect(egui::Id::unique(id))));
+        });
         out.textures_delta.clear();
         WINDOW.with_borrow_mut(|w| {
             w.passes += 1;
+            w.dialogs = dialogs;
             w.texts.clear();
             out.shapes.iter().for_each(|s| texts(&s.shape, &mut w.texts));
         });
@@ -222,6 +229,22 @@ fn the_arrows_move_the_current_cell_in_the_window() {
     assert!(h.state().table.current.is_some());
     // Not taken by the main window, where the table isn't.
     assert_ne!(crate::inuse::pane(h.state()), crate::inuse::Pane::Table);
+}
+
+/// Column Statistics and Convert Field to Dates open near the middle of the table's window (#5417).
+#[test]
+fn a_columns_windows_open_near_the_middle_of_the_tables_window() {
+    let (mut h, id) = harness(RustGisApp::with_sample(), true);
+    run(&mut h, "ui.table.window", json!({"detached": true}));
+    let app = h.state_mut();
+    super::ask_statistics(app, json!({"layer": id, "field": "Name"}));
+    let l = app.session.map().layer(id).unwrap();
+    let (key, rows) = (super::ViewKey::Layer(l.instance_id()), l.dataset.clone());
+    app.table.dates = Some(super::dates::Dialog::new(key, None, rows, 0, "date", Value::Null));
+    steps(&mut h);
+    let (size, dialogs) = WINDOW.with_borrow(|w| (w.size.unwrap(), w.dialogs));
+    let near = dialogs.map(|at| at.is_some_and(|at| at.center().distance((size / 2.0).to_pos2()) < 60.0));
+    assert_eq!(near, [true, true], "in a window of {size:?}: {dialogs:?}");
 }
 
 #[test]

@@ -32,6 +32,8 @@ pub(super) struct Dialog {
     result: mpsc::Receiver<Result<Vec<Choice>, String>>,
     cancel: Arc<AtomicBool>,
     done: Arc<AtomicUsize>,
+    /// Just asked for: the window comes to the front, even if it was open already.
+    forward: bool,
 }
 
 impl Drop for Dialog {
@@ -58,6 +60,7 @@ impl Dialog {
             result,
             cancel: Arc::new(AtomicBool::new(false)),
             done: Arc::new(AtomicUsize::new(0)),
+            forward: true,
         };
         dialog.start();
         dialog
@@ -156,11 +159,14 @@ pub(super) fn show(app: &mut RustGisApp, ctx: &egui::Context) {
         }
     }
     let (mut open, mut convert, mut restart, mut cancel) = (true, false, false, false);
-    egui::Window::new(tl!("Convert Field to Dates"))
+    let forward = std::mem::take(&mut dialog.forward);
+    let shown = egui::Window::new(tl!("Convert Field to Dates"))
         .id(egui::Id::unique("convert_dates"))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.content_rect().center() + vec2(0.0, -40.0))
         .show(ctx, |ui| {
             ui.set_max_width(540.0);
             if let Some(field) = dialog.dataset.fields.get(dialog.field) {
@@ -228,6 +234,9 @@ pub(super) fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 }
             });
         });
+    if let Some(shown) = shown.filter(|_| forward) {
+        ctx.move_to_top(shown.response.layer_id);
+    }
     // Window::open handles its close button; Cancel uses the explicit flag below too.
     if convert {
         if let Some((_, pattern)) = dialog.selected.and_then(|i| PRESETS.get(i)) {
