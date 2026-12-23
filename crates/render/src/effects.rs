@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use crate::Canvas;
 use rustgis_data::{Dataset, Geometry};
-use rustgis_map::effects::{Aggregation, ClusterGrouping, Extrusion, ExtrusionColumns, HeatMap};
-use rustgis_map::{LineStroke, Ramp, Rgba, Symbol};
+use rustgis_map::effects::{Aggregation, ClusterGrouping, Extrusion, ExtrusionColumns, HeatMap, bin_colour};
+use rustgis_map::{LineStroke, Rgba, Symbol};
 use tiny_skia::{FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, PixmapPaint, Point, SpreadMode, Stroke, Transform};
 
 use crate::{Ctx, View, paint};
@@ -87,7 +87,6 @@ impl AggregationBins {
         let bins = &self.bins;
         let s = (a.size.clamp(4.0, 400.0) * ctx.ppp as f64) as f32;
         let sqrt3 = 3f32.sqrt();
-        let ramp = Ramp::Ember;
         let stroke = Stroke { width: BIN_OUTLINE * ctx.ppp, ..Stroke::default() };
         // The bins past the edge only for their shadow, where no bin is: the bins on the map keep
         // their counts and shades.
@@ -109,7 +108,7 @@ impl AggregationBins {
         let shadowed = self.past.iter().filter(|(k, _)| !bins.contains_key(k) && off(k));
         for (&(q, r), &n) in bins.iter().chain(shadowed) {
             let t = if max > 1.0 { ((n as f64).ln() / max.ln()).min(1.0) } else { 1.0 };
-            let fill = ramp.at(0.15 + 0.85 * t).with_alpha(210);
+            let fill = bin_colour(t);
             let mut pb = PathBuilder::new();
             if a.hexagons {
                 let (cx, cy) = (s * sqrt3 * (q as f32 + r as f32 / 2.0), s * 1.5 * r as f32);

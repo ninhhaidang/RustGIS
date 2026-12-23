@@ -797,6 +797,12 @@ pub fn cluster_point(g: &rustgis_data::Geometry) -> Option<rustgis_data::Coord> 
 /// `t` of the ramp is drawn with its colour's alpha times `t / HEAT_FADE` below it.
 pub const HEAT_FADE: f64 = 0.2;
 
+/// A counted point bin's colour at its share `t` (0 to 1) of the largest bin, as the map and its
+/// legends draw it: the Ember ramp from its first distinct shade to its high end.
+pub fn bin_colour(t: f64) -> crate::Rgba {
+    crate::Ramp::Ember.at(0.15 + 0.85 * t.clamp(0.0, 1.0)).with_alpha(210)
+}
+
 /// The heat map's colour at a density `t` (0 to 1) of `ramp`, as it is drawn: the ramp's colour,
 /// faded in from clear below [`HEAT_FADE`].
 pub fn heat_colour(ramp: &crate::Ramp, t: f64) -> crate::Rgba {

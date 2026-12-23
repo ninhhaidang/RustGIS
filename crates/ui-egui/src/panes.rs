@@ -9,7 +9,7 @@ use rustgis_engine::Session;
 use rustgis_engine::analysis::{ParamKind, tools};
 use rustgis_engine::cmd::layer::hidden_fill_opacity;
 use rustgis_engine::data::GeometryType;
-use rustgis_engine::map::effects::{HeatMap, heat_colour};
+use rustgis_engine::map::effects::{HeatMap, bin_colour, heat_colour};
 use rustgis_engine::map::fills::FillLayer;
 use rustgis_engine::map::raster::{Flats, GENERALIZE_MAX, Normalizer, RasterLegend, RasterStyle, ReliefTones, Rock, relief_ambient};
 use rustgis_engine::map::symbology::{
@@ -2393,11 +2393,13 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
     let raster_legend = l.raster.as_ref().map(|r| r.legend());
     // What the layer draws at this scale, as the layout legend lists it (#207); out of its scale
     // range, what its definition query keeps, so the pane still shows its symbology.
-    // A heat map is listed by its ramp's colour bar, not the symbol and classes it doesn't draw.
+    // A heat map or counted bins are listed by their colour bar, not the symbol and classes they
+    // don't draw.
     let heat = l.heat_map();
+    let bins = l.aggregation.as_ref().filter(|_| heat.is_none() && l.bins_points());
     let vector_legend = match &raster_legend {
         Some(_) => Vec::new(),
-        None if heat.is_some() => Vec::new(),
+        None if heat.is_some() || bins.is_some() => Vec::new(),
         None => interface_legend(
             &l.renderer,
             l.shown_legend(scale).or_else(|| (!l.in_scale_range(scale)).then(|| l.query_legend())).unwrap_or_default(),
@@ -2405,7 +2407,7 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
     };
     let has_legend = match &raster_legend {
         Some(rl) => !rl.is_empty(),
-        None => heat.is_some() || !vector_legend.is_empty(),
+        None => heat.is_some() || bins.is_some() || !vector_legend.is_empty(),
     };
     let ar = Rect::from_center_size(pos2(x + 6.0, cy), vec2(14.0, 14.0));
     if has_legend {
@@ -2563,6 +2565,8 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
         && let Some(heat) = heat
     {
         heat_legend(ui, heat, t);
+    } else if l.expanded && bins.is_some() {
+        bin_legend(ui, t);
     } else if l.expanded && has_legend {
         // (By expression: the expression, cut short.)
         let field = match l.renderer.expression() {
@@ -2601,6 +2605,17 @@ fn heat_legend(ui: &mut Ui, heat: &HeatMap, t: &Tokens) {
         Some(max) => [max, "0".to_string()],
         None => [tl!("High").to_string(), tl!("Low").to_string()],
     };
+    colour_bar_legend(ui, ends, |v| c32(heat_colour(&heat.ramp, v)), t);
+}
+
+/// Counted hexagon or square bins' colour bar under their layer, from the Ember shades the map
+/// draws for its least and most populated bins.
+fn bin_legend(ui: &mut Ui, t: &Tokens) {
+    colour_bar_legend(ui, [tl!("High").to_string(), tl!("Low").to_string()], |v| c32(bin_colour(v)), t);
+}
+
+/// A two-row vertical colour bar in the Layers pane, its high end at the top.
+fn colour_bar_legend(ui: &mut Ui, ends: [String; 2], colour: impl Fn(f64) -> egui::Color32, t: &Tokens) {
     let [high, low] = ends.map(|label| {
         let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
@@ -2615,9 +2630,9 @@ fn heat_legend(ui: &mut Ui, heat: &HeatMap, t: &Tokens) {
     for i in 0..=STEPS {
         let down = i as f32 / STEPS as f32;
         let y = bar.min.y + bar.height() * down;
-        let colour = c32(heat_colour(&heat.ramp, 1.0 - f64::from(down)));
-        mesh.colored_vertex(pos2(bar.min.x, y), colour);
-        mesh.colored_vertex(pos2(bar.max.x, y), colour);
+        let shade = colour(1.0 - f64::from(down));
+        mesh.colored_vertex(pos2(bar.min.x, y), shade);
+        mesh.colored_vertex(pos2(bar.max.x, y), shade);
     }
     for k in (0..STEPS).map(|i| 2 * i) {
         mesh.add_triangle(k, k + 1, k + 2);
@@ -12655,6 +12670,46 @@ pub(crate) mod tests {
         h.state_mut().run("layer.aggregation", json!({"layer": "Cities", "shape": "none"})).unwrap();
         h.run_steps(3);
         assert!(h.query_by_label("10").is_none(), "the symbol again");
+    }
+
+    fn aggregation_bins_show_colour_bar(shape: &str, hexagons: bool) {
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.run("layer.aggregation", json!({"layer": "Cities", "shape": shape})).unwrap();
+        let aggregation = app.session.map().layer_by_name("Cities").and_then(|l| l.aggregation.as_ref()).unwrap();
+        assert_eq!(aggregation.hexagons, hexagons, "the requested bin shape");
+        assert!(aggregation.heat.is_none() && aggregation.cluster.is_none() && aggregation.displacement.is_none());
+
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(300.0, 700.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                contents(app, ui, &Tokens::light());
+            },
+            app,
+        );
+        h.run_steps(3);
+        let high = h.get_by_label("High").rect().center().y;
+        let low = h.get_by_label("Low").rect().center().y;
+        assert!(high < low, "the bins' colour bar runs from high at the top to low at the bottom");
+        assert!(h.query_by_label("pop_max").is_none(), "the proportional point-symbol legend is replaced");
+    }
+
+    /// Hexagon aggregation replaces the point symbols in the Layers pane with the bins' colour
+    /// bar.
+    #[test]
+    fn hexagon_bins_show_their_colour_bar_in_the_layers_pane() {
+        aggregation_bins_show_colour_bar("hexagon", true);
+    }
+
+    /// Square aggregation uses the same counted-bin colour bar in the Layers pane.
+    #[test]
+    fn square_bins_show_their_colour_bar_in_the_layers_pane() {
+        aggregation_bins_show_colour_bar("square", false);
     }
 
     fn layer(app: &RustGisApp, name: &str) -> u32 {
