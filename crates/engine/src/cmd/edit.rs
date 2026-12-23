@@ -2970,7 +2970,18 @@ fn calculation_notices(s: &mut Session, field: &str, ty: FieldType, losses: &Wri
 
 /// Whether Calculate Field reads `expr` (the error is the expression language's).
 pub fn check_calculation(expr: &str, ds: &rustgis_data::Dataset) -> Result<(), String> {
-    Calculation::parse(expr, ds).map(|_| ())
+    read_calculation(expr, ds).map(|_| ())
+}
+
+/// A Calculate Field expression that reads, for a dialog to keep between frames
+/// ([`read_calculation`]).
+pub struct CheckedCalculation(Calculation);
+
+/// Reads `expr` as Calculate Field does. One with an area looks at every geometry of `ds` (without
+/// Cancel), and is refused when one's can't be measured: what it gives holds while `ds` has the
+/// same fields, rows and coordinate system.
+pub fn read_calculation(expr: &str, ds: &rustgis_data::Dataset) -> Result<CheckedCalculation, String> {
+    Calculation::parse(expr, ds).map(CheckedCalculation)
 }
 
 /// One row of a Calculate Field preview: the value the field would hold, what writing it loses,
@@ -3006,8 +3017,18 @@ pub fn preview_calculation(
     rows: &[usize],
     design: Option<&rustgis_map::design::Design>,
 ) -> Result<Vec<CalculationPreview>, String> {
+    preview_checked(&read_calculation(expr, ds)?, ds, field, rows, design)
+}
+
+/// [`preview_calculation`] for an expression already read against `ds` as it is now.
+pub fn preview_checked(
+    CheckedCalculation(calc): &CheckedCalculation,
+    ds: &rustgis_data::Dataset,
+    field: usize,
+    rows: &[usize],
+    design: Option<&rustgis_map::design::Design>,
+) -> Result<Vec<CalculationPreview>, String> {
     use rustgis_map::design::RuleKind;
-    let calc = Calculation::parse(expr, ds)?;
     let ty = ds.fields.get(field).map(|f| f.ty).ok_or("no field")?;
     // The dialog asks every frame, so the one-row copy and the rules are skipped unless they
     // change the answer: the layer has a check (a domain, an allowed combination or a constraint

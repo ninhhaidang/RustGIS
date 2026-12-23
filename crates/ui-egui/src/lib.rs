@@ -22,6 +22,7 @@ mod assistantpictures;
 mod autosave;
 mod backstage;
 mod bookmarkpane;
+mod calcread;
 mod catalogsui;
 mod chrome;
 mod comets;

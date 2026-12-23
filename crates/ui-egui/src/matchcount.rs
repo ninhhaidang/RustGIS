@@ -48,7 +48,7 @@ impl From<Answer> for Shown {
 /// What a count was made for: it holds only while the same layer has the same rows and fields. The
 /// rows are held by their allocation, which any edit, reload, Undo or next view of a streamed
 /// layer ends ([`rustgis_engine::data::Features::allocation_key`]).
-struct Key {
+pub(crate) struct Key {
     layer: String,
     text: String,
     rows: Weak<rustgis_engine::data::Table>,
@@ -59,7 +59,19 @@ struct Key {
 }
 
 impl Key {
-    fn is(&self, text: &str, layer: &str, ds: &Dataset) -> bool {
+    pub(crate) fn of(text: &str, layer: &str, ds: &Dataset) -> Key {
+        Key {
+            layer: layer.to_string(),
+            text: text.to_string(),
+            rows: ds.features.allocation_key(),
+            fields: crate::exprcomplete::fields_key(ds),
+            windowed: ds.windowed,
+            held_in: ds.held_in,
+            geometry_type: ds.geometry_type,
+        }
+    }
+
+    pub(crate) fn is(&self, text: &str, layer: &str, ds: &Dataset) -> bool {
         self.text == text
             && self.layer == layer
             && self.windowed == ds.windowed
@@ -189,15 +201,7 @@ impl Count {
         self.stop = Arc::default();
         self.state = None;
         self.validation = None;
-        self.key = Some(Key {
-            layer: layer.to_string(),
-            text: text.to_string(),
-            rows: ds.features.allocation_key(),
-            fields: crate::exprcomplete::fields_key(ds),
-            windowed: ds.windowed,
-            held_in: ds.held_in,
-            geometry_type: ds.geometry_type,
-        });
+        self.key = Some(Key::of(text, layer, ds));
         true
     }
 
