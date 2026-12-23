@@ -324,6 +324,15 @@ impl Dialogs {
         }
     }
 
+    /// The name of the layer or standalone table Add Field and Calculate Field act on; None once
+    /// it is gone.
+    fn field_target_name<'a>(&self, s: &'a Session) -> Option<&'a str> {
+        match self.table {
+            Some((opened, id)) => s.project.table(id).filter(|_| opened == s.opened).map(|t| t.name.as_str()),
+            None => self.field_target(s).map(|l| l.name.as_str()),
+        }
+    }
+
     /// `p` with what Add Field and Calculate Field act on: `"table"` for a standalone table, else
     /// `"layer"` for the one they captured. Refused once that map or layer is gone, so nothing
     /// is written to another one.
@@ -1056,6 +1065,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 });
             }
             "addField" => {
+                field_target_label(app, ui);
                 egui::Grid::new("af").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
                     let input_label = ui.label(tl!("Field name"));
                     ui.add(egui::TextEdit::singleline(&mut app.dialogs.a).desired_width(220.0)).labelled_by(input_label.id);
@@ -1103,6 +1113,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                         None => dialogs.field_target(session).map(|l| &l.dataset),
                     }
                 }
+                field_target_label(app, ui);
                 let fields: Vec<String> = data(app).map(|d| calculation_fields(d).map(|f| f.name.clone()).collect()).unwrap_or_default();
                 ui.horizontal(|ui| {
                     let input_label = ui.label(tl!("Field"));
@@ -1264,6 +1275,14 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
         {
             app.dialogs.dxf = Some(next);
         }
+    }
+}
+
+/// What Add Field or Calculate Field will change, named at the top: the dialog stays open while
+/// Layers and the tables show something else.
+fn field_target_label(app: &RustGisApp, ui: &mut egui::Ui) {
+    if let Some(name) = app.dialogs.field_target_name(&app.session) {
+        ui.label(egui::RichText::new(crate::i18n::shaped(name)).strong());
     }
 }
 
@@ -5184,6 +5203,42 @@ mod tests {
         assert!(app.dialogs.field_target(&app.session).is_none());
         let e = app.dialogs.on_field(&app.session, json!({"field": "Pop", "expression": "1"})).unwrap_err();
         assert!(e.contains("active project or map changed"), "{e}");
+    }
+
+    /// Add Field and Calculate Field name the layer or table they will change, also once Layers
+    /// has picked another one.
+    #[test]
+    fn field_dialogs_name_what_they_change() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.run("layer.addDataText", json!({"fileName": "notes.csv", "text": "Name\nfirst\n"})).unwrap();
+        app.run("edit.enable", json!({"on": true})).unwrap();
+        let table = app.session.project.tables[0].id;
+        let id = |app: &RustGisApp, name: &str| app.session.map().layers.iter().find(|l| l.name == name).unwrap().id;
+        let (cities, countries) = (id(&app, "Cities"), id(&app, "Countries"));
+        app.session.active_layer = Some(cities);
+        let mut h = app_harness(app);
+        h.run_steps(3);
+        // The names Layers itself shows, before a dialog adds one.
+        let shown = |h: &egui_kittest::Harness<'_, RustGisApp>| ["Cities", "Countries", "notes"].map(|n| h.query_all_by_label(n).count());
+        let [c, o, t] = shown(&h);
+        for which in ["addField", "calculateField"] {
+            // Opened from a layer's table: that layer, whatever Layers picks next.
+            h.state_mut().run("ui.dialog", json!({"name": which, "layer": cities})).unwrap();
+            h.state_mut().session.active_layer = Some(countries);
+            h.run_steps(3);
+            assert_eq!(shown(&h), [c + 1, o, t], "{which} on a layer's table");
+            // Opened from the ribbon: the layer picked in Layers, as it changes.
+            h.state_mut().run("ui.dialog", json!({"name": which})).unwrap();
+            h.run_steps(3);
+            assert_eq!(shown(&h), [c, o + 1, t], "{which} on the picked layer");
+            h.state_mut().session.active_layer = Some(cities);
+            h.run_steps(3);
+            assert_eq!(shown(&h), [c + 1, o, t], "{which} once Layers picks another");
+            h.state_mut().run("ui.dialog", json!({"name": which, "table": table})).unwrap();
+            h.run_steps(3);
+            assert_eq!(shown(&h), [c, o, t + 1], "{which} on a standalone table");
+        }
     }
 
     /// Add Field opened from the ribbon or command search follows whatever Layers picks, as before.
