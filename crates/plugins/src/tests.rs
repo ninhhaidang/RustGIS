@@ -195,7 +195,7 @@ fn plugins_accept_up_to_256_commands() {
         }
     }
     let e = Manifest::parse(&with_commands(257).to_string()).unwrap_err();
-    assert!(e.contains("at most 256 commands and 64 tools"), "{e}");
+    assert!(e.contains("at most 256 commands and 1024 tools"), "{e}");
 
     // Even a large catalog still needs unique command ids.
     let mut repeated = with_commands(256);
@@ -204,7 +204,29 @@ fn plugins_accept_up_to_256_commands() {
     assert!(e.contains("command id 'h0' is invalid or repeated"), "{e}");
 }
 
-/// More commands do not raise the limits on tools or their parameters.
+/// Plugin packages load with up to 1,024 tools, including catalogs past the old limit.
+#[test]
+fn plugins_accept_up_to_1024_tools() {
+    let wasm = testing::wasm();
+    let with_tools = |count: usize| {
+        json!({"id": "unit-tool-limit", "name": "Catalog", "version": "1.0.0",
+            "tools": (0..count).map(|i| json!({"id": format!("t{i}"), "name": format!("Tool {i}")})).collect::<Vec<_>>()})
+    };
+    for count in [65, 1_024] {
+        let text = with_tools(count).to_string();
+        let zip = testing::zip_of(&[("plugin.json", text.as_bytes()), ("plugin.wasm", &wasm)]);
+        let plugin = crate::load(Package::from_zip(&zip).unwrap(), "test").unwrap();
+        assert_eq!(plugin.manifest.tools.len(), count);
+        assert!(crate::unload("unit-tool-limit"));
+    }
+
+    let text = with_tools(1_025).to_string();
+    let zip = testing::zip_of(&[("plugin.json", text.as_bytes()), ("plugin.wasm", &wasm)]);
+    let e = Package::from_zip(&zip).unwrap_err();
+    assert_eq!(e, "plugin.json: at most 256 commands and 1024 tools");
+}
+
+/// A large tool catalog does not raise the limits on each tool's parameters.
 #[test]
 fn plugin_tool_and_parameter_limits_stay_bounded() {
     let mut m = json!({"id": "bounded", "name": "Bounded", "version": "1.0.0",
@@ -217,10 +239,6 @@ fn plugin_tool_and_parameter_limits_stay_bounded() {
         m["tools"][0]["params"] = params(n);
         assert!(Manifest::parse(&m.to_string()).is_ok(), "{n} parameters");
     }
-    let mut too_many_tools = m.clone();
-    too_many_tools["tools"].as_array_mut().unwrap().push(json!({"id": "t64", "name": "Tool"}));
-    let e = Manifest::parse(&too_many_tools.to_string()).unwrap_err();
-    assert!(e.contains("at most 256 commands and 64 tools"), "{e}");
     // A command's dialog fields are held to the same limit.
     let mut wide_dialog = m.clone();
     wide_dialog["commands"][0]["form"] = params(64);
