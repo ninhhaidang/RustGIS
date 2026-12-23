@@ -443,7 +443,7 @@ pub(crate) fn lidar_path(path: &Path, options: ReadOptions<'_>) -> Result<Vec<La
 }
 
 pub(crate) fn vpc_path(path: &Path, options: ReadOptions<'_>) -> Result<Vec<LayerRead>> {
-    let source = crate::source::lidar::LidarSource::open_vpc(path, stem(path, "layer"), options.csv.crs)?;
+    let source = crate::source::lidar::LidarSource::open_vpc(path, stem(path, "layer"), options.csv.crs, false)?;
     Ok(plain([crate::source::materialize(&source)?]))
 }
 

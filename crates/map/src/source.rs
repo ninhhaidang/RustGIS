@@ -2666,7 +2666,7 @@ impl SourceLayer {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 if reopen_point_cloud {
-                    let (path, crs) = (std::path::PathBuf::from(p), self.lidar_crs);
+                    let (path, crs, saved) = (std::path::PathBuf::from(p), self.lidar_crs, fields.to_vec());
                     // Record the cloud file here, where the opening command's provenance capture
                     // lives (the worker thread has none). For a `.vpc`, mark that its tiles are
                     // read off the frame after the project shows.
@@ -2675,9 +2675,9 @@ impl SourceLayer {
                     if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("vpc")) {
                         rustgis_data::provenance::incomplete(&full, "tiles read after the project showed: not listed");
                     }
-                    // LAS, LAZ and VPC readers ignore table names and saved field lists, and
-                    // `lidar_crs` is their only CRS override.
-                    return self.open_local(move || rustgis_data::source::open_path_with_crs(&path, None, &[], crs));
+                    // LAS, LAZ and VPC readers ignore table names, and `lidar_crs` is their only CRS
+                    // override. A list's saved colour fields are kept (#5300).
+                    return self.open_local(move || rustgis_data::source::open_path_with_crs(&path, None, &saved, crs));
                 }
                 // Made again in place (a window does it off the frame, landing above).
                 if saved_conversion_note.is_none()

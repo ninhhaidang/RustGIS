@@ -39,6 +39,10 @@ use std::process::{Command, Stdio};
 const ROWS: usize = 60_000;
 /// Rows in the join table, keyed on every other row of the main table.
 const JOIN_ROWS: usize = ROWS / 2;
+/// Tiles of the generated virtual point cloud, and the points in each (#4900): all of them shown,
+/// as the list holds fewer than its sample's cap.
+const TILES: usize = 4;
+const TILE_POINTS: usize = 60_000;
 /// Attribute fields besides the coordinates: text, whole numbers and decimals in turn.
 const FIELDS: usize = 60;
 /// The memory the command line plans its limits for (`RUSTGIS_MEMORY_BYTES`), whatever the
@@ -149,6 +153,13 @@ fn scenarios(dir: &Path) -> Vec<Scenario> {
         Scenario { name: "edits_24", what: "24 one-cell edits: Undo holds as much as its budget", cmds: edits(24), save: false },
         Scenario { name: "edits_32", what: "32 one-cell edits", cmds: edits(32), save: false },
         Scenario { name: "save", what: "1 one-cell edit, then save the project", cmds: edits(1), save: true },
+        // What a list of tiles holds once read beside the table, as a multiple of the layer (#4900).
+        Scenario {
+            name: "vpc",
+            what: "add a virtual point cloud of 4 LAS tiles, 240,000 points",
+            cmds: vec![format!(r#"layer.addData={{"path":{},"name":"cloud"}}"#, path("cloud.vpc"))],
+            save: false,
+        },
         // A fifth of the table: a publish in the dev build CI runs takes about a minute for all of it.
         Scenario {
             name: "publish_geojson",
@@ -242,7 +253,53 @@ fn write_tables(dir: &Path) -> Result<(), String> {
     for k in 0..JOIN_ROWS {
         let _ = writeln!(join, "{},{},code {},{:.2}", k * 2, rng.below(1_000_000), rng.below(100), rng.below(100_000) as f64 / 100.0);
     }
-    std::fs::write(dir.join("join.csv"), join).map_err(|e| format!("join.csv: {e}"))
+    std::fs::write(dir.join("join.csv"), join).map_err(|e| format!("join.csv: {e}"))?;
+    write_tiles(dir, &mut rng)
+}
+
+/// Writes [`TILES`] LAS 1.2 tiles of [`TILE_POINTS`] points (format 0, in longitude/latitude) and
+/// `cloud.vpc`, the list naming them, into `dir`.
+fn write_tiles(dir: &Path, rng: &mut Rng) -> Result<(), String> {
+    const HEADER: usize = 227;
+    const RECORD: usize = 20;
+    const SCALE: f64 = 1e-7;
+    let mut features = Vec::new();
+    for tile in 0..TILES {
+        let mut b = vec![0u8; HEADER];
+        b[0..4].copy_from_slice(b"LASF");
+        b[24] = 1;
+        b[25] = 2;
+        b[94..96].copy_from_slice(&(HEADER as u16).to_le_bytes());
+        b[96..100].copy_from_slice(&(HEADER as u32).to_le_bytes());
+        b[105..107].copy_from_slice(&(RECORD as u16).to_le_bytes());
+        b[107..111].copy_from_slice(&(TILE_POINTS as u32).to_le_bytes());
+        for i in 0..3 {
+            b[131 + i * 8..139 + i * 8].copy_from_slice(&SCALE.to_le_bytes());
+        }
+        let (x0, y0) = (-93.5 + 0.1 * tile as f64, 44.8);
+        // max x, min x, max y, min y, max z, min z.
+        for (at, v) in [(179, x0 + 0.1), (187, x0), (195, y0 + 0.1), (203, y0), (211, 1.0), (219, 0.0)] {
+            b[at..at + 8].copy_from_slice(&f64::to_le_bytes(v));
+        }
+        for _ in 0..TILE_POINTS {
+            let mut r = [0u8; RECORD];
+            let x = ((x0 + rng.below(100_000) as f64 / 1e6) / SCALE).round() as i32;
+            let y = ((y0 + rng.below(100_000) as f64 / 1e6) / SCALE).round() as i32;
+            let z = (rng.below(10_000_000) as f64 / 1e7 / SCALE).round() as i32;
+            for (k, v) in [x, y, z].into_iter().enumerate() {
+                r[k * 4..k * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            r[12..14].copy_from_slice(&(rng.below(4096) as u16).to_le_bytes());
+            r[14] = 0x09;
+            r[15] = 2 + (rng.below(2) as u8) * 4;
+            b.extend_from_slice(&r);
+        }
+        let name = format!("tile{tile}.las");
+        std::fs::write(dir.join(&name), b).map_err(|e| format!("{name}: {e}"))?;
+        features.push(serde_json::json!({"type": "Feature", "properties": {"pc:count": TILE_POINTS}, "assets": {"data": {"href": format!("./{name}")}}}));
+    }
+    let list = serde_json::json!({"type": "FeatureCollection", "features": features});
+    std::fs::write(dir.join("cloud.vpc"), list.to_string()).map_err(|e| format!("cloud.vpc: {e}"))
 }
 
 /// `rustgis-cli run`'s options for every measured run: no installed plugins, the built-in

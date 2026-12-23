@@ -29071,6 +29071,55 @@ fn a_saved_virtual_point_cloud_reopens_from_its_fixture() {
     assert!(notices.iter().all(|n| n.loss().is_none()), "{notices:?}");
 }
 
+/// The fixture `schema/fixtures/vpc_layer_colours.rgis` (a `.vpc` layer saved with colour fields)
+/// reopens over tiles that have none now: its colour fields are kept, empty and said, rather than
+/// the layer refused as a changed schema (#5004).
+#[test]
+fn a_saved_virtual_point_cloud_keeps_its_colour_fields() {
+    let dir = std::env::temp_dir().join(format!("rustgis-vpc-colours-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.las"), las_bytes(&[(10.0, 50.5, 300.0, 2), (10.1, 50.5, 310.0, 6)])).unwrap();
+    std::fs::write(dir.join("b.las"), las_bytes(&[(10.5, 50.5, 320.0, 2)])).unwrap();
+    let tiles: Vec<_> = ["./a.las", "./b.las"].iter().map(|h| json!({"type": "Feature", "assets": {"data": {"href": h}}})).collect();
+    std::fs::write(dir.join("county.vpc"), json!({"type": "FeatureCollection", "features": tiles}).to_string()).unwrap();
+    let path = dir.join("vpc_layer_colours.rgis");
+    std::fs::write(&path, include_str!("../../../schema/fixtures/vpc_layer_colours.rgis")).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("project.open", &json!({"path": path.display().to_string()})).unwrap();
+    let info = s.run("info.project", &json!({"nameFilter": "county"})).unwrap();
+    let layer = s.map().layer_by_name("county").unwrap();
+    let (fields, error) = (layer.dataset.fields.len(), layer.source.as_ref().and_then(|src| src.error.clone()));
+    let notes: Vec<String> =
+        layer.source.as_ref().and_then(|src| src.info()).map(|i| i.notes.iter().map(|n| n.text.to_string()).collect()).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((info["layers"][0]["features"].as_u64(), fields, error), (Some(3), 7, None), "{info}");
+    assert!(notes.iter().any(|n| n.contains("kept, empty")), "{notes:?}");
+}
+
+/// A saved point cloud without a system given to it opens as the project is read, in a session
+/// with no window: not through the read off the window, which such a session would wait for under
+/// one deadline for all its point clouds (#5300).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_saved_point_cloud_without_a_system_opens_as_the_project_is_read() {
+    let dir = std::env::temp_dir().join(format!("rustgis-vpc-deferred-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.las"), las_bytes(&[(10.0, 50.5, 300.0, 2), (10.1, 50.5, 310.0, 6)])).unwrap();
+    let tiles = json!({"type": "FeatureCollection", "features": [{"type": "Feature", "assets": {"data": {"href": "./a.las"}}}]});
+    let list = dir.join("county.vpc");
+    std::fs::write(&list, tiles.to_string()).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": list})).unwrap();
+    let text = serde_json::to_string(&s.project).unwrap();
+    let mut t = Session::new(Project::default());
+    t.run("project.openText", &json!({"text": text})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let source = t.map().layer_by_name("county").unwrap().source.as_ref().unwrap();
+    assert!(!source.reopens_assigned_point_cloud() && !source.is_pending() && source.is_open(), "{:?}", source.error);
+}
+
 /// A virtual point cloud opens as one point cloud layer, kept in a project by the list's path; a
 /// tile that isn't there is said, and an upload of the list alone is refused.
 #[test]
@@ -44836,6 +44885,72 @@ fn an_opening_made_ahead_of_a_file_changed_since_is_made_again() {
     let replaced = fields(other.map().layer(other_id).unwrap());
     assert_eq!(fields(s.map().layer(id).unwrap()), replaced, "the replaced .dbf's fields");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A virtual point cloud opened ahead whose tile changed before Add Data lands it is refused, not
+/// opened again on the window thread; one unchanged is taken (#5004, #4998).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_point_cloud_opened_ahead_and_changed_since_is_refused() {
+    use rustgis_analysis::control::Control;
+    let dir = std::env::temp_dir().join(format!("rustgis-vpc-ahead-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.las"), las_bytes(&[(10.0, 50.5, 300.0, 2)])).unwrap();
+    let tiles = json!({"type": "FeatureCollection", "features": [{"type": "Feature", "assets": {"data": {"href": "./a.las"}}}]});
+    let list = dir.join("county.vpc");
+    std::fs::write(&list, tiles.to_string()).unwrap();
+    let p = json!({"path": list.display().to_string()});
+    let mut s = Session::new(Project::default());
+    let read = crate::cmd::reads::read_ahead(&mut s, "layer.addData", &p).unwrap().run(&Control::new()).unwrap();
+    assert!(crate::cmd::reads::read_land(&mut s, read).is_ok());
+    let read = crate::cmd::reads::read_ahead(&mut s, "layer.addData", &p).unwrap().run(&Control::new()).unwrap();
+    // The tile, not the list, changes.
+    std::fs::write(dir.join("a.las"), las_bytes(&[(10.0, 50.5, 300.0, 2), (10.1, 50.5, 310.0, 2)])).unwrap();
+    let why = crate::cmd::reads::read_land(&mut s, read).unwrap_err();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(why.contains("changed while it was being opened"), "{why}");
+}
+
+/// A list that can't be read, opened ahead, gives its own error, not "changed while it was being
+/// opened", which adding it again can't fix (#5300).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_point_cloud_that_cant_be_opened_ahead_gives_its_own_error() {
+    use rustgis_analysis::control::Control;
+    let dir = std::env::temp_dir().join(format!("rustgis-vpc-broken-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let list = dir.join("county.vpc");
+    std::fs::write(&list, "{}").unwrap();
+    let p = json!({"path": list.display().to_string()});
+    let mut s = Session::new(Project::default());
+    let read = crate::cmd::reads::read_ahead(&mut s, "layer.addData", &p).unwrap().run(&Control::new()).unwrap();
+    let why = crate::cmd::reads::read_land(&mut s, read).unwrap_err();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!why.contains("changed while it was being opened") && why.contains("county.vpc"), "{why}");
+}
+
+/// An engineering point cloud, which Add Data always copies, is read whole on the read thread,
+/// not when it lands (#5004).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_engineering_point_cloud_is_copied_ahead() {
+    use rustgis_analysis::control::Control;
+    let dir = std::env::temp_dir().join(format!("rustgis-engineering-ahead-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("plant.las");
+    std::fs::write(&path, las_bytes(&[(10.0, 50.5, 300.0, 2), (12.0, 52.5, 310.0, 2)])).unwrap();
+    let mut s = Session::new(Project::default());
+    let p = json!({"path": path.display().to_string(), "crs": "ENGINEERING"});
+    let read = crate::cmd::reads::read_ahead(&mut s, "layer.addData", &p).unwrap().run(&Control::new()).unwrap();
+    let opened = crate::cmd::reads::prepared::<crate::cmd::layer::Opened>(&read).expect("an opening made ahead");
+    let whole = opened.whole.as_ref().expect("read whole ahead").as_ref().unwrap();
+    assert_eq!(whole.0.features.len(), 2);
+    let id = crate::cmd::reads::read_land(&mut s, read).unwrap()["layer"].as_u64().unwrap() as u32;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!s.map().layer(id).unwrap().is_streamed());
 }
 
 /// A GeoJSON file past the size read whole, but of few enough features that Add Data loads it
