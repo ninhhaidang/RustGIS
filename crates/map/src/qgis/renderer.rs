@@ -214,16 +214,25 @@ fn read_depth(r: Node, layer: &str, style: &mut Style, report: &mut Report, dept
         if off && !all.iter().any(SymbolBy::is_empty) {
             all.push(SymbolBy::default());
         }
-        // The expressions apply to every feature: kept only when every symbol has the same.
-        let one = match all.as_slice() {
-            [one] => one.clone(),
-            _ => {
-                if all.iter().any(|b| !b.is_empty()) {
-                    report.skipped(layer, "data-defined settings that differ between its classes (or a class switched off)");
+        // The expressions apply to every feature: each kept only when every symbol has the same.
+        let mut one = all.first().cloned().unwrap_or_default();
+        let mut differ = false;
+        for by in all.iter().skip(1) {
+            for (had, is) in [
+                (&mut one.size, &by.size),
+                (&mut one.fill, &by.fill),
+                (&mut one.stroke, &by.stroke),
+                (&mut one.stroke_width, &by.stroke_width),
+                (&mut one.angle, &by.angle),
+            ] {
+                if had != is {
+                    (*had, differ) = (None, true);
                 }
-                SymbolBy::default()
             }
-        };
+        }
+        if differ {
+            report.skipped(layer, "data-defined settings that differ between its classes (or a class switched off)");
+        }
         style.symbol_by = Some(one);
         // Its polygons' outlines: one level for the layer. With every kept class's outline at its
         // top fill's pass, each is drawn with that fill; else all at the highest any class sets.

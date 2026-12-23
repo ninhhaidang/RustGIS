@@ -487,7 +487,8 @@ Each layer keeps its look:
   caps, joins, dashes and the symbol's opacity; a line's simple lines as stacked strokes, its
   rendering passes as their levels when the renderer draws in symbol levels; marker and hashed
   lines as strokes of markers or hash marks, at their places (intervals, vertices, the ends, the
-  middle), turned with the line, their markers' offsets and angles kept; arrow lines as strokes
+  middle), turned with the line, their markers' offsets and angles kept; QGIS's line markers, on
+  points and along lines, as hash marks; arrow lines as strokes
   drawing an [arrow](cartography.md#symbology) of their widths, heads, half, curve and placement,
   filled in their fill symbol's colour and outlined in its outline's (a fill of a pattern or of
   several layers in its one colour, a hairline outline 1 point wide, noted with the loss codes
@@ -589,10 +590,12 @@ on see-through text is drawn opaque, noted.
 A symbol's data-defined size, fill and outline colours, outline width and marker angle carry over
 as the layer's [symbol expressions](cartography.md#symbols-by-expression), sizes turned from the
 symbol's unit (millimetres, points, pixels, inches; map units at the reference scale) into points, where RustGIS's [expression language](expressions.md) reads them. A marker of several layers
-scales them all with the size one of its layers takes; a marker drawn as marks (several layers,
+scales them all with the size one of its layers takes, their offsets too (noted where QGIS leaves
+an offset as it is); a marker drawn as marks (several layers,
 or one shifted or turned) leaves its colours and outline widths by expression out, noted, and so
-does a line of several strokes. They apply to every feature, so a layer whose classes set different
-ones (or one with a class switched off) leaves them out, noted. One using a
+does a line of several strokes. They apply to every feature, so a layer whose classes set a
+different one leaves that one out, and a layer with a class switched off leaves all of them out,
+noted. One using a
 function or variable it lacks, or a field the layer hasn't, is noted and left out.
 
 A size (or a line's width) QGIS's size assistant scales from a field's range of values, straight or
@@ -768,12 +771,14 @@ The other way, **Export QGIS Style…** in the Symbology pane (`style.exportQgis
 "path": "…/roads.qml"}`) writes a feature layer's look as a QGIS layer style, which Import QGIS
 Style (and QGIS) reads back: its Single Symbol, Unique Values or Graduated Colors renderer with each
 class's symbol and label, a point layer's Proportional Symbols and the sizes (a line's widths) by a
-field's range of values on a plain marker or line (as QGIS's size assistant), its markers (shapes and font characters) and points' stacked marks, its
+field's range of values on a marker or a plain line (as QGIS's size assistant), its markers (shapes
+and font characters) and points' stacked marks (hash marks as QGIS's line markers), its
 lines' stacked strokes with their dashes, offsets, caps and joins, markers and hash marks along
 them (as QGIS's marker and hashed lines) and arrows (as its arrow lines), its polygons' fills
 (colours, hatch lines, dots, and gradient and shapeburst fills with their colour stops) and outline,
 sizes, colours and angles from fields or expressions (and a point's angle from a field) on a plain
-marker, line or fill, its symbol levels, opacity, blending and visibility range, and its reference
+marker, line or fill, on stacked marks their size, which scales them and their offsets together as
+in QGIS, and a field's angle, its symbol levels, opacity, blending and visibility range, and its reference
 scale. Around the renderer it writes the layer's drop shadow and outer glow as the
 renderer's effects; Merge features and Fill outside polygons as QGIS's merged feature and inverted
 polygon renderers (both: "Merge polygons before rendering"); point clusters and point displacement
@@ -796,9 +801,9 @@ obstacle to labels only where RustGIS's are. Graduated Colors' first and last cl
 open, as RustGIS draws a value below the first bound or above the last in those classes. Symbol
 sizes are written in millimetres, which QGIS takes at 96 pixels to the inch as RustGIS's points are,
 label sizes in points, and scales divided by 0.945. What the style can't hold yet (label callouts,
-other places tried round a point, every label drawn where they crowd, diagrams, sizes, widths,
-colours and angles by field or expression on stacked symbols, masks, points'
-hash marks, lines of markers and arrows), isn't in a
+other places tried round a point, every label drawn where they crowd, diagrams, colours,
+widths and angles by expression on stacked symbols, lines' widths by a field's range of values on
+stacked strokes, masks), isn't in a
 style at all (definition queries, which QGIS keeps on the layer as its filter, and time windows),
 QGIS has no setting for (bins, display filters, draw priority, an extrusion's base and walls facing
 away, and labels' viewing distances, stacking, smaller sizes, order by expression, room round them,

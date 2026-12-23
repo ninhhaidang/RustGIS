@@ -69,13 +69,24 @@ pub(super) fn hidden() -> Symbol {
     Symbol { fill: none, stroke: none, stroke_width: 0.0, size: 0.0, marker: Marker::Circle }
 }
 
+/// Whether a symbol or symbol-layer node has an active angle property from a field.
+fn node_turns_by_field(node: Node) -> bool {
+    active_properties(node).into_iter().any(|(name, p)| name == "angle" && field_angle(p).is_some())
+}
+
+/// Whether a symbol or symbol-layer node turns: by a field angle, or by an active angle expression
+/// when the symbol kept an angle expression (`has_angle_expr`).
+fn node_turns_angle(node: Node, has_angle_expr: bool) -> bool {
+    active_properties(node).into_iter().any(|(name, p)| name == "angle" && (field_angle(p).is_some() || has_angle_expr))
+}
+
 /// Whether the marker symbol `sym` turns by a field (its data-defined angle, or a layer's).
 pub(super) fn turns_by_field(sym: Node) -> bool {
     sym.attribute("type") == Some("marker")
         && std::iter::once(sym)
             // The layers `read` keeps: a marker's bottom MAX_STROKES enabled ones.
             .chain(sym.children().filter(|c| c.has_tag_name("layer") && c.attribute("enabled") != Some("0")).take(MAX_STROKES))
-            .any(|n| active_properties(n).into_iter().any(|(name, p)| name == "angle" && field_angle(p).is_some()))
+            .any(node_turns_by_field)
 }
 
 /// [`read`] for a symbol that isn't a layer's (an annotation's, a layout item's): the shadows and
@@ -219,6 +230,12 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
     let mut sized_layers = 0;
     // A marker of several layers draws as marks scaled with its size: the top layer's is read first.
     let marks = is_marker && layers.len() > 1;
+    // Its largest layer's size (points), which the marks scale by; and whether the size taken is that
+    // one's (QGIS writes the other layers' as their share of it).
+    let own_size = |p: &[(String, String)]| size(p, "size", reference, layer, &mut Report::default()).unwrap_or(2.0 * 96.0 / 25.4);
+    let largest = if is_marker { layers.iter().map(|(_, p)| own_size(p)).fold(0.0, f32::max) } else { 0.0 };
+    // A layer shifted but not by its size, though it is sized by expression.
+    let mut shifted_apart = false;
     let order: Vec<&(Node, Props)> = if marks { layers.iter().rev().collect() } else { layers.iter().collect() };
     for (node, p) in std::iter::once((sym, None)).chain(order.into_iter().map(|(l, p)| (*l, Some(p.as_slice())))) {
         let active = active_properties(node);
@@ -230,17 +247,32 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
                 report.skipped(layer, "data-defined symbol settings (from fields or expressions)");
             }
         }
+        let sizes = active.iter().find(|(name, _)| *name == "size").map(|(_, property)| *property).filter(|_| is_marker);
+        let shifts = active.iter().find(|(name, _)| *name == "offset").map(|(_, property)| *property);
+        let with_size = p.is_some_and(|p| {
+            sizes.zip(shifts).is_some_and(|(sizes, shifts)| scales_with_size(shifts, sizes, p, largest, reference, layer))
+        });
+        if let Some(p) = p.filter(|_| sizes.is_some() && !with_size) {
+            shifted_apart |= offset_pair(p, layer, &mut Report::default()) != (0.0, 0.0);
+        }
         for (name, property) in active {
+            // A mark's offset scaled with its size, as RustGIS scales it.
+            if name == "offset" && with_size {
+                continue;
+            }
+            // The share of the symbol's size this layer's is.
+            let part = p.filter(|_| is_marker && name == "size" && largest > 0.0).map(|p| f64::from(own_size(p) / largest));
             match field_angle(property).filter(|_| is_marker && name == "angle") {
                 Some(r) if rotation.as_ref().is_none_or(|had| *had == r) => rotation = Some(r),
                 Some(_) => report.approximated(layer, "marker layers turned by different fields, all turned by the first"),
                 // A lower layer's size: the marks scale with the top one's.
                 None if marks && name == "size" && by.size.is_some() => sized_layers += usize::from(p.is_some()),
-                None if by_expression(sym.attribute("type"), name, property, p, reference, &mut by, &mut sized, layer, report) => {
+                None if by_expression(sym.attribute("type"), name, property, p, part, reference, &mut by, &mut sized, layer, report) => {
                     // (A size on the symbol itself scales the whole symbol: nothing to turn.)
                     if name == "size" && p.is_some() {
                         sized_layers += 1;
-                        sized_layer = p.and_then(|p| size(p, "size", reference, layer, report)).or(Some(2.0 * 96.0 / 25.4));
+                        let whole = part.is_some_and(|part| expression(property).is_some_and(|e| whole_size(e, part).is_some()));
+                        sized_layer = p.map(|p| if whole { largest } else { own_size(p) });
                     }
                     if !(marks && name == "size") && layers.len() > 1 {
                         report.approximated(layer, "data-defined settings of one symbol layer, applied to the whole symbol");
@@ -263,10 +295,11 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
     } else {
         left_out(layers.iter().map(|(l, _)| *l), reference, layer, report)
     };
+    let sym_turns = is_marker && node_turns_angle(sym, by.angle.is_some());
     let mut out = match sym.attribute("type") {
         Some("fill") => fill(&layers, reference, levels, layer, report),
         Some("line") => line(&layers, reference, levels, layer, report),
-        _ => marker(&layers, reference, turned && rotation.is_none(), levels, layer, report),
+        _ => marker(&layers, reference, turned, sym_turns, by.angle.is_some(), levels, layer, report),
     };
     out.rotation = rotation;
     out.effects = effects;
@@ -294,7 +327,7 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
         && let [only] = out.strokes.as_slice()
         && only.level.unwrap_or(0) > 0
         && only.offset == 0.0
-        && only.markers.is_some_and(|k| k.offset_along == 0.0 && k.angle == 0.0 && k.rotate)
+        && only.markers.is_some_and(|k| k.offset_along == 0.0 && k.angle == 0.0 && k.rotate && k.mark != LineMark::Hash)
     {
         report.lost(
             layer,
@@ -305,6 +338,31 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
         out.strokes.clear();
     }
     let drawn_as_marks = is_marker && !out.strokes.is_empty();
+    if drawn_as_marks && by.size.is_some() && shifted_apart {
+        report.lost(
+            layer,
+            NoteKind::Approximated,
+            LossCode::ApproximatedQgisImport,
+            "the offsets of a marker's layers sized by expression, scaled with its size",
+        );
+    }
+    if drawn_as_marks
+        && by.size.is_some()
+        && layers.iter().any(|(l, p)| {
+            l.attribute("class") == Some("SimpleMarker")
+                && prop(p, "name") == Some("line")
+                && prop(p, "outline_style") != Some("no")
+                && prop(p, "cap_style") != Some("flat")
+                && size(p, "outline_width", reference, layer, &mut Report::default()).unwrap_or(0.0) > 0.0
+        })
+    {
+        report.lost(
+            layer,
+            NoteKind::Approximated,
+            LossCode::ApproximatedQgisImport,
+            "the square or round ends of a line marker sized by expression, scaled with its length",
+        );
+    }
     // Marks keep their own colours and outlines.
     if drawn_as_marks && (by.fill.is_some() || by.stroke.is_some() || by.stroke_width.is_some()) {
         report.skipped(layer, "data-defined colours and outline widths of a marker drawn as marks");
@@ -366,12 +424,15 @@ fn convert(sym: Node, reference: Option<f64>, turned: bool, levels: bool, drawn:
     } else if now == seen && faded {
         report.approximated(layer, SEE_THROUGH_IMAGES);
     }
-    // Sized by a field's range as RustGIS sizes: a plain marker or line, whose features of no value
-    // keep its own size.
+    // Sized by a field's range as RustGIS sizes: a marker, each of its layers sized (by its largest
+    // one's size), or a plain line, whose features of no value keep its own size.
     let own = if is_marker { out.symbol.size } else { out.symbol.stroke_width };
-    out.sized = sized
-        .filter(|(_, none)| layers.len() == 1 && !drawn_as_marks && !out.stacked() && (none - f64::from(own)).abs() < 1e-3)
-        .map(|(by, _)| by);
+    let as_one = if drawn_as_marks {
+        sized_layers == layers.len() && sized_layer.is_some_and(|s| (s - own).abs() < 1e-3)
+    } else {
+        layers.len() == 1 && !out.stacked()
+    };
+    out.sized = sized.filter(|(_, none)| as_one && (none - f64::from(own)).abs() < 1e-3).map(|(by, _)| by);
     out.by = by;
     out.symbol.fill = fade(out.symbol.fill);
     out.symbol.stroke = fade(out.symbol.stroke);
@@ -1349,7 +1410,11 @@ fn marker_mark(
     report: &mut Report,
 ) -> Option<(LineStroke, f64, f64)> {
     let class = l.attribute("class").unwrap_or_default();
+    let length = size(p, "size", reference, layer, report).unwrap_or(2.0 * 96.0 / 25.4);
+    // A line marker: a hash mark.
+    let hash = line_marker(class, p, length, reference, layer, report);
     let shape = match class {
+        "SimpleMarker" if hash.is_some() => Marker::Circle,
         "SimpleMarker" => {
             let name = prop(p, "name").unwrap_or("circle");
             shape_of(name).unwrap_or_else(|| {
@@ -1377,10 +1442,11 @@ fn marker_mark(
     let fill = prop(p, "color").and_then(color).unwrap_or(Rgba::new(0, 0, 0, 0));
     let outline = if prop(p, "outline_style") == Some("no") { None } else { prop(p, "outline_color").and_then(color) };
     let width = if outline.is_some() { size(p, "outline_width", reference, layer, report).unwrap_or(0.0) } else { 0.0 };
+    let (fill, outline, width) = hash.map_or((fill, outline, width), |h| (h.color, None, h.width));
     let (along_x, across) = marker_offset(p, base.rotate, reference, layer, report);
     let markers = LineMarkers {
-        mark: LineMark::Marker(shape),
-        size: size(p, "size", reference, layer, report).unwrap_or(2.0 * 96.0 / 25.4),
+        mark: if hash.is_some() { LineMark::Hash } else { LineMark::Marker(shape) },
+        size: hash.map_or(length, |h| h.length),
         offset_along: 0.0,
         angle: prop(p, "angle").and_then(|a| a.trim().parse::<f32>().ok()).unwrap_or(0.0),
         outline,
@@ -1388,6 +1454,48 @@ fn marker_mark(
     };
     // (Its offsets, held with the line's own where they add up.)
     Some((LineStroke { color: Some(fill), width: Some(width), markers: Some(markers), ..LineStroke::default() }, along_x, across))
+}
+
+/// A simple marker of QGIS's shape "line", as a hash mark draws it.
+#[derive(Clone, Copy)]
+struct HashMark {
+    color: Rgba,
+    /// Its length, its ends counted, and its width, in points.
+    length: f32,
+    width: f32,
+}
+
+/// A marker layer `class` (its settings `p`) of QGIS's shape "line", `length` points long: drawn
+/// with its outline alone, up and down until it is turned, as a hash mark is. `None` for another.
+fn line_marker(
+    class: &str,
+    p: &[(String, String)],
+    length: f32,
+    reference: Option<f64>,
+    layer: &str,
+    report: &mut Report,
+) -> Option<HashMark> {
+    if class != "SimpleMarker" || prop(p, "name") != Some("line") {
+        return None;
+    }
+    let none = Rgba::new(0, 0, 0, 0);
+    let color = if prop(p, "outline_style") == Some("no") { none } else { prop(p, "outline_color").and_then(color).unwrap_or(none) };
+    if dashed(prop(p, "outline_style")) {
+        report.lost(layer, NoteKind::Approximated, LossCode::ApproximatedQgisImport, "dashed line markers, drawn solid");
+    }
+    let width = size(p, "outline_width", reference, layer, report).unwrap_or(0.0).max(0.0);
+    // A hash mark's ends are cut square at its length: QGIS's others reach half its width past it
+    // (the square ones, which it draws where none are named, too).
+    let cap = prop(p, "cap_style");
+    if cap == Some("round") {
+        report.lost(
+            layer,
+            NoteKind::Approximated,
+            LossCode::ApproximatedQgisImport,
+            "line markers with round ends, drawn with square ones",
+        );
+    }
+    Some(HashMark { color, length: if cap == Some("flat") { length } else { length + width }, width })
 }
 
 /// A hashed line's line layer `class` (its settings `p`; the hashed line's `hp`) as a stroke of
@@ -1440,8 +1548,20 @@ fn marker_offset(p: &[(String, String)], rotate: bool, reference: Option<f64>, l
     (super::in_points(x, unit, reference, layer, report), super::in_points(y, unit, reference, layer, report))
 }
 
-/// `still`: the layer's markers turn by a field, but this symbol's don't.
-fn marker(layers: &[(Node, Props)], reference: Option<f64>, still: bool, levels: bool, layer: &str, report: &mut Report) -> Converted {
+/// `turned`: the layer's markers turn by a field; `sym_turns`: this symbol node itself turns
+/// (otherwise each layer turns only if it has its own field angle, or an angle expression when
+/// `has_angle_expr` is true).
+#[expect(clippy::too_many_arguments, reason = "marker layers, symbol rotation flags, and report")]
+fn marker(
+    layers: &[(Node, Props)],
+    reference: Option<f64>,
+    turned: bool,
+    sym_turns: bool,
+    has_angle_expr: bool,
+    levels: bool,
+    layer: &str,
+    report: &mut Report,
+) -> Converted {
     let mut symbol = hidden();
     // Each layer as a mark, bottom first: drawn as marks when one alone (the symbol) can't say it.
     let mut marks: Vec<LineStroke> = Vec::new();
@@ -1452,7 +1572,10 @@ fn marker(layers: &[(Node, Props)], reference: Option<f64>, still: bool, levels:
         let sz = size(p, "size", reference, layer, report).unwrap_or(2.0 * 96.0 / 25.4);
         // Its height over its width: an image's own, else a shape's square.
         let mut aspect = 1.0;
+        // A line marker: a hash mark.
+        let hash = line_marker(class, p, sz, reference, layer, report);
         let shape = match class {
+            "SimpleMarker" if hash.is_some() => Marker::Circle,
             "SimpleMarker" => {
                 let name = prop(p, "name").unwrap_or("circle");
                 shape_of(name).unwrap_or_else(|| {
@@ -1480,26 +1603,29 @@ fn marker(layers: &[(Node, Props)], reference: Option<f64>, still: bool, levels:
                 continue;
             }
         };
-        let fill = fill.unwrap_or(Rgba::new(0, 0, 0, 0));
-        let width = size(p, "outline_width", reference, layer, report).unwrap_or(0.0);
+        let fill = hash.map_or(fill.unwrap_or(Rgba::new(0, 0, 0, 0)), |h| h.color);
+        let width = hash.map_or_else(|| size(p, "outline_width", reference, layer, report).unwrap_or(0.0), |h| h.width);
         let angle = prop(p, "angle").and_then(|a| a.trim().parse::<f32>().ok()).filter(|a| a.is_finite()).unwrap_or(0.0);
         let (x, y) = point_offset(p, (sz, sz * aspect), reference, layer, report);
-        let drawn_outline = outline.filter(|_| prop(p, "outline_style") != Some("no") && width > 0.0);
+        // (Anchored by its length alone, drawn with its ends.)
+        let sz = hash.map_or(sz, |h| h.length);
+        let drawn_outline = outline.filter(|_| hash.is_none() && prop(p, "outline_style") != Some("no") && width > 0.0);
         // Its symbol level, for a layer drawn in levels (QGIS's pass: 0 where it has none, or none
         // QGIS reads as a number; past the last level, the last).
         let pass = levels.then(|| pass_of(*l, true, layer, report).unwrap_or(0));
+        let turns = !turned || sym_turns || node_turns_angle(*l, has_angle_expr);
         marks.push(LineStroke {
             color: Some(fill),
             width: Some(width),
             offset: y,
             level: pass,
             markers: Some(LineMarkers {
-                mark: LineMark::Marker(shape),
+                mark: if hash.is_some() { LineMark::Hash } else { LineMark::Marker(shape) },
                 size: sz,
                 offset_along: x,
                 angle,
                 outline: drawn_outline,
-                rotate: !still,
+                rotate: turns,
                 at: Placements::FIRST,
                 ..LineMarkers::default()
             }),
@@ -1509,20 +1635,21 @@ fn marker(layers: &[(Node, Props)], reference: Option<f64>, still: bool, levels:
         // and the symbol's when it is drawn alone).
         symbol = Symbol {
             fill,
-            stroke: outline.unwrap_or(fill),
+            stroke: outline.filter(|_| hash.is_none()).unwrap_or(fill),
             stroke_width: width,
             size: sz.max(if symbol.size > 0.0 { symbol.size } else { 0.0 }).clamp(0.0, 200.0),
             marker: shape,
         };
     }
     // One layer, centred and upright, is the symbol itself (drawn the quickest); more, or one shifted
-    // or turned, are marks, as is one that keeps still where the layer's markers turn, and one at a
-    // symbol level above 0 (a lone marker draws at level 0).
-    let alone = !still
-        && marks.len() <= 1
-        && marks
-            .iter()
-            .all(|m| m.offset == 0.0 && m.level.unwrap_or(0) == 0 && m.markers.is_some_and(|k| k.offset_along == 0.0 && k.angle == 0.0));
+    // or turned, are marks, as is a hash mark (no marker's shape), one that keeps still where the
+    // layer's markers turn, and one at a symbol level above 0 (a lone marker draws at level 0).
+    let alone = marks.len() <= 1
+        && marks.iter().all(|m| {
+            m.offset == 0.0
+                && m.level.unwrap_or(0) == 0
+                && m.markers.is_some_and(|k| k.offset_along == 0.0 && k.angle == 0.0 && k.mark != LineMark::Hash && k.rotate)
+        });
     let strokes = if alone { Vec::new() } else { marks.into_iter().map(LineStroke::clamped).collect() };
     Converted {
         symbol,
@@ -2004,6 +2131,46 @@ impl Assistant {
             curved: curve.is_some_and(|c| !straight(c)),
         })
     }
+
+    /// The field and the assistant QGIS writes as the expression `text`, in numbers:
+    /// `coalesce(scale_linear("field", min, max, from, to), null)` (`null` the size of a feature of
+    /// no value, a number too), or `scale_polynomial`
+    /// (in styles RustGIS writes, `scale_exp`, its older name) with an exponent. `None` for any other.
+    fn written(text: &str) -> Option<(String, Assistant)> {
+        let rest = text.trim().strip_prefix("coalesce(")?.strip_suffix(')')?;
+        let (scale, rest) = rest.split_once('(')?;
+        // The field's name, a double quote in it doubled.
+        let quoted = rest.strip_prefix('"')?;
+        let mut end = 0;
+        while !quoted.get(end..)?.is_empty() {
+            end += quoted.get(end..)?.find('"')?;
+            if !quoted.get(end + 1..)?.starts_with('"') {
+                break;
+            }
+            end += 2;
+        }
+        let field = quoted.get(..end)?.replace("\"\"", "\"");
+        let (inside, null) = quoted.get(end + 1..)?.strip_prefix(',')?.split_once(')')?;
+        let number = |v: &str| v.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+        let ends: Vec<f64> = inside.split(',').map(number).collect::<Option<_>>()?;
+        let (min, max, from, to, exponent) = match (scale, ends.as_slice()) {
+            ("scale_linear", [min, max, from, to]) => (*min, *max, *from, *to, 1.0),
+            ("scale_polynomial" | "scale_exp", [min, max, from, to, exponent]) => (*min, *max, *from, *to, *exponent),
+            _ => return None,
+        };
+        Some((field, Assistant { min, max, from, to, null: number(null.trim().strip_prefix(',')?)?, exponent, curved: false }))
+    }
+
+    /// Whether `other` is this one, its numbers written to six digits.
+    fn alike(&self, other: &Assistant) -> bool {
+        let numbers = |a: &Assistant| [a.min, a.max, a.from, a.to, a.null, a.exponent];
+        !self.curved && numbers(self).iter().zip(numbers(other)).all(|(a, b)| (a - b).abs() <= 1e-5 * a.abs().max(b.abs()))
+    }
+}
+
+/// The value of a property's option `name`.
+fn option<'a>(property: Node<'a, '_>, name: &str) -> Option<&'a str> {
+    property.children().find(|c| c.has_tag_name("Option") && c.attribute("name") == Some(name))?.attribute("value")
 }
 
 /// The expression `text` through the assistant `a`, as RustGIS's scale functions give it. With no
@@ -2017,23 +2184,101 @@ fn assisted(text: &str, a: &Assistant) -> String {
     format!("CASE WHEN ({text}) IS NULL THEN {} ELSE {scaled} END", a.null)
 }
 
+/// `v` of a symbol sized `whole` as the part of it QGIS writes in a layer's expressions: to six
+/// digits.
+pub(super) fn share(v: f32, whole: f32) -> f64 {
+    let part = f64::from(v) / f64::from(whole);
+    format!("{part:.5e}").parse().unwrap_or(part)
+}
+
+/// A property's expression as it is written.
+fn expression<'a>(property: Node<'a, '_>) -> Option<&'a str> {
+    option(property, "expression").map(str::trim)
+}
+
+/// `N*(inner)` as `N` and `inner`, as QGIS writes a part of a symbol's size.
+fn part_of(text: &str) -> Option<(f64, &str)> {
+    let (n, rest) = text.trim().split_once("*(")?;
+    let inner = rest.strip_suffix(')')?;
+    if !enclosed(inner) {
+        return None;
+    }
+    Some((n.trim().parse::<f64>().ok().filter(|n| n.is_finite())?, inner))
+}
+
+/// The symbol's whole size in a layer's size expression `text`, `part` of it as QGIS writes it
+/// (`0.5*(size)`): `None` where it isn't one.
+fn whole_size(text: &str, part: f64) -> Option<&str> {
+    part_of(text)
+        .filter(|(n, inner)| (if part == 0.0 { *n == 0.0 } else { (n / part - 1.0).abs() < 1e-4 }) && !inner.trim().is_empty())
+        .map(|(_, inner)| inner)
+}
+
+/// Whether a marker layer's offset by expression (`shifts`) only scales the offset it has (its
+/// settings `p`) with its own size by expression (`sizes`), as QGIS writes both for a symbol whose
+/// largest layer is `largest` points, sized as a whole.
+fn scales_with_size(shifts: Node, sizes: Node, p: &[(String, String)], largest: f32, reference: Option<f64>, layer: &str) -> bool {
+    let unread = &mut Report::default();
+    let unit = |k: &str| prop(p, k).or(prop(p, SYMBOL_UNIT));
+    if !largest.is_finite() || largest <= 0.0 || transformer(shifts).is_some() || unit("offset_unit") != unit("size_unit") {
+        return false;
+    }
+    // The share of the symbol's size this layer's is.
+    let own = size(p, "size", reference, layer, unread).unwrap_or(2.0 * 96.0 / 25.4);
+    let part = f64::from(own / largest);
+    let is_largest = (part - 1.0).abs() < 1e-4;
+    // (In the settings' unit, as the parts are.)
+    let largest = f64::from(largest) / super::in_points(1.0, unit("size_unit"), reference, layer, unread);
+    let Some((x, y)) = expression(shifts).and_then(|e| e.split_once("|| ',' ||")) else { return false };
+    let offset = offset_pair(p, layer, unread);
+    // The size both parts are of, where each gives the offset at the symbol's own size.
+    let of = |text: &str, had: f64| -> Option<Option<String>> {
+        let text = text.trim();
+        if text == "'0'" {
+            return (had == 0.0).then_some(None);
+        }
+        let inner = text.strip_prefix("tostring(").or_else(|| text.strip_prefix("to_string("))?.strip_suffix(')')?;
+        let (n, size) = part_of(inner)?;
+        ((n * largest - had).abs() <= 1e-4 * had.abs()).then(|| Some(size.to_string()))
+    };
+    let size = match (of(x, offset.0), of(y, offset.1)) {
+        (Some(Some(a)), Some(Some(b))) if a == b => a,
+        (Some(Some(a)), Some(None)) | (Some(None), Some(Some(a))) => a,
+        _ => return false,
+    };
+    match (Assistant::of(sizes), expression(sizes)) {
+        // (Its numbers written to six digits in an expression.)
+        (Some(a), _) => {
+            is_largest && Assistant::written(&size).is_some_and(|(field, b)| option(sizes, "field") == Some(field.as_str()) && a.alike(&b))
+        }
+        (None, Some(e)) => transformer(sizes).is_none() && ((is_largest && e == size) || whole_size(e, part) == Some(size.as_str())),
+        (None, None) => false,
+    }
+}
+
 /// A data-defined size (or a line's width) by a field's range of values as RustGIS sizes by one
 /// (its sizes turned into points by `k`), and the size of a feature of no value: `None` for any
-/// expression, scaling or size RustGIS's doesn't take.
-fn size_range(property: Node, k: f64) -> Option<(SizeBy, f64)> {
-    let named = |name: &str| {
-        property.children().find(|c| c.has_tag_name("Option") && c.attribute("name") == Some(name)).and_then(|o| o.attribute("value"))
+/// expression, scaling or size RustGIS's doesn't take. The range is `property`'s assistant's, or the
+/// one QGIS writes as the expression `text`.
+fn size_range(property: Node, text: Option<&str>, k: f64) -> Option<(SizeBy, f64)> {
+    let (field, a) = match text {
+        Some(text) => Assistant::written(text)?,
+        None => (
+            option(property, "field").filter(|_| option(property, "type").map(str::trim) == Some("2"))?.to_string(),
+            Assistant::of(property)?,
+        ),
     };
     // (As long as a name may be: a longer one stays the expression, held to its length.)
-    let field = Some(named("field")?).filter(|f| named("type").map(str::trim) == Some("2") && !f.is_empty() && f.len() <= 256)?;
-    let a = Assistant::of(property).filter(|a| !a.curved && a.ranges() && (a.max - a.min).is_finite())?;
+    if field.is_empty() || field.len() > 256 || a.curved || !a.ranges() || !(a.max - a.min).is_finite() {
+        return None;
+    }
     let scaling = match a.exponent {
         0.5 => SizeScaling::Area,
         1.0 => SizeScaling::Radius,
         _ => return None,
     };
     let size = |v: f64| Some((v * k) as f32).filter(|v| (0.0..=MAX_SIZE).contains(v));
-    let by = SizeBy { field: field.to_string(), min: a.min, max: a.max, min_size: size(a.from)?, max_size: size(a.to)?, scaling };
+    let by = SizeBy { field, min: a.min, max: a.max, min_size: size(a.from)?, max_size: size(a.to)?, scaling };
     Some((by, a.null * k))
 }
 
@@ -2041,13 +2286,16 @@ fn size_range(property: Node, k: f64) -> Option<(SizeBy, f64)> {
 /// symbol into `by` when RustGIS draws it by expression: a marker's size and angle, the fill and
 /// outline colours and the outline's (a line's) width, sizes turned from the layer's unit into
 /// points. False for one it doesn't. A second symbol layer's for the same keeps the first's (noted).
-/// A size or a line's width by a field's range of values goes to `ranged` too ([`size_range`]).
+/// A size or a line's width by a field's range of values goes to `ranged` too ([`size_range`]). `part`:
+/// the share of its symbol's size a marker layer's is, which its size by expression may be written
+/// as ([`whole_size`]): the whole's is taken then.
 #[expect(clippy::too_many_arguments, reason = "one property, the symbol layer it is on, and the two places it goes")]
 fn by_expression(
     kind: Option<&str>,
     name: &str,
     property: Node,
     p: Option<&[(String, String)]>,
+    part: Option<f64>,
     reference: Option<f64>,
     by: &mut SymbolBy,
     ranged: &mut Option<(SizeBy, f64)>,
@@ -2055,11 +2303,23 @@ fn by_expression(
     report: &mut Report,
 ) -> bool {
     let (marker, fill, line) = (!matches!(kind, Some("fill" | "line")), kind == Some("fill"), kind == Some("line"));
+    // A range QGIS writes as an expression, for a layer whose size is a part of the symbol's.
+    let mut written: Option<String> = None;
+    // Allow the export's millimetre factor through so `unscaled` can strip it before enforcing `MAX_LEN`.
+    let Some(text) = property_text_within(property, rustgis_data::query::MAX_LEN + 64) else { return false };
+    let text = match part.and_then(|part| whole_size(&text, part)) {
+        Some(whole) => {
+            written = Some(whole.to_string()).filter(|w| Assistant::written(w).is_some());
+            // (RustGIS has the function by its older name.)
+            if written.is_some() { whole.replacen("coalesce(scale_polynomial(", "coalesce(scale_exp(", 1) } else { whole.to_string() }
+        }
+        None => text,
+    };
     let mut range = None;
     let mut sized = |key: &str, text: String, report: &mut Report| {
         let unit = p.and_then(|p| prop(p, &format!("{key}_unit")).or(prop(p, SYMBOL_UNIT)));
         let k = super::in_points(1.0, unit, reference, layer, report);
-        range = size_range(property, k).filter(|_| key != "outline_width");
+        range = size_range(property, written.as_deref(), k).filter(|_| key != "outline_width");
         if (k - 1.0).abs() < 1e-9 || !k.is_finite() {
             text
         } else {
@@ -2067,8 +2327,6 @@ fn by_expression(
             unscaled(&text, k).unwrap_or_else(|| format!("({text}) * {}", (k * 1e6).round() / 1e6))
         }
     };
-    // Allow the export's millimetre factor through so `unscaled` can strip it before enforcing `MAX_LEN`.
-    let Some(text) = property_text_within(property, rustgis_data::query::MAX_LEN + 32) else { return false };
     let (slot, text) = match name {
         "size" if marker => (&mut by.size, sized("size", text, report)),
         "fillColor" if marker || fill => (&mut by.fill, text),
@@ -2104,8 +2362,12 @@ fn by_expression(
 fn unscaled(text: &str, k: f64) -> Option<String> {
     let (inner, f) = text.strip_prefix('(')?.rsplit_once(") * ")?;
     let f: f64 = f.trim().parse().ok()?;
-    // The brackets round `inner` must be its own: open nowhere below 0 inside it.
-    // (Brackets in quoted text and names don't count.)
+    ((f * k - 1.0).abs() < 1e-9 && enclosed(inner) && !inner.trim().is_empty()).then(|| inner.to_string())
+}
+
+/// Whether brackets put round `inner` are its own: open nowhere below 0 inside it. (Brackets in
+/// quoted text and names don't count.)
+fn enclosed(inner: &str) -> bool {
     let (mut depth, mut quote) = (0i32, None);
     for c in inner.chars() {
         match (quote, c) {
@@ -2117,11 +2379,10 @@ fn unscaled(text: &str, k: f64) -> Option<String> {
             _ => {}
         }
         if depth < 0 {
-            return None;
+            return false;
         }
     }
-    let depth = if quote.is_some() { -1 } else { depth };
-    ((f * k - 1.0).abs() < 1e-9 && depth == 0 && !inner.trim().is_empty()).then(|| inner.to_string())
+    quote.is_none() && depth == 0
 }
 
 /// A data-defined angle that is a field's value (a field property, or the expression `"field"`,

@@ -20,8 +20,8 @@ use crate::effects::Blend;
 use crate::fills::{FillLayer, FillPattern, GradientPoint, GradientShape, Spread, Stops};
 use crate::symbol_by::{SizeBy, SizeScaling};
 use crate::symbology::{
-    ArrowHalf, ArrowHeads, LineArrow, LineCap, LineJoin, LineMark, LineMarkers, LineStroke, MIN_MARKER_SIZE, Marker, OTHER_VALUES,
-    Placements, range_label,
+    ArrowHalf, ArrowHeads, LineArrow, LineCap, LineJoin, LineMark, LineMarkers, LineStroke, MAX_LINE_MARKER_SIZE, MAX_MARKER_INTERVAL,
+    MAX_STROKE_OFFSET, MIN_MARKER_SIZE, Marker, OTHER_VALUES, Placements, range_label,
 };
 use crate::{Layer, Renderer, Rgba, Symbol};
 
@@ -482,7 +482,7 @@ fn symbol(
         GeometryType::Point | GeometryType::Polyline => strokes.is_empty(),
         _ => fills.is_empty(),
     };
-    data_defined(layer, g, s, plain, &mut layers, said);
+    data_defined(layer, g, s, if g == GeometryType::Point { strokes } else { &[] }, plain, &mut layers, said);
     symbol_xml(kind, &layers, 6 + 2 * depth)
 }
 
@@ -492,10 +492,19 @@ const MM_PER_POINT: f64 = 25.4 / 96.0;
 
 /// The layer's sizes, colours and angles from fields or expressions ([`Layer::symbol_by`], and a
 /// point's [`Layer::marker_rotation`]) as data-defined settings of the symbol layers that draw them,
-/// as Import QGIS Style reads them back: on a `plain` symbol (one marker, line or fill). Those on
-/// a marker of several marks, a line of several strokes or a polygon of several fills, and those
-/// RustGIS draws on no layer of the kind, are said.
-fn data_defined(layer: &Layer, g: GeometryType, s: &Symbol, plain: bool, layers: &mut [SymbolLayer], said: &mut Said) {
+/// as Import QGIS Style reads them back: on a `plain` symbol (one marker, line or fill), and the
+/// sizes and a field's angle on a point's stacked `marks` ([`scaled_layers`]). The rest on those, on
+/// a line of several strokes or a polygon of several fills, and those RustGIS draws on no layer of
+/// the kind, are said.
+fn data_defined(
+    layer: &Layer,
+    g: GeometryType,
+    s: &Symbol,
+    marks: &[LineStroke],
+    plain: bool,
+    layers: &mut [SymbolLayer],
+    said: &mut Said,
+) {
     let by = &layer.symbol_by;
     let text = |e: &Option<String>| e.as_deref().map(str::trim).filter(|e| !e.is_empty()).map(str::to_string);
     let points = g == GeometryType::Point;
@@ -534,8 +543,8 @@ fn data_defined(layer: &Layer, g: GeometryType, s: &Symbol, plain: bool, layers:
         if r.counterclockwise { format!("-{field}") } else { field }
     });
     let mut range = ranged(layer, g);
-    if plain {
-        let sized = if points { "size" } else { "outlineWidth" };
+    let sized = if points { "size" } else { "outlineWidth" };
+    if plain || points {
         // RustGIS sizes by the expression, by the range where it gives no finite number.
         if range.is_some() && set.iter().any(|(name, ..)| *name == sized) {
             said.approximated(
@@ -543,6 +552,8 @@ fn data_defined(layer: &Layer, g: GeometryType, s: &Symbol, plain: bool, layers:
             );
             range = None;
         }
+    }
+    if plain {
         for (_, e, _) in &set {
             say_expression(e, said);
         }
@@ -581,7 +592,7 @@ fn data_defined(layer: &Layer, g: GeometryType, s: &Symbol, plain: bool, layers:
                 s.size.max(MIN_MARKER_SIZE)
             };
             say_field(&by.field, said);
-            say_range(&by, points, said);
+            say_range(&by, points, points.then_some(1.0), said);
             (sized, Setting::Range(by, own))
         });
         for l in layers.iter_mut() {
@@ -597,9 +608,19 @@ fn data_defined(layer: &Layer, g: GeometryType, s: &Symbol, plain: bool, layers:
         }
         return;
     }
-    // A marker of several marks turns its rotating marks by a field, as Import QGIS Style reads it;
-    // the rest isn't read back from such a symbol.
-    if let Some(t) = turn.filter(|_| set.is_empty()) {
+    // A marker of several marks scales them with its size and turns its rotating ones by a field, as
+    // Import QGIS Style reads it; the rest isn't read back from such a symbol.
+    let (size, set): (Vec<_>, Vec<_>) = set.into_iter().partition(|(name, ..)| points && *name == "size");
+    if points {
+        let size = match size.into_iter().next() {
+            Some((_, e, _)) => Some(Setting::Expression(e)),
+            None => range.take().map(|by| Setting::Range(by, s.size)),
+        };
+        if let Some(size) = size {
+            scaled_layers(size, s, marks, layers, said);
+        }
+    }
+    if let Some(t) = turn.filter(|_| !set.iter().any(|(name, ..)| *name == "angle")) {
         for l in layers.iter_mut().filter(|l| l.turns) {
             if l.props.iter().any(|(k, v)| *k == "angle" && v.parse::<f64>().is_ok_and(|a| a != 0.0)) {
                 said.approximated(
@@ -614,10 +635,81 @@ fn data_defined(layer: &Layer, g: GeometryType, s: &Symbol, plain: bool, layers:
     }
     if range.is_some() {
         said.dropped(format!(
-            "its {} by a field's range of values on {}, which a QGIS style written by RustGIS doesn't hold yet",
-            if points { "sizes" } else { "widths" },
+            "its widths by a field's range of values on {}, which a QGIS style written by RustGIS doesn't hold yet",
             stacked(g)
         ));
+    }
+}
+
+/// The size a point's mark is written at (points): a marker no smaller than RustGIS draws one.
+fn mark_size(m: &LineMarkers) -> f32 {
+    if matches!(m.mark, LineMark::Hash) { m.size.max(0.0) } else { m.size.max(MIN_MARKER_SIZE) }
+}
+
+/// Sets the `layers` written for a point's stacked `marks` to scale with `size` (in points, of
+/// symbol `s`), their offsets too, as RustGIS scales them against the symbol's own size. Written as
+/// QGIS's own symbols of several layers are when sized as a whole, by their largest layer's size:
+/// that layer takes the size itself, the others their share of it as an expression, and each
+/// layer's offset is an expression of it.
+fn scaled_layers(size: Setting, s: &Symbol, marks: &[LineStroke], layers: &mut [SymbolLayer], said: &mut Said) {
+    let marks: Vec<(&LineStroke, LineMarkers)> = marks.iter().filter_map(|st| Some((st, st.markers?))).collect();
+    let largest = marks.iter().map(|(_, m)| mark_size(m)).fold(0.0, f32::max);
+    if marks.is_empty() {
+        said.dropped("its sizes from a field or an expression on a point's strokes with no marker, which draw nothing and a QGIS style can't keep undrawn");
+        return;
+    }
+    if !(s.size.is_finite() && s.size > 0.0) || largest <= 0.0 {
+        said.dropped("its sizes from a field or an expression on marks of no size, or of a symbol of no size, which RustGIS doesn't scale");
+        return;
+    }
+    // How much larger the largest mark is than the symbol's size, which the marks are set for.
+    let k = largest / s.size;
+    if !k.is_finite() {
+        said.dropped("its sizes from a field or an expression on marks of no size, or of a symbol of no size, which RustGIS doesn't scale");
+        return;
+    }
+    let (whole, text) = match size {
+        Setting::Expression(e) => {
+            say_expression(&e, said);
+            let text = format!("({e}) * {}", num(f64::from(k) * MM_PER_POINT));
+            (Setting::Expression(text.clone()), text)
+        }
+        Setting::Range(by, _) => {
+            let (min_size, max_size) = (by.min_size * k, by.max_size * k);
+            let most = by.min_size.max(by.max_size) / s.size;
+            if !min_size.is_finite() || !max_size.is_finite() || !most.is_finite() {
+                said.dropped(
+                    "its sizes from a field or an expression on marks of no size, or of a symbol of no size, which RustGIS doesn't scale",
+                );
+                return;
+            }
+            say_field(&by.field, said);
+            // The smallest marker's sizes (a hash mark has no smallest size).
+            let least = marks.iter().filter(|(_, m)| !matches!(m.mark, LineMark::Hash)).map(|(_, m)| mark_size(m)).reduce(f32::min);
+            say_range(&by, true, least.map(|l| l / s.size), said);
+            if marks.iter().any(|(st, m)| mark_size(m) * most > MAX_LINE_MARKER_SIZE || st.offset.abs() * most > MAX_STROKE_OFFSET) {
+                said.approximated(
+                    "stacked marks a field's range of values makes larger, or puts farther off, than 100 points, where RustGIS holds them and QGIS doesn't",
+                );
+            }
+            if marks.iter().any(|(_, m)| m.offset_along.abs() * most > MAX_MARKER_INTERVAL) {
+                said.approximated(
+                    "stacked marks' offsets along the line that a field's range of values puts farther off than 10000 points, where RustGIS holds them and QGIS doesn't",
+                );
+            }
+            let by = SizeBy { min_size, max_size, ..by };
+            let text = outer::assistant_expression(&by, largest);
+            (Setting::Range(by, largest), text)
+        }
+    };
+    let share = |v: f32| super::symbol::share(v, largest);
+    for (l, (st, m)) in layers.iter_mut().zip(&marks) {
+        let own = mark_size(m);
+        l.by.push(("size", if own == largest { whole.clone() } else { Setting::Expression(format!("{}*({text})", share(own))) }));
+        if m.offset_along != 0.0 || st.offset != 0.0 {
+            let part = |v: f32| if v == 0.0 { "'0'".to_string() } else { format!("tostring({}*({text}))", share(v)) };
+            l.by.push(("offset", Setting::Expression(format!("{}|| ',' || {}", part(m.offset_along), part(st.offset)))));
+        }
     }
 }
 
@@ -638,10 +730,11 @@ fn ranged(layer: &Layer, g: GeometryType) -> Option<SizeBy> {
 }
 
 /// Says what QGIS draws otherwise of the smallest sizes (or widths) `by` gives, and of a range it
-/// takes for none.
-fn say_range(by: &SizeBy, points: bool, said: &mut Said) {
+/// takes for none. `marker`: the size of the layer's smallest marker where `by` gives 1 (none: no
+/// marker is held to a smallest size).
+fn say_range(by: &SizeBy, points: bool, marker: Option<f32>, said: &mut Said) {
     let least = by.min_size.min(by.max_size);
-    if points && least < MIN_MARKER_SIZE && by.min_size.max(by.max_size) > 0.0 {
+    if marker.is_some_and(|k| least * k < MIN_MARKER_SIZE) && by.min_size.max(by.max_size) > 0.0 {
         said.approximated("markers smaller than a point by a field's range of values, which RustGIS draws at a point and QGIS smaller");
     }
     if !points && least <= 0.0 {
@@ -658,10 +751,12 @@ fn say_range(by: &SizeBy, points: bool, said: &mut Said) {
 /// Says that data-defined settings on a stacked symbol aren't held yet.
 fn dropped_stacked(layer: &Layer, g: GeometryType, said: &mut Said) {
     let of = stacked(g);
-    let turned = if layer.marker_rotation.is_some() && g == GeometryType::Point { " (and its angles from a field)" } else { "" };
-    said.dropped(format!(
-        "its sizes, colours and angles from fields or expressions on {of}{turned}, which a QGIS style written by RustGIS doesn't hold yet"
-    ));
+    let points = g == GeometryType::Point;
+    let what = if points { "colours, outline widths and angles" } else { "colours and widths" };
+    // (A field's angle turns the marks only where no expression sets one.)
+    let under = points && layer.marker_rotation.is_some() && layer.symbol_by.angle.as_deref().is_some_and(|a| !a.trim().is_empty());
+    let turned = if under { " (and its angles from a field)" } else { "" };
+    said.dropped(format!("its {what} from expressions on {of}{turned}, which a QGIS style written by RustGIS doesn't hold yet"));
 }
 
 /// A stacked symbol of `g`'s kind, as notes name it.
@@ -730,8 +825,8 @@ const SMALLEST: &str = "markers smaller than a point, written at a point, as Rus
 
 /// A point's marker, or its stacked marks (`marks`, a point layer's strokes of markers), bottom
 /// first, each a marker layer of its own as Import QGIS Style reads them back: drawn in place of
-/// the marker, as RustGIS draws them. Strokes with no marker draw nothing and are left out (when
-/// none is written, a marker of no ink stands for them); hash marks are said.
+/// the marker, as RustGIS draws them, a hash mark as QGIS's line marker. Strokes with no marker draw
+/// nothing and are left out (when none is written, a marker of no ink stands for them).
 fn marker_layers(levels: bool, s: &Symbol, marks: &[LineStroke], said: &mut Said) -> Vec<SymbolLayer> {
     // RustGIS draws a marker no smaller than a point (one of no size too).
     if marks.is_empty() {
@@ -743,23 +838,33 @@ fn marker_layers(levels: bool, s: &Symbol, marks: &[LineStroke], said: &mut Said
     let mut out = Vec::new();
     for (i, st) in marks.iter().enumerate() {
         let Some(m) = st.markers else { continue };
-        let LineMark::Marker(shape) = m.mark else {
-            said.dropped("its points' hash marks, which a QGIS style written by RustGIS doesn't hold yet");
-            continue;
-        };
         let width = st.width.unwrap_or(s.stroke_width).max(0.0);
-        let outline = m.outline.filter(|c| c.a() > 0 && width > 0.0);
-        let mark = Symbol {
-            fill: st.color.unwrap_or(s.fill),
-            stroke: outline.unwrap_or(Rgba::TRANSPARENT),
-            stroke_width: if outline.is_some() { width } else { 0.0 },
-            size: m.size.max(MIN_MARKER_SIZE),
-            marker: shape,
+        let fill = st.color.unwrap_or(s.fill);
+        let size = mark_size(&m);
+        let mut l = match m.mark {
+            LineMark::Marker(shape) => {
+                if m.size < MIN_MARKER_SIZE && mark_draws(s, st) {
+                    said.approximated(SMALLEST);
+                }
+                let outline = m.outline.filter(|c| c.a() > 0 && width > 0.0);
+                let stroke_width = if outline.is_some() { width } else { 0.0 };
+                marker_layer(&Symbol { fill, stroke: outline.unwrap_or(Rgba::TRANSPARENT), stroke_width, size, marker: shape }, said)
+            }
+            LineMark::Hash => {
+                let mut l = marker_layer(&Symbol { fill, stroke: fill, stroke_width: width, size, marker: Marker::Circle }, said);
+                for (name, value) in &mut l.props {
+                    match *name {
+                        "name" => *value = "line".into(),
+                        // (One of no width is a hairline in both.)
+                        "outline_style" => *value = if fill.a() > 0 && size > 0.0 { "solid" } else { "no" }.into(),
+                        _ => {}
+                    }
+                }
+                // Square-cut ends: QGIS's own reach past the line's length.
+                l.props.push(("cap_style", "flat".into()));
+                l
+            }
         };
-        if m.size < MIN_MARKER_SIZE && mark_draws(s, st) {
-            said.approximated(SMALLEST);
-        }
-        let mut l = marker_layer(&mark, said);
         for (name, value) in &mut l.props {
             match *name {
                 "angle" => *value = num(f64::from(m.angle)),

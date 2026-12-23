@@ -269,6 +269,24 @@ fn size_assistant(out: &mut String, pad: &str, by: &SizeBy, none: f32) {
     let _ = writeln!(out, "{pad}<Option name=\"type\" type=\"int\" value=\"2\"/>");
 }
 
+/// What [`size_assistant`] gives as an expression, as QGIS writes one for the other layers of a
+/// symbol sized by it: its sizes in millimetres, `none` (points) that of a feature of no value.
+pub(super) fn assistant_expression(by: &SizeBy, none: f32) -> String {
+    let size = |points: f32| num(f64::from(points) * MM_PER_POINT);
+    let field = format!("\"{}\"", by.field.replace('"', "\"\""));
+    // (QGIS's scale functions take no range without a width, where the assistant gives one size.)
+    if by.max - by.min <= super::super::symbol::NO_RANGE {
+        let one = if by.max > by.min { by.min_size } else { by.size(by.min) };
+        return format!("CASE WHEN {field} IS NULL THEN {} ELSE {} END", size(none), size(one));
+    }
+    let ends = format!("{field}, {}, {}, {}, {}", num(by.min), num(by.max), size(by.min_size), size(by.max_size));
+    let scaled = match by.scaling {
+        SizeScaling::Radius => format!("scale_linear({ends})"),
+        SizeScaling::Area => format!("scale_exp({ends}, 0.5)"),
+    };
+    format!("coalesce({scaled}, {})", size(none))
+}
+
 /// A circle of `size` points filled `fill`, outlined half a point wide in `outline` (none: no
 /// outline), as a simple marker's settings.
 fn circle(size: f64, fill: Rgba, outline: Option<Rgba>) -> Vec<(&'static str, String)> {
