@@ -856,6 +856,16 @@ pub(crate) fn paint_shore(pm: &mut crate::Canvas, water: &Water, frame: &crate::
 }
 
 #[cfg(test)]
+impl Water {
+    /// Lakes at known levels (Web Mercator rings) over `raster`, for tests elsewhere.
+    pub(crate) fn levelled(raster: Raster, lakes: Vec<(Vec<Vec<Coord>>, f64)>) -> Water {
+        let ground =
+            Ground { heights: Heights::Raster { raster: Arc::new(raster), wrap_width: None }, exaggeration: 1.0, body: 1.0, water: None };
+        Water::build(lakes.into_iter().map(|(rings, level)| (rings, Some(level))).collect(), &ground, MAX_SHORE_SAMPLES)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
