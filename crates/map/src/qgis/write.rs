@@ -343,6 +343,9 @@ fn renderer(out: &mut String, layer: &Layer, g: GeometryType, said: &mut Said, m
 /// Whether a class switched off that draws nothing of its own is painted by the layer's
 /// expressions ([`data_defined`] writes them on its symbol): written switched on, so QGIS draws it
 /// as RustGIS does (said, since QGIS then clusters it too).
+///
+/// On a stack, a size expression is not ink here: [`data_defined`] calls [`scaled_layers`] to
+/// write it, or says what the stack can't hold.
 fn painted_by_expressions(layer: &Layer, g: GeometryType, strokes: &[LineStroke], fills: &[FillLayer], said: &mut Said) -> bool {
     let by = &layer.symbol_by;
     let plain = match g {
@@ -351,7 +354,7 @@ fn painted_by_expressions(layer: &Layer, g: GeometryType, strokes: &[LineStroke]
     };
     let has = |e: &Option<String>| e.as_deref().is_some_and(|e| !e.trim().is_empty());
     let ink = match g {
-        GeometryType::Point => has(&by.size) || has(&by.fill) || has(&by.stroke) || has(&by.stroke_width),
+        GeometryType::Point => (plain && has(&by.size)) || has(&by.fill) || has(&by.stroke) || has(&by.stroke_width),
         GeometryType::Polyline => has(&by.stroke) || has(&by.stroke_width),
         _ => has(&by.fill) || has(&by.stroke) || has(&by.stroke_width),
     };
