@@ -137,7 +137,7 @@ pub fn geojson(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published> 
     let staged = crate::io::stage_shapefile(&targets)?;
     let placed = (|| -> Result<()> {
         let (temporary, _) = staged.first().ok_or_else(|| refused(path, "no file was staged"))?;
-        if std::fs::read(temporary)? != targets.first().map(|(_, b)| b.as_slice()).unwrap_or_default() {
+        if !super::holds(temporary, targets.first().map(|(_, b)| b.as_slice()).unwrap_or_default())? {
             return Err(refused(path, "the staged file didn't read back as written"));
         }
         unchanged()?;

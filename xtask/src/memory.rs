@@ -162,6 +162,20 @@ fn scenarios(dir: &Path) -> Vec<Scenario> {
             ],
             save: false,
         },
+        // The same fifth to a Shapefile: Publish to Source writes it twice in memory and reads it
+        // back, so what it adds is a few times the file.
+        Scenario {
+            name: "publish_shapefile",
+            what: "a fifth of the table to a Shapefile, add it, 1 one-cell edit, then Publish to Source",
+            cmds: vec![
+                r#"gp.run={"tool":"exportFeatures","params":{"input":"rows","where":"f1 < 200000","output":"part"}}"#.into(),
+                format!(r#"share.exportLayer={{"layer":"part","path":{}}}"#, path("part.shp")),
+                format!(r#"layer.addData={{"path":{},"name":"s"}}"#, path("part.shp")),
+                r#"edit.setValue={"layer":"s","row":0,"field":"f1","value":0}"#.into(),
+                r#"source.publish={"layer":"s"}"#.into(),
+            ],
+            save: false,
+        },
     ];
     let load = format!(r#"layer.addData={{"path":{},"name":"rows"}}"#, path("rows.fgb"));
     for scenario in &mut scenarios {

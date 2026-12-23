@@ -412,13 +412,62 @@ pub(crate) struct Column {
 
 #[cfg(not(target_arch = "wasm32"))]
 /// A `.dbf` read as its bytes, without decoding a value: its columns, and each record that isn't
-/// marked deleted, as the bytes of each of its columns. `None` when the header doesn't describe
-/// records that fit the file.
+/// marked deleted ([`RawTable::records`]), whose cells are views of the file's bytes. It holds one
+/// slice a record, not one a cell: a cell is found from where its column lies in the record.
 pub(crate) struct RawTable<'a> {
     pub columns: Vec<Column>,
-    pub records: Vec<Vec<&'a [u8]>>,
-    /// The records marked deleted, which aren't among `records`.
+    /// Each record that isn't marked deleted, its deletion flag and all.
+    records: Vec<&'a [u8]>,
+    /// Where each column's cell lies in a record.
+    cells: Vec<std::ops::Range<usize>>,
+    /// The records marked deleted, which aren't among the records.
     pub deleted: usize,
+}
+
+/// A record of a [`RawTable`]: the bytes of each of its columns.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+pub(crate) struct RawRecord<'t, 'a> {
+    bytes: &'a [u8],
+    cells: &'t [std::ops::Range<usize>],
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> RawRecord<'_, 'a> {
+    /// The bytes of column `column`'s cell.
+    pub fn get(&self, column: usize) -> Option<&'a [u8]> {
+        self.bytes.get(self.cells.get(column)?.clone())
+    }
+
+    /// The bytes of each column's cell, in column order.
+    pub fn cells(&self) -> impl Iterator<Item = &'a [u8]> + '_ {
+        let bytes = self.bytes;
+        self.cells.iter().map(move |at| bytes.get(at.clone()).unwrap_or_default())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> RawTable<'a> {
+    /// How many records aren't marked deleted.
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    /// The `k`th record that isn't marked deleted.
+    pub fn record(&self, k: usize) -> Option<RawRecord<'_, 'a>> {
+        self.records.get(k).map(|bytes| RawRecord { bytes, cells: &self.cells })
+    }
+
+    /// The records that aren't marked deleted, in file order.
+    pub fn records(&self) -> impl ExactSizeIterator<Item = RawRecord<'_, 'a>> + '_ {
+        self.records.iter().map(|bytes| RawRecord { bytes, cells: &self.cells })
+    }
+
+    /// Every record's cells, for a test to index.
+    #[cfg(test)]
+    pub fn rows(&self) -> Vec<Vec<&'a [u8]>> {
+        self.records().map(|r| r.cells().collect()).collect()
+    }
 }
 
 /// Scans only the 1-byte deletion flag of each declared record without allocating a [`RawTable`].
@@ -466,22 +515,27 @@ pub(crate) fn raw_table(dbf: &[u8]) -> Option<RawTable<'_>> {
     if !trailing.is_empty() && trailing != [0x1a] {
         return None;
     }
+    // Each record is as wide as its columns together (checked above), so every cell is in it.
+    let mut at = 1;
+    let cells = columns
+        .iter()
+        .map(|c| {
+            let end = at + usize::from(c.len);
+            let cell = at..end;
+            at = end;
+            cell
+        })
+        .collect();
     let (mut records, mut deleted) = (Vec::new(), 0);
+    records.try_reserve_exact(count.min(body.len() / record_len)).ok()?;
     for record in body.chunks_exact(record_len).take(count) {
         if record.first() == Some(&b'*') {
             deleted += 1;
             continue;
         }
-        let mut at = 1;
-        let mut values = Vec::with_capacity(columns.len());
-        for c in &columns {
-            let end = at + usize::from(c.len);
-            values.push(record.get(at..end)?);
-            at = end;
-        }
-        records.push(values);
+        records.push(record);
     }
-    Some(RawTable { columns, records, deleted })
+    Some(RawTable { columns, records, cells, deleted })
 }
 
 /// Reads the column descriptors for Publish without decoding field values.

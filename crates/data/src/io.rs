@@ -11129,7 +11129,7 @@ pub fn gpx_notes(ds: &Dataset, name_field: Option<usize>, target: &str) -> Resul
 /// Whether [`shapefile_parts_in`] writes a feature with geometry `g` to a layer of type `gt`: one
 /// of the layer's kind with something drawable (a finite point, a line part of two finite points,
 /// a polygon whose outer ring has three).
-fn shapefile_keeps(g: Option<&Geometry>, gt: GeometryType) -> bool {
+pub(crate) fn shapefile_keeps(g: Option<&Geometry>, gt: GeometryType) -> bool {
     let finite = |c: &Coord| c.is_finite();
     match (g, gt) {
         (Some(Geometry::Point(c)), GeometryType::Point) => finite(c),
@@ -12314,7 +12314,7 @@ mod tests {
         let dbf = &parts.iter().find(|(ext, _)| *ext == "dbf").unwrap().1;
         let raw = crate::dbf::raw_table(dbf).unwrap();
         let text = |b: &[u8]| String::from_utf8_lossy(b).to_string();
-        let cells: Vec<[String; 3]> = raw.records.iter().map(|r| [text(r[0]).trim().to_string(), text(r[1]), text(r[2])]).collect();
+        let cells: Vec<[String; 3]> = raw.rows().iter().map(|r| [text(r[0]).trim().to_string(), text(r[1]), text(r[2])]).collect();
         let row = |name: &str, area: &str, count: &str| [name.to_string(), format!("{area:>19}"), format!("{count:>5}")];
         assert_eq!(cells, [row("a", "2.50000000000e+08", "1e+08"), row("b", "1.50000000000", "5"), row("c", "3.50000000000e+08", "12345")]);
     }
@@ -12425,7 +12425,7 @@ mod tests {
         let (parts, _, _) = shapefile_parts_styled(&ds, Crs::LonLat, Some(&style)).unwrap();
         let dbf = &parts.iter().find(|(ext, _)| *ext == "dbf").unwrap().1;
         let raw = crate::dbf::raw_table(dbf).expect("records as long as the header says");
-        assert_eq!(raw.records, [[&b"t"[..], b"20261217", b"abc"]]);
+        assert_eq!(raw.rows(), [[&b"t"[..], b"20261217", b"abc"]]);
     }
 
     /// Placing a Shapefile's parts: old parts whose copies can't be removed once the new ones land
