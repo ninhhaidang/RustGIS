@@ -682,8 +682,7 @@ record), row groups of its largest group's size, its Parquet version and its met
 group's statistics give its box and geometry types, and it has a bbox column only if it had one.
 The rows stay in the layer's order: unlike Export, a publish doesn't sort them in space. A
 pandas range index is updated for the rows written. A row group's declared sort order isn't kept,
-and the publish says so; key-value metadata kept on a column chunk is lost without a notice, as
-RustGIS can't read it yet ([#5421](https://github.com/opengeos/RustGIS/issues/5421)). When the
+and the publish says so. When the
 `geo` metadata says polygon rings wind counterclockwise, a ring wound the other way is turned, an
 outer ring to counterclockwise and a hole to clockwise (judged at its lowest, then leftmost, point,
 so a ring that crosses itself turns as its outline does), including any the file held the other
@@ -707,6 +706,8 @@ written as it is, as its winding says which side is inside. It refuses, with not
   column rounds, no value in a column that takes none, text that isn't JSON in a JSON column): the
   message names each column and how many values;
 - its `geo` metadata isn't JSON, so its `bbox` can't be set for the rows written;
+- a column chunk carries key-value metadata of its own, which this version of RustGIS can't keep,
+  or its footer is longer than 64 MiB to inspect safely;
 - its largest row group, read twice at once (the file, and the file written), is more than the
   memory RustGIS can take for it now. A file written as one large group can need about four
   times the layer's memory; write it again in smaller row groups to publish to it. The edited
