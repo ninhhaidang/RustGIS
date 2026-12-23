@@ -4162,8 +4162,64 @@ fn read_lists(rg: &dyn RowGroupReader, col: usize, take: &[bool]) -> Result<Vec<
     Ok(out)
 }
 
-/// Rows per row group written.
+/// Rows per row group written, at most.
 pub(crate) const WRITE_GROUP_ROWS: usize = 65_536;
+
+/// About how many bytes of rows ([`group_row_bytes`]) a row group written holds, at most: a group
+/// of huge polygons ends before [`WRITE_GROUP_ROWS`] rows, as the writer holds a group's converted
+/// geometry and its encoded columns until it is written. A row larger than this is a group alone.
+pub(crate) const WRITE_GROUP_BYTES: usize = 128 << 20;
+
+#[cfg(test)]
+std::thread_local! {
+    /// A smaller [`WRITE_GROUP_BYTES`] for a test on this thread.
+    static GROUP_BYTES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// [`WRITE_GROUP_BYTES`], or a test's own.
+fn write_group_bytes() -> usize {
+    #[cfg(test)]
+    if let Some(bytes) = GROUP_BYTES.with(std::cell::Cell::get) {
+        return bytes;
+    }
+    WRITE_GROUP_BYTES
+}
+
+/// What a row comes to in a row group being written, about: 16 bytes a coordinate of `geometry`
+/// (the row's geometry as the file takes it), the text of its `text` columns ([`text_columns`])
+/// and 8 bytes for each of its `width` values. From what the row holds, not how, so a layer in
+/// memory and its rows as features are cut into the same groups. WKB's headers (9 bytes a
+/// geometry or part, 4 a ring) are left out: beside 16 bytes a coordinate they count only for
+/// geometries of a few coordinates, which come nowhere near the bound.
+pub(crate) fn group_row_bytes(row: crate::RowRef<'_>, geometry: Option<&crate::Geometry>, text: &[usize], width: usize) -> usize {
+    let text = text.iter().fold(0usize, |n, &k| match row.value(k) {
+        crate::ValueRef::Text(s) => n.saturating_add(s.len()),
+        _ => n,
+    });
+    let coords = geometry.map_or(0, crate::Geometry::coord_count);
+    coords.saturating_mul(16).saturating_add(text).saturating_add(width.saturating_mul(8))
+}
+
+/// The columns of `fields` holding text, which [`group_row_bytes`] reads.
+pub(crate) fn text_columns(fields: &[Field]) -> Vec<usize> {
+    fields.iter().enumerate().filter(|(_, f)| f.ty == FieldType::Text).map(|(k, _)| k).collect()
+}
+
+/// Where the row group starting at row `start` of `len` ends: after [`WRITE_GROUP_ROWS`] rows, or
+/// before the row that would take it past [`WRITE_GROUP_BYTES`], `bytes` giving each row's size.
+/// A group has at least one row. It looks at no Cancel: sizing a group is a short step beside
+/// encoding it, which looks at Cancel as it goes.
+pub(crate) fn group_end(start: usize, len: usize, bytes: impl Fn(usize) -> usize) -> usize {
+    let (mut end, mut held, most) = (start, 0usize, write_group_bytes());
+    while end < len && end - start < WRITE_GROUP_ROWS {
+        let more = held.saturating_add(bytes(end));
+        if end > start && more > most {
+            break;
+        }
+        (end, held) = (end + 1, more);
+    }
+    end
+}
 
 /// The GeoParquet version a file is written as.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -4433,9 +4489,10 @@ pub fn values_note(ds: &crate::Dataset, target: &str) -> Option<crate::loss::Not
 
 /// Writes GeoParquet to `out`: the features `feed` hands to the function it is given, a run at
 /// a time, their attributes named by `fields`. Each run is written as row groups of at most
-/// `WRITE_GROUP_ROWS` rows, so only one run is held (a run's last group can be smaller, and a
-/// streamed export's groups end with its chunks); the geometry types and bounding box the `geo`
-/// metadata gives are gathered as the rows go and written with the footer.
+/// `WRITE_GROUP_ROWS` rows and about [`WRITE_GROUP_BYTES`], so only one run is held (a run's
+/// last group can be smaller, and a streamed export's groups end with its chunks); the geometry
+/// types and bounding box the `geo` metadata gives are gathered as the rows go and written with
+/// the footer.
 /// Timestamp columns require replaying the feed before writing, to select one Parquet timezone
 /// flag per column without buffering the source. That pass checks Cancel but counts no writes.
 /// Returns the writer, the values each field couldn't hold, and the notes on date-times, which
@@ -4476,8 +4533,19 @@ fn write_features_on<W: std::io::Write + Send>(
     out: W,
     feed: &mut dyn FnMut(&mut dyn FnMut(&[Feature]) -> Result<()>) -> Result<()>,
 ) -> Result<(W, Vec<usize>, Vec<crate::loss::Note>)> {
-    write_groups_on(threads, layout, geometry_type, fields, crs, out, &mut |_, add| {
-        feed(&mut |features| features.chunks(WRITE_GROUP_ROWS).try_for_each(|rows| add(&rows)))
+    let (text, width) = (text_columns(fields), fields.len());
+    write_groups_on(threads, layout, geometry_type, fields, crs, out, &mut |geometry, add| {
+        feed(&mut |features| {
+            let size = |i: usize| features.get(i).map_or(0, |f| group_row_bytes(f.as_row(), f.geometry.as_ref(), &text, width));
+            let mut start = 0;
+            while start < features.len() {
+                // The pass that lays out the date-time columns doesn't depend on where groups end.
+                let end = if geometry { group_end(start, features.len(), size) } else { group_end(start, features.len(), |_| 0) };
+                add(&features.get(start..end).unwrap_or_default())?;
+                start = end;
+            }
+            Ok(())
+        })
     })
 }
 
@@ -4496,7 +4564,7 @@ pub(crate) fn write_layer<W: std::io::Write + Send>(
     let order =
         if layout.spatial_order() && ds.geometry_type != GeometryType::None { Some(crate::hilbert::order(&ds.features)?) } else { None };
     write_groups_on(crate::threads::max(), layout, ds.geometry_type, &ds.fields, crs, out, &mut |geometry, add| {
-        placing.visit_groups(ds, order.as_deref(), WRITE_GROUP_ROWS, geometry, add)
+        placing.visit_groups(ds, order.as_deref(), geometry, add)
     })
 }
 
@@ -4524,8 +4592,9 @@ impl GroupRows for &[Feature] {
 }
 
 /// [`write_features_on`], the rows given a row group at a time, each of at most
-/// [`WRITE_GROUP_ROWS`] rows. `feed` is told whether the pass reads the rows' geometry: the pass
-/// that only lays out the date-time columns doesn't, so a feed that converts it needn't.
+/// [`WRITE_GROUP_ROWS`] rows and about [`WRITE_GROUP_BYTES`]. `feed` is told whether the pass
+/// reads the rows' geometry: the pass that only lays out the date-time columns doesn't, so a feed
+/// that converts it needn't.
 fn write_groups_on<W: std::io::Write + Send>(
     threads: usize,
     laid: ParquetLayout,
@@ -5067,6 +5136,83 @@ mod tests {
             }
             let back = ParquetSource::open_bytes(one, "points").unwrap();
             assert_eq!(back.info().count, Some(rows.len() as u64));
+        }
+    }
+
+    /// A row group ends at [`WRITE_GROUP_ROWS`] rows or before the row that would take it past
+    /// the byte bound, and a row larger than the bound is a group alone.
+    #[test]
+    fn a_row_group_ends_at_its_rows_or_its_bytes() {
+        GROUP_BYTES.with(|b| b.set(Some(100)));
+        assert_eq!(group_end(0, 10, |_| 30), 3);
+        assert_eq!(group_end(3, 10, |i| if i == 3 { 500 } else { 1 }), 4);
+        assert_eq!(group_end(0, 2, |_| 1), 2);
+        assert_eq!(group_end(5, 5, |_| 1), 5);
+        GROUP_BYTES.with(|b| b.set(None));
+        assert_eq!(group_end(0, WRITE_GROUP_ROWS * 2, |_| 1), WRITE_GROUP_ROWS);
+    }
+
+    /// Large polygons are written in row groups of about the byte bound, from a layer in memory
+    /// and from features alike (held, in spatial order, and converted leaving one out, which is
+    /// sized as the copy holds it: without its geometry), and read back as the rows of one group
+    /// are; rows within the bound are one group, as before.
+    #[test]
+    fn large_polygons_are_written_in_groups_of_about_the_byte_bound() {
+        use crate::{Coord, Dataset, Geometry};
+        let utm = Crs::from_epsg(32631).unwrap();
+        // 201 vertices about a centre in UTM zone 31N, 300 m apart; the fourth 1e9 m east, which
+        // has no place in longitude/latitude.
+        let ring = |i: usize| {
+            let x = if i == 3 { 1e9 } else { 451_000.0 + i as f64 * 300.0 };
+            let mut ring: Vec<Coord> = (0..200)
+                .map(|k| f64::from(k) * std::f64::consts::TAU / 200.0)
+                .map(|a| Coord::new(x + 100.0 * a.cos(), 5_411_000.0 + 100.0 * a.sin()))
+                .collect();
+            ring.push(ring[0]);
+            ring
+        };
+        let fields = [Field::new("name", FieldType::Text)];
+        let mut ds = Dataset::new("big", GeometryType::Polygon, fields.to_vec());
+        for i in 0..24 {
+            ds.push(Some(Geometry::Polygon(vec![vec![ring(i)]])), vec![Value::Text(format!("polygon {i}"))]);
+        }
+        (ds.held_in, ds.crs) = (utm, Some(utm));
+        let per_row = ds.features.row(0).map_or(0, |r| group_row_bytes(r, r.geometry(), &[0], 1));
+        let to = utm.to(Crs::LonLat).unwrap();
+        let (copy, left_out) = crate::io::project_leaving_out(&ds, Crs::LonLat).unwrap();
+        assert_eq!(left_out, 1);
+        let spatial = ParquetLayout { spatial_order: Some(true), ..ParquetLayout::default() };
+        let rows = |ds: &Dataset, order: Option<Vec<usize>>| -> Vec<Feature> {
+            let order = order.unwrap_or_else(|| (0..ds.features.len()).collect());
+            order.into_iter().filter_map(|i| ds.features.row(i)).map(crate::RowRef::to_feature).collect()
+        };
+        let groups = |bytes: &[u8]| {
+            let reader = SerializedFileReader::new(Bytes::copy_from_slice(bytes)).unwrap();
+            reader.metadata().row_groups().iter().map(|g| g.num_rows()).collect::<Vec<_>>()
+        };
+        let written = |bounded: bool, case: &str| {
+            GROUP_BYTES.with(|b| b.set(bounded.then_some(6 * per_row + per_row / 2)));
+            let (layout, crs, features) = match case {
+                "held" => (ParquetLayout::default(), utm, rows(&ds, None)),
+                "spatial" => (spatial, utm, rows(&ds, Some(crate::hilbert::order(&ds.features).unwrap()))),
+                _ => (ParquetLayout::default(), Crs::LonLat, rows(&copy, None)),
+            };
+            let mut placing = if crs == utm { crate::io::Placing::held() } else { crate::io::Placing::converting(&to, true) };
+            let layer = write_layer(&ds, crs, layout, &mut placing, Vec::new()).unwrap().0;
+            let geometry_type = GeometryType::Polygon;
+            let from_features = write_features_laid(layout, geometry_type, &fields, crs, Vec::new(), &mut |add| add(&features)).unwrap().0;
+            GROUP_BYTES.with(|b| b.set(None));
+            assert!(layer == from_features, "{case}: a layer in memory and its features wrote other files (bounded: {bounded})");
+            layer
+        };
+        for (case, want) in [("held", [6, 6, 6, 6]), ("spatial", [6, 6, 6, 6]), ("converted", [7, 6, 6, 5])] {
+            let (bounded, whole) = (written(true, case), written(false, case));
+            assert_eq!(groups(&bounded), want, "{case}");
+            assert_eq!(groups(&whole), [24], "{case}");
+            let read = |bytes: Vec<u8>| crate::io::read_bytes("big.parquet", &bytes).unwrap().0;
+            let (bounded, whole) = (read(bounded), read(whole));
+            assert_eq!(bounded.features.len(), 24, "{case}");
+            assert!(bounded.features.rows().eq(whole.features.rows()), "{case}: the groups read back other rows");
         }
     }
 
