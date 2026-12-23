@@ -805,9 +805,9 @@ Longitude and latitude on a body other than the Earth were written as Earth coor
 
 Text could not be represented in its source or destination encoding, so replacement characters or equivalent ASCII text were used.
 
-**Where you see it:** reading a Shapefile or dBASE file, a DXF drawing, or feature service answers in PBF; exporting copyright text in a GeoTIFF or COG.
+**Where you see it:** reading a Shapefile or dBASE file, a DXF drawing, a MapInfo file, or feature service answers in PBF; exporting copyright text in a GeoTIFF or COG.
 
-**What to do:** For a Shapefile or dBASE table, set the encoding Add Data parameter or provide a matching .cpg file. Save a DXF as UTF-8 or with its $DWGCODEPAGE, or use a service that sends UTF-8. TIFF copyright tags hold ASCII only. Keep the original credits with the exported file.
+**What to do:** For a Shapefile or dBASE table, set the encoding Add Data parameter or provide a matching .cpg file. Save a DXF as UTF-8 or with its $DWGCODEPAGE, or use a service that sends UTF-8. For a MapInfo file, correct the Charset line of its .mif. TIFF copyright tags hold ASCII only. Keep the original credits with the exported file.
 
 ### `changed.rounded` { #changed.rounded }
 
@@ -1237,11 +1237,11 @@ RustGIS chose bands for the RGB display of a raster because its metadata did not
 
 ### `assumed.encoding` { #assumed.encoding }
 
-The file does not name its text encoding, or names one RustGIS does not read, so RustGIS assumed one (UTF-8, or Latin-1 for a DXF).
+The file does not name its text encoding, or names one RustGIS does not read, so RustGIS assumed one (UTF-8, Latin-1 for a DXF, or Windows-1252 for a MapInfo file).
 
-**Where you see it:** reading a Shapefile or dBASE file without a usable .cpg file, or a DXF drawing without a known code page.
+**Where you see it:** reading a Shapefile or dBASE file without a usable .cpg file, a DXF drawing without a known code page, or a MapInfo file without a known character set.
 
-**What to do:** For a Shapefile or dBASE table, set the encoding Add Data parameter or provide a matching .cpg file. Save a DXF as UTF-8.
+**What to do:** For a Shapefile or dBASE table, set the encoding Add Data parameter or provide a matching .cpg file. Save a DXF as UTF-8. Export a MapInfo file again as UTF-8, or correct the Charset line of its .mif.
 
 ### `assumed.extrusion-direction` { #assumed.extrusion-direction }
 

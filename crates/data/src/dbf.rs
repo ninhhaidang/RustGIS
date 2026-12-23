@@ -48,6 +48,19 @@ impl DbfEncoding {
         }
     }
 
+    /// Decode a whole text file, and count the malformed sequences its decoder replaced with U+FFFD.
+    /// A single-byte set may pass a byte it has no letter for as a control character, which isn't
+    /// counted. The bytes are taken as they are: in a code page a byte order mark is ordinary
+    /// letters. Literal U+FFFD characters already in the file aren't counted.
+    pub(crate) fn decode_file(&self, bytes: &[u8]) -> (String, usize) {
+        use shapefile::dbase::Encoding as _;
+        match self {
+            Self::Standard(encoding) => decode_in_pieces(encoding, bytes),
+            Self::Oem(_) => (self.decoder().decode(bytes).unwrap_or_else(|_| String::from_utf8_lossy(bytes)).into_owned(), 0),
+            Self::Utf8 => decode_in_pieces(rs::UTF_8, bytes),
+        }
+    }
+
     /// Whether `text` holds bytes this encoding can't read. Its decoder puts U+FFFD in place of
     /// them without a word, so the read counts them itself ([`not_utf8`]). It asks the decoder
     /// `dbase` calls, so a count is of the values that were replaced. A DOS page gives every
@@ -130,6 +143,29 @@ impl DbfEncoding {
         match number {
             Ok(number) => Self::from_number(number),
             Err(_) => Self::from_label(&upper),
+        }
+    }
+}
+
+/// Decode a whole file's `bytes`, and count the malformed sequences replaced with U+FFFD. They go
+/// through a small buffer, as a decoder given a whole file takes three bytes of memory for each of
+/// its bytes.
+fn decode_in_pieces(encoding: &'static rs::Encoding, bytes: &[u8]) -> (String, usize) {
+    let mut decoder = encoding.new_decoder_without_bom_handling();
+    let mut piece = String::with_capacity(1 << 16);
+    let (mut text, mut lost, mut rest) = (String::with_capacity(bytes.len()), 0usize, bytes);
+    loop {
+        let (result, read) = decoder.decode_to_string_without_replacement(rest, &mut piece, true);
+        text.push_str(&piece);
+        piece.clear();
+        rest = rest.get(read..).unwrap_or_default();
+        match result {
+            rs::DecoderResult::InputEmpty => return (text, lost),
+            rs::DecoderResult::OutputFull => {}
+            rs::DecoderResult::Malformed(_, _) => {
+                text.push('\u{fffd}');
+                lost += 1;
+            }
         }
     }
 }
