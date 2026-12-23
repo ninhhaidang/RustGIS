@@ -302,8 +302,8 @@ Line, Split Line At Vertices, Feature Envelope To Polygon, Unsplit Line, Feature
 Points, Check Geometry, Repair Geometry and Compare Repairs; the overlays Clip, Erase, Intersect, Identity, Union,
 Symmetrical Difference, Update, Split and Dissolve; Minimum Bounding Geometry (convex hull),
 Feature To Point and Summarize Within; Select Layer By Location and Spatial Join; Buffer,
-Simplify, Points Along Lines and Near; and IDW Interpolation, Kriging, Kernel Density, Zonal
-Statistics and Tabulate Area (the last five as said below). Their other vector inputs are converted
+Simplify, Points Along Lines and Near; Hot Spot Analysis (Getis-Ord Gi\*); and IDW Interpolation,
+Kriging, Kernel Density, Zonal Statistics and Tabulate Area (the last five as said below). Their other vector inputs are converted
 into that system for the run, and their new layers are kept in it, so the coordinates of what they
 copy stay exactly as they were. An overlay there takes each edge as straight in that system, not in
 Web Mercator as it does in longitude/latitude, so where an edge crosses another can differ from the
@@ -578,6 +578,7 @@ Use these ids in `gp.run`'s `tool` parameter (`gp.tools` lists the available too
 | Summary Statistics | `summaryStatistics` | Analysis › Statistics |
 | Pivot Table | `pivotTable` | Analysis › Statistics |
 | Tabulate Intersection | `tabulateIntersection` | Analysis › Statistics |
+| Hot Spot Analysis (Getis-Ord Gi*) | `getisOrdGiStar` | Analysis › Statistics |
 | Export Features | `exportFeatures` | Conversion |
 | Vector to PMTiles | `vectorToPmtiles` | Analyze › Tools |
 | Raster to PMTiles | `rasterToPmtiles` | Analyze › Tools |
@@ -1625,6 +1626,34 @@ instead.
   projection can't take back to longitudes and latitudes is left out, and counted too.
 - **Limits:** a run makes at most 200,000 cells, and one whose area would need far more is refused
   before it's covered, with the count in the message.
+
+**Hot Spot Analysis (Getis-Ord Gi\*)** (`getisOrdGiStar`) finds where high or low values of a
+numeric field cluster among the points of a point layer. For each point it adds up the point's
+value and those of its nearest `neighbors` other points (8 by default), and compares that sum with
+the sum of that many values drawn at random from the whole layer (Ord and Getis, 1995, with equal
+weights). The output is a copy of the analyzed rows (all of them, or only the selected ones), in
+the same order, with four new fields: `gi_z`, the z-score (positive where high values cluster); `gi_p`, its two-sided p-value;
+`gi_bin`, from -3 (cold, 99% confidence) to 3 (hot, 99% confidence), 0 where nothing stands out;
+and `gi_neighbors`, the number of other points compared. A bin is 3, 2 or 1 for a p-value up to
+0.01, 0.05 or 0.10. With **Correct for Multiple Testing (FDR)** on (the default), the bins use
+Benjamini-Hochberg-adjusted p-values over all the points analyzed; `gi_p` is always the unadjusted
+one. A layer needs at least two more points than `neighbors`, and a field that is the same for
+every point can't be analyzed. With a selection, only the selected points are analyzed, and the output holds just those.
+
+Of equally distant neighbors the first in the layer is taken. On a longitude/latitude layer
+neighbors are ranked by an approximate flat distance, with east-west differences scaled by the
+cosine of each point's latitude, which the run's message says; the points of a layer in a local
+projected system (a UTM zone, a national grid) are ranked in its own plane. Web Mercator and the
+other world projections are worked on in longitude/latitude.
+
+On a longitude/latitude layer, points spanning more than 180 degrees of longitude are refused:
+select the points on one side of the antimeridian, or use a layer in a local projected system.
+Points degrees can't hold (a latitude past 90, say), which are coordinates in metres or feet held
+as degrees, are refused too, with a hint to give the layer the system they are in with Define
+Projection; metres that happen to fall within what degrees hold can't be told from degrees. A
+point with no value (or none that is a finite number), no geometry, a coordinate that isn't a
+finite number, or an empty or multi-part geometry is kept with empty results, and counted in a
+notice (`dropped.calculation-result`). Polygon layers aren't supported yet.
 
 ### Network tools
 

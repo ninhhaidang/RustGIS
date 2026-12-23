@@ -25,7 +25,8 @@ Based on the RustGIS user guide, Analysis › Geoprocessing tools
      suggest a rule and say what it changes before repairing)
    - selection: `selectByLocation`, `selectByAttributes`
    - statistics: `countPoints` (Summarize Within), `summaryStatistics`, `pivotTable`,
-     `tabulateIntersection`
+     `tabulateIntersection`, `getisOrdGiStar` (Hot Spot Analysis: where high or low values of a
+     numeric field cluster among the points of a point layer; adds a z-score, a p-value and a hot or cold bin to each point)
    - joins: `spatialJoin` (by location), `joinField` (by a key field)
    - conversion: `exportFeatures`
    - density: `kernelDensity`

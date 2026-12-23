@@ -9,6 +9,7 @@ mod contour;
 mod dissolve_lines;
 mod flowpath;
 mod geometry;
+mod hot_spot;
 mod lidar;
 mod network_analysis;
 mod repair_geometry;
@@ -1023,6 +1024,48 @@ pub static TOOLS: &[ToolSpec] = &[
             P { name: "output", label: "Output Name", kind: K::Text, required: false, default: "", help: "" },
         ],
         run: pivot_table,
+    },
+    ToolSpec {
+        id: "getisOrdGiStar",
+        name: "Hot Spot Analysis (Getis-Ord Gi*)",
+        toolbox: "Analysis › Statistics",
+        summary: "Finds where high or low values of a field cluster among points: a z-score, p-value and hot or cold spot bin for each point, from the point and its nearest neighbors.",
+        params: &[
+            P {
+                name: "input",
+                label: "Input Features",
+                kind: K::Layer,
+                required: true,
+                default: "",
+                help: "The point layer to analyze. Selected points only when there is a selection; points with no value or no single location are kept with empty results and reported.",
+            },
+            P {
+                name: "field",
+                label: "Value Field",
+                kind: K::NumericField,
+                required: true,
+                default: "",
+                help: "The numeric field whose clustering is measured. It must not be the same for every point.",
+            },
+            P {
+                name: "neighbors",
+                label: "Neighbors",
+                kind: K::Number,
+                required: false,
+                default: "8",
+                help: "A whole number of nearest points each point is compared with, besides itself. The layer needs at least two more points than this.",
+            },
+            P {
+                name: "fdr",
+                label: "Correct for Multiple Testing (FDR)",
+                kind: K::Bool,
+                required: false,
+                default: "true",
+                help: "On: the bins (gi_bin) use Benjamini-Hochberg-adjusted p-values, which keeps few false hot spots among many points. Off: they use the raw p-values. gi_p is always the raw two-sided p-value.",
+            },
+            P { name: "output", label: "Output Name", kind: K::Text, required: false, default: "", help: "" },
+        ],
+        run: hot_spot::run,
     },
     ToolSpec {
         id: "tabulateIntersection",
