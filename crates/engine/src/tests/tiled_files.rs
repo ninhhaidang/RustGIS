@@ -372,6 +372,31 @@ fn a_large_tiled_file_with_a_lossy_header_is_held_whole_and_says_so() {
     assert!(said.iter().any(|n| n.contains("read as longitude/latitude on WGS 84")), "{said:?}");
 }
 
+/// A large tiled file whose band is said to be continuous (`LAYER_TYPE` `athematic`, as the USGS
+/// 1 m elevation tiles say) loses nothing, so it is read in place; one said to hold classes, which
+/// isn't read, is held whole and says so.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_large_tiled_file_said_to_be_continuous_is_read_in_place() {
+    let folder = dir("layer-type");
+    let _held = HeldWhole::at(512);
+    for (kind, tiled) in [("athematic", true), ("thematic", false)] {
+        let path = folder.join(format!("{kind}.tif"));
+        std::fs::write(&path, rustgis_data::raster::cog::example(32, 16)).unwrap();
+        std::fs::write(
+            path.with_extension("tif.aux.xml"),
+            format!("<PAMDataset><PAMRasterBand band=\"1\"><Metadata><MDI key=\"LAYER_TYPE\">{kind}</MDI></Metadata></PAMRasterBand></PAMDataset>"),
+        )
+        .unwrap();
+        let mut s = Session::new(Project::default());
+        let mark = s.notice_mark();
+        s.run("layer.addData", &json!({"path": path})).unwrap();
+        assert_eq!(raster(&s, kind).tiled, tiled, "{kind}");
+        let lost = s.notices_since(mark).iter().filter(|n| n.text.contains("band metadata item(s) not read")).count();
+        assert_eq!(lost, usize::from(!tiled), "{kind}");
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn pam_band_records_are_reported_before_admission() {
