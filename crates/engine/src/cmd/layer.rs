@@ -7817,25 +7817,61 @@ fn land_live(
 pub(crate) const ADD_SQL_AHEAD: &str = "layer.addSql";
 
 /// Inputs extracted for a background `layer.addSql` read without mutating the session's global
-/// password cache (#4846).
+/// password cache (#4846, #5201).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct SqlSpec {
     sql: String,
     database: Option<rustgis_data::source::duckdb::Database>,
     password: Option<String>,
     crs: Option<String>,
+    name: String,
+    stream: Option<bool>,
 }
 
-/// Prepared DuckDB query output carried from a read-ahead or script/task worker to `add_sql`,
-/// checked against its SQL, normalized database label, and CRS so landing refuses a mismatched
-/// query rather than running DuckDB on the window thread (#4846).
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone)]
+impl SqlSpec {
+    /// Whether this query explicitly declined streaming (`"stream": false`, #5201).
+    pub(crate) fn declines_stream(&self) -> bool {
+        self.stream == Some(false)
+    }
+
+    /// Copies the query identity fields needed to build a [`PreparedSql::refused`] after running
+    /// `self`, without retaining any database password (#5201).
+    pub(crate) fn for_refusal(&self) -> Self {
+        Self {
+            sql: self.sql.clone(),
+            database: self.database.clone(),
+            password: None,
+            crs: self.crs.clone(),
+            name: String::new(),
+            stream: self.stream,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type MaterializedDataset = rustgis_data::Result<(rustgis_data::Dataset, rustgis_data::ReadReport)>;
+
+#[cfg(not(target_arch = "wasm32"))]
+type PreparedSqlPart = (rustgis_data::source::Family, Option<MaterializedDataset>);
+
+/// Prepared DuckDB query output carried from a read-ahead or script/task worker to `add_sql`,
+/// checked against its SQL, normalized database label, CRS, and streaming choice so landing
+/// refuses a mismatched query rather than running DuckDB or materializing rows on the window
+/// thread (#4846, #5201).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct PreparedSql {
     sql: String,
     database: Option<String>,
     crs: Option<String>,
+    /// Prepared `"stream"` option (`Some(b(p, "stream"))`) checked at landing; `None` only in
+    /// unit tests that inject a raw `Output` directly without preparing it through `run_sql_spec`.
+    stream: Option<Option<bool>>,
     result: Result<rustgis_data::source::duckdb::Output, String>,
+    /// Non-streamed parts materialized on the background worker in `bottom_first` order, moved
+    /// into [`Converted::replayed_dataset`] at landing so row materialization stays off the
+    /// window thread (`None` per entry when that part streams in place, #5201).
+    materialized_parts: Vec<PreparedSqlPart>,
     /// Worker-created layers from copy-ahead recording:
     /// `(map_instance, layer_id, layer_instance, features, materialized_dataset_and_report)`.
     /// Both `features` and the materialized dataset share the worker's `Arc`-backed row storage
@@ -7853,6 +7889,45 @@ impl PreparedSql {
         self.result.is_err()
     }
 
+    /// A prepared step that failed or was refused (for example, when queued steps exceed the
+    /// materialization memory budget, #5201).
+    pub(crate) fn refused(spec: SqlSpec, err: String) -> Self {
+        let full = spec.database.as_ref().map(|d| d.label());
+        Self {
+            sql: spec.sql,
+            database: full,
+            crs: spec.crs,
+            stream: Some(spec.stream),
+            result: Err(err),
+            materialized_parts: Vec::new(),
+            created_layers: Vec::new(),
+        }
+    }
+
+    /// Estimated bytes held by this step's already-materialized non-streamed datasets (#5201).
+    pub(crate) fn materialized_bytes(&self) -> usize {
+        self.materialized_parts.iter().fold(0usize, |total, (_, read)| {
+            let Some(Ok((ds, report))) = read else {
+                return total;
+            };
+            let split_bytes = report.split.iter().fold(0usize, |n, extra| n.saturating_add(extra.features.held_bytes()));
+            total.saturating_add(ds.features.held_bytes()).saturating_add(split_bytes)
+        })
+    }
+
+    /// Drops any materialized datasets and removes fresh DuckDB output files written for this
+    /// prepared step (used when a step is refused after running, #5201).
+    pub(crate) fn discard(self) {
+        let Self { result, materialized_parts, created_layers, .. } = self;
+        drop(materialized_parts);
+        drop(created_layers);
+        if let Ok(out) = result {
+            for part in &out.parts {
+                let _ = std::fs::remove_file(&part.path);
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn from_output_for_test(
         sql: &str,
@@ -7864,15 +7939,150 @@ impl PreparedSql {
             sql: sql.to_string(),
             database: database.map(str::to_string),
             crs: crs.map(str::to_string),
+            stream: None,
             result: Ok(out),
+            materialized_parts: Vec::new(),
             created_layers: Vec::new(),
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn materialized_count(&self) -> usize {
+        self.materialized_parts.iter().filter(|(_, read)| matches!(read, Some(Ok(_)))).count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn streamed_for_test(spec: SqlSpec, out: rustgis_data::source::duckdb::Output) -> Self {
+        let full = spec.database.as_ref().map(|d| d.label());
+        let materialized_parts = out.parts.iter().map(|part| (part.family, None)).collect();
+        Self {
+            sql: spec.sql,
+            database: full,
+            crs: spec.crs,
+            stream: Some(spec.stream),
+            result: Ok(out),
+            materialized_parts,
+            created_layers: Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn materialized_allocation_key(&self, index: usize) -> Option<std::sync::Weak<rustgis_data::Table>> {
+        self.materialized_parts.get(index).and_then(|(_, read)| read.as_ref()?.as_ref().ok().map(|(ds, _)| ds.features.allocation_key()))
+    }
+}
+
+/// Builds the `add_source_read` parameter object for one converted part (`"name"` and `"stream"`),
+/// shared between background SQL preparation and [`add_converted_inner`] so [`streams_source`]
+/// makes the exact same streaming decision on the worker and at landing (#5201).
+#[cfg(not(target_arch = "wasm32"))]
+fn converted_part_params(part_name: &str, single_override: Option<&str>, stream: Option<&Value>) -> Value {
+    let mut q = json!({"name": single_override.unwrap_or(part_name)});
+    if let Some(v) = stream {
+        q["stream"] = v.clone();
+    }
+    q
+}
+
+/// Materializes `src` when [`streams_source`] says it will be loaded whole rather than streamed
+/// in place (explicit `"stream": false`, small result `<= STREAM_ABOVE`, or a local Engineering
+/// CRS source). Returns `None` for streamed or refused sources (#5201).
+#[cfg(not(target_arch = "wasm32"))]
+fn materialize_if_not_streamed(src: &dyn rustgis_data::source::FeatureSource, q: &Value) -> Option<MaterializedDataset> {
+    matches!(streams_source(src, q), Some((false, _))).then(|| rustgis_data::source::split::materialize(src))
+}
+
+/// Materializes every non-streamed GeoParquet part of `out` on the background worker using the
+/// same [`ParquetSource::open_converted_path`], [`streams_source`], and
+/// [`rustgis_data::source::split::materialize`] path that [`add_converted_inner`] uses at
+/// landing (#5201). Sorts `out.parts` by [`bottom_first`] so part order matches [`duckdb_parts`].
+///
+/// Checks Cancel before each part and after the loop and propagates
+/// [`rustgis_data::DataError::Cancelled`] immediately so a cancelled run drops all partially
+/// materialized datasets. Non-cancel open and materialization errors are carried per-part so
+/// [`add_converted_inner`] reports or skips them identically to synchronous execution without
+/// re-opening or re-reading on the window thread; `None` is kept only for parts that opened
+/// cleanly and will stream (or be refused as an unservable engineering source).
+#[cfg(not(target_arch = "wasm32"))]
+fn materialize_sql_parts(
+    out: &mut rustgis_data::source::duckdb::Output,
+    name: &str,
+    database: Option<&rustgis_data::source::duckdb::Database>,
+    stream: Option<bool>,
+) -> Result<Vec<PreparedSqlPart>, String> {
+    use rustgis_data::source::{duckdb::Database, parquet::ParquetSource};
+    let original = match database {
+        Some(Database::File(path)) => Some(path.as_path()),
+        _ => None,
+    };
+    let mixed = out.parts.len() > 1;
+    out.parts.sort_by_key(|p| bottom_first(p.family));
+    let stream_val = stream.map(|s| json!(s));
+    let mut materialized = Vec::with_capacity(out.parts.len());
+    for part in &out.parts {
+        rustgis_data::progress::check().map_err(|e| super::data_error_message(&e))?;
+        let part_name = if mixed { format!("{name} ({})", part.family.label()) } else { name.to_string() };
+        let q = converted_part_params(&part_name, None, stream_val.as_ref());
+        let read = match ParquetSource::open_converted_path(&part.path, &part_name, original, None) {
+            Ok(opened) => materialize_if_not_streamed(&opened, &q),
+            Err(rustgis_data::DataError::Cancelled) => {
+                return Err(super::data_error_message(&rustgis_data::DataError::Cancelled));
+            }
+            // Carry non-cancel open errors as this part's materialization error so landing reports
+            // or skips them per existing single-/multi-part rules without falling back to opening
+            // or materializing on the window thread.
+            Err(e) => Some(Err(e)),
+        };
+        if matches!(read, Some(Err(rustgis_data::DataError::Cancelled))) {
+            return Err(super::data_error_message(&rustgis_data::DataError::Cancelled));
+        }
+        materialized.push((part.family, read));
+    }
+    rustgis_data::progress::check().map_err(|e| super::data_error_message(&e))?;
+    Ok(materialized)
+}
+
+/// Finalizes a background `layer.addSql` result after DuckDB has written `out`, materializing
+/// non-streamed parts off the window thread while checking Cancel and removing fresh DuckDB
+/// output files on error (#5201).
+#[cfg(not(target_arch = "wasm32"))]
+fn finish_sql_spec(spec: SqlSpec, mut out: rustgis_data::source::duckdb::Output) -> PreparedSql {
+    let SqlSpec { sql, database, crs, name, stream, .. } = spec;
+    let full = database.as_ref().map(|d| d.label());
+    let mut materialized_parts = Vec::new();
+    let result = match materialize_sql_parts(&mut out, &name, database.as_ref(), stream) {
+        Ok(parts) => {
+            materialized_parts = parts;
+            Ok(out)
+        }
+        Err(e) => {
+            for part in &out.parts {
+                let _ = std::fs::remove_file(&part.path);
+            }
+            Err(e)
+        }
+    };
+    PreparedSql { sql, database: full, crs, stream: Some(stream), result, materialized_parts, created_layers: Vec::new() }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn finish_sql_spec_for_test(spec: SqlSpec, out: rustgis_data::source::duckdb::Output) -> PreparedSql {
+    finish_sql_spec(spec, out)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn materialize_sql_source_for_test(
+    src: &dyn rustgis_data::source::FeatureSource,
+    stream: Option<bool>,
+) -> Option<MaterializedDataset> {
+    let stream_val = stream.map(|s| json!(s));
+    let q = converted_part_params(&src.info().name, None, stream_val.as_ref());
+    materialize_if_not_streamed(src, &q)
 }
 
 /// Extracts `layer.addSql`'s DuckDB inputs without touching the session's global password cache.
 /// Returns `None` for SQL pane results (`"ran"`), missing `"sql"`, or live-only database engines
-/// so `add_sql` handles those inline (#4846).
+/// so `add_sql` handles those inline (#4846, #5201).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn sql_spec_from_params(p: &Value) -> Option<SqlSpec> {
     if p.get("ran").is_some_and(|v| !v.is_null()) {
@@ -7880,8 +8090,10 @@ pub(crate) fn sql_spec_from_params(p: &Value) -> Option<SqlSpec> {
     }
     let sql = ps(p, "sql")?.to_string();
     let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
+    let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Query").to_string();
+    let stream = b(p, "stream");
     let (database, password) = parse_sql_database(p).ok()?;
-    Some(SqlSpec { sql, database, password, crs })
+    Some(SqlSpec { sql, database, password, crs, name, stream })
 }
 
 /// Runs `query` with an optional PostgreSQL password: inside a worker-local password scope
@@ -7904,25 +8116,28 @@ fn run_duckdb_with_password(
     }
 }
 
-/// Runs `spec` through DuckDB off the window thread, checking Cancel before and after the query
-/// (`external::run` also kills the DuckDB child process on Cancel every 50 ms, #4846).
+/// Runs `spec` through DuckDB off the window thread and materializes any non-streamed GeoParquet
+/// parts so landing moves them in via `replayed_dataset` without reading rows on the window thread.
+/// Checks Cancel before and after the query and while materializing each part (`external::run`
+/// also kills the DuckDB child process on Cancel every 50 ms, #4846, #5201).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn run_sql_spec(spec: SqlSpec) -> PreparedSql {
     use rustgis_data::source::duckdb;
-    let SqlSpec { sql, database, password, crs } = spec;
-    let full = database.as_ref().map(|d| d.label());
-    let result = (|| -> Result<duckdb::Output, String> {
+    let run = (|| -> Result<duckdb::Output, String> {
         rustgis_data::progress::check().map_err(|e| super::data_error_message(&e))?;
-        let query = duckdb::Query { sql: &sql, database: database.as_ref(), crs: crs.as_deref() };
-        let out = run_duckdb_with_password(&query, password.as_deref()).map_err(|e| super::data_error_message(&e))?;
-        rustgis_data::progress::check().map_err(|e| super::data_error_message(&e))?;
-        Ok(out)
+        let query = duckdb::Query { sql: &spec.sql, database: spec.database.as_ref(), crs: spec.crs.as_deref() };
+        run_duckdb_with_password(&query, spec.password.as_deref()).map_err(|e| super::data_error_message(&e))
     })();
-    PreparedSql { sql, database: full, crs, result, created_layers: Vec::new() }
+    match run {
+        Ok(out) => finish_sql_spec(spec, out),
+        Err(e) => PreparedSql::refused(spec, e),
+    }
 }
 
 /// Prepares `layer.addSql`'s DuckDB query on a background worker with indeterminate progress and
-/// Cancel; SQL pane results (`"ran"`) stay on the existing inline path (#4846).
+/// Cancel, holding any materialized non-streamed parts (1.0x) until landing moves them into the
+/// layer or discards them; SQL pane results (`"ran"`) stay on the existing inline path (#4846,
+/// #5201).
 #[cfg(not(target_arch = "wasm32"))]
 fn prepare_add_sql(_s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
     let Some(spec) = sql_spec_from_params(p) else {
@@ -7975,6 +8190,7 @@ fn add_sql(s: &mut Session, p: &Value) -> CmdResult {
         };
         let full = database.as_ref().map(|d| d.label());
         let ran = p.get("ran").and_then(Value::as_u64);
+        let mut prepared_parts: Vec<PreparedSqlPart> = Vec::new();
         let mut worker_created: Vec<(u64, u32, u64, rustgis_data::Features, Option<(rustgis_data::Dataset, rustgis_data::ReadReport)>)> =
             Vec::new();
         let out = match ran {
@@ -7993,9 +8209,14 @@ fn add_sql(s: &mut Session, p: &Value) -> CmdResult {
                 };
                 match ahead {
                     Some(ready) => {
-                        if ready.sql != sql || ready.database != full || ready.crs.as_deref() != crs {
+                        if ready.sql != sql
+                            || ready.database != full
+                            || ready.crs.as_deref() != crs
+                            || ready.stream.is_some_and(|prepared_stream| prepared_stream != b(p, "stream"))
+                        {
                             return Err("the SQL query changed since it was prepared: run it again".into());
                         }
+                        prepared_parts = ready.materialized_parts;
                         worker_created = ready.created_layers;
                         ready.result?
                     }
@@ -8024,7 +8245,9 @@ fn add_sql(s: &mut Session, p: &Value) -> CmdResult {
                                             sql: sql.to_string(),
                                             database: full.clone(),
                                             crs: crs.map(str::to_string),
+                                            stream: Some(b(p, "stream")),
                                             result: Err(err.clone()),
+                                            materialized_parts: Vec::new(),
                                             created_layers: Vec::new(),
                                         },
                                     );
@@ -8046,9 +8269,19 @@ fn add_sql(s: &mut Session, p: &Value) -> CmdResult {
             family,
         };
         let mut parts = duckdb_parts(s, name, out, origin);
-        if parts.len() == worker_created.len() {
+        if !worker_created.is_empty() && parts.len() == worker_created.len() {
             for (part, (_, _, _, _, replayed_ds)) in parts.iter_mut().zip(&mut worker_created) {
-                part.replayed_dataset = replayed_ds.take();
+                part.replayed_dataset = replayed_ds.take().map(Ok);
+            }
+        } else if !prepared_parts.is_empty()
+            && parts.len() == prepared_parts.len()
+            && parts
+                .iter()
+                .zip(&prepared_parts)
+                .all(|(part, (family, _))| matches!(&part.origin, ConvertedOrigin::Duckdb(d) if d.family == *family))
+        {
+            for (part, (_, replayed)) in parts.iter_mut().zip(prepared_parts) {
+                part.replayed_dataset = replayed;
             }
         }
         // The name given names the layer, or the layers by geometry type.
@@ -8108,7 +8341,9 @@ fn add_sql(s: &mut Session, p: &Value) -> CmdResult {
                     sql: sql.to_string(),
                     database: full,
                     crs: crs.map(str::to_string),
+                    stream: Some(b(p, "stream")),
                     result: Ok(out),
+                    materialized_parts: Vec::new(),
                     created_layers: live_layers,
                 },
                 created,
@@ -8174,10 +8409,11 @@ pub(crate) struct Converted {
     /// says so too.
     zm_dropped: bool,
     origin: ConvertedOrigin,
-    /// Pre-materialized dataset and its [`rustgis_data::ReadReport`] notices from a script
-    /// copy-ahead recording, reused during live replay so rows are shared via `Arc` without a
-    /// second Parquet read or lost notices (#4846).
-    replayed_dataset: Option<(rustgis_data::Dataset, rustgis_data::ReadReport)>,
+    /// Pre-materialized dataset (or its non-cancel materialization error) and
+    /// [`rustgis_data::ReadReport`] notices from background SQL preparation or script copy-ahead
+    /// recording, moved into landing so rows are neither re-read on the window thread nor cloned,
+    /// while preserving all notices (#4846, #5201).
+    replayed_dataset: Option<MaterializedDataset>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -8213,13 +8449,7 @@ fn add_converted_inner(
         ConvertedOrigin::Duckdb(d) => d.table.clone().unwrap_or_default(),
     };
     for c in converted {
-        let mut q = json!({"name": c.name});
-        if let Some(n) = ps(p, "name").filter(|_| single) {
-            q["name"] = json!(n);
-        }
-        if let Some(v) = p.get("stream") {
-            q["stream"] = v.clone();
-        }
+        let q = converted_part_params(&c.name, ps(p, "name").filter(|_| single), p.get("stream"));
         let file = c.path.display().to_string();
         let mut part_report: Option<rustgis_data::ReadReport> = None;
         // One layer that can't be added doesn't stop the others.
@@ -8231,27 +8461,34 @@ fn add_converted_inner(
             }
             ConvertedOrigin::Duckdb(d) => {
                 use rustgis_data::source::{duckdb::Database, parquet::ParquetSource};
-                let database = d.database.as_deref().map(Database::parse);
-                let original = match &database {
-                    Some(Database::File(path)) => Some(path.as_path()),
-                    _ => None,
-                };
-                ParquetSource::open_converted_path(&c.path, &c.name, original, None).map_err(|e| e.with_context(&file)).and_then(|opened| {
-                    let whole = match c.replayed_dataset {
-                        Some(replayed) => Some(Ok(replayed)),
-                        None if recorded_reports.is_some() && matches!(streams_source(&opened, &q), Some((false, _))) => {
-                            let materialized = rustgis_data::source::split::materialize(&opened);
-                            if let Ok((_, r)) = &materialized {
-                                let mut kept = r.clone();
-                                kept.split.clear();
-                                part_report = Some(kept);
-                            }
-                            Some(materialized)
-                        }
-                        None => None,
-                    };
-                    add_source_read(s, &q, Origin::Path(&file), Some(Box::new(opened)), whole, None)
-                })
+                match c.replayed_dataset {
+                    Some(Err(e)) => Err(e.with_context(&file)),
+                    replayed => {
+                        let database = d.database.as_deref().map(Database::parse);
+                        let original = match &database {
+                            Some(Database::File(path)) => Some(path.as_path()),
+                            _ => None,
+                        };
+                        ParquetSource::open_converted_path(&c.path, &c.name, original, None).map_err(|e| e.with_context(&file)).and_then(
+                            |opened| {
+                                let whole = match replayed {
+                                    Some(replayed) => Some(replayed),
+                                    None if recorded_reports.is_some() => {
+                                        materialize_if_not_streamed(&opened, &q).inspect(|materialized| {
+                                            if let Ok((_, r)) = materialized {
+                                                let mut kept = r.clone();
+                                                kept.split.clear();
+                                                part_report = Some(kept);
+                                            }
+                                        })
+                                    }
+                                    None => None,
+                                };
+                                add_source_read(s, &q, Origin::Path(&file), Some(Box::new(opened)), whole, None)
+                            },
+                        )
+                    }
+                }
             }
         };
         let r = match added {
