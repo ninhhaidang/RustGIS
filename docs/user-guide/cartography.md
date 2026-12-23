@@ -50,7 +50,8 @@ Select a layer in Layers and open **Style › Symbology** (or the Symbology pane
   (`layer.symbology={"type": "unique", "expression": "…"}`).
 - **Graduated Colors**: 1 to 12 classes of a numeric field by natural breaks (Jenks), equal
   interval, quantile, geometric interval, standard deviation, arithmetic progression or head/tail
-  breaks (the Method list is in alphabetical order). For those methods, and for Manual with no
+  breaks (the Method list is in alphabetical order). A new field keeps the method and the number of
+  classes, except after Manual, whose bounds belong to the old field. For those methods, and for Manual with no
   bounds to keep, a class count that isn't a whole number from 1 to 12 is refused. Quantile sorts
   the values and places each
   class's upper bound at an **observed value**, without interpolation between values. It aims for
