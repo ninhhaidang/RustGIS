@@ -5046,8 +5046,10 @@ fn neighborhood(s: &mut Session, p: &Value) -> CmdResult {
     Ok(json!({"radiusKm": radius / 1000.0, "layers": out}))
 }
 
-/// Generate points in resident polygons kept by the selection and definition query. An
-/// unreadable saved query leaves those polygons unfiltered and is reported once.
+/// Generate points in resident polygons kept by the selection and definition query: of a layer
+/// read in place, those read for the view, which is said (#4940) unless a selection names the
+/// polygons, as it is of ones the layer holds. An unreadable saved query leaves those polygons
+/// unfiltered and is reported once.
 fn simulate(s: &mut Session, p: &Value) -> CmdResult {
     let id = s.layer_id(p)?;
     let l = s.map().layer(id).ok_or("no such layer")?;
@@ -5055,6 +5057,13 @@ fn simulate(s: &mut Session, p: &Value) -> CmdResult {
         return Err("points are simulated inside polygons".into());
     }
     let name = out_name(p, format!("{}_simulated", l.name))?;
+    // What to say of the part of a layer read in place that the run looks at, worded as
+    // Exploratory Analysis words it; nothing for a selection.
+    let looked_at = l.selection.is_empty().then(|| {
+        let has_query =
+            rustgis_data::rows::Query::compile(l.definition_query.as_deref(), &l.dataset).is_ok_and(|query| query.is_filtered());
+        if has_query { super::select::Checked::FilteredAnalysis } else { super::select::Checked::Analysis }
+    });
     let resolved = l.resolve_rows(&l.dataset, rustgis_map::rows::Policy::SelectionAndQuery, None)?;
     let query_notice = resolved.query_error.and_then(|error| {
         use crate::notice_text::NoticeText;
@@ -5150,6 +5159,10 @@ fn simulate(s: &mut Session, p: &Value) -> CmdResult {
             rustgis_data::loss::LossCode::DroppedFeature,
             format!("{}: {dropped} polygon(s) of {source} {why}, so no points are simulated in them", ds.name),
         ));
+    }
+    // The polygons looked at are the part of a layer read in place that was read for the view.
+    if let Some(what) = looked_at {
+        super::select::say_streamed_checked(s, id, what);
     }
     let nid = super::layer::add_dataset(s, ds);
     Ok(json!({"layer": nid, "points": n}))

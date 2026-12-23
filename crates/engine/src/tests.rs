@@ -18475,6 +18475,98 @@ fn explore_profile_domain_and_similar_on_a_streamed_layer_say_how_much_they_look
     );
 }
 
+/// A FlatGeobuf of a grid of small squares over the world (`n` × `n`), numbered: each has one of
+/// [`grid_fgb`]'s points as its lower left corner.
+#[cfg(not(target_arch = "wasm32"))]
+fn grid_squares_fgb(name: &str, n: usize) -> std::path::PathBuf {
+    use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
+    let mut ds = Dataset::new(name, GeometryType::Polygon, vec![Field::new("i", FieldType::Integer)]);
+    for i in 0..n {
+        for j in 0..n {
+            let (x, y) = (-179.0 + 358.0 * i as f64 / (n - 1) as f64, -80.0 + 160.0 * j as f64 / (n - 1) as f64);
+            let ring =
+                vec![Coord::new(x, y), Coord::new(x + 0.1, y), Coord::new(x + 0.1, y + 0.1), Coord::new(x, y + 0.1), Coord::new(x, y)];
+            ds.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![V::Int((i * n + j) as i64)]);
+        }
+    }
+    let p = std::env::temp_dir().join(format!("rustgis-engine-{}-{name}.fgb", std::process::id()));
+    rustgis_data::io::write_path(&ds, &p).unwrap();
+    p
+}
+
+/// Simulation makes its points in the polygons read for the view of a layer read in place, and
+/// says how many of the layer's that is, as the other Workflows answers do (#4940). A selection is
+/// of polygons the layer holds, so a run on one says nothing; nor does a layer read in full for
+/// the view or loaded whole.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn simulation_on_a_streamed_layer_says_how_much_it_looked_at() {
+    let path = grid_squares_fgb("streamedsimulation", 50);
+    let _file = scopeguard_remove(&path);
+    // How many points a run made, and what it said of the part read.
+    let simulate = |s: &mut Session, layer: u32| {
+        let mark = s.notice_mark();
+        let made = s.run("analysis.simulate", &json!({"layer": layer, "count": 1})).unwrap();
+        let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains("read for the view")).collect();
+        (made["points"].as_u64().unwrap(), said)
+    };
+    // The layer read in place, its view holding part of it.
+    let open = || {
+        let mut s = Session::new(Project::default());
+        s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true})).unwrap();
+        let layer = s.map().layers[0].id;
+        let v = view_of(&mut s, rustgis_geom::Extent::new(0.0, 0.0, 60.0, 40.0));
+        crate::render::render_png(s.map_mut(), &v).unwrap();
+        let read = s.map().layer(layer).unwrap().dataset.features.len();
+        assert!(read > 0 && read < 2500, "part of the layer is read: {read}");
+        (s, layer, read)
+    };
+    // Before any view is drawn, as on the command line: no polygon is read, so no point is made,
+    // and the run says so.
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true})).unwrap();
+    let layer = s.map().layers[0].id;
+    let (points, said) = simulate(&mut s, layer);
+    assert_eq!(points, 0, "nothing is read before a view is drawn");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("only 0 of its 2500 features read for the view were analyzed") && said[0].contains("layer.loadAll"),
+        "{said:?}"
+    );
+    let (mut s, layer, read) = open();
+    let (points, said) = simulate(&mut s, layer);
+    assert_eq!(points, read as u64, "a point in each polygon read for the view");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("streamedsimulation")
+            && said[0].contains(&format!("only {read} of its 2500 features read for the view were analyzed"))
+            && said[0].contains("layer.loadAll"),
+        "{said:?}"
+    );
+    // A selection is of polygons the layer holds: the run is on all of them, and says nothing.
+    s.map_mut().layer_mut(layer).unwrap().selection = vec![0];
+    let (points, said) = simulate(&mut s, layer);
+    assert_eq!((points, said.len()), (1, 0), "{said:?}");
+    s.map_mut().layer_mut(layer).unwrap().selection.clear();
+    // All of it read for the view, or loaded whole: nothing said.
+    let v = view_of(&mut s, rustgis_geom::Extent::new(-180.0, -80.0, 180.0, 80.0));
+    crate::render::render_png(s.map_mut(), &v).unwrap();
+    assert_eq!(s.map().layer(layer).unwrap().dataset.features.len(), 2500);
+    for loaded in [false, true] {
+        if loaded {
+            s.run("layer.loadAll", &json!({"layer": layer})).unwrap();
+        }
+        let (points, said) = simulate(&mut s, layer);
+        assert_eq!((points, said.len()), (2500, 0), "loaded {loaded}: {said:?}");
+    }
+    // With a definition query the notice is the one for filtered rows, as Exploratory Analysis gives it.
+    let (mut s, layer, _) = open();
+    s.run("layer.definitionQuery", &json!({"layer": layer, "where": "i >= 0"})).unwrap();
+    let (_, said) = simulate(&mut s, layer);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("read for the view were considered") && said[0].contains("layer.loadAll"), "{said:?}");
+}
+
 /// Select By Attributes on a layer read in place tried the clause on the part read for the view
 /// only, and says so, instead of "0 features selected" alone (#4498).
 #[cfg(not(target_arch = "wasm32"))]
