@@ -2985,6 +2985,11 @@ pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
     let left = map.map_or(screen.min.x, |map| map.min.x);
     let width = 340.0_f32.min((right - left - 40.0).max(200.0));
     let mut y = over_map.or(map.map(|map| map.max.y + 8.0)).unwrap_or(screen.max.y).max(screen.min.y + 84.0) - 40.0;
+    // Over everything, but under a menu while one is open, whose rows they would cover (#5555):
+    // then right over the modal dialog the menu is in, or else over the windows.
+    let menu_open = egui::Popup::is_any_open(ctx);
+    let modal = ctx.memory(|m| m.top_modal_layer()).filter(|_| menu_open);
+    let order = if menu_open { modal.map_or(egui::Order::Middle, |modal| modal.order) } else { egui::Order::Tooltip };
     let mut show_record = None;
     let mut fixed = None;
     for (i, toast) in app.map.toasts.iter_mut().rev().take(KEPT_OPEN).enumerate() {
@@ -3003,7 +3008,9 @@ pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
             .pivot(egui::Align2::LEFT_BOTTOM)
             .fixed_pos(pos2(right - width - 24.0, y))
             .constrain_to(egui::Rect::from_min_max(screen.min, pos2(screen.max.x, y)))
-            .order(egui::Order::Tooltip)
+            .order(order)
+            // egui takes the change of order for a new area: faded in, it would blink with each menu.
+            .fade_in(false)
             .show(ctx, |ui| {
                 // A bottom-anchored area's previous size must not cap an expanding disclosure.
                 ui.set_max_height((y - screen.min.y).max(48.0));
@@ -3039,6 +3046,13 @@ pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
                             });
                     });
             });
+        // In each frame, as a dialog clicked meanwhile is raised.
+        let layer = shown.response.layer_id;
+        match modal {
+            Some(modal) => ctx.set_sublayer(modal, layer),
+            None if menu_open => ctx.move_to_top(layer),
+            None => {}
+        }
         // Closing starts a fresh lifetime, independently of hovering and animation.
         if toast.details_open || details_open || shown.response.contains_pointer() {
             toast.at = now;
@@ -3703,6 +3717,131 @@ mod tests {
         h.input_mut().time = Some(h.ctx.input(|i| i.time) + 10.0);
         h.run_steps(5);
         assert!(h.state().map.toasts.is_empty(), "collapsed details expire normally");
+    }
+
+    /// A notice is under an open menu, so every row can be read and clicked, whether it came before
+    /// the menu, in the same frame or after it; with the menu closed it is on top again (#5555).
+    #[test]
+    fn a_notice_is_under_an_open_menu() {
+        use egui_kittest::kittest::Queryable;
+        for when in ["before", "with", "after"] {
+            let mut app = RustGisApp::with_sample();
+            app.session.table_layer = app.session.map().layer_by_name("Cities").map(|l| l.id);
+            let mut h = egui_kittest::Harness::builder().with_step_dt(0.25).with_size(vec2(1250.0, 878.0)).build_ui_state(
+                |ui, app: &mut RustGisApp| {
+                    app.logic(&ui.ctx().clone());
+                    app.ui(ui);
+                },
+                app,
+            );
+            h.run_steps(6);
+            let notify = |h: &mut egui_kittest::Harness<'_, RustGisApp>| h.state_mut().session.notify("The value is refused", true);
+            if when == "before" {
+                notify(&mut h);
+                h.run_steps(3);
+            }
+            let pos = h.get_by_label("worldcity").rect().center();
+            if when == "with" {
+                notify(&mut h);
+            }
+            // In one frame, as a tap comes, so that the notice and the menu can first show together.
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            h.input_mut().events.extend([egui::Event::PointerMoved(pos), button(true), button(false)]);
+            h.step();
+            if when == "after" {
+                notify(&mut h);
+            }
+            h.run_steps(3);
+            let row = h.get_by_label("Show All Columns").rect();
+            let notice = egui::Id::unique(("toast", h.state().map.toasts.last().unwrap().id));
+            let both = row.intersect(h.ctx.memory(|m| m.area_rect(notice)).unwrap());
+            assert!(both.is_positive(), "{when}: the notice and the menu's row are in one place");
+            let on_top = |h: &egui_kittest::Harness<'_, RustGisApp>| h.ctx.layer_id_at(both.center()).unwrap().id;
+            assert_ne!(on_top(&h), notice, "{when}: the menu's row is on top");
+            h.key_press(egui::Key::Escape);
+            h.run_steps(2);
+            assert!(h.query_by_label("Show All Columns").is_none(), "{when}: the menu closed");
+            assert_eq!(on_top(&h), notice, "{when}: the notice is on top again");
+        }
+    }
+
+    /// A notice stays over a dialog while a menu of the dialog is open, also when the dialog is
+    /// clicked, which raises it.
+    #[test]
+    fn a_notice_is_over_a_dialog_whose_menu_is_open() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.run("ui.dialog", serde_json::json!({"name": "selectByAttributes"})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_step_dt(0.25).with_size(vec2(1000.0, 700.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::ComboBox, "Selection Type").click();
+        h.run_steps(2);
+        h.state_mut().session.notify("The value is refused", true);
+        h.run_steps(3);
+        let pos = h.get_by_label("Input Rows").rect().center();
+        let dialog = h.ctx.layer_id_at(pos).unwrap();
+        let notice = egui::Id::unique(("toast", h.state().map.toasts.last().unwrap().id));
+        let notice = egui::LayerId::new(dialog.order, notice);
+        let layers = |h: &egui_kittest::Harness<'_, RustGisApp>| -> Vec<_> {
+            h.ctx.memory(|m| m.layer_ids().filter(|l| [dialog, notice].contains(l)).collect())
+        };
+        assert_eq!(layers(&h), [dialog, notice], "back to front, the menu open");
+        // Pressed and held: the menu closes only when the button is let go.
+        let modifiers = Default::default();
+        let press = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers };
+        h.input_mut().events.extend([egui::Event::PointerMoved(pos), press]);
+        h.run_steps(2);
+        assert!(egui::Popup::is_any_open(&h.ctx), "the menu is still open");
+        assert_eq!(layers(&h), [dialog, notice], "back to front, the dialog clicked");
+    }
+
+    /// While a menu is open in a modal dialog, a notice is over the dialog and under the menu.
+    #[test]
+    fn a_notice_is_between_a_modal_dialog_and_its_menu() {
+        use egui_kittest::kittest::Queryable;
+        for before in [true, false] {
+            let mut app = RustGisApp::with_sample();
+            app.ui.command_search = Some("ui.theme".into());
+            let mut h = egui_kittest::Harness::builder().with_step_dt(0.25).with_size(vec2(1000.0, 700.0)).build_ui_state(
+                |ui, app: &mut RustGisApp| {
+                    app.logic(&ui.ctx().clone());
+                    app.ui(ui);
+                },
+                app,
+            );
+            h.run_steps(3);
+            if before {
+                h.state_mut().session.notify("The value is refused", true);
+                h.run_steps(2);
+            }
+            let dialog = h.ctx.memory(|m| m.area_rect(m.top_modal_layer().unwrap().id)).unwrap();
+            h.get_all_by_label_contains("Theme").find(|n| dialog.contains_rect(n.rect())).unwrap().click_secondary();
+            h.run_steps(2);
+            if !before {
+                h.state_mut().session.notify("The value is refused", true);
+                h.run_steps(3);
+            }
+            assert!(egui::Popup::is_any_open(&h.ctx), "the menu is open");
+            let row = h.get_all_by_label("Keyboard Shortcuts").last().unwrap().rect().center();
+            let menu = h.ctx.layer_id_at(row).unwrap();
+            let modal = h.ctx.memory(|m| m.top_modal_layer()).unwrap();
+            let notice = egui::Id::unique(("toast", h.state().map.toasts.last().unwrap().id));
+            let notice = egui::LayerId::new(modal.order, notice);
+            let layers: Vec<_> = h.ctx.memory(|m| m.layer_ids().filter(|l| [modal, notice, menu].contains(l)).collect());
+            assert_eq!(layers, [modal, notice, menu], "back to front, the notice before the menu: {before}");
+        }
     }
 
     #[test]
