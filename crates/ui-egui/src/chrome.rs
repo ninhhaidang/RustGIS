@@ -3046,7 +3046,7 @@ pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
                             });
                     });
             });
-        // In each frame, as a dialog clicked meanwhile is raised.
+        // Raised again in each frame while a menu is open: a dialog clicked is raised over the notice.
         let layer = shown.response.layer_id;
         match modal {
             Some(modal) => ctx.set_sublayer(modal, layer),
@@ -3805,6 +3805,10 @@ mod tests {
         h.run_steps(2);
         assert!(egui::Popup::is_any_open(&h.ctx), "the menu is still open");
         assert_eq!(layers(&h), [dialog, notice], "back to front, the dialog clicked");
+        egui::Popup::close_all(&h.ctx);
+        h.run_steps(2);
+        let at = h.ctx.memory(|m| m.area_rect(notice.id)).unwrap().center();
+        assert_eq!(h.ctx.layer_id_at(at), Some(egui::LayerId::new(egui::Order::Tooltip, notice.id)), "over everything again");
     }
 
     /// While a menu is open in a modal dialog, a notice is over the dialog and under the menu.
@@ -3841,6 +3845,13 @@ mod tests {
             let notice = egui::LayerId::new(modal.order, notice);
             let layers: Vec<_> = h.ctx.memory(|m| m.layer_ids().filter(|l| [modal, notice, menu].contains(l)).collect());
             assert_eq!(layers, [modal, notice, menu], "back to front, the notice before the menu: {before}");
+            // Escape would close Command Search too.
+            egui::Popup::close_all(&h.ctx);
+            h.run_steps(2);
+            assert_eq!(h.ctx.memory(|m| m.top_modal_layer()), Some(modal), "the dialog is still open");
+            // Only what is over a modal dialog is found at a point.
+            let at = h.ctx.memory(|m| m.area_rect(notice.id)).unwrap().center();
+            assert_eq!(h.ctx.layer_id_at(at), Some(egui::LayerId::new(egui::Order::Tooltip, notice.id)), "over the dialog again");
         }
     }
 

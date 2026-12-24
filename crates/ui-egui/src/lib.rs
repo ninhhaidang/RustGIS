@@ -11360,9 +11360,10 @@ impl RustGisApp {
         // The keys that follow a click of this frame, now that the panes have taken it and the
         // dialogs it opened are up. Before the notices, which a key that can't run adds to.
         chrome::late_keys(self, &ctx);
-        chrome::notices(self, &ctx);
-        // After every field is drawn: one right-clicked opens its menu.
+        // After every field is drawn: one right-clicked opens its menu. Before the notices, which
+        // go under it.
         fieldmenu::show(self, &ctx);
+        chrome::notices(self, &ctx);
         if let Some(text) = self.ui.copy_out.take() {
             ctx.copy_text(text);
         }
