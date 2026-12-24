@@ -1966,7 +1966,7 @@ rustgis-cli run --data Reflectance.tif --cmd 'share.exportRaster={"layer":"Refle
 
 GeoTIFFs may be regular or cloud-optimised: grey, RGB(A), palette (coloured by the file's colour
 table, as land cover such as the NLCD is) or multiband, of any pixel type, tiled or striped, and
-compressed with Deflate, LZW, PackBits, JPEG, Zstandard or LERC (alone, or wrapped in Deflate or
+compressed with Deflate, LZW, PackBits, JPEG, WebP, Zstandard or LERC (alone, or wrapped in Deflate or
 Zstandard, as GDAL writes it; samples LERC marks invalid are no-data, and an alpha GDAL kept as
 LERC's mask is put back). JPEG-compressed YCbCr images are shown
 as RGB; other YCbCr and CMYK images aren't read. A rotated or skewed image is resampled (nearest pixel)

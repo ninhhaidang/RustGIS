@@ -5238,6 +5238,18 @@ mod tests {
         b[compression + 8..compression + 10].copy_from_slice(&50000u16.to_le_bytes());
     }
 
+    /// A 16 × 16 RGB file GDAL 3.13.4 wrote (`gdal_create -burn 200 -burn 90 -burn 9`, then
+    /// `gdal_translate -co COMPRESS=WEBP -co WEBP_LOSSLESS=YES`): the tiff crate decodes WebP by a
+    /// feature of its own.
+    #[test]
+    fn webp_compressed_files_are_read() {
+        let r = read(std::io::Cursor::new(include_bytes!("../../tests/data/webp_lossless.tif")), "webp").unwrap();
+        assert_eq!((r.width, r.height, r.bands.len(), r.crs), (16, 16, 3, Crs::Epsg(32632)));
+        for (band, value) in [200.0, 90.0, 9.0].into_iter().enumerate() {
+            assert!((0..256i64).all(|i| r.value(band, i % 16, i / 16) == Some(value)), "band {band}");
+        }
+    }
+
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn zstd_compressed_files_are_read() {

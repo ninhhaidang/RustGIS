@@ -58,8 +58,9 @@ fn files_gdal_reads_are_held_in_their_own_system() {
     assert!((c.x - 2_600_000.0).abs() < 0.01 && (c.y - 1_200_000.0).abs() < 0.01, "{c:?}");
     assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("longitude/latitude (WGS 84)")));
     let mark = s.notice_mark();
-    let r =
-        s.run("layer.addData", &json!({"path": made("nell", "GMT", "gmt", "+proj=nell +datum=WGS84 +units=m"), "stream": false})).unwrap();
+    let r = s
+        .run("layer.addData", &json!({"path": made("compact", "GMT", "gmt", "+proj=comill +datum=WGS84 +units=m"), "stream": false}))
+        .unwrap();
     let id = r["layer"].as_u64().unwrap() as u32;
     assert_eq!(s.map().layer(id).unwrap().dataset.coord_crs(), Crs::LonLat);
     let c = first_point(&s, id);

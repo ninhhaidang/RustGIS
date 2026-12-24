@@ -6538,8 +6538,8 @@ dependencies = [
 
 [[package]]
 name = "terrio-crs"
-version = "0.4.0"
-source = "git+https://github.com/opengeos/terrio?rev=a9ff7e1e00a3f169000a730d3adcfb74ceefdd2a#a9ff7e1e00a3f169000a730d3adcfb74ceefdd2a"
+version = "0.5.0"
+source = "git+https://github.com/opengeos/terrio?rev=c01faab88911d3a6262ae7848c9f278dae369934#c01faab88911d3a6262ae7848c9f278dae369934"
 dependencies = [
  "geographiclib-rs",
  "libc",

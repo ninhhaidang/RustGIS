@@ -10,7 +10,7 @@ use rustgis_geom::{Coord, lonlat_to_merc, merc_to_lonlat};
 use serde::{Deserialize, Serialize};
 
 /// The PROJ definition of an EPSG code, as GDAL 3.13.3 writes it (`OSRExportToProj4`, with its
-/// `+towgs84`) from terrio-crs's EPSG catalog (PROJ 9.9.0, EPSG v13.102), or of a code the catalog
+/// `+towgs84`) from terrio-crs's EPSG catalog (PROJ 9.9.1, EPSG v13.108), or of a code the catalog
 /// can't compute that RustGIS read before ([`UNCOMPUTED_EPSG`]). `None` for a code neither has, or
 /// one of heights alone. terrio-crs transforms a catalog code from the catalog itself
 /// ([`Crs::transformer`]).
@@ -158,7 +158,7 @@ pub fn bare_number_is_esri(code: u32) -> bool {
 }
 
 /// The PROJ definition of one of Esri's projected coordinate systems (`ESRI:102033`, South
-/// America Albers), as GDAL 3.13.3 writes it from terrio-crs's catalog of them (PROJ 9.9.0's ESRI
+/// America Albers), as GDAL 3.13.3 writes it from terrio-crs's catalog of them (PROJ 9.9.1's ESRI
 /// authority), else of one the catalog lacks that RustGIS read before ([`UNCOMPUTED_ESRI`]).
 /// `None` for a code neither has.
 pub fn esri_proj4(code: u32) -> Option<&'static str> {
@@ -807,6 +807,8 @@ impl Crs {
             "wag6",
             "wag7",
             "loxim",
+            "lagrng",
+            "mbtfpp",
             "mbtfps",
             "mbt_s",
             "goode",
@@ -820,9 +822,13 @@ impl Crs {
             "putp1",
             "putp2",
             "putp3",
+            "putp3p",
             "putp4p",
             "putp5",
+            "putp5p",
             "putp6",
+            "putp6p",
+            "qua_aut",
             "quau",
             "gins8",
             "collg",
@@ -2189,12 +2195,65 @@ struct Terrio {
     eck4: bool,
 }
 
-/// The pseudo-cylindrical world projections whose inverse may go on past their edges (Natural
-/// Earth's gives 179.8°W for a place a thousandth past 180°E, and a longitude for a place past a
-/// pole), by PROJ's name: what their inverse gives is taken forward again and must land where it
-/// was. A cylindrical projection's inverse past its east or west edge is a longitude round the
-/// world, as PROJ gives it, and stays.
-const WRAPPING: [&str; 9] = ["natearth", "wintri", "eck4", "robin", "moll", "eqearth", "sinu", "wag4", "wag5"];
+/// The world projections whose inverse may go on past their edges, by PROJ's name (Natural Earth's
+/// gives 179.8°W for a place a thousandth past 180°E, and a longitude for a place past a pole).
+/// Most are pseudo-cylindrical; Two-Point Equidistant (`tpeqd`) has no meridian for an edge, but
+/// its inverse goes on past its outline too. What their inverse gives is taken forward again and
+/// must land where it was. A cylindrical projection's inverse past its east or west edge is a
+/// longitude round the world, as PROJ gives it, and stays.
+const WRAPPING: &[&str] = &[
+    "natearth",
+    "wintri",
+    "eck4",
+    "robin",
+    "moll",
+    "eqearth",
+    "sinu",
+    "wag4",
+    "wag5",
+    "natearth2",
+    "eck1",
+    "eck2",
+    "eck3",
+    "eck5",
+    "eck6",
+    "qua_aut",
+    "loxim",
+    "mbtfpq",
+    "mbtfpp",
+    "mbtfps",
+    "mbt_s",
+    "crast",
+    "times",
+    "kav5",
+    "kav7",
+    "wag1",
+    "wag2",
+    "wag3",
+    "wag6",
+    "putp1",
+    "putp2",
+    "putp3",
+    "putp3p",
+    "putp4p",
+    "putp5",
+    "putp5p",
+    "putp6",
+    "putp6p",
+    "fouc",
+    "fouc_s",
+    "weren",
+    "hammer",
+    "hatano",
+    "collg",
+    "fahey",
+    "nell",
+    "nell_h",
+    "wink1",
+    "wink2",
+    "lagrng",
+    "tpeqd",
+];
 
 impl Terrio {
     /// A world projection's coordinates `c` to longitude/latitude through `inverse` (to WGS 84,
@@ -2844,7 +2903,7 @@ impl Transformer {
                 Some((terrio_crs::Transformer::new(&wgs84, &g).ok()?.with_warning_handler(record_warning), unproject, project))
             });
         let method = |names: &[&str]| params.as_ref().is_some_and(|p| !geographic && names.contains(&p.method.as_str()));
-        let (wraps, eck4) = (method(&WRAPPING), method(&["eck4"]));
+        let (wraps, eck4) = (method(WRAPPING), method(&["eck4"]));
         let unit = if geographic { sr.to_wkt().map_or(1.0, |w| super::wkt::angle_unit_degrees(&w)) } else { 1.0 };
         let t = Terrio {
             sr: sr.clone(),
@@ -3548,6 +3607,14 @@ mod tests {
     #[test]
     fn hostile_definitions_never_panic() {
         let methods = [
+            "eck1",
+            "fouc_s +n=2",
+            "hammer +W=0 +M=0",
+            "lagrng +W=0",
+            "loxim +lat_1=90",
+            "qua_aut",
+            "tpeqd +lat_1=0 +lon_1=0 +lat_2=0 +lon_2=180",
+            "wag3 +lat_ts=90",
             "tmerc",
             "utm +zone=61",
             "lcc +lat_1=90 +lat_2=-90",
@@ -4177,6 +4244,53 @@ mod tests {
         assert_eq!(crs.label(), "EPSG:11476");
         let p = crs.transformer().unwrap().from_lonlat(Coord::new(-70.6, -33.45)).unwrap();
         assert!((p.x - 351290.3712547213).abs() < 1e-6 && (p.y - 6297679.510189325).abs() < 1e-6, "{p:?}");
+    }
+
+    /// Esri's world systems terrio-crs computes since opengeos/terrio#2219 (Eckert I to III, V and VI, Quartic
+    /// Authalic, Times and others) place points as PROJ 9.9.1 does (`cs2cs -d 3 EPSG:4326
+    /// ESRI:54010 <<< "50 10"`, PROJ_NETWORK=OFF), bring every place back, and give none for
+    /// coordinates past the world's outline, where their inverses go on.
+    #[test]
+    fn newly_computed_world_systems_end_at_their_outline() {
+        for (code, x, y) in [
+            (54010, 720144.023, 6104019.104),
+            (54022, 789519.746, 5391034.344),
+            (54031, 1253264.019, 1452584.451),
+            (54048, 779753.741, 5077242.395),
+        ] {
+            let p = esri_crs(code).unwrap().transformer().unwrap().from_lonlat(Coord::new(10.0, 50.0)).unwrap();
+            assert!((p.x - x).abs() < 1e-3 && (p.y - y).abs() < 1e-3, "ESRI:{code}: {p:?}");
+        }
+        for code in [54010, 54011, 54013, 54014, 54015, 54022, 54023, 54031, 54043, 54045, 54046, 54048, 54078] {
+            let crs = esri_crs(code).unwrap();
+            // (Two-Point Equidistant measures from its two points, as an azimuthal one does from its centre.)
+            assert_eq!(crs.is_world_projection(), code != 54031, "ESRI:{code}");
+            let t = crs.transformer().unwrap();
+            for (lon, lat) in [(-179.0, 0.0), (179.0, 60.0), (10.0, -88.0), (-75.0, 45.0)] {
+                let back = t.from_lonlat(Coord::new(lon, lat)).and_then(|c| t.to_lonlat(c)).unwrap();
+                assert!((back.x - lon).abs() < 1e-6 && (back.y - lat).abs() < 1e-6, "ESRI:{code}: {back:?}");
+            }
+            for (x, y) in [(2.4e7, 1.2e7), (-2.4e7, -8.9e6), (2.4e7, 0.0), (1e6, 2.2e7)] {
+                let off = t.to_lonlat(Coord::new(x, y));
+                assert!(off.is_none(), "ESRI:{code}: {x}, {y}: {off:?}");
+            }
+        }
+    }
+
+    /// EPSG:22323 (NATRF2022's state plane, EPSG v13.108) reads and places points as PROJ 9.9.1
+    /// does (`cs2cs -d 4 EPSG:4326 EPSG:22323 <<< "31 -86"`, PROJ_NETWORK=OFF: northing first).
+    #[test]
+    fn a_natrf2022_zone_places_points_as_proj_9_9_1() {
+        let p = Crs::from_epsg(22323).expect("EPSG:22323").transformer().unwrap().from_lonlat(Coord::new(-86.0, 31.0)).unwrap();
+        assert!((p.x - 1195219.8613).abs() < 1e-4 && (p.y - 77787.9754).abs() < 1e-4, "{p:?}");
+    }
+
+    /// A datum shift EPSG gives from WGS 84 is written with its signs turned, as GDAL 3.13.4 writes
+    /// it (`gdalsrsinfo -o proj4 ESRI:102041`, PROJ 9.9.1).
+    #[test]
+    fn an_inverted_shift_is_written_as_gdal_writes_it() {
+        let def = esri_proj4(102041).unwrap();
+        assert!(def.contains("+towgs84=-0.9956,1.9013,0.5215,0.025915,0.009426,0.011599,-0.00062"), "{def}");
     }
 
     /// [`Crs::needs_wkt`] matches [`saves_wkt`] without serializing.

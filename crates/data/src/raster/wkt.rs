@@ -6239,22 +6239,7 @@ pub(crate) mod tests {
                     .any(|k| def.contains(k))
                 || matches!(
                     code,
-                    5513 | 2065
-                        | 6200
-                        | 6201
-                        | 6202
-                        | 6966
-                        | 6989
-                        | 9013
-                        | 10635
-                        | 10735
-                        | 32600
-                        | 32700
-                        | 3993
-                        | 9549
-                        | 10258
-                        | 10262
-                        | 10266
+                    5513 | 2065 | 6200 | 6201 | 6202 | 6966 | 9013 | 10635 | 10735 | 32600 | 32700 | 3993 | 9549 | 10258 | 10262 | 10266
                 )
             {
                 continue;
@@ -6289,11 +6274,9 @@ pub(crate) mod tests {
         // 5225), Colombia Urban (6247), hyperbolic Cassini (3139), the Guam projection (3993),
         // Lambert Conic Conformal (1SP variant B) (9549, 10258, 10262, 10266: as the plain 1SP,
         // 89–111 km off), geographic 3D systems whose 2D text isn't placed as the code because of
-        // their shift to WGS 84 (6989, 9013, 10635, 10735; TWD97, EPSG:3823, is written as its 2D
+        // their shift to WGS 84 (9013, 10635, 10735; TWD97, EPSG:3823, is written as its 2D
         // system) and the UTM grid systems (32600, 32700): no WKT 1. GDAL 3.13.3 writes none either.
-        for code in
-            [6200, 6201, 6202, 6966, 5224, 5225, 6247, 3139, 3993, 9549, 10258, 10262, 10266, 6989, 9013, 10635, 10735, 32600, 32700]
-        {
+        for code in [6200, 6201, 6202, 6966, 5224, 5225, 6247, 3139, 3993, 9549, 10258, 10262, 10266, 9013, 10635, 10735, 32600, 32700] {
             assert_eq!(to_wkt(Crs::from_epsg(code).unwrap()), None, "EPSG:{code}");
         }
     }

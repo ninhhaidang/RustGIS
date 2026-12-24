@@ -469,6 +469,22 @@ impl Domain {
                 let (lo, hi) = (a.min(b) - 35.0, a.max(b) + 35.0);
                 Domain::Box(Extent::new(lon0 - 90.0, lo.max(-89.0), lon0 + 90.0, hi.min(89.0)))
             }
+            // Round the middle of its two points, as an azimuthal one's: its edge is no meridian.
+            "tpeqd" => {
+                let point = |lat: &str, lon: &str| {
+                    let (lat, lon) = (param(lat).unwrap_or(0.0).to_radians(), (param(lon).unwrap_or(0.0) + pm).to_radians());
+                    (lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())
+                };
+                let (a, b) = (point("lat_1", "lon_1"), point("lat_2", "lon_2"));
+                let (x, y, z) = (a.0 + b.0, a.1 + b.1, a.2 + b.2);
+                // Points opposite each other have no middle, and one that isn't a number no place.
+                let apart = x.hypot(y).hypot(z);
+                if apart.is_nan() || apart < 1e-6 {
+                    return Domain::World;
+                }
+                let center = Coord::new(y.atan2(x).to_degrees(), z.atan2(x.hypot(y)).to_degrees());
+                Domain::Cap { center, radius: 120.0 }
+            }
             "geos" => Domain::Cap { center: Coord::new(lon0, 0.0), radius: 75.0 },
             _ => Domain::World,
         }
@@ -1258,6 +1274,25 @@ mod tests {
         // Off the outline: nothing.
         let p = Projector::new("ESRI:54008").unwrap();
         assert!(p.inverse(Coord::new(19_000_000.0, 9_000_000.0)).is_none());
+    }
+
+    /// Two-Point Equidistant (ESRI:54031, from 0° 0° and 60°N 60°E) has no meridian for an edge: its
+    /// area of use is round the middle of its two points.
+    #[test]
+    fn two_point_equidistant_is_drawn_round_its_points() {
+        for code in ["ESRI:54031", "ESRI:53031"] {
+            let p = Projector::new(code).unwrap();
+            let Domain::Cap { center, radius } = p.domain() else { panic!("{:?}", p.domain()) };
+            let away = |lon, lat| rustgis_geom::haversine_m(center, Coord::new(lon, lat));
+            assert!((away(0.0, 0.0) - away(60.0, 60.0)).abs() < 1.0 && radius == 120.0, "{center:?}");
+            assert!(p.central_meridian().is_none());
+            assert!(p.forward_checked(Coord::new(10.0, 50.0)).is_some() && p.forward_checked(Coord::new(-150.0, -40.0)).is_none());
+        }
+        // Two points opposite each other, or one that isn't a number, have no middle to be round.
+        for points in ["+lat_1=0 +lon_1=0 +lat_2=0 +lon_2=180", "+lat_1=nan +lon_1=0 +lat_2=0 +lon_2=10"] {
+            let domain = Domain::of(None, &format!("+proj=tpeqd {points}"), (0.0, 0.0), 0.0);
+            assert!(matches!(domain, Domain::World), "{points}: {domain:?}");
+        }
     }
 
     /// A map in EPSG:4087 (and the Equirectangular preset, its definition) uses the same

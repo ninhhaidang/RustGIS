@@ -1163,31 +1163,31 @@ mod tests {
         let (again, _) = convert_in(&cache, &lv95, None, None).unwrap();
         assert!(!again[0].in_lonlat);
         assert_eq!(first(&again[0].path).0, crs);
-        // A system RustGIS can't read (Nell's projection, which a GMT file keeps): converted to
+        // A system RustGIS can't read (Compact Miller, which a GMT file keeps): converted to
         // longitude/latitude, as before, and said; the same from the cache.
-        let nell = made("nell", ("GMT", "gmt"), "+proj=nell +datum=WGS84 +units=m");
+        let compact = made("compact", ("GMT", "gmt"), "+proj=comill +datum=WGS84 +units=m");
         for _ in 0..2 {
-            let (converted, failed) = convert_in(&cache, &nell, None, None).unwrap();
+            let (converted, failed) = convert_in(&cache, &compact, None, None).unwrap();
             assert!(failed.is_empty() && converted[0].in_lonlat, "{failed:?}");
             let (crs, c) = first(&converted[0].path);
             assert_eq!(crs, crate::raster::Crs::LonLat);
             assert!(c.x.abs() <= 180.0 && c.y.abs() <= 90.0, "{c:?}");
         }
-        assert!(in_lonlat_note("nell").contains("converted it to longitude/latitude"));
+        assert!(in_lonlat_note("compact").contains("converted it to longitude/latitude"));
         // A system RustGIS refuses (another body's, in a projection it doesn't convert) is refused,
         // saying why, not converted; a header that can't be read says nothing, so is converted.
         let mars = dir.path().join("mars.fgb");
         let out = Command::new(program("ogr2ogr").unwrap())
-            .args(["-f", "FlatGeobuf", "-a_srs", "+proj=nell +R=3396190 +units=m +no_defs +type=crs"])
+            .args(["-f", "FlatGeobuf", "-a_srs", "+proj=comill +R=3396190 +units=m +no_defs +type=crs"])
             .arg(&mars)
             .arg(dir.path().join("lv95.csv"))
             .output()
             .unwrap();
         if out.status.success() {
             assert!(matches!(placement(&mars), Placement::Refused(why) if why.contains("another body")));
-            let gmt = made("mars", ("GMT", "gmt"), "+proj=nell +R=3396190 +units=m +no_defs +type=crs");
+            let gmt = made("mars", ("GMT", "gmt"), "+proj=comill +R=3396190 +units=m +no_defs +type=crs");
             let e = convert_in(&cache, &gmt, None, None).unwrap_err().to_string();
-            assert!(e.contains("another body") && e.contains("nell"), "{e}");
+            assert!(e.contains("another body") && e.contains("Compact Miller"), "{e}");
         }
         let broken = dir.path().join("broken.fgb");
         std::fs::write(&broken, b"not a flatgeobuf").unwrap();
