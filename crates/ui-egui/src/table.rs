@@ -133,6 +133,12 @@ pub(crate) fn shown_table_selection(app: &RustGisApp) -> Option<(u32, &[usize])>
     Some((table.id, table_rows(&app.table.table_selection, table)))
 }
 
+/// Standalone table `id`'s selected source rows while they still fit its current row storage.
+pub(crate) fn selected_table_rows<'a>(state: &'a TableState, session: &rustgis_engine::Session, id: u32) -> Option<&'a [usize]> {
+    let table = session.project.table(id)?;
+    Some(table_rows(&state.table_selection, table))
+}
+
 /// Why standalone table `id`'s rows can't be deleted by number now: an edit of it is still to
 /// land, after which the numbers picked in the rows on screen would name other records. Only the
 /// desktop queues table edits; in the browser each runs as it is asked, so none is ever pending.
@@ -151,9 +157,9 @@ pub(crate) fn rows_moving(app: &RustGisApp, id: u32) -> Option<&'static str> {
     }
 }
 
-/// `edit.delete`'s `"rows"` for a table's selected rows (sorted, once each): a row alone as its
-/// number, consecutive rows as one `[first, last]` run, so that every row of a large table goes
-/// as one value rather than one a row.
+/// An edit command's `"rows"` for a table's selected rows (sorted, once each): a row alone as
+/// its number, consecutive rows as one `[first, last]` run, so that every row of a large table
+/// goes as one value rather than one a row.
 fn rows_param(rows: &[usize]) -> Option<Value> {
     let limit = rustgis_engine::cmd::edit::table_delete_run_limit();
     let mut out = Vec::new();
@@ -169,6 +175,33 @@ fn rows_param(rows: &[usize]) -> Option<Value> {
         out.push(if first == last { json!(first) } else { json!([first, last]) });
     }
     Some(Value::Array(out))
+}
+
+/// The source rows Calculate Field will use for standalone table `id`. Empty means every row. A
+/// retained selection is refused while another view is shown, because silently ignoring it would
+/// change rows the user can't see.
+pub(crate) fn calculation_rows(app: &RustGisApp, id: u32) -> Result<&[usize], String> {
+    let rows = selected_table_rows(&app.table, &app.session, id).ok_or("no such table")?;
+    if rows.is_empty() {
+        return Ok(rows);
+    }
+    if !shown_table_selection(app).is_some_and(|(shown, _)| shown == id) {
+        return Err(tl!("The table's selected rows aren't shown. Open the table to calculate them, or clear its selection.").into());
+    }
+    if rows_moving(app, id).is_some() {
+        return Err(tl!("The table's last edit is still being made: calculate once it has finished.").into());
+    }
+    Ok(rows)
+}
+
+/// Calculate Field's optional `"rows"` for the standalone table it names. The selected indexes
+/// are source row numbers even when the view is sorted or filtered.
+pub(crate) fn calculation_rows_param(app: &RustGisApp, id: u32) -> Result<Option<Value>, String> {
+    let rows = calculation_rows(app, id)?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    rows_param(rows).map(Some).ok_or_else(|| tl!("Too many separate row ranges. Calculate in smaller groups.").into())
 }
 
 /// Deletes the current selection with bounded parameter storage.
@@ -2794,6 +2827,36 @@ mod tests {
         let scattered: Vec<_> = (0..=limit).map(|row| row * 2).collect();
         assert!(rows_param(&scattered).is_none());
         assert_eq!(rows_param(&[usize::MAX - 1, usize::MAX]), Some(json!([[usize::MAX - 1, usize::MAX]])));
+    }
+
+    /// Calculate Field and its preview use the shown table view's selected source rows, refuse a
+    /// retained selection the view no longer shows, and use every row when none is selected
+    /// (#5559).
+    #[test]
+    fn calculate_field_dialog_sends_selected_table_rows() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let added = app.run("layer.addDataText", json!({"fileName": "rows.csv", "text": "name,n\nd,4\na,1\nc,3\nb,2\n"})).unwrap();
+        let id = added["id"].as_u64().and_then(|id| u32::try_from(id).ok()).unwrap();
+        let table = app.session.project.table(id).unwrap().clone();
+        // These are source rows, regardless of the view sorting them by name before they were
+        // clicked: a scattered selection is encoded without display positions.
+        app.session.table_standalone = Some(id);
+        app.table.sort = Some((0, true));
+        app.table.select_table_rows(&table, &[3, 1, 2], "new");
+        app.dialogs.open_on_table("calculateField", &app.session, id).unwrap();
+        assert_eq!(calculation_rows(&app, id).unwrap(), [1, 2, 3]);
+        let p = crate::dialogs::calculation_params(&app, json!({"field": "n", "expression": "n * 10"})).unwrap();
+        assert_eq!(p, json!({"table": id, "rows": [[1, 3]], "field": "n", "expression": "n * 10"}));
+
+        app.session.table_standalone = None;
+        let error = calculation_rows(&app, id).unwrap_err();
+        assert_eq!(error, "The table's selected rows aren't shown. Open the table to calculate them, or clear its selection.");
+        assert_eq!(crate::dialogs::calculation_params(&app, json!({"field": "n", "expression": "n * 10"})).unwrap_err(), error);
+
+        app.table.select_table_rows(&table, &[], "new");
+        assert!(calculation_rows(&app, id).unwrap().is_empty());
+        let p = crate::dialogs::calculation_params(&app, json!({"field": "n", "expression": "n * 10"})).unwrap();
+        assert_eq!(p, json!({"table": id, "field": "n", "expression": "n * 10"}));
     }
 
     /// Rows added to or taken from a standalone table's selection keep it sorted and once each,

@@ -58,7 +58,7 @@ pub fn commands() -> Vec<C> {
         C::new("edit.calculateField", "Calculate Field", "Attribute Table", calculate_field).inputs(target_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .table_edit("Calculate Field", calculate_field)
             .when(super::design::need_editable_or_table)
-            .params(r#"{"layer"?, "table"?: name|id (a standalone table, instead of a layer: every row), "field": string (the exact name first; a name matching several fields only ignoring case is refused), "expression": expression (fields, 'text', numbers, + - * / % ^ ||, functions: see the Expressions page)}"#),
+            .params(r#"{"layer"?, "table"?: name|id (a standalone table, instead of a layer), "rows"?: [number|[first, last]]|null (with "table": the rows to calculate, numbered from 0 as the read_features tool's _row; left out or null, every row), "field": string (the exact name first; a name matching several fields only ignoring case is refused), "expression": expression (fields, 'text', numbers, + - * / % ^ ||, functions: see the Expressions page)} → {rows: the number of rows calculated}"#),
         C::new("edit.addBox", "Add Rotated Box", "Edit › Features", crate::box_edit::add).inputs(crate::box_edit::new_box_inputs).roles(box_roles).effects(crate::policy::Effects::NONE)
             .read_ahead("Read Surface Elevation", true, super::reads::surface_ahead)
             .when(crate::cmd::design::need_editable).params(r#"{"layer"?: name|id, "box": {"center":[x,y],"width":number,"height":number,"angle":clockwise degrees,"frame"?:{"epsg":number,"width":pixels,"height":pixels,"affine":[x0,xc,xr,y0,yc,yr]}},"attributes"?:{field:value},"template"?:string}"#),
@@ -1112,15 +1112,15 @@ pub fn table_delete_run_limit() -> usize {
     rustgis_data::memory::planned(8 << 20, 16 << 20, 1) / 512
 }
 
-/// The rows and `[first, last]` runs given to `edit.delete` as merged ascending runs, every row and
-/// run checked against a table of `len` rows first: one wrong refuses the whole call.
-fn delete_runs(rows: &[Json], len: usize) -> Result<Vec<(usize, usize)>, String> {
+/// Rows and `[first, last]` runs as merged ascending runs, every row and run checked against a
+/// table of `len` rows first: one wrong refuses the whole call with `unchanged`.
+fn row_runs(rows: &[Json], len: usize, unchanged: &str) -> Result<Vec<(usize, usize)>, String> {
     let row_at = |v: &Json| -> Result<usize, String> {
-        let r = v.as_u64().ok_or_else(|| format!("{v} isn't a row number: give whole numbers from 0; nothing was deleted"))?;
+        let r = v.as_u64().ok_or_else(|| format!("{v} isn't a row number: give whole numbers from 0; {unchanged}"))?;
         usize::try_from(r)
             .ok()
             .filter(|&r| r < len)
-            .ok_or_else(|| format!("the table has no row {v} (it has {len}, numbered from 0); nothing was deleted"))
+            .ok_or_else(|| format!("the table has no row {v} (it has {len}, numbered from 0); {unchanged}"))
     };
     // Every row and run checked before any is marked: one wrong refuses the whole call.
     let mut runs = Vec::with_capacity(rows.len());
@@ -1128,7 +1128,7 @@ fn delete_runs(rows: &[Json], len: usize) -> Result<Vec<(usize, usize)>, String>
         let run = match row {
             Json::Array(pair) => match pair.as_slice() {
                 [first, last] => (row_at(first)?, row_at(last)?),
-                _ => return Err(format!("{row} isn't a run of rows: give [first, last]; nothing was deleted")),
+                _ => return Err(format!("{row} isn't a run of rows: give [first, last]; {unchanged}")),
             },
             one => {
                 let r = row_at(one)?;
@@ -1136,7 +1136,7 @@ fn delete_runs(rows: &[Json], len: usize) -> Result<Vec<(usize, usize)>, String>
             }
         };
         if run.0 > run.1 {
-            return Err(format!("{row} runs backwards: give [first, last] with first ≤ last; nothing was deleted"));
+            return Err(format!("{row} runs backwards: give [first, last] with first ≤ last; {unchanged}"));
         }
         runs.push(run);
     }
@@ -1151,6 +1151,10 @@ fn delete_runs(rows: &[Json], len: usize) -> Result<Vec<(usize, usize)>, String>
         }
     }
     Ok(merged)
+}
+
+fn delete_runs(rows: &[Json], len: usize) -> Result<Vec<(usize, usize)>, String> {
+    row_runs(rows, len, "nothing was deleted")
 }
 
 /// A table's selected rows once the rows in `runs` (merged, ascending, both ends deleted) are gone:
@@ -2745,14 +2749,27 @@ fn land_table_edit(s: &mut Session, p: &Json, command: &str) -> Option<CmdResult
 /// Evaluates and writes a table on its worker, checking Cancel between rows. An expression's
 /// evaluation on one row and the shared row storage's first copy cannot be interrupted;
 /// cancellation never installs partial output. Writes field `fi`.
-fn calculate_table(input: &Dataset, fi: usize, p: &Json) -> Result<(Dataset, WriteLosses), String> {
+fn calculate_table(input: &Dataset, fi: usize, p: &Json) -> Result<(Dataset, WriteLosses, usize), String> {
     let ty = input.fields.get(fi).map(|f| f.ty).ok_or("no field")?;
     let expr = ps(p, "expression")
         .map(str::trim)
         .filter(|e| !e.is_empty())
         .ok_or_else(|| super::required_parameter(p, "expression", "expression is required (non-empty text)"))?;
     let calc = Calculation::parse(expr, input)?;
-    let (out, mut losses) = evaluate(&calc, input, (0..input.features.len()).collect(), ty)?;
+    let rows: Vec<usize> = match p.get("rows") {
+        None | Some(Json::Null) => (0..input.features.len()).collect(),
+        Some(Json::Array(rows)) => {
+            if rows.len() > table_delete_run_limit() {
+                return Err("too many separate row ranges: calculate in smaller groups; nothing was calculated".into());
+            }
+            row_runs(rows, input.features.len(), "nothing was calculated")?.into_iter().flat_map(|(first, last)| first..=last).collect()
+        }
+        Some(other) => {
+            return Err(format!("rows is a list of row numbers and [first, last] runs, such as [0, 3, [5, 9]], not {other}"));
+        }
+    };
+    let n = rows.len();
+    let (out, mut losses) = evaluate(&calc, input, rows, ty)?;
     let mut result = input.clone();
     rustgis_data::progress::begin(out.len());
     for (r, v) in out {
@@ -2762,7 +2779,7 @@ fn calculate_table(input: &Dataset, fi: usize, p: &Json) -> Result<(Dataset, Wri
         }
     }
     result.features.pack_column(fi);
-    Ok((result, losses))
+    Ok((result, losses, n))
 }
 
 /// Estimate a fixed-width layer calculation with bounded scratch and no binding copies.
@@ -2885,10 +2902,11 @@ fn calculation_scratch(ds: &Dataset, text: &str, below: u64) -> rustgis_data::Re
     Ok(Some(scratch))
 }
 
-/// Sets a field from an expression, on the selected rows or all of them (all of a standalone
-/// table's). Desktop table calculations use the read worker with progress and Cancel; landing
-/// refuses changed input instead of recalculating on the frame. Layer edits retain the existing
-/// synchronous path so their editing rules and per-feature undo changes run together.
+/// Sets a field from an expression, on a layer's selected rows or all of them. A standalone
+/// table uses explicit `rows`, or all rows when `rows` is absent or null. Desktop table
+/// calculations use the read worker with progress and Cancel; landing refuses changed input
+/// instead of recalculating on the frame. Layer edits retain the existing synchronous path so
+/// their editing rules and per-feature undo changes run together.
 fn calculate_field(s: &mut Session, p: &Json) -> CmdResult {
     if let Some(result) = land_table_edit(s, p, "edit.calculateField") {
         return result;
@@ -2902,14 +2920,20 @@ fn calculate_field(s: &mut Session, p: &Json) -> CmdResult {
         .filter(|e| !e.is_empty())
         .ok_or_else(|| super::required_parameter(p, "expression", "expression is required (non-empty text)"))?
         .to_string();
-    let Target::Layer(id) = t else {
-        editing_on(s)?;
-        let (ty, field) = data(s, t)?.fields.get(fi).map(|f| (f.ty, f.name.clone())).ok_or("no field")?;
-        let (result, losses) = calculate_table(data(s, t)?, fi, p)?;
-        let n = result.features.len();
-        data_mut(s, t)?.features = result.features;
-        calculation_notices(s, &field, ty, &losses);
-        return Ok(json!({"rows": n}));
+    if matches!(t, Target::Layer(_)) && p.get("rows").is_some_and(|rows| !rows.is_null()) {
+        return Err("rows are calculated in a standalone table (\"table\"); a layer's selected features are calculated without rows".into());
+    }
+    let id = match t {
+        Target::Layer(id) => id,
+        Target::Table(i) => {
+            editing_on(s)?;
+            let table = s.project.tables.get(i).ok_or("no such table")?;
+            let (ty, field) = table.dataset.fields.get(fi).map(|f| (f.ty, f.name.clone())).ok_or("no field")?;
+            let (result, losses, n) = calculate_table(&table.dataset, fi, p)?;
+            data_mut(s, t)?.features = result.features;
+            calculation_notices(s, &field, ty, &losses);
+            return Ok(json!({"rows": n}));
+        }
     };
     let l = s.map_mut().layer_mut(id).ok_or("no layer")?;
     let ty = l.dataset.fields.get(fi).map(|f| f.ty).ok_or("no field")?;
@@ -3546,6 +3570,157 @@ mod tests {
             assert_eq!(data(&s, t).unwrap().value(0, 0), &Value::Float(4.5));
         }
         assert_eq!(observed_routes, expected_routes);
+    }
+
+    /// A standalone table calculation can name source rows in the same compact form as Delete.
+    /// The live and prepared paths write exactly that subset; omitted or null rows write every
+    /// row, and one invalid row refuses the whole edit (#5559).
+    #[test]
+    fn calculate_field_on_a_table_honours_rows() {
+        use crate::cmd::reads::{read_ahead, read_land};
+
+        let fresh = || {
+            let mut s = Session::new(crate::Project::default());
+            let mut ds = Dataset::new("numbers", GeometryType::None, vec![Field::new("n", FieldType::Integer)]);
+            for n in 1..=4 {
+                ds.push(None, vec![Value::Int(n)]);
+            }
+            let table = s.project.add_table(ds);
+            s.map_mut().editing.settings.enabled = true;
+            (s, table)
+        };
+        let values = |s: &Session, table| {
+            let ds = &s.project.table(table).unwrap().dataset;
+            (0..ds.features.len()).map(|row| ds.value(row, 0).to_value()).collect::<Vec<_>>()
+        };
+        let run = |s: &mut Session, p: &Json, prepared: bool| -> CmdResult {
+            if prepared {
+                let ahead = read_ahead(s, "edit.calculateField", p)?;
+                assert!(ahead.reads());
+                read_land(s, ahead.run(&rustgis_analysis::control::Control::stoppable())?)
+            } else {
+                s.run("edit.calculateField", p)
+            }
+        };
+
+        for prepared in [false, true] {
+            for (rows, expected, written) in [
+                (Some(json!([1])), vec![1, 20, 3, 4], 1),
+                (Some(json!([[2, 3]])), vec![1, 2, 30, 40], 2),
+                (Some(json!([1, [1, 2], 2])), vec![1, 20, 30, 4], 2),
+                (Some(json!([])), vec![1, 2, 3, 4], 0),
+                (Some(Json::Null), vec![10, 20, 30, 40], 4),
+                (None, vec![10, 20, 30, 40], 4),
+            ] {
+                let (mut s, table) = fresh();
+                let mut p = json!({"table": table, "field": "n", "expression": "n * 10"});
+                if let Some(rows) = rows {
+                    p["rows"] = rows;
+                }
+                assert_eq!(run(&mut s, &p, prepared).unwrap()["rows"], written);
+                assert_eq!(values(&s, table), expected.into_iter().map(Value::Int).collect::<Vec<_>>(), "prepared {prepared}: {p}");
+            }
+
+            for rows in [json!([4]), json!([[3, 2]]), json!([true]), json!(true), json!([[0, u64::MAX]])] {
+                let (mut s, table) = fresh();
+                let p = json!({"table": table, "rows": rows, "field": "n", "expression": "n * 10"});
+                let before = serde_json::to_value(&s.project).unwrap();
+                assert!(run(&mut s, &p, prepared).is_err(), "prepared {prepared}: {p}");
+                assert_eq!(serde_json::to_value(&s.project).unwrap(), before, "prepared {prepared}: {p}");
+                assert_eq!(values(&s, table), [1, 2, 3, 4].map(Value::Int));
+            }
+        }
+
+        let (mut s, table) = fresh();
+        s.run("select.byAttributes", &json!({"table": table, "where": "n = 2 OR n = 4"})).unwrap();
+        assert_eq!(s.project.table(table).unwrap().selection, [1, 3]);
+        let p = json!({"table": table, "field": "n", "expression": "n * 10"});
+        assert_eq!(s.run("edit.calculateField", &p).unwrap()["rows"], 4);
+        assert_eq!(values(&s, table), [10, 20, 30, 40].map(Value::Int));
+
+        let (mut s, _) = fresh();
+        let layer = s.map_mut().add_dataset({
+            let mut ds = Dataset::new("layer", GeometryType::None, vec![Field::new("n", FieldType::Integer)]);
+            ds.push(None, vec![Value::Int(1)]);
+            ds
+        });
+        let before = serde_json::to_value(&s.project).unwrap();
+        let error = s.run("edit.calculateField", &json!({"layer": layer, "rows": [0], "field": "n", "expression": "n * 10"})).unwrap_err();
+        assert!(error.contains("standalone table"), "{error}");
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+
+        let (mut s, table) = fresh();
+        s.map_mut().editing.settings.enabled = false;
+        let before = serde_json::to_value(&s.project).unwrap();
+        let error = s.run("edit.calculateField", &json!({"table": table, "rows": [1], "field": "n", "expression": "n * 10"})).unwrap_err();
+        assert_eq!(ErrorCode::from_message(&error), Some(ErrorCode::EditingDisabled));
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+    }
+
+    /// A queued calculation naming rows keeps their identity from admission until its worker
+    /// starts. An all-row calculation instead refreshes to the table left by the earlier edit.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn calculate_field_rows_changed_while_waiting_are_refused() {
+        use crate::cmd::reads::{read_ahead, read_land};
+        use rustgis_analysis::control::Control;
+
+        let fresh = || {
+            let mut s = Session::new(crate::Project::default());
+            s.run("layer.addDataText", &json!({"fileName": "numbers.csv", "text": "n\n1\n2\n3\n4\n"})).unwrap();
+            s.run("edit.enable", &json!({"on": true})).unwrap();
+            s
+        };
+        let values = |s: &Session| {
+            let table = &s.project.tables[0];
+            (0..table.dataset.features.len()).map(|row| table.dataset.value(row, 0).to_value()).collect::<Vec<_>>()
+        };
+
+        let mut s = fresh();
+        let explicit = json!({"table": "numbers", "rows": [1], "field": "n", "expression": "n * 10"});
+        let waiting = read_ahead(&mut s, "edit.calculateField", &explicit).unwrap();
+        s.run("edit.delete", &json!({"table": "numbers", "rows": [0]})).unwrap();
+        let before = serde_json::to_value(&s.project.tables).unwrap();
+        let err = waiting.refresh_table_input(&mut s).err().unwrap();
+        assert!(err.contains("the table changed while the edit was waiting"), "{err}");
+        assert_eq!(serde_json::to_value(&s.project.tables).unwrap(), before);
+        assert_eq!(values(&s), [2, 3, 4].map(Value::Int));
+
+        let mut s = fresh();
+        let all = json!({"table": "numbers", "field": "n", "expression": "n * 10"});
+        let waiting = read_ahead(&mut s, "edit.calculateField", &all).unwrap();
+        s.run("edit.delete", &json!({"table": "numbers", "rows": [0]})).unwrap();
+        let waiting = waiting.refresh_table_input(&mut s).unwrap();
+        let read = waiting.run(&Control::new()).unwrap();
+        assert_eq!(read_land(&mut s, read).unwrap()["rows"], 3);
+        assert_eq!(values(&s), [20, 30, 40].map(Value::Int));
+    }
+
+    /// Loss notices from a subset count only the rows Calculate Field actually evaluates.
+    #[test]
+    fn table_calculation_notices_count_only_named_rows() {
+        let mut s = Session::new(crate::Project::default());
+        let mut ds = Dataset::new("numbers", GeometryType::None, vec![Field::new("source", FieldType::Double)]);
+        for n in [2.5, 3.5, 4.0, 5.5] {
+            ds.push(None, vec![Value::Float(n)]);
+        }
+        // The schema names a target column whose old rows have no cells. Only the selected rows
+        // are unwritten calculation results.
+        ds.fields.push(Field::new("whole", FieldType::Integer));
+        let table = s.project.add_table(ds);
+        s.map_mut().editing.settings.enabled = true;
+        s.run("edit.calculateField", &json!({"table": table, "rows": [[1, 2]], "field": "whole", "expression": "source"})).unwrap();
+        let ds = &s.project.table(table).unwrap().dataset;
+        assert_eq!(
+            (0..4).map(|row| ds.value(row, 1).to_value()).collect::<Vec<_>>(),
+            vec![Value::Null, Value::Null, Value::Null, Value::Null]
+        );
+        let truncated: Vec<_> = s.notices.iter().filter(|notice| notice.loss() == Some(LossCode::ChangedTruncated)).collect();
+        assert_eq!(truncated.len(), 1, "{truncated:?}");
+        assert!(truncated[0].text.contains("1 result lost its fraction"), "{}", truncated[0].text);
+        let unwritten: Vec<_> = s.notices.iter().filter(|notice| notice.loss() == Some(LossCode::DroppedCalculationResult)).collect();
+        assert_eq!(unwritten.len(), 1, "{unwritten:?}");
+        assert!(unwritten[0].text.contains("2 rows") && unwritten[0].text.contains("rows 2, 3"), "{}", unwritten[0].text);
     }
 
     #[test]

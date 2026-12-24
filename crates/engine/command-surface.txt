@@ -90,7 +90,7 @@ edit.addField layer? table? name type
 edit.addPoint x y crs? layer? newLayer? name?
 edit.applyShapeConversion preview confirm
 edit.boxInfo layer? row
-edit.calculateField layer? table? field expression
+edit.calculateField layer? table? rows? field expression
 edit.calculateGeometry layer? field create overwrite property unit epsg? scope
 edit.circleInfo layer? row
 edit.convertField layer? table? field type format? pivotYear?
