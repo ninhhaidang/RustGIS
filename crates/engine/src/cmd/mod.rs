@@ -497,6 +497,15 @@ pub fn asks_anonymous(p: &Value) -> bool {
     read_flag(p, "anonymous")
 }
 
+/// How [`b`] reads a true/false parameter without recording an unread-value notice: `None` for
+/// null, [`bool_value`] first, then any other text as `false`, and any other value as `None`.
+pub(crate) fn bool_param_value(v: &Value) -> Option<bool> {
+    if v.is_null() {
+        return None;
+    }
+    bool_value(v).or_else(|| v.is_string().then_some(false))
+}
+
 /// A true/false parameter, as [`bool_value`] reads it. Other text (such as `"auto"`) is read as
 /// false, as before; another number, a list or an object is `None` (left as it was), as before;
 /// either way the command's notice names it (#1600). A missing or null parameter is `None`.
@@ -530,7 +539,7 @@ pub(crate) fn b(p: &Value, k: &str) -> Option<bool> {
             }
         });
     }
-    read.or_else(|| v.is_string().then_some(false))
+    bool_param_value(v)
 }
 
 /// Reads the true/false parameter `k` of `p` now, on the command's thread (where an unreadable

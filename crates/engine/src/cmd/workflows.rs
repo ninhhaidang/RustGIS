@@ -87,11 +87,11 @@ pub fn commands() -> Vec<C> {
         C::new("raster.function", "Raster Functions", "Analyze › Raster", raster_function).inputs(function_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .raster("Raster Functions", function_work)
             .params(
-            r#"{"layer": raster name|id, "function": "slope"|"aspect"|"hillshade"|"ndvi"|"bandMath"|"remap"|"threshold"|"resample", "units"?: "degrees"|"percent" (slope only; default degrees; percent is 100 × tan(angle in radians)), "method"?: "planar"|"ground" (slope, aspect, hillshade; default planar; ground scales each row's cell size by the Mercator ground scale at its row centre on Mercator DEMs), "band"?: 1-based, "expression"?: "(b4-b3)/(b4+b3)" (bandMath's own raster calculator, not the field expression language: bands, functions, comparisons, con/setnull/isnull/nodata, 'layer', 'layer'.b2), "resampling"?: "nearest"|"bilinear"|"cubic"|"average"|"mode" (bandMath: how other layers on a different grid or coordinate system are resampled onto layer's grid; default nearest for integer rasters, bilinear otherwise), "ranges"?: [[lo, hi, value]] (lo inclusive, hi exclusive; [21, 22, 1] maps integer class 21 to 1), "value"?: number, "keep"?: bool (remap: keep unmatched cells), "nir"?, "red"?: band numbers (ndvi; default 4 and 3), "azimuth"?, "altitude"?, "zFactor"?, "target"?: raster (resample onto its grid), "name"?: output, "ran"?: (internal: a raster the app has worked out)}"#,
+            r#"{"layer": raster name|id, "function": "slope"|"aspect"|"hillshade"|"ndvi"|"bandMath"|"remap"|"threshold"|"resample", "units"?: "degrees"|"percent" (slope only; default degrees; percent is 100 × tan(angle in radians)), "method"?: "planar"|"ground" (slope, aspect, hillshade; default planar; ground scales each row's cell size by the Mercator ground scale at its row centre on Mercator DEMs), "computeEdges"?: bool (slope, aspect, hillshade; default true: a cell beside no-data takes the centre height for each missing neighbour and one on the raster's edge the clamped edge's, and a notice counts them; false leaves such cells without a value, as gdaldem does by default), "band"?: 1-based, "expression"?: "(b4-b3)/(b4+b3)" (bandMath's own raster calculator, not the field expression language: bands, functions, comparisons, con/setnull/isnull/nodata, 'layer', 'layer'.b2), "resampling"?: "nearest"|"bilinear"|"cubic"|"average"|"mode" (bandMath: how other layers on a different grid or coordinate system are resampled onto layer's grid; default nearest for integer rasters, bilinear otherwise), "ranges"?: [[lo, hi, value]] (lo inclusive, hi exclusive; [21, 22, 1] maps integer class 21 to 1), "value"?: number, "keep"?: bool (remap: keep unmatched cells), "nir"?, "red"?: band numbers (ndvi; default 4 and 3), "azimuth"?, "altitude"?, "zFactor"?, "target"?: raster (resample onto its grid), "name"?: output, "ran"?: (internal: a raster the app has worked out)}"#,
         ),
         C::new("raster.functionChain", "Function Editor", "Analyze › Raster", function_chain).inputs(chain_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .raster("Function Editor", function_chain_work)
-            .params(r#"{"layer": raster name|id, "steps": [{"function", "id"?: step output name (unique in chain), "input"?: earlier step id|raster name|id (default: previous step's output, or layer for step 1), … (as raster.function; slope units: "degrees" (default) or "percent"; terrain method: "planar" (default) or "ground"; bandMath quoted names resolve to earlier step ids before raster layers)}], "name"?: output, "ran"?: (internal: a raster the app has worked out)}"#),
+            .params(r#"{"layer": raster name|id, "steps": [{"function", "id"?: step output name (unique in chain), "input"?: earlier step id|raster name|id (default: previous step's output, or layer for step 1), … (as raster.function; slope units: "degrees" (default) or "percent"; terrain method: "planar" (default) or "ground"; "computeEdges": false leaves cells beside no-data or the raster's edge empty; bandMath quoted names resolve to earlier step ids before raster layers)}], "name"?: output, "ran"?: (internal: a raster the app has worked out)}"#),
         C::new("analysis.suitability", "Suitability Modeler", "Analyze › Workflows", suitability).inputs(suitability_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .raster("Suitability Modeler", suitability_work)
             .params(
@@ -2636,9 +2636,10 @@ fn apply_function(
     };
     if let Some(terrain) = terrain {
         let method = terrain_method(p)?;
+        let compute_edges = b(p, "computeEdges").unwrap_or(true);
         let (core, at_most) = core.unwrap_or(([0, 0, r.width as usize, r.height as usize], false));
         let zf = if function == "aspect" { 1.0 } else { zf };
-        let (pixels, mut edges, overflow) = rasterops::terrain_reported(r, band, zf, ground, Some(core), method, terrain)?;
+        let (pixels, mut edges, overflow) = rasterops::terrain_reported(r, band, zf, ground, Some(core), method, terrain, compute_edges)?;
         if overflow > 0 && ground.is_none() {
             return Err(format!("{overflow} {}", rasterops::PERCENT_OVERFLOW));
         }
@@ -3288,10 +3289,11 @@ fn function_work(s: &Session, p: &Value) -> Result<Work, String> {
     let name = out_name(p, format!("{}_{}", src.layer_name, ps(p, "function").unwrap_or("")))?;
     let defaults = s.raster_defaults.clone();
     let mut p = p.clone();
-    // Read here, on the command's thread, where an unreadable value is said (#1600); only a remap
-    // or threshold reads it.
-    if matches!(ps(&p, "function"), Some("remap" | "threshold")) {
-        super::settle_bool(&mut p, "keep");
+    // Read here, on the command's thread, where an unreadable value is said (#1600).
+    match ps(&p, "function") {
+        Some("remap" | "threshold") => super::settle_bool(&mut p, "keep"),
+        Some("slope" | "aspect" | "hillshade") => super::settle_bool(&mut p, "computeEdges"),
+        _ => {}
     }
     // A file too large to read whole at its full size: a block at a time, with the cells around
     // each that a function over a cell's neighbours reads (#2865). Multi-raster bandMath reads
@@ -3795,8 +3797,12 @@ pub(crate) fn function_chain_work(s: &Session, p: &Value) -> Result<Work, String
         return Err("give 1 to 20 steps".into());
     }
     // Read here, on the command's thread, where an unreadable value is said (#1600).
-    for st in steps.iter_mut().filter(|st| matches!(ps(st, "function"), Some("remap" | "threshold"))) {
-        super::settle_bool(st, "keep");
+    for st in &mut steps {
+        match ps(st, "function") {
+            Some("remap" | "threshold") => super::settle_bool(st, "keep"),
+            Some("slope" | "aspect" | "hillshade") => super::settle_bool(st, "computeEdges"),
+            _ => {}
+        }
     }
     let legacy_chain = is_legacy_chain(&steps);
     let func = |st: &Value| st.get("function").and_then(Value::as_str).unwrap_or("?").to_string();

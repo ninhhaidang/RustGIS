@@ -199,6 +199,8 @@ mod mercator_terrain;
 mod project_crs;
 #[path = "tests/shown.rs"]
 mod shown;
+#[path = "tests/terrain_edges.rs"]
+mod terrain_edges;
 
 #[path = "tests/task_reentry.rs"]
 mod task_reentry;
