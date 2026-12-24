@@ -1,6 +1,7 @@
 //! Hot Spot Analysis (Getis-Ord Gi*) of a value on a point layer.
 use super::*;
 use crate::knn::{Candidate, KnnIndex};
+use rustgis_data::ValueRef;
 use rustgis_data::loss::{LossCode, LossMessage};
 
 const TOOL: &str = "Hot Spot Analysis";
@@ -47,6 +48,11 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
 
 /// [`run`] on `threads` threads (none: as many as pay off).
 pub(super) fn run_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolResult, String> {
+    run_on_with_budget(inp, p, threads, crate::parallel::scratch_budget())
+}
+
+/// [`run_on`] within `budget` bytes of scratch memory.
+fn run_on_with_budget(inp: &dyn Inputs, p: &Json, threads: Option<usize>, budget: usize) -> Result<ToolResult, String> {
     let ds = input(inp, p, "input")?;
     if ds.geometry_type != GeometryType::Point {
         return Err(format!(
@@ -67,7 +73,6 @@ pub(super) fn run_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Resu
     let mut picked = rows(inp, p, "input", ds);
     picked.sort_unstable();
     picked.dedup();
-    let budget = crate::parallel::scratch_budget();
     let fixed = picked.len().saturating_mul(ROW_BYTES).saturating_add(crate::knn::index_bytes(picked.len()));
     let too_big = |bytes: usize| {
         rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(format!(
@@ -77,6 +82,12 @@ pub(super) fn run_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Resu
             budget / (1 << 20),
         ))
     };
+    if fixed > budget {
+        return Err(too_big(fixed));
+    }
+    // The output holds a copy of every selected row's attributes, which a wide layer makes the
+    // largest part of the run, so a layer too wide for the budget is refused before any work.
+    let fixed = fixed.saturating_add(output_bytes(ds, &picked)?);
     if fixed > budget {
         return Err(too_big(fixed));
     }
@@ -313,6 +324,33 @@ fn single_point(g: Option<&Geometry>) -> Result<Coord, Skip> {
     if c.is_finite() { Ok(c) } else { Err(Skip::NoPlace) }
 }
 
+/// What the output holds for the `picked` rows besides the results: each row's slots, its geometry
+/// and the text of its attributes, copied from the input. An estimate that counts every value as
+/// held on its own, as the output builds them, so a layer stored as columns is not undercounted.
+/// Looks at Cancel as it goes.
+fn output_bytes(ds: &Dataset, picked: &[usize]) -> Result<usize, String> {
+    // The row's index, its geometry slot and a value for each field and the four results.
+    let slots = std::mem::size_of::<u64>()
+        .saturating_add(std::mem::size_of::<Option<Geometry>>())
+        .saturating_add(ds.fields.len().saturating_add(4).saturating_mul(std::mem::size_of::<Value>()));
+    let mut total = picked.len().saturating_mul(slots);
+    for (n, &row) in picked.iter().enumerate() {
+        if n % LOOK_EVERY == 0 {
+            crate::control::check()?;
+        }
+        let Some(f) = ds.features.row(row) else { continue };
+        if let Some(g) = f.geometry() {
+            total = total.saturating_add(rustgis_data::source::chunk_memory::geometry_bytes(g));
+        }
+        for i in 0..ds.fields.len() {
+            if let ValueRef::Text(t) = f.value(i) {
+                total = total.saturating_add(t.len());
+            }
+        }
+    }
+    Ok(total)
+}
+
 /// The rows left out, by kind (each row once, by the first kind it fails: geometry, then value).
 #[derive(Default)]
 struct Left {
@@ -455,6 +493,47 @@ mod tests {
             ds.push(Some(Geometry::Point(Coord::new(x, y))), vec![Value::Float(v)]);
         }
         ds
+    }
+
+    /// Twelve points on a line with a text field of `width` characters beside the value.
+    fn wide_line(width: usize) -> Dataset {
+        let fields = vec![Field::new("v", FieldType::Double), Field::new("note", FieldType::Text)];
+        let mut ds = Dataset::new("pts", GeometryType::Point, fields);
+        for i in 0..12 {
+            let v = [1.0, 5.0, 2.0, 9.0, 4.0, 7.0][i % 6];
+            ds.push(Some(Geometry::Point(Coord::new(i as f64 * 0.01, 0.0))), vec![Value::Float(v), Value::Text("x".repeat(width))]);
+        }
+        ds
+    }
+
+    fn run_in(ds: Dataset, budget: usize) -> Result<ToolResult, String> {
+        let m = layers(ds, Crs::Epsg(32633));
+        let params = serde_json::json!({"input": "pts", "field": "v", "neighbors": 3});
+        run_on_with_budget(&m, &params, Some(1), budget)
+    }
+
+    /// The copied attributes count against the scratch budget: a wide layer that the points alone
+    /// would fit is refused before any work, with the memory code and a way out; a narrow one with the
+    /// same points and budget runs, and the wide one runs when the budget holds its text.
+    #[test]
+    fn a_layer_too_wide_to_copy_is_refused_before_any_work() {
+        let budget = 50_000;
+        let e = run_in(wide_line(10_000), budget).unwrap_err();
+        assert!(e.contains("not enough memory") && e.contains("select fewer points or filter them first"), "{e}");
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&e), Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded), "{e}");
+        run_in(wide_line(1), budget).unwrap();
+        run_in(wide_line(10_000), 4 << 20).unwrap();
+    }
+
+    /// Only the rows picked are counted: a selection that leaves out the wide rows fits the same budget.
+    #[test]
+    fn only_the_selected_rows_are_counted_against_the_budget() {
+        let mut m = layers(wide_line(10_000), Crs::LonLat);
+        m.selection = vec![0, 1, 2, 3, 4];
+        let params = serde_json::json!({"input": "pts", "field": "v", "neighbors": 3});
+        // Five rows of 10,000 characters is about 50 KB: within 80 KB, where all twelve are not.
+        run_on_with_budget(&m, &params, Some(1), 80_000).unwrap();
+        assert!(run_in(wide_line(10_000), 80_000).is_err());
     }
 
     /// The tool in a projected layer's own plane (`projected`, a UTM zone: Web Mercator and the other
