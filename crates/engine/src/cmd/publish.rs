@@ -82,18 +82,19 @@ pub(crate) fn publish_work(s: &Session, p: &Value) -> Result<super::exports::Wor
             (synced.clone(), path.to_string(), l.dataset.clone(), l.instance_id(), l.name.clone());
         Ok(Box::new(move || {
             // The digests the record needs, before anything is written, so Cancel can't leave a
-            // written file without its record. A layer held in its own system is hashed as held
-            // (no conversion), and in longitude/latitude too only when its record is of that kind
-            // (an older release's kept no native one), in the same pass. A record of a kind not
-            // hashed here (a held layer read back in longitude/latitude) differs, so the layer
-            // takes what was read back: refreshed, never out of step.
+            // written file without its record: as held, and in longitude/latitude, in one pass,
+            // kept for the publish, which takes them for the rows read back when those are the
+            // layer's to the bit rather than hashing those again. The layer is compared by the
+            // one in longitude/latitude only when its record is of that kind (an older release's
+            // kept no native one) or it is held there. A record of a kind not compared here (a
+            // held layer read back in longitude/latitude) differs, so the layer takes what was
+            // read back: refreshed, never out of step.
             let err = |e: rustgis_data::DataError| e.to_string();
-            let (lonlat_rows, native_rows) = if synced.native.is_none() || dataset.coord_crs() == rustgis_data::raster::Crs::LonLat {
-                let (rows, native) = rustgis_data::sync::digests(&dataset).map_err(err)?;
-                (Some(rows), native)
-            } else {
-                (None, Some(rustgis_data::sync::native_digest(&dataset).map_err(err)?))
-            };
+            let known = rustgis_data::sync::Known::of(&dataset).map_err(err)?;
+            let lonlat = synced.native.is_none() || dataset.coord_crs() == rustgis_data::raster::Crs::LonLat;
+            let lonlat_rows = lonlat.then_some(known.rows());
+            // As held: none for a layer held in longitude/latitude, which has no other system.
+            let native_rows = known.native();
             let of_kind = |native: bool| if native { native_rows } else { lonlat_rows };
             let rows = of_kind(synced.native.is_some());
             let features = dataset.features.len();
@@ -120,13 +121,13 @@ pub(crate) fn publish_work(s: &Session, p: &Value) -> Result<super::exports::Wor
             }
             let lower = path.to_ascii_lowercase();
             let publish = if lower.ends_with(".shp") {
-                rustgis_data::publish::shapefile
+                rustgis_data::publish::shapefile_known
             } else if super::layer::is_parquet_name(&path) {
-                rustgis_data::publish::geoparquet
+                rustgis_data::publish::geoparquet_known
             } else {
-                rustgis_data::publish::geojson
+                rustgis_data::publish::geojson_known
             };
-            let published = publish(&dataset, std::path::Path::new(&path), &synced).map_err(|e| e.to_string())?;
+            let published = publish(&known, std::path::Path::new(&path), &synced).map_err(|e| e.to_string())?;
             // Already hashed before the files were placed: Cancel must not leave a successful
             // write without its sync record. Feature ids do not contribute to the digest.
             let new = rustgis_data::sync::Synced { files: published.files, rows: published.rows, native: published.native };

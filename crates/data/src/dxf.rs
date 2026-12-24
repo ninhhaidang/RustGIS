@@ -1964,19 +1964,10 @@ pub fn read(file_name: &str, bytes: &[u8], opts: &Options) -> Result<Vec<(Datase
             // Kept as the drawing holds them, in its system; counted where they have no place in
             // longitude/latitude.
             ds.held_in = *c;
-            let (mut lost, mut placed, mut beyond) = (0usize, 0usize, 0usize);
-            let (mut all, generation) = (rustgis_geom::Extent::EMPTY, crate::raster::crs::grid_generation());
+            let generation = crate::raster::crs::grid_generation();
+            let counted = crate::ReadPlaces::by(&ds.features, |g| crate::io::places_lonlat(g, t))?;
             for (f, varying) in ds.features.rows().zip(&flags) {
-                crate::progress::check()?;
-                if let Some(g) = f.geometry() {
-                    let (e, ok) = crate::io::places_lonlat(g, t);
-                    all = all.union(&e);
-                    if ok {
-                        placed += 1;
-                        beyond += usize::from(e.beyond_lonlat());
-                    } else {
-                        lost += 1;
-                    }
+                if f.geometry().is_some() {
                     ds.zm_dropped |= *varying;
                     varying_count += usize::from(*varying);
                 }
@@ -1988,9 +1979,9 @@ pub fn read(file_name: &str, bytes: &[u8], opts: &Options) -> Result<Vec<(Datase
             }
             ds.features.retain_rows(|f| f.geometry().is_some());
             // The rows left out have no geometry, so the box is theirs as well.
-            ds.features.keep_lonlat_extent(*c, generation, all);
-            rep.messages.extend(crate::io::kept_unplaced_note("features", lost, placed == 0, *c));
-            rep.messages.extend(crate::io::beyond_lonlat_note("features", beyond, *c));
+            ds.features.keep_lonlat_extent(*c, generation, counted.all);
+            rep.messages.extend(crate::io::kept_unplaced_note("features", counted.unplaced, counted.placed == 0, *c));
+            rep.messages.extend(crate::io::beyond_lonlat_note("features", counted.beyond, *c));
         }
         if transformer.is_none() {
             for (_, loss) in losses {

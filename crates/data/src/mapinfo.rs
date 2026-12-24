@@ -427,21 +427,10 @@ pub fn read(mif: &str, mid: Option<&str>, name: &str) -> Result<(Dataset, ReadRe
     if let (Some(_), Some(c)) = (&t, crs) {
         ds.held_in = c;
     }
-    let (mut lost, mut placed, mut beyond, mut null_text) = (0usize, 0usize, 0usize, Vec::new());
-    let (mut all, generation) = (rustgis_geom::Extent::EMPTY, crate::raster::crs::grid_generation());
+    let mut null_text = Vec::new();
+    let generation = crate::raster::crs::grid_generation();
     for (k, g) in geoms.into_iter().enumerate() {
         crate::progress::check()?;
-        // Kept as the file holds it; counted when it has no place in longitude/latitude.
-        if let (Some(t), Some(g)) = (&t, &g) {
-            let (e, ok) = crate::io::places_lonlat(g, t);
-            all = all.union(&e);
-            if ok {
-                placed += 1;
-                beyond += usize::from(e.beyond_lonlat());
-            } else {
-                lost += 1;
-            }
-        }
         let row = rows.get(k);
         let attrs = ds
             .fields
@@ -457,10 +446,13 @@ pub fn read(mif: &str, mid: Option<&str>, name: &str) -> Result<(Dataset, ReadRe
             .collect();
         ds.push_next(g, attrs);
     }
-    if let (Some(_), Some(c)) = (&t, crs) {
-        ds.features.keep_lonlat_extent(c, generation, all);
-        report.messages.extend(crate::io::kept_unplaced_note("objects", lost, placed == 0, c));
-        report.messages.extend(crate::io::beyond_lonlat_note("objects", beyond, c));
+    // Kept as the file holds them; counted when they have no place in longitude/latitude, with
+    // the layer's box there, on threads once there are many.
+    if let (Some(t), Some(c)) = (&t, crs) {
+        let counted = crate::ReadPlaces::by(&ds.features, |g| crate::io::places_lonlat(g, t))?;
+        ds.features.keep_lonlat_extent(c, generation, counted.all);
+        report.messages.extend(crate::io::kept_unplaced_note("objects", counted.unplaced, counted.placed == 0, c));
+        report.messages.extend(crate::io::beyond_lonlat_note("objects", counted.beyond, c));
     }
     report.messages.extend(crate::source::null_text_note(&ds.fields, &null_text));
     ds.geometry_type = crate::io::dominant_type(&ds);

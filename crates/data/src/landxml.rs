@@ -401,22 +401,11 @@ fn read_with_limits(
             // Kept as the file holds them, in its system; counted where they have no place in
             // longitude/latitude.
             ds.held_in = *c;
-            let (mut lost, mut placed, mut beyond) = (0usize, 0usize, 0usize);
-            let (mut all, generation) = (rustgis_geom::Extent::EMPTY, crate::raster::crs::grid_generation());
-            for g in ds.features.rows().filter_map(|f| f.geometry()) {
-                crate::progress::check()?;
-                let (e, ok) = crate::io::places_lonlat(g, t);
-                all = all.union(&e);
-                if ok {
-                    placed += 1;
-                    beyond += usize::from(e.beyond_lonlat());
-                } else {
-                    lost += 1;
-                }
-            }
-            ds.features.keep_lonlat_extent(*c, generation, all);
-            rep.messages.extend(crate::io::kept_unplaced_note("features", lost, placed == 0, *c));
-            rep.messages.extend(crate::io::beyond_lonlat_note("features", beyond, *c));
+            let generation = crate::raster::crs::grid_generation();
+            let counted = crate::ReadPlaces::by(&ds.features, |g| crate::io::places_lonlat(g, t))?;
+            ds.features.keep_lonlat_extent(*c, generation, counted.all);
+            rep.messages.extend(crate::io::kept_unplaced_note("features", counted.unplaced, counted.placed == 0, *c));
+            rep.messages.extend(crate::io::beyond_lonlat_note("features", counted.beyond, *c));
         }
         out.push((ds, rep));
     }

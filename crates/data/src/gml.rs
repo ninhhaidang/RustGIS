@@ -777,8 +777,6 @@ pub(crate) fn read_with_members(file_name: &str, bytes: &[u8], application_membe
         let (zm, unread, parts) = (kind.zm, kind.unread, kind.parts_lost);
         let unread_names = kind.unread_names.said();
         let (mut outside, mut null_text) = (false, Vec::new());
-        // Features with a place the file's system can't give in longitude/latitude, kept missing.
-        let (mut unplaced, mut beyond, mut placed) = (0usize, 0usize, 0usize);
         // Held as the file holds its coordinates, in its own system (in the axis order RustGIS
         // gives every system's), when RustGIS converts it.
         if let Some((Some(_), _)) = &transform
@@ -786,53 +784,18 @@ pub(crate) fn read_with_members(file_name: &str, bytes: &[u8], application_membe
         {
             ds.held_in = c;
         }
-        // The layer's box in longitude/latitude, from the same pass, and the datum grids it began with.
-        let (mut all_lonlat, generation) = (rustgis_geom::Extent::EMPTY, crate::raster::crs::grid_generation());
+        // The datum grids the count of places began with.
+        let generation = crate::raster::crs::grid_generation();
         for (g, attrs) in kind.rows {
             crate::progress::check()?;
             let g = g.map(|g| match &transform {
                 Some((_, true)) => g.map_coords(&|c| Coord::new(c.y, c.x)),
                 _ => g,
             });
-            // A place that can't be given in longitude/latitude is kept as the file holds it, and
-            // counted: its feature doesn't draw, and each step that needs longitude/latitude
-            // leaves it out and says so (#2032 C2f-4b). Its box in longitude/latitude from the
-            // rest.
-            let mut e = rustgis_geom::Extent::EMPTY;
-            let g = match (&transform, g) {
-                (Some((Some(t), _)), Some(g)) => {
-                    let lonlat = std::cell::Cell::new(rustgis_geom::Extent::EMPTY);
-                    let missing = std::cell::Cell::new(false);
-                    // Each place checked and kept as the file holds it: not a missing grid's loss.
-                    let kept = g.map_coords(&|c| match t.to_lonlat_unnoted(c) {
-                        Some(l) if l.is_finite() => {
-                            let mut b = lonlat.get();
-                            b.expand(l);
-                            lonlat.set(b);
-                            c
-                        }
-                        _ if !c.is_finite() => c,
-                        _ => {
-                            missing.set(true);
-                            c
-                        }
-                    });
-                    unplaced += usize::from(missing.get());
-                    placed += usize::from(!missing.get());
-                    e = lonlat.get();
-                    all_lonlat = all_lonlat.union(&e);
-                    // Converted, but beyond longitude/latitude: it draws out of place.
-                    beyond += usize::from(!missing.get() && e.beyond_lonlat());
-                    Some(kept)
-                }
-                (_, g) => {
-                    if let Some(g) = &g {
-                        e = g.extent();
-                    }
-                    g
-                }
-            };
-            if !e.is_empty() {
+            // Converted, its places are counted once the rows are read; else its box as it is.
+            if !matches!(&transform, Some((Some(_), _)))
+                && let Some(e) = g.as_ref().map(crate::Geometry::extent).filter(|e| !e.is_empty())
+            {
                 outside |= e.min_x < -180.0 || e.max_x > 180.0 || e.min_y < -90.0 || e.max_y > 90.0;
             }
             let row = ds
@@ -850,10 +813,31 @@ pub(crate) fn read_with_members(file_name: &str, bytes: &[u8], application_membe
                 .collect();
             ds.push_next(g, row);
         }
+        // A place that can't be given in longitude/latitude is kept as the file holds it, and
+        // counted: its feature doesn't draw, and each step that needs longitude/latitude leaves it
+        // out and says so (#2032 C2f-4b). Its box in longitude/latitude from the rest; one that
+        // isn't finite counts as no place lost. Each place checked, none converted kept: not a
+        // missing grid's loss. On threads once there are many.
+        let counted = match &transform {
+            Some((Some(t), _)) => crate::ReadPlaces::by(&ds.features, |g| {
+                let (mut ok, mut e) = (true, rustgis_geom::Extent::EMPTY);
+                g.for_each_coord(|c| match t.to_lonlat_unnoted(c) {
+                    Some(l) if l.is_finite() => e.expand(l),
+                    _ if !c.is_finite() => {}
+                    _ => ok = false,
+                });
+                (e, ok)
+            })?,
+            _ => crate::ReadPlaces::default(),
+        };
+        let all = counted.all;
+        if !all.is_empty() {
+            outside |= all.min_x < -180.0 || all.max_x > 180.0 || all.min_y < -90.0 || all.max_y > 90.0;
+        }
         if let Some((Some(_), _)) = &transform
             && let Some((c, _)) = file_srs
         {
-            ds.features.keep_lonlat_extent(c, generation, all_lonlat);
+            ds.features.keep_lonlat_extent(c, generation, all);
         }
         ds.geometry_type = crate::io::dominant_type(&ds);
         // The file's notices go with its first layer only.
@@ -870,10 +854,11 @@ pub(crate) fn read_with_members(file_name: &str, bytes: &[u8], application_membe
             ));
         }
         if let Some((c, _)) = file_srs {
-            rep.messages.extend(crate::io::kept_unplaced_note("features", unplaced, placed == 0, c).map(|n| n.prefixed(&ds.name)));
+            rep.messages
+                .extend(crate::io::kept_unplaced_note("features", counted.unplaced, counted.placed == 0, c).map(|n| n.prefixed(&ds.name)));
         }
         if let Some((c, _)) = file_srs {
-            rep.messages.extend(crate::io::beyond_lonlat_note("features", beyond, c).map(|n| format!("{}: {n}", ds.name)));
+            rep.messages.extend(crate::io::beyond_lonlat_note("features", counted.beyond, c).map(|n| format!("{}: {n}", ds.name)));
         }
         if file_srs.is_none() && outside {
             rep.messages.push(crate::loss::Note::loss(

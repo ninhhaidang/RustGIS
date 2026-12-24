@@ -1049,19 +1049,28 @@ pub fn define_projection(ds: &Dataset, crs: Crs) -> Result<Dataset> {
     // As they are while held in the system it was read in, as a file read now is.
     let mut out = project(ds, from)?;
     let to = crs.to(Crs::LonLat).map_err(DataError::Format)?;
-    for f in &out.features {
-        if let Some(g) = f.geometry() {
-            let lonlat = to.geometry(g);
-            let mut valid = true;
-            lonlat.for_each_coord(|c| valid &= c.is_finite() && c.x.abs() <= 180.0 && c.y.abs() <= 90.0);
-            if !valid {
-                return Err(DataError::Format(format!(
-                    "feature {} can't be interpreted in {}; import the original file with a crs override",
-                    f.id(),
-                    crs.label()
-                )));
-            }
-        }
+    // Every place must convert to longitude/latitude and land within ±180°, ±90°. Counted on
+    // threads once there are many ([`crate::ReadPlaces::by`], which goes on threads from the first
+    // feature with a converted place, so the box of those is given too); when any doesn't, the
+    // error names the first feature, in order, with a place that doesn't. Should a grid arrive
+    // between the count and that lookup, so that none fails any more, the layer is taken as it now
+    // converts.
+    let fits = |g: &Geometry| {
+        let (mut valid, mut e) = (true, rustgis_geom::Extent::EMPTY);
+        g.for_each_coord(|c| match to.point(c).filter(|l| l.is_finite() && l.x.abs() <= 180.0 && l.y.abs() <= 90.0) {
+            Some(l) => e.expand(l),
+            None => valid = false,
+        });
+        (e, valid)
+    };
+    if crate::ReadPlaces::by(&out.features, fits)?.unplaced > 0
+        && let Some(f) = out.features.rows().find(|f| f.geometry().is_some_and(|g| !fits(g).1))
+    {
+        return Err(DataError::Format(format!(
+            "feature {} can't be interpreted in {}; import the original file with a crs override",
+            f.id(),
+            crs.label()
+        )));
     }
     out.held_in = crs;
     out.crs = Some(crs);

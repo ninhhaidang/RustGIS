@@ -62,6 +62,31 @@ use std::path::Path;
 /// checked against the bytes meant, and renamed over it while the source lock is held. Looks at
 /// Cancel throughout.
 pub fn geoparquet(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published> {
+    geoparquet_with(ds, path, synced, None)
+}
+
+/// Whether `rewind` turns none of `ds`'s rings, looking at Cancel as it goes ([`crate::sync::Pace`]).
+fn none_turned(ds: &Dataset, rewind: &dyn Fn(&crate::Geometry) -> Option<crate::Geometry>) -> Result<bool> {
+    let mut pace = crate::sync::Pace::default();
+    for f in ds.features.rows() {
+        pace.row(f)?;
+        if f.geometry().is_some_and(|g| rewind(g).is_some()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// [`geoparquet`], of the layer `known` holds, given its digests made before
+/// ([`crate::sync::Known`]): when the file reads back as the layer is, to the bit, with no ring to
+/// turn, they are the rows read back's too, and neither those nor the layer are hashed again to
+/// compare them.
+pub fn geoparquet_known(known: &crate::sync::Known<'_>, path: &Path, synced: &Synced) -> Result<Published> {
+    geoparquet_with(known.layer(), path, synced, Some(known))
+}
+
+/// [`geoparquet`], with any digests of `ds` made before: `known`, of `ds` itself.
+fn geoparquet_with(ds: &Dataset, path: &Path, synced: &Synced, known: Option<&crate::sync::Known<'_>>) -> Result<Published> {
     let _lock = source_lock(path)?;
     let unchanged = || -> Result<()> {
         refuse_link(path, path)?;
@@ -141,16 +166,21 @@ pub fn geoparquet(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Publishe
     drop(back);
     read.crs = ds.crs;
     read.source.clone_from(&ds.source);
-    // Compared with the layer's rows as they were meant to be written: rings wound as the file says.
+    // Compared with the layer's rows as they were meant to be written: rings wound as the file
+    // says. Rows that are the layer's to the bit, none of its rings turned, are those, and then
+    // the layer's digests are theirs.
     let rewind = |g: &crate::Geometry| form.rewind(g);
-    if synced.digest_of(&read)? != synced.digest_of_rewritten(ds, &rewind)? {
+    let same = match known {
+        Some(known) if none_turned(ds, &rewind)? => known.of_same(&read),
+        _ => None,
+    };
+    if same.is_none() && synced.digest_of(&read)? != synced.digest_of_rewritten(ds, &rewind)? {
         return Err(refused(path, "the file couldn't hold the edited layer's geometry and values"));
     }
     let bytes = std::sync::Arc::unwrap_or_clone(shared);
     let targets = vec![(path.to_path_buf(), bytes)];
-    // The file as it will be, hashed while the rows read back are.
-    let (digests, files) = crate::sync::digests_beside(&read, || FileSync::of_written(path, &targets));
-    let ((rows, native), files) = (digests?, files?);
+    // The file as it will be, hashed while the rows read back are, unless they are the layer's.
+    let ((rows, native), files) = crate::sync::digests_and_record(&read, same, || FileSync::of_written(path, &targets))?;
     // Named for the Shapefile's parts, it stages any files beside their targets.
     let staged = crate::io::stage_shapefile(&targets)?;
     let placed = (|| -> Result<()> {
@@ -1179,6 +1209,28 @@ mod tests {
         let ring =
             |pts: &[(f64, f64)]| -> Vec<crate::Coord> { pts.iter().chain(pts.first()).map(|&(x, y)| crate::Coord::new(x, y)).collect() };
         crate::Geometry::Polygon(vec![rings.iter().map(|r| ring(r)).collect()])
+    }
+
+    /// A file that reads back as the layer is, to the bit, with no ring to turn, takes the layer's
+    /// digests made before; one with a ring the file winds the other way is rewound, reads back
+    /// otherwise, and is hashed as it reads. Either way the record is the file's as it reads.
+    #[test]
+    fn a_file_read_back_to_the_bit_takes_the_layers_digests() {
+        let ccw = |x: f64| polygon(&[(x, 0.), (x + 1., 0.), (x + 1., 1.), (x, 1.), (x, 0.)]);
+        let cw = |x: f64| polygon(&[(x, 0.), (x, 1.), (x + 1., 1.), (x + 1., 0.), (x, 0.)]);
+        let declared = r#","orientation":"counterclockwise""#;
+        for (first, same) in [(ccw(0.0), true), (cw(0.0), false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = written_fixture_of(dir.path(), None, false, declared, [first, ccw(2.0), ccw(4.0)], "Polygon", |b| b);
+            let (mut ds, sync) = read(&path);
+            let n = ds.field_index("n").unwrap();
+            ds.features.set_value(1, n, Value::Int(9));
+            let known = crate::sync::Known::of(&ds).unwrap();
+            let published = geoparquet_known(&known, &path, &sync).unwrap();
+            let (again, _) = read(&path);
+            assert_eq!((published.rows, published.native), crate::sync::digests(&again).unwrap());
+            assert_eq!(published.rows == known.rows(), same);
+        }
     }
 
     /// A file whose `geo` metadata says rings wind counterclockwise gets each ring written so:
