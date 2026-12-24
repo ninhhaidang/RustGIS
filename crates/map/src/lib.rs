@@ -1103,19 +1103,21 @@ impl Layer {
     /// read, and starts one when the view has moved beyond what was read. With `block`, reads in
     /// place and waits (for exports). Returns whether a read is still running.
     pub fn sync_source(&mut self, view: &Extent, block: bool) -> bool {
-        self.sync_source_with(view, None, None, true, block, &rustgis_data::query::Env::default())
+        self.sync_source_with(view, None, None, None, true, block, &rustgis_data::query::Env::default())
     }
 
     /// Updates the source window, using the page when its definition query depends on it. `own`
     /// is the view in map units with the map's system: taken when the source, once open, is in
     /// that system and tests its features against a box there
-    /// (`FeatureSource::reads_own_box`). `scale` is the one it is drawn at, when known, and `labels` whether labels
-    /// are drawn (not paused).
+    /// (`FeatureSource::reads_own_box`). `scale` is the one it is drawn at, when known, `distance`
+    /// the viewing distance in metres its label classes' `closest`/`farthest` are read against,
+    /// and `labels` whether labels are drawn (not paused).
     fn sync_source_with(
         &mut self,
         view: &Extent,
         own: Option<&MapView<'_>>,
         scale: Option<f64>,
+        distance: Option<f64>,
         labels: bool,
         block: bool,
         env: &rustgis_data::query::Env,
@@ -1234,7 +1236,7 @@ impl Layer {
                 source::Polled::Idle | source::Polled::Waiting => {}
             }
         }
-        self.say_unnumbered(scale, labels);
+        self.say_unnumbered(scale, distance, labels);
         self.source.as_ref().is_some_and(|s| s.is_pending())
     }
 
@@ -1903,8 +1905,9 @@ impl Layer {
 
     /// The expressions the layer is drawn by, but for its definition query: its symbols', classes'
     /// and heat map's, its display filters, and its labels' when they are on and `labels` are drawn. Those of filters and
-    /// label classes that don't apply at `scale` are left out, when one is given.
-    pub fn drawing_expressions(&self, scale: Option<f64>, labels: bool) -> Vec<&str> {
+    /// label classes that don't apply at `scale` (and `distance`, the viewing distance in metres,
+    /// for a class's `closest`/`farthest`) are left out, when one is given.
+    pub fn drawing_expressions(&self, scale: Option<f64>, distance: Option<f64>, labels: bool) -> Vec<&str> {
         let by = &self.symbol_by;
         let mut texts = vec![self.renderer.expression()];
         texts.push(self.aggregation.as_ref().and_then(|a| a.heat.as_ref()).and_then(|h| h.weight.as_deref()));
@@ -1912,7 +1915,8 @@ impl Layer {
         texts.extend([by.size.as_deref(), by.fill.as_deref(), by.stroke.as_deref(), by.stroke_width.as_deref(), by.angle.as_deref()]);
         let drawn = |class: &LabelClass| {
             let at = |s: f64| class.min_scale.is_none_or(|m| s <= m) && class.max_scale.is_none_or(|m| s >= m);
-            labels && self.labels.enabled && class.visible && scale.is_none_or(at)
+            let away = |d: f64| class.closest.is_none_or(|c| d >= c) && class.farthest.is_none_or(|f| d <= f);
+            labels && self.labels.enabled && class.visible && scale.is_none_or(at) && distance.is_none_or(away)
         };
         for class in self.labels.in_order().filter(|class| drawn(class)) {
             texts.extend([
@@ -1930,12 +1934,14 @@ impl Layer {
     /// Says, once for the source's opening, that the window's rows can't be numbered for the
     /// expressions the layer is drawn by, whose `@row_number` is then null. Not for a source the
     /// map draws a chunk at a time from its first row ([`source::SourceLayer::chunk_source`]),
-    /// which numbers them.
-    fn say_unnumbered(&mut self, scale: Option<f64>, labels: bool) {
+    /// which numbers them. A label class that draws nothing at `scale` and `distance` (the
+    /// viewing distance in metres its `closest`/`farthest` are read against) says nothing, as a
+    /// hidden or paused one doesn't (#5507).
+    fn say_unnumbered(&mut self, scale: Option<f64>, distance: Option<f64>, labels: bool) {
         let count = self.dataset.features.len();
         if self.dataset.features.row_numbers() == rustgis_data::RowNumbers::Unknown
             && count > 0
-            && self.drawing_expressions(scale, labels).into_iter().any(rustgis_data::query::reads_row_number)
+            && self.drawing_expressions(scale, distance, labels).into_iter().any(rustgis_data::query::reads_row_number)
             && let Some(source) = self.source.as_mut().filter(|source| source.chunk_source().is_none())
         {
             source.saw_read_notes(&[rustgis_data::loss::Note::loss(
@@ -5545,22 +5551,24 @@ impl Map {
 
     /// Syncs drawing windows with the current page for source-side definition queries.
     pub fn sync_sources_with(&mut self, view: &Extent, scale: f64, block: bool, env: &rustgis_data::query::Env) -> bool {
-        self.sync_sources_in(view, None, scale, block, env)
+        self.sync_sources_in(view, None, scale, None, block, env)
     }
 
     /// [`Map::sync_sources_with`], given the view in map units too (`own`, for an upright flat
     /// view): a layer whose source is in the map's own system ([`Map::own_system`]) reads its
     /// window in map units, which the source tests its features' own boxes against
-    /// ([`rustgis_data::source::Request::own`]), converting none.
+    /// ([`rustgis_data::source::Request::own`]), converting none. `distance` is the viewing
+    /// distance in metres the draw reads label classes' `closest`/`farthest` against, when known.
     pub fn sync_sources_in(
         &mut self,
         view: &Extent,
         own: Option<&Extent>,
         scale: f64,
+        distance: Option<f64>,
         block: bool,
         env: &rustgis_data::query::Env,
     ) -> bool {
-        self.sync_sources_reaching(view, own, scale, block, env, |_| None)
+        self.sync_sources_reaching(view, own, scale, distance, block, env, |_| None)
     }
 
     /// [`Map::sync_sources_in`] for a view whose layers draw past it (drop shadows and outer
@@ -5571,6 +5579,7 @@ impl Map {
         view: &Extent,
         own: Option<&Extent>,
         scale: f64,
+        distance: Option<f64>,
         block: bool,
         env: &rustgis_data::query::Env,
         mut reach_view: impl FnMut(&Layer) -> Option<(Extent, Option<Extent>)>,
@@ -5641,7 +5650,7 @@ impl Map {
             let l_view = grown.as_ref().map_or(view, |(v, _)| v);
             let l_own_ext = grown.as_ref().map_or(own.copied(), |(_, o)| *o);
             let l_own = l_own_ext.and_then(|o| own_sys.map(|system| MapView { flat: &flat, system, view: o }));
-            pending |= l.sync_source_with(l_view, l_own.as_ref(), Some(scale), labels, block, env);
+            pending |= l.sync_source_with(l_view, l_own.as_ref(), Some(scale), distance, labels, block, env);
         }
         // A view kept for its frames fits in what its share leaves beside the rows it holds now,
         // hidden or not: a share shrunk by another streamed layer, or a larger view installed,
@@ -8647,7 +8656,7 @@ mod tests {
                 page: Some(std::sync::Arc::new(rustgis_data::query::SeriesPage { feature_id: 1, name: number.to_string(), number })),
                 ..Default::default()
             };
-            l.sync_source_with(&view, None, None, true, true, &env);
+            l.sync_source_with(&view, None, None, None, true, true, &env);
             assert_eq!(l.dataset.features.len(), 1);
             assert_eq!(l.dataset.value(0, 0), &Value::Int(number as i64 - 1));
             assert_eq!(l.drawn_rows_with(1e6, &env), [true]);
@@ -8784,7 +8793,7 @@ mod tests {
         layer.sync_source(&around(2), true);
         assert!(said(&mut layer).is_empty());
         layer.labels.classes[0].visible = true;
-        assert!(["@row_number", "@row_number = 3"].iter().all(|text| layer.drawing_expressions(None, true).contains(text)));
+        assert!(["@row_number", "@row_number = 3"].iter().all(|text| layer.drawing_expressions(None, None, true).contains(text)));
         layer.labels.classes.clear();
         layer.labels.enabled = false;
 
@@ -8805,10 +8814,10 @@ mod tests {
         layer.display_filters =
             vec![effects::DisplayFilter { name: "f".into(), min_scale: Some(1e5), max_scale: None, where_: "@row_number >= 1".into() }];
         // Not at a scale the filter doesn't apply at.
-        layer.sync_source_with(&around(1), None, Some(1e6), true, true, &rustgis_data::query::Env::default());
+        layer.sync_source_with(&around(1), None, Some(1e6), None, true, true, &rustgis_data::query::Env::default());
         assert!(said(&mut layer).is_empty());
         layer.display_filters[0].min_scale = None;
-        layer.sync_source_with(&around(1), None, Some(1e6), true, true, &rustgis_data::query::Env::default());
+        layer.sync_source_with(&around(1), None, Some(1e6), None, true, true, &rustgis_data::query::Env::default());
         assert_eq!(layer.drawn_rows_with(1e6, &rustgis_data::query::Env::default()), [false]);
         let notes = said(&mut layer);
         assert_eq!(notes.texts().collect::<Vec<_>>(), [unnumbered(1)]);
@@ -8836,6 +8845,49 @@ mod tests {
         map.label_display.paused = false;
         map.sync_sources(&around(2), 1e6, true);
         assert_eq!(said(map.layer_mut(id).unwrap()).texts().collect::<Vec<_>>(), [unnumbered(1)]);
+    }
+
+    /// A label class left out only by its viewing distance draws no labels, so its `@row_number`
+    /// loses nothing and says nothing (#5507): the notice waits for a `closest`/`farthest` the
+    /// distance is within, as it does for a class out of its scale range.
+    #[test]
+    fn a_label_class_out_of_its_viewing_distance_says_no_row_number() {
+        let mut ds = Dataset::new("sites", GeometryType::Point, Vec::new());
+        for x in [-20.0, 0.0, 20.0] {
+            ds.push(Some(Geometry::Point(Coord::new(x, 0.0))), Vec::new());
+        }
+        let bytes = std::sync::Arc::new(rustgis_data::source::fgb::write(&ds).unwrap());
+        let handle = rustgis_data::source::open_shared("sites.fgb", bytes.clone(), None).unwrap();
+        let mut layer = Layer::new_streamed(1, source::SourceLayer::from_bytes("sites.fgb", bytes, None, handle));
+        // One feature's window: its rows can't be numbered for the whole layer.
+        let whole = layer.load_all().unwrap();
+        let around = whole.features[2].geometry.as_ref().unwrap().extent().padded(0.0, 0.1);
+        let said = |layer: &mut Layer| layer.source.as_mut().unwrap().take_read_notes();
+        let env = rustgis_data::query::Env::default();
+        layer.labels.enabled = true;
+        let mut class = layer.labels.default.clone();
+        class.by.text = Some("@row_number".into());
+        layer.labels.classes = vec![class];
+
+        // Too near for `closest`, too far for `farthest`: nothing said at either distance.
+        layer.labels.classes[0].closest = Some(1e6);
+        layer.sync_source_with(&around, None, Some(1e3), Some(1e3), true, true, &env);
+        assert!(said(&mut layer).is_empty());
+        layer.labels.classes[0].closest = None;
+        layer.labels.classes[0].farthest = Some(10.0);
+        layer.sync_source_with(&around, None, Some(1e3), Some(1e3), true, true, &env);
+        assert!(said(&mut layer).is_empty());
+        // Within both, the class draws and the notice is said once.
+        layer.labels.classes[0].farthest = Some(1e6);
+        layer.sync_source_with(&around, None, Some(1e3), Some(1e3), true, true, &env);
+        assert_eq!(said(&mut layer).texts().collect::<Vec<_>>(), [unnumbered(1)]);
+        layer.sync_source_with(&around, None, Some(1e3), Some(1e3), true, true, &env);
+        assert!(said(&mut layer).is_empty());
+        // No distance known keeps the class counted, as before.
+        layer.source.as_mut().unwrap().forget_read_notes();
+        layer.labels.classes[0].closest = Some(1e12);
+        layer.sync_source_with(&around, None, Some(1e3), None, true, true, &env);
+        assert_eq!(said(&mut layer).texts().collect::<Vec<_>>(), [unnumbered(1)]);
     }
 
     /// An output drawn on a copy reads its layers itself, though an earlier one left the map a window

@@ -2528,7 +2528,9 @@ fn sync_view_sources(map: &mut Map, view: &View, scale: f64, block: bool, env: &
     let own = view_own(map, view);
     let flat = map.flat();
     let fades = tone_fades(map, scale, view.camera.res);
-    map.sync_sources_reaching(&lonlat, own.as_ref(), scale, block, env, |layer| {
+    // The distance the draw reads label classes' `closest`/`farthest` against (#5507).
+    let distance = Some(viewing_distance(map.ground_res_at(&view.camera), view.height));
+    map.sync_sources_reaching(&lonlat, own.as_ref(), scale, distance, block, env, |layer| {
         grown_for_shadow(&flat, own, view, scale, layer, fade_of(&fades, layer))
     })
 }
@@ -3051,7 +3053,7 @@ fn draw_fields(layer: &rustgis_map::Layer) -> Option<Vec<usize>> {
     let ds = &layer.dataset;
     let mut used = vec![false; ds.fields.len()];
     let mut names = vec![layer.renderer.field()];
-    let mut expressions = layer.drawing_expressions(None, true);
+    let mut expressions = layer.drawing_expressions(None, None, true);
     expressions.extend(layer.definition_query.as_deref());
     if let Some(r) = &layer.marker_rotation {
         names.push(Some(&r.field));
@@ -5666,8 +5668,10 @@ fn sync_tilted(map: &mut Map, view: &View, bands: &[rustgis_map::camera::Band], 
         bands.iter().map(|b| (band_view(view, b), map.ground_res_at(&b.camera) / rustgis_geom::PIXEL_M)).collect();
     let fades: Vec<(u32, f64)> = band_views.iter().flat_map(|(_, scale)| tone_fades(map, *scale, view.camera.res)).collect();
     let mut pending = false;
-    for &(_, scale) in &band_views {
-        pending |= map.sync_sources_reaching(&lonlat, own.as_ref(), scale, block, env, |layer| {
+    for (bv, scale) in &band_views {
+        // The distance this band's draw reads label classes' `closest`/`farthest` against (#5507).
+        let distance = Some(viewing_distance(map.ground_res_at(&bv.camera), bv.height));
+        pending |= map.sync_sources_reaching(&lonlat, own.as_ref(), *scale, distance, block, env, |layer| {
             let reach = band_views
                 .iter()
                 .filter(|(_, s)| layer.in_scale_range(*s))

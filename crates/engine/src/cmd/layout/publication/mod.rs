@@ -1832,8 +1832,16 @@ fn publication_inner(
                     };
                     let lonlat = crate::render::view_lonlat(s.map(), &view);
                     let own = crate::render::view_own(s.map(), &view);
-                    let reading =
-                        s.map_mut().sync_sources_in(&lonlat, own.as_ref(), render_scale, true, &rustgis_data::query::Env::default());
+                    // The distance the frame's draw reads label classes' `closest`/`farthest` against (#5507).
+                    let distance = Some(crate::render::viewing_distance(s.map().ground_res_at(&view.camera), view.height));
+                    let reading = s.map_mut().sync_sources_in(
+                        &lonlat,
+                        own.as_ref(),
+                        render_scale,
+                        distance,
+                        true,
+                        &rustgis_data::query::Env::default(),
+                    );
                     let here_context = if tried == asked_scale { context.clone() } else { context_at(s.map(), centred, tried, (fw, fh)) };
                     let here = if reading || (tried != asked_scale && pictures_pending(s, render_scale)) {
                         unknown_at.get_or_insert(tried);
@@ -2756,7 +2764,9 @@ fn sync_to_frame(map: &mut rustgis_map::Map, center: Coord, scale: f64, (w, h): 
     };
     let lonlat = crate::render::view_lonlat(map, &view);
     let own = crate::render::view_own(map, &view);
-    map.sync_sources_in(&lonlat, own.as_ref(), render_scale, true, &rustgis_data::query::Env::default())
+    // The distance the frame's draw reads label classes' `closest`/`farthest` against (#5507).
+    let distance = Some(crate::render::viewing_distance(map.ground_res_at(&view.camera), view.height));
+    map.sync_sources_in(&lonlat, own.as_ref(), render_scale, distance, true, &rustgis_data::query::Env::default())
 }
 
 /// Whether the publication gives the top shown raster with a colour scale a colorbar: `"auto"` (the

@@ -70,7 +70,7 @@ fn around_paris() -> (Extent, Extent) {
 }
 
 fn sync(map: &mut crate::Map, lonlat: &Extent, own: &Extent) {
-    map.sync_sources_in(lonlat, Some(own), 1000.0, true, &rustgis_data::query::Env::default());
+    map.sync_sources_in(lonlat, Some(own), 1000.0, None, true, &rustgis_data::query::Env::default());
 }
 
 #[test]
