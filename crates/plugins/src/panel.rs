@@ -739,12 +739,16 @@ impl TreeNode {
         words.iter().all(|w| self.folded.contains(w.as_str()))
     }
 
-    /// Lower case without accents, so that "arbol" finds "Árboles": what a tree's search compares.
-    /// Letters are decomposed and their marks dropped, whether the text came with them composed or
-    /// not; lower case first, since some letters lower-case into a letter and a mark (`İ`).
+    /// Lower case without accents, so that "arbol" finds "Árboles": what tree, tool and table
+    /// searches compare. Letters are decomposed, accents dropped (keeping kana voiced marks), and
+    /// the result recomposed so Hangul syllables stay intact; lower case first, since some letters
+    /// lower-case into a letter and a mark (`İ`).
     pub fn fold(s: &str) -> String {
         use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
-        s.to_lowercase().nfd().filter(|c| !is_combining_mark(*c)).collect()
+        if s.is_ascii() {
+            return s.to_ascii_lowercase();
+        }
+        s.to_lowercase().nfd().filter(|&c| !is_combining_mark(c) || matches!(c, '\u{3099}' | '\u{309A}')).nfc().collect()
     }
 }
 

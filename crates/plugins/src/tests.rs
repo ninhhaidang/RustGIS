@@ -1569,6 +1569,15 @@ fn a_tree_search_reads_the_label_folded_once() {
     let folded: Vec<&str> = st.items["catalogue"].nodes.iter().map(|n| n.folded.as_str()).collect();
     assert_eq!(folded, ["arvore", "ica", "agua rios"]);
     assert_eq!(TreeNode::fold("Ñandú Çà Åland İzmir"), "nandu ca aland izmir");
+    assert_eq!(TreeNode::fold("ASCII 123"), "ascii 123");
+    // Hangul syllables stay recomposed so "가" does not match inside "각", and kana voiced marks
+    // stay distinct so "か" does not match "が".
+    assert_eq!(TreeNode::fold("가"), "가");
+    assert!(!TreeNode::fold("각").contains(&TreeNode::fold("가")));
+    assert_eq!(TreeNode::fold("が"), "が");
+    assert_eq!(TreeNode::fold("ぱ"), "ぱ");
+    assert!(!TreeNode::fold("が").contains(&TreeNode::fold("か")));
+    assert!(!TreeNode::fold("ぱ").contains(&TreeNode::fold("は")));
 }
 
 #[test]
