@@ -205,7 +205,7 @@ but not covered here, not necessarily a known bug. CRS assumptions remain separa
 | KML/KMZ | Z, missing geometry, bad coordinate/hole/part, excess point coordinates | Other parts, attributes |
 | GPX | Bad waypoint, short track segment | Elevation attributes, other parts, attributes |
 | GeoRSS (RSS/Atom/GeoRSS, sniffed XML) | Unreadable place/hole, excess coordinate pairs, an element not read | GML dimensions, other members, attributes |
-| LandXML (including sniffed XML) | Unreadable point, parcel without geometry | Elevations, curves/parts, attributes |
+| LandXML (including sniffed XML) | Unreadable point, parcel without geometry, elevations and unreadable point of an irregular line | Other elevations, curves/parts, attributes |
 | GML | Z, M (4-D, with Z) | members/holes/curves, attributes |
 | CityGML / CityJSON (distinct parsers) | Varying line Z in each | Other dimensions, surfaces/members/holes, attributes |
 | DXF | Varying line Z, unreadable entity/vertex | Other entities/curves/parts, attributes |

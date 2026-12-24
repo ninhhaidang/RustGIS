@@ -239,6 +239,11 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
         format!(r#"<gx:Track xmlns:gx="http://www.google.com/kml/ext/2.2">{body}</gx:Track>"#)
     };
     let parcel = r#"<Parcels><Parcel name="Lot"><CoordGeom><Line><Start>0 0</Start><End>0 10</End></Line><Line><Start>0 10</Start><End>10 10</End></Line><Line><Start>10 10</Start><End>0 0</End></Line></CoordGeom></Parcel></Parcels>"#;
+    let irregular_line = |list: &str| {
+        format!(
+            r#"<Alignments><Alignment name="Bank"><CoordGeom><IrregularLine><Start>0 0</Start><End>10 10</End>{list}</IrregularLine></CoordGeom></Alignment></Alignments>"#
+        )
+    };
     let gml_line = r#"<gml:LineString srsName="urn:ogc:def:crs:EPSG::4326"><gml:posList>48 10 49 11</gml:posList></gml:LineString>"#;
     let gml_polygon = |hole: &str| {
         format!(
@@ -714,6 +719,31 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             landxml(&format!("{}{parcel}", cg_points("1 1"))),
             landxml(&format!(r#"{}<Parcels><Parcel name="Lot"/></Parcels>"#, cg_points("1 1"))),
             Imported("1 LandXML parcel without CoordGeom was left out"),
+        ),
+        case(
+            "LandXML: heights along an irregular line",
+            "a.xml",
+            landxml(&irregular_line("<PntList2D>5 12</PntList2D>")),
+            landxml(&irregular_line("<PntList3D>5 12 30</PntList3D>")),
+            Expect::Classified(LossCode::DroppedZm, "Z or M"),
+        ),
+        case(
+            "LandXML: an unreadable point of an irregular line",
+            "a.xml",
+            landxml(&irregular_line("<PntList2D>5 12 8 9</PntList2D>")),
+            landxml(&irregular_line("<PntList2D>5 12 8 x</PntList2D>")),
+            Expect::Classified(LossCode::DroppedGeometry, "1 LandXML IrregularLine point couldn't be read"),
+        ),
+        case(
+            "LandXML: unreadable endpoint reference and irregular line point combine into one notice",
+            "a.xml",
+            landxml(
+                r#"<Alignments><Alignment name="Bank"><CoordGeom><Line><Start>0 0</Start><End>0 10</End></Line><IrregularLine><Start>0 10</Start><End>10 10</End><PntList2D>5 12 8 9</PntList2D></IrregularLine></CoordGeom></Alignment></Alignments>"#,
+            ),
+            landxml(
+                r#"<Alignments><Alignment name="Bank"><CoordGeom><Line><Start>0 0</Start><End>0 10</End></Line><IrregularLine><Start>bad</Start><End>10 10</End><PntList2D>5 12 8 x</PntList2D></IrregularLine></CoordGeom></Alignment></Alignments>"#,
+            ),
+            Expect::Classified(LossCode::DroppedGeometry, "2 LandXML shape points were left out"),
         ),
         // Shapefile. 臺北101 as UTF-8, and in Big5, which isn't UTF-8.
         case(
