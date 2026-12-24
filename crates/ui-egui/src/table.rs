@@ -2010,7 +2010,7 @@ mod tests {
         open(&mut h, cities);
         assert_eq!(cells(&h, "Cities"), left, "where it was left");
 
-        let mut first = None;
+        let mut first_cell = None;
         for name in ["Old", "New"] {
             h.state_mut().run("project.new", json!({})).unwrap();
             let id = h.state_mut().session.project.add_table(dataset(name));
@@ -2018,7 +2018,7 @@ mod tests {
             h.run_steps(3);
             assert_eq!(id, 1, "ids start again");
             let cell = h.get_by_label(&format!("{name} a 0")).rect().min;
-            assert_eq!(cell, *first.get_or_insert(cell), "{name}: its first row and column");
+            assert_eq!(cell, *first_cell.get_or_insert(cell), "{name}: its first row and column");
             scrolled(&mut h);
             assert!(h.query_by_label(&format!("{name} a 0")).is_none(), "{name}: scrolled down");
         }
