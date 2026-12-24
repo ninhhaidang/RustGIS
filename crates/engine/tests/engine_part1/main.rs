@@ -16925,6 +16925,97 @@ fn area_archive_restore_cannot_invalidate_a_saved_filter() {
     assert_eq!(session.map().layer(id).unwrap().dataset.features[0], clean);
 }
 
+/// A GTFS zip whose `stop_times.txt` expands past the 1,024 MiB member limit still opens the other
+/// tables (`stops.txt`, `routes.txt`, `trips.txt`) across `layer.addData`, `layer.addDataBytes` and
+/// picking a single `"layer"`, and emits a `dropped.over-limit` notice naming the skipped table,
+/// its size and the limit (#5515). A clean GTFS zip opens all four tables without that notice.
+#[test]
+fn a_gtfs_zip_with_an_oversized_table_opens_the_other_tables_with_a_loss_notice() {
+    use base64::Engine;
+    use rustgis_data::loss::LossCode;
+
+    let files = vec![
+        ("routes.txt".into(), b"route_id,route_short_name\nr1,Main\n".to_vec()),
+        ("stop_times.txt".into(), b"trip_id,stop_id\nt1,s1\n".to_vec()),
+        ("stops.txt".into(), b"stop_id,stop_name,stop_lat,stop_lon\ns1,Central,35.1,-89.9\n".to_vec()),
+        ("trips.txt".into(), b"route_id,trip_id\nr1,t1\n".to_vec()),
+    ];
+    let clean = rustgis_data::zip::write(&files).unwrap();
+    let mut oversized = clean.clone();
+    let mut at = 0;
+    while let Some(i) = oversized.get(at..).and_then(|z| z.windows(4).position(|w| w == b"PK\x01\x02")).map(|i| at + i) {
+        let len = usize::from(u16::from_le_bytes([oversized[i + 28], oversized[i + 29]]));
+        let name = String::from_utf8_lossy(&oversized[i + 46..i + 46 + len]).into_owned();
+        if name == "stop_times.txt" {
+            oversized[i + 24..i + 28].copy_from_slice(&(1033u32 << 20).to_le_bytes());
+        }
+        at = i + 46;
+    }
+
+    let dir = std::env::temp_dir().join(format!("rustgis-gtfs-over-limit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("transit.zip");
+    std::fs::write(&path, &oversized).unwrap();
+
+    // 1. layer.addData from a file path.
+    let mut s = new_session(Project::default());
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    assert_eq!(s.map().layers.len(), 1, "stops.txt opens as a point layer");
+    let tables: Vec<&str> = s.project.tables.iter().map(|t| t.dataset.name.as_str()).collect();
+    assert_eq!(tables, ["routes", "trips"], "{tables:?}");
+    let notices = s.notices_since(mark);
+    assert!(
+        notices.iter().any(|n| n.loss() == Some(LossCode::DroppedOverLimit)
+            && n.text.contains("stop_times.txt")
+            && n.text.contains("1033 MiB")
+            && n.text.contains("1024 MiB")),
+        "{notices:?}"
+    );
+
+    // 2. layer.addDataBytes.
+    let mut s = new_session(Project::default());
+    let mark = s.notice_mark();
+    let data = base64::engine::general_purpose::STANDARD.encode(&oversized);
+    s.run("layer.addDataBytes", &json!({"fileName": "transit.zip", "data": data})).unwrap();
+    assert_eq!(s.map().layers.len(), 1);
+    assert_eq!(s.project.tables.len(), 2);
+    assert!(
+        s.notices_since(mark).iter().any(|n| n.loss() == Some(LossCode::DroppedOverLimit)
+            && n.text.contains("stop_times.txt")
+            && n.text.contains("1033 MiB")
+            && n.text.contains("1024 MiB")),
+        "{:?}",
+        s.notices_since(mark)
+    );
+
+    // 3. layer.addData picking a single layer still forwards the archive-wide notice.
+    let mut s = new_session(Project::default());
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "layer": "stops"})).unwrap();
+    assert_eq!(s.map().layers.len(), 1);
+    assert!(
+        s.notices_since(mark).iter().any(|n| n.loss() == Some(LossCode::DroppedOverLimit)
+            && n.text.contains("stop_times.txt")
+            && n.text.contains("1033 MiB")
+            && n.text.contains("1024 MiB")),
+        "{:?}",
+        s.notices_since(mark)
+    );
+
+    // 4. Clean GTFS zip opens all four with no DroppedOverLimit notice.
+    let mut s = new_session(Project::default());
+    let mark = s.notice_mark();
+    let data = base64::engine::general_purpose::STANDARD.encode(&clean);
+    s.run("layer.addDataBytes", &json!({"fileName": "transit.zip", "data": data})).unwrap();
+    assert_eq!(s.map().layers.len(), 1);
+    assert_eq!(s.project.tables.len(), 3);
+    assert!(s.notices_since(mark).iter().all(|n| n.loss() != Some(LossCode::DroppedOverLimit)), "{:?}", s.notices_since(mark));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A place on a fitted scan is taken back to the file's pixel through the layer's kept fit (#5493): the pixel whose map
 /// position is the place, for every transform and whether the fit's system is the output's or another one.
 #[test]
