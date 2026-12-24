@@ -125,10 +125,11 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
             // patterns at the ground texture's pixel size; plain walls keep their colour.
             let mut flat = rustgis_render::flat_walls(&map, &ground, &block, res, k, model.tops);
             let Model { ground: ground_mesh, walls, base, grid: (nx, ny), missing, pending, .. } = model;
+            let no_limit = rustgis_data::capped::Limit::none();
             // The pictures are let go once encoded, before the ground's texture is drawn.
             let (walls, sides) = match flat.pictures.take() {
                 Some(pictures) => {
-                    let pngs = pictures.iter().map(|p| p.encode_png().map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>()?;
+                    let pngs = pictures.iter().map(|p| rustgis_render::png::within(p, &no_limit)).collect::<Result<Vec<_>, _>>()?;
                     (walls.into(), pngs)
                 }
                 None => {
@@ -146,7 +147,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
             let view = rustgis_render::View { width: tw, height: th, pixels_per_point: 1.0, camera, sky: false };
             let placed = rustgis_render::render_placed(&mut map, &view)?;
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
-            let png = placed.pixmap.encode_png().map_err(|e| e.to_string())?;
+            let png = rustgis_render::png::within(&placed.pixmap, &no_limit)?;
             let sw = rustgis_geom::merc_to_lonlat(Coord::new(x0, y0));
             let extras = json!({
                 "origin": [sw.x, sw.y],
