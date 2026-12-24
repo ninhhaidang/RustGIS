@@ -1929,6 +1929,12 @@ pub fn usable_polygon_extent(e: rustgis_geom::Extent) -> bool {
 /// Points spread at random (but reproducibly, from `seed`) inside polygons: `per` in each, up to
 /// [`MAX_POINTS`] in all; thin polygons may get fewer (tries are bounded too).
 pub fn random_points(ds: &Dataset, rows: &[usize], per: usize, seed: u64) -> Vec<(usize, Coord)> {
+    crate::control::begin(rows.len());
+    spread(ds, rows, per, seed, crate::control::reached)
+}
+
+/// [`random_points`], saying each row it comes to by `reached` alone.
+fn spread(ds: &Dataset, rows: &[usize], per: usize, seed: u64, reached: impl Fn(usize)) -> Vec<(usize, Coord)> {
     let mut budget = MAX_TRIES;
     let mut state = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407) | 1;
     let mut rnd = move || {
@@ -1938,12 +1944,11 @@ pub fn random_points(ds: &Dataset, rows: &[usize], per: usize, seed: u64) -> Vec
         (state >> 11) as f64 / (1u64 << 53) as f64
     };
     let mut out = Vec::new();
-    crate::control::begin(rows.len());
     'rows: for (i, r) in rows.iter().enumerate() {
         if crate::control::cancelled() {
             break;
         }
-        crate::control::reached(i);
+        reached(i);
         let Some(Geometry::Polygon(polys)) = ds.features.geometry(*r) else { continue };
         let e = ds.features.geometry(*r).map(|g| g.extent()).unwrap_or_default();
         if !usable_polygon_extent(e) {
@@ -1965,6 +1970,44 @@ pub fn random_points(ds: &Dataset, rows: &[usize], per: usize, seed: u64) -> Vec
         }
     }
     out
+}
+
+/// The points below which [`random_points_each`] uses one thread: about a millisecond of them in
+/// polygons of a few corners.
+const MIN_SPREAD: usize = 20_000;
+
+/// [`random_points`] in each polygon by itself: for every `(row, points)` of `wanted` that many,
+/// from the row's own seed and with its own tries, in the order of `wanted`. The polygons don't
+/// depend on each other, so many points are made on several threads, the same as on one. `None`
+/// when they come to more than `most`: the threads stop there, so little is made past it. Each
+/// polygon counts toward the run's progress, whose step the caller begins.
+pub fn random_points_each(
+    ds: &Dataset,
+    wanted: &[(usize, usize)],
+    most: usize,
+    seed: u64,
+) -> Result<Option<Vec<Vec<(usize, Coord)>>>, crate::control::Cancelled> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let asked = wanted.iter().fold(0usize, |sum, (_, n)| sum.saturating_add(*n));
+    let threads = if asked < MIN_SPREAD { 1 } else { crate::parallel::threads_for_each(wanted.len(), 2, 0) };
+    let total = AtomicUsize::new(0);
+    // An error of `None` is too many points.
+    let made: Result<_, Option<crate::control::Cancelled>> = crate::parallel::try_map_each_on(
+        wanted,
+        threads,
+        || (),
+        |(), _, &(r, n)| {
+            let made = spread(ds, &[r], n, seed.wrapping_add(r as u64), |_| ());
+            if total.fetch_add(made.len(), Ordering::Relaxed) + made.len() > most { Err(None) } else { Ok(made) }
+        },
+    );
+    // A cancel stops `spread` with the points made so far, the last polygon's too.
+    crate::control::check()?;
+    match made {
+        Ok(made) => Ok(Some(made)),
+        Err(None) => Ok(None),
+        Err(Some(cancelled)) => Err(cancelled),
+    }
 }
 
 /// A summary of one field: (name, type, count, nulls, distinct, min, max, mean, top values).
@@ -3253,6 +3296,35 @@ mod tests {
         let got = random_points(&sliver, &[0], 10_000, 7);
         assert!(ctrl.looked() >= 2, "expected cancel check inside rejection loop, looked {}", ctrl.looked());
         assert!(got.len() < 10_000);
+    }
+
+    /// Points made for each polygon by itself are the same on several threads as on one, in the
+    /// order asked, and stop past `most` or once cancelled (#5622).
+    #[test]
+    fn random_points_each_makes_the_same_on_several_threads_and_stops() {
+        let mut ds = Dataset::new("squares", GeometryType::Polygon, vec![]);
+        for i in 0..60 {
+            let x = f64::from(i);
+            let ring = [(x, 0.0), (x + 1.0, 0.0), (x + 1.0, 1.0), (x, 0.0)].map(|(x, y)| Coord::new(x, y)).to_vec();
+            ds.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+        }
+        // Rows out of order, with different counts and one of none, enough together for several threads.
+        let wanted: Vec<_> = (0..60).rev().map(|r| (r, r * 20)).collect();
+        let asked: usize = wanted.iter().map(|(_, n)| n).sum();
+        assert!(asked >= MIN_SPREAD, "{asked}");
+        let one: Vec<_> = wanted.iter().map(|&(r, n)| random_points(&ds, &[r], n, 7 + r as u64)).collect();
+        // Each polygon is counted, whichever thread makes its points.
+        let counted = crate::control::Control::new();
+        {
+            let _installed = crate::control::install(Some(counted.clone()));
+            crate::control::begin(wanted.len());
+            assert!(random_points_each(&ds, &wanted, asked, 7) == Ok(Some(one)), "the points differ from one thread's");
+        }
+        assert_eq!(counted.progress(), Some((60, 60)));
+        assert!(random_points_each(&ds, &wanted, asked - 1, 7) == Ok(None), "more points than the most were made");
+        let ctrl = crate::control::Control::cancelled_at_look(30);
+        let _installed = crate::control::install(Some(ctrl));
+        assert!(random_points_each(&ds, &wanted, asked, 7) == Err(crate::control::Cancelled), "it ran on after a Cancel");
     }
 
     #[test]

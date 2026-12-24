@@ -14787,11 +14787,20 @@ fn simulate_says_when_a_row_holds_no_polygon() {
 
     let unasked = [(SIMULATE_SQUARE, 5), (SIMULATE_NO_GEOMETRY, 0), (point, 0), (line, 0)];
     assert_eq!(simulate_in(&unasked, json!({"field": "n"})), (5, vec![]));
+
+    // A selected row the layer doesn't have is counted too, though a query keeps no such row.
+    let (mut s, id) = simulate_areas(&[(SIMULATE_SQUARE, 5)]);
+    let layer = s.map_mut().layer_mut(id).unwrap();
+    (layer.selection, layer.definition_query) = (vec![0, 9], Some("n > 3".into()));
+    let mark = s.notice_mark();
+    assert_eq!(s.run("analysis.simulate", &json!({"layer": id, "count": 5})).unwrap()["points"], 5);
+    let said = s.notices_since(mark);
+    assert!(said.iter().any(|n| n.text.contains("1 feature(s) of areas have no geometry")), "{said:?}");
 }
 
 /// `analysis.simulate` looks at Cancel once its points are made, before it counts them polygon by
-/// polygon: with a count from a field, after each polygon's. Cancelled at any look, it adds no
-/// layer.
+/// polygon: with a count from a field, before each polygon's too. Cancelled at any look, it adds
+/// no layer.
 #[test]
 fn simulate_looks_at_cancel_once_its_points_are_made() {
     use rustgis_analysis::control::Control;
@@ -14804,10 +14813,7 @@ fn simulate_looks_at_cancel_once_its_points_are_made() {
         let mut looks = 0;
         loop {
             let control = Control::cancelled_at_look(looks + 1);
-            let result = {
-                let _probe = rustgis_data::progress::install(Some(control.clone()));
-                s.run("analysis.simulate", &params)
-            };
+            let result = rustgis_analysis::run_under("Simulation", &control, || s.run("analysis.simulate", &params));
             if control.looked() <= looks {
                 assert_eq!(result.unwrap()["points"], 3);
                 return looks;
@@ -14823,8 +14829,93 @@ fn simulate_looks_at_cancel_once_its_points_are_made() {
     };
     let fixed = looks_of(json!({"layer": id, "count": 1}));
     let field = looks_of(json!({"layer": id, "field": "n"}));
-    // With a fixed number, once before the points are counted; from a field, after each polygon's.
-    assert_eq!(field, fixed + 2, "from a field, Simulation looks at Cancel after the points of each of its 3 polygons");
+    // With a fixed number, once before the points are counted; from a field, before each polygon's
+    // points and once they are all made.
+    assert_eq!(field, fixed + 3, "from a field, Simulation looks at Cancel before each of its 3 polygons and after them");
+}
+
+/// `analysis.simulate` makes its points off the window's thread and adds what it adds here, with
+/// the same notices and one Undo step. It adds nothing once the rows, selection, query, layer,
+/// project system or project it read have changed, or when cancelled, and refuses a wrong request
+/// before it starts.
+#[test]
+fn simulate_read_ahead_adds_what_the_command_does_and_rejects_stale() {
+    use rustgis_analysis::control::Control;
+    use rustgis_data::Value as Attr;
+    use rustgis_engine::cmd::reads::{read_ahead, read_land};
+
+    let rows = [(SIMULATE_SQUARE, 100_001), (SIMULATE_STRIP, 1000), (SIMULATE_FLAT, 5), (SIMULATE_NO_GEOMETRY, 1), (SIMULATE_SQUARE, 7)];
+    for params in [json!({"field": "n"}), json!({"count": 1000}), json!({"count": 100_001})] {
+        let landed = |ahead: bool| {
+            let (mut s, id) = simulate_areas(&rows);
+            // On a selection too, whose rows come from it.
+            if params["count"] == 100_001 {
+                s.map_mut().layer_mut(id).unwrap().selection = vec![1, 4];
+            }
+            let mut p = params.clone();
+            p["layer"] = json!(id);
+            let (mark, layers, undo) = (s.notice_mark(), s.map().layers.len(), s.undo_depth());
+            let answer = if ahead {
+                let read = read_ahead(&mut s, "analysis.simulate", &p).unwrap();
+                assert!(read.reads(), "{params}: made on a thread of its own");
+                let done = read.run(&Control::stoppable()).unwrap();
+                assert_eq!(s.map().layers.len(), layers, "{params}: nothing added before it lands");
+                read_land(&mut s, done).unwrap()
+            } else {
+                s.run("analysis.simulate", &p).unwrap()
+            };
+            assert_eq!((s.map().layers.len(), s.undo_depth()), (layers + 1, undo + 1), "{params}");
+            let said: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
+            assert!(!said.is_empty(), "{params}");
+            let made = s.map().layer(answer["layer"].as_u64().unwrap() as u32).unwrap();
+            let points: Vec<_> = made.dataset.features.iter().map(|f| (f.geometry.clone(), f.attrs.clone())).collect();
+            (answer.clone(), said, made.name.clone(), points)
+        };
+        assert!(landed(true) == landed(false), "{params}: the points or notices differ");
+    }
+
+    let square = [(SIMULATE_SQUARE, 3), (SIMULATE_SQUARE, 4)];
+    for (change, refusal) in [
+        ("rows", "changed"),
+        ("selection", "changed"),
+        ("query", "changed"),
+        ("system", "changed"),
+        ("layer", "no layer"),
+        ("project", "project"),
+        ("cancel", "cancelled"),
+    ] {
+        let (mut s, id) = simulate_areas(&square);
+        let p = json!({"layer": id, "field": "n"});
+        let read = read_ahead(&mut s, "analysis.simulate", &p).unwrap();
+        let landed = if change == "cancel" {
+            read.run(&Control::cancelled_once_started()).map(|_| Value::Null)
+        } else {
+            let done = read.run(&Control::stoppable()).unwrap();
+            match change {
+                "rows" => drop(s.map_mut().layer_mut(id).unwrap().dataset.features.set_value(0, 0, Attr::Int(9))),
+                "selection" => s.map_mut().layer_mut(id).unwrap().selection = vec![1],
+                "query" => s.map_mut().layer_mut(id).unwrap().definition_query = Some("n > 3".into()),
+                "system" => s.project.coordinate_system = Some(rustgis_data::raster::Crs::WebMercator),
+                "layer" => s.map_mut().layers.retain(|l| l.id != id),
+                _ => s.project = Project::default(),
+            }
+            let layers = s.map().layers.len();
+            let landed = read_land(&mut s, done);
+            assert_eq!(s.map().layers.len(), layers, "{change}");
+            landed
+        };
+        assert!(landed.as_ref().is_err_and(|e| e.contains(refusal)), "{change}: {landed:?}");
+        assert!(!s.can_undo(), "{change}: left an Undo step");
+    }
+
+    let (mut s, id) = simulate_areas(&square);
+    for (params, refusal) in [
+        (json!({"layer": id, "field": "none"}), "no field named 'none'"),
+        (json!({"layer": id, "field": 5}), "field must be text, not 5"),
+        (json!({"layer": "Cities"}), "points are simulated inside polygons"),
+    ] {
+        assert!(read_ahead(&mut s, "analysis.simulate", &params).err().is_some_and(|e| e.contains(refusal)), "{params}");
+    }
 }
 
 /// `profile.alongLine` reports a non-finite coordinate directly instead of "the line doesn't cross

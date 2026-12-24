@@ -145,6 +145,10 @@ pub struct Workflow {
     /// The Line Of Sight section's latest run: only its answer may be shown there.
     #[cfg(not(target_arch = "wasm32"))]
     sight_request: u64,
+    /// The Simulation section's latest run, and whether it is still going: only its answer may be
+    /// shown there.
+    #[cfg(not(target_arch = "wasm32"))]
+    simulate_request: (u64, bool),
     /// The Georeference section's latest attempt (Check Fit, Compare All or Apply, a refused one too):
     /// only its answer may be shown there.
     #[cfg(not(target_arch = "wasm32"))]
@@ -315,6 +319,17 @@ pub(crate) fn forget_route(workflow: &mut Workflow) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         workflow.route_request = None;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = workflow;
+}
+
+/// Leaves a simulation under way to itself: how it ends isn't shown in a project opened since, nor
+/// over a later run whose values were refused.
+pub(crate) fn forget_simulation(workflow: &mut Workflow) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        workflow.simulate_request = (workflow.simulate_request.0.wrapping_add(1), false);
     }
     #[cfg(target_arch = "wasm32")]
     let _ = workflow;
@@ -1561,7 +1576,7 @@ fn convert_layer(app: &mut RustGisApp) -> Result<(), String> {
 
 /// Runs a workflow's command: on the desktop the slow ones on a thread of their own
 /// ([`background`]), Line Of Sight over a raster read in place once its file is read on one
-/// (#4597), the rest here.
+/// (#4597), Simulation once its points are made on one (#5622), the rest here.
 fn run(app: &mut RustGisApp, id: &str, p: Value) {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some((command, name)) = background(id) {
@@ -1580,7 +1595,28 @@ fn run(app: &mut RustGisApp, id: &str, p: Value) {
             return;
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if id == "analysis.simulate" {
+        let request = app.workflow.simulate_request.0.wrapping_add(1);
+        app.workflow.simulate_request = (request, true);
+        (app.workflow.result, app.workflow.error) = (None, None);
+        // As above: the section hears how it went as it lands.
+        let _ = crate::readjob::run_workflow_simulation(app, p, request);
+        return;
+    }
     run_now(app, id, p);
+}
+
+/// Runs Simulation with the values typed. Values refused are the section's latest attempt too: how
+/// an older run ends doesn't replace what is said of them.
+fn run_simulation(app: &mut RustGisApp) {
+    match simulate_params(&app.workflow) {
+        Ok(p) => run(app, "analysis.simulate", p),
+        Err(e) => {
+            forget_simulation(&mut app.workflow);
+            app.workflow.error = Some(e);
+        }
+    }
 }
 
 /// Runs a workflow's command from outside the pane (the map's menu). On the desktop a slow one runs
@@ -1653,6 +1689,28 @@ pub(crate) fn sight_ran(app: &mut RustGisApp, request: u64, landed: crate::Lande
     } else {
         app.map.invalidate();
     }
+}
+
+/// Shows how the Simulation run numbered `request` went as its points land, while the section is
+/// open and has run no other since. The layer added already has the map drawn again off the window's
+/// thread, so it isn't invalidated here ([`route_ran`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn simulation_ran(app: &mut RustGisApp, request: u64, landed: crate::Landed) {
+    if app.workflow.simulate_request.0 != request {
+        return;
+    }
+    app.workflow.simulate_request.1 = false;
+    if app.workflow.section != "simulation" {
+        return;
+    }
+    let ran = match landed {
+        crate::Landed::Ran(ran) => ran,
+        crate::Landed::NotRun(why) => Err(why),
+    };
+    (app.workflow.result, app.workflow.error) = match ran {
+        Ok(made) => (Some(made), None),
+        Err(why) => (None, Some(why)),
+    };
 }
 
 /// Shows how a command run from `section` through the read queue went, or why it didn't run,
@@ -2664,10 +2722,14 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 ui.add(egui::TextEdit::singleline(&mut app.workflow.number2).hint_text(tl!("seed")).desired_width(60.0));
             });
             if ui.button(tl!("Run")).clicked() {
-                match simulate_params(&app.workflow) {
-                    Ok(p) => run(app, "analysis.simulate", p),
-                    Err(e) => app.workflow.error = Some(e),
-                }
+                run_simulation(app);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if app.workflow.simulate_request.1 {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(tl!("Running…"));
+                });
             }
         }
         "profile" | "explore" => {
@@ -6644,6 +6706,69 @@ mod tests {
         assert!(e.contains("worker could not start"), "{e}");
         assert_eq!(app.session.map().layers.len(), 6, "a refused run adds no line");
         assert!(app.session.notices.iter().all(|n| n.loss() != Some(LossCode::ApproximatedOverview)), "{:?}", app.session.notices);
+    }
+
+    /// Simulation from the Workflows pane makes its points on a thread of its own (#5622): the
+    /// section shows the latest run's answer as it lands, and nothing in another section. A run
+    /// whose thread can't start is refused, not made on the frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_simulation_from_the_pane_runs_off_the_window() {
+        let mut app = RustGisApp::with_sample();
+        app.reads_off_frame = true;
+        let layers = app.session.map().layers.len();
+        let simulate = |app: &mut RustGisApp, name: &str| {
+            run(app, "analysis.simulate", json!({"layer": "Countries", "count": 1, "name": name}));
+        };
+        let landed = |app: &mut RustGisApp| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while crate::readjob::land(app) {
+                assert!(std::time::Instant::now() < end, "the simulation never landed");
+                std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: polling for the points to land
+            }
+        };
+        app.workflow.section = "simulation";
+        simulate(&mut app, "first");
+        assert_eq!(crate::readjob::under_way(&app), Some("Simulation"));
+        assert_eq!(app.session.map().layers.len(), layers, "nothing is added before it lands");
+        assert!(app.workflow.simulate_request.1 && app.workflow.result.is_none(), "it says Running…");
+        simulate(&mut app, "second");
+        landed(&mut app);
+        assert_eq!(app.session.map().layers.len(), layers + 2);
+        assert!(!app.workflow.simulate_request.1);
+        let second = app.session.map().layer_by_name("second").unwrap();
+        assert_eq!(app.workflow.result, Some(json!({"layer": second.id, "points": second.dataset.features.len()})));
+
+        simulate(&mut app, "third");
+        app.workflow.section = "explore";
+        landed(&mut app);
+        assert!(app.session.map().layer_by_name("third").is_some());
+        assert!(!app.workflow.simulate_request.1 && app.workflow.result.is_none() && app.workflow.error.is_none());
+
+        app.workflow.section = "simulation";
+        app.reads.fail_spawn = true;
+        simulate(&mut app, "refused");
+        assert!(app.workflow.error.as_ref().is_some_and(|e| e.contains("worker could not start")), "{:?}", app.workflow.error);
+        assert!(!app.workflow.simulate_request.1);
+        assert!(app.run("analysis.simulate", json!({"layer": "Countries"})).unwrap_err().contains("worker could not start"));
+        assert_eq!(app.session.map().layers.len(), layers + 3, "a refused run adds no points");
+
+        // Values refused while a run is going: it adds its points, and what is said of them stays.
+        app.reads.fail_spawn = false;
+        simulate(&mut app, "older");
+        app.workflow.number = "abc".into();
+        run_simulation(&mut app);
+        let refused = app.workflow.error.clone();
+        assert!(refused.is_some() && !app.workflow.simulate_request.1);
+        landed(&mut app);
+        assert!(app.session.map().layer_by_name("older").is_some());
+        assert_eq!((&app.workflow.result, &app.workflow.error), (&None, &refused));
+
+        // Another project opened meanwhile: its Simulation section shows nothing of this run.
+        simulate(&mut app, "left");
+        app.run("project.new", json!({})).unwrap();
+        landed(&mut app);
+        assert_eq!((app.workflow.simulate_request.1, &app.workflow.result, &app.workflow.error), (false, &None, &None));
     }
 
     /// A Script pane run works its tools out on a thread of its own: the results say Running…

@@ -732,6 +732,7 @@ mod tests {
                 json!({"layer": "Rivers", "from": [0.0, 0.0], "to": [1.0, 1.0], "costField": "nofield"}),
                 ErrorCode::FieldNotFound,
             ),
+            ("analysis.simulate", json!({"layer": "Countries", "field": "nofield"}), ErrorCode::FieldNotFound),
         ];
         for (id, params, code) in cases {
             let mut s = Session::new(sample::world_project());

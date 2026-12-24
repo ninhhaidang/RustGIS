@@ -5300,6 +5300,7 @@ impl RustGisApp {
         self.workflow.spectral.clear_zone();
         crate::analysispane::forget_similar(&mut self.workflow);
         crate::analysispane::forget_route(&mut self.workflow);
+        crate::analysispane::forget_simulation(&mut self.workflow);
         (self.workflow.result, self.workflow.error) = (None, None);
         self.ws.task_edit = None;
         self.ws.task_step = 0;
@@ -5572,6 +5573,10 @@ impl RustGisApp {
             // Routing builds and searches the line network off the window thread, with progress and Cancel.
             if id == "analysis.route" {
                 return readjob::run(self, "analysis.route", params);
+            }
+            // Simulation tries random places in every polygon, so it runs there too (#5622).
+            if id == "analysis.simulate" {
+                return readjob::run(self, "analysis.simulate", params);
             }
             // Zooming to a layer read in place measures the features its definition query shows
             // (#4301): the database asked, on a thread of its own.
@@ -6924,9 +6929,10 @@ impl RustGisApp {
                 self.workflow.pick = None;
                 match section.and_then(|s| analysispane::SECTIONS.iter().find(|x| x.0 == s)) {
                     Some((id, _)) => {
-                        // Opening the same Similar or Network section preserves its pending/completed
-                        // result, including when the pane was hidden while the worker finished.
-                        if (*id != "similar" && *id != "network") || self.workflow.section != *id {
+                        // Opening the same Similar, Network or Simulation section preserves its
+                        // pending/completed result, including when the pane was hidden while the
+                        // worker finished.
+                        if !matches!(*id, "similar" | "network" | "simulation") || self.workflow.section != *id {
                             analysispane::forget_similar(&mut self.workflow);
                             analysispane::forget_route(&mut self.workflow);
                             self.workflow.result = None;

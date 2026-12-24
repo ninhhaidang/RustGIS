@@ -1390,6 +1390,7 @@ impl Agent {
                 command,
                 Some(
                     "analysis.route"
+                        | "analysis.simulate"
                         | "labels.convert"
                         | "labels.report"
                         | "edit.calculateGeometry"
