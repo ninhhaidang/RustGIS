@@ -179,6 +179,16 @@ fn a_step_on_the_page_converts_to_map_units() {
     assert_eq!(texts(&report), ["its print layouts' map grids' annotations' decimals, as many as the step needs (1)", paper]);
 }
 
+/// A page step of one interval both ways converts to the last bit as it did before two steps
+/// were kept: multiplied by the unit's millimetres, then by the map's scale.
+#[test]
+fn equal_page_steps_convert_to_the_same_bits() {
+    let mut report = Report::default();
+    let p = read(&project("EPSG:2056", &plain(r#"unit="2" intervalX="9" intervalY="9""#)), &mut report);
+    let per_mm: f64 = 1700.0 / 150.0;
+    assert_eq!(grid_of(&p).unwrap().step.to_bits(), (9.0 * 10.0 * per_mm).to_bits());
+}
+
 /// A grid of no step (a new grid's) draws nothing in QGIS: it isn't carried over, nothing said,
 /// and the next grid is the frame's.
 #[test]
@@ -375,7 +385,7 @@ fn a_frame_only_grid_draws_ticks_in_its_pen() {
 /// What RustGIS's grid can't draw is said, each kind once a grid.
 #[test]
 fn what_a_grid_draws_differently_is_said() {
-    let attrs = r#"gridStyle="1" gridFrameStyle="1" intervalY="400" offsetX="5" blendMode="6" rotatedTicksEnabled="1""#;
+    let attrs = r#"gridStyle="1" gridFrameStyle="1" intervalY="0" offsetX="5" blendMode="6" rotatedTicksEnabled="1""#;
     let children = format!(
         r#"{}<text-style fontFamily="Georgia" fontSize="8" fontSizeUnit="Point" textColor="200,0,0,255"/>"#,
         line("0.3", "MM", "dash")
@@ -388,7 +398,7 @@ fn what_a_grid_draws_differently_is_said() {
         "map grids' zebra, line border and nautical frames (1)",
         "map grids of crosses or markers, drawn as lines (1)",
         "in a font, colour or style of their own",
-        "different steps across and up",
+        "lines one way only",
         "map grids' offsets",
         "map grids' lines dashed",
         "map grids' blending modes",
@@ -565,8 +575,7 @@ fn a_custom_project_system_reads() {
     assert!(texts(&report)[0].contains("spaced in millimetres or centimetres on the page"), "{:?}", texts(&report));
 }
 
-const STEPS: &str =
-    "its print layouts' map grids with different steps across and up, or lines one way only, drawn at one step both ways (1)";
+const STEPS: &str = "its print layouts' map grids with lines one way only, drawn at one step both ways (1)";
 
 /// A step one way only draws that way's lines in QGIS: the grid is read at that step both ways,
 /// said, and isn't passed over for the next one.
@@ -774,4 +783,128 @@ fn a_missing_step_up_and_odd_settings_are_said_once() {
     let mut report = Report::default();
     read(&project("EPSG:2056", &plain(r#"showAnnotation="0" leftAnnotationPosition="5""#)), &mut report);
     assert!(texts(&report).is_empty(), "{:?}", texts(&report));
+}
+
+/// Different steps across and up are both kept (#5183): QGIS's `intervalX` between the lines that
+/// run up, `intervalY` between those that run across. Nothing is said of them.
+#[test]
+fn different_steps_across_and_up_are_kept() {
+    for (x, y, step, step_y) in [("500", "400", 500.0, Some(400.0)), ("400", "500", 400.0, Some(500.0)), ("500", "500", 500.0, None)] {
+        let mut report = Report::default();
+        let p = read(&project("EPSG:2056", &plain(&format!(r#"intervalX="{x}" intervalY="{y}""#))), &mut report);
+        let g = grid_of(&p).unwrap();
+        assert_eq!((g.step, g.step_y), (step, step_y), "{x} {y}");
+        assert!(texts(&report).is_empty(), "{x} {y}: {:?}", texts(&report));
+    }
+    // A step on the page, each way at the map's scale: 1,700 m over 150 mm, 12 to 18 mm a metre.
+    for (unit, mm) in [("1", 1.0), ("2", 10.0)] {
+        let mut report = Report::default();
+        let p = read(&project("EPSG:2056", &plain(&format!(r#"unit="{unit}" intervalX="10" intervalY="20""#))), &mut report);
+        let g = grid_of(&p).unwrap();
+        let y = g.step_y.unwrap();
+        assert!(g.step >= 100.0 * mm && (y / g.step - 2.0).abs() < 1e-9, "{unit}: {} {y}", g.step);
+        assert!(!texts(&report).iter().any(|t| t.contains("one step both ways")), "{:?}", texts(&report));
+    }
+    // A graticule's latitudes and longitudes too.
+    let mut report = Report::default();
+    let attrs = r#"intervalX="0.5" intervalY="0.25" annotationFormat="3" annotationPrecision="1""#;
+    let p = read(&project_at("EPSG:4326", DEGREES, &plain(attrs)), &mut report);
+    let g = grid_of(&p).unwrap();
+    assert_eq!((g.kind, g.step, g.step_y), (GridKind::Graticule, 0.5, Some(0.25)));
+    // (One decimal doesn't show the latitudes' quarters: said.)
+    assert_eq!(texts(&report), ["its print layouts' map grids' annotations' decimals, as many as the step needs (1)"]);
+    // On a page in a system other than its map's, fitted: one step, the difference said.
+    let utm = r#"<spatialrefsys><authid>EPSG:32632</authid></spatialrefsys>"#;
+    let mut report = Report::default();
+    let g = grid(r#"unit="1" intervalX="10" intervalY="20""#, &format!("{}{TEXT}{utm}", line("0.3", "MM", "solid")));
+    let p = read(&project("EPSG:2056", &g), &mut report);
+    let g = grid_of(&p).unwrap();
+    assert_eq!((g.step, g.step_y), (0.0, None));
+    assert_eq!(
+        texts(&report),
+        [
+            "its print layouts' map grids fitted to the page, or spaced on it in a coordinate system other than their map's, given a step of RustGIS's to fit (1)"
+        ]
+    );
+}
+
+/// Each step is brought within RustGIS's limits and judged too fine on its own.
+#[test]
+fn each_of_two_steps_is_limited_and_judged() {
+    let brought = "brought within RustGIS's";
+    let fine = "map grids finer than RustGIS draws";
+    let said = |crs: &str, extent, attrs: &str| {
+        let mut report = Report::default();
+        let p = read(&project_at(crs, extent, &plain(attrs)), &mut report);
+        let g = grid_of(&p).unwrap();
+        let has = |part: &str| texts(&report).iter().any(|t| t.contains(part));
+        ((g.step, g.step_y), has(brought), has(fine))
+    };
+    let metres = [2696300.0, 1261200.0, 2698000.0, 1262475.0];
+    let lv95 = |attrs| said("EPSG:2056", metres, attrs);
+    assert_eq!(lv95(r#"intervalX="500" intervalY="1e300""#), ((500.0, Some(crate::layout::MAX_MEASURED_STEP)), true, false));
+    assert_eq!(lv95(r#"intervalX="1e300" intervalY="500""#), ((crate::layout::MAX_MEASURED_STEP, Some(500.0)), true, false));
+    assert_eq!(lv95(r#"intervalX="500" intervalY="0.5""#), ((500.0, Some(crate::layout::MIN_MEASURED_STEP)), true, true));
+    // Both past the widest are one step once brought within it.
+    assert_eq!(lv95(r#"intervalX="1e300" intervalY="1e200""#), ((crate::layout::MAX_MEASURED_STEP, None), true, false));
+    // Over 100 lines across one way only: 10 m over 1,700 m.
+    assert_eq!(lv95(r#"intervalX="500" intervalY="10""#), ((500.0, Some(10.0)), false, true));
+    assert_eq!(lv95(r#"intervalX="10" intervalY="500""#), ((10.0, Some(500.0)), false, true));
+    // A graticule: longitudes are cut past 200, latitudes on their own budget past 400, over
+    // 1.5° by 1°.
+    let deg = |attrs| said("EPSG:4326", DEGREES, attrs);
+    assert_eq!(deg(r#"intervalX="0.5" intervalY="0.004""#), ((0.5, Some(0.004)), false, false), "251 latitudes");
+    assert_eq!(deg(r#"intervalX="0.5" intervalY="0.002""#), ((0.5, Some(0.002)), false, true), "501 latitudes");
+    assert_eq!(deg(r#"intervalX="0.005" intervalY="0.5""#), ((0.005, Some(0.5)), false, true), "301 longitudes");
+    assert_eq!(deg(r#"intervalX="0.5" intervalY="100""#), ((0.5, Some(crate::layout::MAX_GRATICULE_STEP)), true, false));
+    // Endpoint tolerance matches the renderer: an upper bound within step * 1e-9 of the 201st line
+    // counts as past 200 longitudes.
+    assert_eq!(
+        said("EPSG:4326", [0.0, 0.0, 1.999_999_999_999, 1.0], r#"intervalX="0.01" intervalY="0.5""#),
+        ((0.01, Some(0.5)), false, true)
+    );
+    assert_eq!(said("EPSG:4326", [0.0, 0.0, 1.99, 1.0], r#"intervalX="0.01" intervalY="0.5""#), ((0.01, Some(0.5)), false, false));
+    // A positive page step whose conversion underflows to 0.0 still clamps to the minimum rather
+    // than becoming 0.0 or dropping the other axis.
+    let small = [2_696_300.0, 1_261_200.0, 2_696_315.0, 1_261_215.0];
+    assert_eq!(
+        said("EPSG:2056", small, r#"unit="1" intervalX="500" intervalY="5e-324""#),
+        ((50.0, Some(crate::layout::MIN_MEASURED_STEP)), true, false)
+    );
+    assert_eq!(
+        said("EPSG:2056", small, r#"unit="1" intervalX="5e-324" intervalY="500""#),
+        ((crate::layout::MIN_MEASURED_STEP, Some(50.0)), true, false)
+    );
+}
+
+/// A second step that isn't a number, or is none, leaves lines one way only, as before.
+#[test]
+fn a_step_that_does_not_read_is_one_way_only() {
+    for bad in ["0", "-400", "NaN", "inf", "junk", ""] {
+        for attrs in [format!(r#"intervalX="500" intervalY="{bad}""#), format!(r#"intervalX="{bad}" intervalY="500""#)] {
+            let mut report = Report::default();
+            let p = read(&project("EPSG:2056", &plain(&attrs)), &mut report);
+            let g = grid_of(&p).unwrap();
+            assert_eq!((g.step, g.step_y), (500.0, None), "{attrs}");
+            assert!(texts(&report).iter().any(|t| t.contains("lines one way only")), "{attrs}: {:?}", texts(&report));
+        }
+    }
+}
+
+/// QGIS writes both ways' annotations with one number of decimals, RustGIS each way's with what
+/// its step needs: said when either differs.
+#[test]
+fn decimals_are_judged_for_each_of_two_steps() {
+    let said = "annotations' decimals";
+    for (x, y, precision, differs) in [
+        ("500", "400", "0", false),
+        ("500", "2.5", "0", true),
+        ("500", "2.5", "1", true),
+        ("2.5", "500", "1", true),
+        ("2.5", "7.5", "1", false),
+    ] {
+        let mut report = Report::default();
+        read(&project("EPSG:2056", &plain(&format!(r#"intervalX="{x}" intervalY="{y}" annotationPrecision="{precision}""#))), &mut report);
+        assert_eq!(texts(&report).iter().any(|t| t.contains(said)), differs, "{x} {y} {precision}: {:?}", texts(&report));
+    }
 }

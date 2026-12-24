@@ -71,7 +71,7 @@ impl Counts {
             (self.decimals, "map grids' annotations' decimals, as many as the step needs"),
             (self.fonts, "map grids' annotations in a font, colour or style of their own, in RustGIS's grid labels' font and colour"),
             (self.sizes, "map grids' annotation sizes outside 4 to 100 pt, drawn at the nearest"),
-            (self.steps, "map grids with different steps across and up, or lines one way only, drawn at one step both ways"),
+            (self.steps, "map grids with lines one way only, drawn at one step both ways"),
             (
                 self.paper,
                 "map grids spaced in millimetres or centimetres on the page, their lines at round map coordinates and labelled with them rather than from the map's corner on the page",
@@ -210,32 +210,46 @@ fn read_grid(g: Node, map_crs: Option<&str>, extent: [f64; 4], per_mm: Option<f6
     // (A grid of no step either way in map units or on the page draws nothing, and isn't read;
     // one of a step one way only draws that way's lines, here at that step both ways.)
     let given = if ix > 0.0 { ix } else { iy };
-    let step = match (unit, page_mm, per_mm) {
-        (0, ..) if given > 0.0 => given,
-        (_, Some(mm), Some(per_mm)) if given > 0.0 && same_system => {
-            // QGIS draws it from the map's lower left corner on the page, labelled with the
+    // Map units per unit of its interval, as two factors: its page's millimetres or centimetres
+    // and the map's scale, or as it is. (Multiplied one at a time: their product rounds otherwise.)
+    let scale = match (unit, page_mm, per_mm) {
+        (0, ..) => Some((1.0, 1.0)),
+        (_, Some(mm), Some(per_mm)) if same_system => Some((mm, per_mm)),
+        _ => None,
+    };
+    let converted = scale.filter(|_| given > 0.0);
+    let step = match converted {
+        Some((mm, per_mm)) => {
+            // QGIS draws a page's grid from the map's lower left corner on the page, labelled with the
             // page's distance from there: RustGIS's lines are at round map coordinates.
-            counts.paper += 1;
+            counts.paper += usize::from(unit != 0);
             given * mm * per_mm
         }
-        _ => {
+        None => {
             counts.fitted += 1;
             0.0
         }
     };
-    // A step up other than across, or none either way (drawn at the one given both ways).
-    counts.steps += usize::from(unit != 3 && (ix <= 0.0 || iy <= 0.0 || (ix - iy).abs() > 1e-9 * ix.abs().max(iy.abs())));
+    // Its step across (`intervalY`, between the lines that run across) when it differs from `intervalX`'s.
+    let differ = ix > 0.0 && iy > 0.0 && (ix - iy).abs() > 1e-9 * ix.max(iy);
+    let step_y = converted.filter(|_| differ).map(|(mm, per_mm)| iy * mm * per_mm);
+    // Lines one way only: drawn at one step both ways. (Two steps that don't convert are said as
+    // a fitted step.)
+    counts.steps += usize::from(unit != 3 && (ix <= 0.0 || iy <= 0.0));
     counts.offsets += usize::from(num(g, "offsetX").is_some_and(|v| v != 0.0) || num(g, "offsetY").is_some_and(|v| v != 0.0));
-    let kept = match kind {
+    let within = |step: f64, positive: bool| match kind {
+        GridKind::Graticule if positive && step == 0.0 => f64::MIN_POSITIVE,
         GridKind::Graticule => step.min(MAX_GRATICULE_STEP),
-        GridKind::Measured if step > 0.0 => step.clamp(MIN_MEASURED_STEP, MAX_MEASURED_STEP),
+        GridKind::Measured if positive => step.clamp(MIN_MEASURED_STEP, MAX_MEASURED_STEP),
         GridKind::Measured => 0.0,
     };
-    let mut clamped = kept != step;
-    let step = kept;
+    let mut clamped = within(step, converted.is_some()) != step || step_y.is_some_and(|y| within(y, true) != y);
+    let step = within(step, converted.is_some());
+    // (Two brought to one limit are one step.)
+    let step_y = step_y.map(|y| within(y, true)).filter(|y| *y != step);
     // Finer than RustGIS draws, over its map's extent in its own system: a measured grid widened
-    // past 100 lines across, a graticule drawn from 0.001° apart and cut at 200 longitudes, 400
-    // lines in all.
+    // past 100 lines across, a graticule drawn from 0.001° apart and cut at 200 longitudes, and 400
+    // lines in all (its latitudes alone, with a step across of their own).
     // (Neither system reading, the grid is drawn by its extent as it is.)
     let span = match (kind, map_read, own_read) {
         (_, None, None) => Some(extent),
@@ -244,10 +258,20 @@ fn read_grid(g: Node, map_crs: Option<&str>, extent: [f64; 4], per_mm: Option<f6
     };
     let fine = step > 0.0
         && match kind {
-            GridKind::Measured => span.is_some_and(|e| (e[2] - e[0]).max(e[3] - e[1]) / step > 100.0),
+            // (A measured grid's step each way is widened by the longer side of its map.)
+            GridKind::Measured => span.is_some_and(|e| (e[2] - e[0]).max(e[3] - e[1]) / step_y.map_or(step, |y| y.min(step)) > 100.0),
             GridKind::Graticule => {
-                let lines = |a: f64, b: f64| (b / step.max(0.001)).floor() - (a / step.max(0.001)).floor() + 1.0;
-                step < 0.001 || span.is_some_and(|e| lines(e[0], e[2]) > 200.0 || lines(e[0], e[2]) + lines(e[1], e[3]) > 400.0)
+                let across = step_y.unwrap_or(step);
+                let lines = |a: f64, b: f64, step: f64| {
+                    let s = step.max(0.001);
+                    ((b + s * 1e-9) / s).floor() - (a / s).floor() + 1.0
+                };
+                // The latitudes have a budget of their own when their step is (#4019).
+                step.min(across) < 0.001
+                    || span.is_some_and(|e| {
+                        let (longitudes, latitudes) = (lines(e[0], e[2], step), lines(e[1], e[3], across));
+                        longitudes > 200.0 || latitudes + (if step_y.is_some() { 0.0 } else { longitudes }) > 400.0
+                    })
             }
         };
     counts.fine += usize::from(fine);
@@ -326,6 +350,7 @@ fn read_grid(g: Node, map_crs: Option<&str>, extent: [f64; 4], per_mm: Option<f6
 
     let mut grid = Grid {
         step,
+        step_y,
         color,
         labels: g.attribute("showAnnotation") == Some("1"),
         style,
@@ -416,8 +441,9 @@ fn annotations(g: Node, grid: &mut Grid, turn: f64, askew: bool, counts: &mut Co
             counts.formats += usize::from(format != 3);
             // Decimal degrees show as many decimals as the step needs, seconds none.
             let precision = int(g, "annotationPrecision").unwrap_or(3);
+            let steps = [Some(grid.step), grid.step_y];
             counts.decimals += usize::from(match format {
-                0 | 3 => grid.step > 0.0 && precision != decimals(grid.step),
+                0 | 3 => steps.into_iter().flatten().any(|s| s > 0.0 && precision != decimals(s)),
                 2 | 6 | 7 => precision != 0,
                 _ => false,
             });
@@ -426,8 +452,10 @@ fn annotations(g: Node, grid: &mut Grid, turn: f64, askew: bool, counts: &mut Co
             // A measured grid's labels show as many decimals as the step needs (a fitted step's
             // none): QGIS's decimal format at that many.
             counts.formats += usize::from(format != 0);
-            let needed = if grid.step > 0.0 { decimals(grid.step) } else { 0 };
-            counts.decimals += usize::from(format == 0 && int(g, "annotationPrecision").unwrap_or(3) != needed);
+            let precision = int(g, "annotationPrecision").unwrap_or(3);
+            let steps = [Some(grid.step), grid.step_y];
+            let differs = steps.into_iter().flatten().any(|s| precision != if s > 0.0 { decimals(s) } else { 0 });
+            counts.decimals += usize::from(format == 0 && differs);
         }
     }
 
