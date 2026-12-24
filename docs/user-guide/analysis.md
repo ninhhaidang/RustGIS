@@ -1654,8 +1654,8 @@ instead.
   projection, which the `plane` field names. In a projection local to the area (a national or UTM
   system), every cell has about the same area on the ground; in Web Mercator, cells shrink on the
   ground away from the equator, and stop at 85.05° north and south: Generate Tessellation cuts an
-  area past it there and says so in the run's message, and Aggregate Points to Grid leaves a
-  point past it out and counts it in its notice. A cell whose corners the
+  area past it there and says so in a notice (`dropped.cells`), and Aggregate Points to Grid leaves
+  a point past it out and counts it in its notice. A cell whose corners the
   projection can't take back to longitudes and latitudes is left out, and counted too.
 - **Limits:** a run makes at most 200,000 cells, and one whose area would need far more is refused
   before it's covered, with the count in the message.
