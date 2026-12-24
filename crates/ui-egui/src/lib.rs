@@ -8973,6 +8973,9 @@ impl RustGisApp {
                 if p.get("table").is_some_and(|t| !t.is_null()) {
                     let i = self.session.table_index(p)?;
                     let id = self.session.project.tables.get(i).map(|t| t.id).ok_or("no such table")?;
+                    if self.dialogs.asked_again(which, &self.session, Some(id), None) {
+                        return Ok(Value::Null);
+                    }
                     self.dialogs.open_on_table(which, &self.session, id)?;
                     return Ok(Value::Null);
                 }
@@ -8981,6 +8984,9 @@ impl RustGisApp {
                 // Attributes opened as a failure's fix targets the layer that failed.
                 if matches!(which, "addField" | "calculateField" | "selectByAttributes") && p.get("layer").is_some_and(|v| !v.is_null()) {
                     let id = self.session.layer_id(p)?;
+                    if self.dialogs.asked_again(which, &self.session, None, Some(id)) {
+                        return Ok(Value::Null);
+                    }
                     self.dialogs.open_on_layer(which, &self.session, id)?;
                     return Ok(Value::Null);
                 }

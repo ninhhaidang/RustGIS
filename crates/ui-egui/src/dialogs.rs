@@ -80,11 +80,16 @@ pub struct Dialogs {
     #[cfg(not(target_arch = "wasm32"))]
     pub reload: Option<crate::reloaddata::Form>,
     pub open: Option<&'static str>,
+    /// The open dialog was asked for again: it comes to the front.
+    pub(crate) forward: bool,
     pub layer: String,
     /// The standalone table Add Field and Calculate Field act on, when opened from its view: the
     /// project it is in ([`Session::opened`]) and its id, which another project may give again;
     /// None for the active layer.
     pub table: Option<(u64, u32)>,
+    /// The live instance captured with `table`, so a replacement table with the same id resets the
+    /// dialog instead of retaining a stale draft.
+    pub(crate) table_instance: Option<u64>,
     /// PostGIS and GeoPackage save/discard targets use IDs because display names can repeat.
     pub source_layer: Option<u32>,
     /// The live instance captured with the map-local ID; Undo can make that ID reusable.
@@ -269,6 +274,24 @@ impl Dialogs {
         *self = next;
     }
 
+    /// Add Field or Calculate Field asked for again where it is already open, on the same
+    /// standalone table (`table`) or layer: it comes to the front with what was typed (#5572).
+    /// `false` when it has to be opened.
+    pub(crate) fn asked_again(&mut self, which: &str, s: &Session, table: Option<u32>, layer: Option<u32>) -> bool {
+        let same_target = match (table, layer) {
+            (Some(id), _) => {
+                self.table == Some((s.opened, id)) && s.project.table(id).is_some_and(|t| self.table_instance == Some(t.instance_id()))
+            }
+            (None, Some(id)) => s.map().layer(id).is_some_and(|l| {
+                self.field_layer == Some((id, l.instance_id())) && self.field_map.as_ref().is_some_and(|owner| owner.holds(s))
+            }),
+            (None, None) => false,
+        };
+        let again = matches!(which, "addField" | "calculateField") && self.open == Some(which) && same_target;
+        self.forward |= again;
+        again
+    }
+
     /// Opens Add Field, Calculate Field or Export Table (`which`) on standalone table `id`.
     pub fn open_on_table(&mut self, which: &str, s: &Session, id: u32) -> Result<(), String> {
         // The name kept is a `&'static str`, as `open` keeps it.
@@ -280,12 +303,14 @@ impl Dialogs {
         };
         let table = s.project.table(id).ok_or("no such table")?;
         let opened = self.opened + 1;
+        let table_instance = Some(table.instance_id());
         *self = Dialogs {
             open: Some(name),
             mode: "new",
             ask_focus: true,
             reset_collapse: true,
             table: Some((s.opened, id)),
+            table_instance,
             opened,
             ..Dialogs::default()
         };
@@ -1296,7 +1321,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
             ui.label(egui::RichText::new(i).color(t.green));
         }
     };
-    window.show(ctx, |ui| {
+    let shown = window.show(ctx, |ui| {
         if compact {
             // Keep tall forms and rows with minimum widths reachable in compact dialogs.
             egui::ScrollArea::both().auto_shrink([false, true]).show(ui, contents);
@@ -1304,6 +1329,16 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
             contents(ui);
         }
     });
+    let forward = std::mem::take(&mut app.dialogs.forward);
+    // Where the table's window is inside the app (the browser), picking rows in it raises the
+    // table over Add Field and Calculate Field, which work on those rows: raise them again only
+    // when the detached table is above them, so unrelated windows can still come to the front
+    // (#5572).
+    let over_table = matches!(which, "addField" | "calculateField") && app.table.window.out && ctx.embed_viewports();
+    if let Some(shown) = shown.filter(|s| forward || (over_table && detached_table_above(ctx, s.response.layer_id))) {
+        ctx.move_to_top(shown.response.layer_id);
+        ctx.request_repaint();
+    }
     if (!open || close) && app.dialogs.open == Some(which) {
         app.dialogs.open = None;
         // Its values read are dropped with the dialog.
@@ -1333,6 +1368,17 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
             app.dialogs.dxf = Some(next);
         }
     }
+}
+
+/// Whether the detached attribute table's window is visible and currently stacked above `dialog`.
+fn detached_table_above(ctx: &egui::Context, dialog: egui::LayerId) -> bool {
+    let table = egui::LayerId::new(egui::Order::Middle, egui::Id::unique(("detached_window", "table")));
+    ctx.memory(|m| {
+        m.areas().visible_last_frame(&table) && {
+            let mut seen = m.layer_ids().filter(|&l| l == dialog || l == table);
+            seen.next() == Some(dialog) && seen.next() == Some(table)
+        }
+    })
 }
 
 /// What Add Field or Calculate Field will change, named at the top: the dialog stays open while
