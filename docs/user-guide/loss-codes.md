@@ -597,11 +597,11 @@ A label class's priority, which orders its labels where they compete, was remove
 
 ### `dropped.locked-label` { #dropped.locked-label }
 
-Labels were locked while a labelled layer drawn from the rows read for the view was still loading or had failed to read, so features whose rows arrived afterwards have no label while the lock holds.
+Labels were locked while a labelled layer was still loading, had failed to read or was drawn as a sample, so features whose rows are drawn afterwards have no label while the lock holds.
 
-**Where you see it:** taking Labeling > Lock while a labelled layer read for the view is still loading or failed to read, on a map drawn in the background.
+**Where you see it:** taking Labeling > Lock while a labelled layer read for the view is still loading, failed to read or is drawn as a sample.
 
-**What to do:** Turn Lock off and on once the layer has loaded.
+**What to do:** Turn Lock off and on once the layer is drawn in full: loaded, or zoomed in past a sample. A layer that couldn't be read needs the view moved or its source fixed first.
 
 ### `dropped.locked-tile-label` { #dropped.locked-tile-label }
 
