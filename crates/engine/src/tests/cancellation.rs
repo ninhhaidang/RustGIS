@@ -664,6 +664,9 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         "analysis.route",
         &json!({"layer": "Rivers", "from": [river_ends.0.x, river_ends.0.y], "to": [river_ends.1.x, river_ends.1.y]}),
     );
+    // Simulation tries random places polygon by polygon: a fixed number, and one from a field.
+    read(&s, "analysis.simulate", &json!({"layer": "Countries", "count": 2}));
+    read(&s, "analysis.simulate", &json!({"layer": "Countries", "field": "pop_est", "rate": 0.0000001}));
     // The topology worker evaluates the primary query before its geometric check.
     {
         let id = s.map().layer_by_name("Cities").unwrap().id;

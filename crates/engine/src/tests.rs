@@ -13611,6 +13611,85 @@ fn a_route_built_ahead_says_a_missing_datum_grid() {
     assert_eq!(said(&s, mark), 0, "{:?}", s.notices_since(mark));
 }
 
+/// Points simulated in polygons held in NAD27, whose conversion to longitude/latitude needs a
+/// missing datum grid, say so when they are made ahead on a thread of their own, as when they are
+/// made here.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_simulation_made_ahead_says_a_missing_datum_grid() {
+    use rustgis_analysis::control::Control;
+    use rustgis_data::loss::LossCode::ApproximatedTransformation;
+    use rustgis_data::{Dataset, Geometry, GeometryType};
+    use rustgis_geom::Coord;
+    let nad27 = rustgis_data::raster::Crs::from_epsg(4267).unwrap();
+    let mut s = Session::new(Project::default());
+    for name in ["here", "ahead"] {
+        let ring = [(-90.0, 35.0), (-89.0, 35.0), (-89.0, 36.0), (-90.0, 36.0), (-90.0, 35.0)].map(|(x, y)| Coord::new(x, y)).to_vec();
+        let mut ds = Dataset::new(name, GeometryType::Polygon, vec![]);
+        ds.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+        ds.hold_as(nad27, Some(nad27)).unwrap();
+        crate::cmd::layer::add_dataset(&mut s, ds);
+    }
+    let said = |s: &Session, mark| s.notices_since(mark).iter().filter(|n| n.loss() == Some(ApproximatedTransformation)).count();
+    let mark = s.notice_mark();
+    s.run("analysis.simulate", &json!({"layer": "here", "count": 2})).unwrap();
+    assert_eq!(said(&s, mark), 1, "{:?}", s.notices_since(mark));
+    let mark = s.notice_mark();
+    let read = crate::cmd::reads::read_ahead(&mut s, "analysis.simulate", &json!({"layer": "ahead", "count": 2})).unwrap();
+    let read = std::thread::spawn(move || read.run(&Control::new())).join().unwrap().unwrap();
+    crate::cmd::reads::read_land(&mut s, read).unwrap();
+    assert_eq!(said(&s, mark), 1, "{:?}", s.notices_since(mark));
+}
+
+/// A script's Simulation is made on the script's copy and its points taken as the script lands: the
+/// Find Similar after it, which is refused on the window's thread unless its own answer is taken
+/// too, finds the layer added, though another layer has taken its id.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_script_takes_its_simulation_and_what_reads_its_points() {
+    use rustgis_analysis::control::Control;
+    let mut s = world();
+    let layers = s.map().layers.len();
+    let lines = [
+        format!("analysis.simulate {}", json!({"layer": "Countries", "count": 1, "name": "Dots"})),
+        format!("data.similar {}", json!({"layer": "Dots", "row": 0, "count": 2})),
+    ];
+    let read = crate::cmd::reads::read_ahead(&mut s, "script.run", &json!({"script": lines.join("\n")})).unwrap();
+    let read = std::thread::spawn(move || read.run(&Control::new())).join().unwrap().unwrap();
+    assert_eq!(s.map().layers.len(), layers, "nothing is added before it lands");
+    crate::cmd::layer::add_dataset(&mut s, rustgis_data::Dataset::new("other", rustgis_data::GeometryType::Point, vec![]));
+    s.statistics_need_read_ahead(true);
+    crate::cmd::reads::read_land(&mut s, read).unwrap();
+    assert_eq!(s.map().layers.len(), layers + 2);
+    assert!(s.map().layer_by_name("Dots").unwrap().selection.len() > 1, "Find Similar selected on the points added");
+}
+
+/// A script that updates a layer held in Web Mercator and then simulates points in it takes the
+/// points made ahead: the copy's layer and this one each convert the tool's rows, to the same values.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_script_simulates_in_a_layer_a_tool_before_it_updated() {
+    use rustgis_analysis::control::Control;
+    use rustgis_data::raster::Crs::WebMercator;
+    use rustgis_data::{Dataset, Geometry, GeometryType};
+    use rustgis_geom::Coord;
+    let mut s = Session::new(Project::default());
+    let ring = [(10.0, 45.0), (11.0, 45.0), (11.0, 46.0), (10.0, 46.0), (10.0, 45.0)].map(|(x, y)| Coord::new(x, y)).to_vec();
+    let mut ds = Dataset::new("Parcels", GeometryType::Polygon, vec![]);
+    ds.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+    ds.hold_as(WebMercator, Some(WebMercator)).unwrap();
+    crate::cmd::layer::add_dataset(&mut s, ds);
+    let lines = [
+        format!("gp.run {}", json!({"tool": "calculateGeometry", "params": {"input": "Parcels"}})),
+        format!("analysis.simulate {}", json!({"layer": "Parcels", "field": "area_km2", "rate": 0.001, "name": "Dots"})),
+    ];
+    let read = crate::cmd::reads::read_ahead(&mut s, "script.run", &json!({"script": lines.join("\n")})).unwrap();
+    let read = std::thread::spawn(move || read.run(&Control::new())).join().unwrap().unwrap();
+    crate::cmd::reads::read_land(&mut s, read).unwrap();
+    let points = s.map().layer_by_name("Dots").unwrap().dataset.features.len();
+    assert_eq!(points, 9, "a thousandth of the parcel's 8,700 km² or so");
+}
+
 /// #4714: Check Fit and Compare All are made ahead on a thread, as the Georeference pane's Apply is: what
 /// lands is what the command answers here, a Cancel stops it, and a wrong request is refused as it starts.
 #[cfg(not(target_arch = "wasm32"))]

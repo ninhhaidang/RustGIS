@@ -155,6 +155,7 @@ enum Completion {
     ShapeConversion(Option<u64>),
     WorkflowSimilar(u64),
     WorkflowRoute(u64),
+    WorkflowSimulation(u64),
     WorkflowSight(u64),
     Profile(u64),
     WorkflowGeoref(u64),
@@ -179,6 +180,7 @@ impl Completion {
             Self::ShapeConversion(request) => crate::shapeconvert::landed(app, request, result),
             Self::WorkflowSimilar(request) => crate::analysispane::similar_ran(app, request, result),
             Self::WorkflowRoute(request) => crate::analysispane::route_ran(app, request, result),
+            Self::WorkflowSimulation(request) => crate::analysispane::simulation_ran(app, request, result),
             Self::WorkflowSight(request) => crate::analysispane::sight_ran(app, request, result),
             Self::Profile(request) => crate::workspacepanes::profile_ran(app, request, result),
             Self::WorkflowGeoref(request) => crate::analysispane::georef_ran(app, request, result),
@@ -246,6 +248,11 @@ pub(crate) fn run_workflow_similar(app: &mut RustGisApp, p: Value, request: u64)
 /// Gives a computed route to the Network section request that asked for it.
 pub(crate) fn run_workflow_route(app: &mut RustGisApp, p: Value, request: u64) -> Result<Value, String> {
     run_presented(app, "analysis.route", p, Some(Completion::WorkflowRoute(request)), None, None)
+}
+
+/// Gives the simulated points to the Simulation section request that asked for them.
+pub(crate) fn run_workflow_simulation(app: &mut RustGisApp, p: Value, request: u64) -> Result<Value, String> {
+    run_presented(app, "analysis.simulate", p, Some(Completion::WorkflowSimulation(request)), None, None)
 }
 
 /// Gives a line of sight to the pane request that asked for it.
@@ -371,6 +378,7 @@ fn run_presented(
                 | "profile.alongLine"
                 | "profile.alongSelected"
                 | "analysis.route"
+                | "analysis.simulate"
                 | "style.apply"
                 | "style.importQgis"
                 | "raster.georeference"
@@ -515,9 +523,12 @@ pub fn admitted(app: &mut RustGisApp, ahead: reads::ReadAhead, relay: rustgis_as
     };
     let params = params.clone();
     let archive = matches!(command, "map.reloadTiles" | "map.repairTiles").then(|| reads::archive_target(&app.session, &params)).flatten();
-    let layer = matches!(command, "table.statistics" | "info.chart" | "data.similar" | "layer.sizeBy" | "analysis.route")
-        .then(|| app.session.layer_id(&params).ok().and_then(|id| app.session.map().layer(id)).map(|l| (l.instance_id(), l.name.clone())))
-        .flatten();
+    let layer =
+        matches!(command, "table.statistics" | "info.chart" | "data.similar" | "layer.sizeBy" | "analysis.route" | "analysis.simulate")
+            .then(|| {
+                app.session.layer_id(&params).ok().and_then(|id| app.session.map().layer(id)).map(|l| (l.instance_id(), l.name.clone()))
+            })
+            .flatten();
     let what =
         layer.as_ref().map(|(_, name)| name.clone()).or_else(|| archive.as_ref().map(|(_, tile)| tile.name.clone())).unwrap_or_default();
     let asked = Asked {
@@ -620,6 +631,7 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "info.chart") => tl_raw!("Chart a Layer"),
         (true, "data.similar") => tl_raw!("Find Similar"),
         (true, "analysis.route") => tl_raw!("Network Analysis"),
+        (true, "analysis.simulate") => tl_raw!("Simulation"),
         (true, "labels.report") => tl_raw!("Label Report"),
         (true, "layer.sizeBy") => tl_raw!("Size by Field"),
         (true, "layer.zoomTo") => tl_raw!("Zoom To Layer"),
@@ -3983,6 +3995,28 @@ mod tests {
         assert!(h.state().session.map().layer_by_name("R_ui").is_some());
         h.step();
         assert!(h.state().map.drawing(), "landing a route triggers an off-thread map redraw");
+    }
+
+    /// Simulation asked for over MCP is made on the read queue and answered once its points are
+    /// added, as one Undo step (#5622).
+    #[test]
+    fn simulation_uses_the_read_queue_for_relay() {
+        use std::io::{BufRead, BufReader};
+        let mut app = RustGisApp::with_sample();
+        app.reads_off_frame = true;
+        let (layers, undo) = (app.session.map().layers.len(), app.session.undo_depth());
+        let asked = json!({"layer": "Countries", "count": 1, "name": "Dots"});
+        let (relay, _grant, client, ahead) = paused_relay(&mut app, relay_command(1, "analysis.simulate", asked));
+        admitted(&mut app, ahead, relay.clone());
+        assert_eq!(app.session.map().layers.len(), layers, "nothing is added before it lands");
+        landed(&mut app, 60);
+        assert_eq!((app.session.map().layers.len(), app.session.undo_depth()), (layers + 1, undo + 1));
+        let mut text = String::new();
+        BufReader::new(client).read_line(&mut text).unwrap();
+        let answer: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+        assert!(answer["result"]["content"][0]["text"].as_str().unwrap().contains("points"), "{answer}");
+        relay.stop();
     }
 
     /// Topology's worker is used by both UI and scoped relay paths, with no inline spawn fallback.

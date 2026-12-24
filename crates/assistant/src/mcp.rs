@@ -202,6 +202,7 @@ impl ArchiveBatch {
                                 | "raster.scaled"
                                 | "layer.sizeBy"
                                 | "analysis.route"
+                                | "analysis.simulate"
                                 | "labels.convert"
                                 | "labels.report"
                                 | "style.apply"
