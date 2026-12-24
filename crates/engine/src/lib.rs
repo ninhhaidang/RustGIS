@@ -4227,15 +4227,10 @@ impl Session {
                 {
                     address_errors.push(&error, layer.name.clone());
                 }
-                // Values in date fields that weren't dates, once for a layer read in place.
+                // Values that couldn't be read as their field's type, once for a layer read in place.
                 let (unread, rounded) = layer.source.as_mut().map(|source| source.take_unread_dates()).unwrap_or_default();
-                if let Some(note) = unread {
-                    dates.push(note.map_text(|note| {
-                        format!(
-                            "{}: some values in its date fields aren't dates and show as empty (Load All Features counts them all); so far, {note}",
-                            layer.name
-                        )
-                    }));
+                if let Some((note, lead)) = unread {
+                    dates.push(note.map_text(|note| format!("{}: {lead} (Load All Features counts them all); so far, {note}", layer.name)));
                 }
                 if let Some(note) = rounded {
                     dates.push(note.map_text(|note| {

@@ -6,6 +6,47 @@ use rustgis_geom::{Coord, lonlat_to_merc};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+#[test]
+fn unread_values_view_leads_match_their_note_kinds() {
+    let fields = [Field::new("issued", FieldType::Date), Field::new("open", FieldType::Boolean), Field::new("area", FieldType::Double)];
+    let cases = [
+        (
+            [1, 0, 0],
+            "some values in its date fields aren't dates and show as empty",
+            "1 value isn't a date and was read as empty, in 'issued'",
+        ),
+        (
+            [0, 1, 0],
+            "some values in its yes/no fields aren't yes or no and show as empty",
+            "1 value isn't yes or no and was read as empty, in 'open'",
+        ),
+        (
+            [0, 0, 1],
+            "some values in its number fields aren't numbers and show as empty",
+            "1 value isn't a number and was read as empty, in 'area'",
+        ),
+        (
+            [1, 1, 1],
+            "some values in its fields aren't of their field's type and show as empty",
+            "3 values aren't dates, yes/no values or numbers and were read as empty, in 'issued', 'open', 'area'",
+        ),
+    ];
+    for (counts, lead, note) in cases {
+        assert_eq!(unread_dates_view_lead(&fields, &counts), Some(lead));
+        assert_eq!(unread_dates_note(&fields, &counts).map(|n| n.text), Some(note.to_string()));
+    }
+    assert_eq!(unread_dates_view_lead(&fields, &[0, 0, 0]), None);
+
+    let fields = [Field::new("issued", FieldType::Date), Field::new("area", FieldType::Double)];
+    let counts = [0, 2, 4];
+    assert_eq!(unread_dates_kinds(&fields, &counts), [UnreadKind::Dates, UnreadKind::Numbers]);
+    assert_eq!(unread_dates_view_lead(&fields, &counts), Some("some values in its fields aren't of their field's type and show as empty"));
+    assert_eq!(
+        unread_dates_note(&fields, &counts).map(|n| n.text),
+        Some("6 values aren't dates or numbers and were read as empty, in 'area'".to_string())
+    );
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn other_srid_losses_are_counted_and_clean_columns_are_silent() {
