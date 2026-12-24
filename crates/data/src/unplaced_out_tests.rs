@@ -82,6 +82,104 @@ fn an_export_writes_a_feature_it_cant_place_without_its_geometry_and_says_so() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A Shapefile, plain or zipped, written in another system converts each row as it encodes it,
+/// with no converted copy of the layer: the same files as from that copy, the same notice of a
+/// feature it can't place and the same box, and the writer without notes still refuses it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_shapefile_in_another_system_is_the_one_its_converted_copy_writes() {
+    let d = dir("shapefiles");
+    let parts = |path: &std::path::Path| -> Vec<Vec<u8>> {
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("shp") => ["shp", "shx", "dbf", "prj", "cpg"].map(|ext| std::fs::read(path.with_extension(ext)).unwrap()).to_vec(),
+            _ => vec![std::fs::read(path).unwrap()],
+        }
+    };
+    for far in [false, true] {
+        let held = lines(far);
+        let (copy, unplaced) = crate::io::project_leaving_out(&held, Crs::LonLat).unwrap();
+        assert_eq!(unplaced, usize::from(far));
+        for ext in ["shp", "zip"] {
+            let (by_rows, from_copy) = (d.join(format!("rows-{far}.{ext}")), d.join(format!("copy-{far}.{ext}")));
+            let (written, extent) =
+                crate::io::write_path_placed(&held, &by_rows, Crs::LonLat, &Default::default(), Default::default()).unwrap();
+            let (expected, _) =
+                crate::io::write_path_placed(&copy, &from_copy, Crs::LonLat, &Default::default(), Default::default()).unwrap();
+            assert!(parts(&by_rows) == parts(&from_copy), ".{ext} (far: {far})");
+            assert_eq!(written.left_out, usize::from(far), ".{ext}");
+            assert_eq!(extent, held.lonlat_extent(), ".{ext}");
+            let said: Vec<_> = written.notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedGeometry)).collect();
+            let unsaid: Vec<_> = expected.notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedGeometry)).collect();
+            assert_eq!(said.len(), usize::from(far), ".{ext}: {:?}", written.notes);
+            assert!(unsaid.is_empty(), "the converted copy has nothing left to place");
+            if far {
+                assert!(said[0].as_str().contains("1 feature(s) of lines have a place that can't be given"), "{:?}", said[0]);
+            }
+        }
+    }
+    // The writer that gives no notes refuses it, naming the feature.
+    for ext in ["shp", "zip"] {
+        let e = crate::io::write_path_in(&lines(true), &d.join(format!("strict.{ext}")), Crs::LonLat).unwrap_err().to_string();
+        assert!(e.contains("feature 2"), ".{ext}: {e}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A layer large enough to be measured and encoded on several threads, in several batches, written
+/// to a projected system as a Shapefile: the same files and box as from its converted copy. A
+/// feature left out holds the largest number, so the rows as held size the `.dbf` otherwise than
+/// as converted, and, of a point layer (written from its copy), the only multipoint.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_large_shapefile_in_a_projected_system_is_the_one_its_converted_copy_writes() {
+    let d = dir("large");
+    let parts = |path: &std::path::Path| -> Vec<Vec<u8>> {
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("shp") => ["shp", "shx", "dbf", "prj", "cpg"].map(|ext| std::fs::read(path.with_extension(ext)).unwrap()).to_vec(),
+            _ => vec![std::fs::read(path).unwrap()],
+        }
+    };
+    let fields = vec![Field::new("name", FieldType::Text), Field::new("value", FieldType::Double)];
+    let mut lines = Dataset::new("lines", crate::GeometryType::Polyline, fields.clone());
+    let mut points = Dataset::new("points", crate::GeometryType::Point, fields);
+    for i in 0..40_000u32 {
+        let far = i % 10_000 == 7;
+        let (x, y) = (if far { 1e9 } else { 451_000.0 + f64::from(i % 200) * 50.0 }, 5_411_000.0 + f64::from(i / 200) * 50.0);
+        let line: Vec<Coord> = (0..12).map(|k| Coord::new(x + f64::from(k) * 3.0, y + f64::from(k % 2))).collect();
+        let value = if far { 123_456_789.123_456 } else { f64::from(i) * 0.5 };
+        let values = vec![Value::Text(format!("row {i}")), Value::Float(value)];
+        lines.push(Some(Geometry::Line(vec![line])), values.clone());
+        let point = if far && i == 7 { Geometry::MultiPoint(vec![Coord::new(x, y)]) } else { Geometry::Point(Coord::new(x, y)) };
+        points.push(Some(point), values);
+    }
+    for ds in [&mut lines, &mut points] {
+        (ds.held_in, ds.crs) = (utm31(), Some(utm31()));
+    }
+    let mercator = Crs::WebMercator;
+    for held in [&lines, &points] {
+        let (copy, unplaced) = crate::io::project_leaving_out(held, mercator).unwrap();
+        assert_eq!(unplaced, 4);
+        {
+            let ext = "shp";
+            let name = &held.name;
+            let (by_rows, from_copy) = (d.join(format!("rows-{name}.{ext}")), d.join(format!("copy-{name}.{ext}")));
+            let (written, extent) =
+                crate::io::write_path_placed(held, &by_rows, mercator, &Default::default(), Default::default()).unwrap();
+            let (expected, copy_extent) =
+                crate::io::write_path_placed(&copy, &from_copy, mercator, &Default::default(), Default::default()).unwrap();
+            assert!(parts(&by_rows) == parts(&from_copy), "{name}.{ext}");
+            assert_eq!(written.left_out, 4, "{name}.{ext}");
+            assert_eq!(expected.left_out, 4, "{name}.{ext}");
+            // The box of the places converted, given in longitude/latitude as before this writer
+            // converted the rows, may sit a last digit from the copy's, which is its features'.
+            let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+            let sides = |e: crate::Extent| [e.min_x, e.min_y, e.max_x, e.max_y];
+            assert!(sides(extent).into_iter().zip(sides(copy_extent)).all(|(a, b)| near(a, b)), "{name}.{ext}: {extent:?} {copy_extent:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn a_download_writes_a_feature_it_cant_place_without_its_geometry_and_says_so() {
     let (bytes, left_out, notes, _) = crate::io::write_bytes_noted(&lines(true), "geojson", Crs::LonLat, "lines.geojson").unwrap();
@@ -285,6 +383,57 @@ fn an_export_takes_its_box_from_its_one_conversion_on_any_number_of_threads() {
         let e = crate::io::project_each_leaving_out(&mut cancelled, &to, true).unwrap_err();
         assert!(matches!(e, crate::DataError::Cancelled), "cancelled after {after}: {e}");
     }
+}
+
+/// A point layer saved as a Shapefile in another system is written from its converted copy: a
+/// strict write names the first feature that can't be placed, a point before a multipoint, and
+/// the shape type is the converted rows', points once the only multipoint is left out.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_point_shapefile_in_another_system_is_typed_and_refused_by_its_converted_rows() {
+    let d = dir("points");
+    let mut ds = Dataset::new("points", crate::GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+    ds.push(Some(Geometry::Point(Coord::new(451_000.0, 5_411_000.0))), vec![Value::Text("paris".into())]);
+    ds.push(Some(Geometry::Point(Coord::new(1e9, 5_411_000.0))), vec![Value::Text("far point".into())]);
+    ds.push(Some(Geometry::MultiPoint(vec![Coord::new(1e9, 5_411_000.0)])), vec![Value::Text("far multipoint".into())]);
+    (ds.held_in, ds.crs) = (utm31(), Some(utm31()));
+    let path = d.join("points.shp");
+    let e = crate::io::write_path_in(&ds, &path, Crs::WebMercator).unwrap_err().to_string();
+    assert!(e.contains("feature 2"), "{e}");
+    let (written, _) = crate::io::write_path_placed(&ds, &path, Crs::WebMercator, &Default::default(), Default::default()).unwrap();
+    assert_eq!(written.left_out, 2);
+    let shp = std::fs::read(&path).unwrap();
+    assert_eq!(shp.get(32..36), Some(&1i32.to_le_bytes()[..]), "Point, not MultiPoint");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A Shapefile writer that converts a layer in memory on several threads first converts rows in
+/// order on its own up to the first with a place converted, past a run without geometry longer
+/// than a batch of records and a place that can't be converted (#5568).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_shapefile_writer_meets_the_first_place_past_rows_without_one() {
+    use crate::raster::crs::CustomCrs;
+    let own = "+proj=tmerc +lat_0=0 +lon_0=3.1234 +k=0.9996 +x_0=500000 +y_0=0 +datum=WGS84 +units=m +no_defs";
+    let own = Crs::custom(CustomCrs { proj4: own.into(), label: "Mine".into(), ..CustomCrs::default() }).unwrap();
+    assert_eq!(own.epsg(), 0);
+    let mut ds = Dataset::new("points", crate::GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+    // A batch of records holds about 8 MiB, which a row without geometry counted as 64 bytes of.
+    let prefix = (8usize << 20) / 64 + 1000;
+    for _ in 0..prefix {
+        ds.push_next(None, vec![Value::Int(0)]);
+    }
+    for x in [1e9, 500_000.0, 501_000.0] {
+        ds.push_next(Some(Geometry::Point(Coord::new(x, 5_000_000.0))), vec![Value::Int(1)]);
+    }
+    (ds.held_in, ds.crs) = (own, Some(own));
+    let to = own.to(Crs::LonLat).unwrap();
+    let went = crate::io::Placing::converting(&to, true).meet_first_place(&ds).unwrap();
+    let expected = if crate::threads::max() > 1 { prefix + 2 } else { 0 };
+    assert_eq!(went, expected, "up to and including the first row with a place converted");
+    // Between systems with EPSG codes, nothing: each asks at its area of use.
+    let epsg = utm31().to(Crs::LonLat).unwrap();
+    assert_eq!(crate::io::Placing::converting(&epsg, true).meet_first_place(&ds).unwrap(), 0);
 }
 
 /// The features a threaded export converts first on its own thread run up to the first with a

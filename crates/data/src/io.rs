@@ -716,6 +716,75 @@ impl<'a> Placing<'a> {
         Ok(())
     }
 
+    /// `g`, the geometry of feature `id`, converted as [`project`] converts it (or, `leaving_out`,
+    /// [`project_leaving_out`]): as it is when nothing is to be converted, and with `leaving_out`
+    /// `None` when a place of it has none in the target, which the second value says. `placed`
+    /// takes in the places converted, as [`project_each_leaving_out`] says. Counts nothing: the
+    /// caller counts what is left out, once.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn place<'g>(
+        &self,
+        id: u64,
+        g: Option<&'g Geometry>,
+        placed: &mut rustgis_geom::Extent,
+    ) -> Result<(Option<std::borrow::Cow<'g, Geometry>>, bool)> {
+        use std::borrow::Cow;
+        let (Some(g), Some(to)) = (g, self.to) else { return Ok((g.map(Cow::Borrowed), false)) };
+        if !self.leaving_out {
+            let Some(p) = to.whole_geometry(g) else {
+                return Err(DataError::Format(format!("feature {id} can't be placed in {}", to.target().label())));
+            };
+            return Ok((Some(Cow::Owned(p)), false));
+        }
+        if to.is_identity() {
+            return Ok((Some(Cow::Borrowed(g)), false));
+        }
+        let mut g = g.clone();
+        if project_geometry(&mut g, to, placed) { Ok((None, true)) } else { Ok((Some(Cow::Owned(g)), false)) }
+    }
+
+    /// Whether the rows are converted.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn converts(&self) -> bool {
+        self.to.is_some_and(|to| !to.is_identity())
+    }
+
+    /// Converts `ds`'s rows in order on this thread up to the first with a place converted, so a
+    /// writer that then converts its rows on several threads ([`Placing::place`]) has its
+    /// conversion meet first the place one thread meets first, as [`project_pieces_leaving_out`]
+    /// says why. A row whose places all fail isn't enough: the transformer that notes a missing
+    /// grid is reached only by a place the way through WGS 84 gives. Rows without geometry cost
+    /// nothing to pass, and only a layer with no place in the target is converted here whole.
+    /// Only a system without an EPSG code needs it, as nothing else asks earlier, and only rows
+    /// converted on several threads. Gives how many rows it went through: none when it isn't needed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn meet_first_place(&self, ds: &Dataset) -> Result<usize> {
+        let Some(to) = self.to.filter(|to| !to.is_identity()) else { return Ok(0) };
+        if crate::threads::max() <= 1 || (to.source().epsg() != 0 && to.target().epsg() != 0) {
+            return Ok(0);
+        }
+        let mut went = 0;
+        for row in ds.features.rows() {
+            if went % 64 == 0 {
+                crate::progress::check()?;
+            }
+            went += 1;
+            let Some(g) = row.geometry() else { continue };
+            let mut placed = rustgis_geom::Extent::EMPTY;
+            project_geometry(&mut g.clone(), to, &mut placed);
+            if !placed.is_empty() {
+                break;
+            }
+        }
+        Ok(went)
+    }
+
+    /// Counts, for the pass just made, the features left out and the places converted.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn counted(&mut self, unplaced: usize, converted: rustgis_geom::Extent) {
+        (self.unplaced, self.converted) = (unplaced, converted);
+    }
+
     /// Converts `run` by `to`, counting what is left out.
     fn convert(&mut self, run: &mut [crate::Feature], to: &crate::raster::Reprojection) -> Result<()> {
         if self.leaving_out {
@@ -1524,7 +1593,7 @@ fn write_path_as(
         check_projected(&ext, crs)?;
     }
     let writer = write_spec(&ext).map_or(PathWriter::Atomic, |write| write.path);
-    if !matches!(writer, PathWriter::Special(_)) {
+    if !matches!(writer, PathWriter::Special(_) | PathWriter::Shapefile) {
         if crs != Crs::LonLat && !holds_a_system(&ext) {
             return Err(DataError::Unsupported(format!(".{ext} in {} (it holds longitude/latitude only)", crs.label())));
         }
@@ -1547,9 +1616,14 @@ fn write_path_as(
     let mut unplaced = 0;
     let mut placed = None;
     let src = ds;
+    // On the desktop a `.shp` of lines or polygons converts each row as it writes it, so no
+    // converted copy of the layer is made either. A point layer converts a copy, which is small, as
+    // a point row left out can change its shape type and with it every record's size; so does an
+    // archive, as converting again for its passes costs more.
+    let in_writer = cfg!(not(target_arch = "wasm32")) && matches!(writer, PathWriter::Shapefile) && ds.geometry_type != GeometryType::Point;
     let ds = if crs == ds.coord_crs() {
         ds
-    } else if fed.is_some() {
+    } else if fed.is_some() || in_writer {
         // A local engineering drawing is written only in its own metres (#1971).
         ds.engineering_line(crs).map_err(DataError::Format)?;
         to = ds.coord_crs().to(crs).map_err(DataError::Format)?;
@@ -1562,7 +1636,7 @@ fn write_path_as(
     // Compute any fallback extent before writing so Cancel never discards a committed file or
     // replaced GeoPackage table. When a fed writer converts into longitude/latitude on the fly,
     // `placing.placed()` produces the extent during the write without a second pass.
-    let fed_gives_lonlat = fed.is_some() && crs == Crs::LonLat && placing.as_ref().is_some_and(|p| p.placed().is_some());
+    let fed_gives_lonlat = (fed.is_some() || in_writer) && crs == Crs::LonLat && placing.as_ref().is_some_and(|p| p.placed().is_some());
     let pre_lonlat = if want_lonlat && !fed_gives_lonlat { Some(lonlat_extent_placed(src, crs, placed)?) } else { None };
     let target = path.to_string_lossy();
     let notes = |unplaced| {
@@ -1575,11 +1649,18 @@ fn write_path_as(
         ByteWriter::Text(text) if !text.zip_document => Some(text),
         _ => None,
     });
+    let mut placing = placing.unwrap_or_else(Placing::held);
     let mut written = match (writer, streamed, fed) {
-        (PathWriter::Special(write), _, _) => write(PathInput { ds, path, crs, gpkg, leaving_out, compare })?,
+        (PathWriter::Special(write), _, _) => write(PathInput { ds, path, crs, gpkg, leaving_out, compare, placing: &mut placing })?,
+        (PathWriter::Shapefile, _, _) => {
+            let written = vector_write::shapefile(PathInput { ds, path, crs, gpkg, leaving_out, compare, placing: &mut placing })?;
+            if in_writer {
+                (unplaced, placed) = (placing.unplaced, placing.placed());
+            }
+            written
+        }
         (_, _, Some(write)) => {
             crate::progress::begin(ds.features.len());
-            let mut placing = placing.unwrap_or_else(Placing::held);
             let left_out = write_atomic_with(path, |file| write(ds, crs, layout, &mut placing, file))?;
             (unplaced, placed) = (placing.unplaced, placing.placed());
             PathWritten { left_out, table: None, notes: Vec::new(), declaration_changes: DeclarationChanges::Unchanged }

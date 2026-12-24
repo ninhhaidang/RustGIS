@@ -20,7 +20,9 @@ pub(crate) enum PathWriter {
     Atomic,
     /// A ZIP of Shapefile parts whose previous declarations cannot be compared.
     Archive,
-    Special(fn(PathInput<'_>) -> Result<PathWritten>),
+    Special(fn(PathInput<'_, '_>) -> Result<PathWritten>),
+    /// A Shapefile's parts ([`shapefile`]), which on the desktop convert each row as they encode it.
+    Shapefile,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -154,16 +156,19 @@ pub(super) fn zipped_base(name: &str) -> String {
     if base.trim().is_empty() { "layer".to_string() } else { base }
 }
 
-pub(crate) struct PathInput<'a> {
+pub(crate) struct PathInput<'a, 'p> {
     pub(super) ds: &'a Dataset,
     pub(super) path: &'a Path,
     pub(super) crs: Crs,
     pub(super) gpkg: &'a GpkgTable,
     pub(super) leaving_out: bool,
     pub(super) compare: bool,
+    /// How the rows are converted to `crs` as they are written, for a writer that converts them
+    /// itself; `ds` is in `crs` already for the others.
+    pub(super) placing: &'a mut Placing<'p>,
 }
 
-pub(crate) fn geopackage(input: PathInput<'_>) -> Result<PathWritten> {
+pub(crate) fn geopackage(input: PathInput<'_, '_>) -> Result<PathWritten> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         crate::progress::begin(input.ds.features.len());
@@ -177,14 +182,16 @@ pub(crate) fn geopackage(input: PathInput<'_>) -> Result<PathWritten> {
     }
 }
 
-pub(crate) fn shapefile(input: PathInput<'_>) -> Result<PathWritten> {
-    let PathInput { ds, path, crs, leaving_out, compare, .. } = input;
+pub(crate) fn shapefile(input: PathInput<'_, '_>) -> Result<PathWritten> {
+    let PathInput { ds, path, crs, leaving_out, compare, placing, .. } = input;
     #[cfg(not(target_arch = "wasm32"))]
     {
-        shapefile_export::write_dataset(ds, path, crs, leaving_out, compare)
+        shapefile_export::write_dataset(ds, path, crs, leaving_out, compare, placing)
     }
     #[cfg(target_arch = "wasm32")]
     {
+        // In the browser `ds` comes converted already.
+        let _ = placing;
         let mut losses = leaving_out.then(|| super::shapefile_encode::RowLosses::new(&ds.fields));
         let mut written = save_shapefile(path, crs, &ds.fields, leaving_out, compare, |files| {
             crate::progress::begin(ds.features.len());

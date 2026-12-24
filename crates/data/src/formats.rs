@@ -193,7 +193,7 @@ pub const FORMATS: &[Format] = &[
             "shp on its own: add it together with its .dbf, which it needs, and its .shx and .prj if it has them (pick or drop them at once), or add them zipped",
         ))),
         companions: &["dbf", "shx", "prj", "cpg", "cst"],
-        write: Some(Write { dialog_order: Some(3), path: PathWriter::Special(vector_write::shapefile), ..ZIPPED_SHAPEFILE }),
+        write: Some(Write { dialog_order: Some(3), path: PathWriter::Shapefile, ..ZIPPED_SHAPEFILE }),
         ask_link: true,
         linked_files: LinkedFiles::Shapefile,
         batch: true,
