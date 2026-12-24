@@ -324,8 +324,8 @@ pub(crate) fn forget_route(workflow: &mut Workflow) {
     let _ = workflow;
 }
 
-/// Leaves a simulation under way to a project no longer open: how it ends isn't shown in the one
-/// opened since.
+/// Leaves a simulation under way to itself: how it ends isn't shown in a project opened since, nor
+/// over a later run whose values were refused.
 pub(crate) fn forget_simulation(workflow: &mut Workflow) {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -1607,6 +1607,18 @@ fn run(app: &mut RustGisApp, id: &str, p: Value) {
     run_now(app, id, p);
 }
 
+/// Runs Simulation with the values typed. Values refused are the section's latest attempt too: how
+/// an older run ends doesn't replace what is said of them.
+fn run_simulation(app: &mut RustGisApp) {
+    match simulate_params(&app.workflow) {
+        Ok(p) => run(app, "analysis.simulate", p),
+        Err(e) => {
+            forget_simulation(&mut app.workflow);
+            app.workflow.error = Some(e);
+        }
+    }
+}
+
 /// Runs a workflow's command from outside the pane (the map's menu). On the desktop a slow one runs
 /// in the background, the pane opened at `section` to show its progress, Cancel and result; one
 /// that can't start (another is under way) is said in the status bar too. The rest run here, a
@@ -2710,10 +2722,7 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 ui.add(egui::TextEdit::singleline(&mut app.workflow.number2).hint_text(tl!("seed")).desired_width(60.0));
             });
             if ui.button(tl!("Run")).clicked() {
-                match simulate_params(&app.workflow) {
-                    Ok(p) => run(app, "analysis.simulate", p),
-                    Err(e) => app.workflow.error = Some(e),
-                }
+                run_simulation(app);
             }
             #[cfg(not(target_arch = "wasm32"))]
             if app.workflow.simulate_request.1 {
@@ -6744,8 +6753,18 @@ mod tests {
         assert!(app.run("analysis.simulate", json!({"layer": "Countries"})).unwrap_err().contains("worker could not start"));
         assert_eq!(app.session.map().layers.len(), layers + 3, "a refused run adds no points");
 
-        // Another project opened meanwhile: its Simulation section shows nothing of this run.
+        // Values refused while a run is going: it adds its points, and what is said of them stays.
         app.reads.fail_spawn = false;
+        simulate(&mut app, "older");
+        app.workflow.number = "abc".into();
+        run_simulation(&mut app);
+        let refused = app.workflow.error.clone();
+        assert!(refused.is_some() && !app.workflow.simulate_request.1);
+        landed(&mut app);
+        assert!(app.session.map().layer_by_name("older").is_some());
+        assert_eq!((&app.workflow.result, &app.workflow.error), (&None, &refused));
+
+        // Another project opened meanwhile: its Simulation section shows nothing of this run.
         simulate(&mut app, "left");
         app.run("project.new", json!({})).unwrap();
         landed(&mut app);

@@ -5126,7 +5126,9 @@ impl SimulateInput {
             && a.name == b.name
             && self.out_name == now.out_name
             // The same values are the same rows too: a script's copy and this map each convert an
-            // update made in longitude/latitude to the layer's own system.
+            // update made in longitude/latitude to the layer's own system. Only rows that aren't
+            // shared are compared, up to the first that differs: a small part of the time that
+            // conversion took here.
             && a.dataset.features == b.dataset.features
             && a.dataset.fields == b.dataset.fields
             && a.definition_query == b.definition_query
@@ -5336,8 +5338,9 @@ fn simulate_ahead(s: &Session, p: &Value) -> Result<Option<super::reads::ReadWor
 /// unfiltered and is reported once.
 ///
 /// The pane, MCP, the Assistant and scripts make the points on a background thread
-/// ([`simulate_ahead`]) and add them here. The command line, Python and the browser make them here,
-/// as do task steps, notebook cells and plugins, which run a command they hold with nothing read ahead.
+/// ([`simulate_ahead`]) and add them here. Called any other way, it makes them inline on the caller's
+/// thread: the command line and Python have no window, the browser no thread, and a task, a notebook
+/// or a plugin runs its commands in order, where the next may depend on this one (#5670).
 fn simulate(s: &mut Session, p: &Value) -> CmdResult {
     let input = SimulateInput::resolve(s, p)?;
     let id = input.layer.id;
