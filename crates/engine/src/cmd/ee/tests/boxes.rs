@@ -49,7 +49,7 @@ fn a_box_s_notice_says_masked_cells_only_without_a_no_data_value() {
     assert_eq!(
         box_note("Relief", (2048, 1536, 0.00025), 2, true),
         format!(
-            "{read} Earth Engine's answer gives no no-data value, so cells it masks may come as 0: unmask the asset to another value in Earth Engine to tell them apart."
+            "{read} Earth Engine's answer gives no no-data value, so cells it masks may come as 0: unmask the image to another value in Earth Engine to tell them apart."
         )
     );
 }
@@ -122,7 +122,11 @@ fn a_box_is_read_as_a_raster_the_project_keeps() {
     assert!(head.to_ascii_lowercase().contains("authorization: bearer ee-token"), "{head}");
     assert!(head.to_ascii_lowercase().contains("x-goog-user-project: my-ee-project"), "{head}");
     let grid = ee_pixels::plan([10.0, 20.0, 10.3, 20.2], 0.1, vec!["elevation".into()]).unwrap();
-    assert_eq!(serde_json::from_str::<Value>(body).unwrap(), ee_pixels::pixels_request(&grid, &grid.tiles[0]));
+    assert_eq!(
+        serde_json::from_str::<Value>(body).unwrap(),
+        serde_json::from_str::<Value>(&ee_pixels::pixels_request(&ee_maps::Image::Asset("USGS/SRTMGL1_003".into()), &grid, &grid.tiles[0]))
+            .unwrap()
+    );
     let layer = s.map().layers.last().unwrap();
     assert_eq!(layer.name, "Relief");
     let shown = layer.raster.as_ref().unwrap();
@@ -134,7 +138,7 @@ fn a_box_is_read_as_a_raster_the_project_keeps() {
     let r = shown.data.as_ref().unwrap();
     assert_eq!((r.width, r.height, r.bands[0].name.as_str()), (3, 2, "elevation"));
     assert_eq!(r.bands[0].data, [0.0, 10.0, 20.0, 1.0, 11.0, 21.0]);
-    let note = "Relief: 3 × 2 cells of 0.1° read from Earth Engine in 1 request, counted against the project's quota. The project keeps these cells, never the sign-in: reopened, it doesn't ask Earth Engine again. Earth Engine's answer gives no no-data value, so cells it masks may come as 0: unmask the asset to another value in Earth Engine to tell them apart.";
+    let note = "Relief: 3 × 2 cells of 0.1° read from Earth Engine in 1 request, counted against the project's quota. The project keeps these cells, never the sign-in: reopened, it doesn't ask Earth Engine again. Earth Engine's answer gives no no-data value, so cells it masks may come as 0: unmask the image to another value in Earth Engine to tell them apart.";
     assert!(s.notices.iter().any(|n| n.text == note), "{:?}", s.notices);
 
     let saved = serde_json::to_string(&s.project).unwrap();

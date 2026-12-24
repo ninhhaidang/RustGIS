@@ -1402,6 +1402,7 @@ impl Agent {
                         | "layer.sizeBy"
                         | "map.reloadTiles"
                         | "map.repairTiles"
+                        | "ee.add"
                 )
             );
         // A switch of a raster's units waits only when it reads the raster again.

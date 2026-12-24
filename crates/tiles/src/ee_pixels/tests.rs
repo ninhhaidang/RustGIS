@@ -3,6 +3,11 @@ use serde_json::json;
 
 use super::*;
 use crate::arcgis_auth::Grant;
+use crate::ee_auth::SignIn;
+
+fn asset(id: &str) -> Image {
+    Image::Asset(id.to_string())
+}
 
 fn sign_in(token: &str) {
     let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap().as_secs() as i64;
@@ -21,7 +26,7 @@ fn tif(x: f64, y: f64, cell: f64, (columns, rows): (u32, u32), first: (u32, u32)
 
 /// What Earth Engine answers for a request's body: the cells it asks for, where it asks.
 fn answer_for(body: &str, grid: &BoxGrid) -> Vec<u8> {
-    let v: Value = serde_json::from_str(body).unwrap();
+    let v: serde_json::Value = serde_json::from_str(body).unwrap();
     let (g, t) = (&v["grid"], &v["grid"]["affineTransform"]);
     let (x, y) = (t["translateX"].as_f64().unwrap(), t["translateY"].as_f64().unwrap());
     let size = (g["dimensions"]["width"].as_u64().unwrap() as u32, g["dimensions"]["height"].as_u64().unwrap() as u32);
@@ -38,7 +43,7 @@ fn the_pixels_request_names_the_grid_and_the_asset() {
     let expected = json!({"fileFormat": "GEO_TIFF", "bandIds": ["elevation"], "grid": {"dimensions": {"width": 3, "height": 2},
         "affineTransform": {"scaleX": 0.1, "shearX": 0.0, "translateX": 10.0, "shearY": 0.0, "scaleY": -0.1, "translateY": 20.2},
         "crsCode": "EPSG:4326"}});
-    assert_eq!(pixels_request(&grid, &grid.tiles[0]), expected);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&pixels_request(&asset("A/b"), &grid, &grid.tiles[0])).unwrap(), expected);
     assert_eq!(asset_name("USGS/SRTMGL1_003"), "projects/earthengine-public/assets/USGS/SRTMGL1_003");
     let own = "projects/mapbiomas-public/assets/colombia/collection1/integration";
     assert_eq!(asset_name(own), own);
@@ -111,7 +116,8 @@ fn a_box_split_into_requests_is_put_together() {
     assert_eq!(grid.tiles.len(), 8);
     let mut sent = Vec::new();
     let read = read_box_using(
-        "A/b",
+        &SignIn::now().unwrap(),
+        &asset("A/b"),
         &grid,
         &mut |url, project, auth, body| {
             sent.push((url.to_string(), format!("{project} {auth}")));
@@ -122,7 +128,10 @@ fn a_box_split_into_requests_is_put_together() {
     let _ = crate::ee_auth::sign_out();
     let (r, requests) = read.unwrap();
     assert_eq!((sent.len(), requests), (8, 8));
-    assert!(sent.iter().all(|(url, auth)| url == &pixels_url("A/b") && auth == "my-ee-project Bearer t"), "{sent:?}");
+    assert!(
+        sent.iter().all(|(url, auth)| url == &pixels_url(&asset("A/b"), "my-ee-project") && auth == "my-ee-project Bearer t"),
+        "{sent:?}"
+    );
     assert_eq!((r.width, r.height, r.bands.len(), r.bands[0].name.as_str()), (5, 4, 1, "b"));
     assert_eq!((r.transform.origin_x, r.transform.origin_y, r.transform.pixel_width, r.transform.pixel_height), (0.0, 0.4, 0.1, -0.1));
     let at = |c: usize, row: usize| r.bands[0].data[row * 5 + c];
@@ -160,7 +169,10 @@ fn values_rounded_in_each_part_are_counted_on_the_whole() {
     let grid = plan_within([0.0, 0.0, 0.2, 0.1], 0.1, vec!["b".into()], 1000, 8).unwrap();
     assert_eq!(grid.tiles.len(), 2);
     let mut answers = vec![float64_tif(0.1, 0.1, 0.1, 0.1), float64_tif(0.0, 0.1, 0.1, 0.1)];
-    let read = read_box_using("A/b", &grid, &mut |_, _, _, _| Ok((200, answers.pop().unwrap())), &mut |_, _| panic!("no renewal"));
+    let read =
+        read_box_using(&SignIn::now().unwrap(), &asset("A/b"), &grid, &mut |_, _, _, _| Ok((200, answers.pop().unwrap())), &mut |_, _| {
+            panic!("no renewal")
+        });
     let _ = crate::ee_auth::sign_out();
     let (r, _) = read.unwrap();
     assert_eq!(r.rounded, [2]);
@@ -175,7 +187,10 @@ fn an_answer_not_as_asked_is_refused() {
     sign_in("t");
     let grid = plan([10.0, 20.0, 10.3, 20.2], 0.1, vec!["b".into()]).unwrap();
     let refused = |answer: Vec<u8>| {
-        read_box_using("A/b", &grid, &mut |_, _, _, _| Ok((200, answer.clone())), &mut |_, _| panic!("no renewal")).unwrap_err()
+        read_box_using(&SignIn::now().unwrap(), &asset("A/b"), &grid, &mut |_, _, _, _| Ok((200, answer.clone())), &mut |_, _| {
+            panic!("no renewal")
+        })
+        .unwrap_err()
     };
     let moved = refused(tif(10.1, 20.2, 0.1, (3, 2), (0, 0)));
     let smaller = refused(tif(10.0, 20.2, 0.1, (2, 2), (0, 0)));
@@ -204,7 +219,8 @@ fn a_refusal_renews_once_and_google_s_message_is_said_without_the_token() {
     sign_in("old");
     let mut auths = Vec::new();
     let read = read_box_using(
-        "A/b",
+        &SignIn::now().unwrap(),
+        &asset("A/b"),
         &grid,
         &mut |_, _, auth, body| {
             auths.push(auth.to_string());
@@ -218,15 +234,20 @@ fn a_refusal_renews_once_and_google_s_message_is_said_without_the_token() {
 
     sign_in("ya29.secret");
     let said = br#"{"error":{"code":400,"message":"User memory limit exceeded for ya29.secret.","status":"INVALID_ARGUMENT"}}"#;
-    let refused = read_box_using("A/b", &grid, &mut |_, _, _, _| Ok((400, said.to_vec())), &mut |_, _| panic!("no renewal"));
+    let refused = read_box_using(&SignIn::now().unwrap(), &asset("A/b"), &grid, &mut |_, _, _, _| Ok((400, said.to_vec())), &mut |_, _| {
+        panic!("no renewal")
+    });
     let busy = br#"{"error":{"code":429,"message":"Too many concurrent aggregations."}}"#;
-    let throttled = read_box_using("A/b", &grid, &mut |_, _, _, _| Ok((429, busy.to_vec())), &mut |_, _| panic!("no renewal"));
+    let throttled =
+        read_box_using(&SignIn::now().unwrap(), &asset("A/b"), &grid, &mut |_, _, _, _| Ok((429, busy.to_vec())), &mut |_, _| {
+            panic!("no renewal")
+        });
     let _ = crate::ee_auth::sign_out();
     assert_eq!(refused.unwrap_err(), "Earth Engine answered HTTP 400: User memory limit exceeded for ….");
     // A token across the 300th character is taken out whole before the message is cut.
     let long = json!({"error": {"message": format!("{}ya29.secret tail", "x".repeat(295))}}).to_string().into_bytes();
     assert_eq!(
-        crate::ee_maps::refusal_without(400, &long, "ya29.secret"),
+        crate::ee_maps::refusal_without(400, &long, &["ya29.secret"]),
         format!("Earth Engine answered HTTP 400: {}… tai", "x".repeat(295))
     );
     assert_eq!(throttled.unwrap_err(), "Earth Engine answered HTTP 429: Too many concurrent aggregations.");
@@ -241,12 +262,13 @@ fn cancel_between_requests_stops_the_read() {
     sign_in("t");
     let grid = plan_within([0.0, 0.0, 0.5, 0.4], 0.1, vec!["b".into()], 1000, 24).unwrap();
     // Written before Cancel is watched, which the GeoTIFF writer looks at too.
-    let first = answer_for(&pixels_request(&grid, &grid.tiles[0]).to_string(), &grid);
+    let first = answer_for(&pixels_request(&asset("A/b"), &grid, &grid.tiles[0]), &grid);
     let cancel = Arc::new(AtomicBool::new(false));
     let _probe = rustgis_data::progress::also_stop_when(cancel.clone());
     let mut posts = 0;
     let read = read_box_using(
-        "A/b",
+        &SignIn::now().unwrap(),
+        &asset("A/b"),
         &grid,
         &mut |_, _, _, _| {
             posts += 1;

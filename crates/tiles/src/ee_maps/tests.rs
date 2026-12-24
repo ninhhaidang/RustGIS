@@ -1,5 +1,10 @@
 use super::*;
 use crate::arcgis_auth::Grant;
+use crate::ee_auth::SignIn;
+
+fn asset(id: &str) -> Image {
+    Image::Asset(id.to_string())
+}
 
 fn now() -> i64 {
     web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap().as_secs() as i64
@@ -18,7 +23,7 @@ fn the_map_request_loads_the_asset_and_draws_it() {
     let _turn = crate::ee_auth::turn();
     let look = Look { bands: vec!["elevation".into()], range: Some((0.0, 4000.0)), palette: vec!["0000ff".into(), "ff0000".into()] };
     assert_eq!(
-        map_request("USGS/SRTMGL1_003", &look),
+        serde_json::from_str::<serde_json::Value>(&map_request(&asset("USGS/SRTMGL1_003"), &look)).unwrap(),
         serde_json::json!({
             "expression": {"result": "0", "values": {"0": {"functionInvocationValue": {
                 "functionName": "Image.load", "arguments": {"id": {"constantValue": "USGS/SRTMGL1_003"}}}}}},
@@ -27,7 +32,8 @@ fn the_map_request_loads_the_asset_and_draws_it() {
             "visualizationOptions": {"ranges": [{"min": 0.0, "max": 4000.0}], "paletteColors": ["0000ff", "ff0000"]}
         })
     );
-    let plain = map_request("projects/mapbiomas-public/assets/x_v1", &Look::default());
+    let plain = map_request(&asset("projects/mapbiomas-public/assets/x_v1"), &Look::default());
+    let plain: serde_json::Value = serde_json::from_str(&plain).unwrap();
     assert_eq!(plain.as_object().unwrap().keys().collect::<Vec<_>>(), ["expression", "fileFormat"]);
     assert_eq!(maps_url("my-ee-project"), "https://earthengine.googleapis.com/v1/projects/my-ee-project/maps?fields=name");
     assert_eq!(
@@ -74,13 +80,13 @@ fn a_map_is_made_with_the_session_and_a_refusal_renews_once() {
     let _ = crate::ee_auth::sign_out();
     let look = Look::default();
     let never = &mut |_: &str, _: &str| -> Result<Vec<u8>, String> { panic!("no renewal") };
-    let unsent = &mut |_: &str, _: &str, _: &str| -> Result<(u16, Vec<u8>), String> { panic!("no request") };
-    assert_eq!(create_map_using("A/b", &look, unsent, never), Err(NOT_SIGNED_IN.to_string()));
+    assert_eq!(SignIn::now(), None);
 
     sign_in("old", Some("1//r"));
     let mut sent = Vec::new();
     let made = create_map_using(
-        "A/b",
+        &SignIn::now().unwrap(),
+        &asset("A/b"),
         &look,
         &mut |url, auth, body| {
             sent.push((url.to_string(), auth.to_string(), body.to_string()));
@@ -92,13 +98,14 @@ fn a_map_is_made_with_the_session_and_a_refusal_renews_once() {
     let auths: Vec<_> = sent.iter().map(|(_, a, _)| a.as_str()).collect();
     assert_eq!(auths, ["Bearer old", "Bearer new"]);
     assert_eq!(sent[0].0, "https://earthengine.googleapis.com/v1/projects/my-ee-project/maps?fields=name");
-    assert_eq!(sent[0].2, map_request("A/b", &look).to_string());
+    assert_eq!(sent[0].2, map_request(&asset("A/b"), &look));
 
     // Refused again after the renewal: said, with one renewal only.
     sign_in("old", Some("1//r"));
     let (mut posts, mut renewals) = (0, 0);
     let refused = create_map_using(
-        "A/b",
+        &SignIn::now().unwrap(),
+        &asset("A/b"),
         &look,
         &mut |_, _, _| {
             posts += 1;
@@ -117,7 +124,8 @@ fn a_map_is_made_with_the_session_and_a_refusal_renews_once() {
     sign_in("old", None);
     let mut posts = 0;
     let refused = create_map_using(
-        "A/b",
+        &SignIn::now().unwrap(),
+        &asset("A/b"),
         &look,
         &mut |_, _, _| {
             posts += 1;
@@ -221,6 +229,71 @@ fn tiles_carry_the_token_and_a_refusal_is_said() {
     assert!(!crate::cache::routine_tile_failure(MAP_GONE) && !crate::cache::routine_tile_failure(TILE_REFUSED));
 }
 
+/// A computation that fails as its tiles are drawn says Earth Engine's reason, unless that repeats
+/// the token the tile's request carried in any spelling, and keeps the wait the server asked for.
+#[test]
+fn a_tile_whose_computation_fails_says_why() {
+    let _cache = crate::cache::turn();
+    let _turn = crate::ee_auth::turn();
+    let said = |m: &str| format!(r#"{{"error":{{"code":400,"message":"{m}"}}}}"#);
+    let busy = said("Too many concurrent aggregations.");
+    let busy =
+        format!("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{busy}", busy.len());
+    let (base, asked) = serve(vec![
+        answer("400 Bad Request", said("User memory limit exceeded.").as_bytes()),
+        answer("400 Bad Request", said("Bearer tile-\\u0074oken is no good").as_bytes()),
+        answer("400 Bad Request", said("tile%2Dtoken is no good").as_bytes()),
+        answer("400 Bad Request", said("tile\\u00252Dtoken is no good").as_bytes()),
+        busy.into_bytes(),
+        answer("500 Internal Server Error", b"<html>tile-token</html>"),
+    ]);
+    set_test_api(Some(&base));
+    sign_in("tile-token", None);
+    let tile = format!("{base}/v1/projects/my-ee-project/maps/m1/tiles/3/1/2");
+    let got: Vec<_> = (0..6).map(|_| crate::cache::download_blocking(&tile).unwrap_err()).collect();
+    let _ = crate::ee_auth::sign_out();
+    set_test_api(None);
+    assert!(asked.recv().unwrap().to_ascii_lowercase().contains("authorization: bearer tile-token"));
+    assert_eq!(
+        got,
+        [
+            "Earth Engine answered HTTP 400: User memory limit exceeded.",
+            "Earth Engine answered HTTP 400",
+            "Earth Engine answered HTTP 400",
+            "Earth Engine answered HTTP 400",
+            "Earth Engine answered HTTP 429: Too many concurrent aggregations. (retry after 7 s)",
+            "Earth Engine answered HTTP 500",
+        ]
+    );
+}
+
+/// A request past Earth Engine's limit, all it has counted and not the expression alone, isn't
+/// sent; one at the limit is.
+#[test]
+fn a_request_past_the_limit_isnt_sent() {
+    let _turn = crate::ee_auth::turn();
+    let image = |padding: usize| {
+        Image::from_expression(&serde_json::json!({"result": "0", "values": {"0": {"constantValue": "x".repeat(padding)}}})).unwrap()
+    };
+    let room = MAX_REQUEST - map_request(&image(0), &Look::default()).len();
+    sign_in("t", None);
+    let mut posts = 0;
+    let mut made = |padding: usize| {
+        let mut post = |_: &str, _: &str, body: &str| {
+            posts += 1;
+            assert_eq!(body.len(), MAX_REQUEST);
+            Ok((200, br#"{"name":"projects/my-ee-project/maps/m"}"#.to_vec()))
+        };
+        create_map_using(&SignIn::now().unwrap(), &image(padding), &Look::default(), &mut post, &mut |_, _| panic!("no renewal"))
+    };
+    let (at, past) = (made(room), made(room + 1));
+    let _ = crate::ee_auth::sign_out();
+    assert_eq!(at.as_deref(), Ok("projects/my-ee-project/maps/m"));
+    let said = "the request with the expression is 10000001 bytes of JSON, and Earth Engine takes at most 10000000: keep large geometries in an asset";
+    assert_eq!(past, Err(said.to_string()));
+    assert_eq!(posts, 1);
+}
+
 /// Only an exact map tile address of Earth Engine is one: the token goes nowhere else.
 #[test]
 fn only_exact_map_tile_addresses_are_earth_engine_tiles() {
@@ -278,7 +351,8 @@ fn cancelled_during_map_request_skips_renewal_and_retry() {
     let _probe = rustgis_data::progress::also_stop_when(cancel.clone());
     let (mut posts, mut renewals) = (0, 0);
     let cancelled = create_map_using(
-        "A/b",
+        &SignIn::now().unwrap(),
+        &asset("A/b"),
         &Look::default(),
         &mut |_, _, _| {
             posts += 1;
@@ -300,13 +374,23 @@ fn cancelled_during_map_request_skips_renewal_and_retry() {
 #[test]
 fn project_change_during_renewal_never_sends_new_token_to_old_project() {
     let _turn = crate::ee_auth::turn();
+    // Another sign-in to the same project isn't the one a request was asked under either: it isn't
+    // used, nor renewed for it.
+    sign_in("first", None);
+    let first = SignIn::now().unwrap();
+    let unsent = &mut |_: &str, _: &str, _: &str| -> Result<(u16, Vec<u8>), String> { panic!("nothing is sent") };
+    let due = Grant { access_token: "due".into(), refresh_token: Some("1//r".into()), expires_at: now() + 30, username: String::new() };
+    crate::ee_auth::sign_in("my-ee-project", "42-x.apps.googleusercontent.com", None, due);
+    let replaced = create_map_using(&first, &asset("A/b"), &Look::default(), unsent, &mut |_, _| panic!("no renewal"));
+    assert_eq!(replaced, Err(SIGN_IN_CHANGED.to_string()));
     // Session for project A that is due for renewal.
     let expiring =
         Grant { access_token: "token-a".into(), refresh_token: Some("1//ra".into()), expires_at: now() + 30, username: String::new() };
     crate::ee_auth::sign_in("project-a", "42-x.apps.googleusercontent.com", None, expiring);
     let mut posts = 0;
     let err = create_map_using(
-        "A/b",
+        &SignIn::now().unwrap(),
+        &asset("A/b"),
         &Look::default(),
         &mut |_, _, _| {
             posts += 1;
@@ -327,5 +411,5 @@ fn project_change_during_renewal_never_sends_new_token_to_old_project() {
     let still_b = crate::ee_auth::authorization_for("project-b");
     let not_a = crate::ee_auth::authorization_for("project-a");
     let _ = crate::ee_auth::sign_out();
-    assert_eq!((err, posts, still_b.as_deref(), not_a), (Err(EXPIRED.to_string()), 0, Some("Bearer token-b"), None));
+    assert_eq!((err, posts, still_b.as_deref(), not_a), (Err(SIGN_IN_CHANGED.to_string()), 0, Some("Bearer token-b"), None));
 }

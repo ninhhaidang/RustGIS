@@ -150,7 +150,7 @@ impl Session {
         }
         let CallKind::Command { id, params } = &call.kind else {
             return Err(
-                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, raster-units, size-by-field, routing, label-conversion, label-report, style-apply, paste-symbology, calculate-geometry or package-listing commands can prepare a scoped read".into()
+                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, raster-units, size-by-field, routing, label-conversion, label-report, style-apply, paste-symbology, calculate-geometry, Earth Engine or package-listing commands can prepare a scoped read".into()
             );
         };
         if !matches!(
@@ -165,6 +165,7 @@ impl Session {
                 | "edit.addCircle"
                 | "map.reloadTiles"
                 | "map.repairTiles"
+                | "ee.add"
                 | "table.statistics"
                 | "info.chart"
                 | "data.similar"
@@ -182,7 +183,7 @@ impl Session {
                 | "info.fileLayers"
         ) {
             return Err(
-                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, raster-units, size-by-field, routing, label-conversion, label-report, style-apply, paste-symbology, calculate-geometry or package-listing commands can prepare a scoped read".into()
+                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, raster-units, size-by-field, routing, label-conversion, label-report, style-apply, paste-symbology, calculate-geometry, Earth Engine or package-listing commands can prepare a scoped read".into()
             );
         }
         let capture = |s: &mut Session| s.capture_read(id, params);

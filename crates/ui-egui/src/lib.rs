@@ -5482,6 +5482,10 @@ impl RustGisApp {
             if id == "layer.repairSource" {
                 return readjob::run(self, "layer.repairSource", params);
             }
+            // Earth Engine computes for minutes at a time (#5550).
+            if id == "ee.add" {
+                return readjob::run(self, "ee.add", params);
+            }
             // Reading a raster again in its other units reads its whole source.
             if id == "raster.scaled" {
                 return readjob::run(self, "raster.scaled", params);

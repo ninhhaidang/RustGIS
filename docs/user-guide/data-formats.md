@@ -782,20 +782,40 @@ limited time: the project saves the layer's address, never the sign-in. Reopened
 when the map has expired (HTTP 404) or when there is no sign-in for its project (HTTP 401); then sign
 in if needed and add the asset again.
 
+To show what a computation gives (a cloud-masked median, an NDVI, a date range of a collection), write
+it with Earth Engine's Python library and give `ee.add` its JSON as `expression`, in place of `asset`:
+
+```python
+image = (ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+    .filterBounds(area).filterDate("2026-06-01", "2026-09-01")
+    .median().normalizedDifference(["B8", "B4"]))
+s.run("ee.add", expression=image.serialize(), min=0, max=0.8, palette=["ffffff", "006400"], name="NDVI")
+```
+
+The result must be an image; numbers and feature collections are refused by Earth Engine. The other
+parameters are the same, `bbox` too. RustGIS sends the expression as it is, in requests of at most
+10 MB, and gives Earth Engine's own message when it refuses the computation or gives up on it (for a
+tile layer often only as the tiles are drawn). RustGIS itself stops waiting after 30 seconds for a
+new map (longer when the expression is large, to send it) and 6 minutes for a part of a box, and
+then says it couldn't reach Earth Engine. A computation can use far more of the project's quota than
+an asset, and Earth Engine computes it again for each tile or part of a box. The project doesn't keep
+the expression: keep it to add the layer again once its map has expired.
+
 With `bbox` (`[west, south, east, north]` in degrees, or `"view"`) and `cellSize` (in degrees, such as
-0.00025, about 28 m), `ee.add` reads a box of the asset as an ordinary raster layer instead, ready
+0.00025, about 28 m), `ee.add` reads a box of the image as an ordinary raster layer instead, ready
 for clipping, zonal statistics or export:
 `{"asset": "USGS/SRTMGL1_003", "bands": ["elevation"], "bbox": [10, 46, 10.5, 46.3], "cellSize": 0.00025}`.
 `bands` names the bands to read (one or more), and `min` and `max` become the layer's stretch; a
 palette doesn't go with a box (colour it with Symbology). The cells are read with Earth Engine's
-`getPixels` on a longitude/latitude grid of whole cells from the box's west and north edges, so its
+`getPixels` (`computePixels` for an expression) on a longitude/latitude grid of whole cells
+from the box's west and north edges, so its
 east and south edges may reach up to one cell further. Earth Engine answers at most 32,768 cells a
 side and 48 MiB a request: RustGIS counts each value at 8 bytes, the widest Earth Engine has, and
 reads a larger box in several requests, one after another, which it puts together. Each request
 counts against the project's quota, and the notice says how many were sent. A box is at most 64
 million values, all bands together, as a cloud-optimised GeoTIFF's window; a larger one is refused
 with its size. When Earth Engine's answer gives no no-data value, cells it masks may come as 0, and
-the notice says so: unmask the asset to another value in Earth Engine to tell them apart. Requests
+the notice says so: unmask the image to another value in Earth Engine to tell them apart. Requests
 name your project (`X-Goog-User-Project`), whose quota they count against. An answer that isn't the
 size or place asked for is refused, and Cancel stops between
 requests, adding nothing. The project keeps the raster's cells (as a GeoTIFF in the project), never
