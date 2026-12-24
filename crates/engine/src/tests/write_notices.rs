@@ -519,6 +519,9 @@ fn write_notices_keep_drawn_losses_when_background_delivery_is_refused() {
         let notices = s.notices_since(mark);
         let losses: Vec<_> = notices.iter().filter(|n| n.text.contains("scene: its cast shadows aren't drawn")).collect();
         assert_eq!(losses.len(), 1, "{refused}: {notices:?}");
+        // A refused export's error holds its words, and one notice beside it the code.
+        let unlit = Some(rustgis_data::loss::LossCode::DroppedReliefLight);
+        assert_eq!(notices.iter().filter(|n| n.loss == unlit).count(), 1, "{refused}: {notices:?}");
         if refused {
             let error = result.unwrap_err();
             assert!(error.contains("completion was refused") && error.contains("scene: its cast shadows aren't drawn"), "{error}");
@@ -552,7 +555,9 @@ fn write_notices_withdraw_rolled_back_geopackage_layer_refreshes() {
         };
         assert_eq!(result.is_err(), fails, "{result:?}");
         let notices = s.notices_since(mark);
-        assert_eq!(notices.iter().filter(|n| n.text.contains("replaced its table Countries, dropping")).count(), 1, "{notices:?}");
+        assert_eq!(notices.iter().filter(|n| n.text.contains("replaced its table Countries")).count(), 1, "{notices:?}");
+        // The table had only what the export makes again.
+        assert!(notices.iter().all(|n| n.loss != Some(rustgis_data::loss::LossCode::DroppedTableDetail)), "{notices:?}");
         assert_eq!(notices.iter().filter(|n| n.text.contains("in place, now the new table")).count(), usize::from(!fails), "{notices:?}");
         assert_eq!(kind(&s), if fails { GeometryType::Polygon } else { GeometryType::Point });
         assert_eq!(rustgis_data::source::open_path(&path, Some("Countries")).unwrap().info().geometry_type, GeometryType::Point);
@@ -613,7 +618,7 @@ fn write_notices_keep_table_and_null_losses_in_refused_receipts() {
                 (
                     "share.exportTable",
                     json!({"table":"ranks","path":path,"mode":"replaceTable","tableName":"ranks","limit":1}),
-                    "replaced its table ranks, dropping",
+                    "replaced its table ranks, dropping the old table's 1 index",
                 )
             } else if mode == "table" {
                 s.run("share.exportLayer", &json!({"layer":"Places","path":path})).unwrap();
@@ -622,7 +627,7 @@ fn write_notices_keep_table_and_null_losses_in_refused_receipts() {
                 (
                     "share.exportLayer",
                     json!({"layer":"Places","path":path,"mode":"replaceTable","tableName":"Places"}),
-                    "replaced its table Places, dropping",
+                    "replaced its table Places, dropping the old table's 1 index",
                 )
             } else {
                 let layer = s.map_mut().layers.iter_mut().find(|l| l.name == "Places").unwrap();
@@ -656,6 +661,10 @@ fn write_notices_keep_table_and_null_losses_in_refused_receipts() {
             assert_eq!(result.is_err(), refused, "{mode}: {result:?}");
             let notices = s.notices_since(mark);
             assert_eq!(notices.iter().filter(|n| n.text.contains(loss)).count(), 1, "{mode}/{refused}: {notices:?}");
+            if matches!(mode, "table" | "limitedTable") {
+                let code = Some(rustgis_data::loss::LossCode::DroppedTableDetail);
+                assert_eq!(notices.iter().filter(|n| n.loss == code).count(), 1, "{mode}/{refused}: {notices:?}");
+            }
             assert_eq!(finalized.load(Ordering::Relaxed), !refused, "{mode}: finalizer after refusal");
             if mode == "limitedTable" {
                 for extra in ["1 row(s) left out by the requested limit", "1 attribute value(s) that aren't finite numbers"] {

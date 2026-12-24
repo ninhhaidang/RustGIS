@@ -3662,6 +3662,7 @@ fn a_page_says_why_a_frame_drew_no_cast_shadows() {
     let said = said.notices;
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(said[0].starts_with("dem: ") && said[0].contains("read in place"), "{said:?}");
+    assert_eq!(said[0].loss, Some(rustgis_data::loss::LossCode::DroppedReliefLight), "{said:?}");
     assert!(said[1].starts_with(undrawn), "{said:?}");
     // What the map view's frame said is not a page's: a clean page drawn after it says nothing.
     let camera = rustgis_map::Camera { center: rustgis_geom::lonlat_to_merc(Coord::new(0.5, 0.5)), res: 2000.0, bearing: 0.0, pitch: 0.0 };

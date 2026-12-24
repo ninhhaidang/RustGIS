@@ -6467,6 +6467,8 @@ fn a_map_export_says_a_layer_drawn_without_its_cast_shadows() {
         let last = now.last().unwrap();
         assert!(last.contains("scene: its cast shadows aren't drawn") && last.contains("read in place"), "{name}: {last}");
         assert!(!last.contains("tile layer"), "{name}: {last}");
+        let coded = s.notices.iter().filter(|n| n.loss == Some(rustgis_data::loss::LossCode::DroppedReliefLight)).count();
+        assert_eq!(coded, now.len(), "{name}: each with its code, for --strict");
     }
     // The app's Capture To Clipboard and Export Map download (`map_png`) say it too.
     let before = said(&s).len();
@@ -6497,7 +6499,9 @@ fn every_drawing_of_the_map_says_a_layer_drawn_without_its_cast_shadows() {
     let mut r = (**rl.data.as_ref().unwrap()).clone();
     r.overview = Some((800, 600));
     rl.data = Some(std::sync::Arc::new(r));
-    let said = |s: &Session| s.notices.iter().filter(|n| n.text.contains("scene: its cast shadows aren't drawn")).count();
+    let unlit = Some(rustgis_data::loss::LossCode::DroppedReliefLight);
+    let said =
+        |s: &Session| s.notices.iter().filter(|n| n.loss == unlit && n.text.contains("scene: its cast shadows aren't drawn")).count();
     /// Removed however the test ends.
     struct Dir(std::path::PathBuf);
     impl Drop for Dir {
@@ -6551,8 +6555,11 @@ fn every_drawing_of_the_map_says_a_layer_drawn_without_its_cast_shadows() {
         s.notices.clear();
         let path = path(name);
         s.run("share.exportMap", &json!({"path": path, "width": 200, "height": 150})).unwrap();
-        let texts: Vec<&String> = s.notices.iter().map(|n| &n.text).collect();
-        assert!(texts.iter().any(|t| t.starts_with(&path) && t.contains("still being worked out")), "{name}: {texts:?}");
+        let texts: Vec<_> = s.notices.iter().map(|n| (n.loss, &n.text)).collect();
+        assert!(
+            texts.iter().any(|(loss, t)| *loss == unlit && t.starts_with(&path) && t.contains("still being worked out")),
+            "{name}: {texts:?}"
+        );
     }
     drop(hold);
 }

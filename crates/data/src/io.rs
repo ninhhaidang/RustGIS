@@ -1451,6 +1451,20 @@ pub struct GpkgWritten {
     pub replaced: bool,
     pub dependents: Vec<String>,
     pub declaration_changes: DeclarationChanges,
+    pub dropped: GpkgDropped,
+}
+
+/// What went with a replaced GeoPackage table that the new one is made without. The spatial index
+/// every export makes again, and the feature count GDAL keeps, aren't counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpkgDropped {
+    /// Those of its unique columns too.
+    pub indexes: usize,
+    pub triggers: usize,
+    /// Its own title and description, and its columns' records (titles, descriptions, value domains).
+    pub descriptions: usize,
+    pub metadata_links: usize,
+    pub extensions: usize,
 }
 
 /// The result of comparing the declarations of a file or table it replaced.

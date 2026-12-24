@@ -14341,17 +14341,23 @@ impl ShadowsSaid {
     }
 
     /// What was drawn without grids still to come, naming which, or none when none was.
-    pub fn to_come_text(&self) -> Option<String> {
+    pub fn to_come_note(&self) -> Option<rustgis_data::loss::Note> {
         let what = match (self.shadows_to_come, self.turns_to_come) {
             (true, true) => "the cast shadows, sky visibility, texture or light adapted to the landforms",
             (true, false) => "the cast shadows, sky visibility or texture",
             (false, true) => "the light adapted to the landforms (drawn with one light)",
             (false, false) => return None,
         };
-        Some(format!(
+        Some(unlit_note(format!(
             "made without {what} still being worked out, as the window doesn't wait for them: once the map shows them, draw or export it again"
-        ))
+        )))
     }
+}
+
+/// `text`, which says a Shaded Relief was drawn without one of its light grids (cast shadows, sky,
+/// texture or the light's turns), as that loss.
+fn unlit_note(text: String) -> rustgis_data::loss::Note {
+    rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedReliefLight, text)
 }
 
 /// Runs `f`, which draws maps or pages on this thread, and gives what its frames said of their
@@ -14368,7 +14374,7 @@ pub fn shadows_said<T>(f: impl FnOnce() -> T) -> (T, ShadowsSaid) {
 /// else they approximated ([`approximations::take`]).
 fn take_said() -> ShadowsSaid {
     let mut keys = take_shadow_notices();
-    let mut notices: Vec<_> = keys.iter().map(rustgis_data::loss::Note::from).collect();
+    let mut notices: Vec<_> = keys.iter().cloned().map(unlit_note).collect();
     for (kind, e) in approximations::take_keyed(&[]) {
         let key = notice_key(&kind);
         if !keys.contains(&key) {
@@ -14958,11 +14964,9 @@ pub fn render_placed(map: &mut Map, view: &View) -> Result<Placed, String> {
     approximations::restore(approximated_before);
     let r = r?;
     // Tile layers that couldn't be drawn are among what it approximated (see `complete`).
-    let mut gaps: Vec<_> = shadows.into_iter().map(rustgis_data::loss::Note::from).collect();
+    let mut gaps: Vec<_> = shadows.into_iter().map(unlit_note).collect();
     gaps.extend(approximated);
-    if let Some(text) = to_come.to_come_text() {
-        gaps.push(text.into());
-    }
+    gaps.extend(to_come.to_come_note());
     if r.tiles_pending {
         gaps.push("some tiles were still on their way when the export stopped waiting, so parts of tile layers are empty: export again once the map has drawn them".into());
     }
@@ -25812,12 +25816,16 @@ mod to_come_tests {
     /// the light's turns toward the landforms, both, or nothing.
     #[test]
     fn the_notice_names_the_grids_still_to_come() {
-        let said = |shadows_to_come, turns_to_come| ShadowsSaid { shadows_to_come, turns_to_come, ..ShadowsSaid::default() };
-        assert_eq!(said(false, false).to_come_text(), None);
-        let shadows = said(true, false).to_come_text().unwrap_or_default();
+        let said = |shadows_to_come, turns_to_come| {
+            let note = ShadowsSaid { shadows_to_come, turns_to_come, ..ShadowsSaid::default() }.to_come_note();
+            assert!(note.iter().all(|n| n.loss == Some(rustgis_data::loss::LossCode::DroppedReliefLight)), "{note:?}");
+            note.map(|n| n.text)
+        };
+        assert_eq!(said(false, false), None);
+        let shadows = said(true, false).unwrap_or_default();
         assert!(shadows.contains("cast shadows, sky visibility or texture") && !shadows.contains("landforms"), "{shadows}");
-        let turns = said(false, true).to_come_text().unwrap_or_default();
+        let turns = said(false, true).unwrap_or_default();
         assert!(turns.contains("light adapted to the landforms") && !turns.contains("cast shadows"), "{turns}");
-        assert!(said(true, true).to_come_text().unwrap_or_default().contains("texture or light adapted to the landforms"));
+        assert!(said(true, true).unwrap_or_default().contains("texture or light adapted to the landforms"));
     }
 }
