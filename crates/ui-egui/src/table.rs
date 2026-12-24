@@ -1190,10 +1190,14 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
     let mut by_other_name = false;
     // The row right-clicked, or whose menu is open.
     let mut menu_row: Option<rowmenu::RowAt> = None;
-    egui::ScrollArea::horizontal().show(ui, |ui| {
+    // Each table scrolls by itself: another one shown starts at its first row and column. By the
+    // project too, as another one's standalone tables have the same ids.
+    let scroll = (key, app.session.opened);
+    egui::ScrollArea::horizontal().id_salt(scroll).show(ui, |ui| {
         // The table's width on screen.
         let view = ui.clip_rect().x_range();
         let mut tb = TableBuilder::new(ui)
+            .id_salt(scroll)
             .striped(true)
             .resizable(true)
             .sense(Sense::click())
@@ -1949,6 +1953,64 @@ mod tests {
         h.run_steps(2);
         assert_eq!(indices(h.state()), [2, 1]);
         assert!(h.query_by_label("Aardvark parcel").is_some());
+    }
+
+    /// A table opened for another layer starts at its first row and column, and one gone back to is
+    /// where it was left (#5545). A new project's table with the id of the last one's starts afresh.
+    #[test]
+    fn each_table_has_its_own_scroll_position() {
+        let columns = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
+        let dataset = |name: &str| {
+            let mut ds = Dataset::new(name, rustgis_engine::data::GeometryType::None, fields(&columns));
+            for row in 0..200 {
+                ds.push(None, columns.iter().map(|c| V::Text(format!("{name} {c} {row}"))).collect());
+            }
+            ds
+        };
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let [cities, countries] = ["Cities", "Countries"].map(|name| app.session.map_mut().add_dataset(dataset(name)));
+        app.session.table_layer = Some(cities);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1000.0, 800.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                app.logic(&ui.ctx().clone());
+                show(app, ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        let first = h.get_by_label("Cities a 0").rect().min;
+        let scrolled = |h: &mut egui_kittest::Harness<'_, RustGisApp>| {
+            h.hover_at(first + vec2(200.0, 40.0));
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(-300.0, -1000.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            });
+            h.run_steps(10);
+        };
+        scrolled(&mut h);
+        assert!(h.query_by_label("Cities a 0").is_none(), "scrolled down");
+        let open = |h: &mut egui_kittest::Harness<'_, RustGisApp>, layer: u32| {
+            h.state_mut().run("table.open", json!({"layer": layer})).unwrap();
+            h.run_steps(3);
+        };
+        open(&mut h, countries);
+        assert_eq!(h.query_by_label("Countries a 0").map(|cell| cell.rect().min), Some(first), "its first row and column");
+        open(&mut h, cities);
+        assert!(h.query_by_label("Cities a 0").is_none(), "where it was left");
+
+        for name in ["Old", "New"] {
+            h.state_mut().run("project.new", json!({})).unwrap();
+            let id = h.state_mut().session.project.add_table(dataset(name));
+            h.state_mut().session.table_standalone = Some(id);
+            h.run_steps(3);
+            assert_eq!(id, 1, "ids start again");
+            assert!(h.query_by_label(&format!("{name} a 0")).is_some(), "{name}: its first row");
+            scrolled(&mut h);
+            assert!(h.query_by_label(&format!("{name} a 0")).is_none(), "{name}: scrolled down");
+        }
     }
 
     /// The values of a one-column table in the order the table lists them.
