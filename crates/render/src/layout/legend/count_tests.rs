@@ -162,7 +162,7 @@ fn texts(map: &mut Map, asked: &LegendAsked) -> Option<Vec<String>> {
     asked_rows(map, 1e6, asked, |rows, _| {
         rows.iter()
             .map(|r| match r {
-                LegendRow::Head(n) => n.to_string(),
+                LegendRow::Head(n, ..) => n.to_string(),
                 LegendRow::Plain(_, n, _) => n.to_string(),
                 LegendRow::Class(_, e, _) => e.label.clone(),
                 LegendRow::Picture(_) => "picture".into(),

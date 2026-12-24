@@ -9874,9 +9874,14 @@ fn a_report_says_the_fitted_legends_on_its_layouts_that_no_longer_fit() {
     s.run("layer.addDataText", &added).unwrap();
     let shrunk = "the legend lists more than fits its box even with its text shrunk to 4 points: its last rows or the ends of long labels are left out";
     let [pdf, png] = said(&mut s);
-    assert_eq!(pdf, [format!("2 legends (\"Key A\" ({id}) in \"Atlas A\", \"Key B\" ({id}) in \"Atlas B\"): {shrunk}")]);
+    assert_eq!(
+        pdf,
+        [format!(
+            "2 legends (\"Key A\" ({id}) in \"Atlas A\" [1 row of \"Countries\"], \"Key B\" ({id}) in \"Atlas B\" [1 row of \"Countries\"]): {shrunk}"
+        )]
+    );
     // A PNG is the report's first page: the first layout.
-    assert_eq!(png, [format!("Legend \"Key A\" ({id}) in \"Atlas A\": {shrunk}")]);
+    assert_eq!(png, [format!("Legend \"Key A\" ({id}) in \"Atlas A\" [1 row of \"Countries\"]: {shrunk}")]);
 }
 
 /// A legend whose fit made it fit when it was set, and no longer does once a layer is added to its
@@ -9980,7 +9985,7 @@ fn a_fitted_legend_that_no_longer_fits_says_so_at_export() {
     s.run("layer.addDataText", &added).unwrap();
     let shrunk = "the legend lists more than fits its box even with its text shrunk to 4 points: its last rows or the ends of long labels are left out";
     for (ext, said) in exports(&mut s) {
-        assert_eq!(said, [format!("Legend \"{shortened}\" ({a}): {shrunk}")], "{ext}");
+        assert_eq!(said, [format!("Legend \"{shortened}\" ({a}) [1 row of \"Countries\"]: {shrunk}")], "{ext}");
     }
     // A second that fails alike, its name empty; a third that fails otherwise; a fourth that fits.
     let b = add(&mut s, "adjustSize", (w, h), "");
@@ -9992,7 +9997,10 @@ fn a_fitted_legend_that_no_longer_fits_says_so_at_export() {
     for (ext, said) in exports(&mut s) {
         assert_eq!(
             said,
-            [format!("2 legends (\"{shortened}\" ({a}), \"\" ({b})): {shrunk}"), format!("Legend \"Key C\" ({c}): {one}")],
+            [
+                format!("2 legends (\"{shortened}\" ({a}) [1 row of \"Countries\"], \"\" ({b}) [1 row of \"Countries\"]): {shrunk}"),
+                format!("Legend \"Key C\" ({c}) [7 rows: 1 of \"Disputed areas\", 6 of \"Countries\"]: {one}")
+            ],
             "{ext}"
         );
     }
@@ -10002,7 +10010,13 @@ fn a_fitted_legend_that_no_longer_fits_says_so_at_export() {
     }
     let manual = "the legend lists more than fits its box: its last rows or the ends of long labels are left out";
     for (ext, said) in exports(&mut s) {
-        assert_eq!(said, [format!("3 legends (\"{shortened}\" ({a}), \"\" ({b}), \"Key C\" ({c})): {manual}")], "{ext}");
+        assert_eq!(
+            said,
+            [format!(
+                "3 legends (\"{shortened}\" ({a}) [7 rows: 1 of \"Disputed areas\", 6 of \"Countries\"], \"\" ({b}) [7 rows: 1 of \"Disputed areas\", 6 of \"Countries\"], \"Key C\" ({c}) [7 rows: 1 of \"Disputed areas\", 6 of \"Countries\"]): {manual}"
+            )],
+            "{ext}"
+        );
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

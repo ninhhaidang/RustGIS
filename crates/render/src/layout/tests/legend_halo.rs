@@ -127,9 +127,9 @@ fn a_legend_picture_takes_no_halo() {
     let mut picture = Pixmap::new(40, 30).unwrap();
     picture.fill(tiny_skia::Color::from_rgba8(0, 0, 0, 255));
     let rows = vec![
-        LegendRow::Head("Over".into()),
+        LegendRow::Head("Over".into(), None),
         LegendRow::Picture(std::sync::Arc::new(rustgis_tiles::cache::Payload::Image(picture))),
-        LegendRow::Head("Under".into()),
+        LegendRow::Head("Under".into(), None),
     ];
     let draw = |halo: TextHalo| {
         let opts = LegendOptions { halo, ..opts(true) };

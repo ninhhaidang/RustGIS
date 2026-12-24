@@ -21,6 +21,7 @@ mod legend_halo;
 mod legend_headings;
 mod legend_heat;
 mod legend_hidden;
+mod legend_left_out;
 mod legend_levels;
 mod legend_own_patch;
 mod legend_patch;
@@ -1846,7 +1847,7 @@ fn a_web_layers_legend_is_its_services_picture() {
     let names: Vec<String> = legend_rows(&map, None, &opts)
         .iter()
         .filter_map(|r| match r {
-            LegendRow::Head(n) => Some(n.to_string()),
+            LegendRow::Head(n, ..) => Some(n.to_string()),
             _ => None,
         })
         .collect();
@@ -1859,7 +1860,7 @@ fn a_web_layers_legend_is_its_services_picture() {
     let listed: Vec<String> = legend_rows(&map, None, &opts)
         .iter()
         .filter_map(|r| match r {
-            LegendRow::Head(n) => Some(n.to_string()),
+            LegendRow::Head(n, ..) => Some(n.to_string()),
             LegendRow::Plain(_, name, _) => Some(name.to_string()),
             _ => None,
         })
@@ -2237,11 +2238,11 @@ fn a_legends_rows_go_into_columns() {
     assert_eq!((starts, fits), (vec![0, 5, 10], false));
     // A layer's name isn't left at the foot of a column; the last, with none under it, can be.
     let heads = [
-        LegendRow::Head("a".into()),
-        LegendRow::Head("b".into()),
-        LegendRow::Head("c".into()),
-        LegendRow::Head("d".into()),
-        LegendRow::Head("e".into()),
+        LegendRow::Head("a".into(), None),
+        LegendRow::Head("b".into(), None),
+        LegendRow::Head("c".into(), None),
+        LegendRow::Head("d".into(), None),
+        LegendRow::Head("e".into(), None),
     ];
     assert_eq!(flow_at(&heads, 3, 3.0 * LEGEND_ROW, (1e6, 1.0)), (vec![0, 2], true));
 
@@ -2598,7 +2599,7 @@ fn row_kinds(rows: &[LegendRow]) -> Vec<String> {
     rows.iter()
         .map(|row| match row {
             LegendRow::Plain(_, name, _) => format!("Plain({name})"),
-            LegendRow::Head(_) => "Head".into(),
+            LegendRow::Head(..) => "Head".into(),
             LegendRow::Class(..) => "Class".into(),
             LegendRow::Picture(_) => "Picture".into(),
             LegendRow::Sizes(..) => "Sizes".into(),
@@ -3315,7 +3316,7 @@ fn a_legend_shows_a_layers_label() {
         legend_rows(&map, None, &opts)
             .iter()
             .filter_map(|r| match r {
-                LegendRow::Head(n) => Some(n.to_string()),
+                LegendRow::Head(n, ..) => Some(n.to_string()),
                 LegendRow::Plain(_, n, _) => Some(n.to_string()),
                 _ => None,
             })
@@ -4256,7 +4257,7 @@ fn a_legend_lists_a_classified_rasters_classes() {
     let labels = |rows: &[LegendRow]| -> Vec<String> {
         rows.iter()
             .map(|r| match r {
-                LegendRow::Head(name) => format!("[{name}]"),
+                LegendRow::Head(name, ..) => format!("[{name}]"),
                 LegendRow::Class(_, en, _) => en.label.clone(),
                 LegendRow::Plain(_, name, _) => format!("plain {name}"),
                 LegendRow::Picture(_) => "picture".into(),
@@ -11133,7 +11134,7 @@ fn a_legend_counts_the_features_of_each_row() {
         legend_rows(map, drawn.as_deref(), &opts)
             .iter()
             .map(|r| match r {
-                LegendRow::Head(n) => n.to_string(),
+                LegendRow::Head(n, ..) => n.to_string(),
                 LegendRow::Plain(_, n, _) => n.to_string(),
                 LegendRow::Class(_, e, _) => e.label.clone(),
                 LegendRow::Picture(_) => "picture".into(),
