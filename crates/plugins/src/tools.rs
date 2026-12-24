@@ -238,11 +238,18 @@ fn layer_geojson(inputs: &dyn Inputs, key: &str, name: &str, fields: &mut InputF
     if sel.is_empty() {
         return encode(ds);
     }
+    // The selected rows as columns, sharing the parts whose every row is selected, rather than a
+    // copy of them as rows beside the GeoJSON made from them (#4678).
+    let selected = ds.features.subset_keeping_ids(sel, |_| Ok::<(), std::convert::Infallible>(())).map_err(|e| match e {
+        rustgis_data::CopyStop::Step(never) => match never {},
+        rustgis_data::CopyStop::Memory(e) => rustgis_data::error::ErrorCode::OutOfMemory
+            .message(format!("'{name}': not enough memory to copy its {} selected features for the tool: {e}", sel.len())),
+    })?;
     let sub = rustgis_data::Dataset {
         name: ds.name.clone(),
         geometry_type: ds.geometry_type,
         fields: ds.fields.clone(),
-        features: sel.iter().filter_map(|&i| ds.features.row(i).map(|f| f.to_feature())).collect(),
+        features: selected,
         source: None,
         dbf_encoding: None,
         crs: None,

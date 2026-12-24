@@ -664,7 +664,7 @@ pub enum RowNumbers {
 }
 
 use columns::measured;
-pub use columns::{ColumnSnapshot, Table};
+pub use columns::{ColumnSnapshot, CopyStop, Table};
 
 /// One piece of a layer's storage that copies of it share (a part of a column, or of the ids or
 /// geometry), without keeping it: what Undo's memory budget counts once however many snapshots
@@ -786,17 +786,29 @@ impl Features {
         (t, copy)
     }
 
+    /// A new geometry identity, and the extent to be measured again. The identity is replaced only
+    /// when something could tell: a cache's key or a copy holds it.
+    fn shapes_changed(&mut self) {
+        if std::sync::Arc::get_mut(&mut self.shapes).is_none() {
+            self.shapes = std::sync::Arc::new(());
+        }
+        self.lonlat_extent = Default::default();
+    }
+
+    /// After a row of id `id` is appended (by [`Features::push_row`] or [`Features::try_push_row`]):
+    /// its shape is new, and the largest id may be its.
+    fn appended(&mut self, id: u64) {
+        self.shapes_changed();
+        self.max_id = self.max_id.map(|m| m.max(id));
+    }
+
     fn table_for_append(&mut self) -> (&mut Table, impl FnMut(usize) + use<>) {
         self.table_for_change(true)
     }
 
     fn table_for_change(&mut self, shapes: bool) -> (&mut Table, impl FnMut(usize) + use<>) {
-        // Replaced only when something could tell: a cache's key or a copy holds it.
         if shapes {
-            if std::sync::Arc::get_mut(&mut self.shapes).is_none() {
-                self.shapes = std::sync::Arc::new(());
-            }
-            self.lonlat_extent = Default::default();
+            self.shapes_changed();
         }
         let t = std::sync::Arc::make_mut(&mut self.table);
         t.changing();

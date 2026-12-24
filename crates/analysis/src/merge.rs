@@ -188,39 +188,6 @@ fn clone_geometry_paced(g: &Geometry, pace: &mut crate::control::Pace) -> Result
     })
 }
 
-/// Fallible geometry copies, so a large merge or geometry check can return an allocation error.
-/// Unchecked within one feature; callers check Cancel between features or use
-/// [`clone_geometry_paced`] when copying huge geometries directly.
-pub(crate) fn clone_geometry(g: &Geometry) -> Result<Geometry, TryReserveError> {
-    fn coords(source: &[Coord]) -> Result<Vec<Coord>, TryReserveError> {
-        let mut out = Vec::new();
-        out.try_reserve_exact(source.len())?;
-        out.extend_from_slice(source);
-        Ok(out)
-    }
-    fn parts(source: &[Vec<Coord>]) -> Result<Vec<Vec<Coord>>, TryReserveError> {
-        let mut out = Vec::new();
-        out.try_reserve_exact(source.len())?;
-        for part in source {
-            out.push(coords(part)?);
-        }
-        Ok(out)
-    }
-    Ok(match g {
-        Geometry::Point(c) => Geometry::Point(*c),
-        Geometry::MultiPoint(points) => Geometry::MultiPoint(coords(points)?),
-        Geometry::Line(lines) => Geometry::Line(parts(lines)?),
-        Geometry::Polygon(polygons) => {
-            let mut out = Vec::new();
-            out.try_reserve_exact(polygons.len())?;
-            for polygon in polygons {
-                out.push(parts(polygon)?);
-            }
-            Geometry::Polygon(out)
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

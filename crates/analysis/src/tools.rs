@@ -2307,6 +2307,12 @@ pub fn max_buffer_bytes() -> usize {
     rustgis_data::memory::planned(floor, BUFFER_BYTES_CEILING, 1)
 }
 
+/// Buffer's error when the computer refuses memory for copying a feature's attributes or for its
+/// output: not its budget ([`BUFFER_STORAGE_ERROR`]), so it doesn't blame the selection.
+fn buffer_no_memory(e: TryReserveError) -> String {
+    rustgis_data::error::ErrorCode::OutOfMemory.message(format!("Buffer: not enough memory for its output: {e}"))
+}
+
 /// [`BUFFER_STORAGE_ERROR`] with the budget it ran out of, so a run refused here but not on a
 /// larger computer says why.
 fn with_budget(e: String, bytes: usize) -> String {
@@ -2405,9 +2411,9 @@ fn buffer_rows(
                 );
                 storage.charge(requested)?;
                 let mut attrs = Vec::new();
-                attrs.try_reserve_exact(fields).map_err(|_| BUFFER_STORAGE_ERROR)?;
+                attrs.try_reserve_exact(fields).map_err(buffer_no_memory)?;
                 for value in f.values().take(fields) {
-                    attrs.push(try_clone_value(value).map_err(|_| BUFFER_STORAGE_ERROR)?);
+                    attrs.push(try_clone_value(value).map_err(buffer_no_memory)?);
                 }
                 attrs.resize(fields, Value::Null);
                 let feature = Feature::new(0, Some(geometry), attrs);
@@ -2431,7 +2437,7 @@ fn buffer_rows(
             };
             let (_, geometry, attrs) = feature.into_parts();
             let id = (output.len() as u64).saturating_add(1);
-            output.try_push_parts(id, geometry, attrs).map_err(|_| BUFFER_STORAGE_ERROR.to_string())?;
+            output.try_push_parts(id, geometry, attrs).map_err(buffer_no_memory)?;
             let actual_spare = output.tail_spare_bytes();
             if actual_spare > spare_after_charge {
                 storage.charge(actual_spare - spare_after_charge)?;
@@ -5810,7 +5816,7 @@ impl PointList {
     }
 
     /// The points, or what stopped them (the points freed, so that there is memory to say so). The
-    /// layer holds room for its points only, however far below its bound the count came.
+    /// layer holds no room for the count's bound, only its last part's spare room as it grew.
     fn finish(self) -> Result<rustgis_data::Features, Stopped> {
         match self.stopped {
             Some(e) => Err(e),
@@ -11620,11 +11626,7 @@ fn export_features(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     (out.crs, out.crs_incomplete, out.zm_dropped) = (ds.crs, ds.crs_incomplete, ds.zm_dropped);
     // Shares the input's storage where it keeps every row of a part, rather than a second copy of them.
     crate::control::begin(rs.len());
-    out.features = ds.features.subset(&rs, |n| {
-        crate::control::check()?;
-        crate::control::advance(n);
-        Ok::<(), crate::control::Cancelled>(())
-    })?;
+    out.features = ds.features.subset(&rs, counted_step).map_err(copy_stopped("Export Features", rs.len()))?;
     crate::control::finish();
     // `copy_schema` gave the output the input's fields, so the rows fit them and this changes nothing,
     // except to give a layer with no rows its (empty) columns.
@@ -13205,12 +13207,33 @@ impl SelectedSubset {
     }
 }
 
+/// A step of a copy of rows ([`rustgis_data::Features::subset`]): looks at Cancel, and counts the
+/// `n` rows it reached.
+fn counted_step(n: usize) -> Result<(), crate::control::Cancelled> {
+    crate::control::check()?;
+    crate::control::advance(n);
+    Ok(())
+}
+
+/// What stopped `tool`'s copy of `rows` rows, as its error: Cancel as it is, or memory the computer
+/// refused for the copy.
+fn copy_stopped(tool: &str, rows: usize) -> impl FnOnce(rustgis_data::CopyStop<crate::control::Cancelled>) -> String + '_ {
+    move |e| match e {
+        rustgis_data::CopyStop::Step(cancelled) => cancelled.into(),
+        rustgis_data::CopyStop::Memory(e) => {
+            rustgis_data::error::ErrorCode::OutOfMemory.message(format!("{tool}: not enough memory to copy {rows} rows: {e}"))
+        }
+    }
+}
+
 /// Returns a borrowed dataset when `selection` covers the full dataset, or a new dataset
-/// containing only the selected rows with schema, CRS, and windowed flag preserved.
+/// containing only the selected rows, with their ids, schema, CRS, and windowed flag preserved.
 ///
 /// Consumes `selection` so its index buffer is released before joining, advances progress within
-/// the caller's active `control::begin` step, reserves fallibly, and returns `Err` when the run is
-/// cancelled before allocating or between cloned rows.
+/// the caller's active `control::begin` step, and returns `Err` when the run is cancelled. Parts
+/// whose every row is selected are shared with `ds`, and the other selected rows are copied a part
+/// at a time, packed as a reader's are (#4678), so a selection of a wide layer is no second copy
+/// of it as rows.
 fn subset<'a>(ds: &'a Dataset, selection: SelectedSubset) -> Result<Cow<'a, Dataset>, String> {
     match selection {
         SelectedSubset::All(_) => Ok(Cow::Borrowed(ds)),
@@ -13221,18 +13244,7 @@ fn subset<'a>(ds: &'a Dataset, selection: SelectedSubset) -> Result<Cow<'a, Data
             sub.polygon_on_left = ds.polygon_on_left;
             sub.windowed = ds.windowed;
             crate::control::check()?;
-            let mut features = Vec::new();
-            features
-                .try_reserve_exact(rows.len())
-                .map_err(|e| format!("Join Field: not enough memory for {} selected rows: {e}", rows.len()))?;
-            for r in rows {
-                crate::control::check()?;
-                if let Some(row) = ds.features.row(r) {
-                    features.push(row.to_feature());
-                }
-                crate::control::advance(1);
-            }
-            sub.features = features.into();
+            sub.features = ds.features.subset_keeping_ids(&rows, counted_step).map_err(copy_stopped("Join Field", rows.len()))?;
             Ok(Cow::Owned(sub))
         }
     }
@@ -27570,25 +27582,26 @@ mod tests {
         assert_eq!(out.features[2].attrs[1], Value::Null);
         assert_eq!(counting.progress(), Some((12, 12)));
 
-        // Cancel mid-target subset (look 1 before alloc, look 2 row 0 -> advance 1, look 3 row 1).
-        let cancel_target = Control::cancelled_at_look(3);
+        // Cancel in the target subset, which looks before it starts and then a part at a time
+        // (look 1 before, look 2 at its one part, before advancing its 3 rows).
+        let cancel_target = Control::cancelled_at_look(2);
         let err = crate::run_with("joinField", &inp, &params, &cancel_target).unwrap_err();
         assert!(err.contains("cancelled"), "{err}");
-        assert_eq!(cancel_target.looked(), 3);
-        assert_eq!(cancel_target.progress(), Some((1, 12)));
+        assert_eq!(cancel_target.looked(), 2);
+        assert_eq!(cancel_target.progress(), Some((0, 12)));
 
-        // Cancel mid-source subset (4 looks in target subset -> 3 done; look 5 before alloc, look 6 row 0 -> 4 done, look 7 row 1).
-        let cancel_source = Control::cancelled_at_look(7);
+        // Cancel in the source subset (2 looks in the target subset -> 3 done; look 3 before, look 4 at its part).
+        let cancel_source = Control::cancelled_at_look(4);
         let err = crate::run_with("joinField", &inp, &params, &cancel_source).unwrap_err();
         assert!(err.contains("cancelled"), "{err}");
-        assert_eq!(cancel_source.looked(), 7);
-        assert_eq!(cancel_source.progress(), Some((4, 12)));
+        assert_eq!(cancel_source.looked(), 4);
+        assert_eq!(cancel_source.progress(), Some((3, 12)));
 
-        // Cancel mid-join (7 subset looks -> 5 done; look 8 pre-index, look 9 source row 0 -> 6 done, look 10 source row 1).
-        let cancel_join = Control::cancelled_at_look(10);
+        // Cancel mid-join (4 subset looks -> 5 done; look 5 pre-index, look 6 source row 0 -> 6 done, look 7 source row 1).
+        let cancel_join = Control::cancelled_at_look(7);
         let err = crate::run_with("joinField", &inp, &params, &cancel_join).unwrap_err();
         assert!(err.contains("cancelled"), "{err}");
-        assert_eq!(cancel_join.looked(), 10);
+        assert_eq!(cancel_join.looked(), 7);
         assert_eq!(cancel_join.progress(), Some((6, 12)));
 
         // Duplicate selection indices deduplicate before reporting counts and copy work.

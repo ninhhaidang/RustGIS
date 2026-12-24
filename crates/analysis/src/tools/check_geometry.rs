@@ -168,8 +168,7 @@ fn run_with_room(
         attrs.resize(width, Value::Null);
         attrs.push(Value::Text(item.problem));
         attrs.push(Value::Text(item.detail));
-        let geometry =
-            if item.non_finite { None } else { f.geometry().map(crate::merge::clone_geometry).transpose().map_err(no_memory)? };
+        let geometry = if item.non_finite { None } else { f.geometry().map(Geometry::try_clone).transpose().map_err(no_memory)? };
         // The input's id, so a row leads back to its feature.
         if let Err(e) = list.try_push_parts(f.id(), geometry, attrs) {
             drop(list);

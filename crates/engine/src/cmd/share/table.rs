@@ -85,7 +85,7 @@ fn compare(a: &ValueRef<'_>, b: &ValueRef<'_>, descending: bool) -> Ordering {
 
 /// Sorts row indices by bottom-up stable merging, checking Cancel between every emitted index.
 /// Equal keys take the left row first. Two index buffers avoid copying attributes during sorting;
-/// only the rows kept by the limit are cloned. Preparation, every merge pass and copying share
+/// only the rows kept by the limit are copied. Preparation, every merge pass and copying share
 /// one progress range; the writer then counts its own phase. No change reaches the source table.
 fn ordered(ds: &mut Dataset, sort: &[(usize, bool)], limit: Option<usize>) -> Result<usize, String> {
     let n = ds.features.len();
@@ -135,15 +135,14 @@ fn ordered(ds: &mut Dataset, sort: &[(usize, bool)], limit: Option<usize>) -> Re
             width = width.saturating_mul(2);
         }
     }
-    let mut features = Vec::new();
-    features.try_reserve_exact(keep).map_err(|e| e.to_string())?;
-    for row in rows.into_iter().take(keep) {
-        progress::step(1).map_err(|e| e.to_string())?;
-        if let Some(feature) = ds.features.row(row) {
-            features.push(feature.to_feature());
-        }
-    }
-    ds.features = features.into();
+    // The kept rows a part at a time, packed as a reader's are, and shared where they keep a whole
+    // part in order (a limit without a sort), rather than all of them as rows first (#4678).
+    rows.truncate(keep);
+    ds.features = ds.features.subset_keeping_ids(&rows, progress::step).map_err(|e| match e {
+        rustgis_data::CopyStop::Step(e) => e.to_string(),
+        rustgis_data::CopyStop::Memory(e) => rustgis_data::error::ErrorCode::OutOfMemory
+            .message(format!("Export Table: not enough memory to copy the {} rows kept: {e}", rows.len())),
+    })?;
     Ok(omitted)
 }
 

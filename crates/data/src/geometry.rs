@@ -163,6 +163,39 @@ pub enum Geometry {
 }
 
 impl Geometry {
+    /// A copy of the geometry, its buffers reserved fallibly, so a large copy (a tool's rows, a
+    /// selection) can give an allocation error where `clone` would end the program. It doesn't
+    /// look at Cancel within one geometry.
+    pub fn try_clone(&self) -> Result<Geometry, std::collections::TryReserveError> {
+        fn coords(source: &[Coord]) -> Result<Vec<Coord>, std::collections::TryReserveError> {
+            let mut out = Vec::new();
+            out.try_reserve_exact(source.len())?;
+            out.extend_from_slice(source);
+            Ok(out)
+        }
+        fn parts(source: &[Vec<Coord>]) -> Result<Vec<Vec<Coord>>, std::collections::TryReserveError> {
+            let mut out = Vec::new();
+            out.try_reserve_exact(source.len())?;
+            for part in source {
+                out.push(coords(part)?);
+            }
+            Ok(out)
+        }
+        Ok(match self {
+            Geometry::Point(c) => Geometry::Point(*c),
+            Geometry::MultiPoint(points) => Geometry::MultiPoint(coords(points)?),
+            Geometry::Line(lines) => Geometry::Line(parts(lines)?),
+            Geometry::Polygon(polygons) => {
+                let mut out = Vec::new();
+                out.try_reserve_exact(polygons.len())?;
+                for polygon in polygons {
+                    out.push(parts(polygon)?);
+                }
+                Geometry::Polygon(out)
+            }
+        })
+    }
+
     pub fn kind(&self) -> GeometryType {
         match self {
             Geometry::Point(_) | Geometry::MultiPoint(_) => GeometryType::Point,

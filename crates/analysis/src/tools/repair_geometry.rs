@@ -245,7 +245,7 @@ fn run_with_room(
         attrs.resize(width, Value::Null);
         attrs.push(Value::Text(item.repairs));
         let geometry = match item.geometry {
-            Written::Same => f.geometry().map(crate::merge::clone_geometry).transpose().map_err(no_memory)?,
+            Written::Same => f.geometry().map(Geometry::try_clone).transpose().map_err(no_memory)?,
             Written::Without => None,
             Written::Repaired(g) => Some(g),
         };

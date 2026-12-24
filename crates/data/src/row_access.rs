@@ -6,7 +6,7 @@
 //! Row positions stay dense: removing a row moves the rows after it up.
 
 use crate::columns::{Part, Rows};
-use crate::{Feature, Features, Geometry, Table, Value, ValueRef};
+use crate::{CopyStop, Feature, Features, Geometry, Table, Value, ValueRef};
 use std::sync::Arc;
 
 /// One row of a layer, read where it is stored: its id, geometry and values.
@@ -483,37 +483,54 @@ impl Features {
     /// ascending order, each part whose rows are all listed is shared with these rows rather than
     /// copied; any other listed row is copied, as compactly as a reader holds it. A row past the
     /// last is left out. `step` is told, a part at a time, how many listed rows were handled, and
-    /// stops the copy with its error (Cancel).
-    pub fn subset<E>(&self, rows: &[usize], mut step: impl FnMut(usize) -> Result<(), E>) -> Result<Features, E> {
-        if let Some(table) = self.table.subset(rows, &mut step) {
+    /// stops the copy with its error (Cancel); memory the computer refuses for the copy stops it
+    /// with [`CopyStop::Memory`].
+    pub fn subset<E>(&self, rows: &[usize], step: impl FnMut(usize) -> Result<(), E>) -> Result<Features, CopyStop<E>> {
+        self.subset_with(rows, false, step)
+    }
+
+    /// [`Features::subset`], each row keeping its id: a selection a tool works on as a layer of its
+    /// own (Join Field's selected rows, a selection sent to a plugin or GeoLibre).
+    pub fn subset_keeping_ids<E>(&self, rows: &[usize], step: impl FnMut(usize) -> Result<(), E>) -> Result<Features, CopyStop<E>> {
+        self.subset_with(rows, true, step)
+    }
+
+    fn subset_with<E>(
+        &self,
+        rows: &[usize],
+        keep_ids: bool,
+        mut step: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Features, CopyStop<E>> {
+        if let Some(table) = self.table.subset(rows, keep_ids, &mut step) {
             let table = table?;
             let n = table.len() as u64;
             return Ok(Features {
                 table: Arc::new(table),
                 shapes: Default::default(),
                 lonlat_extent: Default::default(),
-                max_id: Some(n),
+                max_id: (!keep_ids).then_some(n),
                 id_floor: 0,
                 numbers: Default::default(),
             });
         }
-        // A part at a time, so no more than a part's rows are held as rows, and each full part is
-        // added whole (encoded) rather than row by row onto a short one.
+        // Row by row, each part packed as it fills ([`Features::try_push_row`]), so no more than a
+        // part's rows are held as values; every buffer grows fallibly.
         let mut out = Features::default();
         let mut id = 0u64;
-        let mut batch: Vec<Feature> = Vec::new();
         for chunk in rows.chunks(crate::columns::PART) {
-            step(chunk.len())?;
+            step(chunk.len()).map_err(CopyStop::Step)?;
             for row in chunk.iter().filter_map(|&r| self.row(r)) {
                 id = id.saturating_add(1);
-                batch.push(Feature::new(id, row.geometry().cloned(), row.values().map(ValueRef::to_value).collect()));
-                if batch.len() == crate::columns::PART {
-                    out.extend_rows(std::mem::take(&mut batch));
+                let mut values = Vec::new();
+                values.try_reserve_exact(self.width())?;
+                for v in row.values() {
+                    values.push(v.try_to_value()?);
                 }
+                let geometry = row.geometry().map(Geometry::try_clone).transpose()?;
+                out.try_push_row(Feature::new(if keep_ids { row.id() } else { id }, geometry, values))?;
             }
         }
-        out.extend_rows(batch);
-        out.max_id = Some(id);
+        out.max_id = (!keep_ids).then_some(id);
         Ok(out)
     }
 
@@ -622,9 +639,9 @@ impl Features {
     /// Appends `feature` as the last row, keeping its id.
     pub fn push_row(&mut self, feature: Feature) {
         let id = feature.id;
-        let (t, mut copy) = self.table_for_append();
+        let (t, mut copy) = self.table_for_change(false);
         t.push(feature, &mut copy);
-        self.max_id = self.max_id.map(|m| m.max(id));
+        self.appended(id);
     }
 
     /// Appends `feature` as the last row, keeping its id, propagating allocation failures when
@@ -633,11 +650,7 @@ impl Features {
         let id = feature.id;
         let mut copy = crate::rows_copy::fire;
         Table::try_push_row(&mut self.table, feature, &mut copy)?;
-        if std::sync::Arc::get_mut(&mut self.shapes).is_none() {
-            self.shapes = std::sync::Arc::new(());
-        }
-        self.lonlat_extent = Default::default();
-        self.max_id = self.max_id.map(|m| m.max(id));
+        self.appended(id);
         Ok(())
     }
 
@@ -663,10 +676,10 @@ impl Features {
         self.table.tail_spare_bytes()
     }
 
-    /// Unused row-slot bytes the unfinished last part would hold after appending one row of
-    /// `width` values, computed before any growth allocation occurs.
+    /// Unused row-slot bytes the unfinished last part would hold after [`Features::try_push_row`]
+    /// appends one row of `width` values, computed before any growth allocation occurs.
     pub fn next_push_spare_bytes(&self, width: usize) -> usize {
-        self.table.next_push_spare_bytes(width)
+        Table::next_push_spare_bytes(&self.table, width)
     }
 
     /// Appends every row of `rows`, keeping their ids: whole parts at a time, so a reader's
@@ -869,6 +882,31 @@ mod tests {
         out.features = ds.features.subset_all(&[2, 0]);
         out.push(None, vec![]);
         assert_eq!(out.features.row(2).map(RowRef::id), Some(3));
+
+        // Kept ids: a whole part listed in order shares the part, ids too; the rest are copied
+        // with theirs, in either order.
+        let ids = |f: &Features| f.rows().map(RowRef::id).collect::<Vec<_>>();
+        let fail = |_| Err::<(), ()>(());
+        let ok = |_| Ok::<(), ()>(());
+        let sparse: Vec<usize> = (0..n).filter(|i| *i == 0 || *i >= crate::columns::PART).collect();
+        let kept = many.subset_keeping_ids(&sparse, ok).unwrap();
+        assert_eq!(ids(&kept), sparse.iter().map(|&i| i as u64 + 1).collect::<Vec<_>>());
+        assert_eq!(
+            kept.rows().map(|r| r.to_feature()).collect::<Vec<_>>(),
+            sparse.iter().filter_map(|&i| many.row(i).map(|r| r.to_feature())).collect::<Vec<_>>()
+        );
+        let whole: Vec<usize> = (0..crate::columns::PART + 1).collect();
+        let shared = many.subset_keeping_ids(&whole, ok).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&shared.table.parts()[0].ids, &many.table.parts()[0].ids));
+        assert_eq!(ids(&shared), whole.iter().map(|&i| i as u64 + 1).collect::<Vec<_>>());
+        let back = many.subset_keeping_ids(&[5, 2, 9, n], ok).unwrap();
+        assert_eq!(ids(&back), [6, 3, 10]);
+        assert!(many.subset_keeping_ids(&whole, fail).is_err());
+        // A row added afterwards takes an id past the largest kept.
+        let mut out = Dataset::new("out", GeometryType::Point, ds.fields.clone());
+        out.features = ds.features.subset_keeping_ids(&[2, 0], ok).unwrap();
+        out.push(None, vec![]);
+        assert_eq!(out.features.row(2).map(RowRef::id), Some(4));
     }
 
     #[test]

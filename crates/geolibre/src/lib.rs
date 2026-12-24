@@ -914,7 +914,16 @@ struct InputFields {
 fn vector_bytes(ds: &Dataset, rows: &[usize], crs: Crs, tf: &Transformer, fields: &mut InputFields) -> Result<(Vec<u8>, usize), String> {
     let mut out = ds.clone();
     if !rows.is_empty() {
-        out.features = rows.iter().filter_map(|&r| ds.features.row(r).map(|f| f.to_feature())).collect();
+        // The selected rows as columns, sharing the parts whose every row is selected, rather than
+        // a copy of them as rows beside the GeoJSON made from them (#4678).
+        out.features = ds.features.subset_keeping_ids(rows, |_| Ok::<(), std::convert::Infallible>(())).map_err(|e| match e {
+            rustgis_data::CopyStop::Step(never) => match never {},
+            rustgis_data::CopyStop::Memory(e) => rustgis_data::error::ErrorCode::OutOfMemory.message(format!(
+                "{}: not enough memory to copy its {} selected features for the tool: {e}",
+                ds.name,
+                rows.len()
+            )),
+        })?;
     }
     // A layer in a local engineering system has no place on the Earth: written as before.
     let held = if ds.coord_crs() == Crs::Engineering { Crs::LonLat } else { ds.coord_crs() };

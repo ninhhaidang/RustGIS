@@ -184,6 +184,19 @@ impl<'a> ValueRef<'a> {
         }
     }
 
+    /// [`ValueRef::to_value`], copying text fallibly.
+    pub(crate) fn try_to_value(self) -> Result<Value, std::collections::TryReserveError> {
+        match self {
+            ValueRef::Text(t) => {
+                let mut text = String::new();
+                text.try_reserve_exact(t.len())?;
+                text.push_str(t);
+                Ok(Value::Text(text))
+            }
+            other => Ok(other.to_value()),
+        }
+    }
+
     /// The text of a text value.
     #[inline]
     pub fn as_str(self) -> Option<&'a str> {
