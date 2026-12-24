@@ -5,7 +5,7 @@ use rustgis_data::time::{self, Unit};
 use rustgis_map::time::{TimeBinding, TimeSlider, field_span, time_fields};
 use serde_json::{Value, json};
 
-use super::{b, f, need_feature_layer, ps, uint};
+use super::{b, f, field_param, need_feature_layer, ps, uint};
 use crate::{CmdResult, CommandSpec as C, Session};
 
 /// The window presets: steps before and after the current one, and whether it is cumulative.
@@ -156,7 +156,7 @@ fn unit(p: &Value) -> Result<Option<Unit>, String> {
 fn bind(s: &mut Session, p: &Value) -> CmdResult {
     let id = s.layer_id(p)?;
     let l = s.map().layer(id).ok_or("no such layer")?;
-    let field = match ps(p, "field").map(str::trim).filter(|x| !x.is_empty()) {
+    let field = match field_param(p, "field")?.map(str::trim).filter(|x| !x.is_empty()) {
         Some(fname) => {
             l.dataset.field_index(fname).ok_or_else(|| format!("no field '{fname}'"))?;
             fname.to_string()

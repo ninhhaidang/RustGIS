@@ -13,7 +13,7 @@ use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as A
 use rustgis_geom::{Coord, Extent};
 use serde_json::{Value, json};
 
-use super::{b, f, ps};
+use super::{b, f, field_param, ps};
 use crate::project::{Model, ModelStep};
 use crate::{CmdResult, CommandSpec as C, OffTheWindow, OnACopy, Session};
 
@@ -4713,11 +4713,7 @@ impl RouteInput {
             return Err("routes run over a line layer".into());
         }
         let name = out_name(p, format!("Route on {}", l.name))?;
-        let cost_name = match p.get("costField") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(name)) => Some(name.as_str()),
-            Some(other) => return Err(ErrorCode::InvalidParameter.message(format!("costField must be text, not {other}"))),
-        };
+        let cost_name = field_param(p, "costField")?;
         let cost = cost_name
             .map(|n| l.dataset.field_index(n).ok_or_else(|| ErrorCode::FieldNotFound.message(format!("no field named '{n}'"))))
             .transpose()?;
@@ -5120,7 +5116,7 @@ fn simulate(s: &mut Session, p: &Value) -> CmdResult {
     }
     let source = l.name.clone();
     let seed = f(p, "seed").map_or(42, |v| v.max(0.0) as u64);
-    let pts: Vec<(usize, Coord)> = match ps(p, "field") {
+    let pts: Vec<(usize, Coord)> = match field_param(p, "field")? {
         Some(fname) => {
             // A count per polygon from a field (e.g. population × rate).
             let fi = l.dataset.field_index(fname).ok_or_else(|| ErrorCode::FieldNotFound.message(format!("no field named '{fname}'")))?;
@@ -5405,6 +5401,8 @@ pub(crate) fn convert_work(s: &Session, p: &Value) -> Result<super::exports::Wor
     let layer = s.map().layer(id).ok_or("no such layer")?.clone();
     let path = ps(p, "path").ok_or("path is required")?.to_string();
     conversion_format(p)?;
+    // Refused before the work starts: a chunked conversion never reaches `converted`.
+    let _name_field = field_param(p, "nameField")?;
     let params = p.clone();
     let (constructions, map) = (s.constructions.clone(), s.map().instance_id());
     let download = s.download_room()?;
@@ -5529,8 +5527,9 @@ fn conversion_format(p: &Value) -> Result<&str, String> {
 /// Serializes a complete dataset and collects its loss notices for delivery after success. For a
 /// `download`, the text is stopped as soon as it passes that room.
 fn converted(ds: &Dataset, p: &Value, download: Option<super::exports::Room>) -> Result<(Vec<u8>, rustgis_data::loss::Notes), String> {
-    let name_field =
-        ps(p, "nameField").and_then(|n| ds.field_index(n)).or_else(|| ds.fields.iter().position(|f| f.name.eq_ignore_ascii_case("name")));
+    let name_field = field_param(p, "nameField")?
+        .and_then(|n| ds.field_index(n))
+        .or_else(|| ds.fields.iter().position(|f| f.name.eq_ignore_ascii_case("name")));
     let format = conversion_format(p)?;
     // Every format here is longitude/latitude, whatever system the layer holds its coordinates
     // in: each feature is converted as it is written, with no converted copy of the layer. One
@@ -5740,6 +5739,51 @@ fn suitability_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<supe
 mod tests {
     use super::{ChainMemStep, Crs, GridMeta, chain_peak_samples, metres_apart, mode_scratch_samples_for_workers};
     use rustgis_data::raster::GeoTransform;
+
+    #[test]
+    fn simulate_field_parameter_type_is_checked() {
+        use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Attr};
+        use rustgis_geom::Coord;
+        use serde_json::{Value, json};
+
+        let mut s = crate::Session::new(crate::Project::default());
+        let mut areas = Dataset::new("Areas", GeometryType::Polygon, vec![Field::new("n", FieldType::Integer)]);
+        areas.push(
+            Some(Geometry::Polygon(vec![vec![vec![
+                Coord::new(0.0, 0.0),
+                Coord::new(1.0, 0.0),
+                Coord::new(1.0, 1.0),
+                Coord::new(0.0, 1.0),
+                Coord::new(0.0, 0.0),
+            ]]])),
+            vec![Attr::Int(2)],
+        );
+        crate::cmd::layer::add_dataset(&mut s, areas);
+        for bad in [json!(5), json!(true)] {
+            assert_eq!(
+                s.run("analysis.simulate", &json!({"layer": "Areas", "field": bad})).unwrap_err(),
+                format!("[error.invalid-parameter] field must be text, not {bad}")
+            );
+        }
+        assert!(s.run("analysis.simulate", &json!({"layer": "Areas", "field": Value::Null, "count": 1})).is_ok());
+    }
+
+    #[test]
+    fn convert_name_field_parameter_type_is_checked() {
+        use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Attr};
+        use rustgis_geom::Coord;
+        use serde_json::{Value, json};
+
+        let mut ds = Dataset::new("Places", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![Attr::Text("A".into())]);
+        for bad in [json!(5), json!(true)] {
+            assert_eq!(
+                super::converted(&ds, &json!({"format": "geojson", "nameField": bad}), None).unwrap_err(),
+                format!("[error.invalid-parameter] nameField must be text, not {bad}")
+            );
+        }
+        assert!(super::converted(&ds, &json!({"format": "geojson", "nameField": Value::Null}), None).is_ok());
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

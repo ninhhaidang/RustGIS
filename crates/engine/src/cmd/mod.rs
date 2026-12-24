@@ -295,6 +295,15 @@ pub(crate) fn ps<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
     p.get(k).and_then(Value::as_str)
 }
 
+/// An optional field name: absent or null is none, text is its name, and another type is refused.
+pub(crate) fn field_param<'a>(p: &'a Value, k: &str) -> Result<Option<&'a str>, String> {
+    match p.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(name)) => Ok(Some(name)),
+        Some(other) => Err(ErrorCode::InvalidParameter.message(format!("{k} must be text, not {other}"))),
+    }
+}
+
 pub(crate) fn f(p: &Value, k: &str) -> Option<f64> {
     p.get(k).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))).filter(|x: &f64| x.is_finite())
 }

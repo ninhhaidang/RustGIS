@@ -13,7 +13,7 @@ use rustgis_map::{Layer, Map, Ramp};
 use serde_json::{Value, json};
 
 use super::exports::Output;
-use super::{b, f, need_feature_layer, need_layer, ps};
+use super::{b, f, field_param, need_feature_layer, need_layer, ps};
 use crate::project::{StyleItem, Task, TaskStep};
 use crate::{CmdResult, CommandSpec as C, Project, Session};
 
@@ -1890,7 +1890,7 @@ const TOO_LARGE_3D: &str = "the 3D file would be too large; export fewer feature
 fn layer_mesh(s: &Session, p: &Value, keep_lines: bool, out: Output<'_>) -> Result<Mesh, String> {
     let id = s.layer_id(p)?;
     let l = s.map().layer(id).ok_or("no such layer")?;
-    let hf = ps(p, "heightField").map(|n| l.dataset.field_index(n).ok_or_else(|| format!("no field '{n}'"))).transpose()?;
+    let hf = field_param(p, "heightField")?.map(|n| l.dataset.field_index(n).ok_or_else(|| format!("no field '{n}'"))).transpose()?;
     let base_h = f(p, "height").unwrap_or(1000.0).clamp(0.0, 1e7);
     let zs = f(p, "zScale").unwrap_or(1.0).clamp(0.0, 1e6);
     // A local engineering drawing as its map draws it, its metres on Web Mercator's plane (#1971).
