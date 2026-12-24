@@ -5076,7 +5076,6 @@ struct SimulateInput {
     count: f64,
     seed: u64,
     project_crs: Option<Crs>,
-    grid_generation: u64,
     _retained: crate::undo_memory::ReadRows,
 }
 
@@ -5098,7 +5097,6 @@ impl SimulateInput {
             count: f(p, "count").unwrap_or(100.0),
             seed: f(p, "seed").map_or(42, |v| v.max(0.0) as u64),
             project_crs: s.project.coordinate_system,
-            grid_generation: rustgis_data::raster::crs::grid_generation(),
             _retained: s.undo_memory.readers().retain(l.dataset.features.pieces().collect()),
             layer: l.clone(),
         })
@@ -5109,8 +5107,9 @@ impl SimulateInput {
     }
 
     /// Whether points made from this are still the ones asked for: the same project, map and layer,
-    /// with the same rows, selection, query and systems. The parameters aren't compared, as an answer
-    /// only lands on the request it was made for.
+    /// with the same name, rows, fields, selection, query and systems. The parameters aren't
+    /// compared, as an answer only lands on the request it was made for; nor are the datum grids, as
+    /// points already made keep their places when one comes, as a layer's do ([`simulate_here`]).
     fn same(&self, now: &Self, s: &Session) -> bool {
         let (a, b) = (&self.layer, &now.layer);
         #[cfg(not(target_arch = "wasm32"))]
@@ -5119,7 +5118,10 @@ impl SimulateInput {
             super::gp::replayed_layer_matches(s, self.map, a.id, a.instance_id(), b.id, b.instance_id()),
         );
         #[cfg(target_arch = "wasm32")]
-        let (same_map, same_layer, _) = (self.map == now.map, false, s);
+        let (same_map, same_layer) = {
+            let _ = s;
+            (self.map == now.map, false)
+        };
         self.opened == now.opened
             && same_map
             && (same_layer || (a.id, a.instance_id()) == (b.id, b.instance_id()))
@@ -5135,7 +5137,6 @@ impl SimulateInput {
             && a.selection == b.selection
             && self.system() == now.system()
             && made_in_by(self.project_crs, self.system()) == made_in_by(now.project_crs, now.system())
-            && self.grid_generation == now.grid_generation
     }
 }
 
@@ -5170,8 +5171,8 @@ struct SimulateAhead {
 }
 
 impl SimulateAhead {
-    fn make(mut input: SimulateInput) -> Self {
-        let done = rustgis_data::raster::crs::on_worker(|| simulate_here(&mut input));
+    fn make(input: SimulateInput) -> Self {
+        let done = rustgis_data::raster::crs::on_worker(|| simulate_here(&input));
         Self {
             input,
             done,
@@ -5183,7 +5184,7 @@ impl SimulateAhead {
 }
 
 /// Makes the points off the session, with progress and Cancel.
-fn simulate_here(input: &mut SimulateInput) -> Result<Simulated, String> {
+fn simulate_here(input: &SimulateInput) -> Result<Simulated, String> {
     let l = &input.layer;
     let mut rows = if l.selection.is_empty() { (0..l.dataset.features.len()).collect() } else { l.selection.clone() };
     let mut query_error = None;
@@ -5195,7 +5196,8 @@ fn simulate_here(input: &mut SimulateInput) -> Result<Simulated, String> {
                 if i & 4095 == 0 {
                     rustgis_data::progress::check().map_err(|e| e.to_string())?;
                 }
-                if query.matches(&l.dataset, r, &env) {
+                // A row the layer doesn't have is kept, to be said among those without a polygon.
+                if r >= l.dataset.features.len() || query.matches(&l.dataset, r, &env) {
                     kept.push(r);
                 }
             }
@@ -5214,13 +5216,13 @@ fn simulate_here(input: &mut SimulateInput) -> Result<Simulated, String> {
     // system, as the polygons are.
     let system = input.system();
     let own = rustgis_analysis::works_in(system.0);
-    // Either conversion below may wait for a datum grid: both wait here, so the grids counted are
-    // those the points are made with, and one that comes later is a change.
+    // Either conversion below may wait for a datum grid: both wait here, so that only a grid that
+    // comes from elsewhere is a change between them.
     if !own {
         let _ = system.0.to(Crs::LonLat);
         let _ = Crs::LonLat.to(made_in_by(input.project_crs, system).0);
     }
-    input.grid_generation = rustgis_data::raster::crs::grid_generation();
+    let grids = rustgis_data::raster::crs::grid_generation();
     // A polygon with a place that can't be given in longitude/latitude gets no points, and is
     // said, rather than the run refused.
     let polygons = if own { std::borrow::Cow::Borrowed(&l.dataset) } else { l.dataset.in_lonlat_leaving_out()?.0 };
@@ -5262,22 +5264,19 @@ fn simulate_here(input: &mut SimulateInput) -> Result<Simulated, String> {
     let pts: Vec<(usize, Coord)> = match input.field {
         Some((fi, rate)) => {
             // A count per polygon from a field (e.g. population × rate).
+            let asked = |r: usize| (l.dataset.value(r, fi).as_f64().unwrap_or(0.0) * rate).round();
             let mut out = Vec::new();
             rustgis_data::progress::begin(rows.len());
-            for r in &rows {
-                let asked = (l.dataset.value(*r, fi).as_f64().unwrap_or(0.0) * rate).round();
-                let n = asked.clamp(0.0, MOST_EACH) as usize;
-                let made = rustgis_analysis::control::uncounted(|| {
-                    network::random_points(&polygons, &[*r], n, input.seed.wrapping_add(*r as u64))
-                });
-                // A cancel stops `random_points` with the points made so far: none of them is counted.
-                rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
-                // Held to the limit only where points are made: a row left without any is said as that.
-                over_limit += usize::from(asked > MOST_EACH && !made.is_empty());
-                tally(*r, n, made.len());
-                out.extend(made);
-                if out.len() > 1_000_000 {
-                    return Err("that would make more than a million points; lower the rate".into());
+            for rows in rows.chunks(65_536) {
+                let wanted: Vec<_> = rows.iter().map(|&r| (r, asked(r).clamp(0.0, MOST_EACH) as usize)).collect();
+                let made = network::random_points_each(&polygons, &wanted, network::MAX_POINTS - out.len(), input.seed)
+                    .map_err(String::from)?
+                    .ok_or("that would make more than a million points; lower the rate")?;
+                for ((r, n), made) in wanted.into_iter().zip(made) {
+                    // Held to the limit only where points are made: a row left without any is said as that.
+                    over_limit += usize::from(asked(r) > MOST_EACH && !made.is_empty());
+                    tally(r, n, made.len());
+                    out.extend(made);
                 }
             }
             out
@@ -5316,7 +5315,15 @@ fn simulate_here(input: &mut SimulateInput) -> Result<Simulated, String> {
         (ds.held_in, ds.crs) = system;
         None
     } else {
-        hold_as_in(input.project_crs, &mut ds, system)?
+        // Polygons in longitude/latitude or Web Mercator took no grid on their way: only the points do.
+        let took_none = matches!(system.0, Crs::LonLat | Crs::WebMercator);
+        let grids = if took_none { rustgis_data::raster::crs::grid_generation() } else { grids };
+        let note = hold_as_in(input.project_crs, &mut ds, system)?;
+        // Some places went without the grid and others with it: the points could lie beside their polygons.
+        if grids != rustgis_data::raster::crs::grid_generation() {
+            return Err("a datum grid arrived while the points were simulated: ask again".into());
+        }
+        note
     };
     Ok(Simulated { points: ds, hold_note, query_notice, unplaced, unusable, no_polygon, over_limit, tried_out })
 }
@@ -5353,7 +5360,7 @@ fn simulate(s: &mut Session, p: &Value) -> CmdResult {
     let ahead = match ahead {
         Some(ahead) if ahead.input.same(&input, s) => ahead,
         Some(_) => {
-            return Err("the layer, its selection or query, the project's coordinate system or the datum grids changed while the points were simulated: ask again".into());
+            return Err("another project or map was opened, or the project's coordinate system or the layer (its name, rows, fields, selection, query or coordinate system) changed, while the points were simulated: ask again".into());
         }
         None => SimulateAhead::make(input),
     };

@@ -14783,11 +14783,20 @@ fn simulate_says_when_a_row_holds_no_polygon() {
 
     let unasked = [(SIMULATE_SQUARE, 5), (SIMULATE_NO_GEOMETRY, 0), (point, 0), (line, 0)];
     assert_eq!(simulate_in(&unasked, json!({"field": "n"})), (5, vec![]));
+
+    // A selected row the layer doesn't have is counted too, though a query keeps no such row.
+    let (mut s, id) = simulate_areas(&[(SIMULATE_SQUARE, 5)]);
+    let layer = s.map_mut().layer_mut(id).unwrap();
+    (layer.selection, layer.definition_query) = (vec![0, 9], Some("n > 3".into()));
+    let mark = s.notice_mark();
+    assert_eq!(s.run("analysis.simulate", &json!({"layer": id, "count": 5})).unwrap()["points"], 5);
+    let said = s.notices_since(mark);
+    assert!(said.iter().any(|n| n.text.contains("1 feature(s) of areas have no geometry")), "{said:?}");
 }
 
 /// `analysis.simulate` looks at Cancel once its points are made, before it counts them polygon by
-/// polygon: with a count from a field, after each polygon's. Cancelled at any look, it adds no
-/// layer.
+/// polygon: with a count from a field, before each polygon's too. Cancelled at any look, it adds
+/// no layer.
 #[test]
 fn simulate_looks_at_cancel_once_its_points_are_made() {
     use rustgis_analysis::control::Control;
@@ -14800,10 +14809,7 @@ fn simulate_looks_at_cancel_once_its_points_are_made() {
         let mut looks = 0;
         loop {
             let control = Control::cancelled_at_look(looks + 1);
-            let result = {
-                let _probe = rustgis_data::progress::install(Some(control.clone()));
-                s.run("analysis.simulate", &params)
-            };
+            let result = rustgis_analysis::run_under("Simulation", &control, || s.run("analysis.simulate", &params));
             if control.looked() <= looks {
                 assert_eq!(result.unwrap()["points"], 3);
                 return looks;
@@ -14819,8 +14825,9 @@ fn simulate_looks_at_cancel_once_its_points_are_made() {
     };
     let fixed = looks_of(json!({"layer": id, "count": 1}));
     let field = looks_of(json!({"layer": id, "field": "n"}));
-    // With a fixed number, once before the points are counted; from a field, after each polygon's.
-    assert_eq!(field, fixed + 2, "from a field, Simulation looks at Cancel after the points of each of its 3 polygons");
+    // With a fixed number, once before the points are counted; from a field, before each polygon's
+    // points and once they are all made.
+    assert_eq!(field, fixed + 3, "from a field, Simulation looks at Cancel before each of its 3 polygons and after them");
 }
 
 /// `analysis.simulate` makes its points off the window's thread and adds what it adds here, with
