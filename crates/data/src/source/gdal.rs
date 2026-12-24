@@ -581,6 +581,58 @@ struct ConversionRequest<'a> {
     fresh: bool,
 }
 
+/// FlatGeobuf's GDAL writer rejects OGR list field types (`ICreateFeature` fails for
+/// `OFTStringList`, `OFTIntegerList`, `OFTInteger64List` and `OFTRealList`), which drops every
+/// feature carrying a list property under `-skipfailures` (#5511). Map them to JSON text, as
+/// GDAL already emits for nested objects and mixed arrays (supported since GDAL 3.5; RustGIS
+/// requires 3.8+).
+const LIST_FIELDS_AS_JSON: &str = "StringList=String(JSON),IntegerList=String(JSON),Integer64List=String(JSON),RealList=String(JSON)";
+
+/// The cache key for one converted layer. Earlier conversions without `lists as json` dropped
+/// features carrying OGR list properties, so they are rebuilt instead of reused (#5511).
+fn conversion_key(full: &Path, layer: &str, family: Option<Family>, crs: Option<&str>, nlt: &str, len: u64, modified: u128) -> String {
+    format!("{}\n{layer}\n{:?}\n{:?}\n{nlt}\n{len}\n{modified}\nown system\nlists as json", full.display(), family.map(Family::label), crs)
+}
+
+#[expect(clippy::too_many_arguments, reason = "internal helper mirrors ogr2ogr invocation inputs for unit testing")]
+fn convert_command(
+    ogr2ogr: PathBuf,
+    drivers: &[&str],
+    src: &Path,
+    out: &Path,
+    layer: &str,
+    nlt: &str,
+    family: Option<Family>,
+    crs: Option<&str>,
+    to_lonlat: bool,
+    fresh: bool,
+) -> Command {
+    let mut c = command(ogr2ogr, drivers);
+    c.args(["-f", "FlatGeobuf", "-nlt", nlt, "-dim", "XY", "-mapFieldType", LIST_FIELDS_AS_JSON, "-lco", "SPATIAL_INDEX=YES"]);
+    // Fresh replacements must fail rather than install a partial conversion.
+    if !fresh {
+        c.arg("-skipfailures");
+    }
+    // The system given is assigned when kept, and converted from when not.
+    match (crs, to_lonlat) {
+        (Some(crs), false) => {
+            c.args(["-a_srs", crs]);
+        }
+        (Some(crs), true) => {
+            c.args(["-s_srs", crs, "-t_srs", "EPSG:4326"]);
+        }
+        (None, true) => {
+            c.args(["-t_srs", "EPSG:4326"]);
+        }
+        (None, false) => {}
+    }
+    if let Some(f) = family {
+        c.args(["-where", f.filter()]);
+    }
+    c.arg(out).arg(src).arg(layer);
+    c
+}
+
 /// The conversion and whether it is unprojected (see [`Converted::unprojected`]).
 ///
 /// - `family` picks one kind of geometry out of a layer that mixes them; `kind` is the layer's
@@ -607,8 +659,8 @@ fn convert_one_in(dir: &Path, src: &Path, layer: &str, request: ConversionReques
     let nlt = family.or(kind).map_or("PROMOTE_TO_MULTI", Family::ogr_type);
     // The type is part of the key: conversions made before surfaces were kept are made again.
     // Kept in its own system since #2032: a conversion made before, in longitude/latitude, isn't
-    // reused as one in its own.
-    let key = format!("{}\n{layer}\n{:?}\n{:?}\n{nlt}\n{len}\n{modified}\nown system", full.display(), family.map(Family::label), crs);
+    // reused as one in its own. List fields are mapped to JSON text since #5511.
+    let key = conversion_key(&full, layer, family, crs, nlt, len, modified);
     // Fresh replacements have their own private directory, so retained readers never share a
     // file with a later conversion, even when its source's signature hasn't changed.
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -654,29 +706,7 @@ fn convert_one_in(dir: &Path, src: &Path, layer: &str, request: ConversionReques
     let unprojected = crs.is_none() && !has_srs;
     let drivers = drivers(&full)?;
     let run = |to_lonlat: bool| -> std::io::Result<std::process::Output> {
-        let mut c = command(ogr2ogr.clone(), drivers);
-        c.args(["-f", "FlatGeobuf", "-nlt", nlt, "-dim", "XY", "-lco", "SPATIAL_INDEX=YES"]);
-        // Fresh replacements must fail rather than install a partial conversion.
-        if !fresh {
-            c.arg("-skipfailures");
-        }
-        // The system given is assigned when kept, and converted from when not.
-        match (crs, to_lonlat) {
-            (Some(crs), false) => {
-                c.args(["-a_srs", crs]);
-            }
-            (Some(crs), true) => {
-                c.args(["-s_srs", crs, "-t_srs", "EPSG:4326"]);
-            }
-            (None, true) => {
-                c.args(["-t_srs", "EPSG:4326"]);
-            }
-            (None, false) => {}
-        }
-        if let Some(f) = family {
-            c.args(["-where", f.filter()]);
-        }
-        c.arg(&tmp).arg(&full).arg(layer);
+        let c = convert_command(ogr2ogr.clone(), drivers, &full, &tmp, layer, nlt, family, crs, to_lonlat, fresh);
         output(c, CONVERT_TIMEOUT, &format!("GDAL conversion of {}, layer '{layer}'", full.display()))
     };
     // The temp file goes whatever happens, unless it becomes the conversion.
@@ -1692,5 +1722,118 @@ mod tests {
             let info = list(&path).unwrap().remove(0);
             assert_eq!(count_zm_features(&path, &info, Some(Family::Points)).unwrap(), Some(expected));
         }
+    }
+
+    #[test]
+    fn convert_command_maps_list_fields_to_json_text() {
+        let c = convert_command(
+            PathBuf::from("ogr2ogr"),
+            &["GeoJSONSeq"],
+            Path::new("lists.geojsonl"),
+            Path::new("out.fgb"),
+            "lists",
+            "PROMOTE_TO_MULTI",
+            None,
+            None,
+            false,
+            false,
+        );
+        let args: Vec<&std::ffi::OsStr> = c.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "-if",
+                "GeoJSONSeq",
+                "-f",
+                "FlatGeobuf",
+                "-nlt",
+                "PROMOTE_TO_MULTI",
+                "-dim",
+                "XY",
+                "-mapFieldType",
+                LIST_FIELDS_AS_JSON,
+                "-lco",
+                "SPATIAL_INDEX=YES",
+                "-skipfailures",
+                "out.fgb",
+                "lists.geojsonl",
+                "lists",
+            ]
+        );
+        let fresh = convert_command(
+            PathBuf::from("ogr2ogr"),
+            &["GeoJSONSeq"],
+            Path::new("lists.geojsonl"),
+            Path::new("out.fgb"),
+            "lists",
+            "POINTS",
+            Some(Family::Points),
+            Some("EPSG:32613"),
+            true,
+            true,
+        );
+        let fresh_args: Vec<&std::ffi::OsStr> = fresh.get_args().collect();
+        assert!(!fresh_args.iter().any(|a| *a == "-skipfailures"), "{fresh_args:?}");
+        assert!(fresh_args.windows(2).any(|w| w == ["-mapFieldType", LIST_FIELDS_AS_JSON]), "{fresh_args:?}");
+        assert!(fresh_args.windows(2).any(|w| w == ["-s_srs", "EPSG:32613"]), "{fresh_args:?}");
+        assert!(fresh_args.windows(2).any(|w| w == ["-t_srs", "EPSG:4326"]), "{fresh_args:?}");
+        assert!(fresh_args.iter().any(|a| *a == "-where"), "{fresh_args:?}");
+
+        let key = conversion_key(Path::new("/tmp/lists.geojsonl"), "lists", None, None, "PROMOTE_TO_MULTI", 42, 99);
+        assert!(key.ends_with("\nlists as json"), "{key}");
+        assert!(!key.ends_with("\nown system"), "{key}");
+    }
+
+    #[test]
+    fn list_properties_are_kept_as_json_text_when_gdal_is_installed() {
+        if !test_runs().unwrap() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lists.geojsonl");
+        let input = concat!(
+            "{\"type\":\"Feature\",\"properties\":{\"plain\":\"first\",\"sl\":[\"u\",\"v\"],\"il\":[1,2],\"i64l\":[9000000000,9000000001],\"rl\":[1.5,2.5],\"bl\":[true,false]},\"geometry\":{\"type\":\"Point\",\"coordinates\":[5.1,52.1]}}\n",
+            "{\"type\":\"Feature\",\"properties\":{\"plain\":\"second\",\"sl\":[\"a,b\",\"c\\\"d\"],\"il\":[],\"bl\":[false]},\"geometry\":{\"type\":\"Point\",\"coordinates\":[5.2,52.2]}}\n",
+            "{\"type\":\"Feature\",\"properties\":{\"plain\":\"third\",\"sl\":null},\"geometry\":{\"type\":\"Point\",\"coordinates\":[5.3,52.3]}}\n",
+        );
+        std::fs::write(&path, input).unwrap();
+        let cache = dir.path().join("cache");
+        let check_fgb = |fgb: &Path| {
+            let source = super::super::open_path(fgb, None).unwrap();
+            let batch = source.read(&super::super::Request { extent: None, limit: 10, own: None }).unwrap();
+            assert_eq!(batch.skipped, 0);
+            assert_eq!(batch.features.len(), 3);
+            let fields = &source.info().fields;
+            let idx = |name: &str| fields.iter().position(|f| f.name == name).unwrap();
+            let mut rows = std::collections::BTreeMap::new();
+            for feat in &batch.features {
+                let crate::Value::Text(key) = &feat.attrs[idx("plain")] else { panic!("plain not text") };
+                rows.insert(key.clone(), feat.attrs.clone());
+            }
+            let parse = |row: &[crate::Value], name: &str| match &row[idx(name)] {
+                crate::Value::Text(s) => Some(serde_json::from_str::<serde_json::Value>(s).unwrap()),
+                crate::Value::Null => None,
+                other => panic!("{name}: unexpected {other:?}"),
+            };
+            assert_eq!(parse(&rows["first"], "sl"), Some(serde_json::json!(["u", "v"])));
+            assert_eq!(parse(&rows["first"], "il"), Some(serde_json::json!([1, 2])));
+            assert_eq!(parse(&rows["first"], "i64l"), Some(serde_json::json!([9_000_000_000i64, 9_000_000_001i64])));
+            assert_eq!(parse(&rows["first"], "rl"), Some(serde_json::json!([1.5, 2.5])));
+            assert_eq!(parse(&rows["first"], "bl"), Some(serde_json::json!([true, false])));
+            assert_eq!(parse(&rows["second"], "sl"), Some(serde_json::json!(["a,b", "c\"d"])));
+            assert_eq!(parse(&rows["second"], "il"), Some(serde_json::json!([])));
+            assert_eq!(parse(&rows["second"], "bl"), Some(serde_json::json!([false])));
+            assert_eq!(parse(&rows["third"], "sl"), None);
+            assert_eq!(parse(&rows["third"], "il"), None);
+        };
+        for _ in 0..2 {
+            let (converted, failed) = convert_in(&cache, &path, None, None).unwrap();
+            assert!(failed.is_empty(), "{failed:?}");
+            assert_eq!(converted.len(), 1);
+            check_fgb(&converted[0].path);
+        }
+        let fresh = convert_one_fresh_in(&dir.path().join("fresh"), &path, "lists", None, None).unwrap();
+        assert!(fresh.notes.is_empty(), "{:?}", fresh.notes);
+        check_fgb(&fresh.path);
     }
 }

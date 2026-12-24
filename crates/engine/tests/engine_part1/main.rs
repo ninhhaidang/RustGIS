@@ -13644,6 +13644,65 @@ fn gdal_import_says_the_z_and_m_values_it_drops() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// GeoJSON Lines with list properties open whole through GDAL without dropping features (#5511).
+/// Skipped without GDAL.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn gdal_geojsonl_with_list_properties_opens_whole() {
+    if !rustgis_data::source::gdal::test_runs().unwrap() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("rustgis-engine-gdal-lists-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let seq = dir.join("lists.geojsonl");
+    std::fs::write(
+        &seq,
+        "{\"type\":\"Feature\",\"properties\":{\"a\":[\"u\",\"v\"]},\"geometry\":{\"type\":\"Point\",\"coordinates\":[5.1,52.1]}}\n\
+         {\"type\":\"Feature\",\"properties\":{\"a\":[\"x\"]},\"geometry\":{\"type\":\"Point\",\"coordinates\":[5.2,52.2]}}\n",
+    )
+    .unwrap();
+    for stream in [false, true] {
+        let mut s = new_session(Project::default());
+        let mark = s.notice_mark();
+        let r = s.run("layer.addData", &json!({"path": seq.display().to_string(), "stream": stream})).unwrap();
+        let notices = s.notices_since(mark);
+        assert!(
+            !notices.iter().any(|n| n.text.contains("left out") || n.loss() == Some(rustgis_data::loss::LossCode::DroppedFeature)),
+            "stream={stream}: {notices:?}"
+        );
+        let id = r["layer"].as_u64().unwrap() as u32;
+        let l = s.map().layer(id).unwrap();
+        let mut values: Vec<Value> = if stream {
+            let src = l.source.as_ref().unwrap();
+            let fgb = rustgis_data::source::open_path(std::path::Path::new(src.path.as_deref().unwrap()), None).unwrap();
+            let batch = fgb.read(&rustgis_data::source::Request { extent: None, limit: 10, own: None }).unwrap();
+            let idx = fgb.info().fields.iter().position(|f| f.name == "a").unwrap();
+            batch
+                .features
+                .iter()
+                .map(|f| match &f.attrs[idx] {
+                    rustgis_data::Value::Text(t) => serde_json::from_str(t).unwrap(),
+                    other => panic!("unexpected {other:?}"),
+                })
+                .collect()
+        } else {
+            assert_eq!(l.dataset.features.len(), 2);
+            let idx = l.dataset.fields.iter().position(|f| f.name == "a").unwrap();
+            l.dataset
+                .features
+                .iter()
+                .map(|f| match &f.attrs[idx] {
+                    rustgis_data::Value::Text(t) => serde_json::from_str(t).unwrap(),
+                    other => panic!("unexpected {other:?}"),
+                })
+                .collect()
+        };
+        values.sort_by_key(ToString::to_string);
+        assert_eq!(values, vec![json!(["u", "v"]), json!(["x"])], "stream={stream}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// KML (with its styles), KMZ and GPX through the built-in readers: files on disk and uploads.
 #[test]
 fn kml_and_gpx_add_as_layers() {
