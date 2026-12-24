@@ -129,13 +129,12 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<(Dataset, ReadReport)>>
     };
     let mut routes = Dataset::new(format!("{name} routes"), GeometryType::Polyline, line_fields());
     for r in children(&gpx, "rte") {
-        let (mut pts, mut unplaced) = (Vec::new(), 0usize);
-        let mut route_left_out = LeftOut::new();
+        let (mut pts, mut placed_pts, mut unplaced) = (Vec::new(), Vec::new(), 0usize);
         for p in children(&r, "rtept") {
             match coord(&p) {
                 Some(c) => {
                     pts.push(c);
-                    count_left_out(&p, "route point", &[], &mut route_left_out);
+                    placed_pts.push(p);
                 }
                 None => unplaced += 1,
             }
@@ -147,8 +146,8 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<(Dataset, ReadReport)>>
             let mut route_kept = LINE_ELEMENTS.to_vec();
             route_kept.push("rtept");
             count_left_out(&r, "route", &route_kept, &mut left_out);
-            for (k, v) in route_left_out {
-                *left_out.entry(k).or_default() += v;
+            for p in placed_pts {
+                count_left_out(&p, "route point", &[], &mut left_out);
             }
         } else {
             // Left out whole, said with the routes; its points aren't also a kept route's loss.
@@ -165,11 +164,8 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<(Dataset, ReadReport)>>
     for (ti, t) in children(&gpx, "trk").enumerate() {
         let mut parts = Vec::new();
         let mut count = 0;
-        // A segment's details are the track's: said only when the track is kept.
-        let mut track_left_out = LeftOut::new();
         for (si, seg) in children(&t, "trkseg").enumerate() {
             let mut part = Vec::new();
-            count_left_out(&seg, "track segment", &["trkpt"], &mut track_left_out);
             for p in children(&seg, "trkpt") {
                 let Some(c) = coord(&p) else {
                     skipped += 1;
@@ -194,8 +190,9 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<(Dataset, ReadReport)>>
             let mut track_kept = LINE_ELEMENTS.to_vec();
             track_kept.push("trkseg");
             count_left_out(&t, "track", &track_kept, &mut left_out);
-            for (k, v) in track_left_out {
-                *left_out.entry(k).or_default() += v;
+            // A segment's details are the track's: said only when the track is kept.
+            for seg in children(&t, "trkseg") {
+                count_left_out(&seg, "track segment", &["trkpt"], &mut left_out);
             }
             tracks.push_next(Some(Geometry::Line(parts)), line_attrs(&t, count));
         }
@@ -462,5 +459,48 @@ mod tests {
         for n in (0..GPX.len()).step_by(41) {
             let _ = read("t.gpx", &GPX.as_bytes()[..n]);
         }
+    }
+
+    #[test]
+    fn kept_route_preserves_document_tracked_counts_across_overflow() {
+        let flood: String = (0..crate::xml::MAX_LEFT_OUT_KINDS).map(|i| format!("<t{i:04}/>")).collect();
+        let xml = format!(
+            r#"<gpx>
+                <rte>
+                    <rtept lat="0" lon="0"><z>1</z></rtept>
+                    <rtept lat="1" lon="1"><z>2</z></rtept>
+                </rte>
+                <rte>
+                    <rtept lat="2" lon="2">{flood}</rtept>
+                    <rtept lat="3" lon="3"><z>3</z></rtept>
+                </rte>
+                <rte>
+                    <rtept lat="4" lon="4"><discarded_tag>x</discarded_tag></rtept>
+                </rte>
+            </gpx>"#
+        );
+        let out = read("a.gpx", xml.as_bytes()).unwrap();
+        let notes: Vec<&str> = out[0].1.messages.iter().map(|m| m.as_str()).collect();
+        let notes = notes.join("; ");
+        assert!(notes.contains("z on 3 route points"), "{notes}");
+        assert!(!notes.contains("discarded_tag"), "{notes}");
+    }
+
+    #[test]
+    fn discarded_single_point_route_details_are_not_counted() {
+        let xml = r#"<gpx>
+            <rte>
+                <rtept lat="0" lon="0"><z>1</z></rtept>
+                <rtept lat="1" lon="1"><z>2</z></rtept>
+            </rte>
+            <rte>
+                <rtept lat="4" lon="4"><discarded_tag>x</discarded_tag></rtept>
+            </rte>
+        </gpx>"#;
+        let out = read("a.gpx", xml.as_bytes()).unwrap();
+        let notes: Vec<&str> = out[0].1.messages.iter().map(|m| m.as_str()).collect();
+        let notes = notes.join("; ");
+        assert!(notes.contains("z on 2 route points"), "{notes}");
+        assert!(!notes.contains("discarded_tag"), "{notes}");
     }
 }

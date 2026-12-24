@@ -807,9 +807,7 @@ impl Reader {
         if any {
             self.geometry_losses.add(&losses);
             count_elements(pm, "placemark", |c| PLACEMARK_DETAILS.contains(&local(c)) && holds_something(c), &mut self.left_out);
-            for (k, n) in parts.left_out {
-                *self.left_out.entry(k).or_default() += n;
-            }
+            self.left_out.merge(parts.left_out);
         }
         if !any {
             self.skipped += 1;
