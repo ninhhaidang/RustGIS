@@ -3208,6 +3208,18 @@ pub struct ScanExif {
     reduction: Option<(u32, u32, u32)>,
 }
 
+impl ScanExif {
+    /// The file-order dimensions for a scan whose displayed pixels are `width` × `height`.
+    pub fn file_size(self, width: u64, height: u64) -> (u64, u64) {
+        match Orientation::from_exif(self.orientation) {
+            Some(Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH) => {
+                (height, width)
+            }
+            _ => (width, height),
+        }
+    }
+}
+
 /// A grid of samples seen in file order (control points), or in display order
 /// (ordinary reprojection). The bands themselves always stay in display order.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -5760,6 +5772,15 @@ mod scan_tests {
         }
         assert_eq!(counts, ScaleCounts { rounded, ..ScaleCounts::default() });
         assert!(threaded.iter().zip(&one).all(|(a, b)| a.to_bits() == b.to_bits()));
+    }
+    #[test]
+    fn scan_exif_file_size_swaps_axes_for_quarter_turns() {
+        for tag in 1..=4 {
+            assert_eq!(ScanExif { orientation: tag, reduction: None }.file_size(20, 40), (20, 40), "EXIF {tag}");
+        }
+        for tag in 5..=8 {
+            assert_eq!(ScanExif { orientation: tag, reduction: None }.file_size(20, 40), (40, 20), "EXIF {tag}");
+        }
     }
 }
 

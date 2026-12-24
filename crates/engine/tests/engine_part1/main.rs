@@ -12745,6 +12745,75 @@ fn a_fitted_scan_answers_its_residuals_and_generates_the_definitive_layer_from_i
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A fine `cellSize` can ask for a much larger output grid than the scan's file or the layer's current
+/// warp grid (#5498). First fit, refit, Generate Result and project reopen all count the requested
+/// output grid before reading the scan file or warping it; normal `cellSize` requests still succeed.
+#[test]
+fn georeference_refuses_fine_cell_size_before_reading_the_file() {
+    let dir = std::env::temp_dir().join(format!("rustgis-georef-cellsize-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("plate.png");
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(40, 20, |x, y| image::Rgb([x as u8, y as u8, 9])))
+        .save_with_format(&png, image::ImageFormat::Png)
+        .unwrap();
+    // 10 m per pixel on a 40 × 20 scan covers 400 × 200 m.
+    let points: Vec<Value> = [(0.0, 0.0), (40.0, 0.0), (0.0, 20.0), (40.0, 20.0), (20.0, 10.0), (10.0, 15.0)]
+        .iter()
+        .map(|&(c, r)| json!([c, r, 500_000.0 + 10.0 * c, 4_000_000.0 - 10.0 * r]))
+        .collect();
+    let call = |extra: Value, cell: f64| {
+        let mut p = json!({
+            "layer": "plate",
+            "transform": "affine",
+            "pointsCrs": 32613,
+            "points": points,
+            "resampling": "nearest",
+            "cellSize": cell,
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        p
+    };
+
+    let mut s = world();
+    s.run("layer.addData", &json!({"path": png.display().to_string()})).unwrap();
+    // First fit with a very fine cellSize is refused by the pre-admission budget check.
+    let e = s.run("raster.georeference", &call(json!({"keepSource": true}), 0.0001)).unwrap_err();
+    assert!(e.contains("too large to fit"), "{e}");
+
+    // Normal cellSize (5 m -> 80 × 40) succeeds.
+    let ok = s.run("raster.georeference", &call(json!({"keepSource": true}), 5.0)).unwrap();
+    assert_eq!((ok["width"].as_u64(), ok["height"].as_u64()), (Some(80), Some(40)), "{ok}");
+
+    let saved = serde_json::to_string(&s.project).unwrap();
+    // Remove the file so any call that tries to read it fails with a file error instead of the memory refusal.
+    std::fs::remove_file(&png).unwrap();
+    let e = s.run("raster.georeference", &call(json!({"keepSource": true}), 0.0001)).unwrap_err();
+    assert!(e.contains("too large to fit again"), "{e}");
+    let e = s.run("raster.georeference", &call(json!({"name": "copy"}), 0.0001)).unwrap_err();
+    assert!(e.contains("too large to make a layer from its file"), "{e}");
+
+    // Restore the file and reopen a project whose saved georef requests the fine cellSize.
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(40, 20, |x, y| image::Rgb([x as u8, y as u8, 9])))
+        .save_with_format(&png, image::ImageFormat::Png)
+        .unwrap();
+    let mut doc: Value = serde_json::from_str(&saved).unwrap();
+    doc.pointer_mut("/maps/0/layers/0/raster/georef").expect("saved fit")["cellSize"] = json!(0.0001);
+    let mut reopened = new_session(Project::default());
+    let _ = reopened.run("project.openText", &json!({"text": doc.to_string()}));
+    let rl = reopened.map().layer_by_name("plate").unwrap().raster.clone().unwrap();
+    assert!(rl.data.is_none(), "reopen should refuse without loading pixels");
+    assert!(rl.error.as_deref().is_some_and(|e| e.contains("too large to fit as the project opens")), "{:?}", rl.error);
+
+    let fixture = Project::from_json(include_str!("../../../../schema/fixtures/scan_fit_cell_size.rgis")).unwrap();
+    let georef = fixture.maps[0].layers[0].raster.as_ref().unwrap().georef.as_ref().unwrap();
+    assert_eq!(georef["cellSize"], json!(7.5));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// The browser's route: a scan held in the project (`embedded` bytes) keeps its fit, saves the bytes and `georef`
 /// and no warped pixels, and the project makes the same warp as it opens; a second Apply after that starts from
 /// the held file, not from the rebuilt pixels.
