@@ -10422,9 +10422,9 @@ fn merc_area_perimeter(mp: &MultiPolygon<f64>) -> (f64, f64) {
 
 /// Calculate Geometry Attributes: adds `area_km2` and `perimeter_km` to a polygon layer (see
 /// [`ground_area_perimeter`]), `length_km` to a line layer, and `point_x`/`point_y` (a label point)
-/// to any other, updating the layer in place. Polygon measurements and ambiguity counts check
-/// Cancel between features; measuring one feature's rings is an uninterruptible step, and so is
-/// adding the fields, which copies the layer's rows once when another owner shares them.
+/// to any other, updating the layer in place. Every branch checks Cancel between the features it
+/// measures; measuring one feature is an uninterruptible step, and so are adding the fields and, for
+/// polygons and lines, writing the measures into them.
 ///
 /// In a layer's own projected system ([`Inputs::work_crs`]) the point's x and y are that system's,
 /// in its unit, as the layer holds them; areas and lengths are still measured on the ground, each
@@ -10542,7 +10542,9 @@ fn calculate_geometry(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
         }
         _ => {
             let [fx, fy] = out.ensure_fields([("point_x", FieldType::Double), ("point_y", FieldType::Double)]);
+            crate::control::begin(out.features.len());
             for row in 0..out.features.len() {
+                crate::control::check()?;
                 // (A geometry that gives no label point, an empty one for one: empty, as it was, and
                 // counted.)
                 let c = out.features.geometry(row).and_then(|g| g.label_point());
@@ -10551,6 +10553,7 @@ fn calculate_geometry(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
                 }
                 out.features.set_value(row, fx, c.map(|c| Value::Float(c.x)).unwrap_or(Value::Null));
                 out.features.set_value(row, fy, c.map(|c| Value::Float(c.y)).unwrap_or(Value::Null));
+                crate::control::advance(1);
             }
         }
     }
@@ -16621,6 +16624,27 @@ mod tests {
         let (rows, told) = calculated("wells", GeometryType::Point, vec![Some(Geometry::Point(c(0.2, 0.3)))]);
         assert_eq!(rows, [at(0.2, 0.3)]);
         assert_eq!(told, ["Calculated geometry attributes for wells"]);
+    }
+
+    /// The point branch looks at Cancel between features, and counts every row, one with nothing to
+    /// measure among them.
+    #[test]
+    fn calculate_geometry_checks_cancel_and_counts_points() {
+        let mut ds = Dataset::new("wells", GeometryType::Point, vec![]);
+        ds.push(Some(Geometry::Point(Coord::new(0.2, 0.3))), vec![]);
+        ds.push(None, vec![]);
+        ds.push(Some(Geometry::Point(Coord::new(0.4, 0.5))), vec![]);
+        let inputs = Map(HashMap::from([("wells".to_string(), ds)]));
+        let params = serde_json::json!({"input": "wells"});
+
+        let control = crate::control::Control::cancelled_once_started();
+        let error = crate::run_with("calculateGeometry", &inputs, &params, &control).map(|_| ()).unwrap_err();
+        assert!(error.contains("cancelled"), "{error}");
+        assert!(control.looked() > 0);
+
+        let control = crate::control::Control::new();
+        crate::run_with("calculateGeometry", &inputs, &params, &control).unwrap();
+        assert_eq!(control.progress(), Some((3, 3)));
     }
 
     /// A cap above 80° N cut at ±180° and closed along the pole (#1353): a 360° edge along 80° N was
