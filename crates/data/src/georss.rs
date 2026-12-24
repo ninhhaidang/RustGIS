@@ -9,6 +9,7 @@
 use roxmltree::{Node, ParsingOptions};
 use rustgis_geom::Coord;
 
+use crate::xml::{LeftOut, count_elements, left_out_list};
 use crate::{DataError, Dataset, Field, FieldType, Geometry, GeometryType, ReadReport, Result, Value};
 
 /// GeoRSS file types (feeds are often plain `.xml`, which is read when its contents say so).
@@ -176,6 +177,77 @@ fn attrs(item: &Node) -> Vec<Value> {
     [child_text(item, "title"), link, desc, date, id, category].into_iter().map(|v| v.map(Value::Text).unwrap_or_default()).collect()
 }
 
+/// The child elements read from an item, by their names without a namespace: its fields, in
+/// RSS's and Atom's spellings, as [`attrs`] looks them up, and what gives its place, as [`place`]
+/// does. These lists must stay in step with those two functions.
+const FIELD_ELEMENTS: [&str; 12] =
+    ["title", "link", "description", "summary", "content", "pubDate", "updated", "published", "date", "guid", "id", "category"];
+const PLACE_ELEMENTS: [&str; 9] = ["point", "line", "polygon", "box", "where", "Point", "lat", "long", "lon"];
+/// The place elements [`place`] reads first, in its order, and those of W3C Basic Geo, a point,
+/// which it reads when an item has none of the others: [`PLACE_ELEMENTS`] in two parts.
+const FIRST_PLACES: [&str; 5] = ["point", "line", "polygon", "box", "where"];
+const GEO_ELEMENTS: [&str; 4] = ["Point", "lat", "long", "lon"];
+
+/// Whether text holds anything but spaces.
+fn filled(text: &str) -> bool {
+    !text.trim().is_empty()
+}
+
+/// Whether an element says it has no value: XML Schema's `xsi:nil`.
+fn nil(n: &Node) -> bool {
+    n.attribute((XSI, "nil")).is_some_and(|v| matches!(v.trim(), "true" | "1"))
+}
+const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+
+/// Whether an element holds anything: text, or an attribute's value (an `enclosure`'s address),
+/// its own or of an element inside it. An empty element has nothing to leave out, and neither
+/// has one that says it has no value, whatever else it carries.
+fn holds_something(n: &Node) -> bool {
+    let held = |a: roxmltree::Attribute| !(a.namespace() == Some(XSI) && a.name() == "nil") && filled(a.value());
+    !nil(n) && n.descendants().any(|d| if d.is_text() { d.text().is_some_and(filled) } else { !nil(&d) && d.attributes().any(held) })
+}
+
+/// Whether [`attrs`] takes anything from an element with one of [`FIELD_ELEMENTS`]' names, or
+/// the element has nothing to take. A `link` is read by its `href` or its text, a `category` by
+/// its `term` or its text, and the others by their text alone. One with none of that and an
+/// address (`url`, `href` or `src`), its own or of an element inside it, gives the reader
+/// nothing: `<media:content url="…"/>`, Atom's `<content src="…"/>`, an `img` in an XHTML
+/// `content`. One with neither, such as an empty `<summary type="html"/>`, has nothing to give.
+fn field_read(c: &Node) -> bool {
+    let taken = match local(c) {
+        "link" => link_of(c).is_some(),
+        "category" => c.attribute("term").is_some_and(filled) || filled(&text_of(c)),
+        _ => filled(&text_of(c)),
+    };
+    let address = || c.descendants().any(|d| d.is_element() && ["url", "href", "src"].iter().any(|a| d.attribute(*a).is_some_and(filled)));
+    taken || !address()
+}
+
+/// Counts, by name, the child elements of an item that aren't read and hold something, and so
+/// are left out of what is read: `elev`, `author`, `enclosure` and the like, and a second place
+/// of another kind, such as a `polygon` beside the `point` that is read. A W3C point beside a
+/// `point` is the same place given twice, which feeds do, and not a second one; neither is a
+/// second element of the name that is read. An Atom entry is an item here too, as in the notices
+/// beside this one.
+fn count_left_out(item: &Node, left_out: &mut LeftOut) {
+    // The place `place` reads, found once for the item: the first it has of `FIRST_PLACES`.
+    let placed = FIRST_PLACES.into_iter().find(|n| item.children().any(|e| e.is_element() && local(&e) == *n));
+    count_elements(
+        item,
+        "item",
+        |c| {
+            let name = local(c);
+            let second = placed.is_some_and(|p| name != p && !(p == "point" && GEO_ELEMENTS.contains(&name)));
+            // An item inside this one is read as a feature of its own.
+            let read = (FIELD_ELEMENTS.contains(&name) && field_read(c))
+                || (PLACE_ELEMENTS.contains(&name) && !second)
+                || matches!(name, "item" | "entry");
+            !read && holds_something(c)
+        },
+        left_out,
+    );
+}
+
 /// Reads a GeoRSS feed into its points, lines and polygons layers (those with items).
 pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<(Dataset, ReadReport)>> {
     let name = std::path::Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("feed").to_string();
@@ -194,6 +266,8 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<(Dataset, ReadReport)>>
     ];
     let mut excess_points = 0usize;
     let (mut skipped, mut without, mut lost_holes) = (0usize, 0usize, 0usize);
+    // Details of items that are kept, left out because this reader doesn't read them.
+    let mut left_out = LeftOut::new();
     for item in root.descendants().filter(|n| n.is_element() && matches!(local(n), "item" | "entry")) {
         match place(&item, &mut lost_holes, &mut excess_points) {
             Ok(Some(g)) => {
@@ -204,6 +278,7 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<(Dataset, ReadReport)>>
                 };
                 if let Some(ds) = layers.get_mut(i) {
                     ds.push_next(Some(g), attrs(&item));
+                    count_left_out(&item, &mut left_out);
                 }
             }
             Ok(None) => without += 1,
@@ -237,6 +312,12 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<(Dataset, ReadReport)>>
             format!("{lost_holes} holes in polygons were unreadable and left out")
         };
         report.messages.push(crate::loss::Note::loss(crate::loss::LossCode::DroppedRing, what));
+    }
+    if !left_out.is_empty() {
+        report.messages.push(crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedElement,
+            format!("{name}: GeoRSS details this reader doesn't keep were left out: {}", left_out_list(&left_out)),
+        ));
     }
     // What the file as a whole said goes with its first layer only.
     let out: Vec<(Dataset, ReadReport)> = layers
@@ -350,6 +431,103 @@ mod tests {
         assert!(matches!(&polys.features[0].geometry, Some(Geometry::Polygon(p)) if p[0].len() == 2));
         assert_eq!(polys.features[0].attrs[1], Value::Text("https://x.org/lake".into()));
         assert_eq!(polys.features[0].attrs[4], Value::Text("urn:1".into()));
+    }
+
+    /// What an item carries besides what is read is said once for the feed, with its count and
+    /// code: a depth in `georss:elev`, an author, an enclosure. What is read, in RSS's and Atom's
+    /// spellings, a place given twice, an empty element and the details of an item left out whole
+    /// are not, and what is read stays as it was.
+    #[test]
+    fn details_this_reader_doesnt_keep_are_said() {
+        let lossy = r#"<rss version="2.0" xmlns:georss="http://www.georss.org/georss" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel><title>Quakes</title>
+<item><title>M 5.8</title><link>https://x.org/1</link><description>near</description><pubDate>Sat, 19 Dec 2026 21:36:22 GMT</pubDate>
+<guid>urn:1</guid><category>Past Week</category><georss:point>38.91 43.7259</georss:point><georss:elev>-10000</georss:elev>
+<georss:elev>-9000</georss:elev><dc:creator>us</dc:creator><enclosure url="https://x.org/1.jpg" length="1" type="image/jpeg"/></item>
+<item><title>Fault</title><georss:line>45 -110 46 -111</georss:line><georss:elev>-5000</georss:elev></item>
+<item><title>No place</title><georss:elev>-7000</georss:elev><author>left out whole</author></item>
+</channel></rss>"#;
+        let atom = r#"<feed xmlns="http://www.w3.org/2005/Atom" xmlns:georss="http://www.georss.org/georss">
+<entry><id>urn:1</id><title>M 5.8</title><updated>2026-12-22T06:13:27Z</updated><link rel="alternate" href="https://x.org/1"/>
+<summary>near</summary><georss:point>38.91 43.7259</georss:point><georss:elev>-10000</georss:elev><category term="Past Week"/>
+<author><name>us</name></author></entry>
+</feed>"#;
+        let clean = r#"<feed xmlns="http://www.w3.org/2005/Atom" xmlns:georss="http://www.georss.org/georss"
+ xmlns:gml="http://www.opengis.net/gml" xmlns:geo="http://www.w3.org/2003/01/geo/wgs84_pos#" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<title>Feed</title>
+<entry><title>Atom</title><link rel="alternate" href="https://x.org/a"/><summary>short</summary><updated>2026-12-22T06:13:27Z</updated>
+<id>urn:a</id><category term="Past Week"/><georss:where><gml:Point><gml:pos>38.91 43.7259</gml:pos></gml:Point></georss:where>
+<georss:elev/><georss:radius> </georss:radius></entry>
+<entry><title>W3C</title><content>long</content><published>2026-12-19T21:36:22Z</published><geo:lat>-33.9</geo:lat>
+<geo:long>151.2</geo:long></entry>
+<entry><title>Twice</title><dc:date>2026-12-19</dc:date><georss:point>-33.9 151.2</georss:point><geo:lat>-33.9</geo:lat>
+<geo:lon>151.2</geo:lon></entry>
+<entry><title>Holder</title><geo:Point><geo:lat>10</geo:lat><geo:long>20</geo:long></geo:Point></entry>
+<entry><title>Line</title><georss:line>45 -110 46 -111</georss:line></entry>
+<entry><title>Area</title><georss:polygon>45 -110 46 -110 46 -111 45 -110</georss:polygon></entry>
+<entry><title>Box</title><georss:box>42 -71 43 -69</georss:box></entry>
+</feed>"#;
+        let said = |file: &str, xml: &str| -> Vec<Vec<String>> {
+            let dropped = Some(crate::loss::LossCode::DroppedElement);
+            let layers = read(file, xml.as_bytes()).unwrap();
+            layers.iter().map(|(_, r)| r.messages.iter().filter(|m| m.loss == dropped).map(|m| m.as_str().to_string()).collect()).collect()
+        };
+        let text = |s: &str| Value::Text(s.into());
+        // Two `georss:elev` on one item are one item, and the item with no place is said as
+        // such, not also as left-out details.
+        let details = "q: GeoRSS details this reader doesn't keep were left out: elev on 2 items, creator on 1 item, \
+                       enclosure on 1 item";
+        assert_eq!(said("q.rss", lossy), [vec![details.to_string()], Vec::new()], "once, with the first layer");
+        let layers = read("q.rss", lossy.as_bytes()).unwrap();
+        let quake = &layers[0].0.features[0];
+        assert_eq!(quake.geometry, Some(Geometry::Point(Coord::new(43.7259, 38.91))));
+        assert_eq!(
+            quake.attrs,
+            [text("M 5.8"), text("https://x.org/1"), text("near"), text("Sat, 19 Dec 2026 21:36:22 GMT"), text("urn:1"), text("Past Week")]
+        );
+        // An Atom entry is an item too, as the notices beside this one call it.
+        assert_eq!(
+            said("usgs.atom", atom),
+            [["usgs: GeoRSS details this reader doesn't keep were left out: author on 1 item, elev on 1 item"]]
+        );
+        // A second place of another kind is a place the reader doesn't keep: a polygon beside
+        // the point it reads, a W3C point beside the line it reads.
+        let second = r#"<rss version="2.0" xmlns:georss="http://www.georss.org/georss" xmlns:geo="http://www.w3.org/2003/01/geo/wgs84_pos#">
+<channel><item><title>Both</title><georss:point>38.91 43.7259</georss:point>
+<georss:polygon>45 -110 46 -110 46 -111 45 -110</georss:polygon></item>
+<item><title>Fault</title><georss:line>45 -110 46 -111</georss:line><geo:lat>45</geo:lat><geo:long>-110</geo:long></item>
+</channel></rss>"#;
+        let places = "s: GeoRSS details this reader doesn't keep were left out: lat on 1 item, long on 1 item, polygon on 1 item";
+        assert_eq!(said("s.rss", second), [vec![places.to_string()], Vec::new()]);
+        // An element with a name that is read, but holding an address and nothing the reader takes
+        // (its own or of an element inside it), is said. One marked as having no value (`xsi:nil`)
+        // loses nothing, whatever else it carries; an attribute that is only named `nil` is kept.
+        // An item inside an item is read as a feature of its own, so the outer one doesn't lose it.
+        let media = r#"<rss version="2.0" xmlns:georss="http://www.georss.org/georss" xmlns:media="http://search.yahoo.com/mrss/"
+ xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<channel><item><title>A</title><georss:point>38.91 43.7259</georss:point><media:content url="https://x.org/1.jpg" type="image/jpeg"/>
+<georss:elev xsi:nil="true" unit="m"/><georss:radius xsi:nil="false"/><summary type="html"></summary></item>
+<item><title>B</title><georss:point>38.91 43.7259</georss:point><content type="xhtml"><div><img src="https://x.org/2.png"/></div></content></item>
+<item><title>C</title><georss:point>38.91 43.7259</georss:point><link url="https://x.org/a"/><category href="https://x.org/tag"/>
+<extra nil="payload"/></item>
+<item><title>D</title><georss:point>38.91 43.7259</georss:point><georss:elev xsi:nil="true">5</georss:elev>
+<item><title>Inside D</title><georss:point>38.91 43.7259</georss:point></item></item></channel></rss>"#;
+        let addresses = "m: GeoRSS details this reader doesn't keep were left out: content on 2 items, category on 1 item, \
+                         extra on 1 item, link on 1 item";
+        assert_eq!(said("m.rss", media), [[addresses]]);
+        // Everything read and nothing else: no notice, and each spelling's value is kept.
+        let layers = read("c.atom", clean.as_bytes()).unwrap();
+        let notes: Vec<&str> = layers.iter().flat_map(|(_, r)| r.messages.texts()).collect();
+        assert!(notes.is_empty(), "{notes:?}");
+        let points = &layers[0].0;
+        assert_eq!(points.features.len(), 4);
+        assert_eq!(
+            points.features[0].attrs,
+            [text("Atom"), text("https://x.org/a"), text("short"), text("2026-12-22T06:13:27Z"), text("urn:a"), text("Past Week")]
+        );
+        assert_eq!(points.features[1].attrs[2], text("long"));
+        assert_eq!(points.features[1].attrs[3], text("2026-12-19T21:36:22Z"));
+        assert_eq!(points.features[2].attrs[3], text("2026-12-19"));
     }
 
     #[test]

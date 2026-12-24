@@ -671,6 +671,13 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             georss(&["<georss:point>45 -71 46 -72</georss:point>"]),
             Imported("1 excess GeoRSS Point coordinate pair was left out"),
         ),
+        case(
+            "GeoRSS: an item's elevation",
+            "a.rss",
+            georss(&["<georss:point>45 -71</georss:point>"]),
+            georss(&["<georss:point>45 -71</georss:point><georss:elev>313</georss:elev>"]),
+            Expect::Classified(LossCode::DroppedElement, "elev on 1 item"),
+        ),
         // DXF.
         case(
             "DXF: an unreadable entity",
