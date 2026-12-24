@@ -35,9 +35,15 @@ pub struct TableState {
     focus_pass: Option<u64>,
     /// The sorted or filtered row indices for the table on screen.
     row_order: Option<RowOrder>,
-    /// Which columns are hidden and in what order, and which rows are left out, per table (view
-    /// only, kept for the session).
+    /// Which columns are hidden, in what order and how wide, and which rows are left out, per table
+    /// (view only, kept for the session).
     views: HashMap<ViewKey, TableView>,
+    /// The table as last drawn: the id of the [`Ui`] it was in, which table, and its columns with
+    /// their widths ([`TableView::columns`]). egui_extras keeps the widths under that id by position
+    /// alone: once any of these is another, it is given the view's. None after a sizing pass (egui
+    /// lays a window out once unseen as it opens and as its edge is first dragged), which leaves
+    /// egui_extras the columns only as wide as their text.
+    laid_out: Option<(egui::Id, ViewKey, Vec<(Option<(String, usize)>, f32)>)>,
     /// The project the views are for ([`rustgis_engine::Session::opened`]).
     opened: u64,
     /// The answer of Statistics… for a column, shown in a window until it is closed.
@@ -658,7 +664,7 @@ enum ColumnAction {
     Right,
 }
 
-/// How a table is shown: the order and visibility of its field columns, and which rows are left
+/// How a table is shown: the order, visibility and widths of its columns, and which rows are left
 /// out. Fields are kept by [`tag`] (name, and which field of that name), not by index, so deleting
 /// or adding a field leaves the other columns' state where it was. Fields missing from `order`
 /// (added since) follow at the end, in dataset order; tags no longer in the dataset are dropped by
@@ -669,6 +675,9 @@ struct TableView {
     order: Vec<(String, usize)>,
     /// Hidden fields' tags.
     hidden: Vec<(String, usize)>,
+    /// The widths of the columns not at their starting one ([`starting_width`]) when last drawn,
+    /// hidden ones too, by their fields' tags (None: Feature ID).
+    widths: HashMap<Option<(String, usize)>, f32>,
     /// The text typed in Filter rows…
     filter: String,
     /// Whether only the selected rows are listed.
@@ -682,12 +691,19 @@ fn tag(fields: &[Field], i: usize) -> Option<(String, usize)> {
     Some((name.clone(), fields.iter().take(i).filter(|f| &f.name == name).count()))
 }
 
+/// The width a column has until it is changed: Feature ID's (None), or a field's.
+fn starting_width(field: &Option<(String, usize)>) -> f32 {
+    if field.is_none() { 90.0 } else { 120.0 }
+}
+
 impl TableView {
-    /// Forget fields that are gone, so a field added later under the same name starts visible.
+    /// Forget fields that are gone, so a field added later under the same name starts visible, at
+    /// the starting width.
     fn repair(&mut self, fields: &[Field]) {
         let has = |(n, k): &(String, usize)| fields.iter().filter(|f| &f.name == n).count() > *k;
         self.order.retain(has);
         self.hidden.retain(has);
+        self.widths.retain(|field, _| field.as_ref().is_none_or(has));
     }
 
     /// Every field's index in display order, hidden ones included.
@@ -716,6 +732,17 @@ impl TableView {
     /// The field indices to show, in display order.
     fn shown(&self, fields: &[Field]) -> Vec<usize> {
         self.layout(fields).into_iter().filter(|&i| !self.is_hidden(fields, i)).collect()
+    }
+
+    /// The columns of the fields `shown`, by their tags, after Feature ID's (None), each with the
+    /// width it last had or its starting one.
+    fn columns(&self, fields: &[Field], shown: &[usize]) -> Vec<(Option<(String, usize)>, f32)> {
+        let tags = std::iter::once(None).chain(shown.iter().map(|&i| tag(fields, i)));
+        tags.map(|field| {
+            let width = self.widths.get(&field).copied().unwrap_or_else(|| starting_width(&field));
+            (field, width)
+        })
+        .collect()
     }
 
     /// How many fields are hidden.
@@ -1047,7 +1074,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
     // Data source: a layer or a standalone table. The header reads it through a short
     // borrow, never a clone, so the toolbar's commands run with no extra reference
     // pinning the rows (an edit would otherwise copy them).
-    let (title, key, table_instance, selected_n, total_n, shown, hidden_n) = {
+    let (title, key, table_instance, selected_n, total_n, shown, mut columns, hidden_n) = {
         let (ds, selected_n, title, key, table_instance) = match layer_id.and_then(|id| app.session.map().layer(id)) {
             Some(l) => (&l.dataset, l.selection.len(), l.name.clone(), ViewKey::Layer(l.instance_id()), None),
             None => match app.session.table_standalone.and_then(|id| app.session.project.table(id)) {
@@ -1071,8 +1098,9 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         let view = app.table.views.entry(key).or_default();
         view.repair(&ds.fields);
         let shown = view.shown(&ds.fields);
+        let columns = view.columns(&ds.fields, &shown);
         let hidden_n = view.hidden_count(&ds.fields);
-        (title, key, table_instance, selected_n, ds.features.len(), shown, hidden_n)
+        (title, key, table_instance, selected_n, ds.features.len(), shown, columns, hidden_n)
     };
     // By what is shown: a stale layer id with a table shown aims nothing at the layer.
     let is_layer = matches!(key, ViewKey::Layer(_));
@@ -1305,6 +1333,10 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
     let mut by_other_name = false;
     // The row right-clicked, or whose menu is open.
     let mut menu_row: Option<rowmenu::RowAt> = None;
+    // Whether the widths egui_extras has may be other columns', so that it is given the view's. Not
+    // in every pass: what a drag does to a width is read in the next one, which would undo it.
+    let place = ui.scope_id();
+    let stale = app.table.laid_out.as_ref().is_none_or(|(at, view, was)| *at != place || *view != key || *was != columns);
     // Each table scrolls by itself: another one shown starts at its first row and column. By the
     // project too, as another one's standalone tables have the same ids.
     let scroll = (key, app.session.opened);
@@ -1316,10 +1348,13 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
             .striped(true)
             .resizable(true)
             .sense(Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::initial(90.0).at_least(54.0));
-        for _ in &shown {
-            tb = tb.column(Column::initial(120.0).at_least(50.0).clip(true));
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+        for (field, width) in &columns {
+            let column = Column::initial(*width);
+            tb = tb.column(if field.is_none() { column.at_least(54.0) } else { column.at_least(50.0).clip(true) });
+        }
+        if stale {
+            tb.reset();
         }
         if let Some((at, _)) = reveal {
             tb = tb.scroll_to_row(at, None).animate_scrolling(false);
@@ -1464,6 +1499,10 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                 }
             })
             .body(|body| {
+                // As an edge dragged or double-clicked in the last pass left them.
+                for ((_, width), now) in columns.iter_mut().zip(body.widths()) {
+                    *width = *now;
+                }
                 body.rows(22.0, row_count, |mut row| {
                     let r = match rows {
                         Some(rows) => {
@@ -1625,6 +1664,13 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         };
     }
     if let Some(view) = app.table.views.get_mut(&key) {
+        for (field, width) in &columns {
+            if *width == starting_width(field) {
+                view.widths.remove(field);
+            } else {
+                view.widths.insert(field.clone(), *width);
+            }
+        }
         match column_action {
             Some((i, ColumnAction::Hide)) => {
                 view.hide(&ds.fields, i);
@@ -1641,6 +1687,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
             view.show_all();
         }
     }
+    app.table.laid_out = (!ui.is_sizing_pass()).then_some((place, key, columns));
     // A cell scrolled out of view loses the focus unseen: kept, as a click elsewhere (left
     // as it was on Escape).
     if !drawn
@@ -2015,6 +2062,9 @@ fn refusal(text: &str, field: &rustgis_engine::data::Field) -> String {
 
 #[cfg(test)]
 mod count_tests;
+
+#[cfg(test)]
+mod width_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod window_tests;
