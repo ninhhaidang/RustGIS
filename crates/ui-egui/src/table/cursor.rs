@@ -96,6 +96,23 @@ impl Shown<'_> {
         self.cell(at, field)
     }
 
+    /// The cell Tab (`back`: Shift+Tab) goes to from field `field` of the row at `row`: the next
+    /// one along the row, as the columns are shown, that can be typed in. Feature ID, pictures and
+    /// a column whose name finds another field are passed over. None at the end of the row.
+    pub fn beside(&self, (row, fid, field): (usize, u64, usize), back: bool) -> Option<(usize, u64, usize)> {
+        let at = self.columns.iter().position(|&c| c == field)?;
+        let typed = |&c: &usize| {
+            let named = self.ds.fields.get(c).is_some_and(|f| self.ds.field_index(&f.name) == Some(c));
+            named && !matches!(self.ds.value(row, c), ValueRef::Text(s) if crate::mapview::is_picture(s))
+        };
+        let next = if back {
+            self.columns.get(..at)?.iter().copied().rev().find(typed)
+        } else {
+            self.columns.get(at + 1..)?.iter().copied().find(typed)
+        };
+        Some((row, fid, next?))
+    }
+
     /// Opens the editor on field `field` of feature `fid`, in row `row`: what a double-click on a
     /// cell does, and Enter on the current one. What the editor open before it holds is kept first,
     /// in `commits` (once: it may have been kept on losing the focus, or left by `cancel`). False,
@@ -155,6 +172,11 @@ pub(super) struct Current {
 }
 
 impl Current {
+    /// Its feature's id.
+    pub fn fid(&self) -> u64 {
+        self.fid
+    }
+
     /// The index of its field: Some(None) for Feature ID, None when the field has gone.
     fn field_index(&self, ds: &Dataset) -> Option<Option<usize>> {
         let Some((name, nth)) = &self.field else { return Some(None) };

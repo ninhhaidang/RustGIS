@@ -29,6 +29,8 @@ pub struct TableState {
     /// The displayed schema that gives a positional sort its meaning, until a command changes it.
     sort_schema: Option<(ViewKey, Vec<Field>)>,
     editing: Option<CellEdit>,
+    /// Tab pressed in the cell editor, until the next cell opens.
+    tab: Option<Tab>,
     /// The column header being renamed (Rename Column…), typed in where its name is shown.
     renaming: Option<ColumnRename>,
     /// The pass the cell editor or the rename box last had the focus in (see [`had_focus`]).
@@ -556,7 +558,10 @@ pub(crate) fn prune_views(app: &mut RustGisApp) {
     if app.table.opened != app.session.opened {
         app.table.views.clear();
         app.table.stats = None;
-        app.table.editing = None;
+        drop_editing(app);
+        if let Some(tab) = app.table.tab.take() {
+            notify_stranded(app, &stranded_text(&tab.typed));
+        }
         app.table.renaming = None;
         app.table.sort = None;
         app.table.sort_schema = None;
@@ -585,13 +590,11 @@ pub(crate) fn prune_views(app: &mut RustGisApp) {
             app.table.sort_schema = current.map(|fields| (key, fields.clone()));
         }
     }
-    if app.table.editing.as_ref().is_some_and(|edit| {
+    let drop_edit = app.table.editing.as_ref().is_some_and(|edit| {
         // By the columns alone: a column renamed (its alias) keeps the draft typed in it.
         fields_for(edit.view).is_none_or(|fields| !same_columns(fields, &edit.schema))
             || matches!(edit.view, ViewKey::Table(id) if project.table(id).is_none_or(|t| Some(t.instance_id()) != edit.table_instance))
-    }) {
-        app.table.editing = None;
-    }
+    });
     // The column being renamed is gone, or another field took its place.
     if app.table.renaming.as_ref().is_some_and(|r| {
         fields_for(r.view).is_none_or(|fields| !same_columns(fields, &r.schema))
@@ -610,6 +613,9 @@ pub(crate) fn prune_views(app: &mut RustGisApp) {
         ViewKey::Table(id) => project.table(id).is_none_or(|t| !a.fits(a.view, Some(t.instance_id()), &t.dataset)),
     }) {
         app.table.anchor = None;
+    }
+    if drop_edit {
+        drop_editing(app);
     }
 }
 
@@ -821,13 +827,109 @@ struct CellEdit {
     /// Just opened: the editor takes the keyboard focus this frame. Taken every frame, Enter
     /// couldn't let it go and nothing was ever kept (#1182).
     focus: bool,
+    /// Set for a box that takes the focus before it is drawn, for `typed` to go into it.
+    early: Option<Early>,
+    /// The keys pressed before this box could take them.
+    typed: Vec<egui::Event>,
+    /// Its row's place among the rows shown, when last drawn: moved (a value saved in the
+    /// background re-sorts the rows), it is scrolled to.
+    place: Option<usize>,
+}
+
+/// What a box taking the focus early has selected.
+#[derive(Clone, Copy)]
+enum Early {
+    /// Opened by Tab: all of the value.
+    All,
+    /// Moved with its row: what was selected before.
+    Kept(Option<egui::text::CCursorRange>),
+}
+
+/// Tab pressed in a cell: where from, and what was typed after it. Acted on once the value is
+/// kept, so the next cell is found in the rows as they are then.
+struct Tab {
+    view: ViewKey,
+    table_instance: Option<u64>,
+    fid: u64,
+    col: usize,
+    back: bool,
+    typed: Vec<egui::Event>,
+}
+
+/// Takes a Tab (or Shift+Tab) out of this frame's input, with the keys and text after it, which
+/// are the next cell's: Some(back, those). Pointer and window events stay where they are.
+fn take_tab(events: &mut Vec<egui::Event>) -> Option<(bool, Vec<egui::Event>)> {
+    let leaving = |e: &egui::Event| match e {
+        egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers: m, .. } if !(m.ctrl || m.alt || m.command || m.mac_cmd) => {
+            Some(Some(m.shift))
+        }
+        egui::Event::Key { key: egui::Key::Enter | egui::Key::Escape, pressed: true, .. } => Some(None),
+        _ => None,
+    };
+    let (at, back) = events.iter().enumerate().find_map(|(i, e)| Some((i, leaving(e)?)))?;
+    // Enter or Escape first: they end the edit, and a Tab after them isn't the cell's.
+    let back = back?;
+    let mut after = events.split_off(at);
+    after.remove(0);
+    let typed = take_typing(&mut after);
+    events.append(&mut after);
+    Some((back, typed))
+}
+
+/// Takes the keys and text out of `events`, leaving the pointer and window events.
+fn take_typing(events: &mut Vec<egui::Event>) -> Vec<egui::Event> {
+    use egui::Event;
+    let (typed, stay) = std::mem::take(events)
+        .into_iter()
+        .partition(|e| matches!(e, Event::Key { .. } | Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut | Event::Ime(_)));
+    *events = stay;
+    typed
+}
+
+/// Text committed by typing, pasting or an IME in `events`, left without a cell to go into.
+fn stranded_text(events: &[egui::Event]) -> String {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            egui::Event::Text(text) | egui::Event::Paste(text) | egui::Event::Ime(egui::ImeEvent::Commit(text)) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Reports text typed after a Tab that had no cell left to open.
+fn notify_stranded(app: &mut RustGisApp, text: &str) {
+    if !text.is_empty() {
+        let msg = crate::i18n::fmt("“{text}” wasn't written: no next cell opened after Tab.", &[("text", text)]);
+        app.session.notify(msg, true);
+    }
+}
+
+/// Drops any open cell editor, reporting committed text buffered in it before its box could draw.
+fn drop_editing(app: &mut RustGisApp) {
+    if let Some(e) = app.table.editing.take() {
+        notify_stranded(app, &stranded_text(&e.typed));
+    }
 }
 
 impl CellEdit {
     /// An edit of column `col` in its opening schema, starting from `text` and taking focus.
     /// A schema change or table replacement discards it instead of redirecting the draft.
     fn new(view: ViewKey, fid: u64, col: usize, text: String, fields: &[Field], table_instance: Option<u64>) -> CellEdit {
-        CellEdit { view, fid, col, table_instance, schema: fields.to_vec(), was: text.clone(), text, focus: true }
+        let schema = fields.to_vec();
+        CellEdit {
+            view,
+            fid,
+            col,
+            table_instance,
+            schema,
+            was: text.clone(),
+            text,
+            focus: true,
+            early: None,
+            typed: Vec::new(),
+            place: None,
+        }
     }
 }
 
@@ -964,7 +1066,12 @@ fn begin(app: &mut RustGisApp, ctx: &egui::Context) -> Option<(Vec<egui::Key>, O
     // another, it is dropped rather than written later to whatever row has its place.
     let showing = showing(app);
     if app.table.editing.as_ref().is_some_and(|e| Some(e.view) != showing) {
-        app.table.editing = None;
+        drop_editing(app);
+    }
+    if app.table.tab.as_ref().is_some_and(|t| Some(t.view) != showing)
+        && let Some(tab) = app.table.tab.take()
+    {
+        notify_stranded(app, &stranded_text(&tab.typed));
     }
     if app.table.renaming.as_ref().is_some_and(|r| Some(r.view) != showing) {
         app.table.renaming = None;
@@ -1119,7 +1226,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
             if ui.add(egui::Button::new(tl!("×")).frame(false)).on_hover_text(tl!("Close table")).clicked() {
                 app.session.table_layer = None;
                 app.session.table_standalone = None;
-                app.table.editing = None;
+                drop_editing(app);
             }
             // Detach, or in its window Attach, the way back, stays in sight by Close, outside the
             // toolbar's scrolling row: the window is never so narrow that Attach can't show.
@@ -1258,13 +1365,71 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
     // The grid borrows the data source (the toolbar's commands may have changed it) until
     // the frame's commands are resolved to what they need, below.
     let streamed = is_layer && layer_id.and_then(|id| app.session.map().layer(id)).is_some_and(|l| l.is_streamed());
-    let Some((ds, selection)) = source(&app.session, &app.table.table_selection, layer_id, key) else { return };
+    let Some((ds, selection)) = source(&app.session, &app.table.table_selection, layer_id, key) else {
+        if let Some(tab) = app.table.tab.take() {
+            notify_stranded(app, &stranded_text(&tab.typed));
+        }
+        return;
+    };
     let (filter, selected_only) = app.table.views.get(&key).map_or(("", false), |view| (view.filter.as_str(), view.selected_only));
     let rows = RowOrder::displayed(&mut app.table.row_order, ds, app.table.sort, filter, selected_only.then_some(selection));
     let row_count = rows.map_or(ds.features.len(), <[usize]>::len);
     let table = cursor::Shown { view: key, table_instance, ds, rows, columns: &shown };
     if app.table.current.as_mut().is_some_and(|c| !c.follow(&table)) {
         app.table.current = None;
+    }
+    // Text typed after a Tab that had no next cell to go to.
+    let mut stranded = String::new();
+    // Tab's value is kept by now: the next cell opens in the rows as they are with it. A row the
+    // filter now leaves out ends the editing.
+    if let Some(tab) = app.table.tab.take() {
+        let matched = tab.view == key && tab.table_instance == table_instance && app.table.editing.is_none();
+        let next = if matched {
+            let from = app.table.current.as_mut().filter(|c| c.fid() == tab.fid).and_then(|c| c.editable(&table));
+            from.filter(|from| from.2 == tab.col).and_then(|from| table.beside(from, tab.back))
+        } else {
+            None
+        };
+        // (Nothing is being edited, so there is no earlier value for this to keep.)
+        if let Some(next) = next
+            && table.open_editor(next, &mut app.table.editing, &mut Vec::new(), None)
+        {
+            app.table.current = app.table.current.as_mut().and_then(|c| c.place(&table)).and_then(|at| table.cell(at, Some(next.2)));
+            app.table.reveal = true;
+            if let Some(e) = app.table.editing.as_mut() {
+                (e.early, e.typed) = (Some(Early::All), tab.typed);
+            }
+        } else {
+            // What was typed after it has no cell to go into.
+            stranded = stranded_text(&tab.typed);
+            if matched {
+                ui.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+            }
+        }
+        ui.ctx().request_repaint();
+    }
+    // A value saved in the background can re-sort the rows under the cell being typed in.
+    if let Some(e) = app.table.editing.as_mut().filter(|e| e.view == key) {
+        let place = app.table.current.as_mut().filter(|c| c.fid() == e.fid).and_then(|c| c.place(&table));
+        if e.place.is_some() && place.is_some() && e.place != place && !e.focus {
+            let id = egui::Id::unique(("table_cell", key, e.fid, e.col));
+            // Only while the cell box itself holds the keyboard focus (app Ctrl/Cmd shortcuts have
+            // already run in `chrome::shortcuts` / `window_shortcuts` before `contents`).
+            if ui.memory(|m| m.has_focus(id)) {
+                app.table.reveal = true;
+                // The rows are scrolled to it only by the next frame, so the box may not be drawn in
+                // this one: it takes the focus again when it is, with what is typed until then.
+                e.focus = true;
+                let selected = egui::text_edit::TextEditState::load(ui.ctx(), id).and_then(|state| state.cursor.char_range());
+                e.early = Some(Early::Kept(selected));
+                e.typed = ui.input_mut(|i| take_typing(&mut i.events));
+            }
+        }
+        e.place = place.or(e.place);
     }
     let mark = app.table.current.as_ref().and_then(|c| c.mark(ds));
     // The place and field of the current cell, when this frame is to scroll to it.
@@ -1317,6 +1482,8 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
     // Whether the cell being typed in was laid out (its row scrolled into view).
     let mut drawn = false;
     let mut cancel: Option<(u64, usize)> = None;
+    // Tab pressed in the cell being typed in, and that row's place among those shown.
+    let mut tabbed: Option<(usize, Tab)> = None;
     let mut sort_click: Option<usize> = None;
     let mut column_action: Option<(usize, ColumnAction)> = None;
     // A text field to convert to dates ("date") or date-times ("datetime").
@@ -1556,8 +1723,42 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                                     drawn = true;
                                     // Named for its field (a screen reader says what it edits; an empty cell shows it).
                                     let name = ds.fields.get(c).map(|f| f.name.as_str()).unwrap_or_default();
+                                    let id = egui::Id::unique(("table_cell", key, oid, c));
+                                    // Opened by Tab, or moved with its row, the box takes the focus before
+                                    // it is drawn, for what has been typed to go into it.
+                                    let mut just_focused = false;
+                                    if e.focus
+                                        && let Some(early) = e.early.take()
+                                    {
+                                        just_focused = true;
+                                        e.focus = false;
+                                        ui.memory_mut(|m| m.request_focus(id));
+                                        let (mut state, selected) = match early {
+                                            Early::All => {
+                                                let all = egui::text::CCursorRange::two(
+                                                    egui::text::CCursor::new(0),
+                                                    egui::text::CCursor::new(e.text.chars().count()),
+                                                );
+                                                (egui::text_edit::TextEditState::default(), Some(all))
+                                            }
+                                            Early::Kept(range) => {
+                                                (egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default(), range)
+                                            }
+                                        };
+                                        state.cursor.set_char_range(selected);
+                                        state.store(ui.ctx(), id);
+                                        let mut typed = std::mem::take(&mut e.typed);
+                                        ui.input_mut(|i| {
+                                            typed.append(&mut i.events);
+                                            i.events = typed;
+                                        });
+                                    }
+                                    // Tab is taken here, before the box and egui's own focus moving.
+                                    let tab = ui.memory(|m| m.has_focus(id)).then(|| ui.input_mut(|i| take_tab(&mut i.events))).flatten();
                                     let te = ui.add(
                                         egui::TextEdit::singleline(&mut e.text)
+                                            .id(id)
+                                            .lock_focus(true)
                                             .hint_text(name)
                                             .text_color(t.text)
                                             .desired_width(f32::INFINITY),
@@ -1571,7 +1772,16 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                                     // Enter, Tab or a click elsewhere keeps the value; Escape
                                     // leaves the cell as it was (the shortcuts leave it to the
                                     // cell, see `had_focus`).
-                                    if te.lost_focus() {
+                                    // In the frame it takes the focus early, egui doesn't report it
+                                    // lost: an Enter or Escape typed ahead is read here.
+                                    let left_at_once = just_focused && (!te.has_focus() || ui.input(|i| i.key_pressed(egui::Key::Escape)));
+                                    if left_at_once {
+                                        te.surrender_focus();
+                                    }
+                                    if let Some((back, typed)) = tab {
+                                        commits.push((oid, c, e.text.clone(), e.was.clone()));
+                                        tabbed = Some((at, Tab { view: key, table_instance, fid: oid, col: c, back, typed }));
+                                    } else if te.lost_focus() || left_at_once {
                                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                                             cancel = Some((oid, c));
                                         } else {
@@ -1687,6 +1897,8 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
             view.show_all();
         }
     }
+    // The cell Tab left is the current one.
+    let left = tabbed.as_ref().and_then(|(at, tab)| table.cell(*at, Some(tab.col)));
     app.table.laid_out = (!ui.is_sizing_pass()).then_some((place, key, columns));
     // A cell scrolled out of view loses the focus unseen: kept, as a click elsewhere (left
     // as it was on Escape).
@@ -1695,6 +1907,9 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         && !(had_focus(&app.table, pass) && ui.input(|i| i.key_pressed(egui::Key::Escape)))
     {
         commits.push((e.fid, e.col, e.text, e.was));
+    }
+    if left.is_some() {
+        app.table.current = left;
     }
     // What the frame's commands need from the data source, read now so that none of them
     // runs while the grid's borrow (or a copy) holds the rows.
@@ -1714,6 +1929,13 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         })
     });
     let commits: Vec<_> = commits.into_iter().map(|(fid, c, text, was)| (fid, c, text, was, ds.fields.get(c).cloned())).collect();
+    // Its value refused, the editor opens again on the cell Tab left.
+    let tabbed = tabbed.map(|(_, tab)| {
+        ui.ctx().request_repaint();
+        (tab, ds.fields.clone())
+    });
+    let mut refused: Option<(u64, usize, String, String)> = None;
+    notify_stranded(app, &stranded);
     if let Some((i, name)) = statistics
         && let Some(layer) = layer_id
     {
@@ -1755,7 +1977,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         }
     }
     if let Some((col, name, text, schema)) = rename_column {
-        app.table.editing = None;
+        drop_editing(app);
         app.table.renaming = Some(ColumnRename { view: key, table_instance, schema, col, name, text, focus: true });
     }
     if let Some(name) = delete_field {
@@ -1814,6 +2036,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         if !fits(&text, fd.ty) {
             let msg = refusal(&text, &fd);
             app.session.notify(msg, true);
+            refused = Some((fid, c, text, was));
             continue;
         }
         // A standalone table's value goes by row number: while an edit of the table is still
@@ -1827,14 +2050,31 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                 &[("text", text.trim()), ("field", &fd.name)],
             );
             app.session.notify(msg, true);
+            refused = Some((fid, c, text, was));
             continue;
         }
         // Refused (editing turned off, a domain or rule): said, unless the command said so.
         let mark = app.session.notice_mark();
-        if let Err(e) = app.run("edit.setValue", target(json!({"row": r, "field": fd.name, "value": text})))
-            && app.session.notices_since(mark).is_empty()
-        {
-            app.session.notify(e, true);
+        if let Err(e) = app.run("edit.setValue", target(json!({"row": r, "field": fd.name, "value": text}))) {
+            if app.session.notices_since(mark).is_empty() {
+                app.session.notify(e, true);
+            }
+            refused = Some((fid, c, text, was));
+        }
+    }
+    if let Some((tab, schema)) = tabbed {
+        match refused.filter(|r| r.0 == tab.fid && r.1 == tab.col) {
+            // It stays on the cell with what was typed; Escape leaves it.
+            Some((fid, col, text, was)) => {
+                let mut again = CellEdit::new(key, fid, col, text, &schema, table_instance);
+                again.was = was;
+                // What was typed after the Tab is this box's, the caret where it was.
+                let id = egui::Id::unique(("table_cell", key, fid, col));
+                let selected = egui::text_edit::TextEditState::load(ui.ctx(), id).and_then(|state| state.cursor.char_range());
+                (again.early, again.typed) = (Some(Early::Kept(selected)), tab.typed);
+                app.table.editing = Some(again);
+            }
+            None => app.table.tab = Some(tab),
         }
     }
     // Last, so a cell being typed in is kept before the menu's rows act.
@@ -2063,6 +2303,8 @@ fn refusal(text: &str, field: &rustgis_engine::data::Field) -> String {
 #[cfg(test)]
 mod count_tests;
 
+#[cfg(test)]
+mod tab_tests;
 #[cfg(test)]
 mod width_tests;
 

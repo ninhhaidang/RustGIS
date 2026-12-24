@@ -748,6 +748,7 @@ with `{"layer":"parcels"}`.
 | ++ctrl+d++ | Duplicate the selected layout element |
 | Arrow keys / ++shift++ + arrow keys | Nudge the selected layout element / nudge it further |
 | Arrow keys / ++enter++ | In the attribute table, move the current cell / edit it |
+| ++tab++ / ++shift+tab++ | While typing in a table cell, keep the value and edit the next / previous cell |
 | ++alt+shift+right++ / ++alt+shift+left++ | Indent the active layer into the group above it / outdent it out of its group |
 | ++alt+shift+up++ / ++alt+shift+down++ | Move the active layer up / down one step in the Layers pane |
 | ++f2++ | Rename the active layer; on the map and layout tabs, and in a layout, the map or layout in view |

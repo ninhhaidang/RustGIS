@@ -76,6 +76,17 @@ table is in use the arrow keys don't pan, turn or tilt the map or nudge a layout
 scroll the map or layout and they do again. While you type in a cell or in **Filter rows…**, the
 keys are the text box's. A shortcut you give an arrow key or Enter still runs its command.
 
+While you type in a cell, **Tab** keeps the value and opens the next cell to the right, and
+**Shift+Tab** the next one to the left, with its value selected so that typing replaces it. They go
+by the columns as shown, passing over **Feature ID**, pictures and a column whose name is also
+another's. At the end of the row the editor closes and the outline stays on the cell. If the value
+can't be saved (letters in a number column, say), it says why and the editor stays where it is until
+you correct it or press Escape. A row the value moves in a sorted table is scrolled to; one the
+filter now hides ends the editing. On the desktop, a standalone table's values are saved in the
+background: one typed while the last is still being saved isn't written, it says so, and Tab leaves
+the editor on its cell with it, to press Tab or Enter again once the save has finished. A value
+refused only as it is saved (by a data rule, say) is said after the editor has moved on.
+
 **Detach**, at the end of the table's toolbar, moves the table to a window of its own, for a
 second monitor: a system window on the desktop, a window inside the app in the browser. There it
 fills the window rather than a strip under the map, with the same layer or table, sorting, filter,
