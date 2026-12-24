@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
-use super::{BYTES_FLOOR, CsvOptions, LayerRead, check_size, file_size_error, is_citygml, is_cityjson, max_bytes};
+use super::{BYTES_FLOOR, CsvOptions, LayerRead, check_size, is_citygml, is_cityjson, max_bytes};
 use crate::formats::{self, ReadBackend};
 use crate::{DataError, Dataset, ReadReport, Result};
 
@@ -257,7 +257,7 @@ fn read_bounded(path: &Path, file_name: &str, limit: u64) -> Result<Vec<u8>> {
     let metadata = file.metadata()?;
     let size = metadata.len();
     if size > limit {
-        return Err(DataError::Format(file_size_error(file_name, limit)));
+        return Err(DataError::Format(super::file_too_large(file_name, size, limit)));
     }
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(size as usize).map_err(std::io::Error::other)?;
@@ -282,7 +282,7 @@ fn decode_bytes(reader: Reader, input: BytesInput<'_>, mode: Mode) -> Result<Vec
 }
 
 fn check_bytes(file_name: &str, bytes: &[u8], max: u64) -> Result<()> {
-    if bytes.len() as u64 > max { Err(DataError::Format(file_size_error(file_name, max))) } else { Ok(()) }
+    if bytes.len() as u64 > max { Err(DataError::Format(super::file_too_large(file_name, bytes.len() as u64, max))) } else { Ok(()) }
 }
 
 fn require_layers(layers: &[LayerRead], file_name: &str) -> Result<()> {
@@ -346,11 +346,55 @@ pub(crate) fn geojson(input: BytesInput<'_>) -> Result<Vec<LayerRead>> {
 }
 
 pub(crate) fn geojson_path(path: &Path, options: ReadOptions<'_>) -> Result<Vec<LayerRead>> {
+    if let Some(read) = past_text_limit(path, &options)? {
+        return Ok(read);
+    }
     check_size(path)?;
     read_geojson(&crate::provenance::read_to_string(path)?, stem(path, "layer"), &options)
 }
 
+/// A GeoJSON file past what is read into memory as text ([`max_bytes`]) read from the file a
+/// feature at a time instead, within the whole-read budget (`None` for a smaller one, read as
+/// text). A TopoJSON or CityJSON file, which is read whole, keeps the limit: it is refused.
+fn past_text_limit(path: &Path, options: &ReadOptions<'_>) -> Result<Option<Vec<LayerRead>>> {
+    crate::open_guard::check(path)?;
+    let len = std::fs::metadata(path)?.len();
+    let max = max_bytes();
+    if len <= max {
+        return Ok(None);
+    }
+    let file_name = path.to_string_lossy();
+    // The document's head, past any white space before it (read a piece at a time, Cancel looked
+    // at between pieces).
+    let mut file = std::io::BufReader::new(File::open(path)?);
+    loop {
+        crate::progress::check()?;
+        let piece = std::io::BufRead::fill_buf(&mut file)?;
+        if piece.is_empty() {
+            break;
+        }
+        let blank = piece.iter().take_while(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')).count();
+        let done = blank < piece.len();
+        std::io::BufRead::consume(&mut file, blank);
+        if done {
+            break;
+        }
+    }
+    let mut head = Vec::new();
+    file.take(512).read_to_end(&mut head)?;
+    let head = String::from_utf8_lossy(&head);
+    // Only an object can be a FeatureCollection: another JSON value is read whole, so refused by size.
+    let object = head.trim_start_matches(['\u{feff}', ' ', '\t', '\r', '\n']).starts_with('{');
+    if !object || crate::cityjson::is_cityjson_name(&file_name) || crate::topojson::looks_like_topojson(&head) {
+        return Err(DataError::Format(super::file_too_large(&file_name, len, max)));
+    }
+    Ok(Some(plain([super::geojson_file::read(path, stem(path, "layer"), options.split_collections)?])))
+}
+
 pub(crate) fn json_path(path: &Path, options: ReadOptions<'_>) -> Result<Vec<LayerRead>> {
+    if let Some(read) = past_text_limit(path, &options)? {
+        return Ok(read);
+    }
     check_size(path)?;
     let text = crate::provenance::read_to_string(path)?;
     let leaf = path.file_name().and_then(|n| n.to_str()).unwrap_or("layer.json");
@@ -470,6 +514,23 @@ pub(crate) fn workbook(input: BytesInput<'_>) -> Result<Vec<LayerRead>> {
 
 pub(crate) fn zip(input: BytesInput<'_>) -> Result<Vec<LayerRead>> {
     super::read_zip_layers_with_encoding(input.file_name, &input.bytes, &input.options.csv, input.options.encoding)
+}
+
+/// A KML or KMZ file: past the size every computer reads whole, read from the file a placemark at
+/// a time ([`crate::kml::read_file`]; its ground overlays aren't layers), else read whole within it.
+pub(crate) fn kml_path(path: &Path, options: ReadOptions<'_>) -> Result<Vec<LayerRead>> {
+    crate::open_guard::check(path)?;
+    if crate::kml::reads_from_file(path) {
+        return Ok(crate::kml::read_file(path)?
+            .layers
+            .into_iter()
+            .map(|l| LayerRead { dataset: l.dataset, report: l.report, styles: l.styles, group: None })
+            .collect());
+    }
+    let file_name = path.to_string_lossy();
+    let bytes = read_bounded(path, &file_name, BYTES_FLOOR.min(max_bytes()))?;
+    let ext = extension(path);
+    kml(BytesInput { file_name: &file_name, extension: &ext, bytes: Cow::Owned(bytes), options, gml_application_members: true })
 }
 
 pub(crate) fn kml(input: BytesInput<'_>) -> Result<Vec<LayerRead>> {
@@ -714,11 +775,12 @@ mod tests {
     #[test]
     fn frame_added_format_is_rejected_before_buffering() {
         let dir = SampleDirectory::new();
-        let path = dir.0.join("sites.kml");
+        // (A KML past the floor is read from its file instead, a placemark at a time.)
+        let path = dir.0.join("sites.rss");
         std::fs::File::create(&path).unwrap().set_len(BYTES_FLOOR + 1).unwrap();
         let capture = crate::provenance::Capture::start();
         let err = super::super::with_max_bytes(2 * BYTES_FLOOR, || read(ReadInput::path(&path))).err().unwrap();
-        assert_eq!(err.to_string(), file_size_error(path.to_str().unwrap(), BYTES_FLOOR));
+        assert_eq!(err.to_string(), super::super::file_too_large(path.to_str().unwrap(), BYTES_FLOOR + 1, BYTES_FLOOR));
         assert!(capture.inputs().is_empty());
     }
 

@@ -7,7 +7,7 @@
 //! way); a larger one is read through a buffer, so it's never held whole. Smaller files are loaded
 //! whole by `io::read_path`.
 
-use std::fs::{File, Metadata};
+use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -17,6 +17,7 @@ use crate::io::{
     FeatureSink, Schema, declared_crs, geojson_attrs, geojson_decoded_bytes, geojson_geometry, geojson_geometry_workspace, geojson_has_z,
     json_decode_workspace, json_decode_workspace_bound, latitude_past_poles, swapped_latitude_note,
 };
+use crate::provenance::FileVersion;
 use crate::{DataError, Feature, GeometryType, Result};
 use rustgis_geom::Extent;
 use serde_json::Value as Json;
@@ -33,37 +34,6 @@ pub const IN_PLACE_ABOVE: u64 = 32 << 20;
 struct Place {
     offset: u64,
     len: u32,
-}
-
-/// Metadata of the opened file, cheap to compare without reading the whole source again.
-#[derive(PartialEq, Eq)]
-struct FileVersion {
-    len: u64,
-    modified: Option<std::time::SystemTime>,
-    // On Unix, also catch replacements and edits that preserve the modification time.
-    #[cfg(unix)]
-    identity_and_change: (u64, u64, i64, i64),
-}
-
-impl FileVersion {
-    fn of(metadata: &Metadata) -> Self {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        Self {
-            len: metadata.len(),
-            modified: metadata.modified().ok(),
-            #[cfg(unix)]
-            identity_and_change: (metadata.dev(), metadata.ino(), metadata.ctime(), metadata.ctime_nsec()),
-        }
-    }
-
-    /// Checks the same handle used for the scan or visit, including changes during the read.
-    fn check(&self, file: &File) -> Result<()> {
-        if *self != Self::of(&file.metadata()?) {
-            return Err(bad("the file changed on disk since it was opened. Reopen the layer and try again"));
-        }
-        Ok(())
-    }
 }
 
 /// A GeoJSON FeatureCollection read in place.
@@ -268,9 +238,9 @@ impl GeoJsonSource {
         let mut scan = Scan::default();
         // How far the scan has come, in bytes of the file; Cancel stops it, said as such rather than
         // as the JSON error it ends with.
-        crate::progress::begin(usize::try_from(version.len).unwrap_or(usize::MAX));
+        crate::progress::begin(usize::try_from(version.len()).unwrap_or(usize::MAX));
         let failed = |e: serde_json::Error| if crate::progress::check().is_err() { DataError::Cancelled } else { bad(e) };
-        let (rest, members) = if version.len <= in_memory {
+        let (rest, members) = if version.len() <= in_memory {
             let mut text = String::new();
             file.read_to_string(&mut text)?;
             crate::provenance::buffer(path, &file, text.as_bytes());
@@ -349,7 +319,7 @@ impl GeoJsonSource {
         }
         let unreadable = scan.skipped;
         let skipped_collection = scan.skipped_collection;
-        version.check(&file)?;
+        version.check(&file, "GeoJSON")?;
         Ok(GeoJsonSource {
             guard: crate::open_guard::Kept::now(),
             info,
@@ -413,7 +383,7 @@ impl GeoJsonSource {
         rows.check_workspace(crate::memory::allocation_block(BUFFER))?;
         self.guard.check(&self.path)?;
         let mut f = BufReader::with_capacity(BUFFER, crate::provenance::open(&self.path)?);
-        self.version.check(f.get_ref())?;
+        self.version.check(f.get_ref(), "GeoJSON")?;
         let mut pos = 0;
         let mut buf = Vec::new();
         let mut batch = Batch { complete: true, ..Batch::default() };
@@ -482,7 +452,7 @@ impl GeoJsonSource {
             }
         }
         rows.finish()?;
-        self.version.check(f.get_ref())?;
+        self.version.check(f.get_ref(), "GeoJSON")?;
         Ok(batch)
     }
     /// Re-reads the verified opened file version through the bounded whole-file collection
@@ -493,17 +463,17 @@ impl GeoJsonSource {
         }
         self.guard.check(&self.path)?;
         let mut file = crate::provenance::open(&self.path)?;
-        self.version.check(&file)?;
-        let file_bytes = usize::try_from(self.version.len).ok().map(crate::memory::allocation_block);
+        self.version.check(&file, "GeoJSON")?;
+        let file_bytes = usize::try_from(self.version.len()).ok().map(crate::memory::allocation_block);
         let Some(remaining) = file_bytes.and_then(|bytes| budget.checked_sub(bytes)) else {
             return Ok(None);
         };
-        if self.version.len > crate::io::max_bytes() || remaining == 0 {
+        if self.version.len() > crate::io::max_bytes() || remaining == 0 {
             return Ok(None);
         }
         let mut text = String::new();
-        std::io::Read::by_ref(&mut file).take(self.version.len.saturating_add(1)).read_to_string(&mut text)?;
-        self.version.check(&file)?;
+        std::io::Read::by_ref(&mut file).take(self.version.len().saturating_add(1)).read_to_string(&mut text)?;
+        self.version.check(&file, "GeoJSON")?;
         crate::provenance::buffer(&self.path, &file, text.as_bytes());
         let remaining = budget.saturating_sub(crate::memory::allocation_block(text.capacity()));
         if remaining == 0 {

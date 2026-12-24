@@ -18,6 +18,7 @@ use crate::{Coord, DataError, Dataset, Field, FieldType, Geometry, GeometryType,
 
 pub use crate::dbf::{CPG_SPELLINGS, DBF_SPELLINGS};
 
+mod geojson_file;
 pub(crate) mod vector_read;
 use vector_read::Mode;
 pub use vector_read::{ReadInput, ReadOptions, ReadSource, read};
@@ -154,7 +155,8 @@ pub fn with_max_bytes<T>(max: u64, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-const FILE_SIZE_LIMIT_START: &str = " is too large to open (limit ";
+const FILE_SIZE_LIMIT_START: &str = " is too large to open (";
+const FILE_SIZE_LIMIT: &str = "limit ";
 const VECTOR_SIZE_LIMIT_END: &str =
     " MiB). Split it into smaller files, or convert vector data to FlatGeobuf or GeoPackage and open it on the desktop.";
 const SHAPEFILE_SIZE_LIMIT_END: &str =
@@ -162,21 +164,39 @@ const SHAPEFILE_SIZE_LIMIT_END: &str =
 const SPLIT_SIZE_LIMIT_END: &str = " MiB). Split the data into smaller files and import each one separately.";
 
 /// The whole-file refusal, using the reader's limit and recovery advice for the file type.
+/// [`file_too_large`] says the file's size too, where the reader knows it.
 pub fn file_size_error(name: &str, limit: u64) -> String {
+    size_refusal(name, None, limit)
+}
+
+/// [`file_size_error`] of a file of `len` bytes: its size, the limit, and what to do.
+pub fn file_too_large(name: &str, len: u64, limit: u64) -> String {
+    size_refusal(name, Some(len), limit)
+}
+
+fn size_refusal(name: &str, len: Option<u64>, limit: u64) -> String {
     let ext = Path::new(name).extension();
+    let size = len.map(|len| format!("{}; ", size_said(len, true))).unwrap_or_default();
     if ext.is_some_and(|ext| ext.eq_ignore_ascii_case("shp") || ext.eq_ignore_ascii_case("shx")) {
-        return shapefile_size_error(name, limit);
+        return format!("{name}{FILE_SIZE_LIMIT_START}{size}{FILE_SIZE_LIMIT}{}{SHAPEFILE_SIZE_LIMIT_END}", limit >> 20);
     }
     let dbf = ext.is_some_and(|ext| ext.eq_ignore_ascii_case("dbf"));
     let table = is_delimited_name(name) || crate::sheets::is_sheet_name(name) || dbf;
     let raster = crate::raster::is_raster_name(name) || crate::raster::is_jpeg2000_name(name) || crate::mbtiles::is_mbtiles_name(name);
     let end = if table || raster || crate::source::is_source_name(name) { SPLIT_SIZE_LIMIT_END } else { VECTOR_SIZE_LIMIT_END };
-    format!("{name}{FILE_SIZE_LIMIT_START}{}{end}", limit >> 20)
+    format!("{name}{FILE_SIZE_LIMIT_START}{size}{FILE_SIZE_LIMIT}{}{end}", limit >> 20)
 }
 
-/// Names the refused part and gives recovery advice for the whole Shapefile.
+/// Names the refused part and gives recovery advice for the whole Shapefile (Publish to Source's,
+/// on the desktop).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn shapefile_size_error(name: &str, limit: u64) -> String {
-    format!("{name}{FILE_SIZE_LIMIT_START}{}{SHAPEFILE_SIZE_LIMIT_END}", limit >> 20)
+    format!("{name}{FILE_SIZE_LIMIT_START}{FILE_SIZE_LIMIT}{}{SHAPEFILE_SIZE_LIMIT_END}", limit >> 20)
+}
+
+/// [`shapefile_size_error`] of a part of `len` bytes.
+pub(crate) fn shapefile_too_large(name: &str, len: u64, limit: u64) -> String {
+    format!("{name}{FILE_SIZE_LIMIT_START}{}; {FILE_SIZE_LIMIT}{}{SHAPEFILE_SIZE_LIMIT_END}", size_said(len, true), limit >> 20)
 }
 
 /// Recovery instructions for a refused whole-file read.
@@ -189,15 +209,26 @@ pub enum FileSizeAdvice {
 
 /// Recovers a whole-file refusal's file name, size limit and recovery instructions.
 pub fn file_size_error_args(error: &str) -> Option<(&str, &str, FileSizeAdvice)> {
+    file_size_error_parts(error).map(|(name, _, limit, advice)| (name, limit, advice))
+}
+
+/// [`file_size_error_args`] with the file's size as said, when the refusal says it
+/// ([`file_too_large`]).
+pub fn file_size_error_parts(error: &str) -> Option<(&str, Option<&str>, &str, FileSizeAdvice)> {
     for (end, advice) in [
         (SPLIT_SIZE_LIMIT_END, FileSizeAdvice::Split),
         (VECTOR_SIZE_LIMIT_END, FileSizeAdvice::Vector),
         (SHAPEFILE_SIZE_LIMIT_END, FileSizeAdvice::Shapefile),
     ] {
         if let Some(body) = error.strip_suffix(end) {
-            let (name, limit) = body.rsplit_once(FILE_SIZE_LIMIT_START)?;
+            let (head, limit) = body.rsplit_once(FILE_SIZE_LIMIT)?;
             limit.parse::<u64>().ok()?;
-            return Some((name, limit, advice));
+            let (name, size) = head.rsplit_once(FILE_SIZE_LIMIT_START)?;
+            let size = match size {
+                "" => None,
+                said => Some(said.strip_suffix("; ")?),
+            };
+            return Some((name, size, limit, advice));
         }
     }
     None
@@ -375,17 +406,17 @@ pub fn read_path_with_encoding(path: &Path, encoding: Option<&str>) -> Result<(D
 
 /// Refuses an oversized file before any attempt to read it into memory.
 fn check_size(path: &Path) -> Result<()> {
-    check_size_with(path, file_size_error)
+    check_size_with(path, file_too_large)
 }
 
 /// Refuses an oversized file with advice supplied by its reader, and one the run's guard forbids
 /// before its size is looked at ([`crate::open_guard::check`]).
-fn check_size_with(path: &Path, message: impl FnOnce(&str, u64) -> String) -> Result<()> {
+fn check_size_with(path: &Path, message: impl FnOnce(&str, u64, u64) -> String) -> Result<()> {
     crate::open_guard::check(path)?;
     let len = std::fs::metadata(path)?.len();
     let max = max_bytes();
     if len > max {
-        return Err(DataError::Format(message(&path.to_string_lossy(), max)));
+        return Err(DataError::Format(message(&path.to_string_lossy(), len, max)));
     }
     Ok(())
 }
@@ -2909,10 +2940,16 @@ pub fn read_geojson_with_limit(text: &str, name: &str, bytes: usize) -> Result<(
 struct GeoJsonBudget {
     paste: Option<usize>,
     max_limit: Option<usize>,
+    /// The whole-read budget of a file read a feature at a time ([`geojson_file`]): what is planned,
+    /// whatever the size a file read as text may be.
+    file: Option<usize>,
 }
 
 impl GeoJsonBudget {
     fn planned(self) -> u64 {
+        if let Some(file) = self.file {
+            return file as u64;
+        }
         let planned = max_bytes().saturating_mul(MEMORY_PER_BYTE);
         self.max_limit.map_or(planned, |limit| planned.min(limit as u64))
     }
@@ -2923,7 +2960,7 @@ impl GeoJsonBudget {
 }
 
 fn read_geojson_budget(text: &str, name: &str, budget: Option<usize>) -> Result<(Dataset, ReadReport)> {
-    read_geojson_impl(text, name, GeoJsonBudget { paste: budget, max_limit: None }, false).map(|(ds, report, _)| (ds, report))
+    read_geojson_impl(text, name, GeoJsonBudget { paste: budget, max_limit: None, file: None }, false).map(|(ds, report, _)| (ds, report))
 }
 
 /// Whole imports can give a collection's geometry types separate layers. Retry only when the
@@ -2951,7 +2988,8 @@ pub(crate) fn read_geojson_collections(text: &str, name: &str) -> Result<(Datase
 /// [`read_geojson_collections`], further bounded by `limit` bytes of working and decoded memory
 /// (such as a source whole-read budget).
 pub(crate) fn read_geojson_collections_within(text: &str, name: &str, limit: usize) -> Result<(Dataset, ReadReport)> {
-    read_geojson_impl(text, name, GeoJsonBudget { paste: None, max_limit: Some(limit) }, true).map(|(ds, report, _)| (ds, report))
+    read_geojson_impl(text, name, GeoJsonBudget { paste: None, max_limit: Some(limit), file: None }, true)
+        .map(|(ds, report, _)| (ds, report))
 }
 
 fn read_geojson_impl(text: &str, name: &str, budget: GeoJsonBudget, collections: bool) -> Result<(Dataset, ReadReport, bool)> {
@@ -2961,53 +2999,13 @@ fn read_geojson_impl(text: &str, name: &str, budget: GeoJsonBudget, collections:
         CollectionScan { start: text.as_ptr() as usize, limit, summary, paste_budget: budget.paste, ..CollectionScan::default() };
     match stream_features(text, &mut scan) {
         Ok((rest, members)) => match rest.get("type").and_then(Json::as_str) {
-            Some("FeatureCollection") => {
-                if let Some(error) = scan.refused.take() {
-                    return Err(error);
-                }
-                scan.summary.members = members;
-                // A virtual point cloud's list under another name is read as its tiles' outlines,
-                // and said, whichever of its features names a tile.
-                let names_point_clouds = scan.names_point_clouds;
-                let said = |mut report: ReadReport| {
-                    if names_point_clouds {
-                        report.messages.push(crate::loss::Note::plain(crate::vpc::NAMES_POINT_CLOUDS));
-                    }
-                    report
-                };
-                // Only the returned root members remain live. The sink's running
-                // total also included the deserializer's now-released key scratch.
-                scan.direct.make_room(limit, geojson_object_bytes(&rest).saturating_add(allocation_block(name.len())));
-                if let DirectGeoJson::Building(columns) = &scan.direct
-                    && !columns.fits_schema(&scan.summary.schema)
-                {
-                    scan.direct = DirectGeoJson::Off;
-                }
-                if let DirectGeoJson::Building(columns) = scan.direct {
-                    let mut report = geojson_report(scan.summary.skipped, &scan.summary.members);
-                    let skipped_collection = scan.summary.skipped_collection;
-                    drop(scan.summary);
-                    drop(scan.ranges);
-                    let mut ds = Dataset::new(
-                        copy_read_text(name).map_err(|_| geojson_workspace_error(budget.paste))?,
-                        GeometryType::None,
-                        columns.fields,
-                    );
-                    ds.features = columns.builder.finish();
-                    let declared = declared_crs(&rest, &mut report.messages)?;
-                    let (ds, report) = settle_geojson(ds, report, declared, columns.zm)?;
-                    return Ok((ds, said(report), skipped_collection));
-                }
-                let staging = crate::memory::allocation_block(scan.ranges.capacity().saturating_mul(size_of::<(usize, usize)>()));
-                let rows = scan.ranges.into_iter().map(|(start, end)| {
+            Some("FeatureCollection") => finish_collection(name, &rest, members, scan, budget, |ranges, _room| {
+                ranges.into_iter().map(|(start, end)| {
                     text.get(start..end)
                         .map(|value| (GeoJsonRow::Raw(value), 0))
                         .ok_or_else(|| DataError::Format("GeoJSON: a feature could not be read a second time".into()))
-                });
-                let skipped_collection = scan.summary.skipped_collection;
-                let (ds, report) = finish_geojson(name, &rest, scan.summary, budget, staging, 0, rows)?;
-                Ok((ds, said(report), skipped_collection))
-            }
+                })
+            }),
             Some(_) => {
                 drop(scan);
                 read_geojson_value_budget(Json::Object(rest), name, budget, Some(text), collections)
@@ -3018,6 +3016,60 @@ fn read_geojson_impl(text: &str, name: &str, budget: GeoJsonBudget, collections:
         // A whole-value retry would collapse repeated members before we could count them.
         Err(GeoJsonStreamError::Syntax(error)) => Err(DataError::Format(format!("GeoJSON: {error}"))),
     }
+}
+
+/// The end of a FeatureCollection's read once its features have all been seen (`scan`): the
+/// columns built as they were read, or else a second pass over the features' places (`ranges`, as
+/// `second_pass` gives them back) once the schema is known. Also whether a GeometryCollection was
+/// skipped, for an import to read again with collections.
+fn finish_collection<'a, I: Iterator<Item = Result<(GeoJsonRow<'a>, usize)>>>(
+    name: &str,
+    rest: &Map<String, Json>,
+    members: FeatureMembers,
+    mut scan: CollectionScan,
+    budget: GeoJsonBudget,
+    second_pass: impl FnOnce(Vec<(usize, usize)>, std::rc::Rc<std::cell::Cell<usize>>) -> I,
+) -> Result<(Dataset, ReadReport, bool)> {
+    if let Some(error) = scan.refused.take() {
+        return Err(error);
+    }
+    scan.summary.members = members;
+    // A virtual point cloud's list under another name is read as its tiles' outlines,
+    // and said, whichever of its features names a tile.
+    let names_point_clouds = scan.names_point_clouds;
+    let said = |mut report: ReadReport| {
+        if names_point_clouds {
+            report.messages.push(crate::loss::Note::plain(crate::vpc::NAMES_POINT_CLOUDS));
+        }
+        report
+    };
+    // Only the returned root members remain live. The sink's running
+    // total also included the deserializer's now-released key scratch.
+    scan.direct.make_room(budget.limit(), geojson_object_bytes(rest).saturating_add(allocation_block(name.len())));
+    if let DirectGeoJson::Building(columns) = &scan.direct
+        && !columns.fits_schema(&scan.summary.schema)
+    {
+        scan.direct = DirectGeoJson::Off;
+    }
+    if let DirectGeoJson::Building(columns) = scan.direct {
+        let mut report = geojson_report(scan.summary.skipped, &scan.summary.members);
+        let skipped_collection = scan.summary.skipped_collection;
+        drop(scan.summary);
+        drop(scan.ranges);
+        let mut ds =
+            Dataset::new(copy_read_text(name).map_err(|_| geojson_workspace_error(budget.paste))?, GeometryType::None, columns.fields);
+        ds.features = columns.builder.finish();
+        let declared = declared_crs(rest, &mut report.messages)?;
+        let (ds, report) = settle_geojson(ds, report, declared, columns.zm)?;
+        return Ok((ds, said(report), skipped_collection));
+    }
+    let staging = crate::memory::allocation_block(scan.ranges.capacity().saturating_mul(size_of::<(usize, usize)>()));
+    let skipped_collection = scan.summary.skipped_collection;
+    // What the columns leave of the budget, set before each feature is read again.
+    let room = std::rc::Rc::new(std::cell::Cell::new(budget.limit()));
+    let rows = second_pass(scan.ranges, room.clone());
+    let (ds, report) = finish_geojson(name, rest, scan.summary, budget, staging, 0, Some(&room), rows)?;
+    Ok((ds, said(report), skipped_collection))
 }
 
 /// The longest `crs` name looked at; a longer one is reported, not parsed.
@@ -4340,6 +4392,11 @@ struct CollectionScan {
     refused: Option<DataError>,
     /// A feature names a LAS or LAZ file among its assets ([`crate::vpc::NAMES_POINT_CLOUDS`]).
     names_point_clouds: bool,
+    /// Where in the file the feature being read starts, when its text was read from a file
+    /// ([`CollectionScan::feature_at`]) rather than borrowed from the document's.
+    at: Option<usize>,
+    /// The memory that feature's text holds beside the read, when it was read from a file.
+    raw_held: usize,
 }
 
 /// A collection with stable field names and types can install its first decoded rows as they
@@ -4525,8 +4582,28 @@ impl CollectionScan {
         self.refused = Some(error);
     }
 
+    /// [`FeatureSink::feature`] for a feature's text read from a file, starting `offset` bytes in:
+    /// its place is kept as that offset, and the text it is held in counts toward the limit.
+    fn feature_at(&mut self, raw: &str, offset: usize) -> Result<()> {
+        self.at = Some(offset);
+        self.raw_held = allocation_block(raw.len());
+        let read = self.feature(raw);
+        self.at = None;
+        self.raw_held = 0;
+        read
+    }
+
+    /// What the read holds now: the root members, the features' places, the schema and the
+    /// columns built so far.
+    fn held(&self) -> usize {
+        self.root_bytes
+            .saturating_add(self.range_bytes())
+            .saturating_add(self.summary.schema.bytes())
+            .saturating_add(self.direct.held_bytes())
+    }
+
     fn observe_raw(&mut self, raw: &str, check_budget: &impl Fn(usize) -> Result<()>) -> Result<()> {
-        let fixed = self.root_bytes.saturating_add(self.range_bytes());
+        let fixed = self.root_bytes.saturating_add(self.range_bytes()).saturating_add(self.raw_held);
         let before = fixed.saturating_add(self.summary.schema.bytes());
         let available = self.limit.saturating_sub(before.saturating_add(self.direct.held_bytes()));
         let parse = before.saturating_add(json_decode_workspace_within(raw.as_bytes(), available));
@@ -4575,7 +4652,7 @@ impl CollectionScan {
                 self.direct.make_room(self.limit, live);
                 self.ranges.try_reserve_exact(candidate - old).map_err(|_| geojson_workspace_error(self.paste_budget))?;
             }
-            let start = (raw.as_ptr() as usize).saturating_sub(self.start);
+            let start = self.at.unwrap_or_else(|| (raw.as_ptr() as usize).saturating_sub(self.start));
             self.ranges.push((start, start.saturating_add(raw.len())));
         }
         Ok(())
@@ -4643,6 +4720,8 @@ impl FeatureSink for CollectionScan {
 
 enum GeoJsonRow<'a> {
     Raw(&'a str),
+    /// A feature's text read again from its file ([`geojson_file`]).
+    Text(String),
     Parsed(Json),
 }
 
@@ -4655,6 +4734,7 @@ fn finish_geojson<'a>(
     budget: GeoJsonBudget,
     staging: usize,
     initial_rows: usize,
+    room: Option<&std::cell::Cell<usize>>,
     rows: impl Iterator<Item = Result<(GeoJsonRow<'a>, usize)>>,
 ) -> Result<(Dataset, ReadReport)> {
     let CollectionSummary { schema, kept, mut skipped, members, collections, skipped_collection: _ } = summary;
@@ -4717,20 +4797,29 @@ fn finish_geojson<'a>(
     // Only features kept count toward the heights dropped. Split rows share the input row ID.
     let (mut zm, mut mixed, mut id) = (0usize, 0usize, 0u64);
     let mut zm_by_kind = [false; 3];
-    for row in rows {
+    let mut rows = rows;
+    loop {
+        // A reader that reads each feature's text as it is asked for it reads within what the
+        // columns built so far leave.
+        if let Some(room) = room {
+            room.set(left.saturating_sub(builder.held_bytes()));
+        }
+        let Some(row) = rows.next() else { break };
         crate::progress::check()?;
         let (row, staged_rows) = row?;
         let row_limit = left.checked_sub(staged_rows).ok_or_else(too_large)?;
-        let mut row = match row {
-            GeoJsonRow::Raw(raw) => {
-                let held = builder.held_bytes();
-                let workspace = json_decode_workspace_within(raw.as_bytes(), row_limit.saturating_sub(held));
-                if held.saturating_add(workspace) > row_limit {
-                    return Err(too_large());
-                }
-                serde_json::from_str(raw)
-                    .map_err(|e| DataError::Format(format!("GeoJSON: a feature could not be read a second time: {e}")))?
+        // Text is decoded only once the room the columns built so far leave is known to hold it.
+        let decode = |raw: &str| -> Result<Json> {
+            let held = builder.held_bytes();
+            let workspace = json_decode_workspace_within(raw.as_bytes(), row_limit.saturating_sub(held));
+            if held.saturating_add(workspace) > row_limit {
+                return Err(too_large());
             }
+            serde_json::from_str(raw).map_err(|e| DataError::Format(format!("GeoJSON: a feature could not be read a second time: {e}")))
+        };
+        let mut row = match row {
+            GeoJsonRow::Raw(raw) => decode(raw)?,
+            GeoJsonRow::Text(text) => decode(&text)?,
             GeoJsonRow::Parsed(row) => row,
         };
         let (decoded, geometry_workspace) = geojson_feature_workspace(&row);
@@ -4902,7 +4991,7 @@ fn read_geojson_value_budget(
         Ok((GeoJsonRow::Parsed(row), decoded))
     });
     let skipped_collection = summary.skipped_collection;
-    let (ds, mut report) = finish_geojson(name, &top, summary, budget, 0, initial_rows, rows)?;
+    let (ds, mut report) = finish_geojson(name, &top, summary, budget, 0, initial_rows, None, rows)?;
     if names_point_clouds {
         report.messages.push(crate::loss::Note::plain(crate::vpc::NAMES_POINT_CLOUDS));
     }
@@ -6082,7 +6171,7 @@ pub fn read_delimited_bytes(file_name: &str, bytes: &[u8], opts: &CsvOptions) ->
 fn read_delimited_bytes_budget(file_name: &str, bytes: &[u8], opts: &CsvOptions, budget: &mut usize) -> Result<(Dataset, ReadReport)> {
     let max = max_bytes();
     if bytes.len() as u64 > max {
-        return Err(DataError::Format(file_size_error(file_name, max)));
+        return Err(DataError::Format(file_too_large(file_name, bytes.len() as u64, max)));
     }
     if is_gzip_text_name(file_name) {
         return read_gzip_text_budget(bytes, file_name, opts, budget);
@@ -6709,7 +6798,7 @@ pub(crate) fn text_type<'a>(vals: impl Iterator<Item = &'a str>) -> FieldType {
 
 /// [`text_type`] a value at a time, so a column written a chunk at a time is typed as one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct TextColumn {
+pub(crate) struct TextColumn {
     ty: Option<FieldType>,
     /// A whole number a Double can't hold: fine in an Integer column, not in a Double one.
     whole_past_double: bool,
@@ -6717,7 +6806,7 @@ struct TextColumn {
 
 impl TextColumn {
     /// Adds a value's text; one that is empty once trimmed types nothing.
-    fn add(&mut self, v: &str) {
+    pub(crate) fn add(&mut self, v: &str) {
         let v = v.trim();
         if v.is_empty() {
             return;
@@ -6762,7 +6851,7 @@ impl TextColumn {
     }
 
     /// The column's type: Text without values.
-    fn ty(self) -> FieldType {
+    pub(crate) fn ty(self) -> FieldType {
         match self.ty {
             Some(FieldType::Double) if self.whole_past_double => FieldType::Text,
             ty => ty.unwrap_or(FieldType::Text),
@@ -7375,16 +7464,16 @@ pub fn read_shapefile_in(path: &Path, name: &str, crs: Option<Crs>) -> Result<(D
 
 /// Reads a Shapefile with optional CRS and dBASE encoding overrides.
 pub fn read_shapefile_with_encoding(path: &Path, name: &str, crs: Option<Crs>, encoding: Option<&str>) -> Result<(Dataset, ReadReport)> {
-    check_size_with(path, shapefile_size_error)?;
+    check_size_with(path, shapefile_too_large)?;
     let files = crate::sidecar::Sidecars::shapefile(path);
     let dbf = files.path("dbf");
     if !dbf.is_file() {
         return Err(DataError::Format(format!("Shapefile: {} is missing", dbf.display())));
     }
-    check_size_with(&dbf, shapefile_size_error)?;
+    check_size_with(&dbf, shapefile_too_large)?;
     let shx = files.existing("shx");
     if let Some(shx) = shx {
-        check_size_with(shx, shapefile_size_error)?;
+        check_size_with(shx, shapefile_too_large)?;
     }
     let mut notes = crate::loss::Notes::new();
     let shp = crate::provenance::read(path)?;
@@ -8053,7 +8142,7 @@ fn read_zip_layers_budget(
     // Its bytes are held whole already: within what a file read whole may take.
     let max = max_bytes();
     if bytes.len() as u64 > max {
-        return Err(DataError::Format(file_size_error(file_name, max)));
+        return Err(DataError::Format(file_too_large(file_name, bytes.len() as u64, max)));
     }
     read_zip_source(file_name, bytes, opts, budget, encoding, &mut ZipRows::reserve())
 }
@@ -8072,7 +8161,7 @@ pub fn read_zip_layers_file(file_name: &str, file: &std::fs::File, opts: &CsvOpt
     let before = Some((start.len(), start.modified().ok()));
     let max = max_bytes();
     if start.len() > max {
-        return Err(DataError::Format(file_size_error(file_name, max)));
+        return Err(DataError::Format(file_too_large(file_name, start.len(), max)));
     }
     let reads = read_zip_source(file_name, file, opts, &mut csv_memory_budget(), encoding, &mut ZipRows::reserve())?;
     if stamp() != before {
@@ -12466,19 +12555,19 @@ mod tests {
         let geojson = geojson.as_bytes();
         let max = geojson.len() as u64 - 1;
         let e = with_max_bytes(max, || read_bytes("a.geojson", geojson)).unwrap_err().to_string();
-        assert_eq!(e, file_size_error("a.geojson", max));
+        assert_eq!(e, file_too_large("a.geojson", max + 1, max));
         assert!(with_max_bytes(max + 1, || read_bytes("a.geojson", geojson)).is_ok());
         let e = with_max_bytes(max, || read_layers("a.geojson", geojson)).err().map(|e| e.to_string()).unwrap_or_default();
-        assert_eq!(e, file_size_error("a.geojson", max));
+        assert_eq!(e, file_too_large("a.geojson", max + 1, max));
         // A KML stays within the floor with the limit raised; a GPX, read ahead, doesn't.
         let past_floor = vec![b' '; BYTES_FLOOR as usize + 1];
         let (kml, gpx) =
             with_max_bytes(2 * BYTES_FLOOR, || (read_layers("a.kml", &past_floor).err(), read_layers("a.gpx", &past_floor).err()));
-        assert_eq!(kml.map(|e| e.to_string()), Some(file_size_error("a.kml", BYTES_FLOOR)));
+        assert_eq!(kml.map(|e| e.to_string()), Some(file_too_large("a.kml", BYTES_FLOOR + 1, BYTES_FLOOR)));
         assert!(gpx.is_some_and(|e| file_size_error_args(&e.to_string()).is_none()), "a GPX is parsed, not refused by its size");
         let csv = b"x,y\n1,2\n";
         let e = with_max_bytes(4, || read_bytes("a.csv", csv)).unwrap_err().to_string();
-        assert_eq!(e, file_size_error("a.csv", 4));
+        assert_eq!(e, file_too_large("a.csv", csv.len() as u64, 4));
         // Compressed text within the size but expanding past it: refused by the size, without
         // the hint about its encoding.
         let gz = {
@@ -12491,7 +12580,7 @@ mod tests {
         assert!(e.contains("expanded to more than the limit") && e.contains("is 1000 bytes") && !e.contains("UTF-8"), "{e}");
         // The delimited reader's own guard, for callers that don't come through `read_bytes`.
         let e = with_max_bytes(4, || read_delimited_bytes("a.csv", csv, &CsvOptions::default())).unwrap_err().to_string();
-        assert_eq!(e, file_size_error("a.csv", 4));
+        assert_eq!(e, file_too_large("a.csv", csv.len() as u64, 4));
         // The encoding hint on compressed text that isn't UTF-8 only, not on one past the memory
         // budget.
         let latin1 = gzip_csv(b"name,x,y\nZ\xfcrich,1,2\n");
@@ -12512,7 +12601,7 @@ mod tests {
         assert!(with_max_bytes(cells, || read_bytes("a.geojson", sparse.as_bytes())).is_ok());
         let city = br#"<core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0"></core:CityModel>"#;
         let e = with_max_bytes(8, || crate::citygml::read("a.gml", city, None)).unwrap_err().to_string();
-        assert_eq!(e, file_size_error("a.gml", 8));
+        assert_eq!(e, file_too_large("a.gml", city.len() as u64, 8));
     }
 
     /// When splitting a mixed GeoJSON collection exceeds the planned memory budget, whole import
@@ -17773,7 +17862,7 @@ mod tests {
         assert!(e.contains("p: the Shapefile's deleted records are too large"), "{e}");
         // The archive is admitted by the size it has when its reading starts.
         let under = zip.len() as u64 - 1;
-        assert_eq!(with_max_bytes(under, || from_file(&zip)).err().unwrap().to_string(), file_size_error("p.zip", under));
+        assert_eq!(with_max_bytes(under, || from_file(&zip)).err().unwrap().to_string(), file_too_large("p.zip", zip.len() as u64, under));
         assert_eq!(from_file(&zip).unwrap()[0].dataset.features.len(), 4400);
         // A `.shp` whose `.dbf` can't be read is still checked.
         let files = members(&[("p.dbf", Vec::new())]);

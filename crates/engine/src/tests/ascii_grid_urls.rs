@@ -316,5 +316,5 @@ fn ascii_grid_text_past_the_upload_limit_is_refused_before_it_is_read() {
     let limit = crate::cmd::raster::MAX_UPLOAD_BYTES;
     assert!(crate::cmd::raster::ascii_text_fits("grid.asc", limit).is_ok());
     let error = crate::cmd::raster::ascii_text_fits("grid.asc", limit + 1).unwrap_err();
-    assert_eq!(error, rustgis_data::io::file_size_error("grid.asc", limit as u64));
+    assert_eq!(error, rustgis_data::io::file_too_large("grid.asc", limit as u64 + 1, limit as u64));
 }

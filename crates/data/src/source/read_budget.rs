@@ -97,12 +97,35 @@ impl Reserved {
 /// meanwhile, so a second read with a set cap starting before this one ends plans for what is
 /// left, not for the same three-quarters (Automatic's quarter already leaves room for a second).
 pub fn reserve() -> Reserved {
+    #[cfg(test)]
+    if let Some(bytes) = TEST_BYTES.with(std::cell::Cell::get) {
+        return Reserved { bytes, cap: None, _holding: None };
+    }
     let Some(mib) = setting() else { return Reserved { bytes: bytes(), cap: None, _holding: None } };
     let cap = u64::from(mib) << 20;
     match memory::Holding::reserve_room(|room| explicit(cap, Some(room))) {
         Some((holding, bytes)) => Reserved { bytes, cap: Some(cap), _holding: Some(holding) },
         None => Reserved { bytes: explicit(cap, None), cap: Some(cap), _holding: None },
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The budget [`reserve`] gives on this thread in a test ([`with_bytes_for_test`]).
+    static TEST_BYTES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with [`reserve`] giving `bytes` on this thread, as a smaller computer would.
+#[cfg(test)]
+pub(crate) fn with_bytes_for_test<T>(bytes: u64, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<u64>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_BYTES.with(|b| b.set(self.0));
+        }
+    }
+    let _restore = Restore(TEST_BYTES.with(|b| b.replace(Some(bytes))));
+    f()
 }
 
 /// A set cap of `cap` bytes with `room` bytes to plan for (`None`: memory not known).

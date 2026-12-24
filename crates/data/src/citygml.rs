@@ -217,7 +217,7 @@ pub(crate) fn read_member(file_name: &str, bytes: &[u8], given: Option<Crs>) -> 
 fn read_with(file_name: &str, bytes: &[u8], given: Option<Crs>, keep_named: bool) -> Result<Vec<(Dataset, ReadReport)>> {
     let max = crate::io::max_bytes();
     if bytes.len() as u64 > max {
-        return Err(DataError::Format(crate::io::file_size_error(file_name, max)));
+        return Err(DataError::Format(crate::io::file_too_large(file_name, bytes.len() as u64, max)));
     }
     // A file cut inside a character is read up to it, as one cut inside a tag is.
     let text = match std::str::from_utf8(bytes) {

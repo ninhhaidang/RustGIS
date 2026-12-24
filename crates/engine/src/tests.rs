@@ -47838,6 +47838,36 @@ fn an_upload_with_a_path_keeps_its_own_rows() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A layer with no record of its file, whose source a project from elsewhere names as a network
+/// share, has that path never looked at: Source File State and Publish to Source say it has no
+/// record, not how large the file is. (On this computer two leading slashes name a local folder,
+/// so the file's size would be found, and said, were the path looked at.)
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_source_on_a_network_share_isnt_looked_at_to_explain_a_refusal() {
+    let dir = std::env::temp_dir().join(format!("rustgis-engine-share-source-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("roads.geojson");
+    std::fs::write(&file, format!(r#"{{"type":"FeatureCollection","features":[],"pad":"{}"}}"#, " ".repeat(4096))).unwrap();
+    let local = file.display().to_string();
+    let share = format!("/{local}");
+    let mut s = world();
+    for (path, past) in [(&local, true), (&share, false)] {
+        s.map_mut().layers[0].dataset.source = Some(path.clone());
+        s.map_mut().layers[0].synced = None;
+        let id = s.map().layers[0].id;
+        for command in ["source.syncState", "source.publish"] {
+            let e = rustgis_data::io::with_max_bytes(1024, || s.run(command, &json!({"layer": id}))).unwrap_err().to_string();
+            assert_eq!(e.contains("past the 0 MiB Publish to Source reads"), past, "{command} {path}: {e}");
+            if !past {
+                assert!(e.contains("has no record of its file as it was read"), "{command} {path}: {e}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A layer copied from a GeoParquet publishes its edits to the file: the file then holds them and
 /// the layer reads `inSync`; one read in place has no record to publish with.
 #[cfg(not(target_arch = "wasm32"))]

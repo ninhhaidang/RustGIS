@@ -855,3 +855,42 @@ mod tests {
         assert_eq!(scope.inputs(), seen);
     }
 }
+
+/// Metadata of the opened file, cheap to compare without reading the whole source again.
+#[derive(PartialEq, Eq)]
+pub(crate) struct FileVersion {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    // On Unix, also catch replacements and edits that preserve the modification time.
+    #[cfg(unix)]
+    identity_and_change: (u64, u64, i64, i64),
+}
+
+impl FileVersion {
+    pub(crate) fn of(metadata: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            #[cfg(unix)]
+            identity_and_change: (metadata.dev(), metadata.ino(), metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+
+    /// The file's length.
+    pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Checks the same handle used for the scan or visit, including changes during the read.
+    /// Refuses, after `what` (the format or the file), a file that changed.
+    pub(crate) fn check(&self, file: &std::fs::File, what: &str) -> crate::Result<()> {
+        if *self != Self::of(&file.metadata()?) {
+            return Err(crate::DataError::Format(format!(
+                "{what}: the file changed on disk since it was opened. Reopen the layer and try again"
+            )));
+        }
+        Ok(())
+    }
+}

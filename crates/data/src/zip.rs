@@ -771,11 +771,15 @@ fn zip64_end_in(src: &mut (impl std::io::Read + Seek), eocd: u64) -> bool {
     u32_at(&r, 0) == Some(0x0606_4B50) && size >= 44 && add(&[record, 12, size]).is_some_and(|end| end as u64 == locator)
 }
 
-/// The entries of the archive `src` whose names pass `want` (folders aren't offered), with nothing
-/// inflated: the directory [`read_matching`] reads, refused as it refuses it (not a zip or a
-/// damaged one, ZIP64, too many entries, an encrypted member), read from `src` a record at a time,
-/// so an archive on disk isn't read into memory. `want` sees each name in the directory's order.
-pub(crate) fn entries(src: &mut (impl std::io::Read + Seek), mut want: impl FnMut(&str) -> bool) -> Result<Vec<Entry>, String> {
+/// Visits the entries of the archive `src` whose names pass `want` (folders aren't offered),
+/// reading the central directory a record at a time without retaining all matching entries.
+/// Returns the archive's total length in bytes; resolve any kept entry's `data_at` with
+/// [`resolve_entry`].
+pub(crate) fn visit_entries(
+    src: &mut (impl std::io::Read + Seek),
+    mut want: impl FnMut(&str) -> bool,
+    mut visit: impl FnMut(Entry, u64) -> Result<(), String>,
+) -> Result<u64, String> {
     use std::io::Read;
     let bad = || "not a zip archive (or a damaged one)".to_string();
     let len = src.seek(SeekFrom::End(0)).map_err(|_| bad())?;
@@ -794,50 +798,59 @@ pub(crate) fn entries(src: &mut (impl std::io::Read + Seek), mut want: impl FnMu
         return Err(format!("the archive holds {count} entries; at most {MAX_ENTRIES} can be read"));
     }
     let central = u32_at(&tail, at + 16).ok_or_else(bad)? as u64;
-    // Each wanted entry with where its local header is.
-    let mut wanted = Vec::new();
-    {
-        let mut dir = std::io::BufReader::new(&mut *src);
-        dir.seek(SeekFrom::Start(central)).map_err(|_| bad())?;
-        for _ in 0..count {
-            let mut h = [0u8; 46];
-            dir.read_exact(&mut h).map_err(|_| bad())?;
-            let field = |at: usize, wide: bool| if wide { u32_at(&h, at) } else { u16_at(&h, at) }.ok_or_else(bad);
-            if field(0, true)? != 0x0201_4B50 {
-                return Err(bad());
-            }
-            let (flags, method, crc, csize, size) =
-                (field(8, false)?, field(10, false)?, field(16, true)?, field(20, true)?, field(24, true)?);
-            let (nl, xl, cl, local) = (field(28, false)?, field(30, false)?, field(32, false)?, field(42, true)?);
-            let mut raw = vec![0; nl];
-            dir.read_exact(&mut raw).map_err(|_| bad())?;
-            dir.seek_relative((xl + cl) as i64).map_err(|_| bad())?;
-            let name = String::from_utf8_lossy(&raw).into_owned();
-            if name.ends_with('/') || !want(&name) {
-                continue;
-            }
-            // Say what's wrong first: an encrypted entry or a ZIP64 one isn't damaged data.
-            if flags & 1 != 0 {
-                return Err(format!("{name} is encrypted; its contents can't be read"));
-            }
-            if csize == 0xFFFF_FFFF || size == 0xFFFF_FFFF || local == 0xFFFF_FFFF {
-                return Err("the archive uses ZIP64, which can't be read yet".into());
-            }
-            wanted.push((Entry { name, method, crc, csize: csize as u64, size: size as u64, data_at: 0 }, local as u64));
+    let mut dir = std::io::BufReader::new(&mut *src);
+    dir.seek(SeekFrom::Start(central)).map_err(|_| bad())?;
+    for _ in 0..count {
+        let mut h = [0u8; 46];
+        dir.read_exact(&mut h).map_err(|_| bad())?;
+        let field = |at: usize, wide: bool| if wide { u32_at(&h, at) } else { u16_at(&h, at) }.ok_or_else(bad);
+        if field(0, true)? != 0x0201_4B50 {
+            return Err(bad());
         }
+        let (flags, method, crc, csize, size) = (field(8, false)?, field(10, false)?, field(16, true)?, field(20, true)?, field(24, true)?);
+        let (nl, xl, cl, local) = (field(28, false)?, field(30, false)?, field(32, false)?, field(42, true)?);
+        let mut raw = vec![0; nl];
+        dir.read_exact(&mut raw).map_err(|_| bad())?;
+        dir.seek_relative((xl + cl) as i64).map_err(|_| bad())?;
+        let name = String::from_utf8_lossy(&raw).into_owned();
+        if name.ends_with('/') || !want(&name) {
+            continue;
+        }
+        // Say what's wrong first: an encrypted entry or a ZIP64 one isn't damaged data.
+        if flags & 1 != 0 {
+            return Err(format!("{name} is encrypted; its contents can't be read"));
+        }
+        if csize == 0xFFFF_FFFF || size == 0xFFFF_FFFF || local == 0xFFFF_FFFF {
+            return Err("the archive uses ZIP64, which can't be read yet".into());
+        }
+        visit(Entry { name, method, crc, csize: csize as u64, size: size as u64, data_at: 0 }, local as u64)?;
     }
-    wanted
-        .into_iter()
-        .map(|(mut entry, local)| {
-            let header = read_at(src, local, 30).ok_or_else(bad)?;
-            let (lnl, lxl) = (u16_at(&header, 26).ok_or_else(bad)?, u16_at(&header, 28).ok_or_else(bad)?);
-            entry.data_at = local + 30 + lnl as u64 + lxl as u64;
-            if entry.data_at.checked_add(entry.csize).is_none_or(|end| end > len) {
-                return Err(bad());
-            }
-            Ok(entry)
-        })
-        .collect()
+    Ok(len)
+}
+
+/// Resolves an entry's `data_at` from its local header at `local` within an archive of `len` bytes.
+pub(crate) fn resolve_entry(src: &mut (impl std::io::Read + Seek), len: u64, mut entry: Entry, local: u64) -> Result<Entry, String> {
+    let bad = || "not a zip archive (or a damaged one)".to_string();
+    let header = read_at(src, local, 30).ok_or_else(bad)?;
+    let (lnl, lxl) = (u16_at(&header, 26).ok_or_else(bad)?, u16_at(&header, 28).ok_or_else(bad)?);
+    entry.data_at = local + 30 + lnl as u64 + lxl as u64;
+    if entry.data_at.checked_add(entry.csize).is_none_or(|end| end > len) {
+        return Err(bad());
+    }
+    Ok(entry)
+}
+
+/// The entries of the archive `src` whose names pass `want` (folders aren't offered), with nothing
+/// inflated: the directory [`read_matching`] reads, refused as it refuses it (not a zip or a
+/// damaged one, ZIP64, too many entries, an encrypted member), read from `src` a record at a time,
+/// so an archive on disk isn't read into memory. `want` sees each name in the directory's order.
+pub(crate) fn entries(src: &mut (impl std::io::Read + Seek), want: impl FnMut(&str) -> bool) -> Result<Vec<Entry>, String> {
+    let mut wanted = Vec::new();
+    let len = visit_entries(src, want, |entry, local| {
+        wanted.push((entry, local));
+        Ok(())
+    })?;
+    wanted.into_iter().map(|(entry, local)| resolve_entry(src, len, entry, local)).collect()
 }
 
 /// `entry` of `src` inflated whole, as [`read_matching`] inflates a member: refused before anything

@@ -13789,9 +13789,9 @@ fn a_rounded_time_is_said_once() {
     }
 }
 
-/// Files read as they are added, on the UI thread in the desktop app (a GeoJSON document that
-/// isn't a FeatureCollection, a KML), stay within 256 MiB whatever the memory (#2408), saying so.
-/// The KML is a sparse file. The GeoJSON is padded with 256 MiB of spaces, which it may end in: a
+/// A GeoJSON document that isn't a FeatureCollection, read as it is added, stays within 256 MiB
+/// whatever the memory (#2408), saying so; a KML past it is read from its file. The KML is a
+/// sparse file. The GeoJSON is padded with 256 MiB of spaces, which it may end in: a
 /// sparse file's NUL tail is a parse error before the size is looked at.
 #[test]
 fn files_read_on_the_calling_thread_stay_within_the_floor() {
@@ -13813,12 +13813,105 @@ fn files_read_on_the_calling_thread_stay_within_the_floor() {
         let e = rustgis_data::io::with_max_bytes(past * 2, || {
             s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap_err()
         });
-        // At the floor, 256 MiB: a KML in the form the app translates; a GeoJSON document that
-        // isn't a FeatureCollection in its own, with the hint for a CityJSON model named .json.
+        // Past the floor, 256 MiB, a KML is read from its file, so this one is refused for never
+        // closing; a GeoJSON document that isn't a FeatureCollection is refused at the floor, with
+        // the hint for a CityJSON model named .json.
         if name.ends_with(".kml") {
-            assert_eq!(e, rustgis_data::io::file_size_error(&path.display().to_string(), rustgis_data::io::BYTES_FLOOR), "{name}");
+            assert!(e.ends_with("the document ends before its elements close"), "{name}: {e}");
         } else {
             assert!(e.contains("at most 256 MiB; it is 257 MiB") && e.contains(".city.json"), "{name}: {e}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A GeoJSON past the size read as text opens whole with `"stream": false`, read from its file a
+/// feature at a time, and says Publish to Source can't write it back; Publish refuses saying why.
+#[test]
+fn a_geojson_opened_past_the_text_limit_says_it_cant_be_published() {
+    let dir = std::env::temp_dir().join(format!("rustgis-past-text-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sites.geojson");
+    let features: Vec<String> = (0..12_000)
+        .map(|i| format!(r#"{{"type":"Feature","properties":{{"n":{i}}},"geometry":{{"type":"Point","coordinates":[{},1]}}}}"#, i % 90))
+        .collect();
+    std::fs::write(&path, format!(r#"{{"type":"FeatureCollection","features":[{}]}}"#, features.join(","))).unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() > 1 << 20);
+    let mut s = new_session(Project::default());
+    rustgis_data::io::with_max_bytes(1 << 20, || {
+        let mark = s.notice_mark();
+        s.run("layer.addData", &json!({"path": path, "stream": false})).unwrap();
+        let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert!(said.iter().any(|n| n.contains("past the 1 MiB Publish to Source reads on this computer")), "{said:?}");
+        let layer = s.map().layers.first().unwrap();
+        assert_eq!(layer.dataset.features.len(), 12_000);
+        let id = layer.id;
+        let e = s.run("source.publish", &json!({"layer": id})).unwrap_err();
+        assert!(e.contains("past the 1 MiB Publish to Source reads") && e.contains("Export Features"), "{e}");
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A KML or KMZ past the size every computer reads whole is read from its file a placemark at a
+/// time: Add Data adds the layers, styles and ground overlays, and says what it says, as for one
+/// read whole.
+#[test]
+fn large_kml_and_kmz_files_add_as_they_do_read_whole() {
+    let dir = std::env::temp_dir().join(format!("rustgis-large-kml-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let kml = r##"<kml xmlns="http://www.opengis.net/kml/2.2"><Document><Folder><name>F</name>
+<Placemark><name>a</name><styleUrl>#s</styleUrl><LineString><coordinates>0,0 1,1</coordinates></LineString></Placemark>
+<Placemark><name>b</name><ExtendedData><Data name="n"><value>4</value></Data></ExtendedData><Point><coordinates>1,2,5</coordinates></Point></Placemark>
+</Folder><Placemark/><Style id="s"><LineStyle><color>ff0000ff</color></LineStyle></Style>
+<GroundOverlay><name>G</name><Icon><href>missing.png</href></Icon><LatLonBox><north>1</north><south>0</south><east>1</east><west>0</west></LatLonBox></GroundOverlay>
+</Document></kml>"##;
+    let kml_path = dir.join("places.kml");
+    std::fs::write(&kml_path, kml).unwrap();
+    let kmz_path = dir.join("places.kmz");
+    std::fs::write(&kmz_path, rustgis_data::zip::write(&[("doc.kml".into(), kml.as_bytes().to_vec())]).unwrap()).unwrap();
+    for path in [&kml_path, &kmz_path] {
+        let mut whole_notices = Vec::new();
+        for params in [json!({"path": path}), json!({"path": path, "layer": "points"}), json!({"path": path, "layer": "lines"})] {
+            let added = |large: bool| {
+                let mut s = new_session(Project::default());
+                let mark = s.notice_mark();
+                let run = |s: &mut Session| s.run("layer.addData", &params).unwrap();
+                if large {
+                    rustgis_data::kml::with_reads_from_file_above(0, || run(&mut s));
+                } else {
+                    run(&mut s);
+                }
+                let layers: Vec<String> = s
+                    .map()
+                    .layers
+                    .iter()
+                    .map(|l| {
+                        let (n, fields, features, source) =
+                            (l.dataset.features.len(), &l.dataset.fields, &l.dataset.features, &l.dataset.source);
+                        format!("{} {n} {fields:?} {features:?} {source:?}", l.name)
+                    })
+                    .collect();
+                let notices: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+                (layers, notices)
+            };
+            let (layers, notices) = added(true);
+            assert!(!layers.is_empty(), "{params}");
+            // What the document says, it says whichever layer is picked, the second one too
+            // (ground overlays are drawn only with the whole file, and say so, and what a layer
+            // says is said with that layer).
+            if params.get("layer").is_none() {
+                whole_notices = notices
+                    .iter()
+                    .filter(|n| !n.contains("layer") && !n.contains("picture") && !n.starts_with("places points"))
+                    .cloned()
+                    .collect();
+                assert!(!whole_notices.is_empty(), "{notices:?}");
+            } else {
+                for said in &whole_notices {
+                    assert!(notices.contains(said), "{params}: {said} not in {notices:?}");
+                }
+            }
+            assert_eq!((layers, notices), added(false), "{params}");
         }
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -13847,7 +13940,7 @@ fn files_read_whole_take_the_size_read_into_memory() {
         for (command, params) in [("layer.addData", json!({"path": path})), ("info.fileLayers", json!({"path": path}))] {
             let e = rustgis_data::io::with_max_bytes(size - 1, || s.run(command, &params).unwrap_err());
             // Refused at the limit taken, not a fixed one.
-            assert_eq!(e, rustgis_data::io::file_size_error(&path, size - 1), "{command} {path}");
+            assert_eq!(e, rustgis_data::io::file_too_large(&path, size, size - 1), "{command} {path}");
             assert!(rustgis_data::io::with_max_bytes(size, || s.run(command, &params)).is_ok(), "{command} {path}");
         }
     }
@@ -13860,7 +13953,7 @@ fn files_read_whole_take_the_size_read_into_memory() {
     let mut s = new_session(Project::default());
     let params = json!({"path": path});
     let e = rustgis_data::io::with_max_bytes(size - 1, || s.run("layer.addData", &params).unwrap_err());
-    assert_eq!(e, rustgis_data::io::file_size_error(&path, size - 1));
+    assert_eq!(e, rustgis_data::io::file_too_large(&path, size, size - 1));
     // (At its own size the member's reader would take its budget from that limit too.)
     let added = s.run("layer.addData", &params);
     assert!(added.is_ok(), "{added:?}");

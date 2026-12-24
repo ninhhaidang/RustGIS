@@ -3381,6 +3381,16 @@ fn read_scan_limited<R: std::io::BufRead + std::io::Seek>(name: &str, mut source
 /// overlay is. Pictures are at most 4096 pixels a side. After rotation the limits
 /// are 16,384 pixels a side and 32 million pixels in all.
 pub fn from_image(name: &str, bytes: &[u8], bbox: [f64; 4], rotation: f64) -> Result<Raster> {
+    match from_image_within(name, bytes, bbox, rotation, None)? {
+        Some(raster) => Ok(raster),
+        None => Err(DataError::Format(format!("{name}: the picture is too large to decode"))),
+    }
+}
+
+/// [`from_image`], bounded by `max_bytes` when given: decoder header/profile allocations and the
+/// peak decoded RGBA pixels plus output float bands (using the actual rotated grid dimensions)
+/// must fit within `max_bytes`, returning `Ok(None)` before decoding when they do not.
+pub fn from_image_within(name: &str, bytes: &[u8], bbox: [f64; 4], rotation: f64, max_bytes: Option<usize>) -> Result<Option<Raster>> {
     use image::ImageDecoder as _;
     let [w, s, e, n] = bbox;
     if !(w < e && s < n) {
@@ -3392,21 +3402,37 @@ pub fn from_image(name: &str, bytes: &[u8], bbox: [f64; 4], rotation: f64) -> Re
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(4096);
     limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(128 << 20);
+    limits.max_alloc = Some(max_bytes.map_or(128 << 20, |m| (128 << 20).min(m as u64)));
     let fail = |e: image::ImageError| DataError::Format(format!("{name}: {e}"));
-    let Picture { decoder, jpeg_orientation, .. } = picture_decoder(reader, limits).map_err(fail)?;
+    let over_budget = |e: &image::ImageError| {
+        max_bytes.is_some() && matches!(e, image::ImageError::Limits(l) if l.kind() == image::error::LimitErrorKind::InsufficientMemory)
+    };
+    let Picture { decoder, jpeg_orientation, .. } = match picture_decoder(reader, limits) {
+        Ok(picture) => picture,
+        Err(e) if over_budget(&e) => return Ok(None),
+        Err(e) => return Err(fail(e)),
+    };
     let orientation = jpeg_orientation.unwrap_or(Orientation::NoTransforms);
     let (w0, h0) = decoder.dimensions();
     let (width, height) = oriented_size(orientation, w0, h0);
     let transform =
         GeoTransform { origin_x: w, origin_y: n, pixel_width: (e - w) / f64::from(width), pixel_height: -(n - s) / f64::from(height) };
-    let decode = || image::DynamicImage::from_decoder(decoder).map(|img| img.into_rgba8()).map_err(fail);
+    let decode = || match image::DynamicImage::from_decoder(decoder) {
+        Ok(img) => Ok(Some(img.into_rgba8())),
+        Err(e) if over_budget(&e) => Ok(None),
+        Err(e) => Err(fail(e)),
+    };
     let color = ColorHint::Rgb { alpha: true };
+    let rgba_bytes = u64::from(w0).saturating_mul(u64::from(h0)).saturating_mul(4);
     if !rotation.is_finite() || rotation.abs() < 1e-9 {
-        let img = decode()?;
+        let out_bytes = u64::from(width).saturating_mul(u64::from(height)).saturating_mul(16);
+        if max_bytes.is_some_and(|max| rgba_bytes.saturating_add(out_bytes) > max as u64) {
+            return Ok(None);
+        }
+        let Some(img) = decode()? else { return Ok(None) };
         let bands = deinterleave(img.as_raw(), w0, h0, 4, 1, orientation)?;
         drop(img);
-        return Raster::new(name, width, height, bands, transform, Crs::LonLat, None, color, "UInt8");
+        return Raster::new(name, width, height, bands, transform, Crs::LonLat, None, color, "UInt8").map(Some);
     }
     // Check the turned box before decoding. Sample the original RGBA pixels
     // directly so a rotated overlay never holds two sets of float bands.
@@ -3427,7 +3453,11 @@ pub fn from_image(name: &str, bytes: &[u8], bbox: [f64; 4], rotation: f64) -> Re
     if ow > 16384 || oh > 16384 || u64::from(ow) * u64::from(oh) > 32 << 20 {
         return Err(DataError::Format(format!("{name}: the turned picture is too large ({ow} × {oh} pixels)")));
     }
-    let img = decode()?;
+    let out_bytes = u64::from(ow).saturating_mul(u64::from(oh)).saturating_mul(16);
+    if max_bytes.is_some_and(|max| rgba_bytes.saturating_add(out_bytes) > max as u64) {
+        return Ok(None);
+    }
+    let Some(img) = decode()? else { return Ok(None) };
     let mut bands = (0..4).map(|_| filled(ow as usize, oh as usize, 0.0f32)).collect::<Result<Vec<_>>>()?;
     for row in 0..oh {
         crate::progress::check()?;
@@ -3452,7 +3482,7 @@ pub fn from_image(name: &str, bytes: &[u8], bbox: [f64; 4], rotation: f64) -> Re
     }
     drop(img);
     let transform = GeoTransform { origin_x: cx + min_x, origin_y: cy + max_y, pixel_width: px, pixel_height: -py };
-    Raster::new(name, ow, oh, bands, transform, Crs::LonLat, None, color, "UInt8")
+    Raster::new(name, ow, oh, bands, transform, Crs::LonLat, None, color, "UInt8").map(Some)
 }
 
 /// The size, in cells of a pixel's area, of the north-up box around `w`×`h` pixels placed by

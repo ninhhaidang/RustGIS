@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use rustgis_engine::{
     cmd::raster::MAX_BROWSER_UPLOAD_BYTES,
-    data::{formats, io::file_size_error},
+    data::{formats, io::file_too_large},
 };
 use rustgis_ui_egui::{GEOLIBRE_EXTS, ITEM_EXTS, PROJECT_EXTS};
 
@@ -21,7 +21,7 @@ fn upload_size_error(mark: &str, name: &str, size: f64) -> Option<String> {
         SHAPEFILE_PICK => true,
         _ => mark.starts_with(DXF_PICK) || mark.starts_with(DELIMITED_REQUEST_PICK),
     };
-    (data && !slices_geotiff(name, size)).then(|| file_size_error(name, MAX_BROWSER_UPLOAD_BYTES as u64))
+    (data && !slices_geotiff(name, size)).then(|| file_too_large(name, size as u64, MAX_BROWSER_UPLOAD_BYTES as u64))
 }
 
 /// Flags uploads to refuse before any bytes are read. If one loose Shapefile part exceeds
@@ -177,8 +177,7 @@ mod tests {
     fn data_upload_limit_allows_the_boundary_and_refuses_the_next_byte() {
         let limit = MAX_BROWSER_UPLOAD_BYTES as f64;
         assert_eq!(upload_size_error("", "buildings.gpkg", limit), None);
-        let expected =
-            "buildings.gpkg is too large to open (limit 256 MiB). Split the data into smaller files and import each one separately.";
+        let expected = "buildings.gpkg is too large to open (257 MiB; limit 256 MiB). Split the data into smaller files and import each one separately.";
         assert_eq!(upload_size_error("", "buildings.gpkg", limit + 1.0).as_deref(), Some(expected));
         assert_eq!(upload_size_error("", "overview.TIFF", limit + 1.0), None);
         assert_eq!(upload_size_error("", "project.rgis", limit + 1.0), None);
@@ -196,7 +195,7 @@ mod tests {
         for mark in ["", rustgis_ui_egui::SHAPEFILE_PICK] {
             let (refused, errors) = refused_uploads(mark, &mixed, &HashSet::new());
             assert_eq!(refused, [true, true, true, false, false]);
-            assert_eq!(errors, [file_size_error("roads.shp", MAX_BROWSER_UPLOAD_BYTES as u64)]);
+            assert_eq!(errors, [file_too_large("roads.shp", MAX_BROWSER_UPLOAD_BYTES as u64 + 1, MAX_BROWSER_UPLOAD_BYTES as u64)]);
         }
     }
 

@@ -33,6 +33,9 @@ fn record(l: &rustgis_map::Layer) -> Result<(&rustgis_data::sync::Synced, &str),
                 l.name
             ));
         }
+        if let Some(why) = source.filter(|_| !l.is_streamed()).and_then(past_publish_limit) {
+            return Err(format!("{}: {why}", l.name));
+        }
         if source.is_some_and(rustgis_data::sync::is_syncable) && !l.is_streamed() {
             return Err(format!(
                 "{} has no record of its file as it was read (it was added before RustGIS kept one, a part of the file couldn't be read, or an older RustGIS saved the project): add the file again to compare it",
@@ -50,6 +53,29 @@ fn record(l: &rustgis_map::Layer) -> Result<(&rustgis_data::sync::Synced, &str),
         return Err(format!("{}: {path} isn't a Shapefile, .geojson or GeoParquet file on this computer, so it isn't checked", l.name));
     }
     Ok((synced, path.as_str()))
+}
+
+/// Why a layer read whole from the file at `path` keeps no record of it, when the file (a
+/// Shapefile's `.dbf` too) is past what Publish to Source reads into memory
+/// ([`rustgis_data::io::max_bytes`]): the layer opened, read from its file a part at a time, but
+/// can't be compared with it or written back. `None` for a smaller one, and for a path that isn't
+/// a local file of a kind a record is made for ([`local_file`]), which isn't looked at: a project
+/// from elsewhere names it, and looking at a network share can send the user's login to its host.
+pub(crate) fn past_publish_limit(path: &str) -> Option<String> {
+    if !local_file(path) {
+        return None;
+    }
+    let max = rustgis_data::io::max_bytes();
+    let shp = path.to_ascii_lowercase().ends_with(".shp");
+    let parts = std::iter::once(std::path::PathBuf::from(path)).chain(shp.then(|| std::path::Path::new(path).with_extension("dbf")));
+    let len = parts.filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).max()?;
+    (len > max).then(|| {
+        format!(
+            "{path} is {} MiB, past the {} MiB Publish to Source reads on this computer, so edits can't be written back to it; Export Features writes the layer to a new file",
+            len.div_ceil(1 << 20),
+            max >> 20
+        )
+    })
 }
 
 /// `source.publish`'s work, its inputs taken from the session ([`super::exports`]): writes layer

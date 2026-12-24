@@ -654,23 +654,32 @@ pub fn fmt_raw(template: &str, args: &[(&str, &str)]) -> String {
     fill_placeholders(tr_raw(current(), template), args)
 }
 
-/// Translates a whole-file size refusal, keeping the file name and limit as literal arguments.
+/// Translates a whole-file size refusal, keeping the file name, its size and the limit as literal
+/// arguments.
 pub(crate) fn file_size_error(error: &str, format: impl FnOnce(&str, &[(&str, &str)]) -> String) -> Option<String> {
     use rustgis_engine::data::io::FileSizeAdvice;
-    let (name, limit, advice) = rustgis_engine::data::io::file_size_error_args(error)?;
-    let args = &[("name", name), ("limit", limit)];
-    let template = match advice {
-        FileSizeAdvice::Split => {
+    let (name, size, limit, advice) = rustgis_engine::data::io::file_size_error_parts(error)?;
+    let template = match (advice, size.is_some()) {
+        (FileSizeAdvice::Split, false) => {
             "{name} is too large to open (limit {limit} MiB). Split the data into smaller files and import each one separately."
         }
-        FileSizeAdvice::Vector => {
+        (FileSizeAdvice::Vector, false) => {
             "{name} is too large to open (limit {limit} MiB). Split it into smaller files, or convert vector data to FlatGeobuf or GeoPackage and open it on the desktop."
         }
-        FileSizeAdvice::Shapefile => {
+        (FileSizeAdvice::Shapefile, false) => {
             "{name} is too large to open (limit {limit} MiB). Split the whole Shapefile, or convert it to FlatGeobuf or GeoPackage and open it on the desktop."
         }
+        (FileSizeAdvice::Split, true) => {
+            "{name} is too large to open ({size}; limit {limit} MiB). Split the data into smaller files and import each one separately."
+        }
+        (FileSizeAdvice::Vector, true) => {
+            "{name} is too large to open ({size}; limit {limit} MiB). Split it into smaller files, or convert vector data to FlatGeobuf or GeoPackage and open it on the desktop."
+        }
+        (FileSizeAdvice::Shapefile, true) => {
+            "{name} is too large to open ({size}; limit {limit} MiB). Split the whole Shapefile, or convert it to FlatGeobuf or GeoPackage and open it on the desktop."
+        }
     };
-    Some(format(template, args))
+    Some(format(template, &[("name", name), ("size", size.unwrap_or_default()), ("limit", limit)]))
 }
 
 /// Translates a template in its context, then fills placeholders before RTL display conversion.

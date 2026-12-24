@@ -2469,7 +2469,7 @@ fn add_bytes<const LIMIT: usize>(s: &mut Session, p: &Value) -> CmdResult {
     };
     // Base64 is 4 characters per 3 bytes; refuse files past the upload limit before decoding.
     if decoded_len(data) > LIMIT {
-        return Err(rustgis_data::io::file_size_error(&name, LIMIT as u64));
+        return Err(rustgis_data::io::file_too_large(&name, decoded_len(data) as u64, LIMIT as u64));
     }
     #[cfg(not(target_arch = "wasm32"))]
     if raster::is_ascii_name(&name)
@@ -2620,7 +2620,7 @@ pub(crate) fn add_bytes_ahead(_: &Value) -> Option<super::reads::ReadWork> {
 /// its bytes are.
 pub(crate) fn ascii_text_fits(name: &str, len: usize) -> Result<(), String> {
     if len > MAX_UPLOAD_BYTES {
-        return Err(rustgis_data::io::file_size_error(name, MAX_UPLOAD_BYTES as u64));
+        return Err(rustgis_data::io::file_too_large(name, len as u64, MAX_UPLOAD_BYTES as u64));
     }
     Ok(())
 }
@@ -6002,7 +6002,9 @@ mod tests {
             ),
         ] {
             let error = add_bytes::<LIMIT>(&mut session, &json!({"fileName": name, "data": &data})).unwrap_err();
-            assert_eq!(error, format!("{name} is too large to open (limit 1 MiB). {advice}"));
+            let size = rustgis_data::io::file_too_large(name, 3 * (LIMIT as u64 / 3 + 1), LIMIT as u64);
+            assert_eq!(error, size);
+            assert!(size.ends_with(advice), "{size}");
         }
         assert!(session.map().layers.is_empty());
     }
