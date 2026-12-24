@@ -258,7 +258,7 @@ fn a_frames_own_outline_follows_the_layers_system() {
     // The same places in rows of their own, read for the first time.
     let area = map.layers.iter_mut().find(|l| l.name == "Area").unwrap();
     let own = area.dataset.features.row(0).and_then(|r| r.geometry().cloned());
-    area.dataset.features.set_geometry(0, own).expect("a row");
+    area.dataset.features.set_geometry(0, own, &mut rustgis_data::ZmDrops::default()).expect("a row");
     area.touch_geometry();
     assert!(redefined.data() == drawn(&map).data(), "cut to where they are now");
 }
@@ -280,7 +280,10 @@ fn a_frames_own_outline_follows_the_layer_and_the_shape() {
     }
     assert_eq!(shown(&map, &shaped(Some("n <> 3"))), (true, true), "none on the frame: its rectangle");
     let area = map.layers.iter_mut().find(|l| l.name == "Area").unwrap();
-    area.dataset.features.set_geometry(2, Some(Geometry::Polygon(vec![vec![square((0.0, 0.0), 0.5)]]))).expect("the third row");
+    area.dataset
+        .features
+        .set_geometry(2, Some(Geometry::Polygon(vec![vec![square((0.0, 0.0), 0.5)]])), &mut rustgis_data::ZmDrops::default())
+        .expect("the third row");
     area.touch_geometry();
     assert_eq!(shown(&map, &buffered(0.0)), (false, false), "a square 20 mm wide, edited");
 }

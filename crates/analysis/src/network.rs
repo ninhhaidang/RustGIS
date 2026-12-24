@@ -2930,7 +2930,11 @@ mod tests {
         let edited = network_for(&cache, &ds, &[0], (Some(1), Joins::Vertices)).unwrap();
         assert!(!Arc::ptr_eq(&other, &edited));
         assert_eq!(edited.adj_of(0)[0].cost.to_bits(), (edited.segs[edited.adj_of(0)[0].seg as usize].len * 3.0).to_bits());
-        ds.features.set_geometry(0, Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(0.18, 0.0)]])));
+        ds.features.set_geometry(
+            0,
+            Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(0.18, 0.0)]])),
+            &mut rustgis_data::ZmDrops::default(),
+        );
         let moved = network_for(&cache, &ds, &[0], (Some(1), Joins::Vertices)).unwrap();
         assert!(!Arc::ptr_eq(&edited, &moved));
         assert_eq!(moved.nodes[1], Coord::new(0.18, 0.0));

@@ -577,6 +577,22 @@ pub(crate) fn say_dropped_heights(s: &mut Session, given: Option<&Json>) {
     }
 }
 
+/// What `what` (an edit, by its name) says of the features whose Z or M values (heights or
+/// measures) it dropped: it gave them a shape that isn't their own vertices moved (#726). The
+/// words of [`rustgis_data::ZmDrops::note`], which work off the session says them with.
+pub(crate) const DROPPED_FEATURE_HEIGHTS: &str = "{what}: {n} feature(s) had Z or M values (heights or measures), which were dropped";
+
+/// Says, as [`DROPPED_FEATURE_HEIGHTS`], how many features `drops` counted, if any: a notice the
+/// edit's rollback takes back with it.
+pub(crate) fn say_zm_drops(s: &mut Session, drops: &rustgis_data::ZmDrops, what: &'static str) {
+    if drops.rows() > 0 {
+        s.notify_loss(
+            LossCode::DroppedZm,
+            NoticeText::format(DROPPED_FEATURE_HEIGHTS, [("what", NoticeText::term(what)), ("n", drops.rows().to_string().into())]),
+        );
+    }
+}
+
 /// Rejects empty or degenerate geometry, which would break extents, labels and rendering.
 pub(crate) fn validate(g: &Geometry) -> Result<(), String> {
     match g {

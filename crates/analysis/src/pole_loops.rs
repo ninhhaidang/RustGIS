@@ -153,7 +153,9 @@ pub(crate) fn read_layer(ds: &Dataset) -> Result<Option<Dataset>, String> {
     for row in 0..ds.features.len() {
         crate::control::check()?;
         let Some(rewritten) = ds.features.geometry(row).and_then(|g| read_geometry(g, ds.polygon_on_left)) else { continue };
-        copy.get_or_insert_with(|| ds.clone()).features.set_geometry(row, Some(rewritten));
+        // A copy a tool reads in x and y: what becomes of a row's heights is the tool's to keep
+        // or to say, by what it writes.
+        copy.get_or_insert_with(|| ds.clone()).features.set_geometry(row, Some(rewritten), &mut rustgis_data::ZmDrops::default());
     }
     Ok(copy)
 }

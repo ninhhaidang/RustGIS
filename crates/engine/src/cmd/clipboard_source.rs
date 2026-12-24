@@ -43,6 +43,7 @@ pub(super) struct Preparing {
     steps: Vec<Reprojection>,
     input: Option<Dataset>,
     points: Vec<Option<Coord>>,
+    drops: rustgis_data::ZmDrops,
 }
 impl Seed {
     pub(super) fn capture(s: &Session, p: &Json) -> Result<(u32, Self), String> {
@@ -105,6 +106,7 @@ impl Seed {
             steps: Vec::new(),
             input: None,
             points: Vec::new(),
+            drops: rustgis_data::ZmDrops::default(),
         })
     }
     pub(super) fn read(self) -> Result<(Pasted, Vec<Option<Coord>>), String> {
@@ -158,6 +160,10 @@ impl Preparing {
                     }
                 }
                 bytes = bytes.saturating_add(row.geometry().map_or(0, geometry_bytes));
+                if let Some(zm) = row.zm() {
+                    let ordinates = zm.z().map_or(0, <[f64]>::len).saturating_add(zm.m().map_or(0, <[f64]>::len));
+                    bytes = bytes.saturating_add(ordinates.saturating_mul(std::mem::size_of::<f64>()));
+                }
                 self.bytes = self.bytes.saturating_add(bytes);
                 if self.bytes > self.budget {
                     return Err(format!(
@@ -183,15 +189,15 @@ impl Preparing {
         self.row += 1;
         rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
         let id = row.id();
-        let mut geometry = row.geometry().cloned();
+        let mut shape = row.shape();
         let attrs = row.values().map(|v| v.to_value()).collect();
-        let fits = geometry.as_ref().is_none_or(|g| self.pasted.want == GeometryType::None || g.kind() == self.pasted.want);
+        let fits = shape.as_ref().is_none_or(|s| self.pasted.want == GeometryType::None || s.geometry().kind() == self.pasted.want);
         if fits
             && !self.steps.is_empty()
-            && let Some(g) = geometry.take()
+            && let Some(s) = shape.take()
         {
-            match place(g, &self.steps) {
-                Ok(g) => geometry = Some(g),
+            match s.moved_by(|g| place(g, &self.steps), &mut self.drops) {
+                Ok(s) => shape = Some(s),
                 Err(_) => {
                     self.pasted.unplaced += 1;
                     return Ok(false);
@@ -199,12 +205,12 @@ impl Preparing {
             }
         }
         if fits {
-            self.points.push(geometry.as_ref().and_then(Geometry::label_point));
+            self.points.push(shape.as_ref().and_then(|s| s.geometry().label_point()));
         }
-        self.pasted.src.features.push_parts(id, geometry, attrs);
+        self.pasted.src.features.push_row(rustgis_data::Feature::with_shape(id, shape, attrs));
         Ok(false)
     }
-    pub(super) fn finish(self) -> Result<(Pasted, Vec<Option<Coord>>), String> {
+    pub(super) fn finish(mut self) -> Result<(Pasted, Vec<Option<Coord>>), String> {
         if self.sizing || self.input.as_ref().is_none_or(|input| self.row < input.features.len()) {
             return Err("paste preparation is incomplete".into());
         }
@@ -212,6 +218,7 @@ impl Preparing {
         if self.points.is_empty() {
             return Err(format!("Paste: the copied feature(s) have a place that layer {} ({}) can't hold", self.name, self.own.label()));
         }
+        self.pasted.said.extend(self.drops.note("Paste"));
         Ok((self.pasted, self.points))
     }
 }
@@ -247,5 +254,24 @@ mod tests {
         let (pasted, points) = seed.read().unwrap();
         assert_eq!(pasted.src.features.len(), 1);
         assert_eq!(points, vec![Some(Coord::new(1., 2.))]);
+    }
+
+    #[test]
+    fn prepared_paste_preserves_heights_and_measures() {
+        for own in [Crs::LonLat, Crs::WebMercator] {
+            let mut src = Dataset::new("lines", GeometryType::Polyline, Vec::new());
+            let geom = Geometry::Line(vec![vec![Coord::new(10.0, 45.0), Coord::new(10.5, 45.5)]]);
+            let zm = rustgis_data::Zm::new(Some(vec![100.0, 200.0]), Some(vec![1.0, 2.0])).unwrap();
+            let shape = rustgis_data::Shape::with_zm(geom, zm).unwrap();
+            src.features.push_row(rustgis_data::Feature::with_shape(1, Some(shape), Vec::new()));
+            let seed = Seed { input: Input::Copied(src), own, want: GeometryType::Polyline, name: "lines".into() };
+            let (pasted, points) = seed.read().unwrap();
+            assert_eq!(pasted.src.features.len(), 1);
+            assert_eq!(points.len(), 1);
+            let stored = pasted.src.features.zm(0).expect("prepared paste keeps Z/M");
+            assert_eq!(stored.z(), Some([100.0, 200.0].as_slice()));
+            assert_eq!(stored.m(), Some([1.0, 2.0].as_slice()));
+            assert!(pasted.said.is_empty(), "clean prepared paste emits no loss: {:?}", pasted.said);
+        }
     }
 }

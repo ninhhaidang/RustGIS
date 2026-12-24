@@ -59,6 +59,7 @@ pub mod png;
 pub mod process;
 mod process_setting;
 pub use process_setting::SettingWrite;
+mod geometry_z;
 pub mod progress;
 pub mod provenance;
 #[cfg(not(target_arch = "wasm32"))]
@@ -90,9 +91,10 @@ pub mod zip_range;
 
 pub use date::{Date, DateTime};
 pub use geometry::{AMBIGUOUS_WHY, Geometry, GeometryType, Measure, VertexId, ambiguous_area_message, pole_loop_count, pole_loop_message};
+pub use geometry_z::{CoordZ, GeometryZ, Inserted};
 pub use row_access::{RowRef, RowsIter, SavedValues, Values};
 pub use rustgis_geom::{Coord, Extent};
-pub use shape::{Shape, Zm, ZmError};
+pub use shape::{Shape, Zm, ZmDrops, ZmError};
 pub use value::{Field, FieldType, Value, ValueRef};
 
 use serde::{Deserialize, Serialize};
@@ -2887,7 +2889,7 @@ mod tests {
         let copy = ds.clone();
         assert_eq!(copy.lonlat_extent(), kept);
 
-        ds.features.set_geometry(1, Some(Geometry::Point(Coord::new(500_000.0, 5_000_000.0))));
+        ds.features.set_geometry(1, Some(Geometry::Point(Coord::new(500_000.0, 5_000_000.0))), &mut crate::ZmDrops::default());
         assert_eq!(ds.features.kept_lonlat_extent(utm), None, "a change to a geometry drops it");
         assert_eq!(ds.lonlat_extent(), fresh_lonlat_extent(&ds));
         assert_ne!(ds.lonlat_extent(), kept);
@@ -3236,7 +3238,7 @@ mod tests {
         ds.held_in = raster::Crs::Epsg(4269);
         let nowhere = Geometry::Point(Coord::new(1000.0, 1000.0));
         ds.push(Some(nowhere.clone()), vec![Value::Text("stored".into())]);
-        ds.features.set_shape(0, tall(&nowhere, 7.0));
+        ds.features.set_shape(0, tall(&nowhere, 7.0), &mut crate::ZmDrops::default());
         let mut result = Dataset::new("result", GeometryType::Point, ds.fields.clone());
         result.push(None, vec![Value::Null]);
         let restored = ds.results_from_lonlat(result).unwrap();
@@ -3246,13 +3248,13 @@ mod tests {
         ds.push(Some(Geometry::Point(Coord::new(11.1, 48.7))), vec![Value::Text("stored".into())]);
         ds.hold_in(raster::Crs::Epsg(32632)).unwrap();
         let stored = ds.features.row(0).unwrap().geometry().cloned().unwrap();
-        ds.features.set_shape(0, tall(&stored, 7.0));
+        ds.features.set_shape(0, tall(&stored, 7.0), &mut crate::ZmDrops::default());
         let lonlat = ds.in_lonlat().unwrap().into_owned();
         let there = lonlat.features.row(0).unwrap().geometry().cloned().unwrap();
         assert_eq!(lonlat.features.row(0).unwrap().shape(), tall(&there, 7.0));
         for carried in [Some(Shape::flat(there.clone())), tall(&there, 9.0)] {
             let mut merged = lonlat.clone();
-            merged.features.set_shape(0, carried);
+            merged.features.set_shape(0, carried, &mut crate::ZmDrops::default());
             let back = ds.merged_from_lonlat(merged, &std::collections::HashSet::new()).unwrap();
             assert_eq!(back.features.row(0).unwrap().shape(), tall(&stored, 7.0));
         }

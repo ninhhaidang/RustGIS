@@ -265,11 +265,81 @@ impl std::ops::Deref for Held {
     }
 }
 
+/// How many rows lost their heights and measures to writes in x and y: what a write that can
+/// drop them counts into, so that whoever makes it has one to give and says what it counted
+/// ([`ZmDrops::note`]). A write to a row that has none counts nothing.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ZmDrops {
+    rows: u64,
+}
+
+impl ZmDrops {
+    /// How many rows lost their heights and measures.
+    pub fn rows(&self) -> u64 {
+        self.rows
+    }
+
+    /// Counts a row that lost them: for work that drops a row's heights and measures other than
+    /// by a write that counts it, as a merge drops those of the rows it removes.
+    pub fn add_row(&mut self) {
+        self.rows = self.rows.saturating_add(1);
+    }
+
+    /// What to say of the rows counted, as a `dropped.zm` loss, or `None` when none were: `what`
+    /// names the work that dropped them ("Merge").
+    pub fn note(&self, what: &str) -> Option<crate::loss::Note> {
+        let n = self.rows;
+        (n > 0).then(|| {
+            let text = format!("{what}: {n} feature(s) had Z or M values (heights or measures), which were dropped");
+            crate::loss::Note::loss(crate::loss::LossCode::DroppedZm, text)
+        })
+    }
+}
+
 impl Shape {
     /// `geometry` in x and y alone. Given to a row that has heights or measures, it leaves the
-    /// row without them: the caller is saying they are dropped, and says so to the user.
+    /// row without them, which the write counts ([`ZmDrops`]).
     pub fn flat(geometry: Geometry) -> Shape {
         Shape(Entry::Flat(geometry))
+    }
+
+    /// This shape's vertices at the places of `to`, each keeping its height and measure: for a
+    /// write that moved the vertices where they are (a shift, a rotation, another coordinate
+    /// system) and reordered, added or removed none. When `to` is of another kind or has other
+    /// numbers of vertices in its parts and rings, its vertices aren't these moved: the heights
+    /// and measures are dropped and `drops` counts it. Vertices put in another order within the
+    /// same layout can't be told apart: such an edit works on a [`crate::GeometryZ`].
+    pub fn moved(self, to: Geometry, drops: &mut ZmDrops) -> Shape {
+        let had = self.zm().is_some();
+        let moved = Shape::carrying(to, self.zm());
+        if had && moved.zm().is_none() {
+            drops.add_row();
+        }
+        moved
+    }
+
+    /// [`Shape::moved`] to where `by` puts the geometry, which it takes whole, not copied; `by`'s
+    /// error when it has one.
+    pub fn moved_by<E>(self, by: impl FnOnce(Geometry) -> Result<Geometry, E>, drops: &mut ZmDrops) -> Result<Shape, E> {
+        let (geometry, zm) = self.into_parts();
+        let to = by(geometry)?;
+        Ok(match zm {
+            Some(zm) if Shape::kept(Some(&to), Some(&zm)).is_some() => Shape(Entry::Tall(Held::new(Tall { geometry: to, zm }))),
+            Some(_) => {
+                drops.add_row();
+                Shape::flat(to)
+            }
+            None => Shape::flat(to),
+        })
+    }
+
+    /// `to` with a copy of `zm` where its layout is the one they were given with
+    /// ([`Shape::kept`]), in x and y alone otherwise.
+    pub(crate) fn carrying(to: Geometry, zm: Option<&Zm>) -> Shape {
+        match Shape::kept(Some(&to), zm) {
+            Some(zm) => Shape(Entry::Tall(Held::new(Tall { geometry: to, zm: zm.clone() }))),
+            None => Shape::flat(to),
+        }
     }
 
     /// `geometry` with the heights and measures `zm` of its vertices, which must hold a value
@@ -606,6 +676,60 @@ mod tests {
         assert_eq!(same(5.0), same(5.0).clone());
     }
 
+    /// The write rule of #726: a write in x and y to a row that has heights drops them and
+    /// counts the row; a row's own vertices moved keep them; nothing is counted for a row
+    /// without any, or for one whose geometry is taken away.
+    #[test]
+    fn a_write_in_x_and_y_counts_the_rows_whose_heights_it_drops() {
+        let (a, b) = (tall(1, true), tall(1, false));
+        let mut features = layer([a, b, a, a]);
+        let mut drops = ZmDrops::default();
+        let flat = |shape: Option<Shape>| shape.map(|s| s.into_parts().0);
+        // Lossy: the row had heights.
+        features.set_geometry(0, flat(shape_of(b)), &mut drops);
+        assert_eq!((features.zm(0), drops.rows()), (None, 1));
+        features.set_shape(2, flat(shape_of(b)).map(Shape::flat), &mut drops);
+        assert_eq!((features.zm(2), drops.rows()), (None, 2));
+        // Clean: it has none now; it gets some; its geometry goes, and they with it.
+        features.set_geometry(0, flat(shape_of(a)), &mut drops);
+        features.set_shape(0, shape_of(a), &mut drops);
+        features.set_shape(0, shape_of(b), &mut drops);
+        features.set_geometry(0, None, &mut drops);
+        assert_eq!(drops.rows(), 2);
+        // The row's own vertices, moved: the values stay, whatever the places.
+        let stored = features.row(3).unwrap().shape().unwrap();
+        let mut elsewhere = stored.geometry().clone();
+        elsewhere.for_each_coord_mut(|c| *c = Coord::new(c.x + 1000.0, c.y - 3.0));
+        assert_eq!(features.move_geometry(3, elsewhere.clone(), &mut drops), Some(()));
+        assert_eq!(features.row(3).unwrap().geometry(), Some(&elsewhere));
+        assert_eq!((features.zm(3), drops.rows()), (stored.zm(), 2));
+        // A geometry laid out otherwise isn't those vertices: dropped, counted once.
+        features.move_geometry(3, Geometry::Point(Coord::new(0.0, 0.0)), &mut drops);
+        assert_eq!((features.zm(3), drops.rows()), (None, 3));
+        features.move_geometry(3, Geometry::Point(Coord::new(5.0, 5.0)), &mut drops);
+        assert_eq!((features.geometry(3), drops.rows()), (Some(&Geometry::Point(Coord::new(5.0, 5.0))), 3));
+        assert_eq!(features.move_geometry(99, elsewhere.clone(), &mut drops), None);
+
+        // A shape moved on its own counts the same way, once.
+        let mut drops = ZmDrops::default();
+        let moved = stored.clone().moved(elsewhere.clone(), &mut drops);
+        assert_eq!((moved.geometry(), moved.zm(), drops.rows()), (&elsewhere, stored.zm(), 0));
+        let by = stored.clone().moved_by(|_| Ok::<_, ()>(elsewhere.clone()), &mut drops).unwrap();
+        assert_eq!((by, drops.rows()), (moved, 0));
+        assert_eq!(stored.clone().moved_by(|_| Err::<Geometry, _>("no place"), &mut drops), Err("no place"));
+        assert!(stored.clone().moved(Geometry::Point(Coord::new(0.0, 0.0)), &mut drops).zm().is_none());
+        assert!(stored.moved_by(|_| Ok::<_, ()>(Geometry::Point(Coord::new(0.0, 0.0))), &mut drops).unwrap().zm().is_none());
+        assert_eq!(drops.rows(), 2);
+        Shape::flat(elsewhere).moved(Geometry::Point(Coord::new(0.0, 0.0)), &mut drops);
+        assert_eq!(drops.rows(), 2);
+
+        // Said once, with the count and the code; nothing to say of none.
+        assert!(ZmDrops::default().note("Merge").is_none());
+        let note = drops.note("Merge").unwrap();
+        assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedZm));
+        assert_eq!(note.text, "Merge: 2 feature(s) had Z or M values (heights or measures), which were dropped");
+    }
+
     #[test]
     fn a_row_s_heights_change_only_with_its_shape() {
         let (a, b) = (tall(1, true), tall(1, false));
@@ -613,17 +737,17 @@ mod tests {
         let before = features.clone();
 
         // Another row's shape, heights and all.
-        assert_eq!(features.set_shape(0, shape_of(b)), Some(shape_of(a)));
+        assert_eq!(features.set_shape(0, shape_of(b), &mut crate::ZmDrops::default()), Some(shape_of(a)));
         assert_eq!(features.row(0).unwrap().shape(), shape_of(b));
         // A geometry in x and y alone leaves the row without them, and gives back what was there
         // in x and y.
         let geometry = shape_of(a).map(|s| s.into_parts().0);
-        assert_eq!(features.set_geometry(1, geometry.clone()), Some(shape_of(b).map(|s| s.into_parts().0)));
+        assert_eq!(features.set_geometry(1, geometry.clone(), &mut crate::ZmDrops::default()), Some(shape_of(b).map(|s| s.into_parts().0)));
         let flat = features.row(1).unwrap();
         assert_eq!((flat.geometry(), flat.zm()), (geometry.as_ref(), None));
-        assert_eq!(features.set_shape(2, None), Some(shape_of(a)));
+        assert_eq!(features.set_shape(2, None, &mut crate::ZmDrops::default()), Some(shape_of(a)));
         assert_eq!(features.row(2).unwrap().shape(), None);
-        assert_eq!(features.set_shape(3, shape_of(a)), None);
+        assert_eq!(features.set_shape(3, shape_of(a), &mut crate::ZmDrops::default()), None);
         // A value or an id set leaves them.
         features.set_value(0, 0, Value::Null);
         features.set_id(0, 99);

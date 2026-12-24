@@ -286,7 +286,11 @@ fn malformed_inputs_and_wrong_geometry_are_rejected_without_mutation() {
     for index in [4, 999] {
         assert!(s.run("edit.moveSharedVertex", &json!({"layer":id,"row":0,"index":index,"lon":0.2,"lat":0.3})).is_err());
     }
-    s.map_mut().layer_mut(id).unwrap().dataset.features.set_geometry(0, Some(Geometry::Point(Coord::new(0., 0.))));
+    s.map_mut().layer_mut(id).unwrap().dataset.features.set_geometry(
+        0,
+        Some(Geometry::Point(Coord::new(0., 0.))),
+        &mut rustgis_data::ZmDrops::default(),
+    );
     assert!(s.run("edit.moveSharedVertex", &json!({"layer":id,"row":0,"index":0,"lon":0.2,"lat":0.3})).is_err());
 }
 

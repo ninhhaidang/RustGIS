@@ -860,7 +860,7 @@ mod tests {
         let layer = app.session.map_mut().layer_mut(id).unwrap();
         let far =
             |x: f64| Geometry::Polygon(vec![vec![vec![Coord::new(x, 0.), Coord::new(1e9, 0.), Coord::new(x, 1.), Coord::new(x, 0.)]]]);
-        layer.dataset.features.set_geometry(0, Some(far(500_000.)));
+        layer.dataset.features.set_geometry(0, Some(far(500_000.)), &mut rustgis_data::ZmDrops::default());
         layer.touch_geometry();
         let mark = app.session.notice_mark();
         say_unplaced(&mut app);
@@ -871,7 +871,7 @@ mod tests {
         assert!(targets(&app).is_empty());
         // Two of them, selected: counted, once.
         let layer = app.session.map_mut().layer_mut(id).unwrap();
-        layer.dataset.features.set_geometry(1, Some(far(500_100.)));
+        layer.dataset.features.set_geometry(1, Some(far(500_100.)), &mut rustgis_data::ZmDrops::default());
         layer.touch_geometry();
         layer.selection = vec![0, 1, 2];
         let mark = app.session.notice_mark();
@@ -903,7 +903,7 @@ mod tests {
         ]]]);
         let layer = app.session.map_mut().layer_mut(id).unwrap();
         layer.dataset.hold_in(utm).unwrap();
-        layer.dataset.features.set_geometry(0, Some(far.clone()));
+        layer.dataset.features.set_geometry(0, Some(far.clone()), &mut rustgis_data::ZmDrops::default());
         layer.touch_geometry();
         app.run("map.projection", json!({"type": "EPSG:32631"})).unwrap();
         let cam = &mut app.session.map_mut().camera;
@@ -1030,7 +1030,7 @@ mod tests {
             Coord::new(500_000., 0.),
         ]]]);
         for r in [49, 50, 52] {
-            layer.dataset.features.set_geometry(r, Some(far.clone()));
+            layer.dataset.features.set_geometry(r, Some(far.clone()), &mut rustgis_data::ZmDrops::default());
         }
         layer.selection = (0..53).collect();
         // 49 placed, two unplaced (49, 50), the 50th placed (51): the cap; 52 is past it.
@@ -1104,7 +1104,7 @@ mod tests {
         let layer = app.session.map_mut().layer_mut(id).unwrap();
         layer.dataset.held_in = rustgis_engine::data::raster::Crs::from_epsg(32631).unwrap();
         for r in 0..n {
-            layer.dataset.features.set_geometry(r, None);
+            layer.dataset.features.set_geometry(r, None, &mut rustgis_data::ZmDrops::default());
         }
         layer.touch_geometry();
         let said = |app: &mut RustGisApp, rows: Vec<usize>| {

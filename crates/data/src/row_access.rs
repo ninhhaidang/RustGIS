@@ -6,7 +6,7 @@
 //! Row positions stay dense: removing a row moves the rows after it up.
 
 use crate::columns::{Part, Rows};
-use crate::{CopyStop, Feature, Features, Geometry, Shape, Table, Value, ValueRef, Zm};
+use crate::{CopyStop, Feature, Features, Geometry, Shape, Table, Value, ValueRef, Zm, ZmDrops};
 use std::sync::Arc;
 
 /// One row of a layer, read where it is stored: its id, geometry and values.
@@ -31,9 +31,8 @@ impl Feature {
     }
 
     /// [`Feature::new`] of a geometry with the heights and measures of its vertices, when
-    /// `shape` has them: how this crate's tests build a row that has some, until a reader does.
-    #[cfg(test)]
-    pub(crate) fn with_shape(id: u64, shape: Option<Shape>, attrs: Vec<Value>) -> Feature {
+    /// `shape` has them.
+    pub fn with_shape(id: u64, shape: Option<Shape>, attrs: Vec<Value>) -> Feature {
         let (geometry, zm) = Shape::into_feature(shape);
         Feature { id, geometry, attrs, zm }
     }
@@ -44,9 +43,9 @@ impl Feature {
     }
 
     /// Gives the feature another geometry with the heights and measures of its vertices, or
-    /// none: how code in this crate replaces a feature's geometry by one that isn't the old
-    /// one's vertices moved.
-    pub(crate) fn set_shape(&mut self, shape: Option<Shape>) {
+    /// none. A standalone feature is no layer's row: nothing is counted here, and the write
+    /// that stores it in a row counts what that row loses ([`Features::set_shape`]).
+    pub fn set_shape(&mut self, shape: Option<Shape>) {
         (self.geometry, self.zm) = Shape::into_feature(shape);
     }
 
@@ -387,25 +386,42 @@ impl Features {
     }
 
     /// Sets row `row`'s geometry in x and y, returning the one it replaced; `None`, and nothing
-    /// changes, when there is no row `row`. The row is left without heights or measures, as
-    /// [`Shape::flat`] leaves it. No row has any yet, and no other crate can give a row some
-    /// (`Features::set_shape` is this crate's): before one can, this refuses a row that has them
-    /// or says that it drops them (#726).
-    pub fn set_geometry(&mut self, row: usize, geometry: Option<Geometry>) -> Option<Option<Geometry>> {
-        let old = self.set_shape(row, geometry.map(Shape::flat))?;
+    /// changes, when there is no row `row`. The row is left without heights or measures: when it
+    /// had some they are dropped, and `drops` counts the row, for the caller to say
+    /// ([`ZmDrops::note`]). A write that only moved the row's vertices keeps them instead
+    /// ([`Features::move_geometry`]), and an edit of its vertices gives the row a [`Shape`]
+    /// ([`Features::set_shape`]).
+    pub fn set_geometry(&mut self, row: usize, geometry: Option<Geometry>, drops: &mut ZmDrops) -> Option<Option<Geometry>> {
+        let old = self.set_shape(row, geometry.map(Shape::flat), drops)?;
         Some(old.map(|shape| shape.into_parts().0))
+    }
+
+    /// Sets row `row`'s geometry to its own vertices moved to the places of `geometry`: the row
+    /// keeps the heights and measures it has ([`Shape::moved`]). When `geometry` isn't laid out
+    /// as the row's is, or the row has no geometry, it is set as [`Features::set_geometry`] sets
+    /// it. `None`, and nothing changes, when there is no row `row`.
+    pub fn move_geometry(&mut self, row: usize, geometry: Geometry, drops: &mut ZmDrops) -> Option<()> {
+        // The values are copied, not the geometry replaced; the write below counts a drop.
+        let shape = Shape::carrying(geometry, self.row(row)?.zm());
+        self.set_shape(row, Some(shape), drops).map(|_| ())
     }
 
     /// Sets row `row`'s geometry to `shape`, with the heights and measures of its vertices when
     /// it has them, returning the one it replaced; `None`, and nothing changes, when there is no
-    /// row `row`. This crate's alone until a write in x and y to a row that has them is refused
-    /// or said (#726).
-    pub(crate) fn set_shape(&mut self, row: usize, shape: Option<Shape>) -> Option<Option<Shape>> {
+    /// row `row`. A shape in x and y alone given to a row that has heights or measures drops
+    /// them, and `drops` counts the row; taking a row's geometry away (`None`) counts nothing,
+    /// as they go with it.
+    pub fn set_shape(&mut self, row: usize, shape: Option<Shape>, drops: &mut ZmDrops) -> Option<Option<Shape>> {
         if row >= self.len() {
             return None;
         }
+        let flat = shape.as_ref().is_some_and(|shape| shape.zm().is_none());
         let (t, mut copy) = self.table_mut(true);
-        t.set_shape(row, shape, &mut copy)
+        let old = t.set_shape(row, shape, &mut copy)?;
+        if flat && old.as_ref().is_some_and(|old| old.zm().is_some()) {
+            drops.add_row();
+        }
+        Some(old)
     }
 
     /// Sets row `row`'s id, returning the one it replaced; `None`, and nothing changes, when there
@@ -422,7 +438,8 @@ impl Features {
     /// Replaces row `row` (its id, geometry and values) with `feature`, returning the row it
     /// replaced; gives `feature` back, and nothing changes, when there is no row `row`. The row
     /// has the heights and measures `feature` carries, and none when it carries none; the row
-    /// returned carries those it had. Copies at most the part of each column the row is in.
+    /// returned carries those it had, and nothing is counted: the caller has the row replaced,
+    /// and answers for what it had. Copies at most the part of each column the row is in.
     pub fn replace_row(&mut self, row: usize, feature: Feature) -> Result<Feature, Feature> {
         let Some(old) = self.row(row).map(RowRef::to_feature) else { return Err(feature) };
         let width = self.width();
@@ -431,7 +448,8 @@ impl Features {
         }
         let Feature { id, geometry, attrs, zm } = feature;
         self.set_id(row, id);
-        self.set_shape(row, Shape::of_feature(geometry, zm));
+        // The whole row is another's now: what it had is in the row returned.
+        self.set_shape(row, Shape::of_feature(geometry, zm), &mut ZmDrops::default());
         let mut values = attrs.into_iter();
         for k in 0..self.width() {
             self.set_value(row, k, values.next().unwrap_or(Value::Null));
@@ -1126,7 +1144,7 @@ mod tests {
         assert_eq!((source.value(2, 0), other.value(2, 0)), (crate::ValueRef::Int(2), crate::ValueRef::Int(2)));
         let ((), fired) = crate::before_rows_copy(Box::new(|| {}), || {
             source.set_value(0, 0, Value::Int(-1));
-            source.set_geometry(1, None);
+            source.set_geometry(1, None, &mut crate::ZmDrops::default());
         });
         assert!(fired);
         assert_eq!((other.value(0, 0), other.geometry(1)), (crate::ValueRef::Int(0), point(1.0).as_ref()));
@@ -1276,7 +1294,7 @@ mod tests {
         let mut copy = ds.features.clone();
         assert_eq!(copy.set_value(0, 5, Value::Null), None);
         assert_eq!(copy.set_value(7, 0, Value::Null), None);
-        assert_eq!(copy.set_geometry(7, None), None);
+        assert_eq!(copy.set_geometry(7, None, &mut crate::ZmDrops::default()), None);
         assert_eq!(copy.replace_column(0, vec![Value::Null]), Err(vec![Value::Null]));
         copy.remove_column(5);
         copy.truncate_rows(3);
@@ -1287,7 +1305,7 @@ mod tests {
         assert_eq!(copy.set_value(0, 1, Value::Int(10)), Some(Value::Int(1)));
         assert!(!copy.shares(&ds.features));
         assert_eq!((ds.features.value(0, 1), copy.value(0, 1)), (crate::ValueRef::Int(1), crate::ValueRef::Int(10)));
-        assert_eq!(copy.set_geometry(1, ds.features.geometry(0).cloned()), Some(None));
+        assert_eq!(copy.set_geometry(1, ds.features.geometry(0).cloned(), &mut crate::ZmDrops::default()), Some(None));
         assert_eq!(copy.geometry(1), ds.features.geometry(0));
     }
 

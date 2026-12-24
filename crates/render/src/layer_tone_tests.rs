@@ -191,7 +191,7 @@ fn a_masked_tone_greys_one_side_of_the_polygons() {
     assert_eq!(greyed(&mut m, masked(false, 0.0)), [false, false, true]);
     // The layer's table edited, with a frame kept from before.
     let l = m.layer_mut(mask).unwrap();
-    l.dataset.features.set_geometry(0, Some(square(-40.0, -30.0))).unwrap();
+    l.dataset.features.set_geometry(0, Some(square(-40.0, -30.0)), &mut rustgis_data::ZmDrops::default()).unwrap();
     l.touch_geometry();
     assert_eq!(greyed(&mut m, masked(false, 0.0)), [false, true, true]);
     m.layer_mut(mask).unwrap().name = "Other".into();

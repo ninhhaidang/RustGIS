@@ -47,13 +47,16 @@ pub(super) fn run(s: &mut Session, p: &Value) -> CmdResult {
     }
     let layer = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     let mut changes = Vec::new();
+    let mut drops = rustgis_data::ZmDrops::default();
     for (row, geometry) in replacements {
         let feature = layer.dataset.features.row(row).ok_or("no such row")?;
         changes.push(Change { before: Some(feature.to_feature()), row: Some(row) });
-        layer.dataset.features.set_geometry(row, Some(geometry));
+        // Its own vertices, one moved: each keeps its height and measure.
+        layer.dataset.features.move_geometry(row, geometry, &mut drops);
     }
     layer.touch_geometry();
     let rows: Vec<usize> = changes.iter().filter_map(|c| c.row).collect();
+    super::super::edit::say_zm_drops(s, &drops, "Move Shared Vertex");
     apply(s, id, changes)?;
     let layer = s.map().layer(id).ok_or("no such layer")?;
     let modified = rows

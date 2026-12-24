@@ -15028,7 +15028,11 @@ fn offline_sync_rejects_incompatible_fields_and_preserves_safe_refreshes() {
     for mode in ["source_deleted", "geometry_only", "offline_added", "offline_removed", "source_type_changed", "empty_offline_schema"] {
         let mut s = offline_field_session(&["Assets"], mode == "empty_offline_schema");
         if mode == "geometry_only" {
-            s.map_mut().layers[0].dataset.features.set_geometry(0, Some(Geometry::Point(Coord::new(1.1, 1.0))));
+            s.map_mut().layers[0].dataset.features.set_geometry(
+                0,
+                Some(Geometry::Point(Coord::new(1.1, 1.0))),
+                &mut rustgis_data::ZmDrops::default(),
+            );
         } else if mode != "empty_offline_schema" {
             s.run("edit.setValue", &json!({"layer": "Assets", "row": 0, "field": "population", "value": 20})).unwrap();
         }
@@ -15333,9 +15337,17 @@ fn workspace_links_thumbnails_animation_profiles_offline_and_cache() {
     let (features, i) = named(&mut s, "Paris (offline)", "Field camp");
     let camp_id = features.remove_row(i).unwrap().as_row().id();
     let (features, i) = named(&mut s, "World", "Field camp");
-    features.set_geometry(i, Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(2.5, 49.0))));
+    features.set_geometry(
+        i,
+        Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(2.5, 49.0))),
+        &mut rustgis_data::ZmDrops::default(),
+    );
     let (features, i) = named(&mut s, "World", "Field hut");
-    features.set_geometry(i, Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(2.2, 49.3))));
+    features.set_geometry(
+        i,
+        Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(2.2, 49.3))),
+        &mut rustgis_data::ZmDrops::default(),
+    );
     let mark = s.notice_mark();
     let sync = s.run("offline.sync", &json!({"name": "Paris"})).unwrap();
     assert_eq!((sync["updated"].as_u64(), sync["deleted"].as_u64(), sync["conflicts"].as_u64()), (Some(1), Some(1), Some(2)), "{sync}");
@@ -38168,7 +38180,11 @@ fn geopackage_edits_save_back() {
         let l = s.map_mut().layer_mut(id).unwrap();
         // The layer holds the table's own Web Mercator coordinates.
         assert_eq!(l.dataset.coord_crs(), Crs::from_epsg(3857).unwrap());
-        l.dataset.features.set_geometry(r2, Some(Geometry::Line(vec![moved.iter().copied().map(rustgis_geom::lonlat_to_merc).collect()])));
+        l.dataset.features.set_geometry(
+            r2,
+            Some(Geometry::Line(vec![moved.iter().copied().map(rustgis_geom::lonlat_to_merc).collect()])),
+            &mut rustgis_data::ZmDrops::default(),
+        );
         l.touch_geometry();
     }
     let r3 = row_of(&s, 3);
@@ -38326,7 +38342,7 @@ fn geopackage_edits_save_back() {
         let r1 = row_of(&s, 1);
         {
             let l = s.map_mut().layer_mut(id).unwrap();
-            l.dataset.features.set_geometry(r1, Some(Geometry::Line(vec![moved.clone()])));
+            l.dataset.features.set_geometry(r1, Some(Geometry::Line(vec![moved.clone()])), &mut rustgis_data::ZmDrops::default());
             l.touch_geometry();
         }
         let blob: Vec<u8> = db.query_row("SELECT geom FROM roads WHERE fid = 1", [], |r| r.get(0)).unwrap();
@@ -38371,7 +38387,7 @@ fn geopackage_edits_save_back() {
     }
     let r1 = row_of(&s, 1);
     let l = s.map_mut().layer_mut(id).unwrap();
-    l.dataset.features.set_geometry(r1, Some(Geometry::Line(vec![moved.clone()])));
+    l.dataset.features.set_geometry(r1, Some(Geometry::Line(vec![moved.clone()])), &mut rustgis_data::ZmDrops::default());
     l.touch_geometry();
     let e = s.run("gpkg.saveEdits", &p).unwrap_err();
     assert!(e.contains("row 1 has an edited shape"), "{e}");
@@ -38898,7 +38914,11 @@ fn geopackage_trigger_rebuild_rejects_a_valid_envelope_with_unreadable_wkb() {
     assert_eq!((loaded["features"].as_u64(), loaded["skipped"].as_u64()), (Some(2), Some(1)));
     let id = loaded["layer"].as_u64().unwrap() as u32;
     // Ordinary saves leave the skipped row and its existing index entry untouched.
-    s.map_mut().layer_mut(id).unwrap().dataset.features.set_geometry(0, Some(Geometry::Point(Coord::new(10.0, 20.0))));
+    s.map_mut().layer_mut(id).unwrap().dataset.features.set_geometry(
+        0,
+        Some(Geometry::Point(Coord::new(10.0, 20.0))),
+        &mut rustgis_data::ZmDrops::default(),
+    );
     s.run("gpkg.saveEdits", &json!({"layer":"R"})).unwrap();
     assert_eq!(index().last(), Some(&(3, 3.0, 3.0, 20.0, 20.0)));
     db.execute_batch(
@@ -39393,7 +39413,7 @@ fn geopackage_discard_refreshes_renamed_key_and_geometry() {
     let moved = Geometry::Point(Coord::new(15.0, 25.0));
     {
         let layer = s.map_mut().layer_mut(id).unwrap();
-        layer.dataset.features.set_geometry(row, Some(moved.clone()));
+        layer.dataset.features.set_geometry(row, Some(moved.clone()), &mut rustgis_data::ZmDrops::default());
         layer.touch_geometry();
     }
     assert_eq!(s.run("gpkg.saveEdits", &p).unwrap()["updated"], 1);

@@ -130,7 +130,7 @@ fn lod_landcover_matches_full_geometry_at_several_zooms_and_densities() {
             assert!(centre < 3.0, "cell-centre difference {centre} at {across}px, density {ppp}");
             if across == 3.0 || (across == 30.0 && ppp == 1.0) {
                 let mut omitted = base.clone();
-                omitted.layers[0].dataset.features.set_geometry(42 * 84 + 42, None);
+                omitted.layers[0].dataset.features.set_geometry(42 * 84 + 42, None, &mut rustgis_data::ZmDrops::default());
                 let missing = render(&mut unthinned(&omitted), &view).unwrap();
                 let local = local_difference(&expected.pixmap, &missing.pixmap);
                 let centre = cell_center_difference(&expected.pixmap, &missing.pixmap, &view);

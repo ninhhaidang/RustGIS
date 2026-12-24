@@ -835,7 +835,7 @@ fn a_mixed_layer_added_to_a_geopackage_keeps_every_kind() {
     let mut mixed = squares();
     mixed.name = "mixed".into();
     for i in [1usize, 298] {
-        mixed.features.set_geometry(i, Some(Geometry::Point(Coord::new(i as f64, 1.0))));
+        mixed.features.set_geometry(i, Some(Geometry::Point(Coord::new(i as f64, 1.0))), &mut crate::ZmDrops::default());
     }
     let layer = Dataset::new(mixed.name.clone(), mixed.geometry_type, mixed.fields.clone());
     let add = GpkgTable { mode: crate::io::GpkgMode::AddTable, name: None };

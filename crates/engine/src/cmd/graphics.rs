@@ -637,8 +637,11 @@ fn edit(s: &mut Session, p: &Value) -> CmdResult {
         };
         if let Some(written) = in_layer {
             let layer = s.map_mut().layer_mut(id).ok_or("no such layer")?;
-            layer.dataset.features.set_geometry(row, Some(written));
+            // The graphic's own vertices, moved.
+            let mut drops = rustgis_data::ZmDrops::default();
+            layer.dataset.features.move_geometry(row, written, &mut drops);
             layer.touch_geometry();
+            super::edit::say_zm_drops(s, &drops, "Graphics");
         }
         return Ok(answer);
     }
@@ -662,8 +665,11 @@ fn edit(s: &mut Session, p: &Value) -> CmdResult {
         let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
         // Placed in longitude/latitude, written in the layer's own coordinates.
         let g = l.dataset.edit_from_lonlat(g, &held)?;
-        l.dataset.features.set_geometry(row, Some(g));
+        // A point or a text at its one place, placed again.
+        let mut drops = rustgis_data::ZmDrops::default();
+        l.dataset.features.move_geometry(row, g, &mut drops);
         l.touch_geometry();
+        super::edit::say_zm_drops(s, &drops, "Graphics");
         say_clamped(s, clamped, &plane);
         if !styled(p) {
             return Ok(json!({"placed": 1}));

@@ -588,12 +588,77 @@ impl VertexId {
     }
 }
 
+/// A vertex as a path holds it: a place in x and y alone ([`Coord`]), or with the height and
+/// measure that go with it ([`crate::CoordZ`]). An edit of a path's vertices is written once for
+/// both, so what goes with a vertex moves with it.
+pub(crate) trait Vertex: Copy {
+    /// Where it is in x and y.
+    fn place(&self) -> Coord;
+    /// Moves it to `at`, keeping what goes with it.
+    fn put(&mut self, at: Coord);
+}
+
+impl Vertex for Coord {
+    fn place(&self) -> Coord {
+        *self
+    }
+
+    fn put(&mut self, at: Coord) {
+        *self = at;
+    }
+}
+
 /// How many vertices a path has: a closed ring's repeated last point doesn't count.
-fn open_len(path: &[Coord], ring: bool) -> usize {
+pub(crate) fn open_len<V: Vertex>(path: &[V], ring: bool) -> usize {
     match (path.first(), path.last()) {
-        (Some(a), Some(b)) if ring && path.len() > 1 && same_point(a, b) => path.len() - 1,
+        (Some(a), Some(b)) if ring && path.len() > 1 && same_point(&a.place(), &b.place()) => path.len() - 1,
         _ => path.len(),
     }
+}
+
+/// Moves vertex `index` of a path to `c`: a ring's closing point goes with its first vertex.
+/// `None`, and nothing changes, when the path has no such vertex.
+pub(crate) fn move_on<V: Vertex>(path: &mut [V], ring: bool, index: usize, c: Coord) -> Option<()> {
+    let n = open_len(path, ring);
+    if index >= n {
+        return None;
+    }
+    let closed = ring && n < path.len();
+    path.get_mut(index)?.put(c);
+    if closed && index == 0 {
+        path.last_mut()?.put(c);
+    }
+    Some(())
+}
+
+/// Takes vertex `index` out of a path of a geometry of kind `kind` (`multi` for a multipoint),
+/// refused when a line would keep fewer than two vertices, a polygon ring fewer than three or a
+/// multipoint none. A ring that loses its first vertex closes on its new first, whole: its
+/// closing point takes what goes with that vertex too.
+pub(crate) fn delete_on<V: Vertex>(
+    path: &mut Vec<V>,
+    ring: bool,
+    index: usize,
+    kind: GeometryType,
+    multi: bool,
+) -> Result<(), &'static str> {
+    let n = open_len(path, ring);
+    if index >= n {
+        return Err("no such vertex");
+    }
+    let closed = ring && n < path.len();
+    match kind {
+        GeometryType::Point if multi && n <= 1 => return Err("a multipoint keeps at least one point"),
+        GeometryType::Polyline if n <= 2 => return Err("a line keeps at least two vertices"),
+        GeometryType::Polygon if n <= 3 => return Err("a polygon ring keeps at least three vertices"),
+        _ => {}
+    }
+    path.remove(index);
+    if closed && index == 0 {
+        let first = *path.first().ok_or("no such vertex")?;
+        *path.last_mut().ok_or("no such vertex")? = first;
+    }
+    Ok(())
 }
 
 /// Whether two points are the same place. A NaN coordinate equals nothing as a number, so NaN is
@@ -704,11 +769,7 @@ impl Geometry {
             return Some(g);
         }
         let (path, ring) = g.path_mut(v.part, v.ring)?;
-        let closed = ring && open_len(path, true) < path.len();
-        *path.get_mut(v.index)? = c;
-        if closed && v.index == 0 {
-            *path.last_mut()? = c;
-        }
+        move_on(path, ring, v.index, c)?;
         Some(g)
     }
 
@@ -735,19 +796,7 @@ impl Geometry {
         let Some((path, ring)) = g.path_mut(v.part, v.ring) else {
             return Err("a point has only one vertex");
         };
-        let n = open_len(path, ring);
-        let closed = ring && n < path.len();
-        match kind {
-            GeometryType::Point if multi && n <= 1 => return Err("a multipoint keeps at least one point"),
-            GeometryType::Polyline if n <= 2 => return Err("a line keeps at least two vertices"),
-            GeometryType::Polygon if n <= 3 => return Err("a polygon ring keeps at least three vertices"),
-            _ => {}
-        }
-        path.remove(v.index);
-        if closed && v.index == 0 {
-            let first = *path.first().ok_or("no such vertex")?;
-            *path.last_mut().ok_or("no such vertex")? = first;
-        }
+        delete_on(path, ring, v.index, kind, multi)?;
         Ok(g)
     }
 }

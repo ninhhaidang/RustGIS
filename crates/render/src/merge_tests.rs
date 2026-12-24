@@ -86,7 +86,7 @@ fn an_edit_merges_again() {
     let before = render(&mut m, &view()).unwrap();
     // The east square moved 20 px up: the merge kept from before no longer fits.
     let l = &mut m.layers[0];
-    l.dataset.features.set_geometry(1, Some(square(0.0, 0.0, 40.0)));
+    l.dataset.features.set_geometry(1, Some(square(0.0, 0.0, 40.0)), &mut rustgis_data::ZmDrops::default());
     l.touch_geometry();
     let after = render(&mut m, &view()).unwrap();
     assert_ne!(after.pixmap.data(), before.pixmap.data());

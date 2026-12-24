@@ -6370,7 +6370,7 @@ mod tests {
         follows(&mut h, &[3, 4], "another field");
         let reshape = |h: &mut egui_kittest::Harness<'static, RustGisApp>, row: usize, x: f64, side: f64| {
             let l = h.state_mut().session.map_mut().layer_mut(id).unwrap();
-            l.dataset.features.set_geometry(row, Some(utm_square(x, side))).unwrap();
+            l.dataset.features.set_geometry(row, Some(utm_square(x, side)), &mut rustgis_data::ZmDrops::default()).unwrap();
         };
         reshape(&mut h, 3, 404_000.0, 50.0);
         follows(&mut h, &[3, 4], "a geometry edit");
@@ -6418,7 +6418,15 @@ mod tests {
         h.run_steps(3);
         assert_eq!(h.state().dialogs.calculation.reads, 2, "another expression");
         let far = Some(utm_square(1e9, 100.0));
-        h.state_mut().session.map_mut().layer_mut(id).unwrap().dataset.features.set_geometry(0, far).unwrap();
+        h.state_mut()
+            .session
+            .map_mut()
+            .layer_mut(id)
+            .unwrap()
+            .dataset
+            .features
+            .set_geometry(0, far, &mut rustgis_data::ZmDrops::default())
+            .unwrap();
         h.run_steps(3);
         assert_eq!(h.state().dialogs.calculation.reads, 3, "a geometry edit");
         assert!(h.query_by_label_contains("area can't be measured").is_some());

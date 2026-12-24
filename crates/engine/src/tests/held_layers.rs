@@ -963,7 +963,11 @@ fn a_sync_leaves_a_source_feature_it_cant_place_as_stored() {
     // A feature of the area moved in the source to such a place can't be compared: refused,
     // naming it.
     let id = wells.features.row(0).unwrap().id();
-    s.map_mut().layers.iter_mut().find(|l| l.name == "Wells").unwrap().dataset.features.set_geometry(0, Some(far));
+    s.map_mut().layers.iter_mut().find(|l| l.name == "Wells").unwrap().dataset.features.set_geometry(
+        0,
+        Some(far),
+        &mut rustgis_data::ZmDrops::default(),
+    );
     let returned = s.project.maps.iter().find(|m| m.name == "Field (offline)").unwrap().clone();
     let e = crate::cmd::workspace::sync_area(&mut s, ai, &returned, "").unwrap_err();
     assert!(e.contains(&format!("feature {id} has a place in")) && e.contains("can't be compared"), "{e}");
@@ -1772,7 +1776,11 @@ fn a_lonlat_join_only_converts_geometry_it_uses() {
     let mut degrees = s.project.tables.iter().find(|t| t.id == table).unwrap().dataset.clone();
     degrees.name = "Owners in degrees".into();
     degrees.held_in = Crs::Epsg(4258);
-    degrees.features.set_geometry(0, Some(Geometry::Line(vec![vec![Coord::new(11.5, 48.7), Coord::new(11.6, 48.7)]])));
+    degrees.features.set_geometry(
+        0,
+        Some(Geometry::Line(vec![vec![Coord::new(11.5, 48.7), Coord::new(11.6, 48.7)]])),
+        &mut rustgis_data::ZmDrops::default(),
+    );
     s.map_mut().add_dataset(degrees);
     for (target, source, name, output) in [
         (json!(table), json!(table), "Owners", "Self join"),

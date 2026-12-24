@@ -1408,7 +1408,7 @@ mod tests {
         let mut typed = layer(0.0, Value::Float(1.0));
         typed.fields[0].ty = FieldType::Integer;
         let mut multi = layer(0.0, Value::Float(1.0));
-        multi.features.set_geometry(0, Some(Geometry::MultiPoint(vec![Coord::new(0.0, 1.0)])));
+        multi.features.set_geometry(0, Some(Geometry::MultiPoint(vec![Coord::new(0.0, 1.0)])), &mut crate::ZmDrops::default());
         for (other, why) in [
             (layer(-0.0, Value::Float(1.0)), "-0 for 0"),
             (layer(0.0, Value::Int(1)), "an integer for a number"),

@@ -135,10 +135,11 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
     }
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     let (mut changes, mut selection) = (Vec::new(), Vec::new());
+    let mut drops = rustgis_data::ZmDrops::default();
     for (r, before, pieces) in cuts {
         let mut pieces = pieces.into_iter();
         if let Some(first) = pieces.next() {
-            l.dataset.features.set_geometry(r, Some(first));
+            l.dataset.features.set_geometry(r, Some(first), &mut drops);
         }
         changes.push(Change { before: Some(before.clone()), row: Some(r) });
         selection.push(r);
@@ -153,6 +154,7 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
     let pieces = selection.len();
     l.selection = selection;
     l.touch_geometry();
+    crate::cmd::edit::say_zm_drops(s, &drops, "Cut Polygon");
     // The pieces are the feature cut up, not new features: no creation defaults.
     apply_with(s, id, changes, false)?;
     if missed > 0 {
@@ -195,8 +197,10 @@ pub(super) fn reshape(s: &mut Session, p: &Value) -> CmdResult {
     };
     let before = f.to_feature();
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
-    l.dataset.features.set_geometry(r, Some(reshaped));
+    let mut drops = rustgis_data::ZmDrops::default();
+    l.dataset.features.set_geometry(r, Some(reshaped), &mut drops);
     l.touch_geometry();
+    crate::cmd::edit::say_zm_drops(s, &drops, "Reshape");
     apply(s, id, vec![Change { before: Some(before), row: Some(r) }])?;
     let n = holes_removed;
     if n > 0 {

@@ -647,6 +647,12 @@ loss_codes! {
         "A more accurate datum transformation, usually a grid shift, wasn't available or wasn't applied, so a less accurate one, or none, was used; places may be off by up to the difference.",
         "For a datum's grid, turn on Settings › Datum Grids › Download Datum Grids, or put the grid in the `datum-grids` folder in RustGIS's app data on a computer. A grid the file's own definition names isn't applied: give the layer its EPSG code, or a definition with a shift RustGIS applies."
     ),
+    ApproximatedZm => (
+        "approximated.zm",
+        Approximated,
+        "A Z (height) or M (measure) value was worked out between the values of the vertices beside it, not read from the data, or a new vertex was left without one where they have none.",
+        "Give the vertex its measured height or measure where it matters: a value worked out is the one a straight edge between its neighbours has there."
+    ),
     ApproximatedCurve => (
         "approximated.curve",
         Approximated,

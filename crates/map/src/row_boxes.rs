@@ -205,12 +205,12 @@ mod tests {
         let there = Extent::new(5000.0, 5000.0, 5001.0, 5001.0);
         assert!(cache.touching(&ds.features, &there).is_empty());
         let before = ds.features.clone();
-        ds.features.set_geometry(7, line((5000.5, 5000.5), (5000.6, 5000.6)));
+        ds.features.set_geometry(7, line((5000.5, 5000.5), (5000.6, 5000.6)), &mut rustgis_data::ZmDrops::default());
         assert_eq!(cache.touching(&ds.features, &there), [7]);
         assert!(cache.touching(&before, &there).is_empty());
         // Changed in place, with no other copy of the rows.
         drop(before);
-        ds.features.set_geometry(7, line((0.0, 0.0), (1.0, 1.0)));
+        ds.features.set_geometry(7, line((0.0, 0.0), (1.0, 1.0)), &mut rustgis_data::ZmDrops::default());
         assert!(cache.touching(&ds.features, &there).is_empty());
     }
 
@@ -256,7 +256,7 @@ mod tests {
         let near = Extent::new(200.5, 0.5, 200.6, 0.6);
         assert_eq!(meeting(&layer, &near), [20]);
         let copy = layer.clone();
-        layer.dataset.features.set_geometry(20, line((900.0, 900.0), (901.0, 901.0)));
+        layer.dataset.features.set_geometry(20, line((900.0, 900.0), (901.0, 901.0)), &mut rustgis_data::ZmDrops::default());
         layer.touch_geometry();
         assert!(meeting(&layer, &near).is_empty());
         assert_eq!(meeting(&layer, &Extent::new(900.0, 900.0, 900.5, 900.5)), [20]);

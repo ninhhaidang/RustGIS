@@ -16379,7 +16379,7 @@ mod tests {
         m.layer_mut(id).unwrap().labels.default.other_positions = false;
         // A geometry changed is projected again, and its label follows it.
         let l = m.layer_mut(id).unwrap();
-        l.dataset.features.set_geometry(0, Some(disc(5.5)));
+        l.dataset.features.set_geometry(0, Some(disc(5.5)), &mut rustgis_data::ZmDrops::default());
         l.touch_geometry();
         let (again, moved) = frame(&mut m, &view_at(5.0));
         assert_eq!(again, 7);

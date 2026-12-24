@@ -8,6 +8,7 @@ use rustgis_engine::{Project, Session, sample};
 use serde_json::{Value, json};
 
 mod elevation_tiles;
+mod heights_edits;
 mod message_runs;
 mod raster_palette;
 #[cfg(not(target_arch = "wasm32"))]

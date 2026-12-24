@@ -425,7 +425,11 @@ fn a_polygons_curved_label_and_a_lines_label_are_not_stacked() {
     // A long thin one, its name curved along its centre line.
     let (mut m, id) = area(NAME, WIDE_AREA);
     let ring = [(-0.3, -0.02), (0.3, -0.02), (0.3, 0.02), (-0.3, 0.02), (-0.3, -0.02)].map(|(x, y)| Coord::new(x, y)).to_vec();
-    m.layer_mut(id).unwrap().dataset.features.set_geometry(0, Some(Geometry::Polygon(vec![vec![ring]])));
+    m.layer_mut(id).unwrap().dataset.features.set_geometry(
+        0,
+        Some(Geometry::Polygon(vec![vec![ring]])),
+        &mut rustgis_data::ZmDrops::default(),
+    );
     class(&mut m, id).placement = LabelPlacement::Curved;
     let curved = placed(&mut m, &v, NAME).unwrap();
     let end = curved.glyphs.last().expect("curved along its centre line");
@@ -456,7 +460,11 @@ fn zoomed(res: f64) -> View {
 fn ribbon() -> (Map, u32) {
     let (mut m, id) = area(NAME, WIDE_AREA);
     let ring = [(-0.3, -0.02), (0.3, -0.02), (0.3, 0.02), (-0.3, 0.02), (-0.3, -0.02)].map(|(x, y)| Coord::new(x, y)).to_vec();
-    m.layer_mut(id).unwrap().dataset.features.set_geometry(0, Some(Geometry::Polygon(vec![vec![ring]])));
+    m.layer_mut(id).unwrap().dataset.features.set_geometry(
+        0,
+        Some(Geometry::Polygon(vec![vec![ring]])),
+        &mut rustgis_data::ZmDrops::default(),
+    );
     class(&mut m, id).placement = LabelPlacement::Curved;
     (m, id)
 }
@@ -532,7 +540,11 @@ fn further_inside_a_label_stacks_only_where_both_lines_stay_inside() {
     let v = view();
     let (mut m, id) = area(NAME, WIDE_AREA);
     let ring = [(-0.3, -0.011), (0.3, -0.011), (0.3, 0.011), (-0.3, 0.011), (-0.3, -0.011)].map(|(x, y)| Coord::new(x, y)).to_vec();
-    m.layer_mut(id).unwrap().dataset.features.set_geometry(0, Some(Geometry::Polygon(vec![vec![ring]])));
+    m.layer_mut(id).unwrap().dataset.features.set_geometry(
+        0,
+        Some(Geometry::Polygon(vec![vec![ring]])),
+        &mut rustgis_data::ZmDrops::default(),
+    );
     class(&mut m, id).other_positions = true;
     let (mut further, mut stacked) = (0, Vec::new());
     for _ in 0..40 {
@@ -610,7 +622,11 @@ fn further_inside_a_place_only_two_lines_fit_is_tried_on_two() {
     let first = column + w1 + 2.0 * class(&mut m, id).clearance;
     let middle = at(&v, (first, 300.0)).x;
     let ring = [(-0.2, -0.2), (0.2, -0.2), (0.2, 0.2), (-0.2, 0.2), (-0.2, -0.2)].map(|(x, y)| Coord::new(x + middle, y)).to_vec();
-    m.layer_mut(id).unwrap().dataset.features.set_geometry(0, Some(Geometry::Polygon(vec![vec![ring]])));
+    m.layer_mut(id).unwrap().dataset.features.set_geometry(
+        0,
+        Some(Geometry::Polygon(vec![vec![ring]])),
+        &mut rustgis_data::ZmDrops::default(),
+    );
     let mut there = None;
     for _ in 0..60 {
         let Some(l) = placed(&mut m, &v, NAME) else { break };
@@ -652,7 +668,11 @@ fn round_a_polygon_a_place_in_view_only_on_two_lines_is_tried_on_two() {
     let middle = at(&v, (edge + half, 300.0)).x;
     let s = SMALL_AREA;
     let ring = [(-s, -s), (s, -s), (s, s), (-s, s), (-s, -s)].map(|(x, y)| Coord::new(x + middle, y)).to_vec();
-    m.layer_mut(id).unwrap().dataset.features.set_geometry(0, Some(Geometry::Polygon(vec![vec![ring]])));
+    m.layer_mut(id).unwrap().dataset.features.set_geometry(
+        0,
+        Some(Geometry::Polygon(vec![vec![ring]])),
+        &mut rustgis_data::ZmDrops::default(),
+    );
     let column = edge - 2.0 - w2 / 2.0;
     let mut there = false;
     for _ in 0..40 {

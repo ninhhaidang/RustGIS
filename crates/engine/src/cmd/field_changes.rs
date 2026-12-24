@@ -737,6 +737,25 @@ pub(crate) fn list(map: &rustgis_map::Map, package: &str) -> Result<Option<Chang
 /// It runs on the window's thread, as Bring Back does: one pass over each changed layer of the
 /// source and of the package's map, the rest as large as the changes.
 pub(crate) fn apply(s: &mut Session, ai: usize, edited: &rustgis_map::Map, changes: &Changes) -> Result<serde_json::Value, String> {
+    // The features whose heights and measures a shape from the field replaced: the field's copy
+    // is in x and y. Said however it ends, as what was written before a failure may be kept.
+    let mut drops = rustgis_data::ZmDrops::default();
+    let name = s.project.offline_areas.get(ai).map(|a| a.name.clone()).unwrap_or_default();
+    let done = apply_counting(s, ai, edited, changes, &mut drops);
+    if let Some(said) = drops.note(&format!("Offline area '{name}'")) {
+        s.say(said);
+    }
+    done
+}
+
+/// [`apply`], counting into `drops` the features whose heights and measures it dropped.
+fn apply_counting(
+    s: &mut Session,
+    ai: usize,
+    edited: &rustgis_map::Map,
+    changes: &Changes,
+    drops: &mut rustgis_data::ZmDrops,
+) -> Result<serde_json::Value, String> {
     let area = s.project.offline_areas.get(ai).ok_or("no such area")?;
     let (area_name, source) = (area.name.clone(), area.map.clone());
     let offline_map = super::workspace::area_map_index(&s.project, ai);
@@ -929,7 +948,7 @@ pub(crate) fn apply(s: &mut Session, ai: usize, edited: &rustgis_map::Map, chang
                     if now != was.as_ref() {
                         shape = Some(now.cloned());
                     }
-                    sl.dataset.features.set_geometry(r, new.cloned());
+                    sl.dataset.features.set_geometry(r, new.cloned(), drops);
                     changed = true;
                 }
             }

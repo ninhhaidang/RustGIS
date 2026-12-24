@@ -15625,7 +15625,11 @@ mod tests {
         ds.features.edit_rows(|rows| {
             rows[0].attrs = vec![Value::Text("a".into())];
         });
-        ds.features.set_geometry(0, Some(Geometry::MultiPoint(vec![Coord::new(0.0, 0.0), Coord::new(1.0, 1.0)])));
+        ds.features.set_geometry(
+            0,
+            Some(Geometry::MultiPoint(vec![Coord::new(0.0, 0.0), Coord::new(1.0, 1.0)])),
+            &mut crate::ZmDrops::default(),
+        );
         assert!(text_notes(&ds, "gpx").is_empty());
     }
 

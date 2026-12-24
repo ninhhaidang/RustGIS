@@ -290,7 +290,7 @@ fn linked_projection_is_rebuilt_when_geometry_changes_during_a_draw() {
     let view = View { width: 320.0, height: 240.0, pixels_per_point: 1.0, camera: map.camera, sky: false };
 
     let mut moved = ds.clone();
-    moved.features.set_geometry(0, Some(Geometry::Point(Coord::new(0.05, 0.0))));
+    moved.features.set_geometry(0, Some(Geometry::Point(Coord::new(0.05, 0.0))), &mut rustgis_data::ZmDrops::default());
     let mut reference = map.clone();
     reference.layers[0].dataset.features = moved.features.clone();
     // Keep the frame's picture out of this test so every attempt gathers its own obstacles.

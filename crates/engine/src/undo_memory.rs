@@ -2078,7 +2078,7 @@ mod tests {
             let latitudes = (0..rings_half_len).map(|i| -90.0 + 180.0 * f64::from(i) / f64::from(rings_half_len - 1));
             let ring =
                 latitudes.clone().map(|y| Coord::new(-longitude, y)).chain(latitudes.rev().map(|y| Coord::new(longitude, y))).collect();
-            layer.dataset.features.set_geometry(0, Some(Geometry::Polygon(vec![vec![ring]])));
+            layer.dataset.features.set_geometry(0, Some(Geometry::Polygon(vec![vec![ring]])), &mut rustgis_data::ZmDrops::default());
             let held = s.undo_memory.held(&s.project, &[], &[]);
             // 230 KiB fits the previous three-times-chunk allowance (~192 KiB), but not
             // the 288 KiB of simultaneously live buffers the full-turn ring can allocate.
@@ -2613,7 +2613,7 @@ mod tests {
         // A selection with no shape, so Move changes nothing.
         let id = session.map().layer_by_name("rows").unwrap().id;
         let layer = session.map_mut().layer_mut(id).unwrap();
-        layer.dataset.features.set_geometry(0, None);
+        layer.dataset.features.set_geometry(0, None, &mut rustgis_data::ZmDrops::default());
         layer.selection = vec![0];
         session.active_layer = Some(id);
         for text in ["b", "c"] {

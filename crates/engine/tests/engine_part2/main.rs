@@ -14421,15 +14421,11 @@ fn route_read_ahead_lands_once_rejects_stale_and_supports_scripts() {
         match change {
             0 => changed.map_mut().layer_mut(id).unwrap().definition_query = Some("cost > 1.5".into()),
             1 => drop(changed.map_mut().layer_mut(id).unwrap().dataset.features.set_value(0, 0, V::Float(5.0))),
-            2 => drop(
-                changed
-                    .map_mut()
-                    .layer_mut(id)
-                    .unwrap()
-                    .dataset
-                    .features
-                    .set_geometry(0, Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(0.1, 0.0)]]))),
-            ),
+            2 => drop(changed.map_mut().layer_mut(id).unwrap().dataset.features.set_geometry(
+                0,
+                Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(0.1, 0.0)]])),
+                &mut rustgis_data::ZmDrops::default(),
+            )),
             3 => {
                 changed.map_mut().layers.retain(|l| l.id != id);
             }

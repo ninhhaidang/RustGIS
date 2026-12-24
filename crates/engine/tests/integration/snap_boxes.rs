@@ -169,10 +169,10 @@ fn snapping_finds_what_a_search_of_every_shape_finds() {
         // Shapes moved, added and removed: their boxes are those of the new ones.
         let l = s.map_mut().layer_mut(ia).unwrap();
         for (i, g) in edits {
-            l.dataset.features.set_geometry(i.index(na), g);
+            l.dataset.features.set_geometry(i.index(na), g, &mut rustgis_data::ZmDrops::default());
         }
         let far = c((900.0, 0.0));
-        l.dataset.features.set_geometry(0, Some(Geometry::Point(far)));
+        l.dataset.features.set_geometry(0, Some(Geometry::Point(far)), &mut rustgis_data::ZmDrops::default());
         l.touch_geometry();
         prop_assert_eq!(snap_except(&mut s, c((905.0, 0.0)), None), Some((far, "vertex")));
         check(&mut s, &places, None)
@@ -276,7 +276,7 @@ fn snapping_through_the_index_finds_what_a_search_of_every_row_finds() {
     let row = 2 * small + 3;
     for (s, (id, r)) in [(&mut large, (one[0], row)), (&mut split, (ids[row / small], row % small))] {
         let l = s.map_mut().layer_mut(id).unwrap();
-        l.dataset.features.set_geometry(r, moved.clone());
+        l.dataset.features.set_geometry(r, moved.clone(), &mut rustgis_data::ZmDrops::default());
         l.touch_geometry();
     }
     assert_eq!(snap_except(&mut large, c((1003.0, 1000.0)), None), Some((c((1000.0, 1000.0)), "vertex")));

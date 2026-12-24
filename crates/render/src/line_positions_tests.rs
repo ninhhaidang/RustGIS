@@ -381,7 +381,11 @@ fn locked_line_anchors_survive_changes_to_the_visible_stretch() {
     for placement in [LabelPlacement::Parallel, LabelPlacement::Curved] {
         let (mut map, id, view) = map_with_line(true);
         let layer = map.layer_mut(id).unwrap();
-        layer.dataset.features.set_geometry(0, Some(Geometry::Line(vec![vec![Coord::new(-3.0, 0.0), Coord::new(3.0, 0.0)]])));
+        layer.dataset.features.set_geometry(
+            0,
+            Some(Geometry::Line(vec![vec![Coord::new(-3.0, 0.0), Coord::new(3.0, 0.0)]])),
+            &mut rustgis_data::ZmDrops::default(),
+        );
         layer.touch_geometry();
         layer.labels.default.placement = placement;
         layer.labels.default.other_positions = true;
@@ -727,7 +731,11 @@ fn an_unplaced_curved_label_sits_off_its_line() {
     map.label_display.show_unplaced = true;
     let layer = map.layer_mut(id).unwrap();
     // A line far shorter than its text: no place along it can take the curve.
-    layer.dataset.features.set_geometry(0, Some(Geometry::Line(vec![vec![Coord::new(-0.01, 0.0), Coord::new(0.01, 0.0)]])));
+    layer.dataset.features.set_geometry(
+        0,
+        Some(Geometry::Line(vec![vec![Coord::new(-0.01, 0.0), Coord::new(0.01, 0.0)]])),
+        &mut rustgis_data::ZmDrops::default(),
+    );
     layer.dataset.features.set_value(0, 0, Value::Text("a river named at great length".into()));
     layer.touch_geometry();
     layer.labels.default.placement = LabelPlacement::Curved;

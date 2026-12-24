@@ -143,7 +143,11 @@ mod tests {
         assert_eq!(old.view_cache_bytes(), original);
         assert_eq!(layer.view_cache_bytes(), edited);
         // Public row mutation is detected without requiring a geometry revision bump.
-        layer.dataset.features.set_geometry(0, Some(Geometry::Line(vec![vec![rustgis_geom::Coord::new(0.0, 0.0); 500]])));
+        layer.dataset.features.set_geometry(
+            0,
+            Some(Geometry::Line(vec![vec![rustgis_geom::Coord::new(0.0, 0.0); 500]])),
+            &mut rustgis_data::ZmDrops::default(),
+        );
         assert_eq!(layer.view_cache_bytes(), exact(&layer));
         Arc::make_mut(&mut layer.projected).reserve(100);
         Arc::make_mut(&mut layer.projected_extents).reserve(100);

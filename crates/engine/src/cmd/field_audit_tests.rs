@@ -428,7 +428,11 @@ fn audit_delete_vs_edit_both_ways() {
 fn move_point(s: &mut Session, id: u32, feature: u64, at: [f64; 2]) {
     let ds = &mut s.map_mut().layers.iter_mut().find(|l| l.id == id).unwrap().dataset;
     let r = ds.features.iter().position(|f| f.id == feature).unwrap();
-    ds.features.set_geometry(r, Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(at[0], at[1]))));
+    ds.features.set_geometry(
+        r,
+        Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(at[0], at[1]))),
+        &mut rustgis_data::ZmDrops::default(),
+    );
 }
 
 /// Each conflict of a Bring Back keeps the version that lost on the area, by feature: home's value
@@ -738,9 +742,9 @@ fn a_layer_held_in_its_own_system_comes_back_exact_by_a_list_in_that_system() {
         let moved = ds.features[0].geometry.clone();
         let Some(Geometry::Point(c)) = moved else { panic!("{moved:?}") };
         let to = Geometry::Point(Coord::new(c.x + 0.123_456_789, c.y - 0.987_654_321));
-        ds.features.set_geometry(0, Some(to.clone()));
+        ds.features.set_geometry(0, Some(to.clone()), &mut rustgis_data::ZmDrops::default());
         // No place in longitude/latitude in Equal Earth.
-        ds.features.set_geometry(1, Some(Geometry::Point(Coord::new(1e9, 0.0))));
+        ds.features.set_geometry(1, Some(Geometry::Point(Coord::new(1e9, 0.0))), &mut rustgis_data::ZmDrops::default());
         ((ds.features[0].id, to), ds.features[1].id)
     };
     let (_, back) = package(&mut a, &Value::Null).unwrap();
@@ -778,7 +782,7 @@ fn a_copy_an_older_release_kept_sends_an_unplaced_feature_as_a_whole_map() {
     let cities = layer(&a, "Cities");
     let far = {
         let ds = &mut a.map_mut().layer_mut(cities).unwrap().dataset;
-        ds.features.set_geometry(1, Some(Geometry::Point(Coord::new(1e9, 0.0))));
+        ds.features.set_geometry(1, Some(Geometry::Point(Coord::new(1e9, 0.0))), &mut rustgis_data::ZmDrops::default());
         ds.features[1].id
     };
     let mark = a.notice_mark();
@@ -806,7 +810,7 @@ fn a_list_in_a_layers_own_system_comes_back_to_a_layer_held_in_another() {
     a.run("edit.setValue", &json!({"layer": cities, "row": 0, "field": name, "value": "Moved too"})).unwrap();
     let ds = &mut a.map_mut().layer_mut(cities).unwrap().dataset;
     let Some(Geometry::Point(c)) = ds.features[0].geometry else { panic!() };
-    ds.features.set_geometry(0, Some(Geometry::Point(rustgis_data::Coord::new(c.x + 1000.0, c.y))));
+    ds.features.set_geometry(0, Some(Geometry::Point(rustgis_data::Coord::new(c.x + 1000.0, c.y))), &mut rustgis_data::ZmDrops::default());
     // Home holds the layer in Web Mercator now.
     home.map_mut().layer_mut(hc).unwrap().dataset.hold_in(Crs::WebMercator).unwrap();
     let (done, said) = bring_back(&temp, &mut a, &mut home, "a");
@@ -843,7 +847,11 @@ fn only_a_feature_the_list_touches_can_refuse_a_converted_return() {
     let package_id = project.field_origin.as_ref().unwrap().package.clone();
     let ci = project.maps[0].layers.iter().position(|l| l.name == "Cities").unwrap();
     let far = project.maps[0].layers[ci].dataset.features[1].id;
-    project.maps[0].layers[ci].dataset.features.set_geometry(1, Some(Geometry::Point(Coord::new(1e9, 0.0))));
+    project.maps[0].layers[ci].dataset.features.set_geometry(
+        1,
+        Some(Geometry::Point(Coord::new(1e9, 0.0))),
+        &mut rustgis_data::ZmDrops::default(),
+    );
     project.given = Some(std::sync::Arc::new(crate::cmd::field_changes::GivenRows::of(&project, &package_id)));
     let mut a = Session::new(project);
     a.opened_package = Some(temp.0.join("a.rgisfield"));
@@ -888,7 +896,7 @@ fn a_home_feature_an_addition_renumbers_around_doesnt_refuse_a_converted_return(
     let at_home = add_point(&mut home, hc, &name, "Home's", [10.0, 10.0]);
     let ds = &mut home.map_mut().layer_mut(hc).unwrap().dataset;
     let row = ds.features.iter().position(|f| f.id == at_home).unwrap();
-    ds.features.set_geometry(row, Some(Geometry::Point(Coord::new(1e9, 0.0))));
+    ds.features.set_geometry(row, Some(Geometry::Point(Coord::new(1e9, 0.0))), &mut rustgis_data::ZmDrops::default());
     let mut a = phone(&temp, &out, "a");
     let cities = layer(&a, "Cities");
     let added = add_point(&mut a, cities, &name, "Field's", [11.0, 11.0]);
@@ -920,11 +928,11 @@ fn a_displaced_shape_with_no_place_in_longitude_latitude_refuses_the_return() {
     let moved = a.map().layer(cities).unwrap().dataset.features[0].id;
     let ds = &mut a.map_mut().layer_mut(cities).unwrap().dataset;
     let Some(Geometry::Point(c)) = ds.features[0].geometry else { panic!() };
-    ds.features.set_geometry(0, Some(Geometry::Point(Coord::new(c.x + 10.0, c.y))));
+    ds.features.set_geometry(0, Some(Geometry::Point(Coord::new(c.x + 10.0, c.y))), &mut rustgis_data::ZmDrops::default());
     let set_home = |home: &mut Session, at: Coord| {
         let ds = &mut home.map_mut().layer_mut(hc).unwrap().dataset;
         let row = ds.features.iter().position(|f| f.id == moved).unwrap();
-        ds.features.set_geometry(row, Some(Geometry::Point(at)));
+        ds.features.set_geometry(row, Some(Geometry::Point(at)), &mut rustgis_data::ZmDrops::default());
     };
     // Home moves the same city where it has no place in longitude/latitude.
     set_home(&mut home, Coord::new(1e9, 0.0));

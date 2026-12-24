@@ -985,7 +985,7 @@ mod tests {
             assert!(h.state().workflow.spectral.zone.is_some());
             let layer = h.state_mut().session.map_mut().layer_mut(polygon).unwrap();
             if changed == "geometry" {
-                layer.dataset.features.set_geometry(0, None);
+                layer.dataset.features.set_geometry(0, None, &mut rustgis_data::ZmDrops::default());
             } else {
                 layer.selection = vec![1];
             }

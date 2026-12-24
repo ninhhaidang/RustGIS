@@ -167,7 +167,9 @@ pub fn features_in(src: &Dataset, rows: &[usize], target: Option<Crs>) -> Result
             slot @ None => slot.insert(src.lonlat_conversion().map_err(failed)?),
         };
         if let std::borrow::Cow::Owned(g) = Dataset::geometry_to_lonlat_by(to, g).map_err(failed)? {
-            features.set_geometry(n, Some(g));
+            // Converted vertex for vertex: the row keeps its heights and measures, and nothing
+            // is counted.
+            features.move_geometry(n, g, &mut crate::ZmDrops::default());
         }
     }
     // Its geometry is longitude/latitude, or the layer's own (above); `crs` stays the layer's, as
@@ -226,7 +228,8 @@ pub fn features_in(src: &Dataset, rows: &[usize], target: Option<Crs>) -> Result
             first.get_or_insert(f.id());
         }
         if let Some(g) = projected {
-            ds.features.set_geometry(n, Some(g));
+            // Each coordinate mapped where it is, as above.
+            ds.features.move_geometry(n, g, &mut crate::ZmDrops::default());
         }
     }
     if failed > 0 {

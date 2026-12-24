@@ -499,11 +499,21 @@ fn convert(g: &Geometry, f: impl Fn(Coord) -> Option<Coord>) -> Option<Geometry>
 /// Converts every feature's geometry, clearing those that can't be converted; returns how many.
 fn convert_features(ds: &mut Dataset, f: impl Fn(Coord) -> Option<Coord>) -> usize {
     let mut lost = 0;
+    // Each vertex is converted where it is, so a row keeps its heights and measures and nothing
+    // is counted here; a row that can't be converted loses them with its geometry, which `lost`
+    // counts.
+    let mut moved = rustgis_data::ZmDrops::default();
     for row in 0..ds.features.len() {
         if let Some(g) = ds.features.geometry(row) {
-            let geometry = convert(g, &f);
-            lost += usize::from(geometry.is_none());
-            ds.features.set_geometry(row, geometry);
+            match convert(g, &f) {
+                Some(geometry) => {
+                    ds.features.move_geometry(row, geometry, &mut moved);
+                }
+                None => {
+                    lost += 1;
+                    ds.features.set_geometry(row, None, &mut moved);
+                }
+            }
         }
     }
     lost
@@ -2397,7 +2407,9 @@ fn hold_in_lonlat_in_place(ds: &mut Dataset) -> rustgis_data::Result<()> {
             else {
                 continue;
             };
-            ds.features.set_geometry(row, Some(converted));
+            // Converted vertex for vertex: the row keeps its heights and measures, and nothing is
+            // counted.
+            ds.features.move_geometry(row, converted, &mut rustgis_data::ZmDrops::default());
         }
         rustgis_data::progress::step(total - counted)?;
     }
