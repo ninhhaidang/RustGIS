@@ -3703,11 +3703,11 @@ pub(crate) fn field_chips_with(
 
 fn select_by_attributes(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
     // Its box follows a new name of the layer, and keeps the last one once the layer is gone.
-    let held = app.dialogs.field_target(&app.session).map(|l| (l.id, l.name.clone()));
-    let held = held.map(|(id, name)| {
-        app.dialogs.layer = name;
-        id
-    });
+    let target = app.dialogs.field_target(&app.session).map(|l| (l.id, l.name.clone()));
+    if let Some((_, name)) = &target {
+        app.dialogs.layer.clone_from(name);
+    }
+    let held = target.map(|(id, _)| id);
     let layers = numbered_labels(app.session.map().layers.iter().map(|l| (l.id, l.name.as_str())));
     let shown = layers.iter().find(|(id, _)| held == Some(*id)).map(|(_, label)| label.clone());
     let shown = shown.unwrap_or_else(|| crate::i18n::shaped(&app.dialogs.layer));
