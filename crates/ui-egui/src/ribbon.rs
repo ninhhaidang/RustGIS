@@ -5109,14 +5109,31 @@ fn raster_mask_draft(
     }
 }
 
+/// Visual label and logical accessible name for a mask raster not present in the map:
+/// `{name} (not in the map)` in display form for painting, and `Raster: {name} (not in the map)`
+/// in logical order for assistive technology.
+fn missing_raster_label(name: &str) -> (String, String) {
+    let logical = crate::i18n::fmt_raw("{name} (not in the map)", &[("name", name)]);
+    let shown = crate::i18n::display(&logical);
+    let accessible = crate::i18n::fmt_raw("Raster: {name}", &[("name", &logical)]);
+    (shown, accessible)
+}
+
 /// Masks `layer` by a raster's values (`layer.mask` with a range, #3147): the raster, the range
 /// (either end left blank), the feather in the raster's units and whether it shows outside. It
-/// starts from the layer's raster mask; the command says what it refuses. The ribbon's Masking
-/// menu and the Layer Properties pane show the same form.
+/// starts from the layer's raster mask; the command says what it refuses. When no other raster is
+/// in the map, it shows any missing mask raster's name above the hint instead of the form (#5375).
+/// The ribbon's Masking menu and the Layer Properties pane show the same form.
 pub(crate) fn raster_mask_form(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgis_engine::map::Layer) {
     let rasters: Vec<String> =
         app.session.map().layers.iter().filter(|l| l.id != layer.id && l.is_raster()).map(|l| l.name.clone()).collect();
     if rasters.is_empty() {
+        // A project or layer file can name a mask raster not present in the map (#5375).
+        if let Some(mask) = &layer.raster_mask {
+            let (shown, accessible) = missing_raster_label(&mask.raster);
+            ui.label(egui::RichText::new(&shown).small().weak())
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &accessible));
+        }
         ui.label(egui::RichText::new(tl!("Add a raster to mask by its values.")).small().weak());
         return;
     }
@@ -5130,10 +5147,10 @@ pub(crate) fn raster_mask_form(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgi
             // A submenu, not a dropdown: a dropdown's list is a popup of its own, and opening it
             // closed the menu (#4529). The list can be long without pushing the form below it.
             let missing = !rasters.contains(&f.raster);
-            let shown = if missing {
-                crate::i18n::fmt("{name} (not in the map)", &[("name", &crate::i18n::shaped(&f.raster))])
+            let (shown, accessible) = if missing {
+                missing_raster_label(&f.raster)
             } else {
-                crate::i18n::shaped(&f.raster)
+                (crate::i18n::shaped(&f.raster), crate::i18n::fmt_raw("Raster: {name}", &[("name", &f.raster)]))
             };
             let submenu = crate::widgets::long_submenu(ui, &shown, |ui| {
                 // A RadioGroup, not a plain vertical, whose node screen readers never see.
@@ -5152,7 +5169,6 @@ pub(crate) fn raster_mask_form(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgi
                 .response
                 .labelled_by(label.id);
             });
-            let accessible = crate::i18n::fmt("Raster: {name}", &[("name", &shown)]);
             submenu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, submenu.enabled(), &accessible));
         } else {
             egui::ComboBox::from_id_salt(("raster_mask_raster", layer.id))
@@ -9625,6 +9641,187 @@ mod tests {
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Raster: DEM A (not in the map)").click();
         h.run();
         assert!(h.query_by_label("DEM A (not in the map)").is_some(), "the mask's raster still shows");
+    }
+
+    /// When no rasters remain in the map, a layer whose `raster_mask` names a missing raster
+    /// still shows `{name} (not in the map)` in both the Masking menu and a plain Ui (Layer
+    /// Properties), without an empty ComboBox, and "No mask" stays reachable (#5375). With no
+    /// mask and no rasters, only the hint shows.
+    #[test]
+    fn a_missing_raster_mask_still_shows_when_no_rasters_remain() {
+        use egui::accesskit::Role;
+        use rustgis_engine::data::Dataset;
+
+        let one_vector_layer = |mask: Option<ValueMask>| {
+            let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+            let id = app.session.map_mut().add_dataset(Dataset::new("Cities", GeometryType::Point, vec![]));
+            app.session.map_mut().layer_mut(id).unwrap().raster_mask = mask;
+            app.run("layer.select", json!({"layer": id})).unwrap();
+            (app, id)
+        };
+        let missing_mask = || Some(ValueMask { raster: "DEM A".into(), min: Some(250.0), max: None, inside: true, feather: 0.0 });
+        let form_harness = |app: RustGisApp, id: u32, in_menu: bool| {
+            let mut fonts = false;
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 400.0)).build_ui_state(
+                move |ui, app: &mut RustGisApp| {
+                    if !fonts {
+                        crate::theme::install_fonts(ui.ctx(), &[], None);
+                        fonts = true;
+                        return;
+                    }
+                    let layer = app.session.map().layer(id).unwrap().clone();
+                    if in_menu {
+                        mask_menu(ui, app, &layer);
+                    } else {
+                        raster_mask_form(ui, app, &layer);
+                    }
+                },
+                app,
+            );
+            h.run();
+            h
+        };
+
+        // Case 1a: Masking menu with a missing raster mask and no rasters in the map.
+        let (app, id) = one_vector_layer(missing_mask());
+        let mut h = form_harness(app, id, true);
+        h.get_by_label("Masking").click();
+        h.run_steps(3);
+        assert!(
+            h.query_by_role_and_label(Role::Label, "Raster: DEM A (not in the map)").is_some(),
+            "the missing raster's name still shows in the Masking menu"
+        );
+        assert!(h.query_by_label("Add a raster to mask by its values.").is_some());
+        assert!(h.query_all_by_role(Role::ComboBox).next().is_none(), "no empty ComboBox");
+        h.get_by_label("No mask").click();
+        h.run_steps(3);
+        assert!(h.state().session.map().layer(id).unwrap().raster_mask.is_none(), "No mask clears the missing raster mask");
+
+        // Case 1b: Plain Ui (Layer Properties path) with a missing raster mask and no rasters.
+        let (app, id) = one_vector_layer(missing_mask());
+        let h = form_harness(app, id, false);
+        assert!(
+            h.query_by_role_and_label(Role::Label, "Raster: DEM A (not in the map)").is_some(),
+            "the missing raster's name still shows in a plain Ui"
+        );
+        assert!(h.query_by_label("Add a raster to mask by its values.").is_some());
+        assert!(h.query_all_by_role(Role::ComboBox).next().is_none(), "no empty ComboBox in a plain Ui");
+
+        // Case 1c: Full Layer Properties Display tab keeps "No mask" reachable to clear it.
+        let (mut app, id) = one_vector_layer(missing_mask());
+        app.ui.layer_properties_tab = crate::layerprops::Topic::Display;
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(380.0, 600.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                let t = crate::theme::Tokens::light();
+                crate::layerprops::show(app, ui, &t);
+            },
+            app,
+        );
+        h.run();
+        assert!(
+            h.query_by_role_and_label(Role::Label, "Raster: DEM A (not in the map)").is_some(),
+            "the missing raster's name shows in Layer Properties"
+        );
+        assert!(h.query_by_label("Add a raster to mask by its values.").is_some());
+        h.get_by_role_and_label(Role::ComboBox, "Masking").click();
+        h.run();
+        h.get_by_label("No mask").click();
+        h.run();
+        assert!(
+            h.state().session.map().layer(id).unwrap().raster_mask.is_none(),
+            "No mask in Layer Properties clears the missing raster mask"
+        );
+
+        // Case 2: No mask and no rasters still shows only the hint in both paths.
+        for in_menu in [true, false] {
+            let (app, id) = one_vector_layer(None);
+            let mut h = form_harness(app, id, in_menu);
+            if in_menu {
+                h.get_by_label("Masking").click();
+                h.run_steps(3);
+            }
+            assert!(h.query_by_label("Add a raster to mask by its values.").is_some(), "in_menu: {in_menu}");
+            assert!(h.query_by_label_contains("(not in the map)").is_none(), "in_menu: {in_menu}");
+            assert!(h.query_all_by_role(Role::ComboBox).next().is_none(), "in_menu: {in_menu}");
+            if !in_menu {
+                let labels: Vec<_> = h.query_all_by_role(Role::Label).collect();
+                assert_eq!(labels.len(), 1, "only the hint label shows when unmasked");
+            }
+        }
+    }
+
+    /// In a right-to-left language (Persian), a missing raster mask's accessible name stays in
+    /// logical order without display marks, in both the no-rasters branch and the submenu branch.
+    #[test]
+    fn a_missing_raster_mask_is_named_in_logical_order() {
+        use egui::accesskit::Role;
+        use rustgis_engine::data::Dataset;
+
+        let previous = crate::i18n::current();
+        crate::i18n::set_current(crate::i18n::lang_from_tag("fa").unwrap());
+        let (shown_fa, accessible_fa) = missing_raster_label("DEM A");
+        let missing_mask = || Some(ValueMask { raster: "DEM A".into(), min: Some(250.0), max: None, inside: true, feather: 0.0 });
+
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let id = app.session.map_mut().add_dataset(Dataset::new("Cities", GeometryType::Point, vec![]));
+        app.session.map_mut().layer_mut(id).unwrap().raster_mask = missing_mask();
+        app.run("layer.select", json!({"layer": id})).unwrap();
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(vec2(600.0, 400.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                let layer = app.session.map().layer(id).unwrap().clone();
+                raster_mask_form(ui, app, &layer);
+            },
+            app,
+        );
+        h.run();
+        let found_no_rasters = h.query_by_role_and_label(Role::Label, &accessible_fa).is_some();
+
+        let mut app = cities();
+        add_two_rasters(&mut app);
+        let a = app.session.map().layer_by_name("DEM A").unwrap().id;
+        app.run("layer.remove", json!({"layer": a})).unwrap();
+        let cities_id = app.session.map().layer_by_name("Cities").unwrap().id;
+        app.session.map_mut().layer_mut(cities_id).unwrap().raster_mask = missing_mask();
+        app.run("layer.select", json!({"layer": "Cities"})).unwrap();
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(vec2(1200.0, 400.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                let layer = app.session.map().layer(cities_id).unwrap().clone();
+                mask_menu(ui, app, &layer);
+            },
+            app,
+        );
+        h.run();
+        let masking_label = tl!("Masking").to_string();
+        h.get_by_label(&masking_label).click();
+        h.run_steps(3);
+        let found_submenu = h.query_by_role_and_label(Role::Button, &accessible_fa).is_some();
+        crate::i18n::set_current(previous);
+
+        assert!(accessible_fa.contains("DEM A") && !accessible_fa.contains(&shown_fa));
+        assert!(
+            !accessible_fa.contains(rustgis_engine::data::display_marks::MARKS),
+            "accessible label carries no display marks: {accessible_fa:?}"
+        );
+        assert!(found_no_rasters, "Persian no-rasters branch uses logical accessible label: {accessible_fa:?}");
+        assert!(found_submenu, "Persian submenu branch uses logical accessible label: {accessible_fa:?}");
     }
 
     /// Graticule options draws Grid color's picker in the menu: a press in it sets the grid's
