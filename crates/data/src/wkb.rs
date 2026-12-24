@@ -267,15 +267,25 @@ pub fn encode_single(g: &Geometry) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The type a WKB header gives, its flags and dimensions included.
+fn header_type(bytes: &[u8]) -> Option<u32> {
+    let raw = <[u8; 4]>::try_from(bytes.get(1..5)?).ok()?;
+    match bytes.first() {
+        Some(0) => Some(u32::from_be_bytes(raw)),
+        Some(1) => Some(u32::from_le_bytes(raw)),
+        _ => None,
+    }
+}
+
 /// Whether a WKB header carries Z or M dimensions.
 pub fn has_zm(bytes: &[u8]) -> bool {
-    let Some(raw) = bytes.get(1..5).and_then(|b| <[u8; 4]>::try_from(b).ok()) else { return false };
-    let ty = match bytes.first() {
-        Some(0) => u32::from_be_bytes(raw),
-        Some(1) => u32::from_le_bytes(raw),
-        _ => return false,
-    };
-    ty & 0xC000_0000 != 0 || (ty & 0x0FFF_FFFF) / 1000 > 0
+    header_type(bytes).is_some_and(|ty| ty & 0xC000_0000 != 0 || (ty & 0x0FFF_FFFF) / 1000 > 0)
+}
+
+/// The type a WKB header gives, without its dimensions: 1 a point to 7 a collection.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn type_code(bytes: &[u8]) -> Option<u32> {
+    header_type(bytes).map(|ty| (ty & 0x0FFF_FFFF) % 1000)
 }
 
 /// Whether [`decode`] kept in `kept` only some members of a multipart geometry or a collection: it

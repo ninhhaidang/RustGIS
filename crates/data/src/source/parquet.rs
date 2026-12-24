@@ -198,6 +198,9 @@ pub struct ParquetSource {
     /// Decoded bytes one row group's text and geometry values may take in any read, else
     /// [`max_decoded_bytes`] as each read finds it; set by tests.
     decoded_bytes: Option<u64>,
+    /// How its last whole read found shapes stored, for writing the file again.
+    #[cfg(not(target_arch = "wasm32"))]
+    stored: rewrite::Stored,
     /// Declared after `reader`: Windows must close its file before removing the workspace.
     #[cfg(not(target_arch = "wasm32"))]
     _workspace: Option<Arc<super::duckdb::ReloadWorkspace>>,
@@ -733,6 +736,8 @@ impl ParquetSource {
             scan_bytes: MAX_SCAN_BYTES,
             decoded_bytes: None,
             converted: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            stored: rewrite::Stored::default(),
             #[cfg(not(target_arch = "wasm32"))]
             _workspace: None,
         };
@@ -1777,6 +1782,8 @@ impl ParquetSource {
         let workspace = sink.workspace_check();
 
         let mut base = 0u64;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.stored.clear();
         crate::progress::begin(usize::try_from(md.file_metadata().num_rows()).unwrap_or(0));
         for g in 0..md.num_row_groups() {
             crate::progress::check()?;
@@ -1927,6 +1934,10 @@ impl ParquetSource {
                     }
                     let decoded = wkb::decode(&encoded).and_then(|geom| self.reproject.place(geom, &req));
                     part = decoded.as_ref().is_some_and(|g| wkb::drops_members(&encoded, &g.geometry));
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(g) = &decoded {
+                        self.stored.count(&encoded, &g.geometry);
+                    }
                     // Kept only for a read that takes the other types too.
                     lossy = (part && sink.split().is_some()).then_some(encoded);
                     let Some(placed) = decoded else {
@@ -4279,11 +4290,18 @@ fn wkb_type_code(g: &crate::Geometry) -> i32 {
 
 /// The GeoParquet name of a geometry's type, as WKB encodes it.
 fn wkb_type_name(g: &crate::Geometry) -> &'static str {
-    match g {
-        crate::Geometry::Point(_) => "Point",
-        crate::Geometry::MultiPoint(_) => "MultiPoint",
-        crate::Geometry::Line(_) => "MultiLineString",
-        crate::Geometry::Polygon(_) => "MultiPolygon",
+    type_name(wkb_type_code(g))
+}
+
+/// The GeoParquet name of the ISO WKB type `code`, one RustGIS writes.
+fn type_name(code: i32) -> &'static str {
+    match code {
+        1 => "Point",
+        2 => "LineString",
+        3 => "Polygon",
+        4 => "MultiPoint",
+        5 => "MultiLineString",
+        _ => "MultiPolygon",
     }
 }
 
@@ -4826,7 +4844,7 @@ impl GroupWriter<'_> {
                 let (bytes, mut closed) =
                     self.column(0, &mut |c| c.typed::<ByteArrayType>().write_batch(&vals, Some(&defs), None).map(drop))?;
                 if self.native {
-                    let stats = Box::new(geo_statistics((0..rows.len()).filter_map(|i| rows.geometry(i))));
+                    let stats = Box::new(geo_statistics((0..rows.len()).filter_map(|i| rows.geometry(i)).map(|g| (g, wkb_type_code(g)))));
                     closed.metadata = closed.metadata.into_builder().set_geo_statistics(stats).build().map_err(err)?;
                 }
                 Ok(Encoded { columns: vec![(bytes, closed)], unfit: 0 })
@@ -4969,19 +4987,18 @@ pub(crate) fn encode_columns(
 
 /// A row group's statistics of its geometry column (Parquet's GEOMETRY type): the box of its
 /// geometries that aren't empty, and the ISO WKB codes of the types of all of them, as written
-/// ([`wkb_type_code`]), without Z or M, which RustGIS doesn't write. Set on the column as it is
-/// closed: the `parquet` crate leaves them to an accumulator built only with its `geospatial`
+/// (each given with its geometry), without Z or M, which RustGIS doesn't write. Set on the column
+/// as it is closed: the `parquet` crate leaves them to an accumulator built only with its `geospatial`
 /// feature or registered once for the whole process, which whatever writes a GEOMETRY column first
 /// would fix.
 pub(crate) fn geo_statistics<'g>(
-    geometries: impl Iterator<Item = &'g crate::Geometry>,
+    geometries: impl Iterator<Item = (&'g crate::Geometry, i32)>,
 ) -> parquet::geospatial::statistics::GeospatialStatistics {
     use parquet::geospatial::{bounding_box::BoundingBox, statistics::GeospatialStatistics};
     let mut extent = Extent::EMPTY;
     let mut types: Vec<i32> = Vec::new();
-    for g in geometries {
+    for (g, code) in geometries {
         extent = extent.union(&g.extent());
-        let code = wkb_type_code(g);
         if !types.contains(&code) {
             types.push(code);
         }

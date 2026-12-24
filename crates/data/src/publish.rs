@@ -35,6 +35,8 @@ use std::path::{Path, PathBuf};
 
 mod geoparquet;
 mod json;
+#[cfg(test)]
+mod other_programs;
 pub use geoparquet::geoparquet;
 pub use json::geojson;
 

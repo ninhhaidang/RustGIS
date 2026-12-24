@@ -6,7 +6,7 @@
 //! anything RustGIS doesn't read, or can't write back as it was, has no form: [`ParquetSource::form`]
 //! says why.
 
-use super::{ParquetSource, clock_kind, decimal_scale, err, field_type, is_text, wkb_type_name};
+use super::{ParquetSource, clock_kind, decimal_scale, err, field_type, is_text, type_name, wkb_type_code};
 use crate::{DataError, Dataset, Field, FieldType, Result, ValueRef};
 use parquet::basic::{Compression, LogicalType, TimeUnit, Type as Physical};
 use parquet::file::metadata::KeyValue;
@@ -14,6 +14,7 @@ use parquet::file::properties::{WriterProperties, WriterVersion};
 use parquet::schema::types::{ColumnPath, SchemaDescriptor, TypePtr};
 use rustgis_geom::Extent;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// How a value of a field is written to its column.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,6 +42,39 @@ enum Leaf {
     Corner(usize, bool),
     /// The field at this index, written so.
     Field(usize, Enc),
+}
+
+/// How a read found shapes stored, which the rows it makes don't keep: a polygon is the same to a
+/// layer whether the file has it as a `Polygon` or a `MultiPolygon` of one. Counted for the whole
+/// file, as a row edited, added or moved isn't one of the file's.
+#[derive(Default)]
+pub(crate) struct Stored {
+    /// Shapes of one part, in the type for one (`Polygon`).
+    single: AtomicUsize,
+    /// Shapes of one part, in the type for several (`MultiPolygon`).
+    wrapped: AtomicUsize,
+    collections: AtomicUsize,
+}
+
+impl Stored {
+    pub(super) fn clear(&self) {
+        for n in [&self.single, &self.wrapped, &self.collections] {
+            n.store(0, Relaxed);
+        }
+    }
+
+    /// Counts `bytes`, a shape's WKB, read as `g`.
+    pub(super) fn count(&self, bytes: &[u8], g: &crate::Geometry) {
+        let n = match (crate::wkb::type_code(bytes), g) {
+            (Some(7), _) => &self.collections,
+            (Some(1..=3), _) => &self.single,
+            (Some(4..=6), crate::Geometry::Point(_)) => &self.wrapped,
+            (Some(4..=6), crate::Geometry::Line(parts)) if parts.len() == 1 => &self.wrapped,
+            (Some(4..=6), crate::Geometry::Polygon(parts)) if parts.len() == 1 => &self.wrapped,
+            _ => return,
+        };
+        n.fetch_add(1, Relaxed);
+    }
 }
 
 /// The form of a GeoParquet to write it again in ([`ParquetSource::form`]).
@@ -72,6 +106,11 @@ pub(crate) struct Form {
     /// The most bytes any of its row groups holds uncompressed: about what reading that group
     /// decodes at once, which a publish plans its memory by.
     pub(crate) group_bytes: u64,
+    /// Whether a shape of one part is written in the type for several, as most of the file's are:
+    /// `None` when the file has none, and each is written as an export writes it.
+    wrapped: Option<bool>,
+    /// The file's shapes of one part stored the other way, which are written as the others are.
+    pub(crate) retyped: usize,
     /// Each leaf column's largest chunk, uncompressed: what writing it is planned to add.
     chunk_bytes: Vec<u64>,
     /// The fields it reads, which the layer written must have.
@@ -175,9 +214,25 @@ impl ParquetSource {
             bloom,
             sorted_by,
             group_bytes,
+            wrapped: None,
+            retyped: 0,
             chunk_bytes,
             fields: self.info.fields.clone(),
         })
+    }
+
+    /// Has `form` store shapes of one part as the file does, once it has been read whole, or says why
+    /// its shapes can't be written again as they were.
+    pub(crate) fn keep_types(&self, form: &mut Form) -> std::result::Result<(), String> {
+        let [single, wrapped, collections] = [&self.stored.single, &self.stored.wrapped, &self.stored.collections].map(|n| n.load(Relaxed));
+        if collections > 0 {
+            return Err(format!(
+                "{collections} of its rows hold a geometry collection, which a rewrite would write as its parts; export a copy instead"
+            ));
+        }
+        form.wrapped = (single + wrapped > 0).then_some(wrapped > single);
+        form.retyped = single.min(wrapped);
+        Ok(())
     }
 
     /// Its `geo` metadata, as JSON.
@@ -314,11 +369,27 @@ impl Form {
         Some(crate::Geometry::Polygon(turned))
     }
 
-    /// `g`'s WKB as it is written: wound as the file says ([`Form::rewind`]).
+    /// `g`'s WKB as it is written: wound as the file says ([`Form::rewind`]), in the type
+    /// [`Form::type_code`] gives.
     fn encode(&self, g: &crate::Geometry) -> Vec<u8> {
-        match self.rewind(g) {
-            Some(turned) => crate::wkb::encode(&turned),
-            None => crate::wkb::encode(g),
+        let turned = self.rewind(g);
+        let g = turned.as_ref().unwrap_or(g);
+        match (g, self.wrapped) {
+            (crate::Geometry::Point(c), Some(true)) => crate::wkb::encode(&crate::Geometry::MultiPoint(vec![*c])),
+            (_, Some(false)) => crate::wkb::encode_single(g).unwrap_or_else(|| crate::wkb::encode(g)),
+            _ => crate::wkb::encode(g),
+        }
+    }
+
+    /// The ISO WKB code of the type `g` is written in: that for one part or for several, as the
+    /// file has its shapes of one.
+    fn type_code(&self, g: &crate::Geometry) -> i32 {
+        match (g, self.wrapped) {
+            (crate::Geometry::Point(_), Some(true)) => 4,
+            (crate::Geometry::MultiPoint(parts), Some(false)) if parts.len() == 1 => 1,
+            (crate::Geometry::Line(parts), Some(false)) if parts.len() == 1 => 2,
+            (crate::Geometry::Polygon(parts), Some(false)) if parts.len() == 1 => 3,
+            _ => wkb_type_code(g),
         }
     }
 
@@ -391,7 +462,7 @@ impl Form {
                 let Some(g) = ds.features.geometry(r) else {
                     continue;
                 };
-                let t = wkb_type_name(g);
+                let t = type_name(self.type_code(g));
                 if !types.contains(&t) {
                     types.push(t);
                 }
@@ -477,7 +548,7 @@ impl Form {
                         return Err(DataError::Cancelled);
                     }
                     let (bytes, mut closed) = encoded?;
-                    let stats = super::geo_statistics(rows.clone().filter_map(|r| ds.features.geometry(r)));
+                    let stats = super::geo_statistics(rows.clone().filter_map(|r| ds.features.geometry(r)).map(|g| (g, self.type_code(g))));
                     closed.metadata = closed.metadata.into_builder().set_geo_statistics(Box::new(stats)).build().map_err(err)?;
                     rg.append_column(&bytes, closed).map_err(err)?;
                     after()?;

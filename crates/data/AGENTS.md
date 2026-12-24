@@ -17,5 +17,6 @@ Read with the root [AGENTS.md](../../AGENTS.md); these rules add to it for data.
   `src/export/other_programs.rs`, where GDAL or DuckDB reads every format we write; a new format goes
   in its `READ_BY`. `held` takes only a limit of the format that the export or the guide says, or a
   change the other program makes itself, never one our writer could avoid. `src/raster/read_by_gdal.rs`
-  does the same for the GeoTIFFs and COGs we write. Publish to Source rewrites a file with writers of
-  its own (`src/publish/`), which neither checks.
+  does the same for the GeoTIFFs and COGs we write, and `src/publish/other_programs.rs` for the files
+  Publish to Source rewrites with writers of its own: one the other program wrote, published to, must
+  read as the one it writes with the edits made. A new kind of source to publish to gets a test there.

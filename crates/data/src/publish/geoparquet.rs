@@ -17,8 +17,8 @@ use std::path::Path;
 /// 2. Every column of the file is one RustGIS reads and writes back with the type it has
 ///    ([`ParquetSource::form`]): a list, map or struct, a binary column, another geometry column, a
 ///    decimal, an unsigned integer, an INT96 or time-of-day value would be lost or changed, so the
-///    file is refused, naming them. Carrying such columns through needs Arrow, which RustGIS
-///    doesn't build in. A geometry column of Parquet's `GEOGRAPHY` type is refused too. A
+///    file is refused, naming them, as is one with geometry collections. Carrying such columns
+///    through needs Arrow, which RustGIS doesn't build in. A geometry column of Parquet's `GEOGRAPHY` type is refused too. A
 ///    GeoParquet 2.0 file (Parquet's own `GEOMETRY` type) is written as 2.0: the type, with its
 ///    coordinate system inline, and each row group's box and geometry types in its statistics.
 /// 3. The layer has the file's fields, with their types, in the file's coordinate system.
@@ -34,6 +34,10 @@ use std::path::Path;
 ///    whatever angular unit), a ring that loops around a pole is written as it is, without a
 ///    notice, as its winding says which side is inside. (A file with spherical edges, whose
 ///    winding says the same of every ring, doesn't read losslessly and is refused under 1.)
+///
+/// A shape of one part is written in the type the file has such shapes in, for one part (`Polygon`)
+/// or for several (`MultiPolygon`). A file with both has them all in the type most are in, and how
+/// many of its shapes had the other is said.
 ///
 /// The file keeps its columns, their order and types, each column's codec (at that codec's
 /// default level: a file doesn't record the level it was written at), its largest row group's
@@ -73,7 +77,7 @@ pub fn geoparquet(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Publishe
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let src = ParquetSource::open_path(path, &name)?;
-    let form = src.form().map_err(|why| refused(path, why))?;
+    let mut form = src.form().map_err(|why| refused(path, why))?;
     let budget = memory_budget();
     fits_in_memory(path, form.group_bytes, budget)?;
     let (mut as_read, report) = crate::source::split::materialize(&src)?;
@@ -84,6 +88,7 @@ pub fn geoparquet(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Publishe
         let why = if said.is_empty() { "it reads as layers of several geometry types".to_string() } else { said.join("; ") };
         return Err(refused(path, format!("reading it isn't lossless ({why}), so a rewrite wouldn't keep the file")));
     }
+    src.keep_types(&mut form).map_err(|why| refused(path, why))?;
     drop(src);
     let declared = as_read.coord_crs();
     if ds.coord_crs() != declared {
@@ -179,6 +184,16 @@ pub fn geoparquet(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Publishe
     }
     if !wound.is_empty() {
         notes.push(crate::loss::Note::plain(format!("{}: {}", path.display(), wound.join("; "))));
+    }
+    // Not a loss either: the same shapes, in the type the file has more of.
+    if form.retyped > 0 {
+        let n = form.retyped;
+        notes.push(crate::loss::Note::plain(format!(
+            "{}: {n} of the file's shapes of one part {} stored in another type than the rest (Polygon and MultiPolygon, for example), and any still in the layer now {} the type of the rest",
+            path.display(),
+            if n == 1 { "was" } else { "were" },
+            if n == 1 { "has" } else { "have" }
+        )));
     }
     if form.sorted_by > 0 {
         let s = if form.sorted_by == 1 { "" } else { "s" };
@@ -751,6 +766,36 @@ mod tests {
 
     fn metadata(path: &Path) -> parquet::file::metadata::ParquetMetaData {
         parquet::file::reader::SerializedFileReader::new(std::fs::File::open(path).unwrap()).unwrap().metadata().clone()
+    }
+
+    /// A polygon stays in the type the file has it in, for one part or for several, in every row and
+    /// the metadata; a file of both says how many change, and one of collections is refused.
+    #[test]
+    fn a_shape_of_one_part_keeps_its_type() {
+        let square = |x: f64| polygon(&[(x, 0.), (x, 1.), (x + 1., 1.), (x + 1., 0.), (x, 0.)]);
+        // A MultiPolygon (6) or a collection (7) of one.
+        let holding = |ty: u8, x: f64| [vec![1, ty, 0, 0, 0, 1, 0, 0, 0], square(x)].concat();
+        let publish = |shapes: [Vec<u8>; 3], kind: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = written_fixture_of(dir.path(), None, false, "", shapes, kind, |b| b);
+            let was = wkb(&path);
+            let (mut ds, sync) = read(&path);
+            let n = ds.field_index("n").unwrap();
+            ds.features.set_value(1, n, Value::Int(7));
+            let notes = geoparquet(&ds, &path, &sync).map_err(|e| e.to_string())?.notes;
+            let kv = metadata(&path).file_metadata().key_value_metadata().unwrap().clone();
+            let geo = kv.into_iter().find(|e| e.key == "geo").unwrap().value.unwrap();
+            assert!(geo.contains(&format!(r#""geometry_types":["{kind}"]"#)), "{geo}");
+            let changed = wkb(&path).iter().zip(&was).filter(|(now, was)| now != was).count();
+            Ok::<_, String>((changed, notes.texts().map(str::to_string).collect::<Vec<_>>()))
+        };
+        assert_eq!(publish([0., 1., 2.].map(square), "Polygon").unwrap(), (0, vec![]));
+        assert_eq!(publish([0., 1., 2.].map(|x| holding(6, x)), "MultiPolygon").unwrap(), (0, vec![]));
+        let (changed, said) = publish([square(0.), holding(6, 1.), square(2.)], "Polygon").unwrap();
+        assert_eq!((changed, said.len()), (1, 1));
+        assert!(said[0].contains("1 of the file's shapes of one part was stored in another type than the rest"), "{said:?}");
+        let refused = publish([square(0.), holding(7, 1.), square(2.)], "Polygon").unwrap_err();
+        assert!(refused.contains("1 of its rows hold a geometry collection"), "{refused}");
     }
 
     /// Booleans in an unknown collection consume their value bytes (including `0` for false as

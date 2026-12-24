@@ -53,6 +53,7 @@ fn columns() -> Vec<Column> {
         ("big", Integer, [json!(9007199254740993i64), json!(-9007199254740993i64)]),
         ("ratio", Double, [json!(0.1), json!(-1234567.891)]),
         ("open", Boolean, [json!(true), json!(false)]),
+        ("unsure", Boolean, [json!(null), json!(true)]),
         ("day", Date, [json!("2026-02-28"), json!("1969-12-31")]),
         ("seen", DateTime, [json!("2026-02-28T13:45:06"), json!("1969-12-31T23:59:59")]),
         ("never", Text, [json!(null), json!(null)]),
