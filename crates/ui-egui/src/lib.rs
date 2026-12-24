@@ -4496,6 +4496,16 @@ impl RustGisApp {
         RustGisApp::new(s)
     }
 
+    /// [`Self::with_sample`] without its disputed areas: tests that list the layers don't depend on
+    /// the worldview, which every test in the process shares.
+    #[cfg(test)]
+    pub(crate) fn with_four_layer_sample() -> Self {
+        let mut app = Self::with_sample();
+        let ids: Vec<u32> = app.session.map().layers.iter().filter(|l| l.name == "Disputed areas").map(|l| l.id).collect();
+        app.session.map_mut().remove_layers(&ids);
+        app
+    }
+
     /// Applies the worldview preference, downloading its countries if they aren't at hand; an
     /// untouched sample project's countries follow it.
     fn apply_worldview(&mut self) {

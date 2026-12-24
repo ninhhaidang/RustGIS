@@ -69,7 +69,7 @@ fn subgroup_outdent_keeps_empty_group_in_place_across_undo_redo_and_save_reopen(
 /// a fresh empty group still goes to the end of its level.
 #[test]
 fn top_level_outdent_keeps_empty_group_in_place_while_fresh_empty_group_goes_to_end() {
-    let mut s = world();
+    let mut s = four_layer_world();
     let (cities, rivers, lakes, countries) =
         (layer_id(&s, "Cities"), layer_id(&s, "Rivers"), layer_id(&s, "Lakes"), layer_id(&s, "Countries"));
     s.run("group.add", &json!({"name": "G", "layers": ["Cities"]})).unwrap();
@@ -102,7 +102,7 @@ fn top_level_outdent_keeps_empty_group_in_place_while_fresh_empty_group_goes_to_
 /// `before` to the next sibling (and `None` when none follow).
 #[test]
 fn adding_layer_clears_group_anchor_and_deleting_anchor_advances_to_next_sibling() {
-    let mut s = world();
+    let mut s = four_layer_world();
     let (cities, rivers, lakes, countries) =
         (layer_id(&s, "Cities"), layer_id(&s, "Rivers"), layer_id(&s, "Lakes"), layer_id(&s, "Countries"));
     s.run("group.add", &json!({"name": "G", "layers": ["Cities"]})).unwrap();

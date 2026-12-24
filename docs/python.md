@@ -24,7 +24,7 @@ through what follows; [open it in Colab](https://colab.research.google.com/githu
 import rustgis
 
 s = rustgis.Session(sample=True)                    # the World Atlas sample
-s.layer_names()                                     # ['Cities', 'Rivers', 'Lakes', 'Countries']
+s.layer_names()                                     # ['Cities', 'Rivers', 'Lakes', 'Disputed areas', 'Countries']
 buffers = s.run_tool("buffer", input=s["Cities"], distance=100)
 s["Countries"].style("graduated", field="pop_est")
 s.zoom_to(buffers)

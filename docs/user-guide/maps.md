@@ -858,6 +858,14 @@ borders, which are built in, or the borders as one of 31 countries sees them: Na
 Argentina to Vietnam. Choose one in **Settings › Language › Worldview**, set `RUSTGIS_WORLDVIEW`
 to its code (such as `chn`, `ind` or `usa`), or pass `--worldview` to `rustgis-cli`.
 
+With the built-in borders, the sample's *Disputed areas* layer hatches the largest areas that
+Natural Earth lists as administered by one country and claimed by another: parts of a country, never
+a whole one, of at least 20,000 km² counting touching areas together. These are Kashmir (three
+features: Jammu and Kashmir, Gilgit-Baltistan and Azad Kashmir, and Aksai Chin and Shaksam Valley),
+Western Sahara west of the berm, Essequibo, Arunachal Pradesh and Crimea. The hatching takes no
+side and moves no border. Its stripes are the layer's shapes, so measure an area from another source. The
+other points of view and the detailed borders don't have the layer.
+
 A point of view isn't part of the app: it is downloaded from
 [source.coop](https://source.coop/opengeos/data/rustgis/worldviews) when you choose it, and the
 desktop app and the command line keep it in the cache folder, so it is downloaded once; the web
@@ -875,7 +883,8 @@ download arrives, and says so if it fails. Until
 you choose one, RustGIS shows China's view when the system's time zone is mainland China's
 (such as `Asia/Shanghai`) or its first locale is `zh-CN`, downloading it the same way, and the
 default borders everywhere else. Your choice is kept for the next start. An untouched sample
-project switches its countries when the new borders arrive; others keep the layer they have.
+project switches its countries when the new borders arrive, and drops or regains *Disputed areas*
+to match; others keep the layers they have.
 
 ## Projections
 

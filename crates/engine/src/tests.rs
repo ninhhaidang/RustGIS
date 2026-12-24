@@ -405,6 +405,15 @@ fn world() -> Session {
     s
 }
 
+/// [`world`] with only its cities, rivers, lakes and countries, for tests of how layers are ordered,
+/// grouped or listed, which the sample's disputed areas would only lengthen.
+fn four_layer_world() -> Session {
+    let mut s = world();
+    let id = s.map().layer_by_name("Disputed areas").unwrap().id;
+    s.map_mut().remove_layers(&[id]);
+    s
+}
+
 /// Adds a `map` template layout whose credits leave out `{date}`: the clock's date, so whole pages
 /// drawn either side of midnight would differ (#4020).
 fn map_layout(s: &mut Session) {
@@ -538,6 +547,27 @@ fn world_samples_are_copies_of_the_one_built() {
     assert_eq!(cities(&first).value(0, 0), changed);
     assert_eq!(cities(&second).value(0, 0), built, "a sample copied before the change keeps the built value");
     assert_eq!(cities(&sample::world_project()).value(0, 0), built);
+}
+
+/// The sample's disputed areas are read whole: a file that lost one would only lose its hatching.
+#[test]
+fn the_samples_disputed_areas_are_all_read() {
+    let (ds, report) = rustgis_data::io::read_geojson(sample::DISPUTED, "Disputed areas").unwrap();
+    assert_eq!((report.skipped, report.messages.len()), (0, 0), "{:?}", report.messages);
+    let name = ds.fields.iter().position(|f| f.name == "name").unwrap();
+    let names: Vec<String> = (0..ds.features.len()).map(|i| ds.features.value(i, name).to_string()).collect();
+    assert_eq!(
+        names,
+        [
+            "Aksai Chin and Shaksam Valley",
+            "Jammu and Kashmir",
+            "Gilgit-Baltistan and Azad Kashmir",
+            "Western Sahara, west of the berm",
+            "West of Essequibo River",
+            "Arunachal Pradesh",
+            "Crimea",
+        ]
+    );
 }
 
 #[test]
@@ -10059,7 +10089,7 @@ fn legend_notices_and_publications_are_as_before() {
         }
         wrong
     };
-    let mut s = world();
+    let mut s = four_layer_world();
     s.run("layout.new", &json!({"name": "Notices", "page": "a4", "orientation": "landscape"})).unwrap();
     let mut said = Vec::new();
     for (i, p) in [
@@ -10094,7 +10124,7 @@ fn legend_notices_and_publications_are_as_before() {
     let mut laid = Vec::new();
     let mut columns = Vec::new();
     for p in [json!({"sources": []}), json!({"style": "panel", "sources": []}), json!({"profile": "thesis-half", "sources": []})] {
-        let mut s = world();
+        let mut s = four_layer_world();
         let r = s.run("layout.publication", &p).unwrap();
         let layout = s.project.layouts.last().unwrap();
         columns.extend(layout.elements.iter().find_map(|e| match &e.kind {
@@ -10345,7 +10375,7 @@ fn publication_layouts_fit_their_pages() {
     use rustgis_map::layout::ElementKind;
     let dir = std::env::temp_dir().join(format!("rustgis-publication-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let mut s = world();
+    let mut s = four_layer_world();
     let piaui = json!([-46.8, -11.6, -38.5, -2.2]);
     let mut narrower = 0;
     let profiles = [
@@ -10746,7 +10776,7 @@ fn publication_layouts_locate_their_area() {
     use rustgis_map::layout::{ElementKind, FrameShape};
     let dir = std::env::temp_dir().join(format!("rustgis-locator-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let mut s = world();
+    let mut s = four_layer_world();
     let piaui = json!([-46.8, -11.6, -38.5, -2.2]);
     let maps = s.project.maps.len();
     let main = s.map().name.clone();
@@ -35766,7 +35796,7 @@ const POINT: &str =
 /// Layer's Overlay) over the map's layers, and a later layer over it. A basemap stays under them.
 #[test]
 fn new_layers_go_on_top_whatever_their_kind() {
-    let mut s = world();
+    let mut s = four_layer_world();
     assert_eq!(stack_names(&s), ["Cities", "Rivers", "Lakes", "Countries"]);
     s.run("layer.addDataText", &json!({"fileName": "p.geojson", "text": SQUARE, "name": "Square"})).unwrap();
     assert_eq!(stack_names(&s)[0], "Square", "a polygon layer over the points");
@@ -35787,7 +35817,7 @@ fn new_layers_go_on_top_whatever_their_kind() {
 /// place when the layer under it moves or goes.
 #[test]
 fn tile_layers_move_among_the_map_layers() {
-    let mut s = world();
+    let mut s = four_layer_world();
     s.run("map.addTiles", &json!({"url": "https://wms.example.org/{z}/{x}/{y}.png", "name": "Depths", "overlay": true})).unwrap();
     let mv = |s: &mut Session, to: Value| s.run("map.setTiles", &json!({"name": "Depths", "move": to})).map(|_| stack_names(s));
     assert!(mv(&mut s, json!("up")).is_err(), "already on top");
@@ -35829,7 +35859,7 @@ fn tile_layers_move_among_the_map_layers() {
 /// on top) whatever moves them.
 #[test]
 fn tile_layers_keep_their_place_when_groups_change() {
-    let mut s = world();
+    let mut s = four_layer_world();
     s.run("map.addTiles", &json!({"url": "https://base.example.org/{z}/{x}/{y}.png", "name": "Streets"})).unwrap();
     s.run("map.addTiles", &json!({"url": "https://wms.example.org/{z}/{x}/{y}.png", "name": "Depths", "overlay": true})).unwrap();
     s.run("group.add", &json!({"name": "Water", "layers": ["Rivers", "Lakes"]})).unwrap();
@@ -35855,7 +35885,7 @@ fn tile_layers_keep_their_place_when_groups_change() {
 /// them in their places: only a move hands them to the layer below.
 #[test]
 fn tile_layers_stay_over_a_layer_or_group_that_stays() {
-    let mut s = world();
+    let mut s = four_layer_world();
     s.run("map.addTiles", &json!({"url": "https://wms.example.org/{z}/{x}/{y}.png", "name": "Depths", "overlay": true})).unwrap();
     s.run("map.setTiles", &json!({"name": "Depths", "to": 2})).unwrap();
     let before = stack_names(&s);
@@ -35878,7 +35908,7 @@ fn tile_layers_stay_over_a_layer_or_group_that_stays() {
 /// a move leaves the layers where they were.
 #[test]
 fn tile_layers_without_ids_keep_their_places_when_nothing_moves() {
-    let mut s = world();
+    let mut s = four_layer_world();
     for name in ["Upper", "Lower"] {
         s.run("map.addTiles", &json!({"url": format!("https://{name}.example.org/{{z}}/{{x}}/{{y}}.png"), "name": name, "overlay": true}))
             .unwrap();
@@ -35920,7 +35950,7 @@ fn tile_layers_are_listed_in_drawing_order_after_a_move_in_place() {
 /// before (as a change to the groups can leave it).
 #[test]
 fn tile_layers_keep_their_drawing_order_when_their_places_merge_in_place() {
-    let mut s = world();
+    let mut s = four_layer_world();
     for (i, (name, to)) in [("Over Rivers", 1), ("Over Lakes", 3)].into_iter().enumerate() {
         let url = format!("https://tiles{i}.example.org/{{z}}/{{x}}/{{y}}.png");
         s.run("map.addTiles", &json!({"url": url, "name": name, "overlay": true})).unwrap();
@@ -35938,7 +35968,7 @@ fn tile_layers_keep_their_drawing_order_when_their_places_merge_in_place() {
 /// one of them hands the tile layer over it on, as any move does.
 #[test]
 fn a_move_among_layers_sharing_an_id_still_hands_tile_layers_on() {
-    let mut s = world();
+    let mut s = four_layer_world();
     s.run("map.addTiles", &json!({"url": "https://wms.example.org/{z}/{x}/{y}.png", "name": "Depths", "overlay": true})).unwrap();
     s.run("map.setTiles", &json!({"name": "Depths", "to": 0})).unwrap();
     assert_eq!(stack_names(&s), ["~Depths", "Cities", "Rivers", "Lakes", "Countries"]);
@@ -35955,7 +35985,7 @@ fn a_move_among_layers_sharing_an_id_still_hands_tile_layers_on() {
 /// that was the top before the move.
 #[test]
 fn a_tile_layer_over_a_group_stays_when_its_bottom_layer_leaves_in_place() {
-    let mut s = world();
+    let mut s = four_layer_world();
     s.run("group.add", &json!({"name": "Water", "layers": ["Rivers", "Lakes"]})).unwrap();
     s.run("map.addTiles", &json!({"url": "https://wms.example.org/{z}/{x}/{y}.png", "name": "Depths", "overlay": true})).unwrap();
     s.run("map.setTiles", &json!({"name": "Depths", "to": 1})).unwrap();
@@ -35980,7 +36010,7 @@ fn a_tile_layer_added_as_data_goes_on_top() {
 /// is saved and read back.
 #[test]
 fn a_saved_projects_tile_layers_keep_their_place() {
-    let mut s = world();
+    let mut s = four_layer_world();
     s.run("map.addTiles", &json!({"url": "https://wms.example.org/{z}/{x}/{y}.png", "name": "Depths", "overlay": true})).unwrap();
     s.run("map.setTiles", &json!({"name": "Depths", "to": 2})).unwrap();
     let placed = stack_names(&s);
@@ -36008,7 +36038,7 @@ fn group_named(s: &Session, name: &str) -> u32 {
 #[test]
 fn nested_groups_apply_down_the_chain_and_move_whole() {
     use rustgis_map::Outline;
-    let mut s = world();
+    let mut s = four_layer_world();
     s.run("group.add", &json!({"name": "Base", "layers": ["Rivers", "Lakes", "Countries"]})).unwrap();
     s.run("group.add", &json!({"name": "Water", "parent": "Base", "layers": ["Rivers", "Lakes"]})).unwrap();
     let (base, water) = (group_named(&s, "Base"), group_named(&s, "Water"));
@@ -36062,7 +36092,7 @@ fn nested_groups_apply_down_the_chain_and_move_whole() {
 
 #[test]
 fn outline_commands_indent_and_outdent_one_level_in_one_step() {
-    let mut s = world();
+    let mut s = four_layer_world();
     s.run("group.add", &json!({"name": "G", "layers": ["Rivers"]})).unwrap();
     let g = group_named(&s, "G");
     let group_of = |s: &Session, n: &str| s.map().group_of(s.map().layer_by_name(n).unwrap().id).map(|g| g.id);
@@ -39520,7 +39550,7 @@ fn gp_zonal_stats_end_to_end_and_undo() {
 
 #[test]
 fn layer_commands_act_on_the_whole_layer_selection() {
-    let mut s = world();
+    let mut s = four_layer_world();
     let names = |s: &Session| s.map().layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
     assert_eq!(names(&s), ["Cities", "Rivers", "Lakes", "Countries"]);
     // Hidden and shown layers swap to one state: the opposite of the active layer's (the last

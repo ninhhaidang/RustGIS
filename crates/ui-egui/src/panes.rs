@@ -13310,7 +13310,7 @@ pub(crate) mod tests {
     fn a_tile_layer_is_listed_and_moved_among_the_layers() {
         let _turn = crate::fetching::turn();
         use egui_kittest::kittest::Queryable;
-        let mut app = RustGisApp::with_sample();
+        let mut app = RustGisApp::with_four_layer_sample();
         for c in ["Cities", "Countries"] {
             app.run("layer.expand", json!({"layer": c, "on": false})).unwrap();
         }
@@ -13596,7 +13596,7 @@ pub(crate) mod tests {
     #[test]
     fn nested_groups_list_indented_and_take_drops_and_outline_keys() {
         use egui_kittest::kittest::Queryable;
-        let mut app = RustGisApp::with_sample();
+        let mut app = RustGisApp::with_four_layer_sample();
         app.run("group.add", json!({"name": "Base", "layers": ["Rivers", "Lakes", "Countries"]})).unwrap();
         app.run("group.add", json!({"name": "Water", "parent": "Base", "layers": ["Rivers", "Lakes"]})).unwrap();
         let (base, water) = {

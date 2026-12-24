@@ -45,6 +45,8 @@ fn worldview_swaps_only_untouched_sample_countries() {
     let mut s = world();
     s.mark_saved();
     let n = countries(&s);
+    let names = |s: &Session| s.map().layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+    let sample_names = names(&s);
     // Not before the view's countries are at hand.
     assert!(!sample::ready(japan));
     assert!(!swap_countries(&mut s, View::DEFAULT, japan));
@@ -52,11 +54,27 @@ fn worldview_swaps_only_untouched_sample_countries() {
     assert!(sample::ready(japan));
     // The layer holds the default countries, not Japan's.
     assert!(!swap_countries(&mut s, japan, View::DEFAULT));
+    // The disputed areas fit the default countries only, so their layer goes and comes back.
+    s.active_layer = s.map().layer_by_name("Disputed areas").map(|l| l.id);
+    s.table_layer = s.active_layer;
     assert!(swap_countries(&mut s, View::DEFAULT, japan));
     assert_eq!(countries(&s), n - 1);
+    assert_eq!(names(&s), ["Cities", "Rivers", "Lakes", "Countries"]);
+    assert_eq!((s.active_layer, s.table_layer), (s.map().layer_by_name("Countries").map(|l| l.id), None));
     assert!(!s.dirty());
     assert!(swap_countries(&mut s, japan, View::DEFAULT));
     assert_eq!(countries(&s), n);
+    assert_eq!(names(&s), sample_names);
+    assert!(!s.dirty());
+    // Someone's own layer of that name stays, and isn't joined by the sample's.
+    let mut own = world();
+    let cities = own.map().layer_by_name("Cities").unwrap().dataset.clone();
+    own.map_mut().layers.iter_mut().find(|l| l.name == "Disputed areas").unwrap().dataset = cities;
+    own.mark_saved();
+    assert!(swap_countries(&mut own, View::DEFAULT, japan));
+    assert_eq!(names(&own), sample_names);
+    assert!(swap_countries(&mut own, japan, View::DEFAULT));
+    assert_eq!(names(&own), sample_names);
     // Not in a project with changes, or a saved one; it still holds the sample's countries (the
     // app then says they're kept).
     s.mark_unsaved();
@@ -125,14 +143,14 @@ fn an_original_worldview_downloads_gzipped() {
 fn sample_project_loads() {
     let s = world();
     let names: Vec<&str> = s.map().layers.iter().map(|l| l.name.as_str()).collect();
-    assert_eq!(names, ["Cities", "Rivers", "Lakes", "Countries"]);
+    assert_eq!(names, ["Cities", "Rivers", "Lakes", "Disputed areas", "Countries"]);
     assert!(s.active_layer.is_some());
     assert!(!sample::world_project().map().bookmarks.is_empty());
 }
 
 #[test]
 fn layer_move_reorders_in_one_undo_step() {
-    let mut s = world();
+    let mut s = four_layer_world();
     let names = |s: &Session| s.map().layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
     let depth = s.undo_depth();
     // Down three places: one command, one undo step.
@@ -4611,7 +4629,7 @@ fn project_save_and_open_roundtrip() {
     s.run("project.saveAs", &json!({"path": path.display().to_string()})).unwrap();
     let mut t = new_session(Project::default());
     t.run("project.open", &json!({"path": path.display().to_string()})).unwrap();
-    assert_eq!(t.map().layers.len(), 4);
+    assert_eq!(t.map().layers.len(), 5);
     let png = dir.join("map.png");
     t.run("share.exportMap", &json!({"path": png.display().to_string(), "width": 320, "height": 200})).unwrap();
     assert!(std::fs::metadata(&png).unwrap().len() > 1000);
@@ -4662,7 +4680,7 @@ fn project_extension_is_rgis_and_legacy_rgisx_opens() {
     std::fs::copy(&saved, &legacy).unwrap();
     let mut t = new_session(Project::default());
     t.run("project.open", &json!({"path": legacy.display().to_string()})).unwrap();
-    assert_eq!(t.map().layers.len(), 4);
+    assert_eq!(t.map().layers.len(), 5);
     for (name, is) in [("a.rgis", true), ("A.RGISX", true), ("a.rgismap", false), ("a.rgispkg", false), ("rgis", false)] {
         assert_eq!(rustgis_engine::project::is_project_file(name), is, "{name}");
     }

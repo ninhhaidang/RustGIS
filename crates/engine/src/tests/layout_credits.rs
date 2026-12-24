@@ -41,7 +41,7 @@ pub(super) fn credited_with(dir: &Dir, credit: &str) -> Session {
     db.execute("INSERT INTO metadata VALUES ('attribution', ?1)", [credit]).unwrap();
     db.execute("INSERT INTO tiles VALUES (0, 0, 0, ?1)", [tile.encode_png().unwrap()]).unwrap();
     drop(db);
-    let mut s = world();
+    let mut s = four_layer_world();
     s.run("layer.addData", &json!({"path": path})).unwrap();
     s.run("layout.new", &json!({"name": "Credits", "template": "blank"})).unwrap();
     s

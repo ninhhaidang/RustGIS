@@ -5223,7 +5223,7 @@ fn buffer_point_adds_only_the_buffer() {
 #[test]
 fn layer_groups_hold_related_layers_together() {
     use rustgis_engine::render::View;
-    let mut s = world();
+    let mut s = four_layer_world();
     let names = |s: &Session| s.map().layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
     assert_eq!(names(&s), ["Cities", "Rivers", "Lakes", "Countries"]);
     let depth = s.undo_depth();
@@ -5338,7 +5338,7 @@ fn layer_groups_hold_related_layers_together() {
 
 #[test]
 fn hand_edited_layer_groups_open_bounded_and_unambiguous() {
-    let mut s = world();
+    let mut s = four_layer_world();
     s.run("group.add", &json!({"name": "A", "layers": ["Cities"]})).unwrap();
     let mut v: Value = serde_json::from_str(&serde_json::to_string(&s.project).unwrap()).unwrap();
     let map = &mut v["maps"][0];
@@ -5368,7 +5368,7 @@ fn hand_edited_layer_groups_open_bounded_and_unambiguous() {
 
 #[test]
 fn a_new_layer_goes_above_a_group_rather_than_into_it() {
-    let mut s = world();
+    let mut s = four_layer_world();
     let names = |s: &Session| s.map().layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
     // A group at the top of the drawing order: a new layer goes on top (#808), above the group.
     s.run("group.add", &json!({"name": "Base", "layers": ["Cities", "Rivers"]})).unwrap();
@@ -5381,7 +5381,7 @@ fn a_new_layer_goes_above_a_group_rather_than_into_it() {
 
 #[test]
 fn a_layer_drops_into_and_out_of_a_group_at_a_place() {
-    let mut s = world();
+    let mut s = four_layer_world();
     let names = |s: &Session| s.map().layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
     let g = s.run("group.add", &json!({"name": "Water", "layers": ["Rivers", "Lakes"]})).unwrap()["group"].clone();
     assert_eq!(names(&s), ["Cities", "Rivers", "Lakes", "Countries"]);
@@ -5415,7 +5415,7 @@ fn a_layer_drops_into_and_out_of_a_group_at_a_place() {
 #[test]
 fn a_layer_drops_at_the_end_with_explicit_null_before() {
     for in_group in [false, true] {
-        let mut s = world();
+        let mut s = four_layer_world();
         let names = |s: &Session| s.map().layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
         let g = s.run("group.add", &json!({"name": "Water", "layers": ["Rivers", "Lakes"]})).unwrap()["group"].clone();
         let group = if in_group { g } else { Value::Null };
@@ -5440,7 +5440,7 @@ fn a_layer_drops_at_the_end_with_explicit_null_before() {
 
 #[test]
 fn a_moved_group_never_lands_inside_another() {
-    let mut s = world();
+    let mut s = four_layer_world();
     let names = |s: &Session| s.map().layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
     s.run("group.add", &json!({"name": "A", "layers": ["Cities"]})).unwrap();
     s.run("group.add", &json!({"name": "B", "layers": ["Lakes", "Countries"]})).unwrap();
@@ -5452,7 +5452,7 @@ fn a_moved_group_never_lands_inside_another() {
 
 #[test]
 fn a_layer_leaving_a_group_never_splits_it() {
-    let mut s = world();
+    let mut s = four_layer_world();
     let names = |s: &Session| s.map().layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
     s.run("group.add", &json!({"name": "A", "layers": ["Rivers", "Lakes", "Countries"]})).unwrap();
     assert_eq!(names(&s), ["Cities", "Rivers", "Lakes", "Countries"]);
@@ -5546,7 +5546,7 @@ fn hostile_group_params_never_panic() {
 
 #[test]
 fn hand_edited_group_parents_open_without_loops_or_too_many_levels() {
-    let mut s = world();
+    let mut s = four_layer_world();
     s.run("group.add", &json!({"name": "A", "layers": ["Cities"]})).unwrap();
     let mut v: Value = serde_json::from_str(&serde_json::to_string(&s.project).unwrap()).unwrap();
     let id = |n: &str| s.map().layer_by_name(n).unwrap().id;
@@ -7691,7 +7691,7 @@ fn layer_selection_survives_a_failed_project_open() {
 
 #[test]
 fn several_layers_move_to_the_top_with_one_in_a_group() {
-    let mut s = world();
+    let mut s = four_layer_world();
     let names = |s: &Session| s.map().layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
     s.run("group.add", &json!({"layers": ["Lakes", "Countries"]})).unwrap();
     assert_eq!(names(&s), ["Cities", "Rivers", "Lakes", "Countries"]);

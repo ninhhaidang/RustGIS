@@ -3671,7 +3671,7 @@ fn a_legend_listing_no_layer(params: &serde_json::Value, gone: Option<&str>) -> 
 /// open in the Format pane.
 fn legend_tree(extra: u32, params: serde_json::Value) -> (egui_kittest::Harness<'static, RustGisApp>, usize, u32) {
     use egui_kittest::kittest::Queryable;
-    let mut app = RustGisApp::with_sample();
+    let mut app = RustGisApp::with_four_layer_sample();
     app.run("layer.symbology", json!({"layer": "Countries", "type": "unique", "field": "continent"})).unwrap();
     for i in 0..extra {
         let mut copy = app.session.map().layers.iter().find(|l| l.name == "Cities").unwrap().clone();
