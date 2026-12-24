@@ -2985,6 +2985,8 @@ pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
     let left = map.map_or(screen.min.x, |map| map.min.x);
     let width = 340.0_f32.min((right - left - 40.0).max(200.0));
     let mut y = over_map.or(map.map(|map| map.max.y + 8.0)).unwrap_or(screen.max.y).max(screen.min.y + 84.0) - 40.0;
+    // Over everything, but under a menu while one is open, whose rows they would cover (#5555).
+    let order = if egui::Popup::is_any_open(ctx) { egui::Order::Middle } else { egui::Order::Tooltip };
     let mut show_record = None;
     let mut fixed = None;
     for (i, toast) in app.map.toasts.iter_mut().rev().take(KEPT_OPEN).enumerate() {
@@ -3003,7 +3005,9 @@ pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
             .pivot(egui::Align2::LEFT_BOTTOM)
             .fixed_pos(pos2(right - width - 24.0, y))
             .constrain_to(egui::Rect::from_min_max(screen.min, pos2(screen.max.x, y)))
-            .order(egui::Order::Tooltip)
+            .order(order)
+            // egui takes the change of order for a new area: faded in, it would blink with each menu.
+            .fade_in(false)
             .show(ctx, |ui| {
                 // A bottom-anchored area's previous size must not cap an expanding disclosure.
                 ui.set_max_height((y - screen.min.y).max(48.0));
@@ -3703,6 +3707,57 @@ mod tests {
         h.input_mut().time = Some(h.ctx.input(|i| i.time) + 10.0);
         h.run_steps(5);
         assert!(h.state().map.toasts.is_empty(), "collapsed details expire normally");
+    }
+
+    /// A notice is under an open menu, so every row can be read and clicked, whether it came before
+    /// the menu, in the same frame or after it; with the menu closed it is on top again (#5555).
+    #[test]
+    fn a_notice_is_under_an_open_menu() {
+        use egui_kittest::kittest::Queryable;
+        for when in ["before", "with", "after"] {
+            let mut app = RustGisApp::with_sample();
+            app.session.table_layer = app.session.map().layer_by_name("Cities").map(|l| l.id);
+            let mut h = egui_kittest::Harness::builder().with_step_dt(0.25).with_size(vec2(1250.0, 878.0)).build_ui_state(
+                |ui, app: &mut RustGisApp| {
+                    app.logic(&ui.ctx().clone());
+                    app.ui(ui);
+                },
+                app,
+            );
+            h.run_steps(6);
+            let notify = |h: &mut egui_kittest::Harness<'_, RustGisApp>| h.state_mut().session.notify("The value is refused", true);
+            if when == "before" {
+                notify(&mut h);
+                h.run_steps(3);
+            }
+            let pos = h.get_by_label("worldcity").rect().center();
+            if when == "with" {
+                notify(&mut h);
+            }
+            // In one frame, as a tap comes, so that the notice and the menu can first show together.
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            h.input_mut().events.extend([egui::Event::PointerMoved(pos), button(true), button(false)]);
+            h.step();
+            if when == "after" {
+                notify(&mut h);
+            }
+            h.run_steps(3);
+            let row = h.get_by_label("Show All Columns").rect();
+            let notice = egui::Id::unique(("toast", h.state().map.toasts.last().unwrap().id));
+            let both = row.intersect(h.ctx.memory(|m| m.area_rect(notice)).unwrap());
+            assert!(both.is_positive(), "{when}: the notice and the menu's row are in one place");
+            let on_top = |h: &egui_kittest::Harness<'_, RustGisApp>| h.ctx.layer_id_at(both.center()).unwrap().id;
+            assert_ne!(on_top(&h), notice, "{when}: the menu's row is on top");
+            h.key_press(egui::Key::Escape);
+            h.run_steps(2);
+            assert!(h.query_by_label("Show All Columns").is_none(), "{when}: the menu closed");
+            assert_eq!(on_top(&h), notice, "{when}: the notice is on top again");
+        }
     }
 
     #[test]
