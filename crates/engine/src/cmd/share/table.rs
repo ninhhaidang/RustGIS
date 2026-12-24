@@ -211,15 +211,18 @@ pub(in crate::cmd) fn table_work(s: &Session, p: &Value) -> Result<Work, String>
             )
         });
         let query_note = super::query_export_note(&path, &default, &query_report);
-        let mut refused_notes =
-            table.iter().flat_map(|t| super::table_write_notes(&path, &gpkg, &default, t)).map(|note| note.english()).collect::<Vec<_>>();
+        let mut refused_notes = table
+            .iter()
+            .flat_map(|t| super::table_write_notes(&path, &gpkg, &default, t))
+            .map(|note| note.english())
+            .collect::<rustgis_data::loss::Notes>();
         let declaration_note = super::declaration_change_note(&path, None, &declaration_changes);
         refused_notes.extend(declaration_note.iter().map(super::NoticeText::english));
         if let Some(note) = super::null_numbers_note(&path, null_numbers) {
-            refused_notes.push(note.english());
+            refused_notes.push(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedValue, note.english()));
         }
         if let Some(note) = &query_note {
-            refused_notes.push(note.english());
+            refused_notes.push(note.note());
         }
         if let Some(note) = &omitted_note {
             refused_notes.push(note.english());

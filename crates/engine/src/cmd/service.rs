@@ -1305,7 +1305,7 @@ fn discovery_read(read: impl FnOnce(&mut Session) -> Result<Discovery, String>) 
         losses = std::mem::take(&mut s.loss_notices);
         Ok(Value::Null)
     });
-    (guard.and(result), copy.notices, losses)
+    (guard.and(result), copy.take_said(crate::notice_text::NoticeText::term("Discover Service")), losses)
 }
 
 /// Binds the initiating login before bounded discovery runs on the worker. Supplied documents
@@ -1430,7 +1430,12 @@ pub(crate) fn adding_ahead(s: &mut Session, p: &Value) -> Result<Option<super::r
             losses = std::mem::take(&mut tmp.loss_notices);
             Ok(Value::Null)
         });
-        PreparedAdd { discovery: guard.and(discovery), features, notices: copy.notices, losses }
+        PreparedAdd {
+            discovery: guard.and(discovery),
+            features,
+            notices: copy.take_said(crate::notice_text::NoticeText::term("Add Service Layer")),
+            losses,
+        }
     })))
 }
 

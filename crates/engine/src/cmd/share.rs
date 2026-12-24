@@ -9,7 +9,7 @@ use std::path::Path;
 
 use rustgis_data::capped::Limit;
 use rustgis_data::io::{DeclarationChanges, GpkgMode, GpkgTable, GpkgWritten, PathWritten};
-use rustgis_data::loss::Note;
+use rustgis_data::loss::{LossCode, Note, Notes};
 use rustgis_data::raster::Crs;
 use rustgis_data::source::parquet::ParquetLayout;
 use rustgis_render::View;
@@ -1250,15 +1250,15 @@ pub(crate) fn write_layer(
     let path = shown.to_string();
     let default = ds.name.clone();
     let mut refused_notes =
-        table.iter().flat_map(|t| table_write_notes(&path, &gpkg, &default, t)).map(|note| note.english()).collect::<Vec<_>>();
+        table.iter().flat_map(|t| table_write_notes(&path, &gpkg, &default, t)).map(|note| note.english()).collect::<Notes>();
     let declaration_note = declaration_change_note(&path, None, &declaration_changes);
     refused_notes.extend(declaration_note.iter().map(NoticeText::english));
     if let Some(note) = null_numbers_note(&path, null_numbers) {
-        refused_notes.push(note.english());
+        refused_notes.push(Note::loss(LossCode::DroppedValue, note.english()));
     }
     let query_note = query_export_note(&path, &l.name, &query_report);
     if let Some(note) = &query_note {
-        refused_notes.push(note.english());
+        refused_notes.push(note.note());
     }
     let then: Option<super::exports::Then> = if table.is_some() || null_numbers > 0 || query_note.is_some() || declaration_note.is_some() {
         Some(Box::new(move |s: &mut Session, out: &mut Value| {
@@ -1298,8 +1298,8 @@ pub(crate) struct QueryExportNote {
 }
 
 impl QueryExportNote {
-    pub(crate) fn english(&self) -> String {
-        self.text.english()
+    pub(crate) fn note(&self) -> rustgis_data::loss::Note {
+        rustgis_data::loss::Note { loss: self.loss, text: self.text.english(), tally: None }
     }
 }
 

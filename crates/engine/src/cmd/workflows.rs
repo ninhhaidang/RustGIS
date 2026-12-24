@@ -5625,8 +5625,8 @@ pub(crate) fn convert_work(s: &Session, p: &Value) -> Result<super::exports::Wor
         let query_note = super::share::query_export_note(&target, &layer.name, &query_report);
         let refused_notes = super::share::null_numbers_note(&target, null_numbers)
             .iter()
-            .map(crate::notice_text::NoticeText::english)
-            .chain(query_note.iter().map(super::share::QueryExportNote::english))
+            .map(|text| rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedValue, text.english()))
+            .chain(query_note.iter().map(super::share::QueryExportNote::note))
             .collect();
         let then = (null_numbers > 0 || query_note.is_some()).then(|| {
             Box::new(move |s: &mut Session, _: &mut Value| {

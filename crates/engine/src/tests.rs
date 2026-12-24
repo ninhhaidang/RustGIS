@@ -744,6 +744,49 @@ fn losses_not_kept_counts_only_the_notices_the_queue_let_go() {
     assert_eq!(s.losses_not_kept(mark, &given), []);
 }
 
+/// A worker's copy hands back the codes of the losses its queue let go, so the session its work
+/// lands in counts them too (`--strict`, Python and MCP read those counts).
+#[test]
+fn a_copy_hands_over_the_losses_its_queue_let_go() {
+    use rustgis_data::loss::LossCode;
+    let mut copy = Session::new(Project::default());
+    copy.notify_loss(LossCode::DroppedRing, String::from("ring 1").into());
+    copy.notify_loss(LossCode::DroppedRing, String::from("ring 2").into());
+    copy.notify("early", false);
+    for i in 0..200 {
+        copy.notify(format!("notice {i}"), false);
+    }
+    let said = copy.take_said(String::from("out.pdf").into());
+    assert_eq!(said.len(), 202);
+    let counts: Vec<_> = said.iter().skip(200).map(|n| (n.loss(), n.text.as_str())).collect();
+    assert_eq!(counts[0].0, Some(LossCode::DroppedRing));
+    assert!(counts[0].1.starts_with("out.pdf: 2 earlier notice(s) of a loss aren't shown (dropped.ring): "), "{counts:?}");
+    assert_eq!(counts[1], (None, "out.pdf: 1 earlier notice(s) aren't shown"));
+    assert!(said.iter().skip(200).all(|n| n.localized.is_some()), "the counts can be translated");
+    let mut s = Session::new(Project::default());
+    for notice in said {
+        s.relay_notice(notice);
+    }
+    assert_eq!(s.losses_given(), &[(LossCode::DroppedRing, 1)]);
+    assert!(s.notices.iter().any(|n| n.loss() == Some(LossCode::DroppedRing)), "the count itself is kept");
+    // From a later mark, only what was given since counts.
+    let (mark, given) = (s.notice_mark(), s.losses_given().to_vec());
+    s.notify_loss(LossCode::DroppedRing, String::from("ring 3").into());
+    for i in 0..200 {
+        s.notify(format!("notice {i}"), false);
+    }
+    let since = s.said_since(mark, &given, String::from("Edit").into());
+    assert_eq!(since.len(), 201);
+    assert!(since[200].text.starts_with("Edit: 1 earlier notice(s) of a loss aren't shown (dropped.ring): "), "{}", since[200].text);
+    // What it says next is its own, and one that lost nothing says nothing more.
+    copy.notify("later", false);
+    assert_eq!(copy.take_said(String::from("out.pdf").into()).iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["later"]);
+    for i in 0..201 {
+        copy.notify(format!("notice {i}"), false);
+    }
+    assert!(copy.take_said(String::from("out.pdf").into()).iter().all(|n| n.loss().is_none()));
+}
+
 #[test]
 fn undo_steps_share_the_layers_they_leave_alone() {
     // #214: each undo step held a full copy of every layer, so a large layer grew by its whole

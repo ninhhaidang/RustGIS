@@ -1547,7 +1547,7 @@ fn write_work(s: &Session, p: &Value, rename: bool) -> Result<super::exports::Wo
             answer,
             notes: Default::default(),
             diagnostics: Vec::new(),
-            refused_notes: Vec::new(),
+            refused_notes: Default::default(),
             written_path: Some(destination_text),
             download: None,
             then: Some(then),

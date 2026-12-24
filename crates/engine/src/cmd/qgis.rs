@@ -3589,7 +3589,13 @@ pub(crate) fn import_ahead(s: &mut Session, p: &Value, native: bool) -> Option<s
             Ok(Imported { map, base: base.clone(), tables: added, active_layer: copy.active_layer, style_view, made, layouts, answer })
         });
         let losses = std::mem::take(&mut copy.loss_notices);
-        ImportAhead { result, notices: std::mem::take(&mut copy.notices), losses, connections: before, held }
+        ImportAhead {
+            result,
+            notices: copy.take_said(crate::notice_text::NoticeText::term("Import QGIS Project")),
+            losses,
+            connections: before,
+            held,
+        }
     }))
 }
 

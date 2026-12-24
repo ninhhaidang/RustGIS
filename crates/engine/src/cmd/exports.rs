@@ -34,7 +34,7 @@ pub struct Wrote {
     pub(crate) diagnostics: Vec<(rustgis_data::diagnostics::Severity, String)>,
     /// What `then` says, in English, for the diagnostic of a refused completion: source failures,
     /// and the places and layers the drawing couldn't give.
-    pub(crate) refused_notes: Vec<String>,
+    pub(crate) refused_notes: rustgis_data::loss::Notes,
     /// A physical write completed, even if authority to deliver its result is later refused.
     /// With `download` it is the download's name, and nothing is written yet.
     pub(crate) written_path: Option<String>,
@@ -69,9 +69,21 @@ impl Wrote {
         self.notes
             .texts()
             .chain(self.diagnostics.iter().map(|(_, text)| text.as_str()))
-            .chain(self.refused_notes.iter().map(String::as_str))
+            .chain(self.refused_notes.texts())
             .map(str::to_string)
             .collect()
+    }
+
+    /// How many of its notes report each loss, for a completion that is refused.
+    fn losses(&self) -> Vec<(rustgis_data::loss::LossCode, usize)> {
+        let mut losses: Vec<(rustgis_data::loss::LossCode, usize)> = Vec::new();
+        for code in self.notes.iter().chain(self.refused_notes.iter()).filter_map(|note| note.loss) {
+            match losses.iter_mut().find(|(c, _)| *c == code) {
+                Some((_, n)) => *n += 1,
+                None => losses.push((code, 1)),
+            }
+        }
+        losses
     }
 }
 
@@ -549,11 +561,12 @@ pub(crate) fn write_here(s: &mut Session, p: &Value, command: &str) -> CmdResult
     if pending_cjk {
         wrote.diagnostics.push((rustgis_data::diagnostics::Severity::Warning, CJK_STARTED.into()));
     }
-    s.check_continuation(&owner).map_err(|why| {
+    if let Err(why) = s.check_continuation(&owner) {
         // A download not yet offered wrote nothing.
         let written = wrote.written_path.as_deref().filter(|_| wrote.download.is_none());
-        completion_with_notes(command, written, &wrote.completion_notes(), why)
-    })?;
+        say_refused_losses(s, written, &wrote.losses());
+        return Err(completion_with_notes(command, written, &wrote.completion_notes(), why));
+    }
     if wrote.download.is_some() {
         for (i, note) in renamed.into_iter().enumerate() {
             wrote.notes.insert(i, note);
@@ -684,7 +697,7 @@ pub(crate) fn download_command(
         answer,
         notes: renamed.into_iter().collect(),
         diagnostics: Vec::new(),
-        refused_notes: Vec::new(),
+        refused_notes: Default::default(),
         written_path: Some(name),
         download: Some(Arc::new(bytes)),
         then: Some(then),
@@ -745,6 +758,27 @@ fn completion_with_notes(command: &str, written_path: Option<&str>, notes: &[Str
         message.push_str(note);
     }
     message
+}
+
+/// Says, with its code, each loss of a file that was written though its completion was refused.
+/// The error lists the notes themselves ([`completion_with_notes`]), as text.
+fn say_refused_losses(s: &mut Session, written_path: Option<&str>, losses: &[(rustgis_data::loss::LossCode, usize)]) {
+    let Some(path) = written_path else { return };
+    let mark = s.notice_mark();
+    for (code, count) in losses {
+        let spec = code.spec();
+        let text = crate::notice_text::NoticeText::format(
+            "{path}: {count} notice(s) of a loss in the written file ({code}): {meaning}",
+            [
+                ("path", path.to_string().into()),
+                ("count", count.to_string().into()),
+                ("code", spec.id.to_string().into()),
+                ("meaning", crate::notice_text::NoticeText::term(spec.meaning)),
+            ],
+        );
+        s.notify_loss(*code, text);
+    }
+    s.retain_written_notices(mark);
 }
 
 /// `work` under `control`, as [`rustgis_analysis::run_under`] runs it, except that a file once
@@ -871,8 +905,12 @@ pub(crate) fn drawn(
     }
     let source_notice = NoticeText::source_errors(failed.len(), source_errors, linked)
         .map(|message| NoticeText::format("{path}: {message}", [("path", path.clone().into()), ("message", message)]));
-    let mut refused_notes: Vec<String> = lost.iter().chain(&source_notice).map(NoticeText::english).collect();
-    refused_notes.extend(noted.iter().flat_map(|(_, name, src)| src.read_notes().clone().prefixed(name)).map(|note| note.text));
+    let mut refused_notes: rustgis_data::loss::Notes = lost
+        .iter()
+        .map(|text| rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedGeometry, text.english()))
+        .chain(source_notice.iter().map(|text| rustgis_data::loss::Note::plain(text.english())))
+        .collect();
+    refused_notes.extend(noted.iter().flat_map(|(_, name, src)| src.read_notes().clone().prefixed(name)));
     let written_path = written.is_ok().then(|| path.clone());
     let answer = written.as_ref().map_or(Value::Null, Value::clone);
     let then: Then = Box::new(move |s: &mut Session, _: &mut Value| {
@@ -972,20 +1010,13 @@ pub(crate) fn drawn_on(copy: &mut Session, written: Result<Value, String>, path:
 }
 
 /// What drawing an export on `copy` (a copy of the session) said, each notice with its severity
-/// and its loss code, to say again where the export lands; past the notices a session keeps, how
-/// many earlier ones there were. `path` names the file in that count.
+/// and its loss code, to say again where the export lands ([`Session::take_said`]). `path` names
+/// the file in the counts of those the copy no longer keeps.
 pub(crate) fn copy_notices_coded(copy: &mut Session, path: &str) -> Vec<(rustgis_data::diagnostics::Severity, rustgis_data::loss::Note)> {
-    let kept = std::mem::take(&mut copy.notices);
-    let earlier = copy.notices_given().saturating_sub(kept.len() as u64);
-    let mut said = Vec::new();
-    if earlier > 0 {
-        said.push((
-            rustgis_data::diagnostics::Severity::Warning,
-            rustgis_data::loss::Note::plain(format!("{path}: {earlier} earlier notices from drawing it aren't shown")),
-        ));
-    }
-    said.extend(kept.into_iter().map(|n| (n.severity, rustgis_data::loss::Note { loss: n.loss(), text: n.text, tally: None })));
-    said
+    copy.take_said(path.to_string().into())
+        .into_iter()
+        .map(|n| (n.severity, rustgis_data::loss::Note { loss: n.loss(), text: n.text, tally: None }))
+        .collect()
 }
 
 /// [`say`] for notices with their loss codes: one with a code is said as that loss.
@@ -1190,14 +1221,18 @@ fn export_land_floored(s: &mut Session, started: Started, done: Result<Wrote, St
         }
         let written_path = done.as_ref().ok().and_then(|wrote| wrote.written_path.clone());
         let notes = done.as_ref().ok().map(Wrote::completion_notes).unwrap_or_default();
-        s.finish_export(&owner, |s| match done {
+        let losses = done.as_ref().ok().map(Wrote::losses).unwrap_or_default();
+        let finished = s.finish_export(&owner, |s| match done {
             Ok(wrote) => said(s, wrote),
             Err(why) => {
                 outcome = Outcome::ProjectUnchanged;
                 Err(why)
             }
+        });
+        finished.unwrap_or_else(|why| {
+            say_refused_losses(s, written_path.as_deref(), &losses);
+            Err(completion_with_notes(command, written_path.as_deref(), &notes, why))
         })
-        .map_err(|why| completion_with_notes(command, written_path.as_deref(), &notes, why))?
     })();
     // The coordinate systems its worker used that needed a missing datum grid, as the command
     // run here says them after it.
@@ -1230,7 +1265,7 @@ mod tests {
             answer,
             notes: Default::default(),
             diagnostics: Vec::new(),
-            refused_notes: Vec::new(),
+            refused_notes: Default::default(),
             written_path: Some("out".into()),
             download: None,
             then: None,
@@ -1284,7 +1319,7 @@ mod tests {
             Ok(Wrote {
                 answer: serde_json::json!({"path": "x"}),
                 diagnostics: Vec::new(),
-                refused_notes: Vec::new(),
+                refused_notes: Default::default(),
                 notes: ["Exported x"].into_iter().collect(),
                 written_path: Some("x".into()),
                 download: None,
@@ -1307,6 +1342,27 @@ mod tests {
             Err("cancelled".into())
         });
         assert!(written_under("Export Raster", &control, work).err().unwrap().contains("was cancelled"));
+    }
+
+    /// An export drawn on a copy that says more than a session keeps still reports the losses the
+    /// copy's queue let go, in the session it lands in.
+    #[test]
+    fn an_export_keeps_the_codes_of_losses_past_the_notices_its_copy_keeps() {
+        use rustgis_data::loss::LossCode;
+        for lossy in [true, false] {
+            let mut copy = Session::new(crate::Project::default());
+            if lossy {
+                copy.notify_loss(LossCode::ChangedCut, String::from("a legend leaves rows out").into());
+            }
+            for i in 0..250 {
+                copy.notify(format!("page {i}"), false);
+            }
+            let wrote = drawn_on(&mut copy, Ok(Value::Null), "out.pdf".into()).unwrap();
+            let mut s = Session::new(crate::Project::default());
+            said(&mut s, wrote).unwrap();
+            let expected: &[(LossCode, u64)] = if lossy { &[(LossCode::ChangedCut, 1)] } else { &[] };
+            assert_eq!(s.losses_given(), expected);
+        }
     }
 
     #[test]

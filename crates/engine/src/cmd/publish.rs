@@ -108,7 +108,7 @@ pub(crate) fn publish_work(s: &Session, p: &Value) -> Result<super::exports::Wor
                 return Ok(Wrote {
                     answer: serde_json::json!({"layer": id, "path": path, "published": false, "features": features}),
                     diagnostics: Vec::new(),
-                    refused_notes: Vec::new(),
+                    refused_notes: Default::default(),
                     notes: [format!("{name} has no edits its file lacks, so {path} wasn't written")].into_iter().collect(),
                     written_path: None,
                     download: None,
@@ -187,7 +187,7 @@ pub(crate) fn publish_work(s: &Session, p: &Value) -> Result<super::exports::Wor
             Ok(Wrote {
                 answer: serde_json::json!({"layer": id, "path": path, "published": true, "features": published.features}),
                 diagnostics: Vec::new(),
-                refused_notes: Vec::new(),
+                refused_notes: Default::default(),
                 notes: published.notes,
                 written_path,
                 download: None,

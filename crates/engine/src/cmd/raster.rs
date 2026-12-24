@@ -5020,7 +5020,7 @@ fn wrote_geotiff(
     Ok(super::exports::Wrote {
         answer: v,
         diagnostics: Vec::new(),
-        refused_notes: Vec::new(),
+        refused_notes: Default::default(),
         notes,
         written_path: Some(path.to_string()),
         download: None,

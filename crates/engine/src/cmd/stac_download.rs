@@ -286,7 +286,7 @@ mod desktop {
             answer,
             notes,
             diagnostics: Vec::new(),
-            refused_notes: Vec::new(),
+            refused_notes: Default::default(),
             written_path: Some(folder.display().to_string()),
             download: None,
             then: None,

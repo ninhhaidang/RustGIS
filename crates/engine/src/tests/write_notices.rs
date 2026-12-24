@@ -408,6 +408,8 @@ fn write_notices_keep_committed_losses_when_background_delivery_is_refused() {
     assert!(!finalized.load(Ordering::Relaxed), "refused delivery never runs a finalizer");
     assert!(s.map().layers.is_empty());
     assert!(s.notices_since(mark).iter().any(|n| n.error && n.text.contains("1 field name was changed")));
+    let codes: Vec<_> = s.notices_since(mark).iter().filter_map(|n| n.loss()).collect();
+    assert_eq!(codes, [rustgis_data::loss::LossCode::ChangedFieldName], "said once with its code beside the error");
     let (back, _) = rustgis_data::io::read_path(&path).unwrap();
     assert_eq!(back.fields[0].name, "long_attri");
 }
@@ -817,6 +819,42 @@ fn declaration_notices(s: &Session, mark: u64) -> Vec<&str> {
 
 fn unavailable_declarations(path: &std::path::Path) -> String {
     format!("{}: could not compare the old column declarations", path.display())
+}
+
+/// What an export's finalizer would have said keeps its code when the completion is refused.
+#[test]
+fn write_notices_keep_the_codes_of_values_left_out_when_delivery_is_refused() {
+    use crate::{
+        analysis::control::Control,
+        cmd::exports,
+        policy::{AgentAccess, Effects, Revocation, Scope},
+    };
+    use rustgis_data::loss::LossCode;
+
+    struct Live;
+    impl Revocation for Live {
+        fn allows(&self, _: Effects) -> bool {
+            true
+        }
+    }
+
+    for (value, codes) in [(f64::NAN, vec![LossCode::DroppedValue]), (1.25, Vec::new())] {
+        let dir = Files::new();
+        let params = json!({"layer":"Places","path":dir.path().join("places.geojson")});
+        let mut s = places();
+        let ds = &mut s.map_mut().layers.first_mut().unwrap().dataset;
+        ds.fields[0] = Field::new("depth", FieldType::Double);
+        ds.features.set_value(0, 0, Cell::Float(value));
+        let scope = Scope::agent(AgentAccess::Allow, false, "refused-values", None, std::sync::Arc::new(Live));
+        let run = s.with_scope(scope, |s| exports::export_start(s, "share.exportLayer", &params)).unwrap().unwrap();
+        let started = run.started();
+        let wrote = run.run(&Control::stoppable()).unwrap();
+        s.run("project.new", &json!({})).unwrap();
+        let mark = s.notice_mark();
+        let error = exports::export_land(&mut s, started, Ok(wrote)).unwrap_err();
+        assert!(error.contains("completion was refused"), "{error}");
+        assert_eq!(s.notices_since(mark).iter().filter_map(|n| n.loss()).collect::<Vec<_>>(), codes, "{value}");
+    }
 }
 
 /// Each descriptor component is compared independently, including a type or decimals change

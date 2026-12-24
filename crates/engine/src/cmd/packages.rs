@@ -922,7 +922,7 @@ fn unpack_and_list(path: &str, packages: &Path, p: &Value) -> Result<(Opened, Ve
         // A listing Cancel stopped is the read's outcome, not this dataset's failure.
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
         let warning = |n: &crate::Notice| n.severity == rustgis_data::diagnostics::Severity::Warning;
-        let said = own.notices.drain(..).map(|n| (n.text.clone(), n.error, n.loss(), warning(&n))).collect();
+        let said = own.take_said(item_name(item).into()).into_iter().map(|n| (n.text.clone(), n.error, n.loss(), warning(&n))).collect();
         listed.push(Some(DatasetLayers { listing, said }));
         rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
     }

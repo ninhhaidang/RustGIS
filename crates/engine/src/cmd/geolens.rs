@@ -648,7 +648,7 @@ mod desktop {
             answer,
             notes,
             diagnostics: Vec::new(),
-            refused_notes: Vec::new(),
+            refused_notes: Default::default(),
             written_path: None,
             download: None,
             then,

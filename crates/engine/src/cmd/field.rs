@@ -637,7 +637,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
     let (opened, state) = (s.opened, s.state());
     Ok(Box::new(move || {
         let mut copy = Session::new(project);
-        copy.notices.clear();
+        copy.forget_said();
         copy.undo_memory.memory = None;
         copy.view_size = view;
         copy.opened_package = opened_package;
@@ -653,7 +653,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
         // A return spends its package: the rows it gave are let go once the return is written.
         let spent = spent_package(&copy);
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
-        let (errors, other): (Vec<_>, Vec<_>) = copy.notices.into_iter().partition(|n| n.error);
+        let (errors, other): (Vec<_>, Vec<_>) = copy.take_said(path.clone().into()).into_iter().partition(|n| n.error);
         let diagnostics = errors.into_iter().map(|n| (n.severity, n.text)).collect();
         let next = copy.project;
         let change = (before != (next.origin_id.clone(), area_ids(&next))).then_some((next.origin_id, next.offline_areas));
@@ -701,7 +701,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
             written_path: None,
             download: None,
             diagnostics,
-            refused_notes: Vec::new(),
+            refused_notes: Default::default(),
             owner: None,
             crs_used: Vec::new(),
             crs_converted: Vec::new(),

@@ -769,8 +769,13 @@ fn permission_policy_export_worker_keeps_its_initiating_owner() {
         if committed {
             assert!(error.contains(&output.display().to_string()), "the committed drawing is reported: {error}");
         }
-        let notices: Vec<_> = s.notices_since(mark).iter().map(|notice| (notice.error, notice.text.as_str())).collect();
-        assert_eq!(notices, [(true, error.as_str())], "only the refusal is delivered; its finalizer stays blocked");
+        let (losses, said): (Vec<_>, Vec<_>) = s.notices_since(mark).iter().partition(|notice| notice.loss().is_some());
+        let said: Vec<_> = said.iter().map(|notice| (notice.error, notice.text.as_str())).collect();
+        assert_eq!(said, [(true, error.as_str())], "only the refusal is delivered; its finalizer stays blocked");
+        // The committed file's loss, which the error lists, is said with its code too.
+        let codes: Vec<_> = losses.iter().filter_map(|notice| notice.loss()).collect();
+        let lost: &[_] = if committed { &[rustgis_data::loss::LossCode::DroppedViewExtent] } else { &[] };
+        assert_eq!(codes, lost, "{losses:?}");
         assert_eq!(serde_json::to_value(&s.project).unwrap(), replacement);
     }
     s.run("project.sample", &Value::Null).unwrap();

@@ -573,7 +573,7 @@ impl Session {
         use std::mem::take;
         crate::cmd::project::install_replayed_project(self, take(&mut recovered.project))?;
         crate::cmd::connections::resolve_project(self);
-        for notice in recovered.notices {
+        for notice in recovered.take_said(crate::notice_text::NoticeText::term("Recover Project")) {
             self.relay_notice(notice);
         }
         let offset = self.states;

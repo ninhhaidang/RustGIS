@@ -933,7 +933,7 @@ fn share_work(
     Ok(Box::new(move || {
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
         let mut copy = Session::new(project);
-        copy.notices.clear();
+        copy.forget_said();
         copy.undo_memory.memory = None;
         copy.active_layer = active_layer;
         copy.view_size = view;
@@ -969,14 +969,14 @@ fn share_work(
         let byte_len = bytes.len();
         let file = rustgis_data::io::stage_atomic(Path::new(&path), &bytes).map_err(|e| super::exports::io_error(&e, &path))?;
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
-        let (errors, other): (Vec<_>, Vec<_>) = copy.notices.drain(..).partition(|n| n.error);
+        let (errors, other): (Vec<_>, Vec<_>) = copy.take_said(path.clone().into()).into_iter().partition(|n| n.error);
         let diagnostics = errors.into_iter().map(|n| (n.severity, n.text)).collect();
         // Compute post-write export and label-class notices from the exported snapshot (`copy`)
         // so map/layer edits made while the background export runs cannot skew what is reported.
         note_label_classes(&mut copy, kind, &p);
         note_export(&mut copy, kind, &p, &path);
         let post_notes: Vec<_> = copy
-            .notices
+            .take_said(path.clone().into())
             .into_iter()
             .map(|n| (n.severity, rustgis_data::loss::Note { loss: n.loss(), text: n.text, tally: None }))
             .collect();
@@ -1066,7 +1066,7 @@ fn share_work(
             written_path: None,
             download: None,
             diagnostics,
-            refused_notes: Vec::new(),
+            refused_notes: Default::default(),
             owner: None,
             crs_used: Vec::new(),
             crs_converted: Vec::new(),
@@ -1356,7 +1356,7 @@ fn upload_work(s: &Session, p: &Value) -> Result<super::exports::Work, String> {
             written_path: None,
             download: None,
             diagnostics: Vec::new(),
-            refused_notes: Vec::new(),
+            refused_notes: Default::default(),
             owner: None,
             crs_used: Vec::new(),
             crs_converted: Vec::new(),

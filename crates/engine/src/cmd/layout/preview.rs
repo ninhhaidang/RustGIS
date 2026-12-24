@@ -98,7 +98,7 @@ fn draw(copy: impl FnOnce() -> (ReadRows, Session), params: &Value) -> Result<Pu
     // What Create answers, then what it and the drawing say as notices.
     let mut warnings: Vec<String> =
         made["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str().map(String::from)).collect();
-    warnings.extend(copy.notices.iter().map(|n| n.text.clone()));
+    warnings.extend(copy.take_said(crate::notice_text::NoticeText::term("The preview")).into_iter().map(|n| n.text));
     Ok(PublicationPreview { pixmap, pending, warnings })
 }
 

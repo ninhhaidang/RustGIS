@@ -1040,7 +1040,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<Work, String> {
             notes.extend(rustgis_data::zm_export_note([ds.as_ref()], &shown));
             notes.extend(super::share::read_notes(&shown, &layer.name, &unreadable));
             let query_note = super::share::query_export_note(&shown, &layer.name, &query);
-            let refused_notes: Vec<String> = query_note.as_ref().map(|n| n.english()).into_iter().collect();
+            let refused_notes: Notes = query_note.as_ref().map(|n| n.note()).into_iter().collect();
             let written_target = format!("{label}: {shown}");
             let (name, features, replaced) = (layer.name.clone(), done.features, done.replaced);
             let renamed: Vec<Value> = done.renamed.iter().map(|(from, to)| json!({"from": from, "to": to})).collect();

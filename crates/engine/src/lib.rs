@@ -5479,6 +5479,76 @@ impl Session {
             .collect()
     }
 
+    /// What this copy of a session said, for the session its work lands in: call it wherever a
+    /// worker hands back its notices, never `notices` itself, which holds only the last 200.
+    /// `what` names the work in the counts of [`Session::said_since`]. The copy starts afresh, so
+    /// a second call gives only what it says after this one, and a [`Session::notice_mark`] taken
+    /// before is no longer valid. A count is one notice where it lands, so
+    /// [`Session::losses_given`] there grows by one for it, not by the number it names.
+    pub(crate) fn take_said(&mut self, what: notice_text::NoticeText) -> Vec<Notice> {
+        let said = self.said_since(0, &[], what);
+        self.forget_said();
+        said
+    }
+
+    /// Forgets what this copy of a session has said so far, counts included.
+    pub(crate) fn forget_said(&mut self) {
+        self.notices.clear();
+        self.notices_given = 0;
+        self.losses_given.clear();
+    }
+
+    /// The notices kept since `mark`, then a count for each loss code whose notices the queue let
+    /// go ([`Session::losses_not_kept`]), said as that loss, and one for the other notices it let
+    /// go. Last, so the session they land in, which keeps as many, doesn't let the counts go first.
+    pub(crate) fn said_since(
+        &self,
+        mark: u64,
+        given_before: &[(rustgis_data::loss::LossCode, u64)],
+        what: notice_text::NoticeText,
+    ) -> Vec<Notice> {
+        use notice_text::NoticeText;
+        let count = |text: NoticeText, loss| {
+            let text = text.redacted();
+            Notice {
+                text: Self::redacted(&text.english()).into_string(),
+                error: false,
+                localized: Some(text),
+                severity: rustgis_data::diagnostics::Severity::Warning,
+                written: false,
+                loss,
+                reliefs: Vec::new(),
+                record: None,
+                command: None,
+                failed: None,
+            }
+        };
+        let mut said = self.notices_since(mark).to_vec();
+        let mut others = self.notices_given().saturating_sub(mark).saturating_sub(said.len() as u64);
+        for (code, lost) in self.losses_not_kept(mark, given_before) {
+            others = others.saturating_sub(lost);
+            let spec = code.spec();
+            let text = NoticeText::format(
+                "{what}: {count} earlier notice(s) of a loss aren't shown ({code}): {meaning}",
+                [
+                    ("what", what.clone()),
+                    ("count", lost.to_string().into()),
+                    ("code", spec.id.to_string().into()),
+                    ("meaning", NoticeText::term(spec.meaning)),
+                ],
+            );
+            said.push(count(text, Some(code)));
+        }
+        if others > 0 {
+            let text = NoticeText::format(
+                "{what}: {count} earlier notice(s) aren't shown",
+                [("what", what), ("count", others.to_string().into())],
+            );
+            said.push(count(text, None));
+        }
+        said
+    }
+
     /// The notices given since `mark` was taken (those still kept): what a command said beside its
     /// result, for front ends without a status bar (the CLI, the MCP server, the AI Assistant).
     pub fn notices_since(&self, mark: u64) -> &[Notice] {
