@@ -1758,8 +1758,13 @@ pub fn find_field(fields: &[Field], name: &str) -> std::result::Result<Option<us
     }
 }
 
-/// The rows a thread of [`ReadPlaces::of`] takes at a time.
+/// The rows a thread of [`ReadPlaces::of`] takes at a time, at most.
 const PLACES_PIECE: usize = 512;
+/// The rows a thread of [`ReadPlaces::of`] takes at a time, at least.
+const PLACES_PIECE_LEAST: usize = 16;
+/// The places from which [`ReadPlaces::of`] counts on several threads: some tens of milliseconds
+/// of converting.
+const PLACES_PARALLEL: usize = 1 << 16;
 
 /// The box in longitude/latitude of every place of `features` that `to` converts, as
 /// [`Dataset::lonlat_extent_of`] finds it, on `threads` threads, this one among them: each takes
@@ -1831,23 +1836,25 @@ fn rows_lonlat_extent<E: Send>(
 /// Places a reader keeps in the source's system, counted across a whole read.
 #[derive(Default)]
 pub(crate) struct ReadPlaces {
-    placed: usize,
-    unplaced: usize,
-    beyond: usize,
+    pub(crate) placed: usize,
+    pub(crate) unplaced: usize,
+    pub(crate) beyond: usize,
     /// The box in longitude/latitude of every place that converted, those of features with a
     /// place that doesn't included, as [`Dataset::lonlat_extent`] finds it.
-    all: Extent,
+    pub(crate) all: Extent,
 }
 
 impl ReadPlaces {
-    pub(crate) fn count(&mut self, g: &Geometry, to: &raster::Reprojection) {
+    /// The box in longitude/latitude of `g`'s places that `to` converts, and whether all of them
+    /// do (a missing coordinate, NaN or infinite, isn't counted against it).
+    fn place(g: &Geometry, to: &raster::Reprojection) -> (Extent, bool) {
         let (mut ok, mut e) = (true, Extent::EMPTY);
         g.for_each_coord(|c| match to.point(c) {
             Some(l) => e.expand(l),
             None if !c.is_finite() => {}
             None => ok = false,
         });
-        self.record(e, ok);
+        (e, ok)
     }
 
     /// Counts a feature whose converted places have the box `e`, `ok` when all of them converted.
@@ -1861,44 +1868,98 @@ impl ReadPlaces {
         }
     }
 
-    /// Every feature of `features` counted by `to`, on [`io::conversion_threads`] threads, this
-    /// one among them: each takes the next [`PLACES_PIECE`] rows until none are left, looking at
+    /// Every feature of `features` counted by `to`, on [`ReadPlaces::threads`] threads, this
+    /// one among them: each takes the next piece of rows until none are left, looking at
     /// Cancel before each piece, and once more after they all finish. The counts and box don't
     /// depend on which thread counted which row. A thread the OS refuses leaves its share to the
     /// others; one that panics passes its panic on.
     pub(crate) fn of(features: &Features, to: &raster::Reprojection) -> std::result::Result<Self, String> {
-        Self::on(features, to, io::conversion_threads(features.len()))
+        Self::by(features, |g| Self::place(g, to)).map_err(|e| e.to_string())
     }
 
-    /// [`ReadPlaces::of`] on `threads` threads.
-    fn on(features: &Features, to: &raster::Reprojection, threads: usize) -> std::result::Result<Self, String> {
+    /// [`ReadPlaces::of`], each feature's geometry placed by `place`: the box in
+    /// longitude/latitude of its places that convert, and whether all of them do. For a reader
+    /// that converts with a transformer of its own ([`io::places_lonlat`]).
+    pub(crate) fn by(features: &Features, place: impl Fn(&Geometry) -> (Extent, bool) + Sync) -> Result<Self> {
+        Self::on(features, Self::threads(features), place)
+    }
+
+    /// The threads [`ReadPlaces::of`] counts `features` on: one in the browser and for a layer of
+    /// fewer than [`PLACES_PARALLEL`] places, which takes about as long as starting a thread; else
+    /// [`threads::max`], no more than one for each piece of rows.
+    fn threads(features: &Features) -> usize {
+        if cfg!(target_arch = "wasm32") || threads::max() <= 1 {
+            return 1;
+        }
+        let mut places = 0usize;
+        for g in features.rows().filter_map(RowRef::geometry) {
+            places = places.saturating_add(g.coord_count());
+            if places >= PLACES_PARALLEL {
+                return threads::for_items(features.len().div_ceil(PLACES_PIECE_LEAST));
+            }
+        }
+        1
+    }
+
+    /// [`ReadPlaces::by`] on `threads` threads. Each piece is an eighth of a thread's share of
+    /// the rows, from [`PLACES_PIECE_LEAST`] up to [`PLACES_PIECE`], so a layer of few large
+    /// shapes is still shared out evenly.
+    fn on(features: &Features, threads: usize, place: impl Fn(&Geometry) -> (Extent, bool) + Sync) -> Result<Self> {
         let n = features.len();
+        let count = |places: &mut ReadPlaces, g: &Geometry| {
+            let (e, ok) = place(g);
+            places.record(e, ok);
+        };
         if threads <= 1 || cfg!(target_arch = "wasm32") {
             let mut places = ReadPlaces::default();
             for (i, g) in features.rows().filter_map(RowRef::geometry).enumerate() {
-                stop_when_asked(i)?;
-                places.count(g, to);
+                if i.is_multiple_of(256) {
+                    progress::check()?;
+                }
+                count(&mut places, g);
             }
+            // A Cancel since the last look, as the threads look once more after they finish.
+            progress::check()?;
             return Ok(places);
         }
+        // The rows up to the first with a place converted go first, in order on this thread, so
+        // the conversion meets first the place one thread meets first: its advisory missing-grid
+        // check looks only at the first place it converts, as `io::Placing::meet_first_place`
+        // says, and the notice would otherwise depend on which thread got there first.
+        let mut first = ReadPlaces::default();
+        let mut start = 0;
+        while start < n {
+            if start.is_multiple_of(256) {
+                progress::check()?;
+            }
+            start += 1;
+            if let Some(g) = features.geometry(start - 1) {
+                let (e, ok) = place(g);
+                first.record(e, ok);
+                if !e.is_empty() {
+                    break;
+                }
+            }
+        }
+        let piece = (n / threads.saturating_mul(8)).clamp(PLACES_PIECE_LEAST, PLACES_PIECE);
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-        let next = AtomicUsize::new(0);
+        let next = AtomicUsize::new(start);
         let stopped = AtomicBool::new(false);
         let probe = progress::current();
-        let work = || -> std::result::Result<ReadPlaces, String> {
+        let work = || -> Result<ReadPlaces> {
             let _probe = progress::install(probe.clone());
             let mut places = ReadPlaces::default();
             while !stopped.load(Relaxed) {
-                let start = next.fetch_add(PLACES_PIECE, Relaxed);
+                let start = next.fetch_add(piece, Relaxed);
                 if start >= n {
                     break;
                 }
                 if let Err(e) = progress::check() {
                     stopped.store(true, Relaxed);
-                    return Err(e.to_string());
+                    return Err(e);
                 }
-                for g in (start..start.saturating_add(PLACES_PIECE).min(n)).filter_map(|i| features.geometry(i)) {
-                    places.count(g, to);
+                for g in (start..start.saturating_add(piece).min(n)).filter_map(|i| features.geometry(i)) {
+                    count(&mut places, g);
                 }
             }
             Ok(places)
@@ -1915,8 +1976,8 @@ impl ReadPlaces {
             counted
         });
         // A Cancel that came after the last piece was taken, which no thread may have seen.
-        progress::check().map_err(|e| e.to_string())?;
-        counted.into_iter().try_fold(ReadPlaces::default(), |mut all, r| {
+        progress::check()?;
+        counted.into_iter().try_fold(first, |mut all, r| {
             all.add(r?);
             Ok(all)
         })
@@ -2652,14 +2713,40 @@ mod tests {
         }
         (ds.held_in, ds.crs) = (utm, Some(utm));
         let to = ds.lonlat_conversion().map(raster::Reprojection::unnoted).unwrap();
-        let threaded = ReadPlaces::on(&ds.features, &to, 4).unwrap();
+        let threaded = ReadPlaces::on(&ds.features, 4, |g| ReadPlaces::place(g, &to)).unwrap();
         let mut alone = ReadPlaces::default();
         for g in ds.features.rows().filter_map(RowRef::geometry) {
-            alone.count(g, &to);
+            let (e, ok) = ReadPlaces::place(g, &to);
+            alone.record(e, ok);
         }
         assert_eq!((threaded.placed, threaded.unplaced, threaded.beyond), (alone.placed, alone.unplaced, alone.beyond));
         assert_eq!((threaded.placed, threaded.unplaced), (19_793, 207));
         assert_eq!(threaded.all, alone.all);
+    }
+
+    /// A read's pass on several threads places first the first row with a place that converts,
+    /// before any other thread starts: a transformer's missing-grid notice looks only at the
+    /// first place it converts, so which place that is mustn't depend on the threads.
+    #[test]
+    fn a_threaded_read_places_its_first_placed_row_first() {
+        let mut ds = Dataset::new("points", GeometryType::Point, vec![]);
+        for i in 0..20_000u32 {
+            ds.push(Some(Geometry::Point(Coord::new(f64::from(i), 0.0))), vec![]);
+        }
+        // Rows before 300 have no place; the first placed, row 300, is the one to meet first.
+        let first = std::sync::Mutex::new(None);
+        let counted = ReadPlaces::on(&ds.features, 4, |g| {
+            let mut x = 0.0;
+            g.for_each_coord(|c| x = c.x);
+            if x < 300.0 {
+                return (Extent::EMPTY, false);
+            }
+            first.lock().unwrap().get_or_insert(x);
+            (Extent::new(x, 0.0, x, 0.0), true)
+        })
+        .unwrap();
+        assert_eq!(*first.lock().unwrap(), Some(300.0));
+        assert_eq!((counted.placed, counted.unplaced), (19_700, 300));
     }
 
     /// The box in longitude/latitude a pass over every place finds now, keeping nothing.

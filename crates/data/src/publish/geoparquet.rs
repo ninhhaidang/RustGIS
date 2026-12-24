@@ -142,9 +142,10 @@ pub fn geoparquet(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Publishe
         return Err(refused(path, "the file couldn't hold the edited layer's geometry and values"));
     }
     let bytes = std::sync::Arc::unwrap_or_clone(shared);
-    let (rows, native) = crate::sync::digests(&read)?;
     let targets = vec![(path.to_path_buf(), bytes)];
-    let files = FileSync::of_written(path, &targets)?;
+    // The file as it will be, hashed while the rows read back are.
+    let (digests, files) = crate::sync::digests_beside(&read, || FileSync::of_written(path, &targets));
+    let ((rows, native), files) = (digests?, files?);
     // Named for the Shapefile's parts, it stages any files beside their targets.
     let staged = crate::io::stage_shapefile(&targets)?;
     let placed = (|| -> Result<()> {

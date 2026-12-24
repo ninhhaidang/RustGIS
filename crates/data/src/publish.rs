@@ -210,6 +210,8 @@ impl Original {
             name,
             crs,
             override_name,
+            // Compared, never kept: what it can't place isn't said, and its box isn't needed.
+            false,
         )
     }
 
@@ -424,6 +426,9 @@ pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published
         &name,
         crs,
         ds.dbf_encoding.as_deref(),
+        // Its report is thrown away, and should the layer take these rows, it finds their box
+        // in longitude/latitude when first asked, as for rows without one kept.
+        false,
     )?;
     // Compared as they are when the layer holds its coordinates in the system the file is read
     // back in (its own): written unconverted, they read back exactly. Otherwise both in
@@ -514,10 +519,10 @@ pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published
     if let Some((at, bytes)) = &cpg {
         targets.push((at.clone(), bytes.clone()));
     }
-    let (rows, native) = crate::sync::digests(&read_back)?;
     // The record of the files as they will be, made before any is placed: once they are, the
-    // publish has happened, whatever comes after.
-    let record = FileSync::of_written_among(&now, &targets)?;
+    // publish has happened, whatever comes after. Hashed while the rows read back are.
+    let (digests, record) = crate::sync::digests_beside(&read_back, || FileSync::of_written_among(&now, &targets));
+    let ((rows, native), record) = (digests?, record?);
 
     // Written beside the old parts, checked, and placed.
     let staged = crate::io::stage_shapefile(&targets)?;
@@ -654,7 +659,7 @@ fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<&Dataset>) -> 
     let mut at: std::collections::HashMap<u64, RowBucket> = std::collections::HashMap::with_capacity(read.len());
     for (i, f) in read.iter().enumerate() {
         crate::progress::check()?;
-        let hash = number_geometry_key(f.geometry())?;
+        let hash = number_geometry_key(f.geometry());
         match at.entry(hash) {
             std::collections::hash_map::Entry::Vacant(slot) => {
                 slot.insert(RowBucket::One { first: i, ambiguous: false });
@@ -684,7 +689,7 @@ fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<&Dataset>) -> 
     for f in ds.features.rows() {
         // A shape taken as the file holds it is quick, but a layer of many is not.
         crate::progress::check()?;
-        let hash = number_geometry_key(f.geometry())?;
+        let hash = number_geometry_key(f.geometry());
         let matched = at.get(&hash).and_then(|bucket| match bucket {
             RowBucket::One { first, ambiguous } => {
                 read.get(*first).is_some_and(|r| r.geometry() == f.geometry()).then_some((*first, *ambiguous))
@@ -711,23 +716,46 @@ fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<&Dataset>) -> 
     Ok(std::borrow::Cow::Owned(out))
 }
 
-/// A bounded geometry key without retaining a second serialized copy of source coordinates.
-/// Hash collisions and duplicate geometry keys are treated as ambiguous, never as a match.
-fn number_geometry_key(geometry: Option<&Geometry>) -> Result<u64> {
+/// A bounded geometry key without retaining a second copy of source coordinates: its kind, how
+/// its parts nest and each coordinate's bits, hashed as they are. Two equal shapes (`==`, for
+/// which 0 and -0 are the same number) share a key unless a coordinate is 0 in one and -0 in the
+/// other, which then isn't taken for a match. Hash collisions and duplicate geometry keys are
+/// treated as ambiguous, never as a match.
+fn number_geometry_key(geometry: Option<&Geometry>) -> u64 {
     use std::hash::Hasher;
-    struct Key(std::collections::hash_map::DefaultHasher);
-    impl std::io::Write for Key {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.write(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
+    fn coords(h: &mut impl Hasher, cs: &[crate::Coord]) {
+        h.write_usize(cs.len());
+        for c in cs {
+            h.write_u64(c.x.to_bits());
+            h.write_u64(c.y.to_bits());
         }
     }
-    let mut key = Key(std::collections::hash_map::DefaultHasher::new());
-    serde_json::to_writer(&mut key, &geometry).map_err(|e| DataError::Format(e.to_string()))?;
-    Ok(key.0.finish())
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match geometry {
+        None => h.write_u8(0),
+        Some(Geometry::Point(c)) => {
+            h.write_u8(1);
+            coords(&mut h, std::slice::from_ref(c));
+        }
+        Some(Geometry::MultiPoint(cs)) => {
+            h.write_u8(2);
+            coords(&mut h, cs);
+        }
+        Some(Geometry::Line(parts)) => {
+            h.write_u8(3);
+            h.write_usize(parts.len());
+            parts.iter().for_each(|p| coords(&mut h, p));
+        }
+        Some(Geometry::Polygon(polygons)) => {
+            h.write_u8(4);
+            h.write_usize(polygons.len());
+            for rings in polygons {
+                h.write_usize(rings.len());
+                rings.iter().for_each(|r| coords(&mut h, r));
+            }
+        }
+    }
+    h.finish()
 }
 
 /// Each source shape's key ([`number_geometry_key`]) and the record holding it: `None` when
@@ -746,7 +774,7 @@ impl<'d> SourceShapes<'d> {
             by_shape.reserve(source.features.len());
             for (i, row) in source.features.rows().enumerate() {
                 crate::progress::check()?;
-                by_shape.entry(number_geometry_key(row.geometry())?).and_modify(|entry| *entry = None).or_insert(Some(i));
+                by_shape.entry(number_geometry_key(row.geometry())).and_modify(|entry| *entry = None).or_insert(Some(i));
             }
         }
         Ok(SourceShapes { source, by_shape })
@@ -786,7 +814,7 @@ fn retain_source_numbers(
     for (row_index, row) in written.features.rows().enumerate() {
         crate::progress::check()?;
         // A shape several records hold (stacked parcels) is matched to the record at the same place.
-        let index = match by_shape.get(&number_geometry_key(row.geometry())?) {
+        let index = match by_shape.get(&number_geometry_key(row.geometry())) {
             Some(Some(index)) => *index,
             Some(None) => row_index,
             None => continue,
@@ -3540,6 +3568,26 @@ mod tests {
              untested; a more exact projection can do this: try other moves",
             exact.len()
         );
+    }
+
+    /// A shape's key tells kinds and the nesting of parts apart, and 0 from -0, which a match
+    /// then doesn't take for the same shape; equal shapes share it.
+    #[test]
+    fn a_shapes_key_tells_kinds_and_parts_apart() {
+        let c = |x: f64| Coord::new(x, 1.0);
+        let key = |g: Geometry| number_geometry_key(Some(&g));
+        let line = |parts: Vec<Vec<Coord>>| Geometry::Line(parts);
+        let shape = line(vec![vec![c(1.0), c(2.0)]]);
+        assert_eq!(key(shape.clone()), key(shape));
+        assert_ne!(key(line(vec![vec![c(1.0), c(2.0)], vec![c(3.0)]])), key(line(vec![vec![c(1.0)], vec![c(2.0), c(3.0)]])));
+        assert_ne!(key(Geometry::MultiPoint(vec![c(1.0), c(2.0)])), key(line(vec![vec![c(1.0), c(2.0)]])));
+        assert_ne!(key(Geometry::Polygon(vec![vec![vec![c(1.0)]]])), key(line(vec![vec![c(1.0)]])));
+        assert_ne!(
+            key(Geometry::Polygon(vec![vec![vec![c(1.0)], vec![c(2.0)]]])),
+            key(Geometry::Polygon(vec![vec![vec![c(1.0)]], vec![vec![c(2.0)]]]))
+        );
+        assert_ne!(key(Geometry::Point(c(0.0))), key(Geometry::Point(c(-0.0))));
+        assert_ne!(number_geometry_key(None), key(Geometry::MultiPoint(Vec::new())));
     }
 
     /// `same_shapes` compares a stale-header `.shp` against a clean rewrite without copying the

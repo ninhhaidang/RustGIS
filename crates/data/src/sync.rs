@@ -118,7 +118,7 @@ impl Synced {
 }
 
 /// A row's geometry rewritten for a digest, `None` to keep it as it is.
-pub(crate) type Rewrite<'a> = &'a dyn Fn(&crate::Geometry) -> Option<crate::Geometry>;
+pub(crate) type Rewrite<'a> = &'a (dyn Fn(&crate::Geometry) -> Option<crate::Geometry> + Sync);
 
 /// A hash of what a dataset holds: its fields, coordinate system, and each row's geometry and
 /// attributes in order (FNV-1a over their JSON, written to the hash as it is made). Not its name
@@ -142,6 +142,32 @@ pub fn digests(ds: &crate::Dataset) -> crate::Result<(u64, Option<u64>)> {
     Ok((rows.unwrap_or_default(), native))
 }
 
+/// [`digests`] of `ds`, made on a thread of its own (on this one, should the OS refuse a thread)
+/// while this one runs `beside`: a publish hashes the files it is about to place while it hashes
+/// the rows it read back from them. One after the other with one thread ([`crate::threads::max`])
+/// and for a layer of one piece of rows, which takes about as long as starting a thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn digests_beside<T>(ds: &crate::Dataset, beside: impl FnOnce() -> T) -> (crate::Result<(u64, Option<u64>)>, T) {
+    if crate::threads::max() <= 1 || !over_one_piece(&ds.features, |f| row_bytes(f, None).saturating_mul(2)) {
+        let rows = digests(ds);
+        return (rows, beside());
+    }
+    std::thread::scope(|scope| {
+        let probe = crate::progress::current();
+        let rows = std::thread::Builder::new().spawn_scoped(scope, move || {
+            let _probe = crate::progress::install(probe);
+            digests(ds)
+        });
+        let given = beside();
+        let rows = match rows.map(std::thread::ScopedJoinHandle::join) {
+            Ok(Ok(rows)) => rows,
+            Ok(Err(panic)) => std::panic::resume_unwind(panic),
+            Err(_) => digests(ds),
+        };
+        (rows, given)
+    })
+}
+
 /// [`rows_digest`] over the geometry as the dataset holds it, in its own system, without
 /// converting it to longitude/latitude; the same as [`rows_digest`] for a dataset held in
 /// longitude/latitude.
@@ -163,52 +189,8 @@ fn hashes(
     order: Option<&[usize]>,
     rewrite: Option<Rewrite<'_>>,
 ) -> crate::Result<(Option<u64>, Option<u64>)> {
-    /// FNV-1a over the bytes written to it.
-    struct Fnv(u64);
-    impl std::io::Write for Fnv {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0 = buf.iter().fold(self.0, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    /// Writes `value`'s JSON to the hash (nothing, should it not write), then a byte JSON never
-    /// writes, so values can't run into each other.
-    fn put(h: &mut Fnv, value: &impl serde::Serialize) {
-        let _ = serde_json::to_writer(&mut *h, value);
-        h.0 = (h.0 ^ 0xff).wrapping_mul(0x0100_0000_01b3);
-    }
-    /// The rows' values past their geometry: a number that isn't finite by its bits.
-    fn non_finite<'a>(h: &mut Fnv, attrs: impl Iterator<Item = crate::ValueRef<'a>>) {
-        for (index, value) in attrs.enumerate() {
-            if let crate::ValueRef::Float(number) = value
-                && !number.is_finite()
-            {
-                put(h, &("non-finite", index, number.to_bits()));
-            }
-        }
-    }
     // Whole Shapefile/GeoJSON reads record fields with no aliases. Clear display-only aliases
     // when comparing a layer, keeping the serialized form and existing saved digests unchanged.
-    /// A row's values as [`crate::RowRef::saved_values`] writes them, in `order` when one is given.
-    struct Saved<'a>(crate::RowRef<'a>, Option<&'a [usize]>);
-    impl serde::Serialize for Saved<'_> {
-        fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-            match self.1 {
-                Some(order) => s.collect_seq(order.iter().map(|&i| self.0.value(i))),
-                None => self.0.saved_values().serialize(s),
-            }
-        }
-    }
-    /// [`non_finite`] over a row's values, in `order` when one is given, without collecting them.
-    fn non_finite_in(h: &mut Fnv, f: crate::RowRef<'_>, order: Option<&[usize]>) {
-        match order {
-            Some(order) => non_finite(h, order.iter().map(|&i| f.value(i))),
-            None => non_finite(h, f.values()),
-        }
-    }
     let mut fields: Vec<crate::Field> = match order {
         Some(order) => order.iter().filter_map(|&i| ds.fields.get(i).cloned()).collect(),
         None => ds.fields.clone(),
@@ -216,10 +198,9 @@ fn hashes(
     for field in &mut fields {
         field.alias = None;
     }
-    let start = |h: &mut Fnv| put(h, &(&fields, &ds.crs));
     let (mut a, mut b) = (Fnv(0xcbf2_9ce4_8422_2325), Fnv(0xcbf2_9ce4_8422_2325));
-    start(&mut a);
-    start(&mut b);
+    put(&mut a, &(&fields, &ds.crs));
+    put(&mut b, &(&fields, &ds.crs));
     // Its geometry in longitude/latitude, as every release before #2032 C2 held a file's rows
     // (converted by the same transformer the readers converted them with), so a digest saved
     // then still matches the file read now in its own coordinates. Or as held, with the system
@@ -237,27 +218,320 @@ fn hashes(
     } else {
         None
     };
-    let converts = to.as_ref().filter(|t| !t.is_identity());
+    let pass = Pass { lonlat, native, converts: to.as_ref().filter(|t| !t.is_identity()), order, rewrite };
     crate::progress::begin(ds.features.len());
-    for f in ds.features.rows() {
-        // Only a row whose geometry is rewritten is copied, and only for its own hash.
-        let rewritten = rewrite.and_then(|r| f.geometry().and_then(r));
-        let geometry = rewritten.as_ref().or(f.geometry());
-        if lonlat {
-            match converts {
-                Some(to) => put(&mut a, &(&geometry.map(|g| to.geometry(g)), Saved(f, order))),
-                None => put(&mut a, &(geometry, Saved(f, order))),
-            }
-            non_finite_in(&mut a, f, order);
-        }
-        if native {
-            put(&mut b, &(geometry, Saved(f, order)));
-            non_finite_in(&mut b, f, order);
-        }
-        crate::progress::step(1)?;
-    }
+    pass.rows(&ds.features, crate::threads::max(), &mut a, &mut b)?;
     Ok((lonlat.then_some(a.0), native.then_some(b.0)))
 }
+
+/// FNV-1a over the bytes written to it.
+struct Fnv(u64);
+
+impl std::io::Write for Fnv {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = buf.iter().fold(self.0, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Writes `value`'s JSON (nothing, should it not write), then a byte JSON never writes, so values
+/// can't run into each other.
+fn put(w: &mut impl std::io::Write, value: &impl serde::Serialize) {
+    let _ = serde_json::to_writer(&mut *w, value);
+    let _ = w.write_all(&[0xff]);
+}
+
+/// The rows' values past their geometry: a number that isn't finite by its bits.
+fn non_finite<'a>(w: &mut impl std::io::Write, attrs: impl Iterator<Item = crate::ValueRef<'a>>) {
+    for (index, value) in attrs.enumerate() {
+        if let crate::ValueRef::Float(number) = value
+            && !number.is_finite()
+        {
+            put(w, &("non-finite", index, number.to_bits()));
+        }
+    }
+}
+
+/// A row's values as [`crate::RowRef::saved_values`] writes them, in `order` when one is given.
+struct Saved<'a>(crate::RowRef<'a>, Option<&'a [usize]>);
+
+impl serde::Serialize for Saved<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self.1 {
+            Some(order) => s.collect_seq(order.iter().map(|&i| self.0.value(i))),
+            None => self.0.saved_values().serialize(s),
+        }
+    }
+}
+
+/// The bytes a thread of [`Pass::rows`] writes out at most in one piece of rows, for both digests,
+/// as [`row_bytes`] estimates them, and the rows: the pieces held at once stay a few megabytes, so
+/// they add little to the publish's peak, while a thread's start costs little against its share.
+const PIECE_BYTES: usize = 1 << 19;
+const PIECE_ROWS: usize = 4096;
+
+/// About the most bytes row `f` writes to one digest, its values in `order` when one is given:
+/// each place as JSON writes it (at most 64 bytes), each text with its escapes, each other value
+/// at most 64 bytes (a number not finite is written twice). Cheap enough to take before a row is
+/// written out.
+fn row_bytes(f: crate::RowRef<'_>, order: Option<&[usize]>) -> usize {
+    let value = |v: crate::ValueRef<'_>| match v {
+        crate::ValueRef::Text(s) => {
+            s.len().saturating_add(s.bytes().filter(|&b| b == b'"' || b == b'\\' || b < 0x20).count().saturating_mul(5)).saturating_add(16)
+        }
+        _ => 64,
+    };
+    let values = match order {
+        Some(order) => order.iter().map(|&i| value(f.value(i))).fold(0usize, usize::saturating_add),
+        None => f.values().map(value).fold(0usize, usize::saturating_add),
+    };
+    f.geometry().map_or(0, |g| g.coord_count().saturating_mul(64)).saturating_add(values).saturating_add(64)
+}
+
+/// Whether `features` take more than one piece of rows ([`PIECE_BYTES`], [`PIECE_ROWS`]), each
+/// row of the bytes `bytes` gives: what makes it worth writing them out on threads.
+fn over_one_piece(features: &crate::Features, bytes: impl Fn(crate::RowRef<'_>) -> usize) -> bool {
+    let mut held = 0usize;
+    for (i, f) in features.rows().enumerate() {
+        held = held.saturating_add(bytes(f));
+        if i >= PIECE_ROWS || held > PIECE_BYTES {
+            return true;
+        }
+    }
+    false
+}
+
+/// What [`hashes`] writes of each row: its geometry and values to the longitude/latitude digest
+/// (`lonlat`, the geometry converted by `converts` when it converts), to the digest as held
+/// (`native`), or both.
+struct Pass<'a> {
+    lonlat: bool,
+    native: bool,
+    converts: Option<&'a crate::raster::Reprojection>,
+    order: Option<&'a [usize]>,
+    rewrite: Option<Rewrite<'a>>,
+}
+
+impl Pass<'_> {
+    /// Writes row `f` to `a` and `b`, the two digests' bytes.
+    fn row(&self, f: crate::RowRef<'_>, a: &mut impl std::io::Write, b: &mut impl std::io::Write) {
+        // Only a row whose geometry is rewritten is copied, and only for its own hash.
+        let rewritten = self.rewrite.and_then(|r| f.geometry().and_then(r));
+        let geometry = rewritten.as_ref().or(f.geometry());
+        if self.lonlat {
+            match self.converts {
+                Some(to) => put(a, &(&geometry.map(|g| to.geometry(g)), Saved(f, self.order))),
+                None => put(a, &(geometry, Saved(f, self.order))),
+            }
+            self.non_finite_in(a, f);
+        }
+        if self.native {
+            put(b, &(geometry, Saved(f, self.order)));
+            self.non_finite_in(b, f);
+        }
+    }
+
+    /// Converts places of `features`, in order on this thread, up to the first that converts, so
+    /// that [`Pass::rows`]'s threads meet first the place one thread meets first: the conversion's
+    /// advisory missing-grid check looks only at the first place it converts, as
+    /// `io::Placing::meet_first_place` says, and the notice would otherwise depend on which
+    /// thread got there first. Usually the first row's first place; nothing when nothing converts.
+    fn meet_first_place(&self, features: &crate::Features) -> crate::Result<()> {
+        let Some(to) = self.converts.filter(|_| self.lonlat) else { return Ok(()) };
+        for (i, f) in features.rows().enumerate() {
+            if i % 64 == 0 {
+                crate::progress::check()?;
+            }
+            let rewritten = self.rewrite.and_then(|r| f.geometry().and_then(r));
+            let Some(g) = rewritten.as_ref().or(f.geometry()) else { continue };
+            let mut met = false;
+            g.for_each_coord(|c| met = met || to.point(c).is_some());
+            if met {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// [`non_finite`] over row `f`'s values, in its order when it has one, without collecting them.
+    fn non_finite_in(&self, w: &mut impl std::io::Write, f: crate::RowRef<'_>) {
+        match self.order {
+            Some(order) => non_finite(w, order.iter().map(|&i| f.value(i))),
+            None => non_finite(w, f.values()),
+        }
+    }
+
+    /// About the most bytes row `f` writes to the digests ([`row_bytes`]); a rewritten geometry is
+    /// taken to be about the size it was.
+    fn bytes(&self, f: crate::RowRef<'_>) -> usize {
+        row_bytes(f, self.order).saturating_mul(usize::from(self.lonlat) + usize::from(self.native))
+    }
+
+    /// Writes every row of `features`, in order, to the digests `a` and `b`, counting each as
+    /// progress and stopping once the run is cancelled. A layer of more than one piece of rows
+    /// ([`PIECE_BYTES`], [`PIECE_ROWS`]) is written out in pieces on `threads` threads, this one
+    /// among them, and the pieces' bytes go to the digests in their order, by this thread: the
+    /// same bytes as one thread's. A piece is planned as it is taken, from the first row not yet
+    /// taken. This thread writes out a piece itself only while the next one in order isn't
+    /// ready, and no thread takes a piece more than [`PIECES_AHEAD`] per thread past the last one
+    /// in the digests, so the bytes held stay a few megabytes. One thread, and the browser, write
+    /// every row in order. A row of more bytes than a piece holds is written straight to the
+    /// digests. A thread the OS refuses leaves its share to the others; one that panics passes
+    /// its panic on.
+    fn rows(&self, features: &crate::Features, threads: usize, a: &mut Fnv, b: &mut Fnv) -> crate::Result<()> {
+        use std::io::Write;
+        if threads <= 1 || cfg!(target_arch = "wasm32") || !over_one_piece(features, |f| self.bytes(f)) {
+            for f in features.rows() {
+                self.row(f, a, b);
+                crate::progress::step(1)?;
+            }
+            return Ok(());
+        }
+        self.meet_first_place(features)?;
+        let n = features.len();
+        // A piece's bytes for the two digests, written into buffers a folded piece gave back so
+        // that no thread grows its own again; `None` for a row written straight to them.
+        let written = |rows: &std::ops::Range<usize>, whole: bool, (mut x, mut y): (Vec<u8>, Vec<u8>)| {
+            if !whole {
+                return None;
+            }
+            for f in rows.clone().filter_map(|i| features.row(i)) {
+                self.row(f, &mut x, &mut y);
+            }
+            Some((x, y))
+        };
+        let ahead = threads.saturating_mul(PIECES_AHEAD);
+        let shared = std::sync::Mutex::new(Pieces::default());
+        let changed = std::sync::Condvar::new();
+        let lock = || shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The next piece a thread may take, if any, within `ahead` of the digests: its number,
+        // its rows, whether they are written out (not a single row past a piece) and buffers.
+        let take = |p: &mut Pieces| {
+            if p.stop || p.next >= n || p.taken >= p.folded.saturating_add(ahead) {
+                return None;
+            }
+            let (start, mut end, mut held) = (p.next, p.next, 0usize);
+            while end < n && end - start < PIECE_ROWS {
+                let bytes = features.row(end).map_or(0, |f| self.bytes(f));
+                if end > start && held.saturating_add(bytes) > PIECE_BYTES {
+                    break;
+                }
+                held = held.saturating_add(bytes);
+                end += 1;
+            }
+            p.next = end;
+            p.taken += 1;
+            Some((p.taken - 1, start..end, held <= PIECE_BYTES, p.spare.pop().unwrap_or_default()))
+        };
+        // A panic on any thread stops the others, which may be waiting for it.
+        struct Stop<'a>(&'a std::sync::Mutex<Pieces>, &'a std::sync::Condvar);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                if std::thread::panicking() {
+                    self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).stop = true;
+                    self.1.notify_all();
+                }
+            }
+        }
+        let probe = crate::progress::current();
+        let work = || {
+            let _probe = crate::progress::install(probe.clone());
+            let _stop = Stop(&shared, &changed);
+            let mut p = lock();
+            while !p.stop && p.next < n {
+                match take(&mut p) {
+                    Some((k, rows, whole, spare)) => {
+                        drop(p);
+                        let bytes = written(&rows, whole, spare);
+                        p = lock();
+                        p.ready.insert(k, (rows, bytes));
+                        changed.notify_all();
+                    }
+                    None => p = changed.wait(p).unwrap_or_else(std::sync::PoisonError::into_inner),
+                }
+            }
+        };
+        std::thread::scope(|scope| {
+            let others: Vec<_> = (1..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok()).collect();
+            let _stop = Stop(&shared, &changed);
+            let done = (|| -> crate::Result<()> {
+                let mut p = lock();
+                for k in 0.. {
+                    // This piece's bytes, once some thread has written them out; meanwhile this
+                    // thread writes out the next piece it may take.
+                    let (rows, piece) = loop {
+                        if let Some(piece) = p.ready.remove(&k) {
+                            break piece;
+                        }
+                        // A thread panicked, its panic passed on once all are joined; or every
+                        // row is in the digests.
+                        if p.stop || (p.taken == k && p.next >= n) {
+                            return Ok(());
+                        }
+                        match take(&mut p) {
+                            Some((j, rows, whole, spare)) => {
+                                drop(p);
+                                let bytes = written(&rows, whole, spare);
+                                p = lock();
+                                p.ready.insert(j, (rows, bytes));
+                            }
+                            None => p = changed.wait(p).unwrap_or_else(std::sync::PoisonError::into_inner),
+                        }
+                    };
+                    p.folded = k + 1;
+                    changed.notify_all();
+                    drop(p);
+                    let mut spare = None;
+                    match piece {
+                        Some((mut x, mut y)) => {
+                            let _ = a.write_all(&x);
+                            let _ = b.write_all(&y);
+                            x.clear();
+                            y.clear();
+                            spare = Some((x, y));
+                        }
+                        None => {
+                            for f in rows.clone().filter_map(|i| features.row(i)) {
+                                self.row(f, a, b);
+                            }
+                        }
+                    }
+                    crate::progress::step(rows.len())?;
+                    p = lock();
+                    p.spare.extend(spare);
+                }
+                Ok(())
+            })();
+            lock().stop = true;
+            changed.notify_all();
+            for h in others {
+                if let Err(panic) = h.join() {
+                    std::panic::resume_unwind(panic);
+                }
+            }
+            done
+        })
+    }
+}
+
+/// What the threads of [`Pass::rows`] share: the first row not yet taken, the pieces taken, those
+/// in the digests, the rows and bytes of those written out but not yet in them, the emptied
+/// buffers of those in them, and whether to stop (cancelled, failed or done).
+#[derive(Default)]
+struct Pieces {
+    next: usize,
+    taken: usize,
+    folded: usize,
+    ready: std::collections::BTreeMap<usize, (std::ops::Range<usize>, Option<(Vec<u8>, Vec<u8>)>)>,
+    spare: Vec<(Vec<u8>, Vec<u8>)>,
+    stop: bool,
+}
+
+/// The pieces each thread of [`Pass::rows`] may take past the last one in the digests.
+const PIECES_AHEAD: usize = 2;
 
 /// Whether `path` names a source whose files a [`FileSync`] records: a Shapefile, a `.geojson`
 /// file or a GeoParquet. A `.json` file isn't one yet: it may hold a city model or a topology,
@@ -824,6 +1098,63 @@ mod tests {
         assert_eq!(rows_digest(&ds).unwrap(), 1_724_049_670_388_433_092);
         ds.fields[0].alias = Some("Street name".into());
         assert_eq!(rows_digest(&ds).unwrap(), 1_724_049_670_388_433_092, "an alias changes display, not file contents");
+    }
+
+    /// A large layer's digests, written out in pieces on several threads, are those of its rows
+    /// written one by one: pieces of many rows, and a row of more places than a piece holds
+    /// (written straight to the digests).
+    #[test]
+    fn a_large_layers_digests_are_its_rows_one_by_one() {
+        use crate::{Coord, Dataset, Feature, Field, FieldType, Geometry, GeometryType, Value};
+        let ring = |n: usize, x: f64| {
+            let mut r: Vec<Coord> = (0..n)
+                .map(|i| {
+                    let a = i as f64 * std::f64::consts::TAU / n as f64;
+                    Coord::new(2_600_000.0 + x + a.cos() * 50.0, 1_200_000.0 + a.sin() * 50.0)
+                })
+                .collect();
+            r.extend(r.first().copied());
+            r
+        };
+        let lv95 = crate::raster::Crs::from_epsg(2056).unwrap();
+        let mut ds = Dataset::new(
+            "a".to_string(),
+            GeometryType::Polygon,
+            vec![Field::new("n", FieldType::Double), Field::new("t", FieldType::Text)],
+        );
+        ds.features = (0..3_000u32)
+            .map(|i| {
+                // A shape and a text each past a piece, and texts that fill one in a few rows.
+                let places = if i == 1_500 { PIECE_BYTES / 64 } else { 40 };
+                let value = if i % 7 == 0 { Value::Float(f64::NAN) } else { Value::Float(f64::from(i)) };
+                let text = match i {
+                    700 => "\"\\\n".repeat(PIECE_BYTES / 12),
+                    2_000..2_010 => "x\"".repeat(PIECE_BYTES / 16),
+                    _ => format!("row {i}"),
+                };
+                Feature {
+                    id: u64::from(i) + 1,
+                    geometry: Some(Geometry::Polygon(vec![vec![ring(places, f64::from(i))]])),
+                    attrs: vec![value, Value::Text(text)],
+                }
+            })
+            .collect::<Vec<_>>()
+            .into();
+        (ds.crs, ds.held_in) = (Some(lv95), lv95);
+        let to = ds.lonlat_conversion().map(crate::raster::Reprojection::unnoted).unwrap();
+        let pass = Pass { lonlat: true, native: true, converts: Some(&to), order: None, rewrite: None };
+        let (mut a, mut b) = (Fnv(1), Fnv(2));
+        // Four threads, whatever the machine has, so the pieces are written out on several.
+        pass.rows(&ds.features, 4, &mut a, &mut b).unwrap();
+        let (mut x, mut y) = (Fnv(1), Fnv(2));
+        for f in ds.features.rows() {
+            pass.row(f, &mut x, &mut y);
+            // What bounds the pieces is no less than what a row writes.
+            let (mut p, mut q) = (Vec::new(), Vec::new());
+            pass.row(f, &mut p, &mut q);
+            assert!(p.len() + q.len() <= pass.bytes(f), "row {} writes more than estimated", f.id());
+        }
+        assert_eq!((a.0, b.0), (x.0, y.0));
     }
 
     /// A layer held in a system of its own is recorded by its own coordinates too, compared in
