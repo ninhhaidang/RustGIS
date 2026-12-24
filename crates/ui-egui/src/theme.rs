@@ -222,6 +222,11 @@ impl Tokens {
         ctx.data(|d| d.get_temp::<Tokens>(tokens_id()))
             .unwrap_or_else(|| if ctx.global_style().visuals.dark_mode { Tokens::dark() } else { Tokens::light() })
     }
+
+    /// Small grey text on a row: the normal colour on a highlighted one, where grey lacks contrast on the selection bar.
+    pub fn row_dim(&self, highlighted: bool) -> Color32 {
+        if highlighted { self.text } else { self.text_dim }
+    }
 }
 
 /// egui temp data key that lets every widget read the applied colours.
@@ -1231,6 +1236,9 @@ mod tests {
             assert!(ratio >= 7.0, "{}: text on a pane is {ratio:.1}:1, below the AAA floor of 7:1", theme.name);
             let ratio = contrast(theme.tokens.text, theme.tokens.ribbon);
             assert!(ratio >= 7.0, "{}: text on the ribbon is {ratio:.1}:1", theme.name);
+            // A highlighted row's small text (#5529).
+            let ratio = contrast(theme.tokens.text, theme.tokens.selection);
+            assert!(ratio >= 4.5, "{}: text on the selection is {ratio:.1}:1", theme.name);
         }
     }
 

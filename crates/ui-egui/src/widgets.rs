@@ -2154,6 +2154,28 @@ pub(crate) fn menu_shapes(output: &egui::FullOutput, rows: Rect) -> Vec<egui::Sh
     shapes.split_off(frame.expect("the menu has a frame") + 1)
 }
 
+/// The texts the last frame painted whose centre is in `within`, left to right, each with the
+/// colour it is painted in.
+#[cfg(test)]
+pub(crate) fn text_inks(output: &egui::FullOutput, within: Rect) -> Vec<(String, egui::Color32)> {
+    fn walk(shape: &egui::Shape, within: Rect, out: &mut Vec<(f32, String, egui::Color32)>) {
+        match shape {
+            egui::Shape::Vec(all) => all.iter().for_each(|s| walk(s, within, out)),
+            egui::Shape::Text(t) if within.contains(t.visual_bounding_rect().center()) => {
+                let Some(section) = t.galley.job.sections.first() else { return };
+                let own = t.override_text_color.unwrap_or(section.format.color);
+                let ink = if own == egui::Color32::PLACEHOLDER { t.fallback_color } else { own };
+                out.push((t.pos.x, t.galley.text().to_string(), ink));
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    output.shapes.iter().for_each(|s| walk(&s.shape, within, &mut found));
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.into_iter().map(|(_, text, ink)| (text, ink)).collect()
+}
+
 /// The centre and radius of each filled circle of `shapes` in `row`.
 #[cfg(test)]
 pub(crate) fn dots_in(shapes: &[egui::Shape], row: Rect) -> Vec<(egui::Pos2, f32)> {

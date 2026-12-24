@@ -2516,14 +2516,16 @@ pub fn command_search(app: &mut RustGisApp, ctx: &egui::Context) {
                 // The number key in a column of its own after the location and shortcut, right
                 // aligned, left empty on the rows past the tenth and those that can't run.
                 let number = number.map(|key| ui.ctx().format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, key)));
-                let color = t.text_dim;
+                let color = t.row_dim(picked);
                 let column = egui::Atom::paint(vec2(number_w, 0.0), move |ui, args| {
                     if let Some(n) = &number {
                         ui.painter().text(args.rect.right_center(), Align2::RIGHT_CENTER, n, regular(11.0), color);
                     }
                 });
                 let gap = egui::Atom::paint(vec2(8.0, 0.0), |_, _| {});
-                b = b.right_text((egui::RichText::new(right).size(11.0).weak(), gap, column, pad()));
+                let right = egui::RichText::new(right).size(11.0);
+                let right = if picked { right.color(t.text) } else { right.weak() };
+                b = b.right_text((right, gap, column, pad()));
                 // The scroll area would clip a fill wider than the row.
                 let under = ui.painter().add(egui::Shape::Noop);
                 let mut resp = row_button(ui, on, b, 0.0);
@@ -3202,6 +3204,45 @@ mod tests {
             h.run();
             assert!(h.state().ui.command_search.is_none(), "{keys:?}: Enter closes the palette");
             assert_eq!(h.state().ui.right, Some(pane), "{keys:?}");
+        }
+    }
+
+    /// #5529: the grey location, shortcut and number key on the highlighted row are hard to read
+    /// on the selection's bar.
+    #[test]
+    fn command_searchs_highlighted_row_is_in_the_normal_colour() {
+        use egui_kittest::kittest::Queryable;
+        for dark in [false, true] {
+            let mut app = RustGisApp::with_sample();
+            app.session.run("layer.select", &json!({"layer": "Cities"})).unwrap();
+            app.run("ui.theme", json!({"dark": dark})).unwrap();
+            app.ui.command_search = Some("ui.pane.la".into());
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
+                |ui, app: &mut RustGisApp| {
+                    let ctx = ui.ctx().clone();
+                    app.logic(&ctx);
+                    command_search(app, &ctx);
+                },
+                app,
+            );
+            h.run();
+            let t = Tokens::get(&h.ctx);
+            let visuals = h.ctx.global_style().visuals.clone();
+            assert_eq!((t.dark, visuals.dark_mode), (dark, dark));
+            // The location and number key of the row the `n`th number key runs.
+            let inks = |n: usize| {
+                let number = h.ctx.format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, NUMBER_KEYS[n]));
+                let all = crate::widgets::text_inks(h.output(), egui::Rect::EVERYTHING);
+                assert!(all.iter().any(|(s, _)| *s == number), "{all:?}");
+                let row = h.get_by_label_contains(["Labeling", "Layer Properties"][n]).rect();
+                let row = crate::widgets::text_inks(h.output(), row);
+                // After the label: the location (with its shortcut), then the number key.
+                assert_eq!(row.len(), 3, "{row:?}");
+                assert_eq!(row[2].0, number);
+                [row[1].1, row[2].1]
+            };
+            assert_eq!(inks(1), [visuals.weak_text_color(), t.text_dim], "not highlighted, dark: {dark}");
+            assert_eq!(inks(0), [t.text, t.text], "highlighted, dark: {dark}");
         }
     }
 

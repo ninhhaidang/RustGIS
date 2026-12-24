@@ -1444,7 +1444,8 @@ fn selection_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
     let name = row_name(ui, crate::i18n::shaped(&l.name), regular(12.5), ui.available_width() - 48.0 - 8.0 - counted);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), name.row_h), Sense::click());
     let cy = r.min.y + 13.0;
-    if app.ui.layer_picked.contains(&l.id) {
+    let picked = app.ui.layer_picked.contains(&l.id);
+    if picked {
         ui.painter().rect_filled(r.shrink2(vec2(4.0, 1.0)), CornerRadius::same(5), t.selection);
     } else if resp.hovered() {
         ui.painter().rect_filled(r.shrink2(vec2(4.0, 1.0)), CornerRadius::same(5), t.hover);
@@ -1471,8 +1472,9 @@ fn selection_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
         if clear.on_hover_text(tl!("Clear selection")).clicked() {
             let _ = app.run("select.rows", json!({"layer": l.id, "rows": []}));
         }
-        let g = ui.painter().layout_no_wrap(count.to_string(), regular(12.0), t.text_dim);
-        ui.painter().galley(pos2(cr.min.x - 4.0 - g.size().x, cy - g.size().y / 2.0), g, t.text_dim);
+        let ink = t.row_dim(picked);
+        let g = ui.painter().layout_no_wrap(count.to_string(), regular(12.0), ink);
+        ui.painter().galley(pos2(cr.min.x - 4.0 - g.size().x, cy - g.size().y / 2.0), g, ink);
     }
     let elided = name.elided;
     name.paint(ui, r, r.min.x + 48.0, color);
@@ -11279,6 +11281,27 @@ pub(crate) mod tests {
         let input = app.session.map().layer_by_name(&app.gp.values["input"]).unwrap();
         assert_eq!(input.geometry_type(), GeometryType::Point);
         assert!(!app.gp.values.contains_key("grid"));
+    }
+
+    /// #5529: the grey count on the highlighted row is hard to read on the selection's bar.
+    #[test]
+    fn a_highlighted_layers_selected_count_is_in_the_normal_colour() {
+        for t in [Tokens::light(), Tokens::dark()] {
+            let mut app = RustGisApp::with_sample();
+            app.ui.layers_view = LayersView::Selection;
+            app.run("select.rows", json!({"layer": "Countries", "rows": [0], "mode": "new"})).unwrap();
+            app.run("select.rows", json!({"layer": "Cities", "rows": [0, 1], "mode": "add"})).unwrap();
+            app.run("layer.select", json!({"layer": "Countries"})).unwrap();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(vec2(300.0, 700.0))
+                .with_context_setup(|ctx| crate::theme::install_fonts(ctx, &[], None))
+                .build_ui_state(move |ui, app: &mut RustGisApp| contents(app, ui, &t), app);
+            h.run_steps(3);
+            let inks = crate::widgets::text_inks(h.output(), egui::Rect::EVERYTHING);
+            let count = |n: &str| inks.iter().filter(|(s, _)| s == n).map(|(_, ink)| *ink).collect::<Vec<_>>();
+            assert_eq!(count("2"), [t.text_dim], "not highlighted, dark: {}", t.dark);
+            assert_eq!(count("1"), [t.text], "highlighted, dark: {}", t.dark);
+        }
     }
 
     /// Two rows of the stroke editor committed in one frame both keep theirs: each change is the

@@ -448,7 +448,7 @@ fn row_button(ui: &mut Ui, active: bool, icon: &str, label: &str, detail: Option
     let top = r.min.y + 4.0;
     p.galley(pos2(r.min.x + 34.0, top), g.clone(), t.text);
     if let Some(d) = detail {
-        p.text(pos2(r.min.x + 34.0, top + g.size().y + 1.0), Align2::LEFT_TOP, d, regular(10.5), t.text_dim);
+        p.text(pos2(r.min.x + 34.0, top + g.size().y + 1.0), Align2::LEFT_TOP, d, regular(10.5), t.row_dim(active));
     }
     resp
 }
@@ -563,6 +563,27 @@ mod tests {
         });
         assert!(h.query_by_role_and_label(Role::Button, "Bogota, name").is_some());
         assert!(h.query_by_role_and_label(Role::Button, "Cities").is_some());
+    }
+
+    /// #5529: the grey line under the highlighted row is hard to read on the selection's bar.
+    #[test]
+    fn a_highlighted_rows_second_line_is_in_the_normal_colour() {
+        for t in [Tokens::light(), Tokens::dark()] {
+            let mut h = egui_kittest::Harness::new_ui(move |ui| {
+                row_button(ui, true, "table", "Nairobi", Some("adm0name: Kenya"), &t);
+                row_button(ui, false, "table", "Kenya", Some("name: Kenya"), &t);
+            });
+            let detail = |h: &egui_kittest::Harness<'_>, text: &str| {
+                let inks = crate::widgets::text_inks(h.output(), egui::Rect::EVERYTHING);
+                inks.into_iter().find(|(s, _)| s == text).map(|(_, ink)| ink)
+            };
+            assert_eq!(detail(&h, "name: Kenya"), Some(t.text_dim), "not highlighted, dark: {}", t.dark);
+            assert_eq!(detail(&h, "adm0name: Kenya"), Some(t.text), "highlighted, dark: {}", t.dark);
+            // The pointer's fill is not the selection's bar.
+            h.get_by_label("Kenya, name: Kenya").hover();
+            h.run();
+            assert_eq!(detail(&h, "name: Kenya"), Some(t.text_dim), "hovered, dark: {}", t.dark);
+        }
     }
 
     /// A grid reference that names no place says why under the box, before places are searched
