@@ -2028,7 +2028,7 @@ pub fn profile_fields(ds: &Dataset) -> Vec<FieldProfile> {
                 truncated,
                 min: (n_num > 0).then_some(min),
                 max: (n_num > 0).then_some(max),
-                mean: (n_num > 0).then(|| sum / n_num as f64),
+                mean: (n_num > 0).then_some(sum / n_num as f64),
                 top,
             }
         })

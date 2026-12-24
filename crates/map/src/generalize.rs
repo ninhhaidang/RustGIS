@@ -309,7 +309,7 @@ fn smoothed_within(
                         (sum, weight) = (sum + f64::from(b) * k, weight + k);
                     }
                 }
-                (weight > 0.0).then(|| (sum / weight) as f32)
+                (weight > 0.0).then_some((sum / weight) as f32)
             });
             heights.push(v.unwrap_or(f32::NAN));
         }

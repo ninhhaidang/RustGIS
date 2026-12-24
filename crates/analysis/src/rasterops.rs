@@ -2822,7 +2822,7 @@ pub fn mosaic(
                     let vals = images.iter().zip(at.iter()).filter_map(|(r, a)| a.and_then(|(cc, rr)| r.value(bi, cc, rr)));
                     let v = if mean {
                         let (sum, k) = vals.fold((0.0f64, 0usize), |(s, k), v| (s + v as f64, k + 1));
-                        (k > 0).then(|| (sum / k as f64) as f32)
+                        (k > 0).then_some((sum / k as f64) as f32)
                     } else {
                         vals.into_iter().next()
                     };

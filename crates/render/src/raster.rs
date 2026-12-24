@@ -1949,7 +1949,7 @@ impl Smoothed {
                 (sum, weight) = (sum + h * w, weight + w);
             }
         }
-        (weight > 0.0).then(|| sum / weight)
+        (weight > 0.0).then_some(sum / weight)
     }
 }
 
@@ -2547,7 +2547,7 @@ fn blend(lights: [Option<Lit>; 4], fx: f64, fy: f64) -> Option<Lit> {
             total += w;
         }
     }
-    (total > 0.0).then(|| Lit { direct: direct / total, ambient: ambient / total, fill: fill / total, rock: rock / total })
+    (total > 0.0).then_some(Lit { direct: direct / total, ambient: ambient / total, fill: fill / total, rock: rock / total })
 }
 
 /// Whether two pixels' band values are the same (NaN, no data, equal to itself).

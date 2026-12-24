@@ -1477,7 +1477,7 @@ fn build_direct(
     // Its missing grids are noted where its data usually are (below), and at the places it takes
     // as the session asks ([`needs_a_missing_grid`] flushes them under the pair's key).
     let op = terrio_crs::Transformer::with_options(from_sr, &to.sr, &options).ok()?.with_warning_handler(record_warning);
-    let turn = to.geographic.then(|| (360.0 / to.unit, to.lat_first));
+    let turn = to.geographic.then_some((360.0 / to.unit, to.lat_first));
     let slack = match to.params.as_ref().filter(|_| !to.geographic) {
         Some(p) => 5_000.0 / if p.to_meter > 0.0 { p.to_meter } else { 1.0 },
         None if to.geographic => 0.05 / to.unit,

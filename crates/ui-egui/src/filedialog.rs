@@ -247,7 +247,7 @@ mod desktop {
                 self.0.unpark();
             }
         }
-        let mut future = Box::pin(future);
+        let mut future = std::pin::pin!(future);
         let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
         let mut cx = Context::from_waker(&waker);
         loop {

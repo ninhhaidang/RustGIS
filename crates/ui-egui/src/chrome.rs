@@ -1140,7 +1140,7 @@ pub(crate) fn parse_scale(text: &str) -> Option<f64> {
         } else {
             parse_scale(up)?
         };
-        return (times.is_finite() && times > 0.0).then(|| 1.0 / times);
+        return (times.is_finite() && times > 0.0).then_some(1.0 / times);
     }
     let chars: Vec<char> = t.chars().collect();
     for (i, c) in chars.iter().enumerate() {

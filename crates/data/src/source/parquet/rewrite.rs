@@ -649,7 +649,7 @@ impl Form {
                                     match v {
                                         // A zoned column holds an instant, an unzoned one a wall-clock time.
                                         ValueRef::DateTime(t) if utc == t.offset().is_some() => match unit {
-                                            TimeUnit::MILLIS => (t.micros() % 1000 == 0).then(|| t.micros() / 1000),
+                                            TimeUnit::MILLIS => (t.micros() % 1000 == 0).then_some(t.micros() / 1000),
                                             TimeUnit::MICROS => Some(t.micros()),
                                             TimeUnit::NANOS => t.micros().checked_mul(1000),
                                         },
