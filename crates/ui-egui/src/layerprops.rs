@@ -510,8 +510,7 @@ fn mask_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
             (None, Some(m)) => crate::i18n::fmt("{raster} values", &[("raster", &m.raster)]),
             (None, None) => none.clone(),
         };
-        egui::ComboBox::from_id_salt("layer_properties_mask")
-            .selected_text(crate::i18n::shaped(&shown))
+        crate::widgets::wrapped_combo(ui, "layer_properties_mask", &shown)
             .width(130.0)
             .show_ui(ui, |ui| {
                 if ui.selectable_label(unmasked, none).clicked() && !unmasked {

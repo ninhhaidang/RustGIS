@@ -1196,6 +1196,16 @@ fn submenu_config(ui: &Ui) -> egui::containers::menu::MenuConfig {
     config
 }
 
+/// A dropdown whose current choice, `shown`, goes on to the next line where it is too long for the
+/// pane, rather than past the pane's edge. A right-to-left choice's rows are broken here, as the
+/// dropdown's own wrapping would reverse them.
+pub(crate) fn wrapped_combo(ui: &Ui, id: impl egui::AsIdSalt, shown: &str) -> egui::ComboBox<'static> {
+    let space = ui.spacing();
+    let room = ui.available_width() - 2.0 * space.button_padding.x - space.icon_spacing - space.icon_width;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    egui::ComboBox::from_id_salt(id).selected_text(crate::i18n::fit_display_to(ui, shown, room, &font)).wrap()
+}
+
 /// [`submenu`] for a list named as one that can be long (a layer's fields, colour ramps); it
 /// scrolls the same way.
 pub fn long_submenu(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) -> Response {

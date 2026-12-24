@@ -5171,14 +5171,7 @@ pub(crate) fn raster_mask_form(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgi
             });
             submenu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, submenu.enabled(), &accessible));
         } else {
-            // A long name goes on to the next line, as the pane's edge would cut off that it isn't in
-            // the map; a right-to-left one's rows are broken here (the box's own wrapping reverses them).
-            let space = ui.spacing();
-            let room = ui.available_width() - 2.0 * space.button_padding.x - space.icon_spacing - space.icon_width;
-            let font = egui::TextStyle::Button.resolve(ui.style());
-            egui::ComboBox::from_id_salt(("raster_mask_raster", layer.id))
-                .selected_text(crate::i18n::fit_display_to(ui, &shown, room, &font))
-                .wrap()
+            crate::widgets::wrapped_combo(ui, ("raster_mask_raster", layer.id), &shown)
                 .show_ui(ui, |ui| {
                     for r in &rasters {
                         ui.selectable_value(&mut f.raster, r.clone(), crate::i18n::shaped(r));
@@ -9772,7 +9765,7 @@ mod tests {
         for (raster, shown) in [
             ("DEM A", "DEM A"),
             ("Old DEM", "Old DEM (not in the map)"),
-            ("elevation_model_2023_clipped_10m", "elevation_model_2023_clipped_10m (not in the map)"),
+            ("elevation_model_2023_clipped_10m_resampled_bilinear", "elevation_model_2023_clipped_10m_resampled_bilinear (not in the map)"),
         ] {
             let mut app = cities();
             add_two_rasters(&mut app);
@@ -9797,7 +9790,10 @@ mod tests {
             h.run();
             let combo = h.get_by_role_and_label(Role::ComboBox, "Raster");
             assert_eq!(combo.value().as_deref(), Some(shown));
-            assert!(combo.rect().right() <= 320.0, "{shown}: {:?} is within the pane", combo.rect());
+            // The Masking dropdown above shows the name too: past the edge, it would widen the pane's contents.
+            for combo in [h.get_by_role_and_label(Role::ComboBox, "Masking"), combo] {
+                assert!(combo.rect().right() <= 320.0, "{:?} at {:?} is within the pane", combo.value(), combo.rect());
+            }
             combo.click();
             h.run();
             h.get_by_label("DEM B").click();
@@ -9808,7 +9804,8 @@ mod tests {
     }
 
     /// In Persian, a missing mask raster's name too long for one line starts on the raster
-    /// dropdown's first row, not its last, as the box's own wrapping would put it (#5613).
+    /// dropdown's first row, not its last, as the box's own wrapping would put it, and a screen
+    /// reader gets it in logical order, without display marks (#5613).
     #[test]
     fn a_long_missing_raster_mask_keeps_its_rows_in_reading_order() {
         use egui::accesskit::Role;
@@ -9834,6 +9831,7 @@ mod tests {
             move |ui, app: &mut RustGisApp| {
                 if !fonts {
                     crate::theme::install_fonts(ui.ctx(), &extra, Some(ScriptFont::Arabic));
+                    ui.ctx().add_plugin(crate::i18n::LogicalOutput);
                     fonts = true;
                     return;
                 }
@@ -9844,12 +9842,12 @@ mod tests {
         );
         h.run();
         let shown = h.get_by_role(Role::ComboBox).value();
+        let logical = crate::i18n::fmt_raw("{name} (not in the map)", &[("name", "elevation_model_2023_clipped_10m")]);
         crate::i18n::set_current(previous);
         let shown = shown.unwrap();
-        let rows: Vec<&str> = shown.split('\n').collect();
-        assert!(rows.len() > 1, "{shown:?}");
-        assert!(rows[0].contains("رستر"), "{shown:?}");
-        assert!(!rows[0].contains("نیست"), "{shown:?}");
+        assert!(shown.contains('\n'), "{shown:?}");
+        let unspaced = |s: &str| s.split_whitespace().collect::<String>();
+        assert_eq!(unspaced(&shown), unspaced(&logical), "the rows, read from the first to the last");
     }
 
     /// In a right-to-left language (Persian), a missing raster mask's accessible name stays in
