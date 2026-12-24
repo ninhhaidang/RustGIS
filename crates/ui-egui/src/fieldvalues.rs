@@ -22,8 +22,8 @@ use crate::exprcomplete::{ValuesRead, field_ref, fields_key};
 /// and the values read for it.
 #[derive(Default)]
 pub struct Form {
-    /// The layer the field belongs to, by the name the dialog has it under.
-    layer: String,
+    /// The layer the field belongs to (its id and live instance): another may have its name.
+    layer: Option<(u32, u64)>,
     /// The field last clicked, or the cursor was last in, as the layer names it.
     field: Option<String>,
     read: Option<Read>,
@@ -55,9 +55,9 @@ struct Read {
 impl Form {
     /// Follows the layer the dialog is on: the list is of one layer's field, so another layer
     /// has none until a field of it is chosen.
-    pub(crate) fn follow(&mut self, layer: &str) {
+    pub(crate) fn follow(&mut self, layer: Option<(u32, u64)>) {
         if self.layer != layer {
-            self.layer = layer.to_string();
+            self.layer = layer;
             self.field = None;
             self.read = None;
             self.cursor = None;

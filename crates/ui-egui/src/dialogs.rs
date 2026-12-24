@@ -65,11 +65,8 @@ pub struct Dialogs {
     pub projection_map: Option<MapOwner>,
     /// The layer Add Field, Calculate Field and Select By Attributes act on (its id and live
     /// instance), captured when they open, and in Select By Attributes also when another is picked
-    /// ([`Self::keep_chosen_layer`]): changing what Layers selects must not retarget them.
+    /// ([`Self::hold_layer`]): changing what Layers selects must not retarget them.
     pub field_layer: Option<(u32, u64)>,
-    /// The name of `field_layer` in Select By Attributes' box: another name there is another layer
-    /// chosen ([`Self::keep_chosen_layer`]).
-    pub field_layer_name: String,
     /// The map `field_layer` lives in: its ids are only good while that map is in view.
     pub field_map: Option<MapOwner>,
     pub geometry: Option<crate::geometrycalc::Form>,
@@ -365,23 +362,10 @@ impl Dialogs {
         }
     }
 
-    /// Whether Select By Attributes' box still names the layer it holds: no other was chosen since.
-    fn keeps_layer(&self) -> bool {
-        self.field_layer.is_some() && self.layer == self.field_layer_name
-    }
-
-    /// The layer Select By Attributes reads and selects in: the one it holds, as another layer may
-    /// have its name too (None once it is gone), else the first of the name just chosen.
-    fn chosen_layer<'a>(&self, s: &'a Session) -> Option<&'a rustgis_engine::map::Layer> {
-        if self.keeps_layer() { self.field_target(s) } else { s.map().layer_by_name(&self.layer) }
-    }
-
-    /// Holds the layer chosen in Select By Attributes itself, so that it stays the one whatever is
-    /// renamed while the dialog is open. Its box follows its name.
-    fn keep_chosen_layer(&mut self, s: &Session) {
-        let Some(l) = self.chosen_layer(s) else { return };
+    /// Makes `l` the layer the dialog acts on, whatever is renamed or picked in Layers while it is
+    /// open.
+    fn hold_layer(&mut self, s: &Session, l: &rustgis_engine::map::Layer) {
         self.layer.clone_from(&l.name);
-        self.field_layer_name.clone_from(&l.name);
         self.field_layer = Some((l.id, l.instance_id()));
         self.field_map = Some(MapOwner::of(s));
     }
@@ -520,9 +504,7 @@ impl Dialogs {
             _ => None,
         };
         if let Some(l) = captured {
-            self.field_layer = Some((l.id, l.instance_id()));
-            self.field_layer_name.clone_from(&l.name);
-            self.field_map = Some(MapOwner::of(s));
+            self.hold_layer(s, l);
         }
         match name {
             "defineProjection" => {
@@ -1534,14 +1516,15 @@ fn export_table_choice(app: &mut RustGisApp, ui: &mut egui::Ui) {
     let picked = app.dialogs.export_table;
     let is_picked = |t: &Table| picked == Some((t.id, t.instance_id()));
     let tables = &app.session.project.tables;
-    let shown = tables.iter().find(|t| is_picked(t)).map_or_else(String::new, |t| table_label(tables, t.id));
+    let labels = numbered_labels(tables.iter().map(|t| (t.id, t.dataset.name.as_str())));
+    let shown = tables.iter().zip(&labels).find(|(t, _)| is_picked(t)).map_or("", |(_, (_, label))| label);
     let mut chosen = None;
     egui::ComboBox::from_id_salt("export_table_choice")
         .selected_text(shown)
         .width(220.0)
         .show_ui(ui, |ui| {
-            for t in tables {
-                if ui.selectable_label(is_picked(t), table_label(tables, t.id)).clicked() {
+            for (t, (_, label)) in tables.iter().zip(&labels) {
+                if ui.selectable_label(is_picked(t), label).clicked() {
                     chosen = Some(t.id);
                 }
             }
@@ -1553,17 +1536,26 @@ fn export_table_choice(app: &mut RustGisApp, ui: &mut egui::Ui) {
     }
 }
 
-/// How Export Table names standalone table `id` among `tables`: its name, and where names repeat
-/// (the project allows it), which of them it is, in the Layers pane's order.
-fn table_label(tables: &[Table], id: u32) -> String {
-    let Some(name) = tables.iter().find(|t| t.id == id).map(|t| t.dataset.name.as_str()) else { return String::new() };
-    let same: Vec<u32> = tables.iter().filter(|t| t.dataset.name == name).map(|t| t.id).collect();
-    match same.iter().position(|&other| other == id) {
-        Some(k) if same.len() > 1 => {
-            crate::i18n::fmt("{name} ({k} of {n})", &[("name", name), ("k", &(k + 1).to_string()), ("n", &same.len().to_string())])
-        }
-        _ => crate::i18n::shaped(name),
+/// How a picker names each of `items` (its id and name; layers and tables may share one): its name,
+/// and where names repeat, which of them it is, in the order given.
+fn numbered_labels<'a>(items: impl Iterator<Item = (u32, &'a str)> + Clone) -> Vec<(u32, String)> {
+    // How many have each name, and how many of those are numbered so far.
+    let mut names: std::collections::HashMap<&str, (usize, usize)> = Default::default();
+    for (_, name) in items.clone() {
+        names.entry(name).or_default().0 += 1;
     }
+    items
+        .map(|(id, name)| {
+            let (n, k) = names.entry(name).or_default();
+            *k += 1;
+            let label = if *n > 1 {
+                crate::i18n::fmt("{name} ({k} of {n})", &[("name", name), ("k", &k.to_string()), ("n", &n.to_string())])
+            } else {
+                crate::i18n::shaped(name)
+            };
+            (id, label)
+        })
+        .collect()
 }
 
 /// Export Features (the active layer) and Export Table (`table`: a standalone table), in a format
@@ -3756,17 +3748,26 @@ pub(crate) fn field_chips_with(
 }
 
 fn select_by_attributes(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
-    // Its box follows a new name of the layer; the call after the boxes holds one picked in them.
-    app.dialogs.keep_chosen_layer(&app.session);
-    let layers: Vec<String> = app.session.map().layers.iter().map(|l| l.name.clone()).collect();
+    // Its box follows a new name of the layer, and keeps the last one once the layer is gone.
+    let target = app.dialogs.field_target(&app.session).map(|l| (l.id, l.name.clone()));
+    if let Some((_, name)) = &target {
+        app.dialogs.layer.clone_from(name);
+    }
+    let held = target.map(|(id, _)| id);
+    let layers = numbered_labels(app.session.map().layers.iter().map(|l| (l.id, l.name.as_str())));
+    let shown = layers.iter().find(|(id, _)| held == Some(*id)).map(|(_, label)| label.clone());
+    let shown = shown.unwrap_or_else(|| crate::i18n::shaped(&app.dialogs.layer));
+    let mut picked = None;
     egui::Grid::new("sba").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
         let input_label = ui.label(tl!("Input Rows"));
         egui::ComboBox::from_id_salt("sba_layer")
-            .selected_text(crate::i18n::shaped(&app.dialogs.layer))
+            .selected_text(shown)
             .width(260.0)
             .show_ui(ui, |ui| {
-                for l in &layers {
-                    ui.selectable_value(&mut app.dialogs.layer, l.clone(), crate::i18n::shaped(l));
+                for (id, label) in &layers {
+                    if ui.selectable_label(held == Some(*id), label).clicked() {
+                        picked = Some(*id);
+                    }
                 }
             })
             .response
@@ -3796,10 +3797,12 @@ fn select_by_attributes(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) -> 
         ui.end_row();
     });
     // A layer just picked is held at once.
-    app.dialogs.keep_chosen_layer(&app.session);
+    if let Some(l) = picked.and_then(|id| app.session.map().layer(id)) {
+        app.dialogs.hold_layer(&app.session, l);
+    }
     let input_label = ui.label(egui::RichText::new(tl!("Where")).font(semibold(12.5)));
     // Suggestions as it's typed: the fields, functions, variables and keywords (#1240).
-    let ds = app.dialogs.chosen_layer(&app.session).map(|l| &l.dataset);
+    let ds = app.dialogs.field_target(&app.session).map(|l| &l.dataset);
     let id = egui::Id::unique("sba_where");
     let edit = crate::exprcomplete::expr_edit_lines(ui, id, &mut app.dialogs.text, ds, |text| {
         text_box(text)
@@ -3810,7 +3813,7 @@ fn select_by_attributes(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) -> 
     })
     .labelled_by(input_label.id);
     // The Values list is of the field last clicked, or typed in the box.
-    app.dialogs.values.follow(&app.dialogs.layer);
+    app.dialogs.values.follow(app.dialogs.field_layer);
     if let Some(ds) = ds.filter(|_| edit.has_focus()) {
         app.dialogs.values.follow_box(ui, id, &app.dialogs.text, ds);
     }
@@ -3832,7 +3835,7 @@ fn select_by_attributes(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) -> 
     // still being chosen, nor for an empty clause.
     let dialogs = &mut app.dialogs;
     let shown = dialogs
-        .chosen_layer(&app.session)
+        .field_target(&app.session)
         .filter(|_| !offering && !dialogs.text.trim().is_empty())
         .map(|l| dialogs.matching.of(ui.ctx(), &dialogs.text, &l.name, &l.dataset, !cfg!(target_arch = "wasm32")));
     match shown {
@@ -3856,10 +3859,7 @@ fn select_by_attributes(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) -> 
     }
     focus_dialog_box(app, ui, id);
     buttons(app, ui, "Apply", |app| {
-        let mut p = json!({"layer": app.dialogs.layer, "where": app.dialogs.text, "mode": app.dialogs.mode});
-        if app.dialogs.keeps_layer() {
-            p = app.dialogs.on_field(&app.session, p)?;
-        }
+        let p = app.dialogs.on_field(&app.session, json!({"where": app.dialogs.text, "mode": app.dialogs.mode}))?;
         app.run("select.byAttributes", p).map(|_| ())
     })
 }
@@ -4341,10 +4341,9 @@ mod tests {
         let first = app.session.project.add_table(Dataset::new("totals", GeometryType::None, vec![]));
         let other = app.session.project.add_table(Dataset::new("ranks", GeometryType::None, vec![]));
         let second = app.session.project.add_table(Dataset::new("totals", GeometryType::None, vec![]));
-        let tables = &app.session.project.tables;
-        assert_eq!(table_label(tables, first), "totals (1 of 2)");
-        assert_eq!(table_label(tables, second), "totals (2 of 2)");
-        assert_eq!(table_label(tables, other), "ranks");
+        let labels = numbered_labels(app.session.project.tables.iter().map(|t| (t.id, t.dataset.name.as_str())));
+        let expected = [(first, "totals (1 of 2)"), (other, "ranks"), (second, "totals (2 of 2)")];
+        assert_eq!(labels, expected.map(|(id, label)| (id, label.to_string())));
     }
 
     /// The GeoPackage prompt belongs to the map it opened on, wherever that map goes among the maps;
@@ -4567,11 +4566,17 @@ mod tests {
         assert_eq!(h.state().dialogs.error, None, "and didn't run");
     }
 
+    /// The first layer named `name`, as picked in Select By Attributes' Input Rows.
+    fn choose(app: &mut RustGisApp, name: &str) {
+        let layer = app.session.map().layer_by_name(name).unwrap();
+        app.dialogs.hold_layer(&app.session, layer);
+    }
+
     /// Select By Attributes on Countries with a clause that matches, in the app harness.
     fn sba_ready() -> egui_kittest::Harness<'static, RustGisApp> {
         let mut app = RustGisApp::with_sample();
         app.run("ui.dialog", json!({"name": "selectByAttributes"})).unwrap();
-        app.dialogs.layer = "Countries".into();
+        choose(&mut app, "Countries");
         app.dialogs.text = "pop_est > 100000000".into();
         let mut h = app_harness(app);
         h.run_steps(3);
@@ -4654,7 +4659,7 @@ mod tests {
             assert_eq!(selected(&h), [vec![1, 2], vec![], vec![]], "from its table: {from_table}");
 
             h.state_mut().run("ui.dialog", json!({"name": "selectByAttributes", "layer": below})).unwrap();
-            h.state_mut().dialogs.layer = "Lakes".into();
+            choose(h.state_mut(), "Lakes");
             h.state_mut().dialogs.text = "depth = 1".into();
             h.run_steps(3);
             h.get_by_role_and_label(Role::Button, "Apply").click();
@@ -4714,6 +4719,48 @@ mod tests {
         assert_eq!(h.state().dialogs.field_layer.map(|(id, _)| id), Some(lakes));
     }
 
+    /// Input Rows tells layers of one name apart by their place in the drawing order, and the one
+    /// picked is the one read and selected in; a name used once stays as it is (#5609).
+    #[test]
+    fn select_by_attributes_picks_between_layers_of_one_name() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::new(Session::new(rustgis_engine::Project::default()));
+        let [below, above, _] =
+            [("Places", "pop"), ("Places", "height"), ("Lakes", "depth")].map(|(name, field)| add(&mut app, name, field));
+        app.run("edit.enable", json!({"on": true})).unwrap();
+        app.run("edit.addField", json!({"layer": above, "name": "pop", "type": "Long"})).unwrap();
+        app.run("ui.dialog", json!({"name": "selectByAttributes", "layer": below})).unwrap();
+        let mut h = app_harness(app);
+        h.run_steps(3);
+        // The field clicked is the one Values lists, until another layer is picked.
+        h.get_by_role_and_label(Role::Button, "pop").click();
+        h.run_steps(2);
+        let input = |h: &egui_kittest::Harness<'static, RustGisApp>| h.get_by_role_and_label(Role::ComboBox, "Input Rows").value();
+        assert_eq!(input(&h).as_deref(), Some("Places (2 of 2)"));
+        h.get_by_role_and_label(Role::ComboBox, "Input Rows").click();
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::Button, "Lakes").is_some(), "a name used once");
+        h.get_by_role_and_label(Role::Button, "Places (1 of 2)").click();
+        h.run_steps(3);
+        assert_eq!(input(&h).as_deref(), Some("Places (1 of 2)"));
+        assert!(h.query_by_role_and_label(Role::Button, "height").is_some(), "the picked layer's fields");
+        h.get_by_role_and_label(Role::Button, "Values ▾").click();
+        h.run_steps(2);
+        let none = "Click a field, or put the cursor in one, to list its values";
+        assert!(h.query_by_label(none).is_some(), "the field was the other layer's, though this one has its name too");
+        h.key_press(egui::Key::Escape);
+        h.step();
+        h.state_mut().dialogs.text = "height > 1".into();
+        counted(&mut h);
+        assert!(h.query_by_label("Valid expression · 2 matching rows").is_some(), "the picked layer's rows");
+        h.get_by_role_and_label(Role::Button, "Apply").click();
+        h.run_steps(2);
+        assert_eq!(h.state().dialogs.error, None);
+        let selected = [above, below].map(|id| h.state().session.map().layer(id).unwrap().selection.clone());
+        assert_eq!(selected, [vec![1, 2], vec![]]);
+    }
+
     /// Renamed while Select By Attributes is open on it, a layer is still the one it selects in.
     #[test]
     fn select_by_attributes_follows_its_layers_new_name() {
@@ -4736,7 +4783,7 @@ mod tests {
         h.state_mut().run("ui.dialog", json!({"name": "selectByAttributes", "layer": below})).unwrap();
         h.state_mut().run("layer.rename", json!({"layer": below, "name": "Villages"})).unwrap();
         h.run_steps(2);
-        h.state_mut().dialogs.layer = "Places".into();
+        choose(h.state_mut(), "Places");
         h.state_mut().dialogs.text = "height = 3".into();
         h.run_steps(3);
         h.get_by_role_and_label(Role::Button, "Apply").click();
@@ -4745,12 +4792,12 @@ mod tests {
         // Also when it was renamed while another layer was chosen.
         let lakes = add(h.state_mut(), "Lakes", "depth");
         h.state_mut().run("ui.dialog", json!({"name": "selectByAttributes", "layer": lakes})).unwrap();
-        h.state_mut().dialogs.layer = "Places".into();
+        choose(h.state_mut(), "Places");
         h.run_steps(2);
         h.state_mut().run("layer.rename", json!({"layer": lakes, "name": "Ponds"})).unwrap();
         h.state_mut().run("layer.rename", json!({"layer": below, "name": "Lakes"})).unwrap();
         h.run_steps(2);
-        h.state_mut().dialogs.layer = "Lakes".into();
+        choose(h.state_mut(), "Lakes");
         h.state_mut().dialogs.text = "pop = 1".into();
         h.run_steps(3);
         h.get_by_role_and_label(Role::Button, "Apply").click();
@@ -4758,7 +4805,7 @@ mod tests {
         assert_eq!([below, above, lakes].map(|id| selected(&h, id)), [vec![0], vec![], vec![]], "renamed with another chosen");
         // Nor does the layer it was opened on take the place of the one chosen by taking its name.
         h.state_mut().run("ui.dialog", json!({"name": "selectByAttributes", "layer": lakes})).unwrap();
-        h.state_mut().dialogs.layer = "Places".into();
+        choose(h.state_mut(), "Places");
         h.run_steps(2);
         h.state_mut().run("layer.rename", json!({"layer": lakes, "name": "Places"})).unwrap();
         h.state_mut().dialogs.text = "height = 2".into();
@@ -4810,14 +4857,14 @@ mod tests {
         h.state_mut().session.map_mut().layer_mut(id).unwrap().dataset.features.set_value(row, pop, Value::Int(0));
         counted(&mut h);
         assert!(h.query_by_label("Valid expression · 13 matching rows").is_some(), "one fewer, the same length");
-        h.state_mut().dialogs.layer = "Cities".into();
+        choose(h.state_mut(), "Cities");
         counted(&mut h);
         assert!(h.query_by_label_contains("Valid expression · 13").is_none(), "not Countries' number for Cities");
         assert!(
             h.query_by_label_contains("matching rows").is_some() || h.query_by_label_contains("Invalid:").is_some(),
             "Cities has its own answer"
         );
-        h.state_mut().dialogs.layer = "Countries".into();
+        choose(h.state_mut(), "Countries");
         counted(&mut h);
         h.state_mut().session.run("layer.remove", &json!({"layer": "Countries"})).unwrap();
         h.run_steps(3);
@@ -5825,7 +5872,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut app = RustGisApp::with_sample();
         app.run("ui.dialog", json!({"name": "selectByAttributes"})).unwrap();
-        app.dialogs.layer = "Countries".into();
+        choose(&mut app, "Countries");
         let mut h = app_harness(app);
         h.run_steps(3);
         // Counted, as the field buttons under the box name them too.
@@ -5863,7 +5910,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut app = RustGisApp::with_sample();
         app.run("ui.dialog", json!({"name": "selectByAttributes"})).unwrap();
-        app.dialogs.layer = "Countries".into();
+        choose(&mut app, "Countries");
         let mut h = app_harness(app);
         h.run_steps(3);
         // A Values click opens the popup and the next frame places it using its measured size.
@@ -5914,12 +5961,12 @@ mod tests {
         // Another layer has no field chosen: the list is dropped with the layer.
         h.key_press(egui::Key::Escape);
         h.step();
-        h.state_mut().dialogs.layer = "Cities".into();
+        choose(h.state_mut(), "Cities");
         h.run_steps(2);
         values(&mut h);
         assert!(h.query_by_label("Click a field, or put the cursor in one, to list its values").is_some());
         // Dropped with the dialog.
-        h.state_mut().dialogs.layer = "Countries".into();
+        choose(h.state_mut(), "Countries");
         h.run_steps(2);
         h.get_by_role_and_label(Role::Button, "continent").click();
         h.step();
@@ -5940,7 +5987,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut app = RustGisApp::with_sample();
         app.run("ui.dialog", json!({"name": "selectByAttributes"})).unwrap();
-        app.dialogs.layer = "Countries".into();
+        choose(&mut app, "Countries");
         let mut h = app_harness(app);
         h.run_steps(3);
         let id = egui::Id::unique("sba_where");
@@ -5967,7 +6014,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut app = RustGisApp::with_sample();
         app.run("ui.dialog", json!({"name": "selectByAttributes"})).unwrap();
-        app.dialogs.layer = "Countries".into();
+        choose(&mut app, "Countries");
         let mut h = app_harness(app);
         h.run_steps(3);
         h.get_by_role_and_label(Role::Button, "continent").click();
@@ -5995,7 +6042,7 @@ mod tests {
         use rustgis_engine::data::Value;
         let mut app = RustGisApp::with_sample();
         app.run("ui.dialog", json!({"name": "selectByAttributes"})).unwrap();
-        app.dialogs.layer = "Countries".into();
+        choose(&mut app, "Countries");
         let mut h = app_harness(app);
         h.run_steps(3);
         let layer = |h: &egui_kittest::Harness<'static, RustGisApp>| {
@@ -6074,7 +6121,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut app = RustGisApp::with_sample();
         app.run("ui.dialog", json!({"name": "selectByAttributes"})).unwrap();
-        app.dialogs.layer = "Countries".into();
+        choose(&mut app, "Countries");
         let mut h = app_harness(app);
         h.run_steps(3);
         // Process each input even while the background match count requests repaints.
