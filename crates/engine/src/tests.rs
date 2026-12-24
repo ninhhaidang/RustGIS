@@ -9132,7 +9132,7 @@ fn layer_class_style_polygon_alpha_targets_only_the_named_class() {
         let targets = if kind == "unique" { vec![1, rows.len() - 1] } else { vec![1] };
         for target in targets {
             for (color, alpha) in [
-                ("#123456", 170),
+                ("#123456", 255),
                 (" #123456FF ", 255),
                 ("12345600", 0),
                 ("#12345640", 64),
@@ -39520,6 +39520,59 @@ fn layer_commands_act_on_the_whole_layer_selection() {
     // A list with an unknown layer removes nothing.
     assert!(s.run("layer.remove", &json!({"layer": ["Rivers", "Nope"]})).is_err());
     assert_eq!(names(&s).len(), 4);
+}
+
+/// Another number of classes or method keeps the symbol the classes share: a line's width, a
+/// marker's size and shape, an outline's width and a fill's opacity (#5535).
+#[test]
+fn changing_the_classes_keeps_the_rest_of_the_symbol() {
+    use rustgis_map::{Renderer, Symbol, symbology::Marker};
+    let mut s = world();
+    for (name, first, change) in [
+        ("Rivers", json!({"type": "unique", "field": "name"}), json!({"type": "unique", "maxClasses": 8})),
+        ("Cities", json!({"type": "graduated", "field": "pop_max"}), json!({"type": "graduated", "classes": 6})),
+        ("Countries", json!({"type": "graduated", "field": "pop_est"}), json!({"type": "graduated", "method": "quantile"})),
+    ] {
+        let id = s.map().layer_by_name(name).unwrap().id;
+        let run = |s: &mut Session, mut p: Value| {
+            p["layer"] = json!(id);
+            s.run("layer.symbology", &p).unwrap();
+        };
+        run(&mut s, first);
+        s.map_mut().layer_mut(id).unwrap().renderer.map_symbols(|sym| {
+            *sym = Symbol { fill: sym.fill.with_alpha(90), stroke_width: 4.0, size: 14.0, marker: Marker::Square, ..*sym };
+        });
+        let before = s.map().layer(id).unwrap().renderer.clone();
+        run(&mut s, change);
+        let after = &s.map().layer(id).unwrap().renderer;
+        assert_ne!(*after, before, "{name}: classed again");
+        let symbols: Vec<Symbol> = match after {
+            Renderer::Unique { classes, .. } => classes.iter().map(|c| c.1).collect(),
+            Renderer::Graduated { symbols, .. } => symbols.clone(),
+            _ => panic!("{name}"),
+        };
+        for sym in symbols {
+            assert_eq!((sym.stroke_width, sym.size, sym.marker), (4.0, 14.0, Marker::Square), "{name}");
+            assert!(name != "Countries" || sym.fill.a() == 90, "{name}: {:?}", sym.fill);
+        }
+    }
+}
+
+/// What the classes differ in goes back to the default; what they share stays (#5535).
+#[test]
+fn changing_the_classes_resets_only_what_they_differ_in() {
+    use rustgis_map::{Renderer, symbology::Marker};
+    let mut s = world();
+    let id = s.map().layer_by_name("Cities").unwrap().id;
+    s.run("layer.symbology", &json!({"layer": id, "type": "graduated", "field": "pop_max"})).unwrap();
+    let mut size = 10.0;
+    s.map_mut().layer_mut(id).unwrap().renderer.map_symbols(|sym| {
+        size += 1.0;
+        (sym.size, sym.marker) = (size, Marker::Square);
+    });
+    s.run("layer.symbology", &json!({"layer": id, "type": "graduated", "classes": 6})).unwrap();
+    let Renderer::Graduated { symbols, .. } = &s.map().layer(id).unwrap().renderer else { panic!("graduated") };
+    assert!(symbols.len() == 6 && symbols.iter().all(|sym| (sym.size, sym.marker) == (7.0, Marker::Square)), "{symbols:?}");
 }
 
 #[test]

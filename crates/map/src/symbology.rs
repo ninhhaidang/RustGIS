@@ -1582,6 +1582,31 @@ impl Renderer {
         }
     }
 
+    /// The symbol a layer's classes are made again from: `base_symbol`'s colour, with the size,
+    /// shape, outline width and opacity all its classes share. What they differ in is `default`'s.
+    /// A line's or an area's outline colour follows the fill, as `with_ramp_fill` has it.
+    pub fn shared_symbol(&self, default: Symbol, g: GeometryType) -> Symbol {
+        fn shared<T: PartialEq>(symbols: &[&Symbol], default: T, of: impl Fn(&Symbol) -> T) -> T {
+            match symbols.split_first() {
+                Some((first, rest)) if rest.iter().all(|s| of(s) == of(first)) => of(first),
+                _ => default,
+            }
+        }
+        let symbols: Vec<&Symbol> = match self {
+            Renderer::Single(_) | Renderer::Proportional { .. } => return self.base_symbol(),
+            Renderer::Unique { classes, .. } => classes.iter().map(|c| &c.1).collect(),
+            Renderer::Graduated { symbols, .. } => symbols.iter().collect(),
+        };
+        Symbol {
+            fill: default.fill.with_alpha(shared(&symbols, default.fill.a(), |s| s.fill.a())),
+            stroke: shared(&symbols, default.stroke, |s| s.stroke),
+            stroke_width: shared(&symbols, default.stroke_width, |s| s.stroke_width),
+            size: shared(&symbols, default.size, |s| s.size),
+            marker: shared(&symbols, default.marker, |s| s.marker),
+        }
+        .with_ramp_fill(self.base_symbol().fill, g)
+    }
+
     /// Builds a unique-values renderer on `field`, from the rows `rows` keeps (a row past its end
     /// counts, so `&[]` keeps them all).
     pub fn unique(ds: &Dataset, rows: &[bool], field: &str, ramp: Ramp, base: Symbol) -> Result<Renderer, String> {

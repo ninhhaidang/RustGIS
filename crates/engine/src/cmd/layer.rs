@@ -14696,12 +14696,7 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
     let g = l.geometry_type();
     // A new symbology after No Fill draws fills again (#1301).
     let hidden = l.no_fill;
-    let base = l.renderer.base_symbol();
-    let base = if matches!(l.renderer, Renderer::Graduated { .. } | Renderer::Unique { .. }) {
-        rustgis_map::Symbol { ..rustgis_map::Symbol::default_for(g, id) }.with_fill(base.fill, g)
-    } else {
-        base
-    };
+    let base = l.renderer.shared_symbol(rustgis_map::Symbol::default_for(g, id), g);
     let base = match hidden {
         Some(NoFill::Symbols) if base.fill.a() == 0 => rustgis_map::Symbol { fill: base.fill.with_alpha(shown_fill_alpha()), ..base },
         _ => base,
