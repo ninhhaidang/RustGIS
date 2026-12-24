@@ -273,7 +273,7 @@ loss_codes! {
         "dropped.over-limit",
         Dropped,
         "RustGIS included only part of the data because it is past a size limit.",
-        "Use less data at once, such as by filtering or clipping the source first, or keep fewer fields (columns) in it."
+        "Use less data at once, such as by filtering or clipping the source first, or keep fewer fields (columns) in it. In Simulation, lower the rate or count, simulate fewer polygons at a time, or split multi-part and thin polygons first."
     ),
     DroppedGlyph => (
         "dropped.glyph",
