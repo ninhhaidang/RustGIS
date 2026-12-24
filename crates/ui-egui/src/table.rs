@@ -1372,8 +1372,8 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                     take(cell, text, None);
                     for &c in &shown {
                         let mut text = None;
+                        let editing = app.table.editing.as_ref().is_some_and(|e| e.fid == oid && e.col == c);
                         let (_, cell) = row.col(|ui| {
-                            let editing = app.table.editing.as_ref().is_some_and(|e| e.fid == oid && e.col == c);
                             if editing {
                                 if let Some(e) = app.table.editing.as_mut() {
                                     drawn = true;
@@ -1415,9 +1415,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                                     txt.color(t.text)
                                 };
                                 let resp = ui.add(egui::Label::new(txt).sense(Sense::click()).truncate());
-                                if resp.double_clicked() {
-                                    by_other_name |= !table.open_editor((r, oid, c), &mut app.table.editing, &mut commits, cancel);
-                                } else if resp.clicked() {
+                                if resp.clicked() && !resp.double_clicked() {
                                     clicked = Some(clicked_rows(ui.input(|i| i.modifiers), at, r));
                                 }
                                 text = Some(resp);
@@ -1426,7 +1424,12 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                                 }
                             }
                         });
+                        // A double-click opens the editor from anywhere in the cell, not only on its text.
+                        let double_clicked = cell.double_clicked() || text.as_ref().is_some_and(|t| t.double_clicked());
                         take(cell, text, Some(c));
+                        if double_clicked && !editing {
+                            by_other_name |= !table.open_editor((r, oid, c), &mut app.table.editing, &mut commits, cancel);
+                        }
                     }
                     if row.response().clicked() {
                         clicked = Some(clicked_rows(row.response().ctx.input(|i| i.modifiers), at, r));
@@ -4296,6 +4299,54 @@ mod tests {
         }
         // The view survives the frames, and the table drew only the shown columns.
         assert_eq!(h.state().table.views.get(&ViewKey::Layer(instance)).map(|v| v.shown(&fields)), Some(shown));
+    }
+
+    /// A double-click opens a cell's editor from anywhere in the cell, not only on its text.
+    /// The Feature ID column is no field: a double-click there selects the row, nothing to edit.
+    #[test]
+    fn a_double_click_in_the_empty_part_of_a_cell_opens_its_editor() {
+        let (app, id) = places();
+        let mut h = window(app);
+        let (col, value, oid) = {
+            let ds = &h.state().session.map().layer(id).unwrap().dataset;
+            let col = ds.field_index("Rank").expect("Rank is shown");
+            (col, ds.value(0, col).to_string(), ds.features.row(0).unwrap().id())
+        };
+        // The first row's Rank text: the cell's empty space is right of it.
+        let rank = h
+            .query_all_by_label(&value)
+            .map(|n| n.rect())
+            .min_by(|a, b| (a.min.y, a.min.x).partial_cmp(&(b.min.y, b.min.x)).unwrap_or(std::cmp::Ordering::Equal))
+            .expect("the cell is drawn");
+        let empty = egui::pos2(rank.right() + 24.0, rank.center().y);
+        let double_click = |h: &mut Window, at: egui::Pos2| {
+            h.event(egui::Event::PointerMoved(at));
+            for _ in 0..2 {
+                for pressed in [true, false] {
+                    h.event(egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::default(),
+                    });
+                }
+            }
+            h.run_steps(2);
+        };
+        double_click(&mut h, empty);
+        assert_eq!(
+            h.state().table.editing.as_ref().map(|e| (e.fid, e.col)),
+            Some((oid, col)),
+            "a double-click in the empty part of the cell edits its field"
+        );
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert!(h.state().table.editing.is_none(), "Escape leaves the editor");
+
+        // The Feature ID column has no field to edit: its empty space opens no editor.
+        let head = h.get_by_label("Feature ID").rect();
+        double_click(&mut h, egui::pos2(head.center().x, rank.center().y));
+        assert!(h.state().table.editing.is_none(), "the Feature ID column stays read-only");
     }
 
     /// A date typed another way is refused with the form that works, which is then taken.
