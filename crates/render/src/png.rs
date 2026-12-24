@@ -10,7 +10,22 @@ use tiny_skia::Pixmap;
 /// is no limit but memory.
 pub fn within(pixmap: &Pixmap, limit: &Limit) -> Result<Vec<u8>, String> {
     if !limit.bounded() {
-        return pixmap.encode_png().map_err(|e| e.to_string());
+        let unbounded = Limit::none();
+        let (width, height) = (pixmap.width(), pixmap.height());
+        let across = usize::try_from(width).map_err(|e| e.to_string())?.max(1);
+        let mut rows = pixmap.pixels().chunks_exact(across);
+        return unbounded
+            .file(|out| {
+                rustgis_data::png::write_rgba_compatible(out, width, height, |line| {
+                    // The pixels are kept multiplied by their alpha; a PNG's colours aren't.
+                    for (pixel, to) in rows.next().into_iter().flatten().zip(line.as_chunks_mut::<4>().0) {
+                        let c = pixel.demultiply();
+                        *to = [c.red(), c.green(), c.blue(), c.alpha()];
+                    }
+                })?;
+                Ok(())
+            })
+            .map_err(|e| e.to_string());
     }
     let (width, height) = (pixmap.width(), pixmap.height());
     let across = usize::try_from(width).map_err(|e| e.to_string())?.max(1);

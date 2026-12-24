@@ -28,6 +28,8 @@ use crate::vector::{self, Brush, Clip, Drawing, GlyphRun};
 pub struct Canvas {
     pm: Pixmap,
     rec: Option<Box<Recording>>,
+    /// A sub-picture failed to allocate, so this canvas is incomplete.
+    alloc_failed: bool,
     /// The drawing kept for bands ([`Canvas::begin_bands`]); only on a canvas that draws pixels.
     bands: Option<Box<Bands>>,
     /// Round the map on the pixels ([`Canvas::padded`]); none on a recording.
@@ -88,19 +90,25 @@ fn try_canvas_pixmap(width: u32, height: u32) -> Option<Pixmap> {
 /// Copies `rect` out of `pm` into a new pixmap reserved without aborting; `None` if `rect` is
 /// out of bounds or the buffer can't be allocated.
 fn try_clone_rect(pm: &Pixmap, rect: IntRect) -> Option<Pixmap> {
-    let mut pic = try_canvas_pixmap(rect.width(), rect.height())?;
     let (src_w, dst_w) = (pm.width() as usize, rect.width() as usize);
     let (x0, y0) = (usize::try_from(rect.left()).ok()?, usize::try_from(rect.top()).ok()?);
     let rows = rect.height() as usize;
-    let src = pm.pixels();
-    let dst = pic.pixels_mut();
-    for row in 0..rows {
-        let s = (y0 + row).checked_mul(src_w)?.checked_add(x0)?;
-        let src_row = src.get(s..s.checked_add(dst_w)?)?;
-        let dst_row = dst.get_mut(row * dst_w..(row + 1) * dst_w)?;
-        dst_row.copy_from_slice(src_row);
+    if x0.checked_add(dst_w)? > src_w || y0.checked_add(rows)? > pm.height() as usize {
+        return None;
     }
-    Some(pic)
+    #[cfg(test)]
+    if FAIL_SIDE.get() == Some((rect.width(), rect.height())) {
+        return None;
+    }
+    let row_bytes = dst_w.checked_mul(4)?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(row_bytes.checked_mul(rows)?).ok()?;
+    let src = pm.data();
+    for row in 0..rows {
+        let s = (y0 + row).checked_mul(src_w)?.checked_add(x0)?.checked_mul(4)?;
+        data.extend_from_slice(src.get(s..s.checked_add(row_bytes)?)?);
+    }
+    Pixmap::from_vec(data, tiny_skia::IntSize::from_wh(rect.width(), rect.height())?)
 }
 
 impl Canvas {
@@ -121,7 +129,7 @@ impl Canvas {
 
     /// A canvas drawing onto `pm`, keeping what it has.
     pub fn from_pixmap(pm: Pixmap) -> Canvas {
-        Canvas { pm, rec: None, bands: None, pad: Pad::default() }
+        Canvas { pm, rec: None, alloc_failed: false, bands: None, pad: Pad::default() }
     }
 
     /// A canvas drawing onto `pm`, which holds a map with `pad` round it: what is drawn on it is
@@ -198,6 +206,7 @@ impl Canvas {
                 decorative: false,
                 past: Pad::default(),
             })),
+            alloc_failed: false,
             bands: None,
             pad: Pad::default(),
         }
@@ -206,6 +215,16 @@ impl Canvas {
     /// Whether it records.
     pub fn is_recording(&self) -> bool {
         self.rec.is_some()
+    }
+
+    /// Notes that a sub-picture could not be allocated, so callers must not publish this canvas.
+    pub(crate) fn mark_allocation_failed(&mut self) {
+        self.alloc_failed = true;
+    }
+
+    /// Whether a sub-picture could not be allocated.
+    pub(crate) fn allocation_failed(&self) -> bool {
+        self.alloc_failed
     }
 
     /// What a recording canvas's drawing would come to so far ([`Drawing::cost`]); 0 if it
@@ -290,10 +309,14 @@ impl Canvas {
         op.apply(&mut self.pixels().as_mut(), 0);
     }
 
-    /// What a recording canvas kept, everything drawn placed; `None` if it doesn't record or if a
-    /// recorded picture failed to allocate.
+    /// What a recording canvas kept, everything drawn placed; `None` if it doesn't record, if a
+    /// recorded picture failed to allocate, or if a picture drawn on it was marked as not allocated
+    /// ([`Canvas::allocation_failed`]).
     pub fn into_drawing(mut self) -> Option<Drawing> {
         self.flush();
+        if self.alloc_failed {
+            return None;
+        }
         self.rec.filter(|r| !r.alloc_failed).map(|r| r.drawing)
     }
 
@@ -624,6 +647,9 @@ impl Canvas {
     /// one's, its pixels on these pixels.
     pub fn place(&mut self, mut child: Canvas, transform: Transform, opacity: f32, blend: Blend, clip: Option<Clip>) {
         child.draw_kept();
+        if child.allocation_failed() {
+            self.mark_allocation_failed();
+        }
         if self.rec.is_none() || !child.is_recording() {
             let paint = PixmapPaint { opacity, blend_mode: crate::blend_mode(blend), quality: tiny_skia::FilterQuality::Bilinear };
             // Cut to `clip` as the recording is: a mask the size of these pixels.
@@ -993,6 +1019,26 @@ mod tests {
     }
 
     #[test]
+    fn clone_rect_refuses_a_right_or_bottom_edge_past_the_source() {
+        let pm = Pixmap::new(10, 8).unwrap();
+        let past_right = IntRect::from_xywh(8, 2, 3, 2).unwrap();
+        let past_bottom = IntRect::from_xywh(2, 7, 3, 2).unwrap();
+        assert!(try_clone_rect(&pm, past_right).is_none());
+        assert!(try_clone_rect(&pm, past_bottom).is_none());
+    }
+
+    #[test]
+    fn placing_a_marked_child_draws_it_and_marks_the_parent() {
+        let mut parent = Canvas::new(8, 8).unwrap();
+        let mut child = Canvas::new(8, 8).unwrap();
+        child.pixels().fill(Color::from_rgba8(20, 40, 80, 255));
+        child.mark_allocation_failed();
+        parent.place(child, Transform::identity(), 1.0, Blend::Normal, None);
+        assert_eq!(parent.pixmap().pixel(3, 4), Some(tiny_skia::PremultipliedColorU8::from_rgba(20, 40, 80, 255).unwrap()));
+        assert!(parent.allocation_failed());
+    }
+
+    #[test]
     fn flush_allocation_failure_marks_recording_incomplete() {
         let mut c = Canvas::try_recording(40, 30).unwrap();
         let mut paint = Paint::default();
@@ -1036,5 +1082,18 @@ mod tests {
         FAIL_SIDE.set(None);
         parent.place(child, Transform::identity(), 1.0, Blend::Normal, None);
         assert!(parent.into_drawing().is_none());
+    }
+
+    /// A pixel child marked as not allocated, placed on a recording, leaves the recording
+    /// incomplete: its drawing is refused, not returned without the child's missing part.
+    #[test]
+    fn a_recording_given_a_marked_pixel_child_is_incomplete() {
+        let mut parent = Canvas::recording(40, 30).unwrap();
+        let mut child = Canvas::new(40, 30).unwrap();
+        child.mark_allocation_failed();
+        parent.place(child, Transform::identity(), 1.0, Blend::Normal, None);
+        assert!(parent.allocation_failed());
+        assert!(parent.into_drawing().is_none());
+        assert!(Canvas::recording(40, 30).unwrap().into_drawing().is_some());
     }
 }

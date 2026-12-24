@@ -779,8 +779,15 @@ pub(super) fn rotated_text(pm: &mut Canvas, s: &str, cx: f32, cy: f32, px: f32, 
         pm.with_transform(t, |c| grid_text(c, s, middle, px, false, pass));
         return;
     }
-    let Some(mut tmp) = Canvas::new((tw + 2.0 * pad) as u32, (th + 2.0 * pad) as u32) else { return };
+    let Some(mut tmp) = Canvas::try_new((tw + 2.0 * pad) as u32, (th + 2.0 * pad) as u32) else {
+        pm.mark_allocation_failed();
+        return;
+    };
     grid_text(&mut tmp, s, middle, px, false, pass);
+    if tmp.allocation_failed() {
+        pm.mark_allocation_failed();
+        return;
+    }
     pm.draw_pixmap(
         0,
         0,
@@ -789,4 +796,23 @@ pub(super) fn rotated_text(pm: &mut Canvas, s: &str, cx: f32, cy: f32, px: f32, 
         t,
         None,
     );
+}
+
+#[cfg(test)]
+mod allocation_tests {
+    use super::*;
+
+    #[test]
+    fn a_rotated_grid_label_allocation_failure_marks_its_canvas_incomplete() {
+        let (s, px) = ("45°N", 12.0_f32);
+        let side = ((text::measure(s, px / 1.33, false) + px * 0.4).ceil().max(1.0) as u32, (px * 1.6).ceil().max(1.0) as u32);
+        let mut canvas = Canvas::new(100, 100).unwrap();
+        crate::canvas::FAIL_SIDE.set(Some(side));
+        rotated_text(&mut canvas, s, 50.0, 50.0, px, LabelPass::Usual);
+        crate::canvas::FAIL_SIDE.set(None);
+        assert!(canvas.allocation_failed());
+        let mut drawn = Canvas::new(100, 100).unwrap();
+        rotated_text(&mut drawn, s, 50.0, 50.0, px, LabelPass::Usual);
+        assert!(!drawn.allocation_failed());
+    }
 }

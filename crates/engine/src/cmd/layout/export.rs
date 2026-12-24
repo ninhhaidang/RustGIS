@@ -67,7 +67,7 @@ pub fn layout_png(s: &mut Session, li: usize, dpi: f64, region: Option<[f64; 4]>
         Some(r) => rustgis_render::layout::render_region(layout, maps, dpi, info, r),
         None => rustgis_render::layout::render(layout, maps, dpi, info),
     })?;
-    img.encode_png().map_err(|e| e.to_string())
+    rustgis_render::png::within(&img, &rustgis_data::capped::Limit::none())
 }
 
 /// Draws layout `li`'s current page with `draw`, which draws it at `dpi` (or its part in

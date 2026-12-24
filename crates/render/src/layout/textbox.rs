@@ -278,8 +278,16 @@ pub(super) fn draw_turned_box(pm: &mut Canvas, r: Rect, degrees: f32, area: Rect
     // The box in the picture: its corner `area`'s offset away from the picture's (and less than a
     // pixel more, within the room `area` leaves round the ink).
     let inner = Rect::from_xywh(-area.x() * k + dx, -area.y() * k + dy, r.width() * k, r.height() * k);
-    let (Some(mut pic), Some(inner)) = (Canvas::new(pw as u32, ph as u32), inner) else { return };
+    let Some(inner) = inner else { return };
+    let Some(mut pic) = Canvas::try_new(pw as u32, ph as u32) else {
+        pm.mark_allocation_failed();
+        return;
+    };
     draw(&mut pic, inner, f64::from(k));
+    if pic.allocation_failed() {
+        pm.mark_allocation_failed();
+        return;
+    }
     let quality = if quarter { tiny_skia::FilterQuality::Nearest } else { tiny_skia::FilterQuality::Bilinear };
     let paint = PixmapPaint { quality, ..PixmapPaint::default() };
     pm.draw_pixmap(0, 0, pic.pixmap().as_ref(), &paint, place, None);
@@ -366,5 +374,20 @@ pub(super) fn text_block(
     };
     for (line, left, y) in placed {
         text::styled_outlined_at(pm, line, left, y, px, (color, fill), style.face, spacing, outline);
+    }
+}
+
+#[cfg(test)]
+mod allocation_tests {
+    use super::*;
+
+    #[test]
+    fn turned_text_box_allocation_failure_marks_its_canvas_incomplete() {
+        let mut canvas = Canvas::new(100, 100).unwrap();
+        let r = Rect::from_xywh(10.0, 10.0, 20.0, 10.0).unwrap();
+        crate::canvas::FAIL_SIDE.set(Some((20, 10)));
+        draw_turned_box(&mut canvas, r, 20.0, r, |_, _, _| {});
+        crate::canvas::FAIL_SIDE.set(None);
+        assert!(canvas.allocation_failed());
     }
 }
