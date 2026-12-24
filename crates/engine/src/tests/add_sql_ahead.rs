@@ -1314,3 +1314,47 @@ fn add_sql_prepare_steps_handles_automatic_streaming_after_budget_reached() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `ST_Read` of a KML may give only names and descriptions, so adding one says so (#5517). Runs
+/// without the `duckdb` program: the query's result is handed in as prepared.
+#[test]
+fn add_sql_says_that_st_read_of_a_kml_may_leave_out_extended_data() {
+    use rustgis_data::source::{Family, duckdb, parquet};
+    use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
+
+    let dir = std::env::temp_dir().join(format!("rustgis-add-sql-kml-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pq = dir.join("prepared.parquet");
+    let mut ds = Dataset::new("Kml", GeometryType::Point, vec![]);
+    ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![]);
+    std::fs::write(&pq, parquet::write(&ds).unwrap()).unwrap();
+    let output = duckdb::Output {
+        parts: vec![duckdb::Part { path: pq, family: Family::Points, count: 1, zm_dropped: 0 }],
+        skipped: 0,
+        other_family: 0,
+    };
+
+    for (sql, said) in [("SELECT * FROM ST_Read('big.kml')", true), ("SELECT * FROM ST_Read('big.gpkg')", false)] {
+        let mut s = Session::new(Project::default());
+        let mark = s.notice_mark();
+        let prepared = crate::cmd::layer::PreparedSql::from_output_for_test(sql, None, None, output.clone());
+        crate::cmd::reads::taking(&mut s, crate::cmd::layer::ADD_SQL_AHEAD, prepared, |s| {
+            s.run("layer.addSql", &json!({"sql": sql, "name": "Kml", "stream": false}))
+        })
+        .unwrap();
+        let notices = s.notices_since(mark);
+        let notice = notices.iter().find(|n| n.text.contains("ExtendedData"));
+        assert_eq!(notice.is_some(), said, "{sql}");
+        if let Some(n) = notice {
+            assert!(n.loss.is_none(), "KML notice is a 'may', not a counted loss");
+            assert_eq!(
+                n.translated(|key, args| format!("{key}|{args:?}")).as_deref(),
+                Some(
+                    "{name}: ST_Read may give only a KML or KMZ file's name and description, without its ExtendedData fields|[(\"name\", \"Kml\")]"
+                )
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
