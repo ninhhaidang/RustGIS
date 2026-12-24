@@ -1623,10 +1623,10 @@ instead.
   Overlapping** covers the area without gaps (H3, by its own rule, also keeps a cell that only
   touches the area's outline); **Center** keeps the cells whose centre is inside. A polygon part
   with no usable outline (fewer than three corners, for example, or a corner past a pole), a point
-  or line whose vertices aren't numbers or are past a pole and a cell that can't be drawn are
-  left out, and counted in a notice (`dropped.geometry`). So is a line or multipoint with only
-  some such vertices: the area is taken from its other vertices. A hole with no usable
-  outline is left out, so the area inside it is covered too, and counted in another
+  or line whose vertices aren't numbers, are past a pole or are past ±180° longitude, and a cell
+  that can't be drawn are left out, and counted in a notice (`dropped.geometry`). So is a line or
+  multipoint with only some such vertices: the area is taken from its other vertices. A hole with
+  no usable outline is left out, so the area inside it is covered too, and counted in another
   (`dropped.ring`). A feature with no geometry or an empty one has nothing to cover, and is counted
   in a plain notice.
 - **Aggregate Points to Grid** counts a point layer's points (its selection, when there is one) by

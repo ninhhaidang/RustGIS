@@ -1082,13 +1082,14 @@ fn tessellate(inp: &dyn Inputs, p: &Json, system: System) -> Result<ToolResult, 
                     }
                     // A point's or a line's extent. With no vertex, like a polygon with no parts, it
                     // has nothing to cover, as a feature with no geometry has. A vertex is one it
-                    // can use when it is a number and not past a pole: with none of those, its
-                    // place can't be read; with some, the extent is of those alone.
+                    // can use when it is a number, not past a pole and within ±180° longitude:
+                    // with none of those, its place can't be read; with some, the extent is of
+                    // those alone.
                     Some(other) => {
                         let (mut e, mut all, mut used) = (Extent::EMPTY, 0usize, 0usize);
                         other.for_each_coord(|c| {
                             all += 1;
-                            if c.is_finite() && c.y.abs() <= 90.0 {
+                            if c.is_finite() && c.y.abs() <= 90.0 && c.x.abs() <= 180.0 {
                                 e.expand(c);
                                 used += 1;
                             }
@@ -1109,9 +1110,19 @@ fn tessellate(inp: &dyn Inputs, p: &Json, system: System) -> Result<ToolResult, 
                 shapes.push(vec![extent_ring(on_the_globe(extent).ok_or_else(|| format!("The extent of {name} {off}"))?)]);
             }
             if shapes.is_empty() {
-                return Err(match skipped {
-                    0 => format!("{name} has no features to cover"),
-                    n => format!("{name} has nothing to cover: {}", left_out(n, "polygon part", "outline")),
+                let left: Vec<String> = (skipped > 0)
+                    .then(|| left_out(skipped, "polygon part", "outline"))
+                    .into_iter()
+                    .chain((placeless > 0).then(|| left_out(placeless, "feature", "position")))
+                    .chain((shapeless > 0).then(|| match shapeless {
+                        1 => "1 feature has no geometry or an empty one".to_string(),
+                        n => format!("{n} features have no geometry or an empty one"),
+                    }))
+                    .collect();
+                return Err(if left.is_empty() {
+                    format!("{name} has no features to cover")
+                } else {
+                    format!("{name} has nothing to cover: {}", left.join("; "))
                 });
             }
             shapes
@@ -1728,6 +1739,84 @@ mod tests {
                 assert_eq!(lossy.messages.len(), 1, "{system}, case {n}: {:?}", lossy.messages);
                 assert_eq!(ids(lossy), clean, "{system}, case {n}");
             }
+        }
+    }
+
+    /// A point past ±180° is left out instead of stretching the input layer's extent to the
+    /// edge of the globe.
+    #[test]
+    fn a_point_past_the_antimeridian_is_left_out_of_the_extent() {
+        let placeless = "Generate Tessellation: 1 feature without a usable position was left out";
+        let ids = |r: ToolResult| {
+            let d = layer(r);
+            (0..d.features.len()).map(|row| d.value(row, 0).to_string()).collect::<Vec<_>>()
+        };
+        let expected = ["8766e0905ffffff", "8e3f991", "211b262000000000", "-11171,774"];
+        for ((system, res), expected) in SYSTEMS.into_iter().zip(expected) {
+            let p = serde_json::json!({"system": system, "resolution": res, "area": "Input Layer", "input": "pts"});
+            let mixed = grid(&One(points(&[(-74.1, 4.6, 1.0), (190.0, 4.6, 2.0)]), None), &p).unwrap();
+            assert_eq!(coded(&mixed), [(DroppedGeometry, placeless)], "{system}");
+            assert_eq!(ids(mixed), [expected], "{system}");
+        }
+    }
+
+    /// A line vertex past ±180° is left out of its extent and reported as a partial loss.
+    #[test]
+    fn a_line_vertex_past_the_antimeridian_is_left_out_of_the_extent() {
+        let partial = "Generate Tessellation: 1 feature has vertices without a usable position, which were left out of the area to cover";
+        let (a, b, past) = (Coord::new(-74.1, 4.6), Coord::new(-74.10001, 4.60001), Coord::new(190.0, 4.6));
+        let ids = |r: ToolResult| {
+            let d = layer(r);
+            (0..d.features.len()).map(|row| d.value(row, 0).to_string()).collect::<Vec<_>>()
+        };
+        let expected = ["8766e0905ffffff", "8e3f991", "211b262000000000", "-11171,774"];
+        for ((system, res), expected) in SYSTEMS.into_iter().zip(expected) {
+            let p = serde_json::json!({"system": system, "resolution": res, "area": "Input Layer", "input": "roads"});
+            let run = |line: Vec<Coord>| {
+                let mut d = Dataset::new("roads", GeometryType::Polyline, vec![]);
+                d.push(Some(Geometry::Line(vec![line])), vec![]);
+                grid(&One(d, None), &p).unwrap()
+            };
+            let lossy = run(vec![a, past, b]);
+            assert_eq!(coded(&lossy), [(DroppedGeometry, partial)], "{system}");
+            assert_eq!(ids(lossy), [expected], "{system}");
+        }
+    }
+
+    /// When every feature lacks a usable position, the refusal gives the count that was left out.
+    #[test]
+    fn an_all_placeless_layer_refusal_names_the_count() {
+        for (system, res) in SYSTEMS {
+            let p = serde_json::json!({"system": system, "resolution": res, "area": "Input Layer", "input": "pts"});
+            let e = grid(&One(points(&[(190.0, 4.6, 1.0), (-190.0, 4.7, 2.0)]), None), &p).unwrap_err();
+            assert_eq!(e, "pts has nothing to cover: 2 features without a usable position were left out", "{system}");
+        }
+    }
+
+    /// A refusal names the features with no geometry too: on their own, and beside the ones
+    /// without a usable position. A layer with no features at all keeps its own message.
+    #[test]
+    fn a_refusal_names_the_features_with_no_geometry() {
+        let layer_of = |placeless: usize, shapeless: usize| {
+            let mut d = Dataset::new("pts", GeometryType::Point, vec![]);
+            for _ in 0..placeless {
+                d.push(Some(Geometry::Point(Coord::new(190.0, 4.6))), vec![]);
+            }
+            for _ in 0..shapeless {
+                d.push(None, vec![]);
+            }
+            d
+        };
+        for (system, res) in SYSTEMS {
+            let p = serde_json::json!({"system": system, "resolution": res, "area": "Input Layer", "input": "pts"});
+            let refused = |d: Dataset| grid(&One(d, None), &p).unwrap_err();
+            assert_eq!(refused(layer_of(0, 3)), "pts has nothing to cover: 3 features have no geometry or an empty one", "{system}");
+            assert_eq!(
+                refused(layer_of(2, 1)),
+                "pts has nothing to cover: 2 features without a usable position were left out; 1 feature has no geometry or an empty one",
+                "{system}"
+            );
+            assert_eq!(refused(layer_of(0, 0)), "pts has no features to cover", "{system}");
         }
     }
 
