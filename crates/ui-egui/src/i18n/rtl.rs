@@ -37,9 +37,10 @@ use rustgis_engine::data::display_marks::{back_to_front, strong, visual_line};
 pub use rustgis_engine::data::display_marks::{has_rtl, has_rtl_letter, visual};
 
 /// Breaks `s` into display-form rows whose widths fit `max_width`. When `max_rows` is given,
-/// stops once `max_rows + 1` rows exist (enough to know truncation is needed) and splits oversized
-/// single words on back-to-front lines in logical character order so an early row cannot wrap
-/// across multiple physical rows in the toolkit.
+/// stops once `max_rows + 1` rows exist (enough to know truncation is needed) and splits any
+/// oversized single word on back-to-front lines in logical character order so an early row cannot
+/// wrap across multiple physical rows in the toolkit. Without it, only a word with right-to-left
+/// text is split.
 fn fit_rows(s: &str, max_width: f32, max_rows: Option<usize>, width: &dyn Fn(&str) -> f32) -> Vec<String> {
     let mut rows = Vec::new();
     for line in s.split('\n') {
@@ -124,9 +125,9 @@ fn ellipsize_row(logical: &str, max_width: f32, width: &dyn Fn(&str) -> f32) -> 
 }
 
 /// Splits one oversized word across rows in logical character order so each row fits `max_width`
-/// (taking at least one character per row), stopping once `max_rows` is exceeded. An LTR-start
-/// continuation slice is split before its first RTL letter so front-to-back rows never carry RTL
-/// letters.
+/// (taking at least one character per row), stopping once `max_rows` is exceeded. Without a row cap,
+/// a row ends after an underscore or hyphen where it can. An LTR-start continuation slice is split
+/// before its first RTL letter so front-to-back rows never carry RTL letters.
 fn push_oversized_word(mut rest: &str, max_width: f32, max_rows: Option<usize>, width: &dyn Fn(&str) -> f32, rows: &mut Vec<String>) {
     let shape = |chunk: &str| {
         if back_to_front(chunk) { visual_line(chunk) } else { chunk.to_owned() }
@@ -135,19 +136,28 @@ fn push_oversized_word(mut rest: &str, max_width: f32, max_rows: Option<usize>, 
         if max_rows.is_some_and(|cap| rows.len() > cap) {
             break;
         }
-        let chunk = if !back_to_front(rest)
-            && let Some(rtl_pos) = rest
-                .char_indices()
-                .find(|&(_, c)| {
-                    let mut buf = [0u8; 4];
-                    has_rtl_letter(c.encode_utf8(&mut buf))
-                })
-                .map(|(i, _)| i)
-            && rtl_pos > 0
-        {
-            rest.get(..rtl_pos).unwrap_or(rest)
-        } else {
-            rest
+        // Only as much of the word as is wider than the row, so its rest isn't measured for every row.
+        let mut take = 32usize;
+        let chunk = loop {
+            let near = rest.char_indices().nth(take).and_then(|(i, _)| rest.get(..i)).unwrap_or(rest);
+            let chunk = if !back_to_front(near)
+                && let Some(rtl_pos) = near
+                    .char_indices()
+                    .find(|&(_, c)| {
+                        let mut buf = [0u8; 4];
+                        has_rtl_letter(c.encode_utf8(&mut buf))
+                    })
+                    .map(|(i, _)| i)
+                && rtl_pos > 0
+            {
+                near.get(..rtl_pos).unwrap_or(near)
+            } else {
+                near
+            };
+            if near.len() == rest.len() || chunk.len() < near.len() || width(&shape(chunk)) > max_width {
+                break chunk;
+            }
+            take = take.saturating_mul(2);
         };
         let whole = shape(chunk);
         if width(&whole) <= max_width {
@@ -178,6 +188,11 @@ fn push_oversized_word(mut rest: &str, max_width: f32, max_rows: Option<usize>, 
         let Some(&cut) = ends.get(lo) else {
             break;
         };
+        // After the last underscore or hyphen in the row's second half, as letters cut apart lose their
+        // joined forms. Not with a row cap, where a shorter row could cut off text that fits.
+        let separator =
+            chunk.get(..cut).and_then(|head| head.rfind(['_', '-'])).filter(|&i| i > 0 && max_rows.is_none() && (i + 1) * 2 >= cut);
+        let cut = separator.map_or(cut, |i| i + 1);
         let (Some(head), Some(tail)) = (chunk.get(..cut), rest.get(cut..)) else {
             break;
         };
@@ -186,8 +201,9 @@ fn push_oversized_word(mut rest: &str, max_width: f32, max_rows: Option<usize>, 
     }
 }
 
-/// One line of [`fit`] or [`fit_max_rows`]: rows of whole words that fit (splitting oversized
-/// single words in logical character order when `max_rows` is given), each in display form.
+/// One line of [`fit`] or [`fit_max_rows`]: rows of whole words that fit, each in display form. An
+/// oversized single word is split in logical character order when `max_rows` is given or it has
+/// right-to-left text; the toolkit breaks a left-to-right one in order by itself.
 fn fit_line(line: &str, max_width: f32, max_rows: Option<usize>, width: &dyn Fn(&str) -> f32, rows: &mut Vec<String>) {
     let words: Vec<&str> = line.split(' ').collect();
     let mut start = 0;
@@ -196,15 +212,14 @@ fn fit_line(line: &str, max_width: f32, max_rows: Option<usize>, width: &dyn Fn(
             break;
         }
         // The widest run of words that fits, always at least one word: a single
-        // word wider than the row goes on one of its own (or splits in logical
-        // character order when a row cap is active).
+        // word wider than the row goes on one of its own or splits.
         let mut end = start + 1;
         while end < words.len() && width(&visual_line(&words[start..=end].join(" "))) <= max_width {
             end += 1;
         }
-        if max_rows.is_some()
-            && end == start + 1
+        if end == start + 1
             && let Some(&word) = words.get(start)
+            && (max_rows.is_some() || back_to_front(word) || has_rtl_letter(word))
             && width(&visual_line(word)) > max_width
         {
             push_oversized_word(word, max_width, max_rows, width, rows);
@@ -316,6 +331,10 @@ mod tests {
             assert!(rows[1].ends_with('…'), "row 2 should end with logical-end ellipsis: {rows:?}");
         }
 
+        // A row is filled past an underscore, as one more row would cut off text that fits.
+        let separated = format!("ابجد_{}", "ه".repeat(15));
+        assert_eq!(painted(&super::fit_max_rows(&separated, 10.0, 2, &chars)).replace('\n', ""), separated);
+
         // An LTR-start continuation inside an oversized mixed-script word ends before its first RTL
         // letter so no front-to-back row holds RTL letters (even when the LTR head itself wraps).
         let mixed_short_ltr = "تهرانتهرانABسلام";
@@ -325,6 +344,45 @@ mod tests {
         let mixed_long_ltr = "تهرانتهرانABCDEFGHIJKLMNOسلام";
         let fitted = painted(&super::fit_max_rows(mixed_long_ltr, 10.0, 4, &chars));
         assert_eq!(fitted, "تهرانتهران\nABCDEFGHIJ\nKLMNO\nسلام");
+    }
+
+    /// The toolkit would fill the rows of a word too wide for its row from the word's end.
+    #[test]
+    fn fit_splits_an_oversized_rtl_word_in_logical_order() {
+        let logical_row = |row: &str| rustgis_engine::data::display_marks::logical(row).unwrap_or_else(|| row.to_owned());
+        let chars = |t: &str| painted(t).chars().count() as f32;
+        let word = format!("آغازین_{}پایان", "ارتفاع_".repeat(20));
+        let fitted = painted(&super::fit(&format!("نقشه {word} (نیست)"), 10.0, &chars));
+        let rows: Vec<&str> = fitted.split('\n').collect();
+        assert!(rows.iter().all(|r| r.chars().count() <= 10), "{rows:?}");
+        assert_eq!(rows[1..rows.len() - 1].concat(), word);
+        assert!(rows[1..rows.len() - 2].iter().all(|r| r.ends_with('_')), "{rows:?}");
+        // A row ends after a hyphen too…
+        assert_eq!(painted(&super::fit("تهران-شمال-غرب", 8.0, &chars)), "تهران-\nشمال-غرب");
+        // …but not after one near its start, which would add a row.
+        for word in [format!("_{}", "ه".repeat(19)), format!("ابجد_{}", "ه".repeat(15))] {
+            assert_eq!(painted(&super::fit(&word, 10.0, &chars)).split('\n').map(|r| r.chars().count()).collect::<Vec<_>>(), [10, 10]);
+        }
+        assert_eq!(painted(&super::fit("ا _abcdefgه", 2.0, &chars)), "ا\n_a\nbc\nde\nfg\nه");
+        // A word with neither is cut between its letters.
+        assert_eq!(painted(&super::fit("الف بت ج", 2.0, &chars)), "ال\nف\nبت\nج");
+        // Persian digits alone are laid out back to front too.
+        assert_eq!(super::fit("۱۲۳۴۵۶", 4.0, &chars).split('\n').map(logical_row).collect::<Vec<_>>(), ["۱۲۳۴", "۵۶"]);
+        // A left-to-right word reads in order however the toolkit breaks it.
+        assert_eq!(painted(&super::fit("نقشه elevation_model_2023", 10.0, &chars)), "نقشه\nelevation_model_2023");
+    }
+
+    #[test]
+    fn splitting_an_oversized_word_measures_in_proportion_to_its_length() {
+        let measured = std::cell::Cell::new(0usize);
+        let chars = |row: &str| {
+            let n = painted(row).chars().count();
+            measured.set(measured.get() + n);
+            n as f32
+        };
+        let word = "تهران".repeat(1000);
+        assert_eq!(painted(&super::fit(&word, 10.0, &chars)).replace('\n', ""), word);
+        assert!(measured.get() < 30 * word.chars().count(), "measured {} characters", measured.get());
     }
 
     #[test]
@@ -400,8 +458,8 @@ mod tests {
     #[test]
     fn long_lines_break_where_the_next_row_stays_back_to_front() {
         let chars = |s: &str| s.chars().count() as f32;
-        // Every row of one word.
-        assert_eq!(fit("الف بت ج", 2.0, &chars), "الف\nبت\nج");
+        // Whole words, one to a row. `fit_splits_an_oversized_rtl_word_in_logical_order` has the narrower row.
+        assert_eq!(fit("الف بت ج", 3.0, &chars), "الف\nبت\nج");
         // A line that fits stays whole, in display form.
         assert_eq!(fit("پنل Symbology", 30.0, &chars), "پنل ygolobmyS");
         // A row that starts with a Latin word holds no right-to-left words, so
