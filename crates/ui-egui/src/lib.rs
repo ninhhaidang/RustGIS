@@ -6411,7 +6411,7 @@ impl RustGisApp {
             Self::record_full_file_database(&mut again, "path");
             finished = again;
             (id, &finished)
-        } else if matches!(id, "raster.reliefPreset" | "labels.placement") {
+        } else if matches!(id, "raster.reliefPreset" | "labels.placement" | "select.byAttributes") {
             // A relief preset is named: a saved one lives in this app's preferences, and a
             // built-in one may change between versions. The step holds the settings it applied (those
             // given with it, as they are), so a replay elsewhere lights the layer the same.
@@ -6423,8 +6423,9 @@ impl RustGisApp {
                     o.insert("settings".into(), Value::Object(settings));
                 }
             }
-            // The Label Weights window names its layer by id, which another map's layer can have: the
-            // step names it by its name, unless another layer of the map shares that name (case aside).
+            // The Label Weights window and Select By Attributes name their layer by id, which another
+            // map's layer can have: the step names it by its name, unless another layer of the map
+            // shares that name (case aside).
             // Then a name would replay on the first of them, so the id is kept and that is said, once a
             // recording for each name (on another map the id may be another layer's).
             match Self::layer_named_in(self.session.map(), params) {
@@ -8975,24 +8976,15 @@ impl RustGisApp {
                     self.dialogs.open_on_table(which, &self.session, id)?;
                     return Ok(Value::Null);
                 }
-                // Add Field and Calculate Field opened from a layer table act on its layer, like
-                // Calculate Geometry; the dialog keeps it while it is open.
-                if matches!(which, "addField" | "calculateField") && p.get("layer").is_some_and(|v| !v.is_null()) {
+                // Add Field, Calculate Field and Select By Attributes opened from a layer table act on
+                // its layer, like Calculate Geometry; the dialog keeps it while it is open. Select By
+                // Attributes opened as a failure's fix targets the layer that failed.
+                if matches!(which, "addField" | "calculateField" | "selectByAttributes") && p.get("layer").is_some_and(|v| !v.is_null()) {
                     let id = self.session.layer_id(p)?;
                     self.dialogs.open_on_layer(which, &self.session, id)?;
                     return Ok(Value::Null);
                 }
-                // Select By Attributes opened as a failure's fix targets the layer that failed.
-                let select_layer = if which == "selectByAttributes" && p.get("layer").is_some_and(|v| !v.is_null()) {
-                    let id = self.session.layer_id(p)?;
-                    self.session.map().layer(id).map(|l| l.name.clone())
-                } else {
-                    None
-                };
                 self.dialogs.open(which, &self.session)?;
-                if let Some(layer) = select_layer {
-                    self.dialogs.layer = layer;
-                }
                 // Rename Map / Rename Layout remember which one (`target`, by name; default the
                 // one in view), so renaming another from the Browser leaves the view alone.
                 if matches!(which, "renameMap" | "renameLayout") {
@@ -13067,6 +13059,22 @@ mod record_tests {
         app.run("layer.visibility", json!({})).unwrap();
         assert_eq!(app.ws.recording.as_ref().unwrap()[0].params["layer"], json!("Lakes"));
         assert_eq!(said(&app), 1);
+    }
+
+    /// Select By Attributes gives its layer by id: the step has the layer's name, for another map,
+    /// unless another layer shares it.
+    #[test]
+    fn a_select_by_attributes_step_names_its_layer() {
+        let mut app = RustGisApp::with_sample();
+        let [rivers, lakes] = ["Rivers", "Lakes"].map(|name| app.session.map().layer_by_name(name).unwrap().id);
+        app.ws.recording = Some(Vec::new());
+        let select = json!({"layer": rivers, "where": "name IS NOT NULL", "mode": "new"});
+        app.run("select.byAttributes", select.clone()).unwrap();
+        app.session.map_mut().layers.iter_mut().find(|l| l.id == lakes).unwrap().name = "Rivers".into();
+        app.run("select.byAttributes", select).unwrap();
+        let layers: Vec<_> = app.ws.recording.iter().flatten().map(|s| s.params["layer"].clone()).collect();
+        assert_eq!(layers, [json!("Rivers"), json!(rivers)]);
+        assert_eq!(app.session.notices.iter().filter(|n| n.text.contains("Two layers are named Rivers")).count(), 1);
     }
 
     /// The actual URL completion receiver says when a successful download cannot be recorded.
