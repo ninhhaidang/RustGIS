@@ -362,10 +362,26 @@ pub fn map_png_fitted(s: &mut Session, dpi: f64) -> Result<Vec<u8>, String> {
 }
 
 /// Renders the active map at the current view (or a requested size) to PNG bytes. Layers drawn
-/// without their cast shadows are said ([`saying_shadows`]).
+/// without their cast shadows are said ([`saying_shadows`]). A picture at a size of its own (a
+/// snapshot, a thumbnail) draws with the label lock the map has and takes none: it would hold the
+/// map's labels at places the user never saw (#5115).
 pub fn map_png(s: &mut Session, width: Option<f64>, height: Option<f64>, dpi: Option<f64>) -> Result<Vec<u8>, String> {
     let view_size = s.view_size;
-    saying_shadows(s, "The map image", |s| png_of(s.map_mut(), view_size, width, height, dpi, &Limit::none()))
+    // (A size that isn't a number asks for none, as in `export_view`.)
+    let sized = [width, height].iter().flatten().any(|v| v.is_finite());
+    let draw = |s: &mut Session| saying_shadows(s, "The map image", |s| png_of(s.map_mut(), view_size, width, height, dpi, &Limit::none()));
+    if sized { keeping_label_lock(s, draw) } else { draw(s) }
+}
+
+/// Runs `draw`, which draws the live map at a size of its own, and leaves the map's label lock as it
+/// was, taken or not, whether it drew or failed (#5115).
+pub(super) fn keeping_label_lock<T>(s: &mut Session, draw: impl FnOnce(&mut Session) -> T) -> T {
+    let (lock, anchors) = (s.map().label_lock.clone(), s.map().label_lock_line_anchors.clone());
+    let drawn = draw(s);
+    let map = s.map_mut();
+    map.label_lock = lock;
+    map.label_lock_line_anchors = anchors;
+    drawn
 }
 
 /// [`map_png`] for a caller that draws several frames inside one [`saying_shadows`], which says

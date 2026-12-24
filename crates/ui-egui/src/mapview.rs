@@ -6769,8 +6769,8 @@ fn say_locked_loading(session: &mut rustgis_engine::Session, loading: &[String])
 /// Names the tile layers whose labels the label lock held hides (#4607, #5115): every frame drawn
 /// with a lock leaves tile labels out, whether it placed any or not (its tiles still on their way,
 /// its tile labels crowded out by the layers'), on a flat Web Mercator map
-/// (`labelled_tile_layers`). Each is named once per map while that map holds the lock, however the
-/// lock was taken (a worker's frame or one drawn on the live map, in the main view or in a
+/// (`rustgis_render::labelled_tile_layers`). Each is named once per map while that map holds the
+/// lock, however the lock was taken (a worker's frame or one drawn on the live map, in the main view or in a
 /// side-by-side view) and whenever the layer starts drawing labels: there as the lock is taken, or
 /// added, shown, raised from opacity 0, picked as the basemap or flattened from a tilted view
 /// while it holds, or an archive or style read at last after a failed read (one still loading is
@@ -6803,7 +6803,8 @@ fn say_locked_tile_labels_for(app: &mut RustGisApp, map_index: usize, frame: Loc
     }
     let entry = app.map.lock_tiles.entry(map_id).or_default();
     entry.seen = Some(seen);
-    let new: Vec<(u64, String)> = labelled_tile_layers(map).into_iter().filter(|(id, _)| !entry.said.contains(id)).collect();
+    let new: Vec<(u64, String)> =
+        rustgis_engine::render::labelled_tile_layers(map, &map.camera).into_iter().filter(|(id, _)| !entry.said.contains(id)).collect();
     if new.is_empty() {
         return;
     }
@@ -6816,25 +6817,6 @@ fn say_locked_tile_labels_for(app: &mut RustGisApp, map_index: usize, frame: Loc
         &[("count", &new.len().to_string()), ("layers", &names)],
     );
     app.session.say(Note::loss(LossCode::DroppedLockedTileLabel, text));
-}
-
-/// The tile layers of `map` (runtime identity and name) that are drawn and can draw labels of
-/// their own (`tile_draws_labels`: not a style of pictures alone, raster tiles or an archive that
-/// can't be read) and whose labels a lock hides. None unless the map is a flat Web Mercator one,
-/// the only one whose tiles are drawn with their labels (the globe and other projections draw them
-/// as a mosaic without); none while it is tilted (a tilted view of a map with tile layers is drawn
-/// by `render_tilted`, which places every label afresh with the lock taken out, tile labels too,
-/// so a lock hides none); and none at opacity 0 (not drawn).
-fn labelled_tile_layers(map: &rustgis_engine::map::Map) -> Vec<(u64, String)> {
-    use rustgis_engine::map::projection::Flat;
-    if map.projection.is_globe() || !matches!(map.flat(), Flat::Mercator) || map.camera.pitch != 0.0 {
-        return Vec::new();
-    }
-    map.tiles
-        .iter()
-        .filter(|t| t.draws() && t.opacity > 0.0 && rustgis_engine::render::tile_draws_labels(t))
-        .map(|t| (t.instance_id(), t.name.clone()))
-        .collect()
 }
 
 /// The labelled layers of `drawn`, drawn at `camera`'s scale from the rows read for the view, whose

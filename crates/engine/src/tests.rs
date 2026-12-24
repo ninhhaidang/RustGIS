@@ -130,6 +130,7 @@ mod keyframe_turn;
 mod label_convert_callout;
 mod label_convert_sites;
 mod label_line_style;
+mod label_lock_pictures;
 #[path = "tests/label_obstacles.rs"]
 mod label_obstacles;
 mod label_priority;
