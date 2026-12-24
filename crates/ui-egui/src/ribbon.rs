@@ -5143,15 +5143,15 @@ pub(crate) fn raster_mask_form(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgi
     ui.label(egui::RichText::new(tl!("Where a raster's values are in a range:")).small().weak());
     egui::Grid::new(("raster_mask_grid", layer.id)).num_columns(2).show(ui, |ui| {
         let label = ui.label(tl!("Raster"));
+        let missing = !rasters.contains(&f.raster);
+        let (shown, accessible) = if missing {
+            missing_raster_label(&f.raster)
+        } else {
+            (crate::i18n::shaped(&f.raster), crate::i18n::fmt_raw("Raster: {name}", &[("name", &f.raster)]))
+        };
         if egui::containers::menu::is_in_menu(ui) {
             // A submenu, not a dropdown: a dropdown's list is a popup of its own, and opening it
             // closed the menu (#4529). The list can be long without pushing the form below it.
-            let missing = !rasters.contains(&f.raster);
-            let (shown, accessible) = if missing {
-                missing_raster_label(&f.raster)
-            } else {
-                (crate::i18n::shaped(&f.raster), crate::i18n::fmt_raw("Raster: {name}", &[("name", &f.raster)]))
-            };
             let submenu = crate::widgets::long_submenu(ui, &shown, |ui| {
                 // A RadioGroup, not a plain vertical, whose node screen readers never see.
                 let column = egui::UiBuilder::new()
@@ -5171,8 +5171,7 @@ pub(crate) fn raster_mask_form(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgi
             });
             submenu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, submenu.enabled(), &accessible));
         } else {
-            egui::ComboBox::from_id_salt(("raster_mask_raster", layer.id))
-                .selected_text(crate::i18n::shaped(&f.raster))
+            crate::widgets::wrapped_combo(ui, ("raster_mask_raster", layer.id), &shown)
                 .show_ui(ui, |ui| {
                     for r in &rasters {
                         ui.selectable_value(&mut f.raster, r.clone(), crate::i18n::shaped(r));
@@ -9754,6 +9753,101 @@ mod tests {
                 assert_eq!(labels.len(), 1, "only the hint label shows when unmasked");
             }
         }
+    }
+
+    /// Layer Properties' raster dropdown, with other rasters in the map, says when the mask's
+    /// raster is not in it, within the pane also for a long name (#5613); a present one shows its
+    /// bare name.
+    #[test]
+    fn layer_properties_says_when_a_raster_masks_raster_is_not_in_the_map() {
+        use egui::accesskit::Role;
+
+        for (raster, shown) in [
+            ("DEM A", "DEM A"),
+            ("Old DEM", "Old DEM (not in the map)"),
+            ("elevation_model_2023_clipped_10m_resampled_bilinear", "elevation_model_2023_clipped_10m_resampled_bilinear (not in the map)"),
+        ] {
+            let mut app = cities();
+            add_two_rasters(&mut app);
+            let cities_id = app.session.map().layer_by_name("Cities").unwrap().id;
+            app.session.map_mut().layer_mut(cities_id).unwrap().raster_mask =
+                Some(ValueMask { raster: raster.into(), min: None, max: None, inside: true, feather: 0.0 });
+            app.run("layer.select", json!({"layer": "Cities"})).unwrap();
+            app.ui.layer_properties_tab = crate::layerprops::Topic::Display;
+            let mut fonts = false;
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(320.0, 900.0)).build_ui_state(
+                move |ui, app: &mut RustGisApp| {
+                    if !fonts {
+                        crate::theme::install_fonts(ui.ctx(), &[], None);
+                        fonts = true;
+                        return;
+                    }
+                    let t = crate::theme::Tokens::light();
+                    crate::layerprops::show(app, ui, &t);
+                },
+                app,
+            );
+            h.run();
+            let combo = h.get_by_role_and_label(Role::ComboBox, "Raster");
+            assert_eq!(combo.value().as_deref(), Some(shown));
+            // The Masking dropdown above shows the name too: past the edge, it would widen the pane's contents.
+            for combo in [h.get_by_role_and_label(Role::ComboBox, "Masking"), combo] {
+                assert!(combo.rect().right() <= 320.0, "{:?} at {:?} is within the pane", combo.value(), combo.rect());
+            }
+            combo.click();
+            h.run();
+            h.get_by_label("DEM B").click();
+            h.run();
+            let combo = h.get_by_role_and_label(Role::ComboBox, "Raster");
+            assert_eq!(combo.value().as_deref(), Some("DEM B"), "a present raster picked over {raster}");
+        }
+    }
+
+    /// In Persian, a missing mask raster's name too long for one line starts on the raster
+    /// dropdown's first row, not its last, as the box's own wrapping would put it, and a screen
+    /// reader gets it in logical order, without display marks (#5613).
+    #[test]
+    fn a_long_missing_raster_mask_keeps_its_rows_in_reading_order() {
+        use egui::accesskit::Role;
+        use rustgis_engine::render::fonts::{ScriptFont, script_font};
+
+        let Some((bytes, _)) = script_font(ScriptFont::Arabic) else {
+            // On CI a missing face fails, so the check is never skipped there unseen.
+            assert!(std::env::var_os("CI").is_none(), "no installed face draws Persian");
+            eprintln!("skipped: no installed face draws Persian");
+            return;
+        };
+        let extra =
+            vec![("script-arabic".to_string(), std::sync::Arc::new(egui::FontData::from_owned(bytes.clone())), Some(ScriptFont::Arabic))];
+        let mut app = cities();
+        add_two_rasters(&mut app);
+        let id = app.session.map().layer_by_name("Cities").unwrap().id;
+        app.session.map_mut().layer_mut(id).unwrap().raster_mask =
+            Some(ValueMask { raster: "elevation_model_2023_clipped_10m".into(), min: None, max: None, inside: true, feather: 0.0 });
+        let previous = crate::i18n::current();
+        crate::i18n::set_current(crate::i18n::lang_from_tag("fa").unwrap());
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(vec2(300.0, 400.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &extra, Some(ScriptFont::Arabic));
+                    ui.ctx().add_plugin(crate::i18n::LogicalOutput);
+                    fonts = true;
+                    return;
+                }
+                let layer = app.session.map().layer(id).unwrap().clone();
+                raster_mask_form(ui, app, &layer);
+            },
+            app,
+        );
+        h.run();
+        let shown = h.get_by_role(Role::ComboBox).value();
+        let logical = crate::i18n::fmt_raw("{name} (not in the map)", &[("name", "elevation_model_2023_clipped_10m")]);
+        crate::i18n::set_current(previous);
+        let shown = shown.unwrap();
+        assert!(shown.contains('\n'), "{shown:?}");
+        let unspaced = |s: &str| s.split_whitespace().collect::<String>();
+        assert_eq!(unspaced(&shown), unspaced(&logical), "the rows, read from the first to the last");
     }
 
     /// In a right-to-left language (Persian), a missing raster mask's accessible name stays in
