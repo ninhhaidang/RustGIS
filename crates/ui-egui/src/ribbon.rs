@@ -9850,6 +9850,62 @@ mod tests {
         assert_eq!(unspaced(&shown), unspaced(&logical), "the rows, read from the first to the last");
     }
 
+    /// A Persian name with no space, too long for one line, is painted in the rows it was broken into
+    /// in both of Layer Properties' dropdowns: a row broken again there would start with its end (#5655).
+    #[test]
+    fn a_long_right_to_left_raster_masks_name_is_painted_in_reading_order() {
+        use rustgis_engine::render::fonts::{ScriptFont, script_font};
+
+        fn galleys(shape: &egui::Shape, out: &mut Vec<std::sync::Arc<egui::Galley>>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| galleys(s, out)),
+                egui::Shape::Text(t) if t.galley.text().contains("ارتفاع") => out.push(t.galley.clone()),
+                _ => {}
+            }
+        }
+        let Some((bytes, _)) = script_font(ScriptFont::Arabic) else {
+            // On CI a missing face fails, so the check is never skipped there unseen.
+            assert!(std::env::var_os("CI").is_none(), "no installed face draws Persian");
+            eprintln!("skipped: no installed face draws Persian");
+            return;
+        };
+        let extra =
+            vec![("script-arabic".to_string(), std::sync::Arc::new(egui::FontData::from_owned(bytes.clone())), Some(ScriptFont::Arabic))];
+        let mut app = cities();
+        add_two_rasters(&mut app);
+        let id = app.session.map().layer_by_name("Cities").unwrap().id;
+        app.session.map_mut().layer_mut(id).unwrap().raster_mask =
+            Some(ValueMask {
+                raster: format!("آغاز_{}پایان", "ارتفاع_".repeat(12)), min: None, max: None, inside: true, feather: 0.0
+            });
+        app.run("layer.select", json!({"layer": "Cities"})).unwrap();
+        app.ui.layer_properties_tab = crate::layerprops::Topic::Display;
+        let previous = crate::i18n::current();
+        crate::i18n::set_current(crate::i18n::lang_from_tag("fa").unwrap());
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(vec2(320.0, 900.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &extra, Some(ScriptFont::Arabic));
+                    fonts = true;
+                    return;
+                }
+                crate::layerprops::show(app, ui, &crate::theme::Tokens::light());
+            },
+            app,
+        );
+        h.run();
+        crate::i18n::set_current(previous);
+        let mut names = Vec::new();
+        h.output().shapes.iter().for_each(|s| galleys(&s.shape, &mut names));
+        assert_eq!(names.len(), 2, "the Masking and Raster dropdowns");
+        for name in names {
+            let broken = name.text().split('\n').count();
+            assert!(broken > 1, "{:?}", name.text());
+            assert_eq!(name.rows.len(), broken, "{:?}", name.text());
+        }
+    }
+
     /// In a right-to-left language (Persian), a missing raster mask's accessible name stays in
     /// logical order without display marks, in both the no-rasters branch and the submenu branch.
     #[test]
