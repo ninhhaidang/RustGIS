@@ -1887,8 +1887,10 @@ mod tests {
         let mut s = session(64 << 10);
         let layer = &mut s.map_mut().layers[0];
         let field = layer.dataset.ensure_field("score", FieldType::Double);
-        for _ in 1..4096 {
-            layer.dataset.push(None, vec![Value::Text("x".repeat(64)), Value::Null]);
+        // Text of its own in each row, so the full part these rows make can't keep it as a
+        // dictionary: the rows hold more than the budget leaves however they are kept.
+        for i in 1..4096 {
+            layer.dataset.push(None, vec![Value::Text(format!("{i:x>128}")), Value::Null]);
         }
         layer.selection = vec![0];
         let before = layer.dataset.features.clone();

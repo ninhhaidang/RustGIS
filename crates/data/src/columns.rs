@@ -2067,6 +2067,11 @@ impl Table {
             for c in &mut p.cols {
                 grow(make_dense_mut(c, copy)).push(values.next().unwrap_or(Value::Null));
             }
+            // A part this row fills is stored as a reader's is (numbers, packed text or a
+            // dictionary), a column at a time, so rows a tool makes keep what read rows keep.
+            if p.len() == PART {
+                p.encode_cols(None);
+            }
             if let Some(end) = self.starts.last_mut() {
                 *end = end.saturating_add(1);
             }
@@ -3010,7 +3015,13 @@ mod tests {
         assert!(t.parts().is_empty());
         let t = Arc::get_mut(&mut t).unwrap();
         t.extend(rows(PART * 2 + 3), &mut |_| panic!("no rows are shared"));
-        assert_eq!(t.parts().iter().map(buffers).collect::<Vec<_>>(), reserved);
+        // The full parts keep their reserved ids and geometry, their columns encoded as they fill;
+        // the last part keeps every reserved buffer.
+        let rows_of = |b: &(*const u64, usize, *const Option<Geometry>, usize, Vec<(*const Value, usize)>)| (b.0, b.1, b.2, b.3);
+        let filled: Vec<_> = t.parts().iter().map(buffers).collect();
+        assert_eq!(filled.iter().map(rows_of).collect::<Vec<_>>(), reserved.iter().map(rows_of).collect::<Vec<_>>());
+        assert!(t.parts()[..2].iter().all(|p| p.cols.iter().all(|c| c.is_encoded())));
+        assert_eq!(filled.last(), reserved.last());
         assert!(t.spare.is_empty());
         assert!(t.uniform);
         assert_eq!(t.parts().iter().map(Part::len).collect::<Vec<_>>(), [PART, PART, 3]);
@@ -3270,6 +3281,38 @@ mod tests {
         packed.retain(&keep, &mut |_| panic!("unshared storage must move"));
         assert!(packed.parts().iter().all(|p| !p.cols[0].is_encoded()));
         assert_eq!(values(&packed), expected(&mut (1..PART * 2)));
+    }
+
+    /// Rows a tool pushes one at a time are held as rows built whole are: each part they fill is
+    /// encoded, so a wide output keeps what a layer read from a file keeps, and its values read back.
+    #[test]
+    fn pushed_rows_are_packed_as_rows_built_whole() {
+        let row = |i: usize| Feature {
+            id: i as u64 + 1,
+            geometry: None,
+            attrs: vec![
+                Value::Int(i as i64),
+                Value::Text(format!("{i:06} MAIN ST")),
+                Value::Text(["A", "B", "C"][i % 3].into()),
+                Value::Float(i as f64 / 3.0),
+                if i.is_multiple_of(9) { Value::Null } else { Value::Text(format!("owner {i}")) },
+            ],
+        };
+        let n = PART * 2 + 7;
+        let whole = Table::from_rows((0..n).map(row).collect());
+        let mut pushed = Table::default();
+        for i in 0..n {
+            pushed.push(row(i), &mut |_| panic!("no rows are shared"));
+        }
+        let full = |t: &Table| t.parts().iter().take(2).fold(0usize, |b, p| b.saturating_add(p.bytes()));
+        assert!(pushed.parts().iter().take(2).all(|p| p.cols.iter().all(|c| c.is_encoded())));
+        assert_eq!(full(&pushed), full(&whole));
+        // The short last part is still growing: it stays as values, so the next push is cheap.
+        assert!(pushed.parts()[2].cols.iter().all(|c| !c.is_encoded()));
+        assert_eq!(table_rows(&pushed), (0..n).map(row).collect::<Vec<_>>());
+        // An edit to a packed row reads back.
+        pushed.set_value(5, 1, Value::Text("changed".into()), &mut |_| {});
+        assert_eq!(pushed.part_of(5).and_then(|(p, i)| p.cols[1].cloned(i)), Some(Value::Text("changed".into())));
     }
 
     #[test]

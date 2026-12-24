@@ -692,7 +692,8 @@ fn ambiguous_polar_area_is_a_counted_expression_error() {
 }
 
 /// Dates, date-times and yes/no kept typed (a layer read whole) select the rows they select kept
-/// as values (rows added one at a time).
+/// as values (rows added one at a time, then a row removed before them, which decodes the parts
+/// it moves rows in).
 #[test]
 fn typed_dates_and_yes_no_select_what_values_do() {
     let fields = vec![Field::new("issued", FieldType::Date), Field::new("ts", FieldType::DateTime), Field::new("open", FieldType::Boolean)];
@@ -707,9 +708,11 @@ fn typed_dates_and_yes_no_select_what_values_do() {
         vec![Value::Date(issued.unwrap()), Value::DateTime(ts.unwrap()), Value::Bool(i.is_multiple_of(3))]
     };
     let mut values = Dataset::new("t", GeometryType::None, fields.clone());
+    values.push(None, row(0));
     for i in 0..n {
         values.push(None, row(i));
     }
+    values.features.remove_row(0);
     let mut typed = Dataset::new("t", GeometryType::None, fields);
     typed.features = crate::Features::from((0..n).map(|i| crate::Feature::new(i as u64 + 1, None, row(i))).collect::<Vec<_>>());
     let parts = |d: &Dataset| d.features.table.parts().iter().map(|p| p.cols.iter().all(|c| c.is_typed())).collect::<Vec<_>>();
