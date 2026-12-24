@@ -591,7 +591,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
             vec![rustgis_data::Field::new("n", rustgis_data::FieldType::Integer)],
         );
         for i in 0..64 {
-            table.features.push_row(rustgis_data::Feature { id: i + 1, geometry: None, attrs: vec![rustgis_data::Value::Int(i as i64)] });
+            table.features.push_row(rustgis_data::Feature::new(i + 1, None, vec![rustgis_data::Value::Int(i as i64)]));
         }
         let data = base64::engine::general_purpose::STANDARD.encode(rustgis_data::source::parquet::write(&table).unwrap());
         read(&s, "layer.addDataBytes", &json!({"fileName": "t.parquet", "data": data}));

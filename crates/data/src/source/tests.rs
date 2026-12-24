@@ -2746,11 +2746,11 @@ fn big(n: usize, parquet: bool) -> Vec<u8> {
         for j in 0..n {
             let c = Coord::new(-179.0 + 358.0 * i as f64 / n as f64, -80.0 + 160.0 * j as f64 / n as f64);
             let id = (i * n + j) as u64;
-            ds.features.push_row(crate::Feature {
-                id: id + 1,
-                geometry: Some(Geometry::Point(c)),
-                attrs: vec![Value::Text(format!("p{i}_{j}")), Value::Int(id as i64)],
-            });
+            ds.features.push_row(crate::Feature::new(
+                id + 1,
+                Some(Geometry::Point(c)),
+                vec![Value::Text(format!("p{i}_{j}")), Value::Int(id as i64)],
+            ));
         }
     }
     if !parquet {
@@ -7281,8 +7281,7 @@ fn streamed_export_progress_counts_each_source_row_once() {
 fn unbounded_parquet_view_bounds_aggregate_row_masks() {
     let p = dir().join("many-groups.parquet");
     let mut ds = Dataset::new("pts", GeometryType::Point, vec![]);
-    ds.features =
-        (0..40_000).map(|id| crate::Feature { id, geometry: Some(Geometry::Point(Coord::new(-81.0, 0.0))), attrs: vec![] }).collect();
+    ds.features = (0..40_000).map(|id| crate::Feature::new(id, Some(Geometry::Point(Coord::new(-81.0, 0.0))), vec![])).collect();
     write_projected_parquet_fixture(&ds, &p, 100, true);
     let source = parquet::ParquetSource::open_path(&p, "pts").unwrap().with_scan_bytes(32 << 10);
     let req = Request { extent: Some(Extent::new(-120.0, -30.0, 10.0, 30.0)), limit: 10, own: None };
@@ -7770,7 +7769,7 @@ fn plain_parquet_table(rows: i64) -> Dataset {
             Value::Date(crate::Date::from_days(20_727 + i).unwrap()),
             Value::DateTime(crate::DateTime::local(1_790_856_000_000_000 + i * 1_000_000).unwrap()),
         ];
-        ds.features.push_row(crate::Feature { id: i as u64 + 1, geometry: None, attrs });
+        ds.features.push_row(crate::Feature::new(i as u64 + 1, None, attrs));
     }
     ds
 }
@@ -7815,7 +7814,7 @@ fn parquet_naming_a_missing_geometry_column_still_fails() {
     assert!(error.contains("no column 'geom'"), "{error}");
 
     let mut points = Dataset::new("pts", crate::GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
-    points.features.push_row(crate::Feature { id: 1, geometry: Some(Geometry::Point(Coord::new(1.0, 2.0))), attrs: vec![Value::Int(7)] });
+    points.features.push_row(crate::Feature::new(1, Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Value::Int(7)]));
     let src = open_bytes("pts.parquet", parquet::write(&points).unwrap(), None).unwrap();
     assert_eq!((src.info().format, src.info().geometry_type), ("GeoParquet", crate::GeometryType::Point));
     let batch = src.read(&Request::all()).unwrap();

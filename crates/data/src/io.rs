@@ -11119,8 +11119,7 @@ fn text_losses_written(ds: &Dataset, ext: &str, name_field: Option<usize>) -> Re
                 break;
             }
         }
-        let mut placed: Vec<crate::Feature> =
-            run.iter().map(|f| crate::Feature { id: f.id(), geometry: f.geometry().cloned(), attrs: Vec::new() }).collect();
+        let mut placed: Vec<crate::Feature> = run.iter().map(|f| crate::Feature::new(f.id(), f.geometry().cloned(), Vec::new())).collect();
         project_each_leaving_out(&mut placed, &to, false)?;
         let rows = run.iter().zip(placed).map(|(f, p)| Row { id: f.id(), geometry: p.geometry.map(Cow::Owned), row: *f });
         losses += TextLosses::of_rows(rows, &ds.fields, ds.geometry_type, ext, name_field);
@@ -14752,13 +14751,13 @@ mod tests {
         assert_eq!(losses, CsvLosses { unwritten: 1, ..CsvLosses::default() });
         assert!(losses.notes(&ds.fields, "t.csv")[0].contains("the geometry of 1 feature wasn't written"));
         assert!(!to_csv(&ds).unwrap().contains("longitude"));
-        let points = [crate::Feature { id: 0, geometry: Some(Geometry::Point(Coord::new(1.0, 2.0))), attrs: vec![] }];
+        let points = [crate::Feature::new(0, Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![])];
         assert_eq!(
             CsvLosses::of(points.iter().map(crate::Feature::as_row), GeometryType::Point, &[]).unwrap(),
             CsvLosses { points: true, ..CsvLosses::default() }
         );
         // A multipoint without a point in a point layer gets empty coordinate cells.
-        let empty = [crate::Feature { id: 1, geometry: Some(Geometry::MultiPoint(vec![])), attrs: vec![] }];
+        let empty = [crate::Feature::new(1, Some(Geometry::MultiPoint(vec![])), vec![])];
         assert_eq!(
             CsvLosses::of(empty.iter().map(crate::Feature::as_row), GeometryType::Point, &[]).unwrap(),
             CsvLosses { unwritten: 1, points: true, unusable_points: 1, ..CsvLosses::default() }
@@ -17971,11 +17970,11 @@ mod tests {
         let mut ds = Dataset::new("points", GeometryType::Point, fields);
         for i in 0..3000u64 {
             let c = Coord::new(i as f64 / 100.0, (i % 80) as f64);
-            ds.features.push_row(crate::Feature {
-                id: i + 1,
-                geometry: Some(Geometry::Point(c)),
-                attrs: vec![Value::Text(format!("p{i}")), Value::Int(i as i64)],
-            });
+            ds.features.push_row(crate::Feature::new(
+                i + 1,
+                Some(Geometry::Point(c)),
+                vec![Value::Text(format!("p{i}")), Value::Int(i as i64)],
+            ));
         }
         let dir = tempfile::tempdir().unwrap();
         let exts = ["geojson", "csv", "fgb", "gpkg", "parquet", "shp", "kml", "gpx"];

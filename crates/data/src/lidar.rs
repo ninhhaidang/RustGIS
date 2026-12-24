@@ -213,7 +213,7 @@ impl Point {
                 None => attrs.extend([Value::Null, Value::Null, Value::Null]),
             }
         }
-        Some(Feature { id, geometry: Some(Geometry::Point(c)), attrs })
+        Some(Feature::new(id, Some(Geometry::Point(c)), attrs))
     }
 }
 

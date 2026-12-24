@@ -237,8 +237,9 @@ fn value_bytes(row: crate::RowRef<'_>, width: usize) -> usize {
 /// The most a copy of `row`, of `width` values, holds in columns.
 fn row_bytes(row: crate::RowRef<'_>, width: usize) -> usize {
     value_bytes(row, width)
-        .saturating_add(size_of::<u64>() + size_of::<Option<crate::Geometry>>())
+        .saturating_add(size_of::<u64>() + size_of::<Option<crate::Shape>>())
         .saturating_add(row.geometry().map_or(0, |g| g.heap_bytes(&block)))
+        .saturating_add(row.zm().map_or(0, |zm| zm.stored_bytes(&block)))
 }
 
 /// What is said of the `features` whose geometry mixed types, each now in several layers: nothing
@@ -307,7 +308,7 @@ pub(crate) fn push(rows: &mut ReadRows<'_>, row: Feature, part: bool, body: Opti
                     progress.note_split_refusal(&error);
                     return Err(error);
                 }
-                if let Err(error) = rows.push(Feature { id: row.id, geometry: Some(geometry), attrs: row.attrs.clone() }, || held) {
+                if let Err(error) = rows.push(Feature::new(row.id, Some(geometry), row.attrs.clone()), || held) {
                     progress.note_split_refusal(&error);
                     return Err(error);
                 }
@@ -337,6 +338,18 @@ mod tests {
     use super::*;
     use crate::{Coord, Geometry};
 
+    /// A row copied out of a mixed part is charged for the heights copied with it.
+    #[test]
+    fn a_copied_rows_estimate_counts_its_heights() {
+        use crate::{Shape, Zm};
+        let point = Geometry::Point(Coord::new(1.0, 2.0));
+        let tall = Shape::with_zm(point.clone(), Zm::new(Some(vec![3.0]), None).unwrap()).ok();
+        let (tall, flat) = (Feature::with_shape(1, tall, Vec::new()), Feature::new(1, Some(point), Vec::new()));
+        // One allocation for the entry: the geometry and its values.
+        let entry = block(size_of::<Geometry>() + size_of::<Zm>());
+        assert_eq!(super::row_bytes(tall.as_row(), 0), super::row_bytes(flat.as_row(), 0) + entry);
+    }
+
     /// A database row holding a collection gives a whole read a row of each type, with its id and
     /// attributes, and says no loss; a read a view at a time keeps its first type and says the loss.
     #[cfg(not(target_arch = "wasm32"))]
@@ -351,7 +364,7 @@ mod tests {
         body.extend(crate::wkb::encode(&Geometry::Line(vec![vec![at(0.0), at(1.0)]])));
         let (geometry, part) = crate::wkb::decode_parts(&body).unwrap();
         assert!(part);
-        let row = Feature { id: 7, geometry: Some(geometry), attrs: vec![Value::Int(3)] };
+        let row = Feature::new(7, Some(geometry), vec![Value::Int(3)]);
 
         let (progress, mut whole) = (SplitProgress::default(), Vec::new());
         let check = |_: usize| -> Result<()> { Ok(()) };
@@ -431,7 +444,7 @@ mod tests {
         fn read(&self, _: &super::super::Request) -> Result<super::super::Batch> {
             self.reads.fetch_add(1, Relaxed);
             let mut batch = super::super::Batch { complete: true, matched: 1, ..Default::default() };
-            batch.features.push(Feature { id: 1, geometry: Some(Geometry::Point(Coord::new(1.0, 2.0))), attrs: Vec::new() });
+            batch.features.push(Feature::new(1, Some(Geometry::Point(Coord::new(1.0, 2.0))), Vec::new()));
             batch.notes.extend(super::super::part_kept_note(1));
             Ok(batch)
         }
@@ -474,7 +487,7 @@ mod tests {
                     body.extend(crate::wkb::encode(&Geometry::Point(at(1.0))));
                     body.extend(crate::wkb::encode(&Geometry::Line(vec![vec![at(0.0), at(1.0)]])));
                     let (geometry, part) = crate::wkb::decode_parts(&body).unwrap();
-                    let row = Feature { id: 1, geometry: Some(geometry), attrs: Vec::new() };
+                    let row = Feature::new(1, Some(geometry), Vec::new());
                     let mut failing_visit =
                         |_f: Feature, _d: usize| -> Result<()> { Err(DataError::Format("not enough memory to grow column".into())) };
                     let mut sink = ReadRows::Whole { check_workspace, workspace_left: None, visit: &mut failing_visit, split: Some(split) };
@@ -514,7 +527,7 @@ mod tests {
         body.extend(crate::wkb::encode(&Geometry::Point(at(1.0))));
         body.extend(crate::wkb::encode(&Geometry::Line(vec![vec![at(0.0), at(1.0)]])));
         let (geometry, part) = crate::wkb::decode_parts(&body).unwrap();
-        let row = Feature { id: 1, geometry: Some(geometry), attrs: Vec::new() };
+        let row = Feature::new(1, Some(geometry), Vec::new());
         let (progress, first) = (SplitProgress::default(), crate::wkb::decode_workspace(&body) + block(body.len()));
         // Room for the row's own decode, not for its other types.
         let check = |n: usize| -> Result<()> {

@@ -14959,7 +14959,7 @@ fn a_parquet_table_whose_server_stops_answering_ranges_is_downloaded() {
                 char::from(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[(seed >> 58) as usize])
             })
             .collect();
-        ds.features.push_row(Feature { id: i, geometry: None, attrs: vec![Cell::Int(i as i64), Cell::Text(b)] });
+        ds.features.push_row(Feature::new(i, None, vec![Cell::Int(i as i64), Cell::Text(b)]));
     }
     let body = std::sync::Arc::new(rustgis_data::source::parquet::write(&ds).unwrap());
     assert!(body.len() > 256 << 10, "{}", body.len());

@@ -687,11 +687,11 @@ fn series_style_follows_the_index_feature_in_both_frames() {
     let mut ds = Dataset::new("Tracts", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
     for (x, id, name) in [(-0.18, 71, "West"), (0.04, 295, "East")] {
         let ring = [(x, -0.06), (x + 0.14, -0.06), (x + 0.14, 0.06), (x, 0.06), (x, -0.06)];
-        ds.features.push_row(Feature {
+        ds.features.push_row(Feature::new(
             id,
-            geometry: Some(Geometry::Polygon(vec![vec![ring.map(|(x, y)| Coord::new(x, y)).to_vec()]])),
-            attrs: vec![Value::Text(name.into())],
-        });
+            Some(Geometry::Polygon(vec![vec![ring.map(|(x, y)| Coord::new(x, y)).to_vec()]])),
+            vec![Value::Text(name.into())],
+        ));
     }
     let mut main = Map::new("Main");
     let mut locator = Map::new("Locator");

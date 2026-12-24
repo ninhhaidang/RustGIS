@@ -618,11 +618,11 @@ fn web_map_and_locator_notify_when_feature_limit_is_reached() {
             rows.reserve(count);
         });
         for i in 0..count {
-            ds.features.push_row(Feature {
-                id: i as u64 + 1,
-                geometry: Some(Geometry::Point(Coord::new(0.0, 0.0))),
-                attrs: vec![AttrValue::Text("p".into())],
-            });
+            ds.features.push_row(Feature::new(
+                i as u64 + 1,
+                Some(Geometry::Point(Coord::new(0.0, 0.0))),
+                vec![AttrValue::Text("p".into())],
+            ));
         }
         let mut s = Session::new(Project::default());
         s.map_mut().add_layer(Layer::new(1, ds));
@@ -665,7 +665,7 @@ fn web_map_and_locator_notify_when_feature_limit_is_reached() {
     let places = &mut big.map_mut().layers[0].dataset;
     let nan = Some(Geometry::Point(Coord::new(f64::NAN, 1.0)));
     for (id, geometry) in [(300_001, None), (300_002, Some(Geometry::MultiPoint(Vec::new()))), (300_003, nan)] {
-        places.features.push_row(Feature { id, geometry, attrs: vec![AttrValue::Text("p".into())] });
+        places.features.push_row(Feature::new(id, geometry, vec![AttrValue::Text("p".into())]));
     }
     let mark = big.notice_mark();
     big.run("share.locator", &json!({"layer": "Places", "path": dir.join("big.rgisloc").display().to_string()})).unwrap();
@@ -820,7 +820,7 @@ fn web_map_past_the_feature_limit_still_refuses_a_layer_it_cannot_place() {
     use rustgis_geom::Coord;
     use rustgis_map::Layer;
 
-    let point = |id: u64| Feature { id, geometry: Some(Geometry::Point(Coord::new(0.0, 0.0))), attrs: vec![AttrValue::Text("p".into())] };
+    let point = |id: u64| Feature::new(id, Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![AttrValue::Text("p".into())]);
     let mut big = Dataset::new("Many", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
     big.features.edit_rows(|rows| {
         rows.reserve(200_001);

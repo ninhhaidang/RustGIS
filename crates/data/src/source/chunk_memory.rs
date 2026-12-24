@@ -27,7 +27,13 @@ pub fn feature_bytes(f: &Feature) -> usize {
             _ => 0,
         })
     });
-    attrs.saturating_add(f.geometry.as_ref().map_or(0, geometry_bytes))
+    attrs.saturating_add(shape_bytes(f))
+}
+
+/// Heap storage owned by a row's geometry, and by its heights and measures when it carries them.
+pub(crate) fn shape_bytes(f: &Feature) -> usize {
+    let zm = f.zm.as_deref().map_or(0, |zm| size_of::<crate::Zm>().saturating_add(zm.heap_bytes(&|bytes| bytes)));
+    f.geometry.as_ref().map_or(0, geometry_bytes).saturating_add(zm)
 }
 
 /// Actual allocated chunk storage, including spare capacity.

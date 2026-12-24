@@ -16368,7 +16368,7 @@ mod geodatabase_tests {
         use rustgis_data::{Dataset, Feature, Field, FieldType, GeometryType, Value};
         let mut ds = Dataset::new("t", GeometryType::None, vec![Field::new("n", FieldType::Integer)]);
         let rows = rustgis_map::source::STREAM_ABOVE + 1;
-        ds.features = (1..=rows).map(|id| Feature { id, geometry: None, attrs: vec![Value::Int(id as i64)] }).collect();
+        ds.features = (1..=rows).map(|id| Feature::new(id, None, vec![Value::Int(id as i64)])).collect();
         let dir = std::env::temp_dir().join(format!("rustgis-link-parquet-table-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.parquet");

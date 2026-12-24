@@ -474,7 +474,7 @@ impl GeoJsonSource {
                     let attrs = geojson_attrs(&mut json, &self.info.fields, |bytes| rows.check_workspace(live.saturating_add(bytes)))?;
                     batch.matched += 1;
                     drop(json);
-                    let feature = Feature { id: u64::from(i) + 1, geometry, attrs };
+                    let feature = Feature::new(u64::from(i) + 1, geometry, attrs);
                     rows.push(feature, || buffers)?;
                 }
                 Err(()) => batch.skipped += 1,
@@ -681,7 +681,7 @@ impl GeoJsonSource {
             Err(()) => return Ok(SampleFeature::Unreadable),
         };
         let attrs = geojson_attrs(&mut json, &self.info.fields, check_attrs)?;
-        Ok(SampleFeature::Kept(Feature { id: u64::from(i) + 1, geometry, attrs }))
+        Ok(SampleFeature::Kept(Feature::new(u64::from(i) + 1, geometry, attrs)))
     }
 
     /// A matching feature's optional geometry. A null shape still belongs in a whole read.

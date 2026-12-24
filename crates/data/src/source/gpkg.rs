@@ -925,7 +925,7 @@ impl GpkgSource {
             ValueRef::Blob(b) if !is_whole_empty_blob(b) => b,
             // An unlocated row (NULL, or an empty geometry) matches no view extent.
             ValueRef::Null | ValueRef::Blob(_) if keep_unlocated || req.extent.is_none() => {
-                return Ok(Row::Feature(Feature { id, geometry: None, attrs: attrs()? }, false));
+                return Ok(Row::Feature(Feature::new(id, None, attrs()?), false));
             }
             ValueRef::Null | ValueRef::Blob(_) => return Ok(Row::Skip),
             _ => return Ok(Row::Bad),
@@ -941,7 +941,7 @@ impl GpkgSource {
             return Ok(Row::Skip);
         }
         let part = keep_geometry && wkb::drops_members(body, &placed.geometry);
-        Ok(Row::Feature(Feature { id, geometry: keep_geometry.then_some(placed.geometry), attrs: attrs()? }, part))
+        Ok(Row::Feature(Feature::new(id, keep_geometry.then_some(placed.geometry), attrs()?), part))
     }
 }
 

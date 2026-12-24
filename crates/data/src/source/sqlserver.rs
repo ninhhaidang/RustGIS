@@ -1333,7 +1333,7 @@ impl SqlServerSource {
         let (geometry, part) = wkb::decode_parts(bytes_of(at(r, 1))?)?;
         let super::Placed { geometry, lonlat } = self.reproject.read(geometry)?;
         let attrs = self.info.fields.iter().enumerate().map(|(k, f)| attr_of(f.ty, at(r, k + 2), unread, k)).collect();
-        Some((Feature { id, geometry: Some(geometry), attrs }, lonlat, part))
+        Some((Feature::new(id, Some(geometry), attrs), lonlat, part))
     }
 
     /// Reads what a request asks for, each statement timing out after `timeout` seconds (else the

@@ -18,7 +18,7 @@ fn session(layers: Vec<Geometry>) -> Session {
     let mut s = Session::new(Project::new("Snapping modes"));
     for (i, geometry) in layers.into_iter().enumerate() {
         let mut data = Dataset::new(format!("Targets {i}"), geometry.kind(), vec![]);
-        data.features = vec![Feature { id: 1, geometry: Some(geometry), attrs: vec![] }].into();
+        data.features = vec![Feature::new(1, Some(geometry), vec![])].into();
         s.map_mut().add_dataset(data);
     }
     s.map_mut().camera.res = 1.;

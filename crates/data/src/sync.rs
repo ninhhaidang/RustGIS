@@ -244,6 +244,24 @@ fn put(w: &mut impl std::io::Write, value: &impl serde::Serialize) {
     let _ = w.write_all(&[0xff]);
 }
 
+/// The heights and measures of a row's vertices after the row, by their bits, so that a height
+/// its file gave no value (NaN) is told from one it did; nothing for a row without them, so a
+/// digest saved of rows in x and y alone still matches.
+fn heights(w: &mut impl std::io::Write, f: crate::RowRef<'_>) {
+    if let Some(zm) = f.zm() {
+        put(w, &("heights and measures", zm.z().map(Bits), zm.m().map(Bits)));
+    }
+}
+
+/// Numbers written by their bits, one at a time: a row of many vertices isn't copied to be hashed.
+struct Bits<'a>(&'a [f64]);
+
+impl serde::Serialize for Bits<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.collect_seq(self.0.iter().map(|n| n.to_bits()))
+    }
+}
+
 /// The rows' values past their geometry: a number that isn't finite by its bits.
 fn non_finite<'a>(w: &mut impl std::io::Write, attrs: impl Iterator<Item = crate::ValueRef<'a>>) {
     for (index, value) in attrs.enumerate() {
@@ -288,7 +306,9 @@ fn row_bytes(f: crate::RowRef<'_>, order: Option<&[usize]>) -> usize {
         Some(order) => order.iter().map(|&i| value(f.value(i))).fold(0usize, usize::saturating_add),
         None => f.values().map(value).fold(0usize, usize::saturating_add),
     };
-    f.geometry().map_or(0, |g| g.coord_count().saturating_mul(64)).saturating_add(values).saturating_add(64)
+    // A height or a measure is written as its bits, at most 21 bytes each.
+    let zm = f.zm().map_or(0, |zm| zm.vertices().saturating_mul(48).saturating_add(32));
+    f.geometry().map_or(0, |g| g.coord_count().saturating_mul(64)).saturating_add(zm).saturating_add(values).saturating_add(64)
 }
 
 /// Whether `features` take more than one piece of rows ([`PIECE_BYTES`], [`PIECE_ROWS`]), each
@@ -326,10 +346,12 @@ impl Pass<'_> {
                 Some(to) => put(a, &(&geometry.map(|g| to.geometry(g)), Saved(f, self.order))),
                 None => put(a, &(geometry, Saved(f, self.order))),
             }
+            heights(a, f);
             self.non_finite_in(a, f);
         }
         if self.native {
             put(b, &(geometry, Saved(f, self.order)));
+            heights(b, f);
             self.non_finite_in(b, f);
         }
     }
@@ -1062,7 +1084,7 @@ mod tests {
     #[test]
     fn a_rows_digest_tells_a_non_finite_number_from_an_empty_cell() {
         use crate::{Dataset, Feature, Field, FieldType, GeometryType, Value};
-        let row = |v: Value| vec![Feature { id: 1, geometry: None, attrs: vec![v] }].into();
+        let row = |v: Value| vec![Feature::new(1, None, vec![v])].into();
         let mut ds = Dataset::new("a".to_string(), GeometryType::None, vec![Field::new("v", FieldType::Double)]);
         ds.features = row(Value::Float(f64::NAN));
         let digest = |v: Value| {
@@ -1078,6 +1100,43 @@ mod tests {
         assert_eq!(digest(Value::Float(f64::NAN)), rows_digest(&ds).unwrap());
     }
 
+    /// A height or a measure changed in the file is a change to it, as a place is, and a height
+    /// the file gave no value isn't one of 0; rows without either hash as they did.
+    #[test]
+    fn a_rows_digest_tells_heights_and_measures_apart() {
+        use crate::{Coord, Dataset, Feature, GeometryType, Shape, Zm};
+        let line = || crate::Geometry::Line(vec![vec![Coord::new(2_600_000.0, 1_200_000.0), Coord::new(2_600_100.0, 1_200_100.0)]]);
+        let digest = |shape: Shape| {
+            let mut ds = Dataset::new("a".to_string(), GeometryType::Polyline, Vec::new());
+            ds.features = vec![Feature::with_shape(1, Some(shape), Vec::new())].into();
+            // Held in another system than longitude/latitude, so the two digests are two passes.
+            let lv95 = crate::raster::Crs::from_epsg(2056).unwrap();
+            (ds.crs, ds.held_in) = (Some(lv95), lv95);
+            (rows_digest(&ds).unwrap(), native_digest(&ds).unwrap())
+        };
+        let with = |z: Option<[f64; 2]>, m: Option<[f64; 2]>| {
+            digest(Shape::with_zm(line(), Zm::new(z.map(Vec::from), m.map(Vec::from)).unwrap()).unwrap())
+        };
+        let flat = digest(Shape::flat(line()));
+        let all = [
+            flat,
+            with(Some([1.0, 2.0]), None),
+            with(Some([1.0, 2.5]), None),
+            with(Some([1.0, f64::NAN]), None),
+            with(Some([1.0, 0.0]), None),
+            with(None, Some([1.0, 2.0])),
+            with(Some([1.0, 2.0]), Some([1.0, 2.0])),
+            with(Some([1.0, 2.0]), Some([1.0, 3.0])),
+        ];
+        for (i, a) in all.iter().enumerate() {
+            for b in all.iter().skip(i + 1) {
+                assert_ne!(a.0, b.0);
+                assert_ne!(a.1, b.1);
+            }
+        }
+        assert_ne!(flat.0, flat.1);
+    }
+
     /// The digest is saved in projects with no version: a change in how fields, coordinate
     /// systems, geometry or values serialize changes every saved one, and each layer of an older
     /// project would then show as edited. This pins it; a change needs a way to read the old one.
@@ -1089,12 +1148,9 @@ mod tests {
             GeometryType::Point,
             vec![Field::new("name", FieldType::Text), Field::new("n", FieldType::Integer)],
         );
-        ds.features = vec![Feature {
-            id: 1,
-            geometry: Some(Geometry::Point(Coord { x: -90.05, y: 35.15 })),
-            attrs: vec![Value::Text("Main St".into()), Value::Int(4)],
-        }]
-        .into();
+        ds.features =
+            vec![Feature::new(1, Some(Geometry::Point(Coord { x: -90.05, y: 35.15 })), vec![Value::Text("Main St".into()), Value::Int(4)])]
+                .into();
         assert_eq!(rows_digest(&ds).unwrap(), 1_724_049_670_388_433_092);
         ds.fields[0].alias = Some("Street name".into());
         assert_eq!(rows_digest(&ds).unwrap(), 1_724_049_670_388_433_092, "an alias changes display, not file contents");
@@ -1132,11 +1188,11 @@ mod tests {
                     2_000..2_010 => "x\"".repeat(PIECE_BYTES / 16),
                     _ => format!("row {i}"),
                 };
-                Feature {
-                    id: u64::from(i) + 1,
-                    geometry: Some(Geometry::Polygon(vec![vec![ring(places, f64::from(i))]])),
-                    attrs: vec![value, Value::Text(text)],
-                }
+                Feature::new(
+                    u64::from(i) + 1,
+                    Some(Geometry::Polygon(vec![vec![ring(places, f64::from(i))]])),
+                    vec![value, Value::Text(text)],
+                )
             })
             .collect::<Vec<_>>()
             .into();
@@ -1165,8 +1221,7 @@ mod tests {
     fn a_held_layer_is_recorded_by_its_own_coordinates_too() {
         use crate::{Coord, Dataset, Feature, Field, FieldType, Geometry, GeometryType, Value};
         let mut lonlat = Dataset::new("a".to_string(), GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
-        lonlat.features =
-            vec![Feature { id: 1, geometry: Some(Geometry::Point(Coord { x: 7.4, y: 46.9 })), attrs: vec![Value::Int(4)] }].into();
+        lonlat.features = vec![Feature::new(1, Some(Geometry::Point(Coord { x: 7.4, y: 46.9 })), vec![Value::Int(4)])].into();
         let files = FileSync::default();
         let plain = Synced::record(files.clone(), &lonlat).unwrap();
         assert_eq!(plain, Synced { files: files.clone(), rows: rows_digest(&lonlat).unwrap(), native: None });
@@ -1177,9 +1232,7 @@ mod tests {
         let mut held = lonlat.clone();
         held.crs = Some(lv95);
         held.held_in = lv95;
-        held.features =
-            vec![Feature { id: 1, geometry: Some(Geometry::Point(Coord { x: 2_600_000.0, y: 1_200_000.0 })), attrs: vec![Value::Int(4)] }]
-                .into();
+        held.features = vec![Feature::new(1, Some(Geometry::Point(Coord { x: 2_600_000.0, y: 1_200_000.0 })), vec![Value::Int(4)])].into();
         let record = Synced::record(files.clone(), &held).unwrap();
         assert_eq!(record.rows, rows_digest(&held).unwrap());
         assert_eq!(record.native, Some(native_digest(&held).unwrap()));
@@ -1216,7 +1269,7 @@ mod tests {
             let mut ds = Dataset::new("a".to_string(), GeometryType::Point, fields);
             ds.crs = Some(lv95);
             ds.held_in = lv95;
-            ds.features = vec![Feature { id: 1, geometry: Some(Geometry::Point(Coord { x: 2_600_000.0, y: 1_200_000.0 })), attrs }].into();
+            ds.features = vec![Feature::new(1, Some(Geometry::Point(Coord { x: 2_600_000.0, y: 1_200_000.0 })), attrs)].into();
             ds
         };
         let before = layer(["b", "a"], vec![Value::Int(2), Value::Int(1)]);

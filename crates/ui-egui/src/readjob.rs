@@ -1492,7 +1492,7 @@ mod tests {
             let mut ds = Dataset::new("t", geometry, vec![Field::new("n", FieldType::Integer)]);
             for i in 0..3u32 {
                 let at = (geometry == GeometryType::Point).then(|| Geometry::Point(rustgis_engine::geom::Coord::new(f64::from(i), 1.0)));
-                ds.features.push_row(Feature { id: u64::from(i) + 1, geometry: at, attrs: vec![V::Int(i64::from(i))] });
+                ds.features.push_row(Feature::new(u64::from(i) + 1, at, vec![V::Int(i64::from(i))]));
             }
             base64::engine::general_purpose::STANDARD.encode(rustgis_engine::data::source::parquet::write(&ds).unwrap())
         };

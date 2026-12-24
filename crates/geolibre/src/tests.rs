@@ -45,7 +45,7 @@ impl Fixture {
         // The DEM's centre, in longitude/latitude.
         let centre = Crs::from_epsg(32617).unwrap().transformer().unwrap().to_lonlat(Coord::new(500_600.0, 4_649_400.0)).unwrap();
         let mut points = Dataset::new("pts", rustgis_data::GeometryType::Point, vec![Field::new("id", FieldType::Integer)]);
-        points.features.push_row(Feature { id: 1, geometry: Some(Geometry::Point(centre)), attrs: vec![rustgis_data::Value::Int(1)] });
+        points.features.push_row(Feature::new(1, Some(Geometry::Point(centre)), vec![rustgis_data::Value::Int(1)]));
         let tiff = rustgis_data::raster::geotiff::write(&dem, 0).unwrap();
         let scan = dem.clone().into_scan().unwrap();
         Fixture { dem, scan, points, tiff }
@@ -1990,11 +1990,7 @@ fn features_passed_without_geometry_keep_their_code_to_the_result() {
     stage(&f, "pts", Data::Vector, crs, &tf, &mut job, &mut Default::default()).unwrap();
     assert!(job.notes.is_empty(), "a clean layer says nothing: {:?}", job.notes);
     // A point with no place in the zone (no coordinates to give it).
-    f.points.features.push_row(Feature {
-        id: 2,
-        geometry: Some(Geometry::Point(Coord::new(f64::NAN, f64::NAN))),
-        attrs: vec![rustgis_data::Value::Int(2)],
-    });
+    f.points.features.push_row(Feature::new(2, Some(Geometry::Point(Coord::new(f64::NAN, f64::NAN))), vec![rustgis_data::Value::Int(2)]));
     stage(&f, "pts", Data::Vector, crs, &tf, &mut job, &mut Default::default()).unwrap();
     let [note] = &job.notes[..] else { panic!("one notice: {:?}", job.notes) };
     assert_eq!(note.loss, Some(LossCode::DroppedGeometry));
@@ -2592,7 +2588,7 @@ fn a_run_says_the_system_its_vector_inputs_were_staged_in() {
     let Some(Geometry::Point(near)) = f.points.features.first().and_then(|f| f.geometry.clone()) else { panic!() };
     let mut far = Dataset::new("far", rustgis_data::GeometryType::Point, vec![Field::new("id", FieldType::Integer)]);
     let place = Coord::new(near.x + 60.0, near.y);
-    far.features.push_row(Feature { id: 1, geometry: Some(Geometry::Point(place)), attrs: vec![rustgis_data::Value::Int(1)] });
+    far.features.push_row(Feature::new(1, Some(Geometry::Point(place)), vec![rustgis_data::Value::Int(1)]));
     let two = Two { points: f.points.clone(), far };
     let both = json!({
         "id": "join_points", "display_name": "Join Points", "category": "Data", "summary": "",

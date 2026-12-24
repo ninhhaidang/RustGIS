@@ -5664,11 +5664,11 @@ mod tests {
     #[test]
     fn row_hashes_are_fnv_over_the_rows_json() {
         use rustgis_data::{Coord, Feature, Geometry, Value};
-        let f = Feature {
-            id: 3,
-            geometry: Some(Geometry::Point(Coord { x: 1.5, y: -2.0 })),
-            attrs: vec![Value::Text("Main St".into()), Value::Int(4), Value::Null],
-        };
+        let f = Feature::new(
+            3,
+            Some(Geometry::Point(Coord { x: 1.5, y: -2.0 })),
+            vec![Value::Text("Main St".into()), Value::Int(4), Value::Null],
+        );
         let bytes = serde_json::to_vec(&(&f.geometry, &f.attrs)).unwrap();
         let fnv = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
         assert_eq!(super::row_hash(f.as_row()), fnv);
@@ -5681,11 +5681,11 @@ mod tests {
     fn clearing_nonfinite_source_values_is_a_row_update() {
         use rustgis_data::{Feature, Value};
         for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let loaded = Feature { id: 1, geometry: None, attrs: vec![Value::Float(number)] };
+            let loaded = Feature::new(1, None, vec![Value::Float(number)]);
             let versions: super::Versions =
                 [(1, super::RowVersion { version: 7, hash: super::row_hash(loaded.as_row()) })].into_iter().collect();
             assert!(versions.changes([loaded.as_row()]).is_empty());
-            let cleared = Feature { attrs: vec![Value::Null], ..loaded };
+            let cleared = Feature::new(1, None, vec![Value::Null]);
             let changes = versions.changes([cleared.as_row()]);
             assert_eq!(changes.updates.iter().map(|(feature, version)| (feature.id, *version)).collect::<Vec<_>>(), [(1, 7)]);
             assert_eq!(changes.updates[0].0.attrs, [Value::Null]);
@@ -5695,11 +5695,8 @@ mod tests {
     #[test]
     fn changes_are_what_differs_from_the_rows_as_read() {
         use rustgis_data::{Coord, Feature, Geometry, Value};
-        let row = |id: u64, name: &str| Feature {
-            id,
-            geometry: Some(Geometry::Point(Coord { x: id as f64, y: 1.0 })),
-            attrs: vec![Value::Text(name.into())],
-        };
+        let row =
+            |id: u64, name: &str| Feature::new(id, Some(Geometry::Point(Coord { x: id as f64, y: 1.0 })), vec![Value::Text(name.into())]);
         let loaded = [row(1, "a"), row(2, "b"), row(3, "c")];
         let edit = super::PostgisEdit {
             origin: super::PostgisOrigin { database: "postgres:dbname=g".into(), table: "t".into(), family: None, crs: None },

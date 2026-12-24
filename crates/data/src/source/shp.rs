@@ -494,7 +494,7 @@ impl ShpSource {
             } else {
                 0
             };
-            visit(Feature { id: u64::from(i) + 1, geometry, attrs }, reader_bytes)
+            visit(Feature::new(u64::from(i) + 1, geometry, attrs), reader_bytes)
         };
         let (matched, complete) = match numbered {
             Some(numbers) => self.index.visit_numbered(numbers, &mut each)?,
@@ -657,7 +657,7 @@ impl FeatureSource for ShpSource {
                 }
                 vec![Value::Null; self.table.columns.len()]
             };
-            let f = Feature { id: u64::from(i) + 1, geometry, attrs };
+            let f = Feature::new(u64::from(i) + 1, geometry, attrs);
             // A late read is one by area, which gives no feature without geometry.
             if late {
                 sample.keep(f)
