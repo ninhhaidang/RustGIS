@@ -190,7 +190,8 @@ fn push_oversized_word(mut rest: &str, max_width: f32, max_rows: Option<usize>, 
         };
         // After the last underscore or hyphen in the row's second half, as letters cut apart lose their
         // joined forms. Not with a row cap, where a shorter row could cut off text that fits.
-        let separator = chunk.get(..cut).and_then(|head| head.rfind(['_', '-'])).filter(|&i| max_rows.is_none() && (i + 1) * 2 >= cut);
+        let separator =
+            chunk.get(..cut).and_then(|head| head.rfind(['_', '-'])).filter(|&i| i > 0 && max_rows.is_none() && (i + 1) * 2 >= cut);
         let cut = separator.map_or(cut, |i| i + 1);
         let (Some(head), Some(tail)) = (chunk.get(..cut), rest.get(cut..)) else {
             break;
@@ -362,6 +363,7 @@ mod tests {
         for word in [format!("_{}", "ه".repeat(19)), format!("ابجد_{}", "ه".repeat(15))] {
             assert_eq!(painted(&super::fit(&word, 10.0, &chars)).split('\n').map(|r| r.chars().count()).collect::<Vec<_>>(), [10, 10]);
         }
+        assert_eq!(painted(&super::fit("ا _abcdefgه", 2.0, &chars)), "ا\n_a\nbc\nde\nfg\nه");
         // A word with neither is cut between its letters.
         assert_eq!(painted(&super::fit("الف بت ج", 2.0, &chars)), "ال\nف\nبت\nج");
         // Persian digits alone are laid out back to front too.
@@ -456,7 +458,7 @@ mod tests {
     #[test]
     fn long_lines_break_where_the_next_row_stays_back_to_front() {
         let chars = |s: &str| s.chars().count() as f32;
-        // Every row of one word.
+        // Whole words, one to a row. `fit_splits_an_oversized_rtl_word_in_logical_order` has the narrower row.
         assert_eq!(fit("الف بت ج", 3.0, &chars), "الف\nبت\nج");
         // A line that fits stays whole, in display form.
         assert_eq!(fit("پنل Symbology", 30.0, &chars), "پنل ygolobmyS");
