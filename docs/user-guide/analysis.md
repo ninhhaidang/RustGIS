@@ -27,7 +27,8 @@ selectable layers. **Select By Attributes** takes a SQL clause and checks it as 
 match, saying "Counting matching rows…" until the desktop app has the number (buttons
 add a field or an operator, and the **Functions** and **Variables** menus add the language's
 functions and variables); layers that share a name are numbered under **Input Rows** from the
-top of the drawing order, as in *Roads (1 of 2)*; **Select By Location** picks features that touch another layer's features or lie
+top of the drawing order, as in *Roads (1 of 2)*;
+**Select By Location** picks features that touch another layer's features or lie
 within a search distance of them (or, inverted, those that don't). Selected features draw in
 cyan and are highlighted in the attribute table, and the selection is synced both ways. Switch,
 clear or zoom to the selection, or make a new layer from it (**Make Layer From Selected

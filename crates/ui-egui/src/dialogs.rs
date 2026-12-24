@@ -1470,14 +1470,15 @@ fn export_table_choice(app: &mut RustGisApp, ui: &mut egui::Ui) {
     let picked = app.dialogs.export_table;
     let is_picked = |t: &Table| picked == Some((t.id, t.instance_id()));
     let tables = &app.session.project.tables;
-    let shown = tables.iter().find(|t| is_picked(t)).map_or_else(String::new, |t| table_label(tables, t.id));
+    let labels = numbered_labels(tables.iter().map(|t| (t.id, t.dataset.name.as_str())));
+    let shown = tables.iter().zip(&labels).find(|(t, _)| is_picked(t)).map_or("", |(_, (_, label))| label);
     let mut chosen = None;
     egui::ComboBox::from_id_salt("export_table_choice")
         .selected_text(shown)
         .width(220.0)
         .show_ui(ui, |ui| {
-            for t in tables {
-                if ui.selectable_label(is_picked(t), table_label(tables, t.id)).clicked() {
+            for (t, (_, label)) in tables.iter().zip(&labels) {
+                if ui.selectable_label(is_picked(t), label).clicked() {
                     chosen = Some(t.id);
                 }
             }
@@ -1489,23 +1490,26 @@ fn export_table_choice(app: &mut RustGisApp, ui: &mut egui::Ui) {
     }
 }
 
-/// How Export Table names standalone table `id` among `tables`: its name, and where names repeat
-/// (the project allows it), which of them it is, in the Layers pane's order.
-fn table_label(tables: &[Table], id: u32) -> String {
-    numbered_label(tables.iter().map(|t| (t.id, t.dataset.name.as_str())), id)
-}
-
-/// How a picker names the one with `id` among `items` (each its id and name): its name, and where
-/// names repeat, which of them it is, in the order given.
-fn numbered_label<'a>(items: impl Iterator<Item = (u32, &'a str)> + Clone, id: u32) -> String {
-    let Some((_, name)) = items.clone().find(|(other, _)| *other == id) else { return String::new() };
-    let same: Vec<u32> = items.filter(|(_, other)| *other == name).map(|(other, _)| other).collect();
-    match same.iter().position(|&other| other == id) {
-        Some(k) if same.len() > 1 => {
-            crate::i18n::fmt("{name} ({k} of {n})", &[("name", name), ("k", &(k + 1).to_string()), ("n", &same.len().to_string())])
-        }
-        _ => crate::i18n::shaped(name),
+/// How a picker names each of `items` (its id and name; layers and tables may share one): its name,
+/// and where names repeat, which of them it is, in the order given.
+fn numbered_labels<'a>(items: impl Iterator<Item = (u32, &'a str)> + Clone) -> Vec<(u32, String)> {
+    // How many have each name, and how many of those are numbered so far.
+    let mut names: std::collections::HashMap<&str, (usize, usize)> = Default::default();
+    for (_, name) in items.clone() {
+        names.entry(name).or_default().0 += 1;
     }
+    items
+        .map(|(id, name)| {
+            let (n, k) = names.entry(name).or_default();
+            *k += 1;
+            let label = if *n > 1 {
+                crate::i18n::fmt("{name} ({k} of {n})", &[("name", name), ("k", &k.to_string()), ("n", &n.to_string())])
+            } else {
+                crate::i18n::shaped(name)
+            };
+            (id, label)
+        })
+        .collect()
 }
 
 /// Export Features (the active layer) and Export Table (`table`: a standalone table), in a format
@@ -3704,8 +3708,9 @@ fn select_by_attributes(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) -> 
         app.dialogs.layer = name;
         id
     });
-    let layers = app.session.map().layers.iter().map(|l| (l.id, l.name.as_str()));
-    let shown = held.map_or_else(|| crate::i18n::shaped(&app.dialogs.layer), |id| numbered_label(layers.clone(), id));
+    let layers = numbered_labels(app.session.map().layers.iter().map(|l| (l.id, l.name.as_str())));
+    let shown = layers.iter().find(|(id, _)| held == Some(*id)).map(|(_, label)| label.clone());
+    let shown = shown.unwrap_or_else(|| crate::i18n::shaped(&app.dialogs.layer));
     let mut picked = None;
     egui::Grid::new("sba").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
         let input_label = ui.label(tl!("Input Rows"));
@@ -3713,9 +3718,9 @@ fn select_by_attributes(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) -> 
             .selected_text(shown)
             .width(260.0)
             .show_ui(ui, |ui| {
-                for (id, _) in layers.clone() {
-                    if ui.selectable_label(held == Some(id), numbered_label(layers.clone(), id)).clicked() {
-                        picked = Some(id);
+                for (id, label) in &layers {
+                    if ui.selectable_label(held == Some(*id), label).clicked() {
+                        picked = Some(*id);
                     }
                 }
             })
@@ -4290,10 +4295,9 @@ mod tests {
         let first = app.session.project.add_table(Dataset::new("totals", GeometryType::None, vec![]));
         let other = app.session.project.add_table(Dataset::new("ranks", GeometryType::None, vec![]));
         let second = app.session.project.add_table(Dataset::new("totals", GeometryType::None, vec![]));
-        let tables = &app.session.project.tables;
-        assert_eq!(table_label(tables, first), "totals (1 of 2)");
-        assert_eq!(table_label(tables, second), "totals (2 of 2)");
-        assert_eq!(table_label(tables, other), "ranks");
+        let labels = numbered_labels(app.session.project.tables.iter().map(|t| (t.id, t.dataset.name.as_str())));
+        let expected = [(first, "totals (1 of 2)"), (other, "ranks"), (second, "totals (2 of 2)")];
+        assert_eq!(labels, expected.map(|(id, label)| (id, label.to_string())));
     }
 
     /// The GeoPackage prompt belongs to the map it opened on, wherever that map goes among the maps;
