@@ -225,6 +225,7 @@ pub const CAPABILITIES: &[&str] = &[
     LINE_ARROWS,
     "tile-resampling",
     "tile-mask",
+    "earth-engine-source",
     "layout-page-color",
     "layout-day-first-date",
     "layout-publication-language",

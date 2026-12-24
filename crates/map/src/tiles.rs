@@ -93,6 +93,35 @@ impl TileKind {
     }
 }
 
+/// What an Earth Engine layer shows (#5550), as `ee.add` takes it: a tile layer's, whose map Earth
+/// Engine keeps for a few hours, so that it can be made again (`ee.renew`), and where the cells of
+/// a raster read from a box came from. Never the sign-in. Read from a project as it is: `ee.renew`
+/// checks it as `ee.add` does.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EarthEngineSource {
+    /// A stored image's asset ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset: Option<String>,
+    /// In its place, the expression graph of a computed image, as JSON text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bands: Vec<String>,
+    /// The values drawn from the palette's first colour (or black) to its last (or full colour).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palette: Vec<String>,
+    /// The box a raster was read from (west, south, east, north, in degrees) and its cells' size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_size: Option<f64>,
+}
+
 /// A tile layer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -153,6 +182,9 @@ pub struct TileLayer {
     /// or raster layer's `mask` hides it; no polygon layer of that name, and it draws whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask: Option<String>,
+    /// What it shows of Earth Engine (#5550), shared by the copies Undo keeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earth_engine: Option<std::sync::Arc<EarthEngineSource>>,
     /// Its colours greyed, lightened or changed in contrast (#5200).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<crate::effects::Tone>,
@@ -460,6 +492,7 @@ impl TileLayer {
             blend: crate::effects::Blend::Normal,
             resampling: smooth(),
             mask: None,
+            earth_engine: None,
             tone: None,
             id: String::new(),
             layers: Vec::new(),
@@ -814,6 +847,7 @@ impl TileLayer {
             blend: _,
             resampling: _,
             mask: _,
+            earth_engine: _,
             tone: _,
             id: _,
             layers: _,

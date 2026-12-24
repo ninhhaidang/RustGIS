@@ -44,10 +44,10 @@ fn earth_engine_file(body: Vec<u8>) -> (String, std::sync::mpsc::Receiver<String
 /// answer gives no no-data value.
 #[test]
 fn a_box_s_notice_says_masked_cells_only_without_a_no_data_value() {
-    let read = "Relief: 2048 × 1536 cells of 0.00025° read from Earth Engine in 2 requests, counted against the project's quota. The project keeps these cells, never the sign-in: reopened, it doesn't ask Earth Engine again.";
-    assert_eq!(box_note("Relief", (2048, 1536, 0.00025), 2, false), read);
+    let read = "Relief: 2048 × 1536 cells of 0.00025° read from Earth Engine (requests: 2), counted against the project's quota. The project keeps these cells and what they were read from, never the sign-in: reopened, it doesn't ask Earth Engine again.";
+    assert_eq!(box_note("Relief", (2048, 1536, 0.00025), 2, false).english(), read);
     assert_eq!(
-        box_note("Relief", (2048, 1536, 0.00025), 2, true),
+        box_note("Relief", (2048, 1536, 0.00025), 2, true).english(),
         format!(
             "{read} Earth Engine's answer gives no no-data value, so cells it masks may come as 0: unmask the image to another value in Earth Engine to tell them apart."
         )
@@ -128,6 +128,7 @@ fn a_box_is_read_as_a_raster_the_project_keeps() {
             .unwrap()
     );
     let layer = s.map().layers.last().unwrap();
+    let layer_id = layer.id;
     assert_eq!(layer.name, "Relief");
     let shown = layer.raster.as_ref().unwrap();
     assert!(
@@ -138,14 +139,21 @@ fn a_box_is_read_as_a_raster_the_project_keeps() {
     let r = shown.data.as_ref().unwrap();
     assert_eq!((r.width, r.height, r.bands[0].name.as_str()), (3, 2, "elevation"));
     assert_eq!(r.bands[0].data, [0.0, 10.0, 20.0, 1.0, 11.0, 21.0]);
-    let note = "Relief: 3 × 2 cells of 0.1° read from Earth Engine in 1 request, counted against the project's quota. The project keeps these cells, never the sign-in: reopened, it doesn't ask Earth Engine again. Earth Engine's answer gives no no-data value, so cells it masks may come as 0: unmask the image to another value in Earth Engine to tell them apart.";
+    let note = "Relief: 3 × 2 cells of 0.1° read from Earth Engine (requests: 1), counted against the project's quota. The project keeps these cells and what they were read from, never the sign-in: reopened, it doesn't ask Earth Engine again. Earth Engine's answer gives no no-data value, so cells it masks may come as 0: unmask the image to another value in Earth Engine to tell them apart.";
     assert!(s.notices.iter().any(|n| n.text == note), "{:?}", s.notices);
 
+    // Where the cells came from is kept by ee.add's own parameters, so it can be run again.
+    let source = s.run("raster.info", &json!({"layer": layer_id})).unwrap()["earthEngine"].clone();
+    let asked = json!({"asset": "USGS/SRTMGL1_003", "bands": ["elevation"], "min": 0.0, "max": 4000.0, "bbox": [10.0, 20.0, 10.3, 20.2], "cellSize": 0.1});
+    assert_eq!(source, asked);
+
     let saved = serde_json::to_string(&s.project).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&saved).unwrap()["requires"], json!(["earth-engine-source"]));
     assert!(!saved.contains("ee-token") && !saved.contains(&base) && !saved.contains("getPixels"));
     let mut restored: crate::Project = serde_json::from_str(&saved).unwrap();
     let reopened = restored.maps[0].layers.last_mut().unwrap().raster.as_mut().unwrap();
     reopened.reload().unwrap();
+    assert_eq!(json!(reopened.earth_engine), asked);
     assert_eq!(reopened.data.as_ref().unwrap().bands[0].data, [0.0, 10.0, 20.0, 1.0, 11.0, 21.0]);
 }
 

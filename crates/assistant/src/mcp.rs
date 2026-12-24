@@ -194,6 +194,7 @@ impl ArchiveBatch {
                                 | "map.reloadTiles"
                                 | "map.repairTiles"
                                 | "ee.add"
+                                | "ee.renew"
                                 | "table.statistics"
                                 | "info.chart"
                                 | "data.similar"

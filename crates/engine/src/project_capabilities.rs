@@ -970,6 +970,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layer-tone-mask", command_masks_tone),
     ("tile-resampling", command_resamples_tiles),
     ("tile-mask", command_masks_tiles),
+    ("earth-engine-source", command_computes_in_earth_engine),
     ("raster-scaled", command_scales_tiles),
     ("scan-exif", command_imports_jpeg),
     ("scan-fit", command_keeps_scan_fit),
@@ -1575,6 +1576,16 @@ fn command_masks_tiles(id: &str, params: &Value) -> bool {
     match id {
         "map.setTiles" | "map.addTiles" | "service.add" => params.get("mask").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty()),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_masks_tiles)),
+        _ => false,
+    }
+}
+
+/// A saved `ee.add` with an expression, or `ee.renew` (#5550): an older reader has neither.
+fn command_computes_in_earth_engine(id: &str, params: &Value) -> bool {
+    match id {
+        "ee.add" => params.get("expression").is_some_and(|e| !e.is_null()),
+        "ee.renew" => true,
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_computes_in_earth_engine)),
         _ => false,
     }
 }
@@ -3852,6 +3863,11 @@ fn raster_scaled(layer: &Layer) -> bool {
     layer.raster.as_ref().is_some_and(|r| r.scaled && r.data.as_ref().is_none_or(|d| d.in_physical_units))
 }
 
+/// Whether a raster keeps the Earth Engine image and box its cells were read from (#5550).
+fn earth_engine_source(layer: &Layer) -> bool {
+    layer.raster.as_ref().is_some_and(|r| r.earth_engine.is_some())
+}
+
 /// Whether a scan keeps the control points it was fitted to (`raster.georeference` with
 /// `keepSource`): an older reader would read its file as laid over the view and save it so,
 /// dropping the fit.
@@ -4159,6 +4175,8 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         // Exclusions from Needs attention: an older reader would drop them on saving.
         (!layer.exclusions.is_empty(), super::ATTENTION_EXCLUSIONS),
         (raster_scaled(layer), "raster-scaled"),
+        // The Earth Engine box its cells came from: an older reader would save it without.
+        (earth_engine_source(layer), "earth-engine-source"),
         (scan_exif(layer), "scan-exif"),
         (scan_fit(layer), "scan-fit"),
         (keeps_class_order(&layer.renderer), UNIQUE_KEEP_ORDER),
@@ -4246,6 +4264,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (false, false, false, false, false, false, false, false);
     let mut style_file = false;
     let mut tile_mask = false;
+    let mut earth_engine = false;
     let mut ascii_crs = false;
     let mut tiff_crs = false;
     let mut light_color = false;
@@ -4296,6 +4315,9 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         crisp |= map.tiles.iter().any(|t| t.resampling != rustgis_map::raster::Resampling::Bilinear);
         // A tile layer masked by a polygon layer (#2530), which an older reader would draw whole.
         tile_mask |= map.tiles.iter().any(|t| t.mask.is_some());
+        // What an Earth Engine layer shows (#5550), which an older reader would save it without:
+        // once its map expired nothing could make it again, nor say where a raster's cells came from.
+        earth_engine |= map.tiles.iter().any(|t| t.earth_engine.is_some()) || map.layers.iter().any(earth_engine_source);
         ascii_crs |= map.layers.iter().any(ascii_grid_crs);
         tiff_crs |= map.layers.iter().any(geotiff_crs);
         undef_kept |= map.layers.iter().any(grads_undef_kept);
@@ -4439,6 +4461,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (callout_lines, "label-callout-line"),
         (crisp, "tile-resampling"),
         (tile_mask, "tile-mask"),
+        (earth_engine, "earth-engine-source"),
         (style_file, "tile-style-file"),
         (offline_area_id, "offline-map-area-id"),
         (paper, "blank-paper"),
@@ -5646,6 +5669,26 @@ mod tests {
         assert!(!command_resamples_tiles("map.setTiles", &json!({"index": 0, "resampling": "bilinear"})));
     }
 
+    /// What Earth Engine layers show (#5550), a stored image's and a computed one's, reads back as
+    /// it was and saving names `earth-engine-source`; layers without it name nothing.
+    #[test]
+    fn earth_engine_source_fixture_reads_what_its_layers_show() {
+        let fixture = Project::from_json(include_str!("../../../schema/fixtures/earth_engine_source.rgis")).unwrap();
+        let saved = serde_json::to_value(&fixture).unwrap();
+        assert_eq!(saved["requires"], json!(["earth-engine-source"]));
+        let shows = |i: usize| fixture.maps[0].tiles[i].earth_engine.clone().unwrap();
+        assert!(shows(0).expression.as_ref().unwrap().contains("USGS/SRTMGL1_003"));
+        assert_eq!((shows(0).min, shows(0).max, shows(0).palette.len()), (Some(0.0), Some(1.0), 2));
+        assert_eq!((shows(1).asset.as_deref(), shows(1).bands.len()), (Some("USGS/SRTMGL1_003"), 1));
+        let reopened = Project::from_json(&saved.to_string()).unwrap();
+        assert_eq!(serde_json::to_value(&reopened).unwrap(), saved);
+        let mut plain = fixture;
+        for t in &mut plain.maps[0].tiles {
+            t.earth_engine = None;
+        }
+        assert!(serde_json::to_value(&plain).unwrap().get("requires").is_none());
+    }
+
     /// A tile layer masked by a polygon layer (#2530) reads back with its mask and saving names
     /// `tile-mask`; one unmasked, as an older reader would save it, names nothing.
     #[test]
@@ -6380,6 +6423,8 @@ mod tests {
             (&[], "labels.placement", json!({"lineStyle": null})),
             (&["tile-resampling"], "map.addTiles", json!({"resampling": "nearest"})),
             (&["tile-mask"], "map.setTiles", json!({"index": 0, "mask": "Countries"})),
+            (&["earth-engine-source"], "ee.add", json!({"expression": {"result": "0", "values": {"0": {}}}})),
+            (&["earth-engine-source"], "ee.renew", json!({})),
             (&[], "map.setTiles", json!({"index": 0, "mask": null})),
             (&[], "map.setTiles", json!({"index": 0, "mask": " "})),
             (&["tile-mask"], "map.addTiles", json!({"url": "https://tiles.example.com/{z}/{x}/{y}.png", "mask": "Countries"})),

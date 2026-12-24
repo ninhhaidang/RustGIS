@@ -101,6 +101,9 @@ pub struct RasterLayer {
     /// saved with the box's cells the layer holds, so a project reopened says which window it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rows: Option<RowsOf>,
+    /// For a raster read from a box of an Earth Engine image (#5550): the image, box and cell size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earth_engine: Option<Arc<crate::tiles::EarthEngineSource>>,
     /// For a GrADS descriptor read from its path: its cells equal to `UNDEF` are kept as values,
     /// with no no-data value (`"undef": false`, #3888), so a read of it again keeps them too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -755,6 +758,7 @@ impl RasterLayer {
             // Its read applied the fit, so the layer keeps it.
             georef: self.georef.clone(),
             rows: None,
+            earth_engine: None,
             // Kept for a GrADS descriptor whose read kept its UNDEF cells: another file has no
             // UNDEF, and one with none to keep (a NaN UNDEF, no cell equal to it) has no choice.
             undef_kept: self.undef_kept
@@ -836,6 +840,7 @@ impl RasterLayer {
             scan_exif: None,
             georef: None,
             rows: None,
+            earth_engine: None,
             undef_kept: false,
             style,
             data: Some(Arc::new(raster)),
@@ -915,6 +920,7 @@ impl RasterLayer {
             scan_exif: None,
             georef: None,
             rows: None,
+            earth_engine: None,
             undef_kept: false,
             style,
             data: Some(Arc::new(raster)),
@@ -999,6 +1005,7 @@ impl RasterLayer {
             scan_exif: None,
             georef: None,
             rows: None,
+            earth_engine: None,
             undef_kept: false,
             style: RasterStyle::placeholder(),
             data: None,
@@ -1816,6 +1823,7 @@ impl RasterLayer {
             georef: _,
             // Where its cells came from, not how they draw.
             rows: _,
+            earth_engine: _,
             // How its pixels were read, which `data` holds.
             undef_kept: _,
             style,
@@ -5723,6 +5731,7 @@ impl RasterLayer {
             scan_exif: _,
             georef: _,
             rows,
+            earth_engine: _,
             undef_kept: _,
             style: _,
             data: _,

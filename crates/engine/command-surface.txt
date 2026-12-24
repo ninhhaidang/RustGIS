@@ -134,6 +134,7 @@ edit.updateCircle layer? row featureId? circle
 edit.vertex layer? row action part? ring? index lon? lat? x? y?
 ee.add asset? expression? bands? min? max? palette? bbox? cellSize? name?
 ee.cancelSignIn
+ee.renew name? index? id?
 ee.signIn project clientId? clientSecret? port? serviceAccountKey?
 ee.signOut
 ee.status

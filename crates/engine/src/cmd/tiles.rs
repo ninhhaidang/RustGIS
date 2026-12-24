@@ -183,6 +183,10 @@ fn list_inner(s: &Session, redact: bool, archive_metadata: bool) -> Value {
                 if !t.hidden_layers.is_empty() {
                     o["hiddenLayers"] = json!(t.hidden_layers);
                 }
+                // What it shows of Earth Engine, which `ee.renew` asks for again (#5550).
+                if let Some(source) = &t.earth_engine {
+                    o["earthEngine"] = super::ee::listed(source, !redact && s.policy_user());
+                }
                 // The polygon layer it shows only inside of (#2530).
                 if let Some(mask) = &t.mask {
                     o["mask"] = json!(mask);

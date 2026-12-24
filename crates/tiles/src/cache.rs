@@ -4872,8 +4872,8 @@ mod native {
     /// - An ArcGIS sign-in's token goes to the portal and the servers it covers, asked for at each
     ///   hop like Earthdata's, unless the connection's own ArcGIS token applies ([`implicit_arcgis`]).
     /// - An Earth Engine sign-in's token goes to the tiles of its project's maps only, asked for at
-    ///   each hop and renewed first like Copernicus's; its refusal gives Earth Engine's message, the
-    ///   token taken out.
+    ///   each hop and renewed first like Copernicus's; its refusal gives Earth Engine's message, or
+    ///   the status alone when that repeats a secret in any spelling.
     pub(super) fn sign_ins(bare: bool, login: Option<&crate::logins::Applied>, at: &str) -> Vec<(&'static str, String, bool)> {
         let mut out = Vec::new();
         if bare {

@@ -4535,7 +4535,7 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
     let t = &r.transform;
     let x = (t.origin_x, t.origin_x + t.pixel_width * f64::from(r.width));
     let y = (t.origin_y, t.origin_y + t.pixel_height * f64::from(r.height));
-    Ok(json!({
+    let mut out = json!({
         "name": r.name,
         "source": source,
         "width": r.width, "height": r.height,
@@ -4559,7 +4559,12 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
         "cellSizeUnit": placed.then_some(unit),
         "cellSizeText": placed.then(|| format!("{} × {}{}{symbol}", twelve(cx), twelve(cy), if symbol == "°" { "" } else { " " })),
         "file": stored_file(rl, s.policy_user()),
-    }))
+    });
+    // The Earth Engine image and box its cells were read from (#5550).
+    if let Some(source) = &rl.earth_engine {
+        out["earthEngine"] = super::ee::listed(source, s.policy_user());
+    }
+    Ok(out)
 }
 
 /// Parses `dataType` and `noData` for `share.exportRaster`. Both absent/null returns `None` so

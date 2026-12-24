@@ -11,7 +11,7 @@
 //! to expire, and a tile refused with HTTP 401 has its token renewed once ([`tile_refused`]).
 //!
 //! An Earth Engine map lasts a limited time: a layer whose map has expired has its tiles refused,
-//! and is added again with `ee.add`. The requests and answers are built and read here; the request
+//! and is made again with `ee.renew`. The requests and answers are built and read here; the request
 //! itself is desktop only.
 
 use std::sync::Arc;
@@ -36,10 +36,10 @@ pub const EXPIRED: &str = "the Earth Engine sign-in has expired: sign in again (
 pub const SIGN_IN_CHANGED: &str = "the Earth Engine sign-in this was asked under has ended or been replaced: run the command again";
 
 /// What a refused tile says.
-pub const TILE_REFUSED: &str = "Earth Engine refused this layer's tiles (HTTP 401): its map or the sign-in has expired; sign in (ee.signIn) and add the layer again (ee.add)";
+pub const TILE_REFUSED: &str = "Earth Engine refused this layer's tiles (HTTP 401): its map or the sign-in has expired; sign in (ee.signIn) and renew the layer (ee.renew), or add it again (ee.add) if an earlier RustGIS added it";
 
 /// What a tile of a map Earth Engine no longer has says.
-pub const MAP_GONE: &str = "Earth Engine no longer has this layer's map (HTTP 404): it has expired; add the layer again (ee.add)";
+pub const MAP_GONE: &str = "Earth Engine no longer has this layer's map (HTTP 404): it has expired; renew the layer (ee.renew), or add it again (ee.add) if an earlier RustGIS added it";
 
 /// A test's Earth Engine on 127.0.0.1, in place of [`API`].
 #[cfg(any(test, feature = "testing"))]
@@ -157,14 +157,17 @@ pub fn map_request(image: &Image, look: &Look) -> String {
     with_expression(&image.graph(), &body)
 }
 
-/// The JSON of `body`, an object with members, and of `graph` as its `expression`.
+/// The JSON of `body`, an object, and of `graph` as its `expression`.
 pub(crate) fn with_expression(graph: &str, body: &Value) -> String {
     let body = body.to_string();
     let mut out = String::with_capacity(graph.len() + body.len() + 16);
     out.push_str("{\"expression\":");
     out.push_str(graph);
-    out.push(',');
-    out.push_str(body.strip_prefix('{').unwrap_or(&body));
+    let members = body.strip_prefix('{').unwrap_or(&body);
+    if members != "}" {
+        out.push(',');
+    }
+    out.push_str(members);
     out
 }
 
@@ -187,6 +190,11 @@ pub fn map_name(body: &[u8], project: &str) -> Result<String, String> {
 /// The tile address of the map `name` (from [`map_name`]).
 pub fn tiles_url(name: &str) -> String {
     format!("{}/v1/{name}/tiles/{{z}}/{{x}}/{{y}}", api())
+}
+
+/// Whether `url`, a tile layer's address, is an Earth Engine map's ([`tiles_url`]).
+pub fn is_map(url: &str) -> bool {
+    map_tile_project(&url.replace("{z}", "0").replace("{x}", "0").replace("{y}", "0")).is_some()
 }
 
 /// The project of `url` when it is exactly an Earth Engine map tile,

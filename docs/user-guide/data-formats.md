@@ -778,9 +778,13 @@ Signed in, `ee.add` shows an image asset as a tile layer drawn by Earth Engine:
 `bands` takes one band, or three for red, green and blue (a list, or one text with commas); `min` and `max` go together; a palette
 colours one band. Earth Engine makes a map of the asset in your project, and every tile shown is a
 request to Earth Engine, counted against the project's quota. Earth Engine keeps that map for a
-limited time: the project saves the layer's address, never the sign-in. Reopened later, its tiles say
-when the map has expired (HTTP 404) or when there is no sign-in for its project (HTTP 401); then sign
-in if needed and add the asset again.
+limited time: the project saves the layer's address and what it shows (the asset ID, bands, values and
+palette), never the sign-in. Reopened later, its tiles say when the map has expired (HTTP 404) or when
+there is no sign-in for its project (HTTP 401); then sign in if needed and run `ee.renew` (Renew Earth
+Engine Layer in Command Search). It makes the map again in the project you are signed in to, and the
+layer keeps its place and settings; with several such layers, pick one in the Layers pane or give its
+`name`. RustGIS never renews one by itself, since each map is a request against your quota. A layer
+saved by a RustGIS before this doesn't keep its asset: add it again.
 
 To show what a computation gives (a cloud-masked median, an NDVI, a date range of a collection), write
 it with Earth Engine's Python library and give `ee.add` its JSON as `expression`, in place of `asset`:
@@ -798,8 +802,10 @@ parameters are the same, `bbox` too. RustGIS sends the expression as it is, in r
 tile layer often only as the tiles are drawn). RustGIS itself stops waiting after 30 seconds for a
 new map (longer when the expression is large, to send it) and 6 minutes for a part of a box, and
 then says it couldn't reach Earth Engine. A computation can use far more of the project's quota than
-an asset, and Earth Engine computes it again for each tile or part of a box. The project doesn't keep
-the expression: keep it to add the layer again once its map has expired.
+an asset, and Earth Engine computes it again for each tile or part of a box. The project keeps the
+expression with the layer, so `ee.renew` works for a computed tile layer too (a tile layer saved
+before this keeps no expression and must be added again), and anyone given the project can read the
+asset IDs and coordinates written in it.
 
 With `bbox` (`[west, south, east, north]` in degrees, or `"view"`) and `cellSize` (in degrees, such as
 0.00025, about 28 m), `ee.add` reads a box of the image as an ordinary raster layer instead, ready
@@ -818,8 +824,12 @@ with its size. When Earth Engine's answer gives no no-data value, cells it masks
 the notice says so: unmask the image to another value in Earth Engine to tell them apart. Requests
 name your project (`X-Goog-User-Project`), whose quota they count against. An answer that isn't the
 size or place asked for is refused, and Cancel stops between
-requests, adding nothing. The project keeps the raster's cells (as a GeoTIFF in the project), never
-the sign-in, and reopening it doesn't ask Earth Engine.
+requests, adding nothing. The project keeps the raster's cells (as a GeoTIFF in the project)
+and where they came from: the asset or expression, bands, box (the view's, for `"view"`) and cell
+size, which `raster.info` gives you as `earthEngine`, by `ee.add`'s own parameters
+(`map.tiles` does for a tile layer; the Assistant and agents see only whether the image is stored or
+computed). It never keeps the
+sign-in, and reopening it doesn't ask Earth Engine.
 
 ### Catalogues
 

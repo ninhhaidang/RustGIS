@@ -4,11 +4,14 @@
 //! image an expression computes (#5550), as a tile layer drawn by Earth Engine (see
 //! `rustgis_tiles::ee_maps`), or reads a box of it as a raster (`rustgis_tiles::ee_pixels`).
 
+use std::sync::Arc;
+
 use rustgis_data::error::ErrorCode;
+use rustgis_map::tiles::EarthEngineSource;
 use serde_json::{Value, json};
 
 #[cfg(target_arch = "wasm32")]
-use super::reads::{no_read as prepare_add, no_read as prepare_sign_in};
+use super::reads::{no_read as prepare_add, no_read as prepare_renew, no_read as prepare_sign_in};
 use super::{ps, required_parameter};
 use crate::render::rustgis_tiles::{ee_auth, ee_maps};
 use crate::{CmdResult, CommandSpec as C, Session};
@@ -42,7 +45,15 @@ pub fn commands() -> Vec<C> {
             .effects(Effects::NONE.with(Effect::Network))
             .read_ahead("Add Earth Engine Layer", true, prepare_add)
             .params(
-            r##"{"asset"?: "an Earth Engine image's asset ID, such as USGS/SRTMGL1_003 or projects/…/assets/… (this or expression)", "expression"?: "in place of asset, an image computed by Earth Engine: the JSON that image.serialize() gives in Earth Engine's Python library (text, or the object itself; the whole request is at most 10 MB), such as a cloud-masked median of a collection or an NDVI", "bands"?: [band] | [red, green, blue] (band names; absent: as Earth Engine draws the image; with bbox, required: the bands read, one or more), "min"?: number, "max"?: number (the values drawn from the palette's first colour, or black, to its last, or full colour: both or neither; with bbox, the raster's stretch), "palette"?: [colour] (hex colours such as "0000ff" or "#0000ff", for one band; not with bbox), "bbox"?: [west, south, east, north] in degrees | "view" (a box of the image read as a raster layer instead, with Earth Engine's getPixels, or computePixels for an expression, on a longitude/latitude grid of whole cells from the box's west and north edges; a box past one request's 32,768 cells a side or 48 MiB, counted at 8 bytes a value, is read in several requests, one after another, and put together; at most 64 million values, all bands together; when Earth Engine's answer gives no no-data value, cells it masks may come as 0, as the notice says), "cellSize"?: number (with bbox, required: the cells' size in degrees, such as 0.00025, about 28 m), "name"?: text (the asset ID's last part, or "Earth Engine image" for an expression)} → a tile layer of the image drawn by Earth Engine for the project signed in with ee.signIn; every tile is a request to Earth Engine, counted against that project's quota. The project saves the layer's address, never the sign-in; Earth Engine keeps the map for a limited time: after that, its tiles say the map has expired, and the asset or expression is added again (without a sign-in for its project, they say they are refused). The project doesn't keep the expression, which may take far more of the quota than an asset; Earth Engine's error is given when it can't compute it or takes too long. With bbox, a raster layer whose cells the project keeps (never the sign-in), each request counted against the project's quota. Desktop app, command line and Python; not in the browser, which has no ee.signIn"##,
+            r##"{"asset"?: "an Earth Engine image's asset ID, such as USGS/SRTMGL1_003 or projects/…/assets/… (this or expression)", "expression"?: "in place of asset, an image computed by Earth Engine: the JSON that image.serialize() gives in Earth Engine's Python library (text, or the object itself; the whole request is at most 10 MB), such as a cloud-masked median of a collection or an NDVI", "bands"?: [band] | [red, green, blue] (band names; absent: as Earth Engine draws the image; with bbox, required: the bands read, one or more), "min"?: number, "max"?: number (the values drawn from the palette's first colour, or black, to its last, or full colour: both or neither; with bbox, the raster's stretch), "palette"?: [colour] (hex colours such as "0000ff" or "#0000ff", for one band; not with bbox), "bbox"?: [west, south, east, north] in degrees | "view" (a box of the image read as a raster layer instead, with Earth Engine's getPixels, or computePixels for an expression, on a longitude/latitude grid of whole cells from the box's west and north edges; a box past one request's 32,768 cells a side or 48 MiB, counted at 8 bytes a value, is read in several requests, one after another, and put together; at most 64 million values, all bands together; when Earth Engine's answer gives no no-data value, cells it masks may come as 0, as the notice says), "cellSize"?: number (with bbox, required: the cells' size in degrees, such as 0.00025, about 28 m), "name"?: text (the asset ID's last part, or "Earth Engine image" for an expression)} → a tile layer of the image drawn by Earth Engine for the project signed in with ee.signIn; every tile is a request to Earth Engine, counted against that project's quota. A computation may take far more of it than an asset; Earth Engine's error is given when it can't compute one or takes too long. The project saves the layer's address and what it shows (the asset or expression, asset IDs and coordinates written in it included, with the bands, values and palette), never the sign-in; Earth Engine keeps the map for a limited time: after that, its tiles say the map has expired, and ee.renew makes it again (without a sign-in for its project, they say they are refused). With bbox, a raster layer whose cells the project keeps, with the asset or expression, bands, box and cell size they came from (never the sign-in), each request counted against the project's quota. Desktop app, command line and Python; not in the browser, which has no ee.signIn"##,
+        ),
+        C::new("ee.renew", "Renew Earth Engine Layer", "Command Search", renew)
+            .roles(&[])
+            .effects(Effects::NONE.with(Effect::Network))
+            .inputs(renew_inputs)
+            .read_ahead("Renew Earth Engine Layer", true, prepare_renew)
+            .params(
+            r#"{"name"?: text | "index"?: number (0 = top) | "id"?: catalog id (a tile layer added by ee.add; absent: the one picked in the Layers pane, else the map's only one)} → makes the layer's Earth Engine map again from what the project keeps of it (its asset or expression, bands, values and palette), for when its tiles say the map has expired: in the project signed in with ee.signIn, with a request counted against that project's quota. The layer keeps its place and settings. Desktop app, command line and Python; not in the browser, which has no ee.signIn"#,
         ),
     ]
 }
@@ -238,8 +249,8 @@ fn request(p: &Value) -> Result<Request, String> {
 /// `ee_pixels::read_box` before each of its requests and after each answer is placed, counting
 /// them as progress; each blocking request itself has no Cancel check inside it and is bounded by
 /// a timeout (30 s for a map, and more to send a large expression; for a box's request 2 minutes, or
-/// 6 for an expression's). An
-/// expression is read there too, with no check inside: one parse of the parameter's JSON.
+/// 6 for an expression's). An expression is read there too, with no check inside: one parse of the
+/// parameter's JSON.
 #[cfg(not(target_arch = "wasm32"))]
 fn prepare_add(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
     // Refused here, not left to the command: by then the view may be another.
@@ -249,11 +260,202 @@ fn prepare_add(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Resu
     Ok(Some(super::reads::ahead("Add Earth Engine Layer", "ee.add".into(), ahead)).into())
 }
 
-/// What Earth Engine made for `ee.add`: the image's map, or its box read as a raster. (The
-/// browser makes neither.)
+/// The tile layer `ee.renew` renews and what it shows: the one named, else the one picked in the
+/// Layers pane, else the map's only one.
+fn renewable(s: &impl super::InputSource, p: &Value) -> Result<(usize, Arc<EarthEngineSource>), String> {
+    let context = s.input_context();
+    let tiles = &context.map().tiles;
+    let keeps = |i: &usize| tiles.get(*i).is_some_and(|t| t.earth_engine.is_some());
+    // One picked that an earlier RustGIS added is what is meant too: another isn't renewed for it.
+    let shows = |i: &usize| tiles.get(*i).is_some_and(|t| t.earth_engine.is_some() || ee_maps::is_map(&t.url));
+    let named = super::tiles::find(&context, p)?;
+    // One that can't be read ("index": "first") isn't taken for none: that would renew another.
+    if named.is_none() && ["name", "index", "id"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null())) {
+        return Err(ErrorCode::InvalidParameter.message("name and id are text, and index is a whole number (0 = top)"));
+    }
+    let i = match named.or_else(|| context.session.selected_tile().filter(shows)) {
+        Some(i) => i,
+        None => {
+            let mut all = (0..tiles.len()).filter(keeps);
+            match (all.next(), all.next()) {
+                (Some(only), None) => only,
+                (None, _) => return Err("the map has no Earth Engine tile layer that can be renewed: add one with ee.add".into()),
+                _ => return Err("the map has several Earth Engine tile layers: give the name or index of one".into()),
+            }
+        }
+    };
+    let layer = tiles.get(i).ok_or("no tile layer at that index")?;
+    let source = layer.earth_engine.clone().ok_or_else(|| {
+        format!(
+            "'{}' keeps no Earth Engine image to renew it from (one added by an earlier RustGIS doesn't): add it again with ee.add",
+            layer.name
+        )
+    })?;
+    Ok((i, source))
+}
+
+/// The request that makes the map of `source` again, checked as `ee.add`'s: a project's file is
+/// anyone's.
+fn request_again(source: &EarthEngineSource) -> Result<Request, String> {
+    let mut p = json!({"asset": source.asset, "expression": source.expression, "min": source.min, "max": source.max});
+    if !source.bands.is_empty() {
+        p["bands"] = json!(source.bands);
+    }
+    if !source.palette.is_empty() {
+        p["palette"] = json!(source.palette);
+    }
+    request(&p)
+}
+
+/// What a listing gives of `source`: all of it, by `ee.add`'s parameters, when `whole` (asked by
+/// the user), else only which kind of image it is. An expression or asset ID may name private
+/// assets and places, which the Assistant or an agent listing the layers didn't ask for.
+pub(super) fn listed(source: &EarthEngineSource, whole: bool) -> Value {
+    if whole {
+        return json!(source);
+    }
+    json!({"image": if source.expression.is_some() { "computed" } else { "stored" }})
+}
+
+/// What the project keeps of `image` drawn with `look`, and of the box and cell size a raster was
+/// read with.
+#[cfg(not(target_arch = "wasm32"))]
+fn source_of(image: &ee_maps::Image, look: ee_maps::Look, read: Option<([f64; 4], f64)>) -> Arc<EarthEngineSource> {
+    let (asset, expression) = match image {
+        ee_maps::Image::Asset(id) => (Some(id.clone()), None),
+        ee_maps::Image::Expression(graph) => (None, Some(graph.to_string())),
+    };
+    let ((min, max), (bbox, cell_size)) = (look.range.unzip(), read.unzip());
+    Arc::new(EarthEngineSource { asset, expression, bands: look.bands, min, max, palette: look.palette, bbox, cell_size })
+}
+
+/// Hashes what `source` holds without copying its expression text into a JSON string.
+fn hash_source(source: &EarthEngineSource, hasher: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    source.asset.hash(hasher);
+    source.expression.hash(hasher);
+    source.bands.hash(hasher);
+    source.min.map(f64::to_bits).hash(hasher);
+    source.max.map(f64::to_bits).hash(hasher);
+    source.palette.hash(hasher);
+    source.bbox.map(|b| b.map(f64::to_bits)).hash(hasher);
+    source.cell_size.map(f64::to_bits).hash(hasher);
+}
+
+/// Binds an approval to the layer, the image asked for, and the active Earth Engine sign-in.
+fn renew_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
+    use std::hash::{DefaultHasher, Hasher};
+    let (i, c) = renewable(input, p)?;
+    let mut inputs = super::tiles::tile_inputs(input.map(), [i]);
+    let mut digest = DefaultHasher::new();
+    hash_source(&c, &mut digest);
+    inputs.state["earthEngine"] = json!(digest.finish());
+    if let Some(sign_in) = ee_auth::SignIn::now() {
+        inputs.state["earthEngineSignIn"] = json!({"project": sign_in.project(), "generation": sign_in.generation()});
+    }
+    Ok(inputs)
+}
+
+/// Hides saved asset IDs, expressions and palette strings from scoped callers when a stored
+/// Earth Engine record isn't valid, matching [`listed`].
+fn scoped_record_error(err: String, user: bool) -> String {
+    if user {
+        return err;
+    }
+    ErrorCode::InvalidParameter.message("the layer's saved Earth Engine record isn't valid: add the layer again with ee.add")
+}
+
+/// Hides saved source details that Earth Engine's answer or an expression parse error might echo
+/// to a scoped caller, while keeping sign-in and cancellation errors.
+#[cfg(not(target_arch = "wasm32"))]
+fn scoped_renew_error(err: String, user: bool) -> String {
+    if user || err == ee_maps::NOT_SIGNED_IN || err == ee_maps::SIGN_IN_CHANGED || err == rustgis_data::DataError::Cancelled.to_string() {
+        return err;
+    }
+    if ErrorCode::from_message(&err) == Some(ErrorCode::InvalidParameter) {
+        return scoped_record_error(err, false);
+    }
+    "Earth Engine couldn't renew this layer's map; check the layer in the app".into()
+}
+
+/// A layer's map made again for `ee.renew`, before the command ran: the layer it was made for (its
+/// live identity), the address it had, what it shows and the new map.
+#[cfg(not(target_arch = "wasm32"))]
+struct Renewed {
+    layer: u64,
+    url: String,
+    source: Arc<EarthEngineSource>,
+    image: Given,
+    map: Result<Asked<String>, String>,
+}
+
+/// Makes the layer's map off the window's thread, as [`prepare_add`] does: up to four HTTP
+/// requests, with a look at Cancel between them. [`request_again`] checks the saved record's
+/// shape and expression byte limit before spawning; parsing the expression's JSON runs in
+/// [`map_of`] on the worker thread.
+#[cfg(not(target_arch = "wasm32"))]
+fn prepare_renew(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
+    // Refused here, not left to the command: by then another layer may be picked.
+    let user = s.policy_user();
+    let (i, source) = renewable(s, p)?;
+    let r = request_again(&source).map_err(|e| scoped_record_error(e, user))?;
+    let (layer, url) = s.map().tiles.get(i).map(|t| (t.instance_id(), t.url.clone())).ok_or("no tile layer at that index")?;
+    let sign_in = ee_auth::SignIn::now();
+    let image = r.image.clone();
+    let work = move || Renewed { layer, url, source, image, map: map_of(sign_in, r.image, &r.look) };
+    Ok(Some(super::reads::ahead("Renew Earth Engine Layer", "ee.renew".into(), work)).into())
+}
+
+/// A map of `image` drawn with `look`, asked for under `sign_in`.
+#[cfg(not(target_arch = "wasm32"))]
+fn map_of(sign_in: Option<ee_auth::SignIn>, image: Given, look: &ee_maps::Look) -> Result<Asked<String>, String> {
+    let image = image.image()?;
+    let sign_in = sign_in.ok_or(ee_maps::NOT_SIGNED_IN)?;
+    let made = ee_maps::create_map(&sign_in, &image, look)?;
+    Ok(Asked { sign_in, made })
+}
+
+/// Gives the layer the map made again; its place and settings stay.
+fn renew(s: &mut Session, p: &Value) -> CmdResult {
+    let (i, image, map) = map_again(s, p)?;
+    let layer = s.map_mut().tiles.get_mut(i).ok_or("no tile layer at that index")?;
+    layer.url = ee_maps::tiles_url(&map);
+    let name = layer.name.clone();
+    s.notify_text(kept_note(&name, &image), false);
+    Ok(json!({"index": i, "name": name, "map": map}))
+}
+
+/// The layer to renew, by its index, its image and its new map: as [`prepare_renew`] made it, for
+/// the layer it was asked for wherever that is by now, or made here (the command line waits).
+#[cfg(not(target_arch = "wasm32"))]
+fn map_again(s: &mut Session, p: &Value) -> Result<(usize, Given, String), String> {
+    let user = s.policy_user();
+    let Some(made) = super::reads::take::<Renewed>(s, "ee.renew") else {
+        let (i, source) = renewable(s, p)?;
+        let r = request_again(&source).map_err(|e| scoped_record_error(e, user))?;
+        let map = map_of(ee_auth::SignIn::now(), r.image.clone(), &r.look).map_err(|e| scoped_renew_error(e, user))?.made()?;
+        return Ok((i, r.image, map));
+    };
+    let map = made.map.map_err(|e| scoped_renew_error(e, user))?.made()?;
+    let still = |t: &rustgis_map::TileLayer| {
+        t.instance_id() == made.layer && t.url == made.url && t.earth_engine.as_ref().is_some_and(|now| *now == made.source)
+    };
+    let i = s.map().tiles.iter().position(still);
+    let i = i.ok_or("the layer was changed or removed while Earth Engine made its map, which isn't used: renew it again")?;
+    Ok((i, made.image, map))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn map_again(s: &mut Session, p: &Value) -> Result<(usize, Given, String), String> {
+    let _ = request_again(&renewable(s, p)?.1).map_err(|e| scoped_record_error(e, s.policy_user()))?;
+    Err("renewing an Earth Engine layer needs the desktop app or the command line, where ee.signIn signs in".into())
+}
+
+/// What Earth Engine made for `ee.add`: the image's map and what the project keeps to make it
+/// again, or its box read as a raster. (The browser makes neither.)
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 enum Made {
-    Map(String),
+    Map(String, Arc<EarthEngineSource>),
     Raster(Box<BoxRead>),
 }
 
@@ -301,12 +503,12 @@ fn work(s: &Session, p: &Value, r: &Request) -> Result<Box<dyn FnOnce() -> Resul
             let image = image.image()?;
             let sign_in = sign_in.ok_or(ee_maps::NOT_SIGNED_IN)?;
             let map = ee_maps::create_map(&sign_in, &image, &look)?;
-            Ok(Asked { sign_in, made: Made::Map(map) })
+            Ok(Asked { sign_in, made: Made::Map(map, source_of(&image, look, None)) })
         }));
     };
     let invalid = |e: String| ErrorCode::InvalidParameter.message(&e);
     let bbox = super::layer::window_box_of(s, p).map_err(invalid)?;
-    let grid = ee_pixels::plan(bbox, cell, look.bands).map_err(invalid)?;
+    let grid = ee_pixels::plan(bbox, cell, look.bands.clone()).map_err(invalid)?;
     let name = r.name.clone();
     Ok(Box::new(move || {
         let image = image.image()?;
@@ -314,7 +516,9 @@ fn work(s: &Session, p: &Value, r: &Request) -> Result<Box<dyn FnOnce() -> Resul
         let (raster, requests) = ee_pixels::read_box(&sign_in, &image, &grid)?;
         let unmarked = raster.nodata.is_none();
         let tif = rustgis_data::raster::geotiff::write_all(&raster).map_err(|e| e.to_string())?;
-        let layer = rustgis_map::RasterLayer::from_written(raster, format!("{name}.tif"), tif);
+        let mut layer = rustgis_map::RasterLayer::from_written(raster, format!("{name}.tif"), tif);
+        // The box as resolved, which for "view" was the view.
+        layer.earth_engine = Some(source_of(&image, look, Some((bbox, cell))));
         let (columns, rows, cell) = (grid.columns, grid.rows, grid.cell);
         Ok(Asked { sign_in, made: Made::Raster(Box::new(BoxRead { layer, columns, rows, cell, requests, unmarked })) })
     }))
@@ -324,10 +528,10 @@ fn work(s: &Session, p: &Value, r: &Request) -> Result<Box<dyn FnOnce() -> Resul
 fn kept_note(name: &str, image: &Given) -> crate::notice_text::NoticeText {
     let key = match image {
         Given::Asset(_) => {
-            "{name}: Earth Engine keeps this layer's map for a limited time. The project saves its address, never the sign-in: reopened later, its tiles say when the map has expired (HTTP 404) or when there is no sign-in for its project (HTTP 401); then sign in (ee.signIn) if needed and add the asset again (ee.add)."
+            "{name}: Earth Engine keeps this layer's map for a limited time. The project saves its address and its asset ID, never the sign-in: reopened later, its tiles say when the map has expired (HTTP 404) or when there is no sign-in for its project (HTTP 401); then sign in (ee.signIn) if needed and renew the layer (ee.renew)."
         }
         Given::Expression(_) => {
-            "{name}: Earth Engine keeps this layer's map for a limited time. The project saves its address, never the sign-in or the expression: reopened later, its tiles say when the map has expired (HTTP 404) or when there is no sign-in for its project (HTTP 401); then sign in (ee.signIn) if needed and add the expression again (ee.add)."
+            "{name}: Earth Engine keeps this layer's map for a limited time. The project saves its address and its expression, with the asset IDs and coordinates in it, never the sign-in: reopened later, its tiles say when the map has expired (HTTP 404) or when there is no sign-in for its project (HTTP 401); then sign in (ee.signIn) if needed and renew the layer (ee.renew)."
         }
     };
     crate::notice_text::NoticeText::format(key, [("name", name.to_string().into())])
@@ -335,13 +539,15 @@ fn kept_note(name: &str, image: &Given) -> crate::notice_text::NoticeText {
 
 fn add(s: &mut Session, p: &Value) -> CmdResult {
     let (r, made) = made(s, p)?;
-    let map = match made {
-        Made::Map(map) => map,
+    let (map, source) = match made {
+        Made::Map(map, source) => (map, source),
         Made::Raster(read) => return add_box(s, &r, *read),
     };
     let tiles =
         json!({"url": ee_maps::tiles_url(&map), "kind": "raster", "name": r.name, "overlay": true, "attribution": "Google Earth Engine"});
     let mut added = s.run_part("map.addTiles", &tiles)?;
+    let layer = added["index"].as_u64().and_then(|i| s.map_mut().tiles.get_mut(i as usize));
+    layer.ok_or("the layer added isn't on the map")?.earth_engine = Some(source);
     name_cut(s, &r);
     s.notify_text(kept_note(&r.name, &r.image), false);
     added["map"] = json!(map);
@@ -369,22 +575,32 @@ fn add_box(s: &mut Session, r: &Request, read: BoxRead) -> CmdResult {
         s.run_part("raster.stretch", &json!({"type": "custom", "min": min, "max": max}))?;
     }
     name_cut(s, r);
-    s.notify(box_note(&r.name, (columns, rows, cell), requests, unmarked), false);
+    s.notify_text(box_note(&r.name, (columns, rows, cell), requests, unmarked), false);
     added["read"] = json!({"columns": columns, "rows": rows, "cellSize": cell, "requests": requests});
     Ok(added)
 }
 
 /// What `ee.add` says of a box it read: `columns` × `rows` cells of `cell` degrees, in `requests`
 /// requests, and when the answer gave no no-data value (`unmarked`), how masked cells may come.
-fn box_note(name: &str, (columns, rows, cell): (u32, u32, f64), requests: usize, unmarked: bool) -> String {
-    let sent = if requests == 1 { "1 request".to_string() } else { format!("{requests} requests") };
-    let mut note = format!(
-        "{name}: {columns} × {rows} cells of {cell}° read from Earth Engine in {sent}, counted against the project's quota. The project keeps these cells, never the sign-in: reopened, it doesn't ask Earth Engine again."
+fn box_note(name: &str, (columns, rows, cell): (u32, u32, f64), requests: usize, unmarked: bool) -> crate::notice_text::NoticeText {
+    use crate::notice_text::NoticeText;
+    let read = NoticeText::format(
+        "{name}: {columns} × {rows} cells of {cell}° read from Earth Engine (requests: {requests}), counted against the project's quota. The project keeps these cells and what they were read from, never the sign-in: reopened, it doesn't ask Earth Engine again.",
+        [
+            ("name", name.to_string().into()),
+            ("columns", columns.to_string().into()),
+            ("rows", rows.to_string().into()),
+            ("cell", cell.to_string().into()),
+            ("requests", requests.to_string().into()),
+        ],
     );
-    if unmarked {
-        note.push_str(" Earth Engine's answer gives no no-data value, so cells it masks may come as 0: unmask the image to another value in Earth Engine to tell them apart.");
+    if !unmarked {
+        return read;
     }
-    note
+    NoticeText::format(
+        "{read} Earth Engine's answer gives no no-data value, so cells it masks may come as 0: unmask the image to another value in Earth Engine to tell them apart.",
+        [("read", read)],
+    )
 }
 
 /// What Earth Engine made before the command ran ([`prepare_add`]), or made here (the command
@@ -817,7 +1033,7 @@ mod tests {
         assert_eq!(tile.url, format!("{base}/v1/projects/my-ee-project/maps/m-1/tiles/{{z}}/{{x}}/{{y}}"));
         assert_eq!(tile.name, "SRTMGL1_003");
         assert!(!tile.url.contains("ee-token"));
-        let note = "SRTMGL1_003: Earth Engine keeps this layer's map for a limited time. The project saves its address, never the sign-in: reopened later, its tiles say when the map has expired (HTTP 404) or when there is no sign-in for its project (HTTP 401); then sign in (ee.signIn) if needed and add the asset again (ee.add).";
+        let note = "SRTMGL1_003: Earth Engine keeps this layer's map for a limited time. The project saves its address and its asset ID, never the sign-in: reopened later, its tiles say when the map has expired (HTTP 404) or when there is no sign-in for its project (HTTP 401); then sign in (ee.signIn) if needed and renew the layer (ee.renew).";
         assert!(s.notices.iter().any(|n| n.text == note), "{:?}", s.notices);
         assert!(s.notices.iter().all(|n| n.loss() != Some(rustgis_data::loss::LossCode::ChangedCut)), "{:?}", s.notices);
     }

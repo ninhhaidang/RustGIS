@@ -345,6 +345,11 @@ blended and saving it again without the setting. So do projects with a saved `ma
 `map.setTiles` step (in a task, a model or a script) that sets it: an older reader would run the
 step without it, saying nothing.
 
+Projects and map files that keep what an Earth Engine layer shows (`earthEngine` on a tile layer or a
+raster read from a box, written by `ee.add`) require `earth-engine-source`, as do saved `ee.add` steps
+with an expression and `ee.renew` steps: an older reader would save the layer again without it, so an
+expired tile layer couldn't be renewed, nor a raster say where its cells came from.
+
 Projects with an ink on a legend, colorbar, table or chart (`color` on those elements) require
 `layout-element-ink`, so an older reader refuses them instead of drawing those elements in dark
 grey and saving them again without it. Saved `layout.addElement` and `layout.update` commands

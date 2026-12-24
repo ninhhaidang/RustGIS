@@ -973,6 +973,10 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
             "its read ahead makes up to four sequential HTTP requests (token renewal, map POST, and one 401 retry), or with bbox one getPixels or computePixels request per part of the box, with Cancel checks (rustgis_data::progress::check) between them, while each blocking request itself has no check inside it and is bounded by its timeout (30 s for a map, 2 minutes for a part of a box, 6 for a computed one); the sweep's cases would each need a signed-in session and a mock Earth Engine, which its shared fixtures don't hold (cmd::ee, ee_maps and ee_pixels tests cover it, including Cancel between requests)",
         ),
         (
+            "ee.renew",
+            "its read ahead makes the map request ee.add does, with the same Cancel checks and timeout, and would need the same signed-in session and mock (cmd::ee and ee_maps tests cover it)",
+        ),
+        (
             "ee.signIn",
             "only with serviceAccountKey does it read ahead: one key file of at most 64 KiB and one token request to Google, which has no Cancel check inside it and is bounded by its timeout; the sweep's cases would need a service account's key and a mock token endpoint, which its shared fixtures don't hold (cmd::ee and ee_auth tests cover it)",
         ),

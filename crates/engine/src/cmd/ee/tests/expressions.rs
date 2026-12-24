@@ -27,7 +27,7 @@ fn run(p: &Value, status: &str, body: &str) -> (Session, CmdResult, String) {
 }
 
 /// The expression, as text or as the object, is the one Earth Engine is sent, drawn with the look
-/// given; the layer's note says the project doesn't keep it.
+/// given; the project keeps it with the layer, and the note says so.
 #[test]
 fn an_expression_is_drawn_as_tiles() {
     let made = r#"{"name":"projects/my-ee-project/maps/m-9"}"#;
@@ -41,7 +41,10 @@ fn an_expression_is_drawn_as_tiles() {
             json!({"expression": graph(), "fileFormat": "PNG", "visualizationOptions": {"ranges": [{"min": 0.0, "max": 1.0}]}})
         );
         assert_eq!(s.map().tiles.last().unwrap().name, "Earth Engine image");
-        assert!(s.notices.iter().any(|n| n.text.contains("never the sign-in or the expression")), "{:?}", s.notices);
+        assert!(s.notices.iter().any(|n| n.text.contains("its address and its expression, with the asset IDs")), "{:?}", s.notices);
+        let kept = s.map().tiles.last().unwrap().earth_engine.clone().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(kept.expression.as_ref().unwrap()).unwrap(), graph());
+        assert_eq!((kept.min, kept.max), (Some(0.0), Some(1.0)));
     }
 }
 
@@ -118,4 +121,218 @@ fn what_isn_t_an_expression_is_refused() {
     // A null expression is none, and a good one goes on to the sign-in, which is missing.
     assert_eq!(add_refusal(json!({"asset": "A/b", "expression": null})), "sign in to Earth Engine first (ee.signIn)");
     assert_eq!(refused(graph()), "sign in to Earth Engine first (ee.signIn)");
+}
+
+/// A reopened project's layer, computed or a stored image, its map expired, is given a new one made
+/// from what it keeps, drawn as before, and stays where and as it was; Undo gives the old one back.
+#[test]
+fn a_reopened_layer_s_map_is_made_again() {
+    renewed(json!({"expression": graph(), "min": 0, "max": 1, "palette": ["000000", "ffffff"], "name": "High"}));
+    renewed(json!({"asset": "USGS/SRTMGL1_003", "bands": ["elevation"], "min": 0, "max": 4000, "name": "High"}));
+}
+
+fn renewed(p: Value) {
+    let (s, added, first) = run(&p, "200 OK", r#"{"name":"projects/my-ee-project/maps/old"}"#);
+    added.unwrap();
+    let mut project: crate::Project = serde_json::from_str(&serde_json::to_string(&s.project).unwrap()).unwrap();
+    project.maps[0].tiles[0].opacity = 0.5;
+    let _turn = one_at_a_time();
+    let (base, asked) = earth_engine("200 OK", r#"{"name":"projects/my-ee-project/maps/new"}"#);
+    ee_maps::set_test_api(Some(&base));
+    signed_in(None);
+    let mut s = Session::new(project);
+    let renewed = s.run("ee.renew", &json!({}));
+    let _ = ee_auth::sign_out();
+    ee_maps::set_test_api(None);
+    assert_eq!(renewed.unwrap()["map"], "projects/my-ee-project/maps/new");
+    let second = asked.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    let body = |r: &str| serde_json::from_str::<Value>(r.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body(&first), body(&second));
+    let layer = &s.map().tiles[0];
+    assert_eq!((layer.name.as_str(), layer.opacity), ("High", 0.5));
+    assert!(layer.url.ends_with("/maps/new/tiles/{z}/{x}/{y}"), "{}", layer.url);
+    s.run("edit.undo", &json!({})).unwrap();
+    assert!(s.map().tiles[0].url.ends_with("/maps/old/tiles/{z}/{x}/{y}"));
+}
+
+/// Which layer is renewed must be clear, and what a project's file keeps is checked as `ee.add`'s
+/// parameters are, before any request.
+#[test]
+fn renewing_needs_one_earth_engine_layer_and_checks_what_it_keeps() {
+    use rustgis_map::tiles::{TileKind, TileLayer};
+    let _turn = one_at_a_time();
+    let _ = ee_auth::sign_out();
+    let mut s = Session::new(crate::Project::default());
+    let mut refused = |tiles: Vec<TileLayer>, p: Value| {
+        s.map_mut().tiles = tiles;
+        s.run("ee.renew", &p).unwrap_err()
+    };
+    let layer = |name: &str, expression: Option<&str>| {
+        let source = expression.map(|e| EarthEngineSource { expression: Some(e.into()), ..Default::default() });
+        TileLayer {
+            earth_engine: source.map(Arc::new),
+            ..TileLayer::new(name, TileKind::Raster, "https://earthengine.googleapis.com/v1/projects/p-12345/maps/m/tiles/{z}/{x}/{y}")
+        }
+    };
+    let good = graph().to_string();
+    assert_eq!(
+        refused(vec![layer("A", None)], json!({})),
+        "the map has no Earth Engine tile layer that can be renewed: add one with ee.add"
+    );
+    assert_eq!(
+        refused(vec![layer("A", None)], json!({"name": "A"})),
+        "'A' keeps no Earth Engine image to renew it from (one added by an earlier RustGIS doesn't): add it again with ee.add"
+    );
+    // One picked without what it shows isn't passed over for another.
+    let mut picked = layer("A", None);
+    picked.selected = true;
+    assert!(refused(vec![picked, layer("B", Some(&good))], json!({})).starts_with("'A' keeps no Earth Engine image"));
+    // One named wrongly isn't taken for the picked one.
+    let mut picked = layer("A", Some(&good));
+    picked.selected = true;
+    for named in [json!({"index": "first"}), json!({"name": 3}), json!({"id": [1]})] {
+        assert!(refused(vec![picked.clone()], named.clone()).contains("index is a whole number"), "{named}");
+    }
+    let two = || vec![layer("A", Some(&good)), layer("B", Some(&good))];
+    assert_eq!(refused(two(), json!({})), "the map has several Earth Engine tile layers: give the name or index of one");
+    assert_eq!(refused(two(), json!({"name": "B"})), "sign in to Earth Engine first (ee.signIn)");
+    assert!(refused(vec![layer("A", Some("{}"))], json!({})).starts_with(&format!("[error.invalid-parameter] {EXPRESSION}")));
+    let mut bad_asset = layer("A", None);
+    bad_asset.earth_engine = Some(Arc::new(EarthEngineSource { asset: Some("bad asset id".into()), ..Default::default() }));
+    assert!(refused(vec![bad_asset], json!({})).contains("isn't an Earth Engine asset ID"));
+    let mut bad_bands = layer("A", None);
+    bad_bands.earth_engine = Some(Arc::new(EarthEngineSource {
+        asset: Some("USGS/SRTMGL1_003".into()),
+        bands: vec!["B1".into(), "B2".into()],
+        ..Default::default()
+    }));
+    assert!(refused(vec![bad_bands], json!({})).starts_with(&format!("[error.invalid-parameter] {BANDS}")));
+}
+
+/// A map made ahead goes to the layer it was asked for, though another that shows the same is
+/// picked by then, and to none when that layer was changed or removed meanwhile.
+#[test]
+fn a_map_made_ahead_goes_only_to_the_layer_it_was_asked_for() {
+    let made = r#"{"name":"projects/my-ee-project/maps/old"}"#;
+    let (s, added, _) = run(&json!({"expression": graph(), "name": "A"}), "200 OK", made);
+    added.unwrap();
+    let saved = serde_json::to_string(&s.project).unwrap();
+    // The new map, asked for by the first of two layers that show the same, lands after `change`.
+    let landing = |change: &dyn Fn(&mut Vec<rustgis_map::TileLayer>)| {
+        let mut project: crate::Project = serde_json::from_str(&saved).unwrap();
+        let mut twin: crate::Project = serde_json::from_str(&saved).unwrap();
+        twin.maps[0].tiles[0].name = "B".into();
+        let mut tiles = twin.maps[0].tiles.split_off(0);
+        project.maps[0].tiles.append(&mut tiles);
+        project.maps[0].tiles[0].selected = true;
+        let _turn = one_at_a_time();
+        let (base, _asked) = earth_engine("200 OK", r#"{"name":"projects/my-ee-project/maps/new"}"#);
+        ee_maps::set_test_api(Some(&base));
+        signed_in(None);
+        let mut s = Session::new(project);
+        let context = super::super::super::reads::ReadContext { command: "ee.renew", name: "Renew Earth Engine Layer", native: true };
+        let work = prepare_renew(&mut s, &json!({}), context).unwrap().work.expect("the map is asked for ahead");
+        let ready = work.run_here().unwrap();
+        change(&mut s.map_mut().tiles);
+        let result = super::super::super::reads::placing(&mut s, Some(ready), |s| s.run("ee.renew", &json!({})));
+        let _ = ee_auth::sign_out();
+        ee_maps::set_test_api(None);
+        let renewed: Vec<String> = s.map().tiles.iter().filter(|t| t.url.contains("/maps/new/")).map(|t| t.name.clone()).collect();
+        (result, renewed)
+    };
+    let (result, renewed) = landing(&|tiles| {
+        tiles.reverse();
+        tiles[0].selected = true;
+        tiles[1].selected = false;
+    });
+    assert_eq!((result.unwrap()["name"].clone(), renewed), (json!("A"), vec!["A".to_string()]));
+    let gone = "the layer was changed or removed while Earth Engine made its map, which isn't used: renew it again";
+    let (result, renewed) = landing(&|tiles| drop(tiles.remove(0)));
+    assert_eq!((result.unwrap_err().as_str(), renewed.len()), (gone, 0));
+    let (result, renewed) = landing(&|tiles| {
+        let shown = EarthEngineSource::clone(tiles[0].earth_engine.as_ref().unwrap());
+        tiles[0].earth_engine = Some(Arc::new(EarthEngineSource { min: Some(0.0), max: Some(9.0), ..shown }));
+    });
+    assert_eq!((result.unwrap_err().as_str(), renewed.len()), (gone, 0));
+}
+
+/// The user's listing gives what a layer shows, by ee.add's parameters; the one the Assistant and
+/// agents read says only that it is computed, not the asset IDs and places in the expression.
+#[test]
+fn listings_for_agents_leave_the_expression_out() {
+    let made = r#"{"name":"projects/my-ee-project/maps/m-9"}"#;
+    let (mut s, added, _) = run(&json!({"expression": graph()}), "200 OK", made);
+    added.unwrap();
+    let mine = s.run("map.tiles", &json!({})).unwrap().to_string();
+    assert!(mine.contains("USGS/SRTMGL1_003"), "{mine}");
+    let project = s.run("info.project", &json!({})).unwrap().to_string();
+    assert!(!project.contains("USGS/SRTMGL1_003") && project.contains(r#""earthEngine":{"image":"computed"}"#), "{project}");
+}
+
+/// An approval for `ee.renew` is bound to the active Earth Engine sign-in, and scoped renewal
+/// failures hide saved asset IDs and Earth Engine error details just as scoped listings do.
+#[test]
+fn renewal_approval_binds_the_sign_in_and_scoped_errors_hide_saved_source() {
+    use crate::policy::{Call, Effects, Outcome, Revocation, Scope};
+    use rustgis_map::tiles::{TileKind, TileLayer};
+
+    struct Live;
+    impl Revocation for Live {
+        fn allows(&self, _: Effects) -> bool {
+            true
+        }
+    }
+    let scope = || Scope::assistant(1, Arc::new(Live));
+
+    let _turn = one_at_a_time();
+    let mut tile = TileLayer::new(
+        "Private",
+        TileKind::Raster,
+        "https://earthengine.googleapis.com/v1/projects/my-ee-project/maps/old/tiles/{z}/{x}/{y}",
+    );
+    tile.earth_engine =
+        Some(Arc::new(EarthEngineSource { asset: Some("projects/secret-proj/assets/private_dem".into()), ..Default::default() }));
+    let mut s = Session::new(crate::Project::default());
+    s.map_mut().tiles = vec![tile];
+
+    // An approval granted under one sign-in must not run after switching to another sign-in.
+    signed_in(None);
+    let call = Call::command("ee.renew", json!({"name": "Private"})).with_request("req-1");
+    let permit = match s.review(&scope(), &call) {
+        Outcome::NeedsApproval(pending) => pending.allow(),
+        Outcome::Allowed => panic!("expected approval for scoped ee.renew, got Allowed"),
+        Outcome::Refused(why) => panic!("expected approval for scoped ee.renew, got Refused({why})"),
+    };
+    signed_in(None);
+    let err = s.run_permitted(scope(), permit, &call).unwrap_err();
+    assert!(err.message().contains("changed"), "switching sign-in must invalidate renewal permit: {}", err.message());
+
+    // A scoped caller must not see a quoted saved asset ID in validation errors.
+    s.map_mut().tiles[0].earth_engine =
+        Some(Arc::new(EarthEngineSource { asset: Some("projects/secret-proj/assets/bad id".into()), ..Default::default() }));
+    let bad_call = Call::command("ee.renew", json!({"name": "Private"})).with_request("req-2");
+    let bad_permit = match s.review(&scope(), &bad_call) {
+        Outcome::NeedsApproval(pending) => pending.allow(),
+        Outcome::Allowed => panic!("expected approval for scoped ee.renew, got Allowed"),
+        Outcome::Refused(why) => panic!("expected approval for scoped ee.renew, got Refused({why})"),
+    };
+    let err = s.run_permitted(scope(), bad_permit, &bad_call).unwrap_err();
+    assert!(!err.message().contains("secret-proj") && !err.message().contains("bad id"), "{}", err.message());
+
+    // A scoped caller must not see a provider error message echoing the saved asset ID.
+    s.map_mut().tiles[0].earth_engine =
+        Some(Arc::new(EarthEngineSource { asset: Some("projects/secret-proj/assets/private_dem".into()), ..Default::default() }));
+    let (base, _asked) =
+        earth_engine("400 Bad Request", r#"{"error":{"message":"Image asset 'projects/secret-proj/assets/private_dem' not found."}}"#);
+    ee_maps::set_test_api(Some(&base));
+    let fail_call = Call::command("ee.renew", json!({"name": "Private"})).with_request("req-3");
+    let fail_permit = match s.review(&scope(), &fail_call) {
+        Outcome::NeedsApproval(pending) => pending.allow(),
+        Outcome::Allowed => panic!("expected approval for scoped ee.renew, got Allowed"),
+        Outcome::Refused(why) => panic!("expected approval for scoped ee.renew, got Refused({why})"),
+    };
+    let err = s.run_permitted(scope(), fail_permit, &fail_call).unwrap_err();
+    let _ = ee_auth::sign_out();
+    ee_maps::set_test_api(None);
+    assert!(!err.message().contains("secret-proj") && !err.message().contains("private_dem"), "{}", err.message());
 }

@@ -281,6 +281,11 @@ impl SignIn {
         &self.project
     }
 
+    /// Which sign-in session this is; changes whenever the user signs out or in again.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Whether it is still the one kept: not signed out, ended or replaced since.
     pub fn is_current(&self) -> bool {
         session().as_ref().is_some_and(|s| s.generation == self.generation)

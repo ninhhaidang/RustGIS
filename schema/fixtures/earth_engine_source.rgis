@@ -1,0 +1,124 @@
+{
+  "format": 2,
+  "name": "Earth Engine layers",
+  "maps": [
+    {
+      "name": "Map",
+      "layers": [],
+      "basemap": "Paper",
+      "camera": {
+        "center": {
+          "x": 0.0,
+          "y": 2000000.0
+        },
+        "res": 30000.0,
+        "bearing": 0.0,
+        "pitch": 0.0
+      },
+      "bookmarks": [],
+      "graticule": true,
+      "projection": "WebMercator",
+      "popup_mode": "Topmost",
+      "label_display": {
+        "paused": false,
+        "locked": false,
+        "show_unplaced": false
+      },
+      "editing": {
+        "relationships": [],
+        "snapping": {
+          "enabled": false,
+          "tolerance_px": 10.0,
+          "vertex": true,
+          "edge": true,
+          "end": true
+        },
+        "topology": [],
+        "settings": {
+          "enabled": true,
+          "show_vertices": true,
+          "elevation": "None",
+          "ground_to_grid": null
+        }
+      },
+      "swipe": null,
+      "view": {
+        "effects": {
+          "stars": true,
+          "sun_time": null,
+          "weather": "None",
+          "vignette": false,
+          "edges": false,
+          "tilt_shift": false,
+          "grain": false,
+          "brightness": 0.0,
+          "contrast": 0.0,
+          "saturation": 0.0,
+          "sepia": 0.0
+        },
+        "wireframe": false,
+        "clip_distance": null
+      },
+      "animation": [],
+      "next_layer_id": 1,
+      "tiles": [
+        {
+          "name": "Above 1000 m",
+          "kind": "raster",
+          "url": "https://earthengine.googleapis.com/v1/projects/my-ee-project/maps/m-1/tiles/{z}/{x}/{y}",
+          "overlay": true,
+          "earthEngine": {
+            "expression": "{\"result\":\"0\",\"values\":{\"0\":{\"functionInvocationValue\":{\"functionName\":\"Image.gt\",\"arguments\":{\"image1\":{\"functionInvocationValue\":{\"functionName\":\"Image.load\",\"arguments\":{\"id\":{\"constantValue\":\"USGS/SRTMGL1_003\"}}}},\"image2\":{\"functionInvocationValue\":{\"functionName\":\"Image.constant\",\"arguments\":{\"value\":{\"constantValue\":1000}}}}}}}}}",
+            "min": 0.0,
+            "max": 1.0,
+            "palette": [
+              "ffffff",
+              "ff0000"
+            ]
+          }
+        },
+        {
+          "name": "SRTMGL1_003",
+          "kind": "raster",
+          "url": "https://earthengine.googleapis.com/v1/projects/my-ee-project/maps/m-2/tiles/{z}/{x}/{y}",
+          "overlay": true,
+          "earthEngine": {
+            "asset": "USGS/SRTMGL1_003",
+            "bands": [
+              "elevation"
+            ],
+            "min": 0.0,
+            "max": 4000.0
+          }
+        }
+      ]
+    }
+  ],
+  "active_map": 0,
+  "tables": [],
+  "next_table_id": 1,
+  "gp_history": [],
+  "layouts": [],
+  "folders": [],
+  "styles": [],
+  "ramps": [],
+  "tasks": [],
+  "gp_env": {
+    "extent": null,
+    "cell_size": null
+  },
+  "models": [],
+  "workspaces": [],
+  "link_views": false,
+  "jobs": [],
+  "offline_areas": [],
+  "reports": [],
+  "presentations": [],
+  "notebooks": [],
+  "dl_models": [],
+  "shared": [],
+  "data_stores": [],
+  "requires": [
+    "earth-engine-source"
+  ]
+}

@@ -645,6 +645,7 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "service.add") => tl_raw!("Add Service Layer"),
         (true, "service.layers") => tl_raw!("List Service Layers"),
         (true, "ee.add") => tl_raw!("Add Earth Engine Layer"),
+        (true, "ee.renew") => tl_raw!("Renew Earth Engine Layer"),
         (true, "info.fileLayers") => tl_raw!("List Layers in File"),
         (true, "edit.previewShapeConversion") => tl_raw!("Preview Shape Conversion"),
         (true, "raster.imageGrid") => tl_raw!("Original Image Grid"),
@@ -3940,6 +3941,20 @@ mod tests {
         // Refused at once, not queued to be tried again later on the window's thread.
         let refused = app.run("ee.add", json!({"asset": "A/b", "bbox": [170, 0, -170, 10], "cellSize": 1})).unwrap_err();
         assert!(refused.contains("bbox") && !crate::readjob::busy(&app), "{refused}");
+
+        // Command Search gives no parameters: the map's only layer is renewed.
+        let mut tile = rustgis_engine::map::TileLayer::new(
+            "A",
+            rustgis_engine::map::TileKind::Raster,
+            "https://earthengine.googleapis.com/v1/projects/my-ee-project/maps/m/tiles/{z}/{x}/{y}",
+        );
+        tile.earth_engine =
+            Some(std::sync::Arc::new(rustgis_engine::map::tiles::EarthEngineSource { asset: Some("A/b".into()), ..Default::default() }));
+        app.session.map_mut().tiles = vec![tile];
+        let before = app.session.notices.iter().filter(|n| n.text.contains(said)).count();
+        assert_eq!(app.run_by_user("ee.renew", Value::Null).unwrap(), json!({"started": "Renew Earth Engine Layer"}));
+        landed(&mut app, 60);
+        assert_eq!(app.session.notices.iter().filter(|n| n.text.contains(said)).count(), before + 1);
 
         app.reads.fail_spawn = true;
         assert!(app.run("ee.add", p).unwrap_err().contains("background worker could not start"));

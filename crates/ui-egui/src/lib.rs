@@ -5487,6 +5487,10 @@ impl RustGisApp {
             if id == "ee.add" {
                 return readjob::run(self, "ee.add", params);
             }
+            if id == "ee.renew" {
+                let params = if params.is_null() { json!({}) } else { params };
+                return readjob::run(self, "ee.renew", params);
+            }
             // Reading a raster again in its other units reads its whole source.
             if id == "raster.scaled" {
                 return readjob::run(self, "raster.scaled", params);
@@ -6089,6 +6093,9 @@ impl RustGisApp {
                     object.remove("request");
                 }
                 self.record_step(id, &replay, active);
+            } else if id == "ee.renew" && self.ws.recording.is_some() {
+                let replay = r.as_ref().map_or_else(|_| params.clone(), |answer| self.recorded_ee_renew_params(&params, answer));
+                self.record_step(id, &replay, active);
             } else {
                 self.record_step(id, &params, active);
             }
@@ -6104,6 +6111,38 @@ impl RustGisApp {
         self.save_layout_favourite();
         self.save_relief_presets();
         r
+    }
+
+    /// Parameters recorded for `ee.renew`: when none of `name`, `index` or `id` was given, names
+    /// the tile layer that was renewed (by its catalog `id` when it has one, else its `name`), so
+    /// replaying the task renews that layer rather than whichever is selected then.
+    fn recorded_ee_renew_params(&mut self, params: &Value, answer: &Value) -> Value {
+        if ["name", "index", "id"].iter().any(|key| params.get(*key).is_some_and(|v| !v.is_null())) {
+            return params.clone();
+        }
+        let mut replay = if params.is_null() { json!({}) } else { params.clone() };
+        let Some(object) = replay.as_object_mut() else {
+            return replay;
+        };
+        let index = answer.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+        let tile = index.and_then(|i| self.session.map().tiles.get(i));
+        if let Some(tile) = tile
+            && !tile.id.is_empty()
+        {
+            object.insert("id".into(), json!(tile.id));
+        } else if let Some(name) = answer.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()) {
+            let shared = self.session.map().tiles.iter().filter(|t| t.name.eq_ignore_ascii_case(name)).count() > 1;
+            if shared && !self.ws.recording_shared_said.contains(&name.to_string()) {
+                let text = crate::i18n::fmt(
+                    "Two layers are named {name}: the step names it, so it replays on the first of them. Rename one to tell them apart.",
+                    &[("name", name)],
+                );
+                self.session.notify(text, false);
+                self.ws.recording_shared_said.push(name.to_string());
+            }
+            object.insert("name".into(), json!(name));
+        }
+        replay
     }
 
     /// The name of the active layer, when command `id` would act on it for want of a `layer`
@@ -12599,6 +12638,41 @@ mod record_tests {
         let layers: Vec<Option<&serde_json::Value>> =
             steps.iter().filter(|s| s.command == "map.terrain").map(|s| s.params.get("layer")).collect();
         assert_eq!(layers, [Some(&json!(dem.1)), None]);
+    }
+
+    /// Recording a parameterless `ee.renew` step pins the renewed tile layer (by catalog id when
+    /// it has one, else by name), while explicit targets stay unchanged.
+    #[test]
+    fn an_ee_renew_step_names_the_tile_it_renewed() {
+        let mut app = RustGisApp::with_sample();
+        let mut first = rustgis_engine::map::TileLayer::new(
+            "SRTM",
+            rustgis_engine::map::TileKind::Raster,
+            "https://earthengine.googleapis.com/v1/projects/my-ee-project/maps/m1/tiles/{z}/{x}/{y}",
+        );
+        first.id = "cat-srtm".into();
+        let second = rustgis_engine::map::TileLayer::new(
+            "NDVI",
+            rustgis_engine::map::TileKind::Raster,
+            "https://earthengine.googleapis.com/v1/projects/my-ee-project/maps/m2/tiles/{z}/{x}/{y}",
+        );
+        let duplicate = rustgis_engine::map::TileLayer::new(
+            "NDVI",
+            rustgis_engine::map::TileKind::Raster,
+            "https://earthengine.googleapis.com/v1/projects/my-ee-project/maps/m3/tiles/{z}/{x}/{y}",
+        );
+        app.session.map_mut().tiles = vec![first, second, duplicate];
+        app.ws.recording = Some(Vec::new());
+
+        let with_id = app.recorded_ee_renew_params(&json!({}), &json!({"index": 0, "name": "SRTM"}));
+        assert_eq!(with_id, json!({"id": "cat-srtm"}));
+
+        let by_name = app.recorded_ee_renew_params(&serde_json::Value::Null, &json!({"index": 1, "name": "NDVI"}));
+        assert_eq!(by_name, json!({"name": "NDVI"}));
+        assert!(app.session.notices.iter().any(|n| n.text.contains("Two layers are named NDVI")), "{:?}", app.session.notices);
+
+        let explicit = app.recorded_ee_renew_params(&json!({"index": 1}), &json!({"index": 1, "name": "NDVI"}));
+        assert_eq!(explicit, json!({"index": 1}));
     }
 
     /// A data cube's trend or summary records the active layer only when nothing else names its

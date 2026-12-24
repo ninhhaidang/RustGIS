@@ -1404,6 +1404,7 @@ impl Agent {
                         | "map.reloadTiles"
                         | "map.repairTiles"
                         | "ee.add"
+                        | "ee.renew"
                 )
             );
         // A switch of a raster's units waits only when it reads the raster again.

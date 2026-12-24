@@ -35,6 +35,7 @@ fn the_map_request_loads_the_asset_and_draws_it() {
     let plain = map_request(&asset("projects/mapbiomas-public/assets/x_v1"), &Look::default());
     let plain: serde_json::Value = serde_json::from_str(&plain).unwrap();
     assert_eq!(plain.as_object().unwrap().keys().collect::<Vec<_>>(), ["expression", "fileFormat"]);
+    assert_eq!(with_expression("{}", &serde_json::json!({})), r#"{"expression":{}}"#);
     assert_eq!(maps_url("my-ee-project"), "https://earthengine.googleapis.com/v1/projects/my-ee-project/maps?fields=name");
     assert_eq!(
         tiles_url("projects/my-ee-project/maps/abc-1"),
