@@ -1329,7 +1329,8 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   a setting put back to its default is no longer saved. A project that uses them can't be opened
   by an older RustGIS, and a layout file (`.rgislayout`) with such a text lists them in its
   header, so an older RustGIS refuses it as well.
-  **Picture** places a PNG or JPEG. A picture added from a file remembers the file. Its image is
+  **Picture** places a PNG or JPEG. A JPEG, such as a phone photo, is shown upright, as its EXIF
+  orientation says. A picture added from a file remembers the file. Its image is
   kept in the project, so the page doesn't need the file; but a picture that has no image (a
   layout another program wrote without one, say) is drawn as a grey box with its file's name in
   it, and its file can be read again: select it and use **Choose File…** in the **Format** pane,

@@ -3161,8 +3161,9 @@ pub(crate) fn unreferenced(w: u32, h: u32) -> GeoTransform {
     }
 }
 
-/// Applying or undoing a quarter turn swaps the two axes.
-fn oriented_size(orientation: Orientation, w: u32, h: u32) -> (u32, u32) {
+/// The size `w` × `h` pixels are once turned as `orientation` says (applying or undoing a quarter
+/// turn swaps the two axes).
+pub fn oriented_size(orientation: Orientation, w: u32, h: u32) -> (u32, u32) {
     match orientation {
         Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH => (h, w),
         _ => (w, h),
@@ -3271,15 +3272,17 @@ fn deinterleave<T: Copy + Into<f32>>(raw: &[T], w: u32, h: u32, ch: usize, k: u3
     Ok(bands)
 }
 
-struct Picture<D> {
-    decoder: D,
-    jpeg_orientation: Option<Orientation>,
+/// What [`picture_decoder`] read of a picture's headers, and the decoder to read its pixels with.
+pub struct Picture<D> {
+    pub decoder: D,
+    /// A JPEG's EXIF orientation ([`oriented_size`] gives its upright size); `None` for another format.
+    pub jpeg_orientation: Option<Orientation>,
     exif: Option<Vec<u8>>,
 }
 
-/// Scans and ground overlays both orient a JPEG before placing it in a box.
+/// Scans, ground overlays and drawn pictures all orient a JPEG.
 /// Read the headers from the bounded decoder, regardless of the file name.
-fn picture_decoder<'a, R: std::io::BufRead + std::io::Seek + 'a>(
+pub fn picture_decoder<'a, R: std::io::BufRead + std::io::Seek + 'a>(
     mut reader: image::ImageReader<R>,
     mut limits: image::Limits,
 ) -> image::ImageResult<Picture<impl image::ImageDecoder + 'a>> {

@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::Canvas;
 use crate::vector::Pixels;
 use base64::Engine;
+use image::metadata::Orientation;
 use rustgis_data::Dataset;
+use rustgis_data::raster::{oriented_size, picture_decoder};
 use rustgis_map::Picture;
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
@@ -503,8 +505,8 @@ fn key(b64: &str) -> u64 {
     h.finish()
 }
 
-/// The pixel size of base64 PNG or JPEG bytes, read from the header without decoding the image;
-/// `None` if it doesn't say, or says 0.
+/// The upright pixel size of base64 PNG or JPEG bytes (a JPEG turned as its EXIF says), read from
+/// the headers without decoding the image; `None` if they don't say, or say 0.
 pub fn size(b64: &str) -> Option<(u32, u32)> {
     declared(&base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?)
 }
@@ -521,9 +523,24 @@ pub fn decode(b64: &str) -> Option<Pixmap> {
     decode_bytes(&bytes, MAX_SIDE).map(|(pm, _)| pm)
 }
 
-/// The pixel size image `bytes` declare, from their header; `None` if they don't say or say 0.
+/// A reader of image `bytes`, their format guessed from them.
+fn reader(bytes: &[u8]) -> Option<image::ImageReader<std::io::Cursor<&[u8]>>> {
+    image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()
+}
+
+/// The upright pixel size image `bytes` declare, from their headers; `None` if they don't say or
+/// say 0.
 fn declared(bytes: &[u8]) -> Option<(u32, u32)> {
-    let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
+    use image::ImageDecoder as _;
+    // Limited though no pixels are read: a PNG's colour profile is unpacked with its header.
+    let (w, h) = match picture_decoder(reader(bytes)?, image::Limits::default()) {
+        Ok(p) => {
+            let (w, h) = p.decoder.dimensions();
+            oriented_size(p.jpeg_orientation.unwrap_or(Orientation::NoTransforms), w, h)
+        }
+        // A picture past the limit gives its size as stored.
+        Err(_) => reader(bytes)?.into_dimensions().ok()?,
+    };
     (w > 0 && h > 0).then_some((w, h))
 }
 
@@ -539,17 +556,21 @@ fn fitted(w: u32, h: u32, side: u32) -> (u32, u32) {
 }
 
 /// Decodes image `bytes`, whose declared size the caller has checked, scaled down to at most
-/// `side` pixels per side ([`fitted`], which a marker's charge is reckoned with), with their height
-/// for their width from before.
+/// `side` pixels per side ([`fitted`], which a marker's charge is reckoned with) and turned upright
+/// as a JPEG's EXIF says, with their upright height for their width from before the scaling.
 fn decode_bytes(bytes: &[u8], side: u32) -> Option<(Pixmap, f32)> {
-    let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_ALLOC);
-    r.limits(limits);
-    let img = r.decode().ok()?;
-    let aspect = img.height() as f32 / img.width().max(1) as f32;
+    let p = picture_decoder(reader(bytes)?, limits).ok()?;
+    // No EXIF, or EXIF that can't be read: drawn as stored.
+    let orientation = p.jpeg_orientation.unwrap_or(Orientation::NoTransforms);
+    let img = image::DynamicImage::from_decoder(p.decoder).ok()?;
+    let (uw, uh) = oriented_size(orientation, img.width(), img.height());
+    let aspect = uh as f32 / uw.max(1) as f32;
     let (w, h) = fitted(img.width(), img.height(), side);
-    let img = if (w, h) != (img.width(), img.height()) { img.thumbnail_exact(w, h) } else { img };
+    let mut img = if (w, h) != (img.width(), img.height()) { img.thumbnail_exact(w, h) } else { img };
+    // Once small, so a large photo isn't turned at full size.
+    img.apply_orientation(orientation);
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     let mut pm = Pixmap::new(w, h)?;
@@ -925,6 +946,81 @@ fn format(b64: &str) -> Option<Format> {
 mod tests {
     use super::*;
 
+    const COLOURS: [(char, [u8; 3]); 4] = [('R', [220, 30, 30]), ('G', [30, 200, 30]), ('B', [30, 30, 220]), ('Y', [230, 220, 30])];
+
+    /// A `w` × `h` picture of four quarters, as stored: red and green above blue and yellow.
+    fn quarters(w: u32, h: u32) -> image::RgbImage {
+        image::RgbImage::from_fn(w, h, |x, y| image::Rgb(COLOURS[usize::from(x >= w / 2) + 2 * usize::from(y >= h / 2)].1))
+    }
+
+    /// [`quarters`] as a JPEG, with `exif` when given.
+    fn photo(w: u32, h: u32, exif: Option<Vec<u8>>) -> Vec<u8> {
+        use image::ImageEncoder as _;
+        let mut bytes = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 95);
+        if let Some(exif) = exif {
+            encoder.set_exif_metadata(exif).unwrap();
+        }
+        encoder.encode_image(&quarters(w, h)).unwrap();
+        bytes
+    }
+
+    /// Little-endian TIFF with one SHORT entry, Orientation (0x0112).
+    fn orientation_exif(tag: u8) -> Vec<u8> {
+        let mut exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+        exif.extend([tag, 0, 0, 0, 0, 0, 0, 0]);
+        exif
+    }
+
+    /// The colours at the middles of `pm`'s quarters, row by row, each by its letter in [`COLOURS`].
+    fn seen(pm: &Pixmap) -> String {
+        let (w, h) = (pm.width(), pm.height());
+        [(w / 4, h / 4), (w * 3 / 4, h / 4), (w / 4, h * 3 / 4), (w * 3 / 4, h * 3 / 4)]
+            .map(|(x, y)| {
+                let p = pm.pixel(x, y).unwrap();
+                let near = |(_, c): &&(char, [u8; 3])| [p.red(), p.green(), p.blue()].iter().zip(c).all(|(&a, &b)| a.abs_diff(b) < 30);
+                COLOURS.iter().find(near).map_or('?', |c| c.0)
+            })
+            .iter()
+            .collect()
+    }
+
+    /// #5183: a phone photo is drawn upright, in all eight EXIF orientations, at its size and
+    /// scaled down, as a graphic's or a layout's picture and as a marker.
+    #[test]
+    fn a_jpeg_is_drawn_upright_as_its_exif_says() {
+        // What the quarters stored as RGBY show once turned.
+        let upright = ["RGBY", "GRYB", "YBGR", "BYRG", "RBGY", "BRYG", "YGBR", "GYRB"];
+        for (tag, expected) in (1..=8u8).zip(upright) {
+            let bytes = photo(64, 32, Some(orientation_exif(tag)));
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            let (w, h) = if tag >= 5 { (32, 64) } else { (64, 32) };
+            assert_eq!(size(&b64), Some((w, h)), "EXIF {tag}");
+            let pm = decode(&b64).unwrap();
+            assert_eq!((pm.width(), pm.height(), seen(&pm).as_str()), (w, h, expected), "EXIF {tag}");
+            let (small, aspect) = decode_bytes(&bytes, 16).unwrap();
+            assert_eq!((small.width(), small.height(), seen(&small).as_str()), (w / 4, h / 4, expected), "EXIF {tag}, scaled");
+            assert_eq!(aspect, h as f32 / w as f32, "EXIF {tag}");
+            assert_eq!(check(&b64), Ok(h as f32 / w as f32), "EXIF {tag}, marker");
+            let (marker, _) = marker_image(Picture::new(&b64), 64).unwrap();
+            assert_eq!((marker.width(), marker.height(), seen(&marker).as_str()), (w, h, expected), "EXIF {tag}, marker");
+        }
+    }
+
+    /// A JPEG with no EXIF, one whose EXIF can't be read and a PNG are drawn as stored.
+    #[test]
+    fn a_picture_with_no_readable_orientation_is_drawn_as_stored() {
+        let mut png = Vec::new();
+        quarters(64, 32).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let broken = photo(64, 32, Some(b"II*\0\xff\xff\xff\xff".to_vec()));
+        for bytes in [photo(64, 32, None), broken, png] {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            assert_eq!(size(&b64), Some((64, 32)));
+            assert_eq!(seen(&decode(&b64).unwrap()), "RGBY");
+            assert_eq!(check(&b64), Ok(0.5));
+        }
+    }
+
     /// Picture markers take PNG and JPEG images read from their first bytes (SVG too, tested
     /// below): not a GIF (which the desktop's decoder reads and the web's doesn't), nor what isn't
     /// base64 or an image.
@@ -998,6 +1094,8 @@ mod tests {
         assert_eq!(check(&png(2048, 2048)), Ok(1.0));
         assert_eq!(check(&png(4096, 1024)), Ok(0.25));
         assert_eq!(check(&png(2049, 2048)), Err(MarkerRefusal::TooManyPixels));
+        // Past what the header's read is limited to (512 MiB of pixels), the size is still said.
+        assert_eq!(size(&declaring(30_000, 30_000)), Some((30_000, 30_000)));
         let crafted = declaring(11_000, 11_000);
         assert_eq!(size(&crafted), Some((11_000, 11_000)));
         assert_eq!(check(&crafted), Err(MarkerRefusal::TooManyPixels));

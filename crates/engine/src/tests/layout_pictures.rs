@@ -374,6 +374,32 @@ fn a_picture_added_from_a_file_remembers_it() {
     assert!(!listed.contains("first.png"), "{listed}");
 }
 
+/// #5183: a photo stored sideways (EXIF orientation 6) is drawn upright on the page.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_photo_added_from_a_file_is_drawn_upright() {
+    use image::ImageEncoder as _;
+    let (dir, mut s) = picture_world("a-photo-added-from-a-file-is-drawn-upright");
+    // Stored 64 x 32, red left and blue right: turned a quarter clockwise, red above blue.
+    let stored = image::RgbImage::from_fn(64, 32, |x, _| image::Rgb(if x < 32 { [220, 30, 30] } else { [30, 30, 220] }));
+    let mut bytes = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 95);
+    // Little-endian TIFF with one SHORT entry, Orientation (0x0112) = 6.
+    encoder.set_exif_metadata(b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec()).unwrap();
+    encoder.encode_image(&stored).unwrap();
+    let path = dir.0.join("photo.jpg");
+    std::fs::write(&path, bytes).unwrap();
+    s.run("layout.addElement", &json!({"kind": "picture", "path": path.display().to_string(), "x": 10, "y": 10, "w": 20, "h": 40}))
+        .unwrap();
+    let layout = s.project.layouts.iter().find(|l| l.name == "L").unwrap().clone();
+    let page = crate::render::layout::render(&layout, &mut s.project.maps, 25.4, &Default::default()).unwrap();
+    // 25.4 dpi: a pixel a millimetre. Near the top and the bottom of the upright box.
+    for (y, red) in [(15, true), (45, false)] {
+        let p = page.pixel(20, y).unwrap();
+        assert!(if red { p.red() > 180 && p.blue() < 80 } else { p.blue() > 180 && p.red() < 80 }, "row {y}: {p:?}");
+    }
+}
+
 /// `layout.update` with a path reads the file again and remembers it; with an image, takes it and
 /// forgets the file. Each is one undo step, undone as one.
 #[cfg(not(target_arch = "wasm32"))]
