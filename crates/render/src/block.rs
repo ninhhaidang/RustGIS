@@ -1962,7 +1962,7 @@ pub(crate) fn draw_walls(
                 // (A round block's corner contact is where its first stretch begins, near enough.)
                 let start = closed && (ca - c).abs() <= 1e-9 * (b.x1 - b.x0);
                 let inside = (cz - ca).abs() >= 1e-12 && ((ca - c) * (cz - c) <= 0.0 || start);
-                inside.then(|| ((c - ca) / (cz - ca), *ta, *tz, *fa, *fz))
+                inside.then_some(((c - ca) / (cz - ca), *ta, *tz, *fa, *fz))
             });
             if let Some((t, ta, tz, fa, fz)) = at {
                 let (top, ft) = (pt(lerp(ta, tz, t)), pt(lerp(fa, fz, t)));
@@ -2072,7 +2072,7 @@ pub(crate) fn draw_walls(
                 // Where the foot meets the base inside the stretch, it bends there: along the base
                 // on one side, rising from it on the other, not straight across over the rock.
                 let bend = ((over_a < 0.0) != (over_z < 0.0))
-                    .then(|| t0 + (t1 - t0) * over_a / (over_a - over_z))
+                    .then_some(t0 + (t1 - t0) * over_a / (over_a - over_z))
                     .and_then(&mut under)
                     .map(|(p, _)| p);
                 if at_base {

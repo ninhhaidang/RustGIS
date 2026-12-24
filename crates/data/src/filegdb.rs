@@ -1124,11 +1124,9 @@ fn read_table_sharing(
     if let Some(c) = crs.filter(|_| to_lonlat.is_some()) {
         ds.held_in = c;
     }
-    let (mut curves, mut wall_hulls, mut unmerged, mut unprojected, mut beyond) = (0usize, 0usize, 0usize, 0usize, 0usize);
-    // Features with a place in longitude/latitude.
-    let mut placed = 0usize;
-    // The layer's box in longitude/latitude, from the same pass, and the datum grids it began with.
-    let (mut all_lonlat, generation) = (rustgis_geom::Extent::EMPTY, crate::raster::crs::grid_generation());
+    let (mut curves, mut wall_hulls, mut unmerged) = (0usize, 0usize, 0usize);
+    // The datum grids the count of places began with.
+    let generation = crate::raster::crs::grid_generation();
     // Multipatches with points but no footprint: too few, all on one line, or not finite numbers.
     let mut no_footprint = 0usize;
     // Shapes decoded, a multipatch's too (its M values go even when it has no footprint).
@@ -1189,20 +1187,14 @@ fn read_table_sharing(
                 }
             }
         }
-        // Kept as the file holds it, in its own system; counted when it has no place in
-        // longitude/latitude.
-        if let (Some(g), Some(t)) = (&geometry, &to_lonlat) {
-            let (e, ok) = crate::io::places_lonlat(g, t);
-            all_lonlat = all_lonlat.union(&e);
-            if ok {
-                placed += 1;
-                beyond += usize::from(e.beyond_lonlat());
-            } else {
-                unprojected += 1;
-            }
-        }
         ds.push_next(geometry, attrs);
     }
+    // Kept as the file holds them, in its own system; counted when they have no place in
+    // longitude/latitude, with the layer's box there, on threads once there are many.
+    let counted = match &to_lonlat {
+        Some(t) => crate::ReadPlaces::by(&ds.features, |g| crate::io::places_lonlat(g, t))?,
+        None => crate::ReadPlaces::default(),
+    };
     if bad_text > 0 {
         report.messages.push(encoding(name, "its text values", bad_text));
     }
@@ -1217,11 +1209,13 @@ fn read_table_sharing(
         ));
     }
     if let Some(c) = crs.filter(|_| to_lonlat.is_some()) {
-        report.messages.extend(crate::io::beyond_lonlat_note("features", beyond, c).map(|n| format!("{name}: {n}")));
+        report.messages.extend(crate::io::beyond_lonlat_note("features", counted.beyond, c).map(|n| format!("{name}: {n}")));
     }
     if let Some(c) = crs.filter(|_| to_lonlat.is_some()) {
-        ds.features.keep_lonlat_extent(c, generation, all_lonlat);
-        report.messages.extend(crate::io::kept_unplaced_note("features", unprojected, placed == 0, c).map(|n| n.prefixed(name)));
+        ds.features.keep_lonlat_extent(c, generation, counted.all);
+        report
+            .messages
+            .extend(crate::io::kept_unplaced_note("features", counted.unplaced, counted.placed == 0, c).map(|n| n.prefixed(name)));
     }
     if zm {
         // The table declares them for every shape.

@@ -431,10 +431,12 @@ pub fn read_table(conn: &Conn, item: &Item, limit: usize) -> Result<(Dataset, Re
     let features: Features = rows
         .iter()
         .zip(1u64..)
-        .map(|(r, n)| Feature {
-            id: id_of(at(r, 0)).unwrap_or(n),
-            geometry: None,
-            attrs: fields.iter().enumerate().map(|(k, f)| attr_of(f.ty, at(r, k + 1), &mut unread, k)).collect(),
+        .map(|(r, n)| {
+            Feature::new(
+                id_of(at(r, 0)).unwrap_or(n),
+                None,
+                fields.iter().enumerate().map(|(k, f)| attr_of(f.ty, at(r, k + 1), &mut unread, k)).collect(),
+            )
         })
         .collect();
     let unread_dates = crate::source::unread_dates_note(&fields, &unread);

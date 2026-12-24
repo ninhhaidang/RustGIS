@@ -123,7 +123,7 @@ fn a_rows_text_is_measured_in_its_levels_weight() {
     let styles = LegendStyles { layer: level(Some(false), None), label: level(Some(true), None), ..Default::default() };
     for (row, got) in rows.iter().zip(measured(&classes, styles)) {
         let expected = match row {
-            LegendRow::Head(name) => width(name, LEGEND_NAME_PT, false),
+            LegendRow::Head(name, ..) => width(name, LEGEND_NAME_PT, false),
             LegendRow::Class(_, entry, _) => width(&entry.label, LEGEND_LABEL_PT, true),
             _ => panic!("a raster drawn by classes lists its name and its classes"),
         };

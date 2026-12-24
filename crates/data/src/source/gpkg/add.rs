@@ -2,6 +2,7 @@
 //! tables replaced, in a single transaction that leaves the file's other tables as they were.
 
 use super::{FEATURE_METADATA, GpkgWritten, Redo, WGS84_WKT, create_table, err, fill, plan, quote, register};
+use crate::io::GpkgDropped;
 use crate::raster::Crs;
 use crate::{DataError, Field, GeometryType, Result};
 use rusqlite::config::DbConfig;
@@ -88,8 +89,8 @@ pub(super) fn write_features(
                 crate::progress::check()?;
                 tx.commit().map_err(err)?;
                 let replace = previous.is_some();
-                let dependents = previous.map(|p| p.dependents).unwrap_or_default();
-                return Ok(GpkgWritten { table: layout.table, replaced: replace, dependents, declaration_changes });
+                let (dependents, dropped) = previous.map(|p| (p.dependents, p.dropped)).unwrap_or_default();
+                return Ok(GpkgWritten { table: layout.table, replaced: replace, dependents, declaration_changes, dropped });
             }
         }
     }
@@ -185,12 +186,13 @@ struct Declarations {
 struct ReplacedTable {
     dependents: Vec<String>,
     declarations: Option<Declarations>,
+    dropped: GpkgDropped,
 }
 
 /// Clears the way for table `table`: nothing of that name, or (with `replace`, which needs one) a
 /// feature or attribute table of it, dropped with its spatial index and its GeoPackage records.
-/// Returns the declarations and dependent views and triggers of a replaced table. Anything
-/// else of the name is refused.
+/// Returns the declarations and dependent views and triggers of a replaced table, and what went
+/// with it. Anything else of the name is refused.
 fn make_room(conn: &Connection, file: &str, table: &str, replace: bool) -> Result<Option<ReplacedTable>> {
     let registered: Option<(String, String)> = conn
         .query_row("SELECT table_name, data_type FROM gpkg_contents WHERE lower(table_name) = lower(?1)", [table], |r| {
@@ -228,8 +230,8 @@ fn make_room(conn: &Connection, file: &str, table: &str, replace: bool) -> Resul
             }
             let dependents = dependents(conn, &old)?;
             let old_declarations = declarations(conn, &old);
-            drop_table(conn, &old)?;
-            Ok(Some(ReplacedTable { dependents, declarations: old_declarations }))
+            let dropped = drop_table(conn, &old)?;
+            Ok(Some(ReplacedTable { dependents, declarations: old_declarations, dropped }))
         }
         (_, Some((old, data_type))) => Err(DataError::Format(format!(
             "{file}: {old} is a {data_type} table, which an export doesn't replace; choose another table name"
@@ -325,8 +327,62 @@ fn with_article(kind: &str) -> String {
 
 /// Drops feature or attribute table `table`, its spatial indexes, and its rows in the GeoPackage
 /// tables that describe it (the optional ones where the file has them). A table named as its
-/// spatial index that isn't an R-tree is left, and the new table's index then refused.
-fn drop_table(conn: &Connection, table: &str) -> Result<()> {
+/// spatial index that isn't an R-tree is left, and the new table's index then refused. Returns
+/// what the new table is made without.
+fn drop_table(conn: &Connection, table: &str) -> Result<GpkgDropped> {
+    let count = |sql: &str| conn.query_row(sql, [table], |r| r.get::<_, i64>(0)).map(|n| usize::try_from(n).unwrap_or(0)).map_err(err);
+    // A file whose records lack a column has none of what it holds. Direct PRAGMA avoids
+    // shadowing by a sibling table named `pragma_table_info`.
+    let count_in = |records: &str, column: &str, sql: &str| {
+        let mut st = conn.prepare(&format!("PRAGMA main.table_info({})", quote(records))).map_err(err)?;
+        let mut rows = st.query([]).map_err(err)?;
+        let mut there = false;
+        while let Some(row) = rows.next().map_err(err)? {
+            if matches!(
+                row.get_ref(1).map_err(err)?,
+                rusqlite::types::ValueRef::Text(name) if name.eq_ignore_ascii_case(column.as_bytes())
+            ) {
+                there = true;
+                break;
+            }
+        }
+        drop(rows);
+        drop(st);
+        if there { count(sql) } else { Ok(0) }
+    };
+    let described = count_in(
+        "gpkg_contents",
+        "description",
+        "SELECT count(*) FROM gpkg_contents WHERE lower(table_name) = lower(?1) AND description != ''",
+    )?;
+    // A title that is the table's name, or its numbered form (`<table>_2`, ...), is what `register` gives it.
+    let titled = count_in(
+        "gpkg_contents",
+        "identifier",
+        "SELECT count(*) FROM gpkg_contents WHERE lower(table_name) = lower(?1) AND identifier != ''
+            AND lower(identifier) != lower(table_name)
+            AND NOT (lower(substr(identifier, 1, length(table_name) + 1)) = lower(table_name) || '_'
+                AND substr(identifier, length(table_name) + 2) GLOB '[1-9]*'
+                AND substr(identifier, length(table_name) + 2) NOT GLOB '*[^0-9]*'
+                AND substr(identifier, length(table_name) + 2) != '1')",
+    )?;
+    let mut dropped = GpkgDropped {
+        indexes: count("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND lower(tbl_name) = lower(?1)")?,
+        // Not those that keep GDAL's feature count; the spatial index's are taken off below.
+        triggers: count(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND lower(tbl_name) = lower(?1)
+                AND lower(name) NOT IN ('trigger_insert_feature_count_' || lower(tbl_name), 'trigger_delete_feature_count_' || lower(tbl_name))",
+        )?,
+        descriptions: described + titled,
+        ..GpkgDropped::default()
+    };
+    // The spatial index is made again, and a geometry type's record describes the old rows.
+    let remade_extensions = count_in(
+        "gpkg_extensions",
+        "extension_name",
+        "SELECT count(*) FROM gpkg_extensions WHERE lower(table_name) = lower(?1)
+            AND (lower(extension_name) = 'gpkg_rtree_index' OR substr(lower(extension_name), 1, 10) = 'gpkg_geom_')",
+    )?;
     let has = |t: &str| object(conn, t).map(|k| k.as_deref() == Some("table"));
     let mut sql = String::new();
     if has("gpkg_geometry_columns")? {
@@ -334,6 +390,19 @@ fn drop_table(conn: &Connection, table: &str) -> Result<()> {
         let columns = st.query_map([table], |r| r.get::<_, String>(0)).map_err(err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
         for c in columns {
             let index = format!("rtree_{table}_{c}");
+            // The triggers GeoPackage 1.0 to 1.4 keep it with, not another of a like name.
+            let kept_by: usize = conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND lower(tbl_name) = lower(?1)
+                        AND lower(substr(name, 1, length(?2) + 1)) = lower(?2) || '_'
+                        AND lower(substr(name, length(?2) + 2)) IN
+                            ('insert', 'delete', 'update1', 'update2', 'update3', 'update4', 'update5', 'update6', 'update7')",
+                    [table, &index],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map(|n| usize::try_from(n).unwrap_or(0))
+                .map_err(err)?;
+            dropped.triggers = dropped.triggers.saturating_sub(kept_by);
             let rtree: bool = conn
                 .query_row(
                     // Its declaration without spaces, line breaks and quotes of any kind, so `USING "rtree" (`
@@ -357,8 +426,14 @@ fn drop_table(conn: &Connection, table: &str) -> Result<()> {
         ["gpkg_geometry_columns", "gpkg_extensions", "gpkg_data_columns", "gpkg_metadata_reference", "gpkg_ogr_contents", "gpkg_contents"]
     {
         if has(records)? {
-            conn.execute(&format!("DELETE FROM {records} WHERE lower(table_name) = lower(?1)"), [table]).map_err(err)?;
+            let n = conn.execute(&format!("DELETE FROM {records} WHERE lower(table_name) = lower(?1)"), [table]).map_err(err)?;
+            match records {
+                "gpkg_data_columns" => dropped.descriptions += n,
+                "gpkg_metadata_reference" => dropped.metadata_links = n,
+                "gpkg_extensions" => dropped.extensions = n.saturating_sub(remade_extensions),
+                _ => {}
+            }
         }
     }
-    Ok(())
+    Ok(dropped)
 }

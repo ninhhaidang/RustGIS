@@ -147,6 +147,15 @@ pub const SCRATCH_CEILING: usize = 4 << 30;
 /// takes [`SCRATCH_FLOOR`], as the browser does: this is asked while drawing, too often to ask the
 /// system what is free, and a phone's whole figure isn't free to take.
 pub fn thread_scratch() -> usize {
+    let all = thread_scratch_all();
+    match crate::threads::scratch_share() {
+        0 => all,
+        share => all.min(share),
+    }
+}
+
+/// [`thread_scratch`] for the whole process, whatever share a pool's thread is held to.
+fn thread_scratch_all() -> usize {
     if on_phone() {
         return SCRATCH_FLOOR;
     }

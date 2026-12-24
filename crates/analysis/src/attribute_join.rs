@@ -1459,11 +1459,8 @@ mod tests {
         let schema_fields =
             vec![Field::new("id", FieldType::Integer), Field::new("desc", FieldType::Text), Field::new("category", FieldType::Text)];
         let mut target = Dataset::new("target", GeometryType::None, schema_fields);
-        target.features.push_row(rustgis_data::Feature {
-            id: 1,
-            geometry: None,
-            attrs: vec![Value::Int(42)], // Missing desc and category in row attrs
-        });
+        // Missing desc and category in row attrs
+        target.features.push_row(rustgis_data::Feature::new(1, None, vec![Value::Int(42)]));
 
         let source = make_table(
             "source",
@@ -1535,11 +1532,7 @@ mod tests {
     #[test]
     fn test_reject_oversized_target_row() {
         let mut target = Dataset::new("target", GeometryType::None, vec![Field::new("id", FieldType::Integer)]);
-        target.features.push_row(rustgis_data::Feature {
-            id: 10,
-            geometry: None,
-            attrs: vec![Value::Int(1), Value::Text("unexpected extra value".into())],
-        });
+        target.features.push_row(rustgis_data::Feature::new(10, None, vec![Value::Int(1), Value::Text("unexpected extra value".into())]));
         let source = make_table(
             "source",
             vec![("id", FieldType::Integer), ("val", FieldType::Text)],

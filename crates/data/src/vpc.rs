@@ -17,7 +17,7 @@ use rustgis_geom::Coord;
 pub const NEEDS_ITS_TILES: &str = "a virtual point cloud (.vpc) names tile files on this computer, which an upload or a download doesn't bring: add the .vpc by its path (desktop, command line and Python)";
 
 /// The most bytes a list may take, and the most tiles it may name.
-const MAX_VPC_BYTES: u64 = 64 << 20;
+pub const MAX_VPC_BYTES: u64 = 64 << 20;
 const MAX_TILES: usize = 10_000;
 
 /// Tiles named in the notice of those left out; the rest are counted.

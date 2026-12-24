@@ -69,8 +69,8 @@ pub use tiles::{Live, live as live_tiles};
 
 pub use rustgis_tiles;
 pub use tiles::{
-    draws_labels as tile_draws_labels, draws_pictures as tile_draws_pictures, fetch_error as tile_fetch_error,
-    source_layers as tile_source_layers, spec as tile_spec, style_view,
+    draws_pictures as tile_draws_pictures, fetch_error as tile_fetch_error, labelled_tile_layers, source_layers as tile_source_layers,
+    spec as tile_spec, style_view,
 };
 
 /// Drops what is kept only to draw again sooner, for a system short of memory: the tile cache
@@ -14341,17 +14341,23 @@ impl ShadowsSaid {
     }
 
     /// What was drawn without grids still to come, naming which, or none when none was.
-    pub fn to_come_text(&self) -> Option<String> {
+    pub fn to_come_note(&self) -> Option<rustgis_data::loss::Note> {
         let what = match (self.shadows_to_come, self.turns_to_come) {
             (true, true) => "the cast shadows, sky visibility, texture or light adapted to the landforms",
             (true, false) => "the cast shadows, sky visibility or texture",
             (false, true) => "the light adapted to the landforms (drawn with one light)",
             (false, false) => return None,
         };
-        Some(format!(
+        Some(unlit_note(format!(
             "made without {what} still being worked out, as the window doesn't wait for them: once the map shows them, draw or export it again"
-        ))
+        )))
     }
+}
+
+/// `text`, which says a Shaded Relief was drawn without one of its light grids (cast shadows, sky,
+/// texture or the light's turns), as that loss.
+fn unlit_note(text: String) -> rustgis_data::loss::Note {
+    rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedReliefLight, text)
 }
 
 /// Runs `f`, which draws maps or pages on this thread, and gives what its frames said of their
@@ -14368,7 +14374,7 @@ pub fn shadows_said<T>(f: impl FnOnce() -> T) -> (T, ShadowsSaid) {
 /// else they approximated ([`approximations::take`]).
 fn take_said() -> ShadowsSaid {
     let mut keys = take_shadow_notices();
-    let mut notices: Vec<_> = keys.iter().map(rustgis_data::loss::Note::from).collect();
+    let mut notices: Vec<_> = keys.iter().cloned().map(unlit_note).collect();
     for (kind, e) in approximations::take_keyed(&[]) {
         let key = notice_key(&kind);
         if !keys.contains(&key) {
@@ -14614,7 +14620,13 @@ fn complete(map: &mut Map, view: &View, record: bool, failed_source: &mut Option
     // to say: an earlier one's may have been drawn again with them. What frames before it said
     // is kept (see `shadows_said`).
     let before = (SHADOWS_TO_COME.with(|c| c.replace(false)), take_shadow_notices(), TURNS_TO_COME.with(|c| c.replace(false)));
+    // Held before this draws, so its frames leave tile labels out; a lock this takes itself
+    // hides none (see `complete_passes`).
+    let held = map.label_display.locked && map.label_lock.is_some();
     let mut r = complete_passes(map, view, record, failed_source, env);
+    if held && r.is_some() {
+        note_locked_tile_labels(map, &view.camera);
+    }
     if let Some(r) = &mut r {
         for (id, error) in overview_errors {
             // `complete_passes` polls every raster before drawing each pass, so a callback that
@@ -14655,8 +14667,29 @@ fn complete(map: &mut Map, view: &View, record: bool, failed_source: &mut Option
     r
 }
 
-/// [`complete`]'s passes, each saying afresh what it drew of cast shadows.
+/// Notes the tile layers whose labels a held lock left out of a picture of `map` (Never silent), in
+/// the words the map view says it in, once a picture however many frames draw the same layers.
+fn note_locked_tile_labels(map: &Map, camera: &rustgis_map::Camera) {
+    let layers = tiles::labelled_tile_layers(map, camera);
+    if layers.is_empty() {
+        return;
+    }
+    let names = layers.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ");
+    approximations::note_loss(
+        format!("locked tile labels\0{names}"),
+        rustgis_data::loss::LossCode::DroppedLockedTileLabel,
+        format!(
+            "While Lock is on, a flat Web Mercator map draws no labels from these tile layers ({}): {names}. Turn Lock off to see them again, and Pause too if it is on.",
+            layers.len()
+        ),
+    );
+}
+
+/// [`complete`]'s passes, each saying afresh what it drew of cast shadows. With no lock held on
+/// entry, each pass starts without one: an earlier pass's, taken before the tiles came, would leave
+/// their labels out of the later ones.
 fn complete_passes(map: &mut Map, view: &View, record: bool, failed_source: &mut Option<u64>, env: &Env) -> Option<Rendered> {
+    let unlocked = map.label_lock.is_none();
     // What had come when it drew: what lands meanwhile is news to the wait.
     let mut drawn_at = rustgis_tiles::cache::generation();
     // Elevation tiles that couldn't be read are the last pass's to count (a tile on its way in an
@@ -14693,6 +14726,10 @@ fn complete_passes(map: &mut Map, view: &View, record: bool, failed_source: &mut
             approximations::forget_terrain_tiles();
         }
         approximations::forget_elevation_gaps_but(&elevation_gaps_said);
+        if unlocked {
+            map.label_lock = None;
+            map.label_lock_line_anchors.clear();
+        }
         r = render_cpu(map, view, true, record, failed_source, env)?;
     }
     Some(r)
@@ -14927,11 +14964,9 @@ pub fn render_placed(map: &mut Map, view: &View) -> Result<Placed, String> {
     approximations::restore(approximated_before);
     let r = r?;
     // Tile layers that couldn't be drawn are among what it approximated (see `complete`).
-    let mut gaps: Vec<_> = shadows.into_iter().map(rustgis_data::loss::Note::from).collect();
+    let mut gaps: Vec<_> = shadows.into_iter().map(unlit_note).collect();
     gaps.extend(approximated);
-    if let Some(text) = to_come.to_come_text() {
-        gaps.push(text.into());
-    }
+    gaps.extend(to_come.to_come_note());
     if r.tiles_pending {
         gaps.push("some tiles were still on their way when the export stopped waiting, so parts of tile layers are empty: export again once the map has drawn them".into());
     }
@@ -25468,11 +25503,11 @@ mod tests {
         m.label_display.locked = false;
         m.label_lock = None;
         // Wrapped at its spaces, centred; not curved character by character.
-        m.layer_mut(line).unwrap().dataset.features = vec![rustgis_data::Feature {
-            id: 0,
-            geometry: Some(Geometry::Line(vec![vec![Coord::new(-2.0, 0.0), Coord::new(2.0, 0.0)]])),
-            attrs: vec![Value::Text("Obere Töss".into())],
-        }]
+        m.layer_mut(line).unwrap().dataset.features = vec![rustgis_data::Feature::new(
+            0,
+            Some(Geometry::Line(vec![vec![Coord::new(-2.0, 0.0), Coord::new(2.0, 0.0)]])),
+            vec![Value::Text("Obere Töss".into())],
+        )]
         .into();
         m.layer_mut(line).unwrap().touch_geometry();
         let c = &mut m.layer_mut(line).unwrap().labels.default;
@@ -25781,12 +25816,16 @@ mod to_come_tests {
     /// the light's turns toward the landforms, both, or nothing.
     #[test]
     fn the_notice_names_the_grids_still_to_come() {
-        let said = |shadows_to_come, turns_to_come| ShadowsSaid { shadows_to_come, turns_to_come, ..ShadowsSaid::default() };
-        assert_eq!(said(false, false).to_come_text(), None);
-        let shadows = said(true, false).to_come_text().unwrap_or_default();
+        let said = |shadows_to_come, turns_to_come| {
+            let note = ShadowsSaid { shadows_to_come, turns_to_come, ..ShadowsSaid::default() }.to_come_note();
+            assert!(note.iter().all(|n| n.loss == Some(rustgis_data::loss::LossCode::DroppedReliefLight)), "{note:?}");
+            note.map(|n| n.text)
+        };
+        assert_eq!(said(false, false), None);
+        let shadows = said(true, false).unwrap_or_default();
         assert!(shadows.contains("cast shadows, sky visibility or texture") && !shadows.contains("landforms"), "{shadows}");
-        let turns = said(false, true).to_come_text().unwrap_or_default();
+        let turns = said(false, true).unwrap_or_default();
         assert!(turns.contains("light adapted to the landforms") && !turns.contains("cast shadows"), "{turns}");
-        assert!(said(true, true).to_come_text().unwrap_or_default().contains("texture or light adapted to the landforms"));
+        assert!(said(true, true).unwrap_or_default().contains("texture or light adapted to the landforms"));
     }
 }

@@ -16,7 +16,7 @@ pub fn commands() -> Vec<C> {
             .effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .raster("Add Raster Mosaic", mosaic_work)
             .params(
-                r#"{"path": a STAC ItemCollection (a .json file listing items whose assets are GeoTIFF files on this computer, as stac.download saves them), "asset"?: key (the asset taken from each item, default its "data" asset or else its first GeoTIFF), "name"?: text (default the list's file name), "ran"?: (internal: a raster the app has worked out)} → one raster layer of every tile, read at the detail a screen needs (the first listed winning where tiles overlap); zooming in doesn't read the tiles again at full detail. Tiles must be in one coordinate system and have the same bands; a tile that can't be read is named in a notice"#,
+                r#"{"path": a STAC ItemCollection (a .json file listing items whose assets are GeoTIFF files on this computer, as stac.download saves them), "asset"?: key (the asset taken from each item, default its "data" asset or else its one GeoTIFF; matched exactly), "name"?: text (default the list's file name), "ran"?: (internal: a raster the app has worked out)} → one raster layer of every tile, read at the detail a screen needs (the first listed winning where tiles overlap); zooming in doesn't read the tiles again at full detail. Tiles must be in one coordinate system and agree in bands, colours, no-data value, cell type, bit depth, scales and band descriptions; a tile that can't be read, or an item of several GeoTIFFs and no data asset, is named in a notice"#,
             ),
     ]
 }
@@ -35,7 +35,8 @@ pub(crate) fn mosaic_work(_: &Session, p: &Value) -> Result<Work, String> {
     }
     let given = |key: &str| ps(p, key).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
     let path = given("path").ok_or("path is a STAC ItemCollection: a .json file listing GeoTIFF tiles on this computer")?;
-    let asset = given("asset");
+    // The asset's key as given, matched exactly: ` red ` isn't the `red` asset (#4766).
+    let asset = ps(p, "asset").filter(|v| !v.trim().is_empty()).map(str::to_string);
     let name = given("name").map(|n| super::within("name", "the layer's name", &n, 200)).transpose()?;
     #[cfg(target_arch = "wasm32")]
     {
@@ -71,5 +72,26 @@ mod tests {
         let s = Session::new(crate::Project::default());
         assert!(mosaic_work(&s, &json!({})).err().is_some_and(|e| e.contains("path is a STAC ItemCollection")));
         assert!(mosaic_work(&s, &json!({"path": "   "})).is_err());
+    }
+
+    /// The asset's key is matched as given, not trimmed (#4766).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_asset_key_is_kept_as_given() {
+        let dir = std::env::temp_dir().join(format!("rustgis-mosaic-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let list = dir.join("area.json");
+        std::fs::write(
+            &list,
+            json!({"type": "FeatureCollection", "features": [{"type": "Feature", "id": "a", "assets": {"red": {"href": "a.tif"}}}]})
+                .to_string(),
+        )
+        .unwrap();
+        let s = Session::new(crate::Project::default());
+        let work = mosaic_work(&s, &json!({"path": list.display().to_string(), "asset": " red "})).unwrap();
+        let why = work().err().unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(why.contains("no  red  asset"), "{why}");
     }
 }

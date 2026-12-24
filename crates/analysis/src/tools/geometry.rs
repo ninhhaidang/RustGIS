@@ -622,16 +622,11 @@ mod tests {
     /// tested without allocating a huge output or relying on a real browser OOM.
     #[test]
     fn split_estimates_repeated_text_and_refuses_unavailable_memory() {
-        let features: rustgis_data::Features = vec![Feature {
-            id: 1,
-            geometry: Some(Geometry::Line(vec![vec![
-                Coord::new(0.0, 0.0),
-                Coord::new(1.0, 0.0),
-                Coord::new(2.0, 0.0),
-                Coord::new(3.0, 0.0),
-            ]])),
-            attrs: vec![Value::Text("x".repeat(4096))],
-        }]
+        let features: rustgis_data::Features = vec![Feature::new(
+            1,
+            Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(1.0, 0.0), Coord::new(2.0, 0.0), Coord::new(3.0, 0.0)]])),
+            vec![Value::Text("x".repeat(4096))],
+        )]
         .into();
         let (n, need, skipped) = size_segments(features.rows(), 1, true).unwrap();
         assert_eq!((n, skipped), (3, 0));

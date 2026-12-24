@@ -2730,6 +2730,7 @@ pub fn stored_sample_bits(path: &Path) -> Option<u16> {
 /// capture the sidecar revision is an error.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_path_part(path: &Path, part: Part, max: usize, same_as: Option<&Raster>) -> Result<Option<PartRead>> {
+    // Not a GeoTIFF: nothing to read by part, and no world file looked for.
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if !matches!(ext.as_str(), "tif" | "tiff") {
         return Ok(None);
@@ -2740,6 +2741,53 @@ pub fn read_path_part(path: &Path, part: Part, max: usize, same_as: Option<&Rast
     // A world file is compared with the file's whole grid as it is read: read whole.
     if world::beside(path).is_some() {
         return Ok(None);
+    }
+    read_path_part_by_tags(path, part, max, same_as)
+}
+
+/// [`read_path_part`] of a mosaic's tile (#4763): one with a world file beside it is read by part
+/// too, placed by its own tags, with the world file compared as a whole read compares it
+/// ([`apply_world_file`]): a notice when it places the tile differently. A tile placed only by its
+/// world file is refused, as a mosaic places its tiles by their tags.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_tile_part(path: &Path, list: &Path, part: Part, max: usize) -> Result<Option<PartRead>> {
+    // What is read beside the tile (its world file, its `.prj`, its sidecars) is checked as the list
+    // is, as the guard binds the list and not the files beside its tiles.
+    crate::open_guard::with_named_by(list, || {
+        let Some(mut read) = read_path_part_by_tags(path, part, max, None)? else { return Ok(None) };
+        if let Some((found, wf)) = world::beside(path) {
+            // One the guard refuses stops the read, saying why, as a whole read does.
+            if wf.is_err() {
+                crate::open_guard::check(&found)?;
+            }
+            if !read.raster.georeferenced {
+                return Err(DataError::Format(
+                    "it is placed only by the world file beside it, which a mosaic doesn't read: give it coordinates of its own".into(),
+                ));
+            }
+            // Named by its place, not its file name, so the tiles it is true of are said once with the names they have.
+            read.raster = place_by_world_file(
+                "beside it",
+                wf,
+                read.raster,
+                || sidecar_crs(path),
+                "put a .prj next to it",
+                crate::loss::LossCode::DroppedPlacement,
+            )?;
+        }
+        Ok(Some(read))
+    })
+}
+
+/// [`read_path_part`] without its look for a world file.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_path_part_by_tags(path: &Path, part: Part, max: usize, same_as: Option<&Raster>) -> Result<Option<PartRead>> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !matches!(ext.as_str(), "tif" | "tiff") {
+        return Ok(None);
+    }
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(DataError::Format(format!("{} is not a regular file", path.display())));
     }
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("raster").to_string();
     let snapshot = if let Some(original) = same_as {
@@ -2917,8 +2965,15 @@ fn read_path_with_placing_in(path: &Path, subdataset: Option<&str>, crs: Option<
     // A STAC ItemCollection of GeoTIFF tiles on this computer, read as one raster (#4543): the
     // asset taken from each item is the layer's `subdataset`.
     if is_mosaic_list(path) {
+        // The asset's key as given: ` red ` isn't the `red` asset (#4766).
         #[cfg(not(target_arch = "wasm32"))]
-        return mosaic::read(path, subdataset.map(str::trim).filter(|s| !s.is_empty()));
+        {
+            let mut r = mosaic::read(path, subdataset.filter(|s| !s.trim().is_empty()))?;
+            if crs.is_some_and(|c| !c.trim().is_empty()) {
+                r.lost.push(crate::loss::Note::plain("crs was ignored: a mosaic's tiles give their coordinate system"));
+            }
+            return Ok(r);
+        }
         #[cfg(target_arch = "wasm32")]
         return Err(DataError::Unsupported(MOSAIC_DESKTOP_ONLY.into()));
     }
@@ -3151,6 +3206,18 @@ pub struct ScanExif {
     /// Full display width, height and sampling step of a reduced scan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reduction: Option<(u32, u32, u32)>,
+}
+
+impl ScanExif {
+    /// The file-order dimensions for a scan whose displayed pixels are `width` × `height`.
+    pub fn file_size(self, width: u64, height: u64) -> (u64, u64) {
+        match Orientation::from_exif(self.orientation) {
+            Some(Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH) => {
+                (height, width)
+            }
+            _ => (width, height),
+        }
+    }
 }
 
 /// A grid of samples seen in file order (control points), or in display order
@@ -5705,6 +5772,15 @@ mod scan_tests {
         }
         assert_eq!(counts, ScaleCounts { rounded, ..ScaleCounts::default() });
         assert!(threaded.iter().zip(&one).all(|(a, b)| a.to_bits() == b.to_bits()));
+    }
+    #[test]
+    fn scan_exif_file_size_swaps_axes_for_quarter_turns() {
+        for tag in 1..=4 {
+            assert_eq!(ScanExif { orientation: tag, reduction: None }.file_size(20, 40), (20, 40), "EXIF {tag}");
+        }
+        for tag in 5..=8 {
+            assert_eq!(ScanExif { orientation: tag, reduction: None }.file_size(20, 40), (40, 20), "EXIF {tag}");
+        }
     }
 }
 

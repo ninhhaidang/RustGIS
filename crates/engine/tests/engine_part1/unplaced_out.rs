@@ -135,16 +135,8 @@ fn a_streamed_conversion_writes_a_feature_it_cant_place_without_its_geometry_and
         Some(Geometry::Line(vec![vec![rustgis_geom::Coord::new(a.0, a.1), rustgis_geom::Coord::new(b.0, b.1)]]))
     };
     let features = vec![
-        rustgis_data::Feature {
-            id: 1,
-            geometry: line((451_000.0, 5_411_000.0), (452_000.0, 5_412_000.0)),
-            attrs: vec![Value::Text("paris".into())],
-        },
-        rustgis_data::Feature {
-            id: 2,
-            geometry: line((451_500.0, 5_411_500.0), (1e9, 5_411_500.0)),
-            attrs: vec![Value::Text("far".into())],
-        },
+        rustgis_data::Feature::new(1, line((451_000.0, 5_411_000.0), (452_000.0, 5_412_000.0)), vec![Value::Text("paris".into())]),
+        rustgis_data::Feature::new(2, line((451_500.0, 5_411_500.0), (1e9, 5_411_500.0)), vec![Value::Text("far".into())]),
     ];
     let info = rustgis_data::source::SourceInfo {
         name: "lines".into(),
@@ -230,13 +222,13 @@ fn an_update_of_a_streamed_layer_keeps_a_feature_it_cant_place() {
     let robinson = Crs::parse("+proj=robin +lon_0=0 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs").unwrap();
     for (crs, far) in [(utm, false), (utm, true), (robinson, false), (robinson, true)] {
         let far_line = line((451_500.0, 5_411_500.0), (1e12, 1e12));
-        let mut features = vec![rustgis_data::Feature {
-            id: 1,
-            geometry: line((451_000.0, 5_411_000.0), (452_000.0, 5_412_000.0)),
-            attrs: vec![Value::Text("paris".into())],
-        }];
+        let mut features = vec![rustgis_data::Feature::new(
+            1,
+            line((451_000.0, 5_411_000.0), (452_000.0, 5_412_000.0)),
+            vec![Value::Text("paris".into())],
+        )];
         if far {
-            features.push(rustgis_data::Feature { id: 2, geometry: far_line.clone(), attrs: vec![Value::Text("far".into())] });
+            features.push(rustgis_data::Feature::new(2, far_line.clone(), vec![Value::Text("far".into())]));
         }
         let info = rustgis_data::source::SourceInfo {
             name: "lines".into(),

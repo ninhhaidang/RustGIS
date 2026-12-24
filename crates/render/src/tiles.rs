@@ -11,7 +11,7 @@ use rustgis_geom::{Coord, Extent, MAX_LAT, lonlat_to_merc};
 use rustgis_map::effects::Blend;
 use rustgis_map::layout::TextAlign;
 use rustgis_map::projection::Flat;
-use rustgis_map::{Map, Rgba, TileKind, TileLayer};
+use rustgis_map::{Camera, Map, Rgba, TileKind, TileLayer};
 use rustgis_tiles::{Frame, Kind, Spec};
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
@@ -267,6 +267,20 @@ pub fn draws_labels(t: &TileLayer) -> bool {
         rustgis_tiles::source::Resolve::Pending => true,
         rustgis_tiles::source::Resolve::Failed(_) => false,
     }
+}
+
+/// The tile layers of `map` (runtime identity and name), seen with `camera`, whose labels a label
+/// lock hides: drawn and able to draw labels of their own ([`draws_labels`]: not a style of pictures
+/// alone, raster tiles or an archive that can't be read). None unless the map is a flat Web Mercator
+/// one, the only one whose tiles are drawn with their labels (the globe and other projections draw
+/// them as a mosaic without); none tilted (a tilted view of a map with tile layers is drawn by
+/// `render_tilted`, which places every label afresh with the lock taken out, tile labels too); and
+/// none at opacity 0 (not drawn).
+pub fn labelled_tile_layers(map: &Map, camera: &Camera) -> Vec<(u64, String)> {
+    if map.projection.is_globe() || !matches!(map.flat(), Flat::Mercator) || rustgis_map::camera::normalize_pitch(camera.pitch) != 0.0 {
+        return Vec::new();
+    }
+    map.tiles.iter().filter(|t| t.draws() && t.opacity > 0.0 && draws_labels(t)).map(|t| (t.instance_id(), t.name.clone())).collect()
 }
 
 /// Where a MapLibre style layer's root properties place the map; `Ok(None)` while the style is
@@ -1106,6 +1120,28 @@ pub(crate) mod tests {
             };
             if let Some(tx) = WAITING.lock().unwrap().remove(&url) {
                 let _ = tx.send(done);
+                return;
+            }
+            // A place's name in the middle of every vector tile; under `place-late/` it comes only
+            // after a while, so a first pass is drawn without it (#5115).
+            if url.starts_with("https://tiles.test/place/") || url.starts_with("https://tiles.test/place-late/") {
+                let place = rustgis_tiles::mvt::Feature {
+                    id: Some(1),
+                    kind: rustgis_tiles::mvt::GeomKind::Point,
+                    geometry: vec![vec![[2048.0, 2048.0]]],
+                    props: vec![("name".into(), rustgis_tiles::mvt::Value::String("Tileville".into()))],
+                };
+                let layer = rustgis_tiles::mvt::Layer { name: "place_labels".into(), extent: 4096, features: vec![place] };
+                let tile = rustgis_tiles::mvt::encode(&rustgis_tiles::mvt::Tile { layers: vec![layer] });
+                if url.contains("/place-late/") {
+                    let late = move || {
+                        std::thread::sleep(std::time::Duration::from_millis(500)); // test-wait: the tile lands after the first pass
+                        done(Ok(tile));
+                    };
+                    std::thread::Builder::new().spawn(late).unwrap();
+                } else {
+                    done(Ok(tile));
+                }
                 return;
             }
             // A raster layer over a raster-dem source, for straight/live placement regressions.
@@ -2890,5 +2926,75 @@ pub(crate) mod tests {
         own_no_sl.style_layers = r#"[{"id":"n","type":"symbol","layout":{"text-field":"{id}"}}]"#.into();
         assert!(matches!(rustgis_tiles::source::resolve(&super::spec(&own_no_sl)), rustgis_tiles::source::Resolve::Ready(_)));
         assert!(!super::draws_labels(&own_no_sl), "an own symbol layer without source-layer draws no labels");
+    }
+
+    /// A flat Web Mercator map with Lock on over one tile layer, seen from over the middle of tile
+    /// 1/1/0.
+    fn lock_over(tile: TileLayer) -> (Map, View) {
+        serve();
+        let mut map = Map::new("Map");
+        map.basemap = rustgis_map::Basemap::Blank;
+        map.projection = Projection::WebMercator;
+        map.tiles = vec![tile];
+        map.label_display.locked = true;
+        let quarter = 20_037_508.342_789 / 2.0;
+        let camera = Camera { center: Coord::new(quarter, quarter), res: quarter / 256.0, bearing: 0.0, pitch: 0.0 };
+        map.camera = camera;
+        (map, View { width: 512.0, height: 512.0, pixels_per_point: 1.0, camera, sky: false })
+    }
+
+    fn places(address: &str) -> TileLayer {
+        TileLayer::new("Places", TileKind::Vector, format!("https://tiles.test/{address}/{{z}}/{{x}}/{{y}}.pbf"))
+    }
+
+    /// The `dropped.locked-tile-label` notices and the label texts of the map drawn whole.
+    fn drawn_whole(map: &mut Map, view: &View) -> (Vec<String>, Vec<String>) {
+        let (r, said) = crate::shadows_said(|| crate::render_complete(map, view).unwrap());
+        let code = rustgis_data::loss::LossCode::DroppedLockedTileLabel;
+        let notices = said.notices.into_iter().filter(|n| n.loss == Some(code)).map(|n| n.text).collect();
+        (notices, r.labels.into_iter().map(|l| l.text).collect())
+    }
+
+    /// #5115: a picture drawn with a held lock says which tile layers' labels it leaves out.
+    #[test]
+    fn a_picture_with_a_held_lock_names_the_tile_labels_it_leaves_out() {
+        let (mut map, view) = lock_over(places("place/held"));
+        map.label_lock = Some(Vec::new());
+        let (notices, labels) = drawn_whole(&mut map, &view);
+        assert!(labels.is_empty(), "{labels:?}");
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("(1): Places."), "{notices:?}");
+        let gaps = crate::render_placed(&mut map, &view).unwrap().gaps;
+        assert_eq!(gaps.iter().filter(|n| n.loss == Some(rustgis_data::loss::LossCode::DroppedLockedTileLabel)).count(), 1);
+        // A tilt too small to be one is drawn flat.
+        let mut camera = view.camera;
+        camera.pitch = 5e-7;
+        assert_eq!(super::labelled_tile_layers(&map, &camera).len(), 1);
+        camera.pitch = 30.0;
+        assert!(super::labelled_tile_layers(&map, &camera).is_empty());
+    }
+
+    /// #5115: none without a lock to hide them, or over a tile layer that draws no labels.
+    #[test]
+    fn a_picture_hiding_no_tile_labels_says_nothing_of_them() {
+        let (mut map, view) = lock_over(places("place/unlocked"));
+        map.label_display.locked = false;
+        let (notices, labels) = drawn_whole(&mut map, &view);
+        assert!(labels.iter().any(|l| l == "Tileville"), "{labels:?}");
+        assert!(notices.is_empty(), "{notices:?}");
+        let (mut map, view) = lock_over(TileLayer::new("Photo", TileKind::Raster, "https://tiles.test/red/{z}/{x}/{y}.png"));
+        map.label_lock = Some(Vec::new());
+        assert!(drawn_whole(&mut map, &view).0.is_empty());
+    }
+
+    /// #5115: the first picture, its tiles come after its first pass, draws their labels and takes
+    /// the lock from the last pass.
+    #[test]
+    fn a_first_picture_whose_tiles_come_late_draws_their_labels() {
+        let (mut map, view) = lock_over(places("place-late/first"));
+        let (notices, labels) = drawn_whole(&mut map, &view);
+        assert!(labels.iter().any(|l| l == "Tileville"), "{labels:?}");
+        assert!(notices.is_empty(), "{notices:?}");
+        assert!(map.label_lock.is_some());
     }
 }

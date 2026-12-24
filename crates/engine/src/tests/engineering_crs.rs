@@ -270,11 +270,7 @@ fn a_linked_table_now_read_as_a_drawing_is_not_reopened_in_place() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("pts.gpkg");
     let mut pts = rustgis_data::Dataset::new("pts", GeometryType::Point, vec![]);
-    pts.features.push_row(rustgis_data::Feature {
-        id: 1,
-        geometry: Some(Geometry::Point(rustgis_geom::Coord::new(7.4, 47.0))),
-        attrs: vec![],
-    });
+    pts.features.push_row(rustgis_data::Feature::new(1, Some(Geometry::Point(rustgis_geom::Coord::new(7.4, 47.0))), vec![]));
     rustgis_data::source::gpkg::write_in(&pts, &path, Crs::LonLat).unwrap();
     let mut s = Session::new(Project::default());
     s.run("layer.addData", &json!({"path": path, "stream": true})).unwrap();
@@ -297,11 +293,7 @@ fn an_editable_table_now_read_as_a_drawing_is_not_reloaded_onto_its_map() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("pts.gpkg");
     let mut pts = rustgis_data::Dataset::new("pts", GeometryType::Point, vec![]);
-    pts.features.push_row(rustgis_data::Feature {
-        id: 1,
-        geometry: Some(Geometry::Point(rustgis_geom::Coord::new(7.4, 47.0))),
-        attrs: vec![],
-    });
+    pts.features.push_row(rustgis_data::Feature::new(1, Some(Geometry::Point(rustgis_geom::Coord::new(7.4, 47.0))), vec![]));
     rustgis_data::source::gpkg::write_in(&pts, &path, Crs::LonLat).unwrap();
     let mut s = Session::new(Project::default());
     s.run("gpkg.addLayer", &json!({"path": path, "table": "pts", "name": "P"})).unwrap();

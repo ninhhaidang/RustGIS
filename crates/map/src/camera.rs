@@ -79,7 +79,7 @@ impl Camera {
             None => Some((u + w / 2.0, v + h / 2.0)),
             Some(t) => {
                 let z = t.d - v * t.s;
-                (z > t.d * NEAR).then(|| (w / 2.0 + u * t.d / z, h / 2.0 + v * t.c * t.d / z))
+                (z > t.d * NEAR).then_some((w / 2.0 + u * t.d / z, h / 2.0 + v * t.c * t.d / z))
             }
         }
     }
@@ -95,7 +95,7 @@ impl Camera {
         }
         let v = b * t.d / den;
         let z = t.d - v * t.s;
-        (z <= t.d * FAR).then(|| (a * z / t.d, v))
+        (z <= t.d * FAR).then_some((a * z / t.d, v))
     }
 
     /// A fast way to find the ground under many screen points of a `w`×`h` view, with the
@@ -143,7 +143,7 @@ impl Camera {
     pub fn project_raised(&self, u: f64, v: f64, up: f64, w: f64, h: f64) -> Option<(f64, f64)> {
         let t = self.tilt_or_flat(h);
         let z = t.d - v * t.s - up * t.c;
-        (z > t.d * NEAR).then(|| (w / 2.0 + u * t.d / z, h / 2.0 + (v * t.c - up * t.s) * t.d / z))
+        (z > t.d * NEAR).then_some((w / 2.0 + u * t.d / z, h / 2.0 + (v * t.c - up * t.s) * t.d / z))
     }
 
     /// How far down the view (ground offset v, see [`Camera::ground_px`]) a point raised `up` px
@@ -191,7 +191,7 @@ impl Camera {
         let Some(t) = self.tilt(h) else { return Some(1.0) };
         let (_, v) = self.ground_px(p);
         let z = t.d - v * t.s;
-        (z > t.d * NEAR).then(|| t.d / z)
+        (z > t.d * NEAR).then_some(t.d / z)
     }
 
     pub fn world() -> Self {

@@ -107,9 +107,9 @@ Value and Delete act on its own selection.
 Right-click a column header for **Hide Column**, **Move Left**, **Move Right** and **Show All
 Columns**. A hidden column is only left out of the table: export, selection, expressions and the
 map are unchanged. The toolbar says how many columns are hidden, and clicking it shows them all.
-Hiding the column the rows are sorted by clears the sort. The order and hidden columns, like the
-text in **Filter rows…** and **Selected only**, are kept per table until another project is opened,
-and are not saved in the project.
+Hiding the column the rows are sorted by clears the sort. The order, widths and hidden columns, like
+the text in **Filter rows…** and **Selected only**, are kept per table until another project is
+opened, and are not saved in the project.
 
 **Rename Column…** in the same menu opens the column's name for typing: press Enter to show the
 column by the new name, or click elsewhere (including Close Table) to keep it. Escape cancels the
@@ -211,7 +211,8 @@ it belongs to the first of them.
 
 A standalone table opens from its right-click menu in Layers and is edited as a layer is:
 double-click a cell to change it, and use the toolbar to add a row, add a field or calculate a
-field over every row; a column's menu converts its field or deletes it (**Delete Field**).
+field over the selected rows, or every row when none is selected; a column's menu converts its
+field or deletes it (**Delete Field**).
 Cells, new rows and Calculate Field need editing on (**Edit › Edit**); adding, converting and
 deleting fields don't, as for a layer. Each edit is one undo step. On the desktop, table writes
 run in the background with progress or a busy indicator and **Cancel**. Queued edits run in
@@ -237,7 +238,10 @@ by case cannot be changed there.
 The `edit.*` commands take the table as `"table"` (its name or id) instead of `"layer"`:
 `edit.setValue`, `edit.addField`, `edit.deleteField`, `edit.convertField`, `edit.calculateField`,
 `edit.addFeature` with `"attributes"` and no geometry, which adds a row, and `edit.delete` with
-`"rows"`, which deletes them. As for a layer, a notice says when a field can't hold a value whole
+`"rows"`, which deletes them. `edit.calculateField` also accepts optional `"rows"` in that same
+number-and-run form; omitted or null `"rows"` calculates every row. The attribute-table dialog
+sends its view's selected rows explicitly, or omits `"rows"` when none are selected. As for a
+layer, a notice says when a field can't hold a value whole
 (a fraction in a whole-number field), and when an attribute names no field. A new row's
 attributes match exact field names first, then a unique match ignoring case; an ambiguous name is
 refused. When two keys reach the same field, a notice names the key left out.
@@ -1650,29 +1654,46 @@ instead.
   projection, which the `plane` field names. In a projection local to the area (a national or UTM
   system), every cell has about the same area on the ground; in Web Mercator, cells shrink on the
   ground away from the equator, and stop at 85.05° north and south: Generate Tessellation cuts an
-  area past it there and says so in the run's message, and Aggregate Points to Grid leaves a
-  point past it out and counts it in its notice. A cell whose corners the
+  area past it there and says so in a notice (`dropped.cells`), and Aggregate Points to Grid leaves
+  a point past it out and counts it in its notice. A cell whose corners the
   projection can't take back to longitudes and latitudes is left out, and counted too.
 - **Limits:** a run makes at most 200,000 cells, and one whose area would need far more is refused
   before it's covered, with the count in the message.
 
 **Hot Spot Analysis (Getis-Ord Gi\*)** (`getisOrdGiStar`) finds where high or low values of a
 numeric field cluster among the points of a point layer. For each point it adds up the point's
-value and those of its nearest `neighbors` other points (8 by default), and compares that sum with
-the sum of that many values drawn at random from the whole layer (Ord and Getis, 1995, with equal
-weights). The output is a copy of the analyzed rows (all of them, or only the selected ones), in
+value and those of the points it is compared with, and compares that sum with the sum of that many
+values drawn at random from the whole layer (Ord and Getis, 1995, with equal weights). With
+**Neighborhood** set to *Nearest points* (the default) those are its nearest `neighbors` other
+points (8 by default); with *Distance band*, every other point within **Distance**, in **Distance
+Units** (kilometers by default), one exactly that far included. The output is a copy of the analyzed rows (all of them, or only the selected ones), in
 the same order, with four new fields: `gi_z`, the z-score (positive where high values cluster); `gi_p`, its two-sided p-value;
 `gi_bin`, from -3 (cold, 99% confidence) to 3 (hot, 99% confidence), 0 where nothing stands out;
 and `gi_neighbors`, the number of other points compared. A bin is 3, 2 or 1 for a p-value up to
 0.01, 0.05 or 0.10. With **Correct for Multiple Testing (FDR)** on (the default), the bins use
 Benjamini-Hochberg-adjusted p-values over all the points analyzed; `gi_p` is always the unadjusted
-one. A layer needs at least two more points than `neighbors`, and a field that is the same for
-every point can't be analyzed. With a selection, only the selected points are analyzed, and the output holds just those.
+one. A layer needs at least two more points than `neighbors` (three points for a distance band),
+and a field that is the same for every point can't be analyzed. With a selection, only the selected points are analyzed, and the output holds just those.
+
+With a distance band, `gi_neighbors` differs from point to point. A point with no other point in
+its band has no one to be compared with, and a point with every point in its band has a statistic
+that is 0/0: each is kept with empty `gi_z`, `gi_p` and `gi_bin` (its `gi_neighbors` says how many
+were in its band) and counted in the notice below, and the multiple-testing adjustment covers only
+the points that have a score. If no point has one, the run stops and says so: use a distance that
+reaches some points but not all. In a script, on the command line or in the browser, a band so wide
+that the lookups of all the points add up to more than the computer takes (each point reaching
+about as many points as there are) is refused with that advice; the desktop app runs it from the
+Tools pane with progress and Cancel instead. Either way, a distance near the spacing of the points
+works better than one near the extent of the layer. Nothing is kept for each point's band, so a
+wide band costs time, not memory.
 
 Of equally distant neighbors the first in the layer is taken. On a longitude/latitude layer
 neighbors are ranked by an approximate flat distance, with east-west differences scaled by the
 cosine of each point's latitude, which the run's message says; the points of a layer in a local
-projected system (a UTM zone, a national grid) are ranked in its own plane. Web Mercator and the
+projected system (a UTM zone, a national grid) are ranked in its own plane. A distance band is
+measured the same way: flat in the layer's own unit in a projected system (feet are converted),
+and on longitude/latitude from a degree of latitude of 111.195 km and the same cosine, so a point
+near the edge of a band can fall on either side of it. Web Mercator and the
 other world projections are worked on in longitude/latitude.
 
 On a longitude/latitude layer, points spanning more than 180 degrees of longitude are refused:
@@ -2282,13 +2303,17 @@ statistics; converting a mean angle would not give the mean percent. The result'
 named **Slope (degrees)** or **Slope (percent)**, which `raster.info` shows and a saved project
 or GeoTIFF export keeps; a later step in a chain names it again.
 
-Slope, aspect and hillshade keep a missing centre cell as NoData. At the raster boundary,
-they use the nearest edge cell for a neighbour outside the grid. An invalid neighbour inside
-the grid is replaced by the centre cell's elevation. A notice names the function and counts
-the valid output cells using each treatment; a cell can appear in both counts. These choices
-also apply in the Function Editor. A function run in blocks counts only kept output cells.
-For an intermediate terrain step in a tiled chain, the notice gives an upper bound that can
-include repeated margin evaluations needed by later steps; it says when this applies.
+Slope, aspect and hillshade keep a missing centre cell as NoData. By default (`"computeEdges": true`),
+at the raster boundary they use the nearest edge cell for a neighbour outside the grid, and replace
+an invalid neighbour inside the grid with the centre cell's elevation. A notice names the function
+and counts the valid output cells using each treatment; a cell can appear in both counts. The
+Function Editor keeps this default edge treatment. Pass `"computeEdges": false` in
+`raster.function` or a `raster.functionChain` step's command parameters to leave any cell whose
+3 × 3 window leaves the grid or meets NoData without a value instead (matching `gdaldem`'s
+default), with no boundary substitution notice; cells with a full valid 3 × 3 window give the same
+result bit for bit. A function run in blocks counts only kept output cells. For an intermediate
+terrain step in a tiled chain, the notice gives an upper bound that can include repeated margin
+evaluations needed by later steps; it says when this applies.
 
 Slope, aspect and hillshade need the cell size in the elevation's unit. On a projected DEM the
 cell size is taken as it is, so elevations must be in the same unit as the coordinates (feet

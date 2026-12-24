@@ -643,7 +643,16 @@ fn a_streamed_export_into_an_existing_geopackage_starts_again_inside_its_transac
     assert_eq!(src.passes.load(std::sync::atomic::Ordering::Relaxed), 3, "written three times");
     assert_eq!(
         (e.written, table),
-        (20, Some(GpkgWritten { table: "both".into(), replaced: false, dependents: vec![], declaration_changes: Default::default() }))
+        (
+            20,
+            Some(GpkgWritten {
+                table: "both".into(),
+                replaced: false,
+                dependents: vec![],
+                declaration_changes: Default::default(),
+                dropped: Default::default()
+            })
+        )
     );
     let whole = d.join("whole.gpkg");
     crate::io::write_path(&both, &whole).unwrap();

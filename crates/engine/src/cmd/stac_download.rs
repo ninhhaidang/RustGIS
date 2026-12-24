@@ -169,12 +169,173 @@ mod desktop {
 
     impl Drop for Made {
         fn drop(&mut self) {
+            // A file another run reused, which its list may name, is left (#4795); once the runs
+            // using it are taken back too, the last one removes it.
             for file in &self.files {
-                let _ = std::fs::remove_file(file);
+                claims::remove_unheld(file);
             }
             // Only an empty folder is removed.
             for folder in &self.folders {
                 let _ = std::fs::remove_dir(folder);
+            }
+        }
+    }
+
+    /// The files runs have reused that another run made (#4795): a run taken back (cancelled or
+    /// failed) doesn't remove one, as the run that reused it may have listed it. A run that
+    /// finishes keeps its claims for as long as the app runs; one taken back gives them up. A file
+    /// reused is never removed by a cleanup, though every run that used it is taken back.
+    mod claims {
+        use std::collections::HashMap;
+        use std::path::{Path, PathBuf};
+        use std::sync::{Mutex, MutexGuard};
+
+        /// Who holds a file.
+        #[derive(Default)]
+        pub(super) struct Hold {
+            /// Which making of this entry it is: a claim made on an earlier one (the file was deleted
+            /// and made again meanwhile) is not this entry's.
+            id: u64,
+            /// Runs still going that reuse it.
+            live: usize,
+            /// A finished run's list may name it: it stays.
+            kept: bool,
+        }
+
+        static CLAIMED: Mutex<Option<HashMap<PathBuf, Hold>>> = Mutex::new(None);
+
+        /// The claims, held while a run takes back what it made, so none is made meanwhile.
+        fn held() -> MutexGuard<'static, Option<HashMap<PathBuf, Hold>>> {
+            // A poisoned lock still holds the claims: taking it keeps files, where giving up would remove them.
+            CLAIMED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+
+        /// The key a file is held under: its place as the file system has it, so one reached by
+        /// a relative and an absolute path, or through a link, is one file. A file that isn't there
+        /// is its folder's and its name.
+        fn key(path: &Path) -> PathBuf {
+            std::fs::canonicalize(path)
+                .ok()
+                .or_else(|| Some(std::fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?)))
+                .unwrap_or_else(|| path.to_path_buf())
+        }
+
+        /// Removes `file`, which a run taken back made, unless a run holds it. A held file stays: even
+        /// when the runs holding it are taken back too, nothing is removed that a run other than its
+        /// maker may have listed, at the cost of a file left behind. The claims stay locked from the
+        /// look to the removal, so none is taken between.
+        pub(super) fn remove_unheld(file: &Path) {
+            let mut held = held();
+            match held.as_mut().and_then(|map| map.get_mut(&key(file))) {
+                Some(_) => {}
+                None => {
+                    let _ = std::fs::remove_file(file);
+                }
+            }
+        }
+
+        /// A run's use of a file already there.
+        pub(super) struct Claim(Option<(PathBuf, u64)>);
+
+        impl Claim {
+            /// Claims `path` when it is a file there now; `None` when it isn't.
+            pub(super) fn take(path: &Path) -> Option<Claim> {
+                take_locked(&mut held(), path)
+            }
+
+            /// Kept: the run finished and its list may name the file. The file is protected as it is
+            /// now, even when it is not the one claimed: it was deleted and made again meanwhile, and
+            /// the list names the path.
+            pub(super) fn keep(mut self) {
+                let Some((path, id)) = self.0.take() else { return };
+                let mut held = held();
+                let map = held.get_or_insert_with(HashMap::new);
+                match map.get_mut(&path) {
+                    Some(hold) if hold.id == id => {
+                        hold.kept = true;
+                        hold.live = hold.live.saturating_sub(1);
+                    }
+                    // Another making's: its holders' count is theirs.
+                    Some(hold) => hold.kept = true,
+                    None if path.is_file() => {
+                        map.insert(path, Hold { id: next_id(), kept: true, ..Hold::default() });
+                    }
+                    None => {}
+                }
+            }
+        }
+
+        fn next_id() -> u64 {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        }
+
+        /// [`Claim::take`] with the claims already locked.
+        fn take_locked(held: &mut Option<HashMap<PathBuf, Hold>>, path: &Path) -> Option<Claim> {
+            if !path.is_file() {
+                // A claim on a file since deleted is stale: what is made there next is its maker's.
+                if let Some(map) = held.as_mut() {
+                    map.remove(&key(path));
+                }
+                return None;
+            }
+            let key = key(path);
+            let hold =
+                held.get_or_insert_with(HashMap::new).entry(key.clone()).or_insert_with(|| Hold { id: next_id(), ..Hold::default() });
+            hold.live += 1;
+            Some(Claim(Some((key, hold.id))))
+        }
+
+        /// What putting a downloaded file in its place came to.
+        pub(super) enum Published {
+            /// It is at its name now, made by this run.
+            Made,
+            /// A file was there already, made while this one was fetched: that one is used, claimed,
+            /// and this one is discarded.
+            Reused(Claim),
+        }
+
+        /// Puts `staged`, a whole download, at `path`, only where nothing is: the claims stay locked
+        /// from the look to the link, so a run reusing a file doesn't have it replaced under it. On a file
+        /// system without links the file is renamed in place instead, so another process writing the name
+        /// in the moment between the look and the rename is not guarded against. A file
+        /// there is claimed as a reused one is, and `staged` removed.
+        pub(super) fn publish(staged: &Path, path: &Path) -> Result<Published, String> {
+            let mut held = held();
+            let there = path.symlink_metadata().is_ok();
+            let linked = if there { Err(std::io::ErrorKind::AlreadyExists.into()) } else { std::fs::hard_link(staged, path) };
+            match linked {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(staged);
+                    return Ok(Published::Made);
+                }
+                // A file system without links: renamed, the look above having found nothing there.
+                Err(e) if !there && e.kind() != std::io::ErrorKind::AlreadyExists => {
+                    return std::fs::rename(staged, path).map(|()| Published::Made).map_err(|e| {
+                        let _ = std::fs::remove_file(staged);
+                        format!("{}: {e}", path.display())
+                    });
+                }
+                _ => {}
+            }
+            let _ = std::fs::remove_file(staged);
+            match take_locked(&mut held, path) {
+                Some(claim) => Ok(Published::Reused(claim)),
+                None => Err(format!("{} already exists and is not a regular file", path.display())),
+            }
+        }
+
+        impl Drop for Claim {
+            fn drop(&mut self) {
+                let Some((path, id)) = self.0.take() else { return };
+                let mut held = held();
+                let Some(map) = held.as_mut() else { return };
+                if let Some(hold) = map.get_mut(&path).filter(|hold| hold.id == id) {
+                    hold.live = hold.live.saturating_sub(1);
+                    if hold.live == 0 && !hold.kept {
+                        map.remove(&path);
+                    }
+                }
             }
         }
     }
@@ -191,15 +352,15 @@ mod desktop {
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
         rustgis_data::open_guard::check(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         // Before anything is fetched: a name that will be refused costs no download.
-        if let Some(name) = list {
-            replaces_a_list(&folder.join(name))?;
-        }
+        // What the name held then is what the list is saved against, after the files are fetched.
+        let initial = list.map(|name| first_look(&folder.join(name))).transpose()?.flatten();
         let mut made = Made::default();
         made.folders = folder.ancestors().take_while(|a| !a.as_os_str().is_empty() && !a.exists()).map(Path::to_path_buf).collect();
         std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let (mut files, mut failed, mut entries) = (Vec::new(), Vec::new(), Vec::new());
         let (mut codes, mut bare) = (Vec::new(), Vec::new());
         let (mut reused, mut shortened, mut collection_omitted) = (0usize, 0usize, 0usize);
+        let mut kept: Vec<claims::Claim> = Vec::new();
         for (n, given) in items.iter().enumerate() {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             match one(given, asset, folder, anonymous, login) {
@@ -207,8 +368,9 @@ mod desktop {
                     let saved = path.display().to_string();
                     // Two ticked items may name one address: one file, counted once.
                     if !files.contains(&saved) {
-                        if had {
+                        if let Some(claim) = had {
                             reused += 1;
+                            kept.push(claim);
                         } else {
                             made.files.push(path);
                         }
@@ -240,10 +402,11 @@ mod desktop {
         }
         let downloaded = files.len() - reused;
         // Written while the run can still take its files away: a list that can't be saved fails it.
-        let listed = list.map(|name| write_list(folder, name, &files, entries)).transpose()?;
-        // Finished: what it made stays.
+        let listed = list.map(|name| write_list(folder, name, &files, entries, initial)).transpose()?;
+        // Finished: what it made stays, and what it reused stays claimed.
         made.files.clear();
         made.folders.clear();
+        kept.into_iter().for_each(claims::Claim::keep);
         let mut notes = Notes::new();
         if reused > 0 {
             notes.push(Note::plain(format!(
@@ -334,7 +497,7 @@ mod desktop {
         folder: &Path,
         anonymous: bool,
         login: Option<&Carried>,
-    ) -> Result<(PathBuf, bool, bool, ListEntry), (Option<String>, String)> {
+    ) -> Result<(PathBuf, Option<claims::Claim>, bool, ListEntry), (Option<String>, String)> {
         // An item given whole is read as `stac.addAsset` reads one: its assets may only be public.
         let mut wrapped = if given.get("url").is_some() && given.get("assets").is_none() { given.clone() } else { json!({"item": given}) };
         // An item's address at the connection's own origin is read with its login, normalized as `stac::item` trims it.
@@ -357,8 +520,8 @@ mod desktop {
         let (name, cut) = file_name(&item.id, &href, &media);
         let path = folder.join(&name);
         let entry = list_entry(&item, &key, &media, &name);
-        if path.is_file() {
-            return Ok((path, true, cut, entry));
+        if let Some(claim) = claims::Claim::take(&path) {
+            return Ok((path, Some(claim), cut, entry));
         }
         // Refuse a dangling symlink or directory rather than writing through or removing it on cancel.
         if path.symlink_metadata().is_ok() {
@@ -373,7 +536,11 @@ mod desktop {
         let url = crate::service_logins::fetch_url(anonymous, &signed);
         let ceiling = asset_ceiling(item.origin_reach, &url);
         // Written through an owner-only temporary file, renamed into place when whole: a failure or a Cancel leaves none.
-        rustgis_data::io::write_atomic_private_with(&path, |out| {
+        // Fetched under a name of its own and put in place only where nothing is by then: a run that
+        // made the file meanwhile, and listed it, has it kept, not replaced under it.
+        static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let staged = folder.join(format!(".{}.{}.part", std::process::id(), STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        rustgis_data::io::write_atomic_private_with(&staged, |out| {
             match cache::download_blocking_into(&url, MAX_FILE, FILE_WAIT, ceiling, out) {
                 // Kept, an empty file would count as downloaded on every later run.
                 Ok(0) => Err(Refused(format!("the server sent no bytes for its {key} asset"))),
@@ -386,7 +553,10 @@ mod desktop {
             }
         })
         .map_err(|e| fail(e.0))?;
-        Ok((path, false, cut, entry))
+        match claims::publish(&staged, &path).map_err(fail)? {
+            claims::Published::Made => Ok((path, None, cut, entry)),
+            claims::Published::Reused(claim) => Ok((path, Some(claim), cut, entry)),
+        }
     }
 
     /// Canonical origin (`scheme://host[:port]`) of `addr`'s path-only prefix (after unwrapping
@@ -492,47 +662,141 @@ mod desktop {
         ListEntry { value: entry, collection_omitted: !item.collection.is_empty() && collection.is_none() }
     }
 
-    /// Whether `v` is a list of this kind: a FeatureCollection whose every feature carries `assets`, as each
-    /// entry written here does. A user's own vector file of that name has features without them.
+    /// Whether `v` is a list of this kind: a FeatureCollection whose every feature is a STAC item
+    /// (a `Feature` with a `stac_version`) with an asset at an address, as each entry written here
+    /// is. A user's own vector file of that name, even one whose features carry an `assets` object,
+    /// isn't (#4766).
     fn is_a_list(v: &Value) -> bool {
+        let item = |i: &Value| {
+            i.get("type").and_then(Value::as_str) == Some("Feature")
+                && i.get("stac_version").is_some_and(Value::is_string)
+                && i.get("assets").and_then(Value::as_object).is_some_and(|assets| {
+                    assets.values().any(|a| a.get("href").and_then(Value::as_str).is_some_and(|h| !h.trim().is_empty()))
+                })
+        };
         v.get("type").and_then(Value::as_str) == Some("FeatureCollection")
-            && v.get("features")
-                .and_then(Value::as_array)
-                .is_some_and(|f| !f.is_empty() && f.iter().all(|i| i.get("assets").is_some_and(Value::is_object)))
+            && v.get("features").and_then(Value::as_array).is_some_and(|f| !f.is_empty() && f.iter().all(item))
     }
 
-    /// Whether a list saved at `path` replaces an earlier one, refusing anything else already there.
-    fn replaces_a_list(path: &Path) -> Result<bool, String> {
-        match std::fs::metadata(path) {
+    /// The most bytes a list named `name` takes: what its reader reads back (#4766).
+    fn list_limit(name: &str) -> u64 {
+        if rustgis_data::vpc::is_vpc_name(name) { rustgis_data::vpc::MAX_VPC_BYTES } else { rustgis_data::raster::mosaic::MAX_LIST_BYTES }
+    }
+
+    /// The earlier list a list saved at `path` replaces, as it was read, refusing anything else
+    /// already there: a file that isn't a list, a folder, or a link, through which the list would be
+    /// saved in another folder where its tiles' names don't lead to them (#4766).
+    fn replaces_a_list(path: &Path) -> Result<Option<Vec<u8>>, String> {
+        match std::fs::symlink_metadata(path) {
+            Ok(m) if m.file_type().is_symlink() => Err(format!("{} is a link: give list another name", path.display())),
             Ok(m) if m.is_file() => {
-                let earlier = (m.len() <= 64 << 20).then(|| std::fs::read(path).ok()).flatten();
-                let ours = earlier.and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).is_some_and(|v| is_a_list(&v));
-                if !ours {
-                    return Err(format!("{} already exists and isn't a list: give list another name", path.display()));
+                let most = path.file_name().map_or(rustgis_data::raster::mosaic::MAX_LIST_BYTES, |n| list_limit(&n.to_string_lossy()));
+                let earlier = read_bounded(path, most);
+                match earlier {
+                    Some(bytes) if serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| is_a_list(&v)) => Ok(Some(bytes)),
+                    None if m.len() > most => Err(format!(
+                        "{} is larger than the {} MB a list is read back at: give list another name",
+                        path.display(),
+                        most >> 20
+                    )),
+                    _ => Err(format!("{} already exists and isn't a list: give list another name", path.display())),
                 }
-                Ok(true)
             }
             Ok(_) => Err(format!("{} already exists and isn't a file: give list another name", path.display())),
-            Err(_) => Ok(false),
+            Err(_) => Ok(None),
         }
+    }
+
+    /// What a list held when it was looked at: its length and a digest, not the list, which may take
+    /// 64 MB and would be held through every fetch.
+    type Seen = (u64, u64);
+
+    fn seen_of(bytes: &[u8]) -> Seen {
+        use std::hash::{Hash, Hasher};
+        let mut digest = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut digest);
+        (bytes.len() as u64, digest.finish())
+    }
+
+    /// [`replaces_a_list`], as what it held (`None`: nothing there).
+    fn first_look(path: &Path) -> Result<Option<Seen>, String> {
+        Ok(replaces_a_list(path)?.map(|bytes| seen_of(&bytes)))
+    }
+
+    /// What a regular file (not a link or a pipe) holds, when it is no more than `most` bytes.
+    fn read_bounded(path: &Path, most: u64) -> Option<Vec<u8>> {
+        use std::io::Read;
+        if !std::fs::symlink_metadata(path).ok()?.is_file() {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(path).ok()?.take(most + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 <= most).then_some(bytes)
     }
 
     /// Saves the list of `entries` as `name` in `folder`, and says whether it replaced one. A file of that
     /// name that is not a list (a STAC item, a notes file) is never replaced, nor is one named as a tile.
-    fn write_list(folder: &Path, name: &str, files: &[String], entries: Vec<Value>) -> Result<(String, bool), String> {
+    fn write_list(
+        folder: &Path,
+        name: &str,
+        files: &[String],
+        entries: Vec<Value>,
+        initial: Option<Seen>,
+    ) -> Result<(String, bool), String> {
         let path = folder.join(name);
-        if files.iter().any(|f| Path::new(f).file_name().is_some_and(|n| n == name)) {
+        // In any case: on a file system that ignores it, the list would replace that file (#4766).
+        if files.iter().any(|f| Path::new(f).file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name))) {
             return Err(format!("{name} is the name of a downloaded file: give list another name"));
         }
         // Looked at again: the folder may have changed while the files were fetched.
         rustgis_data::open_guard::check(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        let replaced = replaces_a_list(&path)?;
+        // The refusals again (a link, a file that isn't a list), then the save is against the first look.
+        let earlier = match (initial, first_look(&path)?) {
+            (None, None) => None,
+            (Some(first), Some(now)) if first == now => Some(first),
+            _ => return Err(format!("{} changed while the files were fetched: download again", path.display())),
+        };
         // A virtual point cloud names each tile's file as its `data` asset, as PDAL writes it and
         // the readers of one look for it.
         let entries = if rustgis_data::vpc::is_vpc_name(name) { entries.into_iter().map(as_data_asset).collect() } else { entries };
-        let text = serde_json::to_vec_pretty(&json!({"type": "FeatureCollection", "features": entries})).map_err(|e| e.to_string())?;
-        rustgis_data::io::write_atomic(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok((path.display().to_string(), replaced))
+        // Compact, and no more than its reader reads back: refused before it is saved (#4766).
+        let count = entries.len();
+        let text = serde_json::to_vec(&json!({"type": "FeatureCollection", "features": entries})).map_err(|e| e.to_string())?;
+        let most = list_limit(name);
+        if text.len() as u64 > most {
+            return Err(format!(
+                "the list of {} items would take {} MB, more than the {} MB it is read back at: download fewer items, or give no list",
+                count,
+                text.len() >> 20,
+                most >> 20
+            ));
+        }
+        let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+        match &earlier {
+            // A new list is saved only where nothing is yet: a file made there since the look above
+            // isn't replaced (#4795).
+            None => {
+                use std::io::Write;
+                let staged =
+                    rustgis_data::io::stage_streamed_new(&path, None, |out| out.write_all(&text)).map_err(|e: std::io::Error| {
+                        if e.kind() == std::io::ErrorKind::AlreadyExists {
+                            format!("{} was made while the files were fetched: give list another name", path.display())
+                        } else {
+                            failed(e)
+                        }
+                    })?;
+                staged.0.commit().map_err(failed)?;
+            }
+            // An earlier list is replaced only if it is still the one read just before: checked, not
+            // guaranteed against a change from outside in the moment before the rename (#4795).
+            Some(seen) => {
+                if read_bounded(&path, list_limit(name)).map(|b| seen_of(&b)).as_ref() != Some(seen) {
+                    return Err(format!("{} changed while the files were fetched: download again", path.display()));
+                }
+                rustgis_data::io::write_atomic(&path, &text).map_err(failed)?;
+            }
+        }
+        Ok((path.display().to_string(), earlier.is_some()))
     }
 
     /// An entry whose one asset is under its own key, as the item named it, with that asset under
@@ -918,6 +1182,184 @@ mod desktop {
             assert_eq!(asset_ceiling(Reach::Forbidden, local_url), Reach::Forbidden);
             assert_eq!(asset_ceiling(Reach::Public, local_url), Reach::Public);
             assert_eq!(asset_ceiling(Reach::Local, local_url), Reach::Local);
+        }
+
+        /// An entry as `list_entry` writes one: a STAC item with an asset at an address.
+        fn entry(id: &str, file: &str) -> Value {
+            json!({"type": "Feature", "stac_version": "1.0.0", "id": id, "geometry": null, "properties": {"datetime": null}, "links": [], "assets": {"data": {"href": file}}})
+        }
+
+        /// A folder of its own, removed when dropped.
+        struct Folder(PathBuf);
+
+        impl Folder {
+            fn new(test: &str) -> Self {
+                let path = std::env::temp_dir().join(format!("rustgis-stac-list-{}-{test}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&path);
+                std::fs::create_dir_all(&path).unwrap();
+                Self(path)
+            }
+        }
+
+        impl Drop for Folder {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        /// Only a FeatureCollection of STAC items with an asset at an address is a list this
+        /// replaces: features with an empty `assets`, or no `stac_version`, aren't (#4766).
+        #[test]
+        fn only_a_list_of_stac_items_is_taken_as_a_list() {
+            let item = entry("a", "a.tif");
+            assert!(is_a_list(&json!({"type": "FeatureCollection", "features": [item.clone()]})));
+            let mut empty = item.clone();
+            empty["assets"] = json!({});
+            let mut unaddressed = item.clone();
+            unaddressed["assets"] = json!({"data": {"title": "no href"}});
+            let mut plain = item;
+            plain.as_object_mut().unwrap().remove("stac_version");
+            for feature in [empty, unaddressed, plain] {
+                assert!(!is_a_list(&json!({"type": "FeatureCollection", "features": [feature]})), "{feature}");
+            }
+        }
+
+        /// A list isn't saved through a link, nor over a downloaded file whose name differs only in
+        /// case, nor past what its reader reads back (#4766).
+        #[test]
+        fn a_list_is_not_saved_through_a_link_over_a_file_or_past_its_reader() {
+            let dir = Folder::new("refused");
+            let why =
+                write_list(&dir.0, "A.TIF", &[dir.0.join("a.tif").display().to_string()], vec![entry("a", "a.tif")], None).unwrap_err();
+            assert!(why.contains("the name of a downloaded file"), "{why}");
+            // Past 64 MiB of items.
+            let huge: Vec<Value> = (0..40)
+                .map(|i| {
+                    let mut e = entry(&format!("i{i}"), "a.tif");
+                    e["properties"]["note"] = json!("x".repeat(2 << 20));
+                    e
+                })
+                .collect();
+            let why = write_list(&dir.0, "big.json", &[], huge, None).unwrap_err();
+            assert!(why.contains("more than the 64 MB it is read back at") && !dir.0.join("big.json").exists(), "{why}");
+            // A link at the list's name.
+            #[cfg(unix)]
+            {
+                let elsewhere = Folder::new("refused-target");
+                std::fs::write(elsewhere.0.join("t.json"), "{}").unwrap();
+                std::os::unix::fs::symlink(elsewhere.0.join("t.json"), dir.0.join("linked.json")).unwrap();
+                let why = write_list(&dir.0, "linked.json", &[], vec![entry("a", "a.tif")], None).unwrap_err();
+                assert!(why.contains("is a link"), "{why}");
+            }
+        }
+
+        /// A new list isn't saved over a file made at its name meanwhile; an earlier list is replaced
+        /// only while it is the one read (#4795).
+        #[test]
+        fn a_list_is_saved_only_where_it_was_looked_for() {
+            let dir = Folder::new("race");
+            let (path, replaced) = write_list(&dir.0, "m.json", &[], vec![entry("a", "a.tif")], None).unwrap();
+            assert!(!replaced && std::path::Path::new(&path).is_file());
+            let (_, replaced) =
+                write_list(&dir.0, "m.json", &[], vec![entry("b", "b.tif")], first_look(&dir.0.join("m.json")).unwrap()).unwrap();
+            assert!(replaced);
+            // Compact: one line.
+            assert!(!std::fs::read_to_string(dir.0.join("m.json")).unwrap().contains('\n'));
+            // A list made at the name while the files were fetched isn't replaced, though it is a list.
+            let first = first_look(&dir.0.join("late.json")).unwrap();
+            assert!(first.is_none());
+            write_list(&dir.0, "late.json", &[], vec![entry("c", "c.tif")], None).unwrap();
+            let why = write_list(&dir.0, "late.json", &[], vec![entry("d", "d.tif")], first).unwrap_err();
+            assert!(why.contains("changed while the files were fetched"), "{why}");
+            assert!(std::fs::read_to_string(dir.0.join("late.json")).unwrap().contains("\"c\""));
+            // A new list is installed without replacing: a file made at its name after the look is
+            // refused, not overwritten.
+            std::fs::write(dir.0.join("n.json"), "mine").unwrap();
+            let staged = rustgis_data::io::stage_streamed_new(&dir.0.join("n.json"), None, |_| Ok::<(), std::io::Error>(()));
+            assert_eq!(staged.err().map(|e| e.kind()), Some(std::io::ErrorKind::AlreadyExists));
+            assert_eq!(std::fs::read_to_string(dir.0.join("n.json")).unwrap(), "mine");
+        }
+
+        /// A file another run reused isn't removed when the run that made it is taken back (#4795).
+        #[test]
+        fn a_file_another_run_reused_stays_when_its_maker_is_taken_back() {
+            let dir = Folder::new("claims");
+            let (mine, theirs) = (dir.0.join("mine.tif"), dir.0.join("theirs.tif"));
+            std::fs::write(&mine, "a").unwrap();
+            std::fs::write(&theirs, "b").unwrap();
+            let claim = claims::Claim::take(&theirs).unwrap();
+            assert!(claims::Claim::take(&dir.0.join("absent.tif")).is_none());
+            drop(Made { files: vec![mine.clone(), theirs.clone()], folders: Vec::new() });
+            assert!(!mine.exists() && theirs.exists(), "the claimed file stays");
+            // A claim given up (its run taken back too) lets the next take-back remove it.
+            drop(claim);
+            drop(Made { files: vec![theirs.clone()], folders: Vec::new() });
+            assert!(!theirs.exists());
+            // A claim kept on a file since deleted is forgotten: a file made there next is its maker's.
+            std::fs::write(&theirs, "b").unwrap();
+            claims::Claim::take(&theirs).unwrap().keep();
+            std::fs::remove_file(&theirs).unwrap();
+            assert!(claims::Claim::take(&theirs).is_none());
+            std::fs::write(&theirs, "c").unwrap();
+            drop(Made { files: vec![theirs.clone()], folders: Vec::new() });
+            assert!(!theirs.exists());
+            // Its maker taken back, then the run that reused it: it stays, as a run other than its
+            // maker may have listed it, and nothing here is removed through a path it didn't make.
+            let orphaned = dir.0.join("orphaned.tif");
+            std::fs::write(&orphaned, "o").unwrap();
+            let reused = claims::Claim::take(&orphaned).unwrap();
+            drop(Made { files: vec![orphaned.clone()], folders: Vec::new() });
+            drop(reused);
+            assert!(orphaned.exists());
+            // A claim on a file made again since isn't the new file's: A's claim, then X deleted and
+            // made again by B, reused by C. A taken back changes nothing of C's, and B taken back
+            // leaves what C's finished list names.
+            let again = dir.0.join("again.tif");
+            std::fs::write(&again, "1").unwrap();
+            let a = claims::Claim::take(&again).unwrap();
+            std::fs::remove_file(&again).unwrap();
+            assert!(claims::Claim::take(&again).is_none());
+            std::fs::write(&again, "2").unwrap();
+            let c = claims::Claim::take(&again).unwrap();
+            drop(a);
+            c.keep();
+            drop(Made { files: vec![again.clone()], folders: Vec::new() });
+            assert!(again.exists(), "named by a finished run's list");
+            // One file reached by two spellings of its folder is one claim.
+            let spelled = dir.0.join("spelled.tif");
+            std::fs::write(&spelled, "s").unwrap();
+            std::fs::create_dir_all(dir.0.join("sub")).unwrap();
+            let other = dir.0.join("sub").join("..").join("spelled.tif");
+            let (one, two) = (claims::Claim::take(&spelled).unwrap(), claims::Claim::take(&other).unwrap());
+            two.keep();
+            drop(Made { files: vec![spelled.clone()], folders: Vec::new() });
+            drop(one);
+            assert!(spelled.exists(), "kept through the other spelling");
+            // A download put in place only where nothing is: one made there meanwhile is used, kept.
+            let (first, second) = (dir.0.join("first.part"), dir.0.join("second.part"));
+            let target = dir.0.join("fetched.tif");
+            std::fs::write(&first, "one").unwrap();
+            std::fs::write(&second, "two").unwrap();
+            assert!(matches!(claims::publish(&first, &target), Ok(claims::Published::Made)));
+            let Ok(claims::Published::Reused(reused)) = claims::publish(&second, &target) else { panic!("not reused") };
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "one");
+            assert!(!first.exists() && !second.exists());
+            drop(reused);
+            // A run that kept a claim on a file deleted and made again protects the new one.
+            let renewed = dir.0.join("renewed.tif");
+            std::fs::write(&renewed, "1").unwrap();
+            let b = claims::Claim::take(&renewed).unwrap();
+            std::fs::remove_file(&renewed).unwrap();
+            assert!(claims::Claim::take(&renewed).is_none());
+            std::fs::write(&renewed, "2").unwrap();
+            b.keep();
+            drop(Made { files: vec![renewed.clone()], folders: Vec::new() });
+            assert!(renewed.exists(), "named by B's finished list");
+            // One kept (its run finished) stays claimed.
+            std::fs::write(&theirs, "b").unwrap();
+            claims::Claim::take(&theirs).unwrap().keep();
+            drop(Made { files: vec![theirs.clone()], folders: Vec::new() });
+            assert!(theirs.exists());
         }
 
         /// Direct `list_entry` coverage for cases an HTTP fixture cannot produce: an item with no

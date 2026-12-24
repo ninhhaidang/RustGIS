@@ -657,7 +657,7 @@ fn centroid(r: &[(f32, f32)]) -> Option<(f32, f32)> {
         cy += (f64::from(p.1) + f64::from(q.1)) * f;
         a += f * 3.0;
     }
-    (a.abs() > 1e-12).then(|| ((cx / a) as f32, (cy / a) as f32))
+    (a.abs() > 1e-12).then_some(((cx / a) as f32, (cy / a) as f32))
 }
 
 /// The distance from `p` to a polygon's edges: positive inside, negative outside.

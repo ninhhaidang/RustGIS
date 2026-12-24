@@ -97,6 +97,7 @@ pub const CAPABILITIES: &[&str] = &[
     "field-origin",
     "slope-percent",
     "terrain-method",
+    "terrain-edges",
     "shaded-relief-light",
     "table-export-order",
     "tabulate-intersection-unit",

@@ -23,7 +23,7 @@ fn credit_warnings(r: &Value) -> Vec<&str> {
 #[test]
 fn publication_sources_default_to_visible_layer_credits_and_tile_attributions() {
     let dir = Dir::new("pub-sources-default");
-    // `world()` has layers top-first: Cities, Rivers, Lakes, Countries, plus an MBTiles basemap.
+    // The layers are, top-first: Cities, Rivers, Lakes, Countries, plus an MBTiles basemap.
     let mut s = credited_with(&dir, "T");
     s.run("layer.credit", &json!({"layer": "Cities", "credit": "A"})).unwrap();
     s.run("layer.credit", &json!({"layer": "Rivers", "credit": "B"})).unwrap();
@@ -60,7 +60,7 @@ fn explicit_sources_override_or_clear_without_warning() {
 /// emitted.
 #[test]
 fn visible_layers_without_credit_warn_by_name_and_hidden_do_not() {
-    let mut s = world();
+    let mut s = four_layer_world();
     // Layer order top-first: Cities, Rivers, Lakes, Countries.
     s.run("layer.credit", &json!({"layer": "Cities", "credit": "A"})).unwrap();
     s.run("layer.credit", &json!({"layer": "Lakes", "credit": "B"})).unwrap();
@@ -135,7 +135,7 @@ fn default_sources_cap_credits_and_uncredited_layer_names() {
 /// false warnings.
 #[test]
 fn scale_range_and_figure_profiles_behave_cleanly() {
-    let mut s = world();
+    let mut s = four_layer_world();
     s.run("layer.credit", &json!({"layer": "Countries", "credit": "A"})).unwrap();
     s.run("layer.credit", &json!({"layer": "Lakes", "credit": "B"})).unwrap();
     s.run("layer.scaleRange", &json!({"layer": "Lakes", "max": 100_000_000})).unwrap();
@@ -161,7 +161,7 @@ fn scale_range_and_figure_profiles_behave_cleanly() {
 /// and credited in Sources without being dropped.
 #[test]
 fn default_sources_follow_fitted_scale_without_grid_label_strips() {
-    let mut s = world();
+    let mut s = four_layer_world();
     s.run("layer.credit", &json!({"layer": "Countries", "credit": "A"})).unwrap();
     s.run("layer.credit", &json!({"layer": "Lakes", "credit": "B"})).unwrap();
     s.run("layer.visibility", &json!({"layer": "Cities", "visible": false})).unwrap();
@@ -195,7 +195,7 @@ fn default_sources_follow_fitted_scale_without_grid_label_strips() {
 /// and unreadable local archives report the read error rather than "no credit".
 #[test]
 fn tile_layer_credit_warnings_distinguish_uncredited_pending_and_failed() {
-    let mut s = world();
+    let mut s = four_layer_world();
     for name in ["Cities", "Rivers", "Lakes", "Countries"] {
         s.run("layer.credit", &json!({"layer": name, "credit": "Base"})).unwrap();
     }
@@ -236,7 +236,7 @@ fn tile_layer_credit_warnings_distinguish_uncredited_pending_and_failed() {
 /// uncredited.
 #[test]
 fn mosaic_default_sources_respect_frame_scale_ranges() {
-    let mut s = world();
+    let mut s = four_layer_world();
     s.run("layer.credit", &json!({"layer": "Countries", "credit": "A"})).unwrap();
     s.run("layer.credit", &json!({"layer": "Lakes", "credit": "B"})).unwrap();
     // Lakes only draws at scales >= 1:100,000,000; Rivers has no credit and also only draws >= 1:100M.

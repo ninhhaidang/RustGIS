@@ -6,7 +6,7 @@
 //! Row positions stay dense: removing a row moves the rows after it up.
 
 use crate::columns::{Part, Rows};
-use crate::{CopyStop, Feature, Features, Geometry, Table, Value, ValueRef};
+use crate::{CopyStop, Feature, Features, Geometry, Shape, Table, Value, ValueRef, Zm};
 use std::sync::Arc;
 
 /// One row of a layer, read where it is stored: its id, geometry and values.
@@ -27,7 +27,27 @@ impl Feature {
     /// A standalone row of id `id`, `geometry` and the values `attrs` in field order: a row a
     /// tool builds for its output, before [`Features::push_row`] stores it.
     pub fn new(id: u64, geometry: Option<Geometry>, attrs: Vec<Value>) -> Feature {
-        Feature { id, geometry, attrs }
+        Feature { id, geometry, attrs, zm: None }
+    }
+
+    /// [`Feature::new`] of a geometry with the heights and measures of its vertices, when
+    /// `shape` has them: how this crate's tests build a row that has some, until a reader does.
+    #[cfg(test)]
+    pub(crate) fn with_shape(id: u64, shape: Option<Shape>, attrs: Vec<Value>) -> Feature {
+        let (geometry, zm) = Shape::into_feature(shape);
+        Feature { id, geometry, attrs, zm }
+    }
+
+    /// The heights and measures of the geometry's vertices, when the row has them.
+    pub fn zm(&self) -> Option<&Zm> {
+        Shape::kept(self.geometry.as_ref(), self.zm.as_deref())
+    }
+
+    /// Gives the feature another geometry with the heights and measures of its vertices, or
+    /// none: how code in this crate replaces a feature's geometry by one that isn't the old
+    /// one's vertices moved.
+    pub(crate) fn set_shape(&mut self, shape: Option<Shape>) {
+        (self.geometry, self.zm) = Shape::into_feature(shape);
     }
 
     /// Borrows a standalone feature as a row, for callers reading a source batch.
@@ -41,9 +61,16 @@ impl Feature {
     }
 
     /// The row's id, geometry and values, moved out rather than cloned: for code that hands a
-    /// batch's geometry or values on (a paste, an import, a streamed draw).
+    /// batch's geometry or values on (a paste, an import, a streamed draw). The geometry is in x
+    /// and y alone: [`Feature::into_shape_parts`] gives its heights and measures with it.
     pub fn into_parts(self) -> (u64, Option<Geometry>, Vec<Value>) {
         (self.id, self.geometry, self.attrs)
+    }
+
+    /// [`Feature::into_parts`], the geometry with the heights and measures of its vertices when
+    /// the row has them.
+    pub fn into_shape_parts(self) -> (u64, Option<Shape>, Vec<Value>) {
+        (self.id, Shape::of_feature(self.geometry, self.zm), self.attrs)
     }
 }
 
@@ -57,12 +84,42 @@ impl<'a> RowRef<'a> {
         }
     }
 
-    /// The row's geometry, if it has one.
+    /// The row's geometry, if it has one: its places in x and y.
     #[inline]
     pub fn geometry(self) -> Option<&'a Geometry> {
         match self.at {
             At::Row(f) => f.geometry.as_ref(),
-            At::Part(p, i) => p.geoms.get(i).and_then(Option::as_ref),
+            At::Part(p, i) => p.geoms.get(i).and_then(Option::as_ref).map(Shape::geometry),
+        }
+    }
+
+    /// The heights and measures of the geometry's vertices, when the row has them.
+    #[inline]
+    pub fn zm(self) -> Option<&'a Zm> {
+        match self.at {
+            At::Row(f) => f.zm(),
+            At::Part(p, i) => p.geoms.get(i).and_then(Option::as_ref).and_then(Shape::zm),
+        }
+    }
+
+    /// A copy of the row's geometry with the heights and measures of its vertices when it has
+    /// them.
+    pub fn shape(self) -> Option<Shape> {
+        match self.at {
+            At::Row(f) => Shape::of_feature(f.geometry.clone(), f.zm.clone()),
+            At::Part(p, i) => p.geoms.get(i).cloned().flatten(),
+        }
+    }
+
+    /// [`RowRef::shape`], its buffers reserved fallibly as [`Geometry::try_clone`] reserves a
+    /// geometry's.
+    pub(crate) fn try_shape(self) -> Result<Option<Shape>, std::collections::TryReserveError> {
+        match self.at {
+            At::Row(f) => {
+                let Some(geometry) = &f.geometry else { return Ok(None) };
+                Shape::try_of(geometry.try_clone()?, f.zm().map(Zm::try_clone).transpose()?).map(Some)
+            }
+            At::Part(p, i) => p.geoms.get(i).and_then(Option::as_ref).map(Shape::try_clone).transpose(),
         }
     }
 
@@ -129,14 +186,14 @@ impl<'a> RowRef<'a> {
     pub fn to_feature(self) -> Feature {
         match self.at {
             At::Row(f) => f.clone(),
-            At::Part(p, i) => p.feature(i).unwrap_or(Feature { id: 0, geometry: None, attrs: Vec::new() }),
+            At::Part(p, i) => p.feature(i).unwrap_or(Feature { id: 0, geometry: None, attrs: Vec::new(), zm: None }),
         }
     }
 }
 
 impl PartialEq for RowRef<'_> {
     fn eq(&self, other: &RowRef<'_>) -> bool {
-        self.id() == other.id() && self.geometry() == other.geometry() && self.values().eq(other.values())
+        self.id() == other.id() && self.geometry() == other.geometry() && self.zm() == other.zm() && self.values().eq(other.values())
     }
 }
 
@@ -323,14 +380,32 @@ impl Features {
         t.set_value(row, field, value, &mut copy)
     }
 
-    /// Sets row `row`'s geometry, returning the one it replaced; `None`, and nothing changes, when
-    /// there is no row `row`.
+    /// The heights and measures of the vertices of row `row`'s geometry, when it has them.
+    #[inline]
+    pub fn zm(&self, row: usize) -> Option<&Zm> {
+        self.row(row).and_then(RowRef::zm)
+    }
+
+    /// Sets row `row`'s geometry in x and y, returning the one it replaced; `None`, and nothing
+    /// changes, when there is no row `row`. The row is left without heights or measures, as
+    /// [`Shape::flat`] leaves it. No row has any yet, and no other crate can give a row some
+    /// (`Features::set_shape` is this crate's): before one can, this refuses a row that has them
+    /// or says that it drops them (#726).
     pub fn set_geometry(&mut self, row: usize, geometry: Option<Geometry>) -> Option<Option<Geometry>> {
+        let old = self.set_shape(row, geometry.map(Shape::flat))?;
+        Some(old.map(|shape| shape.into_parts().0))
+    }
+
+    /// Sets row `row`'s geometry to `shape`, with the heights and measures of its vertices when
+    /// it has them, returning the one it replaced; `None`, and nothing changes, when there is no
+    /// row `row`. This crate's alone until a write in x and y to a row that has them is refused
+    /// or said (#726).
+    pub(crate) fn set_shape(&mut self, row: usize, shape: Option<Shape>) -> Option<Option<Shape>> {
         if row >= self.len() {
             return None;
         }
         let (t, mut copy) = self.table_mut(true);
-        t.set_geometry(row, geometry, &mut copy)
+        t.set_shape(row, shape, &mut copy)
     }
 
     /// Sets row `row`'s id, returning the one it replaced; `None`, and nothing changes, when there
@@ -345,17 +420,18 @@ impl Features {
     }
 
     /// Replaces row `row` (its id, geometry and values) with `feature`, returning the row it
-    /// replaced; gives `feature` back, and nothing changes, when there is no row `row`. Copies at
-    /// most the part of each column the row is in.
+    /// replaced; gives `feature` back, and nothing changes, when there is no row `row`. The row
+    /// has the heights and measures `feature` carries, and none when it carries none; the row
+    /// returned carries those it had. Copies at most the part of each column the row is in.
     pub fn replace_row(&mut self, row: usize, feature: Feature) -> Result<Feature, Feature> {
         let Some(old) = self.row(row).map(RowRef::to_feature) else { return Err(feature) };
         let width = self.width();
         if feature.attrs.len() > width {
             self.add_columns(feature.attrs.len() - width, Value::Null);
         }
-        let Feature { id, geometry, attrs } = feature;
+        let Feature { id, geometry, attrs, zm } = feature;
         self.set_id(row, id);
-        self.set_geometry(row, geometry);
+        self.set_shape(row, Shape::of_feature(geometry, zm));
         let mut values = attrs.into_iter();
         for k in 0..self.width() {
             self.set_value(row, k, values.next().unwrap_or(Value::Null));
@@ -463,8 +539,8 @@ impl Features {
 
     /// New rows holding these rows' values, their columns shared rather than copied, with
     /// `geometry` (one per row, in order) and ids numbered from 1: for a tool whose output keeps
-    /// every input row's values with a new shape (Feature To Point). Gives `geometry` back when
-    /// there isn't one per row.
+    /// every input row's values with a new shape (Feature To Point). The new rows are in x and y
+    /// alone. Gives `geometry` back when there isn't one per row.
     pub fn with_geometry(&self, geometry: Vec<Option<Geometry>>) -> Result<Features, Vec<Option<Geometry>>> {
         let n = geometry.len();
         let table = self.table.with_geometry(geometry)?;
@@ -526,8 +602,7 @@ impl Features {
                 for v in row.values() {
                     values.push(v.try_to_value()?);
                 }
-                let geometry = row.geometry().map(Geometry::try_clone).transpose()?;
-                out.try_push_row(Feature::new(if keep_ids { row.id() } else { id }, geometry, values))?;
+                out.try_push_shape(if keep_ids { row.id() } else { id }, row.try_shape()?, values)?;
             }
         }
         out.max_id = (!keep_ids).then_some(id);
@@ -654,10 +729,24 @@ impl Features {
         Ok(())
     }
 
+    /// [`Features::try_push_row`] of a row given as its id, its geometry as stored and its values:
+    /// no allocation is made for the row but those it reserves.
+    pub(crate) fn try_push_shape(
+        &mut self,
+        id: u64,
+        shape: Option<Shape>,
+        attrs: Vec<Value>,
+    ) -> Result<(), std::collections::TryReserveError> {
+        let mut copy = crate::rows_copy::fire;
+        Table::try_push_entry(&mut self.table, id, shape, attrs, &mut copy)?;
+        self.appended(id);
+        Ok(())
+    }
+
     /// Appends a row of id `id`, `geometry` and the values `attrs`, in field order: a row made from
     /// its parts, such as one copied in from another layer's fields.
     pub fn push_parts(&mut self, id: u64, geometry: Option<Geometry>, attrs: Vec<Value>) {
-        self.push_row(Feature { id, geometry, attrs });
+        self.push_row(Feature::new(id, geometry, attrs));
     }
 
     /// Appends a row of id `id`, `geometry` and the values `attrs`, in field order, propagating
@@ -668,7 +757,7 @@ impl Features {
         geometry: Option<Geometry>,
         attrs: Vec<Value>,
     ) -> Result<(), std::collections::TryReserveError> {
-        self.try_push_row(Feature { id, geometry, attrs })
+        self.try_push_row(Feature::new(id, geometry, attrs))
     }
 
     /// Unused row-slot bytes currently held by the unfinished last part of the table.
@@ -763,11 +852,16 @@ impl Features {
 
     /// Runs `f` on every row's id and geometry, as features without values, for work that rewrites
     /// geometry in place (a change of coordinate system); the geometry and ids are put back by
-    /// position afterwards, the values untouched. Geometry is moved, not copied, except out of
-    /// parts a copy of the layer (an Undo snapshot) holds. The slice keeps row positions and count.
+    /// position afterwards, the values untouched. A row's heights and measures go out and back
+    /// with its feature: `f` moves a geometry's vertices where they are, keeping their number and
+    /// order, takes a row's geometry away, or gives it another with `Feature::set_shape`. A
+    /// geometry put back with another number of vertices is left without heights or measures,
+    /// which is a last check and not a way to replace one. Geometry is moved, not
+    /// copied, except out of parts a copy of the layer (an Undo snapshot) holds. The slice keeps
+    /// row positions and count.
     /// Changes made by `f` are put back even when it returns an error. Callers doing fallible work
     /// use a copy and discard it on error, since taking a geometry before failing can leave it empty.
-    pub fn with_geometry_rows<R>(&mut self, f: impl FnOnce(&mut [Feature]) -> R) -> R {
+    pub(crate) fn with_geometry_rows<R>(&mut self, f: impl FnOnce(&mut [Feature]) -> R) -> R {
         let (t, mut copy) = self.table_mut(true);
         let mut rows = t.take_geometry(&mut copy);
         let r = f(&mut rows);
@@ -1313,7 +1407,7 @@ mod tests {
         ds.push(None, vec![]);
         assert_eq!(ds.features.rows().map(|r| r.id()).collect::<Vec<_>>(), [1, 2]);
         ds.features.truncate_rows(1);
-        ds.features.push_row(Feature { id: 40, geometry: None, attrs: vec![Value::Null, Value::Null] });
+        ds.features.push_row(Feature::new(40, None, vec![Value::Null, Value::Null]));
         ds.push(None, vec![]);
         assert_eq!(ds.features.rows().map(|r| r.id()).collect::<Vec<_>>(), [1, 40, 41]);
     }
@@ -1322,7 +1416,7 @@ mod tests {
     fn copy_ids_from_updates_in_place_when_unshared_and_truncates_to_source() {
         let mut src = layer();
         src.features.truncate_rows(2);
-        src.features.push_row(Feature { id: 99, geometry: None, attrs: vec![Value::Text("z".into()), Value::Int(9)] });
+        src.features.push_row(Feature::new(99, None, vec![Value::Text("z".into()), Value::Int(9)]));
         // `dst` is exclusively owned, so copying ids updates in place without firing the copy hook.
         let mut dst = layer();
         let (_, fired) = crate::before_rows_copy(Box::new(|| {}), || dst.features.copy_ids_from(&src.features));

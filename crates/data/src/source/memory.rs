@@ -31,7 +31,7 @@ pub fn feature_bytes(f: &Feature) -> usize {
             _ => 0,
         })
     });
-    attrs.saturating_add(f.geometry.as_ref().map_or(0, geometry_bytes))
+    attrs.saturating_add(super::chunk_memory::shape_bytes(f))
 }
 
 /// Actual allocated window storage; shared owners count the allocation once.
@@ -62,7 +62,7 @@ mod tests {
         let mut text = String::with_capacity(1024);
         text.push('x');
         let mut rows = Vec::with_capacity(8);
-        rows.push(Feature { id: 1, geometry: Some(g), attrs: vec![Value::Text(text)] });
+        rows.push(Feature::new(1, Some(g), vec![Value::Text(text)]));
         let expected = rows.capacity() * size_of::<Feature>()
             + 100 * size_of::<crate::Coord>()
             + size_of::<Vec<Vec<crate::Coord>>>()

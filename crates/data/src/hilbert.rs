@@ -69,7 +69,7 @@ impl Grid {
 
 /// The centre of a box, `None` when it is empty.
 fn centre(e: &Extent) -> Option<(f64, f64)> {
-    (!e.is_empty()).then(|| ((e.min_x + e.max_x) / 2.0, (e.min_y + e.max_y) / 2.0))
+    (!e.is_empty()).then_some(((e.min_x + e.max_x) / 2.0, (e.min_y + e.max_y) / 2.0))
 }
 
 /// Rows a job takes: a thread looks at Cancel between jobs.

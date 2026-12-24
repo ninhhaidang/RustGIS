@@ -142,7 +142,7 @@ fn a_geoparquet_read_ahead_is_read_in_the_given_system() {
 fn a_crs_given_a_parquet_table_is_ignored_and_one_unreadable_refused_for_a_geoparquet() {
     use rustgis_data::{Dataset, Feature, Field, FieldType, GeometryType, Value};
     let mut table = Dataset::new("t", GeometryType::None, vec![Field::new("n", FieldType::Integer)]);
-    table.features.push_row(Feature { id: 1, geometry: None, attrs: vec![Value::Int(7)] });
+    table.features.push_row(Feature::new(1, None, vec![Value::Int(7)]));
     let encode = |bytes: Vec<u8>| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
     let bytes = rustgis_data::source::parquet::write(&table).unwrap();
     let (base, _) = crate::tests::serve_ranges(bytes.clone());

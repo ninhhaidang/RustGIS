@@ -278,7 +278,8 @@ pub fn warp(r: &Raster, fit: &Fit, o: &Options) -> Result<Raster, String> {
 
     // The cell: asked for, or the image pixel's size on the ground (the root of its area, where
     // the fit turns or skews it), coarser if the grid would hold too many samples.
-    let cells = |cell: f64| -> (f64, f64) { (((max_x - min_x) / cell).ceil().max(1.0), ((max_y - min_y) / cell).ceil().max(1.0)) };
+    let bounds = [min_x, min_y, max_x, max_y];
+    let cells = |cell: f64| -> (f64, f64) { cells_for(bounds, cell) };
     // The samples held, and the buffers a row needs (they add up on a long thin grid).
     let load = |(ow, oh): (f64, f64)| ow * (oh * out_bands as f64 + COLUMN_COST);
     let max = max_samples();
@@ -321,6 +322,37 @@ pub fn warp(r: &Raster, fit: &Fit, o: &Options) -> Result<Raster, String> {
         (c.is_finite() && row.is_finite()).then_some((c, row))
     };
     sampled(None, r, &g, canvas, o.resampling, &source, o.name.clone())
+}
+
+/// Output grid dimensions `(width, height)` for `bounds` (`[min x, min y, max x, max y]`) at `cell`.
+fn cells_for(bounds: [f64; 4], cell: f64) -> (f64, f64) {
+    let [min_x, min_y, max_x, max_y] = bounds;
+    (((max_x - min_x) / cell).ceil().max(1.0), ((max_y - min_y) / cell).ceil().max(1.0))
+}
+
+/// The number of bands [`warp`] allocates for a picture/scan, including an added alpha band on opaque
+/// RGB or grey `UInt8` images.
+pub fn output_band_count(r: &Raster) -> usize {
+    Canvas::of(r, true).out_bands
+}
+
+/// The output grid dimensions `(width, height)` requested by `o.cell` for a `width × height` scan
+/// placed through `fit`, saturating at `u64::MAX`. Returns `None` when no valid explicit `cellSize`
+/// is given or when the footprint would be rejected by [`warp`] for a non-memory reason.
+pub fn requested_output_size(width: u64, height: u64, fit: &Fit, o: &Options) -> Option<(u64, u64)> {
+    let cell = o.cell.filter(|c| c.is_finite() && *c > 0.0)?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let re = Reproject::new(o.points_crs, o.crs).ok()?;
+    let place = |c: f64, row: f64| fit.to_map(c, row).and_then(|(x, y)| re.forward(x, y));
+    let bounds = footprint(width as f64, height as f64, &place)?;
+    if (o.crs.is_geographic() && bounds[2] - bounds[0] > 180.0) || bounds[2] <= bounds[0] || bounds[3] <= bounds[1] {
+        return None;
+    }
+    let (ow, oh) = cells_for(bounds, cell);
+    let to_u64 = |n: f64| if !n.is_finite() || n >= u64::MAX as f64 { u64::MAX } else { n as u64 };
+    Some((to_u64(ow), to_u64(oh)))
 }
 
 /// The bounds `[min x, min y, max x, max y]` of a `w` × `h` image whose pixel positions `place`
@@ -2381,5 +2413,67 @@ mod tests {
         // (`1.05 / 0.1 == 10.5`, `(1.05 + 0.3) / 0.1 == 13.5`).
         let dst_three = Grid { crs: utm, min_x: 1.05, max_y: -1.05, cell_x: 0.3, cell_y: 0.3, width: 1, height: 1 };
         assert!(mode_max_covered_pixels(100, 100, src_t, utm, &dst_three).unwrap() >= 16);
+    }
+
+    #[test]
+    fn requested_output_size_matches_warped_grid() {
+        use crate::georef::{Gcp, Kind, fit};
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 20.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r =
+            Raster::new("scan", 40, 20, vec![vec![0.0; 800]; 3], gt, Crs::LonLat, None, ColorHint::Rgb { alpha: false }, "UInt8").unwrap();
+        let (sin, cos) = 0.3_f64.sin_cos();
+        let pts: Vec<Gcp> = [(0.0, 0.0), (40.0, 0.0), (0.0, 20.0), (40.0, 20.0)]
+            .into_iter()
+            .map(|(c, row)| Gcp {
+                col: c,
+                row,
+                x: 500_000.0 + 10.0 * (c * cos - row * sin),
+                y: 4_000_000.0 - 10.0 * (c * sin + row * cos),
+                on: true,
+            })
+            .collect();
+        let affine = fit(Kind::Affine, &pts).unwrap();
+        let utm13 = Crs::from_epsg(32613).unwrap();
+        let same_crs = Options { crs: utm13, points_crs: utm13, resampling: Resampling::Nearest, cell: Some(5.0), name: "o".into() };
+        let out = warp(&r, &affine, &same_crs).unwrap();
+        assert_eq!(requested_output_size(40, 20, &affine, &same_crs), Some((u64::from(out.width), u64::from(out.height))));
+
+        let reprojected =
+            Options { crs: Crs::LonLat, points_crs: utm13, resampling: Resampling::Nearest, cell: Some(0.0005), name: "o".into() };
+        let out_ll = warp(&r, &affine, &reprojected).unwrap();
+        assert_eq!(requested_output_size(40, 20, &affine, &reprojected), Some((u64::from(out_ll.width), u64::from(out_ll.height))));
+    }
+
+    #[test]
+    fn requested_output_size_handles_none_invalid_and_huge_grids() {
+        use crate::georef::{Gcp, Kind, fit};
+        let pts = vec![
+            Gcp { col: 0.0, row: 0.0, x: 500_000.0, y: 4_000_000.0, on: true },
+            Gcp { col: 40.0, row: 0.0, x: 500_400.0, y: 4_000_000.0, on: true },
+            Gcp { col: 0.0, row: 20.0, x: 500_000.0, y: 3_999_800.0, on: true },
+            Gcp { col: 40.0, row: 20.0, x: 500_400.0, y: 3_999_800.0, on: true },
+        ];
+        let affine = fit(Kind::Affine, &pts).unwrap();
+        let utm13 = Crs::from_epsg(32613).unwrap();
+        let opts = |cell| Options { crs: utm13, points_crs: utm13, resampling: Resampling::Nearest, cell, name: "o".into() };
+        assert_eq!(requested_output_size(40, 20, &affine, &opts(None)), None);
+        assert_eq!(requested_output_size(40, 20, &affine, &opts(Some(0.0))), None);
+        assert_eq!(requested_output_size(40, 20, &affine, &opts(Some(-1.0))), None);
+        assert_eq!(requested_output_size(0, 20, &affine, &opts(Some(1.0))), None);
+        assert_eq!(requested_output_size(40, 20, &affine, &opts(Some(1e-300))), Some((u64::MAX, u64::MAX)));
+    }
+
+    #[test]
+    fn output_band_count_accounts_for_added_alpha() {
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let rgb = Raster::new("rgb", 2, 2, vec![vec![0.0; 4]; 3], gt, Crs::LonLat, None, ColorHint::Rgb { alpha: false }, "UInt8").unwrap();
+        let rgba =
+            Raster::new("rgba", 2, 2, vec![vec![0.0; 4]; 4], gt, Crs::LonLat, None, ColorHint::Rgb { alpha: true }, "UInt8").unwrap();
+        let gray = Raster::new("g", 2, 2, vec![vec![0.0; 4]], gt, Crs::LonLat, None, ColorHint::Gray, "UInt8").unwrap();
+        let flt = Raster::new("f", 2, 2, vec![vec![0.0; 4]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        assert_eq!(output_band_count(&rgb), 4);
+        assert_eq!(output_band_count(&rgba), 4);
+        assert_eq!(output_band_count(&gray), 2);
+        assert_eq!(output_band_count(&flt), 1);
     }
 }

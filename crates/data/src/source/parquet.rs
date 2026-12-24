@@ -1573,7 +1573,7 @@ impl ParquetSource {
                     let attrs = query_attrs.as_ref().map_or_else(Vec::new, |attrs| {
                         attrs.iter().enumerate().map(|(field, col)| col.value(k, field, &mut unread, &mut rounded)).collect()
                     });
-                    let feature = Feature { id, geometry: geometry.map(|p| p.geometry), attrs };
+                    let feature = Feature::new(id, geometry.map(|p| p.geometry), attrs);
                     if filter.is_some_and(|query| !query.matches(&feature)) || !sample.wants() {
                         continue;
                     }
@@ -1688,7 +1688,7 @@ impl ParquetSource {
                 let geometry = geometry.map(|p| p.geometry);
                 let values =
                     attrs.iter().enumerate().map(|(field, col)| col.value(k, field, &mut unread_dates, &mut rounded_dates)).collect();
-                let feature = Feature { id: base.saturating_add(r as u64 + 1), geometry, attrs: values };
+                let feature = Feature::new(base.saturating_add(r as u64 + 1), geometry, values);
                 let (added, before) = (super::memory::feature_bytes(&feature) as u64, sample.items.len());
                 if drops(k, &feature) {
                     in_part.insert(feature.id);
@@ -1909,7 +1909,7 @@ impl ParquetSource {
                         .map(|(field, col)| col.value(n, field, &mut out.unread_dates, &mut out.rounded_dates))
                         .collect();
                     out.matched += 1;
-                    sink.push(Feature { id: start.saturating_add(r as u64 + 1), geometry, attrs: values }, || 0)?;
+                    sink.push(Feature::new(start.saturating_add(r as u64 + 1), geometry, values), || 0)?;
                 }
                 continue;
             }
@@ -1966,7 +1966,7 @@ impl ParquetSource {
                     }
                     values.push(cell);
                 }
-                let feature = Feature { id: start.saturating_add(r as u64 + 1), geometry, attrs: values };
+                let feature = Feature::new(start.saturating_add(r as u64 + 1), geometry, values);
                 out.matched += 1;
                 let decoder = decoder.saturating_add(lossy.as_ref().map_or(0, |b| block(b.capacity())));
                 part_kept += usize::from(super::split::push(&mut sink, feature, part, lossy.as_deref(), decoder)?);

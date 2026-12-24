@@ -436,7 +436,7 @@ impl FeatureSource for GpkgMemSource {
                     Some(Val::Null | Val::Blob(_)) | None => {
                         if req.extent.is_none() && sample.wants() {
                             let attrs = self.attrs(r, &mut unread_dates, &mut rounded_dates, &mut not_utf8);
-                            sample.keep((Feature { id: rowid as u64, geometry: None, attrs }, false));
+                            sample.keep((Feature::new(rowid as u64, None, attrs), false));
                         }
                         return ControlFlow::Continue(());
                     }
@@ -471,7 +471,7 @@ impl FeatureSource for GpkgMemSource {
                 let part = wkb::drops_members(body, &geometry);
                 // Integer keys, negative ones too, map to distinct ids.
                 let attrs = self.attrs(r, &mut unread_dates, &mut rounded_dates, &mut not_utf8);
-                sample.keep((Feature { id: rowid as u64, geometry: Some(geometry), attrs }, part));
+                sample.keep((Feature::new(rowid as u64, Some(geometry), attrs), part));
                 ControlFlow::Continue(())
             })
             .map_err(err)?;
@@ -616,7 +616,7 @@ impl GpkgMemSource {
             }
             self.fill_attrs(r, &mut out.unread_dates, &mut out.rounded_dates, &mut out.not_utf8, &mut attrs);
             out.matched += 1;
-            let feature = Feature { id: rowid as u64, geometry, attrs };
+            let feature = Feature::new(rowid as u64, geometry, attrs);
             match super::split::push(&mut sink, feature, lossy.is_some(), lossy, live) {
                 Ok(lost) => {
                     part_kept += usize::from(lost);

@@ -37,8 +37,8 @@ mod geoparquet;
 mod json;
 #[cfg(test)]
 mod other_programs;
-pub use geoparquet::geoparquet;
-pub use json::geojson;
+pub use geoparquet::{geoparquet, geoparquet_known};
+pub use json::{geojson, geojson_known};
 
 /// How far an edited shape may read back from where the layer has it, relative to the size of its
 /// coordinates, in a file in another system than longitude/latitude: the layer's shape is
@@ -244,6 +244,18 @@ impl Original {
 /// serializing one geometry runs to its end. It holds the file's parts, the file as read and one
 /// of its two writes at a time; each is let go once its check passes.
 pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published> {
+    shapefile_with(ds, path, synced, None)
+}
+
+/// [`shapefile`], of the layer `known` holds, given its digests made before
+/// ([`crate::sync::Known`]): when the file reads back as the layer is, to the bit, they are the
+/// rows read back's too, which aren't hashed again.
+pub fn shapefile_known(known: &crate::sync::Known<'_>, path: &Path, synced: &Synced) -> Result<Published> {
+    shapefile_with(known.layer(), path, synced, Some(known))
+}
+
+/// [`shapefile`], with any digests of `ds` made before: `known`, of `ds` itself.
+fn shapefile_with(ds: &Dataset, path: &Path, synced: &Synced, known: Option<&crate::sync::Known<'_>>) -> Result<Published> {
     let _lock = source_lock(path)?;
     // Its parts, found once: each is read from and written back to the name it has.
     let files = Sidecars::shapefile(path);
@@ -522,9 +534,10 @@ pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published
         targets.push((at.clone(), bytes.clone()));
     }
     // The record of the files as they will be, made before any is placed: once they are, the
-    // publish has happened, whatever comes after. Hashed while the rows read back are.
-    let (digests, record) = crate::sync::digests_beside(&read_back, || FileSync::of_written_among(&now, &targets));
-    let ((rows, native), record) = (digests?, record?);
+    // publish has happened, whatever comes after. Hashed while the rows read back are, unless
+    // they are the layer's, to the bit.
+    let same = known.and_then(|k| k.of_same(&read_back));
+    let ((rows, native), record) = crate::sync::digests_and_record(&read_back, same, || FileSync::of_written_among(&now, &targets))?;
 
     // Written beside the old parts, checked, and placed.
     let staged = crate::io::stage_shapefile(&targets)?;
@@ -1567,6 +1580,24 @@ mod tests {
         assert!(published.notes.iter().any(|n| n.contains("its .cpg now says 932")), "{:?}", published.notes);
         let (again, _) = crate::io::read_path(&path).unwrap();
         assert_eq!(again.value(0, 0), &Value::Text("東京".into()));
+    }
+
+    /// A file that reads back as the layer is, to the bit, takes the layer's digests made before;
+    /// one that reads back otherwise (an empty text, which a Shapefile can't tell from no value,
+    /// reads back as none) is hashed as it reads. Either way the record is the file's as it reads.
+    #[test]
+    fn a_file_read_back_to_the_bit_takes_the_layers_digests() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("parcels.shp");
+        for (value, same) in [(Value::Text("Jones".into()), true), (Value::Text(String::new()), false)] {
+            let (mut ds, sync) = written(&parcels(), &path);
+            ds.features.set_value(0, 0, value);
+            let known = crate::sync::Known::of(&ds).unwrap();
+            let published = shapefile_known(&known, &path, &sync).unwrap();
+            let (again, _) = crate::io::read_path(&path).unwrap();
+            assert_eq!((published.rows, published.native), crate::sync::digests(&again).unwrap());
+            assert_eq!(published.rows == known.rows(), same);
+        }
     }
 
     /// An edit is written back: the file reads as the layer, keeps its columns and `.prj`, and

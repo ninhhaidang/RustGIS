@@ -26,7 +26,7 @@ Based on the RustGIS user guide, Analysis › Geoprocessing tools
    - selection: `selectByLocation`, `selectByAttributes`
    - statistics: `countPoints` (Summarize Within), `summaryStatistics`, `pivotTable`,
      `tabulateIntersection`, `getisOrdGiStar` (Hot Spot Analysis: where high or low values of a
-     numeric field cluster among the points of a point layer; adds a z-score, a p-value and a hot or cold bin to each point)
+     numeric field cluster among the points of a point layer; adds a z-score, a p-value and a hot or cold bin to each point; each point is compared with its nearest `neighbors`, or with `neighborhood` `Distance band` every point within `distance` in `units`)
    - joins: `spatialJoin` (by location), `joinField` (by a key field)
    - conversion: `exportFeatures`
    - density: `kernelDensity`

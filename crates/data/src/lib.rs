@@ -69,6 +69,7 @@ mod row_access;
 pub mod rows;
 pub mod s3_address;
 pub mod secrets;
+mod shape;
 pub mod sheets;
 mod sidecar;
 pub mod source;
@@ -91,6 +92,7 @@ pub use date::{Date, DateTime};
 pub use geometry::{AMBIGUOUS_WHY, Geometry, GeometryType, Measure, VertexId, ambiguous_area_message, pole_loop_count, pole_loop_message};
 pub use row_access::{RowRef, RowsIter, SavedValues, Values};
 pub use rustgis_geom::{Coord, Extent};
+pub use shape::{Shape, Zm, ZmError};
 pub use value::{Field, FieldType, Value, ValueRef};
 
 use serde::{Deserialize, Serialize};
@@ -538,6 +540,13 @@ pub struct Feature {
     pub geometry: Option<Geometry>,
     #[cfg_attr(feature = "count-row-uses", deprecated(note = "read rows through `Features::row`/`rows` (`RowRef`); see cargo xtask rows"))]
     pub attrs: Vec<Value>,
+    /// The heights and measures of `geometry`'s vertices, when the row has them (#726): carried
+    /// with the row wherever it goes as a feature, and kept only with a geometry of as many
+    /// vertices ([`Shape`]). Code that changes `geometry` leaves its vertices in their order, or
+    /// takes these off. Not saved yet: no reader gives a row any.
+    #[serde(skip)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub(crate) zm: Option<Box<Zm>>,
 }
 
 mod rows_copy {
@@ -703,7 +712,7 @@ impl Piece {
         if let Some(ids) = held.downcast_ref::<Vec<u64>>() {
             return measured(ids, &block);
         }
-        if let Some(geoms) = held.downcast_ref::<Vec<Option<Geometry>>>() {
+        if let Some(geoms) = held.downcast_ref::<Vec<Option<Shape>>>() {
             return measured(geoms, &block);
         }
         0
@@ -822,7 +831,7 @@ impl Features {
         let max = self.max_id.unwrap_or_else(|| self.highest_row_id()).max(self.id_floor);
         let id = max.saturating_add(1);
         let (t, mut copy) = self.table_for_append();
-        t.push(Feature { id, geometry, attrs }, &mut copy);
+        t.push(Feature::new(id, geometry, attrs), &mut copy);
         self.max_id = Some(id);
     }
 
@@ -830,7 +839,7 @@ impl Features {
     fn push_after_last(&mut self, geometry: Option<Geometry>, attrs: Vec<Value>) {
         let id = self.row(self.len().wrapping_sub(1)).map_or(1, |r| r.id().saturating_add(1));
         let (t, mut copy) = self.table_for_append();
-        t.push(Feature { id, geometry, attrs }, &mut copy);
+        t.push(Feature::new(id, geometry, attrs), &mut copy);
         self.max_id = self.max_id.map(|m| m.max(id));
     }
 
@@ -2376,7 +2385,7 @@ impl Dataset {
                     // nothing was worked out from a geometry it wasn't given.
                     None => {
                         if let Some(stored) = unplaced.get(&f.id) {
-                            f.geometry = stored.geometry().cloned();
+                            f.set_shape(stored.shape());
                             restored.push((i, *stored));
                         }
                     }
@@ -2436,7 +2445,7 @@ impl Dataset {
                             Some(Self::edit_from_lonlat_by(&write, g, &held).map_err(|e| format!("{}: feature {}: {e}", self.name, f.id))?);
                     }
                 } else if let Some(o) = own.get(&f.id) {
-                    f.geometry = o.geometry().cloned();
+                    f.set_shape(o.shape());
                 }
             }
             Ok::<(), String>(())
@@ -3217,6 +3226,38 @@ mod tests {
         assert!(matches!(ds.results_from_lonlat(result), Err(e) if e == DataError::Cancelled.to_string()));
     }
 
+    /// A row put back as stored comes back whole: with the heights of its vertices, and not with
+    /// those the results or the merge carry for it (#726).
+    #[test]
+    fn rows_put_back_as_stored_keep_their_heights() {
+        let tall = |g: &Geometry, z: f64| Shape::with_zm(g.clone(), Zm::new(Some(vec![z]), None).unwrap()).ok();
+        // A row the results were worked out without, as its place has no longitude/latitude.
+        let mut ds = Dataset::new("held", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        ds.held_in = raster::Crs::Epsg(4269);
+        let nowhere = Geometry::Point(Coord::new(1000.0, 1000.0));
+        ds.push(Some(nowhere.clone()), vec![Value::Text("stored".into())]);
+        ds.features.set_shape(0, tall(&nowhere, 7.0));
+        let mut result = Dataset::new("result", GeometryType::Point, ds.fields.clone());
+        result.push(None, vec![Value::Null]);
+        let restored = ds.results_from_lonlat(result).unwrap();
+        assert_eq!(restored.features.row(0).unwrap().shape(), tall(&nowhere, 7.0));
+        // A row a merge left as it was, whatever the merged copy holds for it.
+        let mut ds = Dataset::new("held", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        ds.push(Some(Geometry::Point(Coord::new(11.1, 48.7))), vec![Value::Text("stored".into())]);
+        ds.hold_in(raster::Crs::Epsg(32632)).unwrap();
+        let stored = ds.features.row(0).unwrap().geometry().cloned().unwrap();
+        ds.features.set_shape(0, tall(&stored, 7.0));
+        let lonlat = ds.in_lonlat().unwrap().into_owned();
+        let there = lonlat.features.row(0).unwrap().geometry().cloned().unwrap();
+        assert_eq!(lonlat.features.row(0).unwrap().shape(), tall(&there, 7.0));
+        for carried in [Some(Shape::flat(there.clone())), tall(&there, 9.0)] {
+            let mut merged = lonlat.clone();
+            merged.features.set_shape(0, carried);
+            let back = ds.merged_from_lonlat(merged, &std::collections::HashSet::new()).unwrap();
+            assert_eq!(back.features.row(0).unwrap().shape(), tall(&stored, 7.0));
+        }
+    }
+
     /// A merge in longitude/latitude written back to a held dataset: what it left as it was stays
     /// as stored, a changed feature keeps the places it didn't move, and only a moved or new place
     /// is converted.
@@ -3467,7 +3508,7 @@ mod tests {
         assert_eq!(ids, vec![500, 2, 3, 101, 501]);
         // Rows built elsewhere start without one; a clone keeps it with the rows it shares.
         let mut from: Dataset = Dataset::new("u", GeometryType::Point, vec![]);
-        from.features = vec![Feature { id: 7, geometry: None, attrs: vec![] }].into();
+        from.features = vec![Feature::new(7, None, vec![])].into();
         assert_eq!(from.features.max_id, None);
         from.push(None, vec![]);
         let mut copy = from.clone();

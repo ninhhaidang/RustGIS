@@ -314,7 +314,7 @@ fn a_geoparquet_copied_with_columns_keeps_no_record() {
 fn columns_for_a_table_by_address_or_overtures_tiles_are_refused() {
     use rustgis_data::{Dataset, Feature, Field, FieldType, GeometryType};
     let mut table = Dataset::new("t", GeometryType::None, vec![Field::new("n", FieldType::Integer)]);
-    table.features.push_row(Feature { id: 1, geometry: None, attrs: vec![Cell::Int(7)] });
+    table.features.push_row(Feature::new(1, None, vec![Cell::Int(7)]));
     let (base, _) = crate::tests::serve_ranges(rustgis_data::source::parquet::write(&table).unwrap());
     let mut s = Session::new(Project::default());
     let e = s.run("layer.addUrl", &json!({"url": format!("{base}/t.parquet"), "columns": ["n"]})).unwrap_err();

@@ -6742,7 +6742,8 @@ fn take_lock(app: &mut RustGisApp, key: Key, drawn: &rustgis_engine::map::Map, c
 }
 
 /// Reports `LossCode::DroppedLockedLabel` when a frame takes a label lock while any labelled
-/// layer drawn at `camera`'s scale still has rows on their way or a failed read (#4607, #5115).
+/// layer drawn at `camera`'s scale lacks rows: on their way, a failed read or left out of a sample
+/// (#4607, #5115).
 fn say_locked_loading_labels(session: &mut rustgis_engine::Session, drawn: &rustgis_engine::map::Map, camera: &Camera) {
     say_locked_loading(session, &labels_still_loading(drawn, camera));
 }
@@ -6760,7 +6761,7 @@ fn say_locked_loading(session: &mut rustgis_engine::Session, loading: &[String])
         return;
     }
     let text = crate::i18n::fmt(
-        "Labels were locked while these layers were still loading or couldn't be read ({count}): {layers}. Features that arrive later have no label; turn Lock off and on once they have loaded.",
+        "Labels were locked while these layers were not fully drawn: still loading, unreadable or sampled ({count}): {layers}. Features that appear later have no label; turn Lock off and on once they are drawn (move the view or fix the source of an unreadable one).",
         &[("count", &loading.len().to_string()), ("layers", &loading.join(", "))],
     );
     session.say(Note::loss(LossCode::DroppedLockedLabel, text));
@@ -6769,8 +6770,8 @@ fn say_locked_loading(session: &mut rustgis_engine::Session, loading: &[String])
 /// Names the tile layers whose labels the label lock held hides (#4607, #5115): every frame drawn
 /// with a lock leaves tile labels out, whether it placed any or not (its tiles still on their way,
 /// its tile labels crowded out by the layers'), on a flat Web Mercator map
-/// (`labelled_tile_layers`). Each is named once per map while that map holds the lock, however the
-/// lock was taken (a worker's frame or one drawn on the live map, in the main view or in a
+/// (`rustgis_render::labelled_tile_layers`). Each is named once per map while that map holds the
+/// lock, however the lock was taken (a worker's frame or one drawn on the live map, in the main view or in a
 /// side-by-side view) and whenever the layer starts drawing labels: there as the lock is taken, or
 /// added, shown, raised from opacity 0, picked as the basemap or flattened from a tilted view
 /// while it holds, or an archive or style read at last after a failed read (one still loading is
@@ -6803,7 +6804,8 @@ fn say_locked_tile_labels_for(app: &mut RustGisApp, map_index: usize, frame: Loc
     }
     let entry = app.map.lock_tiles.entry(map_id).or_default();
     entry.seen = Some(seen);
-    let new: Vec<(u64, String)> = labelled_tile_layers(map).into_iter().filter(|(id, _)| !entry.said.contains(id)).collect();
+    let new: Vec<(u64, String)> =
+        rustgis_engine::render::labelled_tile_layers(map, &map.camera).into_iter().filter(|(id, _)| !entry.said.contains(id)).collect();
     if new.is_empty() {
         return;
     }
@@ -6818,28 +6820,11 @@ fn say_locked_tile_labels_for(app: &mut RustGisApp, map_index: usize, frame: Loc
     app.session.say(Note::loss(LossCode::DroppedLockedTileLabel, text));
 }
 
-/// The tile layers of `map` (runtime identity and name) that are drawn and can draw labels of
-/// their own (`tile_draws_labels`: not a style of pictures alone, raster tiles or an archive that
-/// can't be read) and whose labels a lock hides. None unless the map is a flat Web Mercator one,
-/// the only one whose tiles are drawn with their labels (the globe and other projections draw them
-/// as a mosaic without); none while it is tilted (a tilted view of a map with tile layers is drawn
-/// by `render_tilted`, which places every label afresh with the lock taken out, tile labels too,
-/// so a lock hides none); and none at opacity 0 (not drawn).
-fn labelled_tile_layers(map: &rustgis_engine::map::Map) -> Vec<(u64, String)> {
-    use rustgis_engine::map::projection::Flat;
-    if map.projection.is_globe() || !matches!(map.flat(), Flat::Mercator) || map.camera.pitch != 0.0 {
-        return Vec::new();
-    }
-    map.tiles
-        .iter()
-        .filter(|t| t.draws() && t.opacity > 0.0 && rustgis_engine::render::tile_draws_labels(t))
-        .map(|t| (t.instance_id(), t.name.clone()))
-        .collect()
-}
-
-/// The labelled layers of `drawn`, drawn at `camera`'s scale from the rows read for the view, whose
-/// read was still on its way or had failed: a lock taken from it has no label for the rows they
-/// bring later. Judged on the copy as it was drawn, not the live map, which may have moved on.
+/// The labelled layers of `drawn`, drawn at `camera`'s scale, that lacked rows: the rows read for
+/// the view still on their way, their read failed, or a sample of the view. A lock taken from it has
+/// no label for the rows they bring later. (A layer drawn from its whole file is never a sample
+/// while its labels are drawn.) Judged on the copy as it was drawn, not the live map, which may
+/// have moved on.
 /// (A label class's own range isn't judged: at worst the notice names a layer that lost none.)
 fn labels_still_loading(drawn: &rustgis_engine::map::Map, camera: &Camera) -> Vec<String> {
     let scale = drawn.ground_res_at(camera) / rustgis_engine::geom::PIXEL_M;
@@ -6848,7 +6833,11 @@ fn labels_still_loading(drawn: &rustgis_engine::map::Map, camera: &Camera) -> Ve
         .iter()
         .filter(|l| drawn.draws_at(l, scale))
         .filter(|l| l.labels.enabled && (l.labels.default.visible || l.labels.classes.iter().any(|c| c.visible)))
-        .filter(|l| l.source.as_ref().is_some_and(|s| s.chunk_source().is_none() && (s.is_pending() || s.error.is_some())))
+        .filter(|l| {
+            l.source.as_ref().is_some_and(|s| {
+                s.chunk_source().is_none() && (s.is_pending() || s.error.is_some() || s.has_failed_window() || s.sampled().is_some())
+            })
+        })
         .map(|l| l.name.clone())
         .collect()
 }
@@ -11418,6 +11407,128 @@ mod tests {
         );
     }
 
+    /// #5115 (7): a lock taken while a labelled layer holds a failed placeholder window whose
+    /// error was cleared names that layer once.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_lock_taken_with_a_cleared_failed_window_names_the_layer() {
+        let _turn = crate::fetching::turn();
+        let (mut app, state) = held_map(false);
+        app.map.inline_frames = true;
+        app.run("labels.enable", json!({"layer": "Sites", "on": true})).expect("labels");
+        let mut stepper = Stepper::new();
+        stepper.settled(&mut app);
+        state.fails.store(true, std::sync::atomic::Ordering::SeqCst);
+        only(&mut app, "k = 1");
+        stepper.settled(&mut app);
+        let id = app.session.map().layer_by_name("Sites").expect("Sites").id;
+        {
+            let source = app.session.map_mut().layer_mut(id).expect("Sites").source.as_mut().expect("streamed");
+            assert!(source.error.is_some(), "the read failed");
+            assert!(source.window().is_some(), "failed read installed a placeholder window");
+            // Simulate a cleared error leaving the failed placeholder window behind.
+            source.error = None;
+        }
+        assert!(!reading(&app));
+        let mark = app.session.notice_mark();
+        app.run("labels.lock", json!({"on": true})).expect("lock");
+        assert!(stepper.step(&mut app, 0.5).is_some(), "live frame rendered inline");
+        assert!(app.session.map().label_lock.is_some(), "the live frame took the lock");
+        let said = said_with(&app, mark, LossCode::DroppedLockedLabel);
+        assert!(said.len() == 1 && said[0].contains("Sites"), "cleared failed placeholder named: {said:?}");
+        // Repainting while the same lock holds must not repeat the notice.
+        app.session.map_mut().camera.res *= 1.5;
+        stepper.step(&mut app, 0.5);
+        assert_eq!(said_with(&app, mark, LossCode::DroppedLockedLabel).len(), 1, "not repeated while lock holds");
+    }
+
+    /// #5115 (7): the live map reads a failed view again once what a page's copy read is taken back
+    /// ([`Session::land_noted`], as the Layout view's worker does), though it had drawn since the
+    /// copy's read landed and nothing else changes.
+    ///
+    /// [`Session::land_noted`]: rustgis_engine::Session::land_noted
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_failed_view_is_read_again_when_a_page_copy_clears_its_error() {
+        let _turn = crate::fetching::turn();
+        let (mut app, state) = held_map(false);
+        app.map.inline_frames = true;
+        let mut stepper = Stepper::new();
+        stepper.settled(&mut app);
+        state.fails.store(true, std::sync::atomic::Ordering::SeqCst);
+        only(&mut app, "k = 1");
+        stepper.settled(&mut app);
+        let id = app.session.map().layer_by_name("Sites").expect("Sites").id;
+        assert!(app.session.map().layer(id).expect("Sites").source.as_ref().is_some_and(|s| s.has_failed_window()));
+
+        // A page reads another view on its copy, which reads well.
+        let mut copy = app.session.page_maps();
+        state.fails.store(false, std::sync::atomic::Ordering::SeqCst);
+        let source = copy.maps_mut()[0].layer_mut(id).expect("Sites").source.as_mut().expect("streamed");
+        source.start(Extent::new(-80.0, -40.0, 80.0, 40.0), true);
+        assert!(matches!(source.poll(true), rustgis_engine::map::source::Polled::Done(..)));
+        // The map draws while the page is still on its way.
+        stepper.settled(&mut app);
+        let reads = state.reads();
+
+        app.session.land_noted(&mut copy);
+        stepper.settled(&mut app);
+        let layer = app.session.map().layer(id).expect("Sites");
+        assert!(state.reads() > reads, "the view was not read again");
+        assert!(!layer.dataset.features.is_empty(), "the view has its rows");
+        assert_eq!(layer.source.as_ref().expect("streamed").error, None);
+    }
+
+    /// #5115 (6): a lock taken while a labelled layer holds a view-window sample (small
+    /// `source.limit`) names it once; a complete layer is not named.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_lock_taken_on_a_view_window_sampled_layer_names_it_once() {
+        let _turn = crate::fetching::turn();
+        let (mut app, _state) = held_map(false);
+        app.map.inline_frames = true;
+        app.run("labels.enable", json!({"layer": "Sites", "on": true})).expect("labels");
+        let id = app.session.map().layer_by_name("Sites").expect("Sites").id;
+        app.session.map_mut().layer_mut(id).expect("Sites").source.as_mut().expect("streamed").limit = 1;
+        let mut stepper = Stepper::new();
+        stepper.settled(&mut app);
+        let source = app.session.map().layer(id).expect("Sites").source.as_ref().expect("streamed");
+        assert_eq!(source.sampled(), Some((1, 2)), "the view window is sampled");
+        assert!(!reading(&app) && source.error.is_none());
+
+        // Paused, no label is drawn and no lock taken, so nothing is lost yet: the layer is named by
+        // the frame that takes the lock once Pause is off.
+        let mark = app.session.notice_mark();
+        app.run("labels.pause", json!({"on": true})).expect("pause");
+        app.run("labels.lock", json!({"on": true})).expect("lock");
+        stepper.step(&mut app, 0.5);
+        assert!(app.session.map().label_lock.is_none(), "no lock while paused");
+        assert_eq!(said_with(&app, mark, LossCode::DroppedLockedLabel), Vec::<String>::new());
+        app.run("labels.pause", json!({"on": false})).expect("resume");
+        assert!(stepper.step(&mut app, 0.5).is_some(), "live frame rendered inline");
+        assert!(app.session.map().label_lock.is_some(), "the live frame took the lock");
+        let said = said_with(&app, mark, LossCode::DroppedLockedLabel);
+        assert!(said.len() == 1 && said[0].contains("Sites"), "sampled layer named: {said:?}");
+        // Repainting while the same lock holds must not repeat the notice.
+        app.session.map_mut().camera.res *= 1.2;
+        stepper.step(&mut app, 0.5);
+        assert_eq!(said_with(&app, mark, LossCode::DroppedLockedLabel).len(), 1, "not repeated while lock holds");
+
+        // A complete layer (no sample) is not named.
+        let (mut clean, _state) = held_map(false);
+        clean.map.inline_frames = true;
+        clean.run("labels.enable", json!({"layer": "Sites", "on": true})).expect("labels");
+        let mut stepper = Stepper::new();
+        stepper.settled(&mut clean);
+        let cid = clean.session.map().layer_by_name("Sites").expect("Sites").id;
+        assert_eq!(clean.session.map().layer(cid).expect("Sites").source.as_ref().expect("streamed").sampled(), None);
+        let mark = clean.session.notice_mark();
+        clean.run("labels.lock", json!({"on": true})).expect("lock");
+        assert!(stepper.step(&mut clean, 0.5).is_some());
+        assert!(clean.session.map().label_lock.is_some());
+        assert_eq!(said_with(&clean, mark, LossCode::DroppedLockedLabel), Vec::<String>::new(), "complete layer is not named");
+    }
+
     /// A change to what is drawn (a selection, a definition query, a layer hidden or moved) or to the
     /// view's size is drawn off the UI thread: no frame draws the map meanwhile, the frame on screen
     /// stands in, and the frame that lands is the one the UI thread draws for the change.
@@ -11623,7 +11734,7 @@ mod tests {
         fn walks_views(&self) -> bool {
             true
         }
-        fn read(&self, _: &rustgis_engine::data::source::Request) -> rustgis_engine::data::Result<rustgis_engine::data::source::Batch> {
+        fn read(&self, req: &rustgis_engine::data::source::Request) -> rustgis_engine::data::Result<rustgis_engine::data::source::Batch> {
             self.state.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let held = self.state.held.lock().unwrap();
             drop(self.state.freed.wait_while(held, |held| *held).unwrap());
@@ -11631,7 +11742,9 @@ mod tests {
                 self.state.finished.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 return Err(rustgis_engine::data::DataError::Format("the server went away".into()));
             }
-            let batch = self.batch(self.rows.clone());
+            let features: Vec<_> = self.rows.iter().take(req.limit).cloned().collect();
+            let mut batch = self.batch(features);
+            batch.complete = req.limit >= self.rows.len();
             self.state.finished.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(batch)
         }

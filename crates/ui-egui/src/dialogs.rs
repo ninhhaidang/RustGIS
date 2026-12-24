@@ -614,6 +614,18 @@ impl Dialogs {
     }
 }
 
+/// Calculate Field's command parameters, including the standalone table view's selected source
+/// rows when it has any. Omitted rows mean every row.
+pub(crate) fn calculation_params(app: &RustGisApp, p: Value) -> Result<Value, String> {
+    let mut p = app.dialogs.on_field(&app.session, p)?;
+    if let Some((_, id)) = app.dialogs.table
+        && let Some(rows) = crate::table::calculation_rows_param(app, id)?
+    {
+        p["rows"] = rows;
+    }
+    Ok(p)
+}
+
 /// Whether `error` is a target refusal from [`Dialogs::source_target`], which a later valid
 /// target (Redo restoring the layer) makes stale. Save failures and other errors aren't.
 fn is_source_target_error(error: &str) -> bool {
@@ -1200,25 +1212,34 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 focus_dialog_box(app, ui, id);
                 // Read once no suggestion is offered: a word still being chosen isn't an error yet.
                 let text = app.dialogs.text.trim();
-                // Once it reads, what it would write in the rows Calculate writes first (#2817): the
-                // first three of the selection, in the order Calculate takes it, else the first three.
-                // A layer's checks too, which say which rows the edit would be refused for (#2837);
-                // a standalone table has none.
+                // Once it reads, what it would write in the rows Calculate writes first (#2817):
+                // the first three of the layer or standalone table selection, in the order
+                // Calculate takes it, else the first three. Include the same selection checks
+                // which can refuse the edit (#2837, #5559).
                 let layer = app.dialogs.field_target(&app.session);
-                let selected = layer.map_or(&[][..], |l| &l.selection[..]);
+                let selected = match app.dialogs.table {
+                    Some((_, id)) => crate::table::calculation_rows(app, id),
+                    None => Ok(layer.map_or(&[][..], |l| &l.selection[..])),
+                };
                 let design = layer.map(|l| &l.design);
                 let field = Some(&app.dialogs.a).filter(|a| fields.contains(a));
                 let ds = data_of(&app.dialogs, &app.session).filter(|_| !text.is_empty() && !crate::exprcomplete::offering(ui, id));
-                let calculation = &mut app.dialogs.calculation;
-                let reads = ds.map(|d| {
-                    // Read once per change, not per frame: one with an area looks at every geometry.
-                    let calc = calculation.of(text, d)?;
-                    // A selected row the layer no longer has gets nothing written: it takes no place.
-                    let rows: Vec<usize> = if selected.is_empty() {
+                // The rows it previews, taken before the cache below is borrowed: a standalone
+                // table's selection is read through the whole app.
+                // A selected row the layer no longer has gets nothing written: it takes no place.
+                let rows = selected.map(|selected| -> Vec<usize> {
+                    let len = ds.map_or(0, |d| d.features.len());
+                    if selected.is_empty() {
                         (0..PREVIEW_ROWS).collect()
                     } else {
-                        selected.iter().copied().filter(|r| *r < d.features.len()).take(PREVIEW_ROWS).collect()
-                    };
+                        selected.iter().copied().filter(|r| *r < len).take(PREVIEW_ROWS).collect()
+                    }
+                });
+                let calculation = &mut app.dialogs.calculation;
+                let reads = ds.map(|d| {
+                    let rows = rows?;
+                    // Read once per change, not per frame: one with an area looks at every geometry.
+                    let calc = calculation.of(text, d)?;
                     match field.and_then(|f| d.field_index(f)) {
                         Some(fi) => rustgis_engine::cmd::edit::preview_checked(calc, d, fi, &rows, design).map(Some),
                         None => Ok(None),
@@ -1234,22 +1255,15 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                     }
                     _ => {}
                 }
-                // A standalone table has no selection: every row.
-                let help = if app.dialogs.table.is_some() {
-                    tl!(
-                        "Fields, numbers, 'text', + - * / % ^, || to join text, comparisons, CASE and functions such as round(), upper(), if() or scale_linear(). Applies to every row of the table."
-                    )
-                } else {
-                    tl!(
-                        "Fields, numbers, 'text', + - * / % ^, || to join text, comparisons, CASE and functions such as round(), upper(), if() or scale_linear(). Applies to the selected rows, or every row when none is selected."
-                    )
-                };
+                let help = tl!(
+                    "Fields, numbers, 'text', + - * / % ^, || to join text, comparisons, CASE and functions such as round(), upper(), if() or scale_linear(). Applies to the selected rows, or every row when none is selected."
+                );
                 ui.label(egui::RichText::new(help).small().weak());
                 close = buttons(app, ui, "Calculate", |app| {
-                    let p = app.dialogs.on_field(&app.session, json!({"field": app.dialogs.a, "expression": app.dialogs.text}))?;
                     if !fields.contains(&app.dialogs.a) {
                         return Err(tl!("Choose a field from the list: the previous choice is missing or shadowed by an earlier field with the same name ignoring case.").into());
                     }
+                    let p = calculation_params(app, json!({"field": app.dialogs.a, "expression": app.dialogs.text}))?;
                     app.run("edit.calculateField", p).map(|_| ())
                 });
             }

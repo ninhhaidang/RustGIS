@@ -527,38 +527,75 @@ pub fn add_unread_dates(counts: &mut Vec<usize>, more: &[usize]) {
     }
 }
 
-/// What a read says of values in date fields that weren't dates ([`Batch::unread_dates`]), naming
-/// the first five fields. `None` when there were none.
+/// A field kind whose values can be counted in [`Batch::unread_dates`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnreadKind {
+    Dates,
+    YesNo,
+    Numbers,
+}
+
+/// How `field` is classified when its values are counted in [`Batch::unread_dates`].
+pub fn unread_kind(field: &crate::Field) -> UnreadKind {
+    match field.ty {
+        crate::FieldType::Boolean => UnreadKind::YesNo,
+        crate::FieldType::Integer | crate::FieldType::Double => UnreadKind::Numbers,
+        // A text field counts dates a mixed column held ([`crate::sheets`]).
+        crate::FieldType::Text | crate::FieldType::Date | crate::FieldType::DateTime => UnreadKind::Dates,
+    }
+}
+
+/// How the count at `i` in [`Batch::unread_dates`] is classified. A count past the fields is a
+/// date count, as notices have historically treated it.
+pub fn unread_kind_at(fields: &[crate::Field], i: usize) -> UnreadKind {
+    fields.get(i).map_or(UnreadKind::Dates, unread_kind)
+}
+
+/// The kinds of values counted in [`Batch::unread_dates`], in the order notices name them.
+pub fn unread_dates_kinds(fields: &[crate::Field], counts: &[usize]) -> Vec<UnreadKind> {
+    [UnreadKind::Dates, UnreadKind::YesNo, UnreadKind::Numbers]
+        .into_iter()
+        .filter(|kind| counts.iter().enumerate().any(|(i, count)| *count > 0 && unread_kind_at(fields, i) == *kind))
+        .collect()
+}
+
+/// The lead-in for what a view read found in [`Batch::unread_dates`]. It uses the same kind
+/// classification as [`unread_dates_note`]. `None` when there were no counted values.
+pub fn unread_dates_view_lead(fields: &[crate::Field], counts: &[usize]) -> Option<&'static str> {
+    if counts.iter().sum::<usize>() == 0 {
+        return None;
+    }
+    Some(match unread_dates_kinds(fields, counts).as_slice() {
+        [] | [UnreadKind::Dates] => "some values in its date fields aren't dates and show as empty",
+        [UnreadKind::YesNo] => "some values in its yes/no fields aren't yes or no and show as empty",
+        [UnreadKind::Numbers] => "some values in its number fields aren't numbers and show as empty",
+        _ => "some values in its fields aren't of their field's type and show as empty",
+    })
+}
+
+/// What a read says of values in date, yes/no or number fields that couldn't be read as that
+/// field's type ([`Batch::unread_dates`]), naming the first five fields. `None` when there were none.
 pub fn unread_dates_note(fields: &[crate::Field], counts: &[usize]) -> Option<crate::loss::Note> {
     let total: usize = counts.iter().sum();
     if total == 0 {
         return None;
     }
-    // Fields of other types count values too: text that isn't yes or no ([`yes_no_text`]), text or a
-    // blob that isn't a number ([`number_text`]), a blob.
-    let mut kinds: Vec<&str> = Vec::new();
-    for (f, _) in fields.iter().zip(counts).filter(|(_, n)| **n > 0) {
-        let kind = match f.ty {
-            crate::FieldType::Boolean => "yes/no values",
-            crate::FieldType::Integer | crate::FieldType::Double => "numbers",
-            // A text field counts dates a mixed column held ([`crate::sheets`]).
-            crate::FieldType::Text | crate::FieldType::Date | crate::FieldType::DateTime => "dates",
-        };
-        if !kinds.contains(&kind) {
-            kinds.push(kind);
-        }
-    }
-    // Dates first, as a read of dates alone always said, then the rest in a fixed order.
-    kinds.sort_by_key(|k| ["dates", "yes/no values", "numbers"].iter().position(|n| n == k));
+    let kinds = unread_dates_kinds(fields, counts);
     let what = match (kinds.as_slice(), total == 1) {
-        ([], true) | (["dates"], true) => "1 value isn't a date and was".to_string(),
-        ([], false) | (["dates"], false) => format!("{total} values aren't dates and were"),
-        (["yes/no values"], true) => "1 value isn't yes or no and was".to_string(),
-        (["yes/no values"], false) => format!("{total} values aren't yes or no and were"),
-        (["numbers"], true) => "1 value isn't a number and was".to_string(),
-        (["numbers"], false) => format!("{total} values aren't numbers and were"),
+        ([], true) | ([UnreadKind::Dates], true) => "1 value isn't a date and was".to_string(),
+        ([], false) | ([UnreadKind::Dates], false) => format!("{total} values aren't dates and were"),
+        ([UnreadKind::YesNo], true) => "1 value isn't yes or no and was".to_string(),
+        ([UnreadKind::YesNo], false) => format!("{total} values aren't yes or no and were"),
+        ([UnreadKind::Numbers], true) => "1 value isn't a number and was".to_string(),
+        ([UnreadKind::Numbers], false) => format!("{total} values aren't numbers and were"),
         (kinds, _) => {
-            let (last, first) = kinds.split_last().map_or(("", &[][..]), |(l, f)| (*l, f));
+            let name = |kind| match kind {
+                UnreadKind::Dates => "dates",
+                UnreadKind::YesNo => "yes/no values",
+                UnreadKind::Numbers => "numbers",
+            };
+            let (last, first) = kinds.split_last().map_or(("", &[][..]), |(last, first)| (name(*last), first));
+            let first: Vec<_> = first.iter().copied().map(name).collect();
             let list = if first.is_empty() { last.to_string() } else { format!("{} or {last}", first.join(", ")) };
             format!("{total} values aren't {list} and were")
         }

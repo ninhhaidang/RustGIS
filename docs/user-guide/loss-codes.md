@@ -122,11 +122,11 @@ A raster band's scale or offset was not applied, so its values are as stored rat
 
 ### `dropped.cells` { #dropped.cells }
 
-Cells of a raster inside the area asked for were left out, because they could not be laid out in one grid with the rest of the area. An area across the antimeridian on a grid that does not go round the globe is one example.
+Cells of a raster, or of a tessellation, inside the area asked for were left out, because they could not be laid out in one grid with the rest of the area. An area across the antimeridian on a grid that does not go round the globe is one example, and one past the latitudes a map projection reaches is another.
 
-**Where you see it:** adding the rows of a box of a GRIB record (`layer.addUrl` with `"bytes"` and `"bbox"`). IDW Interpolation, Ordinary Kriging and the Geostatistical Wizard give it too: a grid in degrees leaves out a row that would be centred past a pole, and a grid in Web Mercator stops at its limit of 85.05°. The notice says where the grid starts or stops instead.
+**Where you see it:** adding the rows of a box of a GRIB record (`layer.addUrl` with `"bytes"` and `"bbox"`). IDW Interpolation, Ordinary Kriging and the Geostatistical Wizard give it too: a grid in degrees leaves out a row that would be centred past a pole, and a grid in Web Mercator stops at its limit of 85.05°. The notice says where the grid starts or stops instead. Generate Tessellation gives it when its Hexagon grid is laid in Web Mercator (the map's projection, or the globe) and the area goes past 85.05°, as Area: World always does, and Area: Map Extent on the globe or on a map zoomed out past its edge.
 
-**What to do:** Where the notice says a box on each side reaches them, ask for one area on each side of the antimeridian; else read the whole raster. For an interpolation, give a cell size that divides the latitudes asked for, or, near a pole, a `crs` that holds it, such as a polar stereographic one.
+**What to do:** Where the notice says a box on each side reaches them, ask for one area on each side of the antimeridian; else read the whole raster. For a tessellation, choose a grid system that covers the globe (A5, H3 or S2), or a map projection that reaches the area. For an interpolation, give a cell size that divides the latitudes asked for, or, near a pole, a `crs` that holds it, such as a polar stereographic one.
 
 ### `dropped.overlap` { #dropped.overlap }
 
@@ -156,7 +156,7 @@ A calculation gave no result for some rows, or for some points along a line over
 
 Z (height) or M (measure) values were not kept. RustGIS keeps x and y only.
 
-**Where you see it:** reading KML, CSV, WKT or DXF, or a table read through DuckDB or GDAL; exporting a layer whose Z or M values were dropped when it was read; a GeoJSON geometry with Z or M values given to Create Feature, Set Geometry, Cut Polygon or Reshape (`edit.addFeature`, `edit.setGeometry`, `edit.cutPolygon`, `edit.reshape`).
+**Where you see it:** reading KML, CSV, WKT or DXF, the irregular lines of LandXML, or a table read through DuckDB or GDAL; exporting a layer whose Z or M values were dropped when it was read; a GeoJSON geometry with Z or M values given to Create Feature, Set Geometry, Cut Polygon or Reshape (`edit.addFeature`, `edit.setGeometry`, `edit.cutPolygon`, `edit.reshape`).
 
 **What to do:** Keep the source file where heights or measures matter: RustGIS keeps x and y only.
 
@@ -206,7 +206,7 @@ Whole features, rows or items were left out because they could not be read, are 
 
 A feature's geometry could not be read or written, or its place can't be given in longitude and latitude. The feature was kept without its place, the place was left out, or the place was kept as the file holds it and doesn't draw.
 
-**Where you see it:** reading CSV with WKT, GPX, TopoJSON or MapInfo data; reading a GeoParquet with a feature of several parts, of which only those that can be read, of one type (points, lines or polygons), are kept; exporting layers with a place the target coordinate system cannot hold; exporting 3D models and web scenes, or running Repair Geometry, IDW Interpolation, Ordinary Kriging, Kernel Density, Aggregate Points to Grid or Generate Tessellation; reading data in a coordinate system that cannot give some of its places in longitude and latitude (a File Geodatabase, GML, DXF, LandXML, MapInfo, Shapefile, GeoJSON, LiDAR, CityGML, CityJSON or feature service layer, or any other layer read whole), or Reproject Vector's output.
+**Where you see it:** reading CSV with WKT, GPX, LandXML, TopoJSON or MapInfo data; reading a GeoParquet with a feature of several parts, of which only those that can be read, of one type (points, lines or polygons), are kept; exporting layers with a place the target coordinate system cannot hold; exporting 3D models and web scenes, or running Repair Geometry, IDW Interpolation, Ordinary Kriging, Kernel Density, Aggregate Points to Grid or Generate Tessellation; reading data in a coordinate system that cannot give some of its places in longitude and latitude (a File Geodatabase, GML, DXF, LandXML, MapInfo, Shapefile, GeoJSON, LiDAR, CityGML, CityJSON or feature service layer, or any other layer read whole), or Reproject Vector's output.
 
 **What to do:** Correct the geometry in the source; when the notice names a coordinate system, give the one its coordinates are in.
 
@@ -597,17 +597,17 @@ A label class's priority, which orders its labels where they compete, was remove
 
 ### `dropped.locked-label` { #dropped.locked-label }
 
-Labels were locked while a labelled layer drawn from the rows read for the view was still loading or had failed to read, so features whose rows arrived afterwards have no label while the lock holds.
+Labels were locked while a labelled layer was still loading, had failed to read or was drawn as a sample, so features whose rows are drawn afterwards have no label while the lock holds.
 
-**Where you see it:** taking Labeling > Lock while a labelled layer read for the view is still loading or failed to read, on a map drawn in the background.
+**Where you see it:** taking Labeling > Lock while a labelled layer read for the view is still loading, failed to read or is drawn as a sample.
 
-**What to do:** Turn Lock off and on once the layer has loaded.
+**What to do:** Turn Lock off and on once the layer is drawn in full: loaded, or zoomed in past a sample. A layer that couldn't be read needs the view moved or its source fixed first.
 
 ### `dropped.locked-tile-label` { #dropped.locked-tile-label }
 
 A tile layer's own labels, such as a vector basemap's place and road names, are hidden while labels are locked on a flat Web Mercator map that isn't tilted: a frame drawn with a lock draws none of them. On the globe and in other projections, tile layers draw no labels of their own, so nothing is hidden there.
 
-**Where you see it:** in the map view, for the active map and the second map of a side-by-side view, when it is a flat Web Mercator map not tilted, for each tile layer drawn at an opacity above 0 that can draw labels: vector tiles, a vector tile archive or a map style whose style has a shown symbol layer drawing from a source in the style (with a `source-layer` for vector sources), or is still loading, and an archive whose type isn't known yet. A layer is named when Lock takes its lock, or when it starts drawing while Lock holds (added, shown, raised from opacity 0, picked as the basemap, read at last after a failed read, or the view flattened), once for each lock on that map (switching to another map and back while the lock holds does not name its layers again), whether or not any of its labels show yet. Renaming a layer or stepping its dated address with the time slider does not name it again. While Pause is on, tile labels are hidden by Pause, and the notice names them all the same. Not named: raster tiles, vector tiles drawn in shapes alone (layers a service named, or your own style layers without a symbol layer), a style of pictures alone (such as a satellite basemap's), or a style whose symbol layers lack a matching vector source or `source-layer` (the style's own notice says what it left out). Labels already on screen can stay until the map next redraws; a tilted view places every label afresh, so it still shows them.
+**Where you see it:** in the map view, for the active map and the second map of a side-by-side view, and with a picture or export of the map drawn while it holds a lock (a map image, PDF, SVG or GeoTIFF, a layout's map frame, a snapshot), when it is a flat Web Mercator map not tilted, for each tile layer drawn at an opacity above 0 that can draw labels: vector tiles, a vector tile archive or a map style whose style has a shown symbol layer drawing from a source in the style (with a `source-layer` for vector sources), or is still loading, and an archive whose type isn't known yet. A layer is named when Lock takes its lock, or when it starts drawing while Lock holds (added, shown, raised from opacity 0, picked as the basemap, read at last after a failed read, or the view flattened), once for each lock on that map (switching to another map and back while the lock holds does not name its layers again), whether or not any of its labels show yet. Renaming a layer or stepping its dated address with the time slider does not name it again. While Pause is on, tile labels are hidden by Pause, and the notice names them all the same. Not named: raster tiles, vector tiles drawn in shapes alone (layers a service named, or your own style layers without a symbol layer), a style of pictures alone (such as a satellite basemap's), or a style whose symbol layers lack a matching vector source or `source-layer` (the style's own notice says what it left out). Labels already on screen can stay until the map next redraws; a tilted view places every label afresh, so it still shows them.
 
 **What to do:** Turn Lock off to see them again, and Pause too if it is on.
 
@@ -701,6 +701,22 @@ Elevation tiles of a hillshade or color-relief layer couldn't be read (a server 
 **Where you see it:** the map view, an export or a layout map frame with a hillshade or color-relief layer (a tile layer whose style has a `raster-dem` source), when an elevation tile in view fails. A tile the server has no data for (HTTP 404 or 410), as is common over the sea, isn't this loss: the notice for those says how many tiles had no data. The notice gives how many tiles failed and why the first did.
 
 **What to do:** Check the layer's elevation tile address and that its server answers, then draw or export again. A map view says this once a project, with the count of the first view that had failures; an export says it again for its own. A tile that failed is asked for again after the tile cache's retry delay (60 seconds, or the delay the server asked for).
+
+### `dropped.relief-light` { #dropped.relief-light }
+
+Shaded Relief was drawn without its cast shadows, sky visibility, texture shading or landform-adapted light, because they couldn't be worked out (the raster is read in place with only its overview held, or they need more memory than is planned for them) or were still being worked out when the picture was made.
+
+**Where you see it:** an exported or shared map, a layout, report or presentation page and its preview, an animation or a 3D block, with a Shaded Relief layer. The notice names the layer and gives the reason. The map view says it too, as a plain notice with no loss code.
+
+**What to do:** Draw a raster read in place from a loaded copy, such as one clipped to the area drawn, and clip one that needs too much memory; where they were still being worked out, export again once the map shows them.
+
+### `dropped.table-detail` { #dropped.table-detail }
+
+A GeoPackage table was replaced, and the old table's indexes, triggers, titles and descriptions (its own or its columns'), metadata links or extension records went with it, as the new table is made without them.
+
+**Where you see it:** exporting a layer or table into a GeoPackage with `"mode": "replaceTable"`. The notice counts each kind. What every export makes again (the spatial index with its triggers) or a program only keeps for speed (a stored feature count) isn't counted, and a table that had nothing else is replaced without this loss.
+
+**What to do:** Add the layer as a new table to keep the old one, or make them again on the new table with a GeoPackage or SQLite tool, from a copy of the file made before replacing.
 
 ### `dropped.raster-tiles` { #dropped.raster-tiles }
 

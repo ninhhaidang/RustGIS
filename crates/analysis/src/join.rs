@@ -10,7 +10,10 @@
 //! they are found there and measured straight, in the system's unit times its length.
 
 use rustgis_data::{Coord, Dataset, FieldType, Geometry, Value, ValueRef};
-use rustgis_geom::{Aeqd, Extent, WGS84_MIN_RADIUS_M, geodesic_interpolate, wgs84_distance_m, wgs84_ring_perimeter_area_m2, wgs84_step_m};
+use rustgis_geom::body::EARTH;
+use rustgis_geom::{
+    Aeqd, EARTH_RADIUS_M, Extent, WGS84_MIN_RADIUS_M, geodesic_interpolate, wgs84_distance_m, wgs84_ring_perimeter_area_m2, wgs84_step_m,
+};
 use serde_json::Value as Json;
 
 /// Whether a coordinate is a place on the Earth in lon/lat: finite, with a latitude of ±90° at most
@@ -201,6 +204,64 @@ pub fn may_be_within(a: &Extent, b: &Extent, metres: f64) -> bool {
         return false;
     }
     dlon.is_none_or(|dlon| lon_gap(a, b) <= dlon)
+}
+
+/// The widest and highest box (degrees) around two features [`farther_than`] judges, and how far
+/// from the equator: a town, a state or a mid-sized country, nowhere near half the globe or a pole.
+const JUDGED_BOX_DEG: f64 = 20.0;
+const JUDGED_LAT_DEG: f64 = 85.0;
+
+/// Whether two features, every coordinate of theirs a number and within the lon/lat extents `a` and
+/// `b`, are surely farther apart than `metres` as [`distance_m`] measures, by their gaps in
+/// latitude and longitude taken together. ([`may_be_within`] takes each alone: a feature off to the
+/// north-east is farther than either gap.) `false` when unsure.
+///
+/// Only pairs in one box of [`JUDGED_BOX_DEG`] a side are judged, between 180°W and 180°E and
+/// within [`JUDGED_LAT_DEG`] of the equator, as written; any other is unsure, and so is one in a
+/// projected system's own plane, where [`may_be_within`] takes the gaps together already.
+///
+/// Along a path on the ellipsoid the meridian's radius of curvature M(φ) and the parallel's N(φ)
+/// both grow away from the equator. A path from `a` no longer than `metres` stays poleward of some
+/// latitude φ₀, so it is at least M(φ₀) times as long as its image on a unit sphere whose
+/// longitudes are stretched by N(φ₀)/M(φ₀), and that is at least the great circle between the
+/// image's ends. The haversine of two extents' gaps, with the smaller cosine of each, is no more
+/// than that of any two of their points.
+///
+/// Edges are measured straight in an azimuthal plane, where they bulge out of their extent. The
+/// plane is centered midway between a point of each feature. No two points of the box are more than
+/// 28.3° apart, so the center is within 30° of every vertex, a found point's own bulge included: a
+/// cap that small holds the great circle between any two of its points. There the bulge is at most
+/// about a ninth of R·(width² + height²), in radians, and nine times that is allowed.
+pub fn farther_than(a: &Extent, b: &Extent, metres: f64) -> bool {
+    let dlat = (b.min_y - a.max_y).max(a.min_y - b.max_y).max(0.0).to_radians();
+    let dlon = (b.min_x - a.max_x).max(a.min_x - b.max_x).max(0.0).to_radians();
+    if (dlat <= 0.0 && dlon <= 0.0) || crate::convert::plane() == crate::convert::Plane::Own {
+        return false;
+    }
+    let both = a.union(b);
+    if both.width().max(both.height()) > JUDGED_BOX_DEG
+        || both.min_x < -180.0
+        || both.max_x > 180.0
+        || both.min_y < -JUDGED_LAT_DEG
+        || both.max_y > JUDGED_LAT_DEG
+    {
+        return false;
+    }
+    let bulge = |e: &Extent| (e.width().to_radians().powi(2) + e.height().to_radians().powi(2)) * EARTH_RADIUS_M;
+    // With `spread`'s slack for rounding.
+    let reach = metres.max(0.0) * (1.0 + 1e-9) + 1e-3 + bulge(a) + bulge(b);
+    let equatorward = a.min_y.max(-a.max_y).max(0.0).to_radians();
+    let lat0 = (equatorward - reach / WGS84_MIN_RADIUS_M).max(0.0);
+    let e2 = EARTH.e2();
+    let w = 1.0 - e2 * lat0.sin().powi(2);
+    let (radius, stretch) = (EARTH.a * (1.0 - e2) / (w * w.sqrt()), w / (1.0 - e2));
+    let angle = reach / radius;
+    if angle >= std::f64::consts::PI {
+        return false;
+    }
+    let poleward = |e: &Extent| e.min_y.abs().max(e.max_y.abs()).to_radians();
+    let h = (dlat / 2.0).sin().powi(2) + poleward(a).cos() * poleward(b).cos() * (dlon * stretch / 2.0).sin().powi(2);
+    h > (angle / 2.0).sin().powi(2)
 }
 
 /// The lon/lat extent that holds every point within `metres` of `ext`, for looking features up in
@@ -533,6 +594,48 @@ mod tests {
         let (ea, eb) = (Extent::new(a.x, a.y, a.x, a.y), Extent::new(b.x, b.y, b.x, b.y));
         assert!(may_be_within(&ea, &eb, 10_000.0));
         assert!(search_box(&ea, 10_000.0).is_some_and(|e| e.max_y >= b.y));
+    }
+
+    /// A feature is ruled out only when it is farther than the distance measured to it, wide edges
+    /// that bulge out of their extents included, and never outside the box the test is sure in: past
+    /// 20°, across the antimeridian as written, by a pole, or opposite on the globe. Points in it are
+    /// ruled out within a thousandth of their distance, so the test is worth making.
+    #[test]
+    fn extents_ruled_out_together_are_farther_than_the_distance_measured() {
+        let mut state = 11u64;
+        let mut random = |lo: f64, hi: f64| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            lo + (hi - lo) * ((state >> 11) as f64 / (1u64 << 53) as f64)
+        };
+        for (lon, lat) in [(0.0, 0.0), (-100.0, 40.0), (180.0, 65.0), (180.0, -17.0), (30.0, 84.0), (0.0, -89.5)] {
+            for size in [0.0, 0.01, 1.0, 9.0, 18.0] {
+                for _ in 0..60 {
+                    let mut line = || {
+                        let (x, y) = (lon + random(-15.0, 15.0), lat + random(-3.0, 3.0));
+                        let mut end = || Coord::new(x + random(0.0, size), (y + random(0.0, size)).clamp(-90.0, 90.0));
+                        let (p, q) = (end(), end());
+                        // Half of them a turn away, as files hold either side of ±180°.
+                        let turn = if x > 180.0 && random(0.0, 1.0) < 0.5 { 360.0 } else { 0.0 };
+                        Geometry::Line(vec![vec![Coord::new(p.x - turn, p.y), Coord::new(q.x - turn, q.y)]])
+                    };
+                    let (a, b) = (line(), line());
+                    let (ea, eb) = (a.extent(), b.extent());
+                    let d = distance_m(&a, &b).unwrap();
+                    assert!(!farther_than(&ea, &eb, d), "{d} m: {a:?}, {b:?}");
+                    let both = ea.union(&eb);
+                    let judged = both.width().max(both.height()) <= 20.0
+                        && (both.min_x >= -180.0 && both.max_x <= 180.0)
+                        && (both.min_y >= -85.0 && both.max_y <= 85.0);
+                    assert!(judged || !farther_than(&ea, &eb, 0.0), "{a:?}, {b:?}");
+                    let near = 1e-4 * random(-1.0, 1.0);
+                    let opposite = a.map_coords(&|c| Coord::new(c.x - 180.0 + near, near - c.y)).extent();
+                    assert!(!farther_than(&ea, &opposite, 0.0), "{a:?}");
+                    if size == 0.0 && judged && d > 100.0 && d < 100_000.0 {
+                        assert!(farther_than(&ea, &eb, d * 0.999), "{d} m: {a:?}, {b:?}");
+                    }
+                }
+            }
+        }
     }
 
     /// Spatial Join's Largest overlap ranks overlaps by their area or length on the WGS 84

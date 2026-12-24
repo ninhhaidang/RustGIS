@@ -101,7 +101,7 @@ fn a_name_wider_than_its_classes_pushes_the_next_entry_and_no_class_of_its_own()
         assert_eq!(widths.len(), 4);
         let at = rows.iter().position(|r| matches!(r, LegendRow::Class(_, e, _) if e.label == "x0")).unwrap();
         let first_class = widest_at(&rows[at..=at], (1e6, 1.0));
-        let named = rows.iter().find(|r| matches!(r, LegendRow::Head(n) if n == name)).unwrap().text_width(1.0, Look::default());
+        let named = rows.iter().find(|r| matches!(r, LegendRow::Head(n, ..) if n == name)).unwrap().text_width(1.0, Look::default());
         // The first class's column is as wide as the class, not the name over it.
         assert_eq!(widths[1], first_class);
         // The next layer's starts past the name.
@@ -167,8 +167,11 @@ fn kinds_and_heights(rows: &[LegendRow]) -> (Vec<String>, Vec<f32>) {
 fn a_legend_picture_stays_under_its_name_and_keeps_its_height() {
     let map = layers("b", 1);
     let picture = std::sync::Arc::new(rustgis_tiles::cache::Payload::Image(Pixmap::new(40, 60).unwrap()));
-    let rows =
-        in_one_row(vec![LegendRow::Head("web".into()), LegendRow::Picture(picture), LegendRow::Plain(&map.layers[0], "c".into(), None)]);
+    let rows = in_one_row(vec![
+        LegendRow::Head("web".into(), None),
+        LegendRow::Picture(picture),
+        LegendRow::Plain(&map.layers[0], "c".into(), None),
+    ]);
     let (kinds, heights) = kinds_and_heights(&rows);
     assert_eq!(kinds, ["Break", "Head", "Picture", "Break", "Head", "Plain(c)"]);
     assert_eq!((heights[2], heights[5]), (60.0, LEGEND_ROW));
@@ -193,8 +196,8 @@ fn a_block_of_nested_sizes_goes_under_the_names_and_keeps_its_height() {
     let class = || legend_rows(&map, None, &opts(false)).into_iter().find(|r| matches!(r, LegendRow::Class(..))).unwrap();
     // After a class of its layer, and first under the name.
     for (rows, wanted) in [
-        (vec![LegendRow::Head("towns".into()), class(), block()], vec!["Break", "Head", "Class", "Break", "Under", "Sizes"]),
-        (vec![LegendRow::Head("towns".into()), block(), class()], vec!["Break", "Head", "Sizes", "Break", "Under", "Class"]),
+        (vec![LegendRow::Head("towns".into(), None), class(), block()], vec!["Break", "Head", "Class", "Break", "Under", "Sizes"]),
+        (vec![LegendRow::Head("towns".into(), None), block(), class()], vec!["Break", "Head", "Sizes", "Break", "Under", "Class"]),
     ] {
         let (kinds, heights) = kinds_and_heights(&in_one_row(rows));
         assert_eq!(kinds, wanted);

@@ -20,6 +20,21 @@ const MAX_SPAN: f64 = 180.0;
 /// The largest coordinate, in a projected plane's unit, whose squared differences (and their sums)
 /// stay finite: past it distinct distances overflow to the same infinity and tie.
 const MAX_COORD: f64 = 1e150;
+/// Metres in a degree of latitude, as the mean sphere takes it (the geometry crate's degree): a band
+/// on a longitude/latitude layer is measured flat, in degrees, from this. The ellipsoid's degree
+/// is up to 0.6% longer or shorter, which the run's message says.
+const METRES_PER_DEGREE: f64 = 111_195.08;
+/// The neighborhood choice of a band: every point within a distance. The other, the nearest
+/// points, is what any other value (or none) means, as the tool's `neighborhood` choices list only the two.
+const BAND: &str = "Distance band";
+
+/// Whom each point is compared with.
+enum Around {
+    /// Its `k` nearest other points.
+    Nearest(usize),
+    /// Every other point within `metres` on the ground; `shown` is the distance as it was asked for.
+    Band { metres: f64, shown: String },
+}
 
 /// Getis-Ord Gi* (Ord and Getis, 1995) with binary weights, the point itself included: for each
 /// point, its value and those of its `neighbors` nearest other points are summed and compared with
@@ -33,6 +48,13 @@ const MAX_COORD: f64 = 1e150;
 /// an approximation said in the result. Of equally near points the one first in the layer is
 /// taken, so a point with many coincident points has exactly `neighbors` distinct others, and the
 /// result is the same on any number of threads.
+///
+/// With the Distance band neighborhood, a point is compared instead with every other point within
+/// the distance, one exactly that far included, so `gi_neighbors` differs from point to point and
+/// the statistic's weight is that count and the point. A point with no other point in its band, or
+/// with every point in it (its statistic is 0/0), gets no score and is said; a band whose lookups
+/// add up to more than the work cap stops the run. Nothing is kept per lookup, so memory doesn't
+/// grow with the points a band reaches.
 ///
 /// Known limits: on a longitude/latitude layer, points spanning more than 180 degrees of longitude
 /// are refused rather than ranked across the antimeridian (wrapping around is not done yet), and
@@ -66,7 +88,12 @@ fn run_on_with_budget(inp: &dyn Inputs, p: &Json, threads: Option<usize>, budget
         return Err(rustgis_data::error::ErrorCode::MissingParameter.message(format!("{TOOL}: choose the value field")));
     }
     let fi = find_field_case_insensitive(ds, field)?;
-    let k = neighbors(p)?;
+    let around = around(p)?;
+    // The nearest points taken for each point; none for a band, whose points a query finds.
+    let k = match around {
+        Around::Nearest(k) => k,
+        Around::Band { .. } => 0,
+    };
     let fdr = p.get("fdr").and_then(Json::as_bool).unwrap_or(true);
     let own = crate::convert::plane() == crate::convert::Plane::Own;
 
@@ -117,15 +144,23 @@ fn run_on_with_budget(inp: &dyn Inputs, p: &Json, threads: Option<usize>, budget
     crate::control::advance(picked.len());
 
     let n = points.len();
-    let needed = k.saturating_add(2);
+    let banded = matches!(around, Around::Band { .. });
+    // A band needs a point, another and a third to compare them with; the nearest points, their own.
+    let needed = if banded { 3 } else { k.saturating_add(2) };
     if n < needed {
+        let with = if banded { "a distance band".to_string() } else { format!("{k} neighbor(s)") };
         return Err(format!(
-            "{TOOL} with {k} neighbor(s) needs at least {needed} points with a value, and '{}' has {n}{}",
+            "{TOOL} with {with} needs at least {needed} points with a value, and '{}' has {n}{}",
             ds.name,
             left.summary().map_or(String::new(), |why| format!(" ({why})"))
         ));
     }
-    let per_thread = k.saturating_add(1).saturating_mul(std::mem::size_of::<Candidate>()).saturating_add(CHUNK * 16);
+    // Each thread holds one chunk of `Cell` results, plus the candidate buffer in nearest mode.
+    let chunk_bytes = CHUNK.saturating_mul(std::mem::size_of::<Cell>());
+    let per_thread =
+        if banded { chunk_bytes } else { k.saturating_add(1).saturating_mul(std::mem::size_of::<Candidate>()).saturating_add(chunk_bytes) };
+    // Per-point `Cell` results are held twice at the peak: in each chunk's vector, then joined.
+    let fixed = fixed.saturating_add(n.saturating_mul(2 * std::mem::size_of::<Cell>()));
     if fixed.saturating_add(per_thread) > budget {
         return Err(too_big(fixed.saturating_add(per_thread)));
     }
@@ -164,20 +199,32 @@ fn run_on_with_budget(inp: &dyn Inputs, p: &Json, threads: Option<usize>, budget
     }
     let stats = Stats::of(&points, origin)?;
 
-    let work_per_point = crate::knn::query_work(n, k + 1).saturating_add(k);
+    // What a point's lookup costs: for a band, the work of the default neighbors, as how many points
+    // it reaches isn't known before it is run (it is counted as the points are, below).
+    let asked = if banded { DEFAULT_NEIGHBORS } else { k };
+    let work_per_point = crate::knn::query_work(n, asked + 1).saturating_add(asked);
     let work = n.saturating_mul(work_per_point);
     let remaining = budget.saturating_sub(fixed);
     let threads = threads.unwrap_or_else(|| {
-        let t = crate::parallel::threads_for_rows(n, work, per_thread);
-        remaining.checked_div(per_thread).map_or(t, |extra| t.min(1 + extra))
+        // A band's work isn't known before it runs; its most is every point from each, so a layer
+        // too small for threads to pay is on one, and a larger one is not held to the default's.
+        let t = crate::parallel::threads_for_rows(n, if banded { n.saturating_mul(n) } else { work }, per_thread);
+        remaining.saturating_sub(per_thread).checked_div(per_thread).map_or(t, |extra| t.min(1 + extra))
     });
     let cap = crate::parallel::work_cap(MAX_WORK, threads);
-    if work > cap {
+    if !banded && work > cap {
         return Err(format!(
             "{TOOL} of {n} points with {k} neighbors is too much work, more than the {cap} lookups this computer takes on {threads} thread(s); use fewer neighbors or select fewer points{}",
             crate::parallel::UNCAPPED_HINT
         ));
     }
+    // A band's squared radius, in the units of the points (and what the lookups of every point have
+    // visited so far, which is refused past the cap: a wide band reaches about n points from each).
+    let r2 = match &around {
+        Around::Band { metres, .. } => Some(band_r2(*metres, own)?),
+        Around::Nearest(_) => None,
+    };
+    let spent = std::sync::atomic::AtomicUsize::new(0);
 
     let index = KnnIndex::build_with_budget(&points, budget)?;
     let chunks: Vec<(usize, usize)> = (0..n).step_by(CHUNK).map(|from| (from, (from + CHUNK).min(n))).collect();
@@ -189,12 +236,45 @@ fn run_on_with_budget(inp: &dyn Inputs, p: &Json, threads: Option<usize>, budget
         |(near, pace): &mut (Vec<Candidate>, crate::control::Pace), _, &(from, to)| {
             let mut zs = Vec::with_capacity(to - from);
             for i in from..to {
-                if pace.stop(work_per_point) {
+                if pace.stop(if banded { 1 } else { work_per_point }) {
                     return Err(crate::control::CANCELLED.to_string());
                 }
                 let &(at, value) = points.get(i).ok_or_else(|| missing_neighbors(k))?;
                 // East-west differences shrink with latitude in degrees; a projected plane's don't.
                 let kx = if own { 1.0 } else { at.y.to_radians().cos() };
+                if let Some(r2) = r2 {
+                    // The point itself is in its own band (it is no distance from itself), and the
+                    // points on its place are others. Its value and theirs are summed as the tree
+                    // gives them, in an order that is the same on any number of threads.
+                    let (mut sum, mut within, mut found_itself) = (0.0, 0usize, false);
+                    let visited = index
+                        .within(at, kx, r2, &mut |j| {
+                            found_itself |= j == i;
+                            if let Some(&(_, v)) = points.get(j) {
+                                sum += v;
+                                within += 1;
+                            }
+                        })
+                        .ok_or_else(|| format!("{TOOL} could not search its points; filter or clip them and run it again"))?;
+                    if !found_itself {
+                        return Err(format!("{TOOL} could not find a point in its own band; check the layer's coordinates"));
+                    }
+                    if spent.fetch_add(visited, std::sync::atomic::Ordering::Relaxed).saturating_add(visited) > cap {
+                        return Err(format!(
+                            "{TOOL} of {n} points with this distance band is too much work, more than the {cap} lookups this computer takes on {threads} thread(s); use a smaller distance or select fewer points{}",
+                            crate::parallel::UNCAPPED_HINT
+                        ));
+                    }
+                    if pace.stop(visited) {
+                        return Err(crate::control::CANCELLED.to_string());
+                    }
+                    // Alone, a point has no one to be compared with; with every point in its band it
+                    // is compared with all there are, and the statistic is 0/0. Neither has a score.
+                    let z = if within <= 1 || within >= n { None } else { Some(stats.z(sum, within)?) };
+                    zs.push(Cell { z, neighbors: within.saturating_sub(1) });
+                    crate::control::advance(1);
+                    continue;
+                }
                 index.nearest(at, kx, k + 1, near);
                 // The point itself is found by its place in the layer, never by its distance: points
                 // on the same place are others. Past the first k + 1 (a crowd of coincident points
@@ -214,15 +294,27 @@ fn run_on_with_budget(inp: &dyn Inputs, p: &Json, threads: Option<usize>, budget
                 for c in near.iter() {
                     sum += points.get(c.index).ok_or_else(|| missing_neighbors(k))?.1;
                 }
-                zs.push(stats.z(sum, k + 1)?);
+                zs.push(Cell { z: Some(stats.z(sum, k + 1)?), neighbors: k });
                 crate::control::advance(1);
             }
             Ok::<_, String>(zs)
         },
     )?;
-    let z: Vec<f64> = parts.into_iter().flatten().collect();
+    let cells: Vec<Cell> = parts.into_iter().flatten().collect();
     crate::control::check()?;
-    let p_values: Vec<f64> = z.iter().map(|&z| crate::trend::erfc(z.abs() / std::f64::consts::SQRT_2)).collect();
+    // Points a band gave no score are said as rows left with empty results (see `Left`).
+    left.alone += cells.iter().filter(|c| c.z.is_none() && c.neighbors == 0).count();
+    left.whole += cells.iter().filter(|c| c.z.is_none() && c.neighbors > 0).count();
+    // The p-values, and their adjustment, are of the points that have a score: the tests made.
+    let p_values: Vec<f64> = cells.iter().filter_map(|c| c.z).map(|z| crate::trend::erfc(z.abs() / std::f64::consts::SQRT_2)).collect();
+    let tested = p_values.len();
+    if tested == 0 {
+        // An unusable result is an error, not a layer of empty rows.
+        return Err(format!(
+            "{TOOL}: no point has a score: {} with no other point in the band and {} with every point in it; use a distance that reaches some points but not all",
+            left.alone, left.whole
+        ));
+    }
     let binned = if fdr { adjust_bh(&p_values) } else { p_values.clone() };
 
     let mut out = copy_schema(ds, out_name(p, format!("{}_HotSpots", ds.name)), ds.geometry_type);
@@ -235,7 +327,7 @@ fn run_on_with_budget(inp: &dyn Inputs, p: &Json, threads: Option<usize>, budget
         let name = unique_field(&out, name);
         out.fields.push(Field::new(name, ty));
     }
-    let (mut hot, mut cold) = (0usize, 0usize);
+    let (mut hot, mut cold, mut scored) = (0usize, 0usize, 0usize);
     let mut analyzed = row_of.iter().enumerate().peekable();
     for (done, &row) in picked.iter().enumerate() {
         if done % LOOK_EVERY == 0 {
@@ -245,36 +337,54 @@ fn run_on_with_budget(inp: &dyn Inputs, p: &Json, threads: Option<usize>, budget
         let mut attrs: Vec<Value> = (0..ds.fields.len()).map(|i| f.value(i).to_value()).collect();
         match analyzed.next_if(|&(_, &r)| r == row) {
             Some((j, _)) => {
-                let (zj, pj, qj) = (z.get(j).copied(), p_values.get(j).copied(), binned.get(j).copied());
-                let bin = match (zj, qj) {
-                    (Some(zj), Some(qj)) => bin_of(zj, qj),
-                    _ => 0,
-                };
-                hot += usize::from(bin > 0);
-                cold += usize::from(bin < 0);
-                attrs.extend([
-                    zj.map_or(Value::Null, Value::Float),
-                    pj.map_or(Value::Null, Value::Float),
-                    Value::Int(i64::from(bin)),
-                    Value::Int(i64::try_from(k).unwrap_or(i64::MAX)),
-                ]);
+                let cell = cells.get(j);
+                let neighbors = cell.map_or(0, |c| c.neighbors);
+                let neighbors = Value::Int(i64::try_from(neighbors).unwrap_or(i64::MAX));
+                match cell.and_then(|c| c.z) {
+                    Some(zj) => {
+                        let (pj, qj) = (p_values.get(scored).copied(), binned.get(scored).copied());
+                        scored += 1;
+                        let bin = qj.map_or(0, |qj| bin_of(zj, qj));
+                        hot += usize::from(bin > 0);
+                        cold += usize::from(bin < 0);
+                        attrs.extend([Value::Float(zj), pj.map_or(Value::Null, Value::Float), Value::Int(i64::from(bin)), neighbors]);
+                    }
+                    // A point a band gave no score keeps how many points were in it.
+                    None => attrs.extend([Value::Null, Value::Null, Value::Null, neighbors]),
+                }
             }
             None => attrs.extend([Value::Null, Value::Null, Value::Null, Value::Null]),
         }
         out.push_next(f.geometry().cloned(), attrs);
     }
 
-    let mut messages = vec![format!("{TOOL}: {n} points, {k} neighbors; {hot} hot (bin > 0), {cold} cold (bin < 0)")];
+    let mut messages = vec![match &around {
+        Around::Nearest(_) => format!("{TOOL}: {n} points, {k} neighbors; {hot} hot (bin > 0), {cold} cold (bin < 0)"),
+        Around::Band { shown, .. } => {
+            let counts = cells.iter().map(|c| c.neighbors);
+            let (low, high) = counts.clone().fold((usize::MAX, 0), |(lo, hi), c| (lo.min(c), hi.max(c)));
+            let mean = counts.sum::<usize>() as f64 / cells.len().max(1) as f64;
+            format!(
+                "{TOOL}: {n} points, a distance band of {shown}; {low} to {high} neighbors a point ({mean:.1} on average); {hot} hot (bin > 0), {cold} cold (bin < 0)"
+            )
+        }
+    }];
     messages.push(if fdr {
-        format!("Bins use Benjamini-Hochberg adjusted p-values over the {n} points analyzed; gi_p is the unadjusted p-value")
+        format!("Bins use Benjamini-Hochberg adjusted p-values over the {tested} points scored; gi_p is the unadjusted p-value")
     } else {
         "Bins use the unadjusted p-values".to_string()
     });
     if !own {
-        messages.push(
+        let how = if banded {
+            "A point is in a band by an approximate flat distance on longitude/latitude, with east-west differences scaled by the cosine of the latitude and a degree of latitude taken as 111.195 km, so points near the edge of a band can fall on either side of it"
+        } else {
             "Neighbors are ranked by an approximate flat distance on longitude/latitude, with east-west differences scaled by the cosine of the latitude"
-                .to_string(),
-        );
+        };
+        messages.push(how.to_string());
+    }
+    let distance_given = p.get("distance").is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|t| !t.trim().is_empty()));
+    if !banded && distance_given {
+        messages.push("Distance is used only with the Distance band neighborhood, so it was not used".to_string());
     }
     let losses = left
         .summary()
@@ -285,6 +395,58 @@ fn run_on_with_budget(inp: &dyn Inputs, p: &Json, threads: Option<usize>, budget
         .into_iter()
         .collect();
     Ok(ToolResult { findings: None, losses, output: Output::Layer(out), messages })
+}
+
+/// The Neighborhood parameter and what it reads: the Neighbors of the nearest points (the default),
+/// or the Distance and its Units of a band. A parameter of the other choice isn't read.
+fn around(p: &Json) -> Result<Around, String> {
+    if s(p, "neighborhood") != BAND {
+        return Ok(Around::Nearest(neighbors(p)?));
+    }
+    let given = p.get("distance").filter(|v| !v.is_null() && v.as_str().is_none_or(|t| !t.trim().is_empty()));
+    let Some(given) = given else {
+        return Err(rustgis_data::error::ErrorCode::MissingParameter.message(format!("{TOOL}: choose the distance of the band")));
+    };
+    let distance = num(p, "distance")
+        .filter(|&d| d > 0.0)
+        .ok_or_else(|| rustgis_data::error::ErrorCode::InvalidParameter.message("Distance must be a number above 0"))?;
+    let units = s(p, "units");
+    let metres = to_metres(distance, units)?;
+    if !metres.is_finite() {
+        return Err(rustgis_data::error::ErrorCode::InvalidParameter.message("Distance is too large"));
+    }
+    let shown = given.as_str().map_or_else(|| given.to_string(), |t| t.trim().to_string());
+    let unit = if units.is_empty() { "Kilometers" } else { units };
+    // One is said in the singular: a kilometer, a mile, a foot.
+    let word = match (unit, distance == 1.0) {
+        ("Feet", true) => "foot".to_string(),
+        (u, true) => u.trim_end_matches('s').to_lowercase(),
+        (u, false) => u.to_lowercase(),
+    };
+    Ok(Around::Band { metres, shown: format!("{shown} {word}") })
+}
+
+/// The radius of a band of `metres` in the units its layer's points are in: a projected layer's own
+/// unit (feet, say), flat as its tools measure; degrees of latitude on longitude/latitude, which the
+/// query scales east-west by the cosine of the latitude. Its square, which the query compares
+/// squared distances with (infinite for a band no layer could outgrow); a band too small to be
+/// told from none, or too large to hold, is an error.
+fn band_r2(metres: f64, own: bool) -> Result<f64, String> {
+    let radius = if own {
+        crate::convert::own_length(metres)
+            .ok_or_else(|| rustgis_data::error::ErrorCode::InvalidParameter.message("Distance has no length in this layer's units"))?
+    } else {
+        metres / METRES_PER_DEGREE
+    };
+    // The band's edge is in, but converting from metres rounds: seven feet come back as
+    // 6.999999999999999, and the points exactly that far would fall out. A few units of the last
+    // place of room keep them in, and take in none a real distance apart.
+    let r2 = radius * radius * (1.0 + 8.0 * f64::EPSILON);
+    if !radius.is_finite() || radius <= 0.0 || r2 == 0.0 {
+        return Err(rustgis_data::error::ErrorCode::InvalidParameter
+            .message("Distance is too small or too large for this layer's units; give the band in units that suit the layer"));
+    }
+    Ok(r2)
 }
 
 /// The Neighbors parameter: a whole number of at least 1, [`DEFAULT_NEIGHBORS`] when not given.
@@ -324,6 +486,13 @@ fn single_point(g: Option<&Geometry>) -> Result<Coord, Skip> {
     if c.is_finite() { Ok(c) } else { Err(Skip::NoPlace) }
 }
 
+/// A point's result: its score (none when a band gave it no one to compare with, or everyone) and
+/// how many other points it was compared with.
+struct Cell {
+    z: Option<f64>,
+    neighbors: usize,
+}
+
 /// What the output holds for the `picked` rows besides the results: each row's slots, its geometry
 /// and the text of its attributes, copied from the input. An estimate that counts every value as
 /// held on its own, as the output builds them, so a layer stored as columns is not undercounted.
@@ -351,13 +520,18 @@ fn output_bytes(ds: &Dataset, picked: &[usize]) -> Result<usize, String> {
     Ok(total)
 }
 
-/// The rows left out, by kind (each row once, by the first kind it fails: geometry, then value).
+/// The rows left out, by kind (each row once, by the first kind it fails: geometry, then value),
+/// and the points of a distance band left without a score.
 #[derive(Default)]
 struct Left {
     no_value: usize,
     no_geometry: usize,
     no_place: usize,
     not_single: usize,
+    /// With no other point in the band.
+    alone: usize,
+    /// With every point in the band, so nothing to compare them with.
+    whole: usize,
 }
 
 impl Left {
@@ -370,7 +544,7 @@ impl Left {
     }
 
     fn total(&self) -> usize {
-        self.no_value + self.no_geometry + self.no_place + self.not_single
+        self.no_value + self.no_geometry + self.no_place + self.not_single + self.alone + self.whole
     }
 
     /// What was left out, each kind with its count; none when nothing was.
@@ -380,6 +554,8 @@ impl Left {
             (self.no_geometry, "with no geometry"),
             (self.no_place, "with a coordinate that is not a finite number"),
             (self.not_single, "with an empty or multi-part geometry"),
+            (self.alone, "with no other point in the distance band"),
+            (self.whole, "with every point in the distance band"),
         ]
         .into_iter()
         .filter(|&(n, _)| n > 0)
@@ -989,5 +1165,262 @@ mod tests {
         assert_eq!(names, ["v", "gi_z", "gi_z_2", "gi_p", "gi_bin", "gi_neighbors"]);
         let e = run_tool(line(), true, serde_json::json!({"field": "nothing"})).unwrap_err();
         assert!(e.contains("no field named"), "{e}");
+    }
+
+    /// Six points a metre apart on a line, with the values 1 to 6. The mean is 3.5 and the squared
+    /// deviations add to 17.5, so the spread is sqrt(17.5 / 6) and a point whose band holds `w` of the
+    /// six scores (sum - 3.5 w) / (spread sqrt(w (6 - w) / 5)).
+    fn unit_line() -> Dataset {
+        points(&[(0.0, 0.0, 1.0), (1.0, 0.0, 2.0), (2.0, 0.0, 3.0), (3.0, 0.0, 4.0), (4.0, 0.0, 5.0), (5.0, 0.0, 6.0)])
+    }
+
+    /// A distance band of `metres`.
+    fn band(metres: f64) -> Json {
+        serde_json::json!({"neighborhood": "Distance band", "distance": metres, "units": "Meters"})
+    }
+
+    /// The scores of [`unit_line`] in a band of one metre, which holds each point and the points
+    /// exactly one metre from it: the two ends have `w` = 2 (sums 3 and 11), the middle four 3 (sums
+    /// 6, 9, 12 and 15). Their scores are -4 / sqrt(14/3), -4.5 / sqrt(5.25), -1.5 / sqrt(5.25), and
+    /// the mirror of those.
+    fn unit_line_scores() -> [f64; 6] {
+        let (end, mid, low) = (4.0 / (14.0f64 / 3.0).sqrt(), 4.5 / 5.25f64.sqrt(), 1.5 / 5.25f64.sqrt());
+        [-end, -mid, -low, low, mid, end]
+    }
+
+    #[test]
+    fn a_distance_band_scores_match_the_hand_computation() {
+        let r = run_tool(unit_line(), true, band(1.0)).unwrap();
+        // A clean run says nothing was lost.
+        assert!(r.losses.is_empty(), "{:?}", r.losses.iter().map(|l| &l.text).collect::<Vec<_>>());
+        let out = table(r);
+        assert_close(&column(&out, "gi_z"), &unit_line_scores(), 1e-9);
+        // A point exactly one metre away is in the band: the ends have one neighbor, the rest two.
+        assert_eq!(column(&out, "gi_neighbors"), [1.0, 2.0, 2.0, 2.0, 2.0, 1.0].map(Some));
+        // Raw p-values: 2 * (1 - Phi(1.8516)) is 0.064 (bin 1), 2 * (1 - Phi(1.9640)) 0.0495 (bin 2),
+        // 2 * (1 - Phi(0.6547)) 0.513 (bin 0).
+        let raw = table(
+            run_tool(unit_line(), true, {
+                let mut p = band(1.0);
+                p["fdr"] = serde_json::json!(false);
+                p
+            })
+            .unwrap(),
+        );
+        assert_close(&column(&raw, "gi_bin"), &[-1.0, -2.0, 0.0, 0.0, 2.0, 1.0], 1e-9);
+        // The default units are kilometers: a thousandth of one is a metre.
+        let km = table(run_tool(unit_line(), true, serde_json::json!({"neighborhood": "Distance band", "distance": 0.001})).unwrap());
+        assert_close(&column(&km, "gi_z"), &unit_line_scores(), 1e-9);
+    }
+
+    /// Just under the distance leaves out the points exactly that far: nobody has a neighbor.
+    #[test]
+    fn a_distance_band_includes_the_points_exactly_that_far_and_no_farther() {
+        let e = run_tool(unit_line(), true, band(0.999_999)).unwrap_err();
+        assert!(e.contains("no point has a score") && e.contains("6 with no other point in the band"), "{e}");
+    }
+
+    #[test]
+    fn a_point_alone_in_its_band_is_kept_empty_and_said() {
+        // x = 100 is far from the five points a metre apart.
+        let ds = points(&[(0.0, 0.0, 1.0), (1.0, 0.0, 2.0), (2.0, 0.0, 3.0), (3.0, 0.0, 4.0), (4.0, 0.0, 5.0), (100.0, 0.0, 10.0)]);
+        let r = run_tool(ds, true, band(1.5)).unwrap();
+        assert_eq!(r.losses.len(), 1);
+        assert_eq!(r.losses[0].code, LossCode::DroppedCalculationResult);
+        let text = r.losses[0].text.clone();
+        assert!(
+            text.contains("1 of 6 row(s) kept with empty results") && text.contains("1 with no other point in the distance band"),
+            "{text}"
+        );
+        let out = table(r);
+        assert_eq!(column(&out, "gi_neighbors"), [1.0, 2.0, 2.0, 2.0, 1.0, 0.0].map(Some));
+        let z = column(&out, "gi_z");
+        assert!(z[..5].iter().all(Option::is_some) && z[5].is_none(), "{z:?}");
+        assert_eq!(column(&out, "gi_bin")[5], None);
+    }
+
+    #[test]
+    fn a_point_with_every_point_in_its_band_is_kept_empty_and_said() {
+        // From x = 2, all of 0, 1, 2 and 10 are within 8.5 metres: the statistic would be 0/0.
+        let ds = points(&[(0.0, 0.0, 1.0), (1.0, 0.0, 2.0), (2.0, 0.0, 3.0), (10.0, 0.0, 4.0)]);
+        let r = run_tool(ds, true, band(8.5)).unwrap();
+        assert!(r.losses[0].text.contains("1 with every point in the distance band"), "{}", r.losses[0].text);
+        assert!(r.messages[0].contains("1 to 3 neighbors a point"), "{:?}", r.messages);
+        let out = table(r);
+        assert_eq!(column(&out, "gi_neighbors"), [2.0, 2.0, 3.0, 1.0].map(Some));
+        let z = column(&out, "gi_z");
+        assert!(z[2].is_none() && [0, 1, 3].iter().all(|&i| z[i].is_some()), "{z:?}");
+    }
+
+    #[test]
+    fn a_band_nobody_can_be_scored_in_is_an_error() {
+        let e = run_tool(unit_line(), true, band(1000.0)).unwrap_err();
+        assert!(e.contains("no point has a score") && e.contains("6 with every point in it"), "{e}");
+    }
+
+    #[test]
+    fn the_distance_of_a_band_must_be_a_number_above_zero_the_layer_can_use() {
+        let e = run_tool(unit_line(), true, serde_json::json!({"neighborhood": "Distance band"})).unwrap_err();
+        assert!(e.contains("choose the distance"), "{e}");
+        for bad in
+            [serde_json::json!(0), serde_json::json!(-1), serde_json::json!("abc"), serde_json::json!("1e999"), serde_json::json!(true)]
+        {
+            let e = run_tool(unit_line(), true, serde_json::json!({"neighborhood": "Distance band", "distance": bad, "units": "Meters"}))
+                .unwrap_err();
+            assert!(e.contains("Distance must be a number above 0"), "{bad}: {e}");
+        }
+        // Too small to be told from none, or past what a number holds, is said, not run.
+        let e = run_tool(unit_line(), true, band(1e-300)).unwrap_err();
+        assert!(e.contains("too small or too large"), "{e}");
+        let e = run_tool(unit_line(), true, serde_json::json!({"neighborhood": "Distance band", "distance": 1e308, "units": "Kilometers"}))
+            .unwrap_err();
+        assert!(e.contains("too large") || e.contains("no point has a score"), "{e}");
+        // Units and neighborhoods are one of the listed, never another taken for the default.
+        assert!(
+            run_tool(unit_line(), true, serde_json::json!({"neighborhood": "Distance band", "distance": 1, "units": "Parsecs"})).is_err()
+        );
+        assert!(run_tool(unit_line(), true, serde_json::json!({"neighborhood": "Band", "distance": 1})).is_err());
+    }
+
+    /// The edge of a band is in whatever unit it is given: seven feet come back from metres as
+    /// 6.999999999999999, and points exactly seven feet apart are in each other's bands. A band
+    /// a foot shorter leaves each point alone.
+    #[test]
+    fn a_band_in_feet_includes_the_points_exactly_that_far() {
+        use crate::convert::{EAST_NORTH, Plane, RunPlane, install};
+        let _feet = install(RunPlane { plane: Plane::Own, unit_m: 0.3048, axes: EAST_NORTH });
+        let rows = [(0.0, 0.0, 1.0), (7.0, 0.0, 4.0), (14.0, 0.0, 2.0), (21.0, 0.0, 9.0)];
+        let band_of = |feet: f64| {
+            let m = layers(points(&rows), Crs::Epsg(2263));
+            let params =
+                serde_json::json!({"input": "pts", "field": "v", "neighborhood": "Distance band", "distance": feet, "units": "Feet"});
+            run_on(&m, &params, Some(1))
+        };
+        let out = table(band_of(7.0).unwrap());
+        let neighbors = column(&out, "gi_neighbors");
+        assert_eq!(neighbors, vec![Some(1.0), Some(2.0), Some(2.0), Some(1.0)]);
+        let e = band_of(6.0).unwrap_err();
+        assert!(e.contains("no point has a score"), "{e}");
+    }
+
+    /// One is said in the singular.
+    #[test]
+    fn a_distance_of_one_is_said_in_the_singular() {
+        let say = |units: &str, d: u32| match around(&serde_json::json!({"neighborhood": "Distance band", "distance": d, "units": units})) {
+            Ok(Around::Band { shown, .. }) => shown,
+            _ => String::new(),
+        };
+        assert_eq!(say("Kilometers", 1), "1 kilometer");
+        assert_eq!(say("Miles", 1), "1 mile");
+        assert_eq!(say("Feet", 1), "1 foot");
+        assert_eq!(say("Meters", 1), "1 meter");
+        assert_eq!(say("Feet", 2), "2 feet");
+    }
+
+    #[test]
+    fn a_distance_given_without_a_band_is_said_to_be_unused() {
+        let plain = run_tool(line(), true, serde_json::json!({"neighbors": 2})).unwrap();
+        assert!(!plain.messages.join("\n").contains("Distance is used only"));
+        let given = run_tool(line(), true, serde_json::json!({"neighbors": 2, "distance": 5})).unwrap();
+        assert!(given.messages.join("\n").contains("Distance is used only with the Distance band neighborhood"), "{:?}", given.messages);
+        // Nothing else changes: the nearest points are used as before.
+        assert_eq!(column(&table(given), "gi_z"), column(&table(plain), "gi_z"));
+    }
+
+    /// The band of a longitude/latitude layer is measured flat in degrees: at latitude 60 a tenth of a
+    /// degree of longitude is 5.56 km, so a band of 6 km holds the next point but not the one after.
+    #[test]
+    fn a_distance_band_on_longitude_latitude_is_measured_flat_and_said() {
+        let rows: Vec<(f64, f64, f64)> = (0..6).map(|i| (10.0 + 0.1 * f64::from(i), 60.0, f64::from(i) + 1.0)).collect();
+        let r = run_tool(points(&rows), false, serde_json::json!({"neighborhood": "Distance band", "distance": 6, "units": "Kilometers"}))
+            .unwrap();
+        let said = r.messages.join("\n");
+        assert!(said.contains("approximate flat distance on longitude/latitude") && said.contains("111.195 km"), "{said}");
+        let out = table(r);
+        assert_close(&column(&out, "gi_z"), &unit_line_scores(), 1e-9);
+        assert_eq!(column(&out, "gi_neighbors"), [1.0, 2.0, 2.0, 2.0, 2.0, 1.0].map(Some));
+    }
+
+    /// A band's scores against a plain reference: for each of 200 points scattered over 150 metres a
+    /// side (about one other point in a band, so some have none), everything within 6 metres by
+    /// squared distance, summed and scored by the formula.
+    #[test]
+    fn a_distance_band_matches_a_brute_force_reference() {
+        let mut seed = 987_654_321u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let rows: Vec<(f64, f64, f64)> = (0..200).map(|_| (next() * 150.0, next() * 150.0, next() * 100.0)).collect();
+        let n = rows.len() as f64;
+        let mean = rows.iter().map(|r| r.2).sum::<f64>() / n;
+        let spread = (rows.iter().map(|r| (r.2 - mean) * (r.2 - mean)).sum::<f64>() / n).sqrt();
+        let (mut want_z, mut want_n) = (Vec::new(), Vec::new());
+        for a in &rows {
+            let inside: Vec<f64> = rows.iter().filter(|b| (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2) <= 36.0).map(|b| b.2).collect();
+            let w = inside.len() as f64;
+            want_n.push(Some(w - 1.0));
+            want_z.push((w > 1.0 && w < n).then(|| (inside.iter().sum::<f64>() - mean * w) / (spread * (w * (n - w) / (n - 1.0)).sqrt())));
+        }
+        let out = table(run_tool(points(&rows), true, band(6.0)).unwrap());
+        assert_eq!(column(&out, "gi_neighbors"), want_n);
+        let got = column(&out, "gi_z");
+        assert!(want_z.iter().any(Option::is_some) && want_z.iter().any(Option::is_none), "the case has points with and without a score");
+        for (i, (g, w)) in got.iter().zip(&want_z).enumerate() {
+            match (g, w) {
+                (Some(g), Some(w)) => assert!((g - w).abs() < 1e-9, "point {i}: {g} is not {w}"),
+                (None, None) => {}
+                _ => panic!("point {i}: {g:?} against {w:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_same_band_scores_come_back_on_any_number_of_threads() {
+        // 300 points on a grid of whole degrees (170 by 80), with repeated places and values, and a
+        // band of 300 km (about 2.7 degrees): some points have no one in their band, some have
+        // several, and the five chunks of a run on several threads are not all alike.
+        let mut seed = 54_321u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as f64 / f64::from(1u32 << 31)
+        };
+        let rows: Vec<(f64, f64, f64)> =
+            (0..300).map(|_| ((next() * 170.0).floor(), (next() * 80.0).floor(), (next() * 100.0).floor())).collect();
+        let m = layers(points(&rows), Crs::LonLat);
+        let params = serde_json::json!({
+            "input": "pts", "field": "v", "neighborhood": "Distance band", "distance": 300, "units": "Kilometers"
+        });
+        let bits = |threads| {
+            let out = table(run_on(&m, &params, Some(threads)).unwrap());
+            ["gi_z", "gi_p", "gi_bin", "gi_neighbors"].map(|c| column(&out, c).iter().map(|v| v.map(f64::to_bits)).collect::<Vec<_>>())
+        };
+        let one = bits(1);
+        assert_eq!(one, bits(4));
+        assert_eq!(one, bits(3));
+        assert!(one[0].iter().any(Option::is_some) && one[0].iter().any(Option::is_none));
+    }
+
+    #[test]
+    fn a_distance_band_counts_its_results_and_output_against_the_budget() {
+        use crate::convert::{EAST_NORTH, Plane, RunPlane, install};
+        let _metres = install(RunPlane { plane: Plane::Own, unit_m: 1.0, axes: EAST_NORTH });
+        let params =
+            serde_json::json!({"input": "pts", "field": "v", "neighborhood": "Distance band", "distance": 0.02, "units": "Meters"});
+        let e = run_on_with_budget(&layers(wide_line(10_000), Crs::Epsg(32633)), &params, Some(1), 50_000).unwrap_err();
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&e), Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded), "{e}");
+        run_on_with_budget(&layers(wide_line(1), Crs::Epsg(32633)), &params, Some(1), 50_000).unwrap();
+        // Counting the two copies of `Cell` results (48 bytes a point) plus a chunk buffer refuses a
+        // budget that only covers `ROW_BYTES`, the k-d index and the output copy.
+        let rows: Vec<(f64, f64, f64)> = (0..100).map(|i| (f64::from(i), 0.0, f64::from((i * 7) % 13))).collect();
+        let ds = points(&rows);
+        let picked: Vec<usize> = (0..rows.len()).collect();
+        let without_cells = rows.len() * ROW_BYTES + crate::knn::index_bytes(rows.len()) + output_bytes(&ds, &picked).unwrap();
+        let band_params =
+            serde_json::json!({"input": "pts", "field": "v", "neighborhood": "Distance band", "distance": 1.5, "units": "Meters"});
+        let e = run_on_with_budget(&layers(ds.clone(), Crs::Epsg(32633)), &band_params, Some(1), without_cells).unwrap_err();
+        assert_eq!(rustgis_data::error::ErrorCode::from_message(&e), Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded), "{e}");
+        let with_cells = without_cells + rows.len() * 2 * std::mem::size_of::<Cell>() + CHUNK * std::mem::size_of::<Cell>();
+        run_on_with_budget(&layers(ds, Crs::Epsg(32633)), &band_params, Some(1), with_cells).unwrap();
     }
 }

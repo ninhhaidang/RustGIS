@@ -627,12 +627,16 @@ impl WarpPlan {
         made::note();
         // The fit grows with the points (a spline's is cubic): made here, off the window.
         let fit = georef::fit(self.kind, &self.points)?;
+        self.run_with_fit(fit, encode)
+    }
+
+    fn run_with_fit(self, fit: georef::Fit, encode: bool) -> Result<Warped, String> {
         let source = match &self.from_file {
             // One step with no look inside it: Cancel is looked at before.
             Some(layer) => {
                 rustgis_data::progress::check().map_err(|e| e.to_string())?;
                 // The layer holds an earlier fit's pixels, and the file's are read beside them and the output:
-                // refused, with a way out, where the memory planned for a job can't hold the two.
+                // refused, with a way out, where the memory planned for a job can't hold them.
                 let made_on = layer.georef.as_ref().and_then(fit_source_size);
                 // A fit without its size (a hand-edited project) is refused before the file is read, not after.
                 let Some((w, h)) = made_on else {
@@ -640,7 +644,13 @@ impl WarpPlan {
                 };
                 if let Some(data) = &layer.data {
                     // The encoded copy a new layer is made as is compressed, and not counted.
-                    refuse_unplanned(held_by_a_refit(w, h, data), 1, if self.keep { "fit again" } else { "make a layer from its file" })?;
+                    let (fw, fh) = layer.scan_exif.map_or((w, h), |exif| exif.file_size(w, h));
+                    let requested = warp::requested_output_size(fw, fh, &fit, &self.options);
+                    refuse_unplanned(
+                        held_by_a_refit(w, h, data, requested),
+                        1,
+                        if self.keep { "fit again" } else { "make a layer from its file" },
+                    )?;
                 }
                 let source = layer.read_source()?;
                 // The file may have been replaced since the fit: its points are not in another picture's pixels.
@@ -654,11 +664,9 @@ impl WarpPlan {
         if self.keep && self.from_file.is_none() {
             // As on open, the scan and the output are alive together: a first fit that would be refused there is
             // refused now, with the layer as it was.
-            let file_bytes = u64::from(source.width)
-                .saturating_mul(u64::from(source.height))
-                .saturating_mul(source.band_count() as u64)
-                .saturating_mul(4);
-            refuse_unplanned(file_bytes, 2, "fit")?;
+            let (fw, fh) = source.file_grid().size();
+            let requested = warp::requested_output_size(u64::from(fw), u64::from(fh), &fit, &self.options);
+            refuse_unplanned(held_by_a_fit(&source, requested), 1, "fit")?;
         }
         if self.keep || self.from_file.is_some() {
             // A file's own scale is applied after a read: the warp a project makes as it opens, before that,
@@ -802,12 +810,29 @@ fn fit_file_size(fit: &Value) -> Option<(u64, u64)> {
 }
 
 /// What a refit holds together: the layer's own pixels (an earlier fit's, on the warp's grid, held until the warp
-/// ends), the file's read (on the file's) and the output, about as large as the larger of the two.
-fn held_by_a_refit(file_width: u64, file_height: u64, own: &Raster) -> u64 {
+/// ends), the file's read (on the file's) and the output (from the requested `cellSize` grid when given, else
+/// about as large as the larger of the file and held grids).
+fn held_by_a_refit(file_width: u64, file_height: u64, own: &Raster, requested_output: Option<(u64, u64)>) -> u64 {
     let bands = own.band_count() as u64;
     let file = file_width.saturating_mul(file_height).saturating_mul(bands).saturating_mul(4);
     let held = u64::from(own.width).saturating_mul(u64::from(own.height)).saturating_mul(bands).saturating_mul(4);
-    file.saturating_add(held).saturating_add(file.max(held))
+    let out = match requested_output {
+        Some((ow, oh)) => ow.saturating_mul(oh).saturating_mul(bands).saturating_mul(4),
+        None => file.max(held),
+    };
+    file.saturating_add(held).saturating_add(out)
+}
+
+/// What a first fit or a project reopen holds together: the scan's pixels and the warped output
+/// (from the requested `cellSize` grid when given, else about as large as the scan).
+fn held_by_a_fit(source: &Raster, requested_output: Option<(u64, u64)>) -> u64 {
+    let file =
+        u64::from(source.width).saturating_mul(u64::from(source.height)).saturating_mul(source.band_count() as u64).saturating_mul(4);
+    let out = match requested_output {
+        Some((ow, oh)) => ow.saturating_mul(oh).saturating_mul(warp::output_band_count(source) as u64).saturating_mul(4),
+        None => file,
+    };
+    file.saturating_add(out)
 }
 
 /// Refuses a fit that holds `copies` times `file_bytes` where the memory planned for a job can't hold them, with
@@ -835,10 +860,6 @@ pub(crate) fn warp_fitted_scan(r: Raster, fit: &Value) -> Result<Raster, String>
     if r.overview.is_some() {
         return Err("the picture is too large to read whole here: its fit is in the pixels of the whole picture".into());
     }
-    // The scan as read and the warped output are alive together: refused, with the layer opening with no pixels
-    // and its notice, where the memory planned for a job can't hold the two.
-    let file_bytes = u64::from(r.width).saturating_mul(u64::from(r.height)).saturating_mul(r.band_count() as u64).saturating_mul(4);
-    refuse_unplanned(file_bytes, 2, "fit as the project opens")?;
     // The points are in the pixels of the file the fit was made on: another size is another picture. A fit
     // without its size, or with one that isn't two whole numbers, is refused too, not warped unchecked.
     if fit_source_size(fit) != Some((u64::from(r.width), u64::from(r.height))) {
@@ -848,8 +869,16 @@ pub(crate) fn warp_fitted_scan(r: Raster, fit: &Value) -> Result<Raster, String>
         ));
     }
     let (plan, _, _, notes) = warp_plan_of(fit, &Arc::new(r))?;
+    let fitted = georef::fit(plan.kind, &plan.points)?;
+    // The scan as read and the warped output are alive together: refused, with the layer opening with no pixels
+    // and its notice, where the memory planned for a job can't hold them.
+    let (fw, fh) = plan.source.file_grid().size();
+    let requested = warp::requested_output_size(u64::from(fw), u64::from(fh), &fitted, &plan.options);
+    refuse_unplanned(held_by_a_fit(&plan.source, requested), 1, "fit as the project opens")?;
     let lost = plan.source.lost.clone();
-    match plan.run(false)?.out {
+    #[cfg(test)]
+    made::note();
+    match plan.run_with_fit(fitted, false)?.out {
         WarpOut::Raster(out) => {
             let mut out = *out;
             out.lost = lost;
@@ -5386,9 +5415,36 @@ mod held_by_a_refit_tests {
     #[test]
     fn a_refit_counts_the_layers_own_pixels_on_the_warps_grid() {
         // On the file's own grid: the file, the layer's pixels and the output, three of the same size.
-        assert_eq!(held_by_a_refit(10, 10, &raster(10, 10)), 3 * 10 * 10 * 3 * 4);
+        assert_eq!(held_by_a_refit(10, 10, &raster(10, 10), None), 3 * 10 * 10 * 3 * 4);
         // A rotated scan's warp is larger than its file: its pixels and the output are the larger size.
-        assert_eq!(held_by_a_refit(10, 10, &raster(20, 10)), (100 + 200 + 200) * 3 * 4);
+        assert_eq!(held_by_a_refit(10, 10, &raster(20, 10), None), (100 + 200 + 200) * 3 * 4);
+        // Explicit finer cellSize: output is larger than both file and held grids.
+        assert_eq!(held_by_a_refit(10, 10, &raster(20, 10), Some((40, 20))), (100 + 200 + 800) * 3 * 4);
+        // Explicit coarser cellSize: output uses the smaller requested grid.
+        assert_eq!(held_by_a_refit(10, 10, &raster(20, 10), Some((5, 5))), (100 + 200 + 25) * 3 * 4);
+        // Huge requested grid saturates without overflowing.
+        assert_eq!(held_by_a_refit(10, 10, &raster(10, 10), Some((u64::MAX, u64::MAX))), u64::MAX);
+    }
+
+    #[test]
+    fn a_fit_counts_the_requested_output_grid_and_added_alpha() {
+        let flt = raster(10, 10);
+        assert_eq!(held_by_a_fit(&flt, None), 2 * 10 * 10 * 3 * 4);
+        assert_eq!(held_by_a_fit(&flt, Some((40, 20))), (100 + 800) * 3 * 4);
+        let rgb = Raster::new(
+            "rgb",
+            10,
+            10,
+            vec![vec![0.0; 100]; 3],
+            rustgis_data::raster::GeoTransform { origin_x: 0., origin_y: 0., pixel_width: 1., pixel_height: -1. },
+            rustgis_data::raster::Crs::LonLat,
+            None,
+            rustgis_data::raster::ColorHint::Rgb { alpha: false },
+            "UInt8",
+        )
+        .unwrap();
+        // Opaque RGB UInt8 gains an alpha band on warp (3 source bands, 4 output bands).
+        assert_eq!(held_by_a_fit(&rgb, Some((40, 20))), (100 * 3 + 800 * 4) * 4);
     }
 }
 

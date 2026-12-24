@@ -90,7 +90,7 @@ edit.addField layer? table? name type
 edit.addPoint x y crs? layer? newLayer? name?
 edit.applyShapeConversion preview confirm
 edit.boxInfo layer? row
-edit.calculateField layer? table? field expression
+edit.calculateField layer? table? rows? field expression
 edit.calculateGeometry layer? field create overwrite property unit epsg? scope
 edit.circleInfo layer? row
 edit.convertField layer? table? field type format? pivotYear?
@@ -132,7 +132,7 @@ edit.undo
 edit.updateBox layer? row featureId? box
 edit.updateCircle layer? row featureId? circle
 edit.vertex layer? row action part? ring? index lon? lat? x? y?
-ee.add asset bands? min? max? palette? bbox? cellSize? name?
+ee.add asset? expression? bands? min? max? palette? bbox? cellSize? name?
 ee.cancelSignIn
 ee.signIn project clientId? clientSecret? port? serviceAccountKey?
 ee.signOut
@@ -499,7 +499,7 @@ raster.dra layer? on?
 raster.editPixels layer polygon value? band?
 raster.elevationFromTiles bbox? zoom? tiles? encoding? crs? cellSize? name? ran?
 raster.enhance layer? brightness? contrast? gamma?
-raster.function layer function units? method? band? expression? resampling? ranges? value? keep? nir? red? azimuth? altitude? zFactor? target? name? ran?
+raster.function layer function units? method? computeEdges? band? expression? resampling? ranges? value? keep? nir? red? azimuth? altitude? zFactor? target? name? ran?
 raster.functionChain layer steps name? ran?
 raster.gcpFit points transform? compare? leaveOneOut?
 raster.gcpRead text format? offset? limit?

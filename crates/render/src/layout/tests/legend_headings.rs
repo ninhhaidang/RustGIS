@@ -21,7 +21,7 @@ fn rows_of(map: &Map, o: &LegendOptions, headings: &[LegendHeading]) -> (Vec<Str
         .iter()
         .map(|r| match r {
             LegendRow::Heading(h) => format!("# {h}"),
-            LegendRow::Head(name) => format!("head {name}"),
+            LegendRow::Head(name, ..) => format!("head {name}"),
             LegendRow::Class(_, e, _) => e.label.clone(),
             _ => "other".into(),
         })
@@ -248,7 +248,7 @@ fn a_heading_over_a_legend_picture_needs_a_row_of_its_pixels() {
     let map = rows_map(6);
     let o = LegendOptions { hide_other: true, ..opts(true) };
     let pic = std::sync::Arc::new(rustgis_tiles::cache::Payload::Image(Pixmap::new(40, 60).unwrap()));
-    let rows = vec![LegendRow::Heading("H".into()), LegendRow::Head("web".into()), LegendRow::Picture(pic)];
+    let rows = vec![LegendRow::Heading("H".into()), LegendRow::Head("web".into(), None), LegendRow::Picture(pic)];
     let sides = symbol_sides(&rows, 1e6);
     let sizes = RowSizes::of(&rows, &sides, 1.0, o.look());
     let heights = Measured::new(&rows, &sides, &sizes).heights.to_vec();
@@ -276,7 +276,7 @@ fn a_heading_over_a_legend_picture_with_no_width_to_draw_in_is_not_drawn() {
     let o = LegendOptions { hide_other: true, ..opts(true) };
     let pic = std::sync::Arc::new(rustgis_tiles::cache::Payload::Image(Pixmap::new(40, 60).unwrap()));
     for rows in [
-        vec![LegendRow::Heading("H".into()), LegendRow::Head("web".into()), LegendRow::Picture(pic.clone())],
+        vec![LegendRow::Heading("H".into()), LegendRow::Head("web".into(), None), LegendRow::Picture(pic.clone())],
         vec![LegendRow::Heading("H".into()), LegendRow::Picture(pic.clone())],
     ] {
         let sides = symbol_sides(&rows, 1e6);

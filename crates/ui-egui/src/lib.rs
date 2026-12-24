@@ -4496,6 +4496,16 @@ impl RustGisApp {
         RustGisApp::new(s)
     }
 
+    /// [`Self::with_sample`] without its disputed areas: tests that list the layers don't depend on
+    /// the worldview, which every test in the process shares.
+    #[cfg(test)]
+    pub(crate) fn with_four_layer_sample() -> Self {
+        let mut app = Self::with_sample();
+        let ids: Vec<u32> = app.session.map().layers.iter().filter(|l| l.name == "Disputed areas").map(|l| l.id).collect();
+        app.session.map_mut().remove_layers(&ids);
+        app
+    }
+
     /// Applies the worldview preference, downloading its countries if they aren't at hand; an
     /// untouched sample project's countries follow it.
     fn apply_worldview(&mut self) {
@@ -5472,6 +5482,10 @@ impl RustGisApp {
             }
             if id == "layer.repairSource" {
                 return readjob::run(self, "layer.repairSource", params);
+            }
+            // Earth Engine computes for minutes at a time (#5550).
+            if id == "ee.add" {
+                return readjob::run(self, "ee.add", params);
             }
             // Reading a raster again in its other units reads its whole source.
             if id == "raster.scaled" {
@@ -14027,7 +14041,7 @@ mod record_tests {
         use rustgis_engine::data::{Dataset, Feature, Field, FieldType, GeometryType, Value as V};
         let mut ds = Dataset::new("t", GeometryType::None, vec![Field::new("a", FieldType::Integer), Field::new("b", FieldType::Text)]);
         for i in 0..3u64 {
-            ds.features.push_row(Feature { id: i + 1, geometry: None, attrs: vec![V::Int(i as i64), V::Text("x".into())] });
+            ds.features.push_row(Feature::new(i + 1, None, vec![V::Int(i as i64), V::Text("x".into())]));
         }
         let bytes = rustgis_engine::data::source::parquet::write(&ds).unwrap();
         let mut app = RustGisApp::with_sample();
@@ -14596,7 +14610,7 @@ mod record_tests {
         use rustgis_engine::render::rustgis_tiles::cache;
         use std::io::{Read, Write};
         let mut ds = Dataset::new("t", GeometryType::None, vec![Field::new("a", FieldType::Integer), Field::new("b", FieldType::Text)]);
-        ds.features.push_row(Feature { id: 1, geometry: None, attrs: vec![Cell::Int(7), Cell::Text("x".into())] });
+        ds.features.push_row(Feature::new(1, None, vec![Cell::Int(7), Cell::Text("x".into())]));
         let body = rustgis_engine::data::source::parquet::write(&ds).unwrap();
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", server.local_addr().unwrap());
@@ -14646,7 +14660,7 @@ mod record_tests {
                     char::from(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[(seed >> 58) as usize])
                 })
                 .collect();
-            ds.features.push_row(Feature { id: i, geometry: None, attrs: vec![Cell::Int(i as i64), Cell::Text(b)] });
+            ds.features.push_row(Feature::new(i, None, vec![Cell::Int(i as i64), Cell::Text(b)]));
         }
         let slow = crate::fetching::slow_ranges(rustgis_engine::data::source::parquet::write(&ds).unwrap());
         let mut app = RustGisApp::with_sample();
@@ -14965,7 +14979,7 @@ mod record_tests {
         use rustgis_engine::data::{Dataset, Feature, Field, FieldType, GeometryType, Value as Cell};
         let _turn = crate::fetching::turn();
         let mut ds = Dataset::new("t", GeometryType::None, vec![Field::new("a", FieldType::Integer)]);
-        ds.features.push_row(Feature { id: 1, geometry: None, attrs: vec![Cell::Int(7)] });
+        ds.features.push_row(Feature::new(1, None, vec![Cell::Int(7)]));
         let slow = crate::fetching::slow_ranges(rustgis_engine::data::source::parquet::write(&ds).unwrap());
         // Held: nothing lands while what was started is looked at.
         slow.open.store(false, std::sync::atomic::Ordering::Relaxed);

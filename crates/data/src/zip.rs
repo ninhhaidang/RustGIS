@@ -881,6 +881,13 @@ pub(crate) fn expands_within(entry: &Entry, budget: &mut usize) -> Result<(), St
     Ok(())
 }
 
+/// Why `entry` cannot be expanded within [`MAX_ENTRY`] and `budget` bytes remaining, if it
+/// exceeds either limit; `None` when it fits.
+pub(crate) fn over_limit(entry: &Entry, budget: usize) -> Option<String> {
+    let size = usize::try_from(entry.size).unwrap_or(usize::MAX);
+    check_expands(entry, size, budget).err()
+}
+
 /// Refuses a member that expands past [`MAX_ENTRY`] or what is left of `budget`.
 fn check_expands(entry: &Entry, size: usize, budget: usize) -> Result<(), String> {
     if size > MAX_ENTRY || size > budget {
@@ -1536,5 +1543,26 @@ mod tests {
         let size = (eocd - central + 20) as u32;
         z[eocd + 20 + 12..eocd + 20 + 16].copy_from_slice(&size.to_le_bytes());
         assert_eq!(read(&z).unwrap(), entries);
+    }
+
+    #[test]
+    fn over_limit_checks_member_and_archive_bounds() {
+        let entry = |name: &str, size: u64| Entry { name: name.into(), method: 0, crc: 0, csize: 0, size, data_at: 0 };
+        let small = entry("stops.txt", 1024);
+        assert_eq!(over_limit(&small, MAX_TOTAL), None);
+
+        let too_big_member = entry("stop_times.txt", 1033u64 << 20);
+        let msg = over_limit(&too_big_member, MAX_TOTAL).unwrap();
+        assert!(msg.contains("stop_times.txt") && msg.contains("1033 MiB") && msg.contains("a member may expand to"), "{msg}");
+
+        let too_big_archive = entry("routes.txt", 512u64 << 20);
+        let msg = over_limit(&too_big_archive, 256 << 20).unwrap();
+        assert!(
+            msg.contains("routes.txt")
+                && msg.contains("512 MiB")
+                && msg.contains("256 MiB")
+                && msg.contains("left to expand from this archive"),
+            "{msg}"
+        );
     }
 }

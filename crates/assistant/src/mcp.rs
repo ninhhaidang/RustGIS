@@ -193,6 +193,7 @@ impl ArchiveBatch {
                                 | "edit.addCircle"
                                 | "map.reloadTiles"
                                 | "map.repairTiles"
+                                | "ee.add"
                                 | "table.statistics"
                                 | "info.chart"
                                 | "data.similar"

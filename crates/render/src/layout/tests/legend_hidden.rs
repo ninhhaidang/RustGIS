@@ -16,7 +16,7 @@ fn rows_of(map: &Map, hidden: &HiddenClasses) -> Vec<String> {
     let rows = legend_rows(map, None, &LegendOptions { hidden_classes: hidden, ..opts(true) });
     rows.iter()
         .map(|r| match r {
-            LegendRow::Head(name) => format!("head {name}"),
+            LegendRow::Head(name, ..) => format!("head {name}"),
             LegendRow::Class(_, e, _) => e.label.clone(),
             _ => "other".into(),
         })

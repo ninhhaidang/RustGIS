@@ -346,7 +346,7 @@ impl Large {
     fn row(&self) -> Feature {
         let mut text = String::with_capacity(self.text);
         text.push('x');
-        Feature { id: 1, geometry: Some(Geometry::Point(rustgis_data::Coord::new(1.0, 2.0))), attrs: vec![Cell::Text(text)] }
+        Feature::new(1, Some(Geometry::Point(rustgis_data::Coord::new(1.0, 2.0))), vec![Cell::Text(text)])
     }
 }
 

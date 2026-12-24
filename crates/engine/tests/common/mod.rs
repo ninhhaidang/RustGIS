@@ -35,6 +35,15 @@ pub fn world() -> Session {
     s
 }
 
+/// [`world`] with only its cities, rivers, lakes and countries, for tests of how layers are ordered,
+/// grouped or listed, which the sample's disputed areas would only lengthen.
+pub fn four_layer_world() -> Session {
+    let mut s = world();
+    let id = s.map().layer_by_name("Disputed areas").unwrap().id;
+    s.map_mut().remove_layers(&[id]);
+    s
+}
+
 /// Adds a `map` template layout whose credits leave out `{date}`: the clock's date, so whole pages
 /// drawn either side of midnight would differ (#4020).
 pub fn map_layout(s: &mut Session) {

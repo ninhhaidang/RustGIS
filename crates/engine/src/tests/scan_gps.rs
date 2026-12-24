@@ -563,3 +563,61 @@ fn several_jpegs_added_together_each_take_their_own_route() {
     let counted = s.notices_since(mark).iter().filter(|n| n.text.contains("left out")).count();
     assert_eq!(counted, 0, "{:?}", s.notices_since(mark));
 }
+
+/// #5498: a refit of an EXIF quarter-turned scan keeps `sourceSize` in display order (20 × 40)
+/// while `warp::warp` footprints file order (40 × 20). The pre-admission check must use file order
+/// so a sheared refit is refused before reading the file instead of underestimating the output.
+#[test]
+fn exif_quarter_turned_scan_refit_uses_file_order_for_memory_budget() {
+    let dir = Dir::new("scan-exif-refit-budget");
+    let path = dir.0.join("portrait.jpg");
+    std::fs::write(&path, jpeg_scan(6)).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "as": "scan"})).unwrap();
+
+    // First fit on the EXIF tag-6 JPEG (stored 40 × 20, displayed 20 × 40).
+    let fit_points =
+        json!([[0, 0, 500_000, 4_000_000], [40, 0, 500_400, 4_000_000], [0, 20, 500_000, 3_999_800], [40, 20, 500_400, 3_999_800]]);
+    s.run(
+        "raster.georeference",
+        &json!({
+            "layer": "portrait",
+            "transform": "affine",
+            "pointsCrs": 32613,
+            "points": fit_points,
+            "resampling": "nearest",
+            "cellSize": 10.0,
+            "keepSource": true,
+        }),
+    )
+    .unwrap();
+
+    // Remove the file so any path that underestimates and proceeds fails with a file error.
+    std::fs::remove_file(&path).unwrap();
+
+    // Sheared affine (u, v) -> (500000 + u, 4000000 - (10*u + v)):
+    // file-order 40 × 20 covers 40 × 420 (area 16_800), while wrong display-order 20 × 40 covers
+    // 20 × 240 (area 4_800) — a 3.5× difference. Pick cellSize so file-order output is ~2× the
+    // planned budget (refused) while display-order output is ~0.57× (would try to read the file).
+    let budget = rustgis_data::memory::planned(256 << 20, usize::MAX, 1) as f64;
+    let cell = (12.0 * (40.0 * 420.0) / (2.0 * budget)).sqrt();
+    let shear_points: Vec<Value> = [(0.0, 0.0), (40.0, 0.0), (0.0, 20.0), (40.0, 20.0), (20.0, 10.0)]
+        .iter()
+        .map(|&(u, v)| json!([u, v, 500_000.0 + u, 4_000_000.0 - (10.0 * u + v)]))
+        .collect();
+    let err = s
+        .run(
+            "raster.georeference",
+            &json!({
+                "layer": "portrait",
+                "transform": "affine",
+                "pointsCrs": 32613,
+                "points": shear_points,
+                "resampling": "nearest",
+                "cellSize": cell,
+                "keepSource": true,
+            }),
+        )
+        .unwrap_err();
+    assert!(err.contains("too large to fit again"), "{err}");
+}

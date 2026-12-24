@@ -1952,6 +1952,7 @@ mod tests {
             columns,
             too_wide: false,
             too_tall: true,
+            left_out: Vec::new(),
         };
         let mut kept = Vec::new();
         super::keep_drawn(&mut kept, Some(0), vec![cut(1)]);

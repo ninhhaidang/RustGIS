@@ -35,9 +35,15 @@ pub struct TableState {
     focus_pass: Option<u64>,
     /// The sorted or filtered row indices for the table on screen.
     row_order: Option<RowOrder>,
-    /// Which columns are hidden and in what order, and which rows are left out, per table (view
-    /// only, kept for the session).
+    /// Which columns are hidden, in what order and how wide, and which rows are left out, per table
+    /// (view only, kept for the session).
     views: HashMap<ViewKey, TableView>,
+    /// The table as last drawn: the id of the [`Ui`] it was in, which table, and its columns with
+    /// their widths ([`TableView::columns`]). egui_extras keeps the widths under that id by position
+    /// alone: once any of these is another, it is given the view's. None after a sizing pass (egui
+    /// lays a window out once unseen as it opens and as its edge is first dragged), which leaves
+    /// egui_extras the columns only as wide as their text.
+    laid_out: Option<(egui::Id, ViewKey, Vec<(Option<(String, usize)>, f32)>)>,
     /// The project the views are for ([`rustgis_engine::Session::opened`]).
     opened: u64,
     /// The answer of Statistics… for a column, shown in a window until it is closed.
@@ -133,6 +139,12 @@ pub(crate) fn shown_table_selection(app: &RustGisApp) -> Option<(u32, &[usize])>
     Some((table.id, table_rows(&app.table.table_selection, table)))
 }
 
+/// Standalone table `id`'s selected source rows while they still fit its current row storage.
+pub(crate) fn selected_table_rows<'a>(state: &'a TableState, session: &rustgis_engine::Session, id: u32) -> Option<&'a [usize]> {
+    let table = session.project.table(id)?;
+    Some(table_rows(&state.table_selection, table))
+}
+
 /// Why standalone table `id`'s rows can't be deleted by number now: an edit of it is still to
 /// land, after which the numbers picked in the rows on screen would name other records. Only the
 /// desktop queues table edits; in the browser each runs as it is asked, so none is ever pending.
@@ -151,9 +163,9 @@ pub(crate) fn rows_moving(app: &RustGisApp, id: u32) -> Option<&'static str> {
     }
 }
 
-/// `edit.delete`'s `"rows"` for a table's selected rows (sorted, once each): a row alone as its
-/// number, consecutive rows as one `[first, last]` run, so that every row of a large table goes
-/// as one value rather than one a row.
+/// An edit command's `"rows"` for a table's selected rows (sorted, once each): a row alone as
+/// its number, consecutive rows as one `[first, last]` run, so that every row of a large table
+/// goes as one value rather than one a row.
 fn rows_param(rows: &[usize]) -> Option<Value> {
     let limit = rustgis_engine::cmd::edit::table_delete_run_limit();
     let mut out = Vec::new();
@@ -169,6 +181,33 @@ fn rows_param(rows: &[usize]) -> Option<Value> {
         out.push(if first == last { json!(first) } else { json!([first, last]) });
     }
     Some(Value::Array(out))
+}
+
+/// The source rows Calculate Field will use for standalone table `id`. Empty means every row. A
+/// retained selection is refused while another view is shown, because silently ignoring it would
+/// change rows the user can't see.
+pub(crate) fn calculation_rows(app: &RustGisApp, id: u32) -> Result<&[usize], String> {
+    let rows = selected_table_rows(&app.table, &app.session, id).ok_or("no such table")?;
+    if rows.is_empty() {
+        return Ok(rows);
+    }
+    if !shown_table_selection(app).is_some_and(|(shown, _)| shown == id) {
+        return Err(tl!("The table's selected rows aren't shown. Open the table to calculate them, or clear its selection.").into());
+    }
+    if rows_moving(app, id).is_some() {
+        return Err(tl!("The table's last edit is still being made: calculate once it has finished.").into());
+    }
+    Ok(rows)
+}
+
+/// Calculate Field's optional `"rows"` for the standalone table it names. The selected indexes
+/// are source row numbers even when the view is sorted or filtered.
+pub(crate) fn calculation_rows_param(app: &RustGisApp, id: u32) -> Result<Option<Value>, String> {
+    let rows = calculation_rows(app, id)?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    rows_param(rows).map(Some).ok_or_else(|| tl!("Too many separate row ranges. Calculate in smaller groups.").into())
 }
 
 /// Deletes the current selection with bounded parameter storage.
@@ -625,7 +664,7 @@ enum ColumnAction {
     Right,
 }
 
-/// How a table is shown: the order and visibility of its field columns, and which rows are left
+/// How a table is shown: the order, visibility and widths of its columns, and which rows are left
 /// out. Fields are kept by [`tag`] (name, and which field of that name), not by index, so deleting
 /// or adding a field leaves the other columns' state where it was. Fields missing from `order`
 /// (added since) follow at the end, in dataset order; tags no longer in the dataset are dropped by
@@ -636,6 +675,9 @@ struct TableView {
     order: Vec<(String, usize)>,
     /// Hidden fields' tags.
     hidden: Vec<(String, usize)>,
+    /// The widths of the columns not at their starting one ([`starting_width`]) when last drawn,
+    /// hidden ones too, by their fields' tags (None: Feature ID).
+    widths: HashMap<Option<(String, usize)>, f32>,
     /// The text typed in Filter rows…
     filter: String,
     /// Whether only the selected rows are listed.
@@ -649,12 +691,19 @@ fn tag(fields: &[Field], i: usize) -> Option<(String, usize)> {
     Some((name.clone(), fields.iter().take(i).filter(|f| &f.name == name).count()))
 }
 
+/// The width a column has until it is changed: Feature ID's (None), or a field's.
+fn starting_width(field: &Option<(String, usize)>) -> f32 {
+    if field.is_none() { 90.0 } else { 120.0 }
+}
+
 impl TableView {
-    /// Forget fields that are gone, so a field added later under the same name starts visible.
+    /// Forget fields that are gone, so a field added later under the same name starts visible, at
+    /// the starting width.
     fn repair(&mut self, fields: &[Field]) {
         let has = |(n, k): &(String, usize)| fields.iter().filter(|f| &f.name == n).count() > *k;
         self.order.retain(has);
         self.hidden.retain(has);
+        self.widths.retain(|field, _| field.as_ref().is_none_or(has));
     }
 
     /// Every field's index in display order, hidden ones included.
@@ -683,6 +732,17 @@ impl TableView {
     /// The field indices to show, in display order.
     fn shown(&self, fields: &[Field]) -> Vec<usize> {
         self.layout(fields).into_iter().filter(|&i| !self.is_hidden(fields, i)).collect()
+    }
+
+    /// The columns of the fields `shown`, by their tags, after Feature ID's (None), each with the
+    /// width it last had or its starting one.
+    fn columns(&self, fields: &[Field], shown: &[usize]) -> Vec<(Option<(String, usize)>, f32)> {
+        let tags = std::iter::once(None).chain(shown.iter().map(|&i| tag(fields, i)));
+        tags.map(|field| {
+            let width = self.widths.get(&field).copied().unwrap_or_else(|| starting_width(&field));
+            (field, width)
+        })
+        .collect()
     }
 
     /// How many fields are hidden.
@@ -1014,7 +1074,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
     // Data source: a layer or a standalone table. The header reads it through a short
     // borrow, never a clone, so the toolbar's commands run with no extra reference
     // pinning the rows (an edit would otherwise copy them).
-    let (title, key, table_instance, selected_n, total_n, shown, hidden_n) = {
+    let (title, key, table_instance, selected_n, total_n, shown, mut columns, hidden_n) = {
         let (ds, selected_n, title, key, table_instance) = match layer_id.and_then(|id| app.session.map().layer(id)) {
             Some(l) => (&l.dataset, l.selection.len(), l.name.clone(), ViewKey::Layer(l.instance_id()), None),
             None => match app.session.table_standalone.and_then(|id| app.session.project.table(id)) {
@@ -1038,8 +1098,9 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         let view = app.table.views.entry(key).or_default();
         view.repair(&ds.fields);
         let shown = view.shown(&ds.fields);
+        let columns = view.columns(&ds.fields, &shown);
         let hidden_n = view.hidden_count(&ds.fields);
-        (title, key, table_instance, selected_n, ds.features.len(), shown, hidden_n)
+        (title, key, table_instance, selected_n, ds.features.len(), shown, columns, hidden_n)
     };
     // By what is shown: a stale layer id with a table shown aims nothing at the layer.
     let is_layer = matches!(key, ViewKey::Layer(_));
@@ -1272,6 +1333,10 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
     let mut by_other_name = false;
     // The row right-clicked, or whose menu is open.
     let mut menu_row: Option<rowmenu::RowAt> = None;
+    // Whether the widths egui_extras has may be other columns', so that it is given the view's. Not
+    // in every pass: what a drag does to a width is read in the next one, which would undo it.
+    let place = ui.scope_id();
+    let stale = app.table.laid_out.as_ref().is_none_or(|(at, view, was)| *at != place || *view != key || *was != columns);
     // Each table scrolls by itself: another one shown starts at its first row and column. By the
     // project too, as another one's standalone tables have the same ids.
     let scroll = (key, app.session.opened);
@@ -1283,10 +1348,13 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
             .striped(true)
             .resizable(true)
             .sense(Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::initial(90.0).at_least(54.0));
-        for _ in &shown {
-            tb = tb.column(Column::initial(120.0).at_least(50.0).clip(true));
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+        for (field, width) in &columns {
+            let column = Column::initial(*width);
+            tb = tb.column(if field.is_none() { column.at_least(54.0) } else { column.at_least(50.0).clip(true) });
+        }
+        if stale {
+            tb.reset();
         }
         if let Some((at, _)) = reveal {
             tb = tb.scroll_to_row(at, None).animate_scrolling(false);
@@ -1431,6 +1499,10 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                 }
             })
             .body(|body| {
+                // As an edge dragged or double-clicked in the last pass left them.
+                for ((_, width), now) in columns.iter_mut().zip(body.widths()) {
+                    *width = *now;
+                }
                 body.rows(22.0, row_count, |mut row| {
                     let r = match rows {
                         Some(rows) => {
@@ -1592,6 +1664,13 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         };
     }
     if let Some(view) = app.table.views.get_mut(&key) {
+        for (field, width) in &columns {
+            if *width == starting_width(field) {
+                view.widths.remove(field);
+            } else {
+                view.widths.insert(field.clone(), *width);
+            }
+        }
         match column_action {
             Some((i, ColumnAction::Hide)) => {
                 view.hide(&ds.fields, i);
@@ -1608,6 +1687,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
             view.show_all();
         }
     }
+    app.table.laid_out = (!ui.is_sizing_pass()).then_some((place, key, columns));
     // A cell scrolled out of view loses the focus unseen: kept, as a click elsewhere (left
     // as it was on Escape).
     if !drawn
@@ -1982,6 +2062,9 @@ fn refusal(text: &str, field: &rustgis_engine::data::Field) -> String {
 
 #[cfg(test)]
 mod count_tests;
+
+#[cfg(test)]
+mod width_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod window_tests;
@@ -2794,6 +2877,36 @@ mod tests {
         let scattered: Vec<_> = (0..=limit).map(|row| row * 2).collect();
         assert!(rows_param(&scattered).is_none());
         assert_eq!(rows_param(&[usize::MAX - 1, usize::MAX]), Some(json!([[usize::MAX - 1, usize::MAX]])));
+    }
+
+    /// Calculate Field and its preview use the shown table view's selected source rows, refuse a
+    /// retained selection the view no longer shows, and use every row when none is selected
+    /// (#5559).
+    #[test]
+    fn calculate_field_dialog_sends_selected_table_rows() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let added = app.run("layer.addDataText", json!({"fileName": "rows.csv", "text": "name,n\nd,4\na,1\nc,3\nb,2\n"})).unwrap();
+        let id = added["id"].as_u64().and_then(|id| u32::try_from(id).ok()).unwrap();
+        let table = app.session.project.table(id).unwrap().clone();
+        // These are source rows, regardless of the view sorting them by name before they were
+        // clicked: a scattered selection is encoded without display positions.
+        app.session.table_standalone = Some(id);
+        app.table.sort = Some((0, true));
+        app.table.select_table_rows(&table, &[3, 1, 2], "new");
+        app.dialogs.open_on_table("calculateField", &app.session, id).unwrap();
+        assert_eq!(calculation_rows(&app, id).unwrap(), [1, 2, 3]);
+        let p = crate::dialogs::calculation_params(&app, json!({"field": "n", "expression": "n * 10"})).unwrap();
+        assert_eq!(p, json!({"table": id, "rows": [[1, 3]], "field": "n", "expression": "n * 10"}));
+
+        app.session.table_standalone = None;
+        let error = calculation_rows(&app, id).unwrap_err();
+        assert_eq!(error, "The table's selected rows aren't shown. Open the table to calculate them, or clear its selection.");
+        assert_eq!(crate::dialogs::calculation_params(&app, json!({"field": "n", "expression": "n * 10"})).unwrap_err(), error);
+
+        app.table.select_table_rows(&table, &[], "new");
+        assert!(calculation_rows(&app, id).unwrap().is_empty());
+        let p = crate::dialogs::calculation_params(&app, json!({"field": "n", "expression": "n * 10"})).unwrap();
+        assert_eq!(p, json!({"table": id, "field": "n", "expression": "n * 10"}));
     }
 
     /// Rows added to or taken from a standalone table's selection keep it sorted and once each,

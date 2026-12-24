@@ -95,7 +95,30 @@ pub fn with_guard<T>(guard: Option<Guard>, f: impl FnOnce() -> T) -> T {
 /// or can't be resolved to tell (a dangling link, a folder that can't be read). Without a guard,
 /// and for any other file, every path passes.
 pub fn check(path: &Path) -> std::io::Result<()> {
-    check_for(path, path)
+    match NAMED_BY.with(|n| n.borrow().clone()) {
+        Some(list) => check_for(path, &list),
+        None => check_for(path, path),
+    }
+}
+
+thread_local! {
+    /// The list whose files are being read on this thread: a file beside one of its tiles (its world
+    /// file, its sidecars) is refused as the list would be, not as its own name is.
+    static NAMED_BY: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with every [`check`] on this thread made as if the file were named by `list`: what a
+/// tile of a list reads beside it is bound by the list's guard, though the guard binds only the
+/// list. The limit ends with `f`, panic or not.
+pub fn with_named_by<T>(list: &Path, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<std::path::PathBuf>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            NAMED_BY.with(|n| *n.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(NAMED_BY.with(|n| n.borrow_mut().replace(list.to_path_buf())));
+    f()
 }
 
 /// [`check`] of a file that `list` names (a tile of a virtual point cloud): the admission checked

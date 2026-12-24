@@ -6,6 +6,47 @@ use rustgis_geom::{Coord, lonlat_to_merc};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+#[test]
+fn unread_values_view_leads_match_their_note_kinds() {
+    let fields = [Field::new("issued", FieldType::Date), Field::new("open", FieldType::Boolean), Field::new("area", FieldType::Double)];
+    let cases = [
+        (
+            [1, 0, 0],
+            "some values in its date fields aren't dates and show as empty",
+            "1 value isn't a date and was read as empty, in 'issued'",
+        ),
+        (
+            [0, 1, 0],
+            "some values in its yes/no fields aren't yes or no and show as empty",
+            "1 value isn't yes or no and was read as empty, in 'open'",
+        ),
+        (
+            [0, 0, 1],
+            "some values in its number fields aren't numbers and show as empty",
+            "1 value isn't a number and was read as empty, in 'area'",
+        ),
+        (
+            [1, 1, 1],
+            "some values in its fields aren't of their field's type and show as empty",
+            "3 values aren't dates, yes/no values or numbers and were read as empty, in 'issued', 'open', 'area'",
+        ),
+    ];
+    for (counts, lead, note) in cases {
+        assert_eq!(unread_dates_view_lead(&fields, &counts), Some(lead));
+        assert_eq!(unread_dates_note(&fields, &counts).map(|n| n.text), Some(note.to_string()));
+    }
+    assert_eq!(unread_dates_view_lead(&fields, &[0, 0, 0]), None);
+
+    let fields = [Field::new("issued", FieldType::Date), Field::new("area", FieldType::Double)];
+    let counts = [0, 2, 4];
+    assert_eq!(unread_dates_kinds(&fields, &counts), [UnreadKind::Dates, UnreadKind::Numbers]);
+    assert_eq!(unread_dates_view_lead(&fields, &counts), Some("some values in its fields aren't of their field's type and show as empty"));
+    assert_eq!(
+        unread_dates_note(&fields, &counts).map(|n| n.text),
+        Some("6 values aren't dates or numbers and were read as empty, in 'area'".to_string())
+    );
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn other_srid_losses_are_counted_and_clean_columns_are_silent() {
@@ -2705,11 +2746,11 @@ fn big(n: usize, parquet: bool) -> Vec<u8> {
         for j in 0..n {
             let c = Coord::new(-179.0 + 358.0 * i as f64 / n as f64, -80.0 + 160.0 * j as f64 / n as f64);
             let id = (i * n + j) as u64;
-            ds.features.push_row(crate::Feature {
-                id: id + 1,
-                geometry: Some(Geometry::Point(c)),
-                attrs: vec![Value::Text(format!("p{i}_{j}")), Value::Int(id as i64)],
-            });
+            ds.features.push_row(crate::Feature::new(
+                id + 1,
+                Some(Geometry::Point(c)),
+                vec![Value::Text(format!("p{i}_{j}")), Value::Int(id as i64)],
+            ));
         }
     }
     if !parquet {
@@ -5497,7 +5538,13 @@ fn geopackage_export_adds_and_replaces_tables_and_keeps_the_others() {
         written,
         (
             0,
-            Some(GpkgWritten { table: "permits".into(), replaced: false, dependents: vec![], declaration_changes: Default::default() }),
+            Some(GpkgWritten {
+                table: "permits".into(),
+                replaced: false,
+                dependents: vec![],
+                declaration_changes: Default::default(),
+                dropped: Default::default()
+            }),
             Vec::new()
         )
     );
@@ -5552,7 +5599,8 @@ fn geopackage_export_adds_and_replaces_tables_and_keeps_the_others() {
             table: "permits".into(),
             replaced: true,
             dependents: vec!["recent_permits".into()],
-            declaration_changes: Default::default()
+            declaration_changes: Default::default(),
+            dropped: Default::default()
         })
     );
     assert_eq!(stamp(&path), "2999-01-01T00:00:00.001Z");
@@ -5575,7 +5623,13 @@ fn geopackage_export_adds_and_replaces_tables_and_keeps_the_others() {
     let more = write_path_to(&fewer, &path, Crs::WebMercator, &to(GpkgMode::AddTable, Some("permits_2027"))).unwrap();
     assert_eq!(
         more.1,
-        Some(GpkgWritten { table: "permits_2027".into(), replaced: false, dependents: vec![], declaration_changes: Default::default() })
+        Some(GpkgWritten {
+            table: "permits_2027".into(),
+            replaced: false,
+            dependents: vec![],
+            declaration_changes: Default::default(),
+            dropped: Default::default()
+        })
     );
     // Its spatial index triggers mention `permits` within their own table's name, but don't use
     // it, so replacing `permits` again names only the view.
@@ -5586,7 +5640,8 @@ fn geopackage_export_adds_and_replaces_tables_and_keeps_the_others() {
             table: "permits".into(),
             replaced: true,
             dependents: vec!["recent_permits".into()],
-            declaration_changes: Default::default()
+            declaration_changes: Default::default(),
+            dropped: Default::default()
         })
     );
     // Replacing a table not there (a misspelt name) is refused rather than adding one.
@@ -5610,6 +5665,53 @@ fn geopackage_export_adds_and_replaces_tables_and_keeps_the_others() {
     assert_eq!(c.query_row("SELECT count(*) FROM owners", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
     drop(c);
     assert_eq!(read("parcels", None).len(), 1, "untouched throughout");
+}
+
+/// Replacing a table counts what the new one is made without, each kind by itself, and nothing for
+/// a table with only what every export makes (its spatial index) or a program keeps for speed (the
+/// feature count GDAL's triggers keep).
+#[test]
+fn geopackage_replacing_a_table_counts_what_goes_with_it() {
+    use crate::io::{GpkgDropped, GpkgMode, GpkgTable, write_path_to};
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join("county.gpkg");
+    let mut permits = Dataset::new("Permits", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+    permits.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Value::Int(1)]);
+    crate::io::write_path(&permits, &path).unwrap();
+    let replace = || {
+        let to = GpkgTable { mode: GpkgMode::ReplaceTable, name: None };
+        write_path_to(&permits, &path, Crs::LonLat, &to).unwrap().1.unwrap().dropped
+    };
+    let run = |sql: &str| rusqlite::Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+    // As GDAL leaves a table: its spatial index, and a feature count kept by triggers.
+    run("CREATE TABLE gpkg_ogr_contents (table_name TEXT NOT NULL PRIMARY KEY, feature_count INTEGER DEFAULT NULL);
+         INSERT INTO gpkg_ogr_contents VALUES ('Permits', 1);
+         CREATE TRIGGER \"trigger_insert_feature_count_Permits\" AFTER INSERT ON \"Permits\"
+            BEGIN UPDATE gpkg_ogr_contents SET feature_count = feature_count + 1 WHERE lower(table_name) = lower('Permits'); END;
+         CREATE TRIGGER \"trigger_delete_feature_count_Permits\" AFTER DELETE ON \"Permits\"
+            BEGIN UPDATE gpkg_ogr_contents SET feature_count = feature_count - 1 WHERE lower(table_name) = lower('Permits'); END;
+         INSERT INTO gpkg_extensions VALUES ('Permits', 'geom', 'gpkg_geom_CURVEPOLYGON', 'http://example.test', 'read-write');
+         UPDATE gpkg_contents SET identifier = 'Permits_2' WHERE table_name = 'Permits';");
+    assert_eq!(replace(), GpkgDropped::default());
+    // Records of another table aren't this one's.
+    run("CREATE TABLE gpkg_data_columns (table_name TEXT NOT NULL, column_name TEXT NOT NULL, description TEXT);
+         INSERT INTO gpkg_data_columns VALUES ('permits', 'n', 'Number'), ('Permits', 'geom', 'Place'), ('other', 'n', 'Number');
+         CREATE TABLE gpkg_metadata_reference (reference_scope TEXT NOT NULL, table_name TEXT);
+         INSERT INTO gpkg_metadata_reference VALUES ('table', 'Permits'), ('geopackage', NULL);
+         INSERT INTO gpkg_extensions VALUES ('Permits', 'n', 'acme_units', 'http://example.test', 'read-write');
+         UPDATE gpkg_contents SET description = 'Issued permits', identifier = 'Permits_2026 issued' WHERE table_name = 'Permits';
+         CREATE INDEX by_n ON Permits (n); CREATE UNIQUE INDEX by_place ON Permits (geom);
+         CREATE TRIGGER noted AFTER INSERT ON Permits BEGIN SELECT 1; END;
+         CREATE TRIGGER rtree_Permits_audit AFTER INSERT ON Permits BEGIN SELECT 1; END;");
+    assert_eq!(replace(), GpkgDropped { indexes: 2, triggers: 2, descriptions: 4, metadata_links: 1, extensions: 1 });
+    assert_eq!(replace(), GpkgDropped::default(), "nothing is left to drop");
+    // A sibling table named `pragma_table_info` does not shadow column inspection, and titles
+    // `register` never generates (empty, zero, 1, or leading-zero suffixes) still count.
+    run("CREATE TABLE pragma_table_info (id INTEGER);");
+    for custom in ["Permits_", "Permits_0", "Permits_1", "Permits_01"] {
+        run(&format!("UPDATE gpkg_contents SET identifier = '{custom}' WHERE table_name = 'Permits';"));
+        assert_eq!(replace(), GpkgDropped { descriptions: 1, ..GpkgDropped::default() }, "{custom}");
+    }
 }
 
 /// An export into an existing GeoPackage never replaces what isn't a feature or attribute table
@@ -7240,8 +7342,7 @@ fn streamed_export_progress_counts_each_source_row_once() {
 fn unbounded_parquet_view_bounds_aggregate_row_masks() {
     let p = dir().join("many-groups.parquet");
     let mut ds = Dataset::new("pts", GeometryType::Point, vec![]);
-    ds.features =
-        (0..40_000).map(|id| crate::Feature { id, geometry: Some(Geometry::Point(Coord::new(-81.0, 0.0))), attrs: vec![] }).collect();
+    ds.features = (0..40_000).map(|id| crate::Feature::new(id, Some(Geometry::Point(Coord::new(-81.0, 0.0))), vec![])).collect();
     write_projected_parquet_fixture(&ds, &p, 100, true);
     let source = parquet::ParquetSource::open_path(&p, "pts").unwrap().with_scan_bytes(32 << 10);
     let req = Request { extent: Some(Extent::new(-120.0, -30.0, 10.0, 30.0)), limit: 10, own: None };
@@ -7729,7 +7830,7 @@ fn plain_parquet_table(rows: i64) -> Dataset {
             Value::Date(crate::Date::from_days(20_727 + i).unwrap()),
             Value::DateTime(crate::DateTime::local(1_790_856_000_000_000 + i * 1_000_000).unwrap()),
         ];
-        ds.features.push_row(crate::Feature { id: i as u64 + 1, geometry: None, attrs });
+        ds.features.push_row(crate::Feature::new(i as u64 + 1, None, attrs));
     }
     ds
 }
@@ -7774,7 +7875,7 @@ fn parquet_naming_a_missing_geometry_column_still_fails() {
     assert!(error.contains("no column 'geom'"), "{error}");
 
     let mut points = Dataset::new("pts", crate::GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
-    points.features.push_row(crate::Feature { id: 1, geometry: Some(Geometry::Point(Coord::new(1.0, 2.0))), attrs: vec![Value::Int(7)] });
+    points.features.push_row(crate::Feature::new(1, Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Value::Int(7)]));
     let src = open_bytes("pts.parquet", parquet::write(&points).unwrap(), None).unwrap();
     assert_eq!((src.info().format, src.info().geometry_type), ("GeoParquet", crate::GeometryType::Point));
     let batch = src.read(&Request::all()).unwrap();

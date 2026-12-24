@@ -2100,7 +2100,7 @@ impl PostgisSource {
             })
             .collect();
         // A negative key keeps its bits: still one id per row, and the same on every read.
-        Some((Feature { id: id.cast_unsigned(), geometry: Some(geometry), attrs }, part))
+        Some((Feature::new(id.cast_unsigned(), Some(geometry), attrs), part))
     }
 
     /// The table's spatial index on the column, if it has one (a view has none of its own).
@@ -3815,12 +3815,12 @@ mod tests {
         // table's, a new feature named by its place, not its id; in the table's own, a coordinate
         // that isn't a number refused.
         let point = |x, y| Some(crate::Geometry::Point(rustgis_geom::Coord::new(x, y)));
-        let far = Edits { inserts: vec![Feature { id: 7, geometry: point(1e20, 1e20), attrs: Vec::new() }], ..Edits::default() };
+        let far = Edits { inserts: vec![Feature::new(7, point(1e20, 1e20), Vec::new())], ..Edits::default() };
         let e = held.save(&far, &[], Crs::from_epsg(32632).unwrap()).unwrap_err().to_string();
         assert!(e.starts_with("new feature 1:") && e.contains("EPSG:2056"), "{e}");
         // A coordinate that isn't a number, in the table's system or another (where an infinite
         // one could convert to a pole), refused before converting.
-        let bad = Edits { inserts: vec![Feature { id: 7, geometry: point(0.0, f64::INFINITY), attrs: Vec::new() }], ..Edits::default() };
+        let bad = Edits { inserts: vec![Feature::new(7, point(0.0, f64::INFINITY), Vec::new())], ..Edits::default() };
         for crs in [lv95, Crs::WebMercator, Crs::LonLat] {
             let e = held.save(&bad, &[], crs).unwrap_err().to_string();
             assert!(e.starts_with("new feature 1:") && e.contains("isn't a number"), "{crs:?}: {e}");
@@ -4243,7 +4243,7 @@ mod tests {
             let sql = format!("SELECT ST_AsText(geom) FROM {name}_{suffix} WHERE id = $1");
             writer.with(|c| c.query_one(sql.as_str(), &[&id])?.try_get(0)).unwrap_or_else(|e| panic!("{e}"))
         };
-        let moved = |id: u64| Feature { id, geometry: Some(crate::Geometry::Point(rustgis_geom::Coord::new(5.0, 6.0))), attrs: Vec::new() };
+        let moved = |id: u64| Feature::new(id, Some(crate::Geometry::Point(rustgis_geom::Coord::new(5.0, 6.0))), Vec::new());
         let refused = |src: &PostgisSource, edits: &Edits, what: &str| {
             let e = src.save(edits, &[], src.coord_crs()).map(|_| ()).unwrap_err().to_string();
             assert!(e.contains(what) && e.contains("Z or M values") && e.contains("Nothing was saved"), "{e}");

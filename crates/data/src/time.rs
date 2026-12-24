@@ -224,7 +224,7 @@ pub fn detect<'a, V: Into<ValueRef<'a>>>(values: impl Iterator<Item = V>, sample
     // Years and text dates mix (`1958`, `1958-03-01`): counted together as text, which reads both.
     let (text, years) = (count(&counts, Kind::Text), count(&counts, Kind::Year));
     let (kind, n) = if matches!(kind, Kind::Text | Kind::Year) && text > 0 { (Kind::Text, text + years) } else { (kind, *n) };
-    (n > 0 && seen > 0).then(|| (kind, n as f64 / seen as f64))
+    (n > 0 && seen > 0).then_some((kind, n as f64 / seen as f64))
 }
 
 /// A number written plainly (`2015`, `-12`, `1451070887.19`): text such as `1e3`, `+2015` or

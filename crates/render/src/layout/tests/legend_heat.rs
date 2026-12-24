@@ -117,7 +117,7 @@ fn a_bar_keeps_its_name_and_count_with_layer_names_off() {
     let said: Vec<String> = legend_rows(&map, None, &options)
         .iter()
         .map(|row| match row {
-            LegendRow::Head(name) => name.to_string(),
+            LegendRow::Head(name, ..) => name.to_string(),
             LegendRow::Heat(..) => "bar".into(),
             _ => "another row".into(),
         })

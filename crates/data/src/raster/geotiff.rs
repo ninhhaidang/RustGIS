@@ -1889,9 +1889,8 @@ fn decimate<R: Read + Seek>(
         // Each thread decodes a chunk of its own. Up to the default count as before; past it (a
         // high setting) no more than the threads' scratch budget holds, so the peak doesn't
         // multiply with the setting.
-        let affordable = 1 + crate::memory::thread_scratch() / chunks.bytes().max(1);
         let chunk_count = usize::try_from(examined).unwrap_or(usize::MAX);
-        let threads = crate::threads::max().min(affordable.max(crate::threads::default_max())).min(chunk_count);
+        let threads = chunk_threads(chunks.bytes(), chunk_count);
         if threads > 1 {
             return decimate_parallel(chunks, bands, declared_type(dec), k, span, nodata, threads, open, image, limits, &table, fill);
         }
@@ -1920,6 +1919,23 @@ fn decimate<R: Read + Seek>(
     }
     crate::progress::check()?;
     Ok((bands, data_type, rounded))
+}
+
+/// The threads to decode `chunk_count` chunks of `chunk_bytes` each on. Up to the default count as
+/// before; past it (a high setting) no more than the threads' scratch budget holds, so the peak
+/// doesn't multiply with the setting. Under a scratch share (one tile reader of several, see
+/// [`crate::threads::within_share`]) the share alone sets it: no chunk past it, and no floor at the
+/// default count, so the readers together stay within the one budget.
+#[cfg(not(target_arch = "wasm32"))]
+fn chunk_threads(chunk_bytes: usize, chunk_count: usize) -> usize {
+    let scratch = crate::memory::thread_scratch();
+    let per_chunk = chunk_bytes.max(1);
+    let affordable = if crate::threads::scratch_share() == 0 {
+        (1 + scratch / per_chunk).max(crate::threads::default_max())
+    } else {
+        (scratch / per_chunk).max(1)
+    };
+    crate::threads::max().min(affordable).min(chunk_count)
 }
 
 /// [`decimate`] on `threads` threads, each with its own decoder taking the next chunk in turn.
@@ -3610,6 +3626,21 @@ fn encode_as(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A tile reader's chunk decoders size from the scratch share it is given, with no chunk past it
+    /// and no floor at the default count; alone, as before.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn chunk_threads_follow_the_scratch_share() {
+        let chunk = 64 << 20;
+        let held =
+            |share: usize, scratch: usize, count: usize| crate::threads::within_share(share, scratch, || chunk_threads(chunk, count));
+        assert_eq!(held(8, chunk, 100), 1, "a share of one chunk decodes one at a time");
+        assert_eq!(held(8, 4 * chunk, 100), 4.min(crate::threads::max().min(8)));
+        assert_eq!(held(8, usize::MAX, 2), 2.min(crate::threads::max()), "never more than the chunks");
+        let alone = crate::threads::max().min((1 + crate::memory::thread_scratch() / chunk).max(crate::threads::default_max())).min(100);
+        assert_eq!(chunk_threads(chunk, 100), alone);
+    }
+
     use crate::raster::tests::small;
 
     #[cfg(not(target_arch = "wasm32"))]

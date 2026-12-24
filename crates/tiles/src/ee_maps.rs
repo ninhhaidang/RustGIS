@@ -1,10 +1,11 @@
-//! Showing a Google Earth Engine asset as tiles (#3368), with the sign-in of
+//! Showing a Google Earth Engine image as tiles (#3368), with the sign-in of
 //! [`ee_auth`](crate::ee_auth).
 //!
 //! Earth Engine's REST API makes a map of an image with `projects.maps.create`: the request names
-//! the image by an expression graph (here only `Image.load` of the asset), the bands shown and how
-//! they are drawn (`visualizationOptions`: one value range, a palette). Its answer names the map,
-//! whose tiles are then asked for at `v1/{map}/tiles/{z}/{x}/{y}`, in Google Maps' XYZ scheme.
+//! the image by an expression graph (`Image.load` of a stored asset, or a computation written
+//! elsewhere, #5550), the bands shown and how they are drawn (`visualizationOptions`: one value range,
+//! a palette). Its answer names the map, whose tiles are then asked for at
+//! `v1/{map}/tiles/{z}/{x}/{y}`, in Google Maps' XYZ scheme.
 //! Every request carries the session's access token as a bearer token: the tile cache adds it to
 //! requests for the session project's maps ([`authorization_for`]), renewed first when it is about
 //! to expire, and a tile refused with HTTP 401 has its token renewed once ([`tile_refused`]).
@@ -13,6 +14,7 @@
 //! and is added again with `ee.add`. The requests and answers are built and read here; the request
 //! itself is desktop only.
 
+use std::sync::Arc;
 #[cfg(any(test, feature = "testing"))]
 use std::sync::Mutex;
 
@@ -30,11 +32,14 @@ pub const NOT_SIGNED_IN: &str = "sign in to Earth Engine first (ee.signIn)";
 /// What a request with an expired session says.
 pub const EXPIRED: &str = "the Earth Engine sign-in has expired: sign in again (ee.signIn)";
 
+/// What a request says when the sign-in it was asked under has ended or been replaced.
+pub const SIGN_IN_CHANGED: &str = "the Earth Engine sign-in this was asked under has ended or been replaced: run the command again";
+
 /// What a refused tile says.
-pub const TILE_REFUSED: &str = "Earth Engine refused this layer's tiles (HTTP 401): its map or the sign-in has expired; sign in (ee.signIn) and add the asset again (ee.add)";
+pub const TILE_REFUSED: &str = "Earth Engine refused this layer's tiles (HTTP 401): its map or the sign-in has expired; sign in (ee.signIn) and add the layer again (ee.add)";
 
 /// What a tile of a map Earth Engine no longer has says.
-pub const MAP_GONE: &str = "Earth Engine no longer has this layer's map (HTTP 404): it has expired; add the asset again (ee.add)";
+pub const MAP_GONE: &str = "Earth Engine no longer has this layer's map (HTTP 404): it has expired; add the layer again (ee.add)";
 
 /// A test's Earth Engine on 127.0.0.1, in place of [`API`].
 #[cfg(any(test, feature = "testing"))]
@@ -85,7 +90,45 @@ pub fn palette_colour(c: &str) -> Option<String> {
     (matches!(hex.len(), 3 | 6) && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hex.to_ascii_lowercase())
 }
 
-/// How the asset is drawn: the bands shown (none: Earth Engine's choice), the values shown from
+/// The most bytes of JSON a request may have: Earth Engine takes at most 10 MB.
+pub const MAX_REQUEST: usize = 10_000_000;
+
+/// What Earth Engine draws or reads: a stored image, or the image a computation makes (#5550).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Image {
+    /// An asset's ID ([`valid_asset`]).
+    Asset(String),
+    /// An expression graph's JSON ([`Image::from_expression`]), as text: it may be megabytes, and
+    /// each request of a box repeats it.
+    Expression(Arc<str>),
+}
+
+impl Image {
+    /// The image of an expression graph in Earth Engine's REST form, `{"result", "values"}`, as
+    /// `ee.Image.serialize()` writes it in Earth Engine's Python library. Only that form is checked:
+    /// what the graph computes is Earth Engine's to accept or refuse.
+    pub fn from_expression(graph: &Value) -> Result<Image, String> {
+        let result = graph.get("result").and_then(Value::as_str);
+        let node = result.and_then(|r| graph.get("values").and_then(Value::as_object).and_then(|v| v.get(r)));
+        if node.is_none() {
+            return Err("the JSON has no \"values\" with the one its \"result\" names".into());
+        }
+        Ok(Image::Expression(graph.to_string().into()))
+    }
+
+    /// The JSON of the expression graph Earth Engine computes the image from.
+    fn graph(&self) -> Arc<str> {
+        match self {
+            Image::Asset(id) => {
+                let load = json!({"functionInvocationValue": {"functionName": "Image.load", "arguments": {"id": {"constantValue": id}}}});
+                json!({"result": "0", "values": {"0": load}}).to_string().into()
+            }
+            Image::Expression(graph) => graph.clone(),
+        }
+    }
+}
+
+/// How the image is drawn: the bands shown (none: Earth Engine's choice), the values shown from
 /// the palette's first colour (or black) to its last (or full colour), and the palette.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Look {
@@ -94,11 +137,10 @@ pub struct Look {
     pub palette: Vec<String>,
 }
 
-/// The `projects.maps.create` request's body: the asset loaded as an image, as PNG tiles (masked
-/// cells stay transparent), drawn with `look`.
-pub fn map_request(asset: &str, look: &Look) -> Value {
-    let load = json!({"functionInvocationValue": {"functionName": "Image.load", "arguments": {"id": {"constantValue": asset}}}});
-    let mut body = json!({"expression": {"result": "0", "values": {"0": load}}, "fileFormat": "PNG"});
+/// The `projects.maps.create` request's body: `image` as PNG tiles (masked cells stay
+/// transparent), drawn with `look`.
+pub fn map_request(image: &Image, look: &Look) -> String {
+    let mut body = json!({"fileFormat": "PNG"});
     if !look.bands.is_empty() {
         body["bandIds"] = json!(look.bands);
     }
@@ -112,7 +154,18 @@ pub fn map_request(asset: &str, look: &Look) -> Value {
     if !vis.is_empty() {
         body["visualizationOptions"] = Value::Object(vis);
     }
-    body
+    with_expression(&image.graph(), &body)
+}
+
+/// The JSON of `body`, an object with members, and of `graph` as its `expression`.
+pub(crate) fn with_expression(graph: &str, body: &Value) -> String {
+    let body = body.to_string();
+    let mut out = String::with_capacity(graph.len() + body.len() + 16);
+    out.push_str("{\"expression\":");
+    out.push_str(graph);
+    out.push(',');
+    out.push_str(body.strip_prefix('{').unwrap_or(&body));
+    out
 }
 
 /// Where `project`'s maps are made; only the new map's name is asked back.
@@ -158,16 +211,16 @@ pub fn map_tile_project(url: &str) -> Option<&str> {
 
 /// What an Earth Engine refusal says: its own message, when it gives one.
 pub fn refusal(status: u16, body: &[u8]) -> String {
-    refusal_without(status, body, "")
+    refusal_without(status, body, &[])
 }
 
-/// [`refusal`], `token` (when not empty) taken out of the message before it is cut to 300
-/// characters, so no part of it is left.
-pub(crate) fn refusal_without(status: u16, body: &[u8], token: &str) -> String {
+/// [`refusal`], what the request carried in `secrets` taken out of the message before
+/// it is cut to 300 characters, so no part of it is left.
+pub(crate) fn refusal_without(status: u16, body: &[u8], secrets: &[&str]) -> String {
     let message = serde_json::from_slice::<Value>(body)
         .ok()
         .and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(str::to_string))
-        .map(|m| if token.is_empty() { m } else { m.replace(token, "…") })
+        .map(|m| secrets.iter().filter(|secret| !secret.is_empty()).fold(m, |m, secret| m.replace(secret, "…")))
         .map(|m| m.chars().take(300).collect::<String>())
         .filter(|m| !m.trim().is_empty());
     match message {
@@ -181,6 +234,8 @@ pub use native::*;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
+    use crate::ee_auth::SignIn;
+
     /// The bearer token for a request to `url`, a map tile of the session's project (renewed
     /// first when it is about to expire); `None` for any other address or if the session changed
     /// project during renewal.
@@ -208,16 +263,24 @@ mod native {
         }
     }
 
-    /// Makes a map of `asset` drawn with `look` in the session's project and returns its name.
+    /// Makes a map of `image` drawn with `look` in the project of `sign_in` and returns its name.
     /// Refused with HTTP 401, the token is renewed once and the request sent again.
-    pub fn create_map(asset: &str, look: &super::Look) -> Result<String, String> {
-        create_map_using(asset, look, &mut post_json, &mut |url, body| crate::arcgis_auth::post_form_to("Google", url, body))
+    pub fn create_map(sign_in: &SignIn, image: &super::Image, look: &super::Look) -> Result<String, String> {
+        create_map_using(sign_in, image, look, &mut post_json, &mut |url, body| crate::arcgis_auth::post_form_to("Google", url, body))
+    }
+
+    /// How long a request with `bytes` of JSON may take: 30 s, and 10 s more for each megabyte sent.
+    fn wait_for(bytes: usize) -> std::time::Duration {
+        std::time::Duration::from_secs(30 + bytes as u64 / 100_000)
     }
 
     /// The status and body of a JSON POST to `url` with `authorization`.
     fn post_json(url: &str, authorization: &str, body: &str) -> Result<(u16, Vec<u8>), String> {
         let resp = crate::arcgis_auth::agent(true)
             .post(url)
+            .config()
+            .timeout_global(Some(wait_for(body.len())))
+            .build()
             .header("Authorization", authorization)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
@@ -230,33 +293,43 @@ mod native {
     /// [`create_map`], its requests sent by `post` (Earth Engine's) and `renew` (the token
     /// endpoint's). Looks at Cancel ([`rustgis_data::progress::check`]) between its up to four
     /// sequential HTTP requests; each blocking request itself has no check inside it and is bounded
-    /// by `arcgis_auth`'s 30 s timeout.
+    /// by its timeout ([`wait_for`]; 30 s for a renewal).
     pub(crate) fn create_map_using(
-        asset: &str,
+        sign_in: &SignIn,
+        image: &super::Image,
         look: &super::Look,
         post: &mut dyn FnMut(&str, &str, &str) -> Result<(u16, Vec<u8>), String>,
         renew: &mut dyn FnMut(&str, &str) -> Result<Vec<u8>, String>,
     ) -> Result<String, String> {
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
-        let project = crate::ee_auth::signed_in().ok_or(super::NOT_SIGNED_IN)?.project;
-        let body = super::map_request(asset, look).to_string();
-        let answer = post_renewing(&project, &super::maps_url(&project), &body, &mut false, post, renew)?;
-        super::map_name(&answer, &project)
+        let body = super::map_request(image, look);
+        let answer = post_renewing(sign_in, &super::maps_url(sign_in.project()), &body, &mut false, post, renew)?;
+        super::map_name(&answer, sign_in.project())
     }
 
-    /// Sends `body` to `url` with `project`'s token (renewed first when it is about to expire) and
+    /// Sends `body` to `url` with the token of `sign_in` (renewed first when it is about to expire) and
     /// returns a successful answer. Refused with HTTP 401 while `renewed` is false, the token is
     /// renewed once and the request sent again; any other refusal says Earth Engine's message,
-    /// without the token. Looks at Cancel before each request and before a renewal.
+    /// without the token, and a sign-in that ended or was replaced stops it. A `body` past
+    /// [`super::MAX_REQUEST`] isn't sent. Looks at Cancel before each request and before a renewal.
     pub(crate) fn post_renewing(
-        project: &str,
+        sign_in: &SignIn,
         url: &str,
         body: &str,
         renewed: &mut bool,
         post: &mut dyn FnMut(&str, &str, &str) -> Result<(u16, Vec<u8>), String>,
         renew: &mut dyn FnMut(&str, &str) -> Result<Vec<u8>, String>,
     ) -> Result<Vec<u8>, String> {
-        let mut auth = crate::ee_auth::authorization_fresh_for_using(project, |u, b| renew(u, b)).ok_or(super::EXPIRED)?;
+        if body.len() > super::MAX_REQUEST {
+            return Err(format!(
+                "the request with the expression is {} bytes of JSON, and Earth Engine takes at most {}: keep large geometries in an asset",
+                body.len(),
+                super::MAX_REQUEST
+            ));
+        }
+        // Replaced (not ended, as a refused renewal ends it) by another sign-in, or expired.
+        let ended = || if sign_in.is_current() || SignIn::now().is_none() { super::EXPIRED } else { super::SIGN_IN_CHANGED };
+        let mut auth = sign_in.authorization_fresh_using(|u, b| renew(u, b)).ok_or_else(ended)?;
         loop {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             let (status, answer) = post(url, &auth, body)?;
@@ -267,13 +340,14 @@ mod native {
                     rustgis_data::progress::check().map_err(|e| e.to_string())?;
                     *renewed = true;
                     crate::ee_auth::refused(Some(&auth));
-                    match crate::ee_auth::authorization_fresh_for_using(project, |u, b| renew(u, b)) {
+                    match sign_in.authorization_fresh_using(|u, b| renew(u, b)) {
                         Some(fresh) if fresh != auth => auth = fresh,
+                        None if !sign_in.is_current() && SignIn::now().is_some() => return Err(super::SIGN_IN_CHANGED.into()),
                         _ => return Err(super::REFUSED.into()),
                     }
                 }
                 401 => return Err(super::REFUSED.into()),
-                _ => return Err(super::refusal_without(status, &answer, auth.strip_prefix("Bearer ").unwrap_or(&auth))),
+                _ => return Err(super::refusal_without(status, &answer, &[auth.strip_prefix("Bearer ").unwrap_or(&auth)])),
             }
         }
     }

@@ -26,7 +26,7 @@ export names its feature.
 | GPX | `.gpx` | Add Data, drop the file, or upload it in the web app | Waypoints, routes, tracks (one line per track, its segments as parts) and track points (with elevation and time) as separate layers. |
 | Spreadsheets | `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods` | Add Data (or Delimited Text… to choose the columns), drop the file, or upload it in the web app | One sheet at a time, read like delimited text: the first non-empty row names the columns, and x/y or WKT columns (found, or given with `"x"`, `"y"`, `"wkt"` and `"crs"`) make the geometry; a sheet without them is a table. The first sheet is added and the others named in a notice; `"layer"` picks one, and `info.fileLayers` lists them. Dates read as ISO 8601. ZIP-based workbooks share a 1 GiB expanded-member budget (256 MiB in the browser), including relationships and metadata, with or without a preamble. Workbooks with ambiguous ZIP directories are refused. A sheet's dense grid is limited to 20 million cells (4 million in the browser); ODS sheets load together and share that cell allowance, with repetition checked before loading. Repeated ODS text shares the expanded-byte allowance; row/column counts beyond the reader's 1,048,576 × 16,384 dimensions are refused, not truncated. Repeated blank margins that need no dense grid remain supported within those dimensions. |
 | GeoRSS | `.rss`, `.atom`, `.georss`, or `.xml` | Add Data, drop the file, upload, or From URL… | RSS 2.0, RSS 1.0 and Atom feeds with GeoRSS Simple, GeoRSS GML or W3C Basic Geo places: points, lines and polygons layers with each item's title, link, description, date, id and category. An item's other elements, such as an elevation (`georss:elev`), an author or an enclosure, aren't read, and a notice counts them ([`dropped.element`](loss-codes.md#dropped.element)). So is a second place of another kind on one item, such as a polygon beside the point that is read. |
-| LandXML | `.landxml`, or `.xml` | Add Data, drop the file, or upload | Coordinate geometry points, parcels (polygons), alignments (lines; curves as chords) and TIN surfaces (a triangle per face, with its mean elevation), converted from the file's `epsgCode` or `"crs"`. |
+| LandXML | `.landxml`, or `.xml` | Add Data, drop the file, or upload | Coordinate geometry points, parcels (polygons), alignments (lines), with curves as chords and irregular lines through the readable points of their list (omitting unreadable points or incomplete lists with a notice), and TIN surfaces (a triangle per face, with its mean elevation), converted from the file's `epsgCode` or `"crs"`. |
 | Encoded polylines | text | `layer.addEncodedPolyline` with `"polyline"` (one or a list) | Google's encoding, precision 5, or 6 (`"precision"`) as OSRM and Valhalla can give: a line layer. |
 | GML | `.gml` | Add Data, drop the file, or upload | Simple features in GML 2 and 3 (WFS answers, OGR's GML): a layer per feature type, its simple elements as fields (a property holding nested values, another GML value or a second shape isn't read, and is said). Converted from the `srsName` (EPSG codes, URNs and URLs; the URN and URL forms of geographic systems are latitude first). Arcs and other curve segments are approximated through their control points, and said; a segment given by a centre point (`ArcByCenterPoint`, `CircleByCenterPoint`) has its centre read as a vertex instead, so the line doesn't follow the curve there, also said (a curve with only such a segment has too few positions for a line, and is kept without geometry, said as not read). When the standard search finds no features, a loose GML file can be read through its root-level application elements ending in `Member` or `Members` if at least one feature property directly holds a GML shape, with whole-file import reporting omitted elements and stray text. A root property directly holding a GML shape causes the fallback to refuse the file, and GML inside a ZIP uses the standard search only. In a file with standard members, the application features aren't read, and a notice counts those this search could have read. |
 | MapInfo Interchange | `.mif` with its `.mid` (or both zipped) | Add Data, drop the file, or upload the zip | Points, lines, polylines, regions (holes found by nesting), rectangles and ellipses; text and arcs are rows without geometry. Converted from the `CoordSys`: longitude/latitude, Transverse Mercator, Lambert Conformal Conic, Albers or Mercator. Text is UTF-8, or in the character set the `Charset` line names (Windows, ISO 8859 and common DOS ones). A loose `.mif` upload has no `.mid` attributes; zip both files to keep them in the web app. |
@@ -782,20 +782,40 @@ limited time: the project saves the layer's address, never the sign-in. Reopened
 when the map has expired (HTTP 404) or when there is no sign-in for its project (HTTP 401); then sign
 in if needed and add the asset again.
 
+To show what a computation gives (a cloud-masked median, an NDVI, a date range of a collection), write
+it with Earth Engine's Python library and give `ee.add` its JSON as `expression`, in place of `asset`:
+
+```python
+image = (ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+    .filterBounds(area).filterDate("2026-06-01", "2026-09-01")
+    .median().normalizedDifference(["B8", "B4"]))
+s.run("ee.add", expression=image.serialize(), min=0, max=0.8, palette=["ffffff", "006400"], name="NDVI")
+```
+
+The result must be an image; numbers and feature collections are refused by Earth Engine. The other
+parameters are the same, `bbox` too. RustGIS sends the expression as it is, in requests of at most
+10 MB, and gives Earth Engine's own message when it refuses the computation or gives up on it (for a
+tile layer often only as the tiles are drawn). RustGIS itself stops waiting after 30 seconds for a
+new map (longer when the expression is large, to send it) and 6 minutes for a part of a box, and
+then says it couldn't reach Earth Engine. A computation can use far more of the project's quota than
+an asset, and Earth Engine computes it again for each tile or part of a box. The project doesn't keep
+the expression: keep it to add the layer again once its map has expired.
+
 With `bbox` (`[west, south, east, north]` in degrees, or `"view"`) and `cellSize` (in degrees, such as
-0.00025, about 28 m), `ee.add` reads a box of the asset as an ordinary raster layer instead, ready
+0.00025, about 28 m), `ee.add` reads a box of the image as an ordinary raster layer instead, ready
 for clipping, zonal statistics or export:
 `{"asset": "USGS/SRTMGL1_003", "bands": ["elevation"], "bbox": [10, 46, 10.5, 46.3], "cellSize": 0.00025}`.
 `bands` names the bands to read (one or more), and `min` and `max` become the layer's stretch; a
 palette doesn't go with a box (colour it with Symbology). The cells are read with Earth Engine's
-`getPixels` on a longitude/latitude grid of whole cells from the box's west and north edges, so its
+`getPixels` (`computePixels` for an expression) on a longitude/latitude grid of whole cells
+from the box's west and north edges, so its
 east and south edges may reach up to one cell further. Earth Engine answers at most 32,768 cells a
 side and 48 MiB a request: RustGIS counts each value at 8 bytes, the widest Earth Engine has, and
 reads a larger box in several requests, one after another, which it puts together. Each request
 counts against the project's quota, and the notice says how many were sent. A box is at most 64
 million values, all bands together, as a cloud-optimised GeoTIFF's window; a larger one is refused
 with its size. When Earth Engine's answer gives no no-data value, cells it masks may come as 0, and
-the notice says so: unmask the asset to another value in Earth Engine to tell them apart. Requests
+the notice says so: unmask the image to another value in Earth Engine to tell them apart. Requests
 name your project (`X-Goog-User-Project`), whose quota they count against. An answer that isn't the
 size or place asked for is refused, and Cancel stops between
 requests, adding nothing. The project keeps the raster's cells (as a GeoTIFF in the project), never

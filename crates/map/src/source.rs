@@ -220,8 +220,9 @@ pub struct SourceLayer {
     /// on shares: set by the first to say them.
     #[serde(skip)]
     conversion_notes_said: Option<Arc<std::sync::atomic::AtomicBool>>,
-    /// Values in date fields a view read found weren't dates ([`Batch::unread_dates`]), until
-    /// said by [`SourceLayer::take_unread_dates`]; once said, later reads aren't counted again.
+    /// Values a view read couldn't read as their date, yes/no or number field's type
+    /// ([`Batch::unread_dates`]), until said by [`SourceLayer::take_unread_dates`]; once said,
+    /// later values of each field kind aren't counted again after that kind is said.
     /// Kept for each window read ([`Tally`]): a window read again replaces its counts.
     #[serde(skip)]
     unread_dates: Tally,
@@ -229,7 +230,7 @@ pub struct SourceLayer {
     #[serde(skip)]
     rounded_dates: Tally,
     #[serde(skip)]
-    unread_dates_said: bool,
+    unread_kinds_said: UnreadKindsSaid,
     #[serde(skip)]
     rounded_dates_said: bool,
     /// Text values `<Null>` a view read read as null ([`Batch::null_text`]), likewise.
@@ -369,6 +370,10 @@ pub struct SourceLayer {
     /// copy clears only that failure, on a layer that has read and recovered nothing since.
     #[serde(skip)]
     shared: ((u64, u64), Option<String>),
+    /// The last view whose failed window [`SourceLayer::take_noted`] dropped, for one more read
+    /// of it; forgotten when a read lands or the window is (`forget_window`).
+    #[serde(skip)]
+    retried_failed_window: Option<WindowKey>,
     /// Counts computed on the read worker, including unavailable rows removed by its query.
     #[serde(skip)]
     pub(crate) area_counts: AmbiguousAreas,
@@ -959,6 +964,10 @@ pub struct Window {
     /// The same box in map units, when it was read in the map's own system, which is the
     /// source's ([`SourceLayer::wanted_in`]): a later view is tested against it there.
     pub own: Option<Extent>,
+    /// An empty stand-in for a read that failed, so the view isn't read again until it moves;
+    /// dropped for one more read when a copy's read clears the failure
+    /// ([`SourceLayer::take_noted`]).
+    pub failed: bool,
 }
 
 /// A read in flight.
@@ -1364,6 +1373,48 @@ pub(crate) fn another_frame() {
 /// How many windows a [`Tally`] keeps apart.
 const WINDOWS_COUNTED: usize = 64;
 
+/// Which kinds counted in `Batch::unread_dates` this opening has already said.
+#[derive(Clone, Copy, Default)]
+struct UnreadKindsSaid(u8);
+
+impl UnreadKindsSaid {
+    fn bit(kind: rustgis_data::source::UnreadKind) -> u8 {
+        match kind {
+            rustgis_data::source::UnreadKind::Dates => 1,
+            rustgis_data::source::UnreadKind::YesNo => 2,
+            rustgis_data::source::UnreadKind::Numbers => 4,
+        }
+    }
+
+    fn has(self, kind: rustgis_data::source::UnreadKind) -> bool {
+        self.0 & Self::bit(kind) != 0
+    }
+
+    fn any(self) -> bool {
+        self.0 != 0
+    }
+
+    /// The kind of the count at `i`, including the data crate's date fallback past the fields.
+    fn kind_at(fields: &[rustgis_data::Field], i: usize) -> rustgis_data::source::UnreadKind {
+        rustgis_data::source::unread_kind_at(fields, i)
+    }
+
+    /// Marks every kind with a nonzero count, including dates for counts past the fields.
+    fn mark(&mut self, fields: &[rustgis_data::Field], counts: &[usize]) {
+        for kind in rustgis_data::source::unread_dates_kinds(fields, counts) {
+            self.0 |= Self::bit(kind);
+        }
+    }
+
+    fn clear_said(self, fields: &[rustgis_data::Field], counts: &mut [usize]) {
+        for (i, count) in counts.iter_mut().enumerate() {
+            if self.has(Self::kind_at(fields, i)) {
+                *count = 0;
+            }
+        }
+    }
+}
+
 /// Which read a batch's counts are of ([`SourceLayer::saw_unread_dates`]): its window's
 /// longitude/latitude extent and, for one read in map units, its box there. Two windows in map
 /// units can share a longitude/latitude extent (both read by the view's where the map can't take
@@ -1420,6 +1471,15 @@ impl Tally {
             self.saw(window, &counts);
         }
         rustgis_data::source::add_unread_dates(&mut self.rest, &other.rest);
+    }
+
+    /// Removes counts whose field kind this opening has already said.
+    fn clear_said(&mut self, fields: &[rustgis_data::Field], said: UnreadKindsSaid) {
+        for (_, counts) in &mut self.windows {
+            said.clear_said(fields, counts);
+        }
+        self.windows.retain(|(_, counts)| counts.iter().any(|count| *count > 0));
+        said.clear_said(fields, &mut self.rest);
     }
 
     /// Nothing is pending.
@@ -1577,7 +1637,7 @@ impl SourceLayer {
             conversion_notes_said: _,
             unread_dates: _,
             rounded_dates: _,
-            unread_dates_said: _,
+            unread_kinds_said: _,
             rounded_dates_said: _,
             null_text: _,
             null_text_said: _,
@@ -1621,6 +1681,7 @@ impl SourceLayer {
             noted_window: _,
             recovered: _,
             shared: _,
+            retried_failed_window: _,
             area_counts: _,
             area_features: _,
             gdal: _,
@@ -1636,36 +1697,52 @@ impl SourceLayer {
     pub fn unavailable_areas(&self, features: &rustgis_data::Features) -> Option<AmbiguousAreas> {
         self.area_features.as_ref().filter(|key| Weak::ptr_eq(key, &features.allocation_key())).map(|_| self.area_counts)
     }
-    /// Keeps what view reads found of values in date fields that weren't dates, until
-    /// [`SourceLayer::take_unread_dates`] says it. Once said, later reads aren't counted: they
-    /// read the same features again, and the notice says Load All Features counts them all.
-    /// Each kind is counted until its own notice is said, so saying one doesn't silence the other.
+    /// Keeps what view reads found of values that couldn't be read as their field's type, until
+    /// [`SourceLayer::take_unread_dates`] says it. Once a field kind is said, later values of that
+    /// kind aren't counted: they read the same features again, and the notice says Load All
+    /// Features counts them all. A later read can still introduce another field kind.
+    /// Unread values and rounded date-times are counted until their own notices are said, so
+    /// saying one doesn't silence the other.
     /// `window` is what the batch was read for ([`WindowKey`]: its extent, and its box in map
     /// units): reading it again replaces its counts, so the same rows aren't counted twice. Two different windows that overlap still count the rows
     /// they share twice; the notice says "so far" and Load All Features counts them all.
     pub fn saw_unread_dates(&mut self, window: impl Into<WindowKey>, unread: &[usize], rounded: &[usize]) {
         let window = window.into();
-        if !self.unread_dates_said {
-            self.unread_dates.saw(window, unread);
+        let mut unread = Some(unread.to_vec());
+        // Without the fields the kinds said can't be told apart: count nothing more, as before.
+        if self.unread_kinds_said.any() {
+            match (self.info(), unread.as_mut()) {
+                (Some(info), Some(unread)) => self.unread_kinds_said.clear_said(&info.fields, unread),
+                _ => unread = None,
+            }
+        }
+        if let Some(unread) = unread {
+            self.unread_dates.saw(window, &unread);
         }
         if !self.rounded_dates_said {
             self.rounded_dates.saw(window, rounded);
         }
     }
 
-    /// What view reads found of values in date fields that weren't dates
+    /// What view reads found of values that couldn't be read as their date, yes/no or number
+    /// field's type
     /// ([`rustgis_data::source::unread_dates_note`]) and of date-times rounded to the microsecond
     /// ([`rustgis_data::source::rounded_dates_note`]), once for the source.
-    pub fn take_unread_dates(&mut self) -> (Option<rustgis_data::loss::Note>, Option<rustgis_data::loss::Note>) {
+    pub fn take_unread_dates(&mut self) -> (Option<(rustgis_data::loss::Note, &'static str)>, Option<rustgis_data::loss::Note>) {
         let Some(fields) = self.info().map(|i| i.fields.clone()) else { return (None, None) };
         let (unread, rounded) = (std::mem::take(&mut self.unread_dates).total(), std::mem::take(&mut self.rounded_dates).total());
         if unread.is_none() && rounded.is_none() {
             return (None, None);
         }
-        self.unread_dates_said |= unread.is_some();
+        if let Some(counts) = &unread {
+            self.unread_kinds_said.mark(&fields, counts);
+        }
         self.rounded_dates_said |= rounded.is_some();
         (
-            unread.and_then(|c| rustgis_data::source::unread_dates_note(&fields, &c)),
+            unread.and_then(|c| {
+                let lead = rustgis_data::source::unread_dates_view_lead(&fields, &c)?;
+                rustgis_data::source::unread_dates_note(&fields, &c).map(|note| (note, lead))
+            }),
             rounded.and_then(|c| rustgis_data::source::rounded_dates_note(&fields, &c)),
         )
     }
@@ -1804,6 +1881,10 @@ impl SourceLayer {
             self.read_note_kinds.clone_from(&live.read_note_kinds);
             self.opening_notes.clone_from(&live.opening_notes);
             self.opening_notes_said.clone_from(&live.opening_notes_said);
+            self.unread_kinds_said = live.unread_kinds_said;
+            if let Some(fields) = self.info().map(|info| info.fields.clone()) {
+                self.unread_dates.clear_said(&fields, self.unread_kinds_said);
+            }
         }
     }
 
@@ -1873,6 +1954,11 @@ impl SourceLayer {
         self.schema_refused = false;
         self.error = self.row_order_refused.then(|| window::ROW_ORDER_REFUSAL.to_string());
         self.error_said = None;
+    }
+
+    /// Whether the window is the empty stand-in for a failed read ([`Window::failed`]).
+    pub fn has_failed_window(&self) -> bool {
+        self.window.is_some_and(|w| w.failed)
     }
 
     /// A whole-source draw can succeed while the window still cannot number its rows.
@@ -2770,7 +2856,7 @@ impl SourceLayer {
                 {
                     self.conversion_fallback = saved_conversion_note;
                 }
-                self.window = None;
+                self.forget_window();
                 self.clear_error();
                 self.login = false;
                 self.opening_notes.clear();
@@ -3065,7 +3151,7 @@ impl SourceLayer {
             Ok(s) => {
                 let notes = s.info().notes.clone();
                 self.handle = Some(s);
-                self.window = None;
+                self.forget_window();
                 self.clear_error();
                 if let Some(said) = notes_said {
                     self.opening_notes = notes;
@@ -3321,7 +3407,7 @@ impl SourceLayer {
         // A new opening may hold other values: what was said of the last one doesn't hold.
         self.unread_dates = Tally::default();
         self.rounded_dates = Tally::default();
-        self.unread_dates_said = false;
+        self.unread_kinds_said = UnreadKindsSaid::default();
         self.rounded_dates_said = false;
         self.null_text = Tally::default();
         self.null_text_said = false;
@@ -3388,7 +3474,7 @@ impl SourceLayer {
             conversion_notes_said: _,
             unread_dates: _,
             rounded_dates: _,
-            unread_dates_said: _,
+            unread_kinds_said: _,
             rounded_dates_said: _,
             null_text: _,
             null_text_said: _,
@@ -3432,6 +3518,7 @@ impl SourceLayer {
             noted_window: _,
             recovered: _,
             shared: _,
+            retried_failed_window: _,
             area_counts: _,
             area_features: _,
             shown: _,
@@ -3511,7 +3598,8 @@ impl SourceLayer {
 
     /// Takes what reads on `copy` (a copy of this layer's source, drawn elsewhere, with the project
     /// unchanged since) noted, for this one to say under its own marks of what is already said:
-    /// dates and text its reads couldn't give, their other notes, a failure and what its open gave.
+    /// dates, yes/no values, numbers and text its reads couldn't give, their other notes, a failure
+    /// and what its open gave.
     /// Nothing is taken from a copy of another opening. A read that worked on the copy clears the
     /// failure the two shared. Whether the copy holds a window whose ambiguous areas are still to
     /// be said, `areas` saying the layer shows areas: one whose read counted some, that neither
@@ -3522,10 +3610,15 @@ impl SourceLayer {
         if !self.same_opening(copy) {
             return false;
         }
-        let (unread, rounded) = (std::mem::take(&mut copy.unread_dates), std::mem::take(&mut copy.rounded_dates));
-        if !self.unread_dates_said {
-            self.unread_dates.take_in(unread);
+        let (mut unread, rounded) = (std::mem::take(&mut copy.unread_dates), std::mem::take(&mut copy.rounded_dates));
+        // Without the fields the kinds said can't be told apart: take in nothing more, as before.
+        if self.unread_kinds_said.any() {
+            match self.info() {
+                Some(info) => unread.clear_said(&info.fields, self.unread_kinds_said),
+                None => unread = Tally::default(),
+            }
         }
+        self.unread_dates.take_in(unread);
         if !self.rounded_dates_said {
             self.rounded_dates.take_in(rounded);
         }
@@ -3553,7 +3646,22 @@ impl SourceLayer {
         // A recovery of the copy's, by a read or by a whole-source draw that reads no window. Not
         // of a failure the layer had since: the copy says nothing of that.
         if copy.error.is_none() && self.error.is_some() && (self.history(), &self.error) == (copy.shared.0, &copy.shared.1) {
-            self.clear_error();
+            // A failed read's empty window goes with its error, so the view is read again rather than
+            // taken for a view without rows. Not twice running for one view: a page copy is made
+            // anew for each redraw, and one reading well where this layer fails would otherwise
+            // have it read in a loop. One that failed again keeps its error, as nothing else says
+            // why it draws nothing.
+            match self.window.as_ref().filter(|w| w.failed).map(WindowKey::from) {
+                None => self.clear_error(),
+                failed if failed != self.retried_failed_window => {
+                    self.clear_error();
+                    self.retried_failed_window = failed;
+                    self.window = None;
+                    // The copy's read may have been drawn already: draw again, to read the view.
+                    wake();
+                }
+                Some(_) => {}
+            }
         }
         if !copy.take_display_window() {
             return false;
@@ -3652,12 +3760,19 @@ impl SourceLayer {
         if self.error.as_deref() == Some(window::ROW_ORDER_REFUSAL) {
             self.clear_error();
         }
-        self.window = None;
+        self.forget_window();
         self.pending = None;
         self.ready_cache = None;
         self.estimated_row_bytes = 0;
         self.remeasure = false;
         self.saved_selection.clear();
+    }
+
+    /// Drops the window, and with it the retry spent on a failed one: what is read next may be of
+    /// another source, query or budget.
+    fn forget_window(&mut self) {
+        self.window = None;
+        self.retried_failed_window = None;
     }
 
     /// The extent to read for a view, or `None` when the window serves it. `own` is the view in
@@ -3827,8 +3942,17 @@ impl SourceLayer {
                 Err(e) => {
                     self.saved_selection.clear();
                     self.error = Some(format!("couldn't start reading the layer: {e}"));
-                    self.window =
-                        Some(Window { extent, complete: true, whole: false, matched: 0, kept: 0, filtered: false, narrowed: None, own });
+                    self.window = Some(Window {
+                        extent,
+                        complete: true,
+                        whole: false,
+                        matched: 0,
+                        kept: 0,
+                        filtered: false,
+                        narrowed: None,
+                        own,
+                        failed: true,
+                    });
                 }
             }
             return;
@@ -3851,7 +3975,9 @@ impl SourceLayer {
                     self.remeasure = false;
                     let (extent, own) = (p.extent, p.own);
                     let (kept, filtered, narrowed, whole) = (b.features.len(), cache.filtered, cache.narrowed, cache.whole);
-                    let w = Window { extent, complete: b.complete, whole, matched: b.matched, kept, filtered, narrowed, own };
+                    let w =
+                        Window { extent, complete: b.complete, whole, matched: b.matched, kept, filtered, narrowed, own, failed: false };
+                    self.retried_failed_window = None;
                     self.row_order = cache.row_order;
                     self.row_order_refused = cache.row_order_refused;
                     self.ready_cache = Some(cache);
@@ -3871,8 +3997,17 @@ impl SourceLayer {
                     self.error = Some(e.clone());
                     // Not read again until the view moves past it.
                     let (extent, own) = (p.extent, p.own);
-                    self.window =
-                        Some(Window { extent, complete: true, whole: false, matched: 0, kept: 0, filtered: false, narrowed: None, own });
+                    self.window = Some(Window {
+                        extent,
+                        complete: true,
+                        whole: false,
+                        matched: 0,
+                        kept: 0,
+                        filtered: false,
+                        narrowed: None,
+                        own,
+                        failed: true,
+                    });
                     return Polled::Failed(e);
                 }
                 None if block && cfg!(not(target_arch = "wasm32")) && start.elapsed() < web_time::Duration::from_secs(60) => {
@@ -4081,6 +4216,7 @@ impl SourceLayer {
             noted_window: _,
             recovered: _,
             shared: _,
+            retried_failed_window: _,
             area_counts: _,
             area_features: _,
             conversion_info: _,
@@ -4089,7 +4225,7 @@ impl SourceLayer {
             conversion_notes_said: _,
             unread_dates: _,
             rounded_dates: _,
-            unread_dates_said: _,
+            unread_kinds_said: _,
             rounded_dates_said: _,
             null_text: _,
             null_text_said: _,
@@ -4334,6 +4470,9 @@ mod tests {
         fn reads_fields_alone(&self) -> bool {
             true
         }
+        fn streams_chunks(&self) -> bool {
+            self.info.format == "chunked"
+        }
         fn visit_whole_fields_with_workspace(
             &self,
             _keep: &[usize],
@@ -4419,6 +4558,45 @@ mod tests {
         assert_eq!(live.take_conversion_fallback().as_deref(), Some("saved copy"));
     }
 
+    /// Taking a copy's counts does not repeat a field kind the live layer already said.
+    #[test]
+    fn take_noted_keeps_only_the_copys_unsaid_unread_field_kinds() {
+        use rustgis_data::{Field, FieldType, GeometryType, source::SourceInfo};
+        use std::sync::{Arc, atomic::AtomicU8};
+
+        let handle = ReadFailure {
+            info: SourceInfo {
+                name: "values".into(),
+                format: "test",
+                geometry_type: GeometryType::Point,
+                fields: vec![Field::new("at", FieldType::Date), Field::new("amount", FieldType::Double)],
+                extent: rustgis_geom::Extent::new(0.0, 0.0, 1.0, 1.0),
+                count: None,
+                crs: "EPSG:4326".into(),
+                indexed: false,
+                notes: Default::default(),
+                zm_dropped: false,
+            },
+            outcome: Arc::new(AtomicU8::new(3)),
+        };
+        let mut live = super::SourceLayer { handle: Some(Arc::new(handle)), ..Default::default() };
+        let mut copy = live.clone();
+        let window = rustgis_geom::Extent::new(0.0, 0.0, 1.0, 1.0);
+
+        live.saw_unread_dates(&window, &[1, 0], &[]);
+        let (dates, rounded) = live.take_unread_dates();
+        assert_eq!(dates.unwrap().0.text, "1 value isn't a date and was read as empty, in 'at'");
+        assert!(rounded.is_none());
+
+        copy.saw_unread_dates(&window, &[2, 3], &[]);
+        live.take_noted(&mut copy, true);
+        let (numbers, rounded) = live.take_unread_dates();
+        let (note, lead) = numbers.unwrap();
+        assert_eq!(lead, "some values in its number fields aren't numbers and show as empty");
+        assert_eq!(note.text, "3 values aren't numbers and were read as empty, in 'amount'");
+        assert!(rounded.is_none());
+    }
+
     /// A copy that holds no window for a moment doesn't make the one it read before news again.
     #[test]
     fn a_window_given_as_news_isnt_news_after_a_copy_held_none() {
@@ -4426,8 +4604,17 @@ mod tests {
         let mut copy = live.clone();
         copy.area_counts = ambiguous();
         let extent = rustgis_geom::Extent::new(0.0, 0.0, 1.0, 1.0);
-        let window =
-            super::Window { extent, complete: true, whole: false, matched: 0, kept: 0, filtered: false, narrowed: None, own: None };
+        let window = super::Window {
+            extent,
+            complete: true,
+            whole: false,
+            matched: 0,
+            kept: 0,
+            filtered: false,
+            narrowed: None,
+            own: None,
+            failed: false,
+        };
         (copy.window, copy.reads) = (Some(window), 1);
         assert!(live.take_noted(&mut copy, true));
         (copy.window, copy.reads) = (None, 2);
@@ -4482,6 +4669,7 @@ mod tests {
             filtered: false,
             narrowed: None,
             own: None,
+            failed: false,
         });
         // Panned to 14.75 to 44.75: a shadow reaching 10 to the right comes from as far as 54.75,
         // past the window's 45.
@@ -4496,7 +4684,17 @@ mod tests {
 
     fn a_window(west: f64) -> super::Window {
         let extent = rustgis_geom::Extent::new(west, 0.0, west + 1.0, 1.0);
-        super::Window { extent, complete: true, whole: false, matched: 0, kept: 0, filtered: false, narrowed: None, own: None }
+        super::Window {
+            extent,
+            complete: true,
+            whole: false,
+            matched: 0,
+            kept: 0,
+            filtered: false,
+            narrowed: None,
+            own: None,
+            failed: false,
+        }
     }
 
     /// Whether the layer, holding `window` as its read `reads`, looks at it.
@@ -4682,6 +4880,147 @@ mod tests {
         copy.clear_whole_draw_error();
         live.take_noted(&mut copy, false);
         assert_eq!(live.error, None);
+    }
+
+    /// #5115 (7): a failed read's empty placeholder window is dropped when `take_noted` /
+    /// `clear_error` clears the failure after a copy's read succeeds, so `wanted_in` asks again;
+    /// a real complete window is kept by `clear_error`.
+    #[test]
+    fn a_failed_window_is_dropped_when_its_error_is_cleared() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU8, Ordering},
+        };
+        let extent = rustgis_geom::Extent::new(0.0, 0.0, 1.0, 1.0);
+        let outcome = Arc::new(AtomicU8::new(0));
+        let handle = Arc::new(ReadFailure {
+            info: rustgis_data::source::SourceInfo {
+                name: "Retry fixture".into(),
+                format: "test",
+                geometry_type: rustgis_data::GeometryType::Point,
+                fields: Vec::new(),
+                extent,
+                count: None,
+                crs: "EPSG:4326".into(),
+                indexed: false,
+                notes: Default::default(),
+                zm_dropped: false,
+            },
+            outcome: outcome.clone(),
+        }) as Arc<dyn rustgis_data::source::FeatureSource>;
+        let mut live = super::SourceLayer { handle: Some(handle), ..Default::default() };
+        live.start(extent, true);
+        assert!(matches!(live.poll(true), super::Polled::Failed(_)));
+        assert!(live.error.is_some());
+        assert!(live.has_failed_window(), "failed read installs a placeholder window");
+        assert!(live.wanted_in(&extent, None).is_none(), "placeholder suppresses retry while error holds");
+
+        let mut copy = live.clone();
+        copy.leave_unsaid();
+        outcome.store(3, Ordering::Relaxed);
+        copy.start(extent, true);
+        assert!(matches!(copy.poll(true), super::Polled::Done(..)));
+        assert!(copy.error.is_none());
+
+        live.take_noted(&mut copy, false);
+        assert!(live.error.is_none(), "copy's successful read cleared the live error");
+        assert!(live.window.is_none(), "placeholder window must be dropped when error is cleared");
+        assert!(!live.has_failed_window());
+        assert!(live.wanted_in(&extent, None).is_some(), "wanted_in must ask again after placeholder is dropped");
+
+        // A real complete window is kept when clear_error runs.
+        live.start(extent, true);
+        assert!(matches!(live.poll(true), super::Polled::Done(..)));
+        let real = live.window;
+        assert!(real.is_some());
+        live.clear_error();
+        assert_eq!(live.window, real, "a real complete window must be kept by clear_error");
+        assert!(live.wanted_in(&extent, None).is_none());
+    }
+
+    /// #5115 (7): a failed window read's placeholder is dropped for one retry only, by
+    /// `take_noted`: not by an adopted frame of a chunked source (`Map::adopt_caches`), nor again
+    /// by a page copy made after the retry failed too, which would read it in a loop.
+    #[test]
+    fn a_failed_window_is_not_read_again_in_a_loop() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU8, Ordering},
+        };
+        let extent = rustgis_geom::Extent::new(0.0, 0.0, 1.0, 1.0);
+        let outcome = Arc::new(AtomicU8::new(0));
+        let failing = |format| {
+            let handle = Arc::new(ReadFailure {
+                info: rustgis_data::source::SourceInfo {
+                    name: "Retry fixture".into(),
+                    format,
+                    geometry_type: rustgis_data::GeometryType::Point,
+                    fields: Vec::new(),
+                    extent,
+                    count: None,
+                    crs: "EPSG:4326".into(),
+                    indexed: false,
+                    notes: Default::default(),
+                    zm_dropped: false,
+                },
+                outcome: outcome.clone(),
+            }) as Arc<dyn rustgis_data::source::FeatureSource>;
+            let mut live = super::SourceLayer { handle: Some(handle), ..Default::default() };
+            live.start(extent, true);
+            assert!(matches!(live.poll(true), super::Polled::Failed(_)));
+            live
+        };
+
+        let mut map = crate::Map::new("Map");
+        let id = map.add_streamed("Sites", failing("chunked"));
+        assert!(map.layer(id).unwrap().source.as_ref().unwrap().chunk_source().is_some());
+        // A frame drawn on a copy from the whole file, which read well.
+        let mut drawn = map.clone();
+        drawn.layer_mut(id).unwrap().source.as_mut().unwrap().clear_whole_draw_error();
+        map.adopt_caches(&drawn);
+        let live = map.layer(id).unwrap().source.as_ref().unwrap();
+        assert!(live.error.is_none());
+        assert!(live.wanted_in(&extent, None).is_none(), "an adopted frame must not read the failed window again");
+
+        let mut live = failing("test");
+        let page_read = |live: &mut super::SourceLayer| {
+            outcome.store(3, Ordering::Relaxed);
+            let mut copy = live.clone();
+            copy.leave_unsaid();
+            copy.start(extent, true);
+            assert!(matches!(copy.poll(true), super::Polled::Done(..)));
+            live.take_noted(&mut copy, false);
+        };
+        page_read(&mut live);
+        assert!(live.error.is_none());
+        assert!(live.wanted_in(&extent, None).is_some(), "one retry");
+        outcome.store(0, Ordering::Relaxed);
+        live.start(extent, true);
+        assert!(matches!(live.poll(true), super::Polled::Failed(_)));
+        page_read(&mut live);
+        assert!(live.wanted_in(&extent, None).is_none(), "a new copy must not make it read again and again");
+        assert!(live.has_failed_window(), "a lock taken now still names the layer");
+        assert!(live.error.is_some(), "a layer left empty still says why");
+
+        // Another view has a retry of its own, one of the same extent read in map units too, and so
+        // has the same view once it is read again or the source is reset or opened anew.
+        let other = rustgis_geom::Extent::new(5.0, 5.0, 6.0, 6.0);
+        let handle = live.handle.clone().unwrap();
+        let steps = ["another view", "another view in map units", "read again", "reset", "opened"];
+        for step in steps {
+            match step {
+                "read again" => live.reread(),
+                "reset" => live.reset(),
+                "opened" => live.opened(Ok(handle.clone())).unwrap(),
+                _ => {}
+            }
+            let own = (step != "another view").then_some(extent);
+            outcome.store(0, Ordering::Relaxed);
+            live.start_wanted(super::Wanted { extent: other, own }, true);
+            assert!(matches!(live.poll(true), super::Polled::Failed(_)), "{step}");
+            page_read(&mut live);
+            assert!(live.error.is_none() && !live.has_failed_window(), "retried: {step}");
+        }
     }
 
     /// A failure a copy gives with its refusal of the layer's fields carries the refusal.
@@ -4907,6 +5246,84 @@ mod tests {
         }
     }
 
+    /// Each unread field kind is said once: saying dates does not silence numbers found later,
+    /// while another date read in the same opening stays silent.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn unread_field_kinds_are_said_independently() {
+        use rustgis_data::{Dataset, Field, FieldType, GeometryType, Value};
+        let fields = vec![Field::new("at", FieldType::DateTime), Field::new("amount", FieldType::Double)];
+        let mut ds = Dataset::new("values", GeometryType::Point, fields);
+        ds.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(0.0, 0.0))), vec![Value::Null, Value::Null]);
+        let bytes = std::sync::Arc::new(rustgis_data::source::fgb::write(&ds).unwrap());
+        let mut source = super::SourceLayer { file_name: Some("values.fgb".into()), embedded: Some(bytes), ..Default::default() };
+        source.open().unwrap();
+        source.wait_open(std::time::Duration::from_secs(5)).unwrap();
+        assert!(source.is_open(), "{:?}", source.error);
+        let window = rustgis_geom::Extent::new(0.0, 0.0, 1.0, 1.0);
+
+        source.saw_unread_dates(&window, &[1, 0], &[]);
+        let (dates, rounded) = source.take_unread_dates();
+        let (date_note, date_lead) = dates.unwrap();
+        assert_eq!(date_lead, "some values in its date fields aren't dates and show as empty");
+        assert_eq!(date_note.text, "1 value isn't a date and was read as empty, in 'at'");
+        assert!(rounded.is_none());
+
+        source.saw_unread_dates(&window, &[0, 2], &[]);
+        let (numbers, rounded) = source.take_unread_dates();
+        let (number_note, number_lead) = numbers.unwrap();
+        assert_eq!(number_lead, "some values in its number fields aren't numbers and show as empty");
+        assert_eq!(number_note.text, "2 values aren't numbers and were read as empty, in 'amount'");
+        assert!(rounded.is_none());
+
+        source.saw_unread_dates(&window, &[3, 0], &[]);
+        assert_eq!(source.take_unread_dates(), (None, None));
+
+        // A count past the fields is said as dates, and once said isn't counted again.
+        let mut source =
+            super::SourceLayer { file_name: Some("values.fgb".into()), embedded: source.embedded.clone(), ..Default::default() };
+        source.open().unwrap();
+        source.wait_open(std::time::Duration::from_secs(5)).unwrap();
+        source.saw_unread_dates(&window, &[0, 0, 4], &[]);
+        let (past, _) = source.take_unread_dates();
+        assert_eq!(past.unwrap().1, "some values in its date fields aren't dates and show as empty");
+        source.saw_unread_dates(&window, &[0, 0, 4], &[]);
+        assert_eq!(source.take_unread_dates(), (None, None));
+    }
+
+    /// A layer brought back by undo keeps the unread kinds its live opening said since.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_restored_layer_keeps_the_unread_kinds_said() {
+        use rustgis_data::{Dataset, Field, FieldType, GeometryType, Value};
+        let fields = vec![Field::new("at", FieldType::DateTime), Field::new("amount", FieldType::Double)];
+        let mut ds = Dataset::new("values", GeometryType::Point, fields);
+        ds.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(0.0, 0.0))), vec![Value::Null, Value::Null]);
+        let bytes = std::sync::Arc::new(rustgis_data::source::fgb::write(&ds).unwrap());
+        let mut live = super::SourceLayer { file_name: Some("values.fgb".into()), embedded: Some(bytes), ..Default::default() };
+        live.open().unwrap();
+        live.wait_open(std::time::Duration::from_secs(5)).unwrap();
+        let window = rustgis_geom::Extent::new(0.0, 0.0, 1.0, 1.0);
+        // The snapshot has both dates and numbers waiting. The live layer re-reads the same
+        // window with only numbers before saying them, so dates remain unsaid for this opening.
+        live.saw_unread_dates(&window, &[1, 2], &[]);
+        let snapshot = live.clone();
+        live.saw_unread_dates(&window, &[0, 2], &[]);
+        let (numbers, rounded) = live.take_unread_dates();
+        assert_eq!(numbers.unwrap().1, "some values in its number fields aren't numbers and show as empty");
+        assert!(rounded.is_none());
+
+        let mut restored = snapshot.clone();
+        restored.keep_read_notes(&live);
+        let (dates, rounded) = restored.take_unread_dates();
+        let (date_note, date_lead) = dates.unwrap();
+        assert_eq!(date_lead, "some values in its date fields aren't dates and show as empty");
+        assert_eq!(date_note.text, "1 value isn't a date and was read as empty, in 'at'");
+        assert!(rounded.is_none());
+        restored.saw_unread_dates(&window, &[0, 2], &[]);
+        assert_eq!(restored.take_unread_dates(), (None, None), "numbers were said by the live layer");
+    }
+
     /// A window read again replaces its counts; another window adds to them; a clean re-read
     /// clears its own; past the windows kept apart, counts add up and nothing panics.
     #[test]
@@ -4930,7 +5347,17 @@ mod tests {
         // first's counts.
         let mut apart = Tally::default();
         let own = Some(Extent::new(0.0, 0.0, 1.0, 1.0));
-        let first = super::Window { extent: a, complete: true, whole: true, matched: 1, kept: 1, filtered: false, narrowed: None, own };
+        let first = super::Window {
+            extent: a,
+            complete: true,
+            whole: true,
+            matched: 1,
+            kept: 1,
+            filtered: false,
+            narrowed: None,
+            own,
+            failed: false,
+        };
         let second = super::Window { own: Some(Extent::new(5.0, 5.0, 6.0, 6.0)), ..first };
         apart.saw(&first, &[1]);
         apart.saw(&second, &[0]);
@@ -5469,11 +5896,11 @@ mod tests {
     #[test]
     fn row_hashes_are_fnv_over_the_rows_json() {
         use rustgis_data::{Coord, Feature, Geometry, Value};
-        let f = Feature {
-            id: 3,
-            geometry: Some(Geometry::Point(Coord { x: 1.5, y: -2.0 })),
-            attrs: vec![Value::Text("Main St".into()), Value::Int(4), Value::Null],
-        };
+        let f = Feature::new(
+            3,
+            Some(Geometry::Point(Coord { x: 1.5, y: -2.0 })),
+            vec![Value::Text("Main St".into()), Value::Int(4), Value::Null],
+        );
         let bytes = serde_json::to_vec(&(&f.geometry, &f.attrs)).unwrap();
         let fnv = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
         assert_eq!(super::row_hash(f.as_row()), fnv);
@@ -5486,11 +5913,11 @@ mod tests {
     fn clearing_nonfinite_source_values_is_a_row_update() {
         use rustgis_data::{Feature, Value};
         for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let loaded = Feature { id: 1, geometry: None, attrs: vec![Value::Float(number)] };
+            let loaded = Feature::new(1, None, vec![Value::Float(number)]);
             let versions: super::Versions =
                 [(1, super::RowVersion { version: 7, hash: super::row_hash(loaded.as_row()) })].into_iter().collect();
             assert!(versions.changes([loaded.as_row()]).is_empty());
-            let cleared = Feature { attrs: vec![Value::Null], ..loaded };
+            let cleared = Feature::new(1, None, vec![Value::Null]);
             let changes = versions.changes([cleared.as_row()]);
             assert_eq!(changes.updates.iter().map(|(feature, version)| (feature.id, *version)).collect::<Vec<_>>(), [(1, 7)]);
             assert_eq!(changes.updates[0].0.attrs, [Value::Null]);
@@ -5500,11 +5927,8 @@ mod tests {
     #[test]
     fn changes_are_what_differs_from_the_rows_as_read() {
         use rustgis_data::{Coord, Feature, Geometry, Value};
-        let row = |id: u64, name: &str| Feature {
-            id,
-            geometry: Some(Geometry::Point(Coord { x: id as f64, y: 1.0 })),
-            attrs: vec![Value::Text(name.into())],
-        };
+        let row =
+            |id: u64, name: &str| Feature::new(id, Some(Geometry::Point(Coord { x: id as f64, y: 1.0 })), vec![Value::Text(name.into())]);
         let loaded = [row(1, "a"), row(2, "b"), row(3, "c")];
         let edit = super::PostgisEdit {
             origin: super::PostgisOrigin { database: "postgres:dbname=g".into(), table: "t".into(), family: None, crs: None },

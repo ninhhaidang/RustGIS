@@ -156,10 +156,20 @@ rustgis-cli run --cmd 'stac.download={"items":[…],"folder":"tiles","list":"mos
 ```
 
 - The tiles must be files on this computer, in one coordinate system, with the same bands,
-  colours, no-data value and cell type; each
-  item gives its `data` asset (or, with no `data` asset, its first GeoTIFF), or the asset named by
-  `asset`. A tile that can't be read, or an item with no usable file, is named in a notice and the
-  rest are shown. Where tiles overlap with different values, a notice says how many.
+  colours, no-data value, cell type, bit depth, scales and band descriptions; each
+  item gives its `data` asset (or, with no `data` asset, its one GeoTIFF), or the asset named by
+  `asset`, matched exactly. An item with several GeoTIFFs and no `data` asset is left out: name
+  the one to read with `asset`. A tile that can't be read, an item with no usable file, and a tile
+  much smaller than the mosaic's cells, which no cell shows, are named in a notice and the rest
+  are shown. A tile with a world file beside it is placed by its own coordinates, and a notice says
+  when its world file places it elsewhere; a tile placed only by a world file is left out. Where
+  tiles overlap with different values, a notice says how many. The whole, gaps between tiles
+  included, holds at most 120 million values. A `crs` given for the list is ignored, as the tiles
+  give their own, and a notice says so.
+- `stac.download` saves the list only where it looked: never through a link, over a file made
+  there while the files were fetched, or over a downloaded file whose name differs in case only;
+  and only as large as `stac.addMosaic` reads back (64 MB). A file one download reused is left
+  in place when another run that made it is cancelled.
 - When the tiles hold more cells than a screen needs, the layer is an **overview**: a notice says
   its size and the full size, and zooming in doesn't read the tiles again at full detail.
   Statistics and built-in tools see the overview. GeoLibre suite tools refuse the mosaic because
