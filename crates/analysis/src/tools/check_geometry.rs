@@ -153,8 +153,9 @@ fn run_with_room(
         }
     }
     let no_memory = |e: TryReserveError| format!("{TOOL}: not enough memory for the {} with problems: {e}", features(n));
-    let mut list: Vec<Feature> = Vec::new();
-    list.try_reserve_exact(n).map_err(no_memory)?;
+    // Each row goes into the output layer as it is copied, each part of the layer packed as it
+    // fills (as a reader's are), so the rows are never held whole.
+    let mut list = rustgis_data::Features::default();
     for item in found {
         // The copies can take a while for many large features: a cancel still stops them.
         crate::control::check()?;
@@ -170,9 +171,12 @@ fn run_with_room(
         let geometry =
             if item.non_finite { None } else { f.geometry().map(crate::merge::clone_geometry).transpose().map_err(no_memory)? };
         // The input's id, so a row leads back to its feature.
-        list.push(Feature::new(f.id(), geometry, attrs));
+        if let Err(e) = list.try_push_parts(f.id(), geometry, attrs) {
+            drop(list);
+            return Err(no_memory(e));
+        }
     }
-    out.features = list.into();
+    out.features = list;
 
     let (mut messages, losses) = notices(&tally, &problem_field);
     messages.extend(notes);

@@ -627,10 +627,46 @@ impl Features {
         self.max_id = self.max_id.map(|m| m.max(id));
     }
 
+    /// Appends `feature` as the last row, keeping its id, propagating allocation failures when
+    /// growing the table's part or column buffers. On error the rows are unchanged.
+    pub fn try_push_row(&mut self, feature: Feature) -> Result<(), std::collections::TryReserveError> {
+        let id = feature.id;
+        let mut copy = crate::rows_copy::fire;
+        Table::try_push_row(&mut self.table, feature, &mut copy)?;
+        if std::sync::Arc::get_mut(&mut self.shapes).is_none() {
+            self.shapes = std::sync::Arc::new(());
+        }
+        self.lonlat_extent = Default::default();
+        self.max_id = self.max_id.map(|m| m.max(id));
+        Ok(())
+    }
+
     /// Appends a row of id `id`, `geometry` and the values `attrs`, in field order: a row made from
     /// its parts, such as one copied in from another layer's fields.
     pub fn push_parts(&mut self, id: u64, geometry: Option<Geometry>, attrs: Vec<Value>) {
         self.push_row(Feature { id, geometry, attrs });
+    }
+
+    /// Appends a row of id `id`, `geometry` and the values `attrs`, in field order, propagating
+    /// allocation failures when growing the table's part or column buffers.
+    pub fn try_push_parts(
+        &mut self,
+        id: u64,
+        geometry: Option<Geometry>,
+        attrs: Vec<Value>,
+    ) -> Result<(), std::collections::TryReserveError> {
+        self.try_push_row(Feature { id, geometry, attrs })
+    }
+
+    /// Unused row-slot bytes currently held by the unfinished last part of the table.
+    pub fn tail_spare_bytes(&self) -> usize {
+        self.table.tail_spare_bytes()
+    }
+
+    /// Unused row-slot bytes the unfinished last part would hold after appending one row of
+    /// `width` values, computed before any growth allocation occurs.
+    pub fn next_push_spare_bytes(&self, width: usize) -> usize {
+        self.table.next_push_spare_bytes(width)
     }
 
     /// Appends every row of `rows`, keeping their ids: whole parts at a time, so a reader's

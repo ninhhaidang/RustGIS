@@ -206,7 +206,8 @@ fn clone_attrs<'a>(own: impl IntoIterator<Item = rustgis_data::ValueRef<'a>>, wi
 }
 
 /// Splits without duplicating an unbounded attribute payload blindly: count once, probe the
-/// browser's output memory, and reserve the final list once. Native overcommit remains OS-managed.
+/// browser's output memory, and stream each segment into the output layer fallibly. Native
+/// overcommit remains OS-managed.
 pub(super) fn split(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let ds = input(inp, p, "input")?;
     if ds.geometry_type != GeometryType::Polyline {
@@ -222,8 +223,9 @@ pub(super) fn split(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let no_memory = |e: TryReserveError| format!("Split Line At Vertices: not enough memory for {n} segments: {e}");
     crate::control::begin(n);
     crate::control::check()?;
-    let mut segments = Vec::new();
-    segments.try_reserve_exact(n).map_err(no_memory)?;
+    // Each segment goes into the output layer as it is made, each part of the layer packed as it
+    // fills (as a reader's are), so the segments are never held as rows whole.
+    let mut segments = rustgis_data::Features::default();
     let mut pace = crate::control::Pace::default();
     for f in features() {
         crate::control::check()?;
@@ -234,9 +236,8 @@ pub(super) fn split(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
             }
             let id =
                 u64::try_from(segments.len()).ok().and_then(|n| n.checked_add(1)).ok_or("Split Line At Vertices: too many segments")?;
-            match segment_feature(id, pair, f.values(), ds.fields.len()) {
-                Ok(feature) => {
-                    segments.push(feature);
+            match segment_feature(id, pair, f.values(), ds.fields.len()).and_then(|feature| segments.try_push_row(feature)) {
+                Ok(()) => {
                     crate::control::advance(1);
                 }
                 Err(e) => {
@@ -247,7 +248,7 @@ pub(super) fn split(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
         }
     }
     let mut out = converted_dataset(ds, p, "Segments", GeometryType::Polyline);
-    out.features = segments.into();
+    out.features = segments;
     finish(out, skipped, "Split Line At Vertices")
 }
 

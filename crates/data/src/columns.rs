@@ -1085,7 +1085,8 @@ impl Col {
         }
     }
 
-    /// Encodes a finished dense part column built by a reader, within `budget` scratch bytes.
+    /// Encodes a finished dense part column, one a reader built or a tool's pushes filled, within
+    /// `budget` scratch bytes when given (dictionary scratch is bounded by one part's rows).
     pub(crate) fn encode(&mut self, budget: Option<usize>) {
         if !self.is_encoded() && self.dense.len() >= DICT_MIN_ROWS {
             let values = std::mem::take(&mut self.dense);
@@ -1203,7 +1204,8 @@ impl Part {
         Ok(Part { ids: Arc::new(ids), geoms: Arc::new(geoms), cols })
     }
 
-    /// Encodes the columns of a part a reader has finished, within `budget` scratch bytes.
+    /// Encodes the columns of a part a reader has finished or a tool's pushes filled
+    /// ([`Table::push`]), within `budget` scratch bytes when given.
     fn encode_cols(&mut self, budget: Option<usize>) {
         for c in &mut self.cols {
             if let Some(col) = Arc::get_mut(c) {
@@ -2040,6 +2042,121 @@ impl Table {
 
     fn appends_to_tail(&self) -> bool {
         !self.skip_tail && self.parts.last().is_some_and(|p| p.len() < PART)
+    }
+
+    /// Unused row-slot bytes currently held by the unfinished last part of the table (0 when
+    /// empty, full, or encoded).
+    pub(crate) fn tail_spare_bytes(&self) -> usize {
+        let Some(p) = self.parts.last() else { return 0 };
+        if p.len() >= PART {
+            return 0;
+        }
+        let spare_ids = p.ids.capacity().saturating_sub(p.ids.len()).saturating_mul(size_of::<u64>());
+        let spare_geoms = p.geoms.capacity().saturating_sub(p.geoms.len()).saturating_mul(size_of::<Option<Geometry>>());
+        let spare_cols =
+            p.cols.iter().fold(0usize, |n, c| n.saturating_add(c.capacity().saturating_sub(c.len()).saturating_mul(size_of::<Value>())));
+        spare_ids.saturating_add(spare_geoms).saturating_add(spare_cols)
+    }
+
+    /// Unused row-slot bytes the unfinished last part would hold right after appending one row of
+    /// `width` values, computed before the growth allocation happens.
+    pub(crate) fn next_push_spare_bytes(&self, width: usize) -> usize {
+        let ncols = self.ncols.max(width);
+        if !self.appends_to_tail() || self.parts.last().is_none_or(|p| !p.is_owned()) {
+            if let Some(p) = self.spare.front() {
+                let cap = p.capacity().max(1);
+                return cap.saturating_sub(1).saturating_mul(row_bytes(ncols));
+            }
+            // A fresh part starts with capacity 1, so its first row leaves no spare slots.
+            return 0;
+        }
+        let Some(p) = self.parts.last() else { return 0 };
+        let next_len = p.len().saturating_add(1);
+        if next_len >= PART {
+            return 0;
+        }
+        let next_cap = if p.capacity() >= next_len { p.capacity() } else { next_len.max(grown_capacity(p.len())) };
+        next_cap.saturating_sub(next_len).saturating_mul(row_bytes(ncols))
+    }
+
+    /// Appends `f`, propagating allocation failures when growing the table's part or column
+    /// buffers. On error the table is left unchanged.
+    pub(crate) fn try_push_row(table: &mut Arc<Self>, f: Feature, copy: &mut dyn FnMut(usize)) -> Result<(), TryReserveError> {
+        let extra = f.attrs.len().saturating_sub(table.ncols);
+        if extra == 0 {
+            Self::try_reserve_rows(table, 1)?;
+            let t = Arc::make_mut(table);
+            t.changing();
+            t.push(f, copy);
+            return Ok(());
+        }
+        // Empty table with no spare reservation: widen `ncols` transiently so `reserve_rows`
+        // builds the first part at the row's width, rolling `ncols` back on error.
+        if table.parts.is_empty() && table.spare.is_empty() && Arc::strong_count(table) == 1 {
+            let t = Arc::make_mut(table);
+            let old_ncols = t.ncols;
+            t.ncols = f.attrs.len();
+            if let Err(e) = t.reserve_rows(1) {
+                t.ncols = old_ncols;
+                return Err(e);
+            }
+            t.changing();
+            t.push(f, copy);
+            return Ok(());
+        }
+        // Build the new Null columns for every existing part before mutating the table.
+        let mut added = reserved::<Vec<Arc<Col>>>(table.parts.len())?;
+        for p in &table.parts {
+            let len = p.len();
+            let mut cols = reserved::<Arc<Col>>(extra)?;
+            for _ in 0..extra {
+                let mut v = reserved::<Value>(len)?;
+                v.resize(len, Value::Null);
+                cols.push(Arc::new(Col::dense(v)));
+            }
+            added.push(cols);
+        }
+        if Arc::strong_count(table) > 1 {
+            let mut starts = reserved(table.starts.len())?;
+            starts.extend_from_slice(&table.starts);
+            let mut parts = reserved(table.parts.len())?;
+            for (p, extra_cols) in table.parts.iter().zip(added) {
+                let mut cols = reserved(p.cols.len().saturating_add(extra_cols.len()))?;
+                cols.extend(p.cols.iter().cloned());
+                cols.extend(extra_cols);
+                parts.push(Part { ids: p.ids.clone(), geoms: p.geoms.clone(), cols });
+            }
+            let mut detached = Table { starts, parts, ncols: f.attrs.len(), uniform: table.uniform, ..Table::default() };
+            detached.reserve_rows(1)?;
+            detached.changing();
+            detached.push(f, copy);
+            *table = Arc::new(detached);
+            return Ok(());
+        }
+        let t = Arc::make_mut(table);
+        for p in &mut t.parts {
+            p.cols.try_reserve_exact(extra)?;
+        }
+        let old_ncols = t.ncols;
+        let old_spare = std::mem::take(&mut t.spare);
+        let old_skip = t.skip_tail;
+        t.skip_tail = false;
+        t.ncols = f.attrs.len();
+        for (p, extra_cols) in t.parts.iter_mut().zip(added) {
+            p.cols.extend(extra_cols);
+        }
+        if let Err(e) = t.reserve_rows(1) {
+            for p in &mut t.parts {
+                p.cols.truncate(old_ncols);
+            }
+            t.ncols = old_ncols;
+            t.spare = old_spare;
+            t.skip_tail = old_skip;
+            return Err(e);
+        }
+        t.changing();
+        t.push(f, copy);
+        Ok(())
     }
 
     /// Appends a row, giving it `ncols` values; more add columns of Null to the other rows.
@@ -3313,6 +3430,40 @@ mod tests {
         // An edit to a packed row reads back.
         pushed.set_value(5, 1, Value::Text("changed".into()), &mut |_| {});
         assert_eq!(pushed.part_of(5).and_then(|(p, i)| p.cols[1].cloned(i)), Some(Value::Text("changed".into())));
+    }
+
+    /// `try_push_row` grows each part fallibly, packs full parts as `push` does, widens columns
+    /// when a later row is wider, detaches a shared snapshot without copying its buffers, and
+    /// predicts the unfinished part's spare capacity accurately.
+    #[test]
+    fn try_push_row_grows_fallibly_packs_full_parts_and_tracks_tail_spare() {
+        let row = |i: usize| Feature {
+            id: i as u64 + 1,
+            geometry: None,
+            attrs: vec![Value::Int(i as i64), Value::Text(["A", "B", "C"][i % 3].into())],
+        };
+        let n = PART + 5;
+        let mut features = crate::Features::default();
+        for i in 0..n {
+            let predicted = features.next_push_spare_bytes(2);
+            features.try_push_row(row(i)).unwrap();
+            assert_eq!(features.tail_spare_bytes(), predicted, "row {i}");
+        }
+        assert_eq!(features.len(), n);
+        assert!(features.table.parts()[0].cols.iter().all(|c| c.is_encoded()));
+        assert!(features.table.parts()[1].cols.iter().all(|c| !c.is_encoded()));
+        assert_eq!(table_rows(&features.table), (0..n).map(row).collect::<Vec<_>>());
+
+        // Widening a shared table detaches the index and pads earlier rows with Null.
+        let snapshot = features.clone();
+        let wide = Feature { id: (n + 1) as u64, geometry: None, attrs: vec![Value::Int(99), Value::Text("D".into()), Value::Bool(true)] };
+        features.try_push_row(wide.clone()).unwrap();
+        assert_eq!(snapshot.len(), n);
+        assert_eq!(snapshot.width(), 2);
+        assert_eq!(features.len(), n + 1);
+        assert_eq!(features.width(), 3);
+        assert_eq!(features.row(0).map(|r| r.value(2)), Some(ValueRef::Null));
+        assert_eq!(features.row(n).map(|r| r.to_feature()), Some(wide));
     }
 
     #[test]

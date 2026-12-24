@@ -691,9 +691,9 @@ fn ambiguous_polar_area_is_a_counted_expression_error() {
     assert!(value(&expression, &clean, 0, &Env::default()).as_f64().is_some_and(|area| area > 5e14));
 }
 
-/// Dates, date-times and yes/no kept typed (a layer read whole) select the rows they select kept
-/// as values (rows added one at a time, then a row removed before them, which decodes the parts
-/// it moves rows in).
+/// Dates, date-times and yes/no kept typed (a layer read whole, or rows added one at a time, whose
+/// full parts are typed as they fill) select the rows they select kept as values (those rows with
+/// a row removed before them, which decodes the parts it moves rows in).
 #[test]
 fn typed_dates_and_yes_no_select_what_values_do() {
     let fields = vec![Field::new("issued", FieldType::Date), Field::new("ts", FieldType::DateTime), Field::new("open", FieldType::Boolean)];
@@ -707,6 +707,10 @@ fn typed_dates_and_yes_no_select_what_values_do() {
         let ts = if i.is_multiple_of(2) { crate::DateTime::local(micros) } else { crate::DateTime::with_offset(micros, 120) };
         vec![Value::Date(issued.unwrap()), Value::DateTime(ts.unwrap()), Value::Bool(i.is_multiple_of(3))]
     };
+    let mut pushed = Dataset::new("t", GeometryType::None, fields.clone());
+    for i in 0..n {
+        pushed.push(None, row(i));
+    }
     let mut values = Dataset::new("t", GeometryType::None, fields.clone());
     values.push(None, row(0));
     for i in 0..n {
@@ -717,6 +721,8 @@ fn typed_dates_and_yes_no_select_what_values_do() {
     typed.features = crate::Features::from((0..n).map(|i| crate::Feature::new(i as u64 + 1, None, row(i))).collect::<Vec<_>>());
     let parts = |d: &Dataset| d.features.table.parts().iter().map(|p| p.cols.iter().all(|c| c.is_typed())).collect::<Vec<_>>();
     assert_eq!(parts(&typed), [true, true]);
+    // The pushed layer's full part is typed; its last, still filling, is not.
+    assert_eq!(parts(&pushed), [true, false]);
     assert!(values.features.table.parts().iter().all(|p| p.cols.iter().all(|c| !c.is_encoded())));
     for clause in [
         "issued >= '2026-01-01'",
@@ -729,6 +735,7 @@ fn typed_dates_and_yes_no_select_what_values_do() {
         let selected = select(clause, &typed).unwrap();
         assert!(!selected.is_empty() && selected.len() < n, "{clause} selects some rows");
         assert_eq!(selected, select(clause, &values).unwrap(), "{clause}");
+        assert_eq!(selected, select(clause, &pushed).unwrap(), "{clause}: pushed");
     }
 }
 
