@@ -1959,6 +1959,7 @@ mod tests {
     /// where it was left (#5545). A new project's table with the id of the last one's starts afresh.
     #[test]
     fn each_table_has_its_own_scroll_position() {
+        use egui_kittest::kittest::NodeT;
         let columns = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
         let dataset = |name: &str| {
             let mut ds = Dataset::new(name, rustgis_engine::data::GeometryType::None, fields(&columns));
@@ -1990,8 +1991,16 @@ mod tests {
             });
             h.run_steps(10);
         };
+        // The cells on screen and where they are, which both scroll offsets decide.
+        let cells = |h: &egui_kittest::Harness<'_, RustGisApp>, name: &str| -> Vec<_> {
+            h.get_all_by_label_contains(&format!("{name} ")).map(|cell| (cell.accesskit_node().label(), cell.rect().min)).collect()
+        };
+        let x = |h: &egui_kittest::Harness<'_, RustGisApp>| h.get_by_label("f").rect().min.x;
+        let unscrolled = x(&h);
         scrolled(&mut h);
         assert!(h.query_by_label("Cities a 0").is_none(), "scrolled down");
+        assert!(x(&h) < unscrolled, "scrolled sideways");
+        let left = cells(&h, "Cities");
         let open = |h: &mut egui_kittest::Harness<'_, RustGisApp>, layer: u32| {
             h.state_mut().run("table.open", json!({"layer": layer})).unwrap();
             h.run_steps(3);
@@ -1999,15 +2008,17 @@ mod tests {
         open(&mut h, countries);
         assert_eq!(h.query_by_label("Countries a 0").map(|cell| cell.rect().min), Some(first), "its first row and column");
         open(&mut h, cities);
-        assert!(h.query_by_label("Cities a 0").is_none(), "where it was left");
+        assert_eq!(cells(&h, "Cities"), left, "where it was left");
 
+        let mut first = None;
         for name in ["Old", "New"] {
             h.state_mut().run("project.new", json!({})).unwrap();
             let id = h.state_mut().session.project.add_table(dataset(name));
             h.state_mut().session.table_standalone = Some(id);
             h.run_steps(3);
             assert_eq!(id, 1, "ids start again");
-            assert!(h.query_by_label(&format!("{name} a 0")).is_some(), "{name}: its first row");
+            let cell = h.get_by_label(&format!("{name} a 0")).rect().min;
+            assert_eq!(cell, *first.get_or_insert(cell), "{name}: its first row and column");
             scrolled(&mut h);
             assert!(h.query_by_label(&format!("{name} a 0")).is_none(), "{name}: scrolled down");
         }
