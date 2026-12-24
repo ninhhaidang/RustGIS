@@ -53,6 +53,8 @@ pub struct TableState {
     keys: Vec<egui::Key>,
     /// Whether the next frame scrolls the current cell into view.
     reveal: bool,
+    /// A field just added, scrolled to when its table is drawn.
+    reveal_field: Option<(ViewKey, String)>,
     /// Each standalone table's selected rows, by table id: the attribute table's own (a layer's
     /// selection is the layer's), kept for the session and not an Undo step.
     table_selection: HashMap<u32, TableSelection>,
@@ -523,6 +525,7 @@ pub(crate) fn prune_views(app: &mut RustGisApp) {
         app.table.row_order = None;
         app.table.menu = None;
         app.table.current = None;
+        app.table.reveal_field = None;
         app.table.table_selection.clear();
         app.table.opened = app.session.opened;
     }
@@ -817,6 +820,80 @@ fn shown(app: &RustGisApp) -> bool {
     app.session.table_layer.is_some() || app.session.table_standalone.is_some()
 }
 
+/// The layer or standalone table on screen.
+fn showing(app: &RustGisApp) -> Option<ViewKey> {
+    match app.session.table_layer.and_then(|id| app.session.map().layer(id)) {
+        Some(l) => Some(ViewKey::Layer(l.instance_id())),
+        None => app.session.table_standalone.map(ViewKey::Table),
+    }
+}
+
+/// The column reveal carried by one `edit.addField` call until it lands.
+#[derive(Clone)]
+pub(crate) struct RevealField {
+    opened: u64,
+    view: ViewKey,
+    table_instance: Option<u64>,
+    name: String,
+}
+
+/// Resolves the table view and field name targeted by `edit.addField`'s parameters `p`, matching
+/// the engine's `target()` resolution (an explicit non-null `table` by id or name, else `layer` by
+/// id or name, else the active layer).
+fn field_target(app: &RustGisApp, p: &Value) -> Option<RevealField> {
+    let name = p["name"].as_str().unwrap_or_default().trim();
+    if name.is_empty() {
+        return None;
+    }
+    let (view, table_instance) = if p.get("table").is_some_and(|v| !v.is_null()) {
+        if p.get("layer").is_some_and(|v| !v.is_null()) {
+            return None;
+        }
+        let index = app.session.table_index(p).ok()?;
+        let table = app.session.project.tables.get(index)?;
+        (ViewKey::Table(table.id), Some(table.instance_id()))
+    } else {
+        let id = app.session.layer_id(p).ok()?;
+        let layer = app.session.map().layer(id)?;
+        (ViewKey::Layer(layer.instance_id()), None)
+    };
+    Some(RevealField { opened: app.session.opened, view, table_instance, name: name.to_string() })
+}
+
+fn reveal_landed_field(app: &mut RustGisApp, target: RevealField) {
+    if app.session.opened != target.opened || showing(app) != Some(target.view) {
+        return;
+    }
+    if let Some(instance) = target.table_instance
+        && app.session.table_standalone.and_then(|id| app.session.project.table(id)).is_none_or(|t| t.instance_id() != instance)
+    {
+        return;
+    }
+    app.table.reveal_field = Some((target.view, target.name));
+}
+
+/// Runs `edit.addField`, then scrolls the table on screen to the new column if it is that table's.
+pub(crate) fn add_field(app: &mut RustGisApp, mut p: Value) -> Result<(), String> {
+    crate::i18n::logical_params(&mut p);
+    let target = field_target(app, &p);
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.reads_off_frame && !crate::readjob::opening(app) {
+        return crate::readjob::run_add_field(app, p, target).map(|_| ());
+    }
+    app.run("edit.addField", p)?;
+    if let Some(target) = target {
+        reveal_landed_field(app, target);
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn add_field_landed(app: &mut RustGisApp, target: RevealField, result: crate::Landed) {
+    if matches!(result, crate::Landed::Ran(Ok(_))) {
+        reveal_landed_field(app, target);
+    }
+}
+
 /// What each frame of the table does before it is drawn: the cell keys it took, and the layer
 /// shown, or `None` with no table to show.
 fn begin(app: &mut RustGisApp, ctx: &egui::Context) -> Option<(Vec<egui::Key>, Option<u32>)> {
@@ -825,15 +902,15 @@ fn begin(app: &mut RustGisApp, ctx: &egui::Context) -> Option<(Vec<egui::Key>, O
     let layer_id = app.session.table_layer;
     // An edit is the layer's or table's it was opened on: the view closed (however) or showing
     // another, it is dropped rather than written later to whatever row has its place.
-    let showing = match layer_id.and_then(|id| app.session.map().layer(id)) {
-        Some(l) => Some(ViewKey::Layer(l.instance_id())),
-        None => app.session.table_standalone.map(ViewKey::Table),
-    };
+    let showing = showing(app);
     if app.table.editing.as_ref().is_some_and(|e| Some(e.view) != showing) {
         app.table.editing = None;
     }
     if app.table.renaming.as_ref().is_some_and(|r| Some(r.view) != showing) {
         app.table.renaming = None;
+    }
+    if app.table.reveal_field.as_ref().is_some_and(|(view, _)| Some(*view) != showing) {
+        app.table.reveal_field = None;
     }
     if layer_id.is_none() && app.session.table_standalone.is_none() {
         app.table.stats = None;
@@ -1133,10 +1210,11 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
     let reveal = std::mem::take(&mut app.table.reveal)
         .then(|| app.table.current.as_mut().and_then(|c| c.place(&table).zip(c.mark(ds)).map(|(at, (_, field))| (at, field))))
         .flatten();
+    let added = app.table.reveal_field.take().filter(|(view, _)| *view == key).and_then(|(_, name)| ds.field_index(&name));
     // Sideways, the column's header is scrolled to: it is drawn wherever the rows are, and
     // the rows' own scroll area keeps what is asked inside it.
     let reveal_column = |ui: &Ui, field: Option<usize>| {
-        if reveal.is_some_and(|(_, f)| f == field) {
+        if reveal.is_some_and(|(_, f)| f == field) || added.is_some_and(|f| field == Some(f)) {
             ui.scroll_to_rect_animation(ui.max_rect(), None, egui::style::ScrollAnimation::none());
         }
     };
@@ -2909,6 +2987,135 @@ mod tests {
             key(&mut h, egui::Key::Delete);
             assert_eq!((typed(&h).as_str(), left(&h)), (&refused[1..], 4), "standalone {button}: Delete once refused");
         }
+    }
+
+    /// Add Field scrolls the table sideways to the new column, a layer's or a standalone table's
+    /// (#5556).
+    #[test]
+    fn add_field_scrolls_to_the_new_column() {
+        let names: Vec<String> = (0..14).map(|c| format!("field{c}")).collect();
+        for standalone in [false, true] {
+            let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+            if standalone {
+                let text = format!("{}\n{}\n", names.join(","), vec!["1"; names.len()].join(","));
+                let added = app.run("layer.addDataText", json!({"fileName": "wide.csv", "text": text})).unwrap();
+                app.session.table_standalone = added["id"].as_u64().and_then(|t| u32::try_from(t).ok());
+            } else {
+                let columns = fields(&names.iter().map(String::as_str).collect::<Vec<_>>());
+                let mut ds = Dataset::new("Wide", rustgis_engine::data::GeometryType::Point, columns);
+                ds.push(None, (0..14).map(V::Int).collect());
+                let id = app.session.map_mut().add_dataset(ds);
+                app.session.table_layer = Some(id);
+                app.run("edit.enable", json!({"on": true})).unwrap();
+            }
+            let mut h = window(app);
+            assert!(h.get_by_label("field13").rect().left() > 1200.0, "wider than the window");
+            h.get_by_label("Add field").click();
+            h.run_steps(3);
+            h.event(egui::Event::Text("visited".into()));
+            h.run_steps(2);
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Add").click();
+            h.run_steps(4);
+            let column = h.get_by_label("visited").rect();
+            assert!(column.left() > 0.0 && column.right() <= 1200.0, "standalone {standalone}: {column:?}");
+        }
+    }
+
+    /// A field that is refused, or is added to a layer or table whose view isn't shown, scrolls
+    /// nothing; targets given by name resolve the same way as the engine, and a project change
+    /// clears any pending reveal.
+    #[test]
+    fn add_field_scrolls_only_to_a_field_added_to_the_table_shown() {
+        let (mut app, id) = places();
+        app.session.table_layer = Some(id);
+        app.run("edit.enable", json!({"on": true})).unwrap();
+        let other = app.session.map_mut().add_dataset(Dataset::new("Other", rustgis_engine::data::GeometryType::Point, fields(&["a"])));
+        app.session.active_layer = Some(other);
+        add_field(&mut app, json!({"name": "added", "type": "text"})).unwrap();
+        assert!(app.table.reveal_field.is_none(), "another layer's");
+        assert!(add_field(&mut app, json!({"layer": other, "name": "added", "type": "text"})).is_err());
+        let taken = app.session.map().layer(id).unwrap().dataset.fields[0].name.clone();
+        assert!(add_field(&mut app, json!({"layer": id, "name": taken, "type": "text"})).is_err());
+        assert!(app.table.reveal_field.is_none(), "refused");
+        let layer_name = app.session.map().layer(id).unwrap().name.clone();
+        add_field(&mut app, json!({"layer": layer_name, "name": "by_name", "type": "text"})).unwrap();
+        assert_eq!(app.table.reveal_field.as_ref().map(|(_, n)| n.as_str()), Some("by_name"));
+        // Adding to a standalone table named as text while a layer table is shown does not
+        // fall back to the active layer or overwrite the displayed table's pending reveal.
+        let added_table = app.run("layer.addDataText", json!({"fileName": "sites.csv", "text": "a\n1\n"})).unwrap();
+        let table_id = added_table["id"].as_u64().and_then(|t| u32::try_from(t).ok()).unwrap();
+        add_field(&mut app, json!({"table": "sites", "name": "notes", "type": "text"})).unwrap();
+        assert_eq!(app.table.reveal_field.as_ref().map(|(_, n)| n.as_str()), Some("by_name"));
+        // Switching to the standalone table and adding by name targets that table.
+        app.session.table_layer = None;
+        app.session.table_standalone = Some(table_id);
+        add_field(&mut app, json!({"table": "sites", "name": "extra", "type": "text"})).unwrap();
+        assert_eq!(app.table.reveal_field, Some((ViewKey::Table(table_id), "extra".into())));
+        // A new project clears any pending reveal.
+        app.run("project.new", json!({})).unwrap();
+        prune_views(&mut app);
+        assert!(app.table.reveal_field.is_none());
+    }
+
+    /// On the desktop read queue, queued Add Field calls carry their own reveal instead of sharing
+    /// one slot, a queued duplicate fails with a notice and does not scroll, and an add that lands
+    /// after the table closes is ignored.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn add_field_queued_on_desktop_reveals_each_landed_field_and_skips_failures() {
+        let (mut app, id) = places();
+        app.reads_off_frame = true;
+        app.session.table_layer = Some(id);
+        let other = app.session.map_mut().add_dataset(Dataset::new("Other", rustgis_engine::data::GeometryType::Point, fields(&["a"])));
+        app.run("edit.enable", json!({"on": true})).unwrap();
+        let view = ViewKey::Layer(app.session.map().layer(id).unwrap().instance_id());
+
+        // Queue an add for another layer first, then an add for the shown layer behind it: the
+        // first completion must not consume or clear the second command's reveal.
+        add_field(&mut app, json!({"layer": other, "name": "other_col", "type": "text"})).unwrap();
+        add_field(&mut app, json!({"layer": id, "name": "shown_col", "type": "text"})).unwrap();
+        assert!(app.table.reveal_field.is_none(), "not revealed before landing");
+        while crate::readjob::land(&mut app) {
+            std::thread::yield_now();
+        }
+        assert_eq!(app.table.reveal_field.take(), Some((view, "shown_col".into())));
+
+        // Queue two adds on the same layer: the second is refused at landing because the first
+        // changed the schema, so the first's reveal is kept and the refusal reports a notice.
+        let before_schema_notices = app.session.notices.len();
+        add_field(&mut app, json!({"layer": id, "name": "first_col", "type": "text"})).unwrap();
+        add_field(&mut app, json!({"layer": id, "name": "second_col", "type": "text"})).unwrap();
+        while crate::readjob::land(&mut app) {
+            std::thread::yield_now();
+        }
+        assert_eq!(app.table.reveal_field.take(), Some((view, "first_col".into())));
+        assert!(
+            app.session.notices[before_schema_notices..].iter().any(|n| n.error && n.text.contains("the layer changed")),
+            "refused second queued add must report a notice: {:?}",
+            &app.session.notices[before_schema_notices..]
+        );
+
+        // A queued duplicate fails asynchronously: surfaces a notice and does not scroll.
+        let before_notices = app.session.notices.len();
+        add_field(&mut app, json!({"layer": id, "name": "first_col", "type": "text"})).unwrap();
+        assert!(app.table.reveal_field.is_none(), "duplicate not revealed before landing");
+        while crate::readjob::land(&mut app) {
+            std::thread::yield_now();
+        }
+        assert!(app.table.reveal_field.is_none(), "failed add must not reveal");
+        assert!(
+            app.session.notices[before_notices..].iter().any(|n| n.text.contains("already exists")),
+            "failed queued add must report a notice: {:?}",
+            &app.session.notices[before_notices..]
+        );
+
+        // An add that lands after the table closes must not leave a stale reveal.
+        add_field(&mut app, json!({"layer": id, "name": "after_close", "type": "text"})).unwrap();
+        app.session.table_layer = None;
+        while crate::readjob::land(&mut app) {
+            std::thread::yield_now();
+        }
+        assert!(app.table.reveal_field.is_none(), "closed table must not store reveal");
     }
 
     /// The table's Delete goes by its layer, whichever is picked in Layers (#5405): a layer read in

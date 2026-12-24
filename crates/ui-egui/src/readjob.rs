@@ -161,6 +161,7 @@ enum Completion {
     ImageGrid(u64),
     InfoChart(u64),
     DelimitedText(Box<crate::dialogs::CsvRetry>),
+    AddField(crate::table::RevealField),
     #[cfg(not(target_arch = "wasm32"))]
     TaskStep {
         task: String,
@@ -184,6 +185,7 @@ impl Completion {
             Self::InfoChart(request) => crate::infocharts::landed(app, request, result),
             Self::ImageGrid(request) => crate::annotation::landed(app, request, result),
             Self::DelimitedText(retry) => crate::dialogs::csv_add_landed(app, *retry, result),
+            Self::AddField(target) => crate::table::add_field_landed(app, target, result),
             #[cfg(not(target_arch = "wasm32"))]
             Self::TaskStep { task, step, request } => crate::workspacepanes::task_step_ran(app, &task, step, request, result),
         }
@@ -274,6 +276,11 @@ pub(crate) fn run_image_grid(app: &mut RustGisApp, p: Value, request: u64) -> Re
 /// file, explicit column picks, CRS, and separator if the background read fails.
 pub(crate) fn run_delimited_text(app: &mut RustGisApp, p: Value, retry: crate::dialogs::CsvRetry) -> Result<Value, String> {
     run_presented(app, "layer.addData", p, Some(Completion::DelimitedText(Box::new(retry))), None, None)
+}
+
+/// Runs `edit.addField` through the read queue and reveals the new column once it lands.
+pub(crate) fn run_add_field(app: &mut RustGisApp, p: Value, reveal: Option<crate::table::RevealField>) -> Result<Value, String> {
+    run_presented(app, "edit.addField", p, reveal.map(Completion::AddField), None, None)
 }
 
 /// Keeps a service layer's title and connection display name outside recorded parameters
