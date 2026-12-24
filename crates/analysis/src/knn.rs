@@ -442,6 +442,75 @@ impl KnnIndex {
         visited.max(1)
     }
 
+    /// Calls `visit` with the original index of every point whose squared distance to `query`,
+    /// `((p.x - query.x) * kx)^2 + (p.y - query.y)^2`, is at most `r2`, a point exactly at the
+    /// distance included. The order is the tree's, the same for the same query on any thread, so a
+    /// sum taken in it is too. Nothing is kept per query, so a band holding every point costs time
+    /// and no memory. Returns the number of points and tree nodes visited (at least 1), or `None`
+    /// when the tree is deeper than the query's stack, which a tree built here never is (its depth
+    /// is bounded by `MAX_DEPTH`); `visit` may then have been called for some of the points.
+    pub(crate) fn within(&self, query: Coord, kx: f64, r2: f64, visit: &mut impl FnMut(usize)) -> Option<usize> {
+        self.within_in::<MAX_DEPTH>(query, kx, r2, visit)
+    }
+
+    /// [`Self::within`] with a stack of `STACK` frames, so tests can make one overflow.
+    fn within_in<const STACK: usize>(&self, query: Coord, kx: f64, r2: f64, visit: &mut impl FnMut(usize)) -> Option<usize> {
+        if self.nodes.is_empty() {
+            return Some(1);
+        }
+
+        #[derive(Clone, Copy)]
+        struct Frame {
+            node: usize,
+            dx_min: f64,
+            dy_min: f64,
+        }
+
+        let mut stack = [Frame { node: 0, dx_min: 0.0, dy_min: 0.0 }; STACK];
+        let mut sp = 1usize;
+        let mut visited = 0usize;
+
+        while sp > 0 {
+            sp -= 1;
+            let &frame = stack.get(sp)?;
+            let &node = self.nodes.get(frame.node)?;
+            match node {
+                Node::Leaf { start, len } => {
+                    visited = visited.saturating_add(len);
+                    for p in self.entries.get(start..start + len)? {
+                        let dx = (p.x - query.x) * kx;
+                        let dy = p.y - query.y;
+                        if dx * dx + dy * dy <= r2 {
+                            visit(p.index);
+                        }
+                    }
+                }
+                Node::SplitX { split, right } | Node::SplitY { split, right } => {
+                    visited = visited.saturating_add(1);
+                    let on_x = matches!(node, Node::SplitX { .. });
+                    let left = frame.node + 1;
+                    let at = if on_x { query.x } else { query.y };
+                    let (near, far) = if at <= split { (left, right) } else { (right, left) };
+                    // Guard `kx == 0.0` so `inf * 0.0` never produces NaN for huge coordinate spans.
+                    let plane_d = if on_x && kx == 0.0 { 0.0 } else { ((split - at) * if on_x { kx } else { 1.0 }).abs() };
+                    let far_frame = if on_x {
+                        Frame { node: far, dx_min: frame.dx_min.max(plane_d), dy_min: frame.dy_min }
+                    } else {
+                        Frame { node: far, dx_min: frame.dx_min, dy_min: frame.dy_min.max(plane_d) }
+                    };
+                    // The far side holds a point in the band only when its box reaches it.
+                    if far_frame.dx_min * far_frame.dx_min + far_frame.dy_min * far_frame.dy_min <= r2 {
+                        *stack.get_mut(sp)? = far_frame;
+                        sp += 1;
+                    }
+                    *stack.get_mut(sp)? = Frame { node: near, dx_min: frame.dx_min, dy_min: frame.dy_min };
+                    sp += 1;
+                }
+            }
+        }
+        Some(visited.max(1))
+    }
+
     /// The `k` nearest by testing every point, as [`Self::nearest`] orders them: its answer when
     /// the tree is deeper than its stack.
     fn scan_all(&self, query: Coord, kx: f64, k: usize, out: &mut Vec<Candidate>) -> usize {
@@ -580,6 +649,85 @@ mod tests {
             .chain([Coord::new(-100.0, 0.0), Coord::new(50.0, 89.5)])
             .collect();
         assert_matches_brute_force(&points, &queries, &[1.0, 0.5, 0.05, 1e-6, 0.0, -0.5], &[1, 2, 5, 12, 32, 500], "random");
+    }
+
+    /// Brute force: the indices of the points within `r2` of `query`, by the metric of the index.
+    fn brute_within(points: &[(Coord, f64)], query: Coord, kx: f64, r2: f64) -> Vec<usize> {
+        points
+            .iter()
+            .enumerate()
+            .filter(|(_, (p, _))| {
+                let dx = (p.x - query.x) * kx;
+                let dy = p.y - query.y;
+                dx * dx + dy * dy <= r2
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn found_within(index: &KnnIndex, query: Coord, kx: f64, r2: f64) -> (Vec<usize>, usize) {
+        let mut got = Vec::new();
+        let visited = index.within(query, kx, r2, &mut |i| got.push(i)).expect("a tree built here fits the stack");
+        let mut sorted = got.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), got.len(), "a point was visited twice: q={query:?} r2={r2}");
+        (sorted, visited)
+    }
+
+    #[test]
+    fn within_matches_brute_force_for_random_and_geographic_kx() {
+        let mut seed = 0xBA4D_5EED_u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        let points: Vec<(Coord, f64)> = (0..500).map(|i| (Coord::new(next() * 20.0 - 10.0, 50.0 + next() * 35.0), i as f64)).collect();
+        let index = KnnIndex::build_with_budget(&points, usize::MAX).unwrap();
+        let queries: Vec<Coord> =
+            (0..40).map(|_| Coord::new(next() * 24.0 - 12.0, 48.0 + next() * 40.0)).chain([Coord::new(50.0, 89.5)]).collect();
+        for kx in [1.0, 0.5, 0.05, 1e-6, 0.0, -0.5] {
+            for &q in &queries {
+                for r2 in [0.0, 0.01, 0.5, 4.0, 90.0, 1e6, f64::INFINITY] {
+                    let (got, visited) = found_within(&index, q, kx, r2);
+                    assert_eq!(got, brute_within(&points, q, kx, r2), "kx={kx} q={q:?} r2={r2}");
+                    assert!(visited >= 1 && visited <= points.len() + index.nodes.len(), "visited {visited}");
+                }
+            }
+        }
+    }
+
+    /// A point exactly at the distance is in the band, and so are the points on the query's own place.
+    #[test]
+    fn within_includes_the_boundary_and_coincident_points() {
+        let mut points: Vec<(Coord, f64)> =
+            (0..8).flat_map(|x| (0..8).map(move |y| (Coord::new(f64::from(x), f64::from(y)), 0.0))).collect();
+        points.extend([(Coord::new(3.0, 3.0), 1.0), (Coord::new(3.0, 3.0), 2.0)]);
+        let index = KnnIndex::build_with_budget(&points, usize::MAX).unwrap();
+        // From (3, 3), the four points at distance 1 and the three at (3, 3) itself: 3 + 4.
+        let (got, _) = found_within(&index, Coord::new(3.0, 3.0), 1.0, 1.0);
+        assert_eq!(got.len(), 7, "{got:?}");
+        assert_eq!(got, brute_within(&points, Coord::new(3.0, 3.0), 1.0, 1.0));
+        // Just under the distance leaves the four out.
+        let (got, _) = found_within(&index, Coord::new(3.0, 3.0), 1.0, 1.0 - 1e-12);
+        assert_eq!(got.len(), 3, "{got:?}");
+    }
+
+    #[test]
+    fn within_on_an_empty_index_visits_nothing() {
+        let index = KnnIndex::build_with_budget(&[], usize::MAX).unwrap();
+        let (got, visited) = found_within(&index, Coord::new(0.0, 0.0), 1.0, 10.0);
+        assert!(got.is_empty());
+        assert_eq!(visited, 1);
+    }
+
+    /// A tree deeper than the query's stack is said (`None`), never answered by skipping a side.
+    #[test]
+    fn within_past_its_stack_says_so() {
+        let points: Vec<(Coord, f64)> = (0..200).map(|i| (Coord::new(f64::from(i % 17) * 0.7, f64::from(i / 17) * 1.3), 0.0)).collect();
+        let index = KnnIndex::build_with_budget(&points, usize::MAX).unwrap();
+        assert!(index.within_in::<2>(Coord::new(6.0, 6.0), 1.0, 1e9, &mut |_| {}).is_none());
+        assert!(index.within_in::<MAX_DEPTH>(Coord::new(6.0, 6.0), 1.0, 1e9, &mut |_| {}).is_some());
     }
 
     #[test]

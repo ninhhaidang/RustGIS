@@ -1053,7 +1053,7 @@ pub static TOOLS: &[ToolSpec] = &[
         id: "getisOrdGiStar",
         name: "Hot Spot Analysis (Getis-Ord Gi*)",
         toolbox: "Analysis › Statistics",
-        summary: "Finds where high or low values of a field cluster among points: a z-score, p-value and hot or cold spot bin for each point, from the point and its nearest neighbors.",
+        summary: "Finds where high or low values of a field cluster among points: a z-score, p-value and hot or cold spot bin for each point, from the point and its nearest neighbors or the points within a distance of it.",
         params: &[
             P {
                 name: "input",
@@ -1072,13 +1072,30 @@ pub static TOOLS: &[ToolSpec] = &[
                 help: "The numeric field whose clustering is measured. It must not be the same for every point.",
             },
             P {
+                name: "neighborhood",
+                label: "Neighborhood",
+                kind: K::Choice(&["Nearest points", "Distance band"]),
+                required: false,
+                default: "\"Nearest points\"",
+                help: "Whom each point is compared with, besides itself: its nearest points (Neighbors), or every point within a distance (Distance and Units).",
+            },
+            P {
                 name: "neighbors",
                 label: "Neighbors",
                 kind: K::Number,
                 required: false,
                 default: "8",
-                help: "A whole number of nearest points each point is compared with, besides itself. The layer needs at least two more points than this.",
+                help: "With Nearest points: a whole number of nearest points each point is compared with, besides itself. The layer needs at least two more points than this.",
             },
+            P {
+                name: "distance",
+                label: "Distance",
+                kind: K::Number,
+                required: false,
+                default: "",
+                help: "With Distance band: how far from a point, in Units, the points it is compared with can be, one exactly that far included. Above 0. A point with no other point in its band, or with every point in it, gets no score and is reported; a band so wide that it reaches most points is refused as too much work unless the desktop app can cancel the run.",
+            },
+            P { name: "units", label: "Distance Units", kind: K::Choice(UNITS), required: false, default: "\"Kilometers\"", help: "" },
             P {
                 name: "fdr",
                 label: "Correct for Multiple Testing (FDR)",

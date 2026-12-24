@@ -833,6 +833,9 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("idwInterpolation", json!({"input": "Cities", "field": "pop_max", "pixelSize": if boundaries { 0.01 } else { 1.0 }})),
         ("kriging", json!({"input": "Cities", "field": "pop_max", "pixelSize": if boundaries { 0.01 } else { 1.0 }})),
         ("getisOrdGiStar", json!({"input": "Cities", "field": "pop_max", "neighbors": 2})),
+        // The distance band takes its own path: 1.2 km holds each of the four local points of the
+        // boundaries pass and the next one along, but not all of them.
+        ("getisOrdGiStar", json!({"input": "Cities", "field": "pop_max", "neighborhood": "Distance band", "distance": 1.2})),
         ("tabulateArea", json!({"raster": dem, "zones": "Countries"})),
         ("checkDem", json!({"input": dem})),
         ("flowpathCharacteristics", json!({"flowpath": "Rivers", "input": dem, "basins": "Countries"})),
