@@ -654,6 +654,7 @@ mod native {
     /// Keeps the session unless the sign-in was cancelled, and tells it, in one step under the
     /// sign-in's lock: a cancel (and `ee.signOut`, which cancels first) lands wholly before it,
     /// and the grant comes back, or wholly after it. Never a cancelled status beside a session.
+    /// What was read before is forgotten: a tile's address doesn't name the account.
     pub(super) fn keep(
         project: &str,
         client_id: &str,
@@ -666,6 +667,7 @@ mod native {
             return Err(grant);
         }
         let info = super::sign_in(project, client_id, client_secret, grant);
+        crate::cache::sign_out();
         f.progress = Progress::Done(info.clone());
         f.cancel = None;
         Ok(info)
@@ -815,7 +817,7 @@ mod native {
 
     /// Keeps `grant`, the service account `email`'s, with its key file at `path` for renewals, as
     /// the sign-in for `project`, replacing the one kept before: a browser sign-in under way is
-    /// cancelled, as signing in again does.
+    /// cancelled, as signing in again does, and what was read before is forgotten, as in [`keep`].
     pub fn sign_in_service(project: &str, path: &std::path::Path, email: String, grant: Grant) -> Info {
         cancel_sign_in();
         let mut f = flow();
@@ -825,6 +827,7 @@ mod native {
         f.revocations += 1;
         let service = super::Service { path: path.to_path_buf(), email };
         let info = super::keep_session(project, "", None, Some(service), grant);
+        crate::cache::sign_out();
         f.progress = Progress::Done(info.clone());
         info
     }

@@ -899,12 +899,15 @@ fn sign_in_key(_s: &mut Session, _project: &str, _path: &str) -> CmdResult {
 }
 
 /// Cancels a sign-in under way first, so it can't keep a session after the sign-out, then forgets
-/// the session and revokes it at Google off the window's thread; `ee.status` tells how that went.
+/// the session and what was read with it, and revokes it at Google off the window's thread;
+/// `ee.status` tells how that went.
 fn sign_out(_s: &mut Session, _p: &Value) -> CmdResult {
     #[cfg(not(target_arch = "wasm32"))]
     ee_auth::cancel_sign_in();
     let revocation = ee_auth::sign_out_client();
     let signed_out = revocation.is_some();
+    // Always: a session that ended by itself (Google refused its renewal) left what it read cached.
+    crate::render::rustgis_tiles::cache::sign_out();
     #[cfg(not(target_arch = "wasm32"))]
     match revocation {
         Some((client_id, Some(r))) => ee_auth::revoke(client_id, r),

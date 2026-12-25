@@ -91,6 +91,63 @@ fn a_service_account_key_signs_in_without_the_browser() {
     }
 }
 
+/// The sign-out forgets what was read with a session, with or without one kept, and doesn't keep
+/// what answers after it. The tiles' cache is process-wide, so this runs in an instance of its own.
+#[test]
+fn a_sign_out_forgets_what_was_read() {
+    if crate::tests::isolate_process_test("cmd::ee::tests::service::a_sign_out_forgets_what_was_read") {
+        return;
+    }
+    use crate::render::rustgis_tiles::cache;
+    static PARKED: std::sync::Mutex<Vec<cache::Done>> = std::sync::Mutex::new(Vec::new());
+    cache::set_fetcher(|url, done| {
+        if url.ends_with("late.json") {
+            PARKED.lock().unwrap().push(done);
+        } else {
+            done(Ok(b"{}".to_vec()));
+        }
+    });
+    let (read, late) = ("https://ee-sign-out.test/read.json", "https://ee-sign-out.test/late.json");
+    let mut s = Session::new(crate::Project::default());
+    let _ = cache::get(read, cache::Want::Json);
+    let _ = cache::get(late, cache::Want::Json);
+    assert!(cache::peek(read).is_some());
+    assert_eq!(s.run("ee.signOut", &json!({})).unwrap()["signedOut"], false);
+    assert!(cache::peek(read).is_none(), "what was read is still cached");
+    let done = PARKED.lock().unwrap().pop().unwrap();
+    done(Ok(b"{}".to_vec()));
+    assert!(cache::peek(late).is_none(), "an answer asked for before the sign-out was kept");
+}
+
+/// Signing in again, maybe with another account for the same project, forgets what the first
+/// sign-in read. Run in an instance of its own, as above.
+#[test]
+fn a_second_sign_in_forgets_what_the_first_read() {
+    if crate::tests::isolate_process_test("cmd::ee::tests::service::a_second_sign_in_forgets_what_the_first_read") {
+        return;
+    }
+    use crate::render::rustgis_tiles::cache;
+    cache::set_fetcher(|_, done| done(Ok(b"{}".to_vec())));
+    let path = written("again", &key_file().0);
+    let p = json!({"project": "my-ee-project", "serviceAccountKey": path.display().to_string()});
+    let mut s = Session::new(crate::Project::default());
+    let sign_in = |s: &mut Session| {
+        let (base, _asked) = earth_engine("200 OK", r#"{"access_token": "sa-token", "expires_in": 3599}"#);
+        ee_maps::set_test_api(Some(&base));
+        s.run("ee.signIn", &p)
+    };
+    let first = sign_in(&mut s);
+    let read = "https://ee-sign-in-again.test/read.json";
+    let _ = cache::get(read, cache::Want::Json);
+    let kept = cache::peek(read).is_some();
+    let second = sign_in(&mut s);
+    std::fs::remove_file(&path).unwrap();
+    first.unwrap();
+    second.unwrap();
+    assert!(kept);
+    assert!(cache::peek(read).is_none(), "what the first sign-in read is still cached");
+}
+
 /// Why the last renewal failed is shown with the session, and nothing when none did.
 #[test]
 fn the_status_says_why_a_renewal_failed() {

@@ -1,10 +1,44 @@
 use super::*;
 
 // The session and the sign-in's progress are shared by the process's tests: the tests that
-// change them take turns, with those of `ee_maps` ([`turn`]).
+// change them take turns, with those of `ee_maps` ([`turn`]). A sign-in empties the cache, so
+// they take its turn too, first as `ee_maps` does.
 #[cfg(not(target_arch = "wasm32"))]
-fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
-    turn()
+fn one_at_a_time() -> (crate::cache::Turn, std::sync::MutexGuard<'static, ()>) {
+    (crate::cache::turn(), turn())
+}
+
+/// Reads `url` into the cache, as a tile read with the session kept would be.
+#[cfg(not(target_arch = "wasm32"))]
+fn cached(url: &str) {
+    crate::cache::set_fetcher(|_, done| done(Ok(b"{}".to_vec())));
+    let _ = crate::cache::get(url, crate::cache::Want::Json);
+    assert!(crate::cache::peek(url).is_some(), "{url} wasn't read");
+}
+
+/// A sign-in forgets what was read before it, which may be another account's: in the browser
+/// and with a key file. A renewal of the same sign-in keeps it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_sign_in_forgets_what_was_read_and_a_renewal_keeps_it() {
+    let _turn = one_at_a_time();
+    let url = "https://ee-sign-in.test/tile.json";
+    let grant = |expires_at| Grant { access_token: "a".into(), refresh_token: Some("1//r".into()), expires_at, username: String::new() };
+    let client = "42-x.apps.googleusercontent.com";
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    cached(url);
+    keep("my-ee-project", client, None, grant(now_secs() + 10), &cancel).unwrap();
+    let after_browser = crate::cache::peek(url).is_some();
+    cached(url);
+    let fresh = authorization_fresh_using(|_, _| Ok(br#"{"access_token":"b","expires_in":3599}"#.to_vec()));
+    let after_renewal = crate::cache::peek(url).is_some();
+    sign_in_service("my-ee-project", std::path::Path::new("k.json"), SA.into(), grant(i64::MAX));
+    let after_key = crate::cache::peek(url).is_some();
+    let _ = sign_out();
+    assert_eq!(fresh.as_deref(), Some("Bearer b"));
+    assert!(!after_browser, "a browser sign-in kept what was read before it");
+    assert!(after_renewal, "a renewal forgot what its own sign-in read");
+    assert!(!after_key, "a key file's sign-in kept what was read before it");
 }
 
 /// The sign-in page asks Google for the read-only Earth Engine scope alone, with the PKCE
