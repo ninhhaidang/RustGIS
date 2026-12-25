@@ -209,6 +209,16 @@ fn request_box(e: &Extent) -> [f32; 4] {
     [down(e.min_x), down(e.min_y), up(e.max_x), up(e.max_y)]
 }
 
+fn not_a_collection() -> DataError {
+    DataError::Unsupported("only GeoJSON FeatureCollections are read in place".into())
+}
+
+/// A file opened as a collection, or the text already read from a small file that must be loaded whole.
+pub enum OpenedGeoJson {
+    Collection(Box<GeoJsonSource>),
+    Whole(String),
+}
+
 impl GeoJsonSource {
     /// Opens a GeoJSON FeatureCollection. Other GeoJSON documents (a single feature, a bare
     /// geometry) and TopoJSON aren't read in place: they fail here, to be read whole.
@@ -232,6 +242,18 @@ impl GeoJsonSource {
     /// [`open_path`](Self::open_path), reading a file of at most `in_memory` bytes into memory to
     /// scan it, and a larger one through a buffer.
     pub(crate) fn open_with(path: &Path, name: &str, in_memory: u64) -> Result<GeoJsonSource> {
+        match Self::open_or_read_with(path, name, in_memory)? {
+            OpenedGeoJson::Collection(source) => Ok(*source),
+            OpenedGeoJson::Whole(_) => Err(not_a_collection()),
+        }
+    }
+
+    /// Opens a collection or returns the bytes already read, up to the whole-file size floor.
+    pub fn open_or_read(path: &Path, name: &str) -> Result<OpenedGeoJson> {
+        Self::open_or_read_with(path, name, crate::io::BYTES_FLOOR)
+    }
+
+    fn open_or_read_with(path: &Path, name: &str, in_memory: u64) -> Result<OpenedGeoJson> {
         use serde::de::DeserializeSeed;
         let mut file = crate::provenance::open(path)?;
         let version = FileVersion::of(&file.metadata()?);
@@ -246,12 +268,17 @@ impl GeoJsonSource {
             crate::provenance::buffer(path, &file, text.as_bytes());
             // Its objects and vertices would all become a JSON tree, only to be refused below.
             if crate::cityjson::looks_like_cityjson(&text) {
-                return Err(DataError::Unsupported("only GeoJSON FeatureCollections are read in place".into()));
+                return Ok(OpenedGeoJson::Whole(text));
             }
-            crate::io::stream_features(&text, &mut InText { scan: &mut scan, start: text.as_ptr() as usize }).map_err(|e| match e {
-                crate::io::GeoJsonStreamError::Syntax(e) => failed(e),
-                crate::io::GeoJsonStreamError::Read(e) => e,
-            })?
+            let (rest, members) = crate::io::stream_features(&text, &mut InText { scan: &mut scan, start: text.as_ptr() as usize })
+                .map_err(|e| match e {
+                    crate::io::GeoJsonStreamError::Syntax(e) => failed(e),
+                    crate::io::GeoJsonStreamError::Read(e) => e,
+                })?;
+            if rest.get("type").and_then(Json::as_str) != Some("FeatureCollection") {
+                return Ok(OpenedGeoJson::Whole(text));
+            }
+            (rest, members)
         } else {
             let read = std::rc::Rc::new(std::cell::Cell::new(0u64));
             let input = Counting { inner: BufReader::with_capacity(BUFFER, &mut file), read: read.clone() };
@@ -262,7 +289,7 @@ impl GeoJsonSource {
             rest
         };
         if rest.get("type").and_then(Json::as_str) != Some("FeatureCollection") {
-            return Err(DataError::Unsupported("only GeoJSON FeatureCollections are read in place".into()));
+            return Err(not_a_collection());
         }
         let mut notes = crate::loss::Notes::new();
         members.report(scan.skipped, &mut notes);
@@ -320,7 +347,7 @@ impl GeoJsonSource {
         let unreadable = scan.skipped;
         let skipped_collection = scan.skipped_collection;
         version.check(&file, "GeoJSON")?;
-        Ok(GeoJsonSource {
+        Ok(OpenedGeoJson::Collection(Box::new(GeoJsonSource {
             guard: crate::open_guard::Kept::now(),
             info,
             path: path.to_path_buf(),
@@ -332,7 +359,7 @@ impl GeoJsonSource {
             unreadable,
             skipped_collection,
             unplaced,
-        })
+        })))
     }
 
     /// The features a request matches, in file order: every one without an extent; otherwise

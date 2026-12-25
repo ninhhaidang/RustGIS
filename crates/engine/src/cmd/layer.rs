@@ -3742,7 +3742,12 @@ pub(crate) fn add_data_file(s: &mut Session, p: &Value) -> CmdResult {
         }
         return add_source(s, p, Origin::Path(path), None);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if is_geojson(path) && !rustgis_data::cityjson::is_cityjson_name(path) {
+        return add_json_path(s, p, path);
+    }
     // Only a possible city model is read whole; ordinary GeoJSON keeps its streaming path.
+    #[cfg(target_arch = "wasm32")]
     if path.to_ascii_lowercase().ends_with(".json")
         && !rustgis_data::cityjson::is_cityjson_name(path)
         && ["crs", "layer"].iter().any(|k| ps(p, k).is_some_and(|c| !c.trim().is_empty()))
@@ -3753,41 +3758,6 @@ pub(crate) fn add_data_file(s: &mut Session, p: &Value) -> CmdResult {
         if rustgis_data::io::is_cityjson(path, &bytes) {
             let full = std::path::absolute(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string());
             return add_layers(s, p, &full, &bytes, None, true, encoding.as_deref());
-        }
-    }
-    // A large GeoJSON FeatureCollection (any, with `"stream": true`) is read in place, streamed
-    // when it holds many features; another GeoJSON document, or one that can't be read so, is
-    // read whole below.
-    #[cfg(not(target_arch = "wasm32"))]
-    if is_geojson(path)
-        && !rustgis_data::cityjson::is_cityjson_name(path)
-        // One read whole ahead keeps that route, though the file grew since.
-        && !super::reads::placed_for(s, &whole_key(path))
-        && streams_geojson(p, path)
-    {
-        let name = Path::new(path).file_stem().and_then(|n| n.to_str()).unwrap_or("layer");
-        // Opened ahead in the desktop app ([`in_place_ahead`]).
-        let Opened { source, whole, .. } = take_opened(s, path, None, None).unwrap_or_else(|| {
-            Opened::here(|| Ok(Box::new(rustgis_data::source::geojson::GeoJsonSource::open_path(Path::new(path), name)?)))
-        });
-        match source {
-            Ok(src) => return add_source_read(s, p, Origin::Path(path), Some(src), whole, None),
-            // Not a FeatureCollection: read whole below, on this thread (the UI thread in the
-            // desktop app, as only small GeoJSON files are read ahead), so within the size every
-            // computer reads, as before #2408, not the larger limit: the window isn't held longer.
-            Err(rustgis_data::DataError::Unsupported(_)) => {
-                let floor = rustgis_data::io::BYTES_FLOOR;
-                if let Ok(m) = std::fs::metadata(path)
-                    && m.len() > floor
-                {
-                    return Err(format!(
-                        "{path}: a GeoJSON document that isn't a FeatureCollection is read whole, so at most {} MiB; it is {} MiB. Save it as a FeatureCollection to open it whatever its size (a CityJSON model named .json: rename it .city.json)",
-                        floor >> 20,
-                        m.len().div_ceil(1 << 20)
-                    ));
-                }
-            }
-            Err(e) => return Err(e.with_context(path)),
         }
     }
     // A Shapefile past what the whole-file reader takes is kept in place however few its records
@@ -4329,9 +4299,6 @@ fn read_shapefile_with(path: &str, name: &str, crs: Option<rustgis_data::raster:
 /// `read`, the read of the file at `path`, with the record of what it read: the files hashed
 /// just before ([`rustgis_data::sync::FileSync::around`]) and the digest of the rows read. Its
 /// work grows with the file, so the desktop app makes it off the UI thread ([`add_data_ahead`]).
-/// A large GeoJSON document that isn't a FeatureCollection, without `"stream": false`, is read
-/// whole on the calling thread instead, and so kept within [`rustgis_data::io::BYTES_FLOOR`]
-/// (`add_data`), as are the files of several layers that aren't read ahead.
 /// When the files couldn't be hashed the layer has no record, and a note says it can't be
 /// compared with its file later.
 #[cfg(not(target_arch = "wasm32"))]
@@ -4347,7 +4314,16 @@ fn read_synced(path: &str, read: impl FnOnce() -> WholeRead) -> WholeRead {
         return Ok((ds, report));
     }
     let (read, files) = rustgis_data::sync::FileSync::around(Path::new(path), read).map_err(|e| format!("{path}: {e}"))?;
-    let (mut ds, mut report) = read?;
+    finish_sync(path, read?, files)
+}
+
+/// Keeps a sync record from the same file bytes the reader used.
+#[cfg(not(target_arch = "wasm32"))]
+fn finish_sync(
+    path: &str,
+    (mut ds, mut report): (rustgis_data::Dataset, rustgis_data::ReadReport),
+    files: Option<rustgis_data::sync::FileSync>,
+) -> WholeRead {
     // Kept whole, as the record checks it later: a relative path would be taken from wherever
     // RustGIS runs then, not where the file was read.
     if files.is_some()
@@ -4391,6 +4367,106 @@ fn streams_shapefile(p: &Value, path: &str) -> bool {
 fn streams_geojson(p: &Value, path: &str) -> bool {
     b(p, "stream")
         .unwrap_or_else(|| std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > rustgis_data::source::geojson::IN_PLACE_ABOVE))
+}
+
+/// Add Data's read of a GeoJSON file or of a city model with a plain JSON suffix.
+#[cfg(not(target_arch = "wasm32"))]
+enum JsonFileRead {
+    Opened(Box<Opened>),
+    Whole(Box<(rustgis_data::Dataset, rustgis_data::ReadReport)>),
+    City(LayersRead),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn json_file_key(path: &str) -> String {
+    format!("json-file:{path}")
+}
+
+/// The same reader for the desktop worker and for an inline add. A small document rejected by
+/// the in-place reader can be decoded from its existing buffer. With a layer or CRS given, a
+/// plain JSON file may be a city model, so choose its reader from those same bytes.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_json_path(p: &Value, path: &str, prepare: bool) -> Result<JsonFileRead, String> {
+    use rustgis_data::source::geojson::{GeoJsonSource, OpenedGeoJson};
+    let floor = rustgis_data::io::BYTES_FLOOR;
+    let may_select_city_layers = path.to_ascii_lowercase().ends_with(".json")
+        && ["layer", "crs"].iter().any(|k| ps(p, k).is_some_and(|v| !v.trim().is_empty()))
+        && std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= floor);
+    let text = if streams_geojson(p, path) {
+        let (stamp, tiles) = if prepare { stamped(path) } else { (None, Vec::new()) };
+        let name = Path::new(path).file_stem().and_then(|n| n.to_str()).unwrap_or("layer");
+        match GeoJsonSource::open_or_read(Path::new(path), name) {
+            Ok(OpenedGeoJson::Collection(source)) => {
+                let whole = if prepare { rows_for_opening(source.as_ref(), p) } else { None };
+                return Ok(JsonFileRead::Opened(Box::new(Opened { stamp, tiles, source: Ok(source), whole })));
+            }
+            Ok(OpenedGeoJson::Whole(text)) => text,
+            Err(rustgis_data::DataError::Unsupported(_)) => {
+                let len = std::fs::metadata(path).map_err(|e| file_io_error(path, e))?.len();
+                return Err(format!(
+                    "{path}: a GeoJSON document that isn't a FeatureCollection is read whole, so at most {} MiB; it is {} MiB. Save it as a FeatureCollection to open it whatever its size (a CityJSON model named .json: rename it .city.json)",
+                    floor >> 20,
+                    len.div_ceil(1 << 20)
+                ));
+            }
+            Err(error) => return Err(error.with_context(path)),
+        }
+    } else if may_select_city_layers {
+        use std::io::Read;
+        let file = rustgis_data::provenance::open(path).map_err(|e| file_io_error(path, e))?;
+        let mut text = String::new();
+        (&file).take(floor + 1).read_to_string(&mut text).map_err(|e| file_io_error(path, e))?;
+        if text.len() as u64 > floor {
+            return Err(rustgis_data::io::file_too_large(path, text.len() as u64, floor));
+        }
+        rustgis_data::provenance::buffer(Path::new(path), &file, text.as_bytes());
+        text
+    } else {
+        return read_whole(p, path).map(|read| JsonFileRead::Whole(Box::new(read)));
+    };
+    let bytes = text.into_bytes();
+    if may_select_city_layers && rustgis_data::io::is_cityjson(path, &bytes) {
+        let full = std::path::absolute(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string());
+        let read = (|| {
+            let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()).map(rustgis_data::raster::Crs::parse_coded).transpose()?;
+            let layers = if crs.is_some() {
+                city_reads(&full, &bytes, crs)?
+            } else {
+                rustgis_data::io::read_layers(&full, &bytes).map_err(|e| e.to_string())?
+            };
+            Ok((full, layers))
+        })();
+        return Ok(JsonFileRead::City(read));
+    }
+    let read = rustgis_data::io::read_import(rustgis_data::io::ReadInput::bytes(path, &bytes)).map_err(|e| whole_read_error(path, e))?;
+    let read = if rustgis_data::sync::is_syncable(path) {
+        let files =
+            rustgis_data::sync::FileSync::of_written(Path::new(path), &[(path.into(), bytes)]).map_err(|e| format!("{path}: {e}"))?;
+        finish_sync(path, read, Some(files))?
+    } else {
+        read
+    };
+    Ok(JsonFileRead::Whole(Box::new(read)))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn add_json_path(s: &mut Session, p: &Value, path: &str) -> CmdResult {
+    let prepared = super::reads::take::<Result<JsonFileRead, String>>(s, &json_file_key(path))
+        .filter(|read| !matches!(read, Ok(JsonFileRead::Opened(opened)) if !opened.current(path)));
+    match prepared.unwrap_or_else(|| read_json_path(p, path, false))? {
+        JsonFileRead::Opened(opened) => {
+            let Opened { source, whole, .. } = *opened;
+            add_source_read(s, p, Origin::Path(path), Some(source.map_err(|e| e.with_context(path))?), whole, None)
+        }
+        JsonFileRead::Whole(read) => add_read(s, p, *read, None),
+        JsonFileRead::City(read) => {
+            if let Some(crs) = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()) {
+                super::say_crs_note(s, crs);
+            }
+            let (full, layers) = read?;
+            add_picked(s, p, &full, layers, true, Vec::new(), None)
+        }
+    }
 }
 
 /// Whether Add Data reads a GeoPackage table, GeoParquet or FlatGeobuf file holding `count`
@@ -4675,22 +4751,23 @@ impl Opened {
         Self { stamp: None, tiles: Vec::new(), source: open(), whole: None }
     }
 
-    /// Opens `path` on the read thread, and reads its features whole there too when `may_load`
-    /// and it holds no more than [`STREAM_ABOVE`](rustgis_map::source::STREAM_ABOVE), as
-    /// [`add_source_read`] then loads it rather than keeping it in place.
-    fn ahead(
-        path: &str,
-        may_load: bool,
-        open: impl FnOnce() -> rustgis_data::Result<Box<dyn rustgis_data::source::FeatureSource>>,
-    ) -> Self {
+    /// Opens `path` on the read thread and reads its features there when Add Data loads them.
+    fn ahead(path: &str, p: &Value, open: impl FnOnce() -> rustgis_data::Result<Box<dyn rustgis_data::source::FeatureSource>>) -> Self {
         let (stamp, tiles) = stamped(path);
         let source = open();
-        let whole = match &source {
-            Ok(src) if may_load && !streams_by_count(src.info().count) => Some(rustgis_data::source::split::materialize(src.as_ref())),
-            _ => None,
-        };
+        let whole = source.as_ref().ok().and_then(|source| rows_for_opening(source.as_ref(), p));
         Self { stamp, tiles, source, whole }
     }
+}
+
+/// Reads the rows on the opening's thread if Add Data would load them, including engineering
+/// drawings that cannot be read in place.
+#[cfg(not(target_arch = "wasm32"))]
+fn rows_for_opening(
+    source: &dyn rustgis_data::source::FeatureSource,
+    p: &Value,
+) -> Option<rustgis_data::Result<(rustgis_data::Dataset, rustgis_data::ReadReport)>> {
+    streams_source(source, p).is_some_and(|(stream, _)| !stream).then(|| rustgis_data::source::split::materialize(source))
 }
 
 /// Whether `path` names a Parquet file, which Add Data opens ahead ([`in_place_ahead`]).
@@ -4901,19 +4978,12 @@ fn in_place_key(path: &str, crs: Option<&str>, encoding: Option<&str>) -> String
     format!("in-place:{}", json!([path, crs, encoding]))
 }
 
-/// The opening of a large Shapefile or GeoJSON file that Add Data reads in place, made ahead on a
-/// thread of its own (#2446): it reads the whole file once, to index a Shapefile's records or
-/// find a GeoJSON file's features, which takes minutes for a file of millions. As [`add_data`]
-/// decides ([`streams_geojson`], [`streams_shapefile`]); a possible city model is sniffed from
-/// its head and left for the city-model path.
-/// Cancel is looked at every few thousand features or records; reading a GeoJSON file of at most
-/// 256 MiB into memory, before its text is scanned, is one step without a look.
+/// Opens an in-place provider, point cloud, or Shapefile on the read thread.
 #[cfg(not(target_arch = "wasm32"))]
 fn in_place_ahead(p: &Value, path: &str) -> Option<super::reads::ReadWork> {
     const NAME: &str = "Add Data";
     let lower = path.to_ascii_lowercase();
     let name = Path::new(path).file_stem().and_then(|n| n.to_str()).unwrap_or("layer").to_string();
-    let given = |k: &str| ps(p, k).is_some_and(|v| !v.trim().is_empty());
     // A Parquet or FlatGeobuf file, opened, and read whole here when Add Data copies it into the
     // project (#3539, #4901): a Parquet file with no geometry column is a standalone table.
     if is_opened_ahead(path) {
@@ -4928,22 +4998,6 @@ fn in_place_ahead(p: &Value, path: &str) -> Option<super::reads::ReadWork> {
             let mut source = rustgis_data::source::open_path_with_crs(Path::new(&path), layer.as_deref(), &[], crs);
             let whole = source.as_mut().ok().and_then(|src| copied_read(src.as_mut(), fields.as_deref(), &q, Some(&path)));
             Opened { stamp, tiles, source, whole }
-        }));
-    }
-    if is_geojson(path)
-        && !rustgis_data::cityjson::is_cityjson_name(path)
-        // Match add_data's bounded city-model probe before opening GeoJSON in place.
-        && !(lower.ends_with(".json")
-            && (given("crs") || given("layer"))
-            && std::fs::metadata(path).is_ok_and(|m| m.len() <= rustgis_data::io::BYTES_FLOOR)
-            && may_be_city_model_path(path))
-        && streams_geojson(p, path)
-    {
-        let (path, may_load) = (path.to_string(), b(p, "stream").is_none());
-        return Some(super::reads::ahead(NAME, in_place_key(&path, None, None), move || {
-            Opened::ahead(&path, may_load, || {
-                Ok(Box::new(rustgis_data::source::geojson::GeoJsonSource::open_path(Path::new(&path), &name)?))
-            })
         }));
     }
     if rustgis_data::vpc::is_cloud_path(path) {
@@ -4973,9 +5027,9 @@ fn in_place_ahead(p: &Value, path: &str) -> Option<super::reads::ReadWork> {
     // One add_data can't parse it refuses as it runs.
     let crs = text.map(rustgis_data::raster::Crs::parse_typed).transpose().ok()?;
     let encoding = dbf_encoding(&q).ok()?.map(std::borrow::Cow::into_owned);
-    let (key, path, may_load) = (in_place_key(path, text, encoding.as_deref()), path.to_string(), b(&q, "stream").is_none());
+    let (key, path) = (in_place_key(path, text, encoding.as_deref()), path.to_string());
     Some(super::reads::ahead(NAME, key, move || {
-        Opened::ahead(&path, may_load, || {
+        Opened::ahead(&path, &q, || {
             Ok(Box::new(rustgis_data::source::shp::ShpSource::open_path_with_encoding(Path::new(&path), &name, crs, encoding.as_deref())?))
         })
     }))
@@ -4986,10 +5040,8 @@ fn in_place_ahead(p: &Value, path: &str) -> Option<super::reads::ReadWork> {
 /// GeoJSON read whole, delimited text, a spreadsheet or a city model (CityJSON or CityGML) or DXF
 /// drawing read into its layers, a Shapefile read whole, a large Shapefile or GeoJSON file opened
 /// in place ([`in_place_ahead`]), a standalone dBASE table, or a GeoPackage's raster and feature
-/// tables ([`gpkg_tables_ahead`]), or a DuckDB file's tables converted. `None` for any other file, which
-/// [`add_data`] reads as it adds it. Each is picked only where `add_data` takes that read, so a
-/// read made is never wasted; a few it makes whole are left to it (a possible CityJSON `.json`
-/// with a coordinate system or layer given, or a large GeoJSON that isn't a FeatureCollection).
+/// tables ([`gpkg_tables_ahead`]), or a DuckDB file's tables converted. `None` for any other file,
+/// which [`add_data`] reads as it adds it.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn add_data_ahead(p: &Value, preview: bool) -> Option<super::reads::ReadWork> {
     use super::reads::ahead;
@@ -5109,17 +5161,14 @@ pub(crate) fn add_data_ahead(p: &Value, preview: bool) -> Option<super::reads::R
         let (key, q) = (whole_key(&path), p.clone());
         return Some(ahead(NAME, key, move || read_dxf_file(&q, &path)));
     }
-    let given = |k: &str| ps(p, k).is_some_and(|v| !v.trim().is_empty());
     let lower = path.to_ascii_lowercase();
-    // A GeoJSON read whole: small with no "stream" given (which add_data decides by), or any size
-    // (within the reader's limit) with `"stream": false`; and not a CityJSON model (named so, or a
-    // .json whose head could identify CityJSON, with a coordinate system or a layer given).
-    let geojson = is_geojson(&path)
+    if is_geojson(&path)
         && !rustgis_data::cityjson::is_cityjson_name(&path)
-        && b(p, "stream") != Some(true)
-        && !(lower.ends_with(".json") && (given("crs") || given("layer")) && may_be_city_model_path(&path))
-        && std::fs::metadata(&path)
-            .is_ok_and(|m| m.is_file() && (b(p, "stream") == Some(false) || m.len() <= rustgis_data::source::geojson::IN_PLACE_ABOVE));
+        && (b(p, "stream") == Some(true) || std::fs::metadata(&path).is_ok_and(|m| m.is_file()))
+    {
+        let (key, q) = (json_file_key(&path), p.clone());
+        return Some(ahead(NAME, key, move || read_json_path(&q, &path, true)));
+    }
     // A DuckDB file: its tables listed and each converted, Cancel looked at between tables, as
     // Add Data From Database does (#4605); the layers are added where the command runs.
     // One the command refuses (`fields`, or `columns`, which only Parquet takes) isn't converted.
@@ -5133,9 +5182,8 @@ pub(crate) fn add_data_ahead(p: &Value, preview: bool) -> Option<super::reads::R
         let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
         return Some(ahead(NAME, key, move || -> PreparedFile { convert_file_tables(&db, wanted.as_deref(), crs.as_deref()) }));
     }
-    // A ZIP, a city model, a GML or a GPX file: its layers, read whole. A model named `.json` (not
-    // `.city.json`) is a file of several layers only with options given, which Add Data reads as
-    // it runs. A KML or KMZ (with its ground overlays) and a LandXML file are read as they are added,
+    // A ZIP, a city model, a GML or a GPX file: its layers, read whole. A KML or KMZ (with its
+    // ground overlays) and a LandXML file are read as they are added,
     // except a KML or KMZ past the size every computer reads whole, read from its file here.
     if large_kml(&path) {
         let key = kml_key(&path);
@@ -5168,7 +5216,7 @@ pub(crate) fn add_data_ahead(p: &Value, preview: bool) -> Option<super::reads::R
     if rustgis_data::sheets::is_sheet_name(&path) {
         return Some(ahead(NAME, key, move || read_sheet_file(&q, &path)));
     }
-    (geojson || is_delimited_name(&path) || lower.ends_with(".dbf")).then(|| ahead(NAME, key, move || read_whole(&q, &path)))
+    (is_delimited_name(&path) || lower.ends_with(".dbf")).then(|| ahead(NAME, key, move || read_whole(&q, &path)))
 }
 
 #[cfg(target_arch = "wasm32")]

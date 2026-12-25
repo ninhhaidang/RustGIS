@@ -21335,7 +21335,7 @@ fn a_raster_read_through_gdal_is_in_physical_units() {
 
 /// A city model through Add Data on the desktop is read on a thread of its own, and the command
 /// takes that read: the same layers and notices as when it reads as it runs, with a layer picked
-/// and a coordinate system given too. A CityJSON `.json` with options given reads as it runs.
+/// and a coordinate system given too.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn city_models_are_read_ahead_as_they_read_inline() {
@@ -21368,7 +21368,7 @@ fn city_models_are_read_ahead_as_they_read_inline() {
         "CityObjects": {"a": surface("Bridge"), "b": surface("Road")},
     })
     .to_string();
-    let files = [("model.gml", gml.clone()), ("model.xml", gml), ("model.city.json", cityjson.clone())];
+    let files = [("model.gml", gml.clone()), ("model.xml", gml), ("model.city.json", cityjson.clone()), ("model.json", cityjson)];
     // What a session holds after Add Data: its layers' names and features, and what it said.
     let outcome = |s: &Session, mark: u64| {
         let layers: Vec<(String, usize)> = s.map().layers.iter().map(|l| (l.name.clone(), l.dataset.features.len())).collect();
@@ -21403,12 +21403,7 @@ fn city_models_are_read_ahead_as_they_read_inline() {
             assert_eq!(got, expected, "{name} {options}");
         }
     }
-    // A CityJSON model named .json with a coordinate system given is read as the command runs.
-    let json_path = dir.join("model.json");
-    std::fs::write(&json_path, &cityjson).unwrap();
     let mut s = Session::new(Project::default());
-    let p = json!({"path": json_path.display().to_string(), "crs": "EPSG:28992"});
-    assert!(!crate::cmd::reads::read_ahead(&mut s, "layer.addData", &p).unwrap().reads());
     // Other GML is read ahead too, so a large file takes the size read into memory; other XML is read as
     // the command runs.
     let collection = r#"<gml:FeatureCollection xmlns:gml="http://www.opengis.net/gml"/>"#;
@@ -45864,12 +45859,11 @@ fn a_large_file_of_few_features_is_loaded_ahead() {
     let mut s = Session::new(Project::default());
     let ahead = crate::cmd::reads::read_ahead(&mut s, "layer.addData", &json!({"path": path.display().to_string()})).unwrap();
     assert!(ahead.reads(), "opened ahead");
-    let read = ahead.run(&Control::new()).unwrap();
-    // Read whole on the read thread, before the command lands it.
-    let opened = crate::cmd::reads::prepared::<crate::cmd::layer::Opened>(&read).expect("an opening made ahead");
-    let whole = opened.whole.as_ref().expect("read whole ahead").as_ref().unwrap();
-    assert_eq!(whole.0.features.len(), 1000);
+    let mut read = ahead.run(&Control::new()).unwrap();
+    read.inputs.clear();
+    let capture = rustgis_data::provenance::Capture::start();
     let id = crate::cmd::reads::read_land(&mut s, read).unwrap()["layer"].as_u64().unwrap() as u32;
+    assert!(capture.inputs().is_empty(), "the features must be loaded ahead");
     assert!(s.read_ahead.is_none(), "the read was taken");
     let layer = s.map().layer(id).unwrap();
     assert!(!layer.is_streamed(), "loaded, not kept in place");
@@ -55994,4 +55988,75 @@ fn the_getting_started_edit_and_save_walkthrough_keeps_the_edits_in_the_saved_pr
     assert!(saved.iter().any(|n| n == "Survey"), "the added point is in the saved project");
     assert!(saved.iter().any(|n| n == "Paris (capital)") && !saved.iter().any(|n| n == "Paris"), "the changed name is saved");
     assert!(!saved.iter().any(|n| n == "Tokyo"), "the deleted city is gone from the saved project");
+}
+
+/// Landing a prepared file must not reopen it or read its rows on the calling thread.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn add_data_lands_prepared_files_without_reading_them() {
+    use base64::Engine;
+    use rustgis_analysis::control::Control;
+    use rustgis_data::provenance::Capture;
+    let dir = std::env::temp_dir().join(format!("rustgis-add-data-prepared-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = Cleanup(dir);
+    let feature = r#"{"type":"Feature","properties":{"n":1},"geometry":{"type":"Point","coordinates":[8,47]}}"#;
+    let points = format!(r#"{{"type":"FeatureCollection","features":[{feature}]}}"#);
+    let late_type = format!(r#"{{"features":[{}{feature}],"type":"FeatureCollection"}}"#, " ".repeat(65 << 10));
+    let city = br#"{"type":"CityJSON","version":"2.0","transform":{"scale":[1,1,1],"translate":[0,0,0]},"vertices":[[0,0,0],[10,0,0],[10,10,0],[0,10,0]],"CityObjects":{"r":{"type":"Road","geometry":[{"type":"MultiPoint","lod":"0","boundaries":[0,1]}]},"b":{"type":"Building","geometry":[{"type":"MultiSurface","lod":"0","boundaries":[[[0,1,2,3]]]}]}}}"#;
+    let csv = b"name,x,y\nA,8,47\n";
+    let engineering = json!({"crs":"ENGINEERING", "stream":true});
+    let archive = rustgis_data::zip::write(&[("places.csv".into(), csv.to_vec())]).unwrap();
+    let cases = [
+        ("points.geojson", points.as_bytes().to_vec(), json!({})),
+        ("linked.geojson", points.as_bytes().to_vec(), json!({"stream":true})),
+        ("feature.geojson", feature.as_bytes().to_vec(), json!({"stream":true})),
+        ("model.json", city.to_vec(), json!({"stream":true})),
+        ("city-with-options.json", city.to_vec(), json!({"layer":"Building","crs":"EPSG:4326"})),
+        ("late-type.json", late_type.as_bytes().to_vec(), json!({"stream":true,"crs":"EPSG:4326"})),
+        ("late-type-copy.json", late_type.into_bytes(), json!({"layer":"points"})),
+        ("engineering.geojson", points.into_bytes(), engineering.clone()),
+        ("places.csv", csv.to_vec(), json!({})),
+        ("places.zip", archive, json!({})),
+        ("places.xlsx", rustgis_data::sheets::xlsx(&[("Places", &[&["name", "longitude", "latitude"], &["A", "10", "20"]])]), json!({})),
+        ("scene.tif", base64::engine::general_purpose::STANDARD.decode(utm_tiff_b64()).unwrap(), json!({})),
+        ("points.fgb", include_bytes!("../testdata/reading-losses/xy.fgb").to_vec(), json!({"stream":false})),
+        ("engineering.shp", include_bytes!("../testdata/reading-losses/shp-point-xy.shp").to_vec(), engineering.clone()),
+        ("engineering.dbf", include_bytes!("../testdata/reading-losses/shp-row.dbf").to_vec(), engineering),
+    ];
+    for (name, bytes, _) in &cases {
+        std::fs::write(dir.0.join(name), bytes).unwrap();
+    }
+    let mut failures = Vec::new();
+    for (name, _, mut params) in cases {
+        params["path"] = json!(dir.0.join(name));
+        params["qgisStyle"] = json!(false);
+        params["zoom"] = json!(false);
+        let mut s = Session::new(Project::default());
+        let ahead = crate::cmd::reads::read_ahead(&mut s, "layer.addData", &params).unwrap();
+        if !ahead.reads() {
+            failures.push(format!("{name}: no read was prepared"));
+            continue;
+        }
+        let mut read = ahead.run(&Control::new()).unwrap();
+        // Only count opens and reads during delivery. The journal normally includes worker inputs.
+        read.inputs.clear();
+        let capture = Capture::start();
+        let result = crate::cmd::reads::read_land(&mut s, read);
+        let inputs = capture.inputs();
+        if result.is_err() || !inputs.is_empty() {
+            failures.push(format!("{name}: {result:?}, {} inputs read during landing: {inputs:?}", inputs.len()));
+        } else if s.map().layers.is_empty() && s.project.tables.is_empty() {
+            failures.push(format!("{name}: no layer or table was added"));
+        } else if matches!(name, "linked.geojson" | "late-type.json") && !s.map().layers.iter().any(|l| l.is_streamed()) {
+            failures.push(format!("{name}: the layer should be linked"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
