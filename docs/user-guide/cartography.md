@@ -165,7 +165,8 @@ a number is drawn at the symbol's size.
 A marker can also be an **image**: a PNG, JPEG or SVG file picked with **Image…** at the end of
 **Shape** (choose it again for another image), or given by command as base64 (at most
 2 MiB of base64 text, an image of about 1.5 MiB). A PNG or JPEG may have at most 2048 × 2048
-pixels (by area: a 4096 × 1024 strip is taken). Other formats, such as GIF, aren't taken: a file
+pixels (by area: a 4096 × 1024 strip is taken). A JPEG is drawn upright, as its EXIF orientation
+says. Other formats, such as GIF, aren't taken: a file
 in another format, one too large, or one that doesn't decode is said in a notice, with why, and
 leaves the marker as it was. An SVG is drawn once into an image of its proportions, 256 pixels on
 its longer side, or as many as it says up to 700, and kept as a PNG is. Its shapes, gradients,
