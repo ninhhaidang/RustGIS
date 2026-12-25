@@ -247,6 +247,8 @@ mod layout_title;
 
 #[path = "tests/layout_empty_series.rs"]
 mod layout_empty_series;
+#[path = "tests/layout_series_margin.rs"]
+mod layout_series_margin;
 
 #[path = "tests/layout_repair_losses.rs"]
 mod layout_repair_losses;

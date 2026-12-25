@@ -150,11 +150,11 @@ fn qgis_layout_items_without_a_place_are_noted() {
     ] {
         assert!(said(&report, part), "{part}: {:?}", report.notes);
     }
-    // Its atlas, of the polygons, steps its map's frame at QGIS's 10% margin (a series' own),
+    // Its atlas, of the polygons, steps its map's frame at QGIS's 10% margin (5% a side),
     // its pages unnamed as QGIS leaves them; nothing of it is said.
     let series = p.layouts[0].series.as_ref().unwrap();
     assert_eq!((series.frame, p.layers[series.layer].name.as_str(), series.name.as_str()), (frame, "polygons", ""));
-    assert!(series.margin.abs() < 1e-9, "{}", series.margin);
+    assert!((series.margin - 0.05).abs() < 1e-9, "{}", series.margin);
     assert!(!report.notes.iter().any(|n| n.text.contains("atlases") || n.text.contains("following an atlas")), "{:?}", report.notes);
 }
 

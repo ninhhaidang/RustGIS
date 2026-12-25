@@ -1787,12 +1787,29 @@ Add a text element such as
 first page; the displayed `{page}` starts at 1.
 
 The frame fits each feature's extent anew, so its scale varies by page. `margin` is a fraction
-of the feature's longitude/latitude extent added on **each side**: `0.1` (the default) adds
-10% of its width on the left and right, and 10% of its height above and below, however small
-the feature; a lone point, which has no size to take a margin of, shows 0.01° around it. Bind a
+of the feature's extent on the map added on **each side**: `0.1` (the default) adds 10% of its
+width on the left and right, and 10% of its height above and below, however small the feature,
+and `0` fits the feature to the frame, touching two opposite sides of it; in a frame turned to a
+bearing, it fits the feature's box as the frame turns it, so no corner is cut (a feature that isn't
+a rectangle lined up with the map may get more room than it needs). On a map in the index layer's
+own coordinate system, an index of sheets shaped and sized for the frame at a fixed scale therefore
+prints at that scale with `"margin": 0`, to the projection's scale factor: a frame's scale is
+measured on the ground, so it can differ from the sheets' by a few parts in ten thousand in a UTM
+zone. A lone point, which has no size to take a margin of, shows 0.01° around it. Bind a
 scale bar to the series frame; `{scale}` text uses the layout's first
-map frame, so keep the series on that frame when using it. A feature without geometry or with
-an empty extent leaves the frame at the preceding view.
+map frame, so keep the series on that frame when using it. A feature without geometry, or none the
+frame's map can place (all of it past a polar or orthographic map's horizon), leaves the frame at
+the preceding view, said with
+[`changed.series-frame`](loss-codes.md#changed.series-frame); an export of every page says once
+how many pages did, and which. On a map in another coordinate system than the index layer's, a feature of
+more than 20,000 places, or with places the map can't convert, is fitted to the box round it,
+with more room round it than its margin, said with [`approximated.series-fit`](loss-codes.md#approximated.series-fit).
+
+RustGIS 0.12 and earlier added a further 10% round the feature on top of `margin`. A series saved
+by one of them keeps its number, so its pages draw about 10% tighter from the next page step,
+refresh or export of every page, and those versions draw a series saved now about 10% looser. To
+keep the earlier room, run `layout.series` again with a larger margin: `0.16` for the earlier
+`0.1`, or `0.05` for `0`.
 
 For a locator, add a second map frame and pan/zoom it to the whole study area. Select that
 locator frame, then **Publish › Map Frames › Extent Indicator** and choose the main frame.

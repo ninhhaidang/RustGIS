@@ -548,7 +548,7 @@ pub fn commands() -> Vec<C> {
             Ok(crate::cmd::shown::ahead(s, "layout.frameZoom", p).into())
         }),
         C::new("layout.series", "Map Series", "Publish › Map Frames", series).inputs(series_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"layout"?, "layer": index layer name|id, "nameField"?: string, "frame"?: a map frame's id or name, "margin"?: 0..1, "off"?: bool}"#,
+            r#"{"layout"?, "layer": index layer name|id, "nameField"?: string, "frame"?: a map frame's id or name, "margin"?: 0..5 (the fraction of the feature's extent on the map added on each side; 0 fits it to the frame edge to edge; 0.1 by default), "off"?: bool}"#,
         ),
         C::new("layout.seriesPage", "Map Series Page", "Publish › Map Frames", series_page).inputs(series_page_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"layout"?, "page": number|"next"|"previous"}"#),
         C::new("layout.seriesRefresh", "Refresh Map Series", "Publish › Map Frames", |s, p| series_page(s, &json!({"layout": p.get("layout"), "page": "current"}))).inputs(series_page_inputs).roles(&[]).effects(crate::policy::Effects::NONE)

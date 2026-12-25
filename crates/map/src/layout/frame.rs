@@ -178,6 +178,27 @@ pub fn fit_scale(map: &Map, e: &rustgis_geom::Extent, w_mm: f64, h_mm: f64) -> O
 
 /// [`fit_scale`] for a rectangle in the map's own coordinates (the flat projection's).
 pub fn fit_scale_plane(map: &Map, ext: &rustgis_geom::Extent, w_mm: f64, h_mm: f64) -> Option<(Coord, f64)> {
+    fit_plane(map, ext, (w_mm, h_mm), FIT_MARGIN)
+}
+
+/// [`fit_scale_plane`] without its spare: the rectangle touches the frame on two opposite sides. For
+/// a map series, whose own margin says how much room to leave round its page (#4496). In a frame
+/// turned to `bearing` (degrees) it fits the rectangle as the frame turns it, the upright box
+/// round that, so no corner is cut. A frame's pitch and shape aren't taken into account, as in
+/// [`fit_scale_plane`]: a tilted or round frame can cut what it fits.
+pub fn fit_scale_plane_exact(map: &Map, ext: &rustgis_geom::Extent, (w_mm, h_mm): (f64, f64), bearing: f64) -> Option<(Coord, f64)> {
+    let (sin, cos) = if bearing.is_finite() { bearing.to_radians().sin_cos() } else { (0.0, 1.0) };
+    let (half_w, half_h) = (ext.width() / 2.0, ext.height() / 2.0);
+    let (turned_w, turned_h) = (half_w * cos.abs() + half_h * sin.abs(), half_w * sin.abs() + half_h * cos.abs());
+    let c = ext.center();
+    let turned =
+        if ext.is_empty() { *ext } else { rustgis_geom::Extent::new(c.x - turned_w, c.y - turned_h, c.x + turned_w, c.y + turned_h) };
+    fit_plane(map, &turned, (w_mm, h_mm), 1.0)
+}
+
+/// The scale that fits `ext` (map coordinates) into a frame `w_mm`×`h_mm` with `spare` times its
+/// ground, and its centre.
+fn fit_plane(map: &Map, ext: &rustgis_geom::Extent, (w_mm, h_mm): (f64, f64), spare: f64) -> Option<(Coord, f64)> {
     if ext.is_empty() || w_mm <= 0.0 || h_mm <= 0.0 {
         return None;
     }
@@ -188,7 +209,7 @@ pub fn fit_scale_plane(map: &Map, ext: &rustgis_geom::Extent, w_mm: f64, h_mm: f
     // A lone point gets a metre around it; anything larger fits as it is, down to a find a
     // millimetre across (#902). Ground metres, whatever the projection's units.
     let floor_m = if ext.width() > 0.0 || ext.height() > 0.0 { 1e-3 } else { 1.0 };
-    let (gw, gh) = ((ext.width() * per).max(floor_m) * FIT_MARGIN, (ext.height() * per).max(floor_m) * FIT_MARGIN);
+    let (gw, gh) = ((ext.width() * per).max(floor_m) * spare, (ext.height() * per).max(floor_m) * spare);
     let scale = (gw / (w_mm / 1000.0)).max(gh / (h_mm / 1000.0));
     Some((center, scale.clamp(MIN_FRAME_SCALE, MAX_FRAME_SCALE)))
 }

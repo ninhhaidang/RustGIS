@@ -677,7 +677,8 @@ of all), a fixed or predefined scale or an atlas of points (zoomed to an area ar
 feature), a margin a map series doesn't take, a first feature too small for a frame's largest scale
 (shown at 2:1) or without geometry the map can place (the map at its extent in QGIS), an atlas over
 several pages (a map series on each, stepping on its own), a map following it with its view turned
-other than upside down (each feature fitted as if upright), clipping to the feature, further maps
+other than by quarter turns (each feature fitted by its box turned with the view, which may leave
+more room round it than it needs), clipping to the feature, further maps
 following it on a page (kept at their extent) and its page printed on a page without its map (kept
 as written) are noted. One of a layer that isn't the project's or didn't come in as a feature layer,
 that has no features or is read in place, or with no map following it, is left out, noted. Labels'

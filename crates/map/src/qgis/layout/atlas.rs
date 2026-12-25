@@ -51,7 +51,7 @@ pub(super) struct Counts {
     margins: usize,
     clipped: usize,
     past: usize,
-    /// With their view turned (other than upside down), their feature fitted as if it weren't.
+    /// With their view turned other than by quarter turns, their feature's box fitted turned.
     turned: usize,
     /// Texts printing the atlas's page on a page without its map, kept as written, and on a page
     /// whose map didn't come in (a full layout), printing a first page.
@@ -80,13 +80,13 @@ impl Counts {
             (self.scales, "maps following an atlas at a fixed or predefined scale, zoomed to each feature with their margin"),
             (
                 self.margins,
-                "maps following an atlas with a margin a map series doesn't take (under 10% or over 1,110%), at the nearest it takes",
+                "maps following an atlas with a margin a map series doesn't take (below 0% or over 1,000%), at the nearest it takes",
             ),
             (self.clipped, "maps clipped to their atlas's feature, drawn whole"),
             (self.past, "maps following an atlas past the first on their page, at their own extent"),
             (
                 self.turned,
-                "maps following an atlas with their view turned, each feature fitted as if it weren't (parts of it may fall outside)",
+                "maps following an atlas with their view turned, each feature fitted by its box turned with the view (it may have more room round it than it needs)",
             ),
             (self.texts, "texts printing an atlas's page on a page without a map following it, kept as written"),
             (self.unshown, ATLAS_TEXTS_LEFT),
@@ -156,10 +156,11 @@ fn single_file(node: Node) -> Option<bool> {
 }
 
 /// The map series' margin for a QGIS atlas map's `margin`: QGIS grows the feature's box by it
-/// across and up in all, a series pads each side by its own and then fits with
-/// [`crate::layout::FIT_MARGIN`] to spare. With whether it was brought within what a series takes.
+/// across and up in all, a series pads each side by its own and fits the result edge to edge
+/// ([`crate::layout::fit_scale_plane_exact`]). With whether it was brought within what a series
+/// takes.
 fn series_margin(qgis: f64) -> (f64, bool) {
-    let wanted = ((1.0 + qgis) / crate::layout::FIT_MARGIN - 1.0) / 2.0;
+    let wanted = qgis / 2.0;
     let kept = wanted.clamp(0.0, MAX_SERIES_MARGIN);
     // A hair either side of the bounds is no change.
     (kept, (kept - wanted).abs() > 1e-9)
@@ -189,9 +190,11 @@ pub(super) fn drive(item: Node, element: u32, target: &mut ProjectLayout, tally:
     let read = settings.and_then(|s| num(s, "margin")).filter(|m| m.is_finite());
     let (margin, brought) = series_margin(read.unwrap_or(0.1));
     c.margins += usize::from(brought || (given && read.is_none()));
-    // A series fits the feature's box upright: turned half a turn it fits alike, otherwise not.
-    let turn = crate::layout::rotation(num(item, "mapRotation").unwrap_or(0.0)).abs();
-    c.turned += usize::from(turn > 1e-9 && (turn - 180.0).abs() > 1e-9);
+    // A series fits the feature's box, turned with the view (#4496). Turned by quarter turns, that
+    // box is the box round the turned feature, so it fits it exactly; otherwise, unless the feature
+    // is its box (a rectangle lined up with the map), with more room than it needs.
+    let turn = crate::layout::rotation(num(item, "mapRotation").unwrap_or(0.0)).abs() % 90.0;
+    c.turned += usize::from(turn > 1e-9 && (turn - 90.0).abs() > 1e-9);
     c.clipped += usize::from(child(item, "atlasClippingSettings").is_some_and(|s| s.attribute("enabled") == Some("1")));
     // Its first page is marked once all are read ([`finish`]).
     target.series = Some(LayoutSeries { frame: element, layer: atlas.layer, name: atlas.name.clone(), margin, first: false });

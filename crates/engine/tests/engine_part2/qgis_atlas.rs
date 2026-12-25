@@ -20,6 +20,14 @@ fn import(text: &str) -> (Session, Vec<String>) {
     (s, notes)
 }
 
+/// The loss codes of the notes importing `text` gives, one a note (empty for a plain note).
+fn loss_codes(text: &str) -> Vec<String> {
+    let (_, dir) = corpus();
+    let mut s = crate::common::new_session(Project::default());
+    let answer = s.run("project.importQgis", &json!({"text": text, "dir": dir})).unwrap();
+    answer["notes"].as_array().unwrap().iter().map(|n| n["loss"].as_str().unwrap_or_default().to_string()).collect()
+}
+
 /// The frame `id`'s centre and scale.
 fn shown(s: &Session, id: u32) -> (rustgis_geom::Coord, f64) {
     match &s.project.layouts[0].element(id).unwrap().kind {
@@ -39,7 +47,7 @@ fn a_layouts_atlas_comes_in_as_its_map_series() {
     assert_eq!(l.name, "Atlas");
     let series = l.series.clone().unwrap();
     assert_eq!((series.layer.as_str(), series.name_field.as_str(), series.page), ("polygons", "name", 0));
-    assert!((series.margin - (1.25 / rustgis_map::layout::FIT_MARGIN - 1.0) / 2.0).abs() < 1e-12);
+    assert!((series.margin - 0.125).abs() < 1e-12, "{}", series.margin);
     assert!((l.element(series.frame).unwrap().x - 10.0).abs() < 1e-9);
     assert!(!notes.iter().any(|n| n.contains("atlas")), "{notes:?}");
     // Shown as the series' first page shows it: stepping to it changes nothing.
@@ -174,9 +182,8 @@ fn a_series_page_frames_a_small_feature_with_its_margin_alone() {
     for (layer, margin) in [("polygons", 0.1), ("points", 0.1)] {
         s.run("layout.series", &json!({"layout": "Atlas", "frame": frame, "layer": layer, "margin": margin})).unwrap();
         s.run("layout.seriesPage", &json!({"layout": "Atlas", "page": 2})).unwrap();
-        let feature = s.map().layer_by_name(layer).unwrap().rows_extent([2]);
-        let pad = if layer == "points" { 0.01 } else { 0.0 };
-        let (c, scale) = rustgis_map::layout::fit_scale(s.map(), &feature.padded(margin, pad), w, h).unwrap();
+        let plane = rustgis_map::layout::series_plane(s.map().layer_by_name(layer).unwrap(), &s.map().flat(), 2, margin);
+        let (c, scale) = rustgis_map::layout::fit_scale_plane_exact(s.map(), &plane.extent, (w, h), 0.0).unwrap();
         let got = shown(&s, frame);
         assert!((got.0.x - c.x).abs() < 1e-12 && (got.0.y - c.y).abs() < 1e-12 && (got.1 - scale).abs() < 1e-6, "{layer}");
     }
@@ -227,7 +234,12 @@ fn an_atlas_whose_first_feature_has_no_geometry_is_said() {
     let unplaced = text.replace("../data/sample.gpkg|layername=polygons", &path.display().to_string());
     assert_ne!(unplaced, text);
     let (s, notes) = import(&unplaced);
+    // Said with the code stepping the series says it with; the corpus, placed, gives neither code.
+    let codes = loss_codes(&unplaced);
+    let clean = loss_codes(&text);
     let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(codes.iter().filter(|c| *c == "changed.series-frame").count(), 1, "{codes:?}");
+    assert!(!clean.iter().any(|c| c == "changed.series-frame" || c == "approximated.series-fit"), "{clean:?}");
     let frame = s.project.layouts[0].series.as_ref().unwrap().frame;
     // Kept where QGIS's map shows, not at the second feature.
     let second = s.map().layer_by_name("polygons").unwrap().rows_extent([1]);
@@ -240,4 +252,46 @@ fn an_atlas_whose_first_feature_has_no_geometry_is_said() {
             .any(|n| n.ends_with("atlases whose first feature has no geometry, or none the map can place, their map at its extent in QGIS until a page with one (1)")),
         "{notes:?}"
     );
+}
+
+/// A first feature of more than 20,000 places, in longitude/latitude on the project's Swiss map, is
+/// fitted by the box round it, said with `approximated.series-fit`; one of a few places, drawn as it
+/// is, isn't.
+#[test]
+fn an_atlas_whose_first_feature_is_fitted_by_its_box_is_said() {
+    let (text, _) = corpus();
+    let dir = std::env::temp_dir().join(format!("rustgis-qgis-atlas-boxed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let codes = |places: usize| {
+        // A square ring round Bern with `places` places along its sides.
+        let side = places / 4;
+        let mut ring = Vec::new();
+        for k in 0..4 {
+            for i in 0..side {
+                let t = i as f64 / side as f64 * 0.01;
+                ring.push(match k {
+                    0 => (7.44 + t, 46.95),
+                    1 => (7.45, 46.95 + t),
+                    2 => (7.45 - t, 46.96),
+                    _ => (7.44, 46.96 - t),
+                });
+            }
+        }
+        ring.push((7.44, 46.95));
+        let ring: Vec<String> = ring.iter().map(|(x, y)| format!("[{x},{y}]")).collect();
+        let geojson = format!(
+            r#"{{"type":"FeatureCollection","features":[{{"type":"Feature","properties":{{"name":"Dense"}},"geometry":{{"type":"Polygon","coordinates":[[{}]]}}}}]}}"#,
+            ring.join(",")
+        );
+        let path = dir.join(format!("dense-{places}.geojson"));
+        std::fs::write(&path, geojson).unwrap();
+        let boxed = text.replace("../data/sample.gpkg|layername=polygons", &path.display().to_string());
+        assert_ne!(boxed, text);
+        loss_codes(&boxed)
+    };
+    let limit = rustgis_map::layout::SERIES_DRAWN_MAX_VERTICES;
+    let (over, few) = (codes(limit + 8), codes(100));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(over.iter().filter(|c| *c == "approximated.series-fit").count(), 1, "{over:?}");
+    assert!(!few.iter().any(|c| c == "approximated.series-fit"), "{few:?}");
 }
