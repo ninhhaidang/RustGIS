@@ -13922,6 +13922,14 @@ mod tests {
         .unwrap();
         assert!(zm_losses(&joined).is_empty(), "{:?}", joined.losses);
 
+        // XY Table To Point places points from fields, never from the input's geometry (#5728);
+        // Buffer, which reads that geometry, still says what it dropped.
+        let tall = layer(&[0, 2]);
+        let points = crate::run("xyTableToPoint", &tall, &serde_json::json!({"input": "pts", "x": "v", "y": "v"})).unwrap();
+        assert!(matches!(&points.output, Output::Layer(out) if out.features.len() == 3));
+        assert!(zm_losses(&points).is_empty(), "{:?}", points.losses);
+        assert_eq!(zm_losses(&buffer(&tall)).len(), 1);
+
         // Helper for square polygons with optional Z on specified rows.
         let poly_layer = |name: &str, boxes: &[(f64, f64, f64, f64)], tall: &[usize]| {
             let mut ds = Dataset::new(name, GeometryType::Polygon, vec![Field::new("id", FieldType::Integer)]);

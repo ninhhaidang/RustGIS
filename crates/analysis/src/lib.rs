@@ -438,10 +438,10 @@ impl ToolSpec {
     }
 
     /// Whether the tool reads the geometry of the layer its parameter `param` names, rather than
-    /// only its attributes (Join Field's join table): one whose geometry it doesn't read needn't
-    /// be converted into the system it works in.
+    /// only its attributes (Join Field's join table, XY Table To Point's table): one whose geometry it
+    /// doesn't read needn't be converted into the system it works in.
     pub fn reads_geometry_of(&self, param: &str) -> bool {
-        !(self.id == "joinField" && param == "joinTable")
+        !matches!((self.id, param), ("joinField", "joinTable") | ("xyTableToPoint", "input"))
     }
 }
 
