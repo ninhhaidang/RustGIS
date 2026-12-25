@@ -1563,7 +1563,10 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         if let Some((at, _)) = reveal {
             tb = tb.scroll_to_row(at, None).animate_scrolling(false);
         }
+        // As wide as the pane however few the columns: the wheel scrolls the rows only within it
+        // (#5677).
         tb.min_scrolled_height(0.0)
+            .auto_shrink([false, true])
             .header(24.0, |mut h| {
                 h.col(|ui| {
                     reveal_column(ui, None);
@@ -2333,6 +2336,8 @@ fn refusal(text: &str, field: &rustgis_engine::data::Field) -> String {
 #[cfg(test)]
 mod count_tests;
 
+#[cfg(test)]
+mod scroll_tests;
 #[cfg(test)]
 mod sort_tests;
 
