@@ -4765,6 +4765,8 @@ pub(crate) fn mosaic_work(s: &Session, p: &Value) -> Result<super::workflows::Wo
     for r in &imgs {
         r.require_coordinates_coded()?;
     }
+    let overview_loss =
+        super::raster::overview_inputs(w.images.iter().zip(&imgs).map(|(name, raster)| (name, name.as_str(), raster.as_ref())));
     let (crs, crs_note) = mosaic_crs(&w, &imgs)?;
     // The images' footprints and the finest image's pixel, in the system.
     let (e, finest, cell) = if crs == Crs::LonLat {
@@ -4902,8 +4904,11 @@ pub(crate) fn mosaic_work(s: &Session, p: &Value) -> Result<super::workflows::Wo
         out.sample_bits = imgs.first().and_then(|first| first.sample_bits).filter(|bits| imgs.iter().all(|r| r.sample_bits == Some(*bits)));
         // What the result says is said in the app too.
         let name = w.name.clone();
-        let then: Option<super::workflows::Then> = (!messages.is_empty() || colour_loss.is_some()).then(|| {
+        let then: Option<super::workflows::Then> = (!messages.is_empty() || colour_loss.is_some() || overview_loss.is_some()).then(|| {
             Box::new(move |s: &mut Session, _: &mut Value| {
+                if let Some(message) = overview_loss {
+                    s.notify_loss(LossCode::ApproximatedOverview, message);
+                }
                 if let Some(message) = colour_loss {
                     s.notify_loss(rustgis_data::loss::LossCode::DroppedValue, named_mosaic_colour_loss(&name, message));
                 }
@@ -5012,20 +5017,27 @@ fn mesh(s: &mut Session, p: &Value) -> CmdResult {
     if nc * nr > 1_000_000 {
         return Err("the mesh would be too large; use a larger step".into());
     }
+    let overview_loss = super::raster::overview_inputs([((), raster_name(s.map(), p)?, r.as_ref())]);
     match ps(p, "path") {
-        Some(_) if s.downloads_files() => super::exports::download_command(s, "imagery.mesh", p, |_, out| {
+        Some(_) if s.downloads_files() => super::exports::download_command(s, "imagery.mesh", p, |s, out| {
             let mut counts = (0, 0);
             let obj = out.file(|w| {
                 counts = write_surface(w, &r, step)?;
                 Ok(())
             })?;
             let answer = json!({"path": out.path, "vertices": counts.0, "faces": counts.1});
+            if let Some(message) = overview_loss {
+                s.notify_loss(LossCode::ApproximatedOverview, message);
+            }
             Ok(super::exports::Made::new(obj, answer))
         }),
         Some(path) => {
             let mut obj = Vec::new();
             let (v, faces) = write_surface(&mut obj, &r, step)?;
             rustgis_data::io::write_atomic(std::path::Path::new(path), &obj).map_err(|e| super::exports::io_error(&e, path))?;
+            if let Some(message) = overview_loss {
+                s.notify_loss(LossCode::ApproximatedOverview, message);
+            }
             s.retain_written_notices(written);
             Ok(json!({"path": path, "vertices": v, "faces": faces}))
         }
@@ -5033,6 +5045,9 @@ fn mesh(s: &mut Session, p: &Value) -> CmdResult {
             let mut obj = Vec::new();
             let (v, faces) = write_surface(&mut obj, &r, step)?;
             let text = String::from_utf8(obj).map_err(|e| e.to_string())?;
+            if let Some(message) = overview_loss {
+                s.notify_loss(LossCode::ApproximatedOverview, message);
+            }
             Ok(json!({"text": text, "vertices": v, "faces": faces}))
         }
     }

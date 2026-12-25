@@ -2796,3 +2796,129 @@ fn streamed_tile_writes_keep_their_io_cause() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn raster_commands_report_the_used_preview() {
+    use rustgis_data::loss::LossCode;
+
+    let d = dir("command-overview");
+    let path = checkerboard(&d);
+    let mut outcomes = Vec::new();
+    for tiled in [false, true] {
+        let mut s = Session::new(Project::default());
+        let add = |s: &mut Session| s.run("layer.addData", &json!({"path": path})).unwrap();
+        if tiled {
+            let _held = HeldWhole::at(1_000_000);
+            add(&mut s);
+        } else {
+            add(&mut s);
+        }
+        assert_eq!(raster(&s, "checks").tiled, tiled);
+        s.run("imagery.workspace", &json!({"kind": "ortho", "name": "Scene", "images": ["checks"]})).unwrap();
+        let expected = "1 raster input used at reduced resolution: checks (512 × 512 overview of 1024 × 1024)";
+        for (id, params) in [
+            ("imagery.mesh", json!({"layer": "checks", "step": 32})),
+            ("imagery.mesh", json!({"layer": "checks", "step": 32, "path": d.join("mesh.obj")})),
+            ("imagery.mosaic", json!({"name": "Scene"})),
+            ("cube.reduce", json!({"layer": "checks", "dates": [2020, 2021, 2022], "stat": "mean"})),
+            ("cube.reduce", json!({"layers": ["checks", "checks"], "dates": [2020, 2021], "stat": "mean"})),
+        ] {
+            let mark = s.notice_mark();
+            s.run(id, &params).unwrap();
+            let got = s
+                .notices_since(mark)
+                .iter()
+                .filter(|n| n.loss() == Some(LossCode::ApproximatedOverview))
+                .map(|n| n.text.clone())
+                .collect::<Vec<_>>();
+            outcomes.push((id, tiled, got, if tiled { vec![expected.to_string()] } else { vec![] }));
+        }
+    }
+    let failures: Vec<_> = outcomes.into_iter().filter(|(_, _, got, expected)| got != expected).collect();
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn cube_overview_loss_follows_selected_dates_and_target_grid() {
+    use rustgis_data::loss::LossCode;
+
+    let d = dir("cube-overview-dates");
+    let path = checkerboard(&d);
+    let preview = d.join("preview.tif");
+    std::fs::copy(&path, &preview).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path})).unwrap();
+    {
+        let _held = HeldWhole::at(1_000_000);
+        s.run("layer.addData", &json!({"path": preview})).unwrap();
+    }
+    assert!(!raster(&s, "checks").tiled);
+    assert!(raster(&s, "preview").tiled);
+
+    let mut failures = Vec::new();
+    for id in ["cube.reduce", "cube.trend"] {
+        for (layers, dates, end, uses_preview) in [
+            (["checks", "preview", "checks", "checks", "checks"], [2016, 2020, 2017, 2018, 2019], 2019, false),
+            (["checks", "preview", "checks", "checks", "checks"], [2016, 2020, 2017, 2018, 2019], 2020, true),
+            (["preview", "checks", "checks", "checks", "checks"], [2020, 2016, 2017, 2018, 2019], 2019, true),
+        ] {
+            let mark = s.notice_mark();
+            let mut params = json!({"layers": layers, "dates": dates, "end": end});
+            if id == "cube.reduce" {
+                params["stat"] = json!("mean");
+            }
+            s.run(id, &params).unwrap();
+            let got: Vec<_> = s
+                .notices_since(mark)
+                .iter()
+                .filter(|n| n.loss() == Some(LossCode::ApproximatedOverview))
+                .map(|n| n.text.as_str())
+                .collect();
+            let expected = "1 raster input used at reduced resolution: preview (512 × 512 overview of 1024 × 1024)";
+            if got != if uses_preview { vec![expected] } else { vec![] } {
+                failures.push(format!("{id}, {layers:?}, end {end}, expected preview: {uses_preview}, got {got:?}"));
+            }
+            s.run("edit.undo", &json!({})).unwrap();
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn mesh_download_reports_overview_only_when_built() {
+    use rustgis_data::loss::LossCode;
+
+    let d = dir("mesh-overview-download");
+    let path = checkerboard(&d);
+    let mut s = Session::new(Project::default());
+    {
+        let _held = HeldWhole::at(1_000_000);
+        s.run("layer.addData", &json!({"path": path})).unwrap();
+    }
+    assert!(raster(&s, "checks").tiled);
+    s.queue_gp_files = true;
+
+    let overview_losses = |s: &Session, mark| {
+        s.notices_since(mark)
+            .iter()
+            .filter(|n| n.loss() == Some(LossCode::ApproximatedOverview))
+            .map(|n| n.text.clone())
+            .collect::<Vec<_>>()
+    };
+    let mark = s.notice_mark();
+    let pending = s.run("imagery.mesh", &json!({"layer": "checks", "path": "surface.obj", "step": 32})).unwrap();
+    assert_eq!(pending["pending"], true);
+    let files = s.take_gp_files();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].1, "surface.obj");
+    assert!(files[0].2.starts_with(b"# "));
+    assert!(overview_losses(&s, mark).is_empty());
+    s.acknowledge_gp_file(files[0].0, None).unwrap();
+    assert_eq!(overview_losses(&s, mark), ["1 raster input used at reduced resolution: checks (512 × 512 overview of 1024 × 1024)"]);
+
+    let mark = s.notice_mark();
+    let error = s.run("imagery.mesh", &json!({"layer": "checks", "path": "surface.obj", "step": 1000})).unwrap_err();
+    assert!(error.to_string().contains("the raster has no surface to mesh"));
+    assert!(s.take_gp_files().is_empty());
+    assert!(overview_losses(&s, mark).is_empty());
+}

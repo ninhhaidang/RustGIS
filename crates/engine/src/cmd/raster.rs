@@ -55,6 +55,43 @@ pub(crate) fn pixels_of(
     })
 }
 
+/// One classified loss per operation, with the original and used grids of the inputs it names.
+/// The key identifies one source even when the operation uses it more than once.
+pub(crate) fn overview_inputs<'a, K: Eq + std::hash::Hash>(
+    inputs: impl IntoIterator<Item = (K, &'a str, &'a Raster)>,
+) -> Option<NoticeText> {
+    let mut seen = std::collections::HashSet::new();
+    let overview_details = inputs
+        .into_iter()
+        .filter_map(|(key, name, raster)| {
+            let (full_width, full_height) = raster.overview?;
+            seen.insert(key).then(|| {
+                NoticeText::format(
+                    "{name} ({width} × {height} overview of {full_width} × {full_height})",
+                    [
+                        ("name", name.to_string().into()),
+                        ("width", raster.width.to_string().into()),
+                        ("height", raster.height.to_string().into()),
+                        ("full_width", full_width.to_string().into()),
+                        ("full_height", full_height.to_string().into()),
+                    ],
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    let count = overview_details.len();
+    (count != 0).then(|| {
+        NoticeText::format(
+            if count == 1 {
+                "{count} raster input used at reduced resolution: {layers}"
+            } else {
+                "{count} raster inputs used at reduced resolution: {layers}"
+            },
+            [("count", count.to_string().into()), ("layers", NoticeText::list_capped(overview_details))],
+        )
+    })
+}
+
 pub(crate) fn need_raster(s: &Session) -> Option<&'static str> {
     match s.active_layer.and_then(|id| s.map().layer(id)) {
         Some(l) if l.raster.as_ref().is_some_and(|r| r.data.is_some()) => None,
