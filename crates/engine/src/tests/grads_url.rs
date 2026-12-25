@@ -801,6 +801,15 @@ fn a_box_of_a_grads_address_fetches_only_its_rows() {
     }
 }
 
+/// A task's, script's or notebook's step on the window's thread can't read a box of a grid (#5311).
+#[test]
+fn a_box_step_of_a_grads_address_is_refused_on_the_window_thread() {
+    let (ctl, data) = boxed(false);
+    let (base, asked) = serve_ranged_files(vec![("/b/G.ctl".into(), ctl), ("/b/G.bin".into(), data)]);
+    let import = json!({"url": format!("{base}/b/G.ctl"), "bbox": [12.2, 21.5, 14.0, 23.0], "name": "Box"});
+    super::a_box_step_waits_only_off_the_window(import, &asked);
+}
+
 /// A box partly past the grid is cut to it and said; one wholly outside is refused before the data
 /// file is asked for.
 #[test]

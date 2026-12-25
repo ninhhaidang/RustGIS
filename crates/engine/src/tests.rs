@@ -41855,6 +41855,52 @@ fn a_window_of_a_geotiff_in_strips_comes_in_as_a_raster() {
     assert_eq!((whole.width, whole.height), (300, 200));
 }
 
+/// A box (`import`, a `layer.addUrl` with `"bbox"` naming its layer `Box`) as a step of a task,
+/// script or notebook on the window's thread is refused, whether or not the app leaves downloads,
+/// with nothing asked of the server, queued or added; off that thread the step reads it (#5311).
+#[cfg(not(target_arch = "wasm32"))]
+fn a_box_step_waits_only_off_the_window(import: Value, asked: &std::sync::Mutex<Vec<(String, String)>>) {
+    let mut s = world();
+    s.run("task.new", &json!({"name": "Box", "steps": [{"title": "Box", "command": "layer.addUrl", "params": import}]})).unwrap();
+    s.run("notebook.new", &json!({"name": "Box"})).unwrap();
+    let cell = s.run("notebook.addCell", &json!({"source": format!("layer.addUrl {import}")})).unwrap()["cell"].clone();
+    let layers = s.map().layers.len();
+    s.on_window_thread = true;
+    let steps = [("task.run", json!({"task": "Box"})), ("script.run", json!({"script": format!("layer.addUrl {import}")}))];
+    for left in [false, true] {
+        let run = |s: &mut Session, command: &str, p: &Value| {
+            if left { s.with_deferred_downloads(|s| s.run(command, p)) } else { s.run(command, p) }
+        };
+        for (command, p) in &steps {
+            let before = serde_json::to_value(&s.project).unwrap();
+            let answer = run(&mut s, command, p);
+            let error = answer.expect_err(&format!("{command}, downloads left: {left}"));
+            assert!(error.contains("a box is read off the window") && error.contains("can't wait for"), "{command}: {error}");
+            assert_eq!(serde_json::to_value(&s.project).unwrap(), before, "{command}, downloads left: {left}");
+        }
+        // A notebook keeps its cell's error as the cell's output.
+        assert_eq!(run(&mut s, "notebook.run", &json!({"cell": cell})).unwrap()["error"], cell, "downloads left: {left}");
+        let at = usize::try_from(cell.as_u64().unwrap()).unwrap();
+        assert!(s.project.notebooks[0].cells[at].output.as_deref().is_some_and(|o| o.contains("a box is read off the window")));
+    }
+    assert_eq!(s.map().layers.len(), layers);
+    assert!(s.take_url_requests().is_empty());
+    assert_eq!(*asked.lock().unwrap(), Vec::<(String, String)>::new(), "nothing is fetched before the refusal");
+    s.on_window_thread = false;
+    s.run("task.run", &json!({"task": "Box"})).unwrap();
+    assert!(s.map().layer_by_name("Box").is_some_and(|l| l.is_raster()));
+    assert!(!asked.lock().unwrap().is_empty());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_window_step_of_a_cog_is_refused_on_the_window_thread() {
+    let file = rustgis_data::raster::cog::example_strips(300, 200, 1);
+    let (base, asked) = serve_ranged_files(vec![("/cbers.tif".into(), file)]);
+    let url = format!("{base}/cbers.tif");
+    a_box_step_waits_only_off_the_window(json!({"url": url, "bbox": [10.505, 45.005, 11.005, 45.505], "name": "Box"}), &asked);
+}
+
 /// A file in strips without overviews: a cellSize coarser than its cells takes one strip and
 /// column in so many (#2592), each value the middle cell of its block, the raster's cells that
 /// much larger, and says so.
@@ -43953,6 +43999,17 @@ fn a_plugin_commands_grib_rows_are_read_off_the_frame() {
     assert!(s.take_url_requests().is_empty() && !s.plugin_retries_waiting());
     assert_eq!(sent.load(Relaxed), 4096 + 360, "nothing read again");
     rustgis_plugins::unload("eng-grib-rows-app");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_box_step_of_grib_rows_is_refused_on_the_window_thread() {
+    let mut file = grib1_message(1, 2);
+    file.extend(grib1_grid_message());
+    let (base, asked) = serve_ranged_files(vec![("/run/PREC.grb".into(), file)]);
+    let url = format!("{base}/run/PREC.grb");
+    let import = json!({"url": url, "bytes": [88, 4971], "bbox": [10.6, 22.7, 12.4, 25.3], "name": "Box"});
+    a_box_step_waits_only_off_the_window(import, &asked);
 }
 
 /// A GRIB1 message of a 200 × 200 grid of 0.5° cells from 60° N, 10° E, north to south, with a

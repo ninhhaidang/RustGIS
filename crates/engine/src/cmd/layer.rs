@@ -9792,6 +9792,30 @@ pub fn mark_url_reach(url: &str, origin: Option<&str>, public: bool) {
     }
 }
 
+/// Whether the command running now is a step of a task, notebook or script, which the steps after
+/// it wait on. A plugin's host call is also a step, but its explicit download handoff resumes the
+/// plugin with the result. Script lines have no such continuation.
+fn ordered_step(s: &Session) -> bool {
+    s.task_running || s.notebook_running || (s.steps_running > 0 && !s.policy_plugin())
+}
+
+/// Refuses `what` of `url`, a read the app makes off its window, to a step running on the window's
+/// thread. The app runs a task's, a notebook's and a script's steps there, where waiting would hold
+/// the window with Cancel out of reach, and the steps after it can't run until the read lands: to be
+/// asked before anything is fetched.
+#[cfg(not(target_arch = "wasm32"))]
+fn refuse_window_step(s: &Session, url: &str, what: &str) -> Result<(), String> {
+    if ordered_step(s) && s.on_window_thread {
+        return Err(crate::sources::message_with_address(
+            url,
+            &format!(
+                "{what} is read off the window, which a task, notebook or script step can't wait for: add it on its own, then run the steps"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
     let (origin, public) = request_origin_for(s, p)?;
     if (origin.is_some() || public)
@@ -9915,19 +9939,9 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
     #[cfg(target_arch = "wasm32")]
     byte_range(p, url)?;
     if let Some(extent) = vector_area {
-        // A plugin's host call is also a step, but its explicit download handoff resumes the
-        // plugin with the result. Script lines have no such continuation.
-        let ordered = s.task_running || s.notebook_running || (s.steps_running > 0 && !s.policy_plugin());
-        // The app runs a task's, a notebook's and a script's steps on its window's thread, where
-        // waiting would hold the window with Cancel out of reach, and the steps after it can't
-        // run until the read lands: refused there, before anything is fetched.
+        let ordered = ordered_step(s);
         #[cfg(not(target_arch = "wasm32"))]
-        if ordered && s.on_window_thread {
-            return Err(crate::sources::message_with_address(
-                url,
-                "a vector area is read off the window, which a task, notebook or script step can't wait for: add it on its own, then run the steps",
-            ));
-        }
+        refuse_window_step(s, url, "a vector area")?;
         #[cfg(not(target_arch = "wasm32"))]
         if ordered || (!s.leave_downloads && !s.vector_area_off_frame) {
             dbf_encoding_ignored(s, encoding.as_deref());
@@ -9956,6 +9970,8 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
     }
     if window {
         window_checks(p, url, scan)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        refuse_window_step(s, url, "a box")?;
         // Read here, waiting for its tiles, by the desktop and the command line. A plugin's command
         // run by the app leaves what would wait to the app, off the frame ([`read_cog_window`]), as
         // the browser does with every window (#3881); a box that can't be read is refused now, while
@@ -10361,6 +10377,8 @@ fn add_url_rows(s: &mut Session, p: &Value, url: &str, public: bool) -> CmdResul
 /// Adds the rows of a box `settled` from `p`: read here on the command line; a plugin's command on
 /// the desktop, and the browser, leave them to the app, which reads them off the frame.
 fn add_url_box(s: &mut Session, p: &Value, url: &str, settled: &WindowAsked) -> CmdResult {
+    #[cfg(not(target_arch = "wasm32"))]
+    refuse_window_step(s, url, "a box")?;
     #[cfg(not(target_arch = "wasm32"))]
     if !s.leave_downloads {
         let read = read_cog_window(settled)?;
