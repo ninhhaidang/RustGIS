@@ -9,7 +9,7 @@ use rustgis_data::error::{ErrorCode, Fail};
 #[cfg(not(target_arch = "wasm32"))]
 use rustgis_data::raster::pam;
 use rustgis_data::raster::{Crs, Raster};
-use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Attr};
+use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Attr, ValueRef};
 use rustgis_geom::{Coord, Extent};
 use serde_json::{Value, json};
 
@@ -138,12 +138,13 @@ pub fn commands() -> Vec<C> {
                 .map(|f| json!({"field": f.name, "type": f.ty, "count": f.count, "nulls": f.nulls, "distinct": f.distinct, "truncated": f.truncated, "min": f.min, "max": f.max, "mean": f.mean, "top": f.top}))
                 .collect();
             let answer = json!({"layer": ds.name, "features": ds.features.len(), "fields": rows});
+            say_profile_left_out(s, id, profile_left_out(feature_ds(s, p)?));
             // The features profiled are the part of a layer read in place that was read for the view.
             super::select::say_streamed_checked(s, id, super::select::Checked::Analysis);
             Ok(answer)
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .view()
-        .params(r#"{"layer"?}"#),
+        .params(r#"{"layer"?} → a notice when a numeric field's min, max and mean leave out values that aren't finite numbers: NaN, infinity, or text that isn't a number"#),
         C::new("data.explore", "Exploratory Analysis", "Analyze › Workflows", explore).roles(&[]).effects(crate::policy::Effects::NONE)
             .view()
             .params(r#"{"layer"?, "fields"?: [numeric fields], "bins"?: number} → only the features the layer's definition query keeps, reporting rows, definitionQuery and hiddenByQuery (and a notice when rows are left out, or values that aren't finite numbers: NaN, infinity, or text that isn't a number)"#),
@@ -156,6 +157,39 @@ pub fn commands() -> Vec<C> {
             .view()
             .params(r#"{"layer"?, "format": "geojson"|"csv"|"kml"|"gpx"|"wkt", "path"?: file (the text is returned without one), "nameField"?: field}"#),
     ]
+}
+
+/// A value a numeric field's statistics leave out, by the rule of `table.statistics`' `skipped`:
+/// NaN, infinity or text that isn't a number. Blank text is empty, as null is.
+fn left_out(v: ValueRef<'_>) -> bool {
+    v.as_f64().is_none() && !v.is_null() && !super::table_stats::is_empty_text(v)
+}
+
+/// The numeric fields whose `min`, `max` and `mean` in `data.profile` leave values out, with how
+/// many each does. Other fields are profiled as they are, so nothing of theirs is lost.
+fn profile_left_out(ds: &Dataset) -> Vec<(String, usize)> {
+    let numeric = ds.fields.iter().enumerate().filter(|(_, f)| f.ty.is_numeric());
+    numeric
+        .map(|(fi, f)| (f.name.clone(), (0..ds.features.len()).filter(|r| left_out(ds.value(*r, fi))).count()))
+        .filter(|(_, n)| *n > 0)
+        .collect()
+}
+
+fn say_profile_left_out(s: &mut Session, id: u32, affected: Vec<(String, usize)>) {
+    if affected.is_empty() {
+        return;
+    }
+    let Some(layer) = s.map().layer(id).map(|l| l.name.clone()) else { return };
+    use crate::notice_text::NoticeText;
+    let count = affected.iter().map(|(_, n)| n).sum::<usize>().to_string();
+    let names = NoticeText::list_capped(affected.iter().map(|(name, _)| format!("'{name}'").into()).collect());
+    s.notify_loss(
+        rustgis_data::loss::LossCode::DroppedValue,
+        NoticeText::format(
+            "{layer}: {count} value(s) in {fields} that aren't finite numbers (NaN, infinity or other text) left out of the min, max and mean",
+            [("layer", layer.into()), ("count", count.into()), ("fields", names)],
+        ),
+    );
 }
 
 fn feature_ds<'a>(s: &'a Session, p: &Value) -> Result<&'a Dataset, String> {
@@ -5611,8 +5645,7 @@ fn explore_rows(s: &mut Session, p: &Value) -> Result<(u32, bool, Value), String
         for ((fi, col), skipped) in fields.iter().zip(&mut cols).zip(&mut skipped) {
             let v = ds.value(r, *fi);
             let x = v.as_f64().filter(|v| v.is_finite());
-            // Counted by the rule of `table.statistics`' `skipped`: blank text is empty, as null is.
-            if x.is_none() && !v.is_null() && !super::table_stats::is_empty_text(v) {
+            if left_out(v) {
                 *skipped += 1;
             }
             col.push(x);

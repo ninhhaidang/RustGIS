@@ -2286,6 +2286,9 @@ click them on the map:
 | Data Interop | KML, GPX, CSV with WKT, GeoJSON or CSV |
 
 Data Engineering uses every resident row, independently of the layer's selection and map filters.
+Its min, max and mean of a numeric field leave out values that aren't finite numbers (NaN,
+infinity or other text), counted in a notice ([`dropped.value`](loss-codes.md#dropped.value));
+empty values are skipped.
 Exploratory Analysis follows the layer's definition query (independently of selection), leaving
 out hidden rows with a notice and reporting `rows`, `definitionQuery` and `hiddenByQuery`; an
 unreadable definition query is ignored with a notice. Values that aren't finite numbers (NaN,

@@ -385,3 +385,47 @@ fn hidden_rows_nulls_and_clean_values_are_not_reported_as_dropped() {
     explore(&mut s, json!({"layer": "hidden", "fields": ["v"]}));
     assert_eq!(said(&s, mark), [("hidden: the exploration of 'v' leaves out the 2 feature(s) its definition query hides".into(), None)]);
 }
+
+#[test]
+fn a_profile_counts_the_values_its_statistics_leave_out() {
+    let odd =
+        [V::Float(1.0), V::Float(f64::NAN), V::Float(f64::INFINITY), V::Text("abc".into()), V::Null, V::Text(" ".into()), V::Float(5.0)];
+    let filled: Vec<V> = (1..=7).map(|n| V::Float(f64::from(n))).collect();
+    let mut s = floats("odd", &[("v", odd.to_vec()), ("ok", filled)]);
+    let mark = s.notice_mark();
+    let res = s.run("data.profile", &json!({"layer": "odd"})).unwrap();
+    let v = &res["fields"][0];
+    assert_eq!((v["min"].clone(), v["max"].clone(), v["mean"].clone()), (json!(1.0), json!(5.0), json!(3.0)), "{res}");
+    assert_eq!(
+        said(&s, mark),
+        [dropped("odd: 3 value(s) in 'v' that aren't finite numbers (NaN, infinity or other text) left out of the min, max and mean")]
+    );
+    let stats = s.run("table.statistics", &json!({"layer": "odd", "field": "v"})).unwrap();
+    assert_eq!(stats["skipped"], 3, "the same rule as table.statistics");
+
+    let mut s = floats("two", &[("a", broken()), ("ok", clean()), ("b", broken())]);
+    let mark = s.notice_mark();
+    s.run("data.profile", &json!({"layer": "two"})).unwrap();
+    assert_eq!(
+        said(&s, mark),
+        [dropped("two: 4 value(s) in 'a', 'b' that aren't finite numbers (NaN, infinity or other text) left out of the min, max and mean")]
+    );
+}
+
+#[test]
+fn a_profile_of_clean_values_and_text_fields_says_nothing() {
+    let mut ds = Dataset::new(
+        "quiet",
+        rustgis_data::GeometryType::Point,
+        vec![Field::new("v", FieldType::Double), Field::new("name", FieldType::Text)],
+    );
+    for (r, v) in [V::Float(1.0), V::Null, V::Text("  ".into()), V::Float(3.0)].into_iter().enumerate() {
+        ds.push(Some(Geometry::Point(rustgis_geom::Coord::new(r as f64, 0.0))), vec![v, V::Text("abc".into())]);
+    }
+    let mut s = Session::new(Project::default());
+    crate::cmd::layer::add_dataset(&mut s, ds);
+    let mark = s.notice_mark();
+    let res = s.run("data.profile", &json!({"layer": "quiet"})).unwrap();
+    assert_eq!(res["fields"][0]["mean"], 2.0, "{res}");
+    assert!(said(&s, mark).is_empty(), "{:?}", said(&s, mark));
+}
