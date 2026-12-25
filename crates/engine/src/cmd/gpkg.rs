@@ -294,6 +294,7 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         {
             return Err(format!("{name}: {table} changed shape since it was loaded, so nothing was saved. Discard Edits loads it again"));
         }
+        let mut without_zm = super::unsaved_zm(&changes);
         let rows = changes.insert_rows;
         let edits = rustgis_data::source::edits::Edits { updates: changes.updates, deletes: changes.deletes, inserts: changes.inserts };
         // In the system the layer holds its geometry in: the table's own, longitude/latitude for
@@ -324,11 +325,14 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         let part_kept = saved_rows.part_kept;
         let mut stored: std::collections::HashMap<_, _> = saved_rows.features.into_iter().map(|f| (f.as_row().id(), f)).collect();
         let versions = saved.versions.iter().copied().collect();
+        let mut moved_zm = 0usize;
         if let Some(l) = s.map_mut().layer_mut(id) {
             for (row, (_, key)) in rows.iter().zip(&saved.inserted) {
                 l.dataset.features.set_id(*row, *key);
             }
             let mut geometry_changed = false;
+            let submitted: std::collections::HashSet<u64> =
+                edits.updates.iter().map(|(f, _)| f.as_row().id()).chain(saved.inserted.iter().map(|(_, key)| *key)).collect();
             if !saved_rows.removed.is_empty() {
                 let selected: std::collections::HashSet<_> =
                     l.selection.iter().filter_map(|&row| l.dataset.features.row(row).map(|f| f.id())).collect();
@@ -342,8 +346,14 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
             }
             for i in 0..l.dataset.features.len() {
                 let Some(local) = l.dataset.features.row(i) else { continue };
-                let Some(row) = stored.remove(&local.id()) else { continue };
+                let Some(mut row) = stored.remove(&local.id()) else { continue };
                 geometry_changed |= row.as_row().geometry() != local.geometry();
+                // Heights and measures the table doesn't hold stay in the layer, as values it has
+                // no column for do. A row whose vertices the table's trigger moved loses them.
+                if row.take_missing_zm(local) {
+                    moved_zm += 1;
+                    without_zm = without_zm.saturating_sub(usize::from(submitted.contains(&local.id())));
+                }
                 if let Ok(old) = l.dataset.features.replace_row(i, row) {
                     let (_, _, mut values) = old.into_parts();
                     for &field in &saved_rows.unstored_fields {
@@ -387,6 +397,18 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
             s.say(rustgis_data::loss::Note::loss(
                 rustgis_data::loss::LossCode::DroppedValue,
                 format!("{name}: {table} has no column for {}, so it wasn't saved", saved.skipped_fields.join(", ")),
+            ));
+        }
+        if let Some(note) = super::saved_zm_note(without_zm, &super::saved_target(&name, table)) {
+            s.say(note);
+        }
+        if moved_zm > 0 {
+            s.say(rustgis_data::loss::Note::loss(
+                rustgis_data::loss::LossCode::DroppedZm,
+                format!(
+                    "{}: {moved_zm} feature(s) lost the Z or M values (heights or measures) they had in the project's layer: the table changed their vertices as it was saved (a trigger)",
+                    super::saved_target(&name, table)
+                ),
             ));
         }
         if let Some(note) = rustgis_data::io::fine_dates_note(&fields, &fine_dates, &super::saved_target(&name, table)) {

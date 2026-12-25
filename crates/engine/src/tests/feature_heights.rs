@@ -89,8 +89,9 @@ fn heights_that_arent_one_for_each_vertex_are_refused() {
     assert!(e.contains("feature 1"), "{e}");
     let e = refused(&|f| f["geometry"] = Value::Null);
     assert!(e.contains("feature 1") && e.contains("no geometry"), "{e}");
+    // A value that isn't a number or `null` is no height: refused where the file has it.
     let e = refused(&|f| f["z"] = json!(["a", 1.0, 2.0]));
-    assert!(!e.is_empty());
+    assert!(e.contains("invalid type") && e.contains("line"), "{e}");
 }
 
 /// What requires `feature-heights`: features saved with heights, in a layer, a table or a

@@ -28,6 +28,7 @@ pub fn geojson_known(known: &crate::sync::Known<'_>, path: &Path, synced: &Synce
 
 /// [`geojson`], with any digests of `ds` made before: `known`, of `ds` itself.
 fn geojson_with(ds: &Dataset, path: &Path, synced: &Synced, known: Option<&crate::sync::Known<'_>>) -> Result<Published> {
+    super::refuse_heights(ds, path)?;
     let _lock = source_lock(path)?;
     let unchanged = || -> Result<()> {
         refuse_link(path, path)?;
@@ -1328,6 +1329,22 @@ mod tests {
         let error = geojson(&ds, &path, &sync).err().unwrap().to_string();
         assert!(error.contains("reading it isn't lossless") && !error.contains("reordered"), "{error}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), unreadable);
+    }
+
+    /// A layer given heights isn't published in x and y alone: refused with their count, whatever
+    /// the format, before its file is looked at.
+    #[test]
+    fn a_layer_with_heights_is_refused() {
+        use crate::{Shape, Zm, ZmDrops};
+        let (_dir, path, mut ds, sync) = loaded(SOURCE);
+        let g = ds.features.geometry(0).unwrap().clone();
+        let zm = Zm::new(Some(vec![5.0; g.coord_count()]), None).unwrap();
+        ds.features.set_shape(0, Some(Shape::with_zm(g, zm).unwrap()), &mut ZmDrops::default());
+        for publish in [geojson, super::super::shapefile, super::super::geoparquet] {
+            let error = publish(&ds, &path, &sync).err().unwrap().to_string();
+            assert!(error.contains("1 feature(s) of the layer have Z or M values"), "{error}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), SOURCE);
     }
 
     #[test]

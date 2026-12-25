@@ -188,8 +188,8 @@ loss_codes! {
     DroppedZm => (
         "dropped.zm",
         Dropped,
-        "Z (height) or M (measure) values were not kept. RustGIS keeps x and y only.",
-        "Keep the source file where heights or measures matter: RustGIS keeps x and y only."
+        "Z (height) or M (measure) values were not kept.",
+        "Keep the source file where heights or measures matter: RustGIS keeps x and y only when it reads one. To export features that have heights with them, write GeoJSON."
     ),
     DroppedUnreadableZ => (
         "dropped.unreadable-z",

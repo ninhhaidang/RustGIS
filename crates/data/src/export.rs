@@ -90,7 +90,8 @@ pub struct Exported {
     pub written_values: Vec<usize>,
     /// GeoParquet timestamp representation changes counted during export.
     pub date_messages: Vec<crate::loss::Note>,
-    /// Output losses and sidecar notices from the GeoJSON, Shapefile and XML writers.
+    /// Output losses and sidecar notices from the GeoJSON, Shapefile and XML writers, and the heights
+    /// and measures the format leaves out ([`crate::zm_left_out_note`]).
     pub format_notes: crate::loss::Notes,
     /// Geographic extent of rows kept by the query, where the writer counts it.
     pub lonlat_extent: Option<rustgis_geom::Extent>,
@@ -420,6 +421,10 @@ fn write_chunks_as(
     let mut beyond_web_mercator = 0usize;
     let mut unplaced = 0usize;
     let mut null_numbers = 0usize;
+    let zm_held = crate::ZmHeld::of(ext);
+    // Features whose heights or measures the format leaves out, and those with heights at some of
+    // their vertices only.
+    let (mut zm_left_out, mut in_part) = (0usize, 0usize);
     let mut csv = crate::io::CsvLosses::default();
     let mut text = crate::io::TextLosses::default();
     let mut unread_dates = Vec::new();
@@ -454,6 +459,7 @@ fn write_chunks_as(
         beyond_web_mercator = 0;
         unplaced = 0;
         null_numbers = 0;
+        (zm_left_out, in_part) = (0, 0);
         csv = crate::io::CsvLosses::default();
         text = crate::io::TextLosses::default();
         utc_dates.clear();
@@ -524,6 +530,8 @@ fn write_chunks_as(
                     stats(g, true, &mut lonlat_extent);
                 }
             }
+            // Before the places are converted: a feature without one in `crs` loses its heights with it.
+            zm_left_out = zm_left_out.saturating_add(zm_held.left_out(chunk.iter().map(Feature::as_row)));
             if let Some(t) = &t {
                 // The source already counts progress. Leave out a geometry that can't be placed.
                 let (lost, placed) = project_each_leaving_out(&mut chunk, t, false)?;
@@ -532,6 +540,8 @@ fn write_chunks_as(
                     lonlat_extent = lonlat_extent.union(&placed);
                 }
             }
+            // Of the geometries that are written.
+            in_part = in_part.saturating_add(zm_held.heights_in_part(chunk.iter().map(Feature::as_row)));
             total = total.saturating_add(chunk.len());
             null_numbers = null_numbers.saturating_add(numbers_written_as_null(chunk.iter().map(Feature::as_row), &layer.fields, ext));
             if ext == "csv" {
@@ -641,6 +651,8 @@ fn write_chunks_as(
     if matches!(ext, "geojson" | "json") {
         format_notes.extend(crate::io::geojson_written_names_note(&layer.fields, written, &path.to_string_lossy()));
     }
+    format_notes.extend(crate::zm_left_out_of(&layer.name, zm_left_out, &path.to_string_lossy(), zm_held));
+    format_notes.extend(crate::heights_in_part_of(&layer.name, in_part, &path.to_string_lossy()));
     Ok((
         Exported {
             written,

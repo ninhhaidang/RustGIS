@@ -1736,16 +1736,30 @@ pub(crate) fn note_export(s: &mut Session, kind: &str, p: &Value, target: &str) 
             .layer_id(p)
             .ok()
             .and_then(|id| s.map().layer(id))
-            .map(|l| rustgis_data::export_notes([(&l.dataset, l.extent())], target, rustgis_data::raster::Crs::LonLat))
+            .map(|l| {
+                rustgis_data::export_notes_holding(
+                    [(&l.dataset, l.extent())],
+                    target,
+                    rustgis_data::raster::Crs::LonLat,
+                    rustgis_data::ZmHeld::Heights,
+                )
+            })
             .unwrap_or_default(),
         "webMap" | "geodataService" => map_of(s, p)
             .ok()
             .map(|m| {
                 let shared = |l: &&Layer| if kind == "webMap" { l.visible } else { !l.is_raster() && !l.graphics };
-                rustgis_data::export_notes(
-                    m.layers.iter().filter(shared).map(|l| (&l.dataset, l.extent())),
+                // The collections of a service are GeoJSON, with their heights; a web map draws its
+                // features in x and y, and holds no more of them.
+                let held = if kind == "webMap" { rustgis_data::ZmHeld::Neither } else { rustgis_data::ZmHeld::Heights };
+                // A service holds the project's tables too.
+                let tables = if kind == "geodataService" { s.project.tables.as_slice() } else { &[] };
+                let layers = m.layers.iter().filter(shared).map(|l| (&l.dataset, l.extent()));
+                rustgis_data::export_notes_holding(
+                    layers.chain(tables.iter().map(|t| (&t.dataset, t.dataset.lonlat_extent()))),
                     target,
                     rustgis_data::raster::Crs::LonLat,
+                    held,
                 )
             })
             .unwrap_or_default(),

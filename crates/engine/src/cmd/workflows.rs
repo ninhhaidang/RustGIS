@@ -5859,8 +5859,12 @@ pub(crate) fn convert_work(s: &Session, p: &Value) -> Result<super::exports::Wor
                 query,
             )
             .map_err(|e| e.to_string())?;
-            let mut notes: rustgis_data::loss::Notes =
-                rustgis_data::export_notes([(&ds, layer.extent())], &path, rustgis_data::raster::Crs::LonLat);
+            let mut notes: rustgis_data::loss::Notes = rustgis_data::export_notes_holding(
+                [(&ds, layer.extent())],
+                &path,
+                rustgis_data::raster::Crs::LonLat,
+                rustgis_data::ZmHeld::of(format),
+            );
             if format == "csv" {
                 notes.extend(result.csv.notes(&ds.fields, &path));
                 notes.extend(result.csv.coordinates_note(&ds.fields, &path));
@@ -5978,7 +5982,8 @@ fn converted(ds: &Dataset, p: &Value, download: Option<super::exports::Room>) ->
     };
     let target = ps(p, "path").unwrap_or(&ds.name);
     let lonlat = ds.lonlat_extent_checked().map_err(|e| e.to_string())?;
-    let mut notes = rustgis_data::export_notes([(ds, lonlat)], target, rustgis_data::raster::Crs::LonLat);
+    let mut notes =
+        rustgis_data::export_notes_holding([(ds, lonlat)], target, rustgis_data::raster::Crs::LonLat, rustgis_data::ZmHeld::of(format));
     notes.extend(rustgis_data::unplaced_note(target, &ds.name, made.unplaced));
     // CSV holds a point a row, GPX a name for each feature and no areas; reading text back, CSV reads blanks as null and KML and GPX trim it.
     notes.extend(rustgis_data::io::export_losses_notes_in_lonlat(ds, format, name_field, target).map_err(|e| e.to_string())?);

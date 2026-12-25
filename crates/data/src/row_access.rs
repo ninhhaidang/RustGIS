@@ -23,6 +23,31 @@ enum At<'a> {
     Part(&'a Part, usize),
 }
 
+/// Whether two geometries have the same vertices in the same order and parts, each within the
+/// rounding of a conversion into another system and back (under a centimetre).
+fn same_places(a: &Geometry, b: &Geometry) -> bool {
+    if a == b {
+        return true;
+    }
+    let parts = |g: &Geometry| -> Vec<Vec<usize>> {
+        match g {
+            Geometry::Point(_) => vec![vec![1]],
+            Geometry::MultiPoint(points) => vec![vec![points.len()]],
+            Geometry::Line(lines) => vec![lines.iter().map(Vec::len).collect()],
+            Geometry::Polygon(polygons) => polygons.iter().map(|rings| rings.iter().map(Vec::len).collect()).collect(),
+        }
+    };
+    if a.kind() != b.kind() || parts(a) != parts(b) {
+        return false;
+    }
+    let near = |a: f64, b: f64| (a - b).abs() <= 5e-8 + 1e-9 * a.abs();
+    let mut at = Vec::new();
+    a.for_each_coord(|c| at.push(c));
+    let (mut at, mut same) = (at.into_iter(), true);
+    b.for_each_coord(|b| same &= at.next().is_some_and(|a| near(a.x, b.x) && near(a.y, b.y)));
+    same && at.next().is_none()
+}
+
 impl Feature {
     /// A standalone row of id `id`, `geometry` and the values `attrs` in field order: a row a
     /// tool builds for its output, before [`Features::push_row`] stores it.
@@ -47,6 +72,34 @@ impl Feature {
     /// that stores it in a row counts what that row loses ([`Features::set_shape`]).
     pub fn set_shape(&mut self, shape: Option<Shape>) {
         (self.geometry, self.zm) = Shape::into_feature(shape);
+    }
+
+    /// Gives the feature the heights `row` has and the feature lacks, and the same of measures: for
+    /// a row read back from a table that holds none, beside the layer's own, which the table's lack
+    /// of them doesn't change. Only when each vertex is where `row` has it, to the rounding of a
+    /// conversion into the table's system and back: a trigger can have moved them or put them in
+    /// another order. Whether a value of `row`'s was left out, for the caller to say.
+    #[must_use]
+    pub fn take_missing_zm(&mut self, row: RowRef<'_>) -> bool {
+        let Some(had) = row.zm() else { return false };
+        let own = self.zm();
+        let (own_z, own_m) = (own.and_then(Zm::z), own.and_then(Zm::m));
+        let missing = |own: Option<&[f64]>, had: Option<&[f64]>| own.is_none() && had.is_some_and(|v| v.iter().any(|v| !v.is_nan()));
+        if !missing(own_z, had.z()) && !missing(own_m, had.m()) {
+            return false;
+        }
+        let shape = match (&self.geometry, row.geometry()) {
+            (Some(geometry), Some(before)) if same_places(geometry, before) => {
+                let list = |own: Option<&[f64]>, had: Option<&[f64]>| own.or(had).map(<[f64]>::to_vec);
+                Zm::new(list(own_z, had.z()), list(own_m, had.m())).and_then(|zm| Shape::with_zm(geometry.clone(), zm)).ok()
+            }
+            _ => None,
+        };
+        let lost = shape.is_none();
+        if let Some(shape) = shape {
+            self.set_shape(Some(shape));
+        }
+        lost
     }
 
     /// Borrows a standalone feature as a row, for callers reading a source batch.
@@ -272,7 +325,13 @@ impl<'de> serde::Deserialize<'de> for Feature {
         }
         let refused = |why: &dyn std::fmt::Display| D::Error::custom(format!("feature {id}: its z or m values can't be read: {why}"));
         let geometry = geometry.ok_or_else(|| refused(&"it has no geometry"))?;
-        let zm = Zm::new(z.map(|z| z.0), m.map(|m| m.0)).map_err(|e| refused(&e))?;
+        let (mut z, m) = (z.map(|z| z.0), m.map(|m| m.0));
+        // `Zm` keeps both in one list, the measures after the heights: room for them is asked
+        // for here, where running out is an error of the read and not the end of the program.
+        if let (Some(z), Some(m)) = (&mut z, &m) {
+            z.try_reserve_exact(m.len()).map_err(|_| D::Error::custom("not enough memory to store the geometry"))?;
+        }
+        let zm = Zm::new(z, m).map_err(|e| refused(&e))?;
         let shape = Shape::with_zm(geometry, zm).map_err(|e| refused(&e))?;
         Ok(Feature::with_shape(id, Some(shape), attrs))
     }

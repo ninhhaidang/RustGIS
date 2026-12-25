@@ -450,7 +450,7 @@ mod tests {
             if tag == "3d" {
                 assert!(notes[0].text.contains("1 feature had Z or M"), "the counted reader report survives");
             } else if old_loss {
-                assert!(notes[0].text.contains("its geometry has no Z or M"), "the older loss is still reported");
+                assert!(notes[0].text.contains("its geometry lacks the Z or M"), "the older loss is still reported");
             }
         }
         std::fs::remove_dir_all(root).unwrap();

@@ -172,7 +172,8 @@ pub(in crate::cmd) fn table_work(s: &Session, p: &Value) -> Result<Work, String>
         let default = ds.name.clone();
         let null_numbers = rustgis_data::export::numbers_written_as_null(&ds.features, &ds.fields, &ext);
         let lonlat = ds.lonlat_extent_checked().map_err(|e| e.to_string())?;
-        let mut notes = rustgis_data::export_notes([(&ds, lonlat)], &path, rustgis_data::raster::Crs::LonLat);
+        let mut notes =
+            rustgis_data::export_notes_holding([(&ds, lonlat)], &path, rustgis_data::raster::Crs::LonLat, rustgis_data::ZmHeld::of(&ext));
         if matches!(ext.as_str(), "shp" | "zip") {
             notes.extend(rustgis_data::io::shapefile_names_note(&ds.fields, &path));
             notes.extend(rustgis_data::io::shapefile_geometry_notes(&ds, &path, rustgis_data::raster::Crs::LonLat));

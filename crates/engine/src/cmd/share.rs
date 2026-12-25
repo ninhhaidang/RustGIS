@@ -1234,7 +1234,8 @@ pub(crate) fn write_layer(
         meta
     });
     let notes_ds = streamed_meta.as_ref().unwrap_or(ds);
-    let mut notes: rustgis_data::loss::Notes = rustgis_data::export_notes([(notes_ds, extent)], path, crs);
+    let mut notes: rustgis_data::loss::Notes =
+        rustgis_data::export_notes_holding([(notes_ds, extent)], path, crs, rustgis_data::ZmHeld::of(&ext));
     coalesce_read_zm(&mut notes, path, notes_ds, &unreadable);
     if stream_zm_noted && let Some(generic) = rustgis_data::zm_export_note([notes_ds], path) {
         notes.retain(|note| *note != generic);

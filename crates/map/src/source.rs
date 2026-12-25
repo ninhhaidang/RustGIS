@@ -524,7 +524,8 @@ fn fnv1a(h: u64, bytes: &[u8]) -> u64 {
 
 /// How a loaded row is told apart from the same row edited: a hash of its geometry and
 /// attributes (FNV-1a over their JSON, the same in every build). Non-finite attributes also
-/// contribute their position and native bits, since output JSON substitutes Null for them.
+/// contribute their position and native bits, since output JSON substitutes Null for them, and so
+/// do the heights and measures of a row that has them.
 pub fn row_hash(f: RowRef<'_>) -> u64 {
     struct Values<'a>(RowRef<'a>);
     impl Serialize for Values<'_> {
@@ -562,6 +563,19 @@ pub fn row_hash(f: RowRef<'_>) -> u64 {
             h.bytes(b"\xffnon-finite:");
             h.bytes(&(index as u64).to_le_bytes());
             h.bytes(&number.to_bits().to_le_bytes());
+        }
+    }
+    // Heights and measures beside the geometry, so an edit of them alone is a changed row. A row
+    // without any hashes as it always has: projects hold those hashes.
+    if let Some(zm) = f.zm() {
+        for (name, values) in [(b"\xffz:", zm.z()), (b"\xffm:", zm.m())] {
+            let Some(values) = values else { continue };
+            h.bytes(name);
+            for value in values {
+                // One NaN is as another: no value.
+                let bits = if value.is_nan() { f64::NAN.to_bits() } else { value.to_bits() };
+                h.bytes(&bits.to_le_bytes());
+            }
         }
     }
     h.0
@@ -5906,6 +5920,33 @@ mod tests {
         assert_eq!(super::row_hash(f.as_row()), fnv);
         // And the value itself: a change in how rows are written would show every saved row edited.
         assert_eq!(super::row_hash(f.as_row()), 8_547_063_913_914_077_080);
+    }
+
+    /// An edit of a row's heights or measures alone is an edit of the row (#726): each height,
+    /// a height taken for a measure, a height of 0 and a missing one all tell rows apart.
+    #[test]
+    fn heights_and_measures_are_part_of_a_rows_hash() {
+        use rustgis_data::{Coord, Dataset, Geometry, GeometryType, Shape, Zm, ZmDrops};
+        let hash = |zm: Option<Zm>| {
+            let mut ds = Dataset::new("pts", GeometryType::Point, vec![]);
+            let g = Geometry::Point(Coord::new(1.0, 2.0));
+            ds.push(Some(g.clone()), vec![]);
+            if let Some(zm) = zm {
+                ds.features.set_shape(0, Some(Shape::with_zm(g, zm).unwrap()), &mut ZmDrops::default());
+            }
+            super::row_hash(ds.features.row(0).unwrap())
+        };
+        let z = |v: f64| Zm::new(Some(vec![v]), None).unwrap();
+        let hashes = [
+            hash(None),
+            hash(Some(z(0.0))),
+            hash(Some(z(5.0))),
+            hash(Some(z(f64::NAN))),
+            hash(Some(Zm::new(None, Some(vec![5.0])).unwrap())),
+            hash(Some(Zm::new(Some(vec![5.0]), Some(vec![5.0])).unwrap())),
+        ];
+        assert_eq!(hashes.iter().collect::<std::collections::HashSet<_>>().len(), hashes.len(), "{hashes:?}");
+        assert_eq!(hash(Some(z(5.0))), hashes[2]);
     }
 
     /// Clearing a non-finite source cell is a write-back update even though output JSON uses Null.

@@ -904,7 +904,12 @@ fn a_streamed_export_writes_a_feature_it_cant_place_without_its_geometry_and_cou
         let mut ds = Dataset::new("lines", GeometryType::Polyline, vec![Field::new("name", FieldType::Text)]);
         ds.push_next(line((451_000.0, 5_411_000.0), (452_000.0, 5_412_000.0)), vec![Value::Text("paris".into())]);
         if far {
-            ds.push_next(line((451_500.0, 5_411_500.0), (1e9, 5_411_500.0)), vec![Value::Text("far east".into())]);
+            // Its measures, which GeoJSON has no place for, are counted though its geometry goes too.
+            let far_east = line((451_500.0, 5_411_500.0), (1e9, 5_411_500.0));
+            ds.push_next(far_east.clone(), vec![Value::Text("far east".into())]);
+            let zm = crate::Zm::new(None, Some(vec![1.0, 2.0])).unwrap();
+            let measured = crate::Shape::with_zm(far_east.unwrap(), zm).unwrap();
+            ds.features.set_shape(1, Some(measured), &mut crate::ZmDrops::default());
         }
         ds.held_in = utm;
         let mut src = Runs::new(&ds, 1);
@@ -912,6 +917,7 @@ fn a_streamed_export_writes_a_feature_it_cant_place_without_its_geometry_and_cou
         let path = d.join(format!("lines-{far}.geojson"));
         let e = write_source_in(&src, &ds, &path, Crs::LonLat).unwrap();
         assert_eq!((e.written, e.unplaced), (ds.features.len(), want));
+        assert_eq!(e.format_notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedZm)).count(), want);
         let (back, _) = crate::io::read_path(&path).unwrap();
         assert_eq!(back.features.iter().filter(|f| f.geometry.is_none()).count(), want);
         // In its own system nothing is converted, and nothing is counted.

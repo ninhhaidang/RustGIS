@@ -459,3 +459,44 @@ fn duckdb_reads_every_shape_of_our_exports_in_place() {
     let wrong = moved(DuckDb);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// GDAL finds each height of a GeoJSON at its own vertex: of several parts, of a hole, of 0 and of
+/// vertices at one place. A vertex without a height is written with two numbers and keeps its
+/// place; GDAL has no way to say one of a line's heights is missing, and reads 0 there.
+#[test]
+fn gdal_reads_the_heights_of_our_geojson() {
+    if !crate::source::gdal::test_runs().unwrap() {
+        return;
+    }
+    let c = Coord::new;
+    let square = |at: f64, side: f64| vec![c(at, at), c(at + side, at), c(at + side, at + side), c(at, at)];
+    let lines = Geometry::Line(vec![vec![c(1.0, 1.0), c(1.0, 1.0)], vec![c(2.0, 2.0), c(3.0, 2.0), c(4.0, 2.0)]]);
+    let areas = Geometry::Polygon(vec![vec![square(0.0, 9.0), square(4.0, 1.0)], vec![square(20.0, 5.0)]]);
+    let layers = [
+        (GeometryType::Point, Geometry::Point(c(1.0, 2.0)), vec![-7.5]),
+        (GeometryType::Polyline, lines.clone(), vec![0.0, 12.5, 3.0, 4.0, 5.0]),
+        (GeometryType::Polyline, lines, vec![0.0, 12.5, 3.0, f64::NAN, 5.0]),
+        (GeometryType::Polygon, areas, (0..12).map(f64::from).collect()),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for (kind, geometry, heights) in layers {
+        let mut places = Vec::new();
+        geometry.for_each_coord(|c| places.push([c.x, c.y]));
+        let expected: Vec<_> = places.iter().zip(&heights).map(|([x, y], z)| [*x, *y, if z.is_nan() { 0.0 } else { *z }]).collect();
+        let mut ds = Dataset::new("heights", kind, vec![]);
+        ds.push_next(Some(geometry.clone()), vec![]);
+        let shape = crate::Shape::with_zm(geometry, crate::Zm::new(Some(heights), None).unwrap()).unwrap();
+        ds.features.set_shape(0, Some(shape), &mut crate::ZmDrops::default());
+        for ext in ["geojson", "json"] {
+            for file in export(&ds, ext, Crs::LonLat, dir.path()) {
+                let ogr2ogr = crate::source::gdal::program("ogr2ogr").unwrap();
+                let out = Command::new(ogr2ogr).args(["-f", "CSV", "-lco", "GEOMETRY=AS_WKT", "/vsistdout/"]).arg(&file).output().unwrap();
+                let text = String::from_utf8_lossy(&out.stdout);
+                assert!(out.status.success(), "{}: {}", file.display(), String::from_utf8_lossy(&out.stderr));
+                assert!(text.contains(" Z ("), "{}: {text}", file.display());
+                let numbers: Vec<f64> = text.split(['(', ')', ',', ' ', '"', '\n']).filter_map(|n| n.parse().ok()).collect();
+                assert_eq!(numbers.as_chunks::<3>().0, expected, "{}: {text}", file.display());
+            }
+        }
+    }
+}

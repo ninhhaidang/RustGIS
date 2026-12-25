@@ -52,6 +52,9 @@ pub struct Exported {
     pub renamed: Vec<(String, String)>,
     /// The date-times whose offsets the columns didn't keep ([`super::saved_dates_notes`]).
     pub saved: Saved,
+    /// The features written that have heights or measures, which the column has no place for
+    /// ([`crate::zm_left_out_of`]).
+    pub zm_left_out: usize,
 }
 
 /// Refuses a schema or table name PostgreSQL wouldn't take as typed, rather than cut it (the
@@ -397,7 +400,7 @@ pub fn export_new_table_filtered(
         let columns: Vec<(String, &str)> = names.into_iter().zip(ds.fields.iter().map(|f| column_type(f.ty))).collect();
         t.batch_execute(&create_sql(schema, table, &columns, geometry, srid))?;
 
-        let mut saved = Saved::default();
+        let (mut saved, mut zm_left_out) = (Saved::default(), 0usize);
         let per_row = columns.len() + 1;
         let max_rows = (MAX_PARAMS / per_row).clamp(1, MAX_BATCH_ROWS);
         crate::progress::begin(kept_total);
@@ -427,6 +430,7 @@ pub fn export_new_table_filtered(
                 bytes += text.as_ref().map_or(0, String::len);
                 params.push(Box::new(text));
             }
+            zm_left_out += crate::ZmHeld::Neither.left_out([row]);
             let wkb = row.geometry().map(wkb::encode);
             bytes += wkb.as_ref().map_or(0, Vec::len);
             params.push(Box::new(wkb));
@@ -449,7 +453,7 @@ pub fn export_new_table_filtered(
             return Ok(Err(DataError::Cancelled));
         }
         t.commit()?;
-        Ok(Ok(Exported { features: written, replaced, renamed, saved }))
+        Ok(Ok(Exported { features: written, replaced, renamed, saved, zm_left_out }))
     })??;
     Ok((exported, query_report))
 }

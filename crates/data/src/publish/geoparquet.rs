@@ -88,6 +88,7 @@ pub fn geoparquet_known(known: &crate::sync::Known<'_>, path: &Path, synced: &Sy
 /// [`geoparquet`], with any digests of `ds` made before: `known`, of `ds` itself.
 fn geoparquet_with(ds: &Dataset, path: &Path, synced: &Synced, known: Option<&crate::sync::Known<'_>>) -> Result<Published> {
     let _lock = source_lock(path)?;
+    super::refuse_heights(ds, path)?;
     let unchanged = || -> Result<()> {
         refuse_link(path, path)?;
         let changed = synced.files.changed(path)?;

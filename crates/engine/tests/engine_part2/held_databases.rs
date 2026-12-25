@@ -699,8 +699,19 @@ fn postgis_export_layer_filters_and_guards_mid_flight_loads_live() {
     let mut s = live.session();
     squares(&mut s, "Squares", "name", &["a", "b", "c"]);
     s.run("layer.definitionQuery", &json!({"layer": "Squares", "where": "n >= 10"})).unwrap();
+    // Each has heights, which the table has no place for: said of those exported.
+    let id = s.map().layers.iter().find(|l| l.name == "Squares").unwrap().id;
+    let features = &mut s.map_mut().layer_mut(id).unwrap().dataset.features;
+    for row in 0..features.len() {
+        let geometry = features.geometry(row).unwrap().clone();
+        let zm = rustgis_data::Zm::new(Some(vec![5.0; geometry.coord_count()]), None).unwrap();
+        let shape = rustgis_data::Shape::with_zm(geometry, zm).unwrap();
+        features.set_shape(row, Some(shape), &mut rustgis_data::ZmDrops::default());
+    }
     let r = s.run("pg.exportLayer", &json!({"layer": "Squares", "table": table})).unwrap();
     assert_eq!(r["features"].as_u64(), Some(2), "{r}");
+    let said: Vec<_> = s.notices.iter().filter(|n| n.text.contains("Z or M values")).map(|n| n.text.clone()).collect();
+    assert!(matches!(&said[..], [text] if text.contains("2 feature(s) of Squares")), "{said:?}");
     assert_eq!(live.count(&table), 2);
 
     // Prepare a background `replace: true` export while no layer reads the table yet, then load

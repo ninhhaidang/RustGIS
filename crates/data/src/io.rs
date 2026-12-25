@@ -2850,41 +2850,50 @@ pub fn geometry_from_geojson(mut g: &Json) -> Option<Geometry> {
 
 /// A geometry as a GeoJSON geometry object.
 pub fn geometry_to_geojson(g: &Geometry) -> Json {
+    geometry_to_geojson_with(g, None)
+}
+
+/// [`geometry_to_geojson`] of a row's geometry with its heights, each the third number of its
+/// vertex's position (RFC 7946 §3.1.1): a vertex without one is written in x and y. GeoJSON has no
+/// place for measures ([`crate::ZmHeld::Heights`]).
+pub fn geometry_to_geojson_with(g: &Geometry, zm: Option<&crate::Zm>) -> Json {
     // Making a value can't fail: every key is text.
-    serde_json::to_value(GeoJsonGeometry(g)).unwrap_or_default()
+    serde_json::to_value(GeoJsonGeometry(g, zm.and_then(crate::Zm::z))).unwrap_or_default()
 }
 
 /// A geometry as its GeoJSON object serializes, a coordinate at a time: written to a file, no
-/// copy of it is made. Its members are in sorted order, as a [`Json`] object holds them.
-struct GeoJsonGeometry<'a>(&'a Geometry);
+/// copy of it is made. Its members are in sorted order, as a [`Json`] object holds them. With it,
+/// the height of each vertex in vertex order, when it has heights.
+struct GeoJsonGeometry<'a>(&'a Geometry, Option<&'a [f64]>);
 
 impl Serialize for GeoJsonGeometry<'_> {
     /// A line or polygon of one part is the single kind, any other number the `Multi` one.
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         let mut object = s.serialize_map(Some(2))?;
+        let z = self.1;
         let kind = match self.0 {
             Geometry::Point(p) => {
-                object.serialize_entry("coordinates", &[p.x, p.y])?;
+                object.serialize_entry("coordinates", &Position(p, z.and_then(|z| z.first()).copied()))?;
                 "Point"
             }
             Geometry::MultiPoint(v) => {
-                object.serialize_entry("coordinates", &Positions(v))?;
+                object.serialize_entry("coordinates", &Positions(v, z))?;
                 "MultiPoint"
             }
             Geometry::Line(parts) if let [only] = parts.as_slice() => {
-                object.serialize_entry("coordinates", &Positions(only))?;
+                object.serialize_entry("coordinates", &Positions(only, z))?;
                 "LineString"
             }
             Geometry::Line(parts) => {
-                object.serialize_entry("coordinates", &Rings(parts))?;
+                object.serialize_entry("coordinates", &Rings(parts, z))?;
                 "MultiLineString"
             }
             Geometry::Polygon(polys) if let [only] = polys.as_slice() => {
-                object.serialize_entry("coordinates", &Rings(only))?;
+                object.serialize_entry("coordinates", &Rings(only, z))?;
                 "Polygon"
             }
             Geometry::Polygon(polys) => {
-                object.serialize_entry("coordinates", &Polygons(polys))?;
+                object.serialize_entry("coordinates", &Polygons(polys, z))?;
                 "MultiPolygon"
             }
         };
@@ -2893,30 +2902,51 @@ impl Serialize for GeoJsonGeometry<'_> {
     }
 }
 
-/// A line's or ring's positions, `[x, y]` each.
-struct Positions<'a>(&'a [Coord]);
+/// A vertex's position: `[x, y]`, or `[x, y, z]` with a height that is a number.
+struct Position<'a>(&'a Coord, Option<f64>);
+
+impl Serialize for Position<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self.1.filter(|z| z.is_finite()) {
+            Some(z) => [self.0.x, self.0.y, z].serialize(s),
+            None => [self.0.x, self.0.y].serialize(s),
+        }
+    }
+}
+
+/// The heights of the next `n` vertices, taken off the front of `z`.
+fn next_heights<'a>(z: &mut Option<&'a [f64]>, n: usize) -> Option<&'a [f64]> {
+    let (these, rest) = (*z)?.split_at_checked(n)?;
+    *z = Some(rest);
+    Some(these)
+}
+
+/// A line's or ring's positions, with their heights.
+struct Positions<'a>(&'a [Coord], Option<&'a [f64]>);
 
 impl Serialize for Positions<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        s.collect_seq(self.0.iter().map(|c| [c.x, c.y]))
+        s.collect_seq(self.0.iter().enumerate().map(|(i, c)| Position(c, self.1.and_then(|z| z.get(i)).copied())))
     }
 }
 
-/// The lines of a MultiLineString, or the rings of a polygon.
-struct Rings<'a>(&'a [Vec<Coord>]);
+/// The lines of a MultiLineString, or the rings of a polygon, with the heights of them all.
+struct Rings<'a>(&'a [Vec<Coord>], Option<&'a [f64]>);
 
 impl Serialize for Rings<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        s.collect_seq(self.0.iter().map(|r| Positions(r)))
+        let mut z = self.1;
+        s.collect_seq(self.0.iter().map(|r| Positions(r, next_heights(&mut z, r.len()))))
     }
 }
 
-/// The polygons of a MultiPolygon.
-struct Polygons<'a>(&'a [Vec<Vec<Coord>>]);
+/// The polygons of a MultiPolygon, with the heights of them all.
+struct Polygons<'a>(&'a [Vec<Vec<Coord>>], Option<&'a [f64]>);
 
 impl Serialize for Polygons<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        s.collect_seq(self.0.iter().map(|p| Rings(p)))
+        let mut z = self.1;
+        s.collect_seq(self.0.iter().map(|p| Rings(p, next_heights(&mut z, p.iter().map(Vec::len).sum()))))
     }
 }
 
@@ -5162,7 +5192,7 @@ impl Serialize for GeoJsonFeature<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         let f = self.row;
         let mut object = s.serialize_map(Some(4))?;
-        object.serialize_entry("geometry", &f.geometry.as_deref().map(GeoJsonGeometry))?;
+        object.serialize_entry("geometry", &f.geometry.as_deref().map(|g| GeoJsonGeometry(g, f.row.zm().and_then(crate::Zm::z))))?;
         object.serialize_entry("id", &f.id)?;
         object.serialize_entry("properties", &Properties { names: self.names, row: f })?;
         object.serialize_entry("type", "Feature")?;
@@ -14251,7 +14281,7 @@ mod tests {
             crate::zm_export_note([&ds, &flat, &other], "site.zip"),
             Some(crate::loss::Note::loss(
                 crate::loss::LossCode::DroppedZm,
-                "site.zip: its geometry has no Z or M values for 2 layers (pts, wells), which were dropped when they were read"
+                "site.zip: its geometry lacks the Z or M values of 2 layers (pts, wells) that were dropped when they were read"
             ))
         );
         assert_eq!(crate::zm_export_note([&flat], "roads.zip"), None);
