@@ -111,6 +111,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("raster.change", json!({"before": dem, "after": "dem_later", "method": "difference"})),
         ("raster.index", json!({"layer": dem, "index": "ndvi", "nir": 1, "red": 1})),
         ("raster.process", json!({"layer": dem, "operation": "resample", "factor": 4})),
+        ("raster.process", json!({"layer": dem, "operation": "clip", "polygon": "Squares"})),
         ("imagery.mosaic", json!({"name": "Valley"})),
         ("raster.rasterize", json!({"layer": "Squares", "field": "name", "cellSize": 0.0005, "path": out("burned.tif")})),
         ("raster.mosaic", json!({"inputs": ["dem_later", out("tile.tif"), dem], "path": out("mosaic.tif")})),

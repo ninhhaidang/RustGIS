@@ -106,7 +106,7 @@ pub fn commands() -> Vec<C> {
         ),
         C::new("raster.process", "Process", "Analyze › Raster", process).inputs(process_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .raster("Process", process_work)
-            .params(r#"{"layer": raster name|id, "operation": "clip"|"resample", "extent"?: [minLon, minLat, maxLon, maxLat] (clip; the view when omitted), "polygon"?: polygon layer (clip to its selected or all polygons; cells outside become no-data, or see-through in a raster with alpha or a three-band colour one without no-data), "selectedOnly"?: bool (clip to selected polygons when true, all when false), "factor"?: a whole number from 2 to 64 (resample: factor × factor pixels become one; one above the raster's smaller side in pixels is taken as that side; default 2; for another cell size use raster.project with cellSize), "name"?: output, "ran"?: (internal: a raster the app has worked out)}"#),
+            .params(r#"{"layer": raster name|id, "operation": "clip"|"resample", "extent"?: [minLon, minLat, maxLon, maxLat] (clip; the view when omitted), "polygon"?: polygon layer (clip to its selected or all polygons, less those its definition query hides; cells outside become no-data, or see-through in a raster with alpha or a three-band colour one without no-data), "selectedOnly"?: bool (clip to selected polygons when true, all when false), "factor"?: a whole number from 2 to 64 (resample: factor × factor pixels become one; one above the raster's smaller side in pixels is taken as that side; default 2; for another cell size use raster.project with cellSize), "name"?: output, "ran"?: (internal: a raster the app has worked out)}"#),
         C::new("raster.mosaic", "Mosaic Rasters", "Analyze › Raster", raster_mosaic).inputs(mosaic_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).stays_in_project(mosaic_stays_in_project)
             .raster("Mosaic Rasters", mosaic_rasters_work)
             .params(
@@ -1287,9 +1287,7 @@ pub(crate) fn rasterize_work(s: &Session, p: &Value) -> Result<super::workflows:
             let query = match rustgis_data::rows::Query::compile(query.as_deref(), &ds) {
                 Ok(query) => Some(query),
                 Err(e) => {
-                    use crate::notice_text::NoticeText;
-                    let detail = NoticeText::format("{layer}: {error}", [("layer", ln.clone().into()), ("error", e.into())]);
-                    query_notice = NoticeText::unreadable_queries(1, vec![detail]);
+                    query_notice = unreadable_query(&ln, e);
                     None
                 }
             };
@@ -1665,6 +1663,13 @@ fn add_output(s: &mut Session, out: Raster, path: Option<String>, classes: bool,
         info["name"] = json!(name);
     }
     Ok(info)
+}
+
+/// What a run says of `layer`'s definition query when it can't be read, so isn't applied.
+fn unreadable_query(layer: &str, error: String) -> Option<crate::notice_text::NoticeText> {
+    use crate::notice_text::NoticeText;
+    let detail = NoticeText::format("{layer}: {error}", [("layer", layer.to_string().into()), ("error", error.into())]);
+    NoticeText::unreadable_queries(1, vec![detail])
 }
 
 /// The grid of `raster.project` and `raster.rasterize`: another raster's (`grid`), taken exactly,
@@ -3022,6 +3027,8 @@ pub(crate) fn index_work(s: &Session, p: &Value) -> Result<super::workflows::Wor
 ///   - When omitted (`None` or `null`): For backward compatibility, clips to the selection if non-empty,
 ///     otherwise clips using all features.
 ///   - Non-boolean values are rejected with an explicit validation error.
+///   - Each of them less the features the layer's definition query hides; when it hides every one
+///     the tool would read, the run is refused.
 /// - **Per-Zone and Overlap Semantics**:
 ///   - Every polygon geometry (including multipart geometries) is already WGS 84 lon/lat.
 ///   - Polygon exterior rings and interior holes are strictly validated; invalid or failed holes reject
@@ -3056,58 +3063,77 @@ pub(crate) fn process_work(s: &Session, p: &Value) -> Result<super::workflows::W
                 .layer_by_name(pl)
                 .filter(|l| l.geometry_type() == GeometryType::Polygon)
                 .ok_or_else(|| format!("no polygon layer '{pl}'"))?;
-            let rows: Vec<usize> = match p.get("selectedOnly") {
-                Some(Value::Bool(true)) => {
-                    if l.selection.is_empty() {
-                        return Err(format!("{pl}: no features are selected"));
-                    }
-                    l.selection.clone()
-                }
-                Some(Value::Bool(false)) => (0..l.dataset.features.len()).collect(),
-                None | Some(Value::Null) => {
-                    // Backward-compatible default: if features are selected, clip to selection; otherwise clip all.
-                    if l.selection.is_empty() { (0..l.dataset.features.len()).collect() } else { l.selection.clone() }
-                }
+            let selection = match p.get("selectedOnly") {
+                Some(Value::Bool(true)) if l.selection.is_empty() => return Err(format!("{pl}: no features are selected")),
+                // Backward-compatible default: if features are selected, clip to selection; otherwise clip all.
+                Some(Value::Bool(true) | Value::Null) | None => l.selection.clone(),
+                Some(Value::Bool(false)) => Vec::new(),
                 Some(_) => {
                     return Err("parameter 'selectedOnly' must be a boolean (true or false)".into());
                 }
             };
-            if rows.is_empty() {
+            if l.dataset.features.is_empty() {
                 return Err(format!("{pl}: has no features to clip by"));
             }
-            let mut polygons: Vec<Vec<Vec<Coord>>> = Vec::new();
-            let mut failed_features = Vec::new();
-            // In the system the layer holds its coordinates in, converted onto the raster's grid
-            // (none of it when it is the raster's own).
-            let held = l.dataset.coord_crs();
-            for &row in &rows {
-                let Some(f) = l.dataset.features.row(row) else { continue };
-                match f.geometry() {
-                    Some(Geometry::Polygon(polys)) => match rasterops::validated_polygon_parts(polys) {
-                        Ok(transformed) => {
-                            polygons.extend(transformed);
+            // The layer's rows are shared, not copied: the work reads them on its own thread, where it
+            // looks at Cancel.
+            let (ds, query, pl) = (l.dataset.clone(), l.definition_query.clone(), pl.to_string());
+            Ok(Box::new(move || {
+                // Matched a row at a time, as the tools' [`rustgis_map::Layer::resolve_rows`] does. A query
+                // that can't be read isn't applied, as on the map and in the tools, and is said.
+                let (query, query_notice) = match rustgis_data::rows::Query::compile(query.as_deref(), &ds) {
+                    Ok(query) => (Some(query), None),
+                    Err(e) => (None, unreadable_query(&pl, e)),
+                };
+                let env = rustgis_data::query::Env::default();
+                let mut hidden = false;
+                let mut polygons: Vec<Vec<Vec<Coord>>> = Vec::new();
+                let mut failed_features = Vec::new();
+                // In the system the layer holds its coordinates in, converted onto the raster's grid
+                // (none of it when it is the raster's own).
+                let held = ds.coord_crs();
+                let rows: Vec<usize> = if selection.is_empty() { (0..ds.features.len()).collect() } else { selection };
+                for (k, row) in rows.into_iter().enumerate() {
+                    if k.is_multiple_of(4096) {
+                        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+                    }
+                    let Some(f) = ds.features.row(row) else { continue };
+                    if query.as_ref().is_some_and(|q| !q.matches(&ds, row, &env)) {
+                        hidden = true;
+                        continue;
+                    }
+                    match f.geometry() {
+                        Some(Geometry::Polygon(polys)) => match rasterops::validated_polygon_parts(polys) {
+                            Ok(transformed) => {
+                                polygons.extend(transformed);
+                            }
+                            Err(e) => {
+                                failed_features.push((f.id(), e));
+                            }
+                        },
+                        _ => {
+                            failed_features.push((
+                                f.id(),
+                                rasterops::PolygonTransformError::InvalidExterior("missing or non-polygon geometry".into()),
+                            ));
                         }
-                        Err(e) => {
-                            failed_features.push((f.id(), e));
-                        }
-                    },
-                    _ => {
-                        failed_features
-                            .push((f.id(), rasterops::PolygonTransformError::InvalidExterior("missing or non-polygon geometry".into())));
                     }
                 }
-            }
-            if polygons.is_empty() {
-                if let Some((first_id, first_err)) = failed_features.first() {
-                    return Err(format!("{pl}: has no valid polygon geometries (feature {first_id}: {first_err})"));
+                // Let go of once its polygons are collected, so an edit meanwhile doesn't copy them.
+                drop(ds);
+                if polygons.is_empty() {
+                    if let Some((first_id, first_err)) = failed_features.first() {
+                        return Err(format!("{pl}: has no valid polygon geometries (feature {first_id}: {first_err})"));
+                    }
+                    if hidden {
+                        return Err(format!("{pl}: its definition query hides every feature the tool would read"));
+                    }
+                    return Err(format!("{pl}: has no valid polygon geometries"));
                 }
-                return Err(format!("{pl}: has no valid polygon geometries"));
-            }
-            if !failed_features.is_empty() {
-                log::warn!("{pl}: {} feature(s) failed polygon validation during clipping", failed_features.len());
-            }
-            let (pl, skipped) = (pl.to_string(), failed_features.len());
-            Ok(Box::new(move || {
+                if !failed_features.is_empty() {
+                    log::warn!("{pl}: {} feature(s) failed polygon validation during clipping", failed_features.len());
+                }
+                let skipped = failed_features.len();
                 let r = r.read()?;
                 let mut failed_parts = Vec::new();
                 let (cols, rows, mask) = rasterops::polygon_mask_in(&r, held, &polygons, &mut failed_parts)
@@ -3134,10 +3160,14 @@ pub(crate) fn process_work(s: &Session, p: &Value) -> Result<super::workflows::W
                         ),
                     ));
                 }
-                let messages: Vec<&str> = notes.iter().map(|n| n.text.as_str()).collect();
+                let messages: Vec<String> =
+                    query_notice.iter().map(crate::notice_text::NoticeText::english).chain(notes.iter().map(|n| n.text.clone())).collect();
                 let extra = (!messages.is_empty()).then(|| json!({"messages": messages}));
-                let then: Option<super::workflows::Then> = (!notes.is_empty()).then(|| {
+                let then: Option<super::workflows::Then> = extra.is_some().then(|| {
                     Box::new(move |s: &mut Session, _: &mut Value| {
+                        if let Some(notice) = query_notice {
+                            s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, notice);
+                        }
                         for note in notes {
                             s.say(note);
                         }
