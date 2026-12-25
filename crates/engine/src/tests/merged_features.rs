@@ -92,18 +92,36 @@ fn on_the_globe_the_answer_says_apart() {
     assert!(answer["why"].as_str().unwrap().contains("globe"), "{answer}");
 }
 
+/// Draws a copy of the map, which shares the merge kept with its layers.
+fn draw(s: &mut Session) {
+    let mut map = s.map().clone();
+    let view = render::View { width: 64.0, height: 64.0, pixels_per_point: 1.0, camera: map.camera, sky: false };
+    render::render_placed(&mut map, &view).unwrap();
+}
+
+fn held(s: &Session) -> bool {
+    s.map().layer_by_name("Countries").unwrap().holds_merged()
+}
+
+/// Each session's sample layers keep a merge of their own, though the sample is built once.
+#[test]
+fn a_merge_let_go_in_one_sample_session_stays_in_another() {
+    let (mut first, mut second) = (world(), world());
+    for s in [&mut first, &mut second] {
+        s.run("layer.mergeFeatures", &json!({"layer": "Countries", "on": true})).unwrap();
+    }
+    draw(&mut first);
+    assert!(held(&first), "drawn, the merge is kept");
+    second.run("layer.mergeFeatures", &json!({"layer": "Countries", "on": false})).unwrap();
+    assert!(held(&first), "merging turned off in the other session");
+}
+
 /// Release Memory lets a merge go where an Undo or Redo step holds it and no layer shown shares
 /// it: hidden, released, undone, drawn, redone and released again, the step undone to holds none.
 #[test]
 fn release_memory_lets_go_of_a_merge_undo_steps_hold() {
     let mut s = world();
     s.run("layer.mergeFeatures", &json!({"layer": "Countries", "on": true})).unwrap();
-    let draw = |s: &mut Session| {
-        let mut map = s.map().clone();
-        let view = render::View { width: 64.0, height: 64.0, pixels_per_point: 1.0, camera: map.camera, sky: false };
-        render::render_placed(&mut map, &view).unwrap();
-    };
-    let held = |s: &Session| s.map().layer_by_name("Countries").unwrap().holds_merged();
     draw(&mut s);
     assert!(held(&s), "drawn, the merge is kept");
     s.run("layer.visibility", &json!({"layer": "Countries", "visible": false})).unwrap();

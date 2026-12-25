@@ -702,10 +702,11 @@ impl Layer {
         self.replacement_rev = next_layer_instance();
     }
 
-    /// Starts a distinct live instance after copying a layer or its owning map.
-    /// Undo and render snapshots must retain the original identity instead.
+    /// Starts a distinct live instance after copying a layer or its owning map, with a merge of
+    /// its own ([`Layer::merged_shapes`]). Undo and render snapshots must retain both instead.
     pub fn renew_instance_id(&mut self) {
         self.instance_id = next_layer_instance();
+        self.merged_shapes = Default::default();
     }
 
     /// Baseline rows for a layer loaded for source editing.
