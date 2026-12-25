@@ -182,6 +182,18 @@ fn complete_chunks_preserve_painter_order_filters_transparency_labels_and_select
     }
 }
 
+type ReportAttempt = fn(&mut FrameReports, bool);
+
+thread_local! {
+    static REPORT_ATTEMPT: std::cell::Cell<Option<ReportAttempt>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn report_test_attempt(reports: &mut FrameReports, retry: bool) {
+    if let Some(report) = REPORT_ATTEMPT.get() {
+        report(reports, retry);
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn linked_projection_is_rebuilt_when_geometry_changes_during_a_draw() {
@@ -252,9 +264,6 @@ fn linked_projection_is_rebuilt_when_geometry_changes_during_a_draw() {
                     {
                         // Simulate results reported during the abandoned draw. Their underlying
                         // jobs may have finished by the time the new source is drawn.
-                        SHADOWS_TO_COME.set(true);
-                        TURNS_TO_COME.set(true);
-                        SHADOW_NOTICES.with_borrow_mut(|notes| notes.push("abandoned shadow notice".into()));
                         note_held_id(held);
                         fonts::PENDING_CJK_HIT.set(true);
                         self.phase.store(2, Relaxed);
@@ -355,7 +364,17 @@ fn linked_projection_is_rebuilt_when_geometry_changes_during_a_draw() {
     approximations::obstacles_left_out("earlier frame", 3);
     let previous_limit = OBSTACLE_LIMIT.replace(Some(0));
     SHADOW_NOTICES.with_borrow_mut(|notes| notes.push("earlier shadow notice".into()));
+    REPORT_ATTEMPT.set(Some(|reports, retry| {
+        if retry {
+            reports.shadow_notices.push("abandoned shadow notice".into());
+            reports.shadows_pending = true;
+            reports.turns_pending = true;
+        } else {
+            reports.shadow_notices.push("kept shadow notice".into());
+        }
+    }));
     let (retried, cjk_pending) = fonts::track_pending_cjk(|| draw(&mut map));
+    REPORT_ATTEMPT.set(None);
     OBSTACLE_LIMIT.set(previous_limit);
     let counted = approximations::obstacles_counted();
     let notes = approximations::take();
@@ -367,11 +386,10 @@ fn linked_projection_is_rebuilt_when_geometry_changes_during_a_draw() {
     assert_eq!(counted.get("earlier frame"), Some(&3));
     assert_eq!(counted.get("obstacles"), Some(&1), "only the accepted frame counts its omissions");
     assert_eq!(
-        (SHADOWS_TO_COME.replace(false), TURNS_TO_COME.replace(false)),
-        (false, false),
-        "the abandoned frame's pending flags must be discarded"
+        (SHADOWS_TO_COME.replace(false), TURNS_TO_COME.replace(false), take_shadow_notices()),
+        (false, false, vec!["earlier shadow notice".to_string(), "kept shadow notice".to_string()]),
+        "the abandoned frame's reports must be discarded"
     );
-    assert_eq!(take_shadow_notices(), vec!["earlier shadow notice"]);
     assert!(map.layer(held_id).unwrap().unplaced_drawn().is_none(), "the held layer was read only by the abandoned frame");
     assert!(!cjk_pending, "only the abandoned frame was waiting for CJK fonts");
     let retried = retried.unwrap();
@@ -381,7 +399,12 @@ fn linked_projection_is_rebuilt_when_geometry_changes_during_a_draw() {
     assert!(source.error.is_none());
     assert_eq!(source.projected_bytes(), 0);
 
+    // Pending flags from kept attempts are combined with those of previous frames.
+    REPORT_ATTEMPT.set(Some(|reports, _| reports.shadows_pending = true));
+    TURNS_TO_COME.set(true);
     let next = draw(&mut map).unwrap();
+    REPORT_ATTEMPT.set(None);
+    assert_eq!((SHADOWS_TO_COME.replace(false), TURNS_TO_COME.replace(false)), (true, true));
     assert!(next.pixmap.data() == expected.pixmap.data());
     assert_eq!(map.layers[0].source.as_ref().unwrap().projected_bytes(), 0);
 }
@@ -3227,7 +3250,7 @@ fn shadow_reach_matches_renderer_pad_visibility_and_memory() {
     }
 
     // A pad exceeding the memory limit (such as a large reference-scale shadow) is skipped,
-    // matching `render_frame_attempt` which omits the shadow rather than reading an unbounded box.
+    // matching `draw_frame_attempt` which omits the shadow rather than reading an unbounded box.
     struct RestorePadLimit(Option<usize>);
     impl Drop for RestorePadLimit {
         fn drop(&mut self) {
@@ -3364,7 +3387,7 @@ fn streamed_shadow_mercator_pan_reads_features_casting_onto_view() {
     }
 }
 
-/// `render_frame_attempt` and `sync_tilted` both grow a shadowed streamed layer's read extent
+/// `draw_frame_attempt` and `sync_tilted` both grow a shadowed streamed layer's read extent
 /// past the bare view while leaving an unshadowed layer unchanged (#4613).
 #[test]
 fn streamed_shadow_reaches_render_and_sync_tilted() {
@@ -3373,7 +3396,7 @@ fn streamed_shadow_reaches_render_and_sync_tilted() {
     let flat_view =
         View { width: 400.0, height: 300.0, pixels_per_point: 1.0, camera: Camera::new(Coord::new(0.0, 0.0), 1_000.0), sky: false };
 
-    // render_with_backend (blocking) goes through render_frame_attempt -> sync_view_sources.
+    // render_with_backend (blocking) goes through draw_frame_attempt -> sync_view_sources.
     let (mut shadowed, asked_s, _) = recording_stream_map(&[(0.0, 0.0)], Some(shadow));
     let (mut plain, asked_p, _) = recording_stream_map(&[(0.0, 0.0)], None);
     assert!(render_with_backend(&mut shadowed, &flat_view, true, Backend::Cpu).is_some());

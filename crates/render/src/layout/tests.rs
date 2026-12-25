@@ -3665,9 +3665,28 @@ fn a_page_says_why_a_frame_drew_no_cast_shadows() {
     assert!(said[0].starts_with("dem: ") && said[0].contains("read in place"), "{said:?}");
     assert_eq!(said[0].loss, Some(rustgis_data::loss::LossCode::DroppedReliefLight), "{said:?}");
     assert!(said[1].starts_with(undrawn), "{said:?}");
-    // What the map view's frame said is not a page's: a clean page drawn after it says nothing.
     let camera = rustgis_map::Camera { center: rustgis_geom::lonlat_to_merc(Coord::new(0.5, 0.5)), res: 2000.0, bearing: 0.0, pitch: 0.0 };
-    crate::render(&mut map, &crate::View { width: 64.0, height: 64.0, pixels_per_point: 1.0, camera, sky: false });
+    let view = crate::View { width: 64.0, height: 64.0, pixels_per_point: 1.0, camera, sky: false };
+    // A draw that may still be discarded returns its relief-light notices to its caller.
+    let (attempt, ambient) = crate::shadows_said(|| {
+        crate::render_frame_attempt(
+            &mut map,
+            &view,
+            true,
+            crate::Backend::Cpu,
+            crate::Labels::Own,
+            false,
+            &mut None,
+            &crate::Env::default(),
+            &mut crate::LinkedProjectionReuse::Fresh,
+        )
+    });
+    assert!(attempt.frame.is_some());
+    assert_eq!(attempt.reports.shadow_notices, [said[0].text.clone()]);
+    assert!(ambient.notices.iter().all(|n| n.loss != Some(rustgis_data::loss::LossCode::DroppedReliefLight)));
+
+    // What the map view's frame said is not a page's: a clean page drawn after it says nothing.
+    crate::render(&mut map, &view);
     let clean = ramp_map(relief(0.0), rustgis_map::raster::Stretch::MinMax);
     let (_, said) = crate::shadows_said(|| colorbar_page(&clean, Orientation::Horizontal, false, ""));
     assert!(said.notices.is_empty(), "{said:?}");

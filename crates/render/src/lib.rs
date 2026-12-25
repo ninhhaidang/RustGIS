@@ -2433,7 +2433,7 @@ fn blend_over(dst: &mut tiny_skia::PixmapMut, src: &Pixmap, x: i64, y: i64) {
 
 /// How far past `view`, in physical pixels on each side, `layer`'s drop shadow and outer glow
 /// reach when the renderer will cast them: none when neither shows (`Beneath::of`) or when the pad
-/// does not fit in memory (`pad_fits`), matching `render_frame_attempt`.
+/// does not fit in memory (`pad_fits`), matching `draw_frame_attempt`.
 fn shadow_pad_for(layer: &rustgis_map::Layer, view: &View, scale: f64) -> shadow::Pad {
     if !(view.width.is_finite()
         && view.width > 0.0
@@ -4544,7 +4544,7 @@ fn place_tilted_labels(map: &Map, view: &View, gathered: impl Into<Gathered>, gr
 /// shadowed layers, aggregations, graphics or stacked line strokes; no view effects; extrusions only
 /// stand up in a tilted one; nor characters or images standing up, which the GPU has no
 /// template for). A layer wholly transparent and unselected draws nothing of its own, on the GPU
-/// as on the CPU (`render_frame_attempt`): with no labels it doesn't count, and labelled it counts
+/// as on the CPU (`draw_frame_attempt`): with no labels it doesn't count, and labelled it counts
 /// as an opaque layer, for its labels. A cheap check made before any drawing; labels with icons can
 /// still decline the scene once it is drawn.
 pub fn gpu_may_turn(map: &Map, view: &View) -> bool {
@@ -6146,13 +6146,9 @@ enum LinkedProjectionReuse {
     Fresh,
 }
 
-/// Per-attempt reports read by callers after a frame. Drawing jobs and keyed caches can
-/// keep their work for the next attempt; these reports describe the frame the caller gets.
+/// A linked projection retry restores state written by other drawing code or read during the draw.
 struct FrameCheckpoint {
     approximations: approximations::Checkpoint,
-    shadows_pending: bool,
-    turns_pending: bool,
-    shadow_notices: Vec<String>,
     held_reads: Option<Vec<u32>>,
     cjk_pending: bool,
 }
@@ -6161,9 +6157,6 @@ impl FrameCheckpoint {
     fn capture() -> Self {
         Self {
             approximations: approximations::Checkpoint::capture(),
-            shadows_pending: SHADOWS_TO_COME.get(),
-            turns_pending: TURNS_TO_COME.get(),
-            shadow_notices: SHADOW_NOTICES.with_borrow(Clone::clone),
             held_reads: HELD_READS.with_borrow(Clone::clone),
             cjk_pending: fonts::PENDING_CJK_HIT.get(),
         }
@@ -6171,9 +6164,6 @@ impl FrameCheckpoint {
 
     fn restore(self) {
         self.approximations.restore();
-        SHADOWS_TO_COME.set(self.shadows_pending);
-        TURNS_TO_COME.set(self.turns_pending);
-        SHADOW_NOTICES.set(self.shadow_notices);
         HELD_READS.set(self.held_reads);
         fonts::PENDING_CJK_HIT.set(self.cjk_pending);
     }
@@ -6196,7 +6186,7 @@ fn render_frame(
     env: &Env,
 ) -> Option<RenderOutput> {
     // Only a frame that may keep a linked source's projection can be asked to draw again
-    // (`may_keep_projection` in `render_frame_attempt`), so only it needs the checkpoint.
+    // (`may_keep_projection` in `draw_frame_attempt`), so only it needs the checkpoint.
     let may_retry = matches!(labels_to, Labels::Own | Labels::Turned(_));
     // Lend the label destination to the first attempt so the retry can use it too.
     let attempt_labels = match &mut labels_to {
@@ -6207,30 +6197,77 @@ fn render_frame(
     };
     let checkpoint = (may_retry && map.layers.iter().any(|layer| layer.source.is_some())).then(FrameCheckpoint::capture);
     let mut reuse = if checkpoint.is_some() { LinkedProjectionReuse::Allow } else { LinkedProjectionReuse::Fresh };
-    let frame = render_frame_attempt(map, view, full_res_rasters, backend, attempt_labels, record, failed_source, env, &mut reuse);
-    if reuse == LinkedProjectionReuse::Retry
+    let attempt = render_frame_attempt(map, view, full_res_rasters, backend, attempt_labels, record, failed_source, env, &mut reuse);
+    let attempt = if reuse == LinkedProjectionReuse::Retry
         && let Some(checkpoint) = checkpoint
     {
         checkpoint.restore();
-        if !cancel::requested() {
-            // The first attempt dropped its buffers. Draw with the current source and datum grids.
-            return render_frame_attempt(
-                map,
-                view,
-                full_res_rasters,
-                backend,
-                labels_to,
-                record,
-                failed_source,
-                env,
-                &mut LinkedProjectionReuse::Fresh,
-            );
+        if cancel::requested() {
+            // The first attempt was abandoned even if cancellation prevents a redraw.
+            return attempt.frame;
+        }
+        // Discard this attempt and draw with the current source and datum grids.
+        drop(attempt);
+        render_frame_attempt(map, view, full_res_rasters, backend, labels_to, record, failed_source, env, &mut LinkedProjectionReuse::Fresh)
+    } else {
+        attempt
+    };
+    // Report the kept attempt, including a draw that stopped without requesting a retry.
+    attempt.reports.publish();
+    attempt.frame
+}
+
+struct FrameAttempt {
+    frame: Option<RenderOutput>,
+    reports: FrameReports,
+}
+
+#[derive(Default)]
+struct FrameReports {
+    shadow_notices: Vec<String>,
+    shadows_pending: bool,
+    turns_pending: bool,
+}
+
+impl FrameReports {
+    fn publish(self) {
+        if self.shadows_pending {
+            SHADOWS_TO_COME.set(true);
+        }
+        if self.turns_pending {
+            TURNS_TO_COME.set(true);
+        }
+        if !self.shadow_notices.is_empty() {
+            SHADOW_NOTICES.with_borrow_mut(|said| {
+                for notice in self.shadow_notices {
+                    if !said.contains(&notice) {
+                        said.push(notice);
+                    }
+                }
+            });
         }
     }
-    frame
 }
 
 fn render_frame_attempt(
+    map: &mut Map,
+    view: &View,
+    full_res_rasters: bool,
+    backend: Backend,
+    labels_to: Labels<'_>,
+    record: bool,
+    failed_source: &mut Option<u64>,
+    env: &Env,
+    reuse: &mut LinkedProjectionReuse,
+) -> FrameAttempt {
+    let mut reports = FrameReports::default();
+    let frame = draw_frame_attempt(map, view, full_res_rasters, backend, labels_to, record, failed_source, env, reuse, &mut reports);
+    #[cfg(test)]
+    stream_tests::report_test_attempt(&mut reports, *reuse == LinkedProjectionReuse::Retry);
+    FrameAttempt { frame, reports }
+}
+
+fn draw_frame_attempt(
     map: &mut Map,
     view: &View,
     full_res_rasters: bool,
@@ -6240,6 +6277,7 @@ fn render_frame_attempt(
     failed_source: &mut Option<u64>,
     env: &Env,
     reuse: &mut LinkedProjectionReuse,
+    reports: &mut FrameReports,
 ) -> Option<RenderOutput> {
     *failed_source = None;
     let (w, h) = view.pixel_size();
@@ -7263,7 +7301,7 @@ fn render_frame_attempt(
                     rustgis_map::raster::CastShadows::Ready(grid) => Some(grid),
                     rustgis_map::raster::CastShadows::Pending => {
                         if full_res_rasters {
-                            SHADOWS_TO_COME.with(|c| c.set(true));
+                            reports.shadows_pending = true;
                         } else {
                             tile_out.pending = true;
                         }
@@ -7271,13 +7309,10 @@ fn render_frame_attempt(
                     }
                     rustgis_map::raster::CastShadows::Unavailable(why) => {
                         let e = format!("{}: {why}", layer.name);
-                        // A page's frames say it on the page too (see `layout::shadow_notices`).
-                        SHADOW_NOTICES.with(|n| {
-                            let mut n = n.borrow_mut();
-                            if !n.contains(&e) {
-                                n.push(e.clone());
-                            }
-                        });
+                        // A page's frames say it on the page too.
+                        if !reports.shadow_notices.contains(&e) {
+                            reports.shadow_notices.push(e.clone());
+                        }
                         if !tile_out.errors.contains(&e) {
                             tile_out.errors.push(e);
                         }
@@ -7290,7 +7325,7 @@ fn render_frame_attempt(
                 // The light's turns still to come are said as such, not as shadows (#3149).
                 let turns = match rl.light_turns(false, owner, shadows_landed) {
                     rustgis_map::raster::CastShadows::Pending if full_res_rasters => {
-                        TURNS_TO_COME.with(|c| c.set(true));
+                        reports.turns_pending = true;
                         None
                     }
                     got => lit(got),
@@ -11064,7 +11099,21 @@ fn render_frame_attempt(
             // them, as they were before they could be (`GPU_ALONE`), so the same scenes stay on
             // the GPU.
             if runs.count > 4 {
-                return render_frame_attempt(map, view, full_res_rasters, Backend::Cpu, labels_to, record, failed_source, env, reuse);
+                // The CPU pass draws every layer again, so it alone reports: what the GPU pass
+                // was still waiting for may have landed since.
+                *reports = FrameReports::default();
+                return draw_frame_attempt(
+                    map,
+                    view,
+                    full_res_rasters,
+                    Backend::Cpu,
+                    labels_to,
+                    record,
+                    failed_source,
+                    env,
+                    reuse,
+                    reports,
+                );
             }
             if let Some(keep) = keep {
                 keep();
@@ -14620,7 +14669,7 @@ fn export_overviews(map: &mut Map, view: &View, wait: bool) -> Vec<(u32, String)
             .unzip();
         for unread in rustgis_map::raster::wait_for_reads_ending(&mut rasters) {
             // A file read whole whose read failed as this waited is drawn as one that failed
-            // before it, without it (see `render_frame_attempt`); one this depends on is refused
+            // before it, without it (see `draw_frame_attempt`); one this depends on is refused
             // below, as it is then. A read in place, or a wait that ended first, is refused.
             if unread.read_failed && rasters.get(unread.index).is_some_and(|r| !r.reads_in_place()) {
                 continue;
@@ -19147,6 +19196,22 @@ mod tests {
             matches!(render_backend(&mut five, &view, Backend::Gpu), Some(RenderOutput::Cpu(_))),
             "5 blends falls back to the cpu frame"
         );
+        // The CPU pass is the frame, so nothing the GPU pass reported is said of it.
+        let mut reports = FrameReports { shadow_notices: vec!["from the GPU pass".into()], shadows_pending: true, turns_pending: true };
+        let frame = draw_frame_attempt(
+            &mut five,
+            &view,
+            true,
+            Backend::Gpu,
+            Labels::Own,
+            false,
+            &mut None,
+            &Env::default(),
+            &mut LinkedProjectionReuse::Fresh,
+            &mut reports,
+        );
+        assert!(matches!(frame, Some(RenderOutput::Cpu(_))));
+        assert!(reports.shadow_notices.is_empty() && !reports.shadows_pending && !reports.turns_pending);
     }
 
     #[test]
