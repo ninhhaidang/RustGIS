@@ -236,6 +236,8 @@ jobs:
           if [ -n "$TEST_FILTER" ]; then
             filter_args=(-E "$TEST_FILTER")
           fi
+          SECONDS=0
+          trap 'echo "elapsed=$SECONDS" >> "$GITHUB_OUTPUT"' EXIT
           cargo nextest run "${pkg_args[@]}" ${filter_args[@]+"${filter_args[@]}"} --locked --profile ci --no-tests=warn
       - name: Flaky tests
         id: flaky
@@ -330,6 +332,8 @@ jobs:
       # tests that need GDAL or DuckDB do their work only in the second (slow-tests.sh).
       - name: Slow tests
         if: ${{ !cancelled() && steps.tests.outputs.ran == 'true' }}
+        env:
+          TEST_SECONDS: ${{ steps.tests.outputs.elapsed }}
         run: .github/scripts/slow-tests.sh 5 target/nextest/ci/junit-first.xml target/nextest/ci/junit.xml
 
   # The release apps (nightly and `ci:full`), beside the Linux tests.

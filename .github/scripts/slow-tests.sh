@@ -2,8 +2,10 @@
 # The tests of a cargo-nextest run that took at least <seconds>, from its JUnit reports (the `ci`
 # profile in .config/nextest.toml), slowest first: a GitHub warning for each and, in the job
 # summary, a table of them. A warning, not a failure: a slow test is a cost to look at, as the
-# merge queue waits for the slowest. Prints nothing when none is that slow or no report was written
-# (a build that failed). Several reports, such as one per runner of a split run, are read together.
+# merge queue waits for the slowest. Prints no table when none is that slow, and nothing when no
+# report was written (a build that failed). Several reports, such as one per runner of a split run,
+# are read together. With TEST_SECONDS set (the Tests step's wall time), the summary first says how
+# much of the first report's run went on building and listing tests and how much on running them.
 #
 #   .github/scripts/slow-tests.sh 5 target/nextest/ci/junit.xml
 set -euo pipefail
@@ -17,6 +19,20 @@ for r in "$@"; do
   if [ -f "$r" ]; then reports+=("$r"); fi
 done
 [ "${#reports[@]}" -gt 0 ] || exit 0
+
+summary="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+# Nextest reports wall time on the root element. Summing test cases would count parallel
+# tests several times. The GDAL/DuckDB pass moves the first report to junit-first.xml.
+if [[ ${TEST_SECONDS:-} =~ ^[0-9]+$ ]]; then
+  awk -v total="$TEST_SECONDS" '
+    /<testsuites / && match($0, / time="[0-9.]+"/) {
+      run = substr($0, RSTART + 7, RLENGTH - 8) + 0
+      printf "### Tests (first pass)\n\nBuild and discovery: %.2f min · Running tests: %.2f min\n\n",
+        (total > run ? total - run : 0) / 60, run / 60
+      exit
+    }
+  ' "${reports[0]}" >> "$summary"
+fi
 
 # "<seconds> <binary> <test>" a line, the seconds as the report gives them: sorted whole and only
 # rounded when shown. As in flaky-tests.sh, a `<testcase` on a line is always a test's own: the
@@ -42,7 +58,6 @@ elif [ "$count" -gt 10 ]; then
   echo "::warning title=Slow tests::$((count - 9)) more tests took ${seconds} s or longer: see the job summary."
 fi
 
-summary="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 {
   echo "### Tests that took ${seconds} s or longer (${count})"
   echo
