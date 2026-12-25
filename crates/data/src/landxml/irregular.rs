@@ -64,7 +64,7 @@ impl Lost {
                 } else {
                     "point references (a Start or End) couldn't be read and were left out of their shapes"
                 };
-                notes.push(Note::loss(LossCode::DroppedGeometry, format!("{} LandXML {what}", self.references)));
+                notes.push(Note::loss(LossCode::DroppedGeometry, format!("{layer}: {} LandXML {what}", self.references)));
             } else if self.listed > 0 {
                 let what = if self.listed == 1 {
                     "IrregularLine point couldn't be read and was left out of its shape"

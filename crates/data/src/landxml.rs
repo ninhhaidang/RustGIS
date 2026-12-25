@@ -504,7 +504,7 @@ mod tests {
         assert_eq!(
             said,
             [(
-                "1 LandXML point reference (a Start or End) couldn't be read and was left out of its shape",
+                "v parcels: 1 LandXML point reference (a Start or End) couldn't be read and was left out of its shape",
                 Some(crate::loss::LossCode::DroppedGeometry)
             )]
         );
@@ -515,7 +515,25 @@ mod tests {
         );
         let layers = read("j.xml", junction.as_bytes(), None).unwrap();
         let said: Vec<_> = layers[0].1.messages.texts().filter(|m| m.contains("point reference")).collect();
-        assert_eq!(said, ["2 LandXML point references (a Start or End) couldn't be read and were left out of their shapes"]);
+        assert_eq!(said, ["j parcels: 2 LandXML point references (a Start or End) couldn't be read and were left out of their shapes"]);
+        // Parcels and alignments that lose the same are told apart by their layer.
+        let both = xml.replace(
+            "</Parcels>",
+            r#"</Parcels><Alignments><Alignment name="road"><CoordGeom>
+  <Line><Start>0 0</Start><End>1 0</End></Line>
+  <Line><Start pntRef="missing"/><End>1 1</End></Line>
+</CoordGeom></Alignment></Alignments>"#,
+        );
+        let layers = read("b.xml", both.as_bytes(), None).unwrap();
+        let mut said: Vec<_> = layers.iter().flat_map(|(_, r)| r.messages.texts()).filter(|m| m.contains("point reference")).collect();
+        said.sort_unstable();
+        assert_eq!(
+            said,
+            [
+                "b alignments: 1 LandXML point reference (a Start or End) couldn't be read and was left out of its shape",
+                "b parcels: 1 LandXML point reference (a Start or End) couldn't be read and was left out of its shape",
+            ]
+        );
     }
 
     #[test]
