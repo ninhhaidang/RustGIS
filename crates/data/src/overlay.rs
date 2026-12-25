@@ -14,7 +14,7 @@
 //! between operations.
 
 use geo::orient::Direction;
-use geo::{LineString, MapCoords, MultiLineString, MultiPolygon, Orient, Polygon};
+use geo::{LineString, MapCoords, MapCoordsInPlace, MultiLineString, MultiPolygon, Orient, Polygon};
 pub use i_overlay9::core::fill_rule::FillRule;
 use i_overlay9::core::overlay::ShapeType;
 use i_overlay9::core::overlay_rule::OverlayRule;
@@ -472,6 +472,29 @@ where
     union_near(moved.iter(), fine).map_coords(|c| near.back([c.x, c.y]).into())
 }
 
+/// [`union_all`] of polygons made for it alone: the same union, which lets go of them once their
+/// rings are read, before the overlay runs, so they aren't held beside it. For a union of a whole
+/// layer's polygons (Dissolve), what the overlay needs is then held once, not with its input too.
+/// Like [`union_all`], it performs one uninterrupted union with no internal Cancel check; callers
+/// check for cancellation before calling it and between groups.
+pub fn union_all_owned(mut polys: Vec<Polygon<f64>>) -> MultiPolygon<f64> {
+    polys.retain(finite);
+    // Brought near first, as [`union_all`] brings them, moved where they are rather than copied.
+    let near = {
+        let all = || polys.iter().flat_map(|p| std::iter::once(p.exterior()).chain(p.interiors())).flat_map(|r| &r.0);
+        if all().all(|c| ordinary(c.x) && ordinary(c.y)) { Near::AS_IS } else { Near::of(all().map(|c| [c.x, c.y])) }
+    };
+    if near != Near::AS_IS {
+        for p in &mut polys {
+            p.map_coords_in_place(|c| near.to([c.x, c.y]).into());
+        }
+    }
+    let subject = union_rings(polys.iter(), false);
+    drop(polys);
+    let union = overlay_with(subject, Vec::new(), OverlayRule::Subject, FillRule::Positive, false);
+    if near == Near::AS_IS { union } else { union.map_coords(|c| near.back([c.x, c.y]).into()) }
+}
+
 /// Whether a coordinate is of a size the engine takes as it is.
 fn ordinary(v: f64) -> bool {
     v == 0.0 || (TOO_SMALL..=TOO_FAR).contains(&v.abs())
@@ -479,6 +502,15 @@ fn ordinary(v: f64) -> bool {
 
 /// [`union_all`] of polygons within range.
 fn union_near<'a>(polys: impl Iterator<Item = &'a Polygon<f64>> + Clone, fine: bool) -> MultiPolygon<f64> {
+    let subject = union_rings(polys, fine);
+    // Exteriors run counterclockwise and holes clockwise, by area, except rings of zero area. The
+    // fill is positive whichever ring comes first.
+    overlay_with(subject, Vec::new(), OverlayRule::Subject, FillRule::Positive, fine)
+}
+
+/// The rings [`union_near`] overlays: each oriented by its area on the union's grid, an exterior
+/// that encloses nothing without its holes.
+fn union_rings<'a>(polys: impl Iterator<Item = &'a Polygon<f64>> + Clone, fine: bool) -> Vec<Vec<Point>> {
     let mut holed = false;
     let mut on =
         Grid::of(polys.clone().inspect(|p| holed |= !p.interiors().is_empty()).flat_map(|p| &p.exterior().0).map(|c| [c.x, c.y]), fine);
@@ -494,9 +526,7 @@ fn union_near<'a>(polys: impl Iterator<Item = &'a Polygon<f64>> + Clone, fine: b
         drop(subject);
         subject = rings(polys.clone(), &on);
     }
-    // Exteriors run counterclockwise and holes clockwise, by area, except rings of zero area. The
-    // fill is positive whichever ring comes first.
-    overlay_with(subject, Vec::new(), OverlayRule::Subject, FillRule::Positive, fine)
+    subject
 }
 
 #[derive(Clone)]
@@ -700,6 +730,25 @@ mod tests {
 
     fn backwards_of(ring: &[(f64, f64)]) -> Vec<(f64, f64)> {
         ring.iter().rev().copied().collect()
+    }
+
+    /// The union of polygons it takes is the union of the same polygons lent, coordinate for
+    /// coordinate: overlapping and holed ones, one with a coordinate that isn't finite, and ones far
+    /// out or very small, which are brought near first.
+    #[test]
+    fn a_union_of_polygons_taken_is_the_union_of_them_lent() {
+        let square = |x: f64, y: f64, w: f64| geo::Rect::new((x, y), (x + w, y + w)).to_polygon();
+        let holed = Polygon::new(square(0.0, 0.0, 4.0).exterior().clone(), vec![square(1.0, 1.0, 2.0).exterior().clone()]);
+        let broken = Polygon::new(LineString::from(vec![(0.0, 0.0), (f64::NAN, 1.0), (1.0, 1.0), (0.0, 0.0)]), vec![]);
+        for polys in [
+            vec![holed.clone(), square(3.0, 3.0, 2.0), square(1.5, 1.5, 0.5), broken.clone()],
+            vec![square(1e151, 1e151, 1e150), square(1.05e151, 1e151, 1e150)],
+            vec![square(1e-160, 1e-160, 1e-160), square(1.5e-160, 1e-160, 1e-160)],
+            vec![],
+        ] {
+            let lent = union_all(&polys);
+            assert_eq!(format!("{:?}", union_all_owned(polys.clone())), format!("{lent:?}"), "{polys:?}");
+        }
     }
 
     /// An exterior with area on a grid of its own but none on the union's is taken without its holes

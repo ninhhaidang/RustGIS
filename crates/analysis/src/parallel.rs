@@ -185,6 +185,34 @@ pub(crate) fn try_map_on<T: Sync, S, R: Send, E: Send + From<Cancelled>>(
     try_map_by(items.len(), threads, BATCH, true, scratch, |state, i| f(state, i, &items[i]))
 }
 
+/// The items each thread makes per run of [`try_map_runs_on`]: enough that starting the threads
+/// costs nothing beside them, few enough that what a run holds is small beside a large layer.
+/// Small in tests, so they cross from one run to the next.
+const RUN_PER_THREAD: usize = if cfg!(test) { 2 } else { 4096 };
+
+/// [`try_map_on`] a run of items at a time, each run's results handed to `sink` in order, with
+/// their item, before the next run is made: the same calls of `sink` in the same order as after
+/// one [`try_map_on`] of them all, without holding every item's result at once. A tool whose
+/// results become its output's rows thus holds its output once and a run of results beside it,
+/// not the whole output twice (#4678 B5). `sink`'s error stops the work, as `f`'s does.
+pub(crate) fn try_map_runs_on<T: Sync, S, R: Send, E: Send + From<Cancelled>>(
+    items: &[T],
+    threads: usize,
+    scratch: impl Fn() -> S + Sync,
+    f: impl Fn(&mut S, usize, &T) -> Result<R, E> + Sync,
+    mut sink: impl FnMut(&T, R) -> Result<(), E>,
+) -> Result<(), E> {
+    let run = threads.max(1).saturating_mul(RUN_PER_THREAD);
+    for (k, chunk) in items.chunks(run).enumerate() {
+        let start = k.saturating_mul(run);
+        let made = try_map_on(chunk, threads, &scratch, |s, i, t| f(s, start.saturating_add(i), t))?;
+        for (t, r) in chunk.iter().zip(made) {
+            sink(t, r)?;
+        }
+    }
+    Ok(())
+}
+
 /// [`try_map_on`] with each thread taking one item at a time: for a few long items (a union of
 /// many polygons each, say), which batches of [`BATCH`] would leave on one thread.
 pub(crate) fn try_map_each_on<T: Sync, S, R: Send, E: Send + From<Cancelled>>(
@@ -334,6 +362,56 @@ impl Drop for StopOnPanic<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs hand their results on in order, with each item's own index, on any number of threads,
+    /// and each run's results go to the sink before the next run is made: the results never all
+    /// wait at once (#4678 B5).
+    #[test]
+    fn runs_hand_results_on_in_order_before_the_next_run() {
+        let items: Vec<usize> = (0..101).collect();
+        for threads in [1, 2, 3, 8] {
+            let made = std::sync::atomic::AtomicUsize::new(0);
+            let (mut seen, mut most_waiting) = (Vec::new(), 0);
+            try_map_runs_on::<_, _, _, Cancelled>(
+                &items,
+                threads,
+                || (),
+                |_, i, &item| {
+                    made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok((i, item * 3))
+                },
+                |&item, (i, r)| {
+                    assert_eq!((i, r), (item, item * 3), "{threads} threads");
+                    seen.push(item);
+                    // Results produced so far that had not yet been consumed when this item arrived.
+                    most_waiting = most_waiting.max(made.load(std::sync::atomic::Ordering::SeqCst) - seen.len() + 1);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(seen, items, "{threads} threads");
+            assert!(most_waiting <= threads * RUN_PER_THREAD, "{most_waiting} results waited on {threads} threads");
+        }
+    }
+
+    /// The sink's error stops the work: no item after the run it failed in is made.
+    #[test]
+    fn a_sinks_error_stops_the_runs() {
+        let items: Vec<usize> = (0..50).collect();
+        let made = std::sync::atomic::AtomicUsize::new(0);
+        let r = try_map_runs_on::<_, _, _, String>(
+            &items,
+            2,
+            || (),
+            |_, _, _| {
+                made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            },
+            |&item, ()| if item == 5 { Err("stop".to_string()) } else { Ok(()) },
+        );
+        assert_eq!(r, Err("stop".to_string()));
+        assert_eq!(made.load(std::sync::atomic::Ordering::SeqCst), 2 * 2 * RUN_PER_THREAD);
+    }
 
     /// The raster row workers inherit the initiating predicate, rather than creating a root
     /// request context on a new thread.

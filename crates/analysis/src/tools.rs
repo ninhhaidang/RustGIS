@@ -2168,6 +2168,13 @@ fn polygon_of(g: &Geometry) -> Option<MultiPolygon<f64>> {
     to_multipolygon(g).filter(|_| !polygon_not_finite(g)).filter(|mp| mp.0.iter().any(|p| !p.exterior().0.is_empty()))
 }
 
+/// Whether [`polygon_of`] gives `g` a polygon, without making it: a polygon with a coordinate
+/// that isn't finite has none, nor one whose polygons all have no outer ring or an empty one.
+fn has_polygon(g: &Geometry) -> bool {
+    matches!(g, Geometry::Polygon(polys) if polys.iter().any(|rings| rings.first().is_some_and(|r| !r.is_empty())))
+        && !polygon_not_finite(g)
+}
+
 /// Says which input features `tool` can't cut ([`polygon_not_finite`]), when there are any: those kept as they
 /// are in a message, as nothing of them is lost, those left out as a loss.
 fn say_uncut(r: &mut ToolResult, tool: &str, ds: &Dataset, rows: &[usize], kept: bool) {
@@ -4009,15 +4016,14 @@ fn erase_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRe
     let mut out = copy_schema(ds, out_name(p, format!("{}_Erase", ds.name)), ds.geometry_type);
     keep_source_crs(&mut out, ds, er);
     let input_rows = rows(inp, p, "input", ds);
-    let rests = outside_each(ds, &input_rows, &zones, (&index, &at_poles), None, threads)?;
     let mut rounded = 0;
-    for (r, rest) in input_rows.into_iter().zip(rests) {
-        let Some(f) = ds.features.row(r) else { continue };
+    outside_each(ds, &input_rows, &zones, (&index, &at_poles), None, threads, |r, rest| {
+        let Some(f) = ds.features.row(r) else { return };
         if let Some(Some((rest, overlaid))) = rest {
             rounded += usize::from(overlaid);
             out.push_next(Some(rest), f.values().map(|v| v.to_value()).collect());
         }
-    }
+    })?;
     let n = out.features.len();
     let mut r = result(out, format!("Erase: {n} features remain"))?;
     if rounded > 0 {
@@ -4029,9 +4035,10 @@ fn erase_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRe
 }
 
 /// Each of `input_rows`' parts outside every zone, as [`outside`] gives it (with whether it is as the
-/// overlay gave it), in their order: `None` for a row with no feature or no geometry, `Some(None)`
-/// for one left with nothing; `written` as for [`outside`]. Made on `threads` threads (by rows and
-/// estimated per-feature scratch when `None`), each feature on its own (#1252); Cancel is looked
+/// overlay gave it), handed to `each` with its row in their order: `None` for a row with no
+/// geometry, `Some(None)` for one left with nothing; `written` as for [`outside`]. Made on
+/// `threads` threads (by rows and estimated per-feature scratch when `None`), each feature on its
+/// own (#1252), a run of them at a time, so only a run's parts wait for `each`; Cancel is looked
 /// at, and progress counted, between features.
 fn outside_each(
     ds: &Dataset,
@@ -4040,13 +4047,18 @@ fn outside_each(
     near: (&ExtentIndex, &AtPoles),
     written: Option<&Dataset>,
     threads: Option<usize>,
-) -> Result<Vec<Option<Option<(Geometry, bool)>>>, String> {
+    mut each: impl FnMut(usize, Option<Option<(Geometry, bool)>>),
+) -> Result<(), String> {
     let threads = geometry_threads(input_rows.len(), threads, || overlay_scratch(ds, input_rows, zones, near, false, written))?;
-    crate::parallel::try_map_on(
+    crate::parallel::try_map_runs_on(
         input_rows,
         threads,
         || (),
         |_, _, &r| Ok::<_, String>(ds.features.geometry(r).map(|g| outside(g, zones, near, written))),
+        |&r, rest| {
+            each(r, rest);
+            Ok(())
+        },
     )
 }
 
@@ -4424,7 +4436,13 @@ fn overlay_on(inp: &dyn Inputs, p: &Json, op: Overlay, threads: Option<usize>) -
     let written = op.keeps_overlay_rest().then_some(ov);
     let workers =
         geometry_threads(input_rows.len(), threads, || overlay_scratch(ds, &input_rows, &zones, (&index, &at_poles), true, written))?;
-    let cuts = crate::parallel::try_map_on(
+    // For Union and Symmetrical Difference, the rows of the input polygons that overlap each zone.
+    let mut covering: Vec<Vec<usize>> = vec![Vec::new(); zones.len()];
+    // The input's and the overlay's polygon features written as the overlay gave them.
+    let (mut rounded, mut rounded_rest) = (0, 0);
+    // Cut a run of features at a time, each run's rows added before the next is cut, so the parts
+    // waiting to be written are a run's, not the whole output's.
+    crate::parallel::try_map_runs_on(
         &input_rows,
         workers,
         || (),
@@ -4437,38 +4455,35 @@ fn overlay_on(inp: &dyn Inputs, p: &Json, op: Overlay, threads: Option<usize>) -
             });
             Ok::<_, String>(cut)
         },
-    )?;
-    // For Union and Symmetrical Difference, the rows of the input polygons that overlap each zone.
-    let mut covering: Vec<Vec<usize>> = vec![Vec::new(); zones.len()];
-    // The input's and the overlay's polygon features written as the overlay gave them.
-    let (mut rounded, mut rounded_rest) = (0, 0);
-    for (&r, cut) in input_rows.iter().zip(cuts) {
-        let Some(f) = ds.features.row(r) else { continue };
-        let Some((inside, rest)) = cut else {
-            // All but Intersect keep every input feature: one without geometry, as it is.
-            if op.keeps_outside() {
-                out.push_next(None, overlay_row(ds, Some(f), ov, None));
+        |&r, cut| {
+            let Some(f) = ds.features.row(r) else { return Ok(()) };
+            let Some((inside, rest)) = cut else {
+                // All but Intersect keep every input feature: one without geometry, as it is.
+                if op.keeps_outside() {
+                    out.push_next(None, overlay_row(ds, Some(f), ov, None));
+                }
+                return Ok(());
+            };
+            let mut as_overlaid = false;
+            for (zi, piece) in inside {
+                if let Some((piece, overlaid)) = piece {
+                    as_overlaid |= overlaid;
+                    out.push_next(Some(piece), overlay_row(ds, Some(f), ov, zones.get(zi).and_then(zone_attrs)));
+                }
+                if op.keeps_overlay_rest()
+                    && let Some(c) = covering.get_mut(zi)
+                {
+                    c.push(r);
+                }
             }
-            continue;
-        };
-        let mut as_overlaid = false;
-        for (zi, piece) in inside {
-            if let Some((piece, overlaid)) = piece {
+            if let Some((rest, overlaid)) = rest {
                 as_overlaid |= overlaid;
-                out.push_next(Some(piece), overlay_row(ds, Some(f), ov, zones.get(zi).and_then(zone_attrs)));
+                out.push_next(Some(rest), overlay_row(ds, Some(f), ov, None));
             }
-            if op.keeps_overlay_rest()
-                && let Some(c) = covering.get_mut(zi)
-            {
-                c.push(r);
-            }
-        }
-        if let Some((rest, overlaid)) = rest {
-            as_overlaid |= overlaid;
-            out.push_next(Some(rest), overlay_row(ds, Some(f), ov, None));
-        }
-        rounded += usize::from(as_overlaid);
-    }
+            rounded += usize::from(as_overlaid);
+            Ok(())
+        },
+    )?;
     if op.keeps_overlay_rest() {
         let pairs: Vec<(&Zone, &Vec<usize>)> = zones.iter().zip(&covering).collect();
         // A remainder worker collects all covering input polygons, unions them, then subtracts
@@ -4496,7 +4511,7 @@ fn overlay_on(inp: &dyn Inputs, p: &Json, op: Overlay, threads: Option<usize>) -
             }
             Ok(scratch)
         })?;
-        let rests = crate::parallel::try_map_on(
+        crate::parallel::try_map_runs_on(
             &pairs,
             workers,
             || (),
@@ -4530,13 +4545,14 @@ fn overlay_on(inp: &dyn Inputs, p: &Json, op: Overlay, threads: Option<usize>) -
                 };
                 Ok::<_, String>(rest)
             },
+            |&(z, _), rest| {
+                if let Some((rest, overlaid)) = rest {
+                    rounded_rest += usize::from(overlaid);
+                    out.push_next(Some(rest), overlay_row(ds, None, ov, zone_attrs(z)));
+                }
+                Ok(())
+            },
         )?;
-        for (z, rest) in zones.iter().zip(rests) {
-            if let Some((rest, overlaid)) = rest {
-                rounded_rest += usize::from(overlaid);
-                out.push_next(Some(rest), overlay_row(ds, None, ov, zone_attrs(z)));
-            }
-        }
     }
     let n = out.features.len();
     let mut r = result(out, format!("{}: {n} features", op.name()))?;
@@ -4658,10 +4674,9 @@ fn update_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolR
     out.zm_dropped |= up.zm_dropped;
     let input_rows = rows(inp, p, "input", ds);
     // Its update polygons are written whole: an input polygon's rest gets their vertices back too.
-    let rests = outside_each(ds, &input_rows, &zones, (&index, &at_poles), Some(up), threads)?;
     let mut cut_as_overlaid = 0;
-    for (r, rest) in input_rows.into_iter().zip(rests) {
-        let Some(f) = ds.features.row(r) else { continue };
+    outside_each(ds, &input_rows, &zones, (&index, &at_poles), Some(up), threads, |r, rest| {
+        let Some(f) = ds.features.row(r) else { return };
         match rest {
             None => out.push_next(None, f.values().map(|v| v.to_value()).collect()),
             Some(Some((rest, overlaid))) => {
@@ -4670,7 +4685,7 @@ fn update_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolR
             }
             Some(None) => {}
         }
-    }
+    })?;
     let kept = out.features.len();
     // For each input field, how many update values its type couldn't hold, written as null, how
     // many date-times a date field kept only the day of, and how many numbers it cut or rounded.
@@ -5149,8 +5164,10 @@ fn dissolve(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let ignored_unsplit = p.get("unsplit").and_then(Json::as_bool).unwrap_or(false);
     let (fi, mut fields) = dissolve_fields(ds, p)?;
     let (requests, separator) = summary_requests(ds, p)?;
-    // Each group's key, polygons and records, in the order first met; found by its key's hash.
-    let mut groups: Vec<(Value, Vec<MultiPolygon<f64>>, Vec<usize>)> = Vec::new();
+    // Each group's key and records, in the order first met; found by its key's hash. A group's
+    // polygons are made in the plane only when it is merged, so one group's are held at a time,
+    // not a converted copy of the whole layer (#4678 B5).
+    let mut groups: Vec<(Value, Vec<usize>)> = Vec::new();
     let mut index: HashMap<crate::stats::KeyPart<'_>, usize> = HashMap::new();
     // Features with no polygon to dissolve (no geometry, an empty polygon, or a point or line in
     // the polygon layer, as Minimum Bounding Geometry's flat hulls are): left out of the groups,
@@ -5161,23 +5178,20 @@ fn dissolve(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     for (done, r) in input_rows.into_iter().enumerate() {
         crate::control::check()?;
         crate::control::reached(done);
-        let Some(mp) = ds.features.geometry(r).and_then(polygon_of) else {
+        if !ds.features.geometry(r).is_some_and(has_polygon) {
             not_polygons += 1;
             continue;
-        };
+        }
         let value = fi.map_or(ValueRef::Null, |fi| ds.value(r, fi));
         // A NaN equals no value, so each one stays a group of its own; −0 is 0, as it compares.
         let part = crate::stats::equal_key(value);
         match part.as_ref().and_then(|k| index.get(k)).and_then(|&g| groups.get_mut(g)) {
-            Some(g) => {
-                g.1.push(mp);
-                g.2.push(r);
-            }
+            Some(g) => g.1.push(r),
             None => {
                 if let Some(k) = part {
                     index.insert(k, groups.len());
                 }
-                groups.push((value.to_value(), vec![mp], vec![r]));
+                groups.push((value.to_value(), vec![r]));
             }
         }
     }
@@ -5191,11 +5205,21 @@ fn dissolve(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let mut no_shape = 0usize;
     // The unions are the work: counted, and Cancel looked at, group by group.
     crate::control::begin(groups.len());
-    for (done, (key, parts, mut records)) in groups.into_iter().enumerate() {
+    for (done, (key, mut records)) in groups.into_iter().enumerate() {
         crate::control::check()?;
         crate::control::reached(done);
-        let n = parts.len() as i64;
-        let u = union_all(parts.iter().flat_map(|m| m.0.iter()));
+        let n = records.len() as i64;
+        // Its records' polygons in their order, as one list: each record has one ([`has_polygon`]).
+        let mut parts = Vec::with_capacity(records.len());
+        for &r in &records {
+            crate::control::check()?;
+            if let Some(mp) = ds.features.geometry(r).and_then(polygon_of) {
+                parts.extend(mp.0);
+            }
+        }
+        crate::control::check()?;
+        // Let go of once read into the overlay, not held beside it.
+        let u = rustgis_data::overlay::union_all_owned(parts);
         let mut attrs = if fi.is_some() { vec![key, Value::Int(n)] } else { vec![Value::Int(n)] };
         if !requests.is_empty() {
             record_order(&mut records);
@@ -15757,6 +15781,27 @@ mod tests {
         let out = layer(run("length_km").unwrap());
         assert_eq!(out.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["length_km", "count"]);
         assert_eq!((out.value(0, 0), out.value(0, 1)), (ValueRef::Int(9), ValueRef::Int(2)));
+    }
+
+    /// Dissolve groups a record by whether it has a polygon before making any ([`has_polygon`]), and
+    /// makes the polygons of each group only when it merges it: the two must agree.
+    #[test]
+    fn has_polygon_is_whether_polygon_of_gives_one() {
+        let c = |x: f64, y: f64| Coord::new(x, y);
+        let ring = vec![c(0.0, 0.0), c(1.0, 0.0), c(1.0, 1.0), c(0.0, 0.0)];
+        for g in [
+            Geometry::Polygon(vec![vec![ring.clone()]]),
+            Geometry::Polygon(vec![]),
+            Geometry::Polygon(vec![vec![]]),
+            Geometry::Polygon(vec![vec![vec![]]]),
+            Geometry::Polygon(vec![vec![vec![]], vec![ring.clone()]]),
+            Geometry::Polygon(vec![vec![vec![c(f64::NAN, 0.0), c(1.0, 0.0), c(1.0, 1.0)]]]),
+            Geometry::Polygon(vec![vec![ring.clone()], vec![vec![c(f64::INFINITY, 0.0)]]]),
+            Geometry::Point(c(0.0, 0.0)),
+            Geometry::Line(vec![ring.clone()]),
+        ] {
+            assert_eq!(has_polygon(&g), polygon_of(&g).is_some(), "{g:?}");
+        }
     }
 
     /// Dissolve says how many features it left out for having no polygon: a point and a line in a
