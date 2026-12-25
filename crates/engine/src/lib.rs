@@ -546,6 +546,12 @@ pub(crate) fn ignored_keys(name: &str, unknown: Vec<&str>, known: &[&str]) -> Op
     Some(format!("{name} ignores {} (it reads {reads})", rustgis_analysis::quoted_keys(unknown)))
 }
 
+/// The warning for unread command parameters, shared by direct calls and saved task steps.
+fn command_ignored_params(spec: &CommandSpec, params: &Value) -> Option<String> {
+    let (unknown, known) = unread_command_keys(spec, params)?;
+    ignored_keys(spec.id, unknown, &known)
+}
+
 /// The keys of `params` that command `spec` doesn't read, with the keys it declares, or None
 /// when `params` isn't an object or `spec`'s parameters are free-form.
 fn unread_command_keys<'a>(spec: &CommandSpec, params: &'a Value) -> Option<(Vec<&'a str>, Vec<&'static str>)> {
@@ -3022,9 +3028,7 @@ impl Session {
         if asked && self.policy_model_written() {
             return self.unread_refusal(spec.id, params).map_or(Ok(()), Err);
         }
-        if let Some((unknown, known)) = unread_command_keys(spec, params)
-            && let Some(said) = ignored_keys(spec.id, unknown, &known)
-        {
+        if let Some(said) = command_ignored_params(spec, params) {
             self.warn(said);
         }
         Ok(())

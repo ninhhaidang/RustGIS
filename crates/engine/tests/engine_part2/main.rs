@@ -2733,6 +2733,44 @@ fn unknown_params_are_said() {
     assert!(said.len() < 500 && said.contains("995 more"), "{said}");
 }
 
+#[test]
+fn task_reports_ignored_step_options_once() {
+    let mut s = world();
+    let clean = json!({"layer": "Cities"});
+    let future = json!({"layer": "Cities", "paddingFromTheFuture": 3});
+    let mark = s.notice_mark();
+    s.run("layer.zoomTo", &future).unwrap();
+    let direct = s.notices_since(mark);
+    assert_eq!(direct.len(), 1);
+    assert_eq!(direct[0].text, "layer.zoomTo ignores 'paddingFromTheFuture' (it reads layer)");
+
+    let task = json!({
+        "name": "Saved zoom",
+        "description": "",
+        "steps": [
+            {"title": "Basic zoom", "command": "layer.zoomTo", "params": clean},
+            {"title": "Zoom with padding", "command": "layer.zoomTo", "params": future},
+            {"title": "Repeat zoom with padding", "command": "layer.zoomTo", "params": future}
+        ]
+    });
+    s.run("task.import", &json!({"text": task.to_string()})).unwrap();
+
+    let mark = s.notice_mark();
+    s.run("task.run", &json!({"task": "Saved zoom", "step": 0})).unwrap();
+    assert!(s.notices_since(mark).is_empty());
+
+    let mark = s.notice_mark();
+    let result = s.run("script.run", &json!({"script": r#"task.run {"task": "Saved zoom"}"#})).unwrap();
+    assert_eq!(result["ran"][0]["result"]["ran"].as_array().unwrap().len(), 3);
+    let notices = s.notices_since(mark);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    let warning = &notices[0];
+    assert_eq!(warning.text, "layer.zoomTo ignores 'paddingFromTheFuture' (it reads layer) (in 2 steps)");
+    let record = s.diagnostics.records().into_iter().find(|record| Some(record.id) == warning.record()).unwrap();
+    assert_eq!(record.severity, rustgis_data::diagnostics::Severity::Warning);
+    assert_eq!(warning.loss(), None);
+}
+
 /// A model's call with a key the command or tool doesn't read is refused and changes nothing, at
 /// any access level; a script's lines are checked whole before line 1 runs, so an earlier file
 /// write or Undo never runs. Saved tasks and the user's own scripts still run without the key and

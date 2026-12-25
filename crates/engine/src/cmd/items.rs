@@ -1603,17 +1603,29 @@ fn run_task(s: &mut Session, p: &Value) -> CmdResult {
         return Err("a task is already running (a step can't run tasks, even through a script or notebook)".into());
     }
     s.task_running = true;
+    let mut ignored = Vec::new();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let name = task_ref(s, p)?.name.clone();
         if s.item_trusted("task", &name) {
-            run_task_steps(s, p)
+            run_task_steps(s, p, &mut ignored)
         } else {
-            s.narrowed(crate::policy::Narrow::Item { kind: "task", name }, |s| run_task_steps(s, p))?
+            s.narrowed(crate::policy::Narrow::Item { kind: "task", name }, |s| run_task_steps(s, p, &mut ignored))?
         }
     }))
     .unwrap_or_else(|payload| Err(crate::bug("The task", payload.as_ref())));
     s.task_running = false;
-    result
+    // A failed task rolls back its notices with its changes, so the error carries the summary.
+    let said = crate::model::ignored_summary(&ignored);
+    if said.is_empty() {
+        return result;
+    }
+    match result {
+        Ok(value) => {
+            s.warn(said);
+            Ok(value)
+        }
+        Err(error) => Err(format!("{error}; {said}")),
+    }
 }
 
 /// Executes the selected task steps inside the caller's transaction and re-entry guard,
@@ -1622,7 +1634,7 @@ fn run_task(s: &mut Session, p: &Value) -> CmdResult {
 /// by [`prepare_task`] and lands in step order when the task and query are unchanged; SQL steps
 /// after a file-writing barrier run inline because they depend on the written file, and untrusted
 /// tasks refuse `layer.addSql` with `OperationNotPermitted` before running DuckDB (#4846).
-fn run_task_steps(s: &mut Session, p: &Value) -> CmdResult {
+fn run_task_steps(s: &mut Session, p: &Value, ignored: &mut Vec<String>) -> CmdResult {
     let (t, steps) = selected_task_steps(s, p)?;
     #[cfg(not(target_arch = "wasm32"))]
     let (had_prepared, mut prepared_sql) = match super::reads::take::<PreparedTaskSql>(s, TASK_AHEAD) {
@@ -1680,8 +1692,11 @@ fn run_task_steps(s: &mut Session, p: &Value) -> CmdResult {
         };
         // A step that panics fails the task instead of the app (the whole task is one undo step).
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let invoke = |s: &mut Session| {
+            let mut invoke = |s: &mut Session| {
                 let op = s.authorize(&st.command, &st.params)?;
+                if let Some(warning) = crate::command_ignored_params(&spec, &st.params) {
+                    ignored.push(warning);
+                }
                 s.invoke(op, crate::policy::Txn::Shared)
             };
             #[cfg(not(target_arch = "wasm32"))]
