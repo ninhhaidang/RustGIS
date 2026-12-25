@@ -1115,11 +1115,16 @@ const CHOICE_DOT_R: f32 = 3.2;
 /// A menu row with an icon that opens a submenu of `add`'s rows, at least [`SUBMENU_MIN_W`]
 /// wide: in a menu of [`menu_item`] rows, as tall as they are.
 pub fn submenu_row(ui: &mut Ui, icon: &str, label: &str, add: impl FnOnce(&mut Ui)) {
+    submenu_row_with(ui, icon, label, |ui| scrollable_submenu_body(ui, 0.0, false, add));
+}
+
+/// [`submenu_row`] around a whole `body`.
+fn submenu_row_with(ui: &mut Ui, icon: &str, label: &str, body: impl FnOnce(&mut Ui)) {
     let button = egui::Button::new(menu_text(ui, icon, label))
         .min_size(vec2(0.0, 24.0))
         .right_text(egui::containers::menu::SubMenuButton::arrow_atom(None));
     let config = submenu_config(ui);
-    let (resp, _) = egui::containers::menu::SubMenuButton::from_button(button).config(config).ui(ui, |ui| scrollable_submenu_body(ui, add));
+    let (resp, _) = egui::containers::menu::SubMenuButton::from_button(button).config(config).ui(ui, body);
     menu_icon(ui, &resp, icon);
 }
 
@@ -1127,21 +1132,129 @@ pub fn submenu_row(ui: &mut Ui, icon: &str, label: &str, add: impl FnOnce(&mut U
 /// plain buttons, as tall as they are (a menu of [`menu_item`] rows uses [`submenu_row`]).
 /// A list taller than [`LONG_SUBMENU_MAX_H`] scrolls within the window.
 pub fn submenu(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) -> Response {
+    submenu_with(ui, label, |ui| scrollable_submenu_body(ui, 0.0, false, add))
+}
+
+/// [`submenu`] around a whole `body`.
+fn submenu_with(ui: &mut Ui, label: &str, body: impl FnOnce(&mut Ui)) -> Response {
     if egui::containers::menu::is_in_menu(ui) {
         let config = submenu_config(ui);
-        egui::containers::menu::SubMenuButton::new(label).config(config).ui(ui, |ui| scrollable_submenu_body(ui, add)).0
+        egui::containers::menu::SubMenuButton::new(label).config(config).ui(ui, body).0
     } else {
-        ui.menu_button(label, |ui| scrollable_submenu_body(ui, add)).response
+        ui.menu_button(label, body).response
+    }
+}
+
+/// Rows past which a list in [`filter_submenu`] has a filter box (#5255): about where it starts
+/// to scroll ([`LONG_SUBMENU_MAX_H`]).
+const FILTER_BOX_PAST: usize = 12;
+
+/// The least width of a list with a filter box, so its hint can be read.
+const FILTER_BOX_MIN_W: f32 = 160.0;
+
+/// What a list in [`filter_submenu`] lists, for its box's hint and its "nothing matches" line.
+#[derive(Clone, Copy)]
+pub(crate) enum FilterOf {
+    Fields,
+    /// A raster's bands, or colour ramps.
+    Other,
+}
+
+/// What is typed into a list's filter box, for the list to drop its other rows by.
+#[derive(Default)]
+pub(crate) struct ListFilter {
+    /// Lowercased.
+    needle: String,
+    matched: std::cell::Cell<bool>,
+}
+
+impl ListFilter {
+    /// Whether the row named `name` stays: it contains the typed text, case ignored, as the
+    /// Labels pane matches. `name` is in logical order, not as right-to-left text is painted.
+    pub(crate) fn keeps(&self, name: &str) -> bool {
+        let kept = self.needle.is_empty() || name.to_lowercase().contains(&self.needle);
+        self.matched.set(self.matched.get() || kept);
+        kept
+    }
+}
+
+/// [`submenu`] for a list with `rows` rows that a filter box can narrow: past
+/// [`FILTER_BOX_PAST`] of them it starts with one. `add` draws the rows [`ListFilter::keeps`],
+/// and any that always stay.
+pub(crate) fn filter_submenu(ui: &mut Ui, label: &str, of: FilterOf, rows: usize, add: impl FnOnce(&mut Ui, &ListFilter)) -> Response {
+    submenu_with(ui, label, |ui| filtered_body(ui, of, rows, add))
+}
+
+/// [`filter_submenu`] as a [`submenu_row`].
+pub(crate) fn filter_submenu_row(ui: &mut Ui, icon: &str, label: &str, of: FilterOf, rows: usize, add: impl FnOnce(&mut Ui, &ListFilter)) {
+    submenu_row_with(ui, icon, label, |ui| filtered_body(ui, of, rows, add));
+}
+
+/// What [`filtered_body`] keeps while its list is shown.
+#[derive(Clone, Default)]
+struct KeptFilter {
+    text: String,
+    /// The pass the list was last shown in.
+    pass: u64,
+    /// The size of the whole list, box included.
+    size: egui::Vec2,
+}
+
+/// The body of [`filter_submenu`]: a filter box above [`scrollable_submenu_body`], outside its
+/// scroll area. The text is forgotten once the list closes, so it opens whole next time.
+fn filtered_body(ui: &mut Ui, of: FilterOf, rows: usize, add: impl FnOnce(&mut Ui, &ListFilter)) {
+    let id = ui.scope_id().with("list_filter");
+    let pass = ui.ctx().cumulative_pass_nr();
+    // Not shown last pass: the list was closed since.
+    let mut kept = ui.data(|d| d.get_temp::<KeptFilter>(id)).filter(|k| k.pass + 1 >= pass).unwrap_or_default();
+    kept.pass = pass;
+    // Kept while it has text, so it stays when the rows left would fit without it.
+    if rows <= FILTER_BOX_PAST && kept.text.is_empty() {
+        let all = ListFilter::default();
+        scrollable_submenu_body(ui, 0.0, false, |ui| add(ui, &all));
+        return;
+    }
+    let (hint, nothing) = match of {
+        FilterOf::Fields => (tl!("Search fields"), tl!("No fields match")),
+        FilterOf::Other => (tl!("Search"), tl!("No matches")),
+    };
+    // Filtered, the list stays as large as the whole one, so it neither moves nor flips from above
+    // its row to below it under the typing.
+    if !kept.text.is_empty() {
+        ui.set_min_size(kept.size);
+    }
+    let top = ui.cursor().min.y;
+    let width = kept.size.x.max(FILTER_BOX_MIN_W);
+    ui.set_min_width(width);
+    let size = vec2(width, ui.spacing().interact_size.y);
+    let changed = ui.allocate_ui(size, |ui| search_field(ui, &mut kept.text, hint).changed()).inner;
+    ui.separator();
+    let used = ui.cursor().min.y - top;
+    let list = ListFilter { needle: kept.text.to_lowercase(), ..ListFilter::default() };
+    scrollable_submenu_body(ui, used, changed, |ui| {
+        add(ui, &list);
+        if !list.needle.is_empty() && !list.matched.get() {
+            ui.weak(nothing);
+        }
+    });
+    if kept.text.is_empty() {
+        kept.size = ui.min_rect().size();
+    }
+    if ui.will_parent_close() {
+        ui.data_mut(|d| d.remove::<KeptFilter>(id));
+    } else {
+        ui.data_mut(|d| d.insert_temp(id, kept));
     }
 }
 
 /// The most a submenu's rows take before they scroll: about 12 rows.
 pub const LONG_SUBMENU_MAX_H: f32 = 300.0;
 
-/// The body of [`submenu`], [`submenu_row`] and [`long_submenu`]: plain while its rows fit in
-/// [`LONG_SUBMENU_MAX_H`] and the window, scrolled within that height once they were taller last
-/// frame, with a row given keyboard focus scrolled into view.
-fn scrollable_submenu_body(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+/// The rows of [`submenu`], [`submenu_row`], [`long_submenu`] and [`filter_submenu`]: plain while
+/// they fit in [`LONG_SUBMENU_MAX_H`] and the window, less the `used` height above them, scrolled
+/// within that height once they were taller last frame, with a row given keyboard focus scrolled
+/// into view. `to_top` shows a scrolled list from its first row again.
+fn scrollable_submenu_body(ui: &mut Ui, used: f32, to_top: bool, add: impl FnOnce(&mut Ui)) {
     ui.set_min_width(SUBMENU_MIN_W);
     // A row never wraps: a long label widens the submenu instead of wrapping into a taller row,
     // as [`long_submenu`] already did for its lists.
@@ -1149,7 +1262,7 @@ fn scrollable_submenu_body(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     // Fixed, not the room under the row: egui opens a submenu upward when it doesn't fit below,
     // and the room under a low row would squeeze a short submenu. 24: the gap from the window's
     // edge `show_menu` keeps.
-    let h = LONG_SUBMENU_MAX_H.min(ui.ctx().content_rect().height() - 2.0 * 24.0).max(0.0);
+    let h = (LONG_SUBMENU_MAX_H.min(ui.ctx().content_rect().height() - 2.0 * 24.0) - used).max(0.0);
     let tall = ui.scope_id().with("submenu_body_height");
     let rows_id = ui.scope_id().with("submenu_rows");
     let prev_room = tall.with("scroll_room");
@@ -1169,7 +1282,11 @@ fn scrollable_submenu_body(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let reveal_retained = ui.ctx().data(|d| d.get_temp::<f32>(prev_room)).is_none_or(|prev| h < prev);
     // Beside the rows, as `show_menu`'s bar is (#3636), not over them.
     ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-    let scroll = egui::ScrollArea::vertical().max_height(h).show(ui, |ui| {
+    let mut area = egui::ScrollArea::vertical().max_height(h);
+    if to_top {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    let scroll = area.show(ui, |ui| {
         // The rows keep the width a plain submenu gives them; the bar sits beside them.
         ui.set_min_width(SUBMENU_MIN_W);
         ui.scope_builder(egui::UiBuilder::new().scope_id(rows_id), add);
@@ -1384,8 +1501,12 @@ pub fn icon_button(ui: &mut Ui, icon: &str, hover: &str) -> Response {
 /// with `hint` and, once it holds text, a ✕ that clears it, across the width it is given (the
 /// caller adds margins and any separator). Escape clears the text, and on an empty box lets go
 /// of the focus. Returns the text box's response, marked changed when the ✕ or Escape clear it.
+///
+/// In a menu (#5255), ↑ and ↓ go on to the menu's rows, Enter does nothing, and Escape clears the
+/// text, or on an empty box closes the menu, without going further.
 pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str) -> Response {
     let t = Tokens::get(ui.ctx());
+    let menu = egui::containers::menu::is_in_menu(ui);
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
         icons::paint(ui.painter(), r, "search", t.text_dim, t.accent);
@@ -1393,10 +1514,21 @@ pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str) -> Response {
         let room = ui.available_width() - if clear { 22.0 + ui.spacing().item_spacing.x } else { 0.0 };
         // The box keeps Escape (egui would drop its focus on it before the global shortcuts ran,
         // which then take the key): Escape clears the text, and on an empty box lets go.
-        let keys = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, escape: true, ..Default::default() };
-        let edit = egui::TextEdit::singleline(text).hint_text(hint).frame(egui::Frame::NONE);
+        // In a menu ↑ and ↓ are the menu's, but for an input method's candidates.
+        let composing = menu && composing(ui);
+        let vertical_arrows = !menu || composing;
+        let keys = egui::EventFilter { horizontal_arrows: true, vertical_arrows, escape: true, ..Default::default() };
+        let mut edit = egui::TextEdit::singleline(text).hint_text(hint).frame(egui::Frame::NONE);
+        if menu {
+            // Enter would take the focus from the box.
+            edit = edit.return_key(None::<egui::KeyboardShortcut>);
+        }
         let mut edit = ui.add(edit.desired_width(room).event_filter(keys));
-        if edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if menu {
+            // egui gives screen readers the hint as a placeholder only.
+            ui.ctx().accesskit_node_builder(edit.id, |node| node.set_label(hint));
+            menu_search_keys(ui, &mut edit, text, composing);
+        } else if edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             if text.is_empty() {
                 edit.surrender_focus();
             } else {
@@ -1405,7 +1537,9 @@ pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str) -> Response {
             }
         }
         if clear {
-            let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+            // In a menu the ✕ takes no focus, so ↓ from the box reaches the first row.
+            let sense = if menu { Sense::CLICK } else { Sense::click() };
+            let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), sense);
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Clear")));
             if resp.hovered() {
                 ui.painter().rect_filled(r, CornerRadius::same(5), t.hover);
@@ -1419,6 +1553,81 @@ pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str) -> Response {
         edit
     })
     .inner
+}
+
+/// Whether an input method is composing text in the box drawn in `ui`: its Preedit, kept until
+/// the text is committed or dropped, or the box is no longer shown.
+fn composing(ui: &Ui) -> bool {
+    let id = ui.scope_id().with("composing");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let latest = ui.input(|i| {
+        i.events.iter().rev().find_map(|e| match e {
+            egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => Some(!text.is_empty()),
+            egui::Event::Ime(egui::ImeEvent::Commit(_)) => Some(false),
+            _ => None,
+        })
+    });
+    let kept = ui.data(|d| d.get_temp::<(bool, u64)>(id)).filter(|(_, at)| at + 1 >= pass);
+    let now = latest.unwrap_or_else(|| kept.is_some_and(|(on, _)| on));
+    ui.data_mut(|d| d.insert_temp(id, (now, pass)));
+    now
+}
+
+/// The pass a menu's search box last held text in.
+fn menu_search_text_id() -> egui::Id {
+    egui::Id::unique("menu_search_text")
+}
+
+/// Set when a menu's search box takes an Escape.
+fn menu_search_escape_id() -> egui::Id {
+    egui::Id::unique("menu_search_escape")
+}
+
+/// Whether a menu's search box holds text, this pass or the last: Escape is its own, to clear it,
+/// before it closes the menu (#5255).
+pub(crate) fn menu_search_holds_text(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(menu_search_text_id())).is_some_and(|held| held + 1 >= pass)
+}
+
+/// Whether a menu's search box took an Escape since this was last asked.
+pub(crate) fn take_menu_search_escape(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(menu_search_escape_id())).is_some()
+}
+
+/// [`search_field`]'s Enter and Escape in a menu, taken so that neither reaches the menu, a dialog
+/// or the map behind. While an input method is composing, or on the frame it ends, they do nothing.
+/// Also keeps the focus on the box from an arrow that came as composing began.
+fn menu_search_keys(ui: &mut Ui, edit: &mut Response, text: &mut String, composing: bool) {
+    let ime = composing || ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))));
+    if composing && edit.has_focus() {
+        // egui read this frame's ↑ or ↓ by the last frame's filter, before composing: drop the
+        // move before the menu takes it to a row.
+        ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    }
+    if edit.has_focus() {
+        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    }
+    // Escape also with the focus on a row, while the box has text.
+    if edit.has_focus() || !text.is_empty() {
+        // A held key clears once, and doesn't go on to close the menu.
+        let pressed = ui
+            .input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, .. })));
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) && pressed && !ime {
+            if text.is_empty() {
+                ui.close();
+            } else {
+                text.clear();
+                edit.mark_changed();
+                edit.request_focus();
+            }
+            ui.data_mut(|d| d.insert_temp(menu_search_escape_id(), true));
+        }
+    }
+    if !text.is_empty() {
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.data_mut(|d| d.insert_temp(menu_search_text_id(), pass));
+    }
 }
 
 /// A colour button whose picker has no "Additive" blending (#381). RustGIS symbols blend normally

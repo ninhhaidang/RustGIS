@@ -15,7 +15,7 @@ use rustgis_engine::map::symbology::{HALO_WIDTH, auto_halo};
 use rustgis_engine::render::families;
 use serde_json::json;
 
-use crate::widgets::Dragged;
+use crate::widgets::{Dragged, FilterOf};
 
 /// The most installed families the Font list shows at once, as the Labeling pane's; the rest are
 /// found by typing part of a name.
@@ -92,7 +92,8 @@ pub fn stat_menu(ui: &mut Ui, layers: &[StatLayer], mut pick: impl FnMut(String)
 /// A submenu per layer: a count and, for each numeric field, its sum, mean, least and greatest.
 pub fn stat_layers(ui: &mut Ui, layers: &[StatLayer], pick: &mut impl FnMut(String)) {
     for layer in layers {
-        crate::widgets::submenu(ui, &crate::i18n::shaped(&layer.name), |ui| {
+        let label = crate::i18n::shaped(&layer.name);
+        crate::widgets::filter_submenu(ui, &label, FilterOf::Fields, layer.fields.len(), |ui, list| {
             let mut add = |ui: &mut Ui, what: &str, token: String| {
                 if ui.button(crate::i18n::shaped(&format!("{what}  {token}"))).clicked() {
                     pick(token);
@@ -100,7 +101,7 @@ pub fn stat_layers(ui: &mut Ui, layers: &[StatLayer], pick: &mut impl FnMut(Stri
                 }
             };
             add(ui, tl_raw!("Count"), format!("{{count:{}}}", layer.name));
-            for field in &layer.fields {
+            for field in layer.fields.iter().filter(|f| list.keeps(f)) {
                 crate::widgets::submenu(ui, &crate::i18n::shaped(field), |ui| {
                     for (code, what) in
                         [("sum", tl_raw!("Sum")), ("mean", tl_raw!("Mean")), ("min", tl_raw!("Least")), ("max", tl_raw!("Greatest"))]

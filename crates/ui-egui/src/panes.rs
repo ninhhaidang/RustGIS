@@ -26,7 +26,7 @@ use rustgis_engine::map::{
 use serde_json::{Value, json};
 
 use crate::theme::{Tokens, c32, regular, rgba, semibold};
-use crate::widgets::Dragged;
+use crate::widgets::{Dragged, FilterOf};
 use crate::{LayersView, LeftPane, RightPane, RustGisApp, icons};
 
 /// The map's narrowest width beside a right pane dragged wide.
@@ -2701,12 +2701,12 @@ fn extrusion_menu(app: &mut RustGisApp, ui: &mut Ui, picked: &[u32]) {
     };
     let by = |f: &str| crate::i18n::fmt("By {field}", &[("field", f)]);
     let no_field = tl!("These layers share no numeric field.");
-    crate::widgets::submenu(ui, tl!("Extrusion"), |ui| {
+    crate::widgets::filter_submenu(ui, tl!("Extrusion"), FilterOf::Fields, fields.len(), |ui, list| {
         head(ui);
         if ui.button(tl!("None")).clicked() {
             run(app, ui, "layer.extrusion", json!({"type": "none"}));
         }
-        for f in &fields {
+        for f in fields.iter().filter(|f| list.keeps(f)) {
             if ui.button(by(f)).clicked() {
                 run(app, ui, "layer.extrusion", json!({"type": "field", "field": f}));
             }
@@ -2720,12 +2720,12 @@ fn extrusion_menu(app: &mut RustGisApp, ui: &mut Ui, picked: &[u32]) {
             .on_disabled_hover_text(tl!("Extrude them all first: the base is what their walls stand on."));
         return;
     }
-    crate::widgets::submenu(ui, tl!("Extrusion Base"), |ui| {
+    crate::widgets::filter_submenu(ui, tl!("Extrusion Base"), FilterOf::Fields, fields.len(), |ui, list| {
         head(ui);
         if ui.button(tl!("Ground")).clicked() {
             run(app, ui, "layer.extrusionBase", json!({"field": null, "base": 0}));
         }
-        for f in &fields {
+        for f in fields.iter().filter(|f| list.keeps(f)) {
             if ui.button(by(f)).clicked() {
                 run(app, ui, "layer.extrusionBase", json!({"field": f}));
             }
@@ -9581,8 +9581,18 @@ pub(crate) fn source_details(ui: &mut Ui, l: &Layer, t: &Tokens) {
 
 /// A band's display name: "Band 3" in the interface language.
 pub fn band_name(name: &str) -> String {
+    band_number(name).map_or_else(|| name.to_string(), |n| crate::i18n::fmt("Band {n}", &[("n", n)]))
+}
+
+/// [`band_name`] in logical order, as typed text is matched.
+pub(crate) fn band_name_raw(name: &str) -> String {
+    band_number(name).map_or_else(|| name.to_string(), |n| crate::i18n::fmt_raw("Band {n}", &[("n", n)]))
+}
+
+/// The number of a band named "Band n", as a band with no name of its own is.
+fn band_number(name: &str) -> Option<&str> {
     let n = name.trim_start_matches(|c: char| !c.is_ascii_digit());
-    if !n.is_empty() && name == format!("Band {n}") { crate::i18n::fmt("Band {n}", &[("n", n)]) } else { name.to_string() }
+    (!n.is_empty() && name == format!("Band {n}")).then_some(n)
 }
 
 /// Legend rows for a raster layer, indented by `indent`.

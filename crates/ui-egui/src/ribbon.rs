@@ -13,8 +13,9 @@ use serde_json::{Value, json};
 
 use crate::theme::{Tokens, regular, semibold};
 use crate::widgets::{
-    CONTENT_H, Dragged, LABEL_H, big, big_form_menu, big_menu, big_split_form_menu, big_split_menu, choice_button, choice_row, col, group,
-    holds_settings, menu_item, picked, small, small_form_menu, small_menu, submenu, submenu_row, text_w,
+    CONTENT_H, Dragged, FilterOf, LABEL_H, big, big_form_menu, big_menu, big_split_form_menu, big_split_menu, choice_button, choice_row,
+    col, filter_submenu, filter_submenu_row, group, holds_settings, menu_item, picked, small, small_form_menu, small_menu, submenu,
+    submenu_row, text_w,
 };
 use crate::{RightPane, RustGisApp, icons};
 
@@ -1524,16 +1525,16 @@ fn report_group(app: &mut RustGisApp, ui: &mut Ui) {
                         .map(|l| l.dataset.fields.iter().map(|f| f.name.clone()).collect())
                         .unwrap_or_default();
                     let field_menu = |ui: &mut Ui, app: &mut RustGisApp, label: &str, id: &str, key: &str| {
-                        submenu_row(ui, "", tl!(label), |ui| {
-                            for f in &fields {
+                        filter_submenu_row(ui, "", tl!(label), FilterOf::Fields, fields.len(), |ui, list| {
+                            for f in fields.iter().filter(|f| list.keeps(f)) {
                                 menu_item(ui, app, "", f, id, json!({key: f}));
                             }
                         });
                     };
                     field_menu(ui, app, "Field", "report.field", "field");
                     menu_item(ui, app, "field", "Autofill Fields", "report.autofill", Value::Null);
-                    submenu_row(ui, "", tl!("Statistics"), |ui| {
-                        for f in &fields {
+                    filter_submenu_row(ui, "", tl!("Statistics"), FilterOf::Fields, fields.len(), |ui, list| {
+                        for f in fields.iter().filter(|f| list.keeps(f)) {
                             submenu_row(ui, "", f.as_str(), |ui| {
                                 for k in ["count", "sum", "mean", "min", "max"] {
                                     menu_item(ui, app, "", k, "report.statistics", json!({"field": f, "kind": k}));
@@ -5563,11 +5564,11 @@ fn heat_map_controls(app: &mut RustGisApp, ui: &mut Ui, id: u32, heat: &rustgis_
     // A submenu, not a dropdown: a dropdown's list is a popup of its own, and opening it closed
     // this menu (#4529). A pick leaves the menu and the list open, as the radios above do.
     let label = crate::i18n::fmt("Weight: {field}", &[("field", &shown.unwrap_or_else(|| none.clone()))]);
-    crate::widgets::long_submenu(ui, &label, |ui| {
+    filter_submenu(ui, &label, FilterOf::Fields, fields.len(), |ui, list| {
         if ui.radio(heat.weight.is_none(), &none).clicked() {
             set(app, json!({"weight": null}));
         }
-        for f in fields {
+        for f in fields.iter().filter(|f| list.keeps(f)) {
             // Quoted, so a name with a space or a sign in it ("Pop total") reads as the field.
             let quoted = format!("\"{}\"", f.replace('"', "\"\""));
             let chosen = heat.weight.as_deref().is_some_and(|w| w == f || w == quoted);
@@ -5616,9 +5617,16 @@ fn heat_map_controls(app: &mut RustGisApp, ui: &mut Ui, id: u32, heat: &rustgis_
     } else {
         tl!(heat.ramp.label()).to_string()
     };
-    crate::widgets::long_submenu(ui, &crate::i18n::fmt("Colours: {ramp}", &[("ramp", &current)]), |ui| {
+    let label = crate::i18n::fmt("Colours: {ramp}", &[("ramp", &current)]);
+    let ramps = rustgis_engine::map::Ramp::ALL.len() + custom.len();
+    filter_submenu(ui, &label, FilterOf::Other, ramps, |ui, list| {
         for r in rustgis_engine::map::Ramp::ALL.into_iter().chain(custom) {
-            let label = if matches!(r, rustgis_engine::map::Ramp::Custom(_)) { r.label().to_string() } else { tl!(r.label()).to_string() };
+            let custom = matches!(r, rustgis_engine::map::Ramp::Custom(_));
+            // The name as typed: a translated one before it is put in display order.
+            if !list.keeps(if custom { r.label() } else { tl_raw!(r.label()) }) {
+                continue;
+            }
+            let label = if custom { r.label().to_string() } else { tl!(r.label()).to_string() };
             if ui.radio(r == heat.ramp, label).clicked() {
                 set(app, json!({"ramp": r.name()}));
             }
@@ -6239,8 +6247,8 @@ fn drawing_group(app: &mut RustGisApp, ui: &mut Ui, layer: &rustgis_engine::map:
                 let _ = app.run("layer.symbology", json!({"type": "single"}));
                 ui.close();
             }
-            submenu(ui, tl!("Unique Values"), |ui| {
-                for f in &text_f {
+            filter_submenu(ui, tl!("Unique Values"), FilterOf::Fields, text_f.len(), |ui, list| {
+                for f in text_f.iter().filter(|f| list.keeps(f)) {
                     let selected = renderer_kind == RendererKind::Unique && renderer_field.as_deref() == Some(f);
                     if choice_row(ui, selected, f.as_str()).clicked() {
                         let _ = app.run("layer.symbology", json!({"type": "unique", "field": f}));
@@ -6248,8 +6256,8 @@ fn drawing_group(app: &mut RustGisApp, ui: &mut Ui, layer: &rustgis_engine::map:
                     }
                 }
             });
-            submenu(ui, tl!("Graduated Colors"), |ui| {
-                for f in &numeric {
+            filter_submenu(ui, tl!("Graduated Colors"), FilterOf::Fields, numeric.len(), |ui, list| {
+                for f in numeric.iter().filter(|f| list.keeps(f)) {
                     let selected = renderer_kind == RendererKind::Graduated && renderer_field.as_deref() == Some(f);
                     if choice_row(ui, selected, f.as_str()).clicked() {
                         let mut p = graduated_kept.clone();
@@ -6265,8 +6273,8 @@ fn drawing_group(app: &mut RustGisApp, ui: &mut Ui, layer: &rustgis_engine::map:
                 }
             });
             if is_point {
-                submenu(ui, tl!("Proportional Symbols"), |ui| {
-                    for f in &numeric {
+                filter_submenu(ui, tl!("Proportional Symbols"), FilterOf::Fields, numeric.len(), |ui, list| {
+                    for f in numeric.iter().filter(|f| list.keeps(f)) {
                         let selected = renderer_kind == RendererKind::Proportional && renderer_field.as_deref() == Some(f);
                         if choice_row(ui, selected, f.as_str()).clicked() {
                             let _ = app.run("layer.symbology", json!({"type": "proportional", "field": f}));
@@ -6509,8 +6517,9 @@ fn raster_style_groups(app: &mut RustGisApp, ui: &mut Ui) {
                 }
                 ui.separator();
                 for (key, label, slot) in [("red", "Red", 0usize), ("green", "Green", 1), ("blue", "Blue", 2)] {
-                    submenu(ui, tl!(label), |ui| {
-                        for (i, b) in bands.iter().enumerate() {
+                    filter_submenu(ui, tl!(label), FilterOf::Other, bands.len(), |ui, list| {
+                        // Numbered before they are filtered.
+                        for (i, b) in bands.iter().enumerate().filter(|(_, b)| list.keeps(&crate::panes::band_name_raw(b))) {
                             if choice_row(ui, cur.and_then(|c| c.get(slot).copied()) == Some(i), crate::panes::band_name(b)).clicked() {
                                 let _ = app.run("raster.bands", json!({ key: i + 1 }));
                                 ui.close();
@@ -9541,6 +9550,178 @@ mod tests {
         for i in 0..count {
             app.session.map_mut().add_dataset(Dataset::new(format!("Mask {i:02}"), GeometryType::Polygon, vec![]));
         }
+    }
+
+    /// A field list past 12 rows has a filter box, which a click leaves open and typing narrows,
+    /// case ignored (#5255).
+    #[test]
+    fn a_long_field_submenu_has_a_filter_box_that_narrows_its_rows() {
+        use egui::accesskit::Role;
+        let mut app = cities_sixty_fields();
+        // Values to graduate by.
+        app.run("edit.calculateField", json!({"layer": "Cities", "field": "n59", "expression": "pop_max"})).unwrap();
+        let mut h = tab_harness(app, feature_style_groups);
+        let open = |h: &mut egui_kittest::Harness<'static, RustGisApp>| {
+            h.query_all_by_label_contains("Primary").next().unwrap().click();
+            h.run();
+            h.query_all_by_label_contains("Graduated Colors").next().unwrap().hover();
+            h.run_steps(3);
+        };
+        open(&mut h);
+        let at = h.get_by_role_and_label(Role::TextInput, "Search fields").rect();
+        h.get_by_role_and_label(Role::TextInput, "Search fields").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("n00").is_some(), "a click in the box keeps the list open");
+        h.event(egui::Event::Text("N5".into()));
+        h.run_steps(3);
+        for row in ["n50", "n59"] {
+            assert!(h.query_by_label(row).is_some(), "{row} contains the text");
+        }
+        for row in ["n00", "pop_max"] {
+            assert!(h.query_by_label(row).is_none(), "{row} doesn't contain the text");
+        }
+        assert_eq!(h.get_by_role_and_label(Role::TextInput, "Search fields").rect().min, at.min, "the box stays where it was");
+        h.get_by_label("n59").click();
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::TextInput, "Search fields").is_none(), "a pick closes the menu");
+        let app = h.state();
+        let layer = app.session.active_layer.and_then(|id| app.session.map().layer(id)).unwrap();
+        assert_eq!(layer.renderer.field(), Some("n59"));
+        open(&mut h);
+        assert!(h.query_by_label("n00").is_some(), "the reopened list is whole");
+        assert_eq!(h.get_by_role_and_label(Role::TextInput, "Search fields").value().unwrap_or_default(), "", "and the box is empty");
+    }
+
+    /// A short field list has no filter box (#5255).
+    #[test]
+    fn a_short_field_submenu_has_no_filter_box() {
+        let mut h = tab_harness(cities(), feature_style_groups);
+        h.query_all_by_label_contains("Primary").next().unwrap().click();
+        h.run();
+        h.query_all_by_label_contains("Graduated Colors").next().unwrap().hover();
+        h.run_steps(3);
+        assert!(h.query_by_label("pop_max").is_some(), "the list is open");
+        assert!(h.query_by_role(egui::accesskit::Role::TextInput).is_none());
+    }
+
+    /// From the keyboard the list opens with the cursor in the filter box; Enter picks nothing
+    /// there, ↓ goes on to the first row, past the box's ✕, and Enter picks it (#5255).
+    #[test]
+    fn a_filter_box_passes_the_arrows_on_to_its_rows() {
+        use egui::accesskit::Role;
+        let mut h = tab_harness(cities_sixty_fields(), feature_style_groups);
+        h.get_by_label("Heat Map").click();
+        h.run();
+        h.query_all_by_label_contains("Weight").next().unwrap().focus();
+        h.run();
+        h.key_press(egui::Key::Space);
+        h.run_steps(3);
+        let field = |h: &egui_kittest::Harness<'static, RustGisApp>| {
+            h.get_by_role_and_label(Role::TextInput, "Search fields").value().unwrap_or_default()
+        };
+        assert!(h.get_by_role_and_label(Role::TextInput, "Search fields").is_focused(), "the box has the cursor");
+        assert_eq!(field(&h), "", "the Space that opened the list isn't typed");
+        h.event(egui::Event::Text("n5".into()));
+        h.run_steps(3);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(cities_heat(&h).weight, None, "Enter in the box picks nothing");
+        assert!(h.get_by_role_and_label(Role::TextInput, "Search fields").is_focused(), "and keeps the cursor there");
+        // None stays, filtered or not, and is the first row.
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+        assert!(h.get_by_label("None (1 each)").is_focused(), "\u{2193} goes to the first row");
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+        assert!(h.get_by_label("n50").is_focused(), "then to the first field that matches");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(cities_heat(&h).weight.as_deref(), Some("\"n50\""));
+        assert_eq!(field(&h), "n5", "a settings menu stays open, and so does its filter");
+    }
+
+    /// A held Escape clears the filter and no more: its repeats leave the menu open, without the
+    /// global shortcuts too (#5255).
+    #[test]
+    fn a_held_escape_only_clears_the_filter() {
+        let mut h = tab_harness(cities_sixty_fields(), feature_style_groups);
+        h.query_all_by_label_contains("Primary").next().unwrap().click();
+        h.run();
+        h.query_all_by_label_contains("Graduated Colors").next().unwrap().hover();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search fields").click();
+        h.run_steps(3);
+        h.event(egui::Event::Text("n5".into()));
+        h.run_steps(3);
+        assert!(h.query_by_label("n00").is_none(), "the list is filtered");
+        for _ in 0..2 {
+            h.key_down(egui::Key::Escape);
+            h.run_steps(3);
+            assert!(h.query_by_label("n00").is_some(), "the text is cleared and the menu stays open");
+        }
+        h.key_up(egui::Key::Escape);
+        h.run_steps(3);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_label("n00").is_none(), "a new press closes the menu");
+    }
+
+    /// Text no row contains says so, keeps the rows that always stay, and ✕ brings the list back;
+    /// colour ramps are matched by name too (#5255).
+    #[test]
+    fn a_filter_nothing_matches_says_so() {
+        use egui::accesskit::Role;
+        for (opener, hint, nothing, fixed) in
+            [("Weight", "Search fields", "No fields match", Some("None (1 each)")), ("Colours", "Search", "No matches", None)]
+        {
+            let mut h = tab_harness(cities_sixty_fields(), feature_style_groups);
+            h.get_by_label("Heat Map").click();
+            h.run();
+            h.query_all_by_label_contains(opener).next().unwrap().click();
+            h.run_steps(3);
+            let rows = h.query_all_by_role(Role::RadioButton).count();
+            h.get_by_role_and_label(Role::TextInput, hint).click();
+            h.run_steps(3);
+            h.event(egui::Event::Text("no such row".into()));
+            h.run_steps(3);
+            assert!(h.query_by_label(nothing).is_some(), "{opener}: {nothing}");
+            if let Some(fixed) = fixed {
+                assert!(h.query_by_label(fixed).is_some(), "{opener}: {fixed} stays");
+            }
+            h.get_by_label("Clear").click();
+            h.run_steps(3);
+            assert!(h.query_by_label(nothing).is_none(), "{opener}: ✕ clears the text");
+            assert_eq!(h.query_all_by_role(Role::RadioButton).count(), rows, "{opener}: the list is whole again");
+        }
+    }
+
+    /// A filtered band list sends the number of the band picked, not of its place in the list
+    /// (#5255).
+    #[test]
+    fn a_filtered_band_list_sends_the_bands_own_number() {
+        use egui::accesskit::Role;
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let r = Raster::new("Scene", 2, 2, vec![vec![0.0; 4]; 13], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        app.session.map_mut().add_raster("Scene", rustgis_engine::map::RasterLayer::from_path(r, "x.tif"));
+        app.run("layer.select", json!({"layer": "Scene"})).unwrap();
+        let mut h = tab_harness(app, raster_style_groups);
+        h.get_by_label_contains("Combination").click();
+        h.run();
+        h.get_by_label("Red").hover();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::TextInput, "Search").click();
+        h.run_steps(3);
+        h.event(egui::Event::Text("13".into()));
+        h.run_steps(3);
+        assert!(h.query_by_label("Band 1").is_none(), "only the bands that match stay");
+        h.get_by_label("Band 13").click();
+        h.run_steps(3);
+        let app = h.state();
+        let layer = app.session.active_layer.and_then(|id| app.session.map().layer(id)).unwrap();
+        let style = &layer.raster.as_ref().unwrap().style;
+        assert!(matches!(style.renderer, RasterRenderer::Rgb { red: 12, .. }), "{:?}", style.renderer);
     }
 
     /// Long polygon choices stay in their scrolling submenu, leaving the raster form in the

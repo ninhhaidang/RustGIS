@@ -409,3 +409,124 @@ fn a_long_time_field_list_keeps_its_last_row_in_reach() {
     assert_eq!(field(h.state()), "c99");
     assert!(h.query_by_label_contains("Field: c99").is_some(), "the Layers menu is shown");
 }
+
+fn escape_event(pressed: bool, repeat: bool) -> egui::Event {
+    egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat, modifiers: egui::Modifiers::NONE }
+}
+
+/// A polygon layer of 20 numeric fields, two vertices of a selection polygon waiting on the map,
+/// and Style's Graduated Colors list open with "n1" typed in its filter box.
+fn filtered_field_list() -> Harness {
+    use egui::accesskit::Role;
+    let properties: serde_json::Map<String, serde_json::Value> = (0..20).map(|i| (format!("n{i:02}"), json!(i))).collect();
+    let text = json!({"type": "FeatureCollection", "features": [{
+        "type": "Feature", "properties": properties,
+        "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]]]}
+    }]})
+    .to_string();
+    let mut app = empty_app();
+    let (dataset, _) = read_geojson(&text, "Areas").unwrap();
+    app.session.map_mut().add_dataset(dataset);
+    app.run("layer.select", json!({"layer": "Areas"})).unwrap();
+    app.run("tool.set", json!({"tool": "selectPolygon"})).unwrap();
+    app.ui.tab = "Style".into();
+    let mut h = harness(app);
+    let center = h.state().map.view_rect.expect("map view").0.center();
+    click_map(&mut h, center - egui::vec2(80.0, 40.0));
+    click_map(&mut h, center + egui::vec2(80.0, 40.0));
+    assert_eq!(h.state().map.sketch_len(), 2);
+    h.get_by_label_contains("Primary").click();
+    h.run();
+    h.get_by_label_contains("Graduated Colors").hover();
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, "Search fields").click();
+    h.run();
+    h.event(egui::Event::Text("n1".into()));
+    h.run();
+    assert!(h.query_by_label("n19").is_some() && h.query_by_label("n00").is_none(), "the list is filtered");
+    h
+}
+
+/// Escape with text in a menu's filter box clears it and leaves the menu open; on the empty box it
+/// closes the menu. Neither reaches the map, held or not (#5255).
+#[test]
+fn escape_in_a_field_filter_clears_it_then_closes_the_menu_and_keeps_the_polygon_selection() {
+    let mut h = filtered_field_list();
+    let kept = |h: &Harness, what: &str| {
+        assert_eq!(h.state().map.sketch_len(), 2, "{what}: the polygon selection is kept");
+        assert_eq!(h.state().session.tool, Tool::SelectPolygon, "{what}: the tool is kept");
+    };
+    for repeat in [false, true] {
+        h.event(escape_event(true, repeat));
+        h.run();
+        assert!(h.query_by_label("n00").is_some(), "the text is cleared (repeat: {repeat})");
+        assert!(egui::Popup::is_any_open(&h.ctx), "the menu stays open (repeat: {repeat})");
+        kept(&h, "clearing");
+    }
+    h.event(escape_event(false, false));
+    h.run();
+    for repeat in [false, true] {
+        h.event(escape_event(true, repeat));
+        h.run();
+        assert!(!egui::Popup::is_any_open(&h.ctx), "Escape on the empty box closes the menu (repeat: {repeat})");
+        kept(&h, "closing");
+    }
+}
+
+/// The same with the focus on a row of the filtered list (#5255).
+#[test]
+fn escape_on_a_filtered_row_clears_the_filter_first() {
+    let mut h = filtered_field_list();
+    h.key_press(egui::Key::ArrowDown);
+    h.run();
+    assert!(h.get_by_label("n10").is_focused(), "\u{2193} goes from the box to the first row");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.query_by_label("n00").is_some(), "the text is cleared");
+    assert!(egui::Popup::is_any_open(&h.ctx), "the menu stays open");
+    assert_eq!(h.state().map.sketch_len(), 2);
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(!egui::Popup::is_any_open(&h.ctx), "a second Escape closes the menu");
+    assert_eq!(h.state().map.sketch_len(), 2);
+    assert_eq!(h.state().session.tool, Tool::SelectPolygon);
+}
+
+/// An Escape or Enter that comes while an input method composes text in a filter box is the input
+/// method's: the menu stays open and nothing is picked (#5255).
+#[test]
+fn an_input_methods_escape_and_enter_leave_a_filtered_menu_open() {
+    let mut h = filtered_field_list();
+    let preedit = |text: &str| egui::Event::Ime(egui::ImeEvent::Preedit { text: text.into(), active_range_chars: None });
+    for (text, pressed) in [("9", egui::Key::Enter), ("", egui::Key::Escape)] {
+        // Both in one frame, as an input method sends them.
+        let key =
+            |down| egui::Event::Key { key: pressed, physical_key: None, pressed: down, repeat: false, modifiers: egui::Modifiers::NONE };
+        h.input_mut().events.extend([preedit(text), key(true), key(false)]);
+        h.run();
+        assert!(egui::Popup::is_any_open(&h.ctx), "{pressed:?}: the menu stays open");
+        assert!(h.query_by_label("n19").is_some(), "{pressed:?}: the list stays");
+        assert_eq!(h.state().map.sketch_len(), 2);
+    }
+    assert!(h.query_by_label("n00").is_none(), "the text typed before composing is kept");
+}
+
+/// An arrow that comes in the frame an input method starts composing is the input method's too:
+/// the focus stays in the filter box (#5255).
+#[test]
+fn an_arrow_as_an_input_method_starts_composing_stays_in_the_filter_box() {
+    let preedit = |text: &str| egui::Event::Ime(egui::ImeEvent::Preedit { text: text.into(), active_range_chars: None });
+    for arrow in [egui::Key::ArrowDown, egui::Key::ArrowUp] {
+        let mut h = filtered_field_list();
+        let key =
+            |down| egui::Event::Key { key: arrow, physical_key: None, pressed: down, repeat: false, modifiers: egui::Modifiers::NONE };
+        h.input_mut().events.extend([preedit("9"), key(true), key(false)]);
+        h.run();
+        assert!(h.ctx.text_edit_focused(), "{arrow:?}: the box keeps the focus");
+        h.input_mut().events.push(preedit(""));
+        h.run();
+        h.key_press(arrow);
+        h.run();
+        assert!(!h.ctx.text_edit_focused(), "{arrow:?}: once composing ends, it goes to the rows");
+    }
+}

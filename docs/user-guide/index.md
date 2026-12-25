@@ -134,6 +134,10 @@ end, by double-clicking a tab, or with ++ctrl+f1++ (++cmd+f1++ on macOS, where F
 key). Click a tab to peek at its commands while collapsed. When the window is narrower than the
 ribbon, arrows at its ends scroll it.
 
+A submenu that lists more than 12 fields, bands or colour ramps starts with a search box: type part
+of a name to keep only the rows that contain it, whatever its case. ++down++ goes from the box to
+the rows. ++esc++ clears the text, and on an empty box closes the menu.
+
 ### Messages
 
 Open **View › Windows › Messages**, click the status-bar notice or **Messages** button,

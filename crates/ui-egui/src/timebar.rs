@@ -8,7 +8,7 @@ use rustgis_engine::map::time::{TimeSlider, has_dates, histogram, instants, time
 use serde_json::{Value, json};
 
 use crate::theme::{Tokens, regular, semibold};
-use crate::widgets::small;
+use crate::widgets::{FilterOf, small};
 use crate::{RustGisApp, icons};
 
 /// The bar's own state.
@@ -364,8 +364,9 @@ fn layers_menu(app: &mut RustGisApp, ui: &mut Ui) {
                     // A submenu, not a dropdown: a dropdown's list is a popup of its own, and opening
                     // it closed this menu (#4529). A pick leaves the menu open. It scrolls: whole
                     // numbers 1000–9999 read as years, so a table of counts can list many fields.
-                    crate::widgets::long_submenu(ui, &crate::i18n::fmt("Field: {field}", &[("field", &current)]), |ui| {
-                        for (f, share) in fields {
+                    let label = crate::i18n::fmt("Field: {field}", &[("field", &current)]);
+                    crate::widgets::filter_submenu(ui, &label, FilterOf::Fields, fields.len(), |ui, list| {
+                        for (f, share) in fields.iter().filter(|(f, _)| list.keeps(f)) {
                             if ui.radio(*f == current, field_share(f, *share)).clicked() {
                                 let _ = app.run("time.bind", json!({"layer": id, "field": f}));
                             }

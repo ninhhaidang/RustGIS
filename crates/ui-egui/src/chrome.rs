@@ -1174,6 +1174,10 @@ pub(crate) fn parse_scale(text: &str) -> Option<f64> {
 
 /// Global keyboard shortcuts.
 pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
+    // A menu's search box took an Escape (#5255): the held key's repeats go no further.
+    if crate::widgets::take_menu_search_escape(ctx) {
+        crate::inuse::drop_repeats(app, Key::Escape);
+    }
     if behind_a_dialog(app, ctx) {
         return;
     }
@@ -1181,9 +1185,15 @@ pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
     // A text field focused, not any widget (a button reached with Tab): it has an undo of its own.
     let text_field = ctx.text_edit_focused();
     // Close a menu before the map can read the same Escape as cancelling a sketch or drag. A
-    // field, completion menu or CRS list in the popup keeps its existing Escape behaviour.
+    // field, completion menu or CRS list in the popup keeps its existing Escape behaviour, and a
+    // menu's filtered list clears its filter first (#5255).
     let popup_open = egui::Popup::is_any_open(ctx);
-    if popup_open && !typing && !text_field && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+    if popup_open
+        && !typing
+        && !text_field
+        && !crate::widgets::menu_search_holds_text(ctx)
+        && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+    {
         egui::Popup::close_all(ctx);
         crate::inuse::drop_repeats(app, Key::Escape);
     }
