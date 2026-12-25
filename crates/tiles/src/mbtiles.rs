@@ -553,7 +553,13 @@ mod tests {
             free.fetch_and(metadata_reads().0.try_lock().is_ok(), Ordering::SeqCst);
             true
         });
-        let _ = crate::cache::with_still(still, || info_ready("/reentrant-pending-read.mbtiles", Duration::ZERO));
+        // Already under way, so no worker is spawned: a worker removing its key would hold the lock
+        // while the caller's check looks, and fail it though the caller holds nothing (#5673).
+        let address = "/reentrant-pending-read.mbtiles";
+        let key = (address.to_string(), info_epoch(address).1);
+        metadata_reads().0.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), Instant::now());
+        let _ = crate::cache::with_still(still, || info_ready(address, Duration::ZERO));
+        metadata_reads().0.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
         assert!(checks.load(Ordering::SeqCst) >= 2, "the post-wait check must execute");
         assert!(available.load(Ordering::SeqCst), "Still ran with pending metadata reads locked");
     }
