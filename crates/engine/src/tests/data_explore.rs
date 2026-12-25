@@ -279,3 +279,109 @@ fn windowed_layer_row_number_matches_map_visibility() {
     let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
     assert_eq!(said, ["sites: the exploration of 'v' leaves out the 2 feature(s) its definition query hides", PART_READ]);
 }
+
+/// A layer of points with one `Double` field per name, filled from the columns given.
+fn floats(name: &str, columns: &[(&str, Vec<V>)]) -> Session {
+    let mut s = Session::new(Project::default());
+    let mut ds =
+        Dataset::new(name, rustgis_data::GeometryType::Point, columns.iter().map(|(n, _)| Field::new(*n, FieldType::Double)).collect());
+    for r in 0..columns.first().map_or(0, |(_, c)| c.len()) {
+        let values = columns.iter().map(|(_, c)| c[r].clone()).collect();
+        ds.push(Some(Geometry::Point(rustgis_geom::Coord::new(r as f64, 0.0))), values);
+    }
+    crate::cmd::layer::add_dataset(&mut s, ds);
+    s
+}
+
+fn broken() -> Vec<V> {
+    [1.0, f64::NAN, 3.0, f64::INFINITY, 5.0].map(V::Float).to_vec()
+}
+
+fn clean() -> Vec<V> {
+    [1.0, 2.0, 3.0, 4.0, 5.0].map(V::Float).to_vec()
+}
+
+fn said(s: &Session, mark: u64) -> Vec<(String, Option<rustgis_data::loss::LossCode>)> {
+    s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect()
+}
+
+fn dropped(text: &str) -> (String, Option<rustgis_data::loss::LossCode>) {
+    (text.into(), Some(rustgis_data::loss::LossCode::DroppedValue))
+}
+
+#[test]
+fn values_that_are_not_finite_are_counted_in_one_notice() {
+    let mut s = floats("odd", &[("v", broken())]);
+    let mark = s.notice_mark();
+    let res = explore(&mut s, json!({"layer": "odd", "bins": 2}));
+    assert_eq!(res["rows"], 5, "{res}");
+    assert_eq!(res["histograms"][0]["counts"], json!([1, 2]));
+    assert_eq!((res["histograms"][0]["min"].clone(), res["histograms"][0]["max"].clone()), (json!(1.0), json!(5.0)));
+    assert_eq!(
+        said(&s, mark),
+        [dropped("odd: 2 value(s) in 'v' that aren't finite numbers (NaN, infinity or other text) left out of the exploration")]
+    );
+    assert!(matches!(
+        &s.notices_since(mark)[0].localized,
+        Some(crate::notice_text::NoticeText::Format {
+            key: "{layer}: {count} value(s) in {fields} that aren't finite numbers (NaN, infinity or other text) left out of the exploration",
+            args,
+        }) if args
+            == &[
+                ("layer", crate::notice_text::NoticeText::Plain("odd".into())),
+                ("count", crate::notice_text::NoticeText::Plain("2".into())),
+                ("fields", crate::notice_text::NoticeText::Plain("'v'".into())),
+            ]
+    ));
+    let stats = s.run("table.statistics", &json!({"layer": "odd", "field": "v"})).unwrap();
+    assert_eq!(stats["skipped"], 2, "the same rule as table.statistics");
+}
+
+#[test]
+fn only_the_affected_fields_are_named_each_once() {
+    let mut text = clean();
+    text[0] = V::Text("abc".into());
+    text[1] = V::Text(" ".into()); // blank text is empty, as in `table.statistics`
+    let mut s = floats("mix", &[("a", broken()), ("ok", clean()), ("b", text.clone())]);
+    let mark = s.notice_mark();
+    explore(&mut s, json!({"layer": "mix"}));
+    assert_eq!(
+        said(&s, mark),
+        [dropped("mix: 3 value(s) in 'a', 'b' that aren't finite numbers (NaN, infinity or other text) left out of the exploration")]
+    );
+    let stats = s.run("table.statistics", &json!({"layer": "mix", "field": "b"})).unwrap();
+    assert_eq!(stats["skipped"], 1);
+
+    let mut s = floats("wide", &[("a", broken()), ("b", broken()), ("c", broken()), ("d", text), ("ok", clean())]);
+    let mark = s.notice_mark();
+    explore(&mut s, json!({"layer": "wide"}));
+    assert_eq!(
+        said(&s, mark),
+        [dropped(
+            "wide: 7 value(s) in 'a', 'b', 'c', 'd' that aren't finite numbers (NaN, infinity or other text) left out of the exploration"
+        )]
+    );
+
+    let mark = s.notice_mark();
+    explore(&mut s, json!({"layer": "wide", "fields": ["a", "A"]}));
+    assert_eq!(
+        said(&s, mark),
+        [dropped("wide: 2 value(s) in 'a' that aren't finite numbers (NaN, infinity or other text) left out of the exploration")]
+    );
+}
+
+#[test]
+fn hidden_rows_nulls_and_clean_values_are_not_reported_as_dropped() {
+    let mut holes = clean();
+    holes[1] = V::Null;
+    let mut s = floats("quiet", &[("v", holes), ("ok", clean())]);
+    let mark = s.notice_mark();
+    explore(&mut s, json!({"layer": "quiet"}));
+    assert!(said(&s, mark).is_empty(), "nulls and a clean field stay unsaid");
+
+    let mut s = floats("hidden", &[("v", broken()), ("keep", clean())]);
+    s.run("layer.definitionQuery", &json!({"layer": "hidden", "where": "keep <> 2 AND keep <> 4"})).unwrap();
+    let mark = s.notice_mark();
+    explore(&mut s, json!({"layer": "hidden", "fields": ["v"]}));
+    assert_eq!(said(&s, mark), [("hidden: the exploration of 'v' leaves out the 2 feature(s) its definition query hides".into(), None)]);
+}

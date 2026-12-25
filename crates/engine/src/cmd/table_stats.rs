@@ -240,7 +240,7 @@ fn covered(ds: &Dataset, selected: &[usize]) -> Vec<usize> {
     rows
 }
 
-fn is_empty_text(v: ValueRef<'_>) -> bool {
+pub(super) fn is_empty_text(v: ValueRef<'_>) -> bool {
     matches!(v, ValueRef::Text(t) if t.trim().is_empty())
 }
 
