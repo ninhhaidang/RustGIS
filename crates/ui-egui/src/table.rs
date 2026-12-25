@@ -25,7 +25,8 @@ pub struct TableState {
     pub folder: Option<std::path::PathBuf>,
     /// A date conversion choice, tied to the rows it previews.
     dates: Option<dates::Dialog>,
-    sort: Option<(usize, bool)>,
+    /// The columns the rows are sorted by, the first one first, each with whether it is ascending.
+    sort: Vec<(usize, bool)>,
     /// The displayed schema that gives a positional sort its meaning, until a command changes it.
     sort_schema: Option<(ViewKey, Vec<Field>)>,
     editing: Option<CellEdit>,
@@ -266,7 +267,7 @@ pub(crate) fn rows_left_shown(app: &mut RustGisApp) -> Option<Vec<usize>> {
     };
     let view = state.views.get(&key).filter(|v| v.selected_only || !v.filter.trim().is_empty())?;
     let (ds, selection) = source(&app.session, &state.table_selection, layer_id, key)?;
-    RowOrder::displayed(&mut state.row_order, ds, state.sort, &view.filter, view.selected_only.then_some(selection)).map(<[usize]>::to_vec)
+    RowOrder::displayed(&mut state.row_order, ds, &state.sort, &view.filter, view.selected_only.then_some(selection)).map(<[usize]>::to_vec)
 }
 
 /// Select All in the standalone table the attribute table shows: every row shown. False when it
@@ -343,7 +344,7 @@ impl TableState {
 struct RowOrder {
     /// A weak key sees edits and replacements without keeping the old features alive.
     source: Weak<rustgis_engine::data::Table>,
-    sort: Option<(usize, bool)>,
+    sort: Vec<(usize, bool)>,
     filter: String,
     /// Whether `filter` was accent-folded (false when the raw filter held only combining marks).
     folded: bool,
@@ -358,7 +359,7 @@ impl RowOrder {
     fn displayed<'a>(
         cache: &'a mut Option<Self>,
         ds: &Dataset,
-        sort: Option<(usize, bool)>,
+        sort: &[(usize, bool)],
         filter: &str,
         selection: Option<&'a [usize]>,
     ) -> Option<&'a [usize]> {
@@ -370,7 +371,7 @@ impl RowOrder {
             let f = fold(trimmed);
             if f.is_empty() { (trimmed.to_lowercase(), false) } else { (f, true) }
         };
-        if sort.is_none() && filter.is_empty() {
+        if sort.is_empty() && filter.is_empty() {
             *cache = None;
             return selection;
         }
@@ -393,17 +394,53 @@ impl RowOrder {
                     })
                 });
             }
-            if let Some((c, asc)) = sort {
+            if !sort.is_empty() {
                 indices.sort_by(|a, b| {
-                    // Not `Value`'s `partial_cmp`, which isn't a total order: see `cmp_values`.
-                    let o = cmp_values(ds.value(*a, c), ds.value(*b, c));
-                    if asc { o } else { o.reverse() }
+                    // A column is compared only where those before it tie, and rows that tie on
+                    // every one keep the table's order. Not `Value`'s `partial_cmp`, which isn't a
+                    // total order: see `cmp_values`.
+                    sort.iter()
+                        .map(|&(c, asc)| {
+                            let o = cmp_values(ds.value(*a, c), ds.value(*b, c));
+                            if asc { o } else { o.reverse() }
+                        })
+                        .find(|o| o.is_ne())
+                        .unwrap_or(std::cmp::Ordering::Equal)
                 });
             }
-            *cache = Some(Self { source, sort, filter, folded, selection: selection.map(<[usize]>::to_vec), indices });
+            *cache = Some(Self { source, sort: sort.to_vec(), filter, folded, selection: selection.map(<[usize]>::to_vec), indices });
         }
         cache.as_ref().map(|order| order.indices.as_slice())
     }
+}
+
+/// Sorts by column `col` as a click on its header asks. A Shift-click (`add`) changes that column
+/// alone: added last, ascending, then descending, then out. A plain click sorts by it alone:
+/// ascending, descending, unsorted, or ascending again after a sort by several columns.
+fn click_sort(sort: &mut Vec<(usize, bool)>, col: usize, add: bool) {
+    if add {
+        match sort.iter_mut().find(|(c, _)| *c == col) {
+            None => sort.push((col, true)),
+            Some((_, asc)) if *asc => *asc = false,
+            Some(_) => sort.retain(|&(c, _)| c != col),
+        }
+        return;
+    }
+    let next = match sort.as_slice() {
+        [(c, true)] if *c == col => Some((col, false)),
+        [(c, false)] if *c == col => None,
+        _ => Some((col, true)),
+    };
+    sort.clear();
+    sort.extend(next);
+}
+
+/// What follows column `col`'s name in its header: its arrow, with its place in the order when the
+/// rows are sorted by several columns.
+fn sort_mark(sort: &[(usize, bool)], col: usize) -> String {
+    let Some((at, &(_, asc))) = sort.iter().enumerate().find(|(_, (c, _))| *c == col) else { return String::new() };
+    let arrow = if asc { "↑" } else { "↓" };
+    if sort.len() > 1 { format!(" {arrow}{}", at + 1) } else { format!(" {arrow}") }
 }
 
 /// The rows behind the table on screen, and those selected in it.
@@ -439,7 +476,7 @@ fn shown_count(
     if total == 0 {
         return;
     }
-    let shown = RowOrder::displayed(&mut state.row_order, ds, state.sort, &view.filter, view.selected_only.then_some(selection))
+    let shown = RowOrder::displayed(&mut state.row_order, ds, &state.sort, &view.filter, view.selected_only.then_some(selection))
         .map_or(total, <[usize]>::len);
     let (n, all) = (shown.to_string(), total.to_string());
     let args = [("n", n.as_str()), ("total", all.as_str())];
@@ -563,7 +600,7 @@ pub(crate) fn prune_views(app: &mut RustGisApp) {
             notify_stranded(app, &stranded_text(&tab.typed));
         }
         app.table.renaming = None;
-        app.table.sort = None;
+        app.table.sort.clear();
         app.table.sort_schema = None;
         app.table.anchor = None;
         app.table.row_order = None;
@@ -586,7 +623,7 @@ pub(crate) fn prune_views(app: &mut RustGisApp) {
         let current = fields_for(*key);
         if current.is_none_or(|fields| !same_columns(fields, schema)) {
             let key = *key;
-            app.table.sort = None;
+            app.table.sort.clear();
             app.table.sort_schema = current.map(|fields| (key, fields.clone()));
         }
     }
@@ -1199,7 +1236,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
             },
         };
         if app.table.sort_schema.as_ref().is_none_or(|(view, fields)| *view != key || !same_columns(fields, &ds.fields)) {
-            app.table.sort = None;
+            app.table.sort.clear();
             app.table.sort_schema = Some((key, ds.fields.clone()));
         }
         let view = app.table.views.entry(key).or_default();
@@ -1372,7 +1409,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         return;
     };
     let (filter, selected_only) = app.table.views.get(&key).map_or(("", false), |view| (view.filter.as_str(), view.selected_only));
-    let rows = RowOrder::displayed(&mut app.table.row_order, ds, app.table.sort, filter, selected_only.then_some(selection));
+    let rows = RowOrder::displayed(&mut app.table.row_order, ds, &app.table.sort, filter, selected_only.then_some(selection));
     let row_count = rows.map_or(ds.features.len(), <[usize]>::len);
     let table = cursor::Shown { view: key, table_instance, ds, rows, columns: &shown };
     if app.table.current.as_mut().is_some_and(|c| !c.follow(&table)) {
@@ -1530,7 +1567,9 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
             .header(24.0, |mut h| {
                 h.col(|ui| {
                     reveal_column(ui, None);
-                    ui.label(egui::RichText::new(tl!("Feature ID")).font(semibold(11.5)).color(t.text_dim))
+                    // Headers aren't selectable text, which a Shift-click would highlight.
+                    let name = egui::RichText::new(tl!("Feature ID")).font(semibold(11.5)).color(t.text_dim);
+                    ui.add(egui::Label::new(name).selectable(false))
                         .on_hover_text(tl!("Feature identifier, not a dataset field or a row position."));
                 });
                 for &i in &shown {
@@ -1562,23 +1601,20 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                             }
                             return;
                         }
-                        let arrow = match app.table.sort {
-                            Some((c, true)) if c == i => " ↑",
-                            Some((c, false)) if c == i => " ↓",
-                            _ => "",
-                        };
+                        let arrow = sort_mark(&app.table.sort, i);
                         let r = ui.add(
                             egui::Label::new(egui::RichText::new(format!("{}{arrow}", fd.display())).font(semibold(11.5)))
+                                .selectable(false)
                                 .sense(Sense::click()),
                         );
                         let r = r.on_hover_text(match &fd.alias {
                             // The field's own name, which expressions read it by.
                             Some(alias) => crate::i18n::fmt(
-                                "{alias}: field {field} ({type}) · click to sort, right-click for columns",
+                                "{alias}: field {field} ({type}) · click to sort, Shift-click to add to the sort, right-click for columns",
                                 &[("alias", alias), ("field", &fd.name), ("type", tl_raw!(fd.ty.label()))],
                             ),
                             None => crate::i18n::fmt(
-                                "{field} ({type}) · click to sort, right-click for columns",
+                                "{field} ({type}) · click to sort, Shift-click to add to the sort, right-click for columns",
                                 &[("field", &fd.name), ("type", tl_raw!(fd.ty.label()))],
                             ),
                         });
@@ -1867,11 +1903,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         }
     }
     if let Some(i) = sort_click {
-        app.table.sort = match app.table.sort {
-            Some((c, true)) if c == i => Some((i, false)),
-            Some((c, false)) if c == i => None,
-            _ => Some((i, true)),
-        };
+        click_sort(&mut app.table.sort, i, ui.input(|input| input.modifiers.shift));
     }
     if let Some(view) = app.table.views.get_mut(&key) {
         for (field, width) in &columns {
@@ -1885,9 +1917,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
             Some((i, ColumnAction::Hide)) => {
                 view.hide(&ds.fields, i);
                 // Rows aren't left ordered by a column that can't be seen.
-                if app.table.sort.is_some_and(|(c, _)| c == i) {
-                    app.table.sort = None;
-                }
+                app.table.sort.retain(|&(c, _)| c != i);
             }
             Some((i, ColumnAction::Left)) => view.shift(&ds.fields, i, true),
             Some((i, ColumnAction::Right)) => view.shift(&ds.fields, i, false),
@@ -2304,7 +2334,11 @@ fn refusal(text: &str, field: &rustgis_engine::data::Field) -> String {
 mod count_tests;
 
 #[cfg(test)]
+mod sort_tests;
+
+#[cfg(test)]
 mod tab_tests;
+
 #[cfg(test)]
 mod width_tests;
 
@@ -2441,7 +2475,7 @@ mod tests {
             ds.push(None, vec![v.clone()]);
         }
         let mut cache = None;
-        let rows = RowOrder::displayed(&mut cache, &ds, Some((0, ascending)), filter, selection).unwrap();
+        let rows = RowOrder::displayed(&mut cache, &ds, &[(0, ascending)], filter, selection).unwrap();
         rows.iter().map(|&r| format!("{:?}", ds.value(r, 0))).collect()
     }
 
@@ -2677,7 +2711,7 @@ mod tests {
         h.get_by_label("Cherry").click();
         h.run_steps(3);
         assert_eq!(selected(h.state()), [4]);
-        h.state_mut().table.sort = Some((0, true));
+        h.state_mut().table.sort = vec![(0, true)];
         h.run_steps(3);
         assert_eq!(anchor_row(h.state()), Some((view, 4)), "the anchor stays on Cherry across the sort");
         h.get_by_label("Mango").click_modifiers(egui::Modifiers::SHIFT);
@@ -2872,7 +2906,7 @@ mod tests {
         assert_eq!(selected(&h), [0, 1, 2, 3], "the layer's filter hides none of the table's rows");
         h.state_mut().table.seed_filter_for_tests("ot");
         // Set after the table is first shown, which clears the layer's sort.
-        h.state_mut().table.sort = Some((0, false));
+        h.state_mut().table.sort = vec![(0, false)];
         h.run_steps(3);
         assert_eq!(rows_left_shown(h.state_mut()), Some(vec![3, 1]), "sorted descending");
         ctrl_a(&mut h);
@@ -3133,7 +3167,7 @@ mod tests {
         // These are source rows, regardless of the view sorting them by name before they were
         // clicked: a scattered selection is encoded without display positions.
         app.session.table_standalone = Some(id);
-        app.table.sort = Some((0, true));
+        app.table.sort = vec![(0, true)];
         app.table.select_table_rows(&table, &[3, 1, 2], "new");
         app.dialogs.open_on_table("calculateField", &app.session, id).unwrap();
         assert_eq!(calculation_rows(&app, id).unwrap(), [1, 2, 3]);
@@ -3984,7 +4018,7 @@ mod tests {
         view.hide(&fields, 0);
         h.state_mut().table.views.insert(ViewKey::Layer(instance), view);
         h.state_mut().table.seed_filter_for_tests("");
-        h.state_mut().table.sort = None;
+        h.state_mut().table.sort.clear();
         h.run_steps(2);
         key(&mut h, ArrowUp);
         assert_eq!(current(&h), at("Charlie", "Feature ID"));
@@ -4618,7 +4652,7 @@ mod tests {
                 app,
             );
             h.run_steps(4);
-            h.state_mut().table.sort = Some((2, true));
+            h.state_mut().table.sort = vec![(2, true)];
             h.run_steps(2);
             h.get_by_label("alpha").click_secondary();
             h.run_steps(2);
@@ -4626,8 +4660,8 @@ mod tests {
             h.run_steps(4);
             if background {
                 assert!(h.state().session.project.tables[0].dataset.field_index("alpha").is_some());
-                assert_eq!(h.state().table.sort, Some((2, true)), "queuing is not a schema change");
-                h.state_mut().table.sort = Some((2, false));
+                assert_eq!(h.state().table.sort, [(2, true)], "queuing is not a schema change");
+                h.state_mut().table.sort = vec![(2, false)];
                 h.run_steps(2);
                 let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
                 while crate::readjob::showing(h.state()) {
@@ -4638,7 +4672,7 @@ mod tests {
                 h.run_steps(2);
             }
             assert!(h.state().session.project.tables[0].dataset.field_index("alpha").is_none());
-            assert!(h.state().table.sort.is_none(), "the old index would now sort by delta instead of gamma");
+            assert!(h.state().table.sort.is_empty(), "the old index would now sort by delta instead of gamma");
         }
     }
 
@@ -4771,7 +4805,7 @@ mod tests {
         let field = |h: &egui_kittest::Harness<RustGisApp>| h.state().session.project.tables[0].dataset.fields[0].clone();
         let undo_steps = |h: &egui_kittest::Harness<RustGisApp>| h.state().session.undo_depth();
         h.run_steps(4);
-        h.state_mut().table.sort = Some((0, false));
+        h.state_mut().table.sort = vec![(0, false)];
         h.run_steps(2);
         let before = undo_steps(&h);
 
@@ -4808,7 +4842,7 @@ mod tests {
         h.run_steps(2);
         assert!(h.state().table.renaming.is_none());
         assert_eq!((field(&h).name.as_str(), field(&h).alias.as_deref()), ("alpha", Some("Alpha count")));
-        assert_eq!(h.state().table.sort, Some((0, false)), "still sorted by the renamed column");
+        assert_eq!(h.state().table.sort, [(0, false)], "still sorted by the renamed column");
         h.get_by_label("Alpha count ↓");
 
         // Undo shows the field's name again.

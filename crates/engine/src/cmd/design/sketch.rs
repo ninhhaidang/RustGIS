@@ -153,6 +153,8 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
     let cut = changes.iter().filter(|c| c.before.is_some()).count();
     let pieces = selection.len();
     l.selection = selection;
+    // Each new piece is listed after the row it was cut from: put back in row order.
+    l.normalize_selection();
     l.touch_geometry();
     crate::cmd::edit::say_zm_drops(s, &drops, "Cut Polygon");
     // The pieces are the feature cut up, not new features: no creation defaults.

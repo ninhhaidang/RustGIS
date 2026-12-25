@@ -159,8 +159,8 @@ fn the_table_moves_to_its_window_and_back_with_its_state() {
     h.state_mut().table.seed_filter_for_tests("parcel");
     h.state_mut().session.run("select.rows", &json!({"layer": id, "rows": [1], "mode": "new"})).unwrap();
     steps(&mut h);
-    let sort = h.state().table.sort;
-    assert!(sort.is_some());
+    let sort = h.state().table.sort.clone();
+    assert!(!sort.is_empty());
     h.get_by_label("Detach").click();
     steps(&mut h);
     assert!(h.state().table.window.out);

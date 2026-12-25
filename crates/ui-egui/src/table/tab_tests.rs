@@ -380,7 +380,7 @@ fn what_is_typed_right_after_a_refused_tab_stays_with_the_cell() {
 #[test]
 fn the_editor_goes_with_a_row_the_value_re_sorts() {
     let (mut h, key) = shown(data(60), false);
-    h.state_mut().table.sort = Some((2, true));
+    h.state_mut().table.sort = vec![(2, true)];
     h.run_steps(2);
     let fid = dataset(&h, key).features.row(0).unwrap().id();
     edit(&mut h, key, 0, 2);
@@ -546,7 +546,7 @@ mod saved_in_the_background {
     fn the_editor_follows_its_row_when_a_background_save_re_sorts_it() {
         let (mut h, key) = shown(data(60), true);
         let ViewKey::Table(id) = key else { panic!() };
-        h.state_mut().table.sort = Some((2, true));
+        h.state_mut().table.sort = vec![(2, true)];
         h.state_mut().reads_off_frame = true;
         h.run_steps(2);
         let fid = dataset(&h, key).features.row(0).unwrap().id();
