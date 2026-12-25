@@ -5472,6 +5472,25 @@ mod kept_fit_tests {
         assert!(KeptFit::of(&saved("affine", georef::MAX_SPLINE_LEAVE_ONE_OUT + 1)).is_ok());
     }
 
+    /// A scan across 180° is drawn past it (a partial grid is drawn only where it lies), so its image marks are too: the
+    /// kept fit gives them unwrapped, and a click on either side of the line comes back to the pixel it came from (#5625).
+    #[test]
+    fn a_scan_across_the_antimeridian_keeps_its_marks_where_it_is_drawn() {
+        // 100 × 50 pixels: column 0 at 170°, column 100 at 190°.
+        let points = json!([[0, 0, 170.0, 10.0], [100, 0, 190.0, 10.0], [0, 50, 170.0, 0.0], [100, 50, 190.0, 0.0]]);
+        let fit =
+            KeptFit::of(&json!({"transform": "affine", "points": points, "sourceSize": [100, 50], "sourceFileSize": [100, 50]})).unwrap();
+        for (col, row, lon) in [(10.0, 10.0, 172.0), (75.0, 25.0, 185.0)] {
+            let at = fit.lonlat_of(col, row).unwrap();
+            assert!((at.x - lon).abs() < 1e-6, "column {col} is drawn at {lon}°, not {}", at.x);
+            // A globe reports the click within ±180°: the way back finds the pixel from either copy.
+            for click in [at.x, if at.x > 180.0 { at.x - 360.0 } else { at.x }] {
+                let (c, r) = fit.file_of(click, at.y).unwrap();
+                assert!((c - col).abs() < 1e-6 && (r - row).abs() < 1e-6, "{click}: {c} {r}");
+            }
+        }
+    }
+
     #[test]
     fn a_saved_fit_that_cant_be_made_says_why() {
         let mut no_size = saved("affine", 6);

@@ -2906,8 +2906,13 @@ commands described here aren't on the tab or part of the extension, and run whet
   the file's pixel under it, and Apply fits again. The blue square, the row's place on the map, is dragged the same
   way and writes its x and y. A row's **Edit** button takes its two points again with two clicks on the map (the
   image point, then the map point) without adding a row; Esc, another tool or the button again ends it. A fit saved
-  before RustGIS kept the file's own size can be picked and drawn only on a square scan: Apply it again for the rest. If its file is
-  missing on open the layer opens with a notice and no pixels; Repair Data Source relinks it, keeping the fit.
+  before RustGIS kept the file's own size can be picked and drawn only on a square scan; the pane says why
+  when it draws no image points, and **Load Fit's Points** (shown while nothing is typed in the table) puts the
+  points it was fitted with back in it, with their system and transformation, so Apply makes the fit anew. Apply
+  sends no output system, cell size or resampling, so a transformation that warps puts the output in the points'
+  system, with an automatic cell size and bilinear resampling (nearest for a palette image): a fit made with other
+  output options loses them. If its file is missing on open the layer opens with a notice and no pixels; Repair
+  Data Source relinks it, keeping the fit.
   **Check Fit** shows the RMSE and each point's residual and
   leave-one-out error for the chosen transformation, and **Compare All** the RMSE and leave-one-out
   error of every transformation, the recommended one starred, with why one can't be fitted under the

@@ -117,6 +117,8 @@ pub struct Workflow {
     georef_load_next: u64,
     /// The recorded owner last found absent from the project, so its answer is forgotten once per removal.
     georef_gone: Option<(u64, u64)>,
+    /// The project (`Session::opened`) the table's points were typed in: another one empties the table (#5625).
+    georef_project: Option<u64>,
     /// The image point of a Georeference pick that waits for its map click: where it was clicked, column, row.
     georef_image: Option<(PickedOn, PickedPixels, f64, f64)>,
     /// The row whose two points the Georeference pick is giving again (#5493): its two clicks (the image, then the map)
@@ -126,9 +128,9 @@ pub struct Workflow {
     /// residuals and CRS note show beside the points while the table still holds them.
     georef_fit: Option<(String, String, GeorefRows)>,
     /// The fit the active scan keeps, made again to place its file's pixels on the map (#5493): the layer's instance, the
-    /// saved fit it was made from, and the placement (none when that fit can't be made). Made once per saved fit, not per
-    /// frame, as a fit of many points is not cheap.
-    georef_kept: Option<(u64, Value, Option<std::sync::Arc<rustgis_engine::cmd::imagery::KeptFit>>)>,
+    /// saved fit it was made from, and the placement or why it can't be made. Made once per saved fit, not per frame, as a
+    /// fit of many points is not cheap.
+    georef_kept: Option<(u64, Value, Result<std::sync::Arc<rustgis_engine::cmd::imagery::KeptFit>, String>)>,
     pub pick: Option<Pick>,
     pub result: Option<Value>,
     pub error: Option<String>,
@@ -603,7 +605,7 @@ pub(crate) fn georef_marks(app: &RustGisApp) -> Vec<crate::georefmarks::Mark> {
     let kept = layer
         .and_then(|r| r.georef.as_ref())
         .and_then(|saved| app.workflow.georef_kept.as_ref().filter(|(_, held, _)| held == saved))
-        .and_then(|(_, _, fit)| fit.clone());
+        .and_then(|(_, _, fit)| fit.as_ref().ok().cloned());
     let raster = layer.filter(|r| r.georef.is_none()).and_then(|r| r.preview_ok("showing the raster workflow form"));
     let image_at = |col: f64, row: f64| {
         if let Some(fit) = &kept {
@@ -622,6 +624,89 @@ pub(crate) fn georef_marks(app: &RustGisApp) -> Vec<crate::georefmarks::Mark> {
     crate::georefmarks::marks(&app.workflow.georef, georef_entry_crs(app), image_at, residuals.map(Vec::as_slice))
 }
 
+/// The points the active fitted scan was fitted with, as table rows, the system they are in and the transformation's
+/// label: what Load Fit's Points puts back in the table (#5625). It reads the saved fit as the engine does and refuses
+/// what it wouldn't (a point that isn't four numbers and a switch, more than the limit), saying why: a table with fewer
+/// points than the fit would make another fit without a word.
+fn georef_saved_rows(app: &RustGisApp) -> Result<(GeorefRows, Crs, &'static str), String> {
+    let none = || tl!("This scan's fit holds no points to load").to_string();
+    let saved = georef_active_raster(app).and_then(|l| l.raster.as_ref()?.georef.as_ref()).ok_or_else(none)?;
+    let crs = match saved.get("pointsCrs") {
+        None | Some(Value::Null) => Crs::LonLat,
+        Some(Value::String(text)) => Crs::parse_coded(text)?,
+        Some(v) => {
+            let code = v
+                .as_u64()
+                .and_then(|c| u32::try_from(c).ok())
+                .ok_or_else(|| tl!("The fit's points system isn't an EPSG code").to_string())?;
+            Crs::from_epsg(code)
+                .ok_or_else(|| crate::i18n::fmt("The fit's points system EPSG:{code} isn't known", &[("code", &code.to_string())]))?
+        }
+    };
+    let points = saved.get("points").and_then(Value::as_array).filter(|p| !p.is_empty()).ok_or_else(none)?;
+    let max = rustgis_engine::analysis::georef::MAX_POINTS;
+    if points.len() > max {
+        return Err(crate::i18n::fmt("The fit holds more than {max} points", &[("max", &max.to_string())]));
+    }
+    let bad = || tl!("The fit's saved points aren't readable: type the points in again and apply").to_string();
+    let rows = points
+        .iter()
+        .map(|p| {
+            let p = p.as_array().filter(|p| p.len() == 4 || p.len() == 5).ok_or_else(bad)?;
+            let cell = |i: usize| p.get(i).and_then(Value::as_f64).filter(|v| v.is_finite()).map(|v| v.to_string()).ok_or_else(bad);
+            // The engine reads a switch as true/false or 1/0 (`gcps`): a point saved as 0 stays off.
+            let on = match p.get(4) {
+                None => true,
+                Some(Value::Bool(b)) => *b,
+                Some(v) => match v.as_f64() {
+                    Some(x) if x == 0.0 || x == 1.0 => x == 1.0,
+                    _ => return Err(bad()),
+                },
+            };
+            Ok((on, [cell(0)?, cell(1)?, cell(2)?, cell(3)?]))
+        })
+        .collect::<Result<GeorefRows, String>>()?;
+    // The engine also takes QGIS's and GDAL's names (helmert, polynomial1, tps): the id is the same transform.
+    let id = saved.get("transform").and_then(Value::as_str).and_then(rustgis_engine::analysis::georef::Kind::parse).map(|k| k.id());
+    let label = id
+        .and_then(|id| GEOREF_CHOICES.iter().find(|(_, i)| *i == id))
+        .map(|(label, _)| *label)
+        .ok_or_else(|| tl!("The fit's transformation isn't one the table offers").to_string())?;
+    Ok((rows, crs, label))
+}
+
+/// Whether the active fitted scan's saved fit holds points to load: a cheap look, for the frame that draws the button.
+fn georef_has_saved_points(app: &RustGisApp) -> bool {
+    georef_active_raster(app)
+        .and_then(|l| l.raster.as_ref()?.georef.as_ref())
+        .is_some_and(|saved| saved.get("points").and_then(Value::as_array).is_some_and(|p| !p.is_empty()))
+}
+
+/// Puts the active fitted scan's saved points in the table, in their own system and with their transformation, so an old
+/// fit that is refused can be made again with Apply (#5625). Only over a table with nothing typed in it. The pane's Apply
+/// sends no output system, cell size or resampling, so the engine's defaults make the new fit, as for any Apply.
+fn georef_load_saved(app: &mut RustGisApp) {
+    if has_typed_points(&app.workflow) {
+        return;
+    }
+    // A load that is refused changes nothing but the message: the answer shown and a fit running stay.
+    let (rows, crs, label) = match georef_saved_rows(app) {
+        Ok(found) => found,
+        Err(why) => {
+            app.workflow.error = Some(why);
+            return;
+        }
+    };
+    forget_georef_answer(&mut app.workflow);
+    // The scan the points came from owns them, so a layer another section picks before the next claim can't take them.
+    let owner = georef_active_raster(app).map(|l| (app.session.map().instance_id(), l.instance_id()));
+    let w = &mut app.workflow;
+    w.georef = rows;
+    w.georef_owner = owner;
+    w.georef_table_crs = Some(crs);
+    w.transform = label.into();
+}
+
 /// Makes the active scan's kept fit again when it is another one than the last frame's (#5493).
 fn refresh_kept_fit(app: &mut RustGisApp) {
     let layer = georef_active_raster(app);
@@ -633,7 +718,7 @@ fn refresh_kept_fit(app: &mut RustGisApp) {
     // Compared by value (at most a thousand points a frame): the saved fit is copied only when it is another one.
     if app.workflow.georef_kept.as_ref().is_none_or(|(i, held, _)| *i != id || held != saved) {
         let saved = saved.clone();
-        let fit = rustgis_engine::cmd::imagery::KeptFit::of(&saved).ok().map(std::sync::Arc::new);
+        let fit = rustgis_engine::cmd::imagery::KeptFit::of(&saved).map(std::sync::Arc::new);
         app.workflow.georef_kept = Some((id, saved, fit));
     }
 }
@@ -651,8 +736,12 @@ fn image_position(app: &mut RustGisApp, c: rustgis_engine::geom::Coord) -> Resul
         }
         let id = layer.map(|l| l.id).ok_or_else(|| tl!("Choose a raster layer").to_string())?;
         // The pane's cached fit is used while it matches the layer's saved fit; otherwise the engine makes it for this click.
-        if let Some(kept) =
-            app.workflow.georef_kept.as_ref().filter(|(_, held, _)| raster.georef.as_ref() == Some(held)).and_then(|k| k.2.clone())
+        if let Some(kept) = app
+            .workflow
+            .georef_kept
+            .as_ref()
+            .filter(|(_, held, _)| raster.georef.as_ref() == Some(held))
+            .and_then(|k| k.2.as_ref().ok().cloned())
         {
             return kept.file_of(c.x, c.y);
         }
@@ -772,6 +861,7 @@ fn georef_target(app: &RustGisApp) -> Result<(u32, String), String> {
 /// `ui.georeference {"layer"}`: the Georeference section on that raster layer. Points typed for another layer
 /// are not dropped unasked: the question is shown ([`confirm_georeference`]) and the section stays as it was.
 pub(crate) fn open_georeference(app: &mut RustGisApp, p: &Value) -> Result<(), String> {
+    forget_other_projects_points(app);
     let id = app.session.layer_id(p)?;
     let map = app.session.map();
     let layer = match map.layer(id) {
@@ -1176,12 +1266,41 @@ fn georef_layer_picked(app: &mut RustGisApp, picked: &str) {
     }
 }
 
+/// Empties the table when another project replaced the one its points were typed in (#5625). The points belong to the
+/// project they were typed in: a new or another project has none of its maps, and the points go with it. A map or layer
+/// removed inside the project keeps them, with the notice in [`georef_claim`] (and Undo brings it back). Run before the
+/// section asks anything about the table, drawn or not.
+fn forget_other_projects_points(app: &mut RustGisApp) {
+    let opened = app.session.opened;
+    if app.workflow.georef_project.is_some_and(|p| p != opened) {
+        // Typed points are input that goes with the closed project: say how many, as a removed layer says its notice.
+        let typed = app.workflow.georef.iter().filter(|(_, cells)| cells.iter().any(|c| !c.trim().is_empty())).count();
+        if typed > 0 {
+            let said = crate::i18n::fmt(
+                "Dropped {n} typed control point(s) of the closed project from the Georeference table",
+                &[("n", &typed.to_string())],
+            );
+            app.session.notify(said, false);
+        }
+        let w = &mut app.workflow;
+        // The shared result and error stay: a job of the new project may have landed before this first draw.
+        let (result, error) = (w.result.take(), w.error.take());
+        forget_georef_answer(w);
+        (w.result, w.error) = (result, error);
+        (w.georef, w.georef_owner, w.georef_gone, w.georef_table_crs, w.georef_crs_replace) = (Vec::new(), None, None, None, None);
+        // The layer the section showed is the closed project's too: a same-named raster of the new one isn't chosen by it.
+        w.layer.clear();
+    }
+    app.workflow.georef_project = Some(opened);
+}
+
 /// Keeps the table's points with their layer: with rows, the layer they were typed for is the one the section
 /// shows (another section's combo, or the frame that picks a section's first layer, may have changed the shared
 /// `workflow.layer` meanwhile). When a recorded owner is removed while typed points remain, those points are not
 /// silently reassigned to another raster: the owner stays recorded as gone and `workflow.layer` is cleared until
 /// the user discards or clears them. No rows, no owner.
 fn georef_claim(app: &mut RustGisApp) {
+    forget_other_projects_points(app);
     let owner_in_project =
         app.workflow.georef_owner.is_some_and(|key| app.session.project.maps.iter().any(|map| raster_of(map, key).is_some()));
     let w = &mut app.workflow;
@@ -1294,7 +1413,7 @@ pub fn confirm_georeference(app: &mut RustGisApp, ctx: &egui::Context) {
 }
 
 /// Takes the map clicks of a control point pick: the first on the image, the second where it
-/// belongs, then a row is added and the pick waits for the next.
+/// belongs, then a row is added (or, while a row's Edit is on, that row gets its points) and the pick waits for the next.
 fn georef_pick(app: &mut RustGisApp) {
     // An edit lasts while its pick does and its row is there (the table may have been reloaded or the pick turned off).
     if app.workflow.georef_edit.is_some_and(|row| row >= app.workflow.georef.len())
@@ -2270,6 +2389,8 @@ fn settle_section(app: &mut RustGisApp) {
 /// Function Editor so Apply and Add Step honor the same choices.
 pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     settle_section(app);
+    // Before any section's picker: the closed project's layer name goes once, and a layer picked since stays.
+    forget_other_projects_points(app);
     // Follow the admitted raster before the shared picker replaces a vanished name.
     crate::spectralui::follow_rename(app);
     egui::ComboBox::from_id_salt("wf_section")
@@ -2933,6 +3054,16 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 if ui.button(tl!("Load Points…")).clicked() {
                     georefpoints::load(app);
                 }
+                // A fitted scan's own points come back with one click, over an empty table only.
+                if !has_typed_points(&app.workflow)
+                    && georef_has_saved_points(app)
+                    && ui
+                        .button(tl!("Load Fit's Points"))
+                        .on_hover_text(tl!("Fill the table with the points this scan was fitted with. Apply then uses the points' system, an automatic cell size and bilinear resampling (nearest for a palette image)"))
+                        .clicked()
+                {
+                    georef_load_saved(app);
+                }
                 let mut format = None;
                 ui.menu_button(tl!("Save Points…"), |ui| {
                     if ui.button(tl!("QGIS points (.points)")).clicked() {
@@ -2967,6 +3098,15 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     ui.label(egui::RichText::new(editing).small().strong());
                 }
                 ui.label(egui::RichText::new(next).small().weak());
+            }
+            // A fitted scan whose fit can't be made again draws no image points: say why, as a click on it does.
+            let unmade = georef_active_raster(app)
+                .and_then(|l| l.raster.as_ref()?.georef.as_ref())
+                .and_then(|saved| app.workflow.georef_kept.as_ref().filter(|(_, held, _)| held == saved))
+                .and_then(|(_, _, fit)| fit.as_ref().err().cloned());
+            if let Some(why) = unmade {
+                let note = crate::i18n::fmt("The image points are not drawn: {why}", &[("why", &why)]);
+                ui.label(egui::RichText::new(note).small().weak());
             }
             let choices: Vec<String> = GEOREF_CHOICES.iter().map(|(label, _)| label.to_string()).collect();
             if !choices.contains(&app.workflow.transform) {
@@ -5324,7 +5464,7 @@ mod tests {
             p[2] = json!(p[2].as_f64().unwrap() + 1.0);
         }
         let other = rustgis_engine::cmd::imagery::KeptFit::of(&moved).unwrap();
-        app.workflow.georef_kept = Some((instance, saved, Some(std::sync::Arc::new(other))));
+        app.workflow.georef_kept = Some((instance, saved, Ok(std::sync::Arc::new(other))));
         let err = image_position(&mut app, here).unwrap_err();
         assert!(err.contains("outside the image"), "{err}");
         std::fs::remove_dir_all(&dir).ok();
@@ -5389,6 +5529,152 @@ mod tests {
         let marks = georef_marks(&app);
         assert_eq!(marks[0].map, Some(image), "row 1's map point is where row 2's image point is");
         assert_eq!(georef_mark_at(&app, to_screen(image).unwrap(), to_screen), Some((1, false)));
+    }
+
+    /// #5625: a new project (or an opened one) has not the map the points were typed for: the table goes with it, where a
+    /// layer removed from a map that stays keeps the points, with the notice that their layer is gone.
+    #[test]
+    fn a_new_project_empties_the_georeference_table() {
+        let mut app = RustGisApp::with_sample();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        type_points(&mut app);
+        app.run("layer.remove", json!({"layer": a})).unwrap();
+        georef_claim(&mut app);
+        assert!(has_typed_points(&app.workflow), "a removed layer keeps its points");
+        app.run("project.new", json!({"name": "Fresh"})).unwrap();
+        // A job landed in the new project before the pane's first draw: its result is not this reset's to clear.
+        app.workflow.result = Some(json!({"landed": true}));
+        georef_claim(&mut app);
+        assert_eq!(app.workflow.result, Some(json!({"landed": true})));
+        assert!(app.workflow.georef.is_empty(), "{:?}", app.workflow.georef);
+        assert!(app.workflow.georef_owner.is_none() && app.workflow.georef_gone.is_none());
+        assert!(app.workflow.georef_table_crs.is_none());
+        assert!(app.workflow.layer.is_empty(), "{:?}: the closed project's layer name isn't kept", app.workflow.layer);
+        assert!(
+            app.session.notices.iter().any(|n| n.text.contains("Dropped 1 typed control point(s) of the closed project")),
+            "{:?}",
+            app.session.notices
+        );
+        // A layer picked since, in the new project, stays: the name goes once per project change.
+        app.workflow.layer = "picked".into();
+        forget_other_projects_points(&mut app);
+        assert_eq!(app.workflow.layer, "picked");
+    }
+
+    /// #5625: the notice of dropped typed points is for typed points only: a table with nothing typed (none, or blank rows)
+    /// goes with the project without a word.
+    #[test]
+    fn a_project_change_over_a_table_with_nothing_typed_says_nothing() {
+        let mut app = RustGisApp::with_sample();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        georef_claim(&mut app);
+        app.workflow.georef.push((true, Default::default()));
+        let said = |app: &RustGisApp| app.session.notices.iter().any(|n| n.text.contains("typed control point"));
+        app.run("project.new", json!({"name": "Fresh"})).unwrap();
+        georef_claim(&mut app);
+        assert!(app.workflow.georef.is_empty());
+        assert!(!said(&app), "{:?}", app.session.notices);
+    }
+
+    /// #5625: the section opened on a scan of a new project, with the pane not drawn since, doesn't ask about the old
+    /// project's rows.
+    #[test]
+    fn opening_the_section_in_a_new_project_asks_nothing_about_the_old_points() {
+        let mut app = RustGisApp::with_sample();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        type_points(&mut app);
+        app.run("project.new", json!({"name": "Fresh"})).unwrap();
+        let (b, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": b})).unwrap();
+        assert!(app.workflow.georef_replace.is_none(), "no question about the closed project's rows");
+        assert!(app.workflow.georef.is_empty(), "{:?}", app.workflow.georef);
+    }
+
+    /// #5625: deleting the map the points were typed for is not a new project: the points stay, with the notice that their
+    /// layer is gone, and Undo brings the map back with them.
+    #[test]
+    fn deleting_the_map_of_the_points_keeps_them() {
+        let mut app = RustGisApp::with_sample();
+        let (a, _) = two_rasters(&mut app);
+        app.run_ui("ui.georeference", &json!({"layer": a})).unwrap();
+        type_points(&mut app);
+        let home = app.session.map().name.clone();
+        app.run("map.new", json!({"name": "Other"})).unwrap();
+        georef_claim(&mut app);
+        app.run("map.remove", json!({"name": home})).unwrap();
+        georef_claim(&mut app);
+        assert!(has_typed_points(&app.workflow), "{:?}", app.workflow.georef);
+        assert!(georef_target(&app).is_err(), "their layer is gone");
+    }
+
+    /// #5625: a fitted scan's own points come back into an empty table, in their system and with their transformation, and
+    /// not over points already typed.
+    #[test]
+    fn a_fitted_scans_points_can_be_loaded_back_into_an_empty_table() {
+        let (mut app, id, dir) = fitted_plate("load-saved");
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        // A point saved as 0 (a command, a script) is off, as the engine reads it.
+        app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().georef.as_mut().unwrap()["points"][1]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(0));
+        let (rows, crs, label) = georef_saved_rows(&app).expect("the fit holds its points");
+        assert!(rows[0].0 && !rows[1].0, "{rows:?}");
+        assert_eq!((rows.len(), crs), (4, Crs::LonLat));
+        georef_load_saved(&mut app);
+        assert_eq!(app.workflow.georef, rows);
+        assert_eq!(app.workflow.georef_owner, georef_active_raster(&app).map(|l| (app.session.map().instance_id(), l.instance_id())));
+        assert!(app.workflow.georef_owner.is_some());
+        assert_eq!(app.workflow.transform, label);
+        assert_eq!(app.workflow.georef_table_crs, Some(Crs::LonLat));
+        refresh_kept_fit(&mut app);
+        assert!(georef_marks(&app).iter().all(|m| m.image.is_some() && m.map.is_some()), "every loaded point is drawn on both");
+        // The engine's own names for a transformation and a number for the system are read as it reads them.
+        {
+            let layer = app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
+            let saved = layer.georef.as_mut().unwrap();
+            saved["transform"] = json!("Helmert");
+            saved["pointsCrs"] = json!(4326);
+        }
+        assert_eq!(georef_saved_rows(&app).map(|(_, crs, label)| (crs, label)), Ok((Crs::LonLat, "Similarity")));
+        // A saved fit the table can't hold says why, and loads nothing (not a table with fewer points than the fit).
+        app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().georef.as_mut().unwrap()["points"][2] = json!(["x", 1, 2, 3]);
+        assert!(georef_saved_rows(&app).is_err());
+        let kept = app.workflow.georef.clone();
+        app.workflow.georef.clear();
+        georef_load_saved(&mut app);
+        assert!(
+            app.workflow.georef.is_empty() && app.workflow.error.as_deref().is_some_and(|e| e.contains("aren't readable")),
+            "{:?}",
+            app.workflow.error
+        );
+        app.workflow.georef = kept;
+        // Typed points are not replaced.
+        app.workflow.georef[0].1[2] = "11".into();
+        let typed = app.workflow.georef.clone();
+        georef_load_saved(&mut app);
+        assert_eq!(app.workflow.georef, typed);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// #5493: a fit that can't be made again keeps its reason, so the pane can say why no image point is drawn.
+    #[test]
+    fn a_fit_that_cant_be_made_again_says_why_its_marks_are_not_drawn() {
+        let (mut app, id, dir) = fitted_plate("kept-unmade");
+        app.run_ui("ui.georeference", &json!({"layer": id})).unwrap();
+        refresh_kept_fit(&mut app);
+        assert!(app.workflow.georef_kept.as_ref().is_some_and(|k| k.2.is_ok()));
+        app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().georef.as_mut().unwrap()["sourceSize"] = json!(null);
+        app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().georef.as_mut().unwrap()["sourceFileSize"] = json!(null);
+        refresh_kept_fit(&mut app);
+        let why = app.workflow.georef_kept.as_ref().and_then(|k| k.2.as_ref().err().cloned()).expect("the reason is kept");
+        assert!(why.contains("size of its picture"), "{why}");
+        app.workflow.georef.push((true, ["10".into(), "5".into(), "10.1".into(), "49.95".into()]));
+        assert!(georef_marks(&app).iter().all(|m| m.image.is_none()), "no image point without the fit");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// #5493: on a fitted scan an image point is drawn where the kept fit shows its pixel (not from the last Apply's
