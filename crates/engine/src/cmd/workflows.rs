@@ -2458,7 +2458,7 @@ fn run_step_list(s: &mut Session, model: &Model, ignored: &mut Vec<String>) -> C
 fn wire(v: &mut Value, outputs: &[String], step: usize, depth: usize) -> Result<(), String> {
     match v {
         Value::String(t) => {
-            if let Some(n) = t.strip_prefix('%').and_then(|n| n.parse::<usize>().ok()) {
+            if let Some(n) = crate::model::step_reference(t) {
                 let out = outputs.get(n.wrapping_sub(1)).filter(|o| !o.is_empty());
                 *v = json!(out.ok_or_else(|| format!("step {} uses %{n}, but step {n} made no output layer", step + 1))?);
             }

@@ -169,6 +169,10 @@ fn check_output_name(who: &str, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn wired_port_pairs(g: &ModelGraph) -> HashSet<(&str, &str)> {
+    g.edges.iter().map(|e| (e.to.as_str(), e.to_port.as_str())).collect()
+}
+
 /// The problems that keep a graph from running; empty when it can run.
 pub fn validate(s: &Session, g: &ModelGraph) -> Vec<Problem> {
     let mut out = Vec::new();
@@ -188,7 +192,7 @@ pub fn validate(s: &Session, g: &ModelGraph) -> Vec<Problem> {
     // Looked up by id rather than scanned: a graph may have thousands of nodes.
     let by_id: HashMap<&str, &ModelNode> = g.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let node = |id: &str| by_id.get(id).copied();
-    let wired_ports: HashSet<(&str, &str)> = g.edges.iter().map(|e| (e.to.as_str(), e.to_port.as_str())).collect();
+    let wired_ports = wired_port_pairs(g);
     let mut into: HashMap<(&str, &str), usize> = HashMap::new();
     for e in &g.edges {
         let (Some(from), Some(to)) = (node(&e.from), node(&e.to)) else {
@@ -382,6 +386,83 @@ fn port_parts(value: &str, many: bool) -> impl Iterator<Item = &str> {
     value.split(move |c| many && c == ';').map(str::trim).filter(move |part| !many || !part.is_empty())
 }
 
+/// Each input node and each literal layer on an unwired tool port is a separate
+/// reference. A connection replaces the whole saved parameter when the graph runs.
+fn count_graph_layer_inputs(graph: &ModelGraph, mut matches: impl FnMut(&str) -> bool) -> usize {
+    let wired = wired_port_pairs(graph);
+    let mut count = 0;
+    for node in &graph.nodes {
+        match node.kind {
+            ModelNodeKind::Input => {
+                if let Some(name) = node.layer.as_deref() {
+                    count += usize::from(matches(name.trim()));
+                }
+            }
+            ModelNodeKind::Tool => {
+                for port in input_ports(node) {
+                    if wired.contains(&(node.id.as_str(), port.id)) {
+                        continue;
+                    }
+                    let Some(value) = node.params.get(port.id) else { continue };
+                    // Graph parameters go straight to the tool, without step substitution.
+                    if port.many {
+                        if let Ok(names) = rustgis_analysis::layer_list(value) {
+                            count += names.into_iter().filter(|name| matches(name)).count();
+                        }
+                    } else if let Some(name) = value.as_str() {
+                        count += usize::from(matches(name.trim()));
+                    }
+                }
+            }
+            ModelNodeKind::Output => {}
+        }
+    }
+    count
+}
+
+/// Steps share one input per distinct layer name. Read them directly: they can
+/// run even when too large to convert, and graph conversion skips array inputs.
+pub(crate) fn count_layer_inputs(model: &crate::project::Model, mut matches: impl FnMut(&str) -> bool) -> usize {
+    if let Some(graph) = &model.graph {
+        return count_graph_layer_inputs(graph, matches);
+    }
+    let mut inputs = HashSet::new();
+    for step in &model.steps {
+        let Some(tool) = rustgis_analysis::resolve_published(&step.tool) else { continue };
+        for param in tool.spec().params {
+            let Some((_, many)) = port_kind(param.kind) else { continue };
+            // Join Field takes the first nonblank key, even when it names a step
+            // output or a table id. Later aliases cannot supply a layer then.
+            let aliases = rustgis_analysis::param_aliases(tool.spec(), param.name);
+            let keys = if aliases.is_empty() { std::slice::from_ref(&param.name) } else { aliases };
+            let Some(value) = keys.iter().filter_map(|key| step.params.get(*key)).find(|v| is_set(Some(v))) else { continue };
+            let mut count = |name: &str| {
+                if !name.is_empty() && matches(name) {
+                    inputs.insert(name.to_ascii_lowercase());
+                }
+            };
+            // wire substitutes whole strings before the tool splits a list. Each
+            // array element is a separate string, but "%1;Countries" is literal.
+            match value {
+                Value::String(text) if step_reference(text).is_none() => port_parts(text, many).for_each(count),
+                Value::Array(values) if many => {
+                    for text in values.iter().filter_map(Value::as_str) {
+                        if step_reference(text).is_none() {
+                            count(text.trim());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    inputs.len()
+}
+
+pub(crate) fn step_reference(part: &str) -> Option<usize> {
+    part.strip_prefix('%').and_then(|n| n.parse().ok())
+}
+
 /// A graph from steps run in order (`%n` for step n's output): an input node for each layer
 /// the steps read, a tool node per step, laid out. Only [`checked_steps_to_graph`] calls it, which
 /// refuses steps past the graph's limits first.
@@ -398,7 +479,7 @@ pub(crate) fn steps_to_graph(steps: &[ModelStep]) -> ModelGraph {
         for port in input_ports(&node) {
             let Some(v) = params.get(port.id).and_then(Value::as_str).map(str::to_string) else { continue };
             for part in port_parts(&v, port.many) {
-                let from = match part.strip_prefix('%').and_then(|n| n.parse::<usize>().ok()) {
+                let from = match step_reference(part) {
                     Some(n) if (1..=i).contains(&n) => format!("t{n}"),
                     Some(_) => continue,
                     None => {
@@ -445,7 +526,7 @@ pub fn checked_steps_to_graph(steps: &[ModelStep]) -> Result<ModelGraph, String>
         for port in input_ports(&node) {
             let Some(value) = step.params.get(port.id).and_then(Value::as_str) else { continue };
             for part in port_parts(value, port.many) {
-                match part.strip_prefix('%').and_then(|n| n.parse::<usize>().ok()) {
+                match step_reference(part) {
                     Some(n) if !(1..=index).contains(&n) => {
                         return Err(format!(
                             "model step {} uses %{n}, which is not an earlier step. The original steps have not been changed.",

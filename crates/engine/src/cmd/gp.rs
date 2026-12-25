@@ -4744,16 +4744,16 @@ pub fn run_batch_with(s: &mut Session, p: &Value, control: &std::sync::Arc<rustg
 
                 if let Some(lid) = res.get("layer").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()) {
                     #[cfg(not(target_arch = "wasm32"))]
-                    if let Some(temp_id) = temp_layer_id.take() {
-                        super::layer::drop_layers(s, &[temp_id]);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let should_rename = s.map().layer(lid).map(|l| l.name == format!("{final_out_name} (2)")).unwrap_or(false)
-                        && s.map().layer_by_name(&final_out_name).is_none();
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if should_rename && let Some(l) = s.map_mut().layer_mut(lid) {
-                        l.name = final_out_name.clone();
-                        l.dataset.name = final_out_name.clone();
+                    {
+                        let promote = s.map().layer(lid).is_some_and(|l| l.name == format!("{final_out_name} (2)"))
+                            && !s.map().layers.iter().any(|l| Some(l.id) != temp_layer_id && l.name.eq_ignore_ascii_case(&final_out_name));
+                        if let Some(temp_id) = temp_layer_id.take() {
+                            super::layer::drop_layers_before_rename(s, &[temp_id], promote.then_some((lid, final_out_name.as_str())));
+                        }
+                        if promote && let Some(l) = s.map_mut().layer_mut(lid) {
+                            l.name = final_out_name.clone();
+                            l.dataset.name = final_out_name.clone();
+                        }
                     }
                     layer_ids.push(lid);
                     let actual_name = s.map().layer(lid).map(|l| l.name.clone()).unwrap_or_else(|| final_out_name.clone());
@@ -7883,6 +7883,16 @@ mod batch_tests {
         std::fs::write(&path, r#"{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[10.0,20.0]},"properties":{}}]}"#).unwrap();
 
         let mut s = Session::new(crate::Project::default());
+        s.run(
+            "model.new",
+            &json!({"name":"Buffers", "steps":[
+                {"tool":"buffer","params":{"input":"cities","distance":10}}
+            ]}),
+        )
+        .unwrap();
+        s.run("map.addTiles", &json!({"url":"https://tiles.example.com/{z}/{x}/{y}.png","name":"Overlay","overlay":true})).unwrap();
+        // A saved mask can name a layer that is currently absent.
+        s.map_mut().tiles[0].mask = Some("cities".into());
         let res = s
             .run(
                 "gp.batch",
@@ -7901,6 +7911,9 @@ mod batch_tests {
         assert_eq!(outputs[0], "cities");
         assert!(s.map().layer_by_name("cities").is_some());
         assert!(!s.notices.iter().any(|n| n.text.contains("output name(s) collided and were renamed")));
+        assert!(!s.notices.iter().any(|n| n.text.contains("model input")), "{:?}", s.notices);
+        assert_eq!(s.map().tiles[0].mask, None);
+        assert!(s.notices.iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedMask)));
         let _ = std::fs::remove_dir_all(root);
     }
 

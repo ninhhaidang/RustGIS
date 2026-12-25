@@ -33848,6 +33848,203 @@ fn renamed_project_state(s: &Session) -> Value {
     value
 }
 
+fn add_editing_and_project_references(s: &mut Session) {
+    s.run("report.new", &json!({"layer": "Countries", "name": "Report", "fields": ["name"]})).unwrap();
+    let graph = json!({
+        "nodes": [
+            {"id": "i1", "kind": "input", "x": 0, "y": 0, "layer": "Countries"},
+            {"id": "o1", "kind": "output", "x": 240, "y": 0, "name": "Kept"}
+        ],
+        "edges": [{"from": "i1", "fromPort": "out", "to": "o1", "toPort": "in"}]
+    });
+    s.run("model.new", &json!({"name": "Model", "graph": graph})).unwrap();
+    s.run("data.relate", &json!({"name": "Country of city", "origin": "Countries", "originKey": "name", "destination": "Cities", "destinationKey": "adm0name"}))
+        .unwrap();
+    s.run("topology.rules", &json!({"add": {"rule": "mustBeCoveredBy", "layer": "Cities", "by": "Countries"}})).unwrap();
+    s.run("edit.elevation", &json!({"mode": "surface", "surface": "dem"})).unwrap();
+    s.run("imagery.workspace", &json!({"kind": "reality", "name": "Heights", "images": ["dem"]})).unwrap();
+}
+
+#[test]
+fn removal_distinguishes_literal_list_names_from_step_references() {
+    for (inputs, literal) in [(json!("%1;Countries"), true), (json!(["%1", "Countries"]), false), (json!("%1"), false)] {
+        let mut s = world();
+        s.run("layer.rename", &json!({"layer":"Lakes","name":"%1"})).unwrap();
+        s.run(
+            "model.new",
+            &json!({"name":"Merged","steps":[
+                {"tool":"buffer","params":{"input":"Cities","distance":10}},
+                {"tool":"merge","params":{"inputs":inputs}}
+            ]}),
+        )
+        .unwrap();
+        let mark = s.notice_mark();
+        s.run("layer.remove", &json!({"layer":"%1"})).unwrap();
+        assert_eq!(s.notices_since(mark).iter().any(|n| n.text.contains("1 model input")), literal, "{inputs}");
+    }
+}
+
+#[test]
+fn removal_counts_array_inputs_in_saved_steps() {
+    let mut s = world();
+    s.run(
+        "model.new",
+        &json!({"name":"Merged", "steps":[
+            {"tool":"merge","params":{"inputs":["Countries"," Cities ","countries"]}}
+        ]}),
+    )
+    .unwrap();
+    let mark = s.notice_mark();
+    s.run("layer.remove", &json!({"layer":["Countries","Cities"]})).unwrap();
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("2 model inputs")));
+}
+
+#[test]
+fn removal_counts_only_effective_join_field_aliases_in_steps() {
+    let mut s = world();
+    s.run("layer.rename", &json!({"layer":"Lakes","name":"%1"})).unwrap();
+    s.run(
+        "model.new",
+        &json!({"name":"Joined","steps":[
+            {"tool":"joinField","params":{
+                "target":" ", "input":"Cities", "target_layer":"Rivers", "targetField":"name",
+                "joinTable":null, "join":"", "source":"Countries", "join_table":"Rivers"
+            }},
+            {"tool":"joinField","params":{
+                "input":"%1", "target_layer":"Rivers", "targetField":"name",
+                "joinTable":"%1", "source":"Rivers"
+            }}
+        ]}),
+    )
+    .unwrap();
+    let mark = s.notice_mark();
+    s.run("layer.remove", &json!({"layer":["Rivers","%1"]})).unwrap();
+    assert!(s.notices_since(mark).is_empty());
+    s.run("layer.remove", &json!({"layer":["Cities","Countries"]})).unwrap();
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("2 model inputs")));
+}
+
+#[test]
+fn removal_counts_literal_step_inputs_once_per_model() {
+    let mut s = world();
+    s.run("layer.rename", &json!({"layer":"Lakes", "name":"%1"})).unwrap();
+    s.run(
+        "model.new",
+        &json!({"name":"Buffers", "steps":[
+            {"tool":"buffer","params":{"input":"Cities","distance":10,"output":"Countries"}},
+            {"tool":"buffer","params":{"input":"%1","distance":20}},
+            {"tool":"buffer","params":{"input":"cities","distance":30}}
+        ]}),
+    )
+    .unwrap();
+    let mark = s.notice_mark();
+    s.run("layer.remove", &json!({"layer":["%1","Countries","Cities"]})).unwrap();
+    let messages: Vec<_> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(messages, ["These settings still refer to removed layers ('Cities') — 1 model input."]);
+}
+
+#[test]
+fn removal_counts_trimmed_graph_inputs_and_ignores_overridden_params() {
+    let mut s = world();
+    s.run(
+        "model.new",
+        &json!({"name":"Connected","graph":{
+            "nodes":[
+                {"id":"i","kind":"input","x":0,"y":0,"layer":" Countries "},
+                {"id":"m","kind":"tool","x":240,"y":0,"tool":"merge","params":{"inputs":["Cities"]}}
+            ],
+            "edges":[{"from":"i","fromPort":"out","to":"m","toPort":"inputs"}]
+        }}),
+    )
+    .unwrap();
+    let mark = s.notice_mark();
+    s.run("layer.remove", &json!({"layer":"Cities"})).unwrap();
+    assert!(s.notices_since(mark).is_empty());
+    s.run("layer.remove", &json!({"layer":"Countries"})).unwrap();
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("1 model input")));
+}
+
+#[test]
+fn removal_counts_literal_graph_ports_without_connections() {
+    for inputs in [json!([" Countries ", "%1"]), json!("Countries;%1")] {
+        let mut s = world();
+        s.run("layer.rename", &json!({"layer":"Lakes","name":"%1"})).unwrap();
+        s.run(
+            "model.new",
+            &json!({"name":"Direct","graph":{
+                "nodes":[{"id":"m","kind":"tool","x":0,"y":0,"tool":"merge","params":{"inputs":inputs}}],
+                "edges":[]
+            }}),
+        )
+        .unwrap();
+        let mark = s.notice_mark();
+        s.run("layer.remove", &json!({"layer":["Countries","%1"]})).unwrap();
+        assert!(s.notices_since(mark).iter().any(|n| n.text.contains("2 model inputs")), "{inputs}");
+    }
+}
+
+#[test]
+fn removal_ignores_a_layer_field_on_a_model_output() {
+    let mut s = world();
+    s.run(
+        "model.new",
+        &json!({"name":"Copy","graph":{
+            "nodes":[
+                {"id":"i","kind":"input","x":0,"y":0,"layer":"Cities"},
+                {"id":"o","kind":"output","x":240,"y":0,"name":"Copy","layer":"Countries"}
+            ],
+            "edges":[{"from":"i","fromPort":"out","to":"o","toPort":"in"}]
+        }}),
+    )
+    .unwrap();
+    let mark = s.notice_mark();
+    s.run("layer.remove", &json!({"layer":"Countries"})).unwrap();
+    assert!(s.notices_since(mark).is_empty());
+}
+
+#[test]
+fn removal_reports_kept_layer_references_once() {
+    let mut s = world();
+    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64()})).unwrap();
+    add_editing_and_project_references(&mut s);
+    let before = renamed_project_state(&s);
+    let mark = s.notice_mark();
+    s.run("layer.remove", &json!({"layer":["Countries","Cities","dem"]})).unwrap();
+    let notices = s.notices_since(mark);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0].loss(), None);
+    assert_eq!(
+        notices[0].text,
+        concat!(
+            "These settings still refer to removed layers ('Cities', 'Countries', 'dem') — ",
+            "1 relationship, 1 topology rule, 1 elevation surface, 1 report, 1 model input, 1 workspace image."
+        )
+    );
+    assert_eq!(s.project.reports[0].layer, "Countries");
+    assert_eq!(s.map().editing.relationships[0].destination, "Cities");
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!(renamed_project_state(&s), before);
+
+    let mark = s.notice_mark();
+    s.run("layer.remove", &json!({"layer":"Rivers"})).unwrap();
+    assert!(s.notices_since(mark).is_empty());
+
+    // Undo restored the raster first. The renamed vector survives its removal.
+    s.run("layer.rename", &json!({"layer":"Lakes","name":"dem"})).unwrap();
+    let raster = s.map().layer_by_name("dem").unwrap();
+    assert!(raster.is_raster());
+    let id = raster.id;
+    let mark = s.notice_mark();
+    s.run("layer.remove", &json!({"layer":id})).unwrap();
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("1 elevation surface, 1 workspace image")));
+
+    s.run("layer.rename", &json!({"layer":"dem","name":"Countries"})).unwrap();
+    let id = s.map().layer_by_name("Countries").unwrap().id;
+    let mark = s.notice_mark();
+    s.run("layer.remove", &json!({"layer":id})).unwrap();
+    assert!(s.notices_since(mark).is_empty());
+}
+
 /// Everything a project keeps that names a layer follows the layer's rename, as the map frames
 /// follow a map's.
 #[test]
@@ -33878,20 +34075,7 @@ fn what_names_a_layer_follows_its_rename() {
     s.run("layout.series", &json!({"layer": "Countries", "nameField": "name"})).unwrap();
     s.run("layer.mask", &json!({"layer": "Cities", "mask": "Countries"})).unwrap();
     s.run("map.terrain", &json!({"layer": "dem"})).unwrap();
-    s.run("report.new", &json!({"layer": "Countries", "name": "Report", "fields": ["name"]})).unwrap();
-    let graph = json!({
-        "nodes": [
-            {"id": "i1", "kind": "input", "x": 0, "y": 0, "layer": "Countries"},
-            {"id": "o1", "kind": "output", "x": 240, "y": 0, "name": "Kept"}
-        ],
-        "edges": [{"from": "i1", "fromPort": "out", "to": "o1", "toPort": "in"}]
-    });
-    s.run("model.new", &json!({"name": "Model", "graph": graph})).unwrap();
-    s.run("data.relate", &json!({"name": "Country of city", "origin": "Countries", "originKey": "name", "destination": "Cities", "destinationKey": "adm0name"}))
-        .unwrap();
-    s.run("topology.rules", &json!({"add": {"rule": "mustBeCoveredBy", "layer": "Cities", "by": "Countries"}})).unwrap();
-    s.run("edit.elevation", &json!({"mode": "surface", "surface": "dem"})).unwrap();
-    s.run("imagery.workspace", &json!({"kind": "reality", "name": "Heights", "images": ["dem"]})).unwrap();
+    add_editing_and_project_references(&mut s);
 
     let before = renamed_project_state(&s);
     s.run("layer.rename", &json!({"layer": "Countries", "name": "Nations"})).unwrap();
