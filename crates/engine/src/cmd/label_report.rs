@@ -41,6 +41,7 @@ const MOST_NAME_CHARS: usize = 200;
 /// so it intentionally stays out of `pins_layer`.
 pub(super) fn command() -> C {
     C::new("labels.report", "Label Report", "Labeling › Map Labeling", report)
+        .scoped_read(crate::ScopedRead::Native)
         .read_ahead("Label Report", true, prepare_report)
         .roles(&[])
         .effects(crate::policy::Effects::NONE)

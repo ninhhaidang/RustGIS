@@ -3618,7 +3618,7 @@ fn permission_policy_assistant_add_data_lists_a_style_before_it_appears() {
     // The assistant's commands run in the command, never through Add Data's read ahead (where the
     // style read is placed beside the file's): a scoped read refuses it.
     let refused = s.start_scoped_archive_read(full.clone(), &styled, None).err().unwrap();
-    assert!(refused.starts_with("only standalone identify"), "{refused}");
+    assert_eq!(refused, "only a command that declares a scoped read can prepare one");
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -4578,4 +4578,93 @@ fn adding_tiles_after_a_map_rename_is_refused_only_with_a_mask() {
         let refusal = "a later map selector follows a rename whose namespace cannot be frozen; split the request or run it yourself";
         assert_eq!(why, format!("line 2 ({id}): {refusal}"));
     }
+}
+
+/// A declaration can opt an additional command into scoped preparation only deliberately.
+#[test]
+fn scoped_background_read_declarations_have_the_reviewed_ids() {
+    let mut declared: Vec<_> =
+        crate::cmd::all().into_iter().filter(crate::CommandSpec::declares_scoped_read).map(|command| command.id).collect();
+    declared.sort_unstable();
+    assert_eq!(
+        declared,
+        [
+            "analysis.route",
+            "analysis.simulate",
+            "data.similar",
+            "edit.addBox",
+            "edit.addCircle",
+            "edit.addFeature",
+            "edit.addPoint",
+            "edit.calculateGeometry",
+            "edit.paste",
+            "edit.previewShapeConversion",
+            "edit.traverse",
+            "ee.add",
+            "ee.composite",
+            "ee.renew",
+            "identify",
+            "info.chart",
+            "info.fileLayers",
+            "labels.convert",
+            "labels.report",
+            "layer.pasteSymbology",
+            "layer.sizeBy",
+            "map.reloadTiles",
+            "map.repairTiles",
+            "raster.imageGrid",
+            "raster.scaled",
+            "raster.spectral",
+            "style.apply",
+            "table.statistics",
+            "topology.validate",
+        ]
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn scoped_background_read_keeps_each_callers_routing_rules() {
+    use crate::BackgroundCaller::{Assistant, Mcp};
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+    use rustgis_map::raster::RasterLayer;
+
+    let mut session = super::world();
+    let grid = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 1.0, pixel_height: -1.0 };
+    let mut pixels = Raster::new("Scale", 1, 1, vec![vec![2.0]], grid, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    pixels.in_physical_units = true;
+    let scaled = session.map_mut().add_raster("Scale", RasterLayer::from_path(pixels.clone(), "scale.tif"));
+    let mut tiled = RasterLayer::from_path(pixels, "tiled.tif");
+    tiled.tiled = true;
+    session.map_mut().add_raster("Tiled", tiled);
+    session.run("style.new", &json!({"layer": "Countries", "name": "Area labels"})).unwrap();
+    session.project.styles[0].labels.default.by.text = Some("$area".into());
+
+    // Expected pairs are (Assistant, MCP) from the two adapters before they shared a selector.
+    // The native and browser columns check their distinct platform guards.
+    let cases = [
+        ("identify", json!({"defer": true}), (false, true), (false, true)),
+        ("identify", json!({}), (true, true), (true, true)),
+        ("raster.scaled", json!({"layer": scaled, "scaled": false}), (true, true), (false, true)),
+        ("raster.scaled", json!({"layer": scaled, "scaled": true}), (false, false), (false, false)),
+        ("info.fileLayers", json!({"path": "map.gpkg"}), (false, false), (false, false)),
+        ("info.fileLayers", json!({"path": "map.lpk"}), (true, true), (false, false)),
+        ("style.apply", json!({"layer": "Countries", "name": "Area labels"}), (true, true), (false, false)),
+        ("analysis.route", json!({}), (true, true), (false, true)),
+    ];
+    for (id, params, native, browser) in cases {
+        for (target_is_native, expected) in [(true, native), (false, browser)] {
+            let actual = (
+                session.starts_in_background_on(id, &params, Assistant, target_is_native),
+                session.starts_in_background_on(id, &params, Mcp, target_is_native),
+            );
+            assert_eq!(actual, expected, "{id} {params}, native: {target_is_native}");
+        }
+    }
+
+    assert!(session.starts_in_background("info.fileLayers", &json!(r#"{"path":"map.lpk"}"#), Mcp));
+    assert!(!session.starts_in_background("identify", &json!("[]"), Mcp));
+    let empty = Session::new(crate::Project::default());
+    assert!(!empty.starts_in_background("identify", &Value::Null, Assistant));
+    assert!(empty.starts_in_background("identify", &Value::Null, Mcp));
 }

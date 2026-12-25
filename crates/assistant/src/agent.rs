@@ -1381,47 +1381,11 @@ impl Agent {
         let target = tools::target(&call);
         let command = target.as_ref().map(|(command, _)| command.trim());
         let params = target.as_ref().map(|(_, params)| params).unwrap_or(&serde_json::Value::Null);
-        let identify = command == Some("identify") && params.get("defer").and_then(rustgis_engine::cmd::bool_value) != Some(true);
-        let spectral = command == Some("raster.spectral") && rustgis_engine::cmd::imagery::spectral_reads_in_place(s, params);
-        let raster_read = (identify || spectral || command.is_some_and(|c| rustgis_engine::cmd::surface::reads_in_place(s, c, params)))
-            && s.map().layers.iter().any(|l| l.raster.as_ref().is_some_and(|r| r.reads_in_place()));
-        let background_read = cfg!(not(target_arch = "wasm32"))
-            && matches!(
-                command,
-                Some(
-                    "analysis.route"
-                        | "analysis.simulate"
-                        | "labels.convert"
-                        | "labels.report"
-                        | "edit.calculateGeometry"
-                        | "table.statistics"
-                        | "info.chart"
-                        | "data.similar"
-                        | "topology.validate"
-                        | "edit.previewShapeConversion"
-                        | "raster.imageGrid"
-                        | "layer.sizeBy"
-                        | "map.reloadTiles"
-                        | "map.repairTiles"
-                        | "ee.add"
-                        | "ee.composite"
-                        | "ee.renew"
-                )
-            );
-        // A switch of a raster's units waits only when it reads the raster again.
-        let units_read =
-            cfg!(not(target_arch = "wasm32")) && command == Some("raster.scaled") && rustgis_engine::cmd::raster::reads_units(s, params);
-        let area_read = cfg!(not(target_arch = "wasm32"))
-            && command.is_some_and(|c| rustgis_engine::cmd::design::measures_ambiguous_areas(s, c, params));
-        // An ArcGIS package is unpacked and its datasets listed on a read thread (#4650); other
-        // files are listed as the command runs.
-        let package_read = command == Some("info.fileLayers") && rustgis_engine::cmd::layer::lists_package_ahead(params);
+        let background_read = command.is_some_and(|id| s.starts_in_background(id, params, rustgis_engine::BackgroundCaller::Assistant));
         // A GeoLibre tool's `gp.run` in the web app is left to the browser's runner, which answers
         // on a later turn: the call waits for it as for a read (#3890).
         let geolibre = command.is_some_and(|c| rustgis_engine::cmd::plugins::geolibre_runs::runs_in_app(s, c, params));
-        if allow
-            && (geolibre || (call.name == "run_command" && (raster_read || background_read || units_read || area_read || package_read)))
-        {
+        if allow && (geolibre || (call.name == "run_command" && background_read)) {
             self.turn_touched_files = self.turn_touched_files || tools::may_touch_files(s, &call);
             let mut completion = tools::CommandCompletion::capture(s);
             let engine = tools::policy_call(&call).and_then(|c| c.ok_or_else(|| "missing point read call".to_string()));

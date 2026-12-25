@@ -129,6 +129,36 @@ impl OffTheWindow {
     }
 }
 
+/// Who is selecting a background read for a scoped command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackgroundCaller {
+    /// Selects asynchronous source reads and selects additional read workers on native targets.
+    Assistant,
+    /// Selects the reads offered by the relay, including every valid Identify request.
+    Mcp,
+}
+
+/// How a declaration opts into scoped read preparation. Commands are closed to it by default.
+#[derive(Clone, Copy)]
+pub(crate) enum ScopedRead {
+    /// Scoped preparation is unavailable.
+    None,
+    /// MCP selects this read on any target. The Assistant selects it on native targets.
+    Native,
+    /// MCP selects Identify. The Assistant also requires an in-place raster and a non-deferred call.
+    Identify,
+    /// Both callers select spectral reads from rasters read in place.
+    Spectral,
+    /// Both callers select elevation reads from a raster surface read in place.
+    Surface,
+    /// MCP selects a required reread. The Assistant also requires a native target.
+    RasterUnits,
+    /// Both callers select a required ambiguous-area scan on native targets.
+    AmbiguousAreas,
+    /// Both callers select package listing on native targets.
+    Package,
+}
+
 /// Whether a script can run a command on a copy and replay the line on the live session.
 /// The copy can run a line whose results replay takes, or one that changes only state compared by
 /// value, such as a selection or definition query. Layer edits make their own rows on each run.
@@ -181,6 +211,7 @@ pub struct CommandSpec {
     /// whole when it fails, since a plugin may handle the error and go on.
     pub(crate) atomic: bool,
     pub(crate) off_the_window: OffTheWindow,
+    pub(crate) scoped_read: ScopedRead,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) on_a_copy: OnACopy,
 }
@@ -226,6 +257,7 @@ impl CommandSpec {
             transition: None,
             atomic: false,
             off_the_window: OffTheWindow::None,
+            scoped_read: ScopedRead::None,
             #[cfg(not(target_arch = "wasm32"))]
             on_a_copy: OnACopy::No,
         }
@@ -242,6 +274,17 @@ impl CommandSpec {
         self.off_the_window = OffTheWindow::TableEdit { name, handler, read: self.off_the_window.read() };
         self
     }
+    /// Whether this command opted into scoped read preparation.
+    pub(crate) const fn declares_scoped_read(&self) -> bool {
+        !matches!(self.scoped_read, ScopedRead::None)
+    }
+
+    /// Opts into scoped read preparation with the command's worker-selection rule.
+    pub(crate) const fn scoped_read(mut self, rule: ScopedRead) -> Self {
+        self.scoped_read = rule;
+        self
+    }
+
     /// Declares the preparation, label and worker-start fallback for a read before the command.
     pub(crate) const fn read_ahead(mut self, name: &'static str, refuses_without_thread: bool, ahead: cmd::reads::Ahead) -> Self {
         #[cfg(target_arch = "wasm32")]
