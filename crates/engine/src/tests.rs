@@ -13028,6 +13028,63 @@ fn a_projects_water_fields_its_layer_lost_are_cleared_as_it_opens() {
     assert_eq!(said(&o, "isn't a numeric field"), 0, "{:?}", o.notices);
 }
 
+#[test]
+fn mobile_package_keeps_hidden_drawing_inputs() {
+    let mut s = four_layer_world();
+    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64()})).unwrap();
+    use base64::Engine;
+    let ring = [[10.01, 45.01], [10.03, 45.01], [10.03, 45.03], [10.01, 45.03], [10.01, 45.01]];
+    let poly = json!({"type":"FeatureCollection","features":[
+        {"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[ring]}}
+    ]});
+    for name in ["waterSource", "wallSource", "topSource", "cutSource"] {
+        s.run(
+            "layer.addDataBytes",
+            &json!({"fileName":format!("{name}.geojson"),"data":base64::engine::general_purpose::STANDARD.encode(poly.to_string())}),
+        )
+        .unwrap();
+    }
+    for name in ["bedSource", "maskSource", "paint", "unrelated"] {
+        s.run("layer.addDataBytes", &json!({"fileName":format!("{name}.tif"),"data":dem_b64()})).unwrap();
+    }
+    let mut line = s.map().layer_by_name("Rivers").unwrap().clone();
+    line.name = "guideSource".into();
+    s.map_mut().add_layer(line);
+    s.run(
+        "map.terrain",
+        &json!({
+            "layer":"dem", "water":{"layer":"waterSource"},
+            "block":{
+                "shape":{"layer":"cutSource"},
+                "walls":{"layer":"wallSource","top":{"layer":"topSource","thickness":150}},
+                "water":{"bed":"bedSource"}
+            }
+        }),
+    )
+    .unwrap();
+    s.run("labels.placement", &json!({"layer":"Cities","position":"perpendicular","to":{"layer":"Rivers"}})).unwrap();
+    s.run("labels.placement", &json!({"layer":"Lakes","guide":{"layer":"guideSource"}})).unwrap();
+
+    s.run("layer.mask", &json!({"layer":"paint","mask":{"raster":"maskSource","min":250}})).unwrap();
+    for l in &mut s.map_mut().layers {
+        l.labels.enabled = ["Cities", "Lakes"].contains(&l.name.as_str());
+        l.visible = ["Cities", "Lakes", "paint"].contains(&l.name.as_str());
+    }
+    // A second water layer disables the block's water section. Dropping it would turn the section on.
+    let duplicate = s.map().layer_by_name("waterSource").unwrap().clone();
+    s.map_mut().add_layer(duplicate);
+    let (_, bytes) = crate::cmd::items::item_bytes(&mut s, "mobilePackage", &json!({})).unwrap();
+    let file = rustgis_data::zip::read_matching(&bytes, |n| n.ends_with(".rgismap")).unwrap().remove(0).1;
+    let map: Value = serde_json::from_slice(&file).unwrap();
+    let mut hidden: Vec<_> =
+        map["layers"].as_array().unwrap().iter().filter(|l| l["visible"] == false).map(|l| l["name"].as_str().unwrap()).collect();
+    hidden.sort_unstable();
+    assert_eq!(
+        hidden,
+        ["Rivers", "bedSource", "cutSource", "dem", "guideSource", "maskSource", "topSource", "wallSource", "waterSource", "waterSource"]
+    );
+}
+
 /// A 40×40 lon/lat DEM near (10°E, 45°N): a hill in the middle, with a wall to its east.
 fn dem_b64() -> String {
     use base64::Engine;
