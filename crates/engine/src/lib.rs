@@ -230,6 +230,12 @@ impl CommandSpec {
             on_a_copy: OnACopy::No,
         }
     }
+    /// Whether this command declares a desktop background path for any of its inputs.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub const fn declares_background_work(&self) -> bool {
+        !matches!(self.off_the_window, OffTheWindow::None)
+    }
+
     /// A table write prepared on a worker, with its progress label and a handler that runs
     /// on a session containing only the input table.
     pub(crate) const fn table_edit(mut self, name: &'static str, handler: cmd::edit::TableHandler) -> Self {

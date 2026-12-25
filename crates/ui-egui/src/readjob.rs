@@ -332,6 +332,10 @@ fn run_presented(
     if command == "layer.addData" && holds_after_open && presentation.is_none() && opening(app) {
         return hold_for_open_with(app, command, p, then);
     }
+    #[cfg(test)]
+    if let Some(answer) = app.probed_background_start(command) {
+        return answer;
+    }
     // A field edit given no layer or table works on the active layer: bound to it now, so
     // it lands on that layer and its recorded step names it, whichever layer is active by then.
     if matches!(command, "edit.convertField" | "edit.addField")
@@ -714,9 +718,9 @@ fn placed(app: &RustGisApp, asked: &Asked) -> Result<Value, Gone> {
     if asked.replaces.is_some_and(|then| then != revision(app)) {
         return Err(Gone::Edited);
     }
-    // A project's import makes a map of its own, and an open replaces them all: neither needs the
-    // map open when it was asked to stay active.
-    if !matches!(asked.command, "project.importQgis" | "project.open") && app.session.map().instance_id() != asked.map {
+    // An import makes a map, an open replaces them, and keeping field-package rows is project-wide.
+    if !matches!(asked.command, "project.importQgis" | "project.open" | "offline.keepRows") && app.session.map().instance_id() != asked.map
+    {
         return Err(Gone::Map);
     }
     if let Some((i, original)) = &asked.archive
@@ -2376,8 +2380,91 @@ mod tests {
         assert_eq!(crate::diagnosticlog::fix(&app.session, code, &failed), None);
     }
 
+    // Keep the real package's baseline files and the unpacked project inside a private directory.
+    fn with_field_rows(case: &str, check: impl FnOnce(&mut RustGisApp, &std::path::Path)) {
+        const TEST_ROOT: &str = "RUSTGIS_TEST_KEEP_FIELD_ROWS";
+        let Some(root) = std::env::var_os(TEST_ROOT) else {
+            let dir = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("readjob::tests::{case}")])
+                .env(TEST_ROOT, dir.path())
+                .env(rustgis_engine::data::dirs::APP_DATA_ENV, dir.path())
+                .env("RUSTGIS_LANGUAGE", "en")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        };
+        let root = std::path::Path::new(&root);
+        let package = root.join("Survey.rgisfield");
+        let mut home = rustgis_engine::Session::new(rustgis_engine::Project::new("Home"));
+        home.path = Some(root.join("Home.rgis"));
+        home.run("layer.template", &json!({"template": "points", "name": "Sites"})).unwrap();
+        home.run("edit.enable", &json!({"on": true})).unwrap();
+        home.run("edit.addFeature", &json!({"layer": "Sites", "geometry": {"type": "Point", "coordinates": [10, 5]}})).unwrap();
+        home.run("offline.package", &json!({"path": package, "name": "Survey", "extent": [9, 4, 11, 6]})).unwrap();
+
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        // Open through the engine so the test controls when the automatic keep would be asked.
+        app.session.statistics_need_read_ahead(true);
+        app.session.run("project.open", &json!({"path": package})).unwrap();
+        assert!(app.session.field_rows_waiting());
+        assert_eq!(app.session.map().layers[0].dataset.features.len(), 1);
+        app.reads_off_frame = true;
+        check(&mut app, root);
+    }
+
+    fn field_rows_completion(app: &mut RustGisApp) -> crate::Slot<Landed> {
+        let job = app.reads.job.as_mut().unwrap();
+        assert_eq!(job.asked.command, "offline.keepRows");
+        let reply = crate::Slot::default();
+        job.asked.then = Some(Completion::Arrived(reply.clone()));
+        reply
+    }
+
+    fn field_rows_kept(app: &mut RustGisApp, reply: crate::Slot<Landed>) {
+        landed(app, 60);
+        let Some(Landed::Ran(Ok(answer))) = reply.lock().unwrap().take() else { panic!("the keep did not land successfully") };
+        assert_eq!(answer["kept"], true);
+        assert!(!app.session.field_rows_waiting());
+    }
+
     #[test]
-    fn load_all_reads_on_a_thread() {
+    fn desktop_field_rows_keep_when_worker_cannot_start() {
+        with_field_rows("desktop_field_rows_keep_when_worker_cannot_start", |app, _| {
+            app.reads.fail_spawn = true;
+            let mark = app.session.notice_mark();
+            let answer = app.run_by_user("offline.keepRows", Value::Null).expect("a refused worker should still keep the rows inline");
+            assert_eq!(answer["kept"], true);
+            assert!(!app.session.field_rows_waiting());
+            let notes = app.session.notices_since(mark);
+            assert!(!notes.iter().any(|notice| notice.error), "{notes:?}");
+        });
+    }
+
+    #[test]
+    fn desktop_field_rows_start_from_command_search() {
+        with_field_rows("desktop_field_rows_start_from_command_search", |app, _| {
+            let answer = app.run_by_user("offline.keepRows", Value::Null).unwrap();
+            assert_eq!(answer["started"], "Keep Field Package Rows");
+            let reply = field_rows_completion(app);
+            field_rows_kept(app, reply);
+        });
+    }
+
+    #[test]
+    fn desktop_field_rows_land_after_map_switch() {
+        with_field_rows("desktop_field_rows_land_after_map_switch", |app, _| {
+            run(app, "offline.keepRows", json!({})).unwrap();
+            let reply = field_rows_completion(app);
+            app.run("map.new", json!({"name": "Other"})).unwrap();
+            field_rows_kept(app, reply);
+        });
+    }
+
+    #[test]
+    fn desktop_background_load_all_reads_on_a_thread() {
         let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
         app.reads_off_frame = true;
         let dir = std::env::temp_dir().join(format!("rustgis-read-job-all-{}", std::process::id()));
@@ -2387,7 +2474,8 @@ mod tests {
             .unwrap();
         let id = app.run("layer.addData", json!({"path": path.display().to_string(), "stream": true})).unwrap()["layer"].as_u64().unwrap()
             as u32;
-        assert_eq!(run(&mut app, "layer.loadAll", json!({"layer": id})).unwrap()["started"], "Load All Features");
+        app.session.active_layer = Some(id);
+        assert_eq!(app.run_by_user("layer.loadAll", Value::Null).unwrap()["started"], "Load All Features");
         assert!(app.session.map().layer(id).unwrap().is_streamed());
         landed(&mut app, 60);
         let l = app.session.map().layer(id).unwrap();
@@ -2785,6 +2873,108 @@ mod tests {
             let kept = source::open_bytes("kept.fgb", source::fgb::write(&kept).ok()?, None).ok()?;
             Some(source::Narrowed { source: Box::new(Database(kept)), applied: source::Applied::Exactly })
         }
+    }
+
+    #[test]
+    fn desktop_background_dispatch_covers_declared_commands() {
+        use rustgis_engine::data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType};
+        use rustgis_engine::map::{Layer, design::Elevation, source::SourceLayer};
+
+        // These commands have no direct desktop route. An ID call can still hold the window
+        // (#5705), even if a pane or dialog has a worker for the same command.
+        const EXCEPTIONS: &[(&str, &str)] = &[
+            ("data.convert", "Writes inline by ID (#5705). Workflows has a worker"),
+            ("ee.signIn", "Sign-in flow owns its worker. Direct calls can run inline (#5705)"),
+            ("layer.addData", "Picker queues reads. Direct reads can run inline (#5705)"),
+            ("layer.reloadData", "Layer controls and watcher queue reloads. Inline by ID (#5705)"),
+            ("layout.export", "Writes inline by ID (#5705). layout export has a worker"),
+            ("map.exportOrbit", "Writes inline by ID (#5705). Export Orbit has a worker"),
+            ("model.run", "Model pane prepares a copy. Inline by ID (#5705)"),
+            ("profile.alongLine", "Profile pane owns the chart job. Inline by ID (#5705)"),
+            ("profile.alongSelected", "Profile pane owns the chart job. Inline by ID (#5705)"),
+            ("profile.autoComplete", "Profile pane owns the chart job. Inline by ID (#5705)"),
+            ("profile.create", "Profile pane owns the chart job. Inline by ID (#5705)"),
+            ("profile.crossSection", "Profile pane owns the chart job. Inline by ID (#5705)"),
+            ("raster.gcpFit", "Georeference pane queues the fit. Inline by ID (#5705)"),
+            ("raster.georeference", "Georeference pane queues the warp. Inline by ID (#5705)"),
+            ("report.export", "Writes inline by ID (#5705). report export has a worker"),
+            ("script.run", "Script pane prepares a copy. Inline by ID (#5705)"),
+            ("share.analyzeGeoLens", "Runs inline by ID (#5705)"),
+            ("share.exportLayer", "Writes inline by ID (#5705). Export Layer has a worker"),
+            ("share.exportMap", "Writes inline by ID (#5705). Export Map has a worker"),
+            ("share.exportRaster", "Writes inline by ID (#5705). Export Raster has a worker"),
+            ("share.publishGeoLens", "Runs inline by ID (#5705)"),
+        ];
+
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let mut sites = Dataset::new("sites", GeometryType::Point, vec![Field::new("site", FieldType::Integer)]);
+        sites.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![rustgis_engine::data::Value::Int(1)]);
+        let bytes = std::sync::Arc::new(rustgis_engine::data::source::fgb::write(&sites).unwrap());
+        let file = rustgis_engine::data::source::open_shared("sites.fgb", bytes.clone(), None).unwrap();
+        let source = SourceLayer::from_bytes("sites.fgb", bytes, None, Box::new(Database(file)));
+        app.session.map_mut().layers.push(Layer::new_streamed(1, source));
+        let s = &mut app.session;
+        s.run("layer.definitionQuery", &json!({"layer": 1, "where": "site = 1"})).unwrap();
+        s.run("layout.new", &json!({"name": "Page", "page": "a4", "template": "map"})).unwrap();
+        s.run("layout.activate", &json!({"layout": "Page"})).unwrap();
+        let grid = "bmNvbHMgMgpucm93cyAyCnhsbGNvcm5lciAwCnlsbGNvcm5lciAwCmNlbGxzaXplIDEKTk9EQVRBX3ZhbHVlIC05OTk5CjEgMgozIDQK";
+        let dem = s.run("layer.addDataBytes", &json!({"fileName": "grid.asc", "data": grid})).unwrap();
+        let dem_id = dem["layer"].as_u64().unwrap() as u32;
+        let dem = s.map_mut().layer_mut(dem_id).unwrap();
+        let dem_name = dem.name.clone();
+        let raster = dem.raster.as_mut().unwrap();
+        raster.tiled = true;
+        raster.path = Some("grid.tif".into());
+        s.map_mut().editing.settings.elevation = Elevation::Surface(dem_name);
+        s.run("task.new", &json!({"name": "SQL", "steps": [{"title": "Query", "command": "layer.addSql", "params": {"sql": "SELECT 1"}}]}))
+            .unwrap();
+
+        let mut polygon = Dataset::new("Polygon", GeometryType::Polygon, vec![]);
+        let ring = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0)];
+        polygon.push(Some(Geometry::Polygon(vec![vec![ring.into_iter().map(|(x, y)| Coord::new(x, y)).collect()]])), vec![]);
+        let source_id = s.map_mut().add_dataset(polygon.clone());
+        s.run("style.new", &json!({"layer": source_id, "name": "Areas"})).unwrap();
+        s.project.styles[0].labels.default.by.text = Some("$area".into());
+        s.run("style.apply", &json!({"layer": source_id, "name": "Areas"})).unwrap();
+        s.run("layer.copySymbology", &json!({"layer": source_id})).unwrap();
+        let polygon_id = s.map_mut().add_dataset(polygon);
+
+        app.reads_off_frame = true;
+        app.probe_background_dispatch = true;
+        let mut missing = Vec::new();
+        for command in rustgis_engine::cmd::all().into_iter().filter(|c| c.declares_background_work()) {
+            let id = command.id;
+            // Exercise inputs that make each conditional route eligible.
+            let params = match id {
+                "analysis.lineOfSight" => json!({"layer": dem_id, "from": [0.5, 0.5], "to": [1.5, 1.5]}),
+                "info.fileLayers" => json!({"path": "layers.lpk"}),
+                "layer.addDatabase" => json!({"database": "layers.duckdb"}),
+                "layer.addDataBytes" => json!({"fileName": "grid.asc"}),
+                "layer.addDataText" => json!({"fileName": "grid.asc", "text": "ncols 2"}),
+                "layer.pasteSymbology" => json!({"layer": polygon_id}),
+                "layer.zoomTo" | "layer.loadAll" => json!({"layer": 1}),
+                "layout.frameZoom" => json!({"to": "layer", "layer": 1}),
+                "raster.spectral" => json!({"layer": dem_id}),
+                "style.apply" => json!({"layer": polygon_id, "name": "Areas"}),
+                _ => json!({}),
+            };
+            let mut answer = app.run_inner(id, params).unwrap();
+            if answer.is_null() {
+                // Standalone table edits require a table selector.
+                answer = app.run_inner(id, json!({"table": "Table"})).unwrap();
+            }
+            if answer.is_null() {
+                missing.push(id);
+            } else {
+                assert_eq!(answer, json!(id), "desktop dispatch routed the wrong command");
+            }
+        }
+        missing.sort_unstable();
+        assert_eq!(
+            missing,
+            EXCEPTIONS.iter().map(|&(id, _)| id).collect::<Vec<_>>(),
+            "route new background commands through the desktop dispatcher or document an exception, and remove exceptions for commands now routed"
+        );
     }
 
     /// Zoom To Layer on a database read in place with a definition query asks it for the extent
