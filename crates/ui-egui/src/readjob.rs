@@ -3723,7 +3723,8 @@ mod tests {
                     &mut app,
                     "interpolate",
                     "analysis.interpolate",
-                    json!({"layer":"numbers","field":"n","cellSize":2}),
+                    // "numbers" has one feature selected, too few to interpolate from.
+                    json!({"layer":"other","field":"n","cellSize":2}),
                 );
                 assert!(app.workflow.job.is_some(), "the raster workflow is pending before Similar starts");
             }

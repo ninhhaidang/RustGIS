@@ -970,7 +970,9 @@ with no geometry, or whose field isn't a finite number, and coordinates that are
 are left out and said, once for each kind with its count (`dropped.feature`, `dropped.geometry`);
 when fewer than two points are left, the error says how many were left out. The
 **Geostatistical Wizard** is a separate IDW workflow, with its coordinate system from Environments
-(below): it uses 12 nearest neighbours by default (`neighbors`), rather than every point.
+(below): it uses 12 nearest neighbours by default (`neighbors`), rather than every point. It uses a
+layer's selected features, or all of them when none is selected, less those the definition query
+hides. Of a streamed layer it reads only the features held for the current view.
 
 **Ordinary Kriging** fits its variogram to the points when `nugget`, `sill` or `range` is left
 empty (`fit`, on by default): it takes the empirical semivariogram over `lags` lags (12 by
