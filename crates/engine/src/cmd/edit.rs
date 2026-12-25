@@ -54,7 +54,7 @@ pub fn commands() -> Vec<C> {
         C::new("edit.convertField", "Convert Field to Dates", "Attribute Table", convert_field).inputs(target_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .table_edit("Convert Field", convert_field)
             .when(need_layer_or_table)
-            .params(r#"{"layer"?, "table"?: name|id (a standalone table, instead of a layer), "field": string (the exact name first; a name matching several fields only ignoring case is refused), "type": "date"|"datetime", "format"?: "iso" (default)|strftime numeric pattern|"excel1900"|"excel1904", "pivotYear"?: first year of the 100-year window for %y}"#),
+            .params(r#"{"layer"?, "table"?: name|id (a standalone table, instead of a layer), "field": string (the exact name first; a name matching several fields only ignoring case is refused), "type": "date"|"datetime", "format"?: "iso" (default)|strftime numeric pattern|"excel1900"|"excel1904"|"roc" (Taiwan's ROC calendar, seven digits YYYMMDD, year + 1911), "pivotYear"?: first year of the 100-year window for %y}"#),
         C::new("edit.calculateField", "Calculate Field", "Attribute Table", calculate_field).inputs(target_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .table_edit("Calculate Field", calculate_field)
             .when(super::design::need_editable_or_table)
@@ -1421,7 +1421,7 @@ fn add_field(s: &mut Session, p: &Json) -> CmdResult {
 
 /// `edit.convertField`: makes a text field a date or date-time field, reading each value as ISO
 /// 8601 by default, or an explicit numeric pattern or spreadsheet epoch (`2026-03-05`;
-/// `2026-03-05T14:30:00+02:00`, or with a space for the `T`). A date field
+/// `2026-03-05T14:30:00+02:00`, or with a space for the `T`), or `"roc"` (YYYMMDD). A date field
 /// also takes a date-time at midnight without a zone. Values that aren't dates become null, said
 /// with their count and the first few, and undo brings them back; digits past the microsecond are
 /// rounded off, and said. A field with text and none of it a date is refused and stays text.

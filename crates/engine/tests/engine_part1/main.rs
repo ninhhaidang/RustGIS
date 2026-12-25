@@ -1589,6 +1589,40 @@ fn date_fields_work_from_adding_to_saving() {
     );
 }
 
+/// #5620: `"roc"` reads seven-digit ROC calendar dates. Other text becomes null with its count and
+/// loss code, a clean column says nothing, and a column with no such date stays text.
+#[test]
+fn convert_field_reads_roc_dates_and_counts_the_rest() {
+    use rustgis_data::loss::LossCode;
+    let mut s = new_session(Project::default());
+    let csv = "sold\n1091123\n0900611\n1140229\n";
+    s.run("layer.addDataText", &json!({"fileName":"sales.csv", "text":csv})).unwrap();
+    let params = json!({"table":"sales", "field":"sold", "type":"date", "format":"roc"});
+    let before = s.project.tables[0].dataset.clone();
+    let mark = s.notice_mark();
+    assert_eq!(s.run("edit.convertField", &params).unwrap(), json!({"converted":2, "null":1}));
+    let ds = &s.project.tables[0].dataset;
+    assert_eq!(ds.value(0, 0).to_string(), "2020-11-23");
+    assert_eq!(ds.value(1, 0).to_string(), "2001-06-11");
+    assert!(ds.value(2, 0).is_null());
+    let notices = s.notices_since(mark);
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].text.contains("1 row") && notices[0].text.contains("'1140229'"), "{}", notices[0].text);
+    assert_eq!(notices[0].loss(), Some(LossCode::DroppedValue));
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.project.tables[0].dataset, before);
+    s.run("edit.setValue", &json!({"table":"sales", "field":"sold", "row":2, "value":"1130229"})).unwrap();
+    let mark = s.notice_mark();
+    assert_eq!(s.run("edit.convertField", &params).unwrap(), json!({"converted":3, "null":0}));
+    assert!(s.notices_since(mark).is_empty());
+    s.run("edit.addField", &json!({"table":"sales", "name":"text", "type":"text"})).unwrap();
+    s.run("edit.setValue", &json!({"table":"sales", "field":"text", "row":0, "value":"20201123"})).unwrap();
+    let before = s.project.tables[0].dataset.clone();
+    let err = s.run("edit.convertField", &json!({"table":"sales", "field":"text", "type":"date", "format":"roc"})).unwrap_err();
+    assert_eq!(err, "'text' stays text: none of its values is a date (ROC calendar YYYMMDD, like 1150305), first '20201123'");
+    assert_eq!(s.project.tables[0].dataset, before);
+}
+
 /// A text field converts to dates: ISO text becomes dates, text that isn't one becomes null and is
 /// said with examples, and undo brings the text back. A field that isn't text, a filter that
 /// would stop reading, and a type that isn't a date are refused.

@@ -16,7 +16,7 @@ impl DateFormat {
         if format.len() > 128 {
             return Err("date format is too long (maximum 128 bytes)".into());
         }
-        if matches!(format, "iso" | "excel1900" | "excel1904") {
+        if matches!(format, "iso" | "excel1900" | "excel1904" | "roc") {
             if pivot.is_some() {
                 return Err("pivotYear requires a pattern containing %y".into());
             }
@@ -82,7 +82,11 @@ impl DateFormat {
 
     /// The chosen reader, included in a refusal so the caller knows what was attempted.
     pub fn description(&self) -> &str {
-        if self.format == "iso" { "ISO 8601, like 2026-03-05" } else { &self.format }
+        match self.format.as_str() {
+            "iso" => "ISO 8601, like 2026-03-05",
+            "roc" => "ROC calendar YYYMMDD, like 1150305",
+            other => other,
+        }
     }
 
     /// Reads one value without discarding a time or zone for a date field. The boolean reports
@@ -112,6 +116,18 @@ impl DateFormat {
                     -25_569 + i64::from(whole < 60)
                 };
                 return DateTime::local(epoch.checked_mul(DAY_US)?.checked_add(micros)?).map(|t| (t, rounded));
+            }
+            // Taiwan's ROC calendar, YYYMMDD, where year 1 is 1912: exactly seven digits.
+            "roc" => {
+                if text.len() != 7 || !text.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                let n: i64 = text.parse().ok()?;
+                let year = n / 10_000;
+                if year == 0 {
+                    return None;
+                }
+                return Date::from_ymd(year + 1911, n / 100 % 100, n % 100).map(|d| (DateTime::from_date(d), false));
             }
             _ => {}
         }
@@ -291,6 +307,7 @@ pub const PRESETS: &[(&str, &str)] = &[
     ("DD/MM/YYYY", "%-d/%-m/%Y"),
     ("YYYY-MM-DD", "%Y-%-m-%-d"),
     ("YYYYMMDD", "%Y%m%d"),
+    ("YYYMMDD (ROC calendar)", "roc"),
     ("DD.MM.YYYY", "%-d.%-m.%Y"),
     ("MM/DD/YYYY HH:MM", "%-m/%-d/%Y %-H:%M"),
     ("DD/MM/YYYY HH:MM", "%-d/%-m/%Y %-H:%M"),
@@ -438,6 +455,40 @@ mod tests {
         ] {
             assert!(DateFormat::new(bad, None).is_err(), "{bad}");
         }
+    }
+
+    /// #5620: Taiwan's ROC calendar writes YYYMMDD, the Gregorian year minus 1911. Only seven
+    /// digits are read, so no other date or number is taken for one.
+    #[test]
+    fn roc_dates_read_exactly_seven_digits() {
+        let reader = DateFormat::new("roc", None).unwrap();
+        for (text, expected) in
+            [("1091123", "2020-11-23"), ("0900611", "2001-06-11"), (" 1130229 ", "2024-02-29"), ("0010101", "1912-01-01")]
+        {
+            assert_eq!(reader.parse(text, FieldType::Date).0.to_string(), expected, "{text}");
+        }
+        let at = Value::DateTime(DateTime::parse("2020-11-23T00:00:00").unwrap());
+        assert_eq!(reader.parse("1091123", FieldType::DateTime), (at, false));
+        for bad in [
+            "1140229",
+            "0000101",
+            "691125",
+            "20201123",
+            "1091301",
+            "1091100",
+            "-090611",
+            "+090611",
+            "109.123",
+            "109/11/23",
+            "1091123.0",
+            "１０９１１２３",
+            "",
+        ] {
+            for ty in [FieldType::Date, FieldType::DateTime] {
+                assert_eq!(reader.parse(bad, ty), (Value::Null, false), "{bad}");
+            }
+        }
+        assert!(DateFormat::new("roc", Some(1926)).is_err());
     }
 
     #[test]
