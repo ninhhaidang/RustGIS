@@ -16,7 +16,9 @@ pub(super) fn preparation_budget() -> usize {
 }
 
 pub(super) enum Input {
-    Text(String),
+    /// The text, and whether its polygons lie on the left of their rings, as known when it was
+    /// admitted: a later Copy doesn't change it.
+    Text(String, bool),
     Copied(Dataset),
 }
 pub(super) struct Seed {
@@ -60,7 +62,7 @@ impl Seed {
                 if text.len() > cap {
                     return Err(format!("the pasted text is too large for this read ({cap} bytes); paste fewer features at a time"));
                 }
-                Input::Text(text.to_string())
+                Input::Text(text.to_string(), super::clipboard::text_on_left(s, text, layer.dataset.polygon_on_left))
             }
             None => {
                 let src = &s.clipboard.as_ref().ok_or("nothing has been copied")?.data;
@@ -84,9 +86,10 @@ impl Seed {
     pub(super) fn start(self) -> Result<Preparing, String> {
         let (src, said) = match self.input {
             Input::Copied(src) => (src, Notes::default()),
-            Input::Text(text) => {
-                let (src, report) = rustgis_data::io::read_geojson_with_limit(&text, "Pasted", preparation_budget())
+            Input::Text(text, on_left) => {
+                let (mut src, report) = rustgis_data::io::read_geojson_with_limit(&text, "Pasted", preparation_budget())
                     .map_err(|e| format!("the pasted text isn't GeoJSON features: {e}"))?;
+                src.polygon_on_left = on_left;
                 (src, report.messages.prefixed("Pasted text"))
             }
         };
@@ -246,14 +249,42 @@ mod tests {
         let features: Vec<_> =
             (0..1800).map(|i| serde_json::json!({"type":"Feature","geometry":null,"properties":{format!("f{i}"):i}})).collect();
         let text = serde_json::json!({"type":"FeatureCollection","features":features}).to_string();
-        let seed = Seed { input: Input::Text(text), own: Crs::LonLat, want: GeometryType::Point, name: "points".into() };
+        let seed = Seed { input: Input::Text(text, false), own: Crs::LonLat, want: GeometryType::Point, name: "points".into() };
         assert!(seed.start().is_err(), "refuse the expanded table before allocating its dense rows");
         let text =
             serde_json::json!({"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"name":"small"}}).to_string();
-        let seed = Seed { input: Input::Text(text), own: Crs::LonLat, want: GeometryType::Point, name: "points".into() };
+        let seed = Seed { input: Input::Text(text, false), own: Crs::LonLat, want: GeometryType::Point, name: "points".into() };
         let (pasted, points) = seed.read().unwrap();
         assert_eq!(pasted.src.features.len(), 1);
         assert_eq!(points, vec![Some(Coord::new(1., 2.))]);
+    }
+
+    /// A paste that waits for a read keeps the side Copy's text had when it was admitted.
+    #[test]
+    fn a_later_copy_does_not_change_the_side_of_an_admitted_paste() {
+        let mut s = Session::new(crate::Project::default());
+        let cap: Vec<_> = [-180., -90., 0., 90., 180.].map(|x| Coord::new(x, 60.)).into();
+        let mut source = Dataset::new("source", GeometryType::Polygon, Vec::new());
+        source.push(Some(Geometry::Polygon(vec![vec![cap]])), Vec::new());
+        source.polygon_on_left = true;
+        let source = s.map_mut().add_dataset(source);
+        let target = s.map_mut().add_dataset(Dataset::new("target", GeometryType::Polygon, Vec::new()));
+        let other = s.map_mut().add_dataset({
+            let mut points = Dataset::new("other", GeometryType::Point, Vec::new());
+            points.push(Some(Geometry::Point(Coord::new(1., 2.))), Vec::new());
+            points
+        });
+        s.active_layer = Some(source);
+        s.run("select.all", &serde_json::json!({"layer": source})).unwrap();
+        let text = s.run("edit.copy", &Json::Null).unwrap()["text"].clone();
+        let paste = serde_json::json!({"layer": target, "text": text});
+        let (_, admitted) = Seed::capture(&s, &paste).unwrap();
+        s.active_layer = Some(other);
+        s.run("select.all", &serde_json::json!({"layer": other})).unwrap();
+        s.run("edit.copy", &Json::Null).unwrap();
+        assert!(admitted.read().unwrap().0.src.polygon_on_left);
+        let (_, later) = Seed::capture(&s, &paste).unwrap();
+        assert!(!later.read().unwrap().0.src.polygon_on_left, "text the last Copy didn't give is read as the layer reads its own");
     }
 
     #[test]

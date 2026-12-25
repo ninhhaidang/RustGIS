@@ -100,6 +100,7 @@ pub fn commands() -> Vec<C> {
             // What the import lost, Define Projection can't recover in the copy either.
             ds.crs_incomplete = l.dataset.crs_incomplete;
             ds.crs_block = l.dataset.crs_block.clone();
+            ds.polygon_on_left = l.dataset.polygon_on_left;
             for r in &l.selection {
                 if let Some(f) = l.dataset.features.row(*r) {
                     ds.push(f.geometry().cloned(), f.values().map(|v| v.to_value()).collect());

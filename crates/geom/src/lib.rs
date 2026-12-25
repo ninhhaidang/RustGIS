@@ -642,6 +642,14 @@ pub fn pole_loop(ring: &[Coord], side: LoopSide) -> PoleLoop {
     pole_loop_on(ring, side, rq2, |steps| authalic_integral(ring, steps.iter().copied()))
 }
 
+/// Whether `ring` loops around a pole and encloses another side where its source says the polygon
+/// lies on the left of its rings (a `hole` is then on its own right) than where nothing says which
+/// ([`LoopSide::Smaller`]): what losing or gaining that statement changes.
+pub fn loop_changes_side(ring: &[Coord], hole: bool) -> bool {
+    let left = pole_loop(ring, if hole { LoopSide::Right } else { LoopSide::Left });
+    left != PoleLoop::NotALoop && left != pole_loop(ring, LoopSide::Smaller)
+}
+
 /// [`pole_loop`] on a surface of `r2` times 4π, its integral ∮ sin(latitude) dλ given by
 /// `integral` from the ring's steps of longitude (degrees).
 fn pole_loop_on(ring: &[Coord], side: LoopSide, r2: f64, integral: impl Fn(&[f64]) -> f64) -> PoleLoop {

@@ -1471,6 +1471,9 @@ pub struct Session {
     pub keep_tool: bool,
     /// Copied features (Edit › Clipboard).
     pub clipboard: Option<cmd::clipboard::Clipboard>,
+    /// A mark of the text the last Copy gave, and whether its polygons lie on the left of their rings,
+    /// which the text doesn't say.
+    copied_text: Option<(u64, bool)>,
     /// Copied layers (Layers › Copy, #491).
     pub layer_clipboard: Option<cmd::layer_copy::LayerClip>,
     /// A layer's copied symbology (Layers › Copy Symbology, #4060).
@@ -2147,6 +2150,7 @@ impl Session {
             table_layer: None,
             table_standalone: None,
             clipboard: None,
+            copied_text: None,
             layer_clipboard: None,
             symbology_clipboard: None,
             keep_tool: false,

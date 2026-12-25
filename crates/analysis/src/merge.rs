@@ -23,10 +23,10 @@ pub(crate) fn run(inputs: &dyn Inputs, params: &Json) -> Result<ToolResult, Stri
     out.crs_incomplete = layers.iter().any(|ds| ds.crs_incomplete);
     // Polygons on the left of their rings where every input's source says so (#1354).
     out.polygon_on_left = layers.iter().all(|ds| ds.polygon_on_left);
-    let side_loss = if out.polygon_on_left { None } else { ring_side_loss(&names, &layers, inputs) };
+    let mut pace = crate::control::Pace::default();
+    let side_loss = if out.polygon_on_left { None } else { ring_side_loss(&names, &layers, inputs, &mut pace)? };
     let mut original_fields: Vec<Field> = Vec::new();
     let mut mappings = Vec::new();
-    let mut pace = crate::control::Pace::default();
     for ds in &layers {
         let mut mapping = Vec::new();
         if attributes {
@@ -102,35 +102,40 @@ pub(crate) fn run(inputs: &dyn Inputs, params: &Json) -> Result<ToolResult, Stri
 
 /// What Merge says when some of its inputs' sources say their polygons lie on the left of their
 /// rings and others don't: the merged layer can't say so, and reads those inputs' rings that loop
-/// around a pole as their smaller side. `None` where no such ring is merged.
-fn ring_side_loss(names: &[&str], layers: &[&Dataset], inputs: &dyn Inputs) -> Option<rustgis_data::loss::LossMessage> {
+/// around a pole as their smaller side. `None` where that changes no ring merged.
+fn ring_side_loss(
+    names: &[&str],
+    layers: &[&Dataset],
+    inputs: &dyn Inputs,
+    pace: &mut crate::control::Pace,
+) -> Result<Option<rustgis_data::loss::LossMessage>, String> {
     let (mut rings, mut left) = (0usize, Vec::new());
     for (name, ds) in names.iter().zip(layers).filter(|(_, ds)| ds.polygon_on_left) {
         // The rows Merge copies: the selected ones, or all where none is.
         let selection = inputs.selection(name);
         let all = 0..if selection.is_empty() { ds.features.len() } else { 0 };
-        let looping: usize = selection
-            .iter()
-            .copied()
-            .chain(all)
-            .filter_map(|i| ds.features.geometry(i))
-            .map(|g| match g {
-                Geometry::Polygon(polys) => polys.iter().flatten().filter(|r| rustgis_geom::ring_pole_turns(r) != 0).count(),
-                _ => 0,
-            })
-            .sum();
-        if looping > 0 {
-            rings += looping;
+        let mut changing = 0usize;
+        for i in selection.iter().copied().chain(all) {
+            let Some(Geometry::Polygon(polys)) = ds.features.geometry(i) else { continue };
+            for (n, ring) in polys.iter().flat_map(|rings| rings.iter().enumerate()) {
+                if pace.stop(ring.len().saturating_add(crate::control::PACE_WORK / 1024)) {
+                    return Err(crate::control::Cancelled.into());
+                }
+                changing += usize::from(rustgis_geom::loop_changes_side(ring, n > 0));
+            }
+        }
+        if changing > 0 {
+            rings += changing;
             left.push(*name);
         }
     }
-    (rings > 0).then(|| rustgis_data::loss::LossMessage {
+    Ok((rings > 0).then(|| rustgis_data::loss::LossMessage {
         code: rustgis_data::loss::LossCode::DroppedRingSide,
         text: format!(
             "Merge: the sources of {} say their polygons lie on the left of their rings and the other inputs' don't, so the merged layer reads their {rings} ring(s) going around a pole as their smaller side",
             left.join(", ")
         ),
-    })
+    }))
 }
 
 enum CloneGeometryError {
@@ -217,6 +222,31 @@ mod tests {
             ds.push_next(Some(Geometry::Point(Coord::new(i as f64, 0.0))), vec![Value::Int(i as i64)]);
         }
         ds
+    }
+
+    #[test]
+    fn the_scan_for_the_side_on_the_left_looks_at_cancel() {
+        // Enough small rings around a pole that the scan looks at Cancel.
+        let mut ring: Vec<Coord> = [0.0, -90.0, 180.0, 90.0].iter().map(|x| Coord::new(*x, 80.0)).collect();
+        ring.push(Coord::new(0.0, 80.0));
+        let mut ds = Dataset::new("caps", GeometryType::Polygon, vec![]);
+        for _ in 0..2000 {
+            ds.push(Some(Geometry::Polygon(vec![vec![ring.clone()]])), vec![]);
+        }
+        ds.polygon_on_left = true;
+        let inputs = MergeInputs::default();
+        let scan = || ring_side_loss(&["caps"], &[&ds], &inputs, &mut crate::control::Pace::default());
+        assert!(scan().unwrap().is_some_and(|l| l.text.contains("2000 ring(s)")));
+        // The same ring eastward has its smaller side on its left, so the merge changes nothing.
+        let mut eastward = Dataset::new("caps", GeometryType::Polygon, vec![]);
+        eastward.polygon_on_left = true;
+        eastward.push(Some(Geometry::Polygon(vec![vec![ring.iter().rev().copied().collect()]])), vec![]);
+        let unchanged = ring_side_loss(&["caps"], &[&eastward], &inputs, &mut crate::control::Pace::default());
+        assert!(unchanged.unwrap().is_none());
+        let control = Control::new();
+        control.cancel();
+        let _installed = crate::control::install(Some(control));
+        assert_eq!(scan().unwrap_err(), crate::control::CANCELLED);
     }
 
     #[test]

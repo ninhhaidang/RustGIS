@@ -7036,6 +7036,7 @@ fn simplify_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<Too
             * 1000.0;
     let mut out = copy_schema(ds, out_name(p, format!("{}_Simplified", ds.name)), ds.geometry_type);
     (out.crs, out.crs_incomplete, out.zm_dropped) = (ds.crs, ds.crs_incomplete, ds.zm_dropped);
+    out.polygon_on_left = ds.polygon_on_left;
     let (mut before, mut after, mut without) = (0usize, 0usize, 0usize);
     let mut notes = SimplifyNotes::default();
     let input_rows = rows(inp, p, "input", ds);
@@ -11772,6 +11773,7 @@ fn export_features(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     // Its features as they are: in the input's system, which exports use by default, with what it
     // lost on reading.
     (out.crs, out.crs_incomplete, out.zm_dropped) = (ds.crs, ds.crs_incomplete, ds.zm_dropped);
+    out.polygon_on_left = ds.polygon_on_left;
     // Shares the input's storage where it keeps every row of a part, rather than a second copy of them.
     crate::control::begin(rs.len());
     out.features = ds.features.subset(&rs, counted_step).map_err(copy_stopped("Export Features", rs.len()))?;
@@ -14437,6 +14439,82 @@ mod tests {
         );
         let neither = merged(&["c"]);
         assert!(neither.losses.is_empty() && matches!(&neither.output, Output::Layer(d) if !d.polygon_on_left));
+    }
+
+    /// Export Features and Simplify keep that their input's polygons lie on the left of their
+    /// rings (#1354), and claim nothing of an input that doesn't say so.
+    #[test]
+    fn export_features_and_simplify_keep_the_side_on_the_left() {
+        for left in [true, false] {
+            let mut ring: Vec<Coord> = [0.0, -90.0, 180.0, 90.0].iter().map(|x| Coord::new(*x, 80.0)).collect();
+            ring.push(Coord::new(0.0, 80.0));
+            let mut ds = Dataset::new("caps", GeometryType::Polygon, vec![]);
+            ds.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+            ds.polygon_on_left = left;
+            let m = Map([(ds.name.clone(), ds)].into_iter().collect());
+            for (tool, params) in [
+                ("exportFeatures", serde_json::json!({"input": "caps"})),
+                ("simplify", serde_json::json!({"input": "caps", "tolerance": 1})),
+            ] {
+                let out = crate::run(tool, &m, &params).unwrap();
+                assert!(matches!(&out.output, Output::Layer(d) if d.polygon_on_left == left), "{tool} {left}");
+            }
+        }
+    }
+
+    /// Tools that read areas in longitude and latitude need no word of the side: they read a ring
+    /// around a pole on the side its layer says, here the whole globe but the cap, and write it cut
+    /// at ±180°, so what they write has no ring whose side could be lost.
+    #[test]
+    fn overlay_tools_write_no_ring_whose_side_could_be_lost() {
+        let mut ring: Vec<Coord> = [0.0, -90.0, 180.0, 90.0].iter().map(|x| Coord::new(*x, 80.0)).collect();
+        ring.push(Coord::new(0.0, 80.0));
+        assert!(rustgis_geom::loop_changes_side(&ring, false));
+        let layer = |name: &str, g: Geometry, left: bool| {
+            let mut ds = Dataset::new(name, GeometryType::Polygon, vec![]);
+            ds.push(Some(g), vec![]);
+            ds.polygon_on_left = left;
+            (name.to_string(), ds)
+        };
+        let m = Map([layer("caps", Geometry::Polygon(vec![vec![ring]]), true), layer("square", sq(0.0, 0.0, 10.0), false)]
+            .into_iter()
+            .collect());
+        for (tool, params) in [
+            ("clip", serde_json::json!({"input": "caps", "clip": "square"})),
+            ("erase", serde_json::json!({"input": "caps", "erase": "square"})),
+            ("dissolve", serde_json::json!({"input": "caps"})),
+            ("buffer", serde_json::json!({"input": "caps", "distance": 1})),
+            ("intersect", serde_json::json!({"input": "caps", "overlay": "square"})),
+            ("identity", serde_json::json!({"input": "caps", "overlay": "square"})),
+            ("union", serde_json::json!({"input": "caps", "overlay": "square"})),
+            ("symmetricalDifference", serde_json::json!({"input": "caps", "overlay": "square"})),
+            ("update", serde_json::json!({"input": "caps", "update": "square"})),
+            ("split", serde_json::json!({"input": "caps", "split": "square"})),
+        ] {
+            let out = crate::run(tool, &m, &params).unwrap_or_else(|e| panic!("{tool}: {e}")).output;
+            let layers = match &out {
+                Output::Layer(d) => vec![d],
+                Output::Layers(all) => {
+                    all.iter().filter_map(|o| if let crate::OutputLayer::Vector(d) = o { Some(d) } else { None }).collect()
+                }
+                _ => panic!("{tool} gives layers"),
+            };
+            let polys: Vec<_> = layers
+                .iter()
+                .flat_map(|d| d.features.rows())
+                .filter_map(|r| match r.geometry() {
+                    Some(Geometry::Polygon(polys)) => Some(polys.clone()),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            // What these three give lies in the square, which is all in the side meant; the others
+            // reach past it, where the cap doesn't.
+            let lat = if ["clip", "intersect", "split"].contains(&tool) { 5.0 } else { 45.0 };
+            let meant = polys.iter().any(|rings| rustgis_data::geometry::polygon_contains(rings, Coord::new(5.0, lat)));
+            assert!(meant, "{tool}: the side its layer says");
+            assert!(polys.iter().flatten().all(|r| rustgis_geom::ring_pole_turns(r) == 0), "{tool}");
+        }
     }
 
     #[test]

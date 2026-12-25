@@ -370,6 +370,45 @@ mod ring_side_tests {
         let extent = square.extent();
         assert!(export_notes([(&square, extent)], "out.gpkg", raster::Crs::LonLat).is_empty());
     }
+
+    /// Cancel stops the scan for rings around a pole, and the export still says what it had counted, or
+    /// that there may be some, which is no loss: some ask for the note after their file is written.
+    #[test]
+    fn a_cancelled_scan_for_the_side_says_what_it_knows() {
+        struct Cancelled;
+        impl progress::Probe for Cancelled {
+            fn cancelled(&self) -> bool {
+                true
+            }
+            fn begin(&self, _: u64) {}
+            fn advance(&self, _: u64) {}
+        }
+        // Enough small rings that the scan looks at Cancel.
+        let layer = |ring: [(f64, f64); 5]| {
+            let ring = ring.map(|(x, y)| Coord::new(x, y)).to_vec();
+            let mut ds = Dataset::new("areas", GeometryType::Polygon, vec![]);
+            for _ in 0..2000 {
+                ds.push(Some(Geometry::Polygon(vec![vec![ring.clone()]])), vec![]);
+            }
+            ds.polygon_on_left = true;
+            ds
+        };
+        let westward = layer([(0.0, 80.0), (-90.0, 80.0), (180.0, 80.0), (90.0, 80.0), (0.0, 80.0)]);
+        // Its smaller side is on its left: nothing changes.
+        let eastward = layer([(0.0, 80.0), (90.0, 80.0), (180.0, 80.0), (-90.0, 80.0), (0.0, 80.0)]);
+        let square = layer([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]);
+        let note = |ds: &Dataset| ring_side_note(std::iter::once(ds), "out.gpkg").map(|n| (n.loss, n.text));
+        let (loss, text) = note(&westward).unwrap();
+        assert!(loss == Some(loss::LossCode::DroppedRingSide) && text.contains(": 2000 ring(s)"), "{text}");
+        assert!(note(&eastward).is_none() && note(&square).is_none());
+        let _probe = progress::install(Some(std::sync::Arc::new(Cancelled)));
+        let (loss, text) = note(&westward).unwrap();
+        assert!(loss == Some(loss::LossCode::DroppedRingSide) && text.contains(": at least "), "{text}");
+        for clean in [&eastward, &square] {
+            let (loss, text) = note(clean).unwrap();
+            assert!(loss.is_none() && text.contains("cancelled) may read back"), "{text}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1613,30 +1652,54 @@ pub fn export_notes<'a>(
 
 /// What an export says of layers whose source says their polygons lie on the left of their rings
 /// ([`Dataset::polygon_on_left`]), which no file RustGIS writes keeps: their rings that loop around
-/// a pole, read back as their smaller side. `None` where no such ring is written.
+/// a pole, read back as their smaller side. `None` where that changes no ring written. A scan
+/// stopped by Cancel says what it had counted, or, without a loss code, that there may be some: some
+/// exports ask for this once their file is written, and finish all the same.
 fn ring_side_note<'a>(layers: impl Iterator<Item = &'a Dataset>, target: &str) -> Option<loss::Note> {
-    let (mut rings, mut names) = (0usize, Vec::new());
-    for ds in layers.filter(|ds| ds.polygon_on_left && ds.geometry_type == GeometryType::Polygon) {
-        let looping = (0..ds.features.len())
-            .filter_map(|i| ds.features.geometry(i))
-            .map(|g| match g {
-                Geometry::Polygon(polys) => polys.iter().flatten().filter(|r| rustgis_geom::ring_pole_turns(r) != 0).count(),
-                _ => 0,
-            })
-            .sum::<usize>();
-        if looping > 0 {
-            rings += looping;
+    // Vertices between looks at Cancel; a ring counts as 4096 more, so small rings add up too.
+    const PACE: usize = 1 << 22;
+    let flagged: Vec<&Dataset> = layers.filter(|ds| ds.polygon_on_left && ds.geometry_type == GeometryType::Polygon).collect();
+    let (mut rings, mut names, mut work, mut cancelled) = (0usize, Vec::new(), 0usize, false);
+    for ds in &flagged {
+        let mut changing = 0usize;
+        'scan: for i in 0..ds.features.len() {
+            let Some(Geometry::Polygon(polys)) = ds.features.geometry(i) else { continue };
+            for (n, ring) in polys.iter().flat_map(|rings| rings.iter().enumerate()) {
+                work = work.saturating_add(ring.len()).saturating_add(PACE / 1024);
+                if work >= PACE {
+                    work = 0;
+                    if progress::check().is_err() {
+                        cancelled = true;
+                        break 'scan;
+                    }
+                }
+                changing += usize::from(rustgis_geom::loop_changes_side(ring, n > 0));
+            }
+        }
+        if changing > 0 {
+            rings += changing;
             names.push(ds.name.as_str());
         }
+        if cancelled {
+            break;
+        }
     }
-    (rings > 0).then(|| {
-        loss::Note::loss(
-            loss::LossCode::DroppedRingSide,
-            format!(
-                "{target}: the source of {} says its polygons lie on the left of their rings, which the file doesn't keep: {rings} ring(s) going around a pole will read back as their smaller side",
-                names.join(", ")
-            ),
+    let said = |names: &[&str], what: &str| {
+        format!(
+            "{target}: the source of {} says its polygons lie on the left of their rings, which the file doesn't keep: {what} read back as their smaller side",
+            names.join(", ")
         )
+    };
+    if rings > 0 {
+        let least = if cancelled { "at least " } else { "" };
+        return Some(loss::Note::loss(
+            loss::LossCode::DroppedRingSide,
+            said(&names, &format!("{least}{rings} ring(s) going around a pole will")),
+        ));
+    }
+    cancelled.then(|| {
+        let all: Vec<&str> = flagged.iter().map(|ds| ds.name.as_str()).collect();
+        loss::Note::plain(said(&all, "any rings going around a pole (not all checked: cancelled) may"))
     })
 }
 
@@ -1651,7 +1714,7 @@ fn ring_side_note<'a>(layers: impl Iterator<Item = &'a Dataset>, target: &str) -
 /// that notice says only that the extent reaches beyond. A streamed layer written a chunk at a
 /// time comes with no features, and its export counts them as it writes them
 /// ([`export::Exported::beyond_web_mercator`], said by [`web_mercator_moved_note`]). The count is
-/// one pass over the coordinates, without a Cancel point, as the other notices' passes are.
+/// one pass over the coordinates, without a Cancel point.
 fn web_mercator_note(layers: &[(&Dataset, rustgis_geom::Extent)], target: &str) -> Option<loss::Note> {
     use rustgis_geom::MAX_LAT;
     let shapefile = std::path::Path::new(target)
