@@ -169,7 +169,7 @@ fn a_legend_picture_stays_under_its_name_and_keeps_its_height() {
     let picture = std::sync::Arc::new(rustgis_tiles::cache::Payload::Image(Pixmap::new(40, 60).unwrap()));
     let rows = in_one_row(vec![
         LegendRow::Head("web".into(), None),
-        LegendRow::Picture(picture),
+        LegendRow::Picture(picture, "web"),
         LegendRow::Plain(&map.layers[0], "c".into(), None),
     ]);
     let (kinds, heights) = kinds_and_heights(&rows);

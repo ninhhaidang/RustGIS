@@ -388,7 +388,8 @@ pub(super) enum LegendRow<'a> {
     Sizes(&'a rustgis_map::Layer, Vec<(LegendEntry, nested::Ink)>),
     /// A heat-mapped layer's colour bar (#5082), its high end at the top, a label at each end.
     Heat(&'a rustgis_map::Layer, &'a HeatMap),
-    Picture(std::sync::Arc<rustgis_tiles::cache::Payload>),
+    /// A WMS or WMTS layer's legend picture, and the layer's own name.
+    Picture(std::sync::Arc<rustgis_tiles::cache::Payload>, &'a str),
     /// Where a column starts at a layer the legend names (#3445): no height, width or ink. With
     /// one among them, a legend's rows are laid in the columns these open ([`flow`]); the first
     /// row is one whenever the legend names such layers, so breaks that open no column leave one.
@@ -437,7 +438,7 @@ impl LegendRow<'_> {
     #[cfg(test)]
     pub(super) fn height(&self, scale: f64, size: f32) -> f32 {
         match self {
-            LegendRow::Picture(_) => self.height_beside(0.0, size, Look::default()),
+            LegendRow::Picture(..) => self.height_beside(0.0, size, Look::default()),
             _ => self.height_beside(self.symbol_side(scale), size, Look::default()),
         }
     }
@@ -453,7 +454,7 @@ impl LegendRow<'_> {
         let text = LEGEND_ROW * size * level.row_factor();
         match self {
             LegendRow::Heading(_) => text * LEGEND_TITLE_ROWS,
-            LegendRow::Picture(p) => picture_size(p).1 * size,
+            LegendRow::Picture(p, _) => picture_size(p).1 * size,
             LegendRow::Break | LegendRow::OneRow => 0.0,
             LegendRow::Sizes(_, block) => nested::places(&nested::heights(block), nested::LINE * size * level.row_factor()).2,
             LegendRow::Heat(..) => HEAT_ROWS * text,
@@ -478,7 +479,7 @@ impl LegendRow<'_> {
             LegendRow::Class(_, en, own) => (en.label.as_str(), label_pt, level_face(styles.label, face, own.titled())),
             LegendRow::Sizes(..)
             | LegendRow::Heat(..)
-            | LegendRow::Picture(_)
+            | LegendRow::Picture(..)
             | LegendRow::Break
             | LegendRow::OneRow
             | LegendRow::Under => return None,
@@ -560,7 +561,7 @@ impl LegendRow<'_> {
             LegendRow::Plain(..) => column + LEGEND_INDENT * size + text,
             LegendRow::Head(..) | LegendRow::Heading(_) => text,
             LegendRow::Class(..) | LegendRow::Sizes(..) | LegendRow::Heat(..) => column + class_indents(flush).1 * size + text,
-            LegendRow::Picture(_) | LegendRow::Break | LegendRow::OneRow | LegendRow::Under => text,
+            LegendRow::Picture(..) | LegendRow::Break | LegendRow::OneRow | LegendRow::Under => text,
         }
     }
 }
@@ -655,7 +656,7 @@ impl RowSizes {
             .iter()
             .zip(&lines)
             .map(|(row, lines)| match row {
-                LegendRow::Picture(p) => (LEGEND_INDENT + picture_size(p).0) * size,
+                LegendRow::Picture(p, _) => (LEGEND_INDENT + picture_size(p).0) * size,
                 _ => row.lines_width(lines, size, look),
             })
             .collect();
@@ -667,7 +668,7 @@ impl RowSizes {
     /// ([`picture_scale`]); one that can't be narrowed to anything keeps its size.
     fn narrowed(mut self, rows: &[LegendRow], room: f32) -> Self {
         for ((row, height), width) in rows.iter().zip(&mut self.heights).zip(&mut self.texts) {
-            if let LegendRow::Picture(p) = row
+            if let LegendRow::Picture(p, _) = row
                 && *width > room
             {
                 let (w, h) = picture_size(p);
@@ -1007,6 +1008,15 @@ pub(crate) fn legend_budget() -> LegendBudget {
     LegendBudget(opened)
 }
 
+/// What a row a legend left out belongs to: a layer (a WMS or WMTS one too), by its own name, or a
+/// heading (#5196), by its text. A heading and a layer of one text are counted apart (#5680).
+#[derive(Clone, Debug, PartialEq)]
+pub enum LeftOutOf {
+    /// Empty for a layer without a name.
+    Layer(String),
+    Heading(String),
+}
+
 /// A legend the page drew wider or taller than the room its title leaves in its box
 /// ([`unfitted_legends`]): the columns its rows were drawn in, as set or as its fit
 /// ([`fit_legend_patched`]) left them, and what they lost.
@@ -1023,7 +1033,7 @@ pub struct UnfittedLegend {
     pub too_tall: bool,
     /// The rows its drawing left out, counted by the layer or heading each belongs to, in the
     /// order first met ([`Fitted::left_out`]); empty unless `too_tall`.
-    pub left_out: Vec<(String, usize)>,
+    pub left_out: Vec<(LeftOutOf, usize)>,
 }
 
 thread_local! {
@@ -1206,7 +1216,7 @@ pub(super) struct Fitted {
     pub(super) too_tall: bool,
     /// The rows the drawing left out, counted by the layer or heading each belongs to, in the
     /// order first met ([`left_out_rows`]); empty unless `too_tall`.
-    pub(super) left_out: Vec<(String, usize)>,
+    pub(super) left_out: Vec<(LeftOutOf, usize)>,
 }
 
 impl Fitted {
@@ -1453,35 +1463,34 @@ fn largest_fitting(text_size: f64, mut try_at: impl FnMut(f64) -> (Fitted, bool)
 }
 
 /// The rows `dropped` (indices into `rows`) a legend too tall for its box left undrawn, counted by
-/// the layer or heading each belongs to, in the order first met. A row naming no layer or block —
-/// a picture with no head before it — counts under none, as do the column breaks and underlines
-/// that take no room.
-pub(super) fn left_out_rows<'a>(rows: &[LegendRow<'a>], dropped: &[usize]) -> Vec<(String, usize)> {
-    let mut out: Vec<(String, usize)> = Vec::new();
+/// the layer or heading each belongs to, in the order first met. The column breaks and underlines,
+/// which take no room, and the empty name [`in_one_row`] lays count under none.
+pub(super) fn left_out_rows<'a>(rows: &[LegendRow<'a>], dropped: &[usize]) -> Vec<(LeftOutOf, usize)> {
+    let mut out: Vec<(LeftOutOf, usize)> = Vec::new();
     for &i in dropped {
         let Some(row) = rows.get(i) else { continue };
-        // A head counts under the layer's own name, not the label or count it shows; the empty
-        // name `in_one_row` lays draws nothing and counts under none. A picture's layer is the
-        // head before it; without one it belongs to no named row.
-        let owner = match row {
-            LegendRow::Break | LegendRow::OneRow | LegendRow::Under => continue,
-            LegendRow::Plain(l, ..) | LegendRow::Class(l, ..) | LegendRow::Sizes(l, ..) | LegendRow::Heat(l, ..) => l.name.as_str(),
-            LegendRow::Head(_, Some(owner)) => owner,
-            LegendRow::Head(_, None) => continue,
-            LegendRow::Heading(name) => name.as_ref(),
-            LegendRow::Picture(_) => match i.checked_sub(1).and_then(|k| rows.get(k)) {
-                Some(LegendRow::Head(_, owner)) => owner.unwrap_or(""),
-                _ => "",
-            },
+        // A head counts under the layer's own name, not the label or count it shows.
+        let (heading, name) = match row {
+            LegendRow::Break | LegendRow::OneRow | LegendRow::Under | LegendRow::Head(_, None) => continue,
+            LegendRow::Plain(l, ..) | LegendRow::Class(l, ..) | LegendRow::Sizes(l, ..) | LegendRow::Heat(l, ..) => {
+                (false, l.name.as_str())
+            }
+            LegendRow::Head(_, Some(owner)) | LegendRow::Picture(_, owner) => (false, *owner),
+            LegendRow::Heading(text) => (true, text.as_ref()),
+        };
+        let same = |of: &LeftOutOf| match of {
+            LeftOutOf::Layer(n) => !heading && n == name,
+            LeftOutOf::Heading(n) => heading && n == name,
         };
         // A layer's rows are contiguous in `rows`, so the group just counted is almost always
         // the match; only a change of layer scans the groups.
-        if let Some((_, c)) = out.last_mut().filter(|(n, _)| n.as_str() == owner) {
+        if let Some((_, c)) = out.last_mut().filter(|(of, _)| same(of)) {
             *c += 1;
-        } else if let Some((_, c)) = out.iter_mut().find(|(n, _)| n.as_str() == owner) {
+        } else if let Some((_, c)) = out.iter_mut().find(|(of, _)| same(of)) {
             *c += 1;
         } else {
-            out.push((owner.to_string(), 1));
+            let of = if heading { LeftOutOf::Heading(name.to_string()) } else { LeftOutOf::Layer(name.to_string()) };
+            out.push((of, 1));
         }
     }
     out
@@ -1671,7 +1680,7 @@ pub(super) fn legend_rows_headed<'a>(
                     if opts.names {
                         rows.push(LegendRow::Head(opts.shown(&t.name).into(), Some(t.name.as_str())));
                     }
-                    rows.push(LegendRow::Picture(p));
+                    rows.push(LegendRow::Picture(p, t.name.as_str()));
                 }
                 continue;
             }
@@ -2230,7 +2239,7 @@ pub(super) fn legend_column(
     let mut at = 0usize;
     while let Some((((row, &row_height), &side), (lines, &below))) = rows.next() {
         at += 1;
-        if let LegendRow::Picture(p) = row {
+        if let LegendRow::Picture(p, _) = row {
             match &**p {
                 rustgis_tiles::cache::Payload::Image(pic) => match legend_picture(pm, r, y, pic, ppp * size, pass) {
                     Some((h, true)) => y += h,
@@ -2248,7 +2257,7 @@ pub(super) fn legend_column(
             return at - 1;
         }
         // A WMS or WMTS layer's name only with room for some of its picture under it.
-        if let (LegendRow::Head(..), Some((((LegendRow::Picture(p), _), _), _))) = (&row, rows.peek())
+        if let (LegendRow::Head(..), Some((((LegendRow::Picture(p, _), _), _), _))) = (&row, rows.peek())
             && let rustgis_tiles::cache::Payload::Image(pic) = &**p
             && y + height + picture_scale(r, pic, ppp * size) > r.bottom() + line * 1e-3
         {
@@ -2266,7 +2275,7 @@ pub(super) fn legend_column(
         if let LegendRow::Heading(_) = row {
             let start = |next: &LegendRow, h: f32| match next {
                 // A picture with no width to draw in can't start the block at any height.
-                LegendRow::Picture(p) => match &**p {
+                LegendRow::Picture(p, _) => match &**p {
                     rustgis_tiles::cache::Payload::Image(pic) => {
                         Some(picture_scale(r, pic, ppp * size)).filter(|k| *k > 0.0).unwrap_or(f32::INFINITY)
                     }
@@ -2278,7 +2287,7 @@ pub(super) fn legend_column(
             let first = match ahead.next() {
                 Some((LegendRow::Head(..), h)) => {
                     let under = ahead.next().filter(|(next, _)| {
-                        matches!(next, LegendRow::Class(..) | LegendRow::Sizes(..) | LegendRow::Heat(..) | LegendRow::Picture(_))
+                        matches!(next, LegendRow::Class(..) | LegendRow::Sizes(..) | LegendRow::Heat(..) | LegendRow::Picture(..))
                     });
                     h * ppp + under.map_or(0.0, |(next, h)| start(next, h))
                 }
@@ -2391,7 +2400,7 @@ pub(super) fn legend_column(
                     (r.x() + sw + label_in, dark, label_ink, level_face(label, opts.face, false), label),
                 );
             }
-            LegendRow::Picture(_) | LegendRow::Break | LegendRow::OneRow | LegendRow::Under => {}
+            LegendRow::Picture(..) | LegendRow::Break | LegendRow::OneRow | LegendRow::Under => {}
         }
         y += height;
     }

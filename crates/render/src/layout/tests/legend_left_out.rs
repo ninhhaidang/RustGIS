@@ -1,6 +1,12 @@
 //! The rows a legend too tall for its box leaves out, counted by layer (#5508).
 
 use super::*;
+use legend::LeftOutOf;
+
+/// A layer's group, as [`legend::left_out_rows`] keys it.
+fn of_layer(name: &str) -> LeftOutOf {
+    LeftOutOf::Layer(name.into())
+}
 
 /// `first` listed over `second`, each a classified raster drawn by its colour table.
 fn rasters(first: &str, first_classes: usize, second: &str, second_classes: usize) -> Map {
@@ -79,7 +85,7 @@ fn a_too_tall_legend_counts_the_rows_it_left_out_by_layer() {
     }
     // Half the rows leaves Beta's last 15 classes; nine rows leaves its head and all 20 classes,
     // counted under "Beta" though its head shows "Second raster".
-    assert_eq!(seen, vec![(15, vec![("Beta".to_string(), 15)]), (9, vec![("Beta".to_string(), 21)])]);
+    assert_eq!(seen, vec![(15, vec![(of_layer("Beta"), 15)]), (9, vec![(of_layer("Beta"), 21)])]);
 }
 
 /// `left_out_rows` groups dropped rows by the layer's own name: a head's label or count is
@@ -98,19 +104,58 @@ fn left_out_rows_counts_by_the_layers_own_name() {
         LegendRow::Head("Display (3)".into(), Some("b")),
         LegendRow::Plain(layer, "anything".into(), None),
         LegendRow::Head("web".into(), Some("web")),
-        LegendRow::Picture(picture),
+        LegendRow::Picture(picture, "web"),
         LegendRow::Head("".into(), None),
         LegendRow::Heading("Block".into()),
+        LegendRow::Heading("web".into()),
     ];
     // The head and its row count under the layer's own name "b", not the shown "Display (3)";
-    // the picture under its head's "web"; the empty name counts under none; the heading under
-    // its text.
+    // the picture under its layer's "web"; the empty name counts under none; each heading under
+    // its text, apart from a layer of that text.
+    let heading = |text: &str| LeftOutOf::Heading(text.into());
     assert_eq!(
-        legend::left_out_rows(&rows, &[0, 1, 2, 3, 4, 5]),
-        vec![("b".to_string(), 2), ("web".to_string(), 2), ("Block".to_string(), 1)]
+        legend::left_out_rows(&rows, &[0, 1, 2, 3, 4, 5, 6]),
+        vec![(of_layer("b"), 2), (of_layer("web"), 2), (heading("Block"), 1), (heading("web"), 1)]
     );
-    // A picture whose head wasn't dropped still finds it in `rows`; one with no head before it
-    // belongs to no named row.
-    assert_eq!(legend::left_out_rows(&rows, &[3]), vec![("web".to_string(), 1)]);
-    assert_eq!(legend::left_out_rows(&rows[3..], &[0]), vec![("".to_string(), 1)]);
+    // A picture counts under its layer, with or without a head before it.
+    assert_eq!(legend::left_out_rows(&rows, &[3]), vec![(of_layer("web"), 1)]);
+    assert_eq!(legend::left_out_rows(&rows[3..], &[0]), vec![(of_layer("web"), 1)]);
+}
+
+/// A heading's own row is counted apart from the rows of a layer with the heading's text (#5680).
+#[test]
+fn a_heading_counts_apart_from_a_layer_of_its_name() {
+    let map = rasters("Water", 8, "Beta", 1);
+    let headings = [rustgis_map::layout::LegendHeading { text: "Water".into(), layers: vec!["Water".into()], ..Default::default() }];
+    let mut pm = Pixmap::new(400, 400).unwrap();
+    let mut fitted = None;
+    crate::canvas::with_canvas(&mut pm, |c| {
+        // Room for no row: every one is left out.
+        let r = Rect::from_xywh(0.0, 0.0, 400.0, 1.0).unwrap();
+        let rows = (("", ""), 1, LegendFit::Manual, (&headings[..], None));
+        fitted = legend::legend_headed(c, r, &map, rows, None, opts(true), INK, 1.0).1;
+    });
+    let left_out = fitted.expect("a legend is fitted").left_out;
+    // Beta's head and class, under no heading; the heading; Water's head and 8 classes.
+    let heading = LeftOutOf::Heading("Water".into());
+    assert_eq!(left_out, [(of_layer("Beta"), 2), (heading, 1), (of_layer("Water"), 9)]);
+}
+
+/// Without layer names no head stands over a web layer's legend picture: it is still counted under
+/// its own layer (#5680).
+#[test]
+fn a_web_picture_with_names_hidden_counts_under_its_layer() {
+    crate::tiles::tests::serve();
+    let mut map = Map::new("m");
+    for name in ["Roofs", "Walls"] {
+        let mut t = rustgis_map::TileLayer::new(name, rustgis_map::TileKind::Raster, "https://tiles.test/red/{z}/{x}/{y}.png");
+        t.legends = vec![rustgis_data::ogc::Legend { url: "https://tiles.test/red/legend.png".into(), ..Default::default() }];
+        map.tiles.push(t);
+    }
+    let o = opts(false);
+    legend::wait_for_tile_legends(&map, o.scale, &[], web_time::Instant::now() + legend::LEGEND_WAIT).unwrap();
+    assert_eq!(legend::legend_rows(&map, None, &o).len(), 2, "a picture for each layer, and no head");
+    let left_out = fitted(&map, o, 1.0).left_out;
+    // In the order the legend lists them.
+    assert_eq!(left_out, [(of_layer("Roofs"), 1), (of_layer("Walls"), 1)]);
 }

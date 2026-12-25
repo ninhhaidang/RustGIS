@@ -431,19 +431,32 @@ pub(in crate::cmd) fn say_unfitted_legends_in(
 }
 
 /// What the rows a legend left out say of themselves (#5508): how many, and of which layer or
-/// heading, in the order first met — `85 rows of "zones"`, or `85 rows: 60 of "zones", 25 rows`.
-fn dropped_rows_said(left_out: &[(String, usize)]) -> String {
+/// heading, in the order first met — `85 rows of "zones"`, `1 row of heading "Water"`, or
+/// `85 rows: 60 of "zones", 25 rows`.
+fn dropped_rows_said(left_out: &[(rustgis_render::layout::LeftOutOf, usize)]) -> String {
+    use rustgis_render::layout::LeftOutOf;
     let total: usize = left_out.iter().map(|(_, n)| *n).sum();
     if total == 0 {
         return String::new();
     }
     let rows = |n: usize| if n == 1 { "1 row".to_string() } else { format!("{n} rows") };
-    let of = |name: &str| format!(" of \"{}\"", crate::project::short_name(name));
-    if let [(name, n)] = left_out {
-        return if name.is_empty() { rows(*n) } else { format!("{}{}", rows(*n), of(name)) };
+    // Nothing for a layer without a name.
+    let of = |of: &LeftOutOf| match of {
+        LeftOutOf::Layer(name) if name.is_empty() => String::new(),
+        LeftOutOf::Layer(name) => format!(" of \"{}\"", crate::project::short_name(name)),
+        LeftOutOf::Heading(text) => format!(" of heading \"{}\"", crate::project::short_name(text)),
+    };
+    if let [(owner, n)] = left_out {
+        return format!("{}{}", rows(*n), of(owner));
     }
-    let mut parts: Vec<String> =
-        left_out.iter().take(10).map(|(name, n)| if name.is_empty() { rows(*n) } else { format!("{n}{}", of(name)) }).collect();
+    let mut parts: Vec<String> = left_out
+        .iter()
+        .take(10)
+        .map(|(owner, n)| {
+            let of = of(owner);
+            if of.is_empty() { rows(*n) } else { format!("{n}{of}") }
+        })
+        .collect();
     if left_out.len() > 10 {
         parts.push(format!("and {} more layers or headings", left_out.len() - 10));
     }
@@ -1607,7 +1620,7 @@ pub(in crate::cmd::layout) fn titles_beside_labels(p: &Value, labels: &ClassLabe
 #[cfg(test)]
 mod tests {
     use rustgis_map::layout::LegendFit;
-    use rustgis_render::layout::UnfittedLegend;
+    use rustgis_render::layout::{LeftOutOf, UnfittedLegend};
 
     use crate::{Project, Session};
 
@@ -1651,7 +1664,7 @@ mod tests {
     /// apart, in the order first met.
     #[test]
     fn a_cut_legend_says_the_rows_it_left_out_by_layer() {
-        let cut = |id: u32, name: &str, left_out: Vec<(String, usize)>| UnfittedLegend {
+        let cut = |id: u32, name: &str, left_out: Vec<(LeftOutOf, usize)>| UnfittedLegend {
             id,
             name: name.into(),
             fit: LegendFit::AdjustSize,
@@ -1660,17 +1673,28 @@ mod tests {
             too_tall: true,
             left_out,
         };
+        let layer = |name: &str| LeftOutOf::Layer(name.into());
+        let heading = |text: &str| LeftOutOf::Heading(text.into());
         let reason = "the legend lists more than fits its box even with its text shrunk to 4 points: its last rows or the ends of long labels are left out";
         assert_eq!(
-            said(&[cut(3, "Overview", vec![("zones".into(), 85)])]),
+            said(&[cut(3, "Overview", vec![(layer("zones"), 85)])]),
             [format!("Legend \"Overview\" (3) [85 rows of \"zones\"]: {reason}")]
         );
         assert_eq!(
-            said(&[cut(4, "Atlas", vec![("zones".into(), 60), (String::new(), 10), ("streams".into(), 15)])]),
+            said(&[cut(4, "Atlas", vec![(layer("zones"), 60), (layer(""), 10), (layer("streams"), 15)])]),
             [format!("Legend \"Atlas\" (4) [85 rows: 60 of \"zones\", 10 rows, 15 of \"streams\"]: {reason}")]
         );
+        // A heading is said as one, apart from a layer of its text (#5680).
+        assert_eq!(
+            said(&[cut(6, "Atlas", vec![(heading("Water"), 1)])]),
+            [format!("Legend \"Atlas\" (6) [1 row of heading \"Water\"]: {reason}")]
+        );
+        assert_eq!(
+            said(&[cut(7, "Atlas", vec![(heading("Water"), 1), (layer("Water"), 9)])]),
+            [format!("Legend \"Atlas\" (7) [10 rows: 1 of heading \"Water\", 9 of \"Water\"]: {reason}")]
+        );
         // Past ten groups the list is cut, as the legends' names are.
-        let many: Vec<(String, usize)> = (0..12).map(|i| (format!("l{i}"), 1)).collect();
+        let many: Vec<(LeftOutOf, usize)> = (0..12).map(|i| (layer(&format!("l{i}")), 1)).collect();
         let groups = (0..10).map(|i| format!("1 of \"l{i}\"")).collect::<Vec<_>>().join(", ");
         assert_eq!(
             said(&[cut(5, "Many", many)]),
@@ -1683,7 +1707,7 @@ mod tests {
     #[test]
     fn a_notice_lists_legends_only_within_a_byte_budget() {
         let long = "x".repeat(100);
-        let left_out: Vec<(String, usize)> = (0..10).map(|i| (format!("{long}{i}"), 1)).collect();
+        let left_out: Vec<(LeftOutOf, usize)> = (0..10).map(|i| (LeftOutOf::Layer(format!("{long}{i}")), 1)).collect();
         let listed: Vec<UnfittedLegend> = (0..5)
             .map(|i| UnfittedLegend {
                 id: i,
