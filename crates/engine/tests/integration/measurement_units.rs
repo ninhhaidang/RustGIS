@@ -117,3 +117,27 @@ fn invalid_editing_units_and_scaled_overflow_leave_the_project_unchanged() {
         assert!(s.run("info.project", &json!({})).is_ok(), "{command} left an unusable session");
     }
 }
+
+#[test]
+fn move_refuses_a_distance_that_is_not_a_number() {
+    let mut s = paths();
+    let before = serde_json::to_value(&s.project).unwrap();
+    let undo = s.undo_label();
+    let bad_values =
+        [json!("ten"), json!(""), json!("10 m"), json!("NaN"), json!("inf"), json!("1e400"), json!(true), json!([1]), json!({})];
+    for bad in bad_values {
+        for key in ["dx", "dy"] {
+            // The other distance is good: nothing moves along either axis.
+            let mut p = json!({"dx": 500, "dy": 500});
+            p[key] = bad.clone();
+            let error = s.run("edit.move", &p).unwrap_err();
+            assert_eq!(error, format!("[error.invalid-parameter] {key} {bad}: {key} takes a number"));
+            assert_eq!(serde_json::to_value(&s.project).unwrap(), before, "{p}");
+            assert_eq!(s.undo_label(), undo, "{p}");
+        }
+    }
+    // Numbers written as text are read, and null is a distance left out.
+    s.run("edit.move", &json!({"dx": " 500 ", "dy": null})).unwrap();
+    let p = lonlat_to_merc(first(&s));
+    assert!((p.x - 500.0).abs() < 1e-6 && p.y.abs() < 1e-6, "{p:?}");
+}

@@ -15,7 +15,7 @@ use serde_json::{Value as Json, json};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use super::{b, f, need_feature_layer, ps};
+use super::{b, f, kept, need_feature_layer, ps};
 use crate::{CmdResult, CommandSpec as C, OnACopy, Session};
 
 mod shared_vertex;
@@ -919,7 +919,12 @@ pub fn commands() -> Vec<C> {
         // Modify features.
         C::new("edit.move", "Move", "Edit › Features › Modify", |s, p| {
             let unit = distance_unit_metres(p)?;
-            let (mut dx, mut dy) = (f(p, "dx").unwrap_or(0.0) * unit, f(p, "dy").unwrap_or(0.0) * unit);
+            // A distance that is given and isn't a number is refused, not read as none (#5692).
+            let (east, north) = (f(p, "dx"), f(p, "dy"));
+            kept(p, "dx", east, "dx takes a number")
+                .and(kept(p, "dy", north, "dy takes a number"))
+                .map_err(|e| rustgis_data::error::ErrorCode::InvalidParameter.message(e))?;
+            let (mut dx, mut dy) = (east.unwrap_or(0.0) * unit, north.unwrap_or(0.0) * unit);
             if let Some((k, rot)) = s.map().editing.settings.ground_to_grid {
                 (dx, dy) = ground_to_grid(dx, dy, k, rot);
             }
