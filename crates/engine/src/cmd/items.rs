@@ -170,6 +170,7 @@ pub fn commands() -> Vec<C> {
             Ok(Value::Null)
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_feature_layer)
+        .scoped_read(crate::ScopedRead::AmbiguousAreas)
         .read_ahead("Apply Style", true, |s, p, _| Ok(super::design::areas_ahead(s, "style.apply", p).into()))
         .params(r#"{"layer"?, "name": style}"#),
         C::new("style.remove", "Delete Style", "Browser", |s, p| {

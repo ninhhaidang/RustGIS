@@ -2324,6 +2324,8 @@ pub struct RustGisApp {
     /// Add Data and Load All Features read on a thread of their own (the desktop app; see
     /// [`readjob`]). Off, as for tests and the examples, they read as the command runs.
     pub reads_off_frame: bool,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    probe_background_dispatch: bool,
     /// What another shell draws around the map in place of the ribbon, the panes and the status
     /// bar (the touch interface, `rustgis-ui-touch`). `None` is the desktop interface. Dialogs
     /// and the Project menu's page are drawn either way.
@@ -2780,6 +2782,8 @@ impl RustGisApp {
             #[cfg(any(target_arch = "wasm32", test))]
             surface_reads: surfaceui::State::default(),
             reads_off_frame: false,
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            probe_background_dispatch: false,
             chrome: None,
             touch: None,
             last_run: rustgis_engine::problem_report::LastRun::NotReported,
@@ -5484,6 +5488,11 @@ impl RustGisApp {
             if id == "layer.repairSource" {
                 return readjob::run(self, "layer.repairSource", params);
             }
+            // Loading a whole layer and keeping field-package rows both grow with the data.
+            if let Some(command) = ["layer.loadAll", "offline.keepRows"].into_iter().find(|command| *command == id) {
+                let params = if params.is_null() { json!({}) } else { params };
+                return readjob::run(self, command, params);
+            }
             // Earth Engine computes for minutes at a time (#5550).
             if id == "ee.add" {
                 return readjob::run(self, "ee.add", params);
@@ -5698,7 +5707,17 @@ impl RustGisApp {
         if reading_a_project(self) && rustgis_engine::cmd::spec(id).is_some_and(changes_project) {
             return Err(self.refused_while_opening(id));
         }
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        if self.probe_background_dispatch {
+            return Ok(Value::Null);
+        }
         self.run_with_prepared(id, params, AppDispatch::Direct)
+    }
+
+    /// Lets the dispatch test observe the starter reached without preparing or running a job.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    fn probed_background_start(&self, command: &str) -> Option<Result<Value, String>> {
+        self.probe_background_dispatch.then(|| Ok(json!(command)))
     }
 
     /// Generic browser Identify uses the popup's asynchronous pixel reader, just as Explore does.
@@ -5712,6 +5731,10 @@ impl RustGisApp {
     }
 
     fn identify_in_popup(&mut self, params: &Value) -> Result<Value, String> {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        if let Some(answer) = self.probed_background_start("identify") {
+            return answer;
+        }
         let mark = self.session.notice_mark();
         let ahead = rustgis_engine::cmd::reads::read_ahead(&mut self.session, "identify", params).inspect_err(|error| {
             // The last click's answer isn't this one's: it closes, as Explore's does.
@@ -5749,6 +5772,10 @@ impl RustGisApp {
         params: Value,
         start: impl FnOnce(&mut Self, &'static str, Value) -> rustgis_engine::CmdResult,
     ) -> rustgis_engine::CmdResult {
+        #[cfg(test)]
+        if let Some(answer) = self.probed_background_start(command) {
+            return answer;
+        }
         let mark = self.session.begin_background_start(command, &params);
         let result = start(self, command, params);
         if let Err(error) = &result {

@@ -165,7 +165,7 @@ fn texts(map: &mut Map, asked: &LegendAsked) -> Option<Vec<String>> {
                 LegendRow::Head(n, ..) => n.to_string(),
                 LegendRow::Plain(_, n, _) => n.to_string(),
                 LegendRow::Class(_, e, _) => e.label.clone(),
-                LegendRow::Picture(_) => "picture".into(),
+                LegendRow::Picture(..) => "picture".into(),
                 LegendRow::Sizes(..) => "sizes".into(),
                 LegendRow::Heat(..) => "heat".into(),
                 LegendRow::Break | LegendRow::OneRow => "break".into(),

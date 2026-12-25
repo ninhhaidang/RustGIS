@@ -53,6 +53,7 @@ pub fn commands() -> Vec<C> {
         C::new("ee.add", "Add Earth Engine Layer", "Command Search", add)
             .roles(&[])
             .effects(Effects::NONE.with(Effect::Network))
+            .scoped_read(crate::ScopedRead::Native)
             .inputs(add_inputs)
             .read_ahead("Add Earth Engine Layer", true, prepare_add)
             .params(
@@ -61,6 +62,7 @@ pub fn commands() -> Vec<C> {
         C::new("ee.composite", "Add Earth Engine Composite", "Command Search", add_composite)
             .roles(&[])
             .effects(Effects::NONE.with(Effect::Network))
+            .scoped_read(crate::ScopedRead::Native)
             .inputs(add_inputs)
             .read_ahead("Add Earth Engine Composite", true, prepare_composite)
             .params(
@@ -70,6 +72,7 @@ pub fn commands() -> Vec<C> {
             .roles(&[])
             .effects(Effects::NONE.with(Effect::Network))
             .inputs(renew_inputs)
+            .scoped_read(crate::ScopedRead::Native)
             .read_ahead("Renew Earth Engine Layer", true, prepare_renew)
             .params(
             r#"{"name"?: unique name | "index"?: number (0 = top) | "id"?: unique catalog id (a tile layer added by ee.add; absent: the one picked in the Layers pane, else the map's only one)} → makes the layer's Earth Engine map again from what the project keeps of it (its asset or expression, bands, values and palette), for when its tiles say the map has expired: in the project signed in with ee.signIn, with a request counted against that project's quota. The layer keeps its place and settings. Desktop app, command line and Python; not in the browser, which has no ee.signIn"#,

@@ -367,6 +367,10 @@ fn finish_point(app: &mut RustGisApp, layer: &str, at: rustgis_engine::geom::Coo
 /// Queue admitted source reads in pick order, bounded by the comparison limit.
 /// The pane never charts a pending or failed overview sample.
 pub(crate) fn start(app: &mut RustGisApp, params: Value, at: Option<rustgis_engine::geom::Coord>) -> Result<Value, String> {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    if let Some(answer) = app.probed_background_start("raster.spectral") {
+        return answer;
+    }
     let mark = app.session.notice_mark();
     begin(app, params, at).inspect_err(|error| app.command_failed("raster.spectral", error, mark))
 }

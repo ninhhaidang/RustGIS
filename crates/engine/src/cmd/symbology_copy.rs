@@ -185,6 +185,7 @@ pub fn commands() -> Vec<C> {
             .roles(&[])
             .effects(crate::policy::Effects::NONE)
             .when(need_copied)
+            .scoped_read(crate::ScopedRead::AmbiguousAreas)
             .read_ahead("Paste Symbology", true, |s, p, _| Ok(super::design::areas_ahead(s, "layer.pasteSymbology", p).into()))
             .params(
             r#"{"layer"?: name|id | [name|id, …] (default: the layer selection; feature layers of the copied layer's geometry, or rasters if a raster was copied: a layer that can't draw it, as one without a field it classes by or with too few bands, is left as it is and named)}"#,

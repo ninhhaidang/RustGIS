@@ -44823,6 +44823,91 @@ fn polygons_burned_onto_a_chosen_grid() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// `raster.rasterize` burns the features the tools read: the selection, else every one, less those
+/// the layer's definition query hides, which size no grid and get no code either.
+#[test]
+fn polygons_a_definition_query_hides_are_not_burned() {
+    use rustgis_data::loss::LossCode;
+    use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
+    use rustgis_geom::Coord;
+    // Squares of 2 × 2 cells, 10° apart: two depths, and a code for a missing one.
+    let all = [(0.0, "clay", 5.5), (10.0, "sand", 7.5), (20.0, "none", -9997.0)];
+    let plots = |of: &[(f64, &str, f64)]| {
+        let mut s = world();
+        let fields = vec![Field::new("soil", FieldType::Text), Field::new("depth", FieldType::Double)];
+        let mut ds = Dataset::new("plots", GeometryType::Polygon, fields);
+        for &(x, soil, depth) in of {
+            let ring = [(x, 0.0), (x + 2.0, 0.0), (x + 2.0, 2.0), (x, 2.0), (x, 0.0)].map(|(x, y)| Coord::new(x, y));
+            ds.push(Some(Geometry::Polygon(vec![vec![ring.to_vec()]])), vec![V::Text(soil.into()), V::Float(depth)]);
+        }
+        crate::cmd::layer::add_dataset(&mut s, ds);
+        s
+    };
+    // The answer, the raster's place and pixels, and the notices with their codes and what is
+    // translated of them, burned from `field`.
+    let burn = |s: &mut Session, field: &str| {
+        let mark = s.notice_mark();
+        let v = s.run("raster.rasterize", &json!({"layer": "plots", "field": field, "cellSize": 1}))?;
+        let r = out_raster(s, &v);
+        let pixels: Vec<_> =
+            (0..r.height as i64).flat_map(|y| (0..r.width as i64).map(move |x| (x, y))).map(|(x, y)| r.value(0, x, y)).collect();
+        let said: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss(), n.translated(|key, _| key.into()))).collect();
+        Ok::<_, String>((v, (r.width, r.height, r.transform, pixels), said))
+    };
+    let narrowed = |query: &str, selection: &[usize], field: &str| {
+        let mut s = plots(&all);
+        let id = s.map().layer_by_name("plots").unwrap().id;
+        let l = s.map_mut().layer_mut(id).unwrap();
+        l.definition_query = Some(query.into());
+        l.selection = selection.to_vec();
+        burn(&mut s, field)
+    };
+    let of = |of: &[(f64, &str, f64)], field: &str| burn(&mut plots(of), field).unwrap();
+
+    // The hidden square is neither burned nor in the grid's extent, as if it weren't there.
+    let (v, raster, said) = narrowed("depth <> -9997", &[], "depth").unwrap();
+    assert_eq!((v["features"].as_u64(), v["cells"].as_u64(), v["width"].as_u64()), (Some(2), Some(8), Some(12)), "{v}");
+    assert_eq!(raster, of(&all[..2], "depth").1);
+    assert!(said.is_empty() && v.get("skipped").is_none(), "a query's own doing is no loss: {said:?} {v}");
+    // Nor does its text get a code.
+    let (v, raster, _) = narrowed("soil <> 'none'", &[], "soil").unwrap();
+    assert_eq!(v["classes"], json!([{"code": 1, "value": "clay"}, {"code": 2, "value": "sand"}]));
+    assert_eq!(raster, of(&all[..2], "soil").1);
+    // A selection is cut to what the query shows.
+    let (v, raster, _) = narrowed("depth <> -9997", &[0, 2], "depth").unwrap();
+    assert_eq!(v["features"].as_u64(), Some(1), "{v}");
+    assert_eq!(raster, of(&all[..1], "depth").1);
+    // With nothing left to burn, the run is refused, in the tools' words.
+    for (query, selection) in [("depth > 100", &[][..]), ("depth <> -9997", &[2])] {
+        let e = narrowed(query, selection, "depth").unwrap_err();
+        assert!(e.contains("plots: its definition query hides every feature the tool would read"), "{query}: {e}");
+    }
+    // But not where the query shows a feature that has no polygon: that one was read.
+    let mut s = plots(&all);
+    let id = s.map().layer_by_name("plots").unwrap().id;
+    let l = s.map_mut().layer_mut(id).unwrap();
+    l.dataset.push(None, vec![V::Text("unmapped".into()), V::Float(1.0)]);
+    l.definition_query = Some("soil = 'unmapped'".into());
+    let e = burn(&mut s, "depth").unwrap_err();
+    assert!(e.contains("plots has no polygons with a value to burn"), "{e}");
+    // A query that can't be read isn't applied, as on the map, and that is said with its code, in
+    // the words other commands use, which are translated.
+    let (_, raster, said) = narrowed("no_such_field = 1", &[], "depth").unwrap();
+    assert_eq!(raster, of(&all, "depth").1);
+    assert!(
+        matches!(&said[..], [(text, Some(LossCode::AssumedNoQuery), Some(key))]
+            if text.starts_with("1 layer with an unreadable definition query; reading without that query: plots: ")
+                && key == "{count} layer with an unreadable definition query; reading without that query: {layers}"),
+        "{said:?}"
+    );
+    // A run that then fails says it with its error.
+    let mut s = plots(&[(0.0, "clay", 5.5)]);
+    let id = s.map().layer_by_name("plots").unwrap().id;
+    s.map_mut().layer_mut(id).unwrap().definition_query = Some("no_such_field = 1".into());
+    let e = s.run("raster.rasterize", &json!({"layer": "plots", "cellSize": 1, "extent": [50, 50, 60, 60]})).unwrap_err();
+    assert!(e.contains("no cell centre") && e.contains("reading without that query: plots: "), "{e}");
+}
+
 /// Georeferencing, projecting and rasterizing need a plugin's `files` only when given a `path`: a
 /// null one is no path, and writes no file. A place named another way still needs it.
 #[test]

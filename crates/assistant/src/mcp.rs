@@ -179,73 +179,12 @@ impl ArchiveBatch {
                     return None;
                 }
                 let (name, args) = tool_request(msg.get("params")?).ok()?;
-                if name != "run_command"
-                    || !matches!(
-                        args.get("command").and_then(Value::as_str).map(str::trim),
-                        Some(
-                            "identify"
-                                | "raster.spectral"
-                                | "edit.addFeature"
-                                | "edit.addPoint"
-                                | "edit.traverse"
-                                | "edit.paste"
-                                | "edit.addBox"
-                                | "edit.addCircle"
-                                | "map.reloadTiles"
-                                | "map.repairTiles"
-                                | "ee.add"
-                                | "ee.composite"
-                                | "ee.renew"
-                                | "table.statistics"
-                                | "info.chart"
-                                | "data.similar"
-                                | "topology.validate"
-                                | "edit.previewShapeConversion"
-                                | "raster.imageGrid"
-                                | "raster.scaled"
-                                | "layer.sizeBy"
-                                | "analysis.route"
-                                | "analysis.simulate"
-                                | "labels.convert"
-                                | "labels.report"
-                                | "style.apply"
-                                | "layer.pasteSymbology"
-                                | "edit.calculateGeometry"
-                                | "info.fileLayers"
-                        )
-                    )
-                {
+                if name != "run_command" {
                     return None;
                 }
-                // Classify on the parameters as the command reads them (JSON text decoded), as the
-                // Assistant does (`tools::target`); ones that don't decode take the ordinary path.
-                let params = rustgis_engine::params_envelope(args.get("params")).ok()?;
-                if args.get("command").and_then(Value::as_str).map(str::trim) == Some("raster.spectral")
-                    && !rustgis_engine::cmd::imagery::spectral_reads_in_place(s, &params)
-                {
-                    return None;
-                }
-                if args.get("command").and_then(Value::as_str).map(str::trim).is_some_and(|c| {
-                    rustgis_engine::cmd::surface::COMMANDS.contains(&c) && !rustgis_engine::cmd::surface::reads_in_place(s, c, &params)
-                }) {
-                    return None;
-                }
-                if args.get("command").and_then(Value::as_str).map(str::trim).is_some_and(|c| {
-                    rustgis_engine::cmd::design::AREA_COMMANDS.contains(&c)
-                        && (cfg!(target_arch = "wasm32") || !rustgis_engine::cmd::design::measures_ambiguous_areas(s, c, &params))
-                }) {
-                    return None;
-                }
-                // A switch of a raster's units waits only when it reads the raster again.
-                if args.get("command").and_then(Value::as_str).map(str::trim) == Some("raster.scaled")
-                    && !rustgis_engine::cmd::raster::reads_units(s, &params)
-                {
-                    return None;
-                }
-                // Only an ArcGIS package is listed on a read thread (#4650), as the Assistant lists it.
-                if args.get("command").and_then(Value::as_str).map(str::trim) == Some("info.fileLayers")
-                    && !rustgis_engine::cmd::layer::lists_package_ahead(&params)
-                {
+                let command = args.get("command").and_then(Value::as_str)?.trim();
+                let params = args.get("params").unwrap_or(&Value::Null);
+                if !s.starts_in_background(command, params, rustgis_engine::BackgroundCaller::Mcp) {
                     return None;
                 }
                 Some((id.clone(), ToolCall { id: request.clone(), name: name.into(), args }))

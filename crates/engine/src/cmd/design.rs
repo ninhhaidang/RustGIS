@@ -1067,6 +1067,7 @@ pub fn commands() -> Vec<C> {
             r#"{"from": [lon, lat], "to": [lon, lat], "layer"?, "row"?: number (else the nearest edge within the tolerance), "tolerancePx"?: number (default: the snapping tolerance); returns fromOffM and toOffM: Web Mercator metres, or metres of the grid of a layer held in a projected system}"#,
         ),
         C::new("edit.traverse", "Traverse", "Edit › Features › Modify", traverse).inputs(new_feature_inputs).roles(&[]).effects(crate::policy::Effects::NONE).when(need_editable)
+            .scoped_read(crate::ScopedRead::Surface)
             .read_ahead("Read Surface Elevation", true, super::reads::surface_ahead)
             .params(
             r#"{"layer"?, "start": [lon, lat], "units"?: "Meters" (default)|"Feet"|"Kilometers"|"Miles", "legs": [{"distance": number, "bearing": degrees from north}]} (closed in a polygon layer, open in a line layer)"#,
@@ -1118,6 +1119,7 @@ pub fn commands() -> Vec<C> {
         ),
         C::new("topology.validate", "Error Inspector", "Edit › Manage Edits", topology_validate).inputs(validation_inputs).roles(&[]).effects(crate::policy::Effects::NONE).view()
             .on_a_copy(OnACopy::UnlessItTouchesFiles)
+            .scoped_read(crate::ScopedRead::Native)
             .read_ahead("Error Inspector", true, |s, p, _| Ok(topology_ahead(s, p).into()))
             .params(r#"{"toleranceM"?: metres (dangles)}"#),
     ]

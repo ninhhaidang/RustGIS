@@ -3072,7 +3072,8 @@ commands described here aren't on the tab or part of the extension, and run whet
     its `classes` lists the first 256, and `classCount` gives the total. With no field, every
     polygon gives `value` (1 by default), a mask.
   - Where polygons overlap, the later feature wins, as GDAL burns. With a selection, only the
-    selected features are burned. Features with no value in the field, with no valid polygon, or
+    selected features are burned. Features the layer's definition query hides are never burned, and
+    don't size the default extent. Features with no value in the field, with no valid polygon, or
     holding no cell centre are skipped, and the result and a notice count them.
   - Cells under no polygon take `nodata` (0 by default). A polygon whose value is the no-data
     value is refused, so give another `nodata`, such as 255, when 0 is a class.

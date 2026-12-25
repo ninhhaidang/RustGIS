@@ -1544,7 +1544,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
     // Each table scrolls by itself: another one shown starts at its first row and column. By the
     // project too, as another one's standalone tables have the same ids.
     let scroll = (key, app.session.opened);
-    egui::ScrollArea::horizontal().id_salt(scroll).show(ui, |ui| {
+    let area = egui::ScrollArea::horizontal().id_salt(scroll).show(ui, |ui| {
         // The table's width on screen.
         let view = ui.clip_rect().x_range();
         let mut tb = TableBuilder::new(ui)
@@ -1563,10 +1563,10 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         if let Some((at, _)) = reveal {
             tb = tb.scroll_to_row(at, None).animate_scrolling(false);
         }
-        // As wide as the pane however few the columns: the wheel scrolls the rows only within it
-        // (#5677).
+        // Fills the pane however small the table: the wheel scrolls only within it (#5677), and the
+        // sideways bar sits at its foot, not on the last row (#5675).
         tb.min_scrolled_height(0.0)
-            .auto_shrink([false, true])
+            .auto_shrink(false)
             .header(24.0, |mut h| {
                 h.col(|ui| {
                     reveal_column(ui, None);
@@ -1867,17 +1867,15 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
                         menu_row = Some(rowmenu::RowAt { resp, row: r, fid: oid, col: right });
                     }
                 });
-            });
+            })
     });
     // Outside the sideways scroll, so it stays in sight under a wide table's column names.
     if row_count == 0 && !ds.features.is_empty() {
-        ui.add_space(12.0);
-        ui.vertical_centered(|ui| ui.label(egui::RichText::new(tl!("No rows to show")).color(t.text_dim)));
-    }
-    // The panel under the map takes the height of what it holds: kept while rows are left out,
-    // so the toolbar doesn't drop away from under the typing.
-    if selected_only || !filter.trim().is_empty() {
-        ui.expand_to_include_y(ui.max_rect().bottom());
+        // The table fills the pane: drawn where its rows would be.
+        let body = area.inner_rect.with_min_y(area.inner.inner_rect.top() + 12.0);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            ui.vertical_centered(|ui| ui.label(egui::RichText::new(tl!("No rows to show")).color(t.text_dim)))
+        });
     }
     // The frame's click, then its keys: a cell clicked and a key pressed in one frame act
     // in that order. What they change shows on the next frame.

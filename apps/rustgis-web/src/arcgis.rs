@@ -178,8 +178,8 @@ async fn finish(flow: &arcgis_auth::WebSignIn, popup: &web_sys::Window) -> Resul
     let scopes = arcgis_auth::discovered_scopes(&flow.portal, discovered.as_deref());
     let username = grant.username.clone();
     arcgis_auth::sign_in(&flow.portal, &flow.client_id, grant, scopes);
-    // Tiles and documents refused before the sign-in are asked for again.
-    cache::clear();
+    // Another account's reads go, late answers included, and what was refused before is asked for again.
+    cache::sign_out();
     Ok(username)
 }
 

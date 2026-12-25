@@ -240,6 +240,7 @@ pub fn commands() -> Vec<C> {
             .view()
             .params(r#"{"layer"?: name|id (every visible feature layer when omitted)}"#),
         C::new("info.chart", "Chart a Layer", "Home › Inspect", super::info_chart::run)
+            .scoped_read(crate::ScopedRead::Native)
             .read_ahead("Chart a Layer", false, |s, p, _| Ok(super::info_chart::chart_ahead(s, p).into()))
             .roles(&[]).effects(crate::policy::Effects::NONE)
             .view()

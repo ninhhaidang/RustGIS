@@ -136,8 +136,45 @@ impl Session {
         }
         self.capture_read(command, params)
     }
-    /// Admits one standalone archive, column-statistics or size-by-field command before dispatch, retaining its original
-    /// scope and one-use approval through the worker and landing. Composite/handler capture
+    /// Whether the caller selects the command's background read with these parameters.
+    /// MCP may supply its parameters as JSON object text.
+    pub fn starts_in_background(&self, id: &str, params: &Value, caller: crate::BackgroundCaller) -> bool {
+        self.starts_in_background_on(id, params, caller, cfg!(not(target_arch = "wasm32")))
+    }
+
+    pub(crate) fn starts_in_background_on(&self, id: &str, params: &Value, caller: crate::BackgroundCaller, native: bool) -> bool {
+        use crate::{BackgroundCaller, ScopedRead, cmd};
+
+        let Some(command) = cmd::spec(id).filter(|command| command.declares_scoped_read()) else { return false };
+        let decoded;
+        let params = match (caller, params) {
+            (BackgroundCaller::Mcp, Value::Null | Value::String(_)) => {
+                let Ok(value) = crate::params_envelope(Some(params)) else { return false };
+                decoded = value;
+                &decoded
+            }
+            (BackgroundCaller::Assistant, _) | (BackgroundCaller::Mcp, Value::Object(_)) => params,
+            (BackgroundCaller::Mcp, _) => return false,
+        };
+        let assistant = caller == BackgroundCaller::Assistant;
+        match command.scoped_read {
+            ScopedRead::None => false,
+            ScopedRead::Native => !assistant || native,
+            ScopedRead::Identify => {
+                !assistant
+                    || (params.get("defer").and_then(cmd::bool_value) != Some(true)
+                        && self.map().layers.iter().any(|l| l.raster.as_ref().is_some_and(|r| r.reads_in_place())))
+            }
+            ScopedRead::Spectral => cmd::imagery::spectral_reads_in_place(self, params),
+            ScopedRead::Surface => cmd::surface::reads_in_place(self, id, params),
+            ScopedRead::RasterUnits => (!assistant || native) && cmd::raster::reads_units(self, params),
+            ScopedRead::AmbiguousAreas => native && cmd::design::measures_ambiguous_areas(self, id, params),
+            ScopedRead::Package => native && cmd::layer::lists_package_ahead(params),
+        }
+    }
+
+    /// Admits a scoped read before dispatch, retaining its original scope and one-use approval
+    /// through the worker and landing. Composite/handler capture
     /// remains forbidden, including when an approval cursor is already active.
     pub fn start_scoped_archive_read(
         &mut self,
@@ -148,46 +185,12 @@ impl Session {
         if self.depth > 0 || !self.policy.nodes.is_empty() || self.policy.cursor.is_some() || !self.policy.scopes.is_empty() {
             return Err("background reads can only start before handler dispatch".into());
         }
+        const SCOPED_READ_REQUIRED: &str = "only a command that declares a scoped read can prepare one";
         let CallKind::Command { id, params } = &call.kind else {
-            return Err(
-                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, raster-units, size-by-field, routing, simulation, label-conversion, label-report, style-apply, paste-symbology, calculate-geometry, Earth Engine or package-listing commands can prepare a scoped read".into()
-            );
+            return Err(SCOPED_READ_REQUIRED.into());
         };
-        if !matches!(
-            id.as_str(),
-            "identify"
-                | "raster.spectral"
-                | "edit.addFeature"
-                | "edit.addPoint"
-                | "edit.traverse"
-                | "edit.paste"
-                | "edit.addBox"
-                | "edit.addCircle"
-                | "map.reloadTiles"
-                | "map.repairTiles"
-                | "ee.add"
-                | "ee.composite"
-                | "ee.renew"
-                | "table.statistics"
-                | "info.chart"
-                | "data.similar"
-                | "topology.validate"
-                | "edit.previewShapeConversion"
-                | "raster.imageGrid"
-                | "raster.scaled"
-                | "layer.sizeBy"
-                | "analysis.route"
-                | "analysis.simulate"
-                | "labels.convert"
-                | "labels.report"
-                | "style.apply"
-                | "layer.pasteSymbology"
-                | "edit.calculateGeometry"
-                | "info.fileLayers"
-        ) {
-            return Err(
-                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, raster-units, size-by-field, routing, simulation, label-conversion, label-report, style-apply, paste-symbology, calculate-geometry, Earth Engine or package-listing commands can prepare a scoped read".into()
-            );
+        if !crate::cmd::spec(id).is_some_and(CommandSpec::declares_scoped_read) {
+            return Err(SCOPED_READ_REQUIRED.into());
         }
         let capture = |s: &mut Session| s.capture_read(id, params);
         match permit {
@@ -344,8 +347,8 @@ impl Session {
         };
         // A project's import makes a map of its own: the user's own lands whichever map is shown by
         // then, as a tool's project-wide output does, with every other check of its owner (#3120).
-        // An open replaces every map, so it lands whichever map is shown by then too.
-        let project_wide = matches!(command, "project.importQgis" | "project.open") && owner.native_tool_owner();
+        // An open replaces every map, and keeping field-package rows belongs to the whole project.
+        let project_wide = matches!(command, "project.importQgis" | "project.open" | "offline.keepRows") && owner.native_tool_owner();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.with_deferred_downloads(|s| {
                 s.command_epilogue(command, &params, |s| {

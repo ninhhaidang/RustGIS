@@ -105,6 +105,7 @@ pub fn commands() -> Vec<C> {
     vec![
         C::new("raster.imageGrid", "Original Image Grid", "Analyze › Annotate", crate::image_grid::query)
             .on_a_copy(OnACopy::Yes)
+            .scoped_read(crate::ScopedRead::Native)
             .read_ahead("Read Original Image Grid", true, |s, p, _| Ok(crate::image_grid::ahead(s, p).into()))
             .inputs(crate::cmd::Inputs::single_layer).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).view()
             .params(r#"{"layer"?:name|id}"#),
@@ -149,6 +150,7 @@ pub fn commands() -> Vec<C> {
             .when(need_raster)
             .roles(&[])
             .effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files).with(crate::policy::Effect::Network))
+            .scoped_read(crate::ScopedRead::RasterUnits)
             .read_ahead("Read Raster Values", true, prepare_units)
             .params(r#"{"layer"?, "scaled"?: bool (true: physical units, each band's scale and offset applied; false: the values as stored; left out: the other of the two)} — reads the raster again from its source"#),
         C::new("raster.bands", "Band Combination", "Style › Rendering", bands).roles(&[]).effects(crate::policy::Effects::NONE)

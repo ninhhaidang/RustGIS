@@ -101,7 +101,7 @@ pub(crate) fn without_token(p: &Value) -> Result<Option<Value>, String> {
     owned["url"] = json!(arcgis_auth::adopt_url_token(url)?);
     // What was cached unauthorized (refused tiles) is asked for again with the new token.
     if arcgis_auth::authorization(url) != before {
-        crate::render::rustgis_tiles::cache::clear();
+        crate::render::rustgis_tiles::cache::sign_out();
     }
     Ok(Some(owned))
 }
