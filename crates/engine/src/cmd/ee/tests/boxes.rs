@@ -196,3 +196,24 @@ fn a_box_is_never_read_on_the_window_thread_and_cancel_adds_nothing() {
     assert!(!reached, "Earth Engine was asked");
     assert!(s.map().layers.iter().all(|l| l.raster.is_none()));
 }
+
+/// A scoped box with an explicit range needs no second command approval to set its stretch.
+#[test]
+fn an_approved_box_applies_its_stretch() {
+    use crate::policy::{Call, Outcome};
+    let _turn = one_at_a_time();
+    let (base, _asked) = earth_engine_file(answer());
+    ee_maps::set_test_api(Some(&base));
+    signed_in(None);
+    let mut s = Session::new(crate::Project::default());
+    let call = Call::command("ee.add", boxed()).with_request("box");
+    let Outcome::NeedsApproval(pending) = s.review(&assistant_scope(), &call) else {
+        panic!("expected approval for a scoped box");
+    };
+    let added = s.run_permitted(assistant_scope(), pending.allow(), &call);
+    let _ = ee_auth::sign_out();
+    ee_maps::set_test_api(None);
+    added.unwrap();
+    let shown = s.map().layers.last().unwrap().raster.as_ref().unwrap();
+    assert!(matches!(shown.style.stretch, rustgis_map::raster::Stretch::Custom { min, max, .. } if min == 0.0 && max == 4000.0));
+}

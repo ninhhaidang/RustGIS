@@ -31,6 +31,8 @@ pub struct WorkspaceState {
     pub recording_undo_said: bool,
     /// Layer names the recording said two layers share.
     pub recording_shared_said: Vec<String>,
+    /// Renewals skipped because the layer had no unique selector in this recording.
+    pub recording_skipped_renewals: usize,
     /// The recording said a step keeps a `key` parameter.
     pub recording_key_said: bool,
     /// The recording said that a paste of copied layers or a symbology isn't recorded.

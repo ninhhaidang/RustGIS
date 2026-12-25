@@ -1171,6 +1171,13 @@ pub(crate) fn under_way(app: &RustGisApp) -> Option<&'static str> {
     }
 }
 
+/// An Earth Engine request records on landing, so it must not cross into a new recording.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn earth_engine_pending(app: &RustGisApp) -> bool {
+    let records_on_landing = |asked: &Asked| matches!(asked.command, "ee.add" | "ee.composite" | "ee.renew");
+    app.reads.job.as_ref().is_some_and(|job| records_on_landing(&job.asked)) || app.reads.waiting.iter().any(records_on_landing)
+}
+
 /// Name of a queued or running background read/edit whose completion will append a step to the
 /// active task recording, if any.
 #[cfg(not(target_arch = "wasm32"))]
@@ -3928,7 +3935,12 @@ mod tests {
         let said = "sign in to Earth Engine first (ee.signIn)";
         let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
         app.reads_off_frame = true;
+        let cannot_start = |app: &mut RustGisApp| {
+            assert!(app.run_by_user("ui.taskRecord", Value::Null).unwrap_err().contains("Earth Engine request"));
+            assert!(app.ws.recording.is_none());
+        };
         assert_eq!(app.run("ee.add", p.clone()).unwrap(), json!({"started": "Add Earth Engine Layer"}));
+        cannot_start(&mut app);
         landed(&mut app, 60);
         assert!(app.session.notices.iter().any(|n| n.error && n.text.contains(said)), "{:?}", app.session.notices);
 
@@ -3947,6 +3959,7 @@ mod tests {
         let mark = app.session.notice_mark();
         let composite = json!({"collection": "MODIS/061/MOD11A1", "start": "2026-06-01", "end": "2026-09-01"});
         assert_eq!(app.run_by_user("ee.composite", composite).unwrap(), json!({"started": "Add Earth Engine Composite"}));
+        cannot_start(&mut app);
         landed(&mut app, 60);
         assert!(app.session.notices_since(mark).iter().any(|n| n.error && n.text.contains(said)));
         // Command Search gives no parameters: the map's only layer is renewed.
@@ -3960,11 +3973,13 @@ mod tests {
         app.session.map_mut().tiles = vec![tile];
         let before = app.session.notices.iter().filter(|n| n.text.contains(said)).count();
         assert_eq!(app.run_by_user("ee.renew", Value::Null).unwrap(), json!({"started": "Renew Earth Engine Layer"}));
+        cannot_start(&mut app);
         landed(&mut app, 60);
         assert_eq!(app.session.notices.iter().filter(|n| n.text.contains(said)).count(), before + 1);
 
         app.reads.fail_spawn = true;
         assert!(app.run("ee.add", p).unwrap_err().contains("background worker could not start"));
+        assert_eq!(app.run_by_user("ui.taskRecord", Value::Null).unwrap()["recording"], true);
     }
 
     /// UI and direct relay routing requests run off the window thread, handle queued back-to-back

@@ -627,7 +627,7 @@ fn like_stretch(s: &Session, name: &str) -> Result<Stretch, String> {
     Ok(if channels == 3 { Stretch::custom_bands(pairs) } else { Stretch::custom(pairs[0][0], pairs[0][1]) })
 }
 
-fn stretch(s: &mut Session, p: &Value) -> CmdResult {
+pub(super) fn stretch(s: &mut Session, p: &Value) -> CmdResult {
     if let Some(like) = like_name(p)? {
         let st = like_stretch(s, like)?;
         let done = with(s, p, |rl, _| {
