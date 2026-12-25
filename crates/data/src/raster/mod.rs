@@ -3334,12 +3334,29 @@ pub struct Picture<D> {
 /// Scans, ground overlays and drawn pictures all orient a JPEG.
 /// Read the headers from the bounded decoder, regardless of the file name.
 pub fn picture_decoder<'a, R: std::io::BufRead + std::io::Seek + 'a>(
+    reader: image::ImageReader<R>,
+    limits: image::Limits,
+) -> image::ImageResult<Picture<impl image::ImageDecoder + 'a>> {
+    picture_decoder_sharing(reader, limits, None)
+}
+
+/// [`picture_decoder`], a PNG decoder's own allocations (its chunks and its inflated colour
+/// profile, which it keeps while the pixels are read) held to `decoder` bytes taken out of
+/// `limits`, rather than counted apart from the pixels against all of it. (The PNG decoder skips a
+/// profile past its allowance and decodes the pixels all the same.)
+fn picture_decoder_sharing<'a, R: std::io::BufRead + std::io::Seek + 'a>(
     mut reader: image::ImageReader<R>,
     mut limits: image::Limits,
+    decoder: Option<u64>,
 ) -> image::ImageResult<Picture<impl image::ImageDecoder + 'a>> {
     use image::ImageDecoder as _;
     let jpeg = reader.format() == Some(image::ImageFormat::Jpeg);
-    reader.limits(limits.clone());
+    let mut own = limits.clone();
+    if let Some(bytes) = decoder.filter(|_| reader.format() == Some(image::ImageFormat::Png)) {
+        own.max_alloc = Some(bytes);
+        limits.max_alloc = limits.max_alloc.map(|max| max.saturating_sub(bytes));
+    }
+    reader.limits(own);
     let mut decoder = reader.into_decoder()?;
     // Charge the picture's own buffer as ImageReader::decode does.
     limits.reserve(decoder.total_bytes())?;
@@ -3456,12 +3473,17 @@ pub fn from_image_within(name: &str, bytes: &[u8], bbox: [f64; 4], rotation: f64
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(4096);
     limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(max_bytes.map_or(128 << 20, |m| (128 << 20).min(m as u64)));
+    let max = max_bytes.map_or(128 << 20, |m| (128 << 20).min(m as u64));
+    limits.max_alloc = Some(max);
+    // Within a budget, an eighth of it for a PNG decoder's own allocations, the rest for the pixels.
+    // Other formats (such as JPEG) keep the full allowance.
+    let share = max_bytes.filter(|_| reader.format() == Some(image::ImageFormat::Png)).map(|_| max / 8);
+    let max_bytes = max_bytes.map(|m| m.saturating_sub(usize::try_from(share.unwrap_or(0)).unwrap_or(usize::MAX)));
     let fail = |e: image::ImageError| DataError::Format(format!("{name}: {e}"));
     let over_budget = |e: &image::ImageError| {
         max_bytes.is_some() && matches!(e, image::ImageError::Limits(l) if l.kind() == image::error::LimitErrorKind::InsufficientMemory)
     };
-    let Picture { decoder, jpeg_orientation, .. } = match picture_decoder(reader, limits) {
+    let Picture { decoder, jpeg_orientation, .. } = match picture_decoder_sharing(reader, limits, share) {
         Ok(picture) => picture,
         Err(e) if over_budget(&e) => return Ok(None),
         Err(e) => return Err(fail(e)),
@@ -4077,6 +4099,33 @@ fn extent_of(transform: &GeoTransform, transformer: &Transformer, width: u32, he
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A PNG overlay drawn within a budget gives its decoder only a share of it: a large colour
+    /// profile (small compressed) past that share isn't kept beside the pixels, which still decode.
+    #[test]
+    fn a_png_profile_shares_the_overlay_budget() {
+        use image::{ImageDecoder as _, ImageEncoder as _};
+        let mut png = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+        encoder.set_icc_profile(vec![0; 4 << 20]).unwrap();
+        encoder.write_image(&[255; 64 * 64 * 4], 64, 64, image::ExtendedColorType::Rgba8).unwrap();
+        assert!(png.len() < 64 << 10, "{}", png.len());
+        let profile = |share: Option<u64>| {
+            let reader = image::ImageReader::new(std::io::Cursor::new(&png)).with_guessed_format().unwrap();
+            let mut picture = picture_decoder_sharing(reader, image::Limits::default(), share).unwrap();
+            picture.decoder.icc_profile().unwrap().map(|p| p.len())
+        };
+        assert_eq!(profile(None), Some(4 << 20), "kept with the whole allowance");
+        assert_eq!(profile(Some(1 << 20)), None, "past the decoder's share: not kept");
+        let drawn = from_image_within("o", &png, [0.0, 0.0, 1.0, 1.0], 0.0, Some(2 << 20)).unwrap();
+        assert!(drawn.is_some_and(|r| (r.width, r.height) == (64, 64)));
+        // A JPEG keeps the full budget rather than losing the PNG decoder's share.
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg).write_image(&[255; 64 * 64 * 3], 64, 64, image::ExtendedColorType::Rgb8).unwrap();
+        let exact = 64 * 64 * 20;
+        let drawn = from_image_within("o.jpg", &jpeg, [0.0, 0.0, 1.0, 1.0], 0.0, Some(exact)).unwrap();
+        assert!(drawn.is_some_and(|r| (r.width, r.height) == (64, 64)));
+    }
 
     /// A scan names its file's own size: the overview's for a reduced read, with the sides swapped when the file is
     /// stored turned (what is drawn is the other way round), the pixels held otherwise.

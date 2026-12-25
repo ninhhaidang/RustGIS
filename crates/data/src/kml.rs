@@ -18,7 +18,7 @@ use crate::xml::{LeftOut, count_elements, left_out_list};
 
 mod stream;
 use crate::{DataError, Dataset, Field, FieldType, Geometry, GeometryType, ReadReport, Result, Value};
-pub use stream::{FileRead, read_file, reads_from_file, with_reads_from_file_above};
+pub use stream::{FileRead, Stamp, read_file, read_layers, reads_from_file, with_reads_from_file_above};
 
 /// Most extended-data columns (distinct names) a document gets.
 const MAX_KEYS: usize = 256;

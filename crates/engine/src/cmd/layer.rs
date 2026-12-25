@@ -3923,14 +3923,24 @@ pub(crate) fn add_data_file(s: &mut Session, p: &Value) -> CmdResult {
         }
         let meta = std::fs::metadata(path).map_err(|e| file_io_error(path, e))?;
         // A KML or KMZ past the size every computer reads whole, read from its file a placemark at
-        // a time (ahead, off the UI thread, in the desktop app).
+        // a time: read ahead, off the UI thread, in the desktop app, it lands when the file is still
+        // the one read. Not read ahead, it is read here only where no window waits (the command
+        // line, Python, MCP): a file the desktop app found within that size, grown past it since,
+        // is refused rather than read on the UI thread.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(read) = super::reads::take::<KmlRead>(s, &kml_key(path)) {
+            let read = read?;
+            if rustgis_data::kml::Stamp::of(Path::new(path)).as_ref() != Some(&read.3) {
+                return Err(format!("{path}: it changed while it was read; add it again"));
+            }
+            return add_kml_read(s, p, read);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if large_kml(path) {
-            let read = match super::reads::take::<KmlRead>(s, &kml_key(path)) {
-                Some(read) => read,
-                None => read_kml_file(p, path),
-            }?;
-            return add_kml_read(s, p, read);
+            if s.statistics_window_thread == Some(std::thread::current().id()) {
+                return Err(format!("{path}: too large to read on the window thread; add it again"));
+            }
+            return add_kml_read(s, p, read_kml_file(p, path)?);
         }
         // A file the desktop app doesn't read ahead (a KML or KMZ, with its overlays; a LandXML;
         // RSS or Atom) is read here, on the UI thread there: within the size every computer reads,
@@ -4003,10 +4013,11 @@ fn layers_key(path: &str) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 type KmlRead = Result<KmlFile, String>;
 
-/// A KML or KMZ read from its file: the full path, the layers, and the ground overlays drawn or,
-/// with a layer picked, left out.
+/// A KML or KMZ read from its file: the full path, the layers, the ground overlays drawn or, with a
+/// layer picked, left out, and the file's version as it was read.
 #[cfg(not(target_arch = "wasm32"))]
-type KmlFile = (String, Vec<rustgis_data::kml::Layer>, Result<OverlaysDrawn, Result<rustgis_data::kml::Overlays, String>>);
+type KmlFile =
+    (String, Vec<rustgis_data::kml::Layer>, Result<OverlaysDrawn, Result<rustgis_data::kml::Overlays, String>>, rustgis_data::kml::Stamp);
 
 /// The key Add Data's read of the KML or KMZ at `path` from its file is taken by.
 #[cfg(not(target_arch = "wasm32"))]
@@ -4036,13 +4047,13 @@ fn read_kml_file(p: &Value, path: &str) -> KmlRead {
         Ok(found) if !picked => Ok(draw_overlays(&full, found, true, Some(room)).map_err(|e| e.to_string())?),
         found => Err(found),
     };
-    Ok((full, read.layers, overlays))
+    Ok((full, read.layers, overlays, read.stamp))
 }
 
 /// Adds the layers and ground overlays of a KML or KMZ read from its file, as [`add_layers`]
 /// adds those of one read whole.
 #[cfg(not(target_arch = "wasm32"))]
-fn add_kml_read(s: &mut Session, p: &Value, (full, layers, overlays): KmlFile) -> CmdResult {
+fn add_kml_read(s: &mut Session, p: &Value, (full, layers, overlays, _): KmlFile) -> CmdResult {
     let overlays = match overlays {
         Ok(drawn) => say_overlays(s, drawn),
         Err(found) => {
@@ -5608,8 +5619,16 @@ fn draw_overlays(
         rustgis_data::progress::check()?;
         let from_kmz = picture.is_some();
         let href = g.href.trim();
-        // `Err(None)`: not in the file or beside it; `Err(Some(why))`: beside it but unreadable.
-        let picture = picture.ok_or(None::<String>).or_else(|_| {
+        // Why a picture isn't read from beside the document.
+        enum Beside {
+            /// Not in the file or beside it.
+            Missing,
+            /// Beside it, past the room left.
+            OverRoom,
+            /// Beside it but unreadable, and why.
+            Unreadable(String),
+        }
+        let picture = picture.ok_or(Beside::Missing).or_else(|_| {
             // Beside the document: no web addresses, absolute paths or climbing out of its folder.
             let rel = Path::new(href);
             let safe = !href.contains("://")
@@ -5618,45 +5637,47 @@ fn draw_overlays(
                     // Windows too (`C:x`, `\\x`).
                     && rel.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
             if !safe {
-                return Err(None);
+                return Err(Beside::Missing);
             }
-            let p = dir.ok_or(None)?.join(rel);
-            rustgis_data::open_guard::check_named_by(&p, Path::new(file_name)).map_err(|e| Some(e.to_string()))?;
+            let p = dir.ok_or(Beside::Missing)?.join(rel);
+            rustgis_data::open_guard::check_named_by(&p, Path::new(file_name)).map_err(|e| Beside::Unreadable(e.to_string()))?;
             // Only a missing picture isn't beside it; one that can't be looked at says why.
             // (Followed as the read follows it: a link to nothing is missing too.)
             match std::fs::metadata(&p) {
                 // Within the room, which the picture's file takes while it is read.
                 Ok(meta) if room.is_some_and(|room| usize::try_from(meta.len()).map_or(true, |len| len > room)) => {
-                    return Err(Some(String::new()));
+                    return Err(Beside::OverRoom);
                 }
                 Ok(_) => {}
                 // (A file named as a folder on its way, `a.png/b.png`, isn't beside it either.)
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Err(None),
-                Err(e) => return Err(Some(e.to_string())),
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+                    return Err(Beside::Missing);
+                }
+                Err(e) => return Err(Beside::Unreadable(e.to_string())),
             }
             let cap = (256u64 << 20) - 1;
             let limit = room.map_or(cap, |r| cap.min(r as u64));
             crate::project::read_file(&p, limit).map_err(|why| {
                 // If the companion file grew past `room` between metadata and read, count it as over budget.
                 if room.is_some_and(|r| (r as u64) < cap && std::fs::metadata(&p).is_ok_and(|m| m.len() > r as u64)) {
-                    Some(String::new())
+                    Beside::OverRoom
                 } else {
-                    Some(why)
+                    Beside::Unreadable(why)
                 }
             })
         });
         let picture = match picture {
             // Past the room left: counted with the others that don't fit.
-            Err(Some(why)) if why.is_empty() => {
+            Err(Beside::OverRoom) => {
                 over_budget += 1;
                 continue;
             }
             Ok(p) => p,
-            Err(None) => {
+            Err(Beside::Missing) => {
                 notes.push(format!("{} (its picture {href} isn't in the file or beside it)", g.name));
                 continue;
             }
-            Err(Some(why)) => {
+            Err(Beside::Unreadable(why)) => {
                 notes.push(format!("{} (its picture {href} can't be read: {why})", g.name));
                 continue;
             }
@@ -16011,6 +16032,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A KML read ahead lands only when its file is still the one read, and one not read ahead
+    /// that is now past the size read whole isn't read on the window's thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_large_kml_read_ahead_lands_only_unchanged() {
+        let dir = std::env::temp_dir().join(format!("rustgis-kml-landing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.kml");
+        let placemark = "<Placemark><Point><coordinates>1,2</coordinates></Point></Placemark>";
+        let kml = |n: usize| format!(r#"<kml xmlns="http://www.opengis.net/kml/2.2"><Document>{}</Document></kml>"#, placemark.repeat(n));
+        std::fs::write(&path, kml(1)).unwrap();
+        let path_s = path.to_str().unwrap();
+        let p = json!({"path": path_s});
+        rustgis_data::kml::with_reads_from_file_above(0, || {
+            let mut s = Session::new(crate::Project::default());
+            let land = |s: &mut Session, read| crate::cmd::reads::taking(s, &super::kml_key(path_s), read, |s| s.run("layer.addData", &p));
+            land(&mut s, super::read_kml_file(&p, path_s)).unwrap();
+            let read = super::read_kml_file(&p, path_s);
+            std::fs::write(&path, kml(2)).unwrap();
+            let e = land(&mut s, read).unwrap_err();
+            assert!(e.ends_with("it changed while it was read; add it again"), "{e}");
+            s.statistics_need_read_ahead(true);
+            let e = s.run("layer.addData", &p).unwrap_err();
+            assert!(e.ends_with("too large to read on the window thread; add it again"), "{e}");
+            s.statistics_need_read_ahead(false);
+            s.run("layer.addData", &p).unwrap();
+            assert_eq!(s.map().layers.len(), 2);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Overlays left out for their pictures' size are said, with the budget; none, nothing said.

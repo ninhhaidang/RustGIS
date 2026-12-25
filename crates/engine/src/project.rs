@@ -3551,7 +3551,12 @@ fn read_file_and_handle(
 ) -> Result<(Vec<u8>, std::fs::File, std::fs::Metadata), String> {
     use std::io::Read;
     let (file, meta) = open_checked(path, max)?;
+    // Sized from its length, so reading it doesn't double the buffer past it.
     let mut bytes = Vec::new();
+    let cap = usize::try_from(meta.len().min(max)).unwrap_or(0);
+    bytes
+        .try_reserve_exact(cap)
+        .map_err(|e| rustgis_data::DataError::from(std::io::Error::new(std::io::ErrorKind::OutOfMemory, e)).with_context(path.display()))?;
     read((&file).take(max.saturating_add(1)), &mut bytes, meta.len())
         .map_err(|e| rustgis_data::DataError::from(e).with_context(path.display()))?;
     if bytes.len() as u64 > max {

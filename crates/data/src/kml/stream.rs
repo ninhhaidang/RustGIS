@@ -38,6 +38,11 @@ const ELEMENT_WORK: usize = 8;
 /// budget, and one short of it is refused by the whole read, saying to open the document itself.
 pub fn reads_from_file(path: &Path) -> bool {
     let above = TEST_ABOVE.with(std::cell::Cell::get).unwrap_or(crate::io::BYTES_FLOOR);
+    // Checked against the open guard before touching the path; a path the grant refuses is
+    // the read's to refuse, saying why. Stat before opening so a FIFO doesn't block here.
+    if crate::open_guard::check(path).is_err() {
+        return false;
+    }
     let Ok(meta) = std::fs::metadata(path) else { return false };
     if !meta.is_file() {
         return false;
@@ -45,7 +50,14 @@ pub fn reads_from_file(path: &Path) -> bool {
     if meta.len() > above {
         return true;
     }
-    let Ok(mut file) = File::open(path) else { return false };
+    let Ok(mut file) = crate::provenance::open(path) else { return false };
+    let Ok(meta) = file.metadata() else { return false };
+    if !meta.is_file() {
+        return false;
+    }
+    if meta.len() > above {
+        return true;
+    }
     let mut head = [0u8; 4];
     let kmz = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("kmz"))
         || file.read(&mut head).is_ok_and(|n| head.get(..n).is_some_and(|h| h.starts_with(b"PK\x03\x04")));
@@ -89,11 +101,24 @@ pub fn with_reads_from_file_above<T>(len: u64, f: impl FnOnce() -> T) -> T {
 pub struct FileRead {
     pub layers: Vec<Layer>,
     pub overlays: std::result::Result<Overlays, String>,
+    /// The file's version as it was read.
+    pub stamp: Stamp,
     /// The bytes the whole-read budget leaves beside the layers and a KMZ's pictures, for the
     /// pictures to be drawn within ([`FileRead::room`]).
     room: usize,
     /// The budget, held while the pictures are drawn.
     _reserved: crate::source::read_budget::Reserved,
+}
+
+/// A file's version as it was read ([`FileRead::stamp`]), to tell later whether it changed.
+#[derive(PartialEq, Eq)]
+pub struct Stamp(crate::provenance::FileVersion);
+
+impl Stamp {
+    /// The file at `path` as it is now, if it can be looked at.
+    pub fn of(path: &Path) -> Option<Stamp> {
+        std::fs::metadata(path).ok().map(|meta| Stamp(crate::provenance::FileVersion::of(&meta)))
+    }
 }
 
 impl FileRead {
@@ -109,6 +134,15 @@ impl FileRead {
 /// layers leave of it, and within the size every computer reads, as [`super::ground_overlays`]
 /// copies them.
 pub fn read_file(path: &Path) -> Result<FileRead> {
+    read_file_with(path, true)
+}
+
+/// [`read_file`] for its layers only: a KMZ's pictures aren't copied, and no overlay is given.
+pub fn read_layers(path: &Path) -> Result<Vec<Layer>> {
+    read_file_with(path, false).map(|read| read.layers)
+}
+
+fn read_file_with(path: &Path, pictures: bool) -> Result<FileRead> {
     let file_name = path.to_string_lossy().into_owned();
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("layer").to_string();
     // Held until the rows are returned, so a read starting meanwhile plans for what is left.
@@ -250,9 +284,9 @@ pub fn read_file(path: &Path) -> Result<FileRead> {
         let styles = tally.used.get(k).into_iter().flatten().filter_map(|id| reader.styles.get(id).map(|s| (id.clone(), *s))).collect();
         layers.push(Layer { dataset, report, styles });
     }
-    let overlays = doc.pictures(scan.overlays, scan.all_overlays, &mut room)?;
+    let overlays = if pictures { doc.pictures(scan.overlays, scan.all_overlays, &mut room)? } else { Ok((Vec::new(), 0, 0)) };
     doc.version.check(&doc.file, &file_name)?;
-    Ok(FileRead { layers, overlays, room, _reserved: reserved })
+    Ok(FileRead { layers, overlays, room, _reserved: reserved, stamp: Stamp(doc.version) })
 }
 
 /// Moves what the passes share (styles, style maps, extended data keys, inline styles, and the
@@ -504,30 +538,42 @@ impl Doc {
         // (only them) when the first is needed: a damaged or encrypted one is said for the
         // overlays, and the layers are read all the same.
         let named = |dir: &str, href: &str| [format!("{dir}{href}").to_ascii_lowercase(), href.to_ascii_lowercase()];
+        // What the lookup holds while the pictures are copied (the names wanted, the names seen and
+        // the entries kept), held back from what the pictures may take. Past `left`, the pictures
+        // not yet found are refused for room, not looked for elsewhere.
+        let mut lookup = 0usize;
+        let mut short = false;
         let entries = match &self.member {
             Some((_, dir)) => {
                 let wanted: HashSet<String> = overlays.iter().flatten().flat_map(|o| named(dir, o.href.trim_start_matches("./"))).collect();
+                lookup = wanted.iter().map(|n| super::kept_bytes(n)).sum();
                 if wanted.is_empty() {
+                    Vec::new()
+                } else if lookup > left {
+                    short = true;
                     Vec::new()
                 } else {
                     let mut file = &self.file;
-                    // Retain at most one entry per wanted name (bounded by MAX_OVERLAYS and `left`)
-                    // while still validating every matching directory record (e.g. encryption).
+                    // The first entry of each wanted name is the one meant (a later one never
+                    // replaces it), kept while it fits: every matching record is still checked
+                    // (encryption, for one).
                     let mut seen: HashSet<String> = HashSet::new();
                     let mut kept: Vec<(crate::zip::Entry, u64)> = Vec::new();
-                    let mut kept_bytes = 0usize;
                     let len = match crate::zip::visit_entries(
                         &mut file,
                         |n| wanted.contains(&n.to_ascii_lowercase()),
                         |entry, local| {
-                            let lower = entry.name.to_ascii_lowercase();
-                            if seen.insert(lower) {
-                                let cost = super::kept_bytes(&entry.name).saturating_add(size_of::<crate::zip::Entry>());
-                                if kept_bytes.saturating_add(cost) <= left {
-                                    kept_bytes = kept_bytes.saturating_add(cost);
-                                    kept.push((entry, local));
-                                }
+                            if short || seen.contains(&entry.name.to_ascii_lowercase()) {
+                                return Ok(());
                             }
+                            let cost = super::kept_bytes(&entry.name).saturating_mul(2).saturating_add(size_of::<crate::zip::Entry>());
+                            if lookup.saturating_add(cost) > left {
+                                short = true;
+                                return Ok(());
+                            }
+                            lookup = lookup.saturating_add(cost);
+                            seen.insert(entry.name.to_ascii_lowercase());
+                            kept.push((entry, local));
                             Ok(())
                         },
                     ) {
@@ -546,6 +592,9 @@ impl Doc {
             }
             None => Vec::new(),
         };
+        // The pictures take what the lookup leaves, and only what they take is kept charged.
+        let cap = left.saturating_sub(lookup);
+        left = cap;
         for overlay in overlays {
             crate::progress::check()?;
             let Some(overlay) = overlay else {
@@ -568,12 +617,17 @@ impl Doc {
                     Ok(picture) => Some(picture),
                     Err(e) => return Ok(Err(e)),
                 },
+                // Perhaps in the archive but not looked up for room: refused, not looked for beside it.
+                None if short => {
+                    over_budget += 1;
+                    continue;
+                }
                 None => None,
             };
             out.push((overlay, picture));
         }
         // What the pictures took is held with them.
-        *room = room.saturating_sub(floor.min(*room).saturating_sub(left));
+        *room = room.saturating_sub(cap.saturating_sub(left));
         Ok(Ok((out, undrawn, over_budget)))
     }
 }
@@ -669,6 +723,8 @@ fn walk(
     // An element being read alone: what it is, and the depth it opened at.
     let mut capture: Option<(Found, usize)> = None;
     let mut elements = false;
+    // Whether the root element has closed: XML has one.
+    let mut ended = false;
     loop {
         let room = opts.budget.saturating_sub(held().saturating_add(namespace_bytes)) / ELEMENT_WORK;
         xml.get_mut().start_event(room);
@@ -698,6 +754,7 @@ fn walk(
         let Some(e) = start else {
             // An element closes.
             let Some(frame) = frames.pop() else { continue };
+            ended = frames.is_empty();
             namespaces.truncate(namespaces.len().saturating_sub(frame.declared));
             namespace_bytes = namespace_bytes.saturating_sub(frame.declared_bytes);
             if frame.folder.is_some() && pass != Pass::Scan {
@@ -712,6 +769,9 @@ fn walk(
             }
             continue;
         };
+        if ended {
+            return Err(DataError::Format(format!("{file_name}: the document has a second root element")));
+        }
         elements = true;
         let depth = frames.len() + 1;
         if depth > crate::xml::MAX_DEPTH {
@@ -797,6 +857,7 @@ fn walk(
             if frame.folder.is_some() && pass != Pass::Scan {
                 folders.pop();
             }
+            ended = frames.is_empty();
         } else {
             frames.push(frame);
         }
@@ -1299,6 +1360,53 @@ mod tests {
         let long = "l".repeat(1000);
         assert_eq!(held(&["s", &long]), held(&[&long]));
         assert_eq!(held(&[&long, "s"]), held(&["s"]));
+    }
+
+    /// A KMZ's pictures are looked up within the room: with little or none left, or once the entry
+    /// meant doesn't fit (a later one of the same name never replaces it), they are refused for
+    /// room, never given as missing (which would send the drawing beside the archive), and only
+    /// what the pictures copied stays charged.
+    #[test]
+    fn kmz_pictures_are_looked_up_within_the_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("o.kmz");
+        let doc = format!("<kml {NS}><Document/></kml>");
+        let kmz =
+            crate::zip::write(&[("doc.kml".into(), doc.into_bytes()), ("a.png".into(), b"aaa".to_vec()), ("A.PNG".into(), b"b".to_vec())])
+                .unwrap();
+        std::fs::write(&path, kmz).unwrap();
+        // A picture the overlay needs, also beside the archive.
+        std::fs::write(dir.path().join("a.png"), b"beside").unwrap();
+        let doc = Doc::open(&path, "o.kmz").unwrap();
+        let overlay = || vec![Some(GroundOverlay { name: "G".into(), href: "a.png".into(), bbox: [0.0, 0.0, 1.0, 1.0], rotation: 0.0 })];
+        let wanted = super::super::kept_bytes("a.png");
+        let entry = 2 * super::super::kept_bytes("a.png") + size_of::<crate::zip::Entry>();
+        for start in [0, wanted, wanted + entry - 1] {
+            let mut room = start;
+            let (out, undrawn, over_budget) = doc.pictures(overlay(), 1, &mut room).unwrap().unwrap();
+            assert!(out.is_empty() && undrawn == 0 && over_budget == 1, "{start}");
+            assert_eq!(room, start, "{start}: nothing copied, nothing kept charged");
+        }
+        let mut room = wanted + entry + 3;
+        let (out, _, over_budget) = doc.pictures(overlay(), 1, &mut room).unwrap().unwrap();
+        assert_eq!((out.len(), over_budget), (1, 0));
+        assert_eq!(out[0].1.as_deref(), Some(&b"aaa"[..]), "the first entry of the name");
+        assert_eq!(room, wanted + entry, "only the picture stays charged");
+    }
+
+    /// A second root element is refused, as the whole read refuses it, not read for its placemarks.
+    #[test]
+    fn a_second_root_element_is_refused() {
+        for text in [
+            format!(
+                "<kml {NS}><Document/></kml><kml {NS}><Document><Placemark><Point><coordinates>1,2</coordinates></Point></Placemark></Document></kml>"
+            ),
+            format!("<kml {NS}/><kml {NS}><Document><Placemark><Point><coordinates>1,2</coordinates></Point></Placemark></Document></kml>"),
+        ] {
+            assert!(super::super::read("two.kml", text.as_bytes()).is_err(), "{text}");
+            let e = from_file("two.kml", text.as_bytes()).err().unwrap().to_string();
+            assert!(e.ends_with("the document has a second root element"), "{text}: {e}");
+        }
     }
 
     /// Cancel is looked at between pieces of the document.

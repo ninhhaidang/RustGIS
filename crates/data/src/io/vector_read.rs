@@ -517,12 +517,12 @@ pub(crate) fn zip(input: BytesInput<'_>) -> Result<Vec<LayerRead>> {
 }
 
 /// A KML or KMZ file: past the size every computer reads whole, read from the file a placemark at
-/// a time ([`crate::kml::read_file`]; its ground overlays aren't layers), else read whole within it.
+/// a time ([`crate::kml::read_layers`]; its ground overlays aren't layers, so a KMZ's pictures
+/// aren't copied), else read whole within it.
 pub(crate) fn kml_path(path: &Path, options: ReadOptions<'_>) -> Result<Vec<LayerRead>> {
     crate::open_guard::check(path)?;
     if crate::kml::reads_from_file(path) {
-        return Ok(crate::kml::read_file(path)?
-            .layers
+        return Ok(crate::kml::read_layers(path)?
             .into_iter()
             .map(|l| LayerRead { dataset: l.dataset, report: l.report, styles: l.styles, group: None })
             .collect());
