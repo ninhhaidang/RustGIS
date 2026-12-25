@@ -10373,6 +10373,8 @@ fn a_publication_legend_left_out_has_one_column() {
             s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
         }
         for n in 1..120 {
+            // Each sheet has the same layers. Don't copy all the earlier sheets into its undo step.
+            let mut s = new_session(s.project.clone());
             let sources: Vec<String> = (0..n).map(|i| format!("Source {i}: a line long enough to take a line of its own")).collect();
             let p = json!({"profile": "a4-landscape", "extent": [0, 0, 10, 10], "sources": sources, "arrangement": "classic"});
             let Ok(r) = s.run("layout.publication", &p) else { break };

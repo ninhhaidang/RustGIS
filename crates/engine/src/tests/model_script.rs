@@ -131,7 +131,11 @@ fn made(s: &crate::Session, before: &[u32]) -> Vec<(usize, String)> {
 #[test]
 fn a_script_makes_what_the_run_makes_whatever_the_names_and_the_order() {
     let names = [None, Some("Buffer"), Some("Cities_Buffer")];
-    let base = world();
+    // Four cities still give different buffers and a many-to-one dissolve in every naming case.
+    let mut base = world();
+    let cities = base.map_mut().layers.iter_mut().find(|l| l.name == "Cities").unwrap();
+    cities.dataset.features.truncate_rows(4);
+    cities.touch_geometry();
     let mut taken = crate::Session::new(base.project.clone());
     taken.run("gp.run", &json!({"tool": "buffer", "params": {"input": "Cities", "distance": 1, "output": "Buffer"}})).unwrap();
     for (case, (a, c, own, flip, taken_map)) in names
