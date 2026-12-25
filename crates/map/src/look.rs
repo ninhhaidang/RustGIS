@@ -697,7 +697,7 @@ mod tests {
         assert_eq!(before.change(&look(&l)), Change::Drawn, "its style");
         let before = look(&l);
         if let Some(rl) = &mut l.raster {
-            rl.data = Some(std::sync::Arc::new(r));
+            rl.data = Some(rustgis_data::raster::LayerPixels::new(std::sync::Arc::new(r)));
         }
         assert_eq!(before.change(&look(&l)), Change::Drawn, "its pixels");
         if let Some(rl) = &mut l.raster {

@@ -451,7 +451,7 @@ pub fn hosted_bytes(s: &mut Session, p: &Value) -> Result<(Vec<u8>, Value), Stri
 /// [`hosted_bytes`] for the file `out` describes: a downloaded one stops at the tile that passes
 /// its room.
 pub(super) fn hosted_within(s: &mut Session, p: &Value, out: super::exports::Output<'_>) -> Result<(Vec<u8>, Value), String> {
-    let r = raster(s, p)?;
+    let r = raster(s, p, "reading the bounds and native zoom for tile drawing")?;
     let lname = super::imagery::raster_name(s.map(), p)?.to_string();
     let mut layer = s.map().layer_by_name(&lname).cloned().ok_or("no such layer")?;
     super::effects::whole_for_tiles(s.map(), &layer)?;

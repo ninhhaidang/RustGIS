@@ -55,9 +55,12 @@ pub(super) fn prepare(s: &mut Session, p: &Value) -> Result<Plan, String> {
                 raster.path.as_deref().ok_or("the in-place raster has no source file")?,
             ),
             #[cfg(not(target_arch = "wasm32"))]
-            raster: raster.data.clone(),
-            names: raster.data.as_ref().map(|r| r.bands.iter().map(|b| b.name.clone()).collect()).unwrap_or_default(),
-            units: crate::cmd::raster::InUnits::of(raster.data.as_deref()),
+            raster: raster.preview_ok("identify uses the tile reader where available").cloned(),
+            names: raster
+                .preview_ok("band names for identify")
+                .map(|r| r.bands.iter().map(|b| b.name.clone()).collect())
+                .unwrap_or_default(),
+            units: crate::cmd::raster::InUnits::of(raster.preview_ok("units for identify").map(std::sync::Arc::as_ref)),
             #[cfg(not(target_arch = "wasm32"))]
             open_guard: raster.open_guard.clone(),
         });
@@ -282,7 +285,7 @@ pub(crate) mod tests {
         std::fs::write(&file.0, rustgis_data::raster::geotiff::write_all(&full).unwrap()).unwrap();
         let revision = rustgis_data::raster::FileRevision::of(&file.0).unwrap();
         let raster = s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
-        std::sync::Arc::make_mut(raster.data.as_mut().unwrap()).set_source_revision(revision);
+        raster.data.as_mut().unwrap().update("pairing the test overview with its source", |held| held.set_source_revision(revision));
         for (lon, lat, text) in [(10.005, 45.995, "inf"), (10.015, 45.995, "-inf")] {
             let mark = s.notice_mark();
             let answer = s.run("identify", &json!({"lon":lon,"lat":lat})).unwrap();
@@ -296,9 +299,10 @@ pub(crate) mod tests {
         }
         let raster = s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
         raster.in_place = false;
-        let held = std::sync::Arc::make_mut(raster.data.as_mut().unwrap());
-        held.bands[0].data[0] = f32::INFINITY;
-        held.bands[1].data[0] = f32::NEG_INFINITY;
+        raster.data.as_mut().unwrap().update("changing displayed test pixels", |held| {
+            held.bands[0].data[0] = f32::INFINITY;
+            held.bands[1].data[0] = f32::NEG_INFINITY;
+        });
         let answer = s.run("identify", &json!({"lon":10.005,"lat":45.995})).unwrap();
         assert_eq!(answer["attributes"]["Band 1"], "inf");
         assert_eq!(answer["attributes"]["Band 2"], "-inf");
@@ -402,7 +406,7 @@ pub(crate) mod tests {
         for (in_place, reduced) in [(true, true), (true, false), (false, true), (false, false)] {
             let layer = s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
             layer.in_place = in_place;
-            std::sync::Arc::make_mut(layer.data.as_mut().unwrap()).overview = reduced.then_some((4, 4));
+            layer.data.as_mut().unwrap().update("marking the test overview", |raster| raster.overview = reduced.then_some((4, 4)));
             for (params, count) in [
                 (json!({"layer":id,"lon":10.005,"lat":45.995}), 1),
                 (json!({"layer":id,"points":[[10.005,45.995],[10.015,45.995],[10.035,45.995]]}), 3),
@@ -507,7 +511,7 @@ pub(crate) mod tests {
             let (mut s, id, _file) = fixture().unwrap();
             let layer = s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
             layer.in_place = in_place;
-            std::sync::Arc::make_mut(layer.data.as_mut().unwrap()).overview = reduced.then_some((4, 4));
+            layer.data.as_mut().unwrap().update("marking the test overview", |raster| raster.overview = reduced.then_some((4, 4)));
             s.run("layer.template", &json!({"template":"polygons","name":"zone"})).unwrap();
             s.run("edit.addFeature", &json!({"layer":"zone","geometry":{"type":"Polygon","coordinates":[[[10.,46.],[10.04,46.],[10.04,45.96],[10.,45.96],[10.,46.]]]}})).unwrap();
             let mark = s.notice_mark();

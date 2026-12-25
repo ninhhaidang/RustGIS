@@ -2475,7 +2475,7 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
         app.ui.open_right(RightPane::Symbology);
     }
     let tip = match &l.raster {
-        Some(rl) => match &rl.data {
+        Some(rl) => match rl.preview_ok("showing layer properties") {
             Some(d) => crate::i18n::fmt(
                 "Raster · {w} × {h} · {n} bands · {renderer}",
                 &[
@@ -6667,7 +6667,7 @@ fn classify_class_bounds(rl: &rustgis_engine::map::RasterLayer, band: usize, bre
         masked
             .as_ref()
             .and_then(|m| m.first())
-            .or_else(|| rl.data.as_ref().and_then(|r| r.bands.get(band)).map(|b| &b.stats))
+            .or_else(|| rl.preview_ok("statistics for the legend").and_then(|r| r.bands.get(band)).map(|b| &b.stats))
             .map(|s| s.min)
             .unwrap_or(0.0)
     } else {
@@ -9654,7 +9654,7 @@ pub(crate) fn raster_reading(rl: &rustgis_engine::map::RasterLayer) -> &'static 
 }
 
 fn raster_details(ui: &mut Ui, rl: &rustgis_engine::map::RasterLayer, t: &Tokens) {
-    let Some(d) = &rl.data else {
+    let Some(d) = rl.preview_ok("showing raster bands in the pane") else {
         // Its pixels are on their way until they land, or fail (said why).
         match &rl.error {
             None if rl.loading() => {
@@ -9818,7 +9818,7 @@ mod relief_row {
 fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
     ui.label(egui::RichText::new(crate::i18n::shaped(&l.name)).font(semibold(14.0)));
     let Some(rl) = l.raster.clone() else { return };
-    let Some(d) = rl.data.clone() else {
+    let Some(d) = rl.preview_ok("statistics for the pane").cloned() else {
         // Its pixels are on their way until they land, or fail (as Details says).
         if rl.loading() {
             ui.label(egui::RichText::new(raster_reading(&rl)).color(t.text_dim));
@@ -16459,7 +16459,7 @@ mod install_completion_tests {
         let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
         let r = Raster::new("Hazard", 3, 1, vec![vec![0.0, 12000.0, 12345.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
         let mut rl = RasterLayer::from_path(r, "hazard.tif");
-        rl.style.renderer = unique_values(rl.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        rl.style.renderer = unique_values(rl.preview_ok("test fixture").unwrap(), 0, Ramp::Harbour);
         let mut app = RustGisApp::new(Session::new(rustgis_engine::Project::default()));
         let id = app.session.map_mut().add_raster("Hazard", rl);
 
@@ -16603,7 +16603,7 @@ mod install_completion_tests {
         let r2 =
             Raster::new("Hazard2", 3, 1, vec![vec![0.0, 12000.0, 12345.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
         let mut rl2 = RasterLayer::from_path(r2, "hazard2.tif");
-        rl2.style.renderer = unique_values(rl2.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        rl2.style.renderer = unique_values(rl2.preview_ok("test fixture").unwrap(), 0, Ramp::Harbour);
         let RasterRenderer::UniqueValues { values: map2_orig_values, .. } = &rl2.style.renderer else { panic!("unique expected") };
         let map2_orig_color = map2_orig_values[2].1;
         let mut map2 = rustgis_engine::map::Map::new("Second");
@@ -16668,7 +16668,7 @@ mod install_completion_tests {
         let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
         let r = Raster::new("Hazard", 3, 1, vec![vec![0.0, 1.0, 2.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
         let mut rl = RasterLayer::from_path(r, "hazard.tif");
-        rl.style.renderer = unique_values(rl.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        rl.style.renderer = unique_values(rl.preview_ok("test fixture").unwrap(), 0, Ramp::Harbour);
         let RasterRenderer::UniqueValues { values: orig_values, .. } = &rl.style.renderer else { panic!("unique expected") };
         let orig_color = orig_values[1].1;
         let before_color = RasterClassColorBefore::capture(&rl, &ClassRef::Value("1".into())).unwrap();
@@ -16757,7 +16757,7 @@ mod install_completion_tests {
         let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
         let r = Raster::new("Hazard", 3, 1, vec![vec![0.0, 1.0, 2.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
         let mut rl = RasterLayer::from_path(r, "hazard.tif");
-        rl.style.renderer = unique_values(rl.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        rl.style.renderer = unique_values(rl.preview_ok("test fixture").unwrap(), 0, Ramp::Harbour);
         let RasterRenderer::UniqueValues { values: orig_values, .. } = &rl.style.renderer else { panic!("unique expected") };
         let orig_color = orig_values[1].1;
         let before_color = RasterClassColorBefore::capture(&rl, &ClassRef::Value("1".into())).unwrap();
@@ -16865,7 +16865,7 @@ mod install_completion_tests {
         let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
         let r = Raster::new("Land", 2, 1, vec![vec![1.0, 2.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
         let mut rl = RasterLayer::from_path(r, "land.tif");
-        rl.style.renderer = unique_values(rl.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        rl.style.renderer = unique_values(rl.preview_ok("test fixture").unwrap(), 0, Ramp::Harbour);
         let RasterRenderer::UniqueValues { values: orig_values, .. } = &rl.style.renderer else { panic!("unique expected") };
         let orig_color = orig_values[0].1;
         let before_color = RasterClassColorBefore::capture(&rl, &ClassRef::Value("1".into())).unwrap();
@@ -17077,7 +17077,7 @@ mod install_completion_tests {
         let gt = GeoTransform { origin_x: 0.0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
         let r = Raster::new("Classes", 2, 1, vec![vec![1.0, 2.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
         let mut rl = RasterLayer::from_path(r, "classes.tif");
-        rl.style.renderer = unique_values(rl.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        rl.style.renderer = unique_values(rl.preview_ok("test fixture").unwrap(), 0, Ramp::Harbour);
         let mut app = RustGisApp::new(Session::new(rustgis_engine::Project::default()));
         let id = app.session.map_mut().add_raster("Classes", rl);
 

@@ -1119,7 +1119,7 @@ fn s3_saved_raster_pixels_wait_for_selection_then_reload_with_style_intact() {
     let raster_id = unique.map().layers.iter().find(|l| l.dataset.name == "Saved raster").unwrap().id;
     read_view(&mut unique, raster_id);
     let raster = unique.map().layers.iter().find(|l| l.dataset.name == "Saved raster").unwrap();
-    let data = raster.raster.as_ref().unwrap().data.as_ref().expect("unique saved raster must reload");
+    let data = raster.raster.as_ref().unwrap().preview_ok("test fixture").expect("unique saved raster must reload");
     assert_eq!((data.width, data.height), (256, 256));
     assert_eq!(raster.transparency, 0.25);
     assert_eq!(srv.key_ids(0), BTreeSet::from(["RASTERKEYA".to_string()]));
@@ -1139,7 +1139,7 @@ fn s3_saved_raster_pixels_wait_for_selection_then_reload_with_style_intact() {
     let raster_id = ambiguous.map().layers.iter().find(|l| l.dataset.name == "Saved raster").unwrap().id;
     read_view(&mut ambiguous, raster_id);
     let raster = ambiguous.map().layers.iter().find(|l| l.dataset.name == "Saved raster").unwrap();
-    assert_eq!(raster.raster.as_ref().unwrap().data.as_ref().unwrap().width, 256);
+    assert_eq!(raster.raster.as_ref().unwrap().preview_ok("test fixture").unwrap().width, 256);
     assert_eq!(raster.transparency, 0.25);
     assert_eq!(srv.key_ids(from), BTreeSet::from(["RASTERKEYB".to_string()]));
     s3::disconnect("sv-raster-second");

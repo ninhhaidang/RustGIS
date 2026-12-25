@@ -1121,7 +1121,7 @@ fn georeference_on_a_scan_fits_its_own_layer_and_keeps_the_fit() {
     assert_eq!(h.state().session.map().layers.len(), layers, "no layer is added");
     assert!(h.state().session.map().layer_by_name("plate georeferenced").is_none());
     let raster = h.state().session.map().layer_by_name("plate").unwrap().raster.clone().unwrap();
-    assert!(raster.data.as_ref().is_some_and(|d| d.georeferenced), "the layer draws the fit");
+    assert!(raster.preview_ok("test fixture").is_some_and(|d| d.georeferenced), "the layer draws the fit");
 }
 
 /// #5468: after Apply on a scan the pane holds the fit's residuals, and Generate Result makes the definitive layer
@@ -1306,23 +1306,24 @@ fn georeference_points_are_picked_on_the_image_and_the_map() {
     assert_eq!(h.state().workflow.error.as_deref(), Some("the file is gone"));
     (raster(&mut h).data, raster(&mut h).error) = (pixels, None);
     // A layer read at every second pixel: the column and row are the file's.
-    let held = raster(&mut h).data.clone().unwrap();
-    raster(&mut h).data = Some(std::sync::Arc::new((*held).clone().read_at_step(2, (4, 4))));
+    let held = raster(&mut h).preview_ok("test fixture").cloned().unwrap();
+    raster(&mut h).data =
+        Some(rustgis_engine::data::raster::LayerPixels::new(std::sync::Arc::new((*held).clone().read_at_step(2, (4, 4)))));
     click(&mut h, 0.5, 1.75);
     click(&mut h, 10.0, 50.0);
     assert_eq!(h.state_mut().workflow.georef.pop().unwrap().1, ["1", "0.5", "10.0000000", "50.0000000"].map(String::from));
     click(&mut h, 0.5, 1.75);
     assert_eq!(pending(&h), 1);
     // A reload between the two clicks drops the image point, also onto the same grid (#5164).
-    let copy = (*raster(&mut h).data.clone().unwrap()).clone();
-    raster(&mut h).data = Some(std::sync::Arc::new(copy));
+    let copy = (*raster(&mut h).preview_ok("test fixture").cloned().unwrap()).clone();
+    raster(&mut h).data = Some(rustgis_engine::data::raster::LayerPixels::new(std::sync::Arc::new(copy)));
     h.step();
     h.step();
     assert_eq!(pending(&h), 0);
     // And onto another grid.
     click(&mut h, 0.5, 1.75);
     assert_eq!(pending(&h), 1);
-    raster(&mut h).data = Some(held);
+    raster(&mut h).data = Some(rustgis_engine::data::raster::LayerPixels::new(held));
     h.step();
     h.step();
     assert_eq!(pending(&h), 0);
@@ -1410,21 +1411,22 @@ fn georeference_points_are_picked_on_the_image_and_the_map() {
     // the same again.
     search_layer_command(&mut h, "raster.georeference");
     h.step();
-    let held = raster(&mut h).data.clone().unwrap();
-    raster(&mut h).data = Some(std::sync::Arc::new((*held).clone().read_at_step(2, (4, 4))));
+    let held = raster(&mut h).preview_ok("test fixture").cloned().unwrap();
+    raster(&mut h).data =
+        Some(rustgis_engine::data::raster::LayerPixels::new(std::sync::Arc::new((*held).clone().read_at_step(2, (4, 4)))));
     h.state_mut().workflow.georef = rows("0 0 10 50\n4 4 10.02 49.98\n");
     h.state_mut().workflow.transform = String::new();
     h.step();
     h.get_by_label("Apply Control Points").click();
     h.step();
     h.step();
-    let placed = raster(&mut h).data.clone().unwrap();
+    let placed = raster(&mut h).preview_ok("test fixture").cloned().unwrap();
     assert_eq!(placed.file_pixels(), (2.0, 2.0));
     assert_eq!(h.state().workflow.georef, rows("0 0 10 50\n4 4 10.02 49.98\n"));
     h.get_by_label("Apply Control Points").click();
     h.step();
     h.step();
-    assert_eq!(raster(&mut h).data.clone().unwrap().transform, placed.transform);
+    assert_eq!(raster(&mut h).preview_ok("test fixture").cloned().unwrap().transform, placed.transform);
 }
 
 /// #4714: Compare All says why a transformation's "Left out" cell is empty, as a single fit does.

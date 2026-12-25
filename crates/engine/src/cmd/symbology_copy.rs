@@ -277,7 +277,9 @@ fn refusal(l: &Layer, clip: &SymbologyClip) -> Option<String> {
             let Some(rl) = &l.raster else {
                 return Some(format!("{name} is a feature layer; the symbology copied from {source} is for rasters"));
             };
-            let Some(data) = &rl.data else { return Some(format!("{name}'s pixels aren't read yet")) };
+            let Some(data) = rl.preview_ok("checking renderer compatibility with held bands") else {
+                return Some(format!("{name}'s pixels aren't read yet"));
+            };
             let n = data.band_count();
             if let Some(top) = look.style.renderer.bands().into_iter().max().filter(|b| *b >= n) {
                 return Some(format!("{name} has {n} band(s); the symbology copied from {source} draws band {}", top.saturating_add(1)));

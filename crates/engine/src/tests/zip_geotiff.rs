@@ -17,7 +17,7 @@ fn zip() -> Vec<u8> {
 }
 
 fn first_value(s: &Session, id: u32) -> f32 {
-    s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().bands[0].data[0]
+    s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().bands[0].data[0]
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn a_sidecar_in_the_zip_applies_to_this_session_and_the_project_keeps_the_member
     let added = s.run("layer.addDataBytes", &json!({"fileName": "t.zip", "data": data, "layer": "d/m.tif"})).unwrap();
     let id = added["layer"].as_u64().unwrap() as u32;
     let look = |s: &Session, id: u32| {
-        let r = s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().clone();
+        let r = s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().clone();
         (r.nodata, r.bands[0].name.clone(), r.bands[0].data.iter().filter(|v| r.is_valid(**v)).count())
     };
     assert_eq!(look(&s, id), (Some(7.0), "Mean".to_string(), 1));
@@ -108,7 +108,7 @@ fn a_sidecar_in_the_zip_applies_to_this_session_and_the_project_keeps_the_member
     let mut t = Session::new(Project::default());
     t.run("project.open", &json!({"path": path.display().to_string()})).unwrap();
     let reopened = t.map().layers.iter().find(|l| l.name == "m").unwrap().id;
-    let r = t.map().layer(reopened).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().clone();
+    let r = t.map().layer(reopened).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().clone();
     assert_eq!(
         (r.transform, r.crs, r.bands[0].data.clone(), r.data_type.clone()),
         (original.transform, original.crs, original.bands[0].data.clone(), original.data_type.clone())
@@ -176,7 +176,7 @@ fn a_class_raster_in_a_projected_system_reopens_as_the_file_the_zip_held() {
     let added = s.run("layer.addDataBytes", &json!({"fileName": "t.zip", "data": data, "layer": "d/c.tif"})).unwrap();
     let id = added["layer"].as_u64().unwrap() as u32;
     let look = |r: &Raster| (r.transform, r.crs, r.bands[0].data.clone(), r.data_type.clone(), format!("{:?}", r.color));
-    let held = |s: &Session, id: u32| s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().clone();
+    let held = |s: &Session, id: u32| s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().clone();
     assert_eq!((held(&s, id).crs, held(&s, id).bands[0].classes.len()), (Crs::Epsg(32633), 3));
     let path = dir.0.join("p.rgis");
     s.run("project.saveAs", &json!({"path": path.display().to_string()})).unwrap();
@@ -203,7 +203,7 @@ fn a_geotiff_member_has_its_scale_applied_unless_scaled_is_false() {
     let mut s = world();
     let pixels = |s: &Session, id: u32| {
         let layer = s.map().layer(id).unwrap().raster.as_ref().unwrap();
-        (layer.scaled, layer.data.as_ref().unwrap().bands[0].data.clone())
+        (layer.scaled, layer.preview_ok("test fixture").unwrap().bands[0].data.clone())
     };
     let on = s.run("layer.addDataBytes", &json!({"fileName": "t.zip", "data": data, "layer": "d/aeti.tif"})).unwrap();
     assert_eq!(pixels(&s, on["layer"].as_u64().unwrap() as u32), (true, vec![2.8, -9999.0, 4.6, 0.3]));

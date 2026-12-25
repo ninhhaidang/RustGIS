@@ -44,7 +44,7 @@ fn dt1_cell() -> Vec<u8> {
 /// The layer `result` names: its raster's extent and pixel size.
 fn placed(s: &Session, result: &Value) -> (rustgis_data::Extent, u32, u32) {
     let layer = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap();
-    let r = layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+    let r = layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
     assert!(r.georeferenced);
     assert_eq!(r.crs, rustgis_data::raster::Crs::LonLat);
     (r.extent(), r.width, r.height)
@@ -184,6 +184,6 @@ fn a_saved_crs_for_srtm_is_said_once_and_not_kept() {
     let mut t = crate::common::new_session(Project::default());
     t.run("project.openText", &json!({"text": saved})).unwrap();
     assert_eq!(ignored(&t), 0, "{:?}", t.notices);
-    assert!(t.map().layer_by_name("N37W122").and_then(|l| l.raster.as_ref()).and_then(|r| r.data.as_ref()).is_some());
+    assert!(t.map().layer_by_name("N37W122").and_then(|l| l.raster.as_ref()).and_then(|r| r.preview_ok("test fixture")).is_some());
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -278,7 +278,7 @@ fn a_raster_in_wgs84_gives_none_and_one_that_names_its_system_gives_it() {
     let assumed = grid(&dir, "assumed", 8.0, 46.0, None);
     s.run("layer.addData", &json!({"path": assumed})).unwrap();
     let l = s.map().layers.last().unwrap();
-    assert!(l.raster.as_ref().unwrap().data.as_ref().unwrap().crs_assumed);
+    assert!(l.raster.as_ref().unwrap().preview_ok("test fixture").unwrap().crs_assumed);
     assert_eq!(s.project.coordinate_system, None);
     // Naming WGS 84 gives none either, and says nothing: the ordinary first layer of a new project.
     let mark = s.notice_mark();
@@ -298,7 +298,7 @@ fn a_raster_in_wgs84_gives_none_and_one_that_names_its_system_gives_it() {
     let wgs84 = dir.join("wgs84.tif");
     std::fs::write(&wgs84, rustgis_data::raster::geotiff::write(&r, 0).unwrap()).unwrap();
     s.run("layer.addData", &json!({"path": wgs84})).unwrap();
-    assert!(!s.map().layer_by_name("wgs84").unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().crs_assumed);
+    assert!(!s.map().layer_by_name("wgs84").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().crs_assumed);
     assert_eq!(s.project.coordinate_system, None);
     assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("coordinate system")), "{:?}", s.notices);
     // With its .prj: LV95.
@@ -431,7 +431,7 @@ fn a_script_line_that_clears_the_system_isnt_undone_by_the_script() {
 
 /// A Swiss raster added to the map with its pixels still to come, as one read in place is, by a
 /// step adding data; its pixels, to land later.
-fn waiting_raster(s: &mut Session) -> Option<std::sync::Arc<rustgis_data::raster::Raster>> {
+fn waiting_raster(s: &mut Session) -> Option<rustgis_data::raster::LayerPixels> {
     let gt = rustgis_data::raster::GeoTransform { origin_x: 2_600_000.0, origin_y: 1_200_000.0, pixel_width: 10.0, pixel_height: -10.0 };
     let r = rustgis_data::raster::Raster::new(
         "dem",
@@ -454,7 +454,7 @@ fn waiting_raster(s: &mut Session) -> Option<std::sync::Arc<rustgis_data::raster
     pixels
 }
 
-fn land(s: &mut Session, pixels: Option<std::sync::Arc<rustgis_data::raster::Raster>>) {
+fn land(s: &mut Session, pixels: Option<rustgis_data::raster::LayerPixels>) {
     let id = s.map().layer_by_name("dem").unwrap().id;
     s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().data = pixels;
 }
@@ -627,9 +627,11 @@ fn a_grid_from_points_in_degrees_is_made_in_the_project_system() {
     // Without a system, Kernel Density asks for one; IDW makes its grid in degrees.
     assert!(s.run("gp.run", &kde).unwrap_err().contains("has no coordinate system"));
     s.run("gp.run", &json!({"tool": "idwInterpolation", "params": {"input": "Samples", "field": "v", "output": "Deg"}})).unwrap();
-    assert_eq!(s.map().layer_by_name("Deg").unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().crs, Crs::LonLat);
+    assert_eq!(s.map().layer_by_name("Deg").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().crs, Crs::LonLat);
     s.run("project.coordinateSystem", &json!({"crs": "EPSG:2056"})).unwrap();
-    let grid = |s: &Session, name: &str| s.map().layer_by_name(name).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let grid = |s: &Session, name: &str| {
+        s.map().layer_by_name(name).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap()
+    };
     let out = said(&mut s, "gp.run", &kde);
     assert_eq!(grid(&s, "Kde").crs, LV95);
     assert!(

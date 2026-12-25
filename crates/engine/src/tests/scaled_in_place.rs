@@ -114,7 +114,7 @@ fn a_tiled_file_read_in_place_is_in_physical_units() {
     }
     let rl = raster(&s, "aeti");
     assert!(rl.tiled && rl.scaled, "read in place, in physical units");
-    let o = rl.data.as_ref().unwrap();
+    let o = rl.preview_ok("test fixture").unwrap();
     assert_eq!(o.data_type, "Float32");
     assert!(o.bands[0].stats.max <= 25.5 + 1e-3, "a tenth of the stored values: {:?}", o.bands[0].stats);
     assert!(!not_applied(&s, mark), "{:?}", s.notices_since(mark));
@@ -169,7 +169,7 @@ fn a_tiled_file_read_in_place_is_in_physical_units() {
         s.run("layer.reloadData", &json!({"layer": "aeti"})).unwrap();
     }
     let again = raster(&s, "aeti");
-    assert!(again.tiled && again.scaled && again.data.as_ref().unwrap().data_type == "Float32");
+    assert!(again.tiled && again.scaled && again.preview_ok("test fixture").unwrap().data_type == "Float32");
     // Kept as stored when asked, and said.
     let mark = s.notice_mark();
     {
@@ -178,7 +178,7 @@ fn a_tiled_file_read_in_place_is_in_physical_units() {
     }
     let kept = raster(&s, "stored");
     assert!(kept.tiled && !kept.scaled);
-    assert_eq!(kept.data.as_ref().unwrap().data_type, "UInt8");
+    assert_eq!(kept.preview_ok("test fixture").unwrap().data_type, "UInt8");
     assert!(not_applied(&s, mark), "{:?}", s.notices_since(mark));
 }
 
@@ -196,7 +196,7 @@ fn a_cog_read_in_place_by_its_address_is_in_physical_units() {
     draw_until(&mut s, landed);
     let r = raster(&s, "inplace");
     assert!(r.in_place && r.scaled);
-    let o = r.data.as_ref().unwrap();
+    let o = r.preview_ok("test fixture").unwrap();
     assert_eq!(o.data_type, "Float32");
     assert!(o.bands[0].data.iter().filter(|v| v.is_finite()).all(|v| (v * 10.0 - (v * 10.0).round()).abs() < 1e-3 && *v <= 25.5 + 1e-3));
     assert!(!not_applied(&s, mark), "{:?}", s.notices_since(mark));
@@ -207,7 +207,7 @@ fn a_cog_read_in_place_by_its_address_is_in_physical_units() {
     let mut again = Session::new(Project::default());
     again.run("project.openText", &json!({"text": text})).unwrap();
     draw_until(&mut again, landed);
-    assert_eq!(raster(&again, "inplace").data.as_ref().unwrap().data_type, "Float32");
+    assert_eq!(raster(&again, "inplace").preview_ok("test fixture").unwrap().data_type, "Float32");
     // Saved before: as stored, and said.
     let old = text.replace("\"scaled\":true,", "").replace(",\"scaled\":true", "");
     let mut before = Session::new(Project::default());
@@ -215,14 +215,14 @@ fn a_cog_read_in_place_by_its_address_is_in_physical_units() {
     before.run("project.openText", &json!({"text": old})).unwrap();
     draw_until(&mut before, landed);
     let b = raster(&before, "inplace");
-    assert!(!b.scaled && b.data.as_ref().unwrap().data_type == "UInt8");
+    assert!(!b.scaled && b.preview_ok("test fixture").unwrap().data_type == "UInt8");
     assert!(not_applied(&before, mark), "{:?}", before.notices_since(mark));
     // `"scaled": false`: as stored, said.
     let mark = s.notice_mark();
     s.run("layer.addUrl", &json!({"url": url, "name": "stored", "scaled": false})).unwrap();
     let stored = |s: &Session| s.map().layer_by_name("stored").and_then(|l| l.raster.as_ref()).is_some_and(|r| r.data.is_some());
     draw_until(&mut s, stored);
-    assert!(!raster(&s, "stored").scaled && raster(&s, "stored").data.as_ref().unwrap().data_type == "UInt8");
+    assert!(!raster(&s, "stored").scaled && raster(&s, "stored").preview_ok("test fixture").unwrap().data_type == "UInt8");
     assert!(not_applied(&s, mark), "{:?}", s.notices_since(mark));
 }
 
@@ -353,7 +353,7 @@ fn a_scaled_64_bit_file_is_read_in_parts_its_stored_width_fits() {
             let _held = HeldWhole::at(1_000_000);
             s.run("layer.addData", &json!({"path": path.display().to_string(), "name": "aeti"})).unwrap();
         }
-        let held = raster(&s, "aeti").data.clone().unwrap();
+        let held = raster(&s, "aeti").preview_ok("test fixture").cloned().unwrap();
         assert_eq!(held.data_type, "Float32", "huge {huge}");
         let input = Input::of(&s, "aeti").unwrap();
         let reading = crate::cmd::in_blocks::plan_read(&input).unwrap();
@@ -422,7 +422,7 @@ fn a_sidecars_scale_applies_to_a_file_read_in_place() {
         s.run("layer.addData", &json!({"path": path})).unwrap();
     }
     assert!(raster(&s, "aeti").tiled, "read in place with its sidecar");
-    let o = raster(&s, "aeti").data.clone().unwrap();
+    let o = raster(&s, "aeti").preview_ok("test fixture").cloned().unwrap();
     assert_eq!(o.data_type, "Float32");
     assert!(o.bands[0].stats.max <= 25.5 + 1e-3, "{:?}", o.bands[0].stats);
     let (lon, lat) = pixel(100, 50, 2048);
@@ -444,7 +444,7 @@ fn a_tiled_file_read_in_place_switches_units() {
     let value = |s: &mut Session| identified(s, lon, lat).trim_matches('"').parse::<f64>().unwrap();
     let state = |s: &Session| {
         let rl = raster(s, "aeti");
-        (rl.tiled, rl.scaled, rl.data.as_ref().unwrap().bands[0].stats.max)
+        (rl.tiled, rl.scaled, rl.preview_ok("test fixture").unwrap().bands[0].stats.max)
     };
     assert!((value(&mut s) - 13.0).abs() < 1e-3);
     s.run("raster.scaled", &json!({"layer": "aeti"})).unwrap();

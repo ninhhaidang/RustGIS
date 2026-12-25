@@ -985,7 +985,7 @@ pub(crate) fn relink_following(
     zt.shown = want;
     let mut new = rl.clone();
     new.path = Some(full.into());
-    new.data = want.map(|_| r);
+    new.data = want.map(|_| rustgis_data::raster::LayerPixels::new(r));
     new.error = None;
     new.time_zarr = Some(zt);
     Ok(new)
@@ -1261,7 +1261,7 @@ fn follow(s: &mut Session, wait: bool) {
                         let result = result.map(|r| crate::render::rustgis_tiles::cache::check_still(&read.still).and(r));
                         match result {
                             Some(Ok(r)) => {
-                                rl.data = Some(r);
+                                rl.data = Some(rustgis_data::raster::LayerPixels::new(r));
                                 zt.shown = Some(i);
                                 if is_web(&zt.store) {
                                     ahead.push((zt.clone(), i, read.still.clone(), layer_anonymous));
@@ -1282,7 +1282,7 @@ fn follow(s: &mut Session, wait: bool) {
                     }
                     Some(i) => match read_waiting(zt, i, layer_anonymous) {
                         Ok(r) => {
-                            rl.data = Some(r);
+                            rl.data = Some(rustgis_data::raster::LayerPixels::new(r));
                             zt.shown = Some(i);
                             if is_web(&zt.store) {
                                 ahead.push((zt.clone(), i, crate::render::rustgis_tiles::cache::current_still(), layer_anonymous));
@@ -1467,7 +1467,7 @@ fn add_following(s: &mut Session, p: &Value, asked: Option<Asked>) -> CmdResult 
         if is_web(&root) {
             layer.path = None;
         }
-        layer.data = want.map(|_| r.clone());
+        layer.data = want.map(|_| rustgis_data::raster::LayerPixels::new(r.clone()));
         // One stretch for every step: the first slice's range, fixed.
         let band = layer.style.renderer.bands().first().copied().unwrap_or(0);
         if !matches!(layer.style.stretch, rustgis_map::raster::Stretch::Custom { .. })
@@ -1553,7 +1553,7 @@ fn series_source(s: &Session, p: &Value) -> Result<SeriesSource, String> {
         let root = rl
             .path
             .clone()
-            .or_else(|| rl.data.as_ref().and_then(|d| d.source.clone()))
+            .or_else(|| rl.preview_ok("finding the data source address").and_then(|d| d.source.clone()))
             .ok_or_else(|| format!("{}: its store isn't known", l.name))?;
         return Ok(SeriesSource {
             root,

@@ -13683,7 +13683,13 @@ mod record_tests {
             app.poll_data_downloads();
             std::thread::sleep(std::time::Duration::from_millis(20)); // test-wait: the download lands and is read off the frame
         }
-        let grid = app.session.map().layer_by_name("given").and_then(|l| l.raster.as_ref()).and_then(|r| r.data.clone()).unwrap();
+        let grid = app
+            .session
+            .map()
+            .layer_by_name("given")
+            .and_then(|l| l.raster.as_ref())
+            .and_then(|r| r.preview_ok("test fixture").cloned())
+            .unwrap();
         assert_eq!((grid.width, grid.height, grid.value(0, 1, 0)), (4, 3, Some(603.0)));
         let unread = "S1.bin: \"where\", \"cellSize\", \"start\" given aren't applied: a GrADS data file is read whole with the descriptor given (\"ctl\")";
         let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
@@ -13771,7 +13777,8 @@ mod record_tests {
             }
             let app = h.state();
             assert!(app.ui.window_reads.is_empty());
-            let data = app.session.map().layer_by_name("Window").and_then(|l| l.raster.as_ref()?.data.clone()).unwrap();
+            let data =
+                app.session.map().layer_by_name("Window").and_then(|l| l.raster.as_ref()?.preview_ok("test fixture").cloned()).unwrap();
             assert_eq!((data.width, data.height), (256, 256));
             assert!(app.session.notices.iter().any(|n| n.text.starts_with("Window: a 256 × 256 window")), "{:?}", app.session.notices);
         }

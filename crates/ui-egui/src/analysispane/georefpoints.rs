@@ -384,7 +384,7 @@ fn file_size(app: &RustGisApp) -> Option<(String, (u64, u64))> {
     let raster = georef_active_raster(app)?.raster.as_ref()?;
     // A raster uploaded in the browser has no path but keeps the name of its file.
     let name = raster.path.as_deref().map(path_name).or_else(|| raster.file_name.clone())?;
-    let (w, h) = raster.data.as_ref()?.file_size();
+    let (w, h) = raster.preview_ok("reading the original grid size from metadata")?.file_size();
     Some((name, (u64::from(w), u64::from(h))))
 }
 

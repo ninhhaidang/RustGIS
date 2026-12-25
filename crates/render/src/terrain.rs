@@ -204,7 +204,7 @@ impl Ground {
         let exaggeration = rustgis_map::view::drawn_exaggeration(t.exaggeration);
         let heights = match &t.source {
             TerrainSource::Layer(name) => {
-                let raster = map.layer_by_name(name)?.raster.as_ref()?.data.clone()?;
+                let raster = map.layer_by_name(name)?.raster.as_ref()?.preview_ok("drawing terrain at scene resolution").cloned()?;
                 let wrap_width = crate::raster::full_turn_width(&raster);
                 Heights::Raster { raster, wrap_width }
             }

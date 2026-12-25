@@ -213,7 +213,7 @@ fn a_wcs_coverage_is_asked_for_in_its_own_system() {
     );
     let added = s.run("service.add", &p).unwrap();
     let l = s.map().layer(added["layer"].as_u64().unwrap() as u32).unwrap();
-    assert_eq!(l.raster.as_ref().unwrap().data.as_ref().unwrap().crs, lv95);
+    assert_eq!(l.raster.as_ref().unwrap().preview_ok("test fixture").unwrap().crs, lv95);
     // In EPSG:4326: asked so, as before.
     let geographic = describe
         .replace("EPSG/0/2056", "EPSG/0/4326")
@@ -277,7 +277,7 @@ fn a_coverage_answer_without_its_system_is_read_in_the_one_asked_for() {
     let c = s.run("service.coverage", &p).unwrap();
     assert_eq!(c["coverageCrs"], "EPSG:2056", "{c}");
     let crs_of = |s: &Session, id: &serde_json::Value| {
-        s.map().layer(id.as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().crs
+        s.map().layer(id.as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().crs
     };
     let added = s.run("service.add", &p).unwrap();
     assert_eq!(crs_of(&s, &added["layer"]), lv95);

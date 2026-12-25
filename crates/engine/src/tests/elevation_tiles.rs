@@ -61,7 +61,7 @@ fn tiles_make_a_dem_on_the_utm_grid() {
     let mark = s.notice_mark();
     s.run("raster.elevationFromTiles", &params()).unwrap();
     let layer = s.map().layer_by_name("dem").unwrap();
-    let r = layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+    let r = layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
     // The box's UTM zone (zone 32 north), one band.
     assert_eq!(r.crs, rustgis_data::raster::Crs::Epsg(32632));
     assert_eq!(r.band_count(), 1);
@@ -99,7 +99,7 @@ fn a_failed_tile_leaves_no_value_and_says_so() {
     let mut s = Session::new(Project::default());
     let mark = s.notice_mark();
     s.run("raster.elevationFromTiles", &params()).unwrap();
-    let r = s.map().layer_by_name("dem").unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().clone();
+    let r = s.map().layer_by_name("dem").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().clone();
     let data = &r.bands[0].data;
     assert!(data.iter().any(|v| v.is_nan()), "the failed tile's cells have no value");
     assert!(data.iter().any(|v| v.is_finite()), "the others are kept");
@@ -183,7 +183,7 @@ fn one_odd_tile_does_not_decide_the_size() {
     let mut s = Session::new(Project::default());
     let mark = s.notice_mark();
     s.run("raster.elevationFromTiles", &params()).unwrap();
-    let r = s.map().layer_by_name("dem").unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().clone();
+    let r = s.map().layer_by_name("dem").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().clone();
     assert!(r.bands[0].data.iter().any(|v| v.is_finite()), "the other tiles are kept");
     let said: Vec<_> = s
         .notices_since(mark)
@@ -278,7 +278,7 @@ fn transparent_pixels_are_not_heights_and_are_counted() {
     let tiles = ((x1 - x0 + 1) * (y1 - y0 + 1)) as usize;
     let expected = tiles * (256 * 256 / 2);
     assert!(said[0].text.contains(&format!("{expected} cells")), "{}", said[0].text);
-    let r = s.map().layer_by_name("dem").unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+    let r = s.map().layer_by_name("dem").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
     assert!(r.bands[0].data.iter().any(|v| v.is_nan()), "transparent tile pixels must become NaN in output");
     assert!(r.bands[0].data.iter().any(|v| v.is_finite()), "opaque tile pixels must stay finite");
 }
@@ -352,7 +352,7 @@ fn default_source_preserves_provider_attribution() {
     crate::render::rustgis_tiles::cache::set_fetcher(|_, done| done(Ok(tile_png(100.0))));
     let mut s = Session::new(Project::default());
     s.run("raster.elevationFromTiles", &json!({"bbox": BOX, "zoom": ZOOM, "name": "credited"})).unwrap();
-    let r = s.map().layer_by_name("credited").unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+    let r = s.map().layer_by_name("credited").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
     assert!(r.copyright.as_deref().is_some_and(|c| c.contains("Terrain Tiles")), "{:?}", r.copyright);
 }
 
@@ -391,7 +391,7 @@ fn default_cell_size_uses_projected_crs_units() {
         &json!({"bbox": [-74.0, 40.7, -73.96, 40.74], "zoom": 12, "crs": 2263, "tiles": TILES, "name": "nyc"}),
     )
     .unwrap();
-    let r = s.map().layer_by_name("nyc").unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+    let r = s.map().layer_by_name("nyc").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
     assert_eq!(r.crs, rustgis_data::raster::Crs::Epsg(2263));
     assert!((r.transform.pixel_width - 95.0).abs() < 2.0, "expected ~95 ftUS, got {}", r.transform.pixel_width);
 }
@@ -409,7 +409,7 @@ fn default_cell_size_follows_decoded_tile_side() {
     let mut s = Session::new(Project::default());
     let mark = s.notice_mark();
     s.run("raster.elevationFromTiles", &params()).unwrap();
-    let r = s.map().layer_by_name("dem").unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+    let r = s.map().layer_by_name("dem").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
     // At lat 45.02 and zoom 12, a 512-cell tile has ground cells around 13.5 m (half of 27 m).
     assert!((r.transform.pixel_width - 13.5).abs() < 0.5, "expected ~13.5 m, got {}", r.transform.pixel_width);
     let notices = s.notices_since(mark);

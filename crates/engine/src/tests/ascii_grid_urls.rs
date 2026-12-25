@@ -5,7 +5,7 @@ use rustgis_data::raster::Crs;
 const GRID: &str = "ncols 2\nnrows 2\nxllcorner 500000\nyllcorner 4500000\ncellsize 10\nNODATA_value -9999\n1 2\n3 -9999\n";
 
 fn check(s: &Session) {
-    let r = s.map().layers.last().unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+    let r = s.map().layers.last().unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
     assert_eq!((r.width, r.height, r.crs), (2, 2, Crs::parse("EPSG:32630").unwrap()));
     assert_eq!(
         (r.transform.origin_x, r.transform.origin_y, r.transform.pixel_width, r.transform.pixel_height),
@@ -110,7 +110,7 @@ fn datum_said(s: &Session, count: usize) {
     let losses = s.notices.iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedDatum)).collect::<Vec<_>>();
     assert_eq!(losses.len(), count, "{:?}", s.notices);
     assert!(losses.iter().all(|n| n.text.contains("has no conversion to WGS 84")));
-    assert!(!s.map().layers[0].raster.as_ref().unwrap().data.as_ref().unwrap().crs_assumed);
+    assert!(!s.map().layers[0].raster.as_ref().unwrap().preview_ok("test fixture").unwrap().crs_assumed);
 }
 
 #[test]
@@ -246,7 +246,7 @@ fn ascii_grid_explicit_crs_says_when_it_sets_aside_a_differing_prj() {
         let result = s.run("layer.addData", &json!({"path": path, "crs": crs}));
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(result.is_ok(), "{crs}: {result:?}");
-        let r = s.map().layers[0].raster.as_ref().unwrap().data.as_ref().unwrap();
+        let r = s.map().layers[0].raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
         assert_eq!(r.crs, Crs::parse(crs).unwrap());
         let set_aside = s.notices.iter().filter(|n| n.text.contains("is set aside for the one given")).count();
         assert_eq!(set_aside, usize::from(said), "{crs}: {:?}", s.notices);

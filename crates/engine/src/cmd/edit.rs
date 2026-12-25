@@ -4338,7 +4338,12 @@ mod tests {
         let surface = |s: &mut Session, field: &str| -> Result<(f32, f32), String> {
             let r = s.run("analysis.interpolate", &json!({"layer": id, "field": field, "cellSize": 0.5}))?;
             let layer = r["layer"].as_u64().and_then(|l| u32::try_from(l).ok()).ok_or("no layer")?;
-            let raster = s.map().layer(layer).and_then(|l| l.raster.as_ref()).and_then(|r| r.data.clone()).ok_or("no raster")?;
+            let raster = s
+                .map()
+                .layer(layer)
+                .and_then(|l| l.raster.as_ref())
+                .and_then(|r| r.preview_ok("the editing path checks for in-place rasters before using pixels").cloned())
+                .ok_or("no raster")?;
             let band = raster.bands.first().ok_or("no band")?;
             let finite = || band.data.iter().copied().filter(|v| v.is_finite());
             Ok((finite().fold(f32::INFINITY, f32::min), finite().fold(f32::NEG_INFINITY, f32::max)))

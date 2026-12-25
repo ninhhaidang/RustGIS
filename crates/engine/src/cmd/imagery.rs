@@ -161,15 +161,15 @@ pub fn commands() -> Vec<C> {
     ]
 }
 
-fn raster_named(input: &impl super::InputSource, n: &str) -> Result<Arc<Raster>, String> {
+fn raster_named(input: &impl super::InputSource, n: &str, reason: &'static str) -> Result<Arc<Raster>, String> {
     let context = input.input_context();
     let s = &context;
     let layer = s.map().layer_by_name(n).and_then(|l| l.raster.as_ref());
-    super::raster::pixels_of(layer, n, || format!("no raster layer '{n}'"))
+    super::raster::pixels_of(layer, n, reason, || format!("no raster layer '{n}'"))
 }
 
-pub(crate) fn raster(s: &Session, p: &Value) -> Result<Arc<Raster>, String> {
-    raster_named(s, raster_name(s.map(), p)?)
+pub(crate) fn raster(s: &Session, p: &Value, reason: &'static str) -> Result<Arc<Raster>, String> {
+    raster_named(s, raster_name(s.map(), p)?, reason)
 }
 
 /// The raster layer `p` names, for a command that makes its raster in the background: a layer
@@ -212,7 +212,7 @@ fn layer_of(r: Raster) -> Result<rustgis_map::RasterLayer, String> {
 /// A raster of classes as a layer, each class a colour of its own.
 pub(crate) fn class_layer(r: Raster) -> Result<rustgis_map::RasterLayer, String> {
     let mut layer = layer_of(r)?;
-    if let Some(d) = layer.data.clone() {
+    if let Some(d) = layer.preview_ok("preparing the scan for georeferencing").cloned() {
         layer.style.renderer = rustgis_map::raster::unique_values(&d, 0, rustgis_map::Ramp::Harbour);
     }
     Ok(layer)
@@ -332,7 +332,7 @@ fn rebuild(r: &Raster, transform: GeoTransform, crs: Crs, points: bool) -> Resul
 fn georeference(s: &mut Session, p: &Value) -> CmdResult {
     let layer = raster_name(s.map(), p)?.to_string();
     refuse_fitted(s, p, &layer)?;
-    let r = raster(s, p)?;
+    let r = raster(s, p, "mapping an image point to the original grid")?;
     if p.get("transform").is_some_and(|v| !v.is_null()) {
         // A transform fits control points: an extent given beside it would be passed over.
         if p.get("extent").is_some_and(|e| !e.is_null()) {
@@ -350,7 +350,7 @@ fn georeference(s: &mut Session, p: &Value) -> CmdResult {
         Some(job) => job.done?,
         None => placement.run(&r, p)?,
     };
-    let e = ready.data.as_ref().ok_or("the placed raster has no pixels")?.extent();
+    let e = ready.preview_ok("finding the bounds of the placed scan").ok_or("the placed raster has no pixels")?.extent();
     let v = replace_layer(s, &layer, ready)?;
     Ok(json!({"layer": v["layer"], "extent": [e.min_x, e.min_y, e.max_x, e.max_y]}))
 }
@@ -642,7 +642,7 @@ impl WarpPlan {
                 let Some((w, h)) = made_on else {
                     return Err("the fit has no valid picture size: Repair Data Source to the picture its fit was made on".into());
                 };
-                if let Some(data) = &layer.data {
+                if let Some(data) = layer.preview_ok("checking source revision for georeferencing") {
                     // The encoded copy a new layer is made as is compressed, and not counted.
                     let (fw, fh) = layer.scan_exif.map_or((w, h), |exif| exif.file_size(w, h));
                     let requested = warp::requested_output_size(fw, fh, &fit, &self.options);
@@ -766,7 +766,7 @@ fn kept_source(
     let mut kept = s.map().layer_by_name(layer).and_then(|l| l.raster.clone()).ok_or_else(|| format!("no raster layer '{layer}'"))?;
     // A read still under way for the old fit must not land over this one.
     kept.reset_replacement_read();
-    kept.data = Some(warped);
+    kept.data = Some(raster::LayerPixels::new(warped));
     let mut fit = fit_of(p);
     // The size of the picture the points are in, to tell it from another when the file is read again.
     if let (Some(size), Some(fit)) = (source_size, fit.as_object_mut()) {
@@ -977,7 +977,7 @@ pub(super) fn georeference_ahead(s: &mut Session, p: &Value) -> Result<Option<su
             if !asked("points") && !asked("extent") {
                 return Ok(None);
             }
-            let source = raster(s, p)?;
+            let source = raster(s, p, "checking the source coordinate system for a saved georeferencing fit")?;
             let (placement, _) = placement_plan(s, p, &source)?;
             let p = p.clone();
             return Ok(Some(super::reads::ahead("Georeference", warp_key(&p), move || {
@@ -985,7 +985,7 @@ pub(super) fn georeference_ahead(s: &mut Session, p: &Value) -> Result<Option<su
                 PreparedPlacement { source, placement, done }
             })));
         }
-        let r = raster(s, p)?;
+        let r = raster(s, p, "warping the held grid and reporting overview loss")?;
         let (plan, ..) = warp_plan(s, p, &r)?;
         let source = plan.source.clone();
         Ok(Some(super::reads::ahead("Georeference", warp_key(p), move || {
@@ -1060,7 +1060,7 @@ fn warp_to_fit(s: &mut Session, p: &Value, layer: &str, r: &Arc<Raster>) -> CmdR
     s.crs_converted_elsewhere.extend(crs_converted);
     {
         let held = match &out {
-            WarpOut::Layer(rl) => rl.data.as_deref(),
+            WarpOut::Layer(rl) => rl.preview_ok("reporting the warp's overview loss").map(std::sync::Arc::as_ref),
             WarpOut::Raster(raster) => Some(raster.as_ref()),
         };
         if let Some(held) = held {
@@ -1124,7 +1124,7 @@ const EXTENT: &str = "extent is a polygon layer's name, [west, south, east, nort
 /// pixel whose centre falls in it (see `rustgis_analysis::warp::project`). A new layer.
 fn project_raster(s: &mut Session, p: &Value) -> CmdResult {
     super::exports::no_layer_file(s, p)?;
-    let r = raster(s, p)?;
+    let r = raster(s, p, "projecting the held grid and reporting overview loss")?;
     r.require_coordinates_coded()?;
     let method = match p.get("resampling") {
         None | Some(Value::Null) => warp::Method::Sample(warp::Resampling::Nearest),
@@ -1506,7 +1506,7 @@ pub(crate) fn rasterize_work(s: &Session, p: &Value) -> Result<super::workflows:
             };
             if whole_field
                 && distinct
-                && let Some(d) = rl.data.clone()
+                && let Some(d) = rl.preview_ok("styling rasterized classes").cloned()
             {
                 rl.style.renderer = rustgis_map::raster::unique_values(&d, 0, rustgis_map::Ramp::Harbour);
             }
@@ -1612,7 +1612,7 @@ fn add_output(s: &mut Session, out: Raster, path: Option<String>, classes: bool,
         }
         None => layer_of(out)?,
     };
-    if classes && let Some(d) = rl.data.clone() {
+    if classes && let Some(d) = rl.preview_ok("styling rasterized classes").cloned() {
         rl.style.renderer = rustgis_map::raster::unique_values(&d, 0, rustgis_map::Ramp::Harbour);
     }
     s.check_continuation(&owner)?;
@@ -1813,7 +1813,7 @@ fn grid_spec_noting(s: &Session, p: &Value, crs: Crs, notes: &mut Notes) -> Resu
                     "grid takes that raster's coordinate system, cells and extent: leave out crs, cellSize, origin and extent".into()
                 );
             }
-            let t = raster_named(s, template)?;
+            let t = raster_named(s, template, "using the template's displayed grid")?;
             t.require_coordinates_coded()?;
             if let Some((fw, fh)) = t.overview {
                 notes.push((
@@ -2539,7 +2539,7 @@ fn spectral(s: &mut Session, p: &Value) -> CmdResult {
 }
 
 fn spectral_with_source_reads(s: &mut Session, p: &Value, synchronous_source_reads: bool) -> CmdResult {
-    let r = raster(s, p)?;
+    let r = raster(s, p, "spectral sampling reads source cells or reports the overview")?;
     // A zone is read before points, and points before one point: what isn't read is said, once
     // what is read has been.
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
@@ -3705,7 +3705,7 @@ fn mosaic_name(v: &Value) -> Result<&str, &'static str> {
 /// The raster layer a mosaic input names, with its cells in memory. An error means the input isn't
 /// one.
 fn mosaic_layer(input: &impl super::InputSource, v: &Value) -> Result<Arc<Raster>, String> {
-    raster_named(input, mosaic_name(v)?)
+    raster_named(input, mosaic_name(v)?, "the raster mosaic refuses preview inputs")
 }
 
 /// Whether [`raster_mosaic`] reads a mosaic input from a file: it isn't a [`mosaic_layer`] and it
@@ -4247,7 +4247,7 @@ fn pixel_window(r: &Raster, e: &Extent) -> Result<(std::ops::Range<u32>, std::op
 
 fn edit_pixels(s: &mut Session, p: &Value) -> CmdResult {
     let layer = raster_name(s.map(), p)?.to_string();
-    let r = raster(s, p)?;
+    let r = raster(s, p, "pixel editing refuses an overview")?;
     r.require_coordinates_coded()?;
     // A layer read in place holds an overview of its file: an edit made on it would replace the
     // layer with that overview, smaller and no longer said to be one (#4928).
@@ -4374,7 +4374,9 @@ fn measure(s: &mut Session, p: &Value) -> CmdResult {
     if s.map().projection == rustgis_map::Projection::Engineering {
         return Err("Mensuration works on the globe, where a local engineering drawing has no place: the Measure tool measures a drawing in its metres".into());
     }
-    let held = super::given_layer_name(s.map(), p, "layer")?.map(|n| raster_named(s, n)).transpose()?;
+    let held = super::given_layer_name(s.map(), p, "layer")?
+        .map(|n| raster_named(s, n, "measure reads source cells or reports the overview"))
+        .transpose()?;
     // A scan's heights would be read at the made-up place it is laid.
     if let Some(d) = &held {
         d.require_coordinates_coded()?;
@@ -4758,7 +4760,8 @@ fn named_mosaic_colour_loss(name: &str, message: crate::notice_text::NoticeText)
 /// lays them on one grid.
 pub(crate) fn mosaic_work(s: &Session, p: &Value) -> Result<super::workflows::Work, String> {
     let w = workspace_of(s, p)?.clone();
-    let imgs: Vec<Arc<Raster>> = w.images.iter().map(|i| raster_named(s, i)).collect::<Result<_, _>>()?;
+    let imgs: Vec<Arc<Raster>> =
+        w.images.iter().map(|i| raster_named(s, i, "mosaicking the held workspace images")).collect::<Result<_, _>>()?;
     for r in &imgs {
         r.require_coordinates_coded()?;
     }
@@ -5001,7 +5004,7 @@ fn mesh(s: &mut Session, p: &Value) -> CmdResult {
     if ps(p, "path").is_some_and(|path| !path.to_ascii_lowercase().ends_with(".obj")) {
         return Err("the mesh is written to an .obj file".into());
     }
-    let r = raster(s, p)?;
+    let r = raster(s, p, "building a mesh from the held elevation grid")?;
     // The mesh is laid out in metres on the ground, which a scan has none of.
     r.require_coordinates_coded()?;
     let step = uint(p, "step").unwrap_or(((r.width.max(r.height) / 300).max(1)) as u64).clamp(1, 1000) as i64;

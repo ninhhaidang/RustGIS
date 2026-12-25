@@ -112,7 +112,7 @@ impl Drop for TiffFile {
 }
 
 fn shown(s: &Session) -> &rustgis_data::raster::Raster {
-    s.map().layers.last().unwrap().raster.as_ref().unwrap().data.as_ref().unwrap()
+    s.map().layers.last().unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap()
 }
 
 /// Without `"crs"` or `"as": "scan"`, each file is refused with what is wrong and both ways out.
@@ -360,7 +360,7 @@ fn an_engineering_cog_is_read_whole_whether_or_not_it_could_be_read_in_place() {
             s.run("layer.addData", &p).unwrap();
             let layer = s.map().layer_by_name("drawing").unwrap().raster.as_ref().unwrap();
             assert!(!layer.tiled, "in place: {in_place}, given: {given:?}");
-            let r = layer.data.as_ref().unwrap();
+            let r = layer.preview_ok("test fixture").unwrap();
             match given {
                 None => {
                     assert_eq!((s.project.maps.len(), s.map().projection.clone()), (maps + 1, rustgis_map::Projection::Engineering));
@@ -508,10 +508,10 @@ fn a_raster_drawing_known_once_read_never_lands_on_a_map_of_the_other_kind() {
     )
     .unwrap();
     let layer = s.project.maps[0].layers.last_mut().unwrap().raster.as_mut().unwrap();
-    assert_eq!(layer.data.as_ref().unwrap().crs, Crs::WebMercator);
+    assert_eq!(layer.preview_ok("test fixture").unwrap().crs, Crs::WebMercator);
     assert_eq!(layer.crs.as_deref(), Some("EPSG:3857"));
     layer.reload().unwrap();
-    assert_eq!(layer.data.as_ref().unwrap().crs, Crs::WebMercator);
+    assert_eq!(layer.preview_ok("test fixture").unwrap().crs, Crs::WebMercator);
 }
 
 /// A `"crs"` given for a TIFF with no GeoTIFF tags has nothing to place: it opens as a scan, and a
@@ -553,12 +553,12 @@ fn a_reload_of_a_file_that_now_names_its_system_drops_the_crs_given() {
     // A repair to the same file.
     let path = file.0.display().to_string();
     let repaired = s.map().layers.last().unwrap().raster.as_ref().unwrap().relinked(&path, None).unwrap();
-    assert_eq!((repaired.data.as_ref().unwrap().crs, repaired.crs.as_deref()), (mgi, None));
+    assert_eq!((repaired.preview_ok("test fixture").unwrap().crs, repaired.crs.as_deref()), (mgi, None));
     // Reload Data.
     let layer = s.project.maps[0].layers.last_mut().unwrap().raster.as_mut().unwrap();
     layer.reload().unwrap();
-    assert_eq!((layer.data.as_ref().unwrap().crs, layer.crs.as_deref()), (mgi, None));
-    assert!(layer.data.as_ref().unwrap().lost.iter().any(|n| n.text.contains("the \"crs\" given (EPSG:32633) is set aside")));
+    assert_eq!((layer.preview_ok("test fixture").unwrap().crs, layer.crs.as_deref()), (mgi, None));
+    assert!(layer.preview_ok("test fixture").unwrap().lost.iter().any(|n| n.text.contains("the \"crs\" given (EPSG:32633) is set aside")));
     let saved = serde_json::to_value(&s.project).unwrap();
     assert!(!saved["requires"].as_array().is_some_and(|r| r.contains(&json!("geotiff-crs"))), "{saved}");
     // The file named none again: still placed by it while kept.

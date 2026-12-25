@@ -375,7 +375,7 @@ fn apply_core<B: AsPrior>(
     let (layer_name, layer_crs) = s.map().layer(id).map(|l| (l.name.clone(), l.dataset.coord_crs())).ok_or("no such layer")?;
     let to_surface = match &elevation {
         Elevation::Surface(name) if !new_rows.is_empty() && samples.is_none() => {
-            match surface_layer(s, name).and_then(|l| l.raster.as_ref()?.data.as_ref()).map(|r| r.crs) {
+            match surface_layer(s, name).and_then(|l| l.raster.as_ref()?.preview_ok("determining the coordinate system")).map(|r| r.crs) {
                 Some(crs) if crs != layer_crs => Some(layer_crs.to(crs).map_err(|e| format!("{layer_name}: {e}"))),
                 _ => None,
             }
@@ -384,7 +384,12 @@ fn apply_core<B: AsPrior>(
     };
     let overview_surface = match &elevation {
         Elevation::Surface(name) if !new_rows.is_empty() && samples.is_none() => surface_layer(s, name)
-            .filter(|l| l.raster.as_ref().and_then(|r| r.data.as_ref()).is_some_and(|r| r.overview.is_some()))
+            .filter(|l| {
+                l.raster
+                    .as_ref()
+                    .and_then(|r| r.preview_ok("detecting overview inputs for a loss notice"))
+                    .is_some_and(|r| r.overview.is_some())
+            })
             .map(|l| l.name.clone()),
         _ => None,
     };
@@ -395,7 +400,11 @@ fn apply_core<B: AsPrior>(
             Elevation::Constant(z) => Ok(Some(*z)),
             Elevation::Surface(name) => {
                 let Some(c) = g.label_point() else { return Ok(None) };
-                let Some(r) = surface_layer(s, name).and_then(|l| l.raster.as_ref()?.data.as_ref()) else { return Ok(None) };
+                let Some(r) =
+                    surface_layer(s, name).and_then(|l| l.raster.as_ref()?.preview_ok("surface sampling uses tiles where available"))
+                else {
+                    return Ok(None);
+                };
                 let w = match &to_surface {
                     Some(Err(e)) => return Err(e.clone()),
                     Some(Ok(to)) => to.point(c).ok_or_else(|| {

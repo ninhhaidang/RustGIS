@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use rustgis_data::raster::{BandStats, ColorHint, Raster};
+use rustgis_data::raster::{BandStats, ColorHint, LayerPixels, Raster};
 use serde::{Deserialize, Serialize};
 use web_time::Instant;
 
@@ -111,7 +111,7 @@ pub struct RasterLayer {
     pub style: RasterStyle,
     /// The pixels; `None` when the source couldn't be read.
     #[serde(skip)]
-    pub data: Option<Arc<Raster>>,
+    pub data: Option<LayerPixels>,
     /// The last reload failure; transient, like the decoded pixels.
     #[serde(skip)]
     pub error: Option<String>,
@@ -531,10 +531,15 @@ impl RasterLayer {
         self.background && (!self.reads_in_place() || self.whole_fallback.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)))
     }
 
+    /// Returns resident pixels when a reduced-resolution preview is suitable.
+    pub fn preview_ok(&self, reason: &'static str) -> Option<&Arc<Raster>> {
+        self.data.as_ref().map(|pixels| pixels.preview_ok(reason))
+    }
+
     /// Geometry and band metadata for drawing. While a linked layer has no overview,
     /// the screen draws its source tiles. Value readers use `data` or wait for the hold.
     pub fn drawing_grid(&self) -> Option<&Arc<Raster>> {
-        self.data.as_ref().or(match &self.overview_display {
+        self.preview_ok("map drawing").or(match &self.overview_display {
             Some(OverviewDisplay::Opening(grid) | OverviewDisplay::Dropped(grid) | OverviewDisplay::TilesOnly(grid)) => Some(grid),
             _ => None,
         })
@@ -559,9 +564,9 @@ impl RasterLayer {
         self.is_reading() && matches!(self.overview_display, Some(OverviewDisplay::Opening(_)))
     }
 
-    /// Waits for its whole overview on a worker that needs it (for example, a raster export).
+    /// Waits for its resident pixels on a worker that needs them (for example, a raster export).
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn wait_for_overview(&mut self) -> Result<Arc<Raster>, String> {
+    pub fn wait_for_overview(&mut self) -> Result<LayerPixels, String> {
         self.wait_for_read(Instant::now() + rustgis_data::raster::IN_PLACE_WAIT)?;
         self.data.clone().ok_or_else(|| self.error.clone().unwrap_or_else(|| "the raster's data couldn't be read".into()))
     }
@@ -765,7 +770,7 @@ impl RasterLayer {
                 && rustgis_data::raster::grads::is_descriptor_name(path)
                 && rustgis_data::raster::grads::undef_kept_in(&r),
             style,
-            data: Some(Arc::new(r)),
+            data: Some(LayerPixels::new(Arc::new(r))),
             error: None,
             kind_refused: false,
             masked: MaskedStats::default(),
@@ -795,7 +800,7 @@ impl RasterLayer {
             written: None,
             anonymous: false,
         };
-        if let Some(data) = layer.data.clone() {
+        if let Some(data) = layer.preview_ok("reporting source metadata").cloned() {
             layer.say_stored_values(&data);
         }
         Ok(layer)
@@ -843,7 +848,7 @@ impl RasterLayer {
             earth_engine: None,
             undef_kept: false,
             style,
-            data: Some(Arc::new(raster)),
+            data: Some(LayerPixels::new(Arc::new(raster))),
             error: None,
             kind_refused: false,
             masked: MaskedStats::default(),
@@ -887,7 +892,8 @@ impl RasterLayer {
         let mapping = raster.scan_mapping();
         let mut layer = Self::from_bytes(raster, file_name, bytes);
         layer.scan_exif = mapping;
-        layer.written = layer.data.as_ref().map(Arc::downgrade).zip(layer.embedded.as_ref().map(Arc::downgrade));
+        layer.written =
+            layer.preview_ok("matching encoded file provenance").map(Arc::downgrade).zip(layer.embedded.as_ref().map(Arc::downgrade));
         layer
     }
 
@@ -895,7 +901,7 @@ impl RasterLayer {
     /// pixels the layer holds now: an export that writes every band writes those same bytes.
     pub fn written_file(&self) -> Option<&Arc<Vec<u8>>> {
         let (pixels, file) = self.written.as_ref()?;
-        let (data, embedded) = (self.data.as_ref()?, self.embedded.as_ref()?);
+        let (data, embedded) = (self.preview_ok("matching encoded file provenance")?, self.embedded.as_ref()?);
         (Weak::as_ptr(pixels) == Arc::as_ptr(data) && Weak::as_ptr(file) == Arc::as_ptr(embedded)).then_some(embedded)
     }
 
@@ -923,7 +929,7 @@ impl RasterLayer {
             earth_engine: None,
             undef_kept: false,
             style,
-            data: Some(Arc::new(raster)),
+            data: Some(LayerPixels::new(Arc::new(raster))),
             error: None,
             kind_refused: false,
             masked: MaskedStats::default(),
@@ -1071,7 +1077,7 @@ impl RasterLayer {
     /// The layer in the look its address gives (see [`AddressLook`]): now, when its pixels are
     /// here, else once they land.
     pub fn with_look(mut self, look: AddressLook) -> RasterLayer {
-        match self.data.clone() {
+        match self.preview_ok("applying the file's display style").cloned() {
             Some(d) => {
                 self.look_lost = RasterStyle::look_lost(&d, &look);
                 if let Some(style) = RasterStyle::for_look(&d, &look) {
@@ -1268,7 +1274,7 @@ impl RasterLayer {
     /// applied, or a GeoPackage's (#3954). `None` too in the browser for a file read from its
     /// address as the map draws, whose new read couldn't be checked before it replaced this one.
     pub fn other_units(&self) -> Option<bool> {
-        let data = self.data.as_ref().filter(|_| !self.reads_geopackage())?;
+        let data = self.preview_ok("reading scale and offset metadata").filter(|_| !self.reads_geopackage())?;
         if cfg!(target_arch = "wasm32") && self.reads_later_in_browser() {
             return None;
         }
@@ -1483,7 +1489,7 @@ impl RasterLayer {
                 self.forget_ignored_options(&r);
                 self.repair_style(&r);
                 self.say_stored_values(&r);
-                self.data = Some(Arc::new(r));
+                self.data = Some(LayerPixels::new(Arc::new(r)));
                 self.pixels_said = false;
                 self.lost_said = false;
                 Ok(())
@@ -1551,7 +1557,7 @@ impl RasterLayer {
         if self.pixels_said {
             return None;
         }
-        let d = self.data.clone()?;
+        let d = self.preview_ok("reporting losses from loading this preview").cloned()?;
         self.pixels_said = true;
         Some(d)
     }
@@ -1582,7 +1588,7 @@ impl RasterLayer {
         if matches!(self.new_rgb, NewRgb::Explicit) {
             return;
         }
-        if let Some(raster) = self.data.clone()
+        if let Some(raster) = self.preview_ok("choosing a display style").cloned()
             && self.style == RasterStyle::default_for(&raster)
         {
             self.apply_default_rgb(&raster, defaults.stretch, defaults.resampling);
@@ -1616,7 +1622,7 @@ impl RasterLayer {
             Notes::new()
         } else {
             self.lost_said = self.data.is_some();
-            self.data.as_ref().map(|d| d.lost.clone()).unwrap_or_default()
+            self.preview_ok("reporting losses from loading this preview").map(|d| d.lost.clone()).unwrap_or_default()
         };
         // A look or repair can change after the pixels' losses were already said.
         lost.extend(self.look_lost.take());
@@ -1747,7 +1753,7 @@ impl RasterLayer {
                     self.repair_style(&raster);
                 }
                 self.say_stored_values(&raster);
-                self.data = Some(raster);
+                self.data = Some(LayerPixels::new(raster));
                 self.header_grid = HeaderGrid::default();
                 if matches!(self.overview_display, Some(OverviewDisplay::Opening(_))) {
                     self.overview_display = Some(OverviewDisplay::Opened);
@@ -1772,7 +1778,7 @@ impl RasterLayer {
     /// style's mask hides, for the stretch; `None` without a mask. Worked out once (from a sample
     /// of a large raster) and kept until the mask, the bands or the pixels change.
     pub fn masked_stats(&self) -> Option<Arc<Vec<BandStats>>> {
-        let r = self.data.as_ref()?;
+        let r = self.preview_ok("masked statistics for display")?;
         let mask = &self.style.mask;
         if mask.is_empty() {
             return None;
@@ -1872,7 +1878,7 @@ impl RasterLayer {
             style: style.clone(),
             restyle: *restyle,
             look: look.clone(),
-            data: Arc::downgrade(data.as_ref()?),
+            data: Arc::downgrade(data.as_ref()?.preview_ok("comparing drawing allocations")),
         })
     }
 
@@ -1881,7 +1887,7 @@ impl RasterLayer {
     pub fn is_keepable_scan(&self) -> bool {
         // One read at reduced size is not the file's pixels: kept for a fit only when read whole.
         self.placement.is_some()
-            && self.data.as_ref().is_none_or(|d| d.overview.is_none() && !d.in_physical_units)
+            && self.data.as_ref().is_none_or(|pixels| pixels.whole().is_some_and(|raster| !raster.in_physical_units))
             && (self.embedded.is_some() || self.path.as_deref().is_some_and(crate::paths::is_local))
     }
 
@@ -2002,7 +2008,9 @@ impl RasterLayer {
         let RasterRenderer::ShadedRelief { band, z_factor, .. } = self.style.renderer else {
             return CastShadows::None;
         };
-        let Some(r) = self.data.as_ref().filter(|_| on && z_factor.is_finite()) else { return CastShadows::None };
+        let Some(r) = self.preview_ok("checking eligibility for relief lighting").filter(|_| on && z_factor.is_finite()) else {
+            return CastShadows::None;
+        };
         let not_drawn = grid.not_drawn();
         // Read in place, the layer holds an overview; the part in view is read as the map draws.
         if self.reads_in_place() && r.overview.is_some_and(|(w, _)| w > r.width) {
@@ -5291,7 +5299,8 @@ impl RasterLayer {
     pub fn set_class_style(&mut self, class: &ClassRef, color: Option<Rgba>, label: Option<&str>) -> Result<(Rgba, String), String> {
         let masked = self.masked_stats();
         let masked_first = masked.as_ref().and_then(|m| m.first());
-        self.style.set_class_style(self.data.as_deref(), masked_first, class, color, label)
+        let raster = self.data.as_ref().map(|pixels| pixels.preview_ok("class symbology").as_ref());
+        self.style.set_class_style(raster, masked_first, class, color, label)
     }
 
     /// Editable class rows for the Symbology pane (Unique Values, Colormap or Classify, #889).
@@ -5307,7 +5316,7 @@ impl RasterLayer {
     /// back to non-hidden palette entries in the band's observed range (plus any edited entries)
     /// so the pane stays bounded and editable without allocating rows past `limit`.
     pub fn class_rows_limited(&self, limit: usize) -> (Vec<RasterClassRow>, usize) {
-        let Some(r) = &self.data else { return (Vec::new(), 0) };
+        let Some(r) = self.preview_ok("class symbology") else { return (Vec::new(), 0) };
         let value_label = |b: usize, v: f64| -> (String, bool) {
             if let Some(custom) = self.style.renderer.class_label_for_value(v) {
                 return (custom.to_owned(), true);
@@ -5402,7 +5411,7 @@ impl RasterLayer {
 
     /// Legend rows for the Layers pane.
     pub fn legend(&self) -> Vec<RasterLegend> {
-        let Some(r) = &self.data else { return Vec::new() };
+        let Some(r) = self.preview_ok("class symbology") else { return Vec::new() };
         let band_name = |b: usize| r.bands.get(b).map(|b| b.name.clone()).unwrap_or_default();
         // A hand-edited label first, then the class's name in the file (GDAL's category names),
         // or else its value.
@@ -5480,7 +5489,11 @@ impl RasterLayer {
     /// distinct values, or values that aren't whole): [`RasterLayer::legend_classes`] then has no
     /// class to give, and a colorbar none either (#1679).
     pub fn classes_unknown(&self) -> bool {
-        let Some(r) = self.data.as_ref().filter(|_| matches!(self.style.renderer, RasterRenderer::Colormap { .. })) else { return false };
+        let Some(r) =
+            self.preview_ok("checking for a colour table").filter(|_| matches!(self.style.renderer, RasterRenderer::Colormap { .. }))
+        else {
+            return false;
+        };
         // Under a mask, the values it leaves may be few enough to list.
         let masked = self.masked_stats();
         let stats = masked.as_ref().and_then(|m| m.first()).or_else(|| r.bands.first().map(|b| &b.stats));
@@ -5502,7 +5515,10 @@ impl RasterLayer {
                     return true;
                 }
                 let masked = self.masked_stats();
-                let stats = masked.as_ref().and_then(|m| m.first()).or_else(|| self.data.as_ref()?.bands.get(*band).map(|b| &b.stats));
+                let stats = masked
+                    .as_ref()
+                    .and_then(|m| m.first())
+                    .or_else(|| self.preview_ok("class statistics for display")?.bands.get(*band).map(|b| &b.stats));
                 stats.is_none_or(|s| s.categories.is_none())
             }
             RasterRenderer::Classify { .. } => all_classes,
@@ -5518,7 +5534,7 @@ impl RasterLayer {
     /// enumerated statistics list shows every class. A colour table's come from the sample only
     /// when its own statistics, read whole, can't list its values.
     pub fn classes_from_sample(&self, all_classes: bool) -> bool {
-        let Some(r) = &self.data else { return false };
+        let Some(r) = self.preview_ok("class symbology") else { return false };
         if !self.style.renderer.draws_classes() || self.style.mask.is_empty() || self.classes_unknown() || self.mask_hides_all() {
             return false;
         }
@@ -5539,7 +5555,7 @@ impl RasterLayer {
     /// or a mask hiding every pixel), or when Unique Values lists every configured class because
     /// its statistics have no enumerated values.
     pub fn classes_from_overview(&self, all_classes: bool) -> bool {
-        let Some(r) = &self.data else { return false };
+        let Some(r) = self.preview_ok("class symbology") else { return false };
         let every = self.lists_every_class(all_classes);
         self.style.renderer.draws_classes()
             && (self.reads_in_place() || r.overview.is_some())
@@ -5569,7 +5585,7 @@ impl RasterLayer {
             return None;
         }
         // Not read (yet): no class known.
-        let Some(r) = self.data.as_ref() else { return Some(Vec::new()) };
+        let Some(r) = self.preview_ok("colour table for display") else { return Some(Vec::new()) };
         let masked = self.masked_stats();
         let stats = |band: usize| masked.as_ref().and_then(|m| m.first()).or_else(|| r.bands.get(band).map(|b| &b.stats));
         match &self.style.renderer {
@@ -6352,7 +6368,7 @@ mod tests {
         assert!(layer.is_reading() && layer.reads_whole_off_window(), "a wait would give up as for an in-place read");
         let waited = layer.wait_for_read(Instant::now());
         assert!(waited.is_ok() && !layer.tiled, "{waited:?}");
-        assert_eq!(layer.data.as_ref().map(|d| (d.width, d.height)), Some((3, 1)));
+        assert_eq!(layer.preview_ok("checking resident pixels").map(|d| (d.width, d.height)), Some((3, 1)));
         let _ = std::fs::remove_file(&path);
     }
 
@@ -6626,7 +6642,7 @@ mod tests {
         rl.style.renderer = unique_values(&r, 0, Ramp::Harbour);
         assert_eq!(labels(&rl), ["0-5 %", "2", "15-30 %"]);
         r.bands[0].classes.clear();
-        rl.data = Some(Arc::new(r));
+        rl.data = Some(LayerPixels::new(Arc::new(r)));
         assert_eq!(labels(&rl), ["1", "2", "3"], "no names: the values, as before");
     }
 
@@ -6804,7 +6820,7 @@ mod tests {
         rl.style.curve.set(Channel::Red, vec![[0, 0], [255, 128]]);
         let drawn = swatches(&rl);
         assert_eq!(drawn.first(), Some(&Rgba::rgb(128, 255, 255)), "white, its red halved as the map draws it");
-        let c = Colorizer::new(&rl.style, rl.data.as_deref().unwrap(), None);
+        let c = Colorizer::new(&rl.style, rl.preview_ok("checking resident pixels").map(Arc::as_ref).unwrap(), None);
         assert_eq!(drawn.get(1).map(|c| c.0), c.color(&[2.0], None), "the swatch is the pixel's colour");
     }
 
@@ -7002,7 +7018,7 @@ mod tests {
         let pixels = Arc::new(dem());
         layer.land(Ok(pixels.clone()));
         assert_eq!(layer.style, expected);
-        assert!(Arc::ptr_eq(layer.data.as_ref().unwrap(), &pixels), "repair must not copy the raster's pixels");
+        assert!(Arc::ptr_eq(layer.preview_ok("checking resident pixels").unwrap(), &pixels), "repair must not copy the raster's pixels");
     }
 
     #[test]
@@ -7046,7 +7062,7 @@ mod tests {
     fn palette_loss_unchanged_palette_keeps_style_without_a_notice() {
         let mut layer = palette_layer_with_adjustments();
         let original = layer.style.clone();
-        let pixels = layer.data.as_ref().unwrap().clone();
+        let pixels = layer.preview_ok("checking resident pixels").unwrap().clone();
         layer.land(Ok(pixels));
         assert_eq!(layer.style, original);
         assert!(layer.lost_unsaid().is_empty());
@@ -7528,7 +7544,7 @@ mod tests {
         rl.style.mask.values = vec![1.0];
         assert_eq!(rl.masked_stats().unwrap()[0].min, 0.0, "worked out again for a new mask");
         let again = rl.masked_stats().unwrap();
-        rl.data = Some(Arc::new(r.clone()));
+        rl.data = Some(LayerPixels::new(Arc::new(r.clone())));
         assert!(!Arc::ptr_eq(&again, &rl.masked_stats().unwrap()), "and for new pixels");
         // The legend leaves out masked classes and stretches over the values shown.
         rl.style.renderer = unique_values(&r, 0, Ramp::Harbour);
@@ -7688,7 +7704,7 @@ mod tests {
         let mut back: RasterLayer = serde_json::from_str(&json).unwrap();
         assert!(back.data.is_none());
         back.reload().unwrap();
-        assert_eq!(back.data.as_ref().map(|d| d.width), Some(4));
+        assert_eq!(back.preview_ok("checking resident pixels").map(|d| d.width), Some(4));
         let mut missing = RasterLayer { path: Some("/nonexistent/x.tif".into()), embedded: None, ..back };
         assert!(missing.reload().is_err());
         assert!(missing.data.is_none());
@@ -7704,8 +7720,12 @@ mod tests {
         // A copy shares both, so it gives the file too.
         assert!(written.clone().written_file().is_some());
         let mut edited = written.clone();
-        if let Some(band) = edited.data.as_mut().and_then(|d| Arc::make_mut(d).bands.first_mut()) {
-            band.data[0] += 1.0;
+        if let Some(pixels) = edited.data.as_mut() {
+            pixels.update("editing test cells", |raster| {
+                if let Some(band) = raster.bands.first_mut() {
+                    band.data[0] += 1.0;
+                }
+            });
         }
         assert!(edited.written_file().is_none());
         let mut replaced = written.clone();
@@ -8524,7 +8544,7 @@ mod tests {
             let CastShadows::Ready(sky) = rl.sky_view(true, (0, 1), || {}) else { panic!("{metres}: sky") };
             (shadow, sky)
         };
-        let raw = tower(0.0).data.as_deref().cloned().unwrap();
+        let raw = tower(0.0).preview_ok("checking resident pixels").map(Arc::as_ref).cloned().unwrap();
         let mask = RasterMask::default();
         let traced = |r: &Raster| {
             let stop = AtomicBool::new(false);
@@ -8548,9 +8568,9 @@ mod tests {
     fn a_reliefs_shadows_and_sky_share_one_smoothed_grid() {
         let mut rl = tower(1.0);
         let name = "shares its smoothing";
-        rl.data = rl.data.as_deref().cloned().map(|mut r| {
+        rl.data = rl.preview_ok("checking resident pixels").map(Arc::as_ref).cloned().map(|mut r| {
             r.name = name.into();
-            Arc::new(r)
+            LayerPixels::new(Arc::new(r))
         });
         if let RasterRenderer::ShadedRelief { generalize, sky, .. } = &mut rl.style.renderer {
             (*generalize, *sky) = (90.0, 1.0);
@@ -8572,7 +8592,7 @@ mod tests {
     #[test]
     fn a_shared_smoothing_keeps_only_heights() {
         use crate::shadow::Unlit;
-        let heights = tower(0.0).data.as_deref().cloned().unwrap();
+        let heights = tower(0.0).preview_ok("checking resident pixels").map(Arc::as_ref).cloned().unwrap();
         for failed in [Unlit::Stopped, Unlit::TooLarge { bytes: 2, limit: 1 }] {
             let cell = SharedSmoothing::default();
             let go = std::sync::atomic::AtomicBool::new(false);
@@ -8632,9 +8652,9 @@ mod tests {
     fn a_grid_reading_shared_heights_plans_every_trace_on_them() {
         let mut rl = tower(1.0);
         let name = "two suns on one smoothing";
-        rl.data = rl.data.as_deref().cloned().map(|mut r| {
+        rl.data = rl.preview_ok("checking resident pixels").map(Arc::as_ref).cloned().map(|mut r| {
             r.name = name.into();
-            Arc::new(r)
+            LayerPixels::new(Arc::new(r))
         });
         if let RasterRenderer::ShadedRelief { generalize, .. } = &mut rl.style.renderer {
             *generalize = 90.0;
@@ -8643,7 +8663,7 @@ mod tests {
         if let RasterRenderer::ShadedRelief { azimuth, .. } = &mut copy.style.renderer {
             *azimuth = 0.0;
         }
-        let r = rl.data.clone().unwrap();
+        let r = rl.preview_ok("checking resident pixels").cloned().unwrap();
         crate::generalize::limit_for(name, crate::generalize::traced_bytes(&r, 90.0, 1));
         // One trace held while the other grid reads the same heights.
         light_hooks::hold(name);
@@ -8666,9 +8686,9 @@ mod tests {
     fn a_trace_refused_beside_others_is_drawn_once_they_end() {
         let mut rl = tower(1.0);
         let name = "three suns on one smoothing";
-        rl.data = rl.data.as_deref().cloned().map(|mut r| {
+        rl.data = rl.preview_ok("checking resident pixels").map(Arc::as_ref).cloned().map(|mut r| {
             r.name = name.into();
-            Arc::new(r)
+            LayerPixels::new(Arc::new(r))
         });
         if let RasterRenderer::ShadedRelief { generalize, .. } = &mut rl.style.renderer {
             *generalize = 90.0;
@@ -8681,7 +8701,7 @@ mod tests {
             copy
         };
         let suns = [(lit(0.0), (0, 1)), (lit(120.0), (5, 1)), (lit(240.0), (9, 1))];
-        let r = rl.data.clone().unwrap();
+        let r = rl.preview_ok("checking resident pixels").cloned().unwrap();
         crate::generalize::limit_for(name, crate::generalize::traced_bytes(&r, 90.0, 2));
         light_hooks::hold(name);
         for (sun, owner) in &suns {
@@ -8708,9 +8728,9 @@ mod tests {
     fn a_grid_planned_for_more_traces_smooths_on_its_own() {
         let mut rl = tower(1.0);
         let name = "planned for more";
-        rl.data = rl.data.as_deref().cloned().map(|mut r| {
+        rl.data = rl.preview_ok("checking resident pixels").map(Arc::as_ref).cloned().map(|mut r| {
             r.name = name.into();
-            Arc::new(r)
+            LayerPixels::new(Arc::new(r))
         });
         let set = |rl: &mut RasterLayer, sky_on: f64| {
             if let RasterRenderer::ShadedRelief { generalize, sky, .. } = &mut rl.style.renderer {
@@ -8735,9 +8755,9 @@ mod tests {
     fn a_grid_refused_for_two_traces_is_tried_again_for_one() {
         let mut rl = tower(1.0);
         let name = "refused for two";
-        rl.data = rl.data.as_deref().cloned().map(|mut r| {
+        rl.data = rl.preview_ok("checking resident pixels").map(Arc::as_ref).cloned().map(|mut r| {
             r.name = name.into();
-            Arc::new(r)
+            LayerPixels::new(Arc::new(r))
         });
         let set = |rl: &mut RasterLayer, sky_on: f64| {
             if let RasterRenderer::ShadedRelief { generalize, sky, .. } = &mut rl.style.renderer {
@@ -8745,7 +8765,7 @@ mod tests {
             }
         };
         set(&mut rl, 1.0);
-        let r = rl.data.clone().unwrap();
+        let r = rl.preview_ok("checking resident pixels").cloned().unwrap();
         // Room for the smoothing and one trace, not two.
         crate::generalize::limit_for(name, crate::generalize::traced_bytes(&r, 90.0, 1));
         assert!(matches!(rl.cast_shadows(true, (0, 1), || {}), CastShadows::Unavailable(e) if e.contains("clip")));
@@ -8950,9 +8970,9 @@ mod tests {
         let mut rl = tower(1.0);
         rl.in_place = true;
         assert!(matches!(rl.cast_shadows(true, (0, 1), || {}), CastShadows::Ready(_)));
-        let mut r = (**rl.data.as_ref().unwrap()).clone();
+        let mut r = (**rl.preview_ok("checking resident pixels").unwrap()).clone();
         r.overview = Some((80, 80));
-        rl.data = Some(Arc::new(r));
+        rl.data = Some(LayerPixels::new(Arc::new(r)));
         let CastShadows::Unavailable(why) = rl.cast_shadows(true, (0, 1), || {}) else { panic!("said") };
         assert!(why.contains("read in place"), "{why}");
     }
@@ -8985,10 +9005,10 @@ mod tests {
             (*azimuth, *sky) = (200.0, 0.4);
         }
         assert!(matches!(rl.sky_view(false, (0, 1), || {}), CastShadows::Ready(g) if Arc::ptr_eq(&g, &sky)));
-        let mut r = (**rl.data.as_ref().unwrap()).clone();
+        let mut r = (**rl.preview_ok("checking resident pixels").unwrap()).clone();
         r.overview = Some((80, 80));
         rl.in_place = true;
-        rl.data = Some(Arc::new(r));
+        rl.data = Some(LayerPixels::new(Arc::new(r)));
         let CastShadows::Unavailable(why) = rl.sky_view(true, (0, 1), || {}) else { panic!("said") };
         assert!(why.contains("sky visibility") && why.contains("read in place"), "{why}");
     }
@@ -9016,22 +9036,22 @@ mod tests {
         rl.style.mask.values = vec![900.0];
         assert!(matches!(rl.texture_light(false, (0, 1), || {}), CastShadows::Ready(g) if Arc::ptr_eq(&g, &grid)), "the same grid");
         // Other pixels (the raster edited), another grid.
-        let mut r = (**rl.data.as_ref().unwrap()).clone();
-        rl.data = Some(Arc::new(r.clone()));
+        let mut r = (**rl.preview_ok("checking resident pixels").unwrap()).clone();
+        rl.data = Some(LayerPixels::new(Arc::new(r.clone())));
         assert!(matches!(rl.texture_light(true, (0, 1), || {}), CastShadows::Ready(g) if !Arc::ptr_eq(&g, &grid)));
         let mut empty = r.clone();
         empty.nodata = Some(0.0);
         if let Some(b) = empty.bands.first_mut() {
             b.data.iter_mut().for_each(|v| *v = 0.0);
         }
-        rl.data = Some(Arc::new(empty));
+        rl.data = Some(LayerPixels::new(Arc::new(empty)));
         assert_eq!(
             rl.texture_light(true, (0, 1), || {}),
             CastShadows::Unavailable("its texture isn't drawn: band 1 of tower has no values".into())
         );
         r.overview = Some((80, 80));
         rl.in_place = true;
-        rl.data = Some(Arc::new(r));
+        rl.data = Some(LayerPixels::new(Arc::new(r)));
         let CastShadows::Unavailable(why) = rl.texture_light(true, (0, 1), || {}) else { panic!("said") };
         assert!(why.starts_with("its texture isn't drawn: it is read in place"), "{why}");
     }
@@ -9061,14 +9081,14 @@ mod tests {
             Raster::new("hazard", 5, 1, vec![vec![0.0, 2.0, 3.0, 4.0, 5.0]], gt, Crs::LonLat, None, ColorHint::Gray, "UInt8").unwrap();
         r.bands[0].classes = vec!["None".into(), String::new(), "Low".into()];
         let mut rl = RasterLayer::from_path(r, "hazard.tif");
-        rl.style.renderer = unique_values(rl.data.as_ref().unwrap(), 0, Ramp::Harbour);
+        rl.style.renderer = unique_values(rl.preview_ok("checking resident pixels").unwrap(), 0, Ramp::Harbour);
 
         let (c, l) = rl.set_class_style(&ClassRef::Value("0".into()), Some(Rgba::new(10, 20, 30, 0)), Some("Background")).unwrap();
         assert_eq!((c, l), (Rgba::new(10, 20, 30, 0), "Background".to_string()));
         let (c3, l3) = rl.set_class_style(&ClassRef::Value("3".into()), Some(Rgba::rgb(0xE3, 0x1A, 0x1C)), Some("Medium")).unwrap();
         assert_eq!((c3, l3), (Rgba::rgb(0xE3, 0x1A, 0x1C), "Medium".to_string()));
 
-        let col = Colorizer::new(&rl.style, rl.data.as_ref().unwrap(), None);
+        let col = Colorizer::new(&rl.style, rl.preview_ok("checking resident pixels").unwrap(), None);
         assert_eq!(col.color(&[0.0], None), None, "alpha 0 draws transparent");
         assert_eq!(col.color(&[3.0], None), Some([0xE3, 0x1A, 0x1C, 255]));
         assert_eq!(
@@ -9117,7 +9137,7 @@ mod tests {
         assert_eq!(rl_exact.style.renderer.class_label_for_value(f64::from(1.2349f32)), Some("Small B"));
         assert_eq!(rl_exact.style.renderer.class_label_for_value(12000.0), Some("Basin 12000"));
         assert_eq!(rl_exact.style.renderer.class_label_for_value(12345.0), Some("Basin 12345"));
-        let col_exact = Colorizer::new(&rl_exact.style, rl_exact.data.as_ref().unwrap(), None);
+        let col_exact = Colorizer::new(&rl_exact.style, rl_exact.preview_ok("checking resident pixels").unwrap(), None);
         assert_eq!(col_exact.color(&[12000.0], None), Some([7, 8, 9, 255]));
         assert_eq!(col_exact.color(&[12345.0], None), Some([10, 11, 12, 255]));
 
@@ -9140,7 +9160,7 @@ mod tests {
         let (pc, pl) = rl_pal.set_class_style(&ClassRef::Value("12000".into()), Some(Rgba::rgb(0x11, 0x22, 0x33)), Some("Soil A")).unwrap();
         assert_eq!((pc, pl), (Rgba::rgb(0x11, 0x22, 0x33), "Soil A".to_string()));
         rl_pal.set_class_style(&ClassRef::Value("12345".into()), Some(Rgba::rgb(0x44, 0x55, 0x66)), Some("Soil B")).unwrap();
-        let col_pal = Colorizer::new(&rl_pal.style, rl_pal.data.as_ref().unwrap(), None);
+        let col_pal = Colorizer::new(&rl_pal.style, rl_pal.preview_ok("checking resident pixels").unwrap(), None);
         assert_eq!(col_pal.color(&[12000.0], None), Some([0x11, 0x22, 0x33, 255]));
         assert_eq!(col_pal.color(&[12345.0], None), Some([0x44, 0x55, 0x66, 255]));
         assert_eq!(rl_pal.legend()[1], RasterLegend::Class { color: Rgba::rgb(0x11, 0x22, 0x33), label: "Soil A".into() });
@@ -9200,10 +9220,11 @@ mod tests {
         // Classify: override colour and label by index; set_ramp clears colours but keeps labels.
         let r_dem = Raster::new("dem", 4, 1, vec![vec![0.0, 10.0, 20.0, 30.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
         let mut rl_dem = RasterLayer::from_path(r_dem, "dem.tif");
-        rl_dem.style.renderer = classify(rl_dem.data.as_ref().unwrap(), 0, 3, ClassMethod::EqualInterval, Ramp::Ember);
+        rl_dem.style.renderer =
+            classify(rl_dem.preview_ok("checking resident pixels").unwrap(), 0, 3, ClassMethod::EqualInterval, Ramp::Ember);
         let (cc, cl) = rl_dem.set_class_style(&ClassRef::Index(1), Some(Rgba::rgb(0xAA, 0xBB, 0xCC)), Some("Mid")).unwrap();
         assert_eq!((cc, cl), (Rgba::rgb(0xAA, 0xBB, 0xCC), "Mid".to_string()));
-        let col_dem = Colorizer::new(&rl_dem.style, rl_dem.data.as_ref().unwrap(), None);
+        let col_dem = Colorizer::new(&rl_dem.style, rl_dem.preview_ok("checking resident pixels").unwrap(), None);
         assert_eq!(col_dem.color(&[15.0], None), Some([0xAA, 0xBB, 0xCC, 255]));
         assert_eq!(rl_dem.legend()[1], RasterLegend::Class { color: Rgba::rgb(0xAA, 0xBB, 0xCC), label: "Mid".into() });
         rl_dem.style.set_ramp(Ramp::Forest);
@@ -9211,7 +9232,7 @@ mod tests {
         assert_eq!(rl_dem.style.renderer.class_label_for_index(1), Some("Mid"), "a new colour scheme keeps labels");
 
         // Clean style serializes without class_labels or class_colors.
-        let clean = RasterStyle::default_for(rl_dem.data.as_ref().unwrap());
+        let clean = RasterStyle::default_for(rl_dem.preview_ok("checking resident pixels").unwrap());
         let clean_json = serde_json::to_string(&clean).unwrap();
         assert!(!clean_json.contains("class_labels") && !clean_json.contains("class_colors"), "{clean_json}");
     }

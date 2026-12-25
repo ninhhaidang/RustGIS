@@ -19,7 +19,7 @@ fn a_grads_descriptor_is_added_by_path_and_reopens() {
     let mut s = crate::common::new_session(Project::default());
     let result = s.run("layer.addData", &json!({"path": ctl, "layer": "rr"})).unwrap();
     let layer = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap();
-    let r = layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+    let r = layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
     assert_eq!((r.width, r.height, r.value(0, 1, 0)), (4, 3, Some(603.0)));
     let e = r.extent();
     assert!((e.min_x - -82.25).abs() < 1e-9 && (e.max_x - -80.25).abs() < 1e-9, "{e:?}");
@@ -37,7 +37,7 @@ fn a_grads_descriptor_is_added_by_path_and_reopens() {
     let saved = serde_json::to_string(&s.project).unwrap();
     let mut t = crate::common::new_session(Project::default());
     t.run("project.openText", &json!({"text": saved})).unwrap();
-    let again = t.map().layer_by_name("S11166352").and_then(|l| l.raster.as_ref()).and_then(|r| r.data.as_ref()).unwrap();
+    let again = t.map().layer_by_name("S11166352").and_then(|l| l.raster.as_ref()).and_then(|r| r.preview_ok("test fixture")).unwrap();
     assert_eq!(again.value(0, 2, 2), Some(7.0));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -81,7 +81,7 @@ fn undef_false_keeps_a_descriptors_undef_cells_as_values_and_reopens_so() {
     let mut s = crate::common::new_session(Project::default());
     let result = s.run("layer.addData", &json!({"path": dir.join("S11166352.ctl"), "undef": false})).unwrap();
     let layer = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap();
-    let r = layer.data.as_ref().unwrap();
+    let r = layer.preview_ok("test fixture").unwrap();
     assert_eq!((r.nodata, r.value(0, 0, 0), r.value(0, 1, 0)), (None, Some(0.0), Some(603.0)));
     let st = &r.bands[0].stats;
     assert_eq!((st.count, st.min, st.max, st.no_value), (12, 0.0, 603.0, 0), "the kept cells are counted");
@@ -95,7 +95,7 @@ fn undef_false_keeps_a_descriptors_undef_cells_as_values_and_reopens_so() {
     let mut t = crate::common::new_session(Project::default());
     t.run("project.openText", &json!({"text": saved.to_string()})).unwrap();
     let again = t.map().layer_by_name("S11166352").and_then(|l| l.raster.as_ref()).unwrap();
-    let r = again.data.as_ref().unwrap();
+    let r = again.preview_ok("test fixture").unwrap();
     assert_eq!((again.undef_kept, r.nodata, r.value(0, 0, 0)), (true, None, Some(0.0)));
     let st = &r.bands[0].stats;
     assert_eq!((st.count, st.min, st.no_value), (12, 0.0, 0), "counted again as reopened");
@@ -145,7 +145,7 @@ fn the_undef_kept_fixture_reopens_kept_or_drops_the_choice_with_nothing_to_keep(
         let mut t = crate::common::new_session(Project::default());
         t.run("project.openText", &json!({"text": text})).unwrap();
         let layer = t.map().layer_by_name("S1").and_then(|l| l.raster.as_ref()).unwrap();
-        assert_eq!((layer.undef_kept, layer.data.as_ref().unwrap().nodata), (kept, nodata), "{ctl}");
+        assert_eq!((layer.undef_kept, layer.preview_ok("test fixture").unwrap().nodata), (kept, nodata), "{ctl}");
         let saved = serde_json::to_value(&t.project).unwrap();
         let requires = saved["requires"].as_array().is_some_and(|r| r.contains(&json!("grads-undef-kept")));
         assert_eq!(requires, kept, "{ctl}: {saved}");
@@ -164,7 +164,7 @@ fn undef_true_null_or_left_out_reads_undef_cells_as_no_data() {
         let mut s = crate::common::new_session(Project::default());
         let result = s.run("layer.addData", &p).unwrap();
         let layer = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap();
-        let r = layer.data.as_ref().unwrap();
+        let r = layer.preview_ok("test fixture").unwrap();
         assert_eq!((layer.undef_kept, r.nodata, r.value(0, 0, 0)), (false, Some(0.0), None), "{p}");
         let st = &r.bands[0].stats;
         assert_eq!((st.count, st.min, st.max, st.no_value), (5, 1.0, 603.0, 7), "{p}");
@@ -209,13 +209,22 @@ fn undef_of_another_type_is_refused_and_said_ignored_for_other_files() {
     let mut s = crate::common::new_session(Project::default());
     let result = s.run("layer.addData", &json!({"path": dir.join("dry.ctl"), "undef": false})).unwrap();
     let layer = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap();
-    assert_eq!((layer.undef_kept, layer.data.as_ref().unwrap().nodata), (false, Some(0.0)));
+    assert_eq!((layer.undef_kept, layer.preview_ok("test fixture").unwrap().nodata), (false, Some(0.0)));
     let saved = serde_json::to_value(&s.project).unwrap();
     assert!(!saved["requires"].as_array().is_some_and(|r| r.contains(&json!("grads-undef-kept"))), "{saved}");
     let ignored = "the \"undef\" given is ignored: only a GrADS descriptor (.ctl) has an UNDEF value";
     let mut s = crate::common::new_session(Project::default());
     let result = s.run("layer.addData", &json!({"path": dir.join("grid.asc"), "undef": false})).unwrap();
-    let r = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let r = s
+        .map()
+        .layer(result["layer"].as_u64().unwrap() as u32)
+        .unwrap()
+        .raster
+        .as_ref()
+        .unwrap()
+        .preview_ok("test fixture")
+        .cloned()
+        .unwrap();
     assert_eq!(r.nodata, Some(-9999.0));
     assert_eq!(s.notices.iter().filter(|n| n.text == ignored).count(), 1, "{:?}", s.notices);
     std::fs::remove_dir_all(dir).unwrap();
@@ -231,8 +240,9 @@ fn a_grads_data_file_by_path_is_read_with_the_descriptor_given_and_reopens() {
     let mut s = crate::common::new_session(Project::default());
     let own = s.run("layer.addData", &json!({"path": dir.join("S11166352.ctl")})).unwrap();
     let given = s.run("layer.addData", &json!({"path": dir.join("rain.bin"), "ctl": RAIN, "name": "given"})).unwrap();
-    let grid =
-        |s: &Session, r: &Value| s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let grid = |s: &Session, r: &Value| {
+        s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap()
+    };
     let bits = |r: &rustgis_data::raster::Raster| r.bands[0].data.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
     let (a, b) = (grid(&s, &own), grid(&s, &given));
     assert_eq!((b.width, b.height, b.nodata, b.transform, bits(&b)), (a.width, a.height, a.nodata, a.transform, bits(&a)));
@@ -285,9 +295,10 @@ fn a_grads_data_file_by_path_is_read_with_the_descriptor_given_and_reopens() {
     std::fs::remove_file(dir.join("rain.bin")).unwrap();
     let mut t = crate::common::new_session(Project::default());
     t.run("project.openText", &json!({"text": saved})).unwrap();
-    let again = t.map().layer_by_name("given").and_then(|l| l.raster.as_ref()).and_then(|r| r.data.clone()).unwrap();
+    let again = t.map().layer_by_name("given").and_then(|l| l.raster.as_ref()).and_then(|r| r.preview_ok("test fixture").cloned()).unwrap();
     assert_eq!(bits(&again), bits(&a));
-    let kept_again = t.map().layer_by_name("kept").and_then(|l| l.raster.as_ref()).and_then(|r| r.data.clone()).unwrap();
+    let kept_again =
+        t.map().layer_by_name("kept").and_then(|l| l.raster.as_ref()).and_then(|r| r.preview_ok("test fixture").cloned()).unwrap();
     assert_eq!((kept_again.nodata, kept_again.value(0, 0, 0)), (None, Some(0.0)));
 
     let reads = "\"ctl\" reads a GrADS data file (.bin, .dat, .grd…) whole with the descriptor given";

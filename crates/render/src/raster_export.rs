@@ -66,7 +66,10 @@ pub fn export_within(
     } else {
         layer
     };
-    let r = layer.data.as_deref().ok_or("the raster's pixels are not loaded")?;
+    let r = layer
+        .preview_ok("export resolves the held grid and reports overview loss")
+        .map(std::sync::Arc::as_ref)
+        .ok_or("the raster's pixels are not loaded")?;
     r.require_coordinates_coded()?;
     // Web map tiles are places on the globe, where a local engineering drawing has none (#1971).
     if r.crs == rustgis_data::raster::Crs::Engineering {

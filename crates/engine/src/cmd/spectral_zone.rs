@@ -78,7 +78,7 @@ pub(super) fn prepare(s: &Session, p: &Value) -> Result<Plan, String> {
             raster.path.as_deref().ok_or("the in-place raster has no source file")?,
         ),
         name: layer.name.clone(),
-        raster: raster.data.clone().ok_or("raster pixels are not loaded")?,
+        raster: raster.preview_ok("zone sampling uses the tile reader where available").cloned().ok_or("raster pixels are not loaded")?,
         crs,
         rings,
         #[cfg(not(target_arch = "wasm32"))]
@@ -601,7 +601,7 @@ mod tests {
         std::fs::write(path, bytes).map_err(|e| e.to_string())?;
         let revision = rustgis_data::raster::FileRevision::of(path).ok_or("no source revision")?;
         let held = s.map_mut().layer_mut(layer).and_then(|l| l.raster.as_mut()).and_then(|r| r.data.as_mut()).ok_or("no held raster")?;
-        Arc::make_mut(held).set_source_revision(revision);
+        held.update("preparing raster test data", |raster| raster.set_source_revision(revision));
         Ok(())
     }
 

@@ -915,7 +915,9 @@ fn raster_bytes<'a>(projects: impl Iterator<Item = &'a Project>, seen: &mut Hash
             bytes = bytes.saturating_add(exclusions.held_bytes() as u64);
         }
         let Some(raster) = layer.raster.as_ref() else { continue };
-        if let Some(data) = raster.data.as_ref().filter(|data| seen.insert(std::sync::Arc::as_ptr(data) as usize)) {
+        if let Some(data) =
+            raster.preview_ok("counting the resident allocation").filter(|data| seen.insert(std::sync::Arc::as_ptr(data) as usize))
+        {
             let pixels = data.bands.iter().fold(0usize, |n, band| n.saturating_add(band.data.capacity().saturating_mul(size_of::<f32>())));
             bytes = bytes.saturating_add(pixels as u64);
         }

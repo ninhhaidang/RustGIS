@@ -262,7 +262,9 @@ fn made(rasters: Vec<Raster>) -> Result<(Vec<(String, RasterLayer)>, u64), Strin
     let bytes = layers
         .iter()
         .map(|(_, l)| {
-            let pixels = l.data.as_ref().map_or(0, |r| r.bands.len() as u64 * u64::from(r.width) * u64::from(r.height) * 4);
+            let pixels = l
+                .preview_ok("budgeting the resident allocation")
+                .map_or(0, |r| r.bands.len() as u64 * u64::from(r.width) * u64::from(r.height) * 4);
             pixels + l.embedded.as_ref().map_or(0, |e| e.len() as u64)
         })
         .sum();

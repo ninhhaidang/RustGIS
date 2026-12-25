@@ -53,7 +53,7 @@ fn not_held_whole(layer: &rustgis_map::Layer) -> Option<String> {
     let rl = layer.raster.as_ref()?;
     let why = if rl.in_place || rl.tiled {
         "is read in place, a part at a time"
-    } else if rl.data.as_ref().is_some_and(|r| r.overview.is_some()) {
+    } else if rl.data.as_ref().is_some_and(|pixels| pixels.whole().is_none()) {
         "holds only an overview of its file"
     } else {
         return None;
@@ -79,7 +79,10 @@ fn first_profile_layer(map: &Map) -> Result<String, String> {
 
 /// The bands of `map`'s layer `name` when its pixels are read.
 fn bands_of(map: &Map, name: &str) -> Option<usize> {
-    map.layer_by_name(name).and_then(|l| l.raster.as_ref()).and_then(|r| r.data.as_ref()).map(|r| r.bands.len())
+    map.layer_by_name(name)
+        .and_then(|l| l.raster.as_ref())
+        .and_then(|r| r.preview_ok("checking the profile's full-resolution input requirements"))
+        .map(|r| r.bands.len())
 }
 
 /// A number given as `k`, or null for none, when `p` has it: `Some(None)` for null.

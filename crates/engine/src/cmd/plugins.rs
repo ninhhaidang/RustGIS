@@ -499,7 +499,7 @@ fn layers_of(s: &Session) -> Value {
 fn layer_crs(l: &rustgis_map::Layer) -> Option<rustgis_data::raster::Crs> {
     use rustgis_data::raster::Crs;
     match &l.raster {
-        Some(r) => r.data.as_ref().map(|d| d.crs),
+        Some(r) => r.preview_ok("reading raster CRS metadata").map(|d| d.crs),
         None => Some(l.dataset.crs.unwrap_or(Crs::LonLat)),
     }
 }
@@ -1265,7 +1265,7 @@ fn seen(s: &mut Session, view: &Value) -> Seen {
             // A raster's bounds, which `host.layers` answers, are known once it's read.
             l.raster
                 .as_ref()
-                .and_then(|r| r.data.as_ref())
+                .and_then(|r| r.preview_ok("refreshing the raster bounds for host.layers"))
                 .map(|d| {
                     let e = d.extent();
                     [e.min_x, e.min_y, e.max_x, e.max_y].map(f64::to_bits)

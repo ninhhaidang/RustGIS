@@ -79,7 +79,7 @@ pub fn colorbar_layer<'a>(map: &'a Map, layer: Option<&str>) -> Option<&'a Layer
 /// A raster layer's colour scale as the map draws it (stretch, enhancement and all), or `None`
 /// when it has none: RGB, a hillshade without a tint, or pixels that couldn't be read.
 pub fn color_scale(rl: &RasterLayer) -> Option<ColorScale> {
-    let r = rl.data.as_ref()?;
+    let r = rl.preview_ok("drawing the legend's colour scale")?;
     let mask = &rl.style.mask;
     // Coloured without the mask, so a hidden value leaves no gap in the bar.
     let style = RasterStyle { mask: RasterMask::default(), ..rl.style.clone() };

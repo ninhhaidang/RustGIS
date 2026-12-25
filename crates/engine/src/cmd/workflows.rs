@@ -193,7 +193,8 @@ pub(crate) struct Input {
 impl Input {
     fn from_layer(l: &rustgis_map::Layer, missing: impl Fn() -> String) -> Result<Input, String> {
         let rl = l.raster.as_ref().ok_or_else(&missing)?;
-        let held = super::raster::pixels_of(Some(rl), &l.name, missing)?;
+        let held =
+            super::raster::pixels_of(Some(rl), &l.name, "planning the source read and keeping the displayed grid as a fallback", missing)?;
         let file = rl.path.clone().filter(|_| rl.tiled);
         Ok(Input { held, layer: l.id, layer_name: l.name.clone(), file, open_guard: rl.open_guard.clone() })
     }
@@ -931,7 +932,7 @@ fn installed(mut layer: rustgis_map::RasterLayer, dest: &std::path::Path) -> rus
     if layer.path.as_deref().map(std::path::Path::new) == Some(dest)
         && let (Some(revision), Some(data)) = (rustgis_data::raster::FileRevision::of(dest), layer.data.as_mut())
     {
-        std::sync::Arc::make_mut(data).set_embedded_source_revision(revision);
+        data.update("recording the installed file's revision", |raster| raster.set_embedded_source_revision(revision));
     }
     layer
 }
@@ -5959,8 +5960,11 @@ fn chain_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inp
     };
     let primary = super::imagery::raster_name(map, p)?;
     push_named(&mut out, primary);
-    let primary_held_name =
-        map.layer_by_name(primary).and_then(|l| l.raster.as_ref()).and_then(|rl| rl.data.as_ref()).map(|r| r.name.as_str());
+    let primary_held_name = map
+        .layer_by_name(primary)
+        .and_then(|l| l.raster.as_ref())
+        .and_then(|rl| rl.preview_ok("finding the name of the source raster"))
+        .map(|r| r.name.as_str());
     let steps = p.get("steps").and_then(Value::as_array).ok_or("steps is required")?;
     if steps.is_empty() || steps.len() > 20 {
         return Err("give 1 to 20 steps".into());

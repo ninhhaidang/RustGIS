@@ -83,7 +83,7 @@ fn several_bands_summarised_as_one_rgb_layer() {
         let r = s.run("cube.reduce", p).unwrap_or_else(|e| panic!("{p}: {e}"));
         assert_eq!(r["layers"].as_array().unwrap().len(), 1, "{r}");
         let l = s.map().layer(r["layers"][0].as_u64().unwrap() as u32).unwrap();
-        let raster = l.raster.as_ref().unwrap().data.clone().unwrap();
+        let raster = l.raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
         let names: Vec<&str> = raster.bands.iter().map(|b| b.name.as_str()).collect();
         let assets: Vec<&str> = p["assets"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
         assert_eq!(names, assets);
@@ -186,7 +186,7 @@ fn an_averaged_cell_takes_its_bands_from_the_same_pixels() {
         "end": "2024-01-31", "stat": "first", "cellSize": 2.0 / f64::from(n), "resampling": "average"});
     let r = s.run("cube.reduce", &p).unwrap_or_else(|e| panic!("{e}"));
     let l = s.map().layer(r["layers"][0].as_u64().unwrap() as u32).unwrap();
-    let raster = l.raster.as_ref().unwrap().data.clone().unwrap();
+    let raster = l.raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
     let half = n as usize / 2;
     assert_eq!((raster.width, raster.height), (half as u32, half as u32));
     let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();

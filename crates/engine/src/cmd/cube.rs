@@ -639,7 +639,9 @@ pub fn cube_from(s: &mut Session, p: &Value, needs: Needs) -> Result<Box<dyn Tim
         for (k, v) in list.iter().enumerate() {
             let id = s.layer_id(&json!({ "layer": v }))?;
             let l = s.map().layer(id).ok_or("no such layer")?;
-            let r = super::raster::pixels_of(l.raster.as_ref(), &l.name, || format!("{} isn't a raster read into the map", l.name))?;
+            let r = super::raster::pixels_of(l.raster.as_ref(), &l.name, "building a time cube from the held grid", || {
+                format!("{} isn't a raster read into the map", l.name)
+            })?;
             if band >= r.bands.len() {
                 return Err(format!("{} has {} bands", l.name, r.bands.len()));
             }
@@ -707,7 +709,9 @@ pub fn cube_from(s: &mut Session, p: &Value, needs: Needs) -> Result<Box<dyn Tim
     }
     let id = s.layer_id(p)?;
     let l = s.map().layer(id).ok_or("no such layer")?;
-    let r = super::raster::pixels_of(l.raster.as_ref(), &l.name, || format!("{} isn't a raster", l.name))?;
+    let r = super::raster::pixels_of(l.raster.as_ref(), &l.name, "building a time cube from the held grid", || {
+        format!("{} isn't a raster", l.name)
+    })?;
     if r.bands.len() < needs.min_dates {
         return Err(format!(
             "{} has {} band(s): a {what}'s cube is a raster of {} bands or more (a date each), a Zarr variable with a time dimension, or \"layers\"",

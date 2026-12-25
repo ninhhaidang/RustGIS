@@ -26,7 +26,7 @@ fn collection() -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, String)
 fn reduce(s: &mut Session, p: &Value) -> std::sync::Arc<rustgis_data::raster::Raster> {
     let r = s.run("cube.reduce", p).unwrap_or_else(|e| panic!("{p}: {e}"));
     let l = s.map().layer(r["layers"][0].as_u64().unwrap() as u32).unwrap();
-    l.raster.as_ref().unwrap().data.clone().unwrap()
+    l.raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap()
 }
 
 /// The mean of a collection in strips: its full cells, and with `"resampling": "average"` and a

@@ -76,7 +76,7 @@ fn a_cloud_free_summary_of_a_stac_collection() {
     let reduce = |s: &mut Session, p: &Value| -> Vec<f32> {
         let r = s.run("cube.reduce", p).unwrap_or_else(|e| panic!("{p}: {e}"));
         let l = s.map().layer(r["layers"][0].as_u64().unwrap() as u32).unwrap();
-        let raster = l.raster.as_ref().unwrap().data.clone().unwrap();
+        let raster = l.raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
         assert_eq!((raster.width, raster.height), (8, 8));
         raster.bands[0].data.clone()
     };
@@ -162,9 +162,10 @@ fn median_and_first_of_a_stack() {
     }
     let get = |s: &mut Session, p: Value| -> Vec<f32> {
         let r = s.run("cube.reduce", &p).unwrap_or_else(|e| panic!("{p}: {e}"));
-        s.map().layer(r["layers"][0].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().bands[0]
-            .data
-            .clone()
+        s.map().layer(r["layers"][0].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().bands
+            [0]
+        .data
+        .clone()
     };
     assert_eq!(get(&mut s, json!({"layers": names, "stat": "median"})), [2.0, 20.0]);
     assert_eq!(get(&mut s, json!({"layers": names, "stat": "first"})), [3.0, 10.0]);
@@ -207,7 +208,16 @@ fn band_pixels_outside_their_mask_are_said() {
     let p = json!({"url": api, "collection": "s2", "asset": "B04", "bbox": [10, 45, 11, 46], "start": "2024-01-01", "end": "2024-01-31",
         "mask": {"asset": "SCL", "keep": [4]}, "stat": "first", "order": "date"});
     let r = s.run("cube.reduce", &p).unwrap();
-    let data = s.map().layer(r["layers"][0].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let data = s
+        .map()
+        .layer(r["layers"][0].as_u64().unwrap() as u32)
+        .unwrap()
+        .raster
+        .as_ref()
+        .unwrap()
+        .preview_ok("test fixture")
+        .cloned()
+        .unwrap();
     for (c, v) in data.bands[0].data.iter().enumerate() {
         let (col, row) = (c % 8, c / 8);
         if col < 4 {
@@ -294,7 +304,16 @@ fn the_clear_share_counts_overlapping_tiles_once_and_skips_declared_no_data() {
     let p = json!({"url": api, "collection": "s2", "asset": "B04", "bbox": [10, 45, 11, 46], "start": "2024-01-01", "end": "2024-01-31",
         "mask": {"asset": "SCL", "drop": [9]}, "stat": "first"});
     let r = s.run("cube.reduce", &p).unwrap_or_else(|e| panic!("{e}"));
-    let data = s.map().layer(r["layers"][0].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let data = s
+        .map()
+        .layer(r["layers"][0].as_u64().unwrap() as u32)
+        .unwrap()
+        .raster
+        .as_ref()
+        .unwrap()
+        .preview_ok("test fixture")
+        .cloned()
+        .unwrap();
     for (c, v) in data.bands[0].data.iter().enumerate() {
         let (col, row) = (c % 8, c / 8);
         if col < 6 {
@@ -333,7 +352,16 @@ fn items_sharing_a_data_file_keep_their_own_masks() {
     let p = json!({"url": api, "collection": "s2", "asset": "B04", "bbox": [10, 45, 11, 46], "start": "2024-01-01", "end": "2024-01-31",
         "mask": {"asset": "SCL", "keep": [4]}, "stat": "count"});
     let r = s.run("cube.reduce", &p).unwrap_or_else(|e| panic!("{e}"));
-    let data = s.map().layer(r["layers"][0].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let data = s
+        .map()
+        .layer(r["layers"][0].as_u64().unwrap() as u32)
+        .unwrap()
+        .raster
+        .as_ref()
+        .unwrap()
+        .preview_ok("test fixture")
+        .cloned()
+        .unwrap();
     assert!(data.bands[0].data.iter().all(|v| *v == 1.0), "{:?}", data.bands[0].data);
 }
 

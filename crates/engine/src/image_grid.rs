@@ -16,7 +16,11 @@ pub struct Source {
     replacement: u64,
     raster: RasterLayer,
 }
-fn same_arc<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+fn same_pixels(a: &RasterLayer, b: &RasterLayer) -> bool {
+    same_arc(a.preview_ok("tracking the displayed allocation"), b.preview_ok("tracking the displayed allocation"))
+}
+
+fn same_arc<T>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
         (None, None) => true,
@@ -39,8 +43,8 @@ impl Source {
     fn same(&self, other: &Self) -> bool {
         self.key() == other.key()
             && self.raster.path == other.raster.path
-            && same_arc(&self.raster.embedded, &other.raster.embedded)
-            && same_arc(&self.raster.data, &other.raster.data)
+            && same_arc(self.raster.embedded.as_ref(), other.raster.embedded.as_ref())
+            && same_pixels(&self.raster, &other.raster)
     }
     pub fn current(&self, s: &Session) -> bool {
         s.map().instance_id() == self.map
@@ -49,8 +53,8 @@ impl Source {
                     && l.replacement_revision() == self.replacement
                     && l.raster.as_ref().is_some_and(|r| {
                         r.path == self.raster.path
-                            && same_arc(&r.embedded, &self.raster.embedded)
-                            && same_arc(&r.data, &self.raster.data)
+                            && same_arc(r.embedded.as_ref(), self.raster.embedded.as_ref())
+                            && same_pixels(r, &self.raster)
                             && r.overview_reading() == self.raster.overview_reading()
                             && r.error == self.raster.error
                     })
@@ -81,7 +85,7 @@ pub(crate) fn read(r: &RasterLayer) -> Result<Frame, String> {
     // A scan (or a picture laid over the view) is drawn where it was placed, not where its
     // header puts it: the header's grid would put new shapes elsewhere than the image.
     let placed = || -> Result<(), String> {
-        if r.placement.is_some() || r.data.as_ref().is_some_and(|d| !d.georeferenced) {
+        if r.placement.is_some() || r.preview_ok("checking the image's coordinate metadata").is_some_and(|d| !d.georeferenced) {
             return Err("This image is drawn where it was placed, not on its file's own grid. Add the GeoTIFF as a georeferenced image (not as a scan) to draw in its original pixels, or choose map metres.".into());
         }
         Ok(())
@@ -91,7 +95,7 @@ pub(crate) fn read(r: &RasterLayer) -> Result<Frame, String> {
     let grid = if let Some(bytes) = &r.embedded {
         placed()?;
         // In the system a `"crs"` given placed it in, when that is how it is shown (#4500).
-        let given = r.data.as_ref().filter(|d| d.crs_given).map(|d| d.crs);
+        let given = r.preview_ok("checking the given coordinate system").filter(|d| d.crs_given).map(|d| d.crs);
         rustgis_data::raster::geotiff::read_image_grid_given(std::io::Cursor::new(bytes.as_slice()), given).map_err(|e| e.to_string())
     } else {
         let path = r
@@ -115,7 +119,9 @@ pub(crate) fn read(r: &RasterLayer) -> Result<Frame, String> {
             // Under the open guard the layer kept (#4005), as its other later reads.
             r.open_guard.with(|| {
                 let input = rustgis_data::provenance::open(path).map_err(|e| e.to_string())?;
-                let displayed = r.data.as_ref().ok_or("The image pixels are not loaded. Use Reload Data, then retry the operation.")?;
+                let displayed = r
+                    .preview_ok("describing the displayed image grid")
+                    .ok_or("The image pixels are not loaded. Use Reload Data, then retry the operation.")?;
                 displayed.read_original_image_grid(&input, std::path::Path::new(path))
             })
         }
@@ -309,8 +315,8 @@ mod tests {
     fn annotation_grid_refuses_an_image_drawn_as_a_scan() {
         let (mut s, id, _) = session();
         let raster = s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
-        let shown = Arc::unwrap_or_clone(raster.data.clone().unwrap()).into_scan().unwrap();
-        raster.data = Some(Arc::new(shown));
+        let shown = Arc::unwrap_or_clone(raster.preview_ok("test fixture").cloned().unwrap()).into_scan().unwrap();
+        raster.data = Some(rustgis_data::raster::LayerPixels::new(Arc::new(shown)));
         let depth = s.undo_depth();
         let error = s.run("raster.imageGrid", &json!({"layer":id})).unwrap_err();
         assert!(error.contains("not on its file's own grid"), "{error}");
@@ -333,7 +339,7 @@ mod tests {
         let mark = s.notice_mark();
         let loaded = s.run("layer.addData", &json!({"path":path})).unwrap();
         let id = u32::try_from(loaded["layer"].as_u64().unwrap()).unwrap();
-        let pixels = s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+        let pixels = s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
         assert_eq!(pixels.crs, Crs::LonLat);
         let code = rustgis_data::loss::LossCode::DroppedGeoreference;
         assert_eq!(s.notices_since(mark).iter().filter(|n| n.loss() == Some(code)).count(), 1);
@@ -356,7 +362,7 @@ mod tests {
             std::fs::write(&path, bytes.as_slice()).unwrap();
             let pixels = rustgis_data::raster::read_path(&path).unwrap();
             s.map_mut().layer_mut(id).unwrap().raster = Some(RasterLayer::from_path(pixels, path.display().to_string()));
-            let displayed = s.map().layer(id).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+            let displayed = s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
             assert_eq!(serde_json::from_value::<Frame>(s.run("raster.imageGrid", &json!({"layer":id})).unwrap()).unwrap(), original);
             let ahead = queued.then(|| crate::cmd::reads::read_ahead(&mut s, "raster.imageGrid", &json!({"layer":id})).unwrap());
             let replacement = Raster::new(
@@ -390,7 +396,7 @@ mod tests {
             };
             assert!(result.unwrap_err().contains("Reload Data"));
             assert_eq!(s.undo_depth(), depth);
-            assert!(Arc::ptr_eq(&displayed, s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap()));
+            assert!(Arc::ptr_eq(&displayed, s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap()));
             s.run("layer.reloadData", &json!({"layer":id})).unwrap();
             let expected = Frame::from_grid(&geotiff::read_image_grid(std::io::Cursor::new(&replacement)).unwrap()).unwrap();
             let frame: Frame = serde_json::from_value(s.run("raster.imageGrid", &json!({"layer":id})).unwrap()).unwrap();
@@ -518,7 +524,7 @@ mod tests {
             if replace {
                 let raster = s.map().layer(id).unwrap().raster.clone().unwrap();
                 s.map_mut().layer_mut(id).unwrap().raster = Some(RasterLayer::from_bytes(
-                    raster.data.as_ref().unwrap().as_ref().clone(),
+                    raster.preview_ok("test fixture").unwrap().as_ref().clone(),
                     "replacement.tif",
                     bytes.as_ref().clone(),
                 ));

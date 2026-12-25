@@ -20,7 +20,8 @@ fn indexed(s: &mut Session, p: Value) -> (Vec<f32>, Vec<(String, Option<LossCode
     let mark = s.notice_mark();
     let v = s.run("raster.index", &p).unwrap_or_else(|e| panic!("{p}: {e}"));
     let said = s.notices_since(mark).iter().filter(|n| n.text.contains("no ")).map(|n| (n.text.clone(), n.loss)).collect();
-    let r = s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let r =
+        s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
     (r.bands[0].data.clone(), said)
 }
 

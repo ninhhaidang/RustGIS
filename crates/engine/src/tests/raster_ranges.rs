@@ -101,7 +101,7 @@ fn a_stretch_past_its_range_no_longer_opens_flat() {
     s.run("project.openText", &json!({"text": text})).unwrap();
     for name in ["clip", "deviations"] {
         let rl = s.map().layer_by_name(name).and_then(|l| l.raster.as_ref()).unwrap();
-        let drawn = Colorizer::new(&rl.style, rl.data.as_ref().unwrap(), None);
+        let drawn = Colorizer::new(&rl.style, rl.preview_ok("test fixture").unwrap(), None);
         let grey = |v: f32| drawn.color(&[v], None).unwrap()[0];
         assert!(grey(0.0) < grey(99.0), "{name}: {} to {}", grey(0.0), grey(99.0));
     }

@@ -6891,7 +6891,10 @@ mod tests {
             }
             let said: Vec<String> = h.state().session.notices.iter().map(|n| n.text.clone()).collect();
             let layer = h.state().session.map().layer_by_name("Plan");
-            let georeferenced = layer.and_then(|l| l.raster.as_ref()).and_then(|r| r.data.as_ref()).map(|d| d.georeferenced);
+            let georeferenced = layer
+                .and_then(|l| l.raster.as_ref())
+                .and_then(|r| r.preview_ok("checking georeferencing for the dialog"))
+                .map(|d| d.georeferenced);
             if scan {
                 assert_eq!(georeferenced, Some(false), "{added}: {said:?}");
             } else if added == jpeg {

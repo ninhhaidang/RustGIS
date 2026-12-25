@@ -47,6 +47,7 @@ pub mod world;
 pub mod zarr;
 
 use std::path::Path;
+use std::sync::Arc;
 
 pub use cogwrite::{ExportOptions, ExportSummary, PixelType};
 pub use crs::{Crs, Transformer};
@@ -1121,6 +1122,56 @@ impl ColorHint {
             ColorHint::GrayAlpha if bands >= 2 => Some((1, 0..1)),
             _ => None,
         }
+    }
+}
+
+/// The cells a layer holds, at either source resolution or a reduced resolution.
+/// Cloning shares the original allocation in both cases.
+#[derive(Clone, Debug)]
+pub struct LayerPixels(PixelResolution);
+
+#[derive(Clone, Debug)]
+enum PixelResolution {
+    Whole(Arc<Raster>),
+    Preview(RasterPreview),
+}
+
+/// Reduced-resolution pixels held in place of the original raster.
+#[derive(Clone, Debug)]
+struct RasterPreview(Arc<Raster>);
+
+impl LayerPixels {
+    /// Stores the reader's raster at its reported resolution without copying cells.
+    pub fn new(raster: Arc<Raster>) -> Self {
+        if raster.overview.is_some() { Self(PixelResolution::Preview(RasterPreview(raster))) } else { Self(PixelResolution::Whole(raster)) }
+    }
+
+    /// Returns the pixels only if they were read at source resolution.
+    pub fn whole(&self) -> Option<&Arc<Raster>> {
+        match &self.0 {
+            PixelResolution::Whole(raster) => Some(raster),
+            PixelResolution::Preview(_) => None,
+        }
+    }
+
+    /// Returns the resident pixels when the caller can use a reduced-resolution preview.
+    pub fn preview_ok(&self, _reason: &'static str) -> &Arc<Raster> {
+        match &self.0 {
+            PixelResolution::Whole(raster) | PixelResolution::Preview(RasterPreview(raster)) => raster,
+        }
+    }
+
+    /// Updates metadata on either resolution, preserving sharing until the edit needs a copy.
+    pub fn update<T>(&mut self, _reason: &'static str, update: impl FnOnce(&mut Raster) -> T) -> T {
+        let raster = match &mut self.0 {
+            PixelResolution::Whole(raster) | PixelResolution::Preview(RasterPreview(raster)) => raster,
+        };
+        let was_preview = raster.overview.is_some();
+        let result = update(Arc::make_mut(raster));
+        if raster.overview.is_some() != was_preview {
+            *self = Self::new(raster.clone());
+        }
+        result
     }
 }
 

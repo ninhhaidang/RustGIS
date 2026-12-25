@@ -83,7 +83,12 @@ pub(crate) fn told_uncut(session: &mut Session) {
             continue;
         }
         let Some(layer) = map.layer_by_name(name) else { continue };
-        let pixels = layer.raster.as_ref().and_then(|raster| raster.data.as_ref()).map(Arc::downgrade).unwrap_or_default();
+        let pixels = layer
+            .raster
+            .as_ref()
+            .and_then(|raster| raster.preview_ok("tracking the source allocation"))
+            .map(Arc::downgrade)
+            .unwrap_or_default();
         let checked = Checked { layer: layer.instance_id(), pixels, extent: None };
         session.terrain_blocks_checked.insert(map.instance_id(), checked);
     }
@@ -101,7 +106,12 @@ pub(crate) fn said_removed(session: &mut Session, cut: &str) {
             continue;
         }
         let Some(dem) = map.layer_by_name(name) else { continue };
-        let pixels = dem.raster.as_ref().and_then(|raster| raster.data.as_ref()).map(Arc::downgrade).unwrap_or_default();
+        let pixels = dem
+            .raster
+            .as_ref()
+            .and_then(|raster| raster.preview_ok("tracking the source allocation"))
+            .map(Arc::downgrade)
+            .unwrap_or_default();
         let checked = Checked { layer: dem.instance_id(), pixels, extent: None };
         session.terrain_blocks_checked.insert(map.instance_id(), checked);
     }
@@ -182,7 +192,9 @@ fn landed_impl(session: &mut Session, restoring: bool) {
         if !layer.raster.as_ref().is_some_and(|r| r.is_reading()) {
             opening.remove(&map_id);
         }
-        let Some(raster) = layer.raster.as_ref().and_then(|raster| raster.data.as_ref()) else {
+        let Some(raster) =
+            layer.raster.as_ref().and_then(|raster| raster.preview_ok("surface drawing uses the tile reader where available"))
+        else {
             // A block cut to polygons that can't be read keeps its mark while its pixels are on
             // their way: it was said as the project opened (`told_uncut`).
             if !(polygons && checked.get(&map_id).is_some_and(|old| old.extent.is_none())) {
@@ -367,7 +379,8 @@ mod tests {
         s
     }
     fn load(s: &mut Session, r: Raster) {
-        s.map_mut().layers.iter_mut().find(|l| l.name == "DEM").unwrap().raster.as_mut().unwrap().data = Some(Arc::new(r));
+        s.map_mut().layers.iter_mut().find(|l| l.name == "DEM").unwrap().raster.as_mut().unwrap().data =
+            Some(rustgis_data::raster::LayerPixels::new(Arc::new(r)));
     }
     #[test]
     fn a_small_valid_dem_between_grid_samples_keeps_its_block() {

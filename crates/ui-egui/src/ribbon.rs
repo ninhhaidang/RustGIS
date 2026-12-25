@@ -2166,7 +2166,7 @@ fn terrain_menu(ui: &mut Ui, app: &mut RustGisApp) {
                 .map()
                 .layer_by_name(n)
                 .and_then(|l| l.raster.as_ref())
-                .and_then(|r| r.data.as_ref())
+                .and_then(|r| r.preview_ok("checking the band count for the ribbon"))
                 .and_then(|r| rustgis_engine::render::terrain::raster_footprint(r)),
             _ => None,
         };
@@ -6369,7 +6369,7 @@ fn raster_style_groups(app: &mut RustGisApp, ui: &mut Ui) {
     let Some(layer) = app.session.active_layer.and_then(|id| app.session.map().layer(id)).cloned() else { return };
     let Some(rl) = layer.raster.clone() else { return };
     visibility_and_effects(app, ui, &layer);
-    let Some(data) = rl.data.clone() else {
+    let Some(data) = rl.preview_ok("forming the raster dialog from held metadata").cloned() else {
         group(ui, "Rendering", |ui| {
             let text = if rl.loading() { crate::panes::raster_reading(&rl) } else { tl!("The raster's data couldn't be read.") };
             ui.label(egui::RichText::new(text).size(11.5));
@@ -7827,7 +7827,13 @@ mod tests {
             app.session.run("layer.addDataBytes", &json!({"fileName": "grid.asc", "data": grid})).unwrap();
             let dem = app.session.map().layers.iter().find(|l| l.raster.is_some()).map(|l| l.name.clone()).unwrap();
             app.run("map.terrain", json!({"layer": dem, "block": true})).unwrap();
-            let raster = app.session.map().layer_by_name(&dem).and_then(|l| l.raster.as_ref()).and_then(|r| r.data.clone()).unwrap();
+            let raster = app
+                .session
+                .map()
+                .layer_by_name(&dem)
+                .and_then(|l| l.raster.as_ref())
+                .and_then(|r| r.preview_ok("test fixture").cloned())
+                .unwrap();
             let [x0, y0, x1, y1] = rustgis_engine::render::terrain::raster_footprint(&raster).expect("a footprint");
             let at = if over_the_dem {
                 rustgis_engine::geom::Coord::new((x0 + x1) / 2.0, (y0 + y1) / 2.0)

@@ -94,7 +94,7 @@ fn a_block_is_exported_as_a_glb_with_the_map_as_its_texture_and_walls_meeting_th
     assert_eq!(v["texture"], json!([341, 512]));
     assert_eq!(doc["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"], 0);
     // The ground's corners stand at the DEM's height there, exaggerated.
-    let raster = s.map().layer_by_name(&dem).and_then(|l| l.raster.as_ref()).and_then(|r| r.data.clone()).unwrap();
+    let raster = s.map().layer_by_name(&dem).and_then(|l| l.raster.as_ref()).and_then(|r| r.preview_ok("test fixture").cloned()).unwrap();
     let (ground, _) = mesh(&doc, &bin, 0);
     let (nx, ny) = (v["grid"][0].as_u64().unwrap() as usize, v["grid"][1].as_u64().unwrap() as usize);
     assert_eq!(ground.len(), (nx + 1) * (ny + 1));

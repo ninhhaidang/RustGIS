@@ -116,7 +116,7 @@ fn the_page_line_is_not_a_straight_line_of_longitude_and_latitude() {
     let (_, y) = cam.try_to_screen(map.to_map(AGULHAS_NEGRAS).unwrap(), fw, fh).unwrap();
     let ll = |x: f64| map.to_lonlat(cam.try_to_map(x, y, fw, fh).unwrap()).unwrap();
     let (a, b) = (ll(0.0), ll(fw));
-    let r = &map.layers.first().unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let r = &map.layers.first().unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
     let chord = (0..=100).map(|i| {
         let t = f64::from(i) / 100.0;
         r.bilinear(0, Coord::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)).unwrap()

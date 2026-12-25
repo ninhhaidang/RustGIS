@@ -29,7 +29,7 @@ fn next_value(end: f64, up: bool) -> f64 {
 /// frame for it can't be allocated.
 pub(crate) fn shares(rl: &RasterLayer, mask: &ValueMask, view: &View, place: Place, w: u32, h: u32, full_res: bool) -> Option<Vec<u8>> {
     let n = w as usize * h as usize;
-    let Some(data) = rl.data.as_ref() else { return Some(vec![0; n]) };
+    let Some(data) = rl.preview_ok("drawing the value mask at map resolution") else { return Some(vec![0; n]) };
     let ramp = Ramp::Custom(Box::new(
         CustomRamp::new("mask", RampKind::Sequential, vec![(Some(0.0), Rgba::rgb(0, 0, 0)), (Some(1.0), Rgba::rgb(255, 255, 255))]).ok()?,
     ));

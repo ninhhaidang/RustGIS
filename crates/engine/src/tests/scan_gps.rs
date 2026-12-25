@@ -37,7 +37,7 @@ fn scan_file_points_place_the_stored_pixels() {
                 args["resampling"] = json!(method);
             }
             s.run("raster.georeference", &args).unwrap();
-            let r = s.map().layers.last().unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+            let r = s.map().layers.last().unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
             assert_eq!((r.width, r.height), stored.dimensions(), "EXIF {tag}, {resampling:?}");
             assert!((r.transform.origin_x - 10.).abs() < 1e-9 && (r.transform.origin_y - 2.).abs() < 1e-9);
             for (c, band) in r.bands.iter().take(3).enumerate() {
@@ -102,14 +102,14 @@ fn scan_file_points_survive_pixel_edits_and_reopening() {
     let mut s = portrait(6);
     s.run("raster.georeference", &json!({"layer":"portrait","extent":[10,0,12,4]})).unwrap();
     let args = json!({"layer":"portrait","points":[[0,0,10,2],[40,20,14,0]]});
-    let before = crate::cmd::imagery::raster(&s, &args).unwrap();
+    let before = crate::cmd::imagery::raster(&s, &args, "test fixture").unwrap();
     s.run("raster.editPixels", &json!({"layer":"portrait","polygon":[[10,4],[10.2,4],[10.2,3.8],[10,3.8]],"value":199})).unwrap();
-    let edited = crate::cmd::imagery::raster(&s, &args).unwrap();
+    let edited = crate::cmd::imagery::raster(&s, &args, "test fixture").unwrap();
     assert_eq!(edited.file_grid(), before.file_grid());
     s.run("project.save", &json!({"path":project})).unwrap();
     let mut again = Session::new(Project::default());
     again.run("project.open", &json!({"path":project})).unwrap();
-    let reopened = crate::cmd::imagery::raster(&again, &args).unwrap();
+    let reopened = crate::cmd::imagery::raster(&again, &args, "test fixture").unwrap();
     assert_eq!(reopened.file_grid(), before.file_grid());
     let landed = again.run("raster.georeference", &args).unwrap();
     let placed = out_raster(&again, &landed);
@@ -139,13 +139,14 @@ fn scan_linked_placement_refuses_a_changed_exif_tag() {
 fn scan_file_points_survive_placing_by_extent_and_reopening() {
     let dir = Dir::new("scan-placed");
     let project = dir.0.join("placed.rgis");
-    let layer = |s: &Session| crate::cmd::imagery::raster(s, &json!({"layer":"portrait"})).unwrap();
+    let layer = |s: &Session| crate::cmd::imagery::raster(s, &json!({"layer":"portrait"}), "test fixture").unwrap();
     for (tag, step) in [(6, 1), (2, 1), (6, 2), (1, 2)] {
         let mut s = portrait(tag);
         if step > 1 {
             let r = layer(&s);
             let reduced = (*r).clone().read_at_step(step, (r.width * step, r.height * step));
-            s.map_mut().layers.last_mut().unwrap().raster.as_mut().unwrap().data = Some(std::sync::Arc::new(reduced));
+            s.map_mut().layers.last_mut().unwrap().raster.as_mut().unwrap().data =
+                Some(rustgis_data::raster::LayerPixels::new(std::sync::Arc::new(reduced)));
         }
         let original = layer(&s);
         s.run("raster.georeference", &json!({"layer":"portrait","extent":[10,0,12,4]})).unwrap();
@@ -275,11 +276,11 @@ fn scan_file_shift_refuses_a_reload_at_the_same_path() {
         let job = read_ahead(&mut s, "raster.georeference", &args).unwrap();
         std::fs::write(&path, jpeg_scan_size(tag, 20, 10)).unwrap();
         s.run("layer.reloadData", &json!({"layer":id})).unwrap();
-        let r = crate::cmd::imagery::raster(&s, &args).unwrap();
+        let r = crate::cmd::imagery::raster(&s, &args, "test fixture").unwrap();
         assert_eq!(r.file_grid().size(), (20, 10));
         let read = job.run(&Control::new()).unwrap();
         assert!(read_land(&mut s, read).unwrap_err().contains("layer changed"));
-        assert!(std::sync::Arc::ptr_eq(&r, &crate::cmd::imagery::raster(&s, &args).unwrap()));
+        assert!(std::sync::Arc::ptr_eq(&r, &crate::cmd::imagery::raster(&s, &args, "test fixture").unwrap()));
     }
 }
 
@@ -304,8 +305,8 @@ fn jpeg_placement_reopens_in_the_order_used_to_lay_out_the_scan() {
         again.run("project.open", &json!({"path":project})).unwrap();
         assert_eq!(again.map().layers.len(), 2);
         for (before, after) in s.map().layers.iter().zip(&again.map().layers) {
-            let a = before.raster.as_ref().unwrap().data.as_ref().unwrap();
-            let b = after.raster.as_ref().unwrap().data.as_ref().unwrap();
+            let a = before.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
+            let b = after.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
             assert_eq!((b.width, b.height), if tag == 6 { (20, 40) } else { (40, 20) });
             assert_eq!(a.transform, b.transform);
             assert_eq!(a.bands[0].data, b.bands[0].data);
@@ -323,7 +324,7 @@ fn jpeg_placement_reopens_in_the_order_used_to_lay_out_the_scan() {
         old.run("project.open", &json!({"path":project})).unwrap();
         assert_eq!(old.map().layers.len(), 2);
         for layer in &old.map().layers {
-            let scan = layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+            let scan = layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
             assert_eq!((scan.width, scan.height), stored.dimensions(), "EXIF {tag}");
             assert_eq!((scan.transform.pixel_width, scan.transform.pixel_height), (0.05, -0.05));
             assert!(scan.bands[0].data.iter().copied().eq(stored.pixels().map(|p| f32::from(p[0]))));
@@ -385,7 +386,7 @@ fn a_jpeg_without_a_gps_position_opens_as_a_scan_and_one_with_a_position_stays_a
     assert_eq!(said(&s, mark), 0, "a clean scan says nothing: {:?}", s.notices_since(mark));
     let layer = s.map().layers.last().unwrap();
     let raster = layer.raster.as_ref().expect("a scan is a raster layer");
-    assert!(raster.data.as_ref().is_some_and(|d| !d.georeferenced), "marked not georeferenced");
+    assert!(raster.preview_ok("test fixture").is_some_and(|d| !d.georeferenced), "marked not georeferenced");
     assert!(s.map().layer_by_name("Photos").is_none());
 
     s.run("layer.addData", &json!({"path": b.display().to_string()})).unwrap();
@@ -513,7 +514,7 @@ fn a_jpeg_without_a_position_and_with_a_world_file_keeps_its_route() {
     let mut s = Session::new(Project::default());
     s.run("layer.addData", &json!({"path": file})).unwrap();
     let raster = s.map().layers.last().and_then(|l| l.raster.as_ref()).expect("a raster");
-    assert!(raster.data.as_ref().is_some_and(|d| d.georeferenced), "placed by its world file");
+    assert!(raster.preview_ok("test fixture").is_some_and(|d| d.georeferenced), "placed by its world file");
 }
 
 /// #4857: a JPEG with no position read ahead as a scan lands as one, as the desktop runs a local file, even if the file is

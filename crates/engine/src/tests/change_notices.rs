@@ -40,7 +40,7 @@ fn change(s: &mut Session, after: &str, method: &str) -> (Vec<f32>, Vec<(LossCod
     let mark = s.notice_mark();
     let out = format!("{after} {method}");
     s.run("raster.change", &json!({"before": "before", "after": after, "method": method, "name": out})).unwrap();
-    let r = s.map().layer_by_name(&out).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let r = s.map().layer_by_name(&out).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
     let said = s.notices_since(mark).iter().filter_map(|n| Some((n.loss?, n.text.clone()))).collect();
     (r.bands.first().unwrap().data.clone(), said)
 }
@@ -129,7 +129,7 @@ fn a_result_past_32_bit_floats_is_counted() {
     let said: Vec<_> = s.notices_since(mark).iter().filter_map(|n| Some((n.loss?, n.text.clone()))).collect();
     let text = "before difference after: 1 cell past the range of 32-bit floats (±3.4 × 10^38) has no value".to_string();
     assert_eq!(said, vec![(LossCode::DroppedValue, text)]);
-    let r = s.map().layer_by_name("out").unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let r = s.map().layer_by_name("out").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
     assert_eq!(r.bands.first().unwrap().data, vec![NODATA, 1.0, 1.0, 1.0]);
 }
 

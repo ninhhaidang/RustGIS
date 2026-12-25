@@ -378,7 +378,8 @@ mod tests {
             read.phase = Some((store, plan));
             app.ui.geolibre_zarr.push(read);
             poll(&mut app, &egui::Context::default());
-            let loaded = app.session.project.maps[target].layer(layer).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+            let loaded =
+                app.session.project.maps[target].layer(layer).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
             assert_eq!(loaded.crs, rustgis_engine::data::raster::Crs::from_epsg(code).unwrap());
             assert_eq!(loaded.value(0, 0, 1), Some(1.0));
             let notices = app.session.notices_since(mark);

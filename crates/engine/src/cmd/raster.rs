@@ -36,9 +36,14 @@ pub(crate) const OVERVIEW_PENDING: &str = "the raster overview is still being re
 /// A raster layer's pixels, or why it has none, each said the same way wherever pixels are read:
 /// its overview still being read (a preview's or a web address's), the read that failed (its
 /// overview cancelled), or none loaded; no raster layer at all is what `missing` says.
-pub(crate) fn pixels_of(layer: Option<&RasterLayer>, name: &str, missing: impl FnOnce() -> String) -> Result<Arc<Raster>, String> {
+pub(crate) fn pixels_of(
+    layer: Option<&RasterLayer>,
+    name: &str,
+    reason: &'static str,
+    missing: impl FnOnce() -> String,
+) -> Result<Arc<Raster>, String> {
     let Some(rl) = layer else { return Err(missing()) };
-    if let Some(data) = &rl.data {
+    if let Some(data) = rl.preview_ok(reason) {
         return Ok(data.clone());
     }
     Err(if rl.overview_reading() {
@@ -226,7 +231,7 @@ fn curve(s: &mut Session, p: &Value) -> CmdResult {
             Some(curve::checked_points(&raw)?)
         }
     };
-    let (id, _) = get(s, p)?;
+    let (id, _) = get(s, p, "checking that the raster style has a loaded source")?;
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     let name = l.name.clone();
     let rl = l.raster.as_mut().ok_or_else(|| format!("{name} isn't a raster layer"))?;
@@ -301,11 +306,11 @@ fn export_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::In
 }
 
 /// The raster layer named by `p` (default: active layer) and its data.
-fn get(s: &Session, p: &Value) -> Result<(u32, Arc<Raster>), String> {
+fn get(s: &Session, p: &Value, reason: &'static str) -> Result<(u32, Arc<Raster>), String> {
     let id = s.layer_id(p)?;
     let l = s.map().layer(id).ok_or("no such layer")?;
     let rl = l.raster.as_ref().ok_or_else(|| format!("{} isn't a raster layer", l.name))?;
-    let data = rl.data.clone().ok_or_else(|| {
+    let data = rl.preview_ok(reason).cloned().ok_or_else(|| {
         if rl.overview_reading() {
             format!("{}: {OVERVIEW_PENDING}", l.name)
         } else {
@@ -342,7 +347,7 @@ enum Units {
 }
 
 fn units_plan(s: &Session, p: &Value, web: bool) -> Result<Units, String> {
-    let (id, data) = get(s, p)?;
+    let (id, data) = get(s, p, "reading the current scale and offset before rereading the layer")?;
     let l = s.map().layer(id).ok_or("no such layer")?;
     let layer = l.raster.as_ref().ok_or("no such layer")?;
     let shown = data.in_physical_units;
@@ -414,7 +419,7 @@ fn keep_no_step(s: &mut Session) {
 /// The pixels of the layer read again. In the browser a read by address lands after the command,
 /// too late to check, and the raster shown would be gone if it failed: not installed.
 pub(crate) fn units_pixels(name: &str, new: &RasterLayer) -> Result<Arc<Raster>, String> {
-    new.data.clone().ok_or_else(|| {
+    new.preview_ok("checking the replacement raster's geometry").cloned().ok_or_else(|| {
         format!(
             "{name}: the web app can't check this raster's address before replacing it, so the layer was not changed: add it again with \"scaled\" set"
         )
@@ -572,7 +577,7 @@ fn valid_range(lo: f64, hi: f64) -> bool {
 /// layer to share.
 fn like_stretch(s: &Session, name: &str) -> Result<Stretch, String> {
     let rl = s.map().layer_by_name(name).and_then(|l| l.raster.as_ref()).ok_or_else(|| format!("no raster layer '{name}'"))?;
-    let r = rl.data.as_ref().ok_or_else(|| format!("{name}: the raster's data couldn't be read"))?;
+    let r = rl.preview_ok("reading band metadata").ok_or_else(|| format!("{name}: the raster's data couldn't be read"))?;
     let channels = rl.style.renderer.bands().len().min(3);
     let mut pairs = [[0.0; 2]; 3];
     for (i, pair) in pairs.iter_mut().enumerate().take(channels) {
@@ -691,7 +696,7 @@ fn notify_left_aside(s: &mut Session, p: &Value, code: Option<&str>, from_layer:
 
 /// Applies `f` to the raster layer named by `p`.
 fn with(s: &mut Session, p: &Value, f: impl FnOnce(&mut RasterLayer, &Raster) -> Result<(), String>) -> CmdResult {
-    let (id, data) = get(s, p)?;
+    let (id, data) = get(s, p, "changing how the held raster is drawn")?;
     let rl = s.map_mut().layer_mut(id).and_then(|l| l.raster.as_mut()).ok_or("no such layer")?;
     f(rl, &data)?;
     Ok(Value::Null)
@@ -798,7 +803,7 @@ pub(crate) fn add_overlay(s: &mut Session, name: &str, r: raster::Raster, zoom: 
 fn set_default_style(s: &mut Session, p: &Value) -> CmdResult {
     let mut d = if b(p, "reset") == Some(true) { RasterDefaults::default() } else { s.raster_defaults.clone() };
     if b(p, "fromLayer") == Some(true) {
-        let (id, _) = get(s, p)?;
+        let (id, _) = get(s, p, "reading the current display style")?;
         let l = s.map().layer(id).ok_or("no such layer")?;
         let style = &l.raster.as_ref().ok_or_else(|| format!("{} isn't a raster layer", l.name))?.style;
         let RasterRenderer::Stretch { ramp, invert, .. } = &style.renderer else {
@@ -957,10 +962,12 @@ fn add_raster_with_reason(
     let mut laid = None;
     // A placement given (a PDF's layers) is said by the caller, once for them all.
     let given = layer.placement.is_some();
-    if let Some(d) = layer.data.as_mut().filter(|d| !d.georeferenced) {
+    if let Some(d) = layer.data.as_mut().filter(|d| !d.preview_ok("checking whether the scan needs placement").georeferenced) {
         // Where it is to lie when given (a PDF's layers all lie where the first does).
-        let bbox = layer.placement.unwrap_or_else(|| scan_box(s, d.width, d.height));
-        Arc::make_mut(d).place(bbox).map_err(|e| format!("{name}: {e}"))?;
+        let grid = d.preview_ok("placing the displayed scan in the view");
+        let bbox = layer.placement.unwrap_or_else(|| scan_box(s, grid.width, grid.height));
+        d.update("placing the displayed scan in the view", |scan| scan.place(bbox)).map_err(|e| format!("{name}: {e}"))?;
+        let d = d.preview_ok("reading the placed scan's orientation");
         layer.placement = Some(bbox);
         // Reopening the original JPEG recomputes its sampling step. Only
         // a box chosen for turned or mirrored pixels needs the marker here.
@@ -976,7 +983,7 @@ fn add_raster_with_reason(
     }
     // File RGB styles already have the default stretch and resampling. Other default styles
     // can take the default ramp when their renderer is a single-band stretch.
-    if let Some(d) = layer.data.clone()
+    if let Some(d) = layer.preview_ok("checking source metadata when adding the layer").cloned()
         && s.raster_defaults != RasterDefaults::default()
         && layer.style == RasterStyle::default_for(&d)
     {
@@ -988,7 +995,10 @@ fn add_raster_with_reason(
         i += 1;
         unique = format!("{name} ({i})");
     }
-    let (w, h, n, overview) = layer.data.as_ref().map(|d| (d.width, d.height, d.band_count(), d.overview)).unwrap_or_default();
+    let (w, h, n, overview) = layer
+        .preview_ok("reporting the held grid and its overview size")
+        .map(|d| (d.width, d.height, d.band_count(), d.overview))
+        .unwrap_or_default();
     read_notices(s, &unique, &mut layer, reason.as_ref());
     let empty_before = super::map_is_empty(s);
     let id = s.map_mut().add_raster(unique.clone(), layer);
@@ -3036,7 +3046,7 @@ fn say_unused_z_scaling(s: &mut Session, p: &Value) {
 }
 
 fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
-    let (id, r) = get(s, p)?;
+    let (id, r) = get(s, p, "styling the held raster")?;
     let kind = symbology_kind(p);
     // A custom ramp deleted from the project is still found on the raster that uses it.
     let ramp = ps(p, "ramp")
@@ -3474,7 +3484,9 @@ fn relief_landing(l: &rustgis_map::Layer) -> bool {
 fn texture_holes(l: &rustgis_map::Layer) -> usize {
     let Some(rl) = l.raster.as_ref().filter(|rl| !rl.reads_in_place()) else { return 0 };
     let RasterRenderer::ShadedRelief { band, texture, .. } = rl.style.renderer else { return 0 };
-    let Some(stats) = rl.data.as_ref().and_then(|r| r.bands.get(band)).map(|b| &b.stats) else { return 0 };
+    let Some(stats) = rl.preview_ok("display statistics for the water level").and_then(|r| r.bands.get(band)).map(|b| &b.stats) else {
+        return 0;
+    };
     if texture > 0.0 && stats.count > 0 { stats.no_value } else { 0 }
 }
 
@@ -3518,7 +3530,7 @@ fn outside_land_elevations(stats: &raster::BandStats) -> Option<NoticeText> {
 fn relief_outside_land(l: &rustgis_map::Layer) -> Option<NoticeText> {
     let rl = l.raster.as_ref()?;
     let RasterRenderer::ShadedRelief { band, .. } = rl.style.renderer else { return None };
-    outside_land_elevations(&rl.data.as_ref()?.bands.get(band)?.stats)
+    outside_land_elevations(&rl.preview_ok("display statistics for the water level")?.bands.get(band)?.stats)
 }
 
 /// The land elevation's lowest and highest, as a notice's literal arguments.
@@ -4245,7 +4257,7 @@ fn mask(s: &mut Session, p: &Value) -> CmdResult {
 }
 
 fn bands(s: &mut Session, p: &Value) -> CmdResult {
-    let (_, r) = get(s, p)?;
+    let (_, r) = get(s, p, "selecting display bands")?;
     if r.band_count() < 3 {
         return Err("band combinations need a raster with at least three bands".into());
     }
@@ -4259,7 +4271,7 @@ fn bands(s: &mut Session, p: &Value) -> CmdResult {
         }
         Some(v) => return Err(format!("unknown band combination '{v}'")),
         None => {
-            let cur = match get(s, p)
+            let cur = match get(s, p, "reading the RGB display style")
                 .ok()
                 .and_then(|(id, _)| s.map().layer(id).and_then(|l| l.raster.as_ref()).map(|rl| rl.style.renderer.clone()))
             {
@@ -4521,7 +4533,7 @@ fn file_extension(name: &str) -> String {
 }
 
 fn info(s: &mut Session, p: &Value) -> CmdResult {
-    let (id, r) = get(s, p)?;
+    let (id, r) = get(s, p, "describing the held grid")?;
     let rl = s.map().layer(id).and_then(|l| l.raster.as_ref()).ok_or("no layer")?;
     let source = match rl.path.as_deref() {
         Some(path) if !s.policy_user() && rustgis_map::tiles::is_local_archive(path) => rl.file_name.clone(),
@@ -4593,7 +4605,7 @@ fn export_options(p: &Value) -> Result<Option<raster::ExportOptions>, String> {
 /// GeoTIFF bytes of a raster layer (band is 1-based; RGB rasters keep their colour bands; `cog`
 /// makes it a cloud-optimised one).
 pub fn geotiff_bytes(s: &mut Session, p: &Value) -> Result<(String, Vec<u8>), String> {
-    let (id, r) = get(s, p)?;
+    let (id, r) = get(s, p, "encoding the held grid for export")?;
     let file_name = format!("{}.tif", r.name);
     let cog = b(p, "cog") == Some(true);
     let options = export_options(p)?;
@@ -4677,12 +4689,13 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
         let download = s.download_room()?;
         let mut layer = layer.clone();
         return Ok(Box::new(move || {
-            let raster = layer.wait_for_overview()?;
-            let (bi, every) = export_band(&params, &raster, cog)?;
-            export_pixels(&raster, bi, every, cog, options, &path, download)
+            let pixels = layer.wait_for_overview()?;
+            let raster = pixels.preview_ok("the export reports the reduced resolution of the file it writes");
+            let (bi, every) = export_band(&params, raster, cog)?;
+            export_pixels(raster, bi, every, cog, options, &path, download)
         }));
     }
-    let (id, r) = get(s, p)?;
+    let (id, r) = get(s, p, "the export reports the reduced resolution of the file it writes")?;
     let cog = b(p, "cog") == Some(true);
     let (bi, every) = export_band(p, &r, cog)?;
     let download = s.download_room()?;
@@ -5170,7 +5183,7 @@ pub fn pixels_at(s: &Session, lon: f64, lat: f64, keep: impl Fn(&rustgis_map::La
             }
             return Some((i, pixel));
         }
-        let r = layer.data.as_ref()?;
+        let r = layer.preview_ok("identifying cells in a raster held without a tile reader")?;
         let (col, row) = r.pixel_at(c)?;
         let vals: Vec<Option<f32>> = r
             .bands
@@ -5617,7 +5630,8 @@ mod tests {
         let rl = s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
         assert!(rl.data.is_none());
         release.send(()).unwrap();
-        let held = rl.wait_for_overview().unwrap();
+        let pixels = rl.wait_for_overview().unwrap();
+        let held = pixels.preview_ok("checking the loaded overview");
         assert_eq!((held.width, held.height), (32, 32));
         assert_eq!(held.extent(), bounds);
         let full = cog::point_from_file_blocking(name.to_string(), rustgis_geom::Coord::new(lon, lat)).unwrap().unwrap();
@@ -5827,7 +5841,7 @@ mod tests {
             for id in [first, second] {
                 let layer = session.map().layer(id).unwrap().raster.as_ref().unwrap();
                 assert!(layer.reads_in_place());
-                assert_eq!(layer.data.as_ref().unwrap().bands[0].name, "Height");
+                assert_eq!(layer.preview_ok("test fixture").unwrap().bands[0].name, "Height");
             }
             let pending = read_raster_as(name, None, false, true, None).unwrap();
             let RasterAdmission::Tiled(pending_header) = &pending.admission else { panic!("expected the in-place header") };
@@ -5844,9 +5858,9 @@ mod tests {
             let reopened = session.map_mut().layer_mut(first).unwrap().raster.as_mut().unwrap();
             reopened.reload().unwrap();
             assert!(reopened.reads_in_place());
-            assert_eq!(reopened.data.as_ref().unwrap().bands[0].name, "Revised elevation");
+            assert_eq!(reopened.preview_ok("test fixture").unwrap().bands[0].name, "Revised elevation");
             let other = session.map().layer(second).unwrap().raster.as_ref().unwrap();
-            assert_eq!(other.data.as_ref().unwrap().bands[0].name, "Height");
+            assert_eq!(other.preview_ok("test fixture").unwrap().bands[0].name, "Height");
             limit.set(before);
         });
         cog::forget_local_file(name);

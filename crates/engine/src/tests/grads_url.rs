@@ -25,7 +25,7 @@ fn a_grads_descriptor_is_added_by_address_and_reopens() {
         .run("layer.addUrl", &json!({"url": format!("{base}/r/S1.ctl?token=1"), "layer": "rr", "crs": "EPSG:3857", "scaled": true}))
         .unwrap();
     let layer = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap();
-    let r = layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+    let r = layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
     assert_eq!((r.width, r.height, r.value(0, 1, 0)), (4, 3, Some(603.0)));
     let e = r.extent();
     assert!((e.min_x - -82.25).abs() < 1e-9 && (e.max_x - -80.25).abs() < 1e-9, "{e:?}");
@@ -60,7 +60,7 @@ fn a_grads_descriptor_is_added_by_address_and_reopens() {
     let saved = serde_json::to_string(&s.project).unwrap();
     let mut t = Session::new(Project::default());
     t.run("project.openText", &json!({"text": saved})).unwrap();
-    let again = t.map().layer_by_name("S1").and_then(|l| l.raster.as_ref()).and_then(|r| r.data.as_ref()).unwrap();
+    let again = t.map().layer_by_name("S1").and_then(|l| l.raster.as_ref()).and_then(|r| r.preview_ok("test fixture")).unwrap();
     assert_eq!((again.value(0, 2, 2), again.nodata), (Some(7.0), Some(0.0)));
     assert_eq!(asked.lock().unwrap().len(), 2);
 }
@@ -164,7 +164,7 @@ fn a_clean_grads_address_says_only_what_it_assumed_and_keeps() {
     let mark = s.notice_mark();
     let r = s.run("layer.addUrl", &json!({"url": format!("{base}/f/F.ctl")})).unwrap();
     let layer = s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap();
-    let grid = layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+    let grid = layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
     // The file stores south first: the raster's first row is the northern one.
     assert_eq!((grid.value(0, 0, 0), grid.value(0, 1, 1)), (Some(3.0), Some(2.0)));
     let notices = s.notices_since(mark);
@@ -203,7 +203,16 @@ fn the_apps_download_of_a_grads_address_is_added_from_its_bytes() {
 
     // Added as the app adds a download: `layer.addDownload` with the bytes landed.
     let check = |s: &Session, r: &Value| {
-        let grid = s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().clone();
+        let grid = s
+            .map()
+            .layer(r["layer"].as_u64().unwrap() as u32)
+            .unwrap()
+            .raster
+            .as_ref()
+            .unwrap()
+            .preview_ok("test fixture")
+            .unwrap()
+            .clone();
         assert_eq!((grid.width, grid.height, grid.value(0, 1, 0)), (4, 3, Some(603.0)));
     };
     let mut s = Session::new(Project::default());
@@ -273,7 +282,7 @@ fn a_grads_address_says_the_variables_and_times_it_leaves_out() {
     let r = s.run("layer.addUrl", &json!({"url": format!("{base}/m/M.ctl")})).unwrap();
     // The first variable at the first time: its south row first in the file, so north first here.
     let layer = s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap();
-    let grid = layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+    let grid = layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
     assert_eq!((grid.value(0, 0, 0), grid.value(0, 1, 1)), (Some(3.0), Some(2.0)));
     let notices = s.notices_since(mark);
     assert_eq!(
@@ -333,7 +342,7 @@ fn a_moved_grads_descriptor_has_its_data_file_beside_where_it_answered() {
     );
     let grid_at = |s: &Session, r: &Value| {
         let l = s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap();
-        l.raster.as_ref().unwrap().data.as_ref().unwrap().value(0, 1, 0)
+        l.raster.as_ref().unwrap().preview_ok("test fixture").unwrap().value(0, 1, 0)
     };
     for path in ["/catalog", "/old"] {
         let mut s = Session::new(Project::default());
@@ -438,7 +447,16 @@ fn undef_false_by_address_keeps_the_cells_in_the_grid_kept() {
     let mut s = Session::new(Project::default());
     let mark = s.notice_mark();
     let result = s.run("layer.addUrl", &json!({"url": url, "undef": false})).unwrap();
-    let r = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let r = s
+        .map()
+        .layer(result["layer"].as_u64().unwrap() as u32)
+        .unwrap()
+        .raster
+        .as_ref()
+        .unwrap()
+        .preview_ok("test fixture")
+        .cloned()
+        .unwrap();
     assert_eq!((r.nodata, r.value(0, 0, 0), r.value(0, 1, 0)), (None, Some(0.0), Some(603.0)));
     assert_eq!((r.bands[0].stats.count, r.bands[0].stats.min), (12, 0.0), "the kept cells are counted");
     let notices = s.notices_since(mark);
@@ -449,7 +467,7 @@ fn undef_false_by_address_keeps_the_cells_in_the_grid_kept() {
     assert!(!saved["requires"].as_array().is_some_and(|r| r.contains(&json!("grads-undef-kept"))), "{saved}");
     let mut t = Session::new(Project::default());
     t.run("project.openText", &json!({"text": saved.to_string()})).unwrap();
-    let again = t.map().layer_by_name("S1").and_then(|l| l.raster.as_ref()).and_then(|r| r.data.as_ref()).unwrap();
+    let again = t.map().layer_by_name("S1").and_then(|l| l.raster.as_ref()).and_then(|r| r.preview_ok("test fixture")).unwrap();
     assert_eq!((again.nodata, again.value(0, 0, 0)), (None, Some(0.0)));
 
     // The app's download, read off the frame as it lands.
@@ -463,7 +481,16 @@ fn undef_false_by_address_keeps_the_cells_in_the_grid_kept() {
     let id = s.download_started();
     assert!(s.download_landed_page(id, pack.clone(), name.clone(), &kept, page));
     let added = s.run("layer.addDownload", &json!({"id": id, "url": url, "undef": false})).unwrap();
-    let r = s.map().layer(added["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let r = s
+        .map()
+        .layer(added["layer"].as_u64().unwrap() as u32)
+        .unwrap()
+        .raster
+        .as_ref()
+        .unwrap()
+        .preview_ok("test fixture")
+        .cloned()
+        .unwrap();
     assert_eq!((r.nodata, r.value(0, 0, 0)), (None, Some(0.0)));
     // Read off the frame without it, the read isn't taken for an add asked with it.
     let plain = json!({});
@@ -472,7 +499,16 @@ fn undef_false_by_address_keeps_the_cells_in_the_grid_kept() {
     let id = s.download_started();
     assert!(s.download_landed_page(id, pack.clone(), name, &plain, page));
     let added = s.run("layer.addDownload", &json!({"id": id, "url": url, "undef": false})).unwrap();
-    let r = s.map().layer(added["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let r = s
+        .map()
+        .layer(added["layer"].as_u64().unwrap() as u32)
+        .unwrap()
+        .raster
+        .as_ref()
+        .unwrap()
+        .preview_ok("test fixture")
+        .cloned()
+        .unwrap();
     assert_eq!((r.nodata, r.value(0, 0, 0)), (None, Some(0.0)));
 
     // Another type is refused before anything is fetched; a download's stays to be added again.
@@ -496,7 +532,16 @@ fn undef_for_another_address_is_said_ignored() {
     let mut s = Session::new(Project::default());
     let mark = s.notice_mark();
     let result = s.run("layer.addUrl", &json!({"url": format!("{base}/g/grid.asc"), "undef": false})).unwrap();
-    let r = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let r = s
+        .map()
+        .layer(result["layer"].as_u64().unwrap() as u32)
+        .unwrap()
+        .raster
+        .as_ref()
+        .unwrap()
+        .preview_ok("test fixture")
+        .cloned()
+        .unwrap();
     assert_eq!(r.nodata, Some(-9999.0));
     let notices = s.notices_since(mark);
     assert_eq!(notices.iter().filter(|n| n.text == crate::cmd::raster::GRADS_UNDEF_IGNORED).count(), 1, "{notices:?}");
@@ -505,7 +550,7 @@ fn undef_for_another_address_is_said_ignored() {
 
 /// A raster layer's grid, by the layer an add answered.
 fn grid_of(s: &Session, r: &Value) -> std::sync::Arc<rustgis_data::raster::Raster> {
-    s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap()
+    s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap()
 }
 
 /// The same grid: its size, place, no-data value and every cell.
@@ -539,7 +584,7 @@ fn a_grads_data_file_by_address_is_read_with_the_descriptor_given_and_reopens() 
     let saved = serde_json::to_string(&s.project).unwrap();
     let mut t = Session::new(Project::default());
     t.run("project.openText", &json!({"text": saved})).unwrap();
-    let again = t.map().layer_by_name("given").and_then(|l| l.raster.as_ref()).and_then(|r| r.data.clone()).unwrap();
+    let again = t.map().layer_by_name("given").and_then(|l| l.raster.as_ref()).and_then(|r| r.preview_ok("test fixture").cloned()).unwrap();
     same_grid(&again, &grid_of(&s, &own));
     assert_eq!(asked.lock().unwrap().len(), 3);
 }
@@ -750,7 +795,7 @@ fn a_box_of_a_grads_address_fetches_only_its_rows() {
         let saved = serde_json::to_string(&s.project).unwrap();
         let mut t = Session::new(Project::default());
         t.run("project.openText", &json!({"text": saved})).unwrap();
-        let again = t.map().layer_by_name("G").and_then(|l| l.raster.as_ref()).and_then(|r| r.data.as_ref()).unwrap();
+        let again = t.map().layer_by_name("G").and_then(|l| l.raster.as_ref()).and_then(|r| r.preview_ok("test fixture")).unwrap();
         assert_eq!((again.width, again.height, again.value(0, 1, 1)), (2, 2, Some(cells[3])));
         assert_eq!(asked.lock().unwrap().len(), 2);
     }

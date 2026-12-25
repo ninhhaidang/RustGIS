@@ -178,7 +178,7 @@ fn source_of(app: &RustGisApp, layer: &str) -> Option<(u64, u32)> {
 
 /// The pixels of the raster `layer` names now, for [`Spectral::read_on`] (none when it has none).
 fn data_of(app: &RustGisApp, layer: &str) -> std::sync::Weak<rustgis_engine::data::raster::Raster> {
-    let data = app.session.map().layer_by_name(layer).and_then(|l| l.raster.as_ref()?.data.as_ref());
+    let data = app.session.map().layer_by_name(layer).and_then(|l| l.raster.as_ref()?.preview_ok("listing bands"));
     data.map(std::sync::Arc::downgrade).unwrap_or_default()
 }
 
@@ -248,7 +248,7 @@ pub fn multiband(app: &RustGisApp) -> Rasters {
     let mut out = Rasters { names: Vec::new(), shadowed: 0, unread: 0 };
     for l in &map.layers {
         let Some(r) = l.raster.as_ref() else { continue };
-        match r.data.as_ref() {
+        match r.preview_ok("displaying spectral band metadata") {
             Some(data) if data.band_count() >= 2 => {
                 if map.layer_by_name(&l.name).map(|f| f.id) == Some(l.id) {
                     out.names.push(l.name.clone());
@@ -270,7 +270,7 @@ pub fn offered(app: &RustGisApp, info: &Value) -> Option<u32> {
     }
     let id = info["layerId"].as_u64().and_then(|id| u32::try_from(id).ok())?;
     let layer = app.session.map().layer(id)?;
-    layer.raster.as_ref().and_then(|r| r.data.as_ref()).filter(|r| r.band_count() >= 2).map(|_| id)
+    layer.raster.as_ref().and_then(|r| r.preview_ok("checking spectral band count")).filter(|r| r.band_count() >= 2).map(|_| id)
 }
 
 /// Identify's Spectral Profile button: opens the section on the layer `id` and adds the point.
@@ -943,7 +943,7 @@ mod tests {
     fn pair_scene_with_file(layer: &mut rustgis_engine::map::raster::RasterLayer, path: &std::path::Path) -> Result<(), String> {
         let revision = rustgis_engine::data::raster::FileRevision::of(path).ok_or("no fixture revision")?;
         let held = layer.data.as_mut().ok_or("no held scene")?;
-        std::sync::Arc::make_mut(held).set_embedded_source_revision(revision);
+        held.update("pairing the test overview with its source", |raster| raster.set_embedded_source_revision(revision));
         layer.path = Some(path.display().to_string());
         layer.in_place = true;
         Ok(())
@@ -1119,9 +1119,11 @@ mod tests {
         let id = app.session.map().layer_by_name("scene").unwrap().id;
         let raster = app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
         pair_scene_with_file(raster, file.path()).unwrap();
-        for band in &mut std::sync::Arc::make_mut(raster.data.as_mut().unwrap()).bands {
-            band.data.fill(7.);
-        }
+        raster.data.as_mut().unwrap().update("filling the test preview", |held| {
+            for band in &mut held.bands {
+                band.data.fill(7.);
+            }
+        });
         let mut polygon = Dataset::new("Spectral zone", GeometryType::Polygon, vec![]);
         polygon.push(
             Some(Geometry::Polygon(vec![vec![vec![
@@ -1171,9 +1173,11 @@ mod tests {
             app.run("layer.addDataBytes", json!({"fileName":"other.tif","data":rgb_tiff_b64(true)})).unwrap();
             let other = app.session.map().layer_by_name("other").unwrap().id;
             let raster = app.session.map_mut().layer_mut(other).unwrap().raster.as_mut().unwrap();
-            for band in &mut std::sync::Arc::make_mut(raster.data.as_mut().unwrap()).bands {
-                band.data.fill(99.);
-            }
+            raster.data.as_mut().unwrap().update("filling the test preview", |held| {
+                for band in &mut held.bands {
+                    band.data.fill(99.);
+                }
+            });
             let file = tempfile::Builder::new().suffix(".tif").tempfile().unwrap();
             std::fs::write(file.path(), base64::engine::general_purpose::STANDARD.decode(rgb_tiff_b64(true)).unwrap()).unwrap();
             let id = app.session.map().layer_by_name("scene").unwrap().id;
@@ -1198,7 +1202,7 @@ mod tests {
                 }
             } else if case == "replaced pixels" {
                 let raster = app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
-                std::sync::Arc::make_mut(raster.data.as_mut().unwrap()).bands[0].data[0] = 99.;
+                raster.data.as_mut().unwrap().update("changing a test pixel", |held| held.bands[0].data[0] = 99.);
             }
             follow(&mut app, &egui::Context::default());
             assert!(app.workflow.spectral.pending.is_empty());
@@ -1342,10 +1346,11 @@ mod tests {
             let id = app.session.map().layer_by_name("scene").unwrap().id;
             let raster = app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
             pair_scene_with_file(raster, file.path()).unwrap();
-            let held = std::sync::Arc::make_mut(raster.data.as_mut().unwrap());
-            for band in &mut held.bands {
-                band.data.fill(7.);
-            }
+            raster.data.as_mut().unwrap().update("filling the test preview", |held| {
+                for band in &mut held.bands {
+                    band.data.fill(7.);
+                }
+            });
             app.workflow.layer = "scene".into();
             app.reads_off_frame = true;
             if direct {
@@ -1397,9 +1402,11 @@ mod tests {
             h.state_mut().session.run("layer.rename", &json!({"layer":id,"name":"old scene"})).unwrap();
             let mut raster = h.state().session.map().layer(id).unwrap().raster.clone().unwrap();
             raster.in_place = false;
-            for band in &mut std::sync::Arc::make_mut(raster.data.as_mut().unwrap()).bands {
-                band.data.fill(99.);
-            }
+            raster.data.as_mut().unwrap().update("filling the test preview", |held| {
+                for band in &mut held.bands {
+                    band.data.fill(99.);
+                }
+            });
             let other = h.state_mut().session.map_mut().add_raster("scene", raster);
             assert_ne!(other, id);
             h.run_steps(2);

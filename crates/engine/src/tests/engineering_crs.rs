@@ -247,14 +247,14 @@ fn a_scan_on_an_engineering_map_is_not_placed_on_the_globe() {
     let points = json!({"layer": "scan", "points": [[0, 0, 10.0, 50.0], [2, 2, 10.1, 49.9]]});
     let e = s.run("raster.georeference", &points).unwrap_err();
     assert!(e.contains("can't show it placed by longitude/latitude"), "{e}");
-    let scan = s.map().layer_by_name("scan").unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let scan = s.map().layer_by_name("scan").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
     assert!(!scan.georeferenced);
     assert_eq!(s.map().projection, Projection::Engineering);
     // Fitted to the view, it is placed in the drawing's metres, on the drawing's map.
     s.view_size = (800.0, 600.0);
     s.run("raster.georeference", &json!({"layer": "scan", "extent": "view"})).unwrap();
     let layer = s.map().layer_by_name("scan").unwrap();
-    let scan = layer.raster.as_ref().unwrap().data.clone().unwrap();
+    let scan = layer.raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
     assert!(scan.georeferenced);
     assert_eq!(scan.crs, Crs::Engineering);
     assert_eq!(crate::cmd::navigate::placed_system(layer), Some(Crs::Engineering));
@@ -501,7 +501,7 @@ fn an_engineering_grid_stays_off_the_globe() {
     std::fs::write(&asc, "ncols 2\nnrows 2\nxllcorner 0\nyllcorner 5000000\ncellsize 10\n1 2\n3 4\n").unwrap();
     s.run("layer.addData", &json!({"path": asc, "crs": "ENGINEERING"})).unwrap();
     let grid = s.map().layer_by_name("grid").unwrap();
-    assert_eq!(grid.raster.as_ref().unwrap().data.as_ref().unwrap().crs, Crs::Engineering);
+    assert_eq!(grid.raster.as_ref().unwrap().preview_ok("test fixture").unwrap().crs, Crs::Engineering);
     let tiles =
         json!({"tool": "rasterToPmtiles", "params": {"input": "grid", "minZoom": 0, "maxZoom": 2, "output": dir.file("grid.pmtiles")}});
     assert!(s.run("gp.run", &tiles).unwrap_err().contains("no place on the globe"));

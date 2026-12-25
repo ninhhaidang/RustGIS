@@ -493,9 +493,9 @@ fn write_notices_keep_drawn_losses_when_background_delivery_is_refused() {
         s.run("raster.symbology", &json!({"type":"shadedRelief","shadow":1})).unwrap();
         let rl = s.map_mut().layers.iter_mut().find_map(|l| l.raster.as_mut()).unwrap();
         rl.in_place = true;
-        let mut raster = (**rl.data.as_ref().unwrap()).clone();
+        let mut raster = (**rl.preview_ok("test fixture").unwrap()).clone();
         raster.overview = Some((800, 600));
-        rl.data = Some(Arc::new(raster));
+        rl.data = Some(rustgis_data::raster::LayerPixels::new(Arc::new(raster)));
         struct Live;
         impl Revocation for Live {
             fn allows(&self, _: Effects) -> bool {

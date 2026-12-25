@@ -157,12 +157,12 @@ fn a_window_shows_the_project_before_its_rasters_land() {
     let rl = raster(&s);
     assert!(rl.data.is_none() && rl.is_reading() && rl.loading() && rl.overview_reading());
     assert!(rl.overview_progress().is_some(), "the status row offers Cancel");
-    let pending = crate::cmd::raster::pixels_of(Some(rl), "dem", String::new).unwrap_err();
+    let pending = crate::cmd::raster::pixels_of(Some(rl), "dem", "test fixture", String::new).unwrap_err();
     assert!(pending.contains(crate::cmd::raster::OVERVIEW_PENDING), "{pending}");
     release.send(()).unwrap();
     frames_until_landed(&mut s);
     let rl = raster(&s);
-    let d = rl.data.as_ref().unwrap();
+    let d = rl.preview_ok("test fixture").unwrap();
     assert_eq!((d.width, d.height), (6, 5));
     assert!(rl.error.is_none() && rl.overview_progress().is_none() && !rl.loading());
     // Kept drawn from the frame cache once it has landed, as a raster read on the window is.
@@ -312,7 +312,7 @@ fn a_project_opened_again_while_its_rasters_are_read_takes_only_its_own() {
     // without waiting to be let go: nothing is held then.
     let _ = first.send(());
     frames_until_landed(&mut s);
-    let d = raster(&s).data.as_ref().unwrap_or_else(|| panic!("{:?}", raster(&s).error));
+    let d = raster(&s).preview_ok("test fixture").unwrap_or_else(|| panic!("{:?}", raster(&s).error));
     assert_eq!((d.width, d.height), (4, 3), "the replacing project's raster is its own");
     assert_eq!(s.map().layers.len(), 1);
     assert!(failures(&s).is_empty(), "{:?}", failures(&s));
@@ -372,7 +372,7 @@ fn a_raster_the_project_holds_lands_after_the_project_shows() {
     let path = saved_project_holding(&dir);
     let mut cli = Session::new(Project::default());
     cli.run("project.open", &json!({"path": path})).unwrap();
-    let waited = raster(&cli).data.clone().unwrap();
+    let waited = raster(&cli).preview_ok("test fixture").cloned().unwrap();
     let mut s = window();
     let release = open_held(&mut s, &path);
     let rl = raster(&s);
@@ -382,7 +382,7 @@ fn a_raster_the_project_holds_lands_after_the_project_shows() {
     frames_until_landed(&mut s);
     let rl = raster(&s);
     assert!(rl.error.is_none() && rl.embedded.is_some(), "{:?}", rl.error);
-    assert!(same_pixels(rl.data.as_ref().unwrap(), &waited), "the pixels differ from the command line's");
+    assert!(same_pixels(rl.preview_ok("test fixture").unwrap(), &waited), "the pixels differ from the command line's");
     assert_eq!(rl.style, raster(&cli).style, "the style differs from the command line's");
     assert!(!s.can_undo() && !s.dirty(), "the landing was an edit");
     assert!(failures(&s).is_empty(), "{:?}", failures(&s));
@@ -396,7 +396,7 @@ fn a_raster_the_project_holds_lands_after_the_project_shows() {
     assert!(raster(&s).is_reading());
     release.send(()).unwrap();
     frames_until_landed(&mut s);
-    assert!(same_pixels(raster(&s).data.as_ref().unwrap(), &waited));
+    assert!(same_pixels(raster(&s).preview_ok("test fixture").unwrap(), &waited));
 }
 
 /// A raster the project holds whose decoding is cancelled has no file for Reload Data: it says to
@@ -851,7 +851,7 @@ fn a_tiled_file_is_read_in_place_after_its_project_shows() {
         let rl = raster(&s);
         assert!(rl.tiled && rl.reads_in_place(), "no longer read in place");
         assert!(
-            same_pixels(rl.data.as_ref().unwrap(), raster(&cli).data.as_ref().unwrap()),
+            same_pixels(rl.preview_ok("test fixture").unwrap(), raster(&cli).preview_ok("test fixture").unwrap()),
             "its overview differs from the command line's"
         );
         assert!(!s.can_undo() && !s.dirty());
@@ -899,7 +899,7 @@ fn a_tiled_file_whose_in_place_read_fails_is_read_whole_after_its_project_shows(
         frames_until_landed(&mut s);
         let rl = raster(&s);
         assert!(rl.data.is_some() && !rl.tiled, "the tiled file wasn't read whole after its project showed: {:?}", rl.error);
-        let d = rl.data.as_ref().unwrap();
+        let d = rl.preview_ok("test fixture").unwrap();
         assert_eq!((d.width, d.height), (1024, 1024), "not the whole file");
         assert!(failures(&s).is_empty(), "{:?}", failures(&s));
         return;

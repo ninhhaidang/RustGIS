@@ -49,10 +49,10 @@ fn repair_refuses_a_raster_that_cannot_draw_the_saved_rgb_bands() {
     s.run("layer.addData", &json!({"path": rgb})).unwrap();
     let id = s.active_layer.unwrap();
     let raster = s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
-    assert_eq!(raster.data.as_ref().unwrap().band_count(), 3);
+    assert_eq!(raster.preview_ok("test fixture").unwrap().band_count(), 3);
     raster.style.renderer = RasterRenderer::Rgb { red: 2, green: 1, blue: 0 };
     reject_source(&mut s, id, gray.to_str().unwrap(), "band");
-    assert_eq!(s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().band_count(), 3);
+    assert_eq!(s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().band_count(), 3);
 }
 
 #[test]
@@ -81,7 +81,7 @@ fn renamed_raster_repairs_with_its_renderer_and_data_intact() {
     let raster = s.map().layer(id).unwrap().raster.as_ref().unwrap();
     assert_eq!(raster.path.as_deref(), renamed.to_str());
     assert!(raster.error.is_none());
-    assert_eq!(raster.data.as_ref().unwrap().band_count(), 3);
+    assert_eq!(raster.preview_ok("test fixture").unwrap().band_count(), 3);
     assert_eq!(serde_json::to_value(&raster.style).unwrap(), style);
     assert!(s.dirty());
 }
@@ -217,15 +217,15 @@ fn colormap_repair_refuses_a_raster_without_a_palette_without_losing_style_or_da
     raster.style.gamma = 1.8;
     raster.style.rotation = 29.0;
     raster.style.dra = true;
-    let data = Arc::clone(raster.data.as_ref().unwrap());
+    let data = Arc::clone(raster.preview_ok("test fixture").unwrap());
     let style = serde_json::to_value(&raster.style).unwrap();
     s.map_mut().layer_mut(id).unwrap().raster = Some(raster);
 
     reject_source(&mut s, id, gray.to_str().unwrap(), "choose a raster with a color palette");
     let raster = s.map().layer(id).unwrap().raster.as_ref().unwrap();
     assert_eq!(serde_json::to_value(&raster.style).unwrap(), style);
-    assert!(Arc::ptr_eq(raster.data.as_ref().unwrap(), &data));
-    assert!(matches!(raster.data.as_ref().unwrap().color, ColorHint::Palette(_)));
+    assert!(Arc::ptr_eq(raster.preview_ok("test fixture").unwrap(), &data));
+    assert!(matches!(raster.preview_ok("test fixture").unwrap().color, ColorHint::Palette(_)));
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn compatible_raster_repair_keeps_nondefault_display_settings() {
     let raster = s.map().layer(id).unwrap().raster.as_ref().unwrap();
     assert_eq!(raster.path.as_deref(), replacement.to_str());
     assert_eq!(serde_json::to_value(&raster.style).unwrap(), style);
-    assert_eq!(raster.data.as_ref().unwrap().band_count(), 3);
+    assert_eq!(raster.preview_ok("test fixture").unwrap().band_count(), 3);
     assert!(raster.error.is_none());
 }
 

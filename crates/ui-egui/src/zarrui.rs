@@ -569,7 +569,7 @@ mod tests {
             poll(&mut app, &egui::Context::default());
             assert_eq!(app.ui.zarr.error, None, "{def}");
             let layer = app.session.map().layers.first().unwrap();
-            let raster = layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+            let raster = layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
             assert_eq!(raster.bands[0].data, [1.0, 2.0, 3.0, 4.0], "{def}");
             match expected {
                 Some(expected) => assert_eq!(raster.crs, expected, "{def}"),

@@ -120,9 +120,9 @@ fn plan(s: &Session, target: Option<u32>, crs: Crs, points: Vec<Option<Coord>>) 
             s.web_logins.is_anonymous() || layer.anonymous || raster.anonymous,
             raster.path.as_deref().ok_or("the elevation surface has no source file")?,
         ),
-        raster: raster.data.clone(),
+        raster: raster.preview_ok("surface queries use tile cells where available").cloned(),
         paste: None,
-        units: crate::cmd::raster::InUnits::of(raster.data.as_deref()),
+        units: crate::cmd::raster::InUnits::of(raster.preview_ok("units for surface queries").map(std::sync::Arc::as_ref)),
         #[cfg(not(target_arch = "wasm32"))]
         open_guard: raster.open_guard.clone(),
     })
@@ -233,7 +233,7 @@ pub(super) fn sample(s: &mut Session, id: u32, points: Vec<Option<Coord>>) -> Re
     if layer.raster.as_ref().is_some_and(|r| r.overview_reading()) {
         return Err(format!("{}: {}", layer.name, super::raster::OVERVIEW_PENDING));
     }
-    if layer.raster.as_ref().and_then(|r| r.data.as_ref()).is_none() {
+    if layer.raster.as_ref().and_then(|r| r.preview_ok("checking whether the layer has loaded")).is_none() {
         return Err("the elevation surface pixels are not loaded; reload it or choose another surface".into());
     }
     if !can_read_inline(s) {
@@ -854,7 +854,9 @@ mod tests {
         let (mut s, raster, _file) = crate::cmd::select::point_fixture().unwrap();
         let path = std::path::PathBuf::from(s.map().layer(raster).unwrap().raster.as_ref().unwrap().path.as_ref().unwrap());
         let held = s.map_mut().layer_mut(raster).unwrap().raster.as_mut().unwrap().data.as_mut().unwrap();
-        Arc::make_mut(held).set_source_revision(rustgis_data::raster::FileRevision::of(&path).unwrap());
+        held.update("preparing raster test data", |raster| {
+            raster.set_source_revision(rustgis_data::raster::FileRevision::of(&path).unwrap())
+        });
         s.run("layer.template", &json!({"template":"points","name":"Survey"})).unwrap();
         s.run("edit.elevation", &json!({"mode":"surface","surface":"image"})).unwrap();
         let ahead = super::super::reads::read_ahead(&mut s, "edit.addPoint", &json!({"x":10.025,"y":45.995})).unwrap();
@@ -904,7 +906,7 @@ mod tests {
     fn surface_missing_height_is_counted_even_when_the_held_cell_is_also_missing() {
         let (mut s, raster, _file) = crate::cmd::select::point_fixture().unwrap();
         let held = s.map_mut().layer_mut(raster).unwrap().raster.as_mut().unwrap().data.as_mut().unwrap();
-        Arc::make_mut(held).bands[0].data[0] = -999.;
+        held.update("preparing raster test data", |raster| raster.bands[0].data[0] = -999.);
         s.run("layer.template", &json!({"template":"points"})).unwrap();
         let id = s.active_layer.unwrap();
         s.run("edit.elevation", &json!({"mode":"surface","surface":"image"})).unwrap();

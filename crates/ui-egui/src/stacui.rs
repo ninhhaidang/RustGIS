@@ -3818,7 +3818,8 @@ mod tests {
             assert!(std::time::Instant::now() < end, "the mosaic never landed");
             std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the raster worker publishes completion to the frame's polled slot
         }
-        let layer = app.session.map().layer_by_name("mosaic").and_then(|l| l.raster.as_ref()).and_then(|r| r.data.clone());
+        let layer =
+            app.session.map().layer_by_name("mosaic").and_then(|l| l.raster.as_ref()).and_then(|r| r.preview_ok("test fixture").cloned());
         let _ = std::fs::remove_dir_all(&folder);
         let layer =
             layer.unwrap_or_else(|| panic!("no mosaic layer: {:?}", app.session.notices.iter().map(|n| &n.text).collect::<Vec<_>>()));

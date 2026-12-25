@@ -344,11 +344,12 @@ fn install(s: &mut Session, prepared: Prepared) -> Result<(), String> {
         Candidate::Raster(mut new) => {
             let current = l.raster.as_ref().ok_or_else(stale)?;
             let Snapshot::Raster(prior) = &input.source else { return Err(stale()) };
-            let same_pixels = match (&current.data, &prior.data) {
-                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
-                (None, None) => true,
-                _ => false,
-            };
+            let same_pixels =
+                match (current.preview_ok("tracking the reloaded allocation"), prior.preview_ok("tracking the reloaded allocation")) {
+                    (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                };
             if current.path != prior.path
                 || current.in_place != prior.in_place
                 || !current.same_opening(prior)

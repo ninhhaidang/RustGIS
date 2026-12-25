@@ -1019,7 +1019,7 @@ impl Layer {
 
     /// The credit the layer's file gives: a raster's Copyright tag.
     pub fn file_credit(&self) -> Option<&str> {
-        let data = self.raster.as_ref().and_then(|r| r.data.as_ref())?;
+        let data = self.raster.as_ref().and_then(|r| r.preview_ok("reading the file's copyright metadata"))?;
         data.copyright.as_deref().map(str::trim).filter(|c| !c.is_empty())
     }
 

@@ -9169,7 +9169,7 @@ pub(crate) fn settle_added(s: &mut Session, ids: &[u32]) -> Result<(), String> {
     let lost: Vec<rustgis_data::loss::Note> = ids
         .iter()
         .filter_map(|id| m.layer(*id))
-        .filter_map(|l| Some((&l.name, l.raster.as_ref()?.data.as_ref()?)))
+        .filter_map(|l| Some((&l.name, l.raster.as_ref()?.preview_ok("listing held raster metadata")?)))
         .flat_map(|(name, d)| d.lost.iter().map(|l| l.clone().prefixed(name)))
         .collect();
     for l in lost {

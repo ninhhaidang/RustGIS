@@ -117,7 +117,9 @@ fn google_earth_url(c: Coord, zoom: f64) -> String {
 /// first one-band raster.
 fn elevation_layer(app: &RustGisApp) -> Option<String> {
     let map = app.session.map();
-    let one_band = |l: &&rustgis_engine::map::Layer| l.raster.as_ref().and_then(|r| r.data.as_ref()).is_some_and(|d| d.band_count() == 1);
+    let one_band = |l: &&rustgis_engine::map::Layer| {
+        l.raster.as_ref().and_then(|r| r.preview_ok("checking the band count for the menu")).is_some_and(|d| d.band_count() == 1)
+    };
     let active = app.session.active_layer.and_then(|id| map.layer(id)).filter(one_band);
     active.or_else(|| map.layers.iter().find(one_band)).map(|l| l.name.clone())
 }

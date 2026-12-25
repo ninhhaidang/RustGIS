@@ -698,7 +698,7 @@ fn raster_reload_refreshes_pixels_preserves_style_and_rejects_missing_bands() {
     std::fs::write(&path, geotiff::write(&changed, 0).unwrap()).unwrap();
     s.run("layer.reloadData", &json!({"layer": id})).unwrap();
     let raster = s.map().layer(id).unwrap().raster.as_ref().unwrap();
-    assert_eq!(raster.data.as_ref().unwrap().value(2, 0, 0), Some(99.0));
+    assert_eq!(raster.preview_ok("test fixture").unwrap().value(2, 0, 0), Some(99.0));
     assert_eq!(serde_json::to_value(&raster.style).unwrap(), style);
     assert!(!raster.same_opening(&opening), "a successful reload owns a fresh runtime read");
     assert_eq!(serde_json::to_value(s.map().camera).unwrap(), camera);
@@ -706,12 +706,12 @@ fn raster_reload_refreshes_pixels_preserves_style_and_rejects_missing_bands() {
     assert!(!saved.contains("read_generation"), "read identities are never saved");
     let reopened: RasterLayer = serde_json::from_str(&saved).unwrap();
     assert!(!raster.same_opening(&reopened), "deserialization cannot reuse a prior opening");
-    let data = Arc::clone(raster.data.as_ref().unwrap());
+    let data = Arc::clone(raster.preview_ok("test fixture").unwrap());
     raster_file(&path, 1);
     reject_reload(&mut s, id, "band");
-    assert!(Arc::ptr_eq(s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap(), &data));
+    assert!(Arc::ptr_eq(s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap(), &data));
     s.run("edit.undo", &json!({})).unwrap();
-    assert_eq!(s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().value(2, 0, 0), Some(40.0));
+    assert_eq!(s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().value(2, 0, 0), Some(40.0));
 }
 
 #[test]
@@ -726,13 +726,13 @@ fn raster_reload_requires_the_palette_used_by_a_saved_colormap() {
     let id = s.active_layer.unwrap();
     let raster = s.map().layer(id).unwrap().raster.as_ref().unwrap();
     assert!(matches!(raster.style.renderer, RasterRenderer::Colormap { .. }));
-    let data = Arc::clone(raster.data.as_ref().unwrap());
+    let data = Arc::clone(raster.preview_ok("test fixture").unwrap());
     std::fs::write(&path, example_with(&Example { size: 300, tile: 128, classes: true, no_table: true, ..Example::default() })).unwrap();
     reject_reload(&mut s, id, "palette");
-    assert!(Arc::ptr_eq(s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap(), &data));
+    assert!(Arc::ptr_eq(s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap(), &data));
     std::fs::write(&path, palette).unwrap();
     s.run("layer.reloadData", &json!({"layer": id})).unwrap();
-    assert!(matches!(s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().color, ColorHint::Palette(_)));
+    assert!(matches!(s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().color, ColorHint::Palette(_)));
 }
 
 #[test]
@@ -751,7 +751,7 @@ fn raster_reload_and_repair_disclose_fresh_losses_once_without_repeating_them_on
     for (command, params) in [("layer.reloadData", json!({"layer": id})), ("layer.repairSource", json!({"layer": id, "path": moved}))] {
         let mark = s.notice_mark();
         s.run(command, &params).unwrap();
-        let losses = s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().lost.clone();
+        let losses = s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().lost.clone();
         assert!(!losses.is_empty(), "the real TIFF fixture lacks its required colour table");
         s.notice_landed_rasters();
         s.notice_landed_rasters();
@@ -763,7 +763,7 @@ fn raster_reload_and_repair_disclose_fresh_losses_once_without_repeating_them_on
     let mark = s.notice_mark();
     s.run("layer.reloadData", &json!({"layer": id})).unwrap();
     s.notice_landed_rasters();
-    assert!(s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().lost.is_empty());
+    assert!(s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().lost.is_empty());
     assert!(s.notices_since(mark).iter().all(|n| n.text.contains("data reloaded")), "a clean replacement reports no losses");
 }
 
@@ -781,7 +781,7 @@ fn raster_reload_excludes_remote_cogs_and_does_not_convert_them_to_local_sources
     reject_reload(&mut s, id, "local");
     let raster = s.map().layer(id).unwrap().raster.as_ref().unwrap();
     assert!(raster.in_place && raster.same_opening(&opening));
-    assert!(Arc::ptr_eq(raster.data.as_ref().unwrap(), opening.data.as_ref().unwrap()));
+    assert!(Arc::ptr_eq(raster.preview_ok("test fixture").unwrap(), opening.preview_ok("test fixture").unwrap()));
 }
 
 #[test]

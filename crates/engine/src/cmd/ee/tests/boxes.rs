@@ -136,7 +136,7 @@ fn a_box_is_read_as_a_raster_the_project_keeps() {
         "{:?}",
         shown.style.stretch
     );
-    let r = shown.data.as_ref().unwrap();
+    let r = shown.preview_ok("test fixture").unwrap();
     assert_eq!((r.width, r.height, r.bands[0].name.as_str()), (3, 2, "elevation"));
     assert_eq!(r.bands[0].data, [0.0, 10.0, 20.0, 1.0, 11.0, 21.0]);
     let note = "Relief: 3 × 2 cells of 0.1° read from Earth Engine (requests: 1), counted against the project's quota. The project keeps these cells and what they were read from, never the sign-in: reopened, it doesn't ask Earth Engine again. Earth Engine's answer gives no no-data value, so cells it masks may come as 0: unmask the image to another value in Earth Engine to tell them apart.";
@@ -154,7 +154,7 @@ fn a_box_is_read_as_a_raster_the_project_keeps() {
     let reopened = restored.maps[0].layers.last_mut().unwrap().raster.as_mut().unwrap();
     reopened.reload().unwrap();
     assert_eq!(json!(reopened.earth_engine), asked);
-    assert_eq!(reopened.data.as_ref().unwrap().bands[0].data, [0.0, 10.0, 20.0, 1.0, 11.0, 21.0]);
+    assert_eq!(reopened.preview_ok("test fixture").unwrap().bands[0].data, [0.0, 10.0, 20.0, 1.0, 11.0, 21.0]);
 }
 
 /// The box is read off the window's thread even when no session was kept then; Cancel there leaves

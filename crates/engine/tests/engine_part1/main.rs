@@ -4910,7 +4910,8 @@ fn geotiff_parts_open_and_survive_a_saved_project() {
     let mut s = world();
     let data = base64::engine::general_purpose::STANDARD.encode(&container);
     s.run("layer.addDataBytes", &json!({"fileName": "scene.tif", "data": data})).unwrap();
-    let value = |s: &Session| s.map().layer_by_name("scene").and_then(|l| l.raster.as_ref()?.data.as_ref()?.value(0, 300, 200));
+    let value =
+        |s: &Session| s.map().layer_by_name("scene").and_then(|l| l.raster.as_ref()?.preview_ok("test fixture")?.value(0, 300, 200));
     // Pixel (x, y) of the example is (x + y) % 256.
     assert_eq!(value(&s), Some(244.0));
     // Saved, the project keeps the parts, not the whole file, and opens the raster again.
@@ -11796,7 +11797,7 @@ fn a_viewshed_says_what_it_did_with_its_radius_and_the_seam() {
     assert!(notes.iter().any(|n| n.contains(seam) && n.ends_with("worked out the long way round")), "{notes:?}");
     // A radius between 2 and 3 cells: its window takes in the far column,
     // but the far column's centre lies outside the radius, so the ground across is left out.
-    let (cx, _) = s.map().layer_by_name(&cap).and_then(|l| l.raster.as_ref()?.data.as_ref().map(|r| r.cell_size_m())).unwrap();
+    let (cx, _) = s.map().layer_by_name(&cap).and_then(|l| l.raster.as_ref()?.preview_ok("test fixture").map(|r| r.cell_size_m())).unwrap();
     let notes = said(&mut s, json!({"layer": cap, "lon": -170.0, "lat": 89.5, "radius": 2.5 * cx}));
     assert!(notes.iter().any(|n| n.contains(seam) && n.ends_with("left out of the viewshed")), "{notes:?}");
     // Three rows of 0.1° there: a radius of three cells reaches the far column on the observer's
@@ -11807,7 +11808,8 @@ fn a_viewshed_says_what_it_did_with_its_radius_and_the_seam() {
     let data = base64::engine::general_purpose::STANDARD.encode(geotiff::write(&r, 0).unwrap());
     s.run("layer.addDataBytes", &json!({"fileName": "rows.tif", "data": data})).unwrap();
     let rows = s.map().layers.iter().find(|l| l.name.starts_with("rows")).unwrap().name.clone();
-    let (cx, cy) = s.map().layer_by_name(&rows).and_then(|l| l.raster.as_ref()?.data.as_ref().map(|r| r.cell_size_m())).unwrap();
+    let (cx, cy) =
+        s.map().layer_by_name(&rows).and_then(|l| l.raster.as_ref()?.preview_ok("test fixture").map(|r| r.cell_size_m())).unwrap();
     let notes = said(&mut s, json!({"layer": rows, "lon": -170.0, "lat": 89.95, "radius": 3.0 * cx + 1.0}));
     assert!(notes.iter().any(|n| n.contains(seam) && n.ends_with("near the observer's row and left out farther from it")), "{notes:?}");
     let notes = said(&mut s, json!({"layer": rows, "lon": -170.0, "lat": 89.95, "radius": (3.0 * cx).hypot(2.0 * cy) + 1.0}));
@@ -12035,7 +12037,7 @@ fn remap_reports_empty_ranges_and_no_valid_cells() {
                 }
                 let result = s.run(command, &p).unwrap();
                 let layer = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap();
-                let r = layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+                let r = layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
                 let got: Vec<_> = r.bands[0].data.iter().map(|v| r.is_valid(*v).then_some(*v)).collect();
                 assert_eq!(got, expected, "{command}, background={background}, {ranges}");
                 let said: Vec<_> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
@@ -12440,7 +12442,7 @@ fn a_scan_warped_onto_its_points_is_placed_for_real() {
     assert_eq!(r["georeferenced"], false, "{r}");
     let laid = s.map().layer_by_name("plate").unwrap().raster.clone().unwrap();
     assert!(laid.placement.is_some());
-    let stand_in = laid.data.as_ref().unwrap().transform.pixel_width;
+    let stand_in = laid.preview_ok("test fixture").unwrap().transform.pixel_width;
     // 7.5 m a pixel in UTM 13N, from the scan's corners and two points inside it; the output's
     // system is the points'.
     let map = |c: f64, r: f64| (500_000.0 + 7.5 * c, 4_000_000.0 - 7.5 * r);
@@ -12461,7 +12463,7 @@ fn a_scan_warped_onto_its_points_is_placed_for_real() {
     let l = s.map().layer_by_name("plate").unwrap().raster.clone().unwrap();
     assert!(l.placement.is_none(), "no longer laid over the view");
     assert!(l.georef.is_none(), "without keepSource the warp is baked in, no fit kept");
-    let out = l.data.clone().unwrap();
+    let out = l.preview_ok("test fixture").cloned().unwrap();
     assert!(out.georeferenced && out.crs.epsg() == 32613);
     assert!(
         (out.transform.pixel_width - 7.5).abs() < 1e-6 && (out.transform.pixel_height + 7.5).abs() < 1e-6 && (stand_in - 7.5).abs() > 0.5,
@@ -12485,7 +12487,7 @@ fn a_scan_warped_onto_its_points_is_placed_for_real() {
     let text = serde_json::to_string(&s.project).unwrap();
     let mut t = new_session(Project::default());
     t.run("project.openText", &json!({"text": text})).unwrap();
-    let again = t.map().layer_by_name("plate").unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let again = t.map().layer_by_name("plate").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
     assert!(again.georeferenced && again.transform == out.transform, "{:?} vs {:?}", again.transform, out.transform);
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -12612,10 +12614,10 @@ fn applying_control_points_in_place_keeps_the_source_and_the_fit() {
     }
     let layers = s.map().layers.len();
     let id = s.map().layer_by_name("plate").unwrap().instance_id();
-    let first = raster(&s).data.clone().unwrap().transform;
+    let first = raster(&s).preview_ok("test fixture").cloned().unwrap().transform;
     apply(&mut s, 10.0, 0.0);
-    let once = raster(&fresh(10.0)).data.clone().unwrap();
-    let twice = raster(&s).data.clone().unwrap();
+    let once = raster(&fresh(10.0)).preview_ok("test fixture").cloned().unwrap();
+    let twice = raster(&s).preview_ok("test fixture").cloned().unwrap();
     assert_ne!(first, twice.transform);
     assert_eq!(twice.transform, once.transform);
     assert_eq!(
@@ -12636,7 +12638,7 @@ fn applying_control_points_in_place_keeps_the_source_and_the_fit() {
     t.run("project.openText", &json!({"text": text})).unwrap();
     let again = raster(&t);
     assert!(again.georef.is_some() && again.embedded.is_none());
-    let rebuilt = again.data.clone().unwrap();
+    let rebuilt = again.preview_ok("test fixture").cloned().unwrap();
     assert!(rebuilt.georeferenced && rebuilt.transform == twice.transform);
     assert_eq!(
         rebuilt.bands.iter().map(|b| b.data.clone()).collect::<Vec<_>>(),
@@ -12646,7 +12648,7 @@ fn applying_control_points_in_place_keeps_the_source_and_the_fit() {
     // Applied again after the project opens, it starts from the file too, not from the rebuilt pixels.
     apply(&mut t, 7.5, 0.5);
     apply(&mut t, 10.0, 0.0);
-    assert_eq!(raster(&t).data.clone().unwrap().transform, twice.transform);
+    assert_eq!(raster(&t).preview_ok("test fixture").cloned().unwrap().transform, twice.transform);
     // A saved fit without its size is not fitted again unchecked: the file's size can't be told from another's.
     let id = t.map().layer_by_name("plate").unwrap().id;
     t.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().georef.as_mut().unwrap()["sourceSize"] = Value::Null;
@@ -12672,7 +12674,7 @@ fn applying_control_points_in_place_keeps_the_source_and_the_fit() {
     u.run("layer.repairSource", &json!({"layer": "plate", "path": moved.display().to_string()})).unwrap();
     let repaired = raster(&u);
     assert!(repaired.georef.is_some(), "the repair keeps the fit");
-    assert_eq!(repaired.data.clone().unwrap().transform, twice.transform, "and draws it");
+    assert_eq!(repaired.preview_ok("test fixture").cloned().unwrap().transform, twice.transform, "and draws it");
     // Another size is another picture: its points are not the fit's, so it is refused, not warped.
     let wider = dir.join("plate-wider.png");
     image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(41, 20, |x, y| image::Rgb([x as u8, y as u8, 9])))
@@ -12733,29 +12735,33 @@ fn a_fitted_scan_answers_its_residuals_and_generates_the_definitive_layer_from_i
     assert_eq!(answer["residuals"].as_array().map(Vec::len), Some(6));
 
     let scan = |s: &Session| s.map().layer_by_name("plate").unwrap().raster.clone().unwrap();
-    let (fit, pixels, layers) = (scan(&s).georef.clone(), scan(&s).data.clone().unwrap(), s.map().layers.len());
+    let (fit, pixels, layers) = (scan(&s).georef.clone(), scan(&s).preview_ok("test fixture").cloned().unwrap(), s.map().layers.len());
     // The definitive layer is made from the file with the points given, whatever the scan layer holds.
     let generated = s.run("raster.georeference", &call(json!({"name": "plate georeferenced"}), 7.5)).unwrap();
     assert_eq!(generated["residuals"].as_array().map(Vec::len), Some(6), "the answer keeps the residuals of its points");
     assert_eq!(s.map().layers.len(), layers + 1, "one layer is added");
     assert_eq!(scan(&s).georef, fit, "the scan keeps its fit");
-    assert!(std::sync::Arc::ptr_eq(&scan(&s).data.clone().unwrap(), &pixels), "and its pixels");
+    assert!(std::sync::Arc::ptr_eq(&scan(&s).preview_ok("test fixture").cloned().unwrap(), &pixels), "and its pixels");
     let made = s.map().layer_by_name("plate georeferenced").unwrap().raster.clone().unwrap();
-    assert!(made.georef.is_none() && made.data.as_ref().is_some_and(|d| d.georeferenced), "a plain georeferenced layer");
+    assert!(made.georef.is_none() && made.preview_ok("test fixture").is_some_and(|d| d.georeferenced), "a plain georeferenced layer");
     // Equal to what the new-layer Apply made of a scan never fitted.
     let mut fresh = world();
     fresh.run("layer.addData", &json!({"path": png.display().to_string()})).unwrap();
     fresh.run("raster.georeference", &call(json!({"name": "plate georeferenced"}), 7.5)).unwrap();
-    let want = fresh.map().layer_by_name("plate georeferenced").unwrap().raster.clone().unwrap().data.clone().unwrap();
-    let got = made.data.clone().unwrap();
+    let want =
+        fresh.map().layer_by_name("plate georeferenced").unwrap().raster.clone().unwrap().preview_ok("test fixture").cloned().unwrap();
+    let got = made.preview_ok("test fixture").cloned().unwrap();
     assert_eq!(got.transform, want.transform);
     assert_eq!(got.bands.iter().map(|b| b.data.clone()).collect::<Vec<_>>(), want.bands.iter().map(|b| b.data.clone()).collect::<Vec<_>>());
     // A name that is blank or not text names no layer: it must not replace the scan with a plain one.
-    let before = scan(&s).data.clone().unwrap();
+    let before = scan(&s).preview_ok("test fixture").cloned().unwrap();
     for name in [json!(""), json!("   "), json!(5), json!(true)] {
         let e = s.run("raster.georeference", &call(json!({"name": name.clone()}), 7.5)).unwrap_err();
         assert!(e.contains("fitted to its control points"), "{name}: {e}");
-        assert!(scan(&s).georef.is_some() && std::sync::Arc::ptr_eq(&scan(&s).data.clone().unwrap(), &before), "{name}");
+        assert!(
+            scan(&s).georef.is_some() && std::sync::Arc::ptr_eq(&scan(&s).preview_ok("test fixture").cloned().unwrap(), &before),
+            "{name}"
+        );
     }
     // What still has no sense on a fitted scan stays refused: no name, a file to write, or keepSource beside a name.
     for p in [
@@ -12902,7 +12908,7 @@ fn a_held_scan_keeps_its_fit_through_a_save_and_reopen() {
     t.run("project.openText", &json!({"text": text})).unwrap();
     let again = raster(&t);
     assert!(again.georef.is_some() && again.embedded.is_some());
-    let (a, b) = (kept.data.clone().unwrap(), again.data.clone().unwrap());
+    let (a, b) = (kept.preview_ok("test fixture").cloned().unwrap(), again.preview_ok("test fixture").cloned().unwrap());
     assert!(b.georeferenced && a.transform == b.transform);
     assert_eq!(
         a.bands.iter().map(|x| x.data.clone()).collect::<Vec<_>>(),
@@ -12916,7 +12922,10 @@ fn a_held_scan_keeps_its_fit_through_a_save_and_reopen() {
         .run("layer.addDataBytes", &json!({"fileName": "plate.png", "data": base64::engine::general_purpose::STANDARD.encode(&bytes)}))
         .unwrap();
     apply(&mut fresh, 10.0);
-    assert_eq!(raster(&t).data.clone().unwrap().transform, raster(&fresh).data.clone().unwrap().transform);
+    assert_eq!(
+        raster(&t).preview_ok("test fixture").cloned().unwrap().transform,
+        raster(&fresh).preview_ok("test fixture").cloned().unwrap().transform
+    );
 }
 
 /// A one-in-one plane returns 45 degrees by default or 100 percent when requested, with its
@@ -12969,7 +12978,7 @@ fn slope_results_use_chosen_units() {
                 s.run(cmd, &params).unwrap();
                 let info = s.run("raster.info", &json!({"layer": "S"})).unwrap();
                 assert_eq!(info["bands"][0]["name"], band_name);
-                let out = s.map().layer_by_name("S").unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+                let out = s.map().layer_by_name("S").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
                 assert!((f64::from(out.bands[0].data[4]) - expected).abs() < 1e-4, "{crs:?} {cmd} {units:?}");
                 let back = geotiff::read(std::io::Cursor::new(geotiff::write(out, 0).unwrap()), "S").unwrap();
                 assert_eq!(back.bands[0].name, band_name);
@@ -12985,7 +12994,7 @@ fn slope_results_use_chosen_units() {
                 )
                 .unwrap();
                 assert_ne!(s.run("raster.info", &json!({"layer": "mask"})).unwrap()["bands"][0]["name"], band_name);
-                let mask = s.map().layer_by_name("mask").unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+                let mask = s.map().layer_by_name("mask").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
                 assert_eq!(mask.bands[0].data[4], if units == Some("percent") { 1.0 } else { 0.0 });
             }
         }
@@ -12998,7 +13007,7 @@ fn slope_results_use_chosen_units() {
     let data = base64::engine::general_purpose::STANDARD.encode(geotiff::write(&dem, 0).unwrap());
     s.run("layer.addDataBytes", &json!({"fileName": "large.tif", "data": data})).unwrap();
     s.run("raster.function", &json!({"layer": "large", "function": "slope", "name": "degrees"})).unwrap();
-    let out = s.map().layer_by_name("degrees").unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+    let out = s.map().layer_by_name("degrees").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
     assert_eq!(out.bands[0].data[4], 90.0);
     for (cmd, params) in [
         ("raster.function", json!({"layer": "large", "function": "slope", "units": "percent"})),

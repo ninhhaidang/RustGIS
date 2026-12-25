@@ -364,7 +364,7 @@ impl DrawnRasterMask {
             id: layer.id,
             instance: layer.instance_id(),
             replacement: layer.replacement_revision(),
-            data: raster.data.as_ref().map(std::sync::Arc::downgrade),
+            data: raster.preview_ok("tracking the displayed allocation").map(std::sync::Arc::downgrade),
             resampling: raster.style.resampling,
             rotation: raster.style.rotation,
             mask: raster.style.mask.clone(),

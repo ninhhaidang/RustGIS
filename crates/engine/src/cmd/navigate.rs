@@ -550,7 +550,7 @@ fn axes_refused(crs: rustgis_data::raster::Crs) -> Option<String> {
 /// [`super::project::layer_system`], which leaves assumed systems out as the project's own.
 pub fn layer_coordinates_system(l: &rustgis_map::Layer) -> Option<rustgis_data::raster::Crs> {
     match &l.raster {
-        Some(r) => r.data.as_ref().map(|d| d.crs),
+        Some(r) => r.preview_ok("reading the coordinate system from metadata").map(|d| d.crs),
         None => l.dataset.crs,
     }
 }
@@ -1767,7 +1767,7 @@ pub(crate) fn placed_system(l: &rustgis_map::Layer) -> Option<rustgis_data::rast
 /// having a place on the globe.
 pub(crate) fn raster_system(r: &rustgis_map::RasterLayer) -> Option<rustgis_data::raster::Crs> {
     use rustgis_data::raster::Crs;
-    match &r.data {
+    match r.preview_ok("reading georeferencing and coordinate system metadata") {
         Some(d) => d.georeferenced.then_some(d.crs),
         // One that isn't shown as its file is the other kind than its map's
         // (`Session::notice_landed_rasters`), or a scan (`placement`, read unplaced whatever its
@@ -1807,7 +1807,8 @@ fn tiff_names_engineering(r: &rustgis_map::RasterLayer) -> bool {
 /// local engineering drawing's (#1971): its file holds the other kind, as a file read again may (a
 /// GeoTIFF or GeoPackage raster written since, or one an older version read as longitude/latitude).
 pub(crate) fn raster_kind_refused(drawing: bool, name: &str, r: &rustgis_map::RasterLayer) -> Option<String> {
-    let engineering = r.data.as_ref().filter(|d| d.georeferenced)?.crs == rustgis_data::raster::Crs::Engineering;
+    let engineering = r.preview_ok("reading the coordinate system from metadata").filter(|d| d.georeferenced)?.crs
+        == rustgis_data::raster::Crs::Engineering;
     (engineering != drawing).then(|| {
         if engineering {
             format!(

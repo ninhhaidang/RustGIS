@@ -54,7 +54,7 @@ fn an_arc_info_grid_folder_is_added_by_path_and_reopens() {
         let result = s.run("layer.addData", &json!({"path": path})).unwrap();
         let layer = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap();
         assert!(layer.name.starts_with("koppen"), "{}", layer.name);
-        let r = layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+        let r = layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
         assert_eq!((r.width, r.height), (4, 2));
         assert_eq!((r.value(0, 0, 0), r.value(0, 3, 0), r.value(0, 0, 1), r.value(0, 3, 1)), (Some(9.0), None, None, Some(9.0)));
         let e = r.extent();
@@ -71,7 +71,7 @@ fn an_arc_info_grid_folder_is_added_by_path_and_reopens() {
     let rasters: Vec<_> = t.map().layers.iter().filter_map(|l| l.raster.as_ref().map(|r| (l.name.clone(), r))).collect();
     assert_eq!(rasters.len(), 2, "{:?}", rasters.iter().map(|(n, _)| n).collect::<Vec<_>>());
     for (name, raster) in rasters {
-        let again = raster.data.as_ref().unwrap_or_else(|| panic!("{name} has no pixels after reopening"));
+        let again = raster.preview_ok("test fixture").unwrap_or_else(|| panic!("{name} has no pixels after reopening"));
         assert_eq!(again.value(0, 2, 1), Some(9.0), "{name}");
     }
     let sources: Vec<_> = s.map().layers.iter().filter_map(|l| l.raster.as_ref().map(|r| r.path.clone().unwrap_or_default())).collect();
@@ -84,7 +84,7 @@ fn an_arc_info_grid_folder_is_added_by_path_and_reopens() {
         write_grid(&dir);
         let result = s.run("layer.addData", &json!({"path": dir, "layer": "1"})).unwrap_or_else(|e| panic!("{name}: {e}"));
         let layer = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap();
-        let r = layer.raster.as_ref().and_then(|r| r.data.as_ref()).unwrap_or_else(|| panic!("{name} is not a raster"));
+        let r = layer.raster.as_ref().and_then(|r| r.preview_ok("test fixture")).unwrap_or_else(|| panic!("{name} is not a raster"));
         assert_eq!((r.width, r.height, r.value(0, 0, 0)), (4, 2, Some(9.0)), "{name}");
     }
 
@@ -132,7 +132,7 @@ fn a_grid_folder_named_like_a_package_or_a_dbf_table_is_added_as_a_grid() {
         for path in [dir.clone(), dir.join("hdr.adf")] {
             let result = s.run("layer.addData", &json!({"path": path})).unwrap_or_else(|e| panic!("{name} {}: {e}", path.display()));
             let layer = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap();
-            let r = layer.raster.as_ref().and_then(|r| r.data.as_ref()).unwrap_or_else(|| panic!("{name} is not a raster"));
+            let r = layer.raster.as_ref().and_then(|r| r.preview_ok("test fixture")).unwrap_or_else(|| panic!("{name} is not a raster"));
             assert_eq!((r.width, r.height, r.value(0, 0, 0)), (4, 2, Some(9.0)), "{name}");
         }
     }
@@ -171,7 +171,7 @@ fn an_explicit_header_in_any_case_is_the_one_added() {
     for path in paths {
         let result = s.run("layer.addData", &json!({"path": path})).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let layer = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap();
-        let r = layer.raster.as_ref().and_then(|r| r.data.as_ref()).unwrap();
+        let r = layer.raster.as_ref().and_then(|r| r.preview_ok("test fixture")).unwrap();
         assert_eq!((r.width, r.height, r.value(0, 0, 0)), (4, 2, Some(9.0)), "{}", path.display());
     }
 }
@@ -226,7 +226,7 @@ fn grid_folder_options_and_value_table_notice() {
     // Without `"as": "scan"`, the same folder opens as a georeferenced grid.
     let ok = s.run("layer.addData", &json!({"path": tif_grid})).unwrap();
     let layer = s.map().layer(ok["layer"].as_u64().unwrap() as u32).unwrap();
-    assert!(layer.raster.as_ref().and_then(|r| r.data.as_ref()).is_some_and(|r| r.georeferenced));
+    assert!(layer.raster.as_ref().and_then(|r| r.preview_ok("test fixture")).is_some_and(|r| r.georeferenced));
 
     let ctl_grid = root.0.join("rain.ctl");
     std::fs::create_dir_all(&ctl_grid).unwrap();
@@ -238,7 +238,7 @@ fn grid_folder_options_and_value_table_notice() {
     assert!(notices.iter().any(|n| n.text.contains("\"undef\"")), "{notices:?}");
     assert!(notices.iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedValueTable)), "{notices:?}");
     let layer = s.map().layer(res["layer"].as_u64().unwrap() as u32).unwrap();
-    let r = layer.raster.as_ref().and_then(|r| r.data.as_ref()).unwrap();
+    let r = layer.raster.as_ref().and_then(|r| r.preview_ok("test fixture")).unwrap();
     // No-data cells stay no-data even though `"undef": false` was passed.
     assert_eq!(r.value(0, 3, 0), None);
 }

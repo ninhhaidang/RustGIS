@@ -476,7 +476,7 @@ fn rounded_raster_values_are_said_on_import_and_export() {
         let mark = s.notice_mark();
         s.run("layer.reloadData", &json!({"layer": id})).unwrap();
         assert_eq!(said(&s, mark, "3 values were rounded as the file was read"), !rounded, "{:?}", s.notices_since(mark));
-        let pixel = s.map().layer(id as u32).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().value(0, 0, 0);
+        let pixel = s.map().layer(id as u32).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().value(0, 0, 0);
         assert_eq!(pixel, Some(if rounded { 9.0 } else { 16_777_216.0 }));
     }
     std::fs::remove_dir_all(dir).unwrap();
@@ -560,7 +560,7 @@ fn raster_project_takes_a_given_grid_without_the_sources_footprint() {
     assert!(e.contains("part: load all its features first"), "{e}");
     // The whole world reaches every cell of the grid, as projected: each takes its value.
     let id = v["layer"].as_u64().unwrap() as u32;
-    let out = s.map().layer(id).and_then(|l| l.raster.as_ref()).and_then(|r| r.data.clone()).unwrap();
+    let out = s.map().layer(id).and_then(|l| l.raster.as_ref()).and_then(|r| r.preview_ok("test fixture").cloned()).unwrap();
     assert_eq!(out.crs, rustgis_data::raster::Crs::from_epsg(3031).unwrap());
     assert!(out.bands[0].data.iter().all(|c| *c == 1.0), "{:?}", &out.bands[0].data[..8]);
 }
@@ -610,7 +610,8 @@ fn rasters_made_from_rounded_ones_keep_the_rounded_note() {
     let dir = std::env::temp_dir().join(format!("rustgis-engine-rounded-part-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     const SOME: &str = "some values in it may have been rounded to 32-bit floats";
-    let raster = |s: &Session, name: &str| s.map().layer_by_name(name).and_then(|l| l.raster.as_ref()?.data.clone()).unwrap();
+    let raster =
+        |s: &Session, name: &str| s.map().layer_by_name(name).and_then(|l| l.raster.as_ref()?.preview_ok("test fixture").cloned()).unwrap();
     let mut s = new_session(Project::default());
     for (file, values, rounded) in
         [("ids.asc", "16777217 100000001\n1234567.891 7", true), ("clean.asc", "16777216 12.3\n123.4567 7", false)]
@@ -692,7 +693,7 @@ fn a_resample_factor_that_is_not_a_whole_number_from_2_to_64_is_refused() {
         assert_eq!(s.map().layers.len(), layers, "factor {factor}: no layer made");
     }
     let size = |s: &Session, name: &str| {
-        let r = s.map().layer_by_name(name).and_then(|l| l.raster.as_ref()?.data.clone()).unwrap();
+        let r = s.map().layer_by_name(name).and_then(|l| l.raster.as_ref()?.preview_ok("test fixture").cloned()).unwrap();
         (r.width, r.height, r.transform.pixel_width)
     };
     let taken = [
@@ -733,7 +734,7 @@ fn derived_multiband_rasters_keep_every_band_in_the_project() {
     s.run("raster.editPixels", &json!({"layer": "two", "polygon": [[10.1, 41.6], [10.4, 41.6], [10.4, 41.9], [10.1, 41.9]], "value": 1}))
         .unwrap();
     let bands = |s: &Session, name: &str| {
-        let r = s.map().layer_by_name(name).and_then(|l| l.raster.as_ref()?.data.clone()).unwrap();
+        let r = s.map().layer_by_name(name).and_then(|l| l.raster.as_ref()?.preview_ok("test fixture").cloned()).unwrap();
         r.bands.iter().map(|b| b.data.iter().map(|v| v.to_bits()).collect::<Vec<_>>()).collect::<Vec<_>>()
     };
     let before: Vec<_> = ["half", "part", "two"].iter().map(|name| bands(&s, name)).collect();
@@ -1441,7 +1442,7 @@ fn a_project_saved_before_scales_opens_with_stored_values() {
     let mark = s.notice_mark();
     s.run("project.openText", &json!({"text": text})).unwrap();
     let r = s.map().layer_by_name("aeti").unwrap().raster.as_ref().unwrap();
-    let d = r.data.clone().unwrap();
+    let d = r.preview_ok("test fixture").cloned().unwrap();
     // Pixel (x, y) is (x + y) % 256, as stored.
     assert!(!r.scaled && d.data_type == "UInt8" && d.bands[0].data[3] == 3.0, "{:?}", &d.bands[0].data[..4]);
     assert!(s.notices_since(mark).iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedScale)));
@@ -1480,7 +1481,7 @@ fn a_scaled_raster_requires_raster_scaled() {
     let mut again = new_session(Project::default());
     again.run("project.openText", &json!({"text": text})).unwrap();
     let r = again.map().layer_by_name("aeti").unwrap().raster.as_ref().unwrap();
-    let d = r.data.clone().unwrap();
+    let d = r.preview_ok("test fixture").cloned().unwrap();
     // Pixel (x, y) is (x + y) % 256, scaled by 0.1.
     assert!(r.scaled && d.data_type == "Float32" && d.bands[0].data[3] == 0.3, "{:?}", &d.bands[0].data[..4]);
     assert!(requires(&again));
@@ -1496,11 +1497,11 @@ fn a_raster_uploaded_is_in_physical_units() {
     let mut s = new_session(Project::default());
     s.run("layer.addDataBytes", &json!({"fileName": "cube.tif", "data": data})).unwrap();
     let r = s.map().layer_by_name("cube").unwrap().raster.as_ref().unwrap();
-    let d = r.data.clone().unwrap();
+    let d = r.preview_ok("test fixture").cloned().unwrap();
     // Pixel (x, y) is (x + y) % 256, scaled by 0.1.
     assert!(r.scaled && d.data_type == "Float32" && d.bands[0].data[3] == 0.3, "{:?}", &d.bands[0].data[..4]);
     s.run("layer.addDataBytes", &json!({"fileName": "kept.tif", "data": data, "scaled": false})).unwrap();
-    let kept = s.map().layer_by_name("kept").unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let kept = s.map().layer_by_name("kept").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
     assert_eq!((kept.data_type.as_str(), kept.bands[0].data[3]), ("UInt8", 3.0));
 }
 
@@ -1523,7 +1524,11 @@ fn a_short_cube_is_summarised_but_not_trended() {
     for (stat, want) in [("mean", 3.0), ("max", 5.0)] {
         let r = s.run("cube.reduce", &json!({"layers": names, "stat": stat})).unwrap();
         let id = r["layers"][0].as_u64().unwrap() as u32;
-        assert_eq!(s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().bands[0].data[0], want, "{stat}");
+        assert_eq!(
+            s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().bands[0].data[0],
+            want,
+            "{stat}"
+        );
     }
     let e = s.run("cube.trend", &json!({"layers": names})).unwrap_err();
     assert!(e.contains("trend") && !e.contains("summary"), "{e}");
@@ -1581,18 +1586,30 @@ fn zarr_stores_in_folders_and_handed_over() {
     let id = r["layer"].as_u64().unwrap() as u32;
     let ras = s.map().layer(id).unwrap().raster.clone().unwrap();
     assert_eq!(ras.subdataset.as_deref(), Some("t[time=1]"));
-    let data = ras.data.clone().unwrap();
+    let data = ras.preview_ok("test fixture").cloned().unwrap();
     // North up: the last latitude row (30°N) first.
     assert_eq!(data.bands[0].data[..4], [108.0, 109.0, 110.0, 111.0]);
     // The project names the folder and the slice, and reads it again.
     let text = serde_json::to_string(&s.project).unwrap();
     let mut t = new_session(Project::default());
     t.run("project.openText", &json!({"text": text})).unwrap();
-    let again = t.map().layers.iter().find(|l| l.is_raster()).and_then(|l| l.raster.as_ref()).and_then(|r| r.data.clone()).unwrap();
+    let again = t
+        .map()
+        .layers
+        .iter()
+        .find(|l| l.is_raster())
+        .and_then(|l| l.raster.as_ref())
+        .and_then(|r| r.preview_ok("test fixture").cloned())
+        .unwrap();
     assert_eq!(again.bands[0].data[..4], [108.0, 109.0, 110.0, 111.0]);
     // Add Data on the folder: the first variable, first step.
     let r = s.run("layer.addData", &json!({"path": path})).unwrap();
-    let first = s.map().layer(r["layer"].as_u64().unwrap() as u32).and_then(|l| l.raster.as_ref()).and_then(|r| r.data.clone()).unwrap();
+    let first = s
+        .map()
+        .layer(r["layer"].as_u64().unwrap() as u32)
+        .and_then(|l| l.raster.as_ref())
+        .and_then(|r| r.preview_ok("test fixture").cloned())
+        .unwrap();
     assert_eq!(first.bands[0].data[0], 8.0);
     // A slice the app read: its GeoTIFF handed over by id, named by its store and selection.
     let tif = rustgis_data::raster::geotiff::write(&again, 0).unwrap();
@@ -2373,7 +2390,7 @@ fn a_jpeg_with_a_world_file_opens_placed_not_as_a_photo() {
     s.run("layer.addData", &json!({"path": path("aerial.jpg")})).unwrap();
     assert!(s.map().layer_by_name("Photos").is_none());
     let l = s.map().layer_by_name("aerial").unwrap();
-    let r = l.raster.as_ref().and_then(|r| r.data.as_ref()).unwrap();
+    let r = l.raster.as_ref().and_then(|r| r.preview_ok("test fixture")).unwrap();
     assert!(r.georeferenced);
     let e = r.extent();
     assert!((e.min_x + 97.0).abs() < 1e-9 && (e.max_y - 33.25).abs() < 1e-9, "{e:?}");
@@ -2392,7 +2409,7 @@ fn a_jpeg_with_a_world_file_opens_placed_not_as_a_photo() {
         t.map()
             .layer_by_name("scan")
             .and_then(|l| l.raster.as_ref())
-            .map(|r| (r.placement.is_some(), r.data.as_ref().map(|d| d.georeferenced)))
+            .map(|r| (r.placement.is_some(), r.preview_ok("test fixture").map(|d| d.georeferenced)))
     };
     assert_eq!(scan(&t), Some((true, Some(false))));
     let text = serde_json::to_string(&t.project).unwrap();
@@ -2410,7 +2427,7 @@ fn a_jpeg_with_a_world_file_opens_placed_not_as_a_photo() {
         v.map()
             .layer_by_name("plan")
             .and_then(|l| l.raster.as_ref())
-            .map(|r| (r.placement.is_some(), r.data.as_ref().map(|d| d.georeferenced)))
+            .map(|r| (r.placement.is_some(), r.preview_ok("test fixture").map(|d| d.georeferenced)))
     };
     assert_eq!(plan(&v), Some((true, Some(false))));
     assert!(v.notices.iter().any(|n| n.text.contains("add it again")), "the missing .prj is said");
@@ -2428,7 +2445,8 @@ fn a_jpeg_with_a_world_file_opens_placed_not_as_a_photo() {
     std::fs::remove_file(dir.join("plan.prj")).unwrap();
     let mut gone = new_session(Project::default());
     gone.run("project.openText", &json!({"text": text})).unwrap();
-    let lost = gone.map().layer_by_name("plan").and_then(|l| l.raster.as_ref()).and_then(|r| r.data.as_ref()).map(|d| d.lost.clone());
+    let lost =
+        gone.map().layer_by_name("plan").and_then(|l| l.raster.as_ref()).and_then(|r| r.preview_ok("test fixture")).map(|d| d.lost.clone());
     assert!(lost.as_ref().is_some_and(|l| l.iter().any(|m| m.contains("no coordinates now"))), "{lost:?}");
     std::fs::copy(dir.join("aerial.prj"), dir.join("plan.prj")).unwrap();
 
@@ -2438,7 +2456,7 @@ fn a_jpeg_with_a_world_file_opens_placed_not_as_a_photo() {
     let mut x = new_session(Project::default());
     x.run("layer.addData", &json!({"path": path("tagged.tif"), "as": "scan"})).unwrap();
     let tagged = |x: &Session| {
-        x.map().layer_by_name("tagged").and_then(|l| l.raster.as_ref()).and_then(|r| r.data.as_ref()).map(|d| d.georeferenced)
+        x.map().layer_by_name("tagged").and_then(|l| l.raster.as_ref()).and_then(|r| r.preview_ok("test fixture")).map(|d| d.georeferenced)
     };
     assert_eq!(tagged(&x), Some(false));
     let text = serde_json::to_string(&x.project).unwrap();
@@ -7552,7 +7570,7 @@ fn raster_clip_polygon_selection_semantics_and_partial_failure() {
     );
     assert!(res_sel.is_ok(), "clip selected failed: {res_sel:?}");
     let sel_layer = s.map().layer_by_name("dem_sel_0").expect("dem_sel_0 exists");
-    let sel_raster = sel_layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+    let sel_raster = sel_layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
     // Feature 0 covers x: [1.0, 3.0], y: [7.0, 9.0] -> 2 cols x 2 rows
     assert_eq!(sel_raster.width, 2);
     assert_eq!(sel_raster.height, 2);
@@ -7574,7 +7592,7 @@ fn raster_clip_polygon_selection_semantics_and_partial_failure() {
     );
     assert!(res_overlap.is_ok(), "clip overlap failed: {res_overlap:?}");
     let ov_layer = s.map().layer_by_name("dem_overlap").expect("dem_overlap exists");
-    let ov_raster = ov_layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+    let ov_raster = ov_layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
     // Features 0 & 1 union bounding box: x: [1.0, 4.0], y: [6.0, 9.0] -> 3 cols x 3 rows
     assert_eq!(ov_raster.width, 3);
     assert_eq!(ov_raster.height, 3);
@@ -7592,7 +7610,7 @@ fn raster_clip_polygon_selection_semantics_and_partial_failure() {
     );
     assert!(res_all.is_ok(), "clip all failed: {res_all:?}");
     let all_layer = s.map().layer_by_name("dem_all").expect("dem_all exists");
-    let all_raster = all_layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+    let all_raster = all_layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
     // Features 0, 1, 2 bounding box spans x: [1.0, 8.0], y: [1.0, 9.0] -> 7 cols x 8 rows
     assert_eq!(all_raster.width, 7);
     assert_eq!(all_raster.height, 8);
@@ -7617,7 +7635,7 @@ fn raster_clip_polygon_selection_semantics_and_partial_failure() {
     let warning = partial_result["messages"][0].as_str().expect("partial failures must be visible in command output");
     assert!(warning.contains("skipped 1 feature(s)"), "{warning}");
     let partial_layer = s.map().layer_by_name("dem_partial").expect("dem_partial exists");
-    let partial_raster = partial_layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+    let partial_raster = partial_layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
     assert_eq!(partial_raster.width, 2);
     assert_eq!(partial_raster.height, 2);
 
@@ -7953,7 +7971,7 @@ fn raster_projection_failures_are_reported_for_zonal_statistics_and_clipping() {
     let clip = s.run("raster.process", &json!({"layer": "utm", "operation": "clip", "polygon": "clean", "name": "clipped3"})).unwrap();
     assert!(clip.get("messages").is_none(), "{clip}");
     assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("skipped")), "{:?}", s.notices_since(mark));
-    let data = s.map().layer_by_name("clipped").unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+    let data = s.map().layer_by_name("clipped").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
     assert_eq!((data.width, data.height), (8, 8));
 }
 
@@ -9242,7 +9260,7 @@ fn a_pdf_is_added_back_as_a_raster() {
         let r = s.run("layer.addData", &p).unwrap();
         let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
         let l = s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap();
-        let data = l.raster.as_ref().unwrap().data.as_ref().unwrap();
+        let data = l.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
         (l.name.clone(), data.georeferenced, data.crs.epsg(), data.extent(), said)
     };
     // Each page lies where its frame's corners (its /GPTS, latitude then longitude) put it: the
@@ -9309,17 +9327,17 @@ fn a_pdf_is_added_back_as_a_raster() {
         assert!(s.download_landed_page(id, bytes, name, &asked, drawn));
         let r = s.run("layer.addDownload", &json!({"id": id, "url": url, "layer": "2"})).unwrap();
         let l = s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap();
-        assert_eq!((l.name.as_str(), l.raster.as_ref().unwrap().data.as_ref().unwrap().extent()), ("atlas page 2", second));
+        assert_eq!((l.name.as_str(), l.raster.as_ref().unwrap().preview_ok("test fixture").unwrap().extent()), ("atlas page 2", second));
         // Uploaded (or downloaded) contents read alike.
         use base64::Engine;
         let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&single).unwrap());
         let r = s.run("layer.addDataBytes", &json!({"fileName": "upload.pdf", "data": data})).unwrap();
         let l = s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap();
-        assert!(l.raster.as_ref().unwrap().data.as_ref().unwrap().georeferenced, "{}", l.name);
+        assert!(l.raster.as_ref().unwrap().preview_ok("test fixture").unwrap().georeferenced, "{}", l.name);
         let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&series).unwrap());
         let r = s.run("layer.addDataBytes", &json!({"fileName": "pages.pdf", "data": data, "layer": 2})).unwrap();
         let l = s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap();
-        assert_eq!((l.name.as_str(), l.raster.as_ref().unwrap().data.as_ref().unwrap().extent()), ("pages page 2", second));
+        assert_eq!((l.name.as_str(), l.raster.as_ref().unwrap().preview_ok("test fixture").unwrap().extent()), ("pages page 2", second));
         // Saved and opened again, page 2 is still page 2.
         let rgis = dir.0.join("pages.rgis");
         s.run("project.saveAs", &json!({"path": rgis.display().to_string()})).unwrap();
@@ -9328,7 +9346,7 @@ fn a_pdf_is_added_back_as_a_raster() {
         // The file's page 2, and the uploaded copy's.
         for name in ["series page 2", "pages page 2"] {
             let page2 = t.map().layers.iter().find(|l| l.name == name).unwrap();
-            let data = page2.raster.as_ref().unwrap().data.as_ref().unwrap();
+            let data = page2.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
             assert_eq!(data.extent(), second, "{name}");
         }
     }
@@ -9359,7 +9377,7 @@ fn an_uploaded_or_downloaded_pdf_with_layers_is_added_as_a_group_of_them() {
     let kept = |t: &Session, id: u32| -> Kept {
         let l = t.map().layer(id).unwrap();
         let r = l.raster.as_ref().unwrap();
-        let d = r.data.as_ref().unwrap();
+        let d = r.preview_ok("test fixture").unwrap();
         (l.name.clone(), d.extent(), d.band_count(), r.file_name.clone(), r.subdataset.clone(), l.visible)
     };
     let ids = |r: &Value| -> Vec<u32> { r["layers"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect() };
@@ -10605,7 +10623,7 @@ fn a_mosaic_made_on_another_thread_is_the_one_made_here() {
     std::fs::write(at("broken.tif"), b"not a raster").unwrap();
     let cells = |s: &Session, v: &Value| {
         let l = s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap();
-        let r = l.raster.as_ref().unwrap().data.clone().unwrap();
+        let r = l.raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
         let bits: Vec<u32> = r.bands.iter().flat_map(|b| b.data.iter().map(|x| x.to_bits())).collect();
         let names: Vec<String> = r.bands.iter().map(|b| b.name.clone()).collect();
         (r.width, r.height, r.transform, r.nodata, names, bits)
@@ -10841,7 +10859,8 @@ fn a_mosaic_in_degrees_of_an_image_in_feet_keeps_its_pixel() {
     s.map_mut().add_raster("feet", RasterLayer::from_bytes(r, "feet.tif", bytes));
     s.run("imagery.workspace", &json!({"kind": "ortho", "name": "Feet", "images": ["feet"], "crs": "EPSG:4326"})).unwrap();
     let v = s.run("imagery.mosaic", &json!({"name": "Feet"})).unwrap();
-    let mo = s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let mo =
+        s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
     let want = 10.0 * feet.metres_per_unit() / (111_320.0 * lat);
     assert_eq!(mo.crs, Crs::LonLat, "{v}");
     assert!((mo.transform.pixel_width / want - 1.0).abs() < 1e-9, "{} against {want}", mo.transform.pixel_width);
@@ -10871,7 +10890,16 @@ fn ortho_mosaic_is_made_in_its_images_projected_system() {
         let mark = s.notice_mark();
         let v = s.run("imagery.mosaic", &json!({"name": name})).unwrap();
         let notices: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
-        let r = s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+        let r = s
+            .map()
+            .layer(v["layer"].as_u64().unwrap() as u32)
+            .unwrap()
+            .raster
+            .as_ref()
+            .unwrap()
+            .preview_ok("test fixture")
+            .cloned()
+            .unwrap();
         (r, v, notices)
     };
     // The images' system: their cells exactly, and it is said.
@@ -11345,7 +11373,8 @@ fn the_wizards_surface_stays_within_the_poles_and_says_where_it_is_cut() {
     let v = s
         .run("analysis.interpolate", &json!({"layer": "arctic", "field": "v", "crs": "EPSG:4326", "cellSize": 0.1, "name": "arctic_gw"}))
         .unwrap();
-    let r = s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let r =
+        s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
     let top = r.transform.to_world(0.5, 0.5).y;
     assert!(top <= 90.0, "the first row's centre is at {top}");
 
@@ -12077,7 +12106,7 @@ fn a_clipped_grey_raster_with_alpha_stays_8_bit() {
         &json!({"layer": "grey", "operation": "clip", "polygon": "Boundary", "selectedOnly": false, "name": "clipped"}),
     )
     .unwrap();
-    let c = s.map().layer_by_name("clipped").unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let c = s.map().layer_by_name("clipped").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
     assert_eq!((c.data_type.as_str(), c.nodata, c.bands.len()), ("UInt8", None, 2));
     assert_eq!(c.color, ColorHint::GrayAlpha);
     let cell = |row: u32, col: u32| c.bands.iter().map(|b| b.data[(row * c.width + col) as usize]).collect::<Vec<f32>>();
@@ -12130,7 +12159,7 @@ fn a_clipped_colour_raster_stays_8_bit() {
         // Project Raster adds alpha to an RGB image without no-data, as Clip now does.
         let (bands_out, nodata_out) = if nodata.is_some() { (3, nodata) } else { (4, None) };
         for name in ["clipped", "projected clipped"] {
-            let r = s.map().layer_by_name(name).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+            let r = s.map().layer_by_name(name).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
             let what = format!("{label} {name}");
             assert_eq!((r.data_type.as_str(), r.nodata, r.bands.len()), ("UInt8", nodata_out, bands_out), "{what}");
             assert_eq!(r.color, ColorHint::Rgb { alpha: bands_out == 4 }, "{what}");
@@ -15400,7 +15429,7 @@ fn multiband_rasters_choose_an_rgb_default_when_added() {
         s.run(cmd, &params).unwrap();
         let layer = s.map().layer_by_name(params["name"].as_str().unwrap()).unwrap().raster.as_ref().unwrap();
         assert!(matches!(layer.style.renderer, RasterRenderer::Stretch { band: 0, .. }), "{cmd}");
-        let data = layer.data.as_ref().unwrap();
+        let data = layer.preview_ok("test fixture").unwrap();
         interpretations.push(data.bands.iter().map(|b| b.rgb_channel).collect::<Vec<_>>());
     }
     let expected = vec![Some(RgbChannel::Green), Some(RgbChannel::Blue), Some(RgbChannel::Red), None];
@@ -15471,7 +15500,7 @@ fn multiband_rasters_use_pam_colours_on_local_add() {
     assert_eq!(result["rgb"], json!([3, 4, 1]));
     let raster = s.map().layer_by_name("Sidecar").unwrap().raster.as_ref().unwrap();
     assert_eq!(raster.style.renderer, RasterRenderer::Rgb { red: 2, green: 3, blue: 0 });
-    assert_eq!(raster.data.as_ref().unwrap().bands[0].name, "B1");
+    assert_eq!(raster.preview_ok("test fixture").unwrap().bands[0].name, "B1");
     assert!(
         s.notices.iter().all(|n| n.loss() != Some(rustgis_data::loss::LossCode::AssumedBandColours) && !n.text.contains("ColorInterp"))
     );
@@ -15534,7 +15563,7 @@ fn mosaics_keep_agreed_rgb_interpretations_and_report_differences() {
             let mark = s.notice_mark();
             let result = s.run(command, &params).unwrap();
             let layer = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap();
-            let r = layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+            let r = layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
             assert_eq!(r.bands[0].rgb_channel, expected, "{command} must keep only agreed RGB interpretations");
             let losses: Vec<_> = s
                 .notices_since(mark)

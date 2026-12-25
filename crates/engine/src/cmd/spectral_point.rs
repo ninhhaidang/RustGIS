@@ -108,7 +108,10 @@ pub(super) fn prepare(s: &Session, p: &Value) -> Result<Plan, String> {
             source: Source::capture(s, layer.id)?,
             path: String::new(),
             layer: layer.name.clone(),
-            raster: raster.data.clone().ok_or("raster pixels are not loaded")?,
+            raster: raster
+                .preview_ok("point sampling already selects the original cells when available")
+                .cloned()
+                .ok_or("raster pixels are not loaded")?,
             points: Vec::new(),
             multiple: false,
             profiles: Vec::new(),
@@ -147,7 +150,10 @@ pub(super) fn prepare(s: &Session, p: &Value) -> Result<Plan, String> {
         }
         vec![at]
     };
-    let held = raster.data.clone().ok_or("raster pixels are not loaded")?;
+    let held = raster
+        .preview_ok("point sampling already selects the original cells when available")
+        .cloned()
+        .ok_or("raster pixels are not loaded")?;
     // JSON profiles retain more than raw f32 samples. Bound the whole answer before reading.
     let budget = rustgis_data::memory::planned(1 << 20, 64 << 20, 1) as u64;
     let profile_bytes = (held.band_count() as u64).saturating_mul(128).max(1);

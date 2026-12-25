@@ -12,7 +12,7 @@ fn palette_loss_project_reopens_with_adjustments_and_one_typed_notice() {
     s.notice_landed_rasters();
     let layer = &s.map().layers[0];
     let raster = layer.raster.as_ref().unwrap();
-    expected.renderer = RasterStyle::default_for(raster.data.as_ref().unwrap()).renderer;
+    expected.renderer = RasterStyle::default_for(raster.preview_ok("test fixture").unwrap()).renderer;
     assert!(!matches!(expected.renderer, RasterRenderer::Colormap { .. }));
     assert_eq!(raster.style, expected);
     let losses =

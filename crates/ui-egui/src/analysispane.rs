@@ -604,7 +604,7 @@ pub(crate) fn georef_marks(app: &RustGisApp) -> Vec<crate::georefmarks::Mark> {
         .and_then(|r| r.georef.as_ref())
         .and_then(|saved| app.workflow.georef_kept.as_ref().filter(|(_, held, _)| held == saved))
         .and_then(|(_, _, fit)| fit.clone());
-    let raster = layer.filter(|r| r.georef.is_none()).and_then(|r| r.data.as_ref());
+    let raster = layer.filter(|r| r.georef.is_none()).and_then(|r| r.preview_ok("showing the raster workflow form"));
     let image_at = |col: f64, row: f64| {
         if let Some(fit) = &kept {
             return fit.lonlat_of(col, row);
@@ -663,8 +663,7 @@ fn image_position(app: &mut RustGisApp, c: rustgis_engine::geom::Coord) -> Resul
     }
     // A read that failed says why, rather than sounding like a wait.
     let r = raster
-        .data
-        .as_ref()
+        .preview_ok("mapping a screen click to the scan's original grid")
         .ok_or_else(|| raster.error.clone().unwrap_or_else(|| tl!("The layer's pixels aren't read yet").to_string()))?;
     r.pixel_position(c)
         .filter(|(col, row)| (0.0..f64::from(r.width)).contains(col) && (0.0..f64::from(r.height)).contains(row))
@@ -1127,7 +1126,7 @@ pub(crate) fn georef_drag_target(app: &RustGisApp) -> Option<(u64, u64, bool, us
     let layer = georef_active_raster(app)?;
     let raster = layer.raster.as_ref()?;
     // The pixels' address stands for the placement: an Apply that replaces the fit puts other pixels on the same layer.
-    let pixels = raster.data.as_ref().map_or(0, |d| std::sync::Arc::as_ptr(d) as usize);
+    let pixels = raster.preview_ok("tracking the displayed pixel allocation").map_or(0, |d| std::sync::Arc::as_ptr(d) as usize);
     Some((app.session.map().instance_id(), layer.instance_id(), raster.georef.is_some(), pixels))
 }
 
@@ -1311,7 +1310,7 @@ fn georef_pick(app: &mut RustGisApp) {
     // Another map or a replacement raster may share a name and grid, and a reload or another time
     // step may give the layer another grid, or other pixels on the same one.
     let active = georef_active_raster(app);
-    let pixels = active.and_then(|l| l.raster.as_ref()?.data.as_ref());
+    let pixels = active.and_then(|l| l.raster.as_ref()?.preview_ok("showing the active raster's bands"));
     let grid = pixels.map(|r| (r.file_grid(), r.file_pixels(), r.file_origin(), r.transform));
     let target = (app.session.map().instance_id(), active.map(rustgis_engine::map::Layer::instance_id), grid);
     let loaded = pixels.map(std::sync::Arc::downgrade).unwrap_or_default();
@@ -2432,7 +2431,7 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                         .map()
                         .layer_by_name(n)
                         .and_then(|l| l.raster.as_ref())
-                        .and_then(|r| r.data.as_ref())
+                        .and_then(|r| r.preview_ok("listing workflow inputs"))
                         .and_then(|d| d.bands.first())
                         .map(|b| (b.stats.min, b.stats.max))
                         .unwrap_or((0.0, 1.0));
@@ -2489,8 +2488,12 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 .labelled_by(output_label.id);
             });
             let band_str = app.workflow.zonal_stats.bands.trim();
-            let raster_data =
-                app.session.map().layer_by_name(&app.workflow.layer).and_then(|l| l.raster.as_ref()).and_then(|r| r.data.as_ref());
+            let raster_data = app
+                .session
+                .map()
+                .layer_by_name(&app.workflow.layer)
+                .and_then(|l| l.raster.as_ref())
+                .and_then(|r| r.preview_ok("showing workflow input details"));
             let total_bands = raster_data.map_or(0, |d| d.band_count());
             let raster_ready = raster_data.is_some();
             let band_res = rustgis_engine::analysis::zonal_bands(&json!(band_str), total_bands);
@@ -3573,7 +3576,9 @@ fn mosaic_section(app: &mut RustGisApp, ui: &mut Ui, rasters: &[String]) {
         let n = if *file {
             std::path::Path::new(n).file_stem().and_then(|f| f.to_str()).unwrap_or(n)
         } else {
-            map.layer_by_name(n).and_then(|l| l.raster.as_ref()?.data.as_ref()).map_or(n.as_str(), |r| r.name.as_str())
+            map.layer_by_name(n)
+                .and_then(|l| l.raster.as_ref()?.preview_ok("showing the source name"))
+                .map_or(n.as_str(), |r| r.name.as_str())
         };
         format!("{n}_mosaic")
     });
@@ -6394,7 +6399,7 @@ mod tests {
         let layer = app.session.map().layers.iter().rev().find(|l| l.is_raster()).unwrap().name.clone();
         // Cells of a viewshed worked out (not left no-data), and whether the strip's far end is.
         let worked = |app: &RustGisApp, name: &str| {
-            let r = app.session.map().layer_by_name(name).and_then(|l| l.raster.as_ref()?.data.clone()).unwrap();
+            let r = app.session.map().layer_by_name(name).and_then(|l| l.raster.as_ref()?.preview_ok("test fixture").cloned()).unwrap();
             let n = (0..h as i64)
                 .flat_map(|row| (0..w as i64).map(move |col| (col, row)))
                 .filter(|&(c, rr)| r.value(0, c, rr).is_some())
@@ -6454,7 +6459,13 @@ mod tests {
     /// The first cell of a layer a command made.
     fn first_cell(app: &RustGisApp, made: &Value) -> f32 {
         let l = app.session.map().layer(made["layer"].as_u64().unwrap() as u32).unwrap();
-        l.raster.as_ref().and_then(|r| r.data.as_ref()).and_then(|d| d.bands.first()).and_then(|b| b.data.first()).copied().unwrap()
+        l.raster
+            .as_ref()
+            .and_then(|r| r.preview_ok("test fixture"))
+            .and_then(|d| d.bands.first())
+            .and_then(|b| b.data.first())
+            .copied()
+            .unwrap()
     }
 
     /// The Indices box sends each band in its own place (#4583): a token that isn't a whole number
@@ -6589,7 +6600,12 @@ mod tests {
         }
         for (text, width) in [("", 4), ("  ", 4), (" 4 ", 2)] {
             let r = app.session.run("raster.process", &box_with(text)).unwrap_or_else(|e| panic!("box {text:?}: {e}"));
-            let made = app.session.map().layer(r["layer"].as_u64().unwrap() as u32).and_then(|l| l.raster.as_ref()?.data.clone()).unwrap();
+            let made = app
+                .session
+                .map()
+                .layer(r["layer"].as_u64().unwrap() as u32)
+                .and_then(|l| l.raster.as_ref()?.preview_ok("test fixture").cloned())
+                .unwrap();
             assert_eq!(made.width, width, "box {text:?}");
         }
     }
@@ -6657,7 +6673,7 @@ mod tests {
         let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
         app.session.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
         let layer = app.session.map_mut().layers.iter_mut().find_map(|l| l.raster.as_mut()).unwrap();
-        (layer.tiled, layer.data) = (true, Some(std::sync::Arc::new(held)));
+        (layer.tiled, layer.data) = (true, Some(rustgis_engine::data::raster::LayerPixels::new(std::sync::Arc::new(held))));
         let flat = dir.path().join("flat.tif");
         raster::cogwrite::write_file(&grid(64, vec![100.0; 64 * 64]), 0, &flat).unwrap();
         app.session.run("layer.addData", &json!({"path": flat.display().to_string()})).unwrap();
@@ -8555,7 +8571,12 @@ mod tests {
         assert!(app.workflow.error.is_none(), "{:?}", app.workflow.error);
         // One layer more (east was read, not added), 15 cells across, west's cells where they overlap.
         assert_eq!(app.session.map().layers.len(), layers + 1);
-        let r = app.session.map().layer_by_name("joined").and_then(|l| l.raster.as_ref()?.data.clone()).expect("the mosaic");
+        let r = app
+            .session
+            .map()
+            .layer_by_name("joined")
+            .and_then(|l| l.raster.as_ref()?.preview_ok("test fixture").cloned())
+            .expect("the mosaic");
         assert_eq!((r.width, r.height), (15, 10));
         assert_eq!((r.bands[0].data[7], r.bands[0].data[12]), (1.0, 2.0));
         assert!(out.is_file());

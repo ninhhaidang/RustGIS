@@ -1453,7 +1453,7 @@ mod tests {
         let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
         app.session.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
         let layer = app.session.map_mut().layers.iter_mut().find_map(|l| l.raster.as_mut()).unwrap();
-        (layer.tiled, layer.data) = (true, Some(std::sync::Arc::new(held)));
+        (layer.tiled, layer.data) = (true, Some(rustgis_engine::data::raster::LayerPixels::new(std::sync::Arc::new(held))));
         let flat = dir.path().join("flat.tif");
         raster::cogwrite::write_file(&grid(64, vec![100.0; 64 * 64]), 0, &flat).unwrap();
         app.session.run("layer.addData", &json!({"path": flat.display().to_string()})).unwrap();
@@ -1690,7 +1690,7 @@ mod tests {
             .map()
             .layer_by_name("t mean 2001-01-01–2001-03-01")
             .and_then(|l| l.raster.as_ref())
-            .and_then(|r| r.data.clone());
+            .and_then(|r| r.preview_ok("test fixture").cloned());
         assert_eq!(mean.map(|d| d.bands[0].data[0]), Some(108.0));
         // A summary is no slice of the variable: Time Series doesn't offer it as one.
         let summary = h.state().session.map().layer_by_name("t mean 2001-01-01–2001-03-01").and_then(|l| l.raster.as_ref());

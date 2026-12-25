@@ -1292,7 +1292,7 @@ pub(crate) fn water_runs(map: &Map, b: &Block, ground: &Ground, res: f64, scale:
     if let Some(l) = named.filter(|l| l.raster.is_none()) {
         crate::approximations::bed_not_raster(&l.name);
     }
-    let bed = named.and_then(|l| Some((l.name.as_str(), l.raster.as_ref()?.data.as_ref()?)));
+    let bed = named.and_then(|l| Some((l.name.as_str(), l.raster.as_ref()?.preview_ok("drawing the water surface at map resolution")?)));
     let cut = layer_cut(layer, b, true, bed, env);
     // Styled at the view centre's drawing scale, as the water layer is drawn on the surface.
     let styler = layer.styler_with(env.at_scale(Some(scale)));

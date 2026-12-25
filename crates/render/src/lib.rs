@@ -22013,7 +22013,7 @@ mod tests {
     fn desktop_preview_export_waits_for_a_hidden_mask_but_skips_rasters_outside_scale() {
         let (mut map, target, view) = masked_blocks(true);
         let mask_id = map.layer_by_name("r").unwrap().id;
-        let raster = map.layer(mask_id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().as_ref().clone();
+        let raster = map.layer(mask_id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().as_ref().clone();
         map.layer_mut(target).unwrap().raster_mask =
             Some(rustgis_map::effects::ValueMask { raster: "r".into(), min: None, max: None, inside: true, feather: 0.0 });
         let mut missing = None;
@@ -22056,7 +22056,7 @@ mod tests {
         let mut map = hill_map();
         let dem = map.layer_by_name("dem").unwrap().id;
         let layer = map.layer_mut(dem).unwrap();
-        let raster = layer.raster.as_ref().unwrap().data.as_deref().unwrap().clone();
+        let raster = layer.raster.as_ref().unwrap().preview_ok("test fixture").map(std::sync::Arc::as_ref).unwrap().clone();
         assert!(!layer.visible);
         layer.min_scale = Some(1.0);
         map.view.terrain = Some(rustgis_map::view::Terrain {
@@ -22098,7 +22098,16 @@ mod tests {
     fn desktop_export_waits_for_a_drawn_cog_still_reading() {
         let _reader = IN_PLACE_READER_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let mut map = hill_map();
-        let raster = map.layer_by_name("dem").unwrap().raster.as_ref().unwrap().data.as_deref().unwrap().clone();
+        let raster = map
+            .layer_by_name("dem")
+            .unwrap()
+            .raster
+            .as_ref()
+            .unwrap()
+            .preview_ok("test fixture")
+            .map(std::sync::Arc::as_ref)
+            .unwrap()
+            .clone();
         rustgis_map::raster::set_in_place_reader(move |_, done| {
             let raster = raster.clone();
             std::thread::Builder::new()
@@ -22174,7 +22183,16 @@ mod tests {
     #[test]
     fn desktop_preview_export_waits_for_a_hidden_block_water_bed() {
         let mut map = hill_map();
-        let raster = map.layer_by_name("dem").unwrap().raster.as_ref().unwrap().data.as_deref().unwrap().clone();
+        let raster = map
+            .layer_by_name("dem")
+            .unwrap()
+            .raster
+            .as_ref()
+            .unwrap()
+            .preview_ok("test fixture")
+            .map(std::sync::Arc::as_ref)
+            .unwrap()
+            .clone();
         map.view.terrain = Some(rustgis_map::view::Terrain {
             source: rustgis_map::view::TerrainSource::Layer("dem".into()),
             exaggeration: 1.0,
@@ -22231,7 +22249,16 @@ mod tests {
     #[test]
     fn flat_export_ignores_hidden_dem_when_water_layer_was_removed() {
         let mut map = hill_map();
-        let raster = map.layer_by_name("dem").unwrap().raster.as_ref().unwrap().data.as_deref().unwrap().clone();
+        let raster = map
+            .layer_by_name("dem")
+            .unwrap()
+            .raster
+            .as_ref()
+            .unwrap()
+            .preview_ok("test fixture")
+            .map(std::sync::Arc::as_ref)
+            .unwrap()
+            .clone();
         let relief = map.add_raster("relief", rustgis_map::RasterLayer::from_path(raster, "relief.tif"));
         map.layer_mut(relief).unwrap().raster.as_mut().unwrap().style.renderer = rustgis_map::RasterRenderer::ShadedRelief {
             band: 0,
@@ -22292,7 +22319,8 @@ mod tests {
     fn render_drawing_without_wait_clears_overview_error_when_callback_lands_before_draw() {
         let (mut map, target, view) = masked_blocks(true);
         let mask = map.layer_by_name("r").unwrap().id;
-        let raster = map.layer(mask).unwrap().raster.as_ref().unwrap().data.as_deref().unwrap().clone();
+        let raster =
+            map.layer(mask).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").map(std::sync::Arc::as_ref).unwrap().clone();
         map.layer_mut(target).unwrap().raster_mask =
             Some(rustgis_map::effects::ValueMask { raster: "r".into(), min: None, max: None, inside: true, feather: 0.0 });
         let mut finish = None;

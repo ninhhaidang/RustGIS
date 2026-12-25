@@ -3863,7 +3863,10 @@ fn zarr_window(layer: &Layer) -> bool {
 /// read to scale whose file gives no scale reads the same either way, and needs nothing; one not
 /// read yet is counted, as its file may give one.
 fn raster_scaled(layer: &Layer) -> bool {
-    layer.raster.as_ref().is_some_and(|r| r.scaled && r.data.as_ref().is_none_or(|d| d.in_physical_units))
+    layer
+        .raster
+        .as_ref()
+        .is_some_and(|r| r.scaled && r.preview_ok("checking the displayed bands' units").is_none_or(|d| d.in_physical_units))
 }
 
 /// Whether a raster keeps the Earth Engine image and box its cells were read from (#5550).
@@ -4606,7 +4609,7 @@ fn uses_engineering(map: &Map) -> bool {
 /// Whether `layer` is a raster in a local engineering system, read or given as text.
 fn layer_raster_is_engineering(layer: &Layer) -> bool {
     layer.raster.as_ref().is_some_and(|r| {
-        r.data.as_ref().is_some_and(|d| d.crs == rustgis_data::raster::Crs::Engineering)
+        r.preview_ok("checking coordinate system metadata").is_some_and(|d| d.crs == rustgis_data::raster::Crs::Engineering)
             || r.crs.as_deref().is_some_and(rustgis_data::raster::Crs::names_engineering)
     })
 }

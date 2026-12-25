@@ -12,7 +12,7 @@ fn add(command: &str, params: Value) -> (Vec<String>, Crs) {
     let mark = s.notice_mark();
     let added = s.run(command, &params).unwrap_or_else(|e| panic!("{command}: {e}"));
     let id = added["layer"].as_u64().unwrap() as u32;
-    let crs = s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().crs;
+    let crs = s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().crs;
     (s.notices_since(mark).iter().map(|n| n.text.clone()).collect(), crs)
 }
 
@@ -154,7 +154,7 @@ fn a_zarr_store_keeps_its_geographic_system_and_says_what_it_left_out() {
         // A window is kept in the project as a GeoTIFF, whose keys say each system: the layer
         // keeps it (ED50 with its shift, Mars, WGS 84).
         let id = result.unwrap_or_else(|e| panic!("{tag}: {e}"))["layer"].as_u64().unwrap() as u32;
-        let raster = s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+        let raster = s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
         assert_eq!(raster.bands[0].data, [1.0, 2.0, 3.0, 4.0], "{tag}");
         assert!(raster.crs.is_geographic() && raster.crs.is_planetary() == (tag == "mars"), "{tag}: {:?}", raster.crs);
         assert_eq!(raster.crs == Crs::LonLat, tag == "wgs84", "{tag}");

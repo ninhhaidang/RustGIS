@@ -25,7 +25,8 @@ fn run_pixels_and_notes(dem: Raster, cmd: &str, params: Value, out_name: &str) -
     let mark = s.notice_mark();
     s.run(cmd, &params).unwrap();
     let notes = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss)).collect();
-    let pixels = s.map().layer_by_name(out_name).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().bands[0].data.clone();
+    let pixels =
+        s.map().layer_by_name(out_name).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().bands[0].data.clone();
     (pixels, notes)
 }
 

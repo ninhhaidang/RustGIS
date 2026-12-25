@@ -779,7 +779,7 @@ fn terrain(s: &mut Session, p: &Value) -> CmdResult {
         (TerrainSource::Layer(n), Some(_)) => m
             .layer_by_name(n)
             .and_then(|l| l.raster.as_ref())
-            .and_then(|r| r.data.clone())
+            .and_then(|r| r.preview_ok("checking a terrain block against the DEM's bounds").cloned())
             .map(|r| (n.clone(), rustgis_render::terrain::raster_box(&r), rustgis_render::terrain::raster_footprint(&r))),
         _ => None,
     };
@@ -825,7 +825,10 @@ fn terrain(s: &mut Session, p: &Value) -> CmdResult {
     // Data may arrive after this command. Loaded DEMs can be checked now; deferred ones are
     // checked by notice_landed_rasters before their next frame, or after a successful command.
     if let (TerrainSource::Layer(name), Some(block)) = (&t.source, &t.block)
-        && let Some(raster) = m.layer_by_name(name).and_then(|layer| layer.raster.as_ref()).and_then(|raster| raster.data.as_ref())
+        && let Some(raster) = m
+            .layer_by_name(name)
+            .and_then(|layer| layer.raster.as_ref())
+            .and_then(|raster| raster.preview_ok("checking the bounds of a raster used in terrain drawing"))
         && let Err(reason) = super::terrain_blocks::check(&crate::project::short_name(name), raster, block.extent.or(own))
     {
         if let Some(old) = old_terrain {
@@ -959,7 +962,7 @@ fn terrain(s: &mut Session, p: &Value) -> CmdResult {
             let l = layer.ok_or_else(|| format!("no layer '{bed}' (the block's water bed){kept}"))?;
             let raster = l.raster.as_ref().ok_or_else(|| format!("'{bed}' isn't a raster layer (the block's water bed){kept}"))?;
             let boxed = t.block.as_ref().and_then(|b| b.extent.or(own)).or_else(|| dem_box.as_ref().and_then(|d| d.1));
-            if let (Some(data), Some([x0, y0, x1, y1])) = (raster.data.as_ref(), boxed) {
+            if let (Some(data), Some([x0, y0, x1, y1])) = (raster.preview_ok("checking the bounds of a raster used in terrain drawing"), boxed) {
                 let Some(f) = rustgis_render::terrain::raster_footprint(data) else {
                     return Err(format!("'{bed}' can't be placed on the map (the block's water bed){kept}"));
                 };

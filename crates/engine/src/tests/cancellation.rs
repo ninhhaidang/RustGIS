@@ -554,7 +554,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         let raster = layer.raster.as_mut().unwrap();
         raster.in_place = true;
         raster.path = Some(out("tile.tif"));
-        let r = raster.data.as_ref().unwrap();
+        let r = raster.preview_ok("test fixture").unwrap();
         let at = r.crs.transformer().unwrap().to_lonlat(r.transform.to_world(0.5, 0.5)).unwrap();
         read(&point, "identify", &json!({"lon": at.x, "lat": at.y, "mode": "visible"}));
         read(&point, "raster.spectral", &json!({"layer":id,"points":[[at.x,at.y],[at.x,at.y]]}));
@@ -1059,8 +1059,12 @@ impl Kind {
 pub(super) fn contents(project: &Project) -> Contents {
     // Kept as they are and compared as bits (see `Pixels`), not as a JSON number each: the sweep
     // takes these several times at each check, and a raster's numbers were most of its time.
-    let pixels: Vec<_> =
-        project.maps.iter().flat_map(|m| &m.layers).map(|l| l.raster.as_ref().and_then(|r| r.data.clone()).map(Pixels)).collect();
+    let pixels: Vec<_> = project
+        .maps
+        .iter()
+        .flat_map(|m| &m.layers)
+        .map(|l| l.raster.as_ref().and_then(|r| r.preview_ok("test fixture").cloned()).map(Pixels))
+        .collect();
     let windows: Vec<_> =
         project.maps.iter().flat_map(|m| &m.layers).map(|l| l.dataset.windowed.then(|| json!(&l.dataset.features))).collect();
     let mut saved = serde_json::to_value(project).unwrap();
@@ -1154,7 +1158,7 @@ fn session(fixture: &Session) -> Session {
             && let (Some(path), Some(data)) = (&raster.path, &mut raster.data)
             && let Some(revision) = rustgis_data::raster::FileRevision::of(std::path::Path::new(path))
         {
-            std::sync::Arc::make_mut(data).set_embedded_source_revision(revision);
+            data.update("pairing the test overview with its source", |raster| raster.set_embedded_source_revision(revision));
         }
     }
     s.active_layout = fixture.active_layout;

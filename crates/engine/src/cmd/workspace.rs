@@ -574,7 +574,9 @@ fn points(p: &Value) -> Result<Vec<Coord>, String> {
 
 fn dem(s: &Session, p: &Value) -> Result<std::sync::Arc<rustgis_data::raster::Raster>, String> {
     let l = super::given_layer(s.map(), p, "layer").ok_or("layer (an elevation raster) is required")??;
-    super::raster::pixels_of(l.raster.as_ref(), &l.name, || format!("no raster layer '{}'", l.name))
+    super::raster::pixels_of(l.raster.as_ref(), &l.name, "profile sampling reads full source cells or reports the overview", || {
+        format!("no raster layer '{}'", l.name)
+    })
 }
 
 /// `profile.autoComplete`'s line: from its first point through its second on to the raster's edge.
@@ -922,7 +924,7 @@ pub fn diagnostics(s: &Session) -> Value {
             pixels = pixels.saturating_add(
                 l.raster
                     .as_ref()
-                    .and_then(|r| r.data.as_ref())
+                    .and_then(|r| r.preview_ok("listing raster band metadata"))
                     .map_or(0, |d| (d.width as usize).saturating_mul(d.height as usize).saturating_mul(d.band_count())),
             );
             cached += usize::from(l.is_cached(&key));

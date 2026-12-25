@@ -68,10 +68,8 @@ pub fn profile_samples(layout: &Layout, maps: &[Map], p: &Profile) -> Result<(Pr
     if rl.in_place || rl.tiled {
         return Err(format!("its layer '{}' is read in place, a part at a time, not held whole", layer.name));
     }
-    let r = rl.data.as_ref().ok_or_else(|| format!("its layer '{}' has no pixels read", layer.name))?;
-    if r.overview.is_some() {
-        return Err(format!("its layer '{}' holds only an overview of its file", layer.name));
-    }
+    let pixels = rl.data.as_ref().ok_or_else(|| format!("its layer '{}' has no pixels read", layer.name))?;
+    let r = pixels.whole().ok_or_else(|| format!("its layer '{}' holds only an overview of its file", layer.name))?;
     if !r.georeferenced {
         return Err(format!("its layer '{}' isn't placed on the ground", layer.name));
     }

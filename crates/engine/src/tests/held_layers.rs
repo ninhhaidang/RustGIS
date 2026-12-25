@@ -722,8 +722,9 @@ fn a_held_layer_is_rasterized_alike() {
     );
     assert_eq!(a, b);
     // And the same cells: every value, the no-data ones too.
-    let [ga, gb] = [(&ss[0], &a), (&ss[1], &b)]
-        .map(|(s, v)| s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap());
+    let [ga, gb] = [(&ss[0], &a), (&ss[1], &b)].map(|(s, v)| {
+        s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap()
+    });
     assert_eq!((ga.width, ga.height), (gb.width, gb.height));
     let cells = |g: &rustgis_data::raster::Raster| {
         (0..g.height)
@@ -756,7 +757,8 @@ fn an_interpolation_extent_naming_a_held_layer_takes_its_box() {
     for tool in ["idwInterpolation", "kriging"] {
         let p = json!({"tool": tool, "params": {"input": "Wells", "field": "n", "extent": "Parcels", "pixelSize": 0.001, "output": tool}});
         run_both(&mut ss, "gp.run", &p);
-        let [a, b] = [&ss[0], &ss[1]].map(|s| s.map().layer_by_name(tool).unwrap().raster.as_ref().unwrap().data.clone().unwrap());
+        let [a, b] = [&ss[0], &ss[1]]
+            .map(|s| s.map().layer_by_name(tool).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap());
         // Parcels reach 11.5..11.525 east, 48.7..48.725 north: 25 cells across, or 26 where the
         // division lands a hair past 25.
         assert_eq!(a.crs, Crs::LonLat, "{tool}");
@@ -842,8 +844,9 @@ fn a_held_layer_feeds_other_layers_alike() {
     // Cells off the wells' box's edges (the held layer's is a hair larger: see the extent above).
     let [a, b] =
         run_both(&mut ss, "analysis.interpolate", &json!({"layer": "Wells", "field": "n", "cellSize": 0.0015, "crs": "EPSG:4326"}));
-    let grid =
-        |s: &Session, v: &Value| s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let grid = |s: &Session, v: &Value| {
+        s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap()
+    };
     let (ga, gb) = (grid(&ss[0], &a), grid(&ss[1], &b));
     assert_eq!((ga.width, ga.height), (gb.width, gb.height));
     let [va, vb] = [&ga, &gb].map(|g| {
@@ -1104,7 +1107,7 @@ fn a_held_layers_undrawable_features_are_said_once() {
 /// Every cell of a raster layer named in a command's answer.
 fn raster_cells(s: &Session, answer: &Value) -> (u32, u32, Vec<Option<f32>>) {
     let id = answer["layer"].as_u64().unwrap_or_else(|| panic!("no layer in {answer}")) as u32;
-    let g = s.map().layer(id).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let g = s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
     let cells =
         (0..g.height).flat_map(|y| (0..g.width).map(move |x| (x, y))).map(|(x, y)| g.value(0, i64::from(x), i64::from(y))).collect();
     (g.width, g.height, cells)
@@ -2304,7 +2307,7 @@ fn add_in(s: &mut Session, name: &str, kind: GeometryType, geoms: Vec<Geometry>,
 /// A raster layer's grid.
 fn grid_of(s: &Session, layer: &str) -> std::sync::Arc<rustgis_data::raster::Raster> {
     let l = s.map().layer_by_name(layer).unwrap_or_else(|| panic!("no layer {layer}"));
-    l.raster.as_ref().and_then(|r| r.data.clone()).unwrap_or_else(|| panic!("{layer} is no raster"))
+    l.raster.as_ref().and_then(|r| r.preview_ok("test fixture").cloned()).unwrap_or_else(|| panic!("{layer} is no raster"))
 }
 
 /// IDW, Kriging and Kernel Density make their grid in the system a layer is held in from its own

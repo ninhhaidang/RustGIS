@@ -60,7 +60,7 @@ fn ran_again(s: &mut Session) -> Vec<(String, crate::CmdResult)> {
 /// The first cell of layer `id`'s first band.
 fn first_cell(s: &Session, id: &Value) -> f32 {
     let l = s.map().layer(u32::try_from(id.as_u64().unwrap()).unwrap()).unwrap();
-    l.raster.as_ref().unwrap().data.as_ref().unwrap().bands[0].data[0]
+    l.raster.as_ref().unwrap().preview_ok("test fixture").unwrap().bands[0].data[0]
 }
 
 /// The call answers pending and adds nothing; the read runs off the frame, named for the plugin's
@@ -230,7 +230,7 @@ fn commands_sharing_a_summary_share_its_pixels() {
         s.map().layer(id).unwrap().raster.clone().unwrap()
     };
     let (a, b) = (raster(&ran[0].1), raster(&ran[1].1));
-    assert!(std::sync::Arc::ptr_eq(a.data.as_ref().unwrap(), b.data.as_ref().unwrap()), "the same pixels");
+    assert!(std::sync::Arc::ptr_eq(a.preview_ok("test fixture").unwrap(), b.preview_ok("test fixture").unwrap()), "the same pixels");
     assert!(std::sync::Arc::ptr_eq(a.embedded.as_ref().unwrap(), b.embedded.as_ref().unwrap()), "the same GeoTIFF");
     rustgis_plugins::unload(id);
 }
@@ -416,7 +416,7 @@ fn a_plugins_summary_in_the_browser_is_run_with_callbacks() {
     let waited = s.run("plugin:eng-summary-callbacks/f", &p).unwrap();
     let cells = |s: &Session, id: &Value| {
         let l = s.map().layer(u32::try_from(id.as_u64().unwrap()).unwrap()).unwrap();
-        l.raster.as_ref().unwrap().data.as_ref().unwrap().bands[0].data.clone()
+        l.raster.as_ref().unwrap().preview_ok("test fixture").unwrap().bands[0].data.clone()
     };
     assert_eq!(cells(&s, &answer["layers"][0]), cells(&s, &waited["layers"][0]));
     s.set_cubes_with_callbacks(true);

@@ -53,7 +53,7 @@ fn day(k: usize) -> f32 {
 fn reduce(s: &mut Session, p: &Value) -> std::sync::Arc<rustgis_data::raster::Raster> {
     let r = s.run("cube.reduce", p).unwrap_or_else(|e| panic!("{p}: {e}"));
     let l = s.map().layer(r["layers"][0].as_u64().unwrap() as u32).unwrap();
-    l.raster.as_ref().unwrap().data.clone().unwrap()
+    l.raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap()
 }
 
 /// The band files of `files`' collection read during `run`, by their date (`b0` …), each once.
@@ -212,7 +212,7 @@ fn first_date_of_a_stack() {
         let r = s.run("cube.reduce", &p).unwrap_or_else(|e| panic!("{p}: {e}"));
         r["layers"].as_array().unwrap().iter().map(|l| l.as_u64().unwrap() as u32).collect()
     };
-    let data = |s: &Session, id: u32| s.map().layer(id).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let data = |s: &Session, id: u32| s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
     let first = layers(&mut s, json!({"layers": names, "stat": "first", "order": "date"}));
     let at = layers(&mut s, json!({"layers": names, "stat": "firstDate", "order": "date"}));
     assert_eq!(data(&s, first[0]).bands[0].data, [7.0, 10.0]);
@@ -263,7 +263,7 @@ fn first_date_draws_a_day_before_1970() {
     let names = two_cell_stack(&mut s, &[("1969-12-31".into(), 5.0, f32::NAN), ("1970-01-02".into(), f32::NAN, 6.0)]);
     let r = s.run("cube.reduce", &json!({"layers": names, "stat": "firstDate", "order": "date"})).unwrap();
     let l = s.map().layer(r["layers"][0].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap();
-    assert_eq!(l.data.as_ref().unwrap().bands[0].data, [-1.0, 1.0]);
+    assert_eq!(l.preview_ok("test fixture").unwrap().bands[0].data, [-1.0, 1.0]);
     let legend: Vec<String> = l.legend_classes(false).unwrap().into_iter().map(|(_, label)| label).collect();
     assert_eq!(legend, ["-1", "1970-01-02"]);
 }
@@ -280,7 +280,7 @@ fn first_date_names_stay_within_a_budget() {
     let r = s.run("cube.reduce", &json!({"layers": names, "stat": "firstDate", "by": "year"})).unwrap();
     let layers: Vec<u32> = r["layers"].as_array().unwrap().iter().map(|l| l.as_u64().unwrap() as u32).collect();
     assert_eq!(layers.len(), 100);
-    let held = |s: &Session, id: u32| s.map().layer(id).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let held = |s: &Session, id: u32| s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
     let slots: usize = layers.iter().map(|id| held(&s, *id).bands[0].classes.len()).sum();
     assert!(slots <= 2_000_000, "{slots} names held");
     // The first years named, the last not; said.

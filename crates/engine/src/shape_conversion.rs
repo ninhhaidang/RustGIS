@@ -929,7 +929,7 @@ mod tests {
                                 "pixels are not loaded"
                             }
                             "unverified" => {
-                                raster.data = Some(std::sync::Arc::new(pixels()));
+                                raster.data = Some(rustgis_data::raster::LayerPixels::new(std::sync::Arc::new(pixels())));
                                 "no verified original file revision"
                             }
                             _ => {

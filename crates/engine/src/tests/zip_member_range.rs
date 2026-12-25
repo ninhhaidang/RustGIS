@@ -198,7 +198,7 @@ fn a_zip_member_picked_by_layer_is_fetched_by_range_alone() {
     assert_eq!(features(&s, &table["layer"]), 2_000, "{table}");
     let raster = s.run("layer.addUrl", &json!({"url": url, "layer": "d/m.tif"})).unwrap();
     let id = raster["layer"].as_u64().unwrap() as u32;
-    assert_eq!(s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().bands[0].data[0], 4.0);
+    assert_eq!(s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().bands[0].data[0], 4.0);
     let sent = served.sent.load(Ordering::SeqCst);
     assert!(sent < FILLER / 2, "{sent} octets sent of an archive of {}", whole.len());
     assert!(served.ranges.lock().unwrap().iter().all(|r| !r.is_empty()), "{:?}", served.ranges.lock().unwrap());
@@ -476,7 +476,7 @@ fn a_zip64_archive_gives_its_members_by_range() {
     assert_eq!(features(&s, &table["layer"]), 2_000, "{table}");
     let raster = s.run("layer.addUrl", &json!({"url": url, "layer": "d/m.tif"})).unwrap();
     let id = raster["layer"].as_u64().unwrap() as u32;
-    assert_eq!(s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().bands[0].data[0], 4.0);
+    assert_eq!(s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().bands[0].data[0], 4.0);
     let asked = served.ranges.lock().unwrap().clone();
     // Each layer: the last bytes, which hold the directory, and its member.
     assert_eq!(asked.len(), 4, "{asked:?}");
@@ -537,7 +537,7 @@ fn a_geotiffs_world_file_comes_by_range_and_places_it_as_the_whole_read() {
     let whole = zip(&[("d/m.tif", &picture, false), ("filler.bin", &filler, false), ("d/m.tfw", &tfw, true), ("d/m.prj", prj, true)]);
     let placed = |s: &Session, r: &Value| {
         let layer = s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap();
-        let data = layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+        let data = layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
         assert!(data.georeferenced, "{r}");
         format!("{:?} {:?}", data.transform, data.crs)
     };
@@ -557,7 +557,7 @@ fn a_geotiffs_world_file_comes_by_range_and_places_it_as_the_whole_read() {
 
 /// The window's raster of the layer named `name`.
 fn window_raster(s: &Session, name: &str) -> Arc<rustgis_data::raster::Raster> {
-    s.map().layer_by_name(name).and_then(|l| l.raster.as_ref()?.data.clone()).unwrap()
+    s.map().layer_by_name(name).and_then(|l| l.raster.as_ref()?.preview_ok("test fixture").cloned()).unwrap()
 }
 
 /// A cloud-optimised GeoTIFF stored in a zip, behind a large member neither needs: 1024 pixels

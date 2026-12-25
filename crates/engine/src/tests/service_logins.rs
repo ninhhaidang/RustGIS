@@ -348,7 +348,7 @@ fn a_reopened_http_raster_recovers_its_pixels_after_login_without_reloading_unch
     }
     let layer = &reopened.map().layers[0];
     let raster = layer.raster.as_ref().unwrap();
-    let pixels = raster.data.as_ref().expect("login must restart the failed raster read");
+    let pixels = raster.preview_ok("test fixture").expect("login must restart the failed raster read");
     assert_eq!((pixels.width, pixels.height), (256, 256));
     assert!(raster.error.is_none(), "{:?}", raster.error);
     assert_eq!(layer.transparency, 0.25);
@@ -363,7 +363,7 @@ fn a_reopened_http_raster_recovers_its_pixels_after_login_without_reloading_unch
         web::resolve(&mut reopened, None);
         assert!(!reopened.map_mut().sync_sources(&view, scale, false));
     }
-    assert!(Arc::ptr_eq(&pixels, reopened.map().layers[0].raster.as_ref().unwrap().data.as_ref().unwrap()));
+    assert!(Arc::ptr_eq(&pixels, reopened.map().layers[0].raster.as_ref().unwrap().preview_ok("test fixture").unwrap()));
     assert_eq!(server.requests.lock().unwrap().len(), count);
 }
 

@@ -4480,7 +4480,7 @@ mod tests {
         assert_eq!(s.map().projection, rustgis_map::Projection::WebMercator);
         // Check loaded ASCII grid dimensions, values, nodata, and geographic position.
         let layer = s.map().layer_by_name("CustomGrid").expect("CustomGrid loaded");
-        let raster = layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+        let raster = layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
         assert_eq!((raster.width, raster.height), (3, 2));
         assert_eq!(raster.value(0, 0, 0), Some(10.0));
         assert_eq!(raster.value(0, 1, 0), Some(20.0));
@@ -4504,7 +4504,7 @@ mod tests {
         reopened.run("project.open", &json!({"path": saved_path.display().to_string()})).unwrap();
         assert_eq!(reopened.map().projection, rustgis_map::Projection::WebMercator);
         let back = reopened.map().layer_by_name("CustomGrid").expect("CustomGrid reopened");
-        let back_raster = back.raster.as_ref().unwrap().data.as_ref().unwrap();
+        let back_raster = back.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
         assert_eq!(back_raster.crs, custom_crs);
         let back_ext = back.extent();
         assert!((back_ext.min_x - ext.min_x).abs() < 1e-9 && (back_ext.min_y - ext.min_y).abs() < 1e-9, "{back_ext:?} vs {ext:?}");
@@ -4543,7 +4543,7 @@ mod tests {
             "no extra mismatch noise: {out_prj}"
         );
         let utm_layer = s_prj.map().layer_by_name("CustomGrid").unwrap();
-        let utm_raster = utm_layer.raster.as_ref().unwrap().data.as_ref().unwrap();
+        let utm_raster = utm_layer.raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
         assert_eq!(utm_raster.crs, rustgis_data::raster::Crs::Epsg(32637));
 
         // 5. Unusable definition (garbage WKT and proj4) -> map falls back to Web Mercator with

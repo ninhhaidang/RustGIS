@@ -35,7 +35,7 @@ fn rasters(s: &Session) -> Value {
         let sum: f64 = r.bands.iter().flat_map(|b| &b.data).filter(|v| v.is_finite()).map(|v| f64::from(*v)).sum();
         json!([r.width, r.height, format!("{:?}", r.transform), sum])
     };
-    s.map().layers.iter().filter_map(|l| Some(json!([l.name, of(l.raster.as_ref()?.data.as_ref()?)]))).collect()
+    s.map().layers.iter().filter_map(|l| Some(json!([l.name, of(l.raster.as_ref()?.preview_ok("test fixture")?)]))).collect()
 }
 
 fn dem(_: &Session, dem: u32) -> u32 {

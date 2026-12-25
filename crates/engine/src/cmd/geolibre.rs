@@ -816,7 +816,8 @@ mod admission_tests {
         let layer = s.map_mut().layer_mut(id).unwrap();
         let rl = layer.raster.as_mut().unwrap();
         assert!(rl.tiled && rl.drawing_grid().is_some());
-        let held = rl.wait_for_overview().unwrap();
+        let pixels = rl.wait_for_overview().unwrap();
+        let held = pixels.preview_ok("checking the loaded overview");
         assert_eq!((held.width, held.height), (32, 32));
         crate::render::rustgis_tiles::cog::forget_local_file(&path.display().to_string());
         let _ = std::fs::remove_dir_all(&dir);

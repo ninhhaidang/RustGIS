@@ -21,7 +21,7 @@ fn landed(s: &mut Session) -> Vec<crate::cmd::plugins::summary::CubeSummaryLande
 /// Layer `id`'s raster.
 fn raster_of(s: &Session, id: &Value) -> rustgis_data::raster::Raster {
     let l = s.map().layer(u32::try_from(id.as_u64().unwrap()).unwrap()).unwrap();
-    (**l.raster.as_ref().unwrap().data.as_ref().unwrap()).clone()
+    (**l.raster.as_ref().unwrap().preview_ok("test fixture").unwrap()).clone()
 }
 
 /// The rasters of the layers `answer` added.

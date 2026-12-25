@@ -1385,7 +1385,7 @@ fn same_read(was: &Snapshot, now: &Snapshot) -> bool {
         let raster = match (&a.raster, &b.raster) {
             (Some(x), Some(y)) => {
                 x.path == y.path
-                    && match (&x.data, &y.data) {
+                    && match (x.preview_ok("tracking the tool input allocation"), y.preview_ok("tracking the tool input allocation")) {
                         (Some(p), Some(q)) => std::sync::Arc::ptr_eq(p, q),
                         (None, None) => true,
                         _ => false,
@@ -2313,7 +2313,8 @@ pub(crate) fn tiled_inputs(
         // A layer with no pixels says why (the error its read gave), by name, rather than being
         // passed over or refused in words that name neither.
         if tiled == Tiled::Overview {
-            let overview = super::raster::pixels_of(Some(rl), &l.name, String::new)?;
+            let overview =
+                super::raster::pixels_of(Some(rl), &l.name, "preparing and reporting inputs for a tiled raster tool", String::new)?;
             if let Some((fw, fh)) = overview.overview {
                 held_overviews.push(format!(
                     "{} at the {} × {} overview of the {fw} × {fh} raster it holds",
@@ -2322,7 +2323,7 @@ pub(crate) fn tiled_inputs(
             }
             continue;
         }
-        let pixels = super::raster::pixels_of(Some(rl), &l.name, String::new)?;
+        let pixels = super::raster::pixels_of(Some(rl), &l.name, "preparing and reporting inputs for a tiled raster tool", String::new)?;
         let displayed = &*pixels;
         // In the units the layer holds.
         let (r, count, lost) = read_tiled(&l.name, path, displayed, &rl.open_guard)?;
@@ -4169,7 +4170,7 @@ impl Inputs for MapInputs<'_> {
         // A suite tool stages a file read in place by its path: a preview without its overview
         // gives its header's grid for what the tool checks of it (its coordinates), not pixels.
         let staged = || rl.drawing_grid().map(std::sync::Arc::as_ref).filter(|_| self.by_path && rl.tiled && whole && rl.path.is_some());
-        let pixels = read.or(rl.data.as_deref());
+        let pixels = read.or(rl.preview_ok("when no full read was requested, the tool uses its held input").map(std::sync::Arc::as_ref));
         let header_only = pixels.is_none();
         Some(RasterInput {
             raster: pixels.or_else(staged)?,
@@ -7196,9 +7197,14 @@ mod file_tests {
             // Opened again, it reads its copy in the same units.
             let mut again = Session::new(crate::Project::default());
             again.run("project.openText", &json!({"text": serde_json::to_string(&s.project).unwrap()})).unwrap();
-            let reopened = again.map().layer_by_name("aeti").and_then(|l| l.raster.clone()).and_then(|r| r.data).unwrap();
-            assert_eq!(reopened.data_type, r.data.as_ref().unwrap().data_type);
-            (r.data.unwrap().data_type.clone(), not_applied, requires)
+            let reopened = again
+                .map()
+                .layer_by_name("aeti")
+                .and_then(|l| l.raster.clone())
+                .and_then(|r| r.preview_ok("checking the written raster").cloned())
+                .unwrap();
+            assert_eq!(reopened.data_type, r.preview_ok("test fixture").unwrap().data_type);
+            (r.preview_ok("checking the written raster").unwrap().data_type.clone(), not_applied, requires)
         };
         assert_eq!(land(true), ("Float32".to_string(), false, true));
         assert_eq!(land(false), ("UInt8".to_string(), false, false));

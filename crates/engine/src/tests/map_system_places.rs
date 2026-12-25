@@ -318,7 +318,7 @@ fn fit_to_view_places_the_raster_in_the_maps_system() {
         .unwrap_err();
     assert!(e.contains("not both"), "{e}");
     // Control points beside an extent, with no transform: refused, the layer as it was.
-    let before = s.map().layer_by_name("scan").unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().transform;
+    let before = s.map().layer_by_name("scan").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().transform;
     let e = s
         .run(
             "raster.georeference",
@@ -336,7 +336,7 @@ fn fit_to_view_places_the_raster_in_the_maps_system() {
         assert!(e.contains(&format!("{key} goes with a transform")), "{key}: {e}");
     }
     assert!(s.map().layer_by_name("aligned").is_none());
-    assert_eq!(s.map().layer_by_name("scan").unwrap().raster.as_ref().unwrap().data.as_ref().unwrap().transform, before);
+    assert_eq!(s.map().layer_by_name("scan").unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap().transform, before);
     // An entry that isn't a number is refused, not passed over, and nothing is placed.
     let before = s.map().layers.len();
     for extent in [json!([0, 0, null, 10, 10]), json!([7, 46, 8, 47, "x"]), json!([7, 46, 8, "47"])] {

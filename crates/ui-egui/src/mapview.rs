@@ -6927,7 +6927,7 @@ fn shown_layers(session: &rustgis_engine::Session) -> u64 {
                 // Pixels that landed, or a time step's.
                 r.is_reading(),
                 r.read_generation(),
-                r.data.as_ref().map(std::sync::Arc::as_ptr),
+                r.preview_ok("tracking the displayed pixel allocation").map(std::sync::Arc::as_ptr),
                 r.time_zarr.as_ref().map(|z| z.shown),
                 m.values.len(),
                 m.min.map(f64::to_bits),
@@ -7886,7 +7886,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn successful_pixel_source(app: &mut RustGisApp) -> tempfile::NamedTempFile {
-        let mut raster = app.session.map().layers[0].raster.as_ref().unwrap().data.as_ref().unwrap().as_ref().clone();
+        let mut raster = app.session.map().layers[0].raster.as_ref().unwrap().preview_ok("test fixture").unwrap().as_ref().clone();
         let full = rustgis_engine::data::raster::Raster::new(
             "full",
             1,
@@ -9141,7 +9141,8 @@ mod tests {
         h.step();
         assert!(matches!(h.state().map.drag, Some((_, DragKind::GeorefMark { .. }))), "the drag starts on the layer");
         let raster = h.state_mut().session.map_mut().layers.iter_mut().find_map(|l| l.raster.as_mut()).unwrap();
-        raster.data = raster.data.as_ref().map(|d| std::sync::Arc::new((**d).clone()));
+        raster.data =
+            raster.preview_ok("test fixture").map(|d| rustgis_engine::data::raster::LayerPixels::new(std::sync::Arc::new((**d).clone())));
         h.step();
         assert!(h.state().map.drag.is_none(), "the pixels were replaced under the drag");
     }
