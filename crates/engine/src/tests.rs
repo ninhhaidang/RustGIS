@@ -7342,6 +7342,9 @@ fn hostile_skips(id: &str) -> bool {
                     // Asks Earth Engine with the session `cmd::ee`'s tests keep for their mock (its
                     // junk is covered by add_refuses_bad_parameters_and_a_missing_sign_in).
                     | "ee.add"
+                    // The same mock session; a_composite_s_parameters_are_refused_with_what_they_take covers its junk.
+                    | "ee.composite"
+                    // renewing_needs_one_earth_engine_layer_and_checks_what_it_keeps covers saved records.
                     | "ee.renew"
     )
 }

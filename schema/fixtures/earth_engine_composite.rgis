@@ -1,0 +1,22 @@
+{
+  "format": 2,
+  "name": "Earth Engine composite task",
+  "requires": ["earth-engine-composite"],
+  "active_map": 0,
+  "maps": [
+    {
+      "name": "Map",
+      "layers": [],
+      "basemap": "Paper",
+      "camera": {"center": {"x": 0, "y": 0}, "res": 30000}
+    }
+  ],
+  "tasks": [
+    {
+      "name": "Composite",
+      "steps": [
+        {"title": "Median", "command": "ee.composite", "params": {"collection": "MODIS/061/MOD11A1", "start": "2026-06-01", "end": "2026-09-01"}}
+      ]
+    }
+  ]
+}

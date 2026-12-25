@@ -336,3 +336,12 @@ fn renewal_approval_binds_the_sign_in_and_scoped_errors_hide_saved_source() {
     ee_maps::set_test_api(None);
     assert!(!err.message().contains("secret-proj") && !err.message().contains("private_dem"), "{}", err.message());
 }
+
+#[test]
+fn scoped_renewal_tells_the_caller_when_to_sign_in_again() {
+    for reason in [ee_maps::EXPIRED, ee_maps::REFUSED] {
+        assert_eq!(scoped_renew_error(reason.into(), false), reason);
+        let private = format!("{reason} for projects/secret-proj/assets/private_dem");
+        assert!(!scoped_renew_error(private, false).contains("secret-proj"));
+    }
+}

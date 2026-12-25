@@ -1,7 +1,7 @@
 //! Signing in to Google Earth Engine (#3368) with the user's own OAuth client, as `arcgis.signIn`
 //! signs in to an ArcGIS Enterprise portal. The session is kept in memory for the session only,
 //! never in the project (see `rustgis_tiles::ee_auth`). With it, `ee.add` shows an asset, or the
-//! image an expression computes (#5550), as a tile layer drawn by Earth Engine (see
+//! image an expression computes (#5550; one RustGIS writes, with `ee.composite`), as a tile layer drawn by Earth Engine (see
 //! `rustgis_tiles::ee_maps`), or reads a box of it as a raster (`rustgis_tiles::ee_pixels`).
 
 use std::sync::Arc;
@@ -11,10 +11,19 @@ use rustgis_map::tiles::EarthEngineSource;
 use serde_json::{Value, json};
 
 #[cfg(target_arch = "wasm32")]
-use super::reads::{no_read as prepare_add, no_read as prepare_renew, no_read as prepare_sign_in};
+use super::reads::{no_read as prepare_add, no_read as prepare_composite, no_read as prepare_renew, no_read as prepare_sign_in};
 use super::{ps, required_parameter};
 use crate::render::rustgis_tiles::{ee_auth, ee_maps};
 use crate::{CmdResult, CommandSpec as C, Session};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod composite;
+#[cfg(not(target_arch = "wasm32"))]
+use composite::{add as add_composite, prepare as prepare_composite};
+#[cfg(target_arch = "wasm32")]
+fn add_composite(_: &mut Session, _: &Value) -> CmdResult {
+    Err("adding an Earth Engine image needs the desktop app or the command line, where ee.signIn signs in".into())
+}
 
 /// Declares sign-in changes as reserved account operations, as the ArcGIS ones are, and adding
 /// an image as a network read.
@@ -47,6 +56,13 @@ pub fn commands() -> Vec<C> {
             .params(
             r##"{"asset"?: "an Earth Engine image's asset ID, such as USGS/SRTMGL1_003 or projects/…/assets/… (this or expression)", "expression"?: "in place of asset, an image computed by Earth Engine: the JSON that image.serialize() gives in Earth Engine's Python library (text, or the object itself; the whole request is at most 10 MB), such as a cloud-masked median of a collection or an NDVI", "bands"?: [band] | [red, green, blue] (band names; absent: as Earth Engine draws the image; with bbox, required: the bands read, one or more), "min"?: number, "max"?: number (the values drawn from the palette's first colour, or black, to its last, or full colour: both or neither; with bbox, the raster's stretch), "palette"?: [colour] (hex colours such as "0000ff" or "#0000ff", for one band; not with bbox), "bbox"?: [west, south, east, north] in degrees | "view" (a box of the image read as a raster layer instead, with Earth Engine's getPixels, or computePixels for an expression, on a longitude/latitude grid of whole cells from the box's west and north edges; a box past one request's 32,768 cells a side or 48 MiB, counted at 8 bytes a value, is read in several requests, one after another, and put together; at most 64 million values, all bands together; when Earth Engine's answer gives no no-data value, cells it masks may come as 0, as the notice says), "cellSize"?: number (with bbox, required: the cells' size in degrees, such as 0.00025, about 28 m), "name"?: text (the asset ID's last part, or "Earth Engine image" for an expression)} → a tile layer of the image drawn by Earth Engine for the project signed in with ee.signIn; every tile is a request to Earth Engine, counted against that project's quota. A computation may take far more of it than an asset; Earth Engine's error is given when it can't compute one or takes too long. The project saves the layer's address and what it shows (the asset or expression, asset IDs and coordinates written in it included, with the bands, values and palette), never the sign-in; Earth Engine keeps the map for a limited time: after that, its tiles say the map has expired, and ee.renew makes it again (without a sign-in for its project, they say they are refused). With bbox, a raster layer whose cells the project keeps, with the asset or expression, bands, box and cell size they came from (never the sign-in), each request counted against the project's quota. Desktop app, command line and Python; not in the browser, which has no ee.signIn"##,
         ),
+        C::new("ee.composite", "Add Earth Engine Composite", "Command Search", add_composite)
+            .roles(&[])
+            .effects(Effects::NONE.with(Effect::Network))
+            .read_ahead("Add Earth Engine Composite", true, prepare_composite)
+            .params(
+            r#"{"collection": "an Earth Engine image collection's ID, such as COPERNICUS/S2_SR_HARMONIZED", "start": "YYYY-MM-DD, the first day", "end": "YYYY-MM-DD, the day after the last one taken, as in Earth Engine", "area"?: [west, south, east, north] in degrees | "view" (only images reaching into it are taken; absent: the bbox, else images from anywhere), "method"?: "median" | "mean" | "min" | "max" | "mosaic" (how the images become one, cell by cell; median), "maxCloud"?: number (only images with at most this percentage of clouds; Sentinel-2 and Landsat 4 to 9 Collection 2), "maskClouds"?: boolean (leave out cells marked as cloud, cloud shadow or cirrus in each image: Sentinel-2 surface reflectance and Landsat 4 to 9 Collection 2), "index"?: [first, second] (draw the normalized difference of two bands of the one image made, (first − second) / (first + second), such as ["B8", "B4"] for a Sentinel-2 NDVI; its band is nd, and Earth Engine leaves out cells where either is negative), "bands"?: [band] | [red, green, blue], "min"?: number, "max"?: number, "palette"?: [colour], "bbox"?: [west, south, east, north] | "view", "cellSize"?: number, "name"?: text (these seven as in ee.add)} → a layer of the image Earth Engine makes of the collection's images in those dates, as ee.add adds an expression's: tiles, or with bbox and cellSize a raster of the box. For any other computation, write it with Earth Engine's Python library and give ee.add its expression. Every request is counted against the quota of the project signed in with ee.signIn. Desktop app, command line and Python; not in the browser, which has no ee.signIn"#,
+        ),
         C::new("ee.renew", "Renew Earth Engine Layer", "Command Search", renew)
             .roles(&[])
             .effects(Effects::NONE.with(Effect::Network))
@@ -64,6 +80,15 @@ const ASSET: &str = "asset is an Earth Engine image's asset ID (text, such as US
 const EXPRESSION: &str = "expression is the JSON that image.serialize() gives in Earth Engine's Python library for a computed image (text, or the object itself)";
 /// The layer's name when an expression comes without one.
 const COMPUTED: &str = "Earth Engine image";
+/// Shorten a generated name and remember the loss until the layer is added.
+fn derived_name(derived: &str) -> (String, bool) {
+    if derived.chars().count() > MAX_TILE_NAME {
+        (format!("{}\u{2026}", derived.chars().take(MAX_TILE_NAME - 1).collect::<String>()), true)
+    } else {
+        (derived.to_string(), false)
+    }
+}
+
 /// What `ee.add` says of its bands parameter.
 const BANDS: &str = "bands is one band name, or three for red, green and blue (a list of text without spaces or commas, such as [\"B4\", \"B3\", \"B2\"], or one text with commas, \"B4,B3,B2\")";
 /// What `ee.add` says of its palette parameter.
@@ -230,11 +255,7 @@ fn request(p: &Value) -> Result<Request, String> {
                 Given::Asset(id) => id.rsplit('/').next().unwrap_or(id),
                 Given::Expression(_) => COMPUTED,
             };
-            if derived.chars().count() > MAX_TILE_NAME {
-                (format!("{}\u{2026}", derived.chars().take(MAX_TILE_NAME - 1).collect::<String>()), true)
-            } else {
-                (derived.to_string(), false)
-            }
+            derived_name(derived)
         }
     };
     Ok(Request { image, look: ee_maps::Look { bands, range, palette }, name, name_cut, cell })
@@ -369,7 +390,8 @@ fn scoped_record_error(err: String, user: bool) -> String {
 /// to a scoped caller, while keeping sign-in and cancellation errors.
 #[cfg(not(target_arch = "wasm32"))]
 fn scoped_renew_error(err: String, user: bool) -> String {
-    if user || err == ee_maps::NOT_SIGNED_IN || err == ee_maps::SIGN_IN_CHANGED || err == rustgis_data::DataError::Cancelled.to_string() {
+    let sign_in = [ee_maps::NOT_SIGNED_IN, ee_maps::SIGN_IN_CHANGED, ee_maps::EXPIRED, ee_maps::REFUSED];
+    if user || sign_in.contains(&err.as_str()) || err == rustgis_data::DataError::Cancelled.to_string() {
         return err;
     }
     if ErrorCode::from_message(&err) == Some(ErrorCode::InvalidParameter) {
@@ -539,16 +561,21 @@ fn kept_note(name: &str, image: &Given) -> crate::notice_text::NoticeText {
 
 fn add(s: &mut Session, p: &Value) -> CmdResult {
     let (r, made) = made(s, p)?;
+    add_made(s, &r, made)
+}
+
+/// Adds the layer of what Earth Engine made for `r`.
+fn add_made(s: &mut Session, r: &Request, made: Made) -> CmdResult {
     let (map, source) = match made {
         Made::Map(map, source) => (map, source),
-        Made::Raster(read) => return add_box(s, &r, *read),
+        Made::Raster(read) => return add_box(s, r, *read),
     };
     let tiles =
         json!({"url": ee_maps::tiles_url(&map), "kind": "raster", "name": r.name, "overlay": true, "attribution": "Google Earth Engine"});
     let mut added = s.run_part("map.addTiles", &tiles)?;
     let layer = added["index"].as_u64().and_then(|i| s.map_mut().tiles.get_mut(i as usize));
     layer.ok_or("the layer added isn't on the map")?.earth_engine = Some(source);
-    name_cut(s, &r);
+    name_cut(s, r);
     s.notify_text(kept_note(&r.name, &r.image), false);
     added["map"] = json!(map);
     Ok(added)
@@ -850,6 +877,8 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     mod boxes;
+    #[cfg(not(target_arch = "wasm32"))]
+    mod composites;
     #[cfg(not(target_arch = "wasm32"))]
     mod expressions;
     #[cfg(not(target_arch = "wasm32"))]

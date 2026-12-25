@@ -5487,6 +5487,9 @@ impl RustGisApp {
             if id == "ee.add" {
                 return readjob::run(self, "ee.add", params);
             }
+            if id == "ee.composite" {
+                return readjob::run(self, "ee.composite", params);
+            }
             if id == "ee.renew" {
                 let params = if params.is_null() { json!({}) } else { params };
                 return readjob::run(self, "ee.renew", params);

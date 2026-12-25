@@ -786,7 +786,23 @@ layer keeps its place and settings; with several such layers, pick one in the La
 `name`. RustGIS never renews one by itself, since each map is a request against your quota. A layer
 saved by a RustGIS before this doesn't keep its asset: add it again.
 
-To show what a computation gives (a cloud-masked median, an NDVI, a date range of a collection), write
+`ee.composite` (Add Earth Engine Composite) makes one image of a collection's images in a range of
+dates, without any code. A Sentinel-2 NDVI for a summer, from images with few clouds and with the
+cloudy cells of each left out:
+`{"collection": "COPERNICUS/S2_SR_HARMONIZED", "start": "2026-06-01", "end": "2026-09-01", "area": "view", "maxCloud": 40, "maskClouds": true, "index": ["B8", "B4"], "min": 0, "max": 0.8, "palette": ["ffffff", "006400"]}`.
+`end` is the day after the last one taken, as in Earth Engine. `method` is `median` (the default),
+`mean`, `min`, `max` or `mosaic`, and `area` keeps only the images that reach into a box; `bbox` and
+`cellSize` read a raster as for `ee.add` below. `maxCloud` works for Sentinel-2 and Landsat 4 to 9
+Collection 2, and `maskClouds` for Sentinel-2 surface reflectance (cells the scene classification
+calls saturated, cloud shadow, medium or high probability cloud, or cirrus) and the same Landsat
+collections (fill, dilated cloud, cirrus, cloud and cloud shadow in `QA_PIXEL`); another collection is
+refused rather than left cloudy. `index` is computed from the one image made, not from each image
+first, and Earth Engine leaves out cells where either band is negative. It is refused for the
+collections whose stored values have an offset (Landsat Level 1 sensor values and Level 2, and
+Sentinel-2 other than the harmonized collections), as the result would be wrong; the message names the
+one to use.
+
+To show what another computation gives (your own cloud mask, a difference of two dates, a model), write
 it with Earth Engine's Python library and give `ee.add` its JSON as `expression`, in place of `asset`:
 
 ```python

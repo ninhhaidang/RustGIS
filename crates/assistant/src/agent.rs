@@ -1404,6 +1404,7 @@ impl Agent {
                         | "map.reloadTiles"
                         | "map.repairTiles"
                         | "ee.add"
+                        | "ee.composite"
                         | "ee.renew"
                 )
             );

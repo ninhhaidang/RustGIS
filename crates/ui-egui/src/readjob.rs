@@ -645,6 +645,7 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "service.add") => tl_raw!("Add Service Layer"),
         (true, "service.layers") => tl_raw!("List Service Layers"),
         (true, "ee.add") => tl_raw!("Add Earth Engine Layer"),
+        (true, "ee.composite") => tl_raw!("Add Earth Engine Composite"),
         (true, "ee.renew") => tl_raw!("Renew Earth Engine Layer"),
         (true, "info.fileLayers") => tl_raw!("List Layers in File"),
         (true, "edit.previewShapeConversion") => tl_raw!("Preview Shape Conversion"),
@@ -3942,6 +3943,11 @@ mod tests {
         let refused = app.run("ee.add", json!({"asset": "A/b", "bbox": [170, 0, -170, 10], "cellSize": 1})).unwrap_err();
         assert!(refused.contains("bbox") && !crate::readjob::busy(&app), "{refused}");
 
+        let mark = app.session.notice_mark();
+        let composite = json!({"collection": "MODIS/061/MOD11A1", "start": "2026-06-01", "end": "2026-09-01"});
+        assert_eq!(app.run_by_user("ee.composite", composite).unwrap(), json!({"started": "Add Earth Engine Composite"}));
+        landed(&mut app, 60);
+        assert!(app.session.notices_since(mark).iter().any(|n| n.error && n.text.contains(said)));
         // Command Search gives no parameters: the map's only layer is renewed.
         let mut tile = rustgis_engine::map::TileLayer::new(
             "A",

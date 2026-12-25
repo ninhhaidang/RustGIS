@@ -166,6 +166,7 @@ impl Session {
                 | "map.reloadTiles"
                 | "map.repairTiles"
                 | "ee.add"
+                | "ee.composite"
                 | "ee.renew"
                 | "table.statistics"
                 | "info.chart"
