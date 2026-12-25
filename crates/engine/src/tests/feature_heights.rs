@@ -1,0 +1,136 @@
+//! Heights (Z) and measures (M) saved with a project's features (#726): `z` and `m` beside a
+//! feature's geometry, a value for each vertex and `null` for a vertex without one. A project
+//! that has any requires `feature-heights`, so a RustGIS from before them refuses it instead of
+//! opening it in x and y alone and saving it again without them.
+
+use serde_json::{Value, json};
+
+use crate::Project;
+use crate::project::ALL_PARTS;
+
+const FIXTURE: &str = include_str!("../../../../schema/fixtures/feature_heights.rgis");
+
+fn fixture() -> Value {
+    serde_json::from_str(FIXTURE).unwrap()
+}
+
+/// The heights and the measures of the first layer's row `row`, a vertex without one as `None`.
+type PerVertex = Option<Vec<Option<f64>>>;
+fn zm(p: &Project, row: usize) -> (PerVertex, PerVertex) {
+    let list = |v: &[f64]| v.iter().map(|v| v.is_finite().then_some(*v)).collect::<Vec<_>>();
+    let zm = p.maps[0].layers[0].dataset.features.zm(row);
+    (zm.and_then(|zm| zm.z()).map(list), zm.and_then(|zm| zm.m()).map(list))
+}
+
+fn features(saved: &Value) -> &Value {
+    &saved["maps"][0]["layers"][0]["dataset"]["features"]
+}
+
+/// The fixture's borehole has three vertices at one place, told apart only by their heights: 0,
+/// which is a height and not a missing one, then -12.5 and -40, and a last measure it doesn't
+/// have. Opened, saved and opened again, every vertex has what the file gave it, the feature in x
+/// and y has neither, and the saved project requires `feature-heights`.
+#[test]
+fn the_fixture_keeps_each_vertexs_height_and_measure_and_saves_them_again() {
+    let mut p = Project::from_json(FIXTURE).unwrap();
+    assert!(p.take_read_notices(&ALL_PARTS).is_empty());
+    let expected = |p: &Project| {
+        assert_eq!(zm(p, 0), (Some(vec![Some(0.0), Some(-12.5), Some(-40.0)]), Some(vec![Some(0.0), Some(12.5), None])));
+        assert_eq!(zm(p, 1), (None, None));
+        assert_eq!(zm(p, 2), (Some(vec![Some(100.5), Some(101.25)]), None));
+    };
+    expected(&p);
+    assert!(p.required_capabilities().contains(&"feature-heights"));
+
+    let saved = serde_json::to_value(&p).unwrap();
+    assert!(saved["requires"].as_array().unwrap().contains(&json!("feature-heights")));
+    // Saved as they were read: the same lists, and none for the feature that has none.
+    assert_eq!(features(&saved), features(&fixture()));
+    assert!(features(&saved)[1].get("z").is_none() && features(&saved)[1].get("m").is_none());
+    let again = Project::from_json(&saved.to_string()).unwrap();
+    expected(&again);
+    assert_eq!(again.maps[0].layers[0].dataset.features, p.maps[0].layers[0].dataset.features);
+}
+
+/// Clean: a project whose features are in x and y alone requires nothing for them and is saved
+/// as it was before features had heights, with no `z` or `m`.
+#[test]
+fn a_project_in_x_and_y_requires_nothing_and_saves_neither() {
+    let mut text = fixture();
+    text["requires"] = json!([]);
+    for feature in text["maps"][0]["layers"][0]["dataset"]["features"].as_array_mut().unwrap() {
+        let feature = feature.as_object_mut().unwrap();
+        feature.remove("z");
+        feature.remove("m");
+    }
+    let p = Project::from_json(&text.to_string()).unwrap();
+    assert!(!p.required_capabilities().contains(&"feature-heights"));
+    let saved = serde_json::to_value(&p).unwrap();
+    assert!(saved.get("requires").is_none(), "{:?}", saved.get("requires"));
+    assert_eq!(features(&saved), features(&text));
+    // An explicit null is no heights either.
+    text["maps"][0]["layers"][0]["dataset"]["features"][0]["z"] = Value::Null;
+    let p = Project::from_json(&text.to_string()).unwrap();
+    assert_eq!(zm(&p, 0), (None, None));
+}
+
+/// Heights that aren't one for each vertex can't be given to vertices: the project is refused,
+/// naming the feature, never opened with the values fitted or left out.
+#[test]
+fn heights_that_arent_one_for_each_vertex_are_refused() {
+    let refused = |change: &dyn Fn(&mut Value)| {
+        let mut text = fixture();
+        change(&mut text["maps"][0]["layers"][0]["dataset"]["features"][0]);
+        Project::from_json(&text.to_string()).unwrap_err()
+    };
+    let e = refused(&|f| f["z"] = json!([0.0, -12.5]));
+    assert!(e.contains("feature 1") && e.contains("z or m"), "{e}");
+    let e = refused(&|f| f["m"] = json!([0.0]));
+    assert!(e.contains("feature 1"), "{e}");
+    let e = refused(&|f| f["geometry"] = Value::Null);
+    assert!(e.contains("feature 1") && e.contains("no geometry"), "{e}");
+    let e = refused(&|f| f["z"] = json!(["a", 1.0, 2.0]));
+    assert!(!e.is_empty());
+}
+
+/// What requires `feature-heights`: features saved with heights, in a layer, a table or a
+/// layer's archive of edits. A window onto a source saves no rows, so it requires nothing.
+#[test]
+fn feature_heights_is_required_where_heights_are_saved() {
+    let requires = |p: &Project| p.required_capabilities().contains(&"feature-heights");
+    let tall = Project::from_json(FIXTURE).unwrap();
+    let flat = |p: &mut Project| {
+        let ds = &mut p.maps[0].layers[0].dataset;
+        for row in 0..ds.features.len() {
+            let geometry = ds.features.geometry(row).cloned();
+            ds.features.set_geometry(row, geometry, &mut rustgis_data::ZmDrops::default());
+        }
+    };
+
+    let mut p = tall.clone();
+    p.maps[0].layers[0].dataset.windowed = true;
+    assert!(!requires(&p));
+    let saved = serde_json::to_value(&p).unwrap();
+    assert_eq!(features(&saved), &json!([]));
+
+    // Only the archive has them: the feature as it was before an edit.
+    let mut p = tall.clone();
+    let before = p.maps[0].layers[0].dataset.features.row(0).map(|row| row.to_feature());
+    flat(&mut p);
+    assert!(!requires(&p));
+    p.maps[0].layers[0].design.archive = Some(vec![rustgis_map::design::ArchiveEntry { time: 0.0, id: 1, before, after: None }]);
+    assert!(requires(&p));
+    let saved = serde_json::to_value(&p).unwrap();
+    let entry = &saved["maps"][0]["layers"][0]["design"]["archive"][0]["before"];
+    assert_eq!((&entry["z"], &entry["m"]), (&json!([0.0, -12.5, -40.0]), &json!([0.0, 12.5, null])));
+    let again = Project::from_json(&saved.to_string()).unwrap();
+    assert_eq!(again.maps[0].layers[0].design.archive, p.maps[0].layers[0].design.archive);
+
+    // A layer file and a map file of the layer require it too.
+    for bytes in
+        [crate::project::layer_file_bytes(&tall.maps[0].layers[0]).unwrap(), crate::project::map_file_bytes(&tall.maps[0]).unwrap()]
+    {
+        let file: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(file["requires"].as_array().unwrap().contains(&json!("feature-heights")), "{}", file["requires"]);
+    }
+}

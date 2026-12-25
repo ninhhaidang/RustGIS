@@ -196,15 +196,96 @@ impl PartialEq for RowRef<'_> {
     }
 }
 
-/// Saved exactly as the [`Feature`] it is.
+/// Saved exactly as the [`Feature`] it is: its id, geometry and values, and when the geometry's
+/// vertices have heights or measures, `z` and `m`, a number for each vertex in vertex order and
+/// `null` for a vertex without one. A feature in x and y alone is saved without either, as
+/// before there were any (#726).
 impl serde::Serialize for RowRef<'_> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut st = s.serialize_struct("Feature", 3)?;
+        /// One of the two lists, counted with the document's geometry.
+        struct PerVertex<'a>(&'a [f64]);
+        impl serde::Serialize for PerVertex<'_> {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                crate::geometry_limit::write_values(self.0, s)
+            }
+        }
+        let (z, m) = self.zm().map_or((None, None), |zm| (zm.z(), zm.m()));
+        let mut st = s.serialize_struct("Feature", 3 + usize::from(z.is_some()) + usize::from(m.is_some()))?;
         st.serialize_field("id", &self.id())?;
         st.serialize_field("geometry", &self.geometry())?;
         st.serialize_field("attrs", &self.saved_values())?;
+        if let Some(z) = z {
+            st.serialize_field("z", &PerVertex(z))?;
+        }
+        if let Some(m) = m {
+            st.serialize_field("m", &PerVertex(m))?;
+        }
         st.end()
+    }
+}
+
+impl serde::Serialize for Feature {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.as_row().serialize(s)
+    }
+}
+
+/// One row: an optional geometry and one value per field.
+// A `Feature` as it is saved: the schema's description is the line above.
+#[derive(serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename = "Feature")]
+struct Saved {
+    id: u64,
+    geometry: Option<Geometry>,
+    attrs: Vec<Value>,
+    /// The height (Z) of each vertex of the geometry, in the order the geometry lists them;
+    /// `null` for a vertex without one. Absent when the feature has no heights. A project that
+    /// has one requires `feature-heights`.
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<Vec<Option<f64>>>"))]
+    z: Option<SavedPerVertex>,
+    /// The measure (M) of each vertex, as `z` gives the heights.
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<Vec<Option<f64>>>"))]
+    m: Option<SavedPerVertex>,
+}
+
+/// One of `z` and `m` as read: `null` as NaN.
+struct SavedPerVertex(Vec<f64>);
+
+impl<'de> serde::Deserialize<'de> for SavedPerVertex {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        crate::geometry_limit::values(d).map(SavedPerVertex)
+    }
+}
+
+/// Read as saved. Heights or measures that aren't one for each vertex of the geometry are
+/// refused, never fitted: there is no telling which vertices they are of.
+impl<'de> serde::Deserialize<'de> for Feature {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Feature, D::Error> {
+        use serde::de::Error as _;
+        let Saved { id, geometry, attrs, z, m } = Saved::deserialize(d)?;
+        if z.is_none() && m.is_none() {
+            return Ok(Feature::new(id, geometry, attrs));
+        }
+        let refused = |why: &dyn std::fmt::Display| D::Error::custom(format!("feature {id}: its z or m values can't be read: {why}"));
+        let geometry = geometry.ok_or_else(|| refused(&"it has no geometry"))?;
+        let zm = Zm::new(z.map(|z| z.0), m.map(|m| m.0)).map_err(|e| refused(&e))?;
+        let shape = Shape::with_zm(geometry, zm).map_err(|e| refused(&e))?;
+        Ok(Feature::with_shape(id, Some(shape), attrs))
+    }
+}
+
+/// The schema of a feature as it is saved.
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for Feature {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Feature".into()
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        Saved::json_schema(generator)
     }
 }
 
@@ -383,6 +464,11 @@ impl Features {
     #[inline]
     pub fn zm(&self, row: usize) -> Option<&Zm> {
         self.row(row).and_then(RowRef::zm)
+    }
+
+    /// Whether any row's geometry has heights or measures.
+    pub fn any_zm(&self) -> bool {
+        self.rows().any(|row| row.zm().is_some())
     }
 
     /// Sets row `row`'s geometry in x and y, returning the one it replaced; `None`, and nothing

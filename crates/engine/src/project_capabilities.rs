@@ -70,6 +70,9 @@ impl Project {
         if !required.contains(&super::POLYGON_ON_LEFT) && self.tables.iter().any(|t| t.dataset.polygon_on_left) {
             required.push(super::POLYGON_ON_LEFT);
         }
+        if !required.contains(&super::FEATURE_HEIGHTS) && self.tables.iter().any(|t| t.dataset.saves_zm()) {
+            required.push(super::FEATURE_HEIGHTS);
+        }
         if !required.contains(&super::DBF_ENCODING) && self.tables.iter().any(|t| t.dataset.dbf_encoding.is_some()) {
             required.push(super::DBF_ENCODING);
         }
@@ -3914,6 +3917,19 @@ fn has_crs_block(ds: &rustgis_data::Dataset) -> bool {
     ds.crs_block.is_some()
 }
 
+/// Whether a layer is saved with heights or measures of its features' vertices (#726), in its
+/// features or in the features its archive of edits keeps: an older reader would open them in x
+/// and y alone and save the project again without them.
+fn saves_heights(layer: &Layer) -> bool {
+    layer.dataset.saves_zm()
+        || layer
+            .design
+            .archive
+            .iter()
+            .flatten()
+            .any(|entry| [&entry.before, &entry.after].into_iter().flatten().any(|feature| feature.zm().is_some()))
+}
+
 /// Whether a layer's labels follow a guide line layer (#2262): an older reader would drop the
 /// guide, and place and save them as without it.
 fn label_guide(layer: &Layer) -> bool {
@@ -4200,6 +4216,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (held_natively(&layer.dataset), super::NATIVE_COORDINATES),
         (has_crs_block(&layer.dataset), super::CRS_BLOCK),
         (layer.dataset.polygon_on_left, super::POLYGON_ON_LEFT),
+        (saves_heights(layer), super::FEATURE_HEIGHTS),
         (has_dbf_encoding(layer), super::DBF_ENCODING),
         (has_lidar_crs_override(layer), super::LIDAR_CRS_OVERRIDE),
         (has_parquet_columns(layer), super::PARQUET_COLUMNS),
@@ -4256,6 +4273,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut dbf_encoding = false;
     let mut crs_block = false;
     let mut polygon_on_left = false;
+    let mut heights = false;
     let mut lidar_crs = false;
     let mut parquet_columns = false;
     let mut parquet_crs = false;
@@ -4376,6 +4394,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         native |= map.layers.iter().any(|layer| held_natively(&layer.dataset));
         crs_block |= map.layers.iter().any(|layer| has_crs_block(&layer.dataset));
         polygon_on_left |= map.layers.iter().any(|layer| layer.dataset.polygon_on_left);
+        heights = heights || map.layers.iter().any(saves_heights);
         raster_mask |= map.layers.iter().any(|layer| layer.raster_mask.is_some());
         shadow |= map.layers.iter().any(|layer| layer.shadow.is_some());
         glow |= map.layers.iter().any(|layer| layer.glow.is_some());
@@ -4468,6 +4487,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (native, super::NATIVE_COORDINATES),
         (crs_block, super::CRS_BLOCK),
         (polygon_on_left, super::POLYGON_ON_LEFT),
+        (heights, super::FEATURE_HEIGHTS),
         (dbf_encoding, super::DBF_ENCODING),
         (lidar_crs, super::LIDAR_CRS_OVERRIDE),
         (parquet_columns, super::PARQUET_COLUMNS),

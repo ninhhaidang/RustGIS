@@ -164,6 +164,7 @@ pub const CAPABILITIES: &[&str] = &[
     NATIVE_COORDINATES,
     CRS_BLOCK,
     POLYGON_ON_LEFT,
+    FEATURE_HEIGHTS,
     ENGINEERING_CRS,
     "layout-text-size",
     "layout-legend-fit",
@@ -300,6 +301,10 @@ pub(crate) const CRS_BLOCK: &str = "crs-block";
 /// (`Dataset::polygon_on_left`, #1354): an older reader would read a ring looping around a pole as
 /// its smaller side, and save the project again without saying which side is inside.
 pub(crate) const POLYGON_ON_LEFT: &str = "polygon-on-left";
+/// A feature saved with the heights or the measures of its vertices (`z` and `m` beside its
+/// geometry, #726), in a layer, a table or a layer's archive of edits: an older reader would
+/// open it in x and y alone, say nothing, and save the project again without them.
+pub(crate) const FEATURE_HEIGHTS: &str = "feature-heights";
 /// A local engineering system (`Crs::Engineering`, `Projection::Engineering`, #1971): an older
 /// reader can't read it.
 pub(crate) const ENGINEERING_CRS: &str = "engineering-crs";

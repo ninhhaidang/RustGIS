@@ -248,6 +248,34 @@
           "maximum": 18446744073709551615,
           "minimum": 0,
           "type": "integer"
+        },
+        "m": {
+          "description": "The measure (M) of each vertex, as `z` gives the heights.",
+          "items": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "z": {
+          "description": "The height (Z) of each vertex of the geometry, in the order the geometry lists them;\n`null` for a vertex without one. Absent when the feature has no heights. A project that\nhas one requires `feature-heights`.",
+          "items": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1398,6 +1426,7 @@
           "native-coordinates",
           "crs-block",
           "polygon-on-left",
+          "feature-heights",
           "engineering-crs",
           "layout-text-size",
           "layout-legend-fit",
@@ -1650,6 +1679,7 @@
     "native-coordinates",
     "crs-block",
     "polygon-on-left",
+    "feature-heights",
     "engineering-crs",
     "layout-text-size",
     "layout-legend-fit",

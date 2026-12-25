@@ -532,9 +532,10 @@ mod secret_redaction_tests {
     }
 }
 
-/// One row: an optional geometry and one value per field.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+/// One row: an optional geometry and one value per field. Saved as its id, geometry and values,
+/// with the heights and the measures of the geometry's vertices beside them when it has them
+/// (`row_access`'s `Saved`).
+#[derive(Clone, Debug, PartialEq)]
 pub struct Feature {
     #[cfg_attr(feature = "count-row-uses", deprecated(note = "read rows through `Features::row`/`rows` (`RowRef`); see cargo xtask rows"))]
     pub id: u64,
@@ -545,9 +546,7 @@ pub struct Feature {
     /// The heights and measures of `geometry`'s vertices, when the row has them (#726): carried
     /// with the row wherever it goes as a feature, and kept only with a geometry of as many
     /// vertices ([`Shape`]). Code that changes `geometry` leaves its vertices in their order, or
-    /// takes these off. Not saved yet: no reader gives a row any.
-    #[serde(skip)]
-    #[cfg_attr(feature = "schema", schemars(skip))]
+    /// takes these off.
     pub(crate) zm: Option<Box<Zm>>,
 }
 
@@ -1357,6 +1356,12 @@ impl Dataset {
             return 0;
         }
         self.features.rows().filter(|r| r.geometry().is_some_and(|g| !g.is_finite())).count()
+    }
+
+    /// Whether a saved project holds heights or measures of its features' vertices
+    /// ([`Feature`]'s `z` and `m`). Not for a window onto a source, whose rows aren't saved.
+    pub fn saves_zm(&self) -> bool {
+        !self.windowed && self.features.any_zm()
     }
 }
 

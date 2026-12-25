@@ -158,6 +158,33 @@ pub(crate) fn write_polygons<S: Serializer>(v: &[Vec<Vec<Coord>>], s: S) -> Resu
     v.serialize(s)
 }
 
+/// A height or a measure as saved: a number, or `null` for a vertex that has none (NaN, which
+/// JSON has no number for).
+#[derive(Clone, Copy)]
+struct PerVertex;
+
+impl<'de> DeserializeSeed<'de> for PerVertex {
+    type Value = f64;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<f64, D::Error> {
+        Ok(<Option<f64> as serde::Deserialize>::deserialize(d)?.unwrap_or(f64::NAN))
+    }
+}
+
+/// The heights or the measures of a saved feature's vertices ([`crate::Zm`]), counted with the
+/// document's geometry.
+pub(crate) fn values<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<f64>, D::Error> {
+    List(PerVertex).deserialize(d)
+}
+
+/// Counts `v`'s deserialized heap bytes and serializes the heights or the measures of a
+/// feature's vertices, one without a value (NaN) as `null`.
+pub(crate) fn write_values<S: Serializer>(v: &[f64], s: S) -> Result<S::Ok, S::Error> {
+    if limited() && !take(list_bytes::<f64>(v.len())) {
+        return Err(S::Error::custom("the geometry takes too much memory"));
+    }
+    s.collect_seq(v.iter().map(|v| v.is_finite().then_some(*v)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,6 +210,26 @@ mod tests {
             assert!(within(holds, || serde_json::to_string(&geometry).unwrap()).is_ok(), "{text}");
             assert!(matches!(within(holds - 1, || serde_json::to_string(&geometry).is_err()), Err(TooMuch)), "{text}");
         }
+    }
+
+    /// A saved feature's heights and measures count against the document's limit as its
+    /// geometry does, read and written: a list of them takes four times its text at most, and
+    /// nothing else would bound one given to a feature whose geometry it doesn't fit.
+    #[test]
+    fn heights_and_measures_count_against_the_limit() {
+        let line = (0..64).map(|i| format!("[{i},0]")).collect::<Vec<_>>().join(",");
+        let zeros = vec!["0"; 64].join(",");
+        let flat = format!(r#"[{{"id":1,"geometry":{{"Line":[[{line}]]}},"attrs":[]}}]"#);
+        let tall = format!(r#"[{{"id":1,"geometry":{{"Line":[[{line}]]}},"attrs":[],"z":[{zeros}],"m":[{zeros}]}}]"#);
+        let read = |text: &str| serde_json::from_str::<crate::Features>(text);
+        let geometry = list_bytes::<Vec<Coord>>(1) + list_bytes::<Coord>(64);
+        let lists = 2 * list_bytes::<f64>(64);
+        assert_eq!(within(geometry, || read(&flat).is_ok()), Ok(true));
+        assert!(matches!(within(geometry + lists - 1, || read(&tall).is_err()), Err(TooMuch)));
+        let features = within(geometry + lists, || read(&tall).unwrap()).unwrap();
+        assert_eq!(features.zm(0).and_then(crate::Zm::z).map(<[f64]>::len), Some(64));
+        assert!(within(geometry + lists, || serde_json::to_string(&features).unwrap()).is_ok());
+        assert!(matches!(within(geometry + lists - 1, || serde_json::to_string(&features).is_err()), Err(TooMuch)));
     }
 
     /// The limit is the document's, not each geometry's, and ends with it.

@@ -183,6 +183,8 @@ mod browser_exports;
 
 #[path = "tests/crs_block.rs"]
 mod crs_block;
+#[path = "tests/feature_heights.rs"]
+mod feature_heights;
 #[path = "tests/held_layers.rs"]
 mod held_layers;
 #[path = "tests/polygon_on_left.rs"]

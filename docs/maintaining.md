@@ -952,6 +952,14 @@ pole then encloses the side on its left rather than its smaller side. Projects, 
 files with it require `polygon-on-left`, as an older reader would read such a ring as its smaller
 side and save the project again without the flag.
 
+A feature whose vertices have heights (Z) or measures (M) is saved with `z` and `m` beside its
+`geometry` (#726): a number for each vertex, in the order the geometry lists them, and `null` for a
+vertex without one; a feature in x and y alone has neither key. Projects, map files and layer files
+with either require `feature-heights`, in a layer, a table or a layer's archive of edits, as an
+older reader would open the features in x and y alone, say nothing, and save the project again
+without them. Lists that aren't one value for each vertex of the geometry are refused as the file
+is read, naming the feature: there is no telling which vertices the values are of.
+
 A coordinate system read from WKT is saved with its PROJ definition, which older readers read,
 and its WKT beside it (`wkt`), which this release reads first. Projects, map files and layer
 files require `crs-wkt` when a saved system's definition doesn't place points as its WKT does
