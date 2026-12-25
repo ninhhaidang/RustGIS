@@ -69,6 +69,8 @@ pub fn listed(conn: &mut crate::ServiceConn, result: rustgis_engine::CmdResult, 
 }
 
 pub struct Import {
+    /// The Add From Service opening that can show the import's result.
+    dialog_opened: Option<u64>,
     params: Value,
     refresh: bool,
     /// The saved web-service connection to record on imported layers, not a group-plan parameter.
@@ -399,6 +401,7 @@ pub fn start(app: &mut RustGisApp, p: &Value, refresh: bool) -> Result<(), Strin
     // which the plan names when every child agrees: not the origin's current choice.
     let connection = if refresh { params.get("connection").filter(|c| !c.is_null()).cloned() } else { connection };
     let mut task = Import {
+        dialog_opened: (!refresh && app.dialogs.open == Some("addService")).then_some(app.dialogs.opened),
         params,
         refresh,
         connection,
@@ -430,7 +433,9 @@ pub fn start(app: &mut RustGisApp, p: &Value, refresh: bool) -> Result<(), Strin
         task.slot = fetch_document_into(&caps);
         task.document = Some(caps);
     }
-    app.dialogs.error = None;
+    if task.dialog_opened.is_some() {
+        app.dialogs.error = None;
+    }
     app.ui.service_import = Some(task);
     Ok(())
 }
@@ -539,13 +544,17 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
         }
         return;
     }
+    let dialog_opened = task.dialog_opened;
+    let owns_dialog = |app: &RustGisApp| app.dialogs.open == Some("addService") && dialog_opened == Some(app.dialogs.opened);
     let landed = task.slot.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(answer) = landed
         && let Err(e) = answer.and_then(|bytes| task.landed(app, bytes))
     {
         app.session.download_failed(task.token);
         app.session.notify(e.clone(), true);
-        app.dialogs.error = Some(e);
+        if owns_dialog(app) {
+            app.dialogs.error = Some(e);
+        }
         return;
     }
     if task.document.is_none() && task.current.is_none() {
@@ -565,10 +574,13 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
         let result = app.run(if task.refresh { "service.refresh" } else { "service.import" }, task.params);
         match result {
             Ok(_) => {
-                app.dialogs.info = Some(tl!("Done").into());
+                if owns_dialog(app) {
+                    app.dialogs.info = Some(tl!("Done").into());
+                }
                 app.map.invalidate();
             }
-            Err(e) => app.dialogs.error = Some(crate::connectionui::translated(&e)),
+            Err(e) if owns_dialog(app) => app.dialogs.error = Some(crate::connectionui::translated(&e)),
+            Err(_) => {}
         }
     } else {
         ctx.request_repaint_after(std::time::Duration::from_millis(30));
@@ -788,6 +800,96 @@ mod tests {
         assert!(app.session.notices_since(mark).is_empty());
     }
 
+    const GROUP_URL: &str = "https://group-replies.example/collections";
+    const GROUP_ITEMS: &str = "https://group-replies.example/collections/roads/items";
+    const GROUP_FEATURES: &str = r#"{"type":"FeatureCollection","features":[{"type":"Feature",
+        "geometry":{"type":"Point","coordinates":[1,2]},"properties":{}}]}"#;
+
+    fn group_listing() -> String {
+        json!({"collections":[{"id":"roads","title":"Roads",
+            "links":[{"rel":"items","type":"application/geo+json","href":GROUP_ITEMS}]}]})
+        .to_string()
+    }
+
+    #[test]
+    fn service_import_dialog_receives_only_its_own_group_result() {
+        let _turn = crate::fetching::turn();
+        let mut wrong = Vec::new();
+        for (label, items, expected_error) in [
+            ("success", Ok(GROUP_FEATURES), None),
+            ("document failure", Err("the service document is unavailable"), Some("the service document is unavailable")),
+            ("command failure", Ok("{}"), Some("Roads: GeoJSON: missing \"type\"")),
+        ] {
+            cache::set_fetcher(move |url, done| {
+                let address = cache::split_download_limit(&url).0.split('?').next().unwrap();
+                done(match (address, items) {
+                    (GROUP_URL, Ok(_)) => Ok(group_listing().into_bytes()),
+                    (GROUP_URL, Err(e)) => Err(e.into()),
+                    (GROUP_ITEMS, Ok(features)) => Ok(features.as_bytes().to_vec()),
+                    _ => panic!("unexpected fixture request {address}"),
+                });
+            });
+            for replacement in [None, Some("goToXY"), Some("addService")] {
+                let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+                app.dialogs.open("addService", &app.session).unwrap();
+                app.dialogs.error = Some("Earlier import error".into());
+                start(&mut app, &json!({"url":GROUP_URL,"type":"ogcapi"}), false).unwrap();
+                assert!(app.dialogs.error.is_none(), "starting an import clears its own error");
+                if let Some(dialog) = replacement {
+                    app.dialogs.open = None;
+                    app.dialogs.open(dialog, &app.session).unwrap();
+                    app.dialogs.error = Some("Replacement error".into());
+                    app.dialogs.info = Some("Replacement info".into());
+                }
+
+                let mark = app.session.notice_mark();
+                let ctx = egui::Context::default();
+                poll(&mut app, &ctx);
+                poll(&mut app, &ctx);
+                assert!(app.ui.service_import.is_none(), "{label}");
+                assert_eq!(app.session.map().layer_by_name("Roads").is_some(), expected_error.is_none(), "{label}");
+                let errors: Vec<_> = app.session.notices_since(mark).iter().filter(|n| n.error).map(|n| n.text.as_str()).collect();
+                assert_eq!(errors, expected_error.into_iter().collect::<Vec<_>>(), "{label}");
+                let expected = if replacement.is_some() {
+                    (Some("Replacement error"), Some("Replacement info"))
+                } else {
+                    (expected_error, expected_error.is_none().then_some("Done"))
+                };
+                let actual = (app.dialogs.error.as_deref(), app.dialogs.info.as_deref());
+                if actual != expected {
+                    wrong.push(format!("{label}, {replacement:?}: got {actual:?}, expected {expected:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn service_import_dialog_is_untouched_by_a_group_refresh() {
+        let _turn = crate::fetching::turn();
+        const FAILURE: &str = "the refreshed document is unavailable";
+        cache::set_fetcher(|_, done| done(Err(FAILURE.into())));
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let mut params = json!({"url":GROUP_URL,"type":"ogcapi","text":group_listing()});
+        let listing = app.session.run("service.layers", &params).unwrap();
+        params["responses"] = json!([{"url":listing["layers"][0]["offer"]["url"],"text":GROUP_FEATURES}]);
+        let imported = app.session.run("service.import", &params).unwrap();
+        app.dialogs.open("addService", &app.session).unwrap();
+        app.dialogs.error = Some("Unrelated error".into());
+        app.dialogs.info = Some("Unrelated info".into());
+        start(&mut app, &json!({"group": imported["group"]}), true).unwrap();
+        let starting_error = app.dialogs.error.clone();
+        let mark = app.session.notice_mark();
+        poll(&mut app, &egui::Context::default());
+        assert!(app.ui.service_import.is_none());
+        let errors: Vec<_> = app.session.notices_since(mark).iter().filter(|n| n.error).map(|n| n.text.as_str()).collect();
+        assert_eq!(errors, [FAILURE]);
+        assert_eq!(
+            (starting_error.as_deref(), app.dialogs.error.as_deref(), app.dialogs.info.as_deref()),
+            (Some("Unrelated error"), Some("Unrelated error"), Some("Unrelated info"))
+        );
+    }
+
     /// An import in flight that is given up because the map in view changed says so, once; one whose
     /// download is already over says nothing (#2987).
     #[test]
@@ -795,6 +897,7 @@ mod tests {
         let mut app = RustGisApp::with_sample();
         let first = app.session.map().name.clone();
         let task = |app: &mut RustGisApp| Import {
+            dialog_opened: None,
             params: json!({}),
             refresh: false,
             connection: None,
@@ -854,6 +957,7 @@ mod tests {
         let first = app.session.map().name.clone();
         let token = app.session.download_started();
         app.ui.service_import = Some(Import {
+            dialog_opened: None,
             params: json!({}),
             refresh: false,
             connection: None,
@@ -1177,6 +1281,7 @@ mod tests {
                 cache::restrict_to_public(&next);
             }
             let task = Import {
+                dialog_opened: None,
                 params: json!({"url": base}),
                 refresh: false,
                 connection: None,
