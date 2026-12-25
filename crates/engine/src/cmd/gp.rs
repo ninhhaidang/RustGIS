@@ -48,7 +48,7 @@ pub fn commands() -> Vec<C> {
             Ok(Value::Array(
                 rustgis_analysis::published_tools()
                     .map(|t| {
-                        json!({"id": t.id, "name": t.name, "toolbox": t.toolbox, "summary": t.summary,
+                        json!({"id": t.id, "name": t.name, "toolbox": t.toolbox, "summary": t.summary, "heights": t.heights().map(rustgis_analysis::heights::Heights::help),
                             "params": t.params.iter().map(|p| json!({"name": p.name, "label": p.label, "required": p.required, "kind": format!("{:?}", p.kind)})).collect::<Vec<_>>()})
                     })
                     .collect(),

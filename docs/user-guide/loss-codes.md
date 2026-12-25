@@ -182,7 +182,7 @@ A **Reproject Vector** output kept in WGS 84 is not one with an unknown system: 
 
 A coordinate system gives a vertical system for heights that RustGIS does not keep, so heights are read as they are, without it.
 
-**Where you see it:** reading a `.prj` or other coordinate system text that gives a vertical system after its horizontal one, `,VERTCS[...]`, without a compound system around the two, or a compound system (`COMPD_CS[...]`, `COMPOUNDCRS[...]`), which is read as its horizontal part (not every reader says it yet: see [Coordinate Systems and Accuracy](coordinates.md)); publishing a layer in another system back to a Shapefile with such a `.prj`, which is replaced. An edit published in the file's own system keeps its `.prj` as it is.
+**Where you see it:** reading a `.prj` or other coordinate system text that gives a vertical system after its horizontal one, `,VERTCS[...]`, without a compound system around the two, or a compound system (`COMPD_CS[...]`, `COMPOUNDCRS[...]`), which is read as its horizontal part (not every reader says it yet: see [Coordinate Systems and Accuracy](coordinates.md)); publishing a layer in another system back to a Shapefile with such a `.prj`, which is replaced. An edit published in the file's own system keeps its `.prj` as it is. A tool that reads several layers, such as Merge, gives it when their heights are in different vertical systems, or one's isn't known: the heights are as they were in each layer, and the result's vertical system is recorded as unknown.
 
 **What to do:** Nothing changes in x and y. Where heights matter, note the vertical system the file names, and compare heights only with data in the same one.
 
@@ -964,7 +964,7 @@ A more accurate datum transformation, usually a grid shift, wasn't available or 
 
 A Z (height) or M (measure) value was worked out between the values of the vertices beside it, not read from the data, or a new vertex was left without one where they have none.
 
-**Where you see it:** inserting a vertex on an edge of a feature that has Z or M values (`edit.vertex`): the new vertex gets the value as far along the edge as it lies, or none when an end of the edge has none or the vertex follows a line's last.
+**Where you see it:** inserting a vertex on an edge of a feature that has Z or M values (`edit.vertex`): the new vertex gets the value as far along the edge as it lies, or none when an end of the edge has none or the vertex follows a line's last. Points Along Lines gives it for the points it places between two vertices, with those left without a value beside one that has none counted too.
 
 **What to do:** Give the vertex its measured height or measure where it matters: a value worked out is the one a straight edge between its neighbours has there.
 

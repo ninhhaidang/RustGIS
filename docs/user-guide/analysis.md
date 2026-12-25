@@ -630,6 +630,28 @@ Use these ids in `gp.run`'s `tool` parameter (`gp.tools` lists the available too
 | Contour | `contour` | Analysis › Terrain |
 | Kernel Density | `kernelDensity` | Analysis › Density |
 
+**Heights and measures.** What a tool does with the Z and M values of the features it reads
+(`gp.tools` gives it as `heights`):
+
+- *Keeps them*: Export Features, Join Field, Calculate Geometry Attributes, Near, Spatial Join (the
+  target's), Summarize Within (the polygons'), Zonal Statistics, Hot Spot Analysis,
+  Polygon To Line, Split Line At Vertices, Feature Vertices To Points and Unsplit Line. A line
+  Unsplit Line makes has heights when every line in it had them; where two ends that meet have
+  different ones, it keeps the first line's, with a notice.
+- *Keeps them where every input has them*: Merge. When a layer merged has none, those of the others
+  are dropped, with a notice.
+- *Keeps those of the features it leaves unchanged*: Repair Geometry and Check Geometry. A repaired
+  feature has none, nor has one written without its geometry, with a notice.
+- *Interpolates them along the edge*: Points Along Lines, with a notice. Between a vertex with a
+  height and one without, a point has none.
+- *Drops them*, with a notice: every other tool that makes features from its input's, such as
+  Buffer, Clip and Dissolve, which work in x and y.
+
+No tool makes up a height, and one the data doesn't give is never written as 0. A result's heights
+are recorded in the vertical system of the layer they came from. Heights are not converted: when
+a tool such as Merge reads heights in different ones, the result's vertical system is unknown, with
+a notice.
+
 **Raster to PMTiles** (`rasterToPmtiles`) writes Web Mercator PNG tiles using the raster's current
 bands, colors, mask and resampling. Set the minimum and maximum zoom from 0 to 16 and choose a
 `.pmtiles` output; without one it uses the last component of the layer name. Layer and group

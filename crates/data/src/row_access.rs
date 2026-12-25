@@ -111,8 +111,8 @@ impl<'a> RowRef<'a> {
     }
 
     /// [`RowRef::shape`], its buffers reserved fallibly as [`Geometry::try_clone`] reserves a
-    /// geometry's.
-    pub(crate) fn try_shape(self) -> Result<Option<Shape>, std::collections::TryReserveError> {
+    /// geometry's: for a row copied with its heights and measures.
+    pub fn try_shape(self) -> Result<Option<Shape>, std::collections::TryReserveError> {
         match self.at {
             At::Row(f) => {
                 let Some(geometry) = &f.geometry else { return Ok(None) };
@@ -835,12 +835,7 @@ impl Features {
 
     /// [`Features::try_push_row`] of a row given as its id, its geometry as stored and its values:
     /// no allocation is made for the row but those it reserves.
-    pub(crate) fn try_push_shape(
-        &mut self,
-        id: u64,
-        shape: Option<Shape>,
-        attrs: Vec<Value>,
-    ) -> Result<(), std::collections::TryReserveError> {
+    pub fn try_push_shape(&mut self, id: u64, shape: Option<Shape>, attrs: Vec<Value>) -> Result<(), std::collections::TryReserveError> {
         let mut copy = crate::rows_copy::fire;
         Table::try_push_entry(&mut self.table, id, shape, attrs, &mut copy)?;
         self.appended(id);

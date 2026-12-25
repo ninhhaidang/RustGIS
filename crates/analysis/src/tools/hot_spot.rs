@@ -355,7 +355,7 @@ fn run_on_with_budget(inp: &dyn Inputs, p: &Json, threads: Option<usize>, budget
             }
             None => attrs.extend([Value::Null, Value::Null, Value::Null, Value::Null]),
         }
-        out.push_next(f.geometry().cloned(), attrs);
+        out.push_next_shape(f.shape(), attrs);
     }
 
     let mut messages = vec![match &around {
@@ -494,9 +494,9 @@ struct Cell {
 }
 
 /// What the output holds for the `picked` rows besides the results: each row's slots, its geometry
-/// and the text of its attributes, copied from the input. An estimate that counts every value as
-/// held on its own, as the output builds them, so a layer stored as columns is not undercounted.
-/// Looks at Cancel as it goes.
+/// with its heights and measures, and the text of its attributes, copied from the input. An
+/// estimate that counts every value as held on its own, as the output builds them, so a layer
+/// stored as columns is not undercounted. Looks at Cancel as it goes.
 fn output_bytes(ds: &Dataset, picked: &[usize]) -> Result<usize, String> {
     // The row's index, its geometry slot and a value for each field and the four results.
     let slots = std::mem::size_of::<u64>()
@@ -510,6 +510,8 @@ fn output_bytes(ds: &Dataset, picked: &[usize]) -> Result<usize, String> {
         let Some(f) = ds.features.row(row) else { continue };
         if let Some(g) = f.geometry() {
             total = total.saturating_add(rustgis_data::source::chunk_memory::geometry_bytes(g));
+            let heights = crate::heights::bytes(f.zm(), g.coord_count());
+            total = total.saturating_add(usize::try_from(heights).unwrap_or(usize::MAX));
         }
         for i in 0..ds.fields.len() {
             if let ValueRef::Text(t) = f.value(i) {

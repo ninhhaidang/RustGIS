@@ -1,5 +1,6 @@
 //! Geometry walks in stored coordinates: no projection, snapping or topology repair.
 use super::*;
+use crate::heights::{self, Taken};
 
 /// The supported per-feature walks, kept exhaustive at their internal dispatch boundary.
 #[derive(Clone, Copy)]
@@ -74,6 +75,8 @@ fn convert_row(
         (Conversion::PolygonToLine, Geometry::Polygon(polys)) => {
             require_finite_paced(g, pace)?;
             let mut parts = Vec::new();
+            // The rings' vertices keep their heights and measures; `at` is where a ring's start.
+            let (mut taken, mut at) = (f.zm().map(Taken::like), 0usize);
             if polys.is_empty() {
                 *skipped += 1;
             }
@@ -85,15 +88,31 @@ fn convert_row(
                     if pace.stop(crate::control::PACE_WORK / 1024) {
                         return Err(crate::control::Cancelled.into());
                     }
+                    let own = at..at.saturating_add(ring.len());
+                    at = own.end;
                     if ring.len() < 2 {
                         *skipped += 1;
                         continue;
                     }
-                    parts.push(copy_ring_paced(ring, tool, pace)?);
+                    let line = copy_ring_paced(ring, tool, pace)?;
+                    if let Some(taken) = &mut taken {
+                        let first = own.start..own.start.saturating_add(1);
+                        taken.take(f.zm(), own, false, tool)?;
+                        // Closed here: the first vertex again.
+                        if line.len() > ring.len() {
+                            taken.take(f.zm(), first, false, tool)?;
+                        }
+                    }
+                    parts.push(line);
                 }
             }
             if !parts.is_empty() {
-                out.push_next(Some(Geometry::Line(parts)), f.values().map(|v| v.to_value()).collect());
+                let lines = Geometry::Line(parts);
+                let shape = match taken {
+                    Some(taken) => taken.shape(lines, tool)?,
+                    None => rustgis_data::Shape::flat(lines),
+                };
+                out.push_next_shape(Some(shape), f.values().map(|v| v.to_value()).collect());
             }
         }
         (Conversion::PolygonToLine, _) => {
@@ -149,7 +168,11 @@ fn size_segments<'a>(
         if parts.is_empty() {
             skipped += 1;
         }
-        let per_segment = if estimate { point_bytes(f.values().take(width), width).saturating_add(SEGMENT_EXTRA_BYTES) } else { 0 };
+        let per_segment = if estimate {
+            point_bytes(f.values().take(width), width).saturating_add(SEGMENT_EXTRA_BYTES).saturating_add(heights::bytes(f.zm(), 2))
+        } else {
+            0
+        };
         for part in parts {
             if pace.stop(crate::control::PACE_WORK / 1024) {
                 return Err(crate::control::Cancelled.into());
@@ -178,20 +201,18 @@ fn check_segment_room(n: usize, need: u64, has_room: impl FnOnce(u64) -> bool) -
 }
 
 /// Allocates each segment and its attributes fallibly, including long text values.
-fn segment_feature<'a>(
-    id: u64,
+fn segment_parts<'a>(
     pair: &[Coord],
     own: impl IntoIterator<Item = rustgis_data::ValueRef<'a>>,
     width: usize,
-) -> Result<Feature, TryReserveError> {
+) -> Result<(Geometry, Vec<Value>), TryReserveError> {
     let mut coords = Vec::new();
     coords.try_reserve_exact(pair.len())?;
     coords.extend_from_slice(pair);
     let mut parts = Vec::new();
     parts.try_reserve_exact(1)?;
     parts.push(coords);
-    let attrs = clone_attrs(own, width)?;
-    Ok(Feature::new(id, Some(Geometry::Line(parts)), attrs))
+    Ok((Geometry::Line(parts), clone_attrs(own, width)?))
 }
 
 /// Copies schema-width attributes fallibly, including text, and pads missing values with null.
@@ -230,13 +251,35 @@ pub(super) fn split(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     for f in features() {
         crate::control::check()?;
         let Some(Geometry::Line(parts)) = f.geometry() else { continue };
-        for pair in parts.iter().flat_map(|part| part.windows(2)) {
+        // Each pair with where its first vertex is among the feature's, for its height and measure.
+        let mut start = 0usize;
+        let pairs = parts.iter().flat_map(|part| {
+            let from = start;
+            start = start.saturating_add(part.len());
+            part.windows(2).enumerate().map(move |(i, pair)| (from.saturating_add(i), pair))
+        });
+        for (at, pair) in pairs {
             if pace.stop(crate::control::PACE_WORK / 1024) {
                 return Err(crate::control::Cancelled.into());
             }
             let id =
                 u64::try_from(segments.len()).ok().and_then(|n| n.checked_add(1)).ok_or("Split Line At Vertices: too many segments")?;
-            match segment_feature(id, pair, f.values(), ds.fields.len()).and_then(|feature| segments.try_push_row(feature)) {
+            let (line, attrs) = match segment_parts(pair, f.values(), ds.fields.len()) {
+                Ok(segment) => segment,
+                Err(e) => {
+                    drop(segments);
+                    return Err(no_memory(e));
+                }
+            };
+            let shape = match f.zm() {
+                Some(zm) => {
+                    let mut taken = Taken::like(zm);
+                    taken.take(Some(zm), at..at.saturating_add(2), false, "Split Line At Vertices")?;
+                    taken.shape(line, "Split Line At Vertices")?
+                }
+                None => rustgis_data::Shape::flat(line),
+            };
+            match segments.try_push_shape(id, Some(shape), attrs) {
                 Ok(()) => {
                     crate::control::advance(1);
                 }
@@ -499,6 +542,82 @@ pub(super) fn unsplit_parts(parts: &[Vec<Coord>], tool: &str, pace: &mut crate::
     Ok(out)
 }
 
+/// A line Unsplit Line may join to others: a part of a feature, and where its first vertex is
+/// among the feature's, for its heights and measures.
+struct Edge<'a> {
+    part: &'a Vec<Coord>,
+    row: rustgis_data::RowRef<'a>,
+    at: usize,
+}
+
+/// The heights and measures of the lines Unsplit Line makes, and what it couldn't keep of them.
+#[derive(Default)]
+struct Joined {
+    /// Parts of lines that had some, joined to one without.
+    dropped: usize,
+    /// Ends joined whose heights or measures differ: the vertex there has the first line's.
+    differ: usize,
+}
+
+impl Joined {
+    /// `line`, made of the lines of `chain` in order, each backwards with `true`: with heights when
+    /// every one of them has them, and likewise measures.
+    fn shape(&mut self, line: Geometry, chain: &[(&Edge<'_>, bool)]) -> Result<rustgis_data::Shape, String> {
+        const TOOL: &str = "Unsplit Line";
+        let all = |has: fn(&rustgis_data::Zm) -> Option<&[f64]>| {
+            !chain.is_empty() && chain.iter().all(|(edge, _)| edge.row.zm().and_then(has).is_some())
+        };
+        let (z, m) = (all(rustgis_data::Zm::z), all(rustgis_data::Zm::m));
+        let mut taken = Taken::new(z, m);
+        // The vertex the line so far ends at.
+        let mut end: Option<(&rustgis_data::Zm, usize)> = None;
+        for (edge, reverse) in chain {
+            let Some(zm) = edge.row.zm() else { continue };
+            self.dropped += usize::from((zm.z().is_some() && !z) || (zm.m().is_some() && !m));
+            if !z && !m {
+                continue;
+            }
+            let (first, past) = (edge.at, edge.at.saturating_add(edge.part.len()));
+            let last = past.saturating_sub(1);
+            // The end that meets the line so far is its vertex already.
+            let own = match (end.is_some(), reverse) {
+                (false, _) => first..past,
+                (true, false) => first.saturating_add(1)..past,
+                (true, true) => first..last,
+            };
+            let (start, stop) = if *reverse { (last, first) } else { (first, last) };
+            if let Some((before, at)) = end {
+                let same = |kept: bool, has: fn(&rustgis_data::Zm) -> Option<&[f64]>| {
+                    let value = |zm: &rustgis_data::Zm, at: usize| has(zm).and_then(|v| v.get(at)).map(|v| v.to_bits());
+                    !kept || value(before, at) == value(zm, start)
+                };
+                self.differ += usize::from(!same(z, rustgis_data::Zm::z) || !same(m, rustgis_data::Zm::m));
+            }
+            taken.take(Some(zm), own, *reverse, TOOL)?;
+            end = Some((zm, stop));
+        }
+        taken.shape(line, TOOL)
+    }
+
+    fn losses(&self) -> Vec<rustgis_data::loss::LossMessage> {
+        let differ = (self.differ > 0).then(|| rustgis_data::loss::LossMessage {
+            code: rustgis_data::loss::LossCode::DroppedZm,
+            text: format!(
+                "Unsplit Line: {} end(s) were joined to one with another Z or M value (height or measure): the vertex there keeps the first line's",
+                self.differ
+            ),
+        });
+        let dropped = (self.dropped > 0).then(|| rustgis_data::loss::LossMessage {
+            code: rustgis_data::loss::LossCode::DroppedZm,
+            text: format!(
+                "Unsplit Line: {} line part(s) had Z or M values (heights or measures), which were dropped: they were joined to lines without them",
+                self.dropped
+            ),
+        });
+        dropped.into_iter().chain(differ).collect()
+    }
+}
+
 /// Joins endpoint-connected parts only through degree-two nodes with identical attributes.
 /// Crossings without endpoint vertices are untouched. Two passes start open chains before cycles.
 pub(super) fn unsplit(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
@@ -508,7 +627,7 @@ pub(super) fn unsplit(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
     }
     let mut out = converted_dataset(ds, p, "Unsplit", GeometryType::Polyline);
     out.features.add_columns(out.fields.len(), Value::Null);
-    let mut edges = Vec::new();
+    let mut edges: Vec<Edge<'_>> = Vec::new();
     let mut nodes: HashMap<_, Vec<(usize, bool)>> = HashMap::new();
     let mut skipped = 0;
     let row_ids = rows(inp, p, "input", ds);
@@ -525,12 +644,15 @@ pub(super) fn unsplit(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
     let joins = |c: &Coord| -> Option<&Vec<(usize, bool)>> {
         let incident = nodes.get(&endpoint(c))?;
         let [(a, _), (b, _)] = incident.as_slice() else { return None };
-        let (a, b) = (edges.get(*a)?.1, edges.get(*b)?.1);
+        let (a, b) = (edges.get(*a)?.row, edges.get(*b)?.row);
         (0..ds.fields.len()).all(|i| a.value(i) == b.value(i)).then_some(incident)
     };
     let mut used = vec![false; edges.len()];
+    // The lines of the one being joined, in order, and which run backwards.
+    let mut chain: Vec<(&Edge<'_>, bool)> = Vec::new();
+    let mut joined = Joined::default();
     for cycles in [false, true] {
-        for (seed, (part, attrs)) in edges.iter().enumerate() {
+        for (seed, Edge { part, row, .. }) in edges.iter().enumerate() {
             if pace.stop(crate::control::PACE_WORK / 1024) {
                 return Err(crate::control::Cancelled.into());
             }
@@ -549,7 +671,8 @@ pub(super) fn unsplit(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
             };
             let mut line = Vec::new();
             let (mut id, mut reverse) = (seed, reverse);
-            while let Some((part, _)) = edges.get(id) {
+            chain.clear();
+            while let Some(edge) = edges.get(id) {
                 let Some(seen) = used.get_mut(id) else { break };
                 if *seen {
                     break;
@@ -557,7 +680,8 @@ pub(super) fn unsplit(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
                 crate::control::check()?;
                 *seen = true;
                 let skip_first = !line.is_empty();
-                extend_part_paced(&mut line, part, reverse, skip_first, &mut pace)?;
+                extend_part_paced(&mut line, edge.part, reverse, skip_first, &mut pace)?;
+                chain.push((edge, reverse));
                 crate::control::advance(1);
                 let next = line.last().and_then(joins).and_then(|incident| incident.iter().find(|(other, _)| *other != id));
                 let Some(&(other, at_end)) = next else { break };
@@ -565,18 +689,21 @@ pub(super) fn unsplit(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
                 reverse = at_end;
             }
             let attrs =
-                clone_attrs(attrs.values(), ds.fields.len()).map_err(|e| format!("Unsplit Line: not enough memory for attributes: {e}"))?;
+                clone_attrs(row.values(), ds.fields.len()).map_err(|e| format!("Unsplit Line: not enough memory for attributes: {e}"))?;
             out.features.try_reserve_rows(1).map_err(|e| format!("Unsplit Line: not enough memory for output rows: {e}"))?;
-            out.push_next(Some(Geometry::Line(vec![line])), attrs);
+            let shape = joined.shape(Geometry::Line(vec![line]), &chain)?;
+            out.push_next_shape(Some(shape), attrs);
         }
     }
-    finish(out, skipped, "Unsplit Line")
+    let mut result = finish(out, skipped, "Unsplit Line")?;
+    result.losses.extend(joined.losses());
+    Ok(result)
 }
 
 fn unsplit_collect_row<'a>(
     ds: &'a Dataset,
     row: usize,
-    edges: &mut Vec<(&'a Vec<Coord>, rustgis_data::RowRef<'a>)>,
+    edges: &mut Vec<Edge<'a>>,
     nodes: &mut HashMap<(u64, u64), Vec<(usize, bool)>>,
     skipped: &mut usize,
     pace: &mut crate::control::Pace,
@@ -594,10 +721,13 @@ fn unsplit_collect_row<'a>(
     if parts.is_empty() {
         *skipped += 1;
     }
+    let mut start = 0usize;
     for part in parts {
         if pace.stop(crate::control::PACE_WORK / 1024) {
             return Err(crate::control::Cancelled.into());
         }
+        let at = start;
+        start = start.saturating_add(part.len());
         let (Some(first), Some(last)) = (part.first(), part.last()) else {
             *skipped += 1;
             continue;
@@ -609,7 +739,7 @@ fn unsplit_collect_row<'a>(
         let id = edges.len();
         nodes.entry(endpoint(first)).or_default().push((id, false));
         nodes.entry(endpoint(last)).or_default().push((id, true));
-        edges.push((part, f));
+        edges.push(Edge { part, row: f, at });
     }
     Ok(())
 }

@@ -1529,7 +1529,11 @@ fn describe_tool(a: &Value) -> Result<Value, String> {
             json!({"name": p.name, "label": p.label, "kind": kind, "required": p.required, "default": p.default, "help": clip(p.help, 300)})
         })
         .collect();
-    Ok(json!({"id": t.id, "name": t.name, "toolbox": t.toolbox, "summary": t.summary, "params": params}))
+    let mut described = json!({"id": t.id, "name": t.name, "toolbox": t.toolbox, "summary": t.summary, "params": params});
+    if let Some(heights) = t.heights() {
+        described["heights"] = json!(heights.help());
+    }
+    Ok(described)
 }
 
 /// The rows `read_features` reads: a vector layer's or a standalone table's.

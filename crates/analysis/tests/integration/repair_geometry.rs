@@ -1358,3 +1358,21 @@ fn even_odd_notices_match_the_result() {
     assert_eq!(got.map(|g| area(&g)), Some(100.0 - 28.0 + 4.0));
     assert!(messages.iter().any(|m| m.contains("where two holes overlap is area again")), "{messages:?}");
 }
+
+/// The heights of a feature written without its geometry are said to be dropped, and those of one
+/// kept aren't.
+#[test]
+fn heights_of_a_geometry_left_out_are_said() {
+    use rustgis_data::loss::LossCode;
+    let mut l = layer(GeometryType::Point);
+    let tall = |l: &mut Layer, x: f64| {
+        let zm = rustgis_data::Zm::new(Some(vec![5.0]), None).unwrap();
+        l.ds.push_next_shape(rustgis_data::Shape::with_zm(Geometry::Point(Coord::new(x, 0.0)), zm).ok(), vec![Value::Text("p".into())]);
+    };
+    let dropped = |r: &ToolResult| r.losses.iter().filter(|l| l.code == LossCode::DroppedZm).map(|l| l.text.clone()).collect::<Vec<_>>();
+    tall(&mut l, 1.0);
+    assert!(dropped(&run(&l)).is_empty());
+    tall(&mut l, f64::NAN);
+    let r = run(&l);
+    assert!(matches!(&dropped(&r)[..], [text] if text.contains("1 feature(s)") && text.contains("left out")), "{:?}", r.losses);
+}

@@ -353,6 +353,16 @@ impl Shape {
         Ok(Shape(Entry::Tall(Held::new(Tall { geometry, zm }))))
     }
 
+    /// [`Shape::with_zm`], the entry's allocation reserved fallibly; `None` when `zm` doesn't hold a
+    /// value for each vertex.
+    pub fn try_with_zm(geometry: Geometry, mut zm: Zm) -> Result<Option<Shape>, TryReserveError> {
+        if geometry.coord_count() != zm.vertices() {
+            return Ok(None);
+        }
+        zm.of = layout(&geometry);
+        Ok(Some(Shape(Entry::Tall(Held::try_new(Tall { geometry, zm })?))))
+    }
+
     /// A copy of the entry, every allocation of it reserved fallibly ([`Geometry::try_clone`]).
     pub(crate) fn try_clone(&self) -> Result<Shape, TryReserveError> {
         Ok(Shape(match &self.0 {

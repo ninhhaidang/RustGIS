@@ -873,10 +873,10 @@ impl Features {
     }
 
     /// Appends a row with the id one past the last row's, keeping the largest id if it is known.
-    fn push_after_last(&mut self, geometry: Option<Geometry>, attrs: Vec<Value>) {
+    fn push_after_last(&mut self, shape: Option<Shape>, attrs: Vec<Value>) {
         let id = self.row(self.len().wrapping_sub(1)).map_or(1, |r| r.id().saturating_add(1));
         let (t, mut copy) = self.table_for_append();
-        t.push(Feature::new(id, geometry, attrs), &mut copy);
+        t.push(Feature::with_shape(id, shape, attrs), &mut copy);
         self.max_id = self.max_id.map(|m| m.max(id));
     }
 
@@ -2530,9 +2530,15 @@ impl Dataset {
     /// Pushes a feature with the id one past the last feature's, padding/truncating attributes:
     /// for readers filling a new dataset. The ids are unique only while the rows are in id order;
     /// [`Dataset::push`] gives unique ids in any order, until an id reaches `u64::MAX`.
-    pub fn push_next(&mut self, geometry: Option<Geometry>, mut attrs: Vec<Value>) {
+    pub fn push_next(&mut self, geometry: Option<Geometry>, attrs: Vec<Value>) {
+        self.push_next_shape(geometry.map(Shape::flat), attrs);
+    }
+
+    /// [`Dataset::push_next`] of a geometry with the heights and measures of its vertices, when
+    /// `shape` has them.
+    pub fn push_next_shape(&mut self, shape: Option<Shape>, mut attrs: Vec<Value>) {
         attrs.resize(self.fields.len(), Value::Null);
-        self.features.push_after_last(geometry, attrs);
+        self.features.push_after_last(shape, attrs);
     }
 
     /// Adds a field (if missing) and returns its index.
