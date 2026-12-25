@@ -14,6 +14,7 @@ use rustgis_engine::render::rustgis_tiles::embeddings::{self as emb, EmbeddingDa
 use rustgis_engine::render::rustgis_tiles::{cache, cog};
 use serde_json::json;
 
+use crate::stacui::Footprints;
 use crate::{RustGisApp, Slot};
 
 /// A read under way: a search, or a tile's data for the map.
@@ -62,9 +63,8 @@ pub struct State {
     years_unusable: usize,
     /// Whether the search over the years read the index whole (handed over as `complete`).
     years_whole: bool,
-    /// The footprints layer of the last search, and its project (`Session::opened`): layer ids
-    /// are a map's own, so another project's may be the same.
-    footprints: Option<(u32, u64)>,
+    /// The footprints layer of the last search.
+    footprints: Option<Footprints>,
     pub error: Option<String>,
     pub info: Option<String>,
 }
@@ -253,11 +253,8 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
 
 /// Replaces the last search's footprints with this one's.
 fn show_footprints(app: &mut RustGisApp) {
-    if let Some((old, opened)) = app.ui.embeddings.footprints.take()
-        && opened == app.session.opened
-        && app.session.map().layer(old).is_some()
-    {
-        let _ = app.run("layer.remove", json!({"layer": old}));
+    if let Some(old) = app.ui.embeddings.footprints.take() {
+        let _ = old.remove(app);
     }
     let st = &app.ui.embeddings;
     // Tessera's and OlmoEarth's results are their zones: no outlines worth drawing.
@@ -268,10 +265,7 @@ fn show_footprints(app: &mut RustGisApp) {
     // A layer's name, like other data: not translated.
     let name = format!("{} tiles", picked(st).name.split(" (").next().unwrap_or("Embeddings"));
     match app.run("stac.addFootprints", json!({"footprints": fc, "name": name})) {
-        Ok(r) => {
-            let opened = app.session.opened;
-            app.ui.embeddings.footprints = r["layer"].as_u64().and_then(|i| u32::try_from(i).ok()).map(|id| (id, opened));
-        }
+        Ok(r) => app.ui.embeddings.footprints = Footprints::drawn(app, &r),
         Err(e) => app.ui.embeddings.error = Some(e),
     }
     app.map.invalidate();
@@ -716,6 +710,25 @@ fn card(ui: &mut egui::Ui, t: &crate::theme::Tokens, tile: &Tile, i: usize, busy
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_draws_over_its_own_footprints_only() {
+        let name = format!("{} tiles", picked(&State::default()).name.split(" (").next().unwrap());
+        crate::stacui::tests::draws_over_its_own_footprints_only(&name, |app| {
+            let st = &mut app.ui.embeddings;
+            st.found = vec![Tile {
+                dataset: picked(st).id,
+                id: "a".into(),
+                title: "a".into(),
+                detail: String::new(),
+                url: "https://x.org/a.tif".into(),
+                year: None,
+                bbox: [0.0, 0.0, 1.0, 1.0],
+                footprint: Vec::new(),
+            }];
+            show_footprints(app);
+        });
+    }
 
     /// A search says the index's rows it left out, of one year and over the years, and nothing
     /// when there were none.

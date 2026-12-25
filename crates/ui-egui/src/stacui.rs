@@ -211,7 +211,7 @@ pub struct State {
     /// Items' preview pictures, by address.
     thumbs: std::collections::HashMap<String, Thumb>,
     /// The footprints layer of the last search.
-    footprints: Option<u32>,
+    footprints: Option<Footprints>,
     waiting: Option<(Asked, Answer)>,
     /// The project generation (`Session::opened`) that started `waiting`, so a listing asked
     /// before `project.new`/`project.open` never lands into the new project (#2643).
@@ -1162,24 +1162,47 @@ fn landed_link(app: &mut RustGisApp, requested_url: &str, r: Result<cache::Fetch
     }
 }
 
+/// The footprints layer a search drew, by its live identity (`Layer::instance_id`): another map's
+/// layer can have the same id, and so can one added after an undo.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Footprints(u64);
+
+impl Footprints {
+    /// The layer that `stac.addFootprints` answered with.
+    pub(crate) fn drawn(app: &RustGisApp, answer: &serde_json::Value) -> Option<Self> {
+        let id = answer["layer"].as_u64().and_then(|id| u32::try_from(id).ok())?;
+        app.session.map().layer(id).map(|l| Self(l.instance_id()))
+    }
+
+    /// Its id in the map in view, while it is there.
+    fn layer(self, app: &RustGisApp) -> Option<u32> {
+        app.session.map().layers.iter().find(|l| l.instance_id() == self.0).map(|l| l.id)
+    }
+
+    /// Takes it off the map in view; does nothing when it isn't in it.
+    pub(crate) fn remove(self, app: &mut RustGisApp) -> Result<(), String> {
+        match self.layer(app) {
+            Some(id) => app.run("layer.remove", json!({"layer": id})).map(|_| ()),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Replaces the last search's footprints with this one's, and frames them.
 fn show_footprints(app: &mut RustGisApp) {
-    if let Some(old) = app.ui.stac.footprints.take()
-        && app.session.map().layer(old).is_some()
-    {
-        let _ = app.run("layer.remove", json!({"layer": old}));
+    if let Some(old) = app.ui.stac.footprints.take() {
+        let _ = old.remove(app);
     }
     let fc = rustgis_engine::render::rustgis_tiles::stac::footprints_geojson(&app.ui.stac.items);
     let added = if fc["features"].as_array().is_none_or(Vec::is_empty) {
         Ok(None)
     } else {
-        app.run("stac.addFootprints", json!({"footprints": fc, "name": "STAC footprints"}))
-            .map(|r| r["layer"].as_u64().and_then(|i| u32::try_from(i).ok()))
+        app.run("stac.addFootprints", json!({"footprints": fc, "name": "STAC footprints"})).map(|r| Footprints::drawn(app, &r))
     };
     match added {
-        Ok(Some(id)) => {
-            app.ui.stac.footprints = Some(id);
-            if let Some(e) = app.session.map().layer(id).map(|l| l.extent()) {
+        Ok(Some(drawn)) => {
+            app.ui.stac.footprints = Some(drawn);
+            if let Some(e) = drawn.layer(app).and_then(|id| app.session.map().layer(id)).map(|l| l.extent()) {
                 app.session.zoom_to(&e);
             }
         }
@@ -3290,9 +3313,81 @@ fn links_unusable(n: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::RustGisApp;
+
+    /// Checks that `draw`, a pane's drawing of its footprints named `name`, takes off its last
+    /// ones and nothing else: not a layer that has their id in another map or project, nor one
+    /// added after an undo of them (#5696).
+    pub(crate) fn draws_over_its_own_footprints_only(name: &str, draw: impl Fn(&mut RustGisApp)) {
+        let names = |app: &RustGisApp| app.session.map().layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+        let drawn = |app: &RustGisApp| app.session.map().layers.iter().find(|l| l.name == name).unwrap().id;
+        let add_mine = |app: &mut RustGisApp, id: u32| {
+            let fc = json!({"type": "FeatureCollection", "features": [
+                {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [1, 2]}}]});
+            let added = app.run("stac.addFootprints", json!({"footprints": fc, "name": "Mine"})).unwrap();
+            assert_eq!(added["layer"], id, "the id the footprints had");
+        };
+        let sorted = |app: &RustGisApp| {
+            let mut names = names(app);
+            names.sort();
+            names
+        };
+        let both = {
+            let mut both = vec!["Mine".to_string(), name.to_string()];
+            both.sort();
+            both
+        };
+        let empty = || rustgis_engine::Session::new(rustgis_engine::Project::default());
+
+        let mut app = RustGisApp::new(empty());
+        draw(&mut app);
+        draw(&mut app);
+        assert_eq!(names(&app), [name], "the last search's are replaced");
+
+        // Undone to the first search's, which are then removed: the next layer gets the second's id.
+        let id = drawn(&app);
+        app.run("edit.undo", json!({})).unwrap();
+        app.run("edit.undo", json!({})).unwrap();
+        let first = drawn(&app);
+        assert_ne!(first, id);
+        app.run("layer.remove", json!({"layer": first})).unwrap();
+        assert!(names(&app).is_empty());
+        add_mine(&mut app, id);
+        draw(&mut app);
+        assert_eq!(sorted(&app), both, "after an undo");
+
+        let mut app = RustGisApp::new(empty());
+        draw(&mut app);
+        let (first, id) = (app.session.map().name.clone(), drawn(&app));
+        app.run("map.new", json!({"name": "Other"})).unwrap();
+        add_mine(&mut app, id);
+        draw(&mut app);
+        assert_eq!(sorted(&app), both, "in another map");
+        app.run("map.activate", json!({"name": first})).unwrap();
+        assert_eq!(names(&app), [name], "the first map keeps its own");
+
+        let mut app = RustGisApp::new(empty());
+        draw(&mut app);
+        let id = drawn(&app);
+        app.run("project.new", json!({"name": "Fresh"})).unwrap();
+        add_mine(&mut app, id);
+        draw(&mut app);
+        assert_eq!(sorted(&app), both, "in another project");
+    }
+
+    #[test]
+    fn a_search_draws_over_its_own_footprints_only() {
+        draws_over_its_own_footprints_only("STAC footprints", |app| {
+            let item = json!({"type": "Feature", "stac_version": "1.0.0", "id": "a", "bbox": [0, 0, 1, 1], "links": [], "assets": {},
+                "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]},
+                "properties": {"datetime": "2025-01-01T00:00:00Z"}});
+            let found = json!({"type": "FeatureCollection", "features": [item]}).to_string();
+            app.ui.stac.items = rustgis_engine::render::rustgis_tiles::stac::parse_items(found.as_bytes(), "https://x.org").unwrap().0;
+            show_footprints(app);
+        });
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn started_mosaic_download() -> (RustGisApp, tempfile::TempDir) {

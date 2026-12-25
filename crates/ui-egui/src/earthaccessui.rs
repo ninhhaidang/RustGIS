@@ -9,6 +9,7 @@ use rustgis_engine::render::rustgis_tiles::earthdata::{self, Collection, Granule
 use rustgis_engine::render::rustgis_tiles::{address::Reach, cache};
 use serde_json::{Value, json};
 
+use crate::stacui::Footprints;
 use crate::{RustGisApp, Slot};
 
 /// An answer, with the reach it was read at.
@@ -57,7 +58,7 @@ pub struct State {
     page: usize,
     more: bool,
     /// The footprints layer drawn for the granules listed.
-    footprints: Option<u32>,
+    footprints: Option<Footprints>,
     /// GeoTIFFs added (their addresses), so Add says Added.
     added: Vec<String>,
     /// A token being typed.
@@ -188,10 +189,8 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
 
 /// Draws the granules listed as one footprints layer, replacing the one drawn before.
 fn draw_footprints(app: &mut RustGisApp) -> Result<(), String> {
-    if let Some(id) = app.ui.earthaccess.footprints.take()
-        && app.session.map().layer(id).is_some()
-    {
-        app.run("layer.remove", json!({"layer": id}))?;
+    if let Some(old) = app.ui.earthaccess.footprints.take() {
+        old.remove(app)?;
     }
     let st = &app.ui.earthaccess;
     let fc = earthdata::footprints_geojson(&st.granules);
@@ -200,16 +199,14 @@ fn draw_footprints(app: &mut RustGisApp) -> Result<(), String> {
     }
     let name = st.collection.as_ref().map(|c| format!("{} footprints", c.short_name)).unwrap_or_else(|| "Earthdata footprints".into());
     let v = app.run("stac.addFootprints", json!({"footprints": fc, "name": name}))?;
-    app.ui.earthaccess.footprints = v["layer"].as_u64().and_then(|id| u32::try_from(id).ok());
+    app.ui.earthaccess.footprints = Footprints::drawn(app, &v);
     Ok(())
 }
 
 /// Takes the footprints layer drawn off the map, with the granules it showed.
 fn clear_granules(app: &mut RustGisApp) {
-    if let Some(id) = app.ui.earthaccess.footprints.take()
-        && app.session.map().layer(id).is_some()
-    {
-        let _ = app.run("layer.remove", json!({"layer": id}));
+    if let Some(old) = app.ui.earthaccess.footprints.take() {
+        let _ = old.remove(app);
     }
     let st = &mut app.ui.earthaccess;
     st.granules.clear();
@@ -684,6 +681,24 @@ fn granules(app: &mut RustGisApp, ui: &mut egui::Ui, t: &crate::theme::Tokens, w
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_draws_over_its_own_footprints_only() {
+        let granule = || Granule {
+            geometry: Some(json!({"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]})),
+            ..Granule::default()
+        };
+        crate::stacui::tests::draws_over_its_own_footprints_only("Earthdata footprints", |app| {
+            app.ui.earthaccess.granules = vec![granule()];
+            draw_footprints(app).unwrap();
+        });
+        // Choosing another dataset takes them off too.
+        crate::stacui::tests::draws_over_its_own_footprints_only("Earthdata footprints", |app| {
+            clear_granules(app);
+            app.ui.earthaccess.granules = vec![granule()];
+            draw_footprints(app).unwrap();
+        });
+    }
 
     /// The first frame reads the remembered token, only where there is a credential store.
     #[test]
