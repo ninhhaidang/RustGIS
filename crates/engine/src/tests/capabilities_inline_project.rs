@@ -67,6 +67,7 @@ fn opening_a_project_from_its_text_requires_what_it_requires() {
                 found.dedup();
                 let mut wanted = requires.clone();
                 wanted.sort();
+                wanted.dedup();
                 assert_eq!(found, wanted, "{id} {params:.60} of {name} in {place}");
             }
         }

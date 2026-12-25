@@ -369,11 +369,13 @@ pub(crate) const SIZE_BY_CAPABILITY: &str = "classified-point-size";
 pub(crate) const LINE_WIDTH_BY_CAPABILITY: &str = "line-width-by-field";
 /// The most entries a document's `requires` may list: past it the document is refused without
 /// the rest being read.
-pub(crate) const MAX_REQUIRES: usize = 256;
+pub(crate) const MAX_REQUIRES: usize = 512;
 /// The longest capability name kept whole, in bytes: a longer one can't be a known capability
 /// (none is longer, held below), so only its start is kept, marked `…`, for the refusal to show.
 const MAX_CAPABILITY_BYTES: usize = 128;
 const _: () = {
+    // A save can list every capability when it cannot finish walking the project.
+    assert!(CAPABILITIES.len() <= MAX_REQUIRES, "raise MAX_REQUIRES and regenerate the project schema before adding more capabilities");
     let mut i = 0;
     while i < CAPABILITIES.len() {
         assert!(CAPABILITIES[i].len() <= MAX_CAPABILITY_BYTES, "a known capability's name is at most MAX_CAPABILITY_BYTES");

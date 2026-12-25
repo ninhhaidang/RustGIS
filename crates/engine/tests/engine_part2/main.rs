@@ -11163,6 +11163,12 @@ fn importing_a_file_that_is_neither_map_nor_project_says_so() {
     assert!(e.contains("Update RustGIS"), "{e}");
 }
 
+#[test]
+fn project_reads_more_than_256_known_requirements() {
+    let project = Project::from_json(include_str!("../../../../schema/fixtures/extended_requirements.rgis")).unwrap();
+    assert_eq!(project.name, "Extended requirements");
+}
+
 /// A project of format 2 opens and is saved again in the format this RustGIS writes; one needing
 /// an unknown capability is refused naming it, and a newer format is refused as before.
 #[test]
@@ -11211,7 +11217,7 @@ fn format_2_is_read_unless_it_needs_what_this_rustgis_cannot_read() {
     // More names than a document may list: refused without reading them.
     let too_many: Vec<String> = (0..1000).map(|i| format!("c{i}")).collect();
     let e = Project::from_json(&as_format(2, Some(json!(too_many)))).unwrap_err();
-    assert!(e.contains("lists more than 256 things it needs"), "{e}");
+    assert!(e.contains("lists more than 512 things it needs"), "{e}");
     // A name of a million characters is said cut short (`requires_tests` checks what is kept).
     let e = Project::from_json(&as_format(2, Some(json!(["y".repeat(1_000_000)])))).unwrap_err();
     assert!(e.len() < 400 && e.contains("yyy…"), "{}", e.len());
