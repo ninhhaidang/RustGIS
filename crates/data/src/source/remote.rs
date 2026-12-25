@@ -121,6 +121,9 @@ pub fn with_optional_still<T>(still: Option<Still>, f: impl FnOnce() -> T) -> T 
     }
     let previous = current_still();
     let combined = match (previous.clone(), still) {
+        // A synchronous callback can re-enter its own captured guard. Wrapping it in
+        // itself doubles the work at each read. The same guard already has both sets of marks.
+        (Some(a), Some(b)) if Arc::ptr_eq(&a, &b) => Some(a),
         (Some(a), Some(b)) => {
             let marks = marks_of(&a) | marks_of(&b);
             let both = std::sync::Arc::new(move || a() && b()) as Still;
@@ -1146,6 +1149,26 @@ mod tests {
     }
 
     use super::*;
+
+    /// A callback may start another read under the very context it captured. Each level
+    /// must check the same live predicate, without doubling the work of the next level.
+    #[test]
+    fn reentering_a_request_keeps_one_live_guard() {
+        let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let watch = live.clone();
+        let guard = time_limited_still(Arc::new(move || watch.load(Ordering::SeqCst)));
+        with_still(guard.clone(), || {
+            with_optional_still(current_still(), || {
+                let nested = current_still().unwrap();
+                assert!(Arc::ptr_eq(&guard, &nested));
+                assert!(is_time_limited(&current_still()));
+                assert!(nested());
+                with_still(Arc::new(|| false), || assert!(!current_still().unwrap()()));
+                live.store(false, Ordering::SeqCst);
+                assert!(!nested());
+            });
+        });
+    }
 
     /// The marks a request context carries are independent, and combine with the context they enter.
     #[test]
