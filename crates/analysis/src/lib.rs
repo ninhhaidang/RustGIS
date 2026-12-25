@@ -907,7 +907,7 @@ pub fn run(id: &str, inputs: &dyn Inputs, params: &Value) -> Result<ToolResult, 
                 Some((_, runner)) => runner(spec, inputs, &p),
                 None => (spec.run)(inputs, &p),
             };
-            with_pole_loop_notes(result, spec, inputs, &p)
+            with_zm_note(with_pole_loop_notes(result, spec, inputs, &p), spec, &read, &p)
         })
     }))
     .unwrap_or_else(|payload| {
@@ -952,6 +952,63 @@ fn with_pole_loop_notes(result: Result<ToolResult, String>, spec: &ToolSpec, inp
     }
 }
 
+/// A tool's result with a `dropped.zm` loss when the features it read had heights or measures
+/// (Z or M) and the features it made have none, and it said nothing of them itself (#726): most
+/// tools work in x and y and build their output from them, so whatever a tool does, heights given
+/// to it are kept or said to be dropped. A tool that keeps them for some of its features, or
+/// that says `dropped.zm` or `approximated.zm` itself, is left to its own account. A result
+/// without features that have a geometry (a table, a selection, a raster, a file) drops nothing.
+fn with_zm_note(result: Result<ToolResult, String>, spec: &ToolSpec, inputs: &LoopsRead<'_>, p: &Value) -> Result<ToolResult, String> {
+    use rustgis_data::loss::{LossCode, LossMessage};
+    let mut r = result?;
+    if r.losses.iter().any(|l| matches!(l.code, LossCode::DroppedZm | LossCode::ApproximatedZm)) {
+        return Ok(r);
+    }
+    let made: Vec<&Dataset> = match &r.output {
+        Output::Layer(ds) | Output::Update { dataset: ds, .. } => vec![ds],
+        Output::Layers(layers) => layers
+            .iter()
+            .filter_map(|l| match l {
+                OutputLayer::Vector(ds) => Some(ds),
+                OutputLayer::Raster { .. } | OutputLayer::Table(_) => None,
+            })
+            .collect(),
+        Output::Selection { .. } | Output::Table(_) | Output::File { .. } => Vec::new(),
+    };
+    if made.is_empty() {
+        return Ok(r);
+    }
+    let n = inputs.zm_rows(spec, p)?;
+    if n == 0 {
+        return Ok(r);
+    }
+    let mut shaped = false;
+    let mut seen_rows = 0usize;
+    for ds in &made {
+        for row in ds.features.rows() {
+            if seen_rows > 0 && seen_rows % 4096 == 0 {
+                control::check()?;
+            }
+            seen_rows += 1;
+            if row.zm().is_some() {
+                return Ok(r);
+            }
+            shaped |= row.geometry().is_some();
+        }
+    }
+    if !shaped {
+        return Ok(r);
+    }
+    r.losses.push(LossMessage {
+        code: LossCode::DroppedZm,
+        text: format!(
+            "{}: {n} feature(s) it read had Z or M values (heights or measures), which its result doesn't have: the tool works in x and y",
+            spec.name
+        ),
+    });
+    Ok(r)
+}
+
 /// A tool's inputs with the polygons that loop around a pole read as the areas they enclose
 /// ([`pole_loops`], #1354), for the tools that read areas in the analysis plane
 /// ([`READ_AREAS_IN_THE_PLANE`]): each layer the tool names that has such a polygon is given as a
@@ -969,6 +1026,9 @@ struct LoopsRead<'a> {
     /// features ([`Inputs::pieces_pole_loops`]): those with no side to read. By layer name, in
     /// ASCII lowercase.
     pieced_loops: std::cell::RefCell<Vec<(String, (usize, usize))>>,
+    /// The features with heights or measures in the pieces of each layer read a piece at a time
+    /// ([`with_zm_note`]). By layer name, in ASCII lowercase.
+    pieced_zm: std::cell::RefCell<Vec<(String, u64)>>,
 }
 
 impl<'a> LoopsRead<'a> {
@@ -996,7 +1056,116 @@ impl<'a> LoopsRead<'a> {
                 }
             }
         }
-        Ok(LoopsRead { inner, active, read, pieced_loops: std::cell::RefCell::new(Vec::new()) })
+        Ok(LoopsRead {
+            inner,
+            active,
+            read,
+            pieced_loops: std::cell::RefCell::new(Vec::new()),
+            pieced_zm: std::cell::RefCell::new(Vec::new()),
+        })
+    }
+
+    /// How many of the features the run of `spec` with `p` read have heights or measures: of each
+    /// layer or table whose geometry reaches the output ([`contributes_geometry`]), the rows it
+    /// reads ([`Inputs::selection`], [`Inputs::table_selection`], [`Inputs::query_rows`] when
+    /// Check Geometry ignores the selection, or every row when that is empty or
+    /// [`reads_all_rows`]), as the inputs hold them, and those of the pieces of a layer read a
+    /// piece at a time. Checks Cancel every 4096 rows so large inputs don't hold the window.
+    fn zm_rows(&self, spec: &ToolSpec, p: &Value) -> Result<u64, String> {
+        #[derive(PartialEq, Eq)]
+        enum SourceKey {
+            Layer(String),
+            Table(u32),
+        }
+        // Each contributing layer or table once, merging row scopes when one input is named by two
+        // parameters (`None` for all rows).
+        let mut reads: Vec<(SourceKey, Option<&Dataset>, Option<Vec<usize>>)> = Vec::new();
+        let pieced = self.pieced_zm.borrow();
+        let ignored_selection = spec.id == "checkGeometry" && p.get("selectedOnly").and_then(Value::as_bool) == Some(false);
+        fn push_source<'d>(
+            reads: &mut Vec<(SourceKey, Option<&'d Dataset>, Option<Vec<usize>>)>,
+            key: SourceKey,
+            ds: Option<&'d Dataset>,
+            selected: &[usize],
+            all_rows: bool,
+        ) {
+            let these = if selected.is_empty() || all_rows { None } else { Some(selected.to_vec()) };
+            match reads.iter_mut().find(|(k, ..)| *k == key) {
+                Some((_, _, rows)) => match (rows.as_mut(), these) {
+                    (Some(rows), Some(these)) => rows.extend(these),
+                    (Some(_), None) => *rows = None,
+                    (None, _) => {}
+                },
+                None => reads.push((key, ds, these)),
+            }
+        }
+        let push_layer = |reads: &mut Vec<_>, name: &str, all_rows: bool| {
+            let key = SourceKey::Layer(name.to_ascii_lowercase());
+            let ds = self.inner.dataset(name);
+            let selected = if ignored_selection { self.inner.query_rows(name) } else { self.inner.selection(name) };
+            push_source(reads, key, ds, selected, all_rows);
+        };
+        for param in spec.params.iter().filter(|param| contributes_geometry(spec, param.name, p)) {
+            let Some(val) = p.get(param.name) else { continue };
+            let all_rows = reads_all_rows(spec.id, param.name);
+            match param.kind {
+                ParamKind::Layer | ParamKind::PolygonLayer | ParamKind::PointLayer | ParamKind::LineLayer | ParamKind::VectorLayer => {
+                    if let Some(name) = val.as_str() {
+                        push_layer(&mut reads, name, all_rows);
+                    } else if let Some(id) = val.as_u64().and_then(|id| u32::try_from(id).ok()) {
+                        push_source(&mut reads, SourceKey::Table(id), self.inner.table(id), self.inner.table_selection(id), all_rows);
+                    }
+                }
+                ParamKind::VectorLayers => {
+                    if let Ok(names) = layer_list(val) {
+                        for name in names {
+                            push_layer(&mut reads, name, all_rows);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut n = 0u64;
+        let mut seen_rows = 0usize;
+        for (key, ds, rows) in reads {
+            let with = match &key {
+                SourceKey::Layer(layer) => pieced.iter().find(|(k, _)| k == layer).map(|(_, count)| *count),
+                SourceKey::Table(_) => None,
+            };
+            let with = if let Some(count) = with {
+                count
+            } else if let Some(ds) = ds {
+                let mut count = 0u64;
+                match rows {
+                    None => {
+                        for row in ds.features.rows() {
+                            if seen_rows > 0 && seen_rows % 4096 == 0 {
+                                control::check()?;
+                            }
+                            seen_rows += 1;
+                            count = count.saturating_add(u64::from(row.zm().is_some()));
+                        }
+                    }
+                    Some(mut rows) => {
+                        rows.sort_unstable();
+                        rows.dedup();
+                        for row in rows {
+                            if seen_rows > 0 && seen_rows % 4096 == 0 {
+                                control::check()?;
+                            }
+                            seen_rows += 1;
+                            count = count.saturating_add(u64::from(ds.features.zm(row).is_some()));
+                        }
+                    }
+                }
+                count
+            } else {
+                0
+            };
+            n = n.saturating_add(with);
+        }
+        Ok(n)
     }
 }
 
@@ -1027,12 +1196,38 @@ impl Inputs for LoopsRead<'_> {
         self.inner.query_rows(layer)
     }
     fn pieces(&self, layer: &str, visit: &mut dyn FnMut(&Dataset) -> Result<(), String>) -> Option<Result<(), String>> {
+        let mut zm = 0u64;
+        let mut seen_rows = 0usize;
+        let count_piece = |piece: &Dataset, zm: &mut u64, seen_rows: &mut usize| -> Result<(), String> {
+            for row in piece.features.rows() {
+                if *seen_rows > 0 && *seen_rows % 4096 == 0 {
+                    control::check()?;
+                }
+                *seen_rows += 1;
+                *zm = zm.saturating_add(u64::from(row.zm().is_some()));
+            }
+            Ok(())
+        };
+        let record_zm = |zm: u64| {
+            let key = layer.to_ascii_lowercase();
+            let mut counts = self.pieced_zm.borrow_mut();
+            counts.retain(|(k, _)| *k != key);
+            counts.push((key, zm));
+        };
         // A tool whose loops aren't read: the pieces as they are.
         if !self.active {
-            return self.inner.pieces(layer, visit);
+            let done = self.inner.pieces(layer, &mut |piece| {
+                count_piece(piece, &mut zm, &mut seen_rows)?;
+                visit(piece)
+            });
+            if done.is_some() {
+                record_zm(zm);
+            }
+            return done;
         }
         let (mut rings, mut features) = (0, 0);
         let done = self.inner.pieces(layer, &mut |piece| {
+            count_piece(piece, &mut zm, &mut seen_rows)?;
             let read = if piece.geometry_type == rustgis_data::GeometryType::Polygon { pole_loops::read_layer(piece)? } else { None };
             let piece = read.as_ref().unwrap_or(piece);
             let (r, f) = rustgis_data::pole_loop_count((0..piece.features.len()).filter_map(|i| piece.features.geometry(i)));
@@ -1040,6 +1235,7 @@ impl Inputs for LoopsRead<'_> {
             visit(piece)
         });
         if done.is_some() {
+            record_zm(zm);
             let key = layer.to_ascii_lowercase();
             let mut counts = self.pieced_loops.borrow_mut();
             counts.retain(|(k, _)| *k != key);
@@ -1125,6 +1321,33 @@ const READ_AREAS_IN_THE_PLANE: &[&str] = &[
 /// Whether a tool reads every row of an input whatever is selected in it.
 fn reads_all_rows(tool: &str, param: &str) -> bool {
     matches!((tool, param), ("selectByLocation", "input") | ("countPoints", "polygons"))
+}
+
+/// Whether the features of `param` give their geometry to `spec`'s output, rather than serving
+/// only as a mask, query, join or lookup layer whose heights aren't expected in the result, or an
+/// optional layer that the chosen mode doesn't read.
+fn contributes_geometry(spec: &ToolSpec, param: &str, p: &Value) -> bool {
+    if !spec.reads_geometry_of(param) {
+        return false;
+    }
+    if (spec.id, param) == ("a5Grid", "input") {
+        return p.get("area").and_then(Value::as_str) == Some("Input Layer");
+    }
+    !matches!(
+        (spec.id, param),
+        ("clip", "clip")
+            | ("erase", "erase")
+            | ("split", "split")
+            | ("intersect", "overlay")
+            | ("identity", "overlay")
+            | ("spatialJoin", "join")
+            | ("near", "near")
+            | ("countPoints", "points")
+            | ("contour", "mask")
+            | ("flowpathCharacteristics", "basins")
+            | ("traceNetwork", "starts" | "barriers")
+            | ("serviceArea", "facilities")
+    )
 }
 
 /// What a tool's vector inputs hold that it can't read as areas: rings that loop around a pole
@@ -1284,7 +1507,7 @@ pub fn run_resolved(
                     Some(runner) => runner(tool.spec, inputs, &params),
                     None => (tool.spec.run)(inputs, &params),
                 };
-                with_pole_loop_notes(result, tool.spec, inputs, &params)
+                with_zm_note(with_pole_loop_notes(result, tool.spec, inputs, &params), tool.spec, &read, &params)
             })
         }))
         .unwrap_or_else(|payload| {
