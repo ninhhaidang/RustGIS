@@ -16,9 +16,8 @@ type Answer = Slot<Result<Vec<u8>, String>>;
 /// Searches and geocoding runs under way.
 #[derive(Default)]
 pub struct State {
-    /// A Find Place search waiting for its answer, with the opening of the dialog that asked
-    /// (`Dialogs::opened`): only that opening shows the answer (#5695).
-    search: Option<(Geocoder, Answer, u64)>,
+    /// A Find Place search waiting for its answer.
+    search: Option<(Geocoder, Answer)>,
     /// The places the last search found.
     pub places: Vec<Place>,
     /// The kind of geocoder that found them (its credit is shown under them).
@@ -65,18 +64,18 @@ fn take(slot: &Answer) -> Option<Result<Vec<u8>, String>> {
 /// Lands searches and moves geocoding runs along.
 pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
     let st = &mut app.ui.geocode;
-    if let Some((g, slot, opened)) = &st.search {
+    if let Some((g, slot)) = &st.search {
         match take(slot) {
             Some(r) => {
                 let r = r.and_then(|b| g.read(&b));
                 let kind = g.kind;
-                // The dialog that asked was closed meanwhile: its answer goes nowhere, and another
-                // dialog keeps its own message.
-                let asked = app.dialogs.open == Some("findPlace") && app.dialogs.opened == *opened;
+                // Only Find Place shows its answer: closed meanwhile, the answer goes nowhere, and
+                // the dialog open instead keeps its own message (#5695).
+                let shown = app.dialogs.open == Some("findPlace");
                 st.search = None;
                 st.searching = false;
                 if let Ok(found) = &r
-                    && asked
+                    && shown
                     && found.skipped > 0
                 {
                     app.session.say(rustgis_engine::data::loss::Note::loss(
@@ -85,7 +84,7 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
                     ));
                 }
                 match r {
-                    _ if !asked => {}
+                    _ if !shown => {}
                     Ok(f) if f.places.is_empty() => app.dialogs.error = Some(tl!("No place found").to_string()),
                     Ok(mut f) => {
                         f.limit(8);
@@ -263,7 +262,7 @@ pub fn find_place(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         }) {
             Ok(g) => {
                 let slot = fetch(&g.url(&app.dialogs.a, 8));
-                app.ui.geocode.search = Some((g, slot, app.dialogs.opened));
+                app.ui.geocode.search = Some((g, slot));
                 app.ui.geocode.searching = true;
                 app.ui.geocode.places.clear();
                 app.dialogs.error = None;
@@ -272,12 +271,9 @@ pub fn find_place(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         }
     }
     if app.ui.geocode.searching {
-        // A search asked by a Find Place closed since is still out: this one waits for it, and
-        // won't show its answer.
-        let mine = app.ui.geocode.search.as_ref().is_some_and(|(_, _, opened)| *opened == app.dialogs.opened);
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(if mine { tl!("Searching…") } else { tl!("Waiting for an earlier search to finish…") });
+            ui.label(tl!("Searching…"));
         });
     }
     let mut picked = None;
@@ -527,7 +523,7 @@ mod tests {
             let slot = Answer::default();
             *slot.lock().unwrap() = Some(Ok(serde_json::to_vec(&response).unwrap()));
             app.dialogs.open("findPlace", &app.session).unwrap();
-            app.ui.geocode.search = Some((Geocoder::new(Some("census"), None).unwrap(), slot, app.dialogs.opened));
+            app.ui.geocode.search = Some((Geocoder::new(Some("census"), None).unwrap(), slot));
             poll(&mut app, &egui::Context::default());
             assert_eq!(app.ui.geocode.places.len(), count.min(8));
             if count == 1 {
@@ -607,7 +603,7 @@ mod tests {
         let slot: Answer = Slot::default();
         *slot.lock().unwrap() = Some(Ok(br#"[{"display_name":"Damrak, Amsterdam","lat":"52.37","lon":"4.89"}]"#.to_vec()));
         app.dialogs.open("findPlace", &app.session).unwrap();
-        app.ui.geocode.search = Some((Geocoder::new(Some("nominatim"), None).unwrap(), slot, app.dialogs.opened));
+        app.ui.geocode.search = Some((Geocoder::new(Some("nominatim"), None).unwrap(), slot));
         app.dialogs.mode = "locatieserver";
         poll(&mut app, &egui::Context::default());
         assert_eq!(app.ui.geocode.places.len(), 1);
@@ -615,76 +611,49 @@ mod tests {
         assert_eq!(attribution(&app.ui.geocode, app.dialogs.mode), tl!("Search results © OpenStreetMap contributors"));
     }
 
-    /// A search whose Find Place was closed meanwhile writes nothing into the dialog open when it
-    /// lands: no "No place found", no cleared message, no places, no notices (#5695).
+    /// A search whose Find Place was closed writes nothing into another dialog open when it lands:
+    /// no "No place found", no cleared message, no places, no notices. A Find Place open by then,
+    /// even opened again, shows it (#5695).
     #[test]
-    fn a_search_answers_only_the_find_place_that_asked() {
+    fn a_search_answers_only_in_find_place() {
         let answer = |body: &[u8]| -> Answer {
             let slot: Answer = Slot::default();
             *slot.lock().unwrap() = Some(Ok(body.to_vec()));
             slot
         };
         let none = b"[]";
-        // One place without a position: the asking dialog says it was dropped (DroppedFeature).
+        // One place without a position: a Find Place says it was dropped (DroppedFeature).
         let found = br#"[{"display_name":"Damrak, Amsterdam","lat":"52.37","lon":"4.89"},{"display_name":"Nowhere"}]"#;
-        for (body, reopen) in [(&none[..], false), (&found[..], false), (&none[..], true), (&found[..], true)] {
+        let search = |app: &mut RustGisApp, body: &[u8]| {
+            app.ui.geocode.search = Some((Geocoder::new(Some("nominatim"), None).unwrap(), answer(body)));
+            app.ui.geocode.searching = true;
+        };
+        for body in [&none[..], &found[..]] {
             let mut app = RustGisApp::with_sample();
             app.dialogs.open("findPlace", &app.session).unwrap();
-            let opened = app.dialogs.opened;
-            app.ui.geocode.search = Some((Geocoder::new(Some("nominatim"), None).unwrap(), answer(body), opened));
-            app.ui.geocode.searching = true;
-            // Another dialog, or Find Place opened again, by the time the answer lands.
-            app.dialogs.open(if reopen { "findPlace" } else { "goToXY" }, &app.session).unwrap();
+            search(&mut app, body);
+            app.dialogs.open("goToXY", &app.session).unwrap();
             app.dialogs.error = Some("its own".into());
             let mark = app.session.notice_mark();
             poll(&mut app, &egui::Context::default());
-            assert_eq!(app.dialogs.error.as_deref(), Some("its own"), "reopen {reopen}");
+            assert_eq!(app.dialogs.error.as_deref(), Some("its own"));
             assert!(app.ui.geocode.places.is_empty());
             assert!(app.ui.geocode.search.is_none() && !app.ui.geocode.searching);
             assert!(app.session.notices_since(mark).is_empty());
         }
-        // The Find Place that asked still shows its answer, and the place it dropped.
+        // Find Place opened again (asked for again while open resets it) still gets the answer.
         let mut app = RustGisApp::with_sample();
         app.dialogs.open("findPlace", &app.session).unwrap();
-        app.ui.geocode.search = Some((Geocoder::new(Some("nominatim"), None).unwrap(), answer(none), app.dialogs.opened));
+        search(&mut app, none);
+        app.dialogs.open("findPlace", &app.session).unwrap();
         poll(&mut app, &egui::Context::default());
         assert_eq!(app.dialogs.error.as_deref(), Some(tl!("No place found")));
+        search(&mut app, found);
         let mark = app.session.notice_mark();
-        app.ui.geocode.search = Some((Geocoder::new(Some("nominatim"), None).unwrap(), answer(found), app.dialogs.opened));
         poll(&mut app, &egui::Context::default());
         assert_eq!(app.ui.geocode.places.len(), 1);
         assert_eq!(app.dialogs.error, None);
         let notices = app.session.notices_since(mark);
         assert_eq!(notices.len(), 1, "{notices:?}");
-    }
-
-    /// A Find Place opened while an earlier opening's search is out waits for it, and says so
-    /// rather than "Searching…" for a search it didn't start (#5695).
-    #[test]
-    fn a_reopened_find_place_waits_for_the_earlier_search() {
-        use egui_kittest::kittest::Queryable;
-        let mut app = RustGisApp::with_sample();
-        app.dialogs.open("findPlace", &app.session).unwrap();
-        let earlier = app.dialogs.opened;
-        app.ui.geocode.search = Some((Geocoder::new(Some("nominatim"), None).unwrap(), Answer::default(), earlier));
-        app.ui.geocode.searching = true;
-        app.dialogs.open("findPlace", &app.session).unwrap();
-        let mut h = egui_kittest::Harness::new_ui_state(
-            |ui, app: &mut RustGisApp| {
-                find_place(app, ui);
-            },
-            app,
-        );
-        // The spinner keeps repainting: draw a couple of frames rather than wait to settle.
-        h.run_steps(2);
-        h.get_by_label("Waiting for an earlier search to finish…");
-        assert!(h.query_by_label("Searching…").is_none());
-        // Its own search says Searching….
-        let opened = h.state().dialogs.opened;
-        if let Some(search) = h.state_mut().ui.geocode.search.as_mut() {
-            search.2 = opened;
-        }
-        h.run_steps(2);
-        h.get_by_label("Searching…");
     }
 }
