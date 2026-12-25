@@ -44,8 +44,12 @@ impl MapOwner {
 
     /// Whether `s` still has that project open with that map in view (a moved map is the same one).
     pub(crate) fn holds(&self, s: &Session) -> bool {
-        let map = s.map();
-        self.in_project(s) && self.map.0 == map.instance_id() && self.map.1 == map.name
+        self.in_view(s) && self.map.1 == s.map().name
+    }
+
+    /// Whether `s` still has that project open with that map in view, renamed or not.
+    pub(crate) fn in_view(&self, s: &Session) -> bool {
+        self.in_project(s) && self.map.0 == s.map().instance_id()
     }
 }
 

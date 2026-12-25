@@ -10,7 +10,7 @@ use rustgis_engine::data::raster::{Crs, zarr};
 use rustgis_engine::render::rustgis_tiles::cache;
 use serde_json::{Value, json};
 
-use crate::{RustGisApp, Slot, i18n};
+use crate::{RustGisApp, Slot, dialogs::MapOwner, i18n};
 
 type Answer = Slot<Result<Vec<u8>, String>>;
 
@@ -26,8 +26,19 @@ enum Phase {
     Meta,
     /// The coordinates that label the dimensions.
     Labels,
-    /// A slice's chunks, to be added as `name` once they land.
-    Read(Box<(zarr::Plan, zarr::Selection, String)>),
+    /// A slice's chunks, to be added once they land.
+    Read(Box<Slice>),
+}
+
+/// A slice being read, as it was asked for.
+struct Slice {
+    plan: zarr::Plan,
+    sel: zarr::Selection,
+    name: String,
+    /// The coordinate system typed for the store.
+    crs: String,
+    /// The map to add it to.
+    owner: MapOwner,
 }
 
 /// The dialog's store and choices, and the fetches under way.
@@ -161,9 +172,18 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
             st.got.clear();
         }
         Phase::Read(job) => {
-            let (plan, sel, name) = *job;
+            let Slice { plan, sel, name, crs: typed, owner } = *job;
             let got = std::mem::take(&mut st.got);
-            let typed = st.crs.trim().to_string();
+            // Another project or map in view: the slice isn't its own (#5698).
+            if !owner.in_view(&app.session) {
+                let why = if owner.in_project(&app.session) {
+                    tl_raw!("the map it was asked for isn't open")
+                } else {
+                    tl_raw!("another project was opened")
+                };
+                app.session.notify(i18n::fmt("{what} was left: {why}", &[("what", &name), ("why", why)]), false);
+                return;
+            }
             let crs = match typed.as_str() {
                 "" => Ok(None),
                 c => Crs::parse_typed(c).map(Some),
@@ -423,6 +443,7 @@ pub fn picker(app: &mut RustGisApp, ui: &mut egui::Ui) {
 
 /// Adds the slice: through the command for a folder, or fetches its chunks first for a web store.
 fn add(app: &mut RustGisApp, sel: zarr::Selection, labels: &[String]) {
+    let owner = MapOwner::of(&app.session);
     let st = &mut app.ui.zarr;
     st.error = None;
     let name = match &st.title {
@@ -462,7 +483,8 @@ fn add(app: &mut RustGisApp, sel: zarr::Selection, labels: &[String]) {
     match zarr::plan(store, &sel) {
         Ok(plan) => {
             let keys = plan.keys.clone();
-            st.fetch(keys, Phase::Read(Box::new((plan, sel, name))));
+            let crs = st.crs.trim().to_string();
+            st.fetch(keys, Phase::Read(Box::new(Slice { plan, sel, name, crs, owner })));
         }
         Err(e) => st.error = Some(e.to_string()),
     }
@@ -555,6 +577,7 @@ mod tests {
             let sel = zarr::Selection { variable: "elev".into(), index: vec![], window: None };
             let plan = zarr::plan(&store, &sel).unwrap();
             let mut app = RustGisApp::new(Session::new(Project::default()));
+            let owner = MapOwner::of(&app.session);
             let st = &mut app.ui.zarr;
             st.root = "https://example.invalid/geographic.zarr".into();
             st.web = true;
@@ -565,7 +588,7 @@ mod tests {
                 ("lat/c/0".into(), f64s([43.1, 43.0])),
                 ("lon/c/0".into(), f64s([-79.1, -79.0])),
             ]);
-            st.phase = Phase::Read(Box::new((plan, sel, "geographic".into())));
+            st.phase = Phase::Read(Box::new(Slice { plan, sel, name: "geographic".into(), crs: String::new(), owner }));
             poll(&mut app, &egui::Context::default());
             assert_eq!(app.ui.zarr.error, None, "{def}");
             let layer = app.session.map().layers.first().unwrap();
@@ -617,17 +640,17 @@ mod tests {
             let sel = zarr::Selection { variable: "elev".into(), index: vec![], window: None };
             let plan = zarr::plan(&store, &sel).unwrap();
             let mut app = RustGisApp::new(Session::new(Project::default()));
+            let owner = MapOwner::of(&app.session);
             let st = &mut app.ui.zarr;
             st.root = "https://example.invalid/dem.zarr".into();
             st.web = true;
-            st.crs = typed.into();
             st.store = Some(store);
             st.got = HashMap::from([
                 ("elev/c/0/0".to_string(), [1i16, 2, 3, 4].iter().flat_map(|v| v.to_le_bytes()).collect()),
                 ("y/c/0".to_string(), f64s(&[4_800_100.0, 4_800_000.0])),
                 ("x/c/0".to_string(), f64s(&[500_000.0, 500_100.0])),
             ]);
-            st.phase = Phase::Read(Box::new((plan, sel, "dem".into())));
+            st.phase = Phase::Read(Box::new(Slice { plan, sel, name: "dem".into(), crs: typed.into(), owner }));
             let mark = app.session.notice_mark();
             poll(&mut app, &egui::Context::default());
             assert_eq!(app.ui.zarr.error, None, "{attrs} {typed}");
@@ -640,6 +663,71 @@ mod tests {
             // The typed system goes with the layer, for its series, when the store gives none.
             let kept = app.session.map().layers.first().and_then(|l| l.raster.as_ref()).and_then(|r| r.crs.clone());
             assert_eq!(kept.as_deref(), Some(typed).filter(|t| !t.is_empty() && attrs == json!({})), "{attrs} {typed}");
+        }
+    }
+
+    /// A slice still downloading when another project or map comes into view isn't added to it, and
+    /// says so. One whose map is in view again when it lands, or was renamed, is added, in the
+    /// coordinate system typed when it was asked for (#5698).
+    #[test]
+    fn a_slice_lands_only_on_the_map_it_was_asked_for() {
+        let array = |shape: Value, kind: &str, dims: Value| {
+            json!({
+                "zarr_format": 3, "node_type": "array", "shape": shape, "data_type": kind,
+                "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": shape}},
+                "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+                "fill_value": 0, "dimension_names": dims
+            })
+        };
+        let root = json!({"zarr_format": 3, "node_type": "group", "consolidated_metadata": {"kind": "inline", "metadata": {
+            "elev": array(json!([2, 2]), "int16", json!(["lat", "lon"])),
+            "lat": array(json!([2]), "float64", json!(["lat"])),
+            "lon": array(json!([2]), "float64", json!(["lon"])),
+        }}});
+        let f64s = |values: [f64; 2]| values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        let new_map = |app: &mut RustGisApp| app.run("map.new", json!({"name": "Second"})).unwrap();
+        type Then<'a> = &'a dyn Fn(&mut RustGisApp);
+        let cases: [(Then, usize, Option<&str>); 5] = [
+            (&|_| {}, 1, None),
+            (&|app| drop(app.run("map.rename", json!({"name": "Renamed"})).unwrap()), 1, None),
+            (&|app| drop(app.run("project.new", json!({})).unwrap()), 0, Some("another project was opened")),
+            (&|app| drop(new_map(app)), 0, Some("the map it was asked for isn't open")),
+            (
+                &|app| {
+                    let first = app.session.map().name.clone();
+                    new_map(app);
+                    app.run("map.activate", json!({"name": first})).unwrap();
+                },
+                1,
+                None,
+            ),
+        ];
+        for (then, layers, why) in cases {
+            let mut app = RustGisApp::new(Session::new(Project::default()));
+            let st = &mut app.ui.zarr;
+            st.root = "https://example.invalid/dem.zarr".into();
+            st.web = true;
+            st.store = Some(zarr::parse_store(&[("zarr.json".into(), root.to_string().into_bytes())]).unwrap());
+            add(&mut app, zarr::Selection { variable: "elev".into(), index: vec![], window: None }, &[]);
+            // Its files land after what happens meanwhile.
+            then(&mut app);
+            let st = &mut app.ui.zarr;
+            st.crs = "typed for the next slice".into();
+            st.queue.clear();
+            st.got = HashMap::from([
+                ("elev/c/0/0".into(), [1i16, 2, 3, 4].iter().flat_map(|v| v.to_le_bytes()).collect()),
+                ("lat/c/0".into(), f64s([43.1, 43.0])),
+                ("lon/c/0".into(), f64s([-79.1, -79.0])),
+            ]);
+            let mark = app.session.notice_mark();
+            poll(&mut app, &egui::Context::default());
+            assert_eq!(app.ui.zarr.error, None, "{why:?}");
+            assert_eq!(app.session.project.maps.iter().map(|m| m.layers.len()).sum::<usize>(), layers, "{why:?}");
+            let left: Vec<String> =
+                app.session.notices_since(mark).iter().filter(|n| n.text.contains("was left")).map(|n| n.text.clone()).collect();
+            assert_eq!(left.len(), usize::from(why.is_some()), "{left:?}");
+            assert!(why.is_none_or(|why| left[0].ends_with(why)), "{left:?}");
+            assert!(!app.ui.zarr.busy());
         }
     }
 }
