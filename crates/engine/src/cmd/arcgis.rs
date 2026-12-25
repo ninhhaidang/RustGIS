@@ -100,7 +100,7 @@ fn token(_s: &mut Session, p: &Value) -> CmdResult {
     let url = ps(p, "url").map(str::trim).filter(|u| !u.is_empty()).ok_or("url is required (an ArcGIS REST address)")?;
     let token = ps(p, "token").map(str::trim).filter(|t| !t.is_empty()).ok_or("token is required")?;
     let root = arcgis_auth::add_token(url, token)?;
-    crate::render::rustgis_tiles::cache::clear();
+    crate::render::rustgis_tiles::cache::sign_out();
     Ok(json!({"server": root, "sessions": status()["sessions"]}))
 }
 

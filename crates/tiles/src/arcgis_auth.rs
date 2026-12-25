@@ -1133,8 +1133,8 @@ mod native {
             return Err("the sign-in was cancelled".into());
         }
         super::sign_in(&p.portal, &p.client_id, grant, scopes);
-        // Tiles and documents refused before the sign-in are asked for again.
-        crate::cache::clear();
+        // Another account's reads go, late answers included, and what was refused before is asked for again.
+        crate::cache::sign_out();
         super::signed_in(&p.portal).ok_or_else(|| "the sign-in wasn't kept".into())
     }
 

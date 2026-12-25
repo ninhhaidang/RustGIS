@@ -334,8 +334,8 @@ fn lock() -> std::sync::MutexGuard<'static, Cache> {
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static CLEARS: AtomicU64 = AtomicU64::new(0);
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
-/// The [`mbtiles::epoch`](crate::mbtiles::epoch) of the latest [`sign_out`]: an answer to a read
-/// asked for before it is not kept ([`land`]).
+/// The [`mbtiles::epoch`](crate::mbtiles::epoch) of the latest [`sign_out`] (a sign-in calls it
+/// too): an answer to a read asked for before it is not kept ([`land`]).
 static SIGNED_OUT: AtomicU64 = AtomicU64::new(0);
 
 /// Maximum per-resource archive epochs kept before reclaiming the oldest half into `floor`.
@@ -1640,9 +1640,9 @@ pub fn clear() {
     notify();
 }
 
-/// Forgets everything, as [`clear`], at the sign-out of a login the downloads use without a
-/// binding of their own (Earthdata, ArcGIS, Copernicus). A read under way with it that answers
-/// after this is not kept either, as [`login_gone`] does for a service login.
+/// Forgets everything, as [`clear`], when a login the downloads use without a binding of their
+/// own (Earthdata, ArcGIS, Copernicus) ends, or a sign-in may replace it. A read under way that
+/// answers after this is not kept either, as [`login_gone`] does for a service login.
 pub fn sign_out() {
     // Before the clear: an answer that lands between the two is dropped, one before goes with it.
     SIGNED_OUT.fetch_max(crate::mbtiles::next_epoch(), Ordering::SeqCst);

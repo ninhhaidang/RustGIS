@@ -65,8 +65,8 @@ fn login(_s: &mut Session, p: &Value) -> CmdResult {
     };
     let text = |k: &str| super::ps(p, k).unwrap_or("");
     let (_, warning) = copernicus::login(text("username"), text("password"), super::ps(p, "totp"), remember)?;
-    // Files refused before the sign-in are asked for again.
-    crate::render::rustgis_tiles::cache::clear();
+    // Another account's reads go, late answers included, and files refused before are asked for again.
+    crate::render::rustgis_tiles::cache::sign_out();
     Ok(status_warning(warning))
 }
 

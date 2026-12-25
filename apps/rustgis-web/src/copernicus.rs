@@ -47,8 +47,8 @@ pub fn sign_in(username: String, password: String, totp: String, slot: Slot<Resu
         let result = async {
             let (status, answer) = crate::arcgis::form_request(copernicus::TOKEN_URL, Some(&body), None, WHO).await?;
             let info = copernicus::login_answer(&sent, &username, status, &answer)?;
-            // Files refused before the sign-in are asked for again.
-            cache::clear();
+            // Another account's reads go, late answers included, and files refused before are asked for again.
+            cache::sign_out();
             Ok(info.username)
         }
         .await;

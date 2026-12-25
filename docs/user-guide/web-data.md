@@ -681,8 +681,10 @@ The token is kept until RustGIS closes, unless you tick **Remember on this compu
 default; `earthdata.login` with `"remember": true`). The desktop app then keeps it in the system's
 credential store (macOS Keychain, Windows Credential Manager, or the Secret Service on Linux) and
 reads it back the next time it is needed: when the pane opens or a file is read from a data
-server. A token saved without the box ticked deletes the one remembered before. An expired token
-is forgotten, here and in the credential store, and the pane asks for a new one.
+server. A token saved without the box ticked deletes the one remembered before. A token other than
+the one kept, or given when none is kept, empties the download cache, so what was read before is
+read again when next needed. An expired token is forgotten, here and in the credential store, and the pane asks for a
+new one.
 `earthdata.status` reports whether a token is kept, its expiry, whether it is remembered and
 whether an expired one was forgotten; `earthdata.logout` (**Remove token**) forgets it, deletes
 the remembered one and empties the download cache, so files and documents read with the token

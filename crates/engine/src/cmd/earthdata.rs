@@ -67,7 +67,14 @@ fn login(_s: &mut Session, p: &Value) -> CmdResult {
         Some(_) => return Err("remember is true or false".into()),
     };
     let token = ps(p, "token").map(str::trim).filter(|t| !t.is_empty()).ok_or("token is required (Earthdata Login › Generate Token)")?;
+    // The token kept before, to tell whether this is another one.
+    let before = earthdata::account_identity();
     let warning = earthdata::login(token, remember)?;
+    // Another token may be another account's: what the one before read goes, late answers
+    // included. With none kept, one forgotten on expiry may have read what is cached.
+    if !before.is_ok_and(|kept| kept.is_current()) {
+        crate::render::rustgis_tiles::cache::sign_out();
+    }
     let mut out = status();
     if let Some(w) = warning {
         out["warning"] = json!(w);
