@@ -1592,11 +1592,11 @@ mod tests {
         for (value, same) in [(Value::Text("Jones".into()), true), (Value::Text(String::new()), false)] {
             let (mut ds, sync) = written(&parcels(), &path);
             ds.features.set_value(0, 0, value);
-            let known = crate::sync::Known::of(&ds).unwrap();
+            let known = crate::sync::Known::of(&ds, true).unwrap();
             let published = shapefile_known(&known, &path, &sync).unwrap();
             let (again, _) = crate::io::read_path(&path).unwrap();
             assert_eq!((published.rows, published.native), crate::sync::digests(&again).unwrap());
-            assert_eq!(published.rows == known.rows(), same);
+            assert_eq!(Some(published.rows) == known.rows(), same);
         }
     }
 

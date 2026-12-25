@@ -108,17 +108,17 @@ pub(crate) fn publish_work(s: &Session, p: &Value) -> Result<super::exports::Wor
             (synced.clone(), path.to_string(), l.dataset.clone(), l.instance_id(), l.name.clone());
         Ok(Box::new(move || {
             // The digests the record needs, before anything is written, so Cancel can't leave a
-            // written file without its record: as held, and in longitude/latitude, in one pass,
-            // kept for the publish, which takes them for the rows read back when those are the
-            // layer's to the bit rather than hashing those again. The layer is compared by the
-            // one in longitude/latitude only when its record is of that kind (an older release's
-            // kept no native one) or it is held there. A record of a kind not compared here (a
-            // held layer read back in longitude/latitude) differs, so the layer takes what was
-            // read back: refreshed, never out of step.
+            // written file without its record, kept for the publish, which takes them for the
+            // rows read back when those are the layer's to the bit rather than hashing those
+            // again. A layer held in its own system is hashed as held (no conversion), and in
+            // longitude/latitude too only when its record is of that kind (an older release's
+            // kept no native one), in the same pass. A record of a kind not hashed here (a held
+            // layer read back in longitude/latitude) differs, so the layer takes what was read
+            // back: refreshed, never out of step.
             let err = |e: rustgis_data::DataError| e.to_string();
-            let known = rustgis_data::sync::Known::of(&dataset).map_err(err)?;
             let lonlat = synced.native.is_none() || dataset.coord_crs() == rustgis_data::raster::Crs::LonLat;
-            let lonlat_rows = lonlat.then_some(known.rows());
+            let known = rustgis_data::sync::Known::of(&dataset, lonlat).map_err(err)?;
+            let lonlat_rows = known.rows();
             // As held: none for a layer held in longitude/latitude, which has no other system.
             let native_rows = known.native();
             let of_kind = |native: bool| if native { native_rows } else { lonlat_rows };

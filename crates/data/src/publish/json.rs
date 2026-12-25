@@ -1130,7 +1130,6 @@ mod tests {
         assert_eq!(names(&published.read), names(&before));
     }
 
-    /// Mutates an attribute through the shared feature container's copy-on-write API.
     /// A file that reads back as the layer is, to the bit, takes the layer's digests made before;
     /// one that reads back otherwise (a number in the text field, which the file then reads back
     /// as a number field) is hashed as it reads. Either way the record is the file's as it reads.
@@ -1139,14 +1138,15 @@ mod tests {
         for (value, same) in [(Value::Text("Jones".into()), true), (Value::Int(1), false)] {
             let (_dir, path, mut ds, sync) = loaded(SOURCE);
             ds.features.set_value(0, 0, value);
-            let known = crate::sync::Known::of(&ds).unwrap();
+            let known = crate::sync::Known::of(&ds, true).unwrap();
             let published = geojson_known(&known, &path, &sync).unwrap();
             let (again, _) = crate::io::read_path(&path).unwrap();
             assert_eq!((published.rows, published.native), crate::sync::digests(&again).unwrap());
-            assert_eq!(published.rows == known.rows(), same);
+            assert_eq!(Some(published.rows) == known.rows(), same);
         }
     }
 
+    /// Mutates an attribute through the shared feature container's copy-on-write API.
     fn rename_owner(ds: &mut Dataset, owner: &str) {
         let mut rows: Vec<_> = ds.features.iter().cloned().collect();
         rows.first_mut().unwrap().attrs[0] = Value::Text(owner.into());

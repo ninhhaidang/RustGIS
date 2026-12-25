@@ -1225,11 +1225,11 @@ mod tests {
             let (mut ds, sync) = read(&path);
             let n = ds.field_index("n").unwrap();
             ds.features.set_value(1, n, Value::Int(9));
-            let known = crate::sync::Known::of(&ds).unwrap();
+            let known = crate::sync::Known::of(&ds, true).unwrap();
             let published = geoparquet_known(&known, &path, &sync).unwrap();
             let (again, _) = read(&path);
             assert_eq!((published.rows, published.native), crate::sync::digests(&again).unwrap());
-            assert_eq!(published.rows == known.rows(), same);
+            assert_eq!(Some(published.rows) == known.rows(), same);
         }
     }
 

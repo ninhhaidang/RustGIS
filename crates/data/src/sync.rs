@@ -145,27 +145,44 @@ fn digests_on(ds: &crate::Dataset, threads: usize) -> crate::Result<(u64, Option
     Ok((rows.unwrap_or_default(), native))
 }
 
-/// The [`digests`] of a layer, the layer they were made of, and the grid generation they were
-/// made in: a publish that reads the layer back exactly as it is ([`Known::of_same`]) takes them
-/// for the rows read back rather than hashing those again. It borrows the layer, so the layer
-/// can't change while they are kept, and the publish writes the layer it holds, so they can't be
-/// given to the publish of another. Desktop only: the browser doesn't publish.
+/// [`rows_digest`] on `threads` threads.
+#[cfg(not(target_arch = "wasm32"))]
+fn rows_digest_on(ds: &crate::Dataset, threads: usize) -> crate::Result<u64> {
+    Ok(hashes(ds, true, false, None, None, threads)?.0.unwrap_or_default())
+}
+
+/// The digests of a layer that a publish's record needs before anything is written, the layer
+/// they were made of, and the grid generation they were made in: a publish that reads the layer
+/// back exactly as it is ([`Known::of_same`]) takes them for the rows read back rather than
+/// hashing those again. Only the ones asked for are made, as a publish without them would: the
+/// [`native_digest`] of a layer held in a system other than longitude/latitude, and its
+/// [`rows_digest`] when asked, or when it is held in longitude/latitude. A publish that reads back
+/// something else then costs no more than one that never kept them. It borrows the layer, so the
+/// layer can't change while they are kept, and the publish writes the layer it holds, so they
+/// can't be given to the publish of another. Desktop only: the browser doesn't publish.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 pub struct Known<'a> {
     layer: &'a crate::Dataset,
-    rows: u64,
+    rows: Option<u64>,
     native: Option<u64>,
     generation: u64,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl<'a> Known<'a> {
-    /// The [`digests`] of `ds`, as made now.
-    pub fn of(ds: &'a crate::Dataset) -> crate::Result<Self> {
+    /// The digests of `ds`, as made now: its [`native_digest`] when it is held in a system other
+    /// than longitude/latitude, and its [`rows_digest`] too when `lonlat` (both in one pass), or
+    /// alone when it is held in longitude/latitude.
+    pub fn of(ds: &'a crate::Dataset, lonlat: bool) -> crate::Result<Self> {
         // Taken before: a grid that comes while they are made counts as come after.
         let generation = crate::raster::crs::grid_generation();
-        let (rows, native) = digests(ds)?;
+        let (rows, native) = if lonlat || ds.coord_crs() == crate::raster::Crs::LonLat {
+            let (rows, native) = digests(ds)?;
+            (Some(rows), native)
+        } else {
+            (None, Some(native_digest(ds)?))
+        };
         Ok(Known { layer: ds, rows, native, generation })
     }
 
@@ -174,8 +191,8 @@ impl<'a> Known<'a> {
         self.layer
     }
 
-    /// Its [`rows_digest`].
-    pub fn rows(&self) -> u64 {
+    /// Its [`rows_digest`], when made.
+    pub fn rows(&self) -> Option<u64> {
         self.rows
     }
 
@@ -184,15 +201,25 @@ impl<'a> Known<'a> {
         self.native
     }
 
-    /// Its digests, for `back`, when they are `back`'s: when `back` holds what the layer they
-    /// were made of holds, to the bit ([`same_to_the_bit`]), and no grid came or went since they
-    /// were made, which could convert the same places otherwise. `None` otherwise, and once the
-    /// run is cancelled.
-    pub(crate) fn of_same(&self, back: &crate::Dataset) -> Option<(u64, Option<u64>)> {
+    /// Its digests as made, for `back`, when they are `back`'s: when `back` holds what the layer
+    /// they were made of holds, to the bit ([`same_to_the_bit`]), and no grid came or went since
+    /// they were made, which could convert the same places otherwise. `None` otherwise, and once
+    /// the run is cancelled.
+    pub(crate) fn of_same(&self, back: &crate::Dataset) -> Option<Same> {
         let now = crate::raster::crs::grid_generation();
         (now == self.generation && same_to_the_bit(self.layer, back).unwrap_or(false) && now == crate::raster::crs::grid_generation())
-            .then_some((self.rows, self.native))
+            .then_some(Same { rows: self.rows, native: self.native })
     }
+}
+
+/// The digests [`Known::of_same`] found to be those of the rows read back: the [`rows_digest`],
+/// when it was made, and the [`native_digest`] of a layer held in a system other than
+/// longitude/latitude.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Same {
+    rows: Option<u64>,
+    native: Option<u64>,
 }
 
 /// Whether `a` and `b` hold the same, to the bit, for every digest: the same fields (their names
@@ -288,40 +315,57 @@ impl Pace {
 /// and for a layer of one piece of rows, which takes about as long as starting a thread.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn digests_beside<T>(ds: &crate::Dataset, beside: impl FnOnce() -> T) -> (crate::Result<(u64, Option<u64>)>, T) {
+    made_beside(ds, 2, digests_on, beside)
+}
+
+/// What `make` makes of `ds` on the threads given it, `digests` digests of each row, made as
+/// [`digests_beside`] makes them.
+#[cfg(not(target_arch = "wasm32"))]
+fn made_beside<D: Send, T>(
+    ds: &crate::Dataset,
+    digests: usize,
+    make: impl Fn(&crate::Dataset, usize) -> crate::Result<D> + Send + Copy,
+    beside: impl FnOnce() -> T,
+) -> (crate::Result<D>, T) {
     let threads = crate::threads::max();
-    if threads <= 1 || !over_one_piece(&ds.features, |f| row_bytes(f, None).saturating_mul(2)) {
-        let rows = digests(ds);
-        return (rows, beside());
+    if threads <= 1 || !over_one_piece(&ds.features, |f| row_bytes(f, None).saturating_mul(digests)) {
+        let made = make(ds, threads);
+        return (made, beside());
     }
     std::thread::scope(|scope| {
         let probe = crate::progress::current();
         // One thread fewer for the digests while this one runs `beside`, so the two together
         // take no more than the threads allowed.
-        let rows = std::thread::Builder::new().spawn_scoped(scope, move || {
+        let made = std::thread::Builder::new().spawn_scoped(scope, move || {
             let _probe = crate::progress::install(probe);
-            digests_on(ds, threads - 1)
+            make(ds, threads - 1)
         });
         let given = beside();
-        let rows = match rows.map(std::thread::ScopedJoinHandle::join) {
-            Ok(Ok(rows)) => rows,
+        let made = match made.map(std::thread::ScopedJoinHandle::join) {
+            Ok(Ok(made)) => made,
             Ok(Err(panic)) => std::panic::resume_unwind(panic),
-            Err(_) => digests(ds),
+            Err(_) => make(ds, threads),
         };
-        (rows, given)
+        (made, given)
     })
 }
 
 /// The digests of `back`, rows read back from files a publish is about to place, and the record
 /// `files` makes of those files: `same` when they are already known to be `back`'s
-/// ([`Known::of_same`]), else hashed while `files` runs ([`digests_beside`]).
+/// ([`Known::of_same`]), with its [`rows_digest`] made while `files` runs when it wasn't made
+/// before; else both hashed while `files` runs ([`digests_beside`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn digests_and_record<T>(
     back: &crate::Dataset,
-    same: Option<(u64, Option<u64>)>,
+    same: Option<Same>,
     files: impl FnOnce() -> crate::Result<T>,
 ) -> crate::Result<((u64, Option<u64>), T)> {
     match same {
-        Some(digests) => Ok((digests, files()?)),
+        Some(Same { rows: Some(rows), native }) => Ok(((rows, native), files()?)),
+        Some(Same { rows: None, native }) => {
+            let (rows, record) = made_beside(back, 1, rows_digest_on, files);
+            Ok(((rows?, native), record?))
+        }
         None => {
             let (digests, record) = digests_beside(back, files);
             Ok((digests?, record?))
@@ -451,11 +495,16 @@ impl serde::Serialize for Saved<'_> {
 /// the rows it takes at most: the pieces held at once stay a megabyte or two, so they add little
 /// to the publish's peak (each thread's allocator keeps what its pieces held: four times this
 /// added 10 MiB to a small publish's peak on four threads), while a piece is still many rows
-/// against the lock it is taken under. A row [`row_bytes`] says may write more than
-/// [`STRAIGHT_BYTES`] goes straight to the digests, so a piece holds at most both.
+/// against the lock it is taken under.
 const PIECE_BYTES: usize = 1 << 17;
 const PIECE_ROWS: usize = 4096;
-const STRAIGHT_BYTES: usize = 2 * PIECE_BYTES;
+/// The most a row [`row_bytes`] says it may write and still go in a piece: a row that may write
+/// more goes straight to the digests, by the thread folding them, so a piece holds at most
+/// [`PIECE_BYTES`] and one row of this: the pieces held stay within [`PIECES_AHEAD`] per thread of
+/// both, and most pieces are [`PIECE_BYTES`]. Larger than a piece, so a layer of large shapes
+/// (zoning, whose shapes past a quarter of this hold two thirds of its places) still goes to the
+/// threads rather than to the one folding.
+const STRAIGHT_BYTES: usize = 1 << 20;
 
 /// About the most bytes row `f` writes to one digest, its values in `order` when one is given:
 /// each place as JSON writes it (at most 64 bytes) and each part and ring, each text as if all
@@ -1401,10 +1450,20 @@ mod tests {
         let mut aliased = layer(0.0, Value::Float(1.0));
         aliased.fields[0].alias = Some("N".into());
         assert!(same_to_the_bit(&a, &aliased).unwrap());
-        let known = Known::of(&a).unwrap();
-        assert_eq!(known.of_same(&aliased), Some(digests(&aliased).unwrap()));
+        let known = Known::of(&a, false).unwrap();
+        let (rows, native) = digests(&aliased).unwrap();
+        assert_eq!(known.of_same(&aliased), Some(Same { rows: Some(rows), native }));
         let mut held = layer(0.0, Value::Float(1.0));
         held.held_in = crate::raster::Crs::WebMercator;
+        // Held in another system, only its native digest is made unless asked; a publish makes
+        // the other of the rows read back once they are found the same, as their own.
+        let known_held = Known::of(&held, false).unwrap();
+        let back = held.clone();
+        let same = known_held.of_same(&back);
+        assert_eq!(same, Some(Same { rows: None, native: Some(native_digest(&held).unwrap()) }));
+        assert_eq!(digests_and_record(&back, same, || Ok(())).unwrap().0, digests(&back).unwrap());
+        let (rows, native) = digests(&held).unwrap();
+        assert_eq!(Known::of(&held, true).unwrap().of_same(&back), Some(Same { rows: Some(rows), native }));
         let mut typed = layer(0.0, Value::Float(1.0));
         typed.fields[0].ty = FieldType::Integer;
         let mut multi = layer(0.0, Value::Float(1.0));
@@ -1434,7 +1493,7 @@ mod tests {
         let tall = heights(Some(5.0), Some(1.0));
         assert!(same_to_the_bit(&tall, &heights(Some(5.0), Some(1.0))).unwrap());
         assert!(same_to_the_bit(&heights(Some(f64::NAN), None), &heights(Some(f64::NAN), None)).unwrap());
-        let known = Known::of(&tall).unwrap();
+        let known = Known::of(&tall, true).unwrap();
         for (other, why) in [
             (heights(Some(6.0), Some(1.0)), "another height"),
             (heights(Some(5.0), Some(2.0)), "another measure"),
@@ -1450,8 +1509,8 @@ mod tests {
     }
 
     /// A large layer's digests, written out in pieces on several threads, are those of its rows
-    /// written one by one: pieces of many rows, some with heights and measures, and a row of more
-    /// places than a piece holds (written straight to the digests).
+    /// written one by one: pieces of many rows, some with heights and measures, rows past a piece,
+    /// and a shape and a text too large for one (written straight to the digests).
     #[test]
     fn a_large_layers_digests_are_its_rows_one_by_one() {
         use crate::{Coord, Dataset, Feature, Field, FieldType, Geometry, GeometryType, Value};
@@ -1473,11 +1532,12 @@ mod tests {
         );
         ds.features = (0..3_000u32)
             .map(|i| {
-                // A shape and a text each past a piece, and texts that fill one in a few rows.
-                let places = if i == 1_500 { PIECE_BYTES / 64 } else { 40 };
+                // A shape and a text each written straight to the digests, and texts each past a
+                // piece but within what one may hold.
+                let places = if i == 1_500 { STRAIGHT_BYTES / 64 } else { 40 };
                 let value = if i % 7 == 0 { Value::Float(f64::NAN) } else { Value::Float(f64::from(i)) };
                 let text = match i {
-                    700 => "\"\\\n".repeat(PIECE_BYTES / 12),
+                    700 => "\"\\\n".repeat(STRAIGHT_BYTES / 12),
                     2_000..2_010 => "x\"".repeat(PIECE_BYTES / 16),
                     _ => format!("row {i}"),
                 };
