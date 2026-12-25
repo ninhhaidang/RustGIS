@@ -5821,7 +5821,8 @@ impl Session {
         if files.as_ref().is_none_or(|f| f.identity == self.file_identity) && self.keep_shared_remote(&cur) {
             self.mark_unsaved();
         }
-        let kept = self.keep_read_rows(&mut cur);
+        let mut kept = self.keep_read_rows(&mut cur);
+        kept.extend(self.keep_drawn_geometry(&cur));
         let allocations = undo_memory::SnapshotMemory::of(&cur);
         self.redo.push((
             cur,
@@ -5870,7 +5871,8 @@ impl Session {
         if files.as_ref().is_none_or(|f| f.identity == self.file_identity) && self.keep_shared_remote(&cur) {
             self.mark_unsaved();
         }
-        let kept = self.keep_read_rows(&mut cur);
+        let mut kept = self.keep_read_rows(&mut cur);
+        kept.extend(self.keep_drawn_geometry(&cur));
         let allocations = undo_memory::SnapshotMemory::of(&cur);
         self.undo.push((
             cur,
@@ -6072,6 +6074,30 @@ impl Session {
             l.touch_geometry();
         }
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// After undo or redo swaps the project: the layers that have the geometry they had before the
+    /// swap, the same shapes in the same rows at the same revision in the same coordinate system,
+    /// as when the step changed values alone. Their geometry isn't marked changed, so what drawing
+    /// made of it (projected and simplified copies, boxes) is kept, the newer copies `before`'s
+    /// layer holds taken; what drawing makes of values is keyed by the rows, which the swap
+    /// changed. Rasters and layers read in place ([`Self::keep_read_rows`]) aren't among them.
+    /// Returns their instance ids.
+    fn keep_drawn_geometry(&mut self, before: &Project) -> Vec<u64> {
+        let mut kept = Vec::new();
+        for l in self.project.maps.iter_mut().flat_map(|m| m.layers.iter_mut()).filter(|l| l.raster.is_none() && !l.is_streamed()) {
+            let id = l.instance_id();
+            if let Some(old) = before.maps.iter().flat_map(|m| &m.layers).find(|o| o.instance_id() == id)
+                && old.raster.is_none()
+                && old.geometry_rev == l.geometry_rev
+                && old.dataset.coord_crs() == l.dataset.coord_crs()
+                && old.dataset.features.shares_geometry(&l.dataset.features)
+            {
+                l.adopt_cache(old);
+                kept.push(id);
+            }
+        }
+        kept
     }
 
     /// After undo or redo swaps the project: a layer read in place whose source reads as it did

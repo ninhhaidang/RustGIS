@@ -47813,6 +47813,8 @@ fn bundled_ca_roots_are_said_once_a_session() {
 #[cfg(not(target_arch = "wasm32"))]
 mod archive_render_revision;
 
+mod value_edit_copies;
+
 /// `gp.threads` sets the shared count every place that starts threads for CPU work takes (#1562),
 /// says it, the default's and the cores, refuses what it can't take, and `null` goes back to the
 /// default. No undo step and no change to the project: it is the process's, not the project's.
