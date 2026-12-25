@@ -69,8 +69,8 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
             Some(r) => {
                 let r = r.and_then(|b| g.read(&b));
                 let kind = g.kind;
-                // Only Find Place shows its answer: closed meanwhile, the answer goes nowhere, and
-                // the dialog open instead keeps its own message (#5695). Its loss is said anyway.
+                // Only Find Place shows its answer: closed meanwhile, the dialog open instead keeps
+                // its own message (#5695). What the answer dropped is said either way.
                 let shown = app.dialogs.open == Some("findPlace");
                 st.search = None;
                 st.searching = false;
@@ -83,8 +83,11 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
                     ));
                 }
                 match r {
-                    _ if !shown => {}
-                    Ok(f) if f.places.is_empty() => app.dialogs.error = Some(tl!("No place found").to_string()),
+                    Ok(f) if f.places.is_empty() => {
+                        if shown {
+                            app.dialogs.error = Some(tl!("No place found").to_string());
+                        }
+                    }
                     Ok(mut f) => {
                         f.limit(8);
                         if f.limited > 0 {
@@ -96,11 +99,17 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
                                 false,
                             );
                         }
-                        app.dialogs.error = None;
-                        st.places = f.places;
-                        st.found_by = Some(kind);
+                        if shown {
+                            app.dialogs.error = None;
+                            st.places = f.places;
+                            st.found_by = Some(kind);
+                        }
                     }
-                    Err(e) => app.dialogs.error = Some(ui_error(e)),
+                    Err(e) => {
+                        if shown {
+                            app.dialogs.error = Some(ui_error(e));
+                        }
+                    }
                 }
             }
             None => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
@@ -610,8 +619,8 @@ mod tests {
     }
 
     /// A search whose Find Place was closed writes nothing into another dialog open when it lands:
-    /// no "No place found", no cleared message, no places; only the loss of places without a
-    /// position is said. A Find Place open by then, even opened again, shows it (#5695).
+    /// no "No place found", no cleared message, no places; what it dropped is still said. A Find
+    /// Place open by then, even opened again, shows it (#5695).
     #[test]
     fn a_search_answers_only_in_find_place() {
         let answer = |body: &[u8]| -> Answer {
@@ -626,12 +635,13 @@ mod tests {
             app.ui.geocode.search = Some((Geocoder::new(Some("nominatim"), None).unwrap(), answer(body)));
             app.ui.geocode.searching = true;
         };
-        let losses = |app: &RustGisApp, mark| {
-            let notices = app.session.notices_since(mark);
-            assert!(notices.iter().all(|n| n.loss() == Some(rustgis_engine::data::loss::LossCode::DroppedFeature)), "{notices:?}");
-            notices.len()
-        };
-        for (body, lost) in [(&none[..], 0), (&found[..], 1)] {
+        // Nine places: one past the eight listed.
+        let place = r#"{"display_name":"Damrak, Amsterdam","lat":"52.37","lon":"4.89"}"#;
+        let many = format!("[{}]", [place; 9].join(","));
+        let dropped = Some(rustgis_engine::data::loss::LossCode::DroppedFeature);
+        let said = |app: &RustGisApp, mark| app.session.notices_since(mark).iter().map(|n| (n.loss(), n.text.clone())).collect::<Vec<_>>();
+        let cut = (None, "Search candidates not shown: 1 (limit 8).".to_string());
+        for (body, expected) in [(&none[..], vec![]), (&found[..], vec![(dropped, skipped(1))]), (many.as_bytes(), vec![cut])] {
             let mut app = RustGisApp::with_sample();
             app.dialogs.open("findPlace", &app.session).unwrap();
             search(&mut app, body);
@@ -642,7 +652,7 @@ mod tests {
             assert_eq!(app.dialogs.error.as_deref(), Some("its own"));
             assert!(app.ui.geocode.places.is_empty());
             assert!(app.ui.geocode.search.is_none() && !app.ui.geocode.searching);
-            assert_eq!(losses(&app, mark), lost);
+            assert_eq!(said(&app, mark), expected);
         }
         // Find Place opened again (asked for again while open resets it) still gets the answer.
         let mut app = RustGisApp::with_sample();
@@ -656,6 +666,6 @@ mod tests {
         poll(&mut app, &egui::Context::default());
         assert_eq!(app.ui.geocode.places.len(), 1);
         assert_eq!(app.dialogs.error, None);
-        assert_eq!(losses(&app, mark), 1);
+        assert_eq!(said(&app, mark), vec![(dropped, skipped(1))]);
     }
 }
